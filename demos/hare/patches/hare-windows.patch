@@ -1528,6 +1528,887 @@ diff -ruN a/mime/+windows.ha b/mime/+windows.ha
 +// Path to the system MIME database. Windows keeps its MIME types in the
 +// registry; this names where a mime.types file is installed.
 +export def SYSTEM_DB: str = "C:/ProgramData/mime.types";
+diff -ruN a/net/+windows.ha b/net/+windows.ha
+--- a/net/+windows.ha
++++ b/net/+windows.ha
+@@ -0,0 +1,188 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use net::ip;
++use sys;
++use windows::winsock;
++
++// A network socket.
++export type socket = io::file;
++
++// Optional flags to [[accept]] to be set on the returned [[socket]].
++// See the O_CLOEXEC and O_NONBLOCK sections of open(2) for details.
++// Note that CLOEXEC is on by default, and NOCLOEXEC flag disables it.
++export type sockflag = enum int {
++	NOCLOEXEC = sys::O_CLOEXEC,
++	NONBLOCK = sys::O_NONBLOCK,
++};
++
++// Accepts the next connection from a socket. Blocks until a new connection is
++// available. Optionally accepts NOCLOEXEC and NONBLOCK flags. If flags are
++// supplied, the [[io::file]] returned will have the supplied flags set.
++export fn accept(sock: socket, flags: sockflag = 0) (socket | error) = {
++	flags ^= sys::O_CLOEXEC: sockflag; // invert CLOEXEC
++	const fd = match (winsock::accept4(sock, null, null, flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++	return io::fdopen(fd);
++};
++
++fn msg_to_native(msg: *msghdr) *sys::msghdr = {
++	let native = &msg.native;
++	native.msg_iov = if (len(msg.vectors) != 0) {
++	        yield msg.vectors: *[*]sys::iovec;
++	} else {
++	        yield null;
++	};
++	native.msg_iovlen = len(msg.vectors);
++
++	native.msg_control = if (len(msg.control) != 0) {
++	        yield msg.control: *[*]u8;
++	} else {
++	        yield null;
++	};
++	native.msg_controllen = len(msg.control);
++	return native;
++};
++
++// Sends a message to a socket. See [[newmsg]] for details.
++export fn sendmsg(sock: socket, msg: *msghdr) (size | error) = {
++	// TODO: Flags
++	match (winsock::sendmsg(sock, msg_to_native(msg), 0)) {
++	case let n: int =>
++		return n: size;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Receives a message from a socket. See [[newmsg]] for details.
++export fn recvmsg(sock: socket, msg: *msghdr) (size | error) = {
++	// TODO: Flags
++	match (winsock::recvmsg(sock, msg_to_native(msg), 0)) {
++	case let n: int =>
++		return n: size;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Closes a [[socket]]. No further operations against this socket are permitted
++// after calling this function. Closing a socket can fail only under certain
++// conditions (for example, closing a socket twice, or an interrupted syscall).
++// However, the user should not attempt to close the file again on failure - at
++// best the user should print a diagnostic message and move on. See close(2) for
++// details.
++//
++// On Linux, this function is an alias for [[io::close]].
++export fn close(sock: socket) (void | error) = {
++	match (io::close(sock)) {
++	case void => void;
++	case io::underread => abort();
++	case let err: errors::error =>
++		return err;
++	};
++};
++
++// Shuts down part of a full-duplex connection.
++export fn shutdown(sock: socket, how: shut) (void | error) = {
++	match (winsock::shutdown(sock, how)) {
++	case void => void;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Joins an IPv4 multicast group. "group" must be a valid multicast address, and
++// "iface" is the local interface address which shall join the group, or
++// [[net::ip::ANY_V4]] to allow the system to choose a suitable default.
++//
++// See also [[leave_multicast_v4]].
++export fn join_multicast_v4(
++	sock: socket,
++	group: ip::addr4,
++	iface: ip::addr4,
++) (void | error) = {
++	const group = ip::to_native(group, 0).in.sin_addr;
++	const iface = ip::to_native(iface, 0).in.sin_addr;
++	return do_mreq(sock, sys::IPPROTO_IP, sys::IP_ADD_MEMBERSHIP,
++		&sys::ip_mreq {
++			imr_multiaddr = group,
++			imr_interface = iface,
++		}, size(sys::ip_mreq));
++};
++
++// Joins an IPv6 multicast group. "group" must be a valid multicast address, and
++// "iface" is the local interface index which shall join the group, or 0 to
++// allow the system to choose a suitable default.
++//
++// See also [[leave_multicast_v6]].
++export fn join_multicast_v6(
++	sock: socket,
++	group: ip::addr6,
++	iface: uint,
++) (void | error) = {
++	const group = ip::to_native(group, 0).in6.sin6_addr;
++	return do_mreq(sock, sys::IPPROTO_IPV6, sys::IPV6_JOIN_GROUP,
++		&sys::ipv6_mreq {
++			ipv6mr_multiaddr = group,
++			ipv6mr_interface = iface,
++		}, size(sys::ipv6_mreq));
++};
++
++// Leaves an IPv4 multicast group. "group" must be a valid multicast address,
++// and "iface" is the local interface address which shall join the group, or
++// [[net::ip::ANY_V4]] to allow the system to choose a suitable default.
++//
++// See also [[join_multicast_v4]].
++export fn leave_multicast_v4(
++	sock: socket,
++	group: ip::addr4,
++	iface: ip::addr4,
++) (void | error) = {
++	const group = ip::to_native(group, 0).in.sin_addr;
++	const iface = ip::to_native(iface, 0).in.sin_addr;
++	return do_mreq(sock, sys::IPPROTO_IP, sys::IP_DROP_MEMBERSHIP,
++		&sys::ip_mreq {
++			imr_multiaddr = group,
++			imr_interface = iface,
++		}, size(sys::ip_mreq));
++};
++
++// Leaves an IPv6 multicast group. "group" must be a valid multicast address,
++// and "iface" is the local interface index which shall join the group, or 0 to
++// allow the system to choose a suitable default.
++//
++// See also [[join_multicast_v6]].
++export fn leave_multicast_v6(
++	sock: socket,
++	group: ip::addr6,
++	iface: uint,
++) (void | error) = {
++	const group = ip::to_native(group, 0).in6.sin6_addr;
++	return do_mreq(sock, sys::IPPROTO_IPV6, sys::IPV6_LEAVE_GROUP,
++		&sys::ipv6_mreq {
++			ipv6mr_multiaddr = group,
++			ipv6mr_interface = iface,
++		}, size(sys::ipv6_mreq));
++};
++
++fn do_mreq(
++	sock: socket,
++	proto: int,
++	optname: int,
++	optval: *opaque,
++	optlen: size,
++) (void | error) = {
++	match (winsock::setsockopt(sock, proto, optname, optval, optlen: u32)) {
++	case void =>
++		return;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
+diff -ruN a/net/ip/+windows.ha b/net/ip/+windows.ha
+--- a/net/ip/+windows.ha
++++ b/net/ip/+windows.ha
+@@ -0,0 +1,62 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use endian;
++use sys;
++
++export fn to_native(a: addr, port: u16) sys::sockaddr = {
++	match (a) {
++	case let v4: addr4 =>
++		const addr = sys::in_addr {
++			s_addr = endian::host.getu32(v4),
++		};
++		return sys::sockaddr {
++			in = sys::sockaddr_in {
++				sin_family = sys::AF_INET,
++				sin_port = endian::htonu16(port),
++				sin_addr = addr,
++				...
++			},
++			...
++		};
++	case let v6: addr6 =>
++		return sys::sockaddr {
++			in6 = sys::sockaddr_in6 {
++				sin6_family = sys::AF_INET6,
++				sin6_port = endian::htonu16(port),
++				sin6_addr = sys::in6_addr { s6_addr = v6 },
++				...
++			},
++			...
++		};
++	};
++};
++
++export fn from_native(a: sys::sockaddr) (addr, u16)  = {
++	let family = a.in.sin_family;
++	switch (family) {
++	case sys::AF_INET =>
++		let addr = a.in.sin_addr.s_addr;
++		return (
++			[addr: u8, (addr >> 8): u8, (addr >> 16): u8,
++				(addr >> 24):  u8]: addr4,
++			endian::ntohu16(a.in.sin_port)
++		);
++	case sys::AF_INET6 =>
++		return (
++			a.in6.sin6_addr.s6_addr: addr6,
++			endian::ntohu16(a.in6.sin6_port)
++		);
++	case =>
++		abort("Wrong address family!");
++	};
++};
++
++export fn native_addrlen(a: addr) u32 = {
++	match (a) {
++	case addr4 =>
++		return size(sys::sockaddr_in): u32;
++	case addr6 =>
++		return size(sys::sockaddr_in6): u32;
++	};
++};
+diff -ruN a/net/tcp/+windows.ha b/net/tcp/+windows.ha
+--- a/net/tcp/+windows.ha
++++ b/net/tcp/+windows.ha
+@@ -0,0 +1,159 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use net;
++use net::ip;
++use sys;
++use windows::winsock;
++
++// Opens a TCP connection to the given host and port. Blocks until the
++// connection is established.
++export fn connect(
++	addr: ip::addr,
++	port: u16,
++	options: connect_option...
++) (net::socket | net::error) = {
++	const sockaddr = ip::to_native(addr, port);
++	const family = match (addr) {
++	case ip::addr4 =>
++		yield sys::AF_INET: int;
++	case ip::addr6 =>
++		yield sys::AF_INET6: int;
++	};
++	let flags = 0i;
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case let fl: net::sockflag =>
++			flags |= fl;
++		case => void;
++		};
++	};
++	flags ^= sys::O_CLOEXEC; // invert CLOEXEC
++	const sockfd = match (winsock::socket_flags(family, sys::SOCK_STREAM, 0, flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case keepalive =>
++			setsockopt(sockfd, sys::SO_KEEPALIVE, true)?;
++		case => void;
++		};
++	};
++	const sz = ip::native_addrlen(addr);
++	match (winsock::connect(sockfd, &sockaddr, sz)) {
++	case let err: sys::errno =>
++		if (err != sys::EINPROGRESS) {
++			return errors::errno(err);
++		};
++	case void => void;
++	};
++	return io::fdopen(sockfd);
++};
++
++// Binds a TCP socket to the given address.
++export fn listen(
++	addr: ip::addr,
++	port: u16,
++	options: listen_option...
++) (net::socket | net::error) = {
++	const sockaddr = ip::to_native(addr, port);
++	const family = match (addr) {
++	case ip::addr4 =>
++		yield sys::AF_INET: int;
++	case ip::addr6 =>
++		yield sys::AF_INET6: int;
++	};
++	let flags = 0i;
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case let fl: net::sockflag =>
++			flags |= fl;
++		case => void;
++		};
++	};
++	flags ^= sys::O_CLOEXEC; // invert CLOEXEC
++	const sockfd = match (winsock::socket_flags(family, sys::SOCK_STREAM, 0, flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++
++	let bk: u32 = 10;
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case reuseaddr =>
++			setsockopt(sockfd, sys::SO_REUSEADDR, true)?;
++		case reuseport =>
++			setsockopt(sockfd, sys::SO_REUSEPORT, true)?;
++		case keepalive =>
++			setsockopt(sockfd, sys::SO_KEEPALIVE, true)?;
++		case let b: backlog =>
++			bk = b;
++		case => void;
++		};
++	};
++
++	const sz = ip::native_addrlen(addr);
++	match (winsock::bind(sockfd, &sockaddr, sz)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++	match (winsock::listen(sockfd, bk)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++
++	for (let i = 0z; i < len(options); i += 1) {
++		let portout = match (options[i]) {
++		case let p: portassignment =>
++			yield p;
++		case =>
++			continue;
++		};
++		let sn = sys::sockaddr {...};
++		let al = size(sys::sockaddr): u32;
++		match (winsock::getsockname(sockfd, &sn, &al)) {
++		case let err: sys::errno =>
++			return errors::errno(err);
++		case void => void;
++		};
++		const addr = ip::from_native(sn);
++		*portout = addr.1;
++	};
++
++	return sockfd;
++};
++
++// Returns the remote address for a given connection, or void if none is
++// available.
++export fn peeraddr(peer: net::socket) ((ip::addr, u16) | void) = {
++	let sn = sys::sockaddr {...};
++	let sz = size(sys::sockaddr): u32;
++	if (winsock::getpeername(peer, &sn, &sz) is sys::errno) {
++		return;
++	};
++	return ip::from_native(sn);
++};
++
++fn setsockopt(
++	sockfd: int,
++	option: int,
++	value: bool,
++) (void | net::error) = {
++	let val: int = if (value) 1 else 0;
++	match (winsock::setsockopt(sockfd, sys::SOL_SOCKET, option,
++			&val: *opaque, size(int): u32)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++};
+diff -ruN a/net/udp/+windows.ha b/net/udp/+windows.ha
+--- a/net/udp/+windows.ha
++++ b/net/udp/+windows.ha
+@@ -0,0 +1,200 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use net;
++use net::ip;
++use sys;
++use windows::winsock;
++
++// Creates a UDP socket and sets the default destination to the given address.
++export fn connect(
++	dest: ip::addr,
++	port: u16,
++	options: connect_option...
++) (net::socket | net::error) = {
++	const family = match (dest) {
++	case ip::addr4 =>
++		yield sys::AF_INET: int;
++	case ip::addr6 =>
++		yield sys::AF_INET6: int;
++	};
++	let flags = 0i;
++	for (let i = 0z; i < len(options); i += 1) {
++		// Only sockflag for now
++		flags |= options[i];
++	};
++	flags ^= sys::O_CLOEXEC; // invert CLOEXEC
++	const sockfd = match (winsock::socket_flags(family, sys::SOCK_DGRAM, 0, flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++
++	const sockaddr = ip::to_native(dest, port);
++	const sz = ip::native_addrlen(dest);
++	match (winsock::connect(sockfd, &sockaddr, sz)) {
++	case void =>
++		return io::fdopen(sockfd);
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Creates a UDP socket bound to an interface.
++export fn listen(
++	addr: ip::addr,
++	port: u16,
++	options: listen_option...
++) (net::socket | net::error) = {
++	const family = match (addr) {
++	case ip::addr4 =>
++		yield sys::AF_INET: int;
++	case ip::addr6 =>
++		yield sys::AF_INET6: int;
++	};
++	let flags = 0i;
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case let fl: net::sockflag =>
++			flags |= fl;
++		case => void;
++		};
++	};
++	flags ^= sys::O_CLOEXEC; // invert CLOEXEC
++	const sockfd = match (winsock::socket_flags(family, sys::SOCK_DGRAM, 0, flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case reuseaddr =>
++			setsockopt(sockfd, sys::SO_REUSEADDR, true)?;
++		case reuseport =>
++			setsockopt(sockfd, sys::SO_REUSEPORT, true)?;
++		case broadcast =>
++			setsockopt(sockfd, sys::SO_BROADCAST, true)?;
++		case => void;
++		};
++	};
++
++	const sockaddr = ip::to_native(addr, port);
++	const sz = ip::native_addrlen(addr);
++	match (winsock::bind(sockfd, &sockaddr, sz)) {
++	case void => void;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++
++	for (let i = 0z; i < len(options); i += 1) {
++		let portout = match (options[i]) {
++		case let p: portassignment =>
++			yield p;
++		case =>
++			continue;
++		};
++		let sn = sys::sockaddr {...};
++		let al = size(sys::sockaddr): u32;
++		match (winsock::getsockname(sockfd, &sn, &al)) {
++		case let err: sys::errno =>
++			return errors::errno(err);
++		case void => void;
++		};
++		const addr = ip::from_native(sn);
++		*portout = addr.1;
++	};
++
++	return io::fdopen(sockfd);
++};
++
++// Sends a UDP packet to a [[connect]]ed UDP socket.
++export fn send(sock: net::socket, buf: []u8) (size | net::error) = {
++	match (winsock::sendto(sock, buf: *[*]u8, len(buf), 0, null, 0)) {
++	case let sz: size =>
++		return sz;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Sends a UDP packet using this socket.
++export fn sendto(
++	sock: net::socket,
++	buf: []u8,
++	dest: ip::addr,
++	port: u16,
++) (size | net::error) = {
++	const sockaddr = ip::to_native(dest, port);
++	const sz = ip::native_addrlen(dest);
++	match (winsock::sendto(sock, buf: *[*]u8, len(buf), 0, &sockaddr, sz)) {
++	case let sz: size =>
++		return sz;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Receives a UDP packet from a [[connect]]ed UDP socket.
++export fn recv(
++	sock: net::socket,
++	buf: []u8,
++) (size | net::error) = {
++	match (winsock::recvfrom(sock, buf: *[*]u8, len(buf), 0, null, null)) {
++	case let sz: size =>
++		return sz;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Receives a UDP packet from a bound socket.
++export fn recvfrom(
++	sock: net::socket,
++	buf: []u8,
++	src: nullable *ip::addr,
++	port: nullable *u16,
++) (size | net::error) = {
++	let addrsz = size(sys::sockaddr): u32;
++	const sockaddr = sys::sockaddr { ... };
++	const sz = match (winsock::recvfrom(sock, buf: *[*]u8, len(buf), 0,
++		&sockaddr, &addrsz)) {
++	case let sz: size =>
++		yield sz;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++
++	assert(addrsz <= size(sys::sockaddr));
++	const peer = ip::from_native(sockaddr);
++	match (src) {
++	case null => void;
++	case let src: *ip::addr =>
++		*src = peer.0;
++	};
++	match (port) {
++	case null => void;
++	case let port: *u16 =>
++		*port = peer.1;
++	};
++
++	return sz;
++};
++
++fn setsockopt(
++	sockfd: int,
++	option: int,
++	value: bool,
++) (void | net::error) = {
++	let val: int = if (value) 1 else 0;
++	match (winsock::setsockopt(sockfd, sys::SOL_SOCKET, option,
++			&val: *opaque, size(int): u32)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++};
+diff -ruN a/net/unix/+windows.ha b/net/unix/+windows.ha
+--- a/net/unix/+windows.ha
++++ b/net/unix/+windows.ha
+@@ -0,0 +1,109 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use net;
++use sys;
++use windows::winsock;
++use types::c;
++
++// Opens a UNIX socket connection to the path. Blocks until the connection is
++// established.
++export fn connect(
++	addr: addr,
++	options: connect_option...
++) (net::socket | net::error) = {
++	let sockaddr = match (to_native(addr)) {
++	case let a: sys::sockaddr =>
++		yield a;
++	case invalid =>
++		return errors::unsupported; // path too long
++	};
++	let flags = 0i;
++	for (let i = 0z; i < len(options); i += 1) {
++		// Only sockflag for now
++		flags |= options[i];
++	};
++	flags ^= sys::O_CLOEXEC; // invert CLOEXEC
++	const sockfd = match (winsock::socket_flags(sys::AF_UNIX: int, sys::SOCK_STREAM, 0, flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++
++	const sz = size(sys::sockaddr_un): u32;
++	match (winsock::connect(sockfd, &sockaddr, sz)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++	return io::fdopen(sockfd);
++};
++
++// Binds a UNIX socket to the given path.
++export fn listen(
++	addr: addr,
++	options: listen_option...
++) (net::socket | net::error) = {
++	let sockaddr = match (to_native(addr)) {
++	case let a: sys::sockaddr =>
++		yield a;
++	case invalid =>
++		return errors::unsupported; // path too long
++	};
++	let f = 0i;
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case let fl: net::sockflag =>
++			f |= fl;
++		case => void;
++		};
++	};
++	f ^= sys::O_CLOEXEC; // invert CLOEXEC
++	const sockfd = match (winsock::socket_flags(sys::AF_UNIX: int, sys::SOCK_STREAM, 0, f)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++
++	let bk: u32 = 10;
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case let b: backlog =>
++			bk = b;
++		case => void;
++		};
++	};
++
++	match (winsock::bind(sockfd, &sockaddr, size(sys::sockaddr_un): u32)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++	match (winsock::listen(sockfd, bk)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++
++	return sockfd;
++};
++
++// Converts a UNIX socket address to a native sockaddr.
++fn to_native(addr: addr) (sys::sockaddr | invalid) = {
++	let ret = sys::sockaddr {
++		un = sys::sockaddr_un {
++			sun_family = sys::AF_UNIX,
++			...
++		}
++	};
++	// sun_path should be NUL-terminated and fit into sun_path
++	if (len(addr) > len(ret.un.sun_path) - 1) {
++		return invalid;
++	};
++	c::fromstr_buf(addr, ret.un.sun_path: []c::char)!;
++	return ret;
++};
+diff -ruN a/net/unix/socketpair+windows.ha b/net/unix/socketpair+windows.ha
+--- a/net/unix/socketpair+windows.ha
++++ b/net/unix/socketpair+windows.ha
+@@ -0,0 +1,91 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use net;
++use sys;
++use windows::winsock;
++
++// Winsock has no socketpair: the pair is a TCP connection over the loopback
++// interface, its ends checked to be each other's peer, as CPython builds it
++// on Windows.
++export fn socketpair(flags: net::sockflag = 0) ((net::socket, net::socket) | net::error) = {
++	flags ^= sys::O_CLOEXEC: net::sockflag; // invert CLOEXEC
++	match (pair(flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let sv: (int, int) =>
++		return (io::fdopen(sv.0), io::fdopen(sv.1));
++	};
++};
++
++fn pair(flags: net::sockflag) ((int, int) | sys::errno) = {
++	const l = winsock::socket_flags(sys::AF_INET: int, sys::SOCK_STREAM, 0,
++		sys::O_CLOEXEC)?;
++	defer closefd(l);
++	let addr = sys::sockaddr {
++		in = sys::sockaddr_in {
++			sin_family = sys::AF_INET,
++			sin_addr = sys::in_addr { s_addr = 0x0100007f },
++			...
++		},
++		...
++	};
++	let n = size(sys::sockaddr_in): u32;
++	winsock::bind(l, &addr, n)?;
++	winsock::listen(l, 1)?;
++	winsock::getsockname(l, &addr, &n)?;
++	const a = winsock::socket_flags(sys::AF_INET: int, sys::SOCK_STREAM, 0,
++		flags: int)?;
++	const b = match (accept_peer(l, a, &addr, n, flags)) {
++	case let b: int =>
++		yield b;
++	case let err: sys::errno =>
++		closefd(a);
++		return err;
++	};
++	return (a, b);
++};
++
++fn accept_peer(
++	l: int,
++	a: int,
++	addr: *sys::sockaddr,
++	n: u32,
++	flags: net::sockflag,
++) (int | sys::errno) = {
++	match (winsock::connect(a, addr, n)) {
++	case void => void;
++	case let err: sys::errno =>
++		if (err != sys::EINPROGRESS) return err;
++	};
++	const b = winsock::accept4(l, null, null, flags: int)?;
++	let mine = sys::sockaddr { ... }, peer = sys::sockaddr { ... };
++	let ml = size(sys::sockaddr_in): u32, pl = ml;
++	match (winsock::getsockname(a, &mine, &ml)) {
++	case void => void;
++	case let err: sys::errno =>
++		closefd(b);
++		return err;
++	};
++	match (winsock::getpeername(b, &peer, &pl)) {
++	case void => void;
++	case let err: sys::errno =>
++		closefd(b);
++		return err;
++	};
++	if (mine.in.sin_port != peer.in.sin_port
++			|| mine.in.sin_addr.s_addr != peer.in.sin_addr.s_addr) {
++		closefd(b);
++		return sys::ECONNABORTED;
++	};
++	return b;
++};
++
++fn closefd(fd: int) void = {
++	match (sys::close(fd)) {
++	case void => void;
++	case sys::errno => void;
++	};
++};
+diff -ruN a/net/unix/socketpair-darwin-windows.ha b/net/unix/socketpair-darwin-windows.ha
+--- a/net/unix/socketpair-darwin-windows.ha
++++ b/net/unix/socketpair-darwin-windows.ha
+@@ -0,0 +1,20 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use net;
++use sys;
++
++// A thin wrapper around socketpair(2) that presumes [[sys::AF_UNIX]] for the
++// domain and returns an unnamed pair of sockets of type [[sys::SOCK_STREAM]].
++export fn socketpair(flags: net::sockflag = 0) ((net::socket, net::socket) | net::error) = {
++	let sv: [2]int = [0...];
++	flags ^= sys::SOCK_CLOEXEC: net::sockflag; // invert CLOEXEC
++	match (sys::socketpair(sys::AF_UNIX: int, sys::SOCK_STREAM | flags, 0, &sv)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case =>
++		return (io::fdopen(sv[0]), io::fdopen(sv[1]));
++	};
++};
+diff -ruN a/net/unix/socketpair-darwin.ha b/net/unix/socketpair-darwin.ha
+--- a/net/unix/socketpair-darwin.ha
++++ /dev/null
+@@ -1,20 +0,0 @@
+-// SPDX-License-Identifier: MPL-2.0
+-// (c) Hare authors <https://harelang.org>
+-
+-use errors;
+-use io;
+-use net;
+-use sys;
+-
+-// A thin wrapper around socketpair(2) that presumes [[sys::AF_UNIX]] for the
+-// domain and returns an unnamed pair of sockets of type [[sys::SOCK_STREAM]].
+-export fn socketpair(flags: net::sockflag = 0) ((net::socket, net::socket) | net::error) = {
+-	let sv: [2]int = [0...];
+-	flags ^= sys::SOCK_CLOEXEC: net::sockflag; // invert CLOEXEC
+-	match (sys::socketpair(sys::AF_UNIX: int, sys::SOCK_STREAM | flags, 0, &sv)) {
+-	case let err: sys::errno =>
+-		return errors::errno(err);
+-	case =>
+-		return (io::fdopen(sv[0]), io::fdopen(sv[1]));
+-	};
+-};
 diff -ruN a/os/+windows/architecture+aarch64.ha b/os/+windows/architecture+aarch64.ha
 --- a/os/+windows/architecture+aarch64.ha
 +++ b/os/+windows/architecture+aarch64.ha
@@ -3575,7 +4456,7 @@ diff -ruN a/sys/+windows/errno.ha b/sys/+windows/errno.ha
 diff -ruN a/sys/+windows/kernel32.ha b/sys/+windows/kernel32.ha
 --- a/sys/+windows/kernel32.ha
 +++ b/sys/+windows/kernel32.ha
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,231 @@
 +// SPDX-License-Identifier: MPL-2.0
 +// (c) Hare authors <https://harelang.org>
 +
@@ -3786,6 +4667,13 @@ diff -ruN a/sys/+windows/kernel32.ha b/sys/+windows/kernel32.ha
 +) int;
 +@symbol("_open_osfhandle") fn c_open_osfhandle(h: i64, flags: int) int;
 +
++// A C runtime descriptor for a handle, which it then owns.
++export fn open_osfhandle(h: HANDLE, flags: int) (int | errno) = {
++	const fd = c_open_osfhandle(h: uintptr: i64, flags);
++	if (fd == -1) return EMFILE;
++	return fd;
++};
++
 +// A pipe as two C runtime descriptors, read end first, neither inherited by
 +// child processes.
 +export fn pipe() ((int, int) | errno) = {
@@ -3803,7 +4691,7 @@ diff -ruN a/sys/+windows/kernel32.ha b/sys/+windows/kernel32.ha
 diff -ruN a/sys/+windows/libc.ha b/sys/+windows/libc.ha
 --- a/sys/+windows/libc.ha
 +++ b/sys/+windows/libc.ha
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,272 @@
 +// SPDX-License-Identifier: MPL-2.0
 +// (c) Hare authors <https://harelang.org>
 +
@@ -3955,7 +4843,24 @@ diff -ruN a/sys/+windows/libc.ha b/sys/+windows/libc.ha
 +	return rc: size;
 +};
 +
-+export fn close(fd: int) (void | errno) = check(c_close(fd));
++// Set by windows::winsock when it starts Winsock: closes fd and returns true
++// when fd holds a socket, which closesocket has to release.
++export let close_socket: nullable *fn(fd: int) (bool | errno) = null;
++
++// Frees fd's C runtime slot once its handle was closed otherwise, ignoring
++// the error of closing that handle again.
++export fn release(fd: int) void = {
++	c_close(fd);
++};
++
++export fn close(fd: int) (void | errno) = {
++	match (close_socket) {
++	case null => void;
++	case let f: *fn(fd: int) (bool | errno) =>
++		if (f(fd)?) return;
++	};
++	return check(c_close(fd));
++};
 +
 +export fn lseek(fd: int, off: i64, whence: int) (i64 | errno) = {
 +	const rc = c_lseek(fd, off, whence);
@@ -4059,6 +4964,156 @@ diff -ruN a/sys/+windows/libc.ha b/sys/+windows/libc.ha
 +	if (pid != getpid()) return ENOSYS;
 +	check(c_raise(sig))?;
 +};
+diff -ruN a/sys/+windows/socket.ha b/sys/+windows/socket.ha
+--- a/sys/+windows/socket.ha
++++ b/sys/+windows/socket.ha
+@@ -0,0 +1,146 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// Winsock's socket types and constants (winsock2.h, ws2def.h, ws2ipdef.h);
++// windows::winsock binds the functions.
++
++export type sa_family_t = u16;
++export type socklen_t = u32;
++
++export type in_addr = struct {
++	s_addr: u32,
++};
++
++export type sockaddr_in = struct {
++	sin_family: sa_family_t,
++	sin_port: u16,
++	sin_addr: in_addr,
++	sin_zero: [8]u8,
++};
++
++export type in6_addr = struct {
++	union {
++		s6_addr: [16]u8,
++		s6_addr16: [8]u16,
++	},
++};
++
++export type sockaddr_in6 = struct {
++	sin6_family: sa_family_t,
++	sin6_port: u16,
++	sin6_flowinfo: u32,
++	sin6_addr: in6_addr,
++	sin6_scope_id: u32,
++};
++
++export def UNIX_PATH_MAX: size = 108;
++
++export type sockaddr_un = struct {
++	sun_family: sa_family_t,
++	sun_path: [UNIX_PATH_MAX]u8,
++};
++
++export type sockaddr = struct {
++	union {
++		in: sockaddr_in,
++		in6: sockaddr_in6,
++		un: sockaddr_un,
++	},
++};
++
++export type iovec = struct {
++	iov_base: nullable *opaque,
++	iov_len: size,
++};
++
++// POSIX's layout; windows::winsock converts it to a WSAMSG.
++export type msghdr = struct {
++	msg_name: nullable *opaque,
++	msg_namelen: u32,
++	msg_iov: nullable *[*]iovec,
++	msg_iovlen: size,
++	msg_control: nullable *opaque,
++	msg_controllen: size,
++	msg_flags: int,
++};
++
++// WSACMSGHDR.
++export type cmsghdr = struct {
++	cmsg_len: size,
++	cmsg_level: int,
++	cmsg_type: int,
++};
++
++export type cmsg = struct {
++	hdr: cmsghdr,
++	cmsg_data: [*]u8,
++};
++
++export type ip_mreq = struct {
++	imr_multiaddr: in_addr,
++	imr_interface: in_addr,
++};
++
++export type ipv6_mreq = struct {
++	ipv6mr_multiaddr: in6_addr,
++	ipv6mr_interface: uint,
++};
++
++export def AF_UNSPEC: sa_family_t = 0;
++export def AF_UNIX: sa_family_t = 1;
++export def AF_INET: sa_family_t = 2;
++export def AF_INET6: sa_family_t = 23;
++
++export def SOCK_STREAM: int = 1;
++export def SOCK_DGRAM: int = 2;
++export def SOCK_RAW: int = 3;
++export def SOCK_SEQPACKET: int = 5;
++
++// Flags of windows::winsock's socket_flags and accept4, as on the other
++// platforms: O_CLOEXEC is O_NOINHERIT; O_NONBLOCK is no C runtime flag.
++export def O_CLOEXEC: int = O_NOINHERIT;
++export def O_NONBLOCK: int = 0x100000;
++
++export def SOL_SOCKET: int = 0xffff;
++export def SO_DEBUG: int = 0x0001;
++export def SO_ACCEPTCONN: int = 0x0002;
++export def SO_REUSEADDR: int = 0x0004;
++export def SO_KEEPALIVE: int = 0x0008;
++export def SO_DONTROUTE: int = 0x0010;
++export def SO_BROADCAST: int = 0x0020;
++export def SO_LINGER: int = 0x0080;
++export def SO_OOBINLINE: int = 0x0100;
++// Winsock has no SO_REUSEPORT; windows::winsock refuses this value.
++export def SO_REUSEPORT: int = 0x0200;
++export def SO_SNDBUF: int = 0x1001;
++export def SO_RCVBUF: int = 0x1002;
++export def SO_ERROR: int = 0x1007;
++export def SO_TYPE: int = 0x1008;
++
++export def IPPROTO_IP: int = 0;
++export def IPPROTO_ICMP: int = 1;
++export def IPPROTO_TCP: int = 6;
++export def IPPROTO_UDP: int = 17;
++export def IPPROTO_IPV6: int = 41;
++
++export def TCP_NODELAY: int = 1;
++
++export def IP_ADD_MEMBERSHIP: int = 12;
++export def IP_DROP_MEMBERSHIP: int = 13;
++export def IPV6_JOIN_GROUP: int = 12;
++export def IPV6_LEAVE_GROUP: int = 13;
++export def IPV6_V6ONLY: int = 27;
++
++export def MSG_OOB: int = 0x1;
++export def MSG_PEEK: int = 0x2;
++export def MSG_DONTROUTE: int = 0x4;
++export def MSG_WAITALL: int = 0x8;
++export def MSG_TRUNC: int = 0x0100;
++export def MSG_CTRUNC: int = 0x0200;
++
++// Winsock passes no descriptors; this is the POSIX value net::unix encodes.
++export def SCM_RIGHTS: int = 1;
++
++export def SHUT_RD: int = 0;
++export def SHUT_WR: int = 1;
++export def SHUT_RDWR: int = 2;
 diff -ruN a/sys/+windows/types.ha b/sys/+windows/types.ha
 --- a/sys/+windows/types.ha
 +++ b/sys/+windows/types.ha
@@ -4509,6 +5564,457 @@ diff -ruN a/unix/hosts/+windows.ha b/unix/hosts/+windows.ha
 +// (c) Hare authors <https://harelang.org>
 +
 +def PATH: str = "C:/Windows/System32/drivers/etc/hosts";
+diff -ruN a/unix/poll/+windows.ha b/unix/poll/+windows.ha
+--- a/unix/poll/+windows.ha
++++ b/unix/poll/+windows.ha
+@@ -0,0 +1,82 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use sys;
++use windows::winsock;
++use time;
++
++// Events bitfield for the events and revents field of [[pollfd]].
++export type event = enum i16 {
++	POLLIN = 1,
++	POLLPRI = 2,
++	POLLOUT = 4,
++	POLLERR = 8,
++	POLLHUP = 16,
++};
++
++// A single file descriptor to be polled.
++export type pollfd = struct {
++	fd: io::file,
++	events: i16,
++	revents: i16,
++};
++
++// Pass this [[time::duration]] to [[poll]] to cause it to wait indefinitely for
++// the next event.
++export def INDEF: time::duration = -1;
++
++// Pass this [[time::duration]] to [[poll]] to cause it to return immediately if
++// no events are available.
++export def NONBLOCK: time::duration = 0;
++
++// Polls for the desired events on a slice of [[pollfd]]s, blocking until an
++// event is available, or the timeout expires. Set the timeout to [[INDEF]] to
++// block forever, or [[NONBLOCK]] to return immediately if no events are
++// available. Returns the number of [[pollfd]] items which have events, i.e.
++// those which have revents set to a nonzero value.
++//
++// WSAPoll backs it on Windows, so each [[pollfd]] has to hold a socket; a
++// positive timeout is rounded up to whole milliseconds.
++export fn poll(
++	fds: []pollfd,
++	timeout: time::duration = INDEF,
++) (uint | error) = {
++	let w: []winsock::wsapollfd = [];
++	defer free(w);
++	for (let f .. fds) {
++		const s = match (winsock::socket_of(f.fd)) {
++		case let s: winsock::SOCKET =>
++			yield s;
++		case let err: sys::errno =>
++			return errors::errno(err);
++		};
++		let ev = 0i16;
++		if (f.events & event::POLLIN: i16 != 0) ev |= 0x0300;
++		if (f.events & event::POLLOUT: i16 != 0) ev |= 0x0010;
++		match (append(w, winsock::wsapollfd { fd = s, events = ev, ... })) {
++		case void => void;
++		case nomem =>
++			return errors::errno(sys::ENOMEM);
++		};
++	};
++	const ms = if (timeout < 0) -1i
++		else ((timeout + time::MILLISECOND - 1) / time::MILLISECOND): int;
++	const n = match (winsock::poll(w, ms)) {
++	case let n: int =>
++		yield n;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++	for (let i = 0z; i < len(fds); i += 1) {
++		const r = w[i].revents;
++		let ev = 0i16;
++		if (r & 0x0300 != 0) ev |= event::POLLIN: i16;
++		if (r & 0x0010 != 0) ev |= event::POLLOUT: i16;
++		if (r & 0x0001 != 0) ev |= event::POLLERR: i16;
++		if (r & 0x0002 != 0) ev |= event::POLLHUP: i16;
++		fds[i].revents = ev;
++	};
++	return n: uint;
++};
+diff -ruN a/unix/resolvconf/hare.ini b/unix/resolvconf/hare.ini
+--- a/unix/resolvconf/hare.ini
++++ b/unix/resolvconf/hare.ini
+@@ -0,0 +1,2 @@
++[+windows]
++libs = -liphlpapi
+diff -ruN a/unix/resolvconf/load+windows.ha b/unix/resolvconf/load+windows.ha
+--- a/unix/resolvconf/load+windows.ha
++++ b/unix/resolvconf/load+windows.ha
+@@ -0,0 +1,195 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use net::ip;
++use strings;
++use sys;
++
++// IP_ADAPTER_ADDRESSES_LH up to OperStatus, and
++// IP_ADAPTER_DNS_SERVER_ADDRESS_XP, from iptypes.h.
++type adapter = struct {
++	length: u32,
++	ifindex: u32,
++	next: nullable *adapter,
++	name: nullable *u8,
++	unicast: nullable *opaque,
++	anycast: nullable *opaque,
++	multicast: nullable *opaque,
++	dns: nullable *dns_server,
++	dns_suffix: nullable *u16,
++	description: nullable *u16,
++	friendly_name: nullable *u16,
++	physaddr: [8]u8,
++	physaddr_len: u32,
++	flags: u32,
++	mtu: u32,
++	iftype: u32,
++	oper_status: u32,
++};
++
++type dns_server = struct {
++	length: u32,
++	reserved: u32,
++	next: nullable *dns_server,
++	addr: nullable *sys::sockaddr,
++	addrlen: int,
++};
++
++def GAA_FLAGS: u32 = 0x1 | 0x2 | 0x4 | 0x20; // no unicast, anycast,
++	// multicast addresses, or friendly names
++def ERROR_BUFFER_OVERFLOW: u32 = 111;
++def IF_OPER_STATUS_UP: u32 = 1;
++
++@symbol("GetAdaptersAddresses") fn GetAdaptersAddresses(family: u32,
++	flags: u32, reserved: nullable *opaque, addrs: nullable *opaque,
++	n: *u32) u32;
++
++let cache_valid = false;
++let cache: config = config {
++	options = DEFAULT_OPTIONS,
++	...
++};
++
++@fini fn fini() void = {
++	if (!cache_valid) {
++		return;
++	};
++
++	strings::freeall(cache.search);
++	free(cache.nameservers);
++	free(cache.sortlist);
++};
++
++// Reads the system's resolver configuration and returns a cached result. On
++// Windows it is the DNS servers and DNS suffixes of the adapters that are up,
++// in the order GetAdaptersAddresses lists them, less the fec0:0:0:ffff::/64
++// servers Windows reports for an adapter with no IPv6 DNS server, which
++// c-ares skips too.
++export fn load() *config = {
++	if (cache_valid) {
++		return &cache;
++	};
++	cache_valid = true;
++
++	const buf = match (adapters()) {
++	case let buf: []u8 =>
++		yield buf;
++	case void =>
++		return &cache;
++	};
++	defer free(buf);
++
++	let next: nullable *adapter = buf: *[*]u8: *adapter;
++	for (true) {
++		const a = match (next) {
++		case null =>
++			break;
++		case let a: *adapter =>
++			yield a;
++		};
++		next = a.next;
++		if (a.oper_status != IF_OPER_STATUS_UP) {
++			continue;
++		};
++		let server = a.dns;
++		for (true) {
++			const s = match (server) {
++			case null =>
++				break;
++			case let s: *dns_server =>
++				yield s;
++			};
++			server = s.next;
++			match (toaddr(s.addr)) {
++			case let addr: ip::addr =>
++				if (!placeholder(addr)
++						&& !listed(cache.nameservers, addr)) {
++					append(cache.nameservers, addr)!;
++				};
++			case void => void;
++			};
++		};
++		match (a.dns_suffix) {
++		case null => void;
++		case let w: *u16 =>
++			let tmp: [256]u8 = [0...];
++			const domain = strings::fromutf8_unsafe(sys::from_wide(w, tmp));
++			if (domain != "" && !named(cache.search, domain)) {
++				append(cache.search, strings::dup(domain)!)!;
++			};
++		};
++	};
++	return &cache;
++};
++
++// The adapter list, retried as long as it outgrows the buffer.
++fn adapters() ([]u8 | void) = {
++	let n = 16384u32;
++	for (let i = 0; i < 4; i += 1) {
++		let buf: []u8 = match (alloc([0u8...], n)) {
++		case let b: []u8 =>
++			yield b;
++		case nomem =>
++			return;
++		};
++		const rc = GetAdaptersAddresses(sys::AF_UNSPEC, GAA_FLAGS, null,
++			buf: *[*]u8, &n);
++		if (rc == 0) {
++			return buf;
++		};
++		free(buf);
++		if (rc != ERROR_BUFFER_OVERFLOW) {
++			return;
++		};
++	};
++};
++
++fn toaddr(sa: nullable *sys::sockaddr) (ip::addr | void) = {
++	const sa = match (sa) {
++	case null =>
++		return;
++	case let sa: *sys::sockaddr =>
++		yield sa;
++	};
++	switch (sa.in.sin_family) {
++	case sys::AF_INET =>
++		return ip::from_native(sys::sockaddr { in = sa.in, ... }).0;
++	case sys::AF_INET6 =>
++		return ip::from_native(sys::sockaddr { in6 = sa.in6, ... }).0;
++	case =>
++		return;
++	};
++};
++
++fn listed(addrs: []ip::addr, addr: ip::addr) bool = {
++	for (let a .. addrs) {
++		if (ip::equal(a, addr)) {
++			return true;
++		};
++	};
++	return false;
++};
++
++fn named(names: []str, name: str) bool = {
++	for (let n .. names) {
++		if (n == name) {
++			return true;
++		};
++	};
++	return false;
++};
++
++fn placeholder(addr: ip::addr) bool = {
++	match (addr) {
++	case ip::addr4 =>
++		return false;
++	case let a: ip::addr6 =>
++		const prefix: [8]u8 = [0xfe, 0xc0, 0, 0, 0, 0, 0xff, 0xff];
++		for (let i = 0z; i < len(prefix); i += 1) {
++			if (a[i] != prefix[i]) {
++				return false;
++			};
++		};
++		return true;
++	};
++};
+diff -ruN a/unix/resolvconf/load-windows.ha b/unix/resolvconf/load-windows.ha
+--- a/unix/resolvconf/load-windows.ha
++++ b/unix/resolvconf/load-windows.ha
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use fmt;
++use io;
++use net::ip;
++use os;
++use strings;
++
++let cache_valid = false;
++let cache: config = config {
++	options = DEFAULT_OPTIONS,
++	...
++};
++
++@fini fn fini() void = {
++	if (!cache_valid) {
++		return;
++	};
++
++	strings::freeall(cache.search);
++	free(cache.nameservers);
++	free(cache.sortlist);
++};
++
++// Reads /etc/resolv.conf (or the platform-specific equivalent path) and returns
++// the configuration therein. If the file does not exist, or is poorly
++// formatted, returns the default resolver configuration.
++export fn load() *config = {
++	if (cache_valid) {
++		return &cache;
++	};
++
++	const file = match (os::open("/etc/resolv.conf")) {
++	case let file: io::file =>
++		yield file;
++	case =>
++		cache_valid = true;
++		return &cache;
++	};
++	defer io::close(file)!;
++
++	match (parse(&cache, file)) {
++	case let err: error =>
++		_ = fmt::errorfln("Error parsing /etc/resolv.conf: {}",
++			strerror(err));
++		return &cache;
++	case nomem =>
++		_ = fmt::errorfln("Error parsing /etc/resolv.conf: out of memory");
++		return &cache;
++	case void =>
++		cache_valid = true;
++		return &cache;
++	};
++};
++
++// Parses a resolv.conf-formatted file and populates the given config object.
++fn parse(conf: *config, in: io::handle) (void | nomem | error) = {
++	const rd = read(in);
++	defer finish(&rd);
++	for (const param => next(&rd)?) {
++		switch (param.name) {
++		case "nameserver" =>
++			append(conf.nameservers, param.value as ip::addr)!;
++		case "search" =>
++			strings::freeall(conf.search);
++			conf.search = strings::dupall(param.value as []str)!;
++		case "sortlist" =>
++			free(conf.sortlist);
++			conf.sortlist = alloc((param.value as []ip::subnet)...)!;
++		case "options" =>
++			conf.options = *(param.value as *options);
++		case => void;
++		};
++	};
++};
+diff -ruN a/unix/resolvconf/load.ha b/unix/resolvconf/load.ha
+--- a/unix/resolvconf/load.ha
++++ /dev/null
+@@ -1,76 +0,0 @@
+-// SPDX-License-Identifier: MPL-2.0
+-// (c) Hare authors <https://harelang.org>
+-
+-use fmt;
+-use io;
+-use net::ip;
+-use os;
+-use strings;
+-
+-let cache_valid = false;
+-let cache: config = config {
+-	options = DEFAULT_OPTIONS,
+-	...
+-};
+-
+-@fini fn fini() void = {
+-	if (!cache_valid) {
+-		return;
+-	};
+-
+-	strings::freeall(cache.search);
+-	free(cache.nameservers);
+-	free(cache.sortlist);
+-};
+-
+-// Reads /etc/resolv.conf (or the platform-specific equivalent path) and returns
+-// the configuration therein. If the file does not exist, or is poorly
+-// formatted, returns the default resolver configuration.
+-export fn load() *config = {
+-	if (cache_valid) {
+-		return &cache;
+-	};
+-
+-	const file = match (os::open("/etc/resolv.conf")) {
+-	case let file: io::file =>
+-		yield file;
+-	case =>
+-		cache_valid = true;
+-		return &cache;
+-	};
+-	defer io::close(file)!;
+-
+-	match (parse(&cache, file)) {
+-	case let err: error =>
+-		_ = fmt::errorfln("Error parsing /etc/resolv.conf: {}",
+-			strerror(err));
+-		return &cache;
+-	case nomem =>
+-		_ = fmt::errorfln("Error parsing /etc/resolv.conf: out of memory");
+-		return &cache;
+-	case void =>
+-		cache_valid = true;
+-		return &cache;
+-	};
+-};
+-
+-// Parses a resolv.conf-formatted file and populates the given config object.
+-fn parse(conf: *config, in: io::handle) (void | nomem | error) = {
+-	const rd = read(in);
+-	defer finish(&rd);
+-	for (const param => next(&rd)?) {
+-		switch (param.name) {
+-		case "nameserver" =>
+-			append(conf.nameservers, param.value as ip::addr)!;
+-		case "search" =>
+-			strings::freeall(conf.search);
+-			conf.search = strings::dupall(param.value as []str)!;
+-		case "sortlist" =>
+-			free(conf.sortlist);
+-			conf.sortlist = alloc((param.value as []ip::subnet)...)!;
+-		case "options" =>
+-			conf.options = *(param.value as *options);
+-		case => void;
+-		};
+-	};
+-};
 diff -ruN a/unix/tty/+windows/isatty.ha b/unix/tty/+windows/isatty.ha
 --- a/unix/tty/+windows/isatty.ha
 +++ b/unix/tty/+windows/isatty.ha
@@ -4591,3 +6097,452 @@ diff -ruN a/unix/tty/pty_test+test.ha b/unix/tty/pty_test+test.ha
 -	const s = bufio::scan_line(&scan) as const str;
 -	assert(s == "hello, world");
 -};
+diff -ruN a/windows/README b/windows/README
+--- a/windows/README
++++ b/windows/README
+@@ -0,0 +1 @@
++windows: Windows-specific platform functionality support
+diff -ruN a/windows/winsock/+windows/winsock.ha b/windows/winsock/+windows/winsock.ha
+--- a/windows/winsock/+windows/winsock.ha
++++ b/windows/winsock/+windows/winsock.ha
+@@ -0,0 +1,429 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// Winsock's functions in the shape of the POSIX socket calls that sys binds
++// on the other platforms. Each socket is a C runtime descriptor that owns
++// the socket's handle, created without WSA_FLAG_OVERLAPPED so that the C
++// runtime's ReadFile and WriteFile calls work on it; Microsoft documents that
++// such file I/O on a socket can fail when a non-IFS layered service provider
++// is installed. Winsock starts with the first socket, and from then on
++// sys::close releases sockets with closesocket.
++
++use sys;
++
++export type SOCKET = uintptr;
++
++def INVALID_SOCKET: SOCKET = ~0: SOCKET;
++def WSA_FLAG_NO_HANDLE_INHERIT: u32 = 0x80;
++def FIONBIO: u32 = 0x8004667e;
++def SIO_GET_EXTENSION_FUNCTION_POINTER: u32 = 0xc8000006;
++def HANDLE_FLAG_INHERIT: u32 = 1;
++
++type wsabuf = struct {
++	length: u32,
++	buf: nullable *opaque,
++};
++
++type wsamsg = struct {
++	name: nullable *opaque,
++	namelen: int,
++	buffers: nullable *[*]wsabuf,
++	nbuffers: u32,
++	control: wsabuf,
++	flags: u32,
++};
++
++export type wsapollfd = struct {
++	fd: SOCKET,
++	events: i16,
++	revents: i16,
++};
++
++type recvmsg_fn = fn(
++	s: SOCKET,
++	msg: *wsamsg,
++	n: *u32,
++	ov: nullable *opaque,
++	cr: nullable *opaque,
++) int;
++
++@symbol("WSAStartup") fn WSAStartup(version: u16, data: *opaque) int;
++@symbol("WSAGetLastError") fn WSAGetLastError() int;
++@symbol("WSASocketW") fn WSASocketW(af: int, t: int, proto: int,
++	info: nullable *opaque, g: u32, flags: u32) SOCKET;
++@symbol("closesocket") fn closesocket(s: SOCKET) int;
++@symbol("bind") fn c_bind(s: SOCKET, addr: *const sys::sockaddr, l: int) int;
++@symbol("listen") fn c_listen(s: SOCKET, backlog: int) int;
++@symbol("accept") fn c_accept(s: SOCKET, addr: nullable *sys::sockaddr,
++	l: nullable *int) SOCKET;
++@symbol("connect") fn c_connect(s: SOCKET, addr: *const sys::sockaddr,
++	l: int) int;
++@symbol("getsockname") fn c_getsockname(s: SOCKET, addr: nullable *sys::sockaddr,
++	l: nullable *int) int;
++@symbol("getpeername") fn c_getpeername(s: SOCKET, addr: *sys::sockaddr,
++	l: *int) int;
++@symbol("setsockopt") fn c_setsockopt(s: SOCKET, level: int, name: int,
++	val: *opaque, l: int) int;
++@symbol("getsockopt") fn c_getsockopt(s: SOCKET, level: int, name: int,
++	val: *opaque, l: *int) int;
++@symbol("sendto") fn c_sendto(s: SOCKET, buf: *opaque, n: int, flags: int,
++	to: nullable *sys::sockaddr, l: int) int;
++@symbol("recvfrom") fn c_recvfrom(s: SOCKET, buf: *opaque, n: int, flags: int,
++	from: nullable *sys::sockaddr, l: nullable *int) int;
++@symbol("shutdown") fn c_shutdown(s: SOCKET, how: int) int;
++@symbol("ioctlsocket") fn ioctlsocket(s: SOCKET, cmd: u32, arg: *u32) int;
++@symbol("WSAIoctl") fn WSAIoctl(s: SOCKET, code: u32, in: *opaque, inlen: u32,
++	out: *opaque, outlen: u32, n: *u32, ov: nullable *opaque,
++	cr: nullable *opaque) int;
++@symbol("WSASendMsg") fn WSASendMsg(s: SOCKET, msg: *wsamsg, flags: u32,
++	n: *u32, ov: nullable *opaque, cr: nullable *opaque) int;
++@symbol("WSAPoll") fn WSAPoll(fds: *[*]wsapollfd, n: u32, timeout: int) int;
++@symbol("SetHandleInformation") fn SetHandleInformation(h: uintptr,
++	mask: u32, flags: u32) int;
++
++let started = false;
++
++fn start() (void | sys::errno) = {
++	if (started) return;
++	let data: [512]u8 = [0...];
++	const rc = WSAStartup(0x0202, &data);
++	if (rc != 0) return errno(rc);
++	sys::close_socket = &close_socket;
++	started = true;
++};
++
++// The POSIX errno for a Winsock error code.
++fn errno(code: int) sys::errno = {
++	switch (code) {
++	case 10004 => return sys::EINTR;
++	case 10009 => return sys::EBADF;
++	case 10013 => return sys::EACCES;
++	case 10014 => return sys::EFAULT;
++	case 10022 => return sys::EINVAL;
++	case 10024 => return sys::EMFILE;
++	case 10035 => return sys::EAGAIN;
++	case 10036 => return sys::EINPROGRESS;
++	case 10037 => return sys::EALREADY;
++	case 10038 => return sys::ENOTSOCK;
++	case 10039 => return sys::EDESTADDRREQ;
++	case 10040 => return sys::EMSGSIZE;
++	case 10041 => return sys::EPROTOTYPE;
++	case 10042 => return sys::ENOPROTOOPT;
++	case 10043, 10044 => return sys::EPROTONOSUPPORT;
++	case 10045 => return sys::EOPNOTSUPP;
++	case 10046, 10047 => return sys::EAFNOSUPPORT;
++	case 10048 => return sys::EADDRINUSE;
++	case 10049 => return sys::EADDRNOTAVAIL;
++	case 10050 => return sys::ENETDOWN;
++	case 10051 => return sys::ENETUNREACH;
++	case 10052 => return sys::ENETRESET;
++	case 10053 => return sys::ECONNABORTED;
++	case 10054 => return sys::ECONNRESET;
++	case 10055 => return sys::ENOBUFS;
++	case 10056 => return sys::EISCONN;
++	case 10057 => return sys::ENOTCONN;
++	case 10058 => return sys::EPIPE;
++	case 10060 => return sys::ETIMEDOUT;
++	case 10061 => return sys::ECONNREFUSED;
++	case 10062 => return sys::ELOOP;
++	case 10063 => return sys::ENAMETOOLONG;
++	case 10064, 10065 => return sys::EHOSTUNREACH;
++	case => return sys::EIO;
++	};
++};
++
++fn lasterr() sys::errno = errno(WSAGetLastError());
++
++fn check(rc: int) (void | sys::errno) = if (rc != 0) lasterr();
++
++// The socket a descriptor holds.
++export fn socket_of(fd: int) (SOCKET | sys::errno) = {
++	match (sys::osfhandle(fd)?) {
++	case null =>
++		return sys::EBADF;
++	case let h: *opaque =>
++		return h: uintptr: SOCKET;
++	};
++};
++
++fn setflags(s: SOCKET, flags: int) (void | sys::errno) = {
++	let nb = if (flags & sys::O_NONBLOCK != 0) 1u32 else 0u32;
++	check(ioctlsocket(s, FIONBIO, &nb))?;
++	const inherit = if (flags & sys::O_CLOEXEC != 0) 0u32
++		else HANDLE_FLAG_INHERIT;
++	if (SetHandleInformation(s, HANDLE_FLAG_INHERIT, inherit) == 0) {
++		return sys::EBADF;
++	};
++};
++
++// A descriptor for a new socket, its handle not inherited if flags holds
++// O_CLOEXEC, and non-blocking if it holds O_NONBLOCK.
++fn wrap(s: SOCKET, flags: int) (int | sys::errno) = {
++	match (setflags(s, flags)) {
++	case void => void;
++	case let e: sys::errno =>
++		closesocket(s);
++		return e;
++	};
++	match (sys::open_osfhandle(s: *opaque, sys::O_BINARY)) {
++	case let fd: int =>
++		return fd;
++	case let e: sys::errno =>
++		closesocket(s);
++		return e;
++	};
++};
++
++fn close_socket(fd: int) (bool | sys::errno) = {
++	const s = match (socket_of(fd)) {
++	case let s: SOCKET =>
++		yield s;
++	case sys::errno =>
++		return false;
++	};
++	let t = 0i, l = size(int): int;
++	if (c_getsockopt(s, sys::SOL_SOCKET, sys::SO_TYPE, &t, &l) != 0) {
++		return false;
++	};
++	const rc = closesocket(s);
++	sys::release(fd);
++	check(rc)?;
++	return true;
++};
++
++export fn socket_flags(
++	domain: int,
++	t: int,
++	protocol: int,
++	flags: int,
++) (int | sys::errno) = {
++	start()?;
++	const s = WSASocketW(domain, t, protocol, null, 0,
++		WSA_FLAG_NO_HANDLE_INHERIT);
++	if (s == INVALID_SOCKET) return lasterr();
++	return wrap(s, flags);
++};
++
++export fn accept4(
++	fd: int,
++	addr: nullable *sys::sockaddr,
++	addrlen: nullable *u32,
++	flags: int,
++) (int | sys::errno) = {
++	let l = match (addrlen) {
++	case null => yield 0i;
++	case let p: *u32 => yield *p: int;
++	};
++	const s = c_accept(socket_of(fd)?, addr,
++		if (addrlen == null) null else &l);
++	if (s == INVALID_SOCKET) return lasterr();
++	match (addrlen) {
++	case null => void;
++	case let p: *u32 => *p = l: u32;
++	};
++	return wrap(s, flags);
++};
++
++export fn bind(
++	fd: int,
++	addr: *const sys::sockaddr,
++	addrlen: u32,
++) (void | sys::errno) = check(c_bind(socket_of(fd)?, addr, addrlen: int));
++
++// A non-blocking connect in progress reports EINPROGRESS, as on POSIX.
++export fn connect(
++	fd: int,
++	addr: *const sys::sockaddr,
++	addrlen: u32,
++) (void | sys::errno) = {
++	if (c_connect(socket_of(fd)?, addr, addrlen: int) == 0) return;
++	const e = lasterr();
++	return if (e == sys::EAGAIN) sys::EINPROGRESS else e;
++};
++
++export fn listen(fd: int, backlog: u32) (void | sys::errno) =
++	check(c_listen(socket_of(fd)?, backlog: int));
++
++export fn getsockname(
++	fd: int,
++	addr: nullable *sys::sockaddr,
++	addrlen: nullable *u32,
++) (void | sys::errno) = {
++	let l = match (addrlen) {
++	case null => yield 0i;
++	case let p: *u32 => yield *p: int;
++	};
++	check(c_getsockname(socket_of(fd)?, addr,
++		if (addrlen == null) null else &l))?;
++	match (addrlen) {
++	case null => void;
++	case let p: *u32 => *p = l: u32;
++	};
++};
++
++export fn getpeername(
++	fd: int,
++	addr: *sys::sockaddr,
++	addrlen: *u32,
++) (void | sys::errno) = {
++	let l = *addrlen: int;
++	check(c_getpeername(socket_of(fd)?, addr, &l))?;
++	*addrlen = l: u32;
++};
++
++// Winsock's SO_REUSEADDR lets a socket bind an address another socket is
++// bound to; rebinding an address in TIME_WAIT, what the POSIX option allows,
++// needs no option on Windows, so it is accepted without effect. Winsock has
++// no SO_REUSEPORT.
++export fn setsockopt(
++	fd: int,
++	level: int,
++	optname: int,
++	optval: *opaque,
++	optlen: u32,
++) (void | sys::errno) = {
++	const s = socket_of(fd)?;
++	if (level == sys::SOL_SOCKET && optname == sys::SO_REUSEADDR) return;
++	if (level == sys::SOL_SOCKET && optname == sys::SO_REUSEPORT) {
++		return sys::ENOPROTOOPT;
++	};
++	return check(c_setsockopt(s, level, optname, optval, optlen: int));
++};
++
++export fn getsockopt(
++	fd: int,
++	level: int,
++	optname: int,
++	optval: *opaque,
++	optlen: *u32,
++) (void | sys::errno) = {
++	let l = *optlen: int;
++	check(c_getsockopt(socket_of(fd)?, level, optname, optval, &l))?;
++	*optlen = l: u32;
++};
++
++export fn sendto(
++	fd: int,
++	buf: *opaque,
++	length: size,
++	flags: int,
++	dest_addr: nullable *sys::sockaddr,
++	addrlen: u32,
++) (size | sys::errno) = {
++	const n = c_sendto(socket_of(fd)?, buf, length: int, flags,
++		dest_addr, addrlen: int);
++	if (n < 0) return lasterr();
++	return n: size;
++};
++
++export fn recvfrom(
++	fd: int,
++	buf: *opaque,
++	length: size,
++	flags: int,
++	from: nullable *sys::sockaddr,
++	fromlen: nullable *u32,
++) (size | sys::errno) = {
++	let l = match (fromlen) {
++	case null => yield 0i;
++	case let p: *u32 => yield *p: int;
++	};
++	const n = c_recvfrom(socket_of(fd)?, buf, length: int, flags, from,
++		if (fromlen == null) null else &l);
++	if (n < 0) return lasterr();
++	match (fromlen) {
++	case null => void;
++	case let p: *u32 => *p = l: u32;
++	};
++	return n: size;
++};
++
++// The WSABUF array for a message's vectors, which the caller frees.
++fn tobufs(msg: *const sys::msghdr) ([]wsabuf | sys::errno) = {
++	let iov: []sys::iovec = [];
++	match (msg.msg_iov) {
++	case null => void;
++	case let v: *[*]sys::iovec =>
++		iov = v[..msg.msg_iovlen];
++	};
++	let bufs: []wsabuf = [];
++	for (let v .. iov) {
++		match (append(bufs, wsabuf {
++			length = v.iov_len: u32,
++			buf = v.iov_base,
++		})) {
++		case void => void;
++		case nomem =>
++			free(bufs);
++			return sys::ENOMEM;
++		};
++	};
++	return bufs;
++};
++
++fn tomsg(msg: *const sys::msghdr, bufs: []wsabuf) wsamsg = wsamsg {
++	name = msg.msg_name,
++	namelen = msg.msg_namelen: int,
++	buffers = if (len(bufs) == 0) null else bufs: *[*]wsabuf,
++	nbuffers = len(bufs): u32,
++	control = wsabuf {
++		length = msg.msg_controllen: u32,
++		buf = msg.msg_control,
++	},
++	flags = msg.msg_flags: u32,
++};
++
++export fn sendmsg(
++	fd: int,
++	msg: *const sys::msghdr,
++	flags: int,
++) (int | sys::errno) = {
++	const s = socket_of(fd)?;
++	const bufs = tobufs(msg)?;
++	defer free(bufs);
++	let m = tomsg(msg, bufs);
++	let n = 0u32;
++	check(WSASendMsg(s, &m, flags: u32, &n, null, null))?;
++	return n: int;
++};
++
++// WSARecvMsg is an extension function, which Winsock hands out per socket.
++export fn recvmsg(
++	fd: int,
++	msg: *const sys::msghdr,
++	flags: int,
++) (int | sys::errno) = {
++	const s = socket_of(fd)?;
++	let guid: [16]u8 = [0xc8, 0xd7, 0x89, 0xf6, 0x1f, 0x6f, 0x6b, 0x43,
++		0x8a, 0x53, 0xe5, 0x4f, 0xe3, 0x51, 0xc3, 0x22];
++	let f: nullable *recvmsg_fn = null;
++	let n = 0u32;
++	check(WSAIoctl(s, SIO_GET_EXTENSION_FUNCTION_POINTER, &guid,
++		size([16]u8): u32, &f, size(*recvmsg_fn): u32, &n,
++		null, null))?;
++	const f = match (f) {
++	case null => return sys::EOPNOTSUPP;
++	case let f: *recvmsg_fn => yield f;
++	};
++	const bufs = tobufs(msg)?;
++	defer free(bufs);
++	let m = tomsg(msg, bufs);
++	m.flags = flags: u32;
++	check(f(s, &m, &n, null, null))?;
++	const out = msg: *sys::msghdr;
++	out.msg_namelen = m.namelen: u32;
++	out.msg_controllen = m.control.length;
++	out.msg_flags = m.flags: int;
++	return n: int;
++};
++
++export fn shutdown(fd: int, how: int) (void | sys::errno) =
++	check(c_shutdown(socket_of(fd)?, how));
++
++// WSAPoll, which takes sockets only.
++export fn poll(fds: []wsapollfd, timeout: int) (int | sys::errno) = {
++	start()?;
++	const n = WSAPoll(fds: *[*]wsapollfd, len(fds): u32, timeout);
++	if (n < 0) return lasterr();
++	return n;
++};
+diff -ruN a/windows/winsock/README b/windows/winsock/README
+--- a/windows/winsock/README
++++ b/windows/winsock/README
+@@ -0,0 +1 @@
++winsock: Winsock bindings, its sockets as C runtime descriptors
+diff -ruN a/windows/winsock/hare.ini b/windows/winsock/hare.ini
+--- a/windows/winsock/hare.ini
++++ b/windows/winsock/hare.ini
+@@ -0,0 +1,2 @@
++[+windows]
++libs = -lws2_32

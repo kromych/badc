@@ -61,7 +61,17 @@ It then applies `patches/`:
   convention and run ni.s's SysV bodies; `time::chrono` reads
   `leap-seconds.list` from the directory `TZDIR` names, else, like
   `time::date`, from `C:/ProgramData/zoneinfo`, as Windows ships no IANA
-  time zone database.
+  time zone database; the sockets are Winsock's, each held by a C runtime
+  descriptor, created without `WSA_FLAG_OVERLAPPED` so that the C runtime's
+  `ReadFile` and `WriteFile` work on it, through `windows::winsock`, which
+  links `ws2_32` only into
+  the programs that use it and has `sys::close` release sockets with
+  `closesocket`; `unix::poll` calls `WSAPoll`, which takes sockets only;
+  `net::unix::socketpair` connects two TCP sockets over the loopback
+  interface, as CPython does on Windows; `unix::resolvconf` takes the DNS
+  servers and suffixes of the adapters that are up from
+  `GetAdaptersAddresses`, in its order, less the `fec0:0:0:ffff::/64`
+  servers Windows reports for an adapter with no IPv6 DNS server.
 
 `patch -E` applies them, so a file a patch deletes is removed.
 
@@ -124,8 +134,11 @@ the patched tree against them.
      `@test` functions: on Linux, on macOS arm64 and on Windows each module's
      tests run under the runtime's test runner, 91 modules on Linux, 89 on
      macOS, where `linux::timerfd` does not exist and `os` has no tests, and
-     81 on Windows, less the modules below; on macOS each module's test
+     84 on Windows, less the modules below; on macOS each module's test
      binary is also built for both Linux targets;
+   * builds and runs a program over the socket modules, whose `@test`
+     functions open no socket: TCP over loopback with `poll` and a
+     half-close, a UDP datagram, and a `socketpair`;
    * builds the standard library and `cmd/hare` with
      `-Wno-match-not-exhaustive`: 37 of their matches leave a type to the
      case-not-matched abort, which `harec` does not diagnose;
@@ -145,9 +158,9 @@ Windows the smoke runs `frontend.py` only, as QBE has no Windows target:
 harec's 39 tests through a C shim whose `rt::compile` writes the source to a
 file and compiles it with `badc --hare -c` through `_spawnv`, and the
 standard library's test modules, less `unix::passwd`, `unix::signal` and
-`wordexp`, which are POSIX interfaces, and `net`, `net::dial`, `net::dns`
-and `net::unix`, which wait for a Winsock port (TODO(#3019)); the smoke
-names each skipped module with its reason. `os::exec`'s tests run an `env`
+`wordexp`, which are POSIX interfaces, and `net::unix`, whose tests pass
+descriptors with `SCM_RIGHTS`, which Windows' `AF_UNIX` does not carry; the
+smoke names each skipped module with its reason. `os::exec`'s tests run an `env`
 the smoke builds with badc, as Git for Windows' adds `TERM` and `HOME` to
 an environment without them, and `time::chrono`'s read
 [`tzdata/leap-seconds.list`](tzdata/leap-seconds.list) through `TZDIR`:

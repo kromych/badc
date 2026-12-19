@@ -64,6 +64,7 @@ FLOORS: dict[str, dict[str, int]] = {
         "harec tests passed on darwin-aarch64": 39,
         "stdlib modules whose tests pass": 89,
         "stdlib tests passed": 620,
+        "net loopback programs passed": 1,
         "stdlib modules whose tests build for linux-x64": 90,
         "stdlib modules whose tests build for linux-aarch64": 90,
     },
@@ -73,16 +74,19 @@ FLOORS: dict[str, dict[str, int]] = {
         "harec tests passed on linux-x86_64": 39,
         "stdlib modules whose tests pass": 90,
         "stdlib tests passed": 631,
+        "net loopback programs passed": 1,
     },
     "windows-x86_64": {
         "harec tests passed on windows-x86_64": 39,
-        "stdlib modules whose tests pass": 81,
-        "stdlib tests passed": 615,
+        "stdlib modules whose tests pass": 84,
+        "stdlib tests passed": 621,
+        "net loopback programs passed": 1,
     },
     "windows-aarch64": {
         "harec tests passed on windows-aarch64": 39,
-        "stdlib modules whose tests pass": 81,
-        "stdlib tests passed": 606,
+        "stdlib modules whose tests pass": 84,
+        "stdlib tests passed": 612,
+        "net loopback programs passed": 1,
     },
 }
 
@@ -92,11 +96,7 @@ SKIPPED: dict[str, dict[str, str]] = {
         "unix::passwd": "the POSIX user and group database",
         "unix::signal": "POSIX signals",
         "wordexp": "POSIX shell word expansion, which runs /bin/sh",
-        # TODO(#3019): the network modules on Winsock.
-        "net": "sockets are not ported to Winsock",
-        "net::dial": "sockets are not ported to Winsock",
-        "net::dns": "sockets are not ported to Winsock",
-        "net::unix": "sockets are not ported to Winsock",
+        "net::unix": "its tests pass descriptors with SCM_RIGHTS, which Windows' AF_UNIX does not carry",
     },
 }
 
@@ -729,6 +729,93 @@ def stdlib_test_modules(tags: set[str], arch: str) -> list[str]:
     )
 
 
+# The socket modules' @test functions open no socket: this program checks TCP
+# over loopback with poll and a half-close, a UDP datagram, and a socketpair.
+NET_LOOPBACK_HA = """use bytes;
+use io;
+use net;
+use net::ip;
+use net::tcp;
+use net::udp;
+use net::unix;
+use strings;
+use unix::poll;
+
+fn readn(sock: net::socket, buf: []u8) void = {
+	let n = 0z;
+	for (n < len(buf)) {
+		match (io::read(sock, buf[n..])!) {
+		case let k: size =>
+			n += k;
+		case io::EOF =>
+			abort("unexpected end of stream");
+		};
+	};
+};
+
+export fn main() void = {
+	// TCP over loopback: an assigned port, an echo each way, poll, and
+	// a half-close the peer reads as the end of the stream.
+	let port = 0u16;
+	const l = tcp::listen(ip::LOCAL_V4, 0, &port)!;
+	assert(port != 0);
+	const c = tcp::connect(ip::LOCAL_V4, port)!;
+	const s = tcp::accept(l)!;
+	io::writeall(c, strings::toutf8("ping"))!;
+	let fds = [poll::pollfd { fd = s, events = poll::event::POLLIN, ... }];
+	assert(poll::poll(fds, 5 * 1000000000)! == 1);
+	assert(fds[0].revents & poll::event::POLLIN != 0);
+	let buf: [4]u8 = [0...];
+	readn(s, buf);
+	assert(bytes::equal(buf[..], strings::toutf8("ping")));
+	io::writeall(s, strings::toutf8("pong"))!;
+	readn(c, buf);
+	assert(bytes::equal(buf[..], strings::toutf8("pong")));
+	net::shutdown(c, net::shut::WR)!;
+	assert(io::read(s, buf)! is io::EOF);
+	net::close(s)!;
+	net::close(c)!;
+	net::close(l)!;
+
+	// A UDP datagram, with the sender's address.
+	let uport = 0u16;
+	const u = udp::listen(ip::LOCAL_V4, 0, &uport)!;
+	const k = udp::connect(ip::LOCAL_V4, uport)!;
+	assert(udp::send(k, strings::toutf8("dg"))! == 2);
+	let src: ip::addr = ip::ANY_V4, sport = 0u16;
+	assert(udp::recvfrom(u, buf, &src, &sport)! == 2);
+	assert(bytes::equal(buf[..2], strings::toutf8("dg")) && ip::equal(src, ip::LOCAL_V4));
+	net::close(k)!;
+	net::close(u)!;
+
+	// A connected pair of stream sockets.
+	const (a, b) = unix::socketpair()!;
+	io::writeall(a, strings::toutf8("pair"))!;
+	readn(b, buf);
+	assert(bytes::equal(buf[..], strings::toutf8("pair")));
+	net::close(a)!;
+	net::close(b)!;
+};
+"""
+
+
+def net_loopback(badc: Path, work: Path, counts: dict[str, int]) -> None:
+    """Builds NET_LOOPBACK_HA against the standard library and runs it."""
+    src = work / "net_loopback.ha"
+    src.write_text(NET_LOOPBACK_HA)
+    exe = work / ("net-loopback.exe" if platform.system() == "Windows" else "net-loopback")
+    build = [str(badc), "--hare", "build", *STDLIB_FLAGS, "-L", str(HARE_SRC), "-o", str(exe), str(src)]
+    out = _try_badc(build, dict(os.environ), work)
+    if out is None:
+        try:
+            out = _try_badc([str(exe)], dict(os.environ), work, timeout=120)
+        except subprocess.TimeoutExpired:
+            out = "timed out after 120 s"
+    if out is not None:
+        _report("net loopback", out)
+    counts["net loopback programs passed"] = int(out is None)
+
+
 # POSIX env without a utility operand, for os::exec's tests on Windows, which
 # has none: Git for Windows' env.exe adds TERM and HOME to an environment that
 # lacks them.
@@ -855,12 +942,14 @@ def run(badc: Path, work: Path) -> int:
     if platform.system() == "Windows":
         harec_tests_native(badc, work, counts)
         stdlib_tests(badc, work, counts)
+        net_loopback(badc, work, counts)
         return verdict(counts)
     harec_tests_linux(badc, work, counts)
     if platform.system() == "Darwin" and host_hare_arch() == "aarch64":
         harec_tests_native(badc, work, counts)
     cmd_hare_builds(badc, work)
     stdlib_tests(badc, work, counts)
+    net_loopback(badc, work, counts)
     return verdict(counts)
 
 

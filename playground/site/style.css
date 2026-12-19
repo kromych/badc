@@ -152,7 +152,7 @@ html[data-theme="dracula"] {
   --ok-soft: rgba(80, 250, 123, 0.1);
   --warn: #ffb86c;
   --warn-soft: rgba(255, 184, 108, 0.14);
-  --err: #ff837d;
+  --err: #ff8781;
   --err-soft: rgba(255, 85, 85, 0.09);
   --on-err: #21222c;
   --asm-section: #ffb86c;
@@ -409,7 +409,7 @@ html[data-theme="monokai"] {
   --ok-soft: rgba(166, 226, 46, 0.14);
   --warn: #ff9c2f;
   --warn-soft: rgba(253, 151, 31, 0.09);
-  --err: #ff849f;
+  --err: #ff859f;
   --err-soft: rgba(249, 38, 114, 0.09);
   --on-err: #141411;
   --asm-section: #ffad5f;

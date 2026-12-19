@@ -3,7 +3,8 @@
 // offers exactly those schemes, and the WCAG 2.x ratios hold. Text on the
 // surfaces, the read-only editor and every tint it is drawn on (`TINTED`),
 // and `--on-accent` and `--on-err` on their fills, is at least 4.5:1, and
-// 7:1 except muted and faint text in a high-contrast scheme; icons and the
+// 7:1 except muted and faint text in a high-contrast scheme; under the
+// selection over a tint, a step lower: 3:1, and 4.5:1 for 7:1. Icons and the
 // focus ring are at least 3:1, and in a high-contrast scheme borders and the
 // active-line marker too.
 //   node playground/check_themes.mjs
@@ -144,18 +145,23 @@ for (const [, sel, decls] of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{
 }
 
 // The weakest pair of the colors `fgs`, each on the surfaces, the
-// read-only editor for code, and the tints it is drawn on.
-function weakest(vars, fgs) {
+// read-only editor for code, and the tints it is drawn on; or, `selected`,
+// under the selection over each of those tints, painted as the editor
+// paints it: above the text, over text and ground.
+function weakest(vars, fgs, selected = false) {
   const color = (k) => resolve(vars.get(k) ?? root.get(k), vars) ?? fail(`${k} is not a color`) ?? [0, 0, 0, 1];
+  const sel = color("--selection");
   let best = { r: Infinity, fg: "", bg: "" };
   for (const f of fgs) {
-    const grounds = (CODE.includes(f) ? SURFACES.concat("--bg-readonly") : SURFACES).map((k) => [k, color(k)]);
+    const grounds = selected ? [] : (CODE.includes(f) ? SURFACES.concat("--bg-readonly") : SURFACES).map((k) => [k, color(k)]);
     for (const [tint, under, on] of TINTED) {
       if (!on.includes(f)) continue;
-      for (const k of under) grounds.push([`${tint} over ${k}`, over(color(tint), color(k))]);
+      for (const k of under) {
+        const g = over(color(tint), color(k));
+        grounds.push(selected ? [`--selection over ${tint} over ${k}`, g, sel] : [`${tint} over ${k}`, g]);
+      }
     }
-    // The editor paints the selection above the code text, over both.
-    if (CODE.includes(f)) for (const k of EDITOR) grounds.push([`--selection over ${k}`, color(k), color("--selection")]);
+    if (CODE.includes(f) && !selected) for (const k of EDITOR) grounds.push([`--selection over ${k}`, color(k), sel]);
     for (const [bgName, bg, veil] of grounds) {
       const fg = over(color(f), bg);
       const r = veil ? ratio(over(veil, fg), over(veil, bg)) : ratio(fg, bg);
@@ -183,14 +189,18 @@ for (const [id, vars] of schemes) {
   const hc = id.startsWith(HC_PREFIX);
   const surfaces = SURFACES.map((k) => [k, color(k)]);
   const input = color("--bg-input");
-  // [name, weakest pair, floor in a high-contrast scheme]
+  // [name, colors, floor in a high-contrast scheme]
+  const kinds = [
+    ["text", ["--text"], 7],
+    ["muted text", ["--text-muted"], 4.5],
+    ["faint text", ["--text-faint"], 4.5],
+    ["syntax", SYNTAX.filter((k) => !DIM.includes(k)), 7],
+    ["comments and hex", DIM, 7],
+    ["status", STATUS.map(([k]) => k), 7],
+  ];
+  const selected = kinds.map(([what, fgs, hcMin]) => [what, weakest(vars, fgs, true), hc && hcMin === 7 ? 4.5 : 3]);
   const text = [
-    ["text", weakest(vars, ["--text"]), 7],
-    ["muted text", weakest(vars, ["--text-muted"]), 4.5],
-    ["faint text", weakest(vars, ["--text-faint"]), 4.5],
-    ["syntax", weakest(vars, SYNTAX.filter((k) => !DIM.includes(k))), 7],
-    ["comments and hex", weakest(vars, DIM), 7],
-    ["status", weakest(vars, STATUS.map(([k]) => k)), 7],
+    ...kinds.map(([what, fgs, hcMin]) => [what, weakest(vars, fgs), hcMin]),
     ["on-accent", minOver(vars, ["--on-accent"], [["--accent", color("--accent")]]), 7],
     ["on-err", minOver(vars, ["--on-err"], [["--err", color("--err")]]), 7],
   ];
@@ -201,21 +211,24 @@ for (const [id, vars] of schemes) {
     ["border", minOver(vars, ["--border"], surfaces), hc],
     ["active-line marker", minOver(vars, ["--band-active-border"], [["--bg-input", input]]), hc],
   ];
-  rows.push({ id, text, graphics });
+  rows.push({ id, text, graphics, selected });
   const need = (what, got, min) => {
     if (got.r < min) fail(`${id}: ${what} ${got.fg} on ${got.bg} is ${got.r.toFixed(2)}:1, under ${min}:1`);
   };
   for (const [what, got, hcMin] of text) need(what, got, hc ? hcMin : 4.5);
   for (const [what, got, checked] of graphics) if (checked) need(what, got, 3);
+  for (const [what, got, min] of selected) need(`${what} under the selection`, got, min);
 }
 
 const fmt = (x) => x.r.toFixed(2);
-const cols = rows[0].text.concat(rows[0].graphics).map(([what]) => what);
-console.log(`| scheme | ${cols.join(" | ")} |`);
-console.log(`|---|${cols.map(() => "---|").join("")}`);
-for (const r of rows) {
-  const cells = r.text.concat(r.graphics).map(([, got]) => (got.fg.startsWith("--syn-") || got.fg.startsWith("--asm-") ? `${fmt(got)} ${got.fg}` : fmt(got)));
-  console.log(`| ${r.id} | ${cells.join(" | ")} |`);
+for (const pick of [(r) => r.text.concat(r.graphics), (r) => r.selected]) {
+  const cols = pick(rows[0]).map(([what]) => what);
+  console.log(`| scheme | ${cols.join(" | ")} |`);
+  console.log(`|---|${cols.map(() => "---|").join("")}`);
+  for (const r of rows) {
+    const cells = pick(r).map(([, got]) => (got.fg.startsWith("--syn-") || got.fg.startsWith("--asm-") ? `${fmt(got)} ${got.fg}` : fmt(got)));
+    console.log(`| ${r.id} | ${cells.join(" | ")} |`);
+  }
 }
 if (failures.length) {
   console.error(failures.join("\n"));

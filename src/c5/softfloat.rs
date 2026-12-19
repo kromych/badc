@@ -393,6 +393,12 @@ impl F128 {
         }
     }
 
+    /// The value of format `from` converted to `to`: rounded, and a NaN
+    /// quieted when the formats differ, as a conversion instruction does.
+    pub fn convert(self, from: Format, to: Format) -> Self {
+        if from == to { self } else { self.quieted() }.to_format(to)
+    }
+
     /// The value of the storage image `img` of `fmt`. An x87 encoding with a
     /// clear integer bit and a non-zero exponent reads as the indefinite NaN.
     pub fn from_image(img: u128, fmt: Format) -> Self {

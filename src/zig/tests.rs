@@ -7931,6 +7931,53 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime conversion to another float type quiets a NaN, as the
+/// conversion Zig evaluates it with does; `@floatCast` to the same type keeps
+/// it. A typed float coerces only to a type that gives back its bits, so a NaN
+/// that loses its payload or its signaling bit is rejected.
+#[test]
+fn a_comptime_float_conversion_quiets_a_nan() {
+    run_zig_both(
+        r#"
+fn n16(v: anytype) u16 {
+    return @bitCast(@as(f16, @floatCast(v)));
+}
+pub fn main() u8 {
+    const s32: f32 = @bitCast(@as(u32, 0x7f800001));
+    const s64: f64 = @bitCast(@as(u64, 0x7ff0000000000001));
+    const s128: f128 = @bitCast(@as(u128, 0x7fff0000000000000000000000000001));
+    const q16: f16 = @bitCast(@as(u16, 0x7e01));
+    const same: f32 = @floatCast(s32);
+    const wide: f64 = @floatCast(s32);
+    const coerced: f32 = q16;
+    if (comptime n16(s32) != 0x7e00 or n16(s64) != 0x7e00 or n16(s128) != 0x7e00) return 1;
+    if (@as(u32, @bitCast(same)) != 0x7f800001) return 2;
+    if (@as(u64, @bitCast(wide)) != 0x7ff8000020000000) return 3;
+    if (@as(u32, @bitCast(coerced)) != 0x7fc02000) return 4;
+    return 42;
+}
+"#,
+        42,
+    );
+    const SRC: &str = r#"
+fn signaling() f32 {
+    const s: f16 = @bitCast(@as(u16, 0x7c01));
+    return s;
+}
+fn payload() f32 {
+    const d: f64 = @bitCast(@as(u64, 0x7ff8000000000001));
+    return d;
+}
+pub fn main() void {
+    _ = .{ signaling(), payload() };
+}
+"#;
+    let errs = compile_errors(SRC);
+    let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let expected = ["type `f32` cannot represent float value `nan`"; 2];
+    assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
+}
+
 #[test]
 fn std_math_float_constants_cover_f16() {
     run_zig_both(

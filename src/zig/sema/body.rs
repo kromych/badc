@@ -12706,11 +12706,19 @@ impl<'a> FnAnalyzer<'a> {
                     .int_from_float(self.file, value.span, fv, num_dst, true);
                 return None;
             }
+            // A widening is exact but for a signaling NaN, which Zig's round trip rejects.
+            _ if self.sema.types.float_bits(value.ty) < self.sema.types.float_bits(target)
+                && self.sema.types.float_bits(value.ty).is_some() =>
+            {
+                let cv = TypedComptime::new(value.ty, self.const_value(value)?);
+                _ = (self.sema).coerce_comptime(self.file, value.span, cv, target);
+                return None;
+            }
             HirExprKind::Int(_) | HirExprKind::Float(_) => return None,
             _ if matches!(self.sema.types.get(value.ty), TypeKind::Enum(_))
                 && matches!(self.sema.types.get(target), TypeKind::Union(_)) =>
             {
-                self.known_enum(value).is_none().then_some(())?;
+                self.const_value(value).is_none().then_some(())?;
                 let cv = self.try_eval_comptime(src, None)?;
                 let known = !matches!(cv.val, ComptimeVal::RuntimeValue);
                 return known
@@ -12814,11 +12822,12 @@ impl<'a> FnAnalyzer<'a> {
     /// An enum literal under `tt`: a field of an enum, a void field of a
     /// union, a declaration of a container (a decl literal), or one of
     /// these wrapped in an optional or error union. Any other `tt` keeps it.
-    /// The comptime-known value of the enum `e`: a constant, or a `const`
-    /// local initialized with one.
-    fn known_enum(&self, e: &HirExpr) -> Option<ComptimeVal> {
+    /// The comptime-known value of `e`: a constant, or a `const` local
+    /// initialized with one.
+    fn const_value(&self, e: &HirExpr) -> Option<ComptimeVal> {
         match &e.kind {
             HirExprKind::Int(v) => Some(ComptimeVal::Int(*v)),
+            HirExprKind::Float(v) => Some(ComptimeVal::Float(*v)),
             HirExprKind::Comptime(v) => Some(v.clone()),
             HirExprKind::Local(id) if !self.locals[id.0 as usize].is_var => {
                 match self.lookup_local(&self.locals[id.0 as usize].name)? {
@@ -12839,7 +12848,7 @@ impl<'a> FnAnalyzer<'a> {
     /// The enum value `expr` as the union `dst_ty`, by [`Sema::enum_to_union`].
     fn coerce_enum_to_union(&mut self, expr: HirExpr, dst_ty: TypeId) -> HirExpr {
         let span = expr.span;
-        let val = self.known_enum(&expr);
+        let val = self.const_value(&expr);
         let kind = match (self.sema).enum_to_union(self.file, span, (expr.ty, val.as_ref()), dst_ty)
         {
             EnumToUnion::Field(field_idx) => HirExprKind::UnionInit {

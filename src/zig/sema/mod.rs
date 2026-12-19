@@ -19,7 +19,7 @@ mod type_info;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -3979,9 +3979,16 @@ impl Sema {
                 let typed = self.types.float_bits(src.ty).is_some();
                 let converted = match (&src.val, int) {
                     (ComptimeVal::Float(fv), _) => {
-                        let r = fv.to_format(fmt);
-                        let lost = typed && r != *fv && !fv.is_nan();
-                        Some((r, lost.then(|| format!("float value `{fv}`"))))
+                        let from = comptime_val::float_format(&self.types, src.ty);
+                        let r = fv.convert(from, fmt);
+                        // Zig compares the value converted back by its bits: a signaling NaN is lost.
+                        let lost = typed && r.convert(fmt, from) != *fv;
+                        let text = if fv.is_nan() {
+                            "nan".into()
+                        } else {
+                            fv.to_string()
+                        };
+                        Some((r, lost.then(|| format!("float value `{text}`"))))
                     }
                     (_, Some(v)) => {
                         let r = F128::from_big(&v, fmt);

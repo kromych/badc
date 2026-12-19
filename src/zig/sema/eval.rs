@@ -3279,7 +3279,7 @@ impl Sema {
     pub(crate) fn float_value(&self, v: &TypedComptime, ty: TypeId) -> Option<F128> {
         let fmt = float_format(&self.types, ty);
         match &v.val {
-            ComptimeVal::Float(f) => Some(f.to_format(fmt)),
+            ComptimeVal::Float(f) => Some(f.convert(float_format(&self.types, v.ty), fmt)),
             val => Some(F128::from_big(&int_value(&self.types, val, v.ty)?, fmt)),
         }
     }

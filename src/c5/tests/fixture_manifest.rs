@@ -2439,6 +2439,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("macro_paste_rescan.c", 0),
     row("math_compare_macros.c", 0),
     row("math_constant_types.c", 0),
+    row("math_h_declares_eval_types_and_xsi_constants.c", 0),
     no_status("math_errhandling_is_floating_exceptions.c", BADC_DEFINED),
     row("mcpy_temp_aliases_src.c", 0),
     row("member_array_designator.c", 0),

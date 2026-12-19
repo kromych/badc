@@ -164,7 +164,7 @@ fn two_sources_compile_separately_then_link() {
 #[test]
 fn a_comdat_group_in_two_objects_links_once() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping a_comdat_group_in_two_objects_links_once: no cc");
+        common::skip("no cc");
         return;
     };
     let dir = tempdir("elf-comdat-groups");
@@ -864,7 +864,7 @@ fn windows_sdk_includes() -> Vec<PathBuf> {
 fn two_units_including_the_sdk_windows_h_link_and_run() {
     let sdks = windows_sdk_includes();
     if sdks.is_empty() {
-        eprintln!("skip: no Windows SDK");
+        common::skip("no Windows SDK");
     }
     let dir = tempdir("sdk-windows-h");
     write_source(
@@ -3677,8 +3677,8 @@ fn a_weak_import_from_a_dylib_reads_zero_when_the_dylib_lacks_it() {
             .current_dir(d)
             .output()
             .is_ok_and(|o| o.status.success());
-        if !ok {
-            return; // no platform toolchain on this host
+        if !common::requires("cc", ok) {
+            return;
         }
     }
     run(
@@ -6700,8 +6700,8 @@ fn macos_universal_archive_and_fat_member_link() {
             .current_dir(&dir)
             .output()
             .is_ok_and(|o| o.status.success());
-        if !ok {
-            return; // no multi-arch platform toolchain on this host
+        if !common::requires("cc -arch", ok) {
+            return;
         }
     }
     // A fat archive: one thin archive per arch, joined by lipo.
@@ -6778,7 +6778,7 @@ fn windows_aarch64_native_link_two_sources_with_libc() {
     if cfg!(target_os = "linux")
         && !matches!(std::env::var("BADC_RUN_WINE"), Ok(v) if !v.is_empty() && v != "0")
     {
-        eprintln!("skipping: BADC_RUN_WINE not set");
+        common::skip("BADC_RUN_WINE not set");
         return;
     }
     let dir = tempdir("windows-arm64-native-link");
@@ -6856,7 +6856,7 @@ fn windows_x64_native_link_two_sources_with_libc() {
     if cfg!(target_os = "linux")
         && !matches!(std::env::var("BADC_RUN_WINE"), Ok(v) if !v.is_empty() && v != "0")
     {
-        eprintln!("skipping: BADC_RUN_WINE not set");
+        common::skip("BADC_RUN_WINE not set");
         return;
     }
     let dir = tempdir("windows-x64-native-link");
@@ -15175,7 +15175,7 @@ fn data_pcrel_target_below_its_anchor_symbol() {
 fn dlopened_module_binds_host_data_and_bss_globals() {
     let cc = host_cc();
     let Some(cc) = cc else {
-        eprintln!("skipping dlopened_module_binds_host_data_and_bss_globals: no system C driver");
+        common::skip("no system C driver");
         return;
     };
     let dir = tempdir("dlopen-host-globals");
@@ -15255,9 +15255,7 @@ fn dlopened_module_binds_host_data_and_bss_globals() {
 fn align16_arguments_cross_the_system_compiler_boundary() {
     let cc = host_cc();
     let Some(cc) = cc else {
-        eprintln!(
-            "skipping align16_arguments_cross_the_system_compiler_boundary: no system C driver"
-        );
+        common::skip("no system C driver");
         return;
     };
     let dir = tempdir("align16-interop");
@@ -15372,7 +15370,7 @@ fn align16_arguments_cross_the_system_compiler_boundary() {
 #[test]
 fn a_library_function_address_is_one_pointer_under_the_system_linker() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping a_library_function_address_is_one_pointer: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("lib-fn-address");
@@ -15424,9 +15422,7 @@ fn a_library_function_address_is_one_pointer_under_the_system_linker() {
 #[test]
 fn empty_records_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping empty_records_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("empty-record-interop");
@@ -15537,16 +15533,11 @@ fn empty_records_cross_the_system_compiler_boundary() {
 #[test]
 fn unnamed_bit_fields_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping unnamed_bit_fields_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     if cc_is_clang(&cc) {
-        eprintln!(
-            "skipping unnamed_bit_fields_cross_the_system_compiler_boundary: the system compiler \
-             is clang"
-        );
+        common::skip("the system compiler is clang");
         return;
     }
     let common = "#include <stdarg.h>\n\
@@ -15595,16 +15586,11 @@ fn unnamed_bit_fields_cross_the_system_compiler_boundary() {
 #[test]
 fn union_bit_field_modes_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping union_bit_field_modes_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     if cc_is_clang(&cc) {
-        eprintln!(
-            "skipping union_bit_field_modes_cross_the_system_compiler_boundary: the system \
-             compiler is clang"
-        );
+        common::skip("the system compiler is clang");
         return;
     }
     let common = "#include <stdarg.h>\n\
@@ -15668,9 +15654,7 @@ fn union_bit_field_modes_cross_the_system_compiler_boundary() {
 #[test]
 fn argument_classes_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping argument_classes_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("arg-class-interop");
@@ -15843,9 +15827,7 @@ fn drive_across_the_system_compiler(cc: &std::ffi::OsStr, test: &str, common: &s
 #[test]
 fn variadic_aggregates_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping variadic_aggregates_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -15905,10 +15887,7 @@ fn variadic_aggregates_cross_the_system_compiler_boundary() {
 #[test]
 fn variadic_packed_aggregates_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping variadic_packed_aggregates_cross_the_system_compiler_boundary: \
-             no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -15948,9 +15927,7 @@ fn variadic_packed_aggregates_cross_the_system_compiler_boundary() {
 #[test]
 fn variadic_fp_aggregates_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping variadic_fp_aggregates_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -16047,9 +16024,7 @@ const PACKED_MEMBERS_COMMON: &str = "typedef long long ll;\n\
 #[test]
 fn packed_members_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping packed_members_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     drive_across_the_system_compiler(
@@ -16065,7 +16040,7 @@ fn packed_members_cross_the_system_compiler_boundary() {
 fn packed_members_cross_the_windows_compiler_boundary() {
     // MSVC has no GNU attributes, so only a clang build is a peer here.
     let Some(cc @ WindowsCc::Clang(_)) = windows_cc() else {
-        eprintln!("skipping packed_members_cross_the_windows_compiler_boundary: no clang");
+        common::skip("no clang");
         return;
     };
     drive_across_the_windows_compiler(
@@ -16106,9 +16081,7 @@ const BITFIELD_ATTRS_COMMON: &str = "typedef long long ll;\n\
 #[test]
 fn bitfield_attributes_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping bitfield_attributes_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     drive_across_the_system_compiler(
@@ -16128,10 +16101,7 @@ fn bitfield_attributes_cross_the_system_compiler_boundary() {
 #[test]
 fn zero_width_bitfields_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping zero_width_bitfields_cross_the_system_compiler_boundary: no system C \
-             compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stddef.h>\n\
@@ -16235,10 +16205,7 @@ const PACKED_SPANS_COMMON: &str = "typedef long long ll;\n\
 #[test]
 fn packed_spanning_bitfields_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping packed_spanning_bitfields_cross_the_system_compiler_boundary: no system C \
-             compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     drive_across_the_system_compiler(
@@ -16254,9 +16221,7 @@ fn packed_spanning_bitfields_cross_the_system_compiler_boundary() {
 fn packed_spanning_bitfields_cross_the_windows_compiler_boundary() {
     // MSVC has no GNU attributes.
     let Some(cc @ WindowsCc::Clang(_)) = windows_cc() else {
-        eprintln!(
-            "skipping packed_spanning_bitfields_cross_the_windows_compiler_boundary: no clang"
-        );
+        common::skip("no clang");
         return;
     };
     drive_across_the_windows_compiler(
@@ -16272,7 +16237,7 @@ fn packed_spanning_bitfields_cross_the_windows_compiler_boundary() {
 fn bitfield_attributes_cross_the_windows_compiler_boundary() {
     // MSVC has no GNU attributes.
     let Some(cc @ WindowsCc::Clang(_)) = windows_cc() else {
-        eprintln!("skipping bitfield_attributes_cross_the_windows_compiler_boundary: no clang");
+        common::skip("no clang");
         return;
     };
     drive_across_the_windows_compiler(
@@ -16309,9 +16274,7 @@ const TYPEDEF_BITFIELDS_BODY: &str = "struct ta { char c; a8 b : 30; char d; };\
 #[test]
 fn typedef_aligned_bitfields_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping typedef_aligned_bitfields_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = format!(
@@ -16331,7 +16294,7 @@ fn typedef_aligned_bitfields_cross_the_system_compiler_boundary() {
 #[test]
 fn typedef_aligned_bitfields_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!("skipping typedef_aligned_bitfields_cross_the_windows_compiler_boundary: no cc");
+        common::skip("no cc");
         return;
     };
     let common = format!(
@@ -16379,7 +16342,7 @@ const PACK_PADDED_COMMON: &str = "#include <stddef.h>\n\
 #[test]
 fn pack_padded_typedef_bitfields_cross_the_msvc_boundary() {
     let Some(cc) = msvc_cl() else {
-        eprintln!("skipping pack_padded_typedef_bitfields_cross_the_msvc_boundary: no cl.exe");
+        common::skip("no cl.exe");
         return;
     };
     drive_across_the_windows_compiler(
@@ -16648,9 +16611,7 @@ fn drive_across_the_windows_compiler(cc: &WindowsCc, test: &str, common: &str, f
 #[test]
 fn variadic_aggregates_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping variadic_aggregates_cross_the_windows_compiler_boundary: no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -16700,9 +16661,7 @@ fn variadic_aggregates_cross_the_windows_compiler_boundary() {
 #[test]
 fn bitfield_structs_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping bitfield_structs_cross_the_windows_compiler_boundary: no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let common = "typedef long long ll;\n\
@@ -16819,9 +16778,7 @@ const BY_REFERENCE_COMMON: &str = "#include <stdarg.h>\n\
 #[test]
 fn by_reference_arguments_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping by_reference_arguments_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     drive_across_the_system_compiler(
@@ -16836,9 +16793,7 @@ fn by_reference_arguments_cross_the_system_compiler_boundary() {
 #[test]
 fn by_reference_arguments_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping by_reference_arguments_cross_the_windows_compiler_boundary: no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     drive_across_the_windows_compiler(
@@ -16856,9 +16811,7 @@ fn by_reference_arguments_cross_the_windows_compiler_boundary() {
 #[test]
 fn small_fp_aggregates_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping small_fp_aggregates_cross_the_windows_compiler_boundary: no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let common = "typedef long long ll;\n\
@@ -16901,9 +16854,7 @@ fn small_fp_aggregates_cross_the_windows_compiler_boundary() {
 #[test]
 fn aligned_members_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping aligned_members_cross_the_windows_compiler_boundary: no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let common = "typedef long long ll;\n\
@@ -16948,7 +16899,7 @@ fn aligned_members_cross_the_windows_compiler_boundary() {
 #[test]
 fn enum_bitfields_cross_the_windows_gnu_compiler_boundary() {
     let Some(WindowsCc::Clang(clang)) = windows_cc() else {
-        eprintln!("skipping enum_bitfields_cross_the_windows_gnu_compiler_boundary: no clang");
+        common::skip("no clang");
         return;
     };
     let common = "typedef long long ll;\n\
@@ -16984,10 +16935,7 @@ fn enum_bitfields_cross_the_windows_gnu_compiler_boundary() {
 #[test]
 fn variadic_hidden_result_pointer_calls_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping variadic_hidden_result_pointer_calls_cross_the_system_compiler_boundary: \
-             no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -17027,10 +16975,7 @@ fn variadic_hidden_result_pointer_calls_cross_the_system_compiler_boundary() {
 #[test]
 fn variadic_hidden_result_pointer_calls_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping variadic_hidden_result_pointer_calls_cross_the_windows_compiler_boundary: \
-             no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -17084,10 +17029,7 @@ fn variadic_hidden_result_pointer_calls_cross_the_windows_compiler_boundary() {
 #[test]
 fn variadic_fp_arguments_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping variadic_fp_arguments_cross_the_windows_compiler_boundary: \
-             no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -17181,7 +17123,7 @@ fn an_import_slot_reference_pulls_the_archive_member_defining_its_name() {
 #[test]
 fn gnu_ld_links_a_badc_pic_object_into_a_shared_library() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping gnu_ld_links_a_badc_pic_object_into_a_shared_library: no host cc");
+        common::skip("no host cc");
         return;
     };
     let dir = tempdir("aarch64-pic-gnu-ld");
@@ -17224,7 +17166,7 @@ fn gnu_ld_links_a_badc_pic_object_into_a_shared_library() {
 #[test]
 fn gnu_ld_links_a_badc_pie_object_with_executable_tls_models() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping gnu_ld_links_a_badc_pie_object_with_executable_tls_models: no host cc");
+        common::skip("no host cc");
         return;
     };
     let dir = tempdir("pie-gnu-ld");
@@ -17651,10 +17593,10 @@ fn coff_objects_from_the_windows_compilers_link_with_a_badc_main() {
             Vec::new()
         };
         if emulated {
-            eprintln!(
+            common::skip(&format!(
                 "coff interop: {} emulates thread-locals; no thread-local check",
                 gcc.display()
-            );
+            ));
         }
         for opt in ["-O0", "-O2"] {
             let compile = |src: &PathBuf, obj: &PathBuf| {
@@ -17856,7 +17798,7 @@ fn coff_directives_and_import_libraries_reach_their_targets() {
         objects.push(("gcc".to_string(), obj, false));
     }
     let Some(mut implib) = implib else {
-        eprintln!("skipping coff_directives_and_import_libraries_reach_their_targets: no lib.exe");
+        common::skip("no lib.exe");
         return;
     };
     run(
@@ -18096,10 +18038,7 @@ fn a_foreign_object_is_refused_by_what_it_is() {
 #[test]
 fn variadic_imports_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping variadic_imports_cross_the_windows_compiler_boundary: \
-             no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let dir = tempdir("win-va-import-interop");
@@ -18170,9 +18109,7 @@ fn variadic_imports_cross_the_windows_compiler_boundary() {
 #[test]
 fn hidden_result_pointer_calls_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping hidden_result_pointer_calls_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "typedef long long ll;\n\
@@ -18212,9 +18149,7 @@ fn hidden_result_pointer_calls_cross_the_system_compiler_boundary() {
 #[test]
 fn thread_locals_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping thread_locals_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <pthread.h>\n\
@@ -18248,9 +18183,7 @@ fn thread_locals_cross_the_system_compiler_boundary() {
 #[test]
 fn a_system_compiled_object_reads_library_data_directly() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping a_system_compiled_object_reads_library_data_directly: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("sys-copy");
@@ -18434,7 +18367,7 @@ fn a_data_initializer_holds_a_library_objects_address() {
 #[test]
 fn a_data_initializer_holds_a_library_functions_address() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping a_data_initializer_holds_a_library_functions_address: no cc");
+        common::skip("no cc");
         return;
     };
     let dir = tempdir("data-init-fn");
@@ -18825,7 +18758,7 @@ fn an_exported_object_is_interposed_by_the_executables_definition() {
 #[test]
 fn a_librarys_reference_binds_to_the_executables_definition() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping a_librarys_reference_binds_to_the_executables_definition: no cc");
+        common::skip("no cc");
         return;
     };
     let dir = tempdir("ref-dynamic");
@@ -19358,7 +19291,7 @@ fn elf32_dynamic_relocs(path: &Path) -> Vec<(u32, String)> {
 #[test]
 fn an_i386_shared_library_and_its_executables_bind_as_gnu_ld_binds_them() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("i386-shared");
@@ -19403,7 +19336,7 @@ fn an_i386_shared_library_and_its_executables_bind_as_gnu_ld_binds_them() {
             .is_ok_and(|s| s.success())
     };
     if !compile(&lib, "-fPIC", "lib.o") {
-        eprintln!("skipping: the system C compiler does not compile for i386");
+        common::skip("the system C compiler does not compile for i386");
         return;
     }
     assert!(compile(&main, "-fPIE", "pie.o") && compile(&main, "-fno-pie", "pdep.o"));
@@ -19421,7 +19354,7 @@ fn an_i386_shared_library_and_its_executables_bind_as_gnu_ld_binds_them() {
         .into_iter()
         .find(|p| Path::new(p).exists());
     if loader.is_none() {
-        eprintln!("no i386 loader: the executables are linked, not run");
+        common::skip("no i386 loader: the executables are linked, not run");
     }
     let relocs = |set: &[(u32, &str)]| -> Vec<(u32, String)> {
         set.iter().map(|&(t, n)| (t, n.to_string())).collect()
@@ -19526,7 +19459,7 @@ fn an_i386_shared_library_and_its_executables_bind_as_gnu_ld_binds_them() {
 #[test]
 fn a_pc_relative_word_naming_a_library_function_equals_the_librarys_address() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("pc-word");
@@ -19583,7 +19516,9 @@ fn a_pc_relative_word_naming_a_library_function_equals_the_librarys_address() {
                 .is_ok_and(|s| s.success())
         };
         if !compile(&lib, "-fPIC", "lib.o") {
-            eprintln!("skipping {emulation}: the system C compiler does not build for it");
+            common::skip(&format!(
+                "{emulation}: the system C compiler does not build for it"
+            ));
             continue;
         }
         assert!(compile(&user, "-fPIC", "use.o"));
@@ -19627,7 +19562,9 @@ fn a_pc_relative_word_naming_a_library_function_equals_the_librarys_address() {
                 "link the executable",
             );
             let Some(loader) = loader else {
-                eprintln!("no {emulation} loader: the executables are linked, not run");
+                common::skip(&format!(
+                    "no {emulation} loader: the executables are linked, not run"
+                ));
                 continue;
             };
             let out = run(
@@ -19655,7 +19592,7 @@ fn a_pc_relative_word_naming_a_library_function_equals_the_librarys_address() {
 #[test]
 fn a_shared_objects_init_function_runs_before_its_init_array() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("dt-init");
@@ -19748,7 +19685,7 @@ fn a_shared_objects_init_function_runs_before_its_init_array() {
         "link the executable",
     );
     if !Path::new(loader).exists() {
-        eprintln!("no {loader}: the executable is linked, not run");
+        common::skip(&format!("no {loader}: the executable is linked, not run"));
         return;
     }
     let out = run(
@@ -19912,7 +19849,7 @@ fn a_missing_library_input_or_script_is_reported_in_gnu_lds_words() {
 #[test]
 fn a_weak_function_an_executable_calls_binds_to_the_library_found_at_run_time() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("weak-call");
@@ -20011,7 +19948,7 @@ fn a_weak_function_an_executable_calls_binds_to_the_library_found_at_run_time() 
         );
     }
     if !Path::new(loader).exists() {
-        eprintln!("no {loader}: the executables are linked, not run");
+        common::skip(&format!("no {loader}: the executables are linked, not run"));
         return;
     }
     for (exe, libs, want) in [
@@ -20283,7 +20220,7 @@ fn the_ld_persona_names_gnu_lds_default_interpreter_in_a_dynamic_executable() {
 #[test]
 fn an_i386_pies_pc_relative_word_reaches_the_weak_function_found_at_run_time() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("i386-weak-pc");
@@ -20319,7 +20256,7 @@ fn an_i386_pies_pc_relative_word_reaches_the_weak_function_found_at_run_time() {
             .status()
             .is_ok_and(|s| s.success());
         if !built {
-            eprintln!("skipping: the system C compiler does not build for i386");
+            common::skip("the system C compiler does not build for i386");
             return;
         }
     }
@@ -20357,7 +20294,7 @@ fn an_i386_pies_pc_relative_word_reaches_the_weak_function_found_at_run_time() {
         .into_iter()
         .find(|p| Path::new(p).exists())
     else {
-        eprintln!("no i386 loader: the executable is linked, not run");
+        common::skip("no i386 loader: the executable is linked, not run");
         return;
     };
     let out = run(
@@ -20379,9 +20316,7 @@ fn an_i386_pies_pc_relative_word_reaches_the_weak_function_found_at_run_time() {
 #[test]
 fn a_system_compiled_object_reaches_its_thread_locals() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping a_system_compiled_object_reaches_its_thread_locals: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("sys-tls");
@@ -20458,9 +20393,7 @@ fn a_system_compiled_object_reaches_its_thread_locals() {
 #[test]
 fn a_system_compiled_object_reaches_thread_locals_in_every_model() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping a_system_compiled_object_reaches_thread_locals_in_every_model: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("sys-tls-models");
@@ -20540,10 +20473,10 @@ fn a_system_compiled_object_reaches_thread_locals_in_every_model() {
             .output()
             .expect("run the system compiler");
         if !built.status.success() {
-            eprintln!(
-                "skipping {model:?}: {}",
+            common::skip(&format!(
+                "{model:?}: {}",
                 String::from_utf8_lossy(&built.stderr)
-            );
+            ));
             continue;
         }
         for form in [&[][..], &["-no-pie"][..]] {
@@ -20583,9 +20516,7 @@ fn a_system_compiled_object_reaches_thread_locals_in_every_model() {
 #[test]
 fn a_shared_library_thread_local_is_read_through_the_got() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping a_shared_library_thread_local_is_read_through_the_got: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("lib-tls");
@@ -20667,10 +20598,10 @@ fn a_shared_library_thread_local_is_read_through_the_got() {
             .output()
             .expect("run the system compiler");
         if !built.status.success() {
-            eprintln!(
-                "skipping {model:?}: {}",
+            common::skip(&format!(
+                "{model:?}: {}",
                 String::from_utf8_lossy(&built.stderr)
-            );
+            ));
             continue;
         }
         for form in [&[][..], &["-no-pie"][..]] {
@@ -20709,7 +20640,7 @@ fn a_shared_library_thread_local_is_read_through_the_got() {
 #[test]
 fn fno_plt_objects_reach_functions_through_the_got() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping fno_plt_objects_reach_functions_through_the_got: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("fno-plt");
@@ -20783,9 +20714,7 @@ fn fno_plt_objects_reach_functions_through_the_got() {
 #[test]
 fn medium_and_large_pic_objects_address_from_the_got_base() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping medium_and_large_pic_objects_address_from_the_got_base: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("pic-code-models");
@@ -21146,12 +21075,12 @@ fn all_zero_thread_locals_take_the_zero_fill() {
 #[cfg(target_os = "macos")]
 fn system_unwinder_fixture(test: &str) -> Option<(TempDir, std::ffi::OsString, String)> {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping {test}: no system C compiler");
+        common::skip(&format!("{test}: no system C compiler"));
         return None;
     };
     let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
     let Some(sdk) = sdk.ok().filter(|o| o.status.success()) else {
-        eprintln!("skipping {test}: no SDK");
+        common::skip(&format!("{test}: no SDK"));
         return None;
     };
     let sdk = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
@@ -21272,7 +21201,7 @@ fn libunwind_restores_the_callee_saved_registers_of_badc_frames() {
     let test = "libunwind_restores_the_callee_saved_registers_of_badc_frames";
     let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
     let Some(sdk) = sdk.ok().filter(|o| o.status.success()) else {
-        eprintln!("skipping {test}: no SDK");
+        common::skip(&format!("{test}: no SDK"));
         return;
     };
     let sdk = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
@@ -21379,7 +21308,7 @@ fn an_objc_class_named_in_a_tbd_resolves_a_c_reference() {
     let test = "an_objc_class_named_in_a_tbd_resolves_a_c_reference";
     let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
     let Some(sdk) = sdk.ok().filter(|o| o.status.success()) else {
-        eprintln!("skipping {test}: no SDK");
+        common::skip(&format!("{test}: no SDK"));
         return;
     };
     let sdk = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
@@ -21424,7 +21353,7 @@ fn a_cxx_exception_lands_in_a_badc_linked_image() {
         .output()
         .is_ok_and(|o| o.status.success())
     {
-        eprintln!("skipping {test}: no system C++ compiler");
+        common::skip(&format!("{test}: no system C++ compiler"));
         return;
     }
     let Some((dir, _, sdk)) = system_unwinder_fixture(test) else {
@@ -21512,12 +21441,12 @@ fn a_static_pointer_to_an_import_is_the_address_code_takes() {
 fn a_static_pointer_to_an_import_holds_the_symbol() {
     let test = "a_static_pointer_to_an_import_holds_the_symbol";
     let Some(cc) = host_cc() else {
-        eprintln!("skipping {test}: no system C compiler");
+        common::skip(&format!("{test}: no system C compiler"));
         return;
     };
     let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
     let Some(sdk) = sdk.ok().filter(|o| o.status.success()) else {
-        eprintln!("skipping {test}: no SDK");
+        common::skip(&format!("{test}: no SDK"));
         return;
     };
     let sdk = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
@@ -21601,13 +21530,13 @@ fn gdb_finds_the_c_library_and_the_thread_locals() {
         .arg(&exe)
         .output()
     else {
-        eprintln!("skipping gdb_finds_the_c_library_and_the_thread_locals: no gdb");
+        common::skip("no gdb");
         return;
     };
     let text = String::from_utf8_lossy(&out.stdout);
     let err = String::from_utf8_lossy(&out.stderr);
     if err.contains("ptrace:") {
-        eprintln!("skipping gdb_finds_the_c_library_and_the_thread_locals: {err}");
+        common::skip(&err);
         return;
     }
     assert!(
@@ -21627,7 +21556,7 @@ fn gdb_finds_the_c_library_and_the_thread_locals() {
 #[test]
 fn dwarf5_sections_survive_the_link() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping dwarf5_sections_survive_the_link: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("dwarf5-sections");
@@ -21661,7 +21590,7 @@ fn dwarf5_sections_survive_the_link() {
             .output()
             .expect("run the system compiler");
         if !built.status.success() {
-            eprintln!("skipping dwarf5_sections_survive_the_link: no -gdwarf-5");
+            common::skip("no -gdwarf-5");
             return;
         }
         objs.push(obj);
@@ -21816,10 +21745,7 @@ fn dwarf5_line_file_names(image: &[u8]) -> Vec<String> {
 #[test]
 fn the_system_linker_gives_a_badc_object_a_non_executable_stack() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping the_system_linker_gives_a_badc_object_a_non_executable_stack: \
-             no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("gnu-stack");
@@ -21964,9 +21890,7 @@ fn elf_section_spans(bytes: &[u8]) -> Vec<(String, u32, u64, usize, usize, u32)>
 #[test]
 fn long_double_calls_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping long_double_calls_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -22075,9 +21999,7 @@ fn long_double_calls_cross_the_system_compiler_boundary() {
 #[test]
 fn homogeneous_aggregates_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping homogeneous_aggregates_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "typedef float v4f __attribute__((vector_size(16)));\n\
@@ -22228,10 +22150,7 @@ const UNNAMED_BIT_FIELD_COMMON: &str = "typedef long long ll;\n\
 #[test]
 fn unnamed_bit_field_eightbytes_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping unnamed_bit_field_eightbytes_cross_the_system_compiler_boundary: \
-             no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     drive_across_the_system_compiler(
@@ -22246,10 +22165,7 @@ fn unnamed_bit_field_eightbytes_cross_the_system_compiler_boundary() {
 #[test]
 fn unnamed_bit_field_eightbytes_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping unnamed_bit_field_eightbytes_cross_the_windows_compiler_boundary: \
-             no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     drive_across_the_windows_compiler(
@@ -22275,9 +22191,7 @@ fn unnamed_bit_field_eightbytes_cross_the_windows_compiler_boundary() {
 fn single_fp_vectors_cross_the_system_compiler_boundary() {
     let ccs = host_cc_and_clang();
     if ccs.is_empty() {
-        eprintln!(
-            "skipping single_fp_vectors_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     }
     let common = "#include <stdarg.h>\n\
@@ -22385,10 +22299,7 @@ fn single_fp_vectors_cross_the_system_compiler_boundary() {
 fn narrow_integer_vectors_cross_the_system_compiler_boundary() {
     let ccs = host_cc_and_clang();
     if ccs.is_empty() {
-        eprintln!(
-            "skipping narrow_integer_vectors_cross_the_system_compiler_boundary: no system C \
-             compiler"
-        );
+        common::skip("no system C compiler");
         return;
     }
     let common = "typedef int v1i __attribute__((vector_size(4)));\n\
@@ -22452,9 +22363,7 @@ fn narrow_integer_vectors_cross_the_system_compiler_boundary() {
 #[test]
 fn eightbyte_classes_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping eightbyte_classes_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "typedef float v4f __attribute__((vector_size(16)));\n\
@@ -22548,9 +22457,7 @@ fn eightbyte_classes_cross_the_system_compiler_boundary() {
 #[test]
 fn stack_arguments_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping stack_arguments_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -22669,9 +22576,7 @@ fn stack_arguments_cross_the_system_compiler_boundary() {
 #[test]
 fn low_word_arguments_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping low_word_arguments_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -22739,9 +22644,7 @@ fn low_word_arguments_cross_the_system_compiler_boundary() {
 #[test]
 fn old_style_definitions_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping old_style_definitions_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "typedef double D;\n\
@@ -23163,8 +23066,8 @@ fn macos_dylib_resolves_an_undefined_reference() {
         .current_dir(&dir)
         .output()
         .is_ok_and(|o| o.status.success());
-    if !ok {
-        return; // no platform toolchain on this host
+    if !common::requires("cc", ok) {
+        return;
     }
     let exe = dir.join("prog");
     run(
@@ -23209,8 +23112,8 @@ fn macos_tbd_stub_resolves_via_the_real_dylib_install_name() {
         .current_dir(&impl_dir)
         .output()
         .is_ok_and(|o| o.status.success());
-    if !ok {
-        return; // no platform toolchain on this host
+    if !common::requires("cc", ok) {
+        return;
     }
     // The link directory holds only the stub; the dylib stays in
     // `impl/`, reachable through the stub's install-name.
@@ -23262,8 +23165,8 @@ fn macos_foreign_member_libc_references_resolve_implicitly() {
         .current_dir(&dir)
         .output()
         .is_ok_and(|o| o.status.success());
-    if !ok {
-        return; // no platform toolchain on this host
+    if !common::requires("cc", ok) {
+        return;
     }
     run(
         Command::new("ar")
@@ -23303,8 +23206,8 @@ fn macos_archive_index_finds_a_mach_o_member_in_either_spelling() {
         .current_dir(&dir)
         .output()
         .is_ok_and(|o| o.status.success());
-    if !ok {
-        return; // no platform toolchain on this host
+    if !common::requires("cc", ok) {
+        return;
     }
     run(
         Command::new("ar")
@@ -23937,7 +23840,7 @@ fn glibcs_checking_and_c23_entry_points_bind() {
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
     else {
-        eprintln!("skipping {test}: no getconf");
+        common::skip(&format!("{test}: no getconf"));
         return;
     };
     let minor: u32 = (version.trim().rsplit('.').next())
@@ -23975,7 +23878,7 @@ fn glibcs_checking_and_c23_entry_points_bind() {
         .current_dir(&dir)
         .status();
     if !compiled.is_ok_and(|s| s.success()) {
-        eprintln!("skipping {test}: no system C compiler");
+        common::skip(&format!("{test}: no system C compiler"));
         return;
     }
     let nm = Command::new("nm")
@@ -24033,7 +23936,7 @@ fn a_cxx_exception_crosses_a_badc_function() {
         probe(&["-print-file-name=libstdc++.so"]),
         probe(&["-print-file-name=libgcc_s.so.1"]),
     ) else {
-        eprintln!("skipping {test}: no system C++ compiler");
+        common::skip(&format!("{test}: no system C++ compiler"));
         return;
     };
     let dir = tempdir(test);
@@ -26589,7 +26492,7 @@ fn a_pe_link_searches_lib_for_a_named_library() {
 #[test]
 fn a_cpp_throw_crosses_badc_frames_without_a_frame_pointer() {
     let Some(WindowsCc::Msvc { cl, env }) = msvc_cl() else {
-        eprintln!("skipping a_cpp_throw_crosses_badc_frames_without_a_frame_pointer: no cl.exe");
+        common::skip("no cl.exe");
         return;
     };
     let dir = tempdir("cpp-throw-no-fp");
@@ -26654,7 +26557,7 @@ fn a_cpp_throw_crosses_badc_frames_without_a_frame_pointer() {
 #[test]
 fn a_cpp_throw_through_the_static_vc_runtime_is_caught() {
     let Some(WindowsCc::Msvc { cl, env }) = msvc_cl() else {
-        eprintln!("skipping a_cpp_throw_through_the_static_vc_runtime_is_caught: no cl.exe");
+        common::skip("no cl.exe");
         return;
     };
     let dir = tempdir("vcrt-throw");
@@ -26895,7 +26798,7 @@ fn a_gotpcrel_data_field_reads_the_symbols_slot() {
 #[test]
 fn a_pointer_to_got_field_reads_the_symbols_slot() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping: no host C compiler");
+        common::skip("no host C compiler");
         return;
     };
     let dir = tempdir("pointer-to-got");
@@ -26939,7 +26842,7 @@ fn a_pointer_to_got_field_reads_the_symbols_slot() {
 #[test]
 fn a_host_objects_thread_local_variables_link_per_thread() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping: no host C compiler");
+        common::skip("no host C compiler");
         return;
     };
     let dir = tempdir("mach-o-tlv");

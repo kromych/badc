@@ -327,7 +327,7 @@ fn x86_64_prologue_and_epilogue_keep_the_return_address_in_place() {
                 "compile shapes",
             );
             let Some(dis) = disassemble(&obj) else {
-                eprintln!("no disassembler for {target} on PATH -- skipping");
+                common::skip(&format!("no disassembler for {target} on PATH"));
                 return;
             };
             let what = format!("{target} {}", opt.join(" "));
@@ -418,7 +418,7 @@ fn aarch64_homes_the_parameters_inside_the_frame() {
                 "compile shapes",
             );
             let Some(dis) = disassemble_named(&obj, "stack10>:") else {
-                eprintln!("no disassembler for {target} on PATH -- skipping");
+                common::skip(&format!("no disassembler for {target} on PATH"));
                 return;
             };
             let what = format!("{target} {}", opt.join(" "));
@@ -605,7 +605,7 @@ fn each_parameter_home_is_written_once() {
                 "compile homes",
             );
             let Some(dis) = disassemble_named(&obj, "many>:") else {
-                eprintln!("no disassembler for {target} on PATH -- skipping");
+                common::skip(&format!("no disassembler for {target} on PATH"));
                 return;
             };
             let what = format!("{target} {}", opt.join(" "));
@@ -687,7 +687,7 @@ fn x86_64_debug_frame_follows_each_prologue_instruction() {
             "link shapes",
         );
         let Some(text) = debug_frame(&exe) else {
-            eprintln!("no DWARF dumper on PATH -- skipping");
+            common::skip("no DWARF dumper on PATH");
             return;
         };
         let what = opt.join(" ");
@@ -796,7 +796,7 @@ fn aarch64_frameless_leaf_keeps_the_entry_rule() {
     for (exe, signed) in images {
         let (Some(dis), Some(frames)) = (disassemble_named(&exe, "<leaf>:"), debug_frame(&exe))
         else {
-            eprintln!("no aarch64 disassembler or DWARF dumper on PATH -- skipping");
+            common::skip("no aarch64 disassembler or DWARF dumper on PATH");
             return;
         };
         let what = exe.display();

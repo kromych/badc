@@ -4246,7 +4246,9 @@ fn ffixed_keeps_the_register_out_of_the_emitted_code() {
         let plain = root.join(format!("{target}-plain.o"));
         compile(target, &[], &plain);
         let Some(control) = disassemble(&plain) else {
-            eprintln!("{target}: no disassembler decodes the object; register check not run");
+            common::skip(&format!(
+                "{target}: no disassembler decodes the object; register check not run"
+            ));
             continue;
         };
         let reserved = root.join(format!("{target}-fixed.o"));
@@ -4269,7 +4271,7 @@ fn ffixed_keeps_the_register_out_of_the_emitted_code() {
         }
     }
     if measured == 0 {
-        eprintln!("ffixed: no disassembler on PATH; the emitted-code check was skipped");
+        common::skip("ffixed: no disassembler on PATH");
     }
 }
 
@@ -4351,7 +4353,7 @@ fn ffixed_keeps_the_register_out_of_borrowing_sequences() {
     let plain = root.join("plain.o");
     compile(&[], &plain);
     let Some(control) = disassemble_marked(&plain, "<narrow_load>:") else {
-        eprintln!("ffixed borrow: no disassembler decodes the object; the check was skipped");
+        common::skip("ffixed borrow: no disassembler decodes the object");
         return;
     };
     let x9: &[&str] = &["x9", "w9"];
@@ -5263,7 +5265,9 @@ fn prototyped_int_return_is_widened_once() {
             String::from_utf8_lossy(&out.stderr)
         );
         let Some(text) = disassemble_marked(&obj, "<via_int_slot>:") else {
-            eprintln!("{target}: no disassembler decodes the object; check not run");
+            common::skip(&format!(
+                "{target}: no disassembler decodes the object; check not run"
+            ));
             continue;
         };
         // The libc callers take pointer parameters, so every widening in
@@ -5283,7 +5287,7 @@ fn prototyped_int_return_is_widened_once() {
         }
     }
     if measured == 0 {
-        eprintln!("int-return widening: no disassembler on PATH; the check was skipped");
+        common::skip("int-return widening: no disassembler on PATH");
     }
 }
 
@@ -5375,7 +5379,7 @@ fn asm_call_of_a_function_operand_is_direct() {
     let dir = TempDir::new("badc-asm-call-const");
     let obj = compile_fixture_object(&dir, "asm_call_function_operand.c");
     let Some(dis) = disassemble_relocs(&obj) else {
-        eprintln!("no disassembler on PATH; the emitted-code check was skipped");
+        common::skip("no disassembler on PATH");
         return;
     };
     let plt32_to = |lines: &[String], sym: &str| {
@@ -5516,7 +5520,7 @@ fn every_path_from_stac_reaches_clac_before_returning() {
     let dir = TempDir::new("badc-stac-phi");
     let obj = compile_fixture_object(&dir, "stac_region_phi_branch.c");
     let Some(dis) = disassemble_relocs(&obj) else {
-        eprintln!("no disassembler on PATH; the emitted-code check was skipped");
+        common::skip("no disassembler on PATH");
         return;
     };
     for func in ["put_user_word", "put_user_pair"] {
@@ -5559,7 +5563,7 @@ fn asm_table_call_accessors_with_a_stack_pointer_operand_inline() {
         assert!(!log.contains(name), "-Winline names {name}: {log}");
     }
     let Some(dis) = disassemble_relocs(&obj) else {
-        eprintln!("no disassembler on PATH; the emitted-code check was skipped");
+        common::skip("no disassembler on PATH");
         return;
     };
     for name in accessors {
@@ -5603,7 +5607,7 @@ fn a_call_through_a_constant_function_address_is_direct() {
     let dir = TempDir::new("badc-const-fnptr");
     let obj = compile_fixture_object(&dir, "const_fnptr_arg_direct_call.c");
     let Some(dis) = disassemble_relocs(&obj) else {
-        eprintln!("no disassembler on PATH; the emitted-code check was skipped");
+        common::skip("no disassembler on PATH");
         return;
     };
     assert!(
@@ -5680,7 +5684,7 @@ fn no_instruction_follows_a_trap_unreached() {
     let dir = TempDir::new("badc-trap-tail");
     let obj = compile_fixture_object(&dir, "trap_seals_unreachable_tail.c");
     let Some(dis) = disassemble_relocs(&obj) else {
-        eprintln!("no disassembler on PATH; the emitted-code check was skipped");
+        common::skip("no disassembler on PATH");
         return;
     };
     for func in ["redir", "run_request", "trap_then_return"] {

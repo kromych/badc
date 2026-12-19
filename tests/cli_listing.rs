@@ -735,7 +735,7 @@ fn corpora(tool: &str) -> Vec<(usize, Vec<String>)> {
 #[test]
 fn every_listed_instruction_is_the_one_the_object_holds() {
     let Some(tool) = llvm_objdump() else {
-        eprintln!("skipped: no LLVM objdump on PATH");
+        common::skip("no LLVM objdump on PATH");
         return;
     };
     for ((target, extra), (compared, issues)) in CORPORA.iter().zip(corpora(tool)) {

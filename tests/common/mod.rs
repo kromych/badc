@@ -44,3 +44,36 @@ impl AsRef<std::ffi::OsStr> for TempDir {
         self.0.as_os_str()
     }
 }
+
+/// Records that the running test leaves checks out, and `reason`, a missing
+/// external tool or an unmet condition: the test and the reason go to stderr
+/// and to the file `$BADC_SKIP_LOG` names, which scripts/cargo_test.py lists
+/// in its summary.
+#[track_caller]
+#[allow(dead_code)]
+pub fn skip(reason: &str) {
+    let at = std::panic::Location::caller();
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("main");
+    let line = format!("{test} ({}:{}): {reason}\n", at.file(), at.line());
+    eprint!("skipped: {line}");
+    if let Some(log) = std::env::var_os("BADC_SKIP_LOG") {
+        use std::io::Write;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log);
+        let _ = file.and_then(|mut f| f.write_all(line.as_bytes()));
+    }
+}
+
+/// `present`, the presence of the external tool `tool`; its absence is
+/// recorded by [`skip`].
+#[track_caller]
+#[allow(dead_code)]
+pub fn requires(tool: &str, present: bool) -> bool {
+    if !present {
+        skip(&format!("no {tool}"));
+    }
+    present
+}

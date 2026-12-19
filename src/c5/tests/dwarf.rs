@@ -85,9 +85,8 @@ fn remove_image(path: &Path) {
 }
 
 /// Run `lldb --batch -o '<cmd>' ... <path>` and return its stdout.
-/// `None` when lldb is missing on PATH (the test should `return`
-/// rather than fail in that case so CI lanes without the
-/// developer-tools install still run green).
+/// `None` when lldb is missing on PATH; the test then returns through
+/// [`super::skip`], which records it.
 fn lldb_batch(path: &Path, commands: &[&str]) -> Option<String> {
     let mut cmd = Command::new("lldb");
     cmd.arg("--batch");
@@ -202,7 +201,7 @@ fn lldb_resolves_distinct_base_types() {
             "image lookup -t \"unsigned int\"",
         ],
     ) else {
-        eprintln!("lldb not on PATH -- skipping base-type DWARF smoke test");
+        super::skip("no lldb");
         remove_image(&path);
         return;
     };
@@ -241,7 +240,7 @@ fn dwarfdump_emits_pointer_chains() {
         "pointer_chains",
     );
     let Some(out) = dwarfdump_debug_info(&path) else {
-        eprintln!("dwarfdump not on PATH -- skipping pointer-chain DWARF smoke test");
+        super::skip("no dwarfdump");
         remove_image(&path);
         return;
     };
@@ -280,7 +279,7 @@ fn lldb_resolves_struct_with_member_offsets() {
         "struct_basic",
     );
     let Some(out) = lldb_batch(&path, &["image lookup -t Point"]) else {
-        eprintln!("lldb not on PATH -- skipping struct DWARF smoke test");
+        super::skip("no lldb");
         remove_image(&path);
         return;
     };
@@ -307,7 +306,7 @@ fn lldb_resolves_recursive_struct_pointer() {
         "struct_recursive",
     );
     let Some(out) = lldb_batch(&path, &["image lookup -t Node"]) else {
-        eprintln!("lldb not on PATH -- skipping recursive struct DWARF smoke test");
+        super::skip("no lldb");
         remove_image(&path);
         return;
     };
@@ -343,7 +342,7 @@ fn lldb_resolves_union_with_overlapping_fields() {
         "union_basic",
     );
     let Some(out) = lldb_batch(&path, &["image lookup -t Variant"]) else {
-        eprintln!("lldb not on PATH -- skipping union DWARF smoke test");
+        super::skip("no lldb");
         remove_image(&path);
         return;
     };
@@ -372,7 +371,7 @@ fn dwarfdump_emits_cfi_with_post_prologue_rules() {
         "cfi_basic",
     );
     let Some(out) = dwarfdump_debug_frame(&path) else {
-        eprintln!("dwarfdump not on PATH -- skipping CFI smoke test");
+        super::skip("no dwarfdump");
         remove_image(&path);
         return;
     };
@@ -436,7 +435,7 @@ fn lldb_resolves_bitfield_widths() {
         "struct_bitfield",
     );
     let Some(out) = lldb_batch(&path, &["image lookup -t Bits"]) else {
-        eprintln!("lldb not on PATH -- skipping bitfield DWARF smoke test");
+        super::skip("no lldb");
         remove_image(&path);
         return;
     };
@@ -554,7 +553,7 @@ fn multi_tu_dwarf_line_table_carries_both_files() {
         "multi_tu_lines",
     );
     let Some(out) = dwarfdump_debug_line(&path) else {
-        eprintln!("dwarfdump not on PATH -- skipping multi-TU DWARF line-table test");
+        super::skip("no dwarfdump");
         remove_image(&path);
         return;
     };
@@ -616,7 +615,7 @@ fn multi_tu_lldb_step_crosses_translation_unit_boundary() {
         &path,
         &["breakpoint set --name helper", "run", "frame info", "quit"],
     ) else {
-        eprintln!("lldb not on PATH -- skipping multi-TU lldb step test");
+        super::skip("no lldb");
         remove_image(&path);
         return;
     };
@@ -710,7 +709,7 @@ fn lldb_backtrace_has_no_duplicate_caller_frame() {
         &path,
         &["breakpoint set --name helper", "run", "bt", "quit"],
     ) else {
-        eprintln!("lldb not on PATH -- skipping duplicate-frame backtrace test");
+        super::skip("no lldb");
         remove_image(&path);
         return;
     };
@@ -774,7 +773,7 @@ fn lldb_steps_out_of_a_return_ahead_of_the_frame() {
             "register read x0",
         ],
     ) else {
-        eprintln!("lldb not on PATH -- skipping early-return backtrace test");
+        super::skip("no lldb");
         remove_image(&path);
         return;
     };
@@ -824,7 +823,7 @@ fn debug_line_has_per_statement_rows() {
         "per_stmt_rows",
     );
     let Some(out) = dwarfdump_debug_line(&path) else {
-        eprintln!("dwarfdump not on PATH -- skipping per-statement row test");
+        super::skip("no dwarfdump");
         remove_image(&path);
         return;
     };

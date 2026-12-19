@@ -1004,7 +1004,7 @@ fn zig_f16_crosses_a_c_call_in_a_float_register() {
         .arg(&obj)
         .output();
     if !built.is_ok_and(|o| o.status.success()) {
-        eprintln!("skipped: the host C compiler does not build `_Float16`");
+        common::skip("the host C compiler does not build `_Float16`");
         return;
     }
     let root = dir.join("main.zig");

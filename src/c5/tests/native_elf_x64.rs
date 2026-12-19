@@ -1424,7 +1424,7 @@ fn foreign_caller_r13_preserved() {
     // where a compiler is present).
     let cc = host_cc();
     let Some(cc) = cc else {
-        eprintln!("skipping foreign_caller_r13_preserved: no system C compiler");
+        super::skip("no system C compiler");
         return;
     };
 
@@ -1491,7 +1491,7 @@ fn foreign_caller_r13_preserved() {
 #[test]
 fn ymm_vectors_cross_calls_with_cc() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping ymm_vectors_cross_calls_with_cc: no system C compiler");
+        super::skip("no system C compiler");
         return;
     };
     const BADC: &str = "#include <immintrin.h>\n\
@@ -1530,9 +1530,7 @@ int main(void) {\n\
 #[test]
 fn structures_of_one_ymm_vector_cross_calls_with_cc() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping structures_of_one_ymm_vector_cross_calls_with_cc: no system C compiler"
-        );
+        super::skip("no system C compiler");
         return;
     };
     const TYPES: &str = "typedef float v8sf __attribute__((vector_size(32)));\n\
@@ -1632,7 +1630,7 @@ fn badc_caller_oversize_struct_return_from_foreign() {
 
     let cc = host_cc();
     let Some(cc) = cc else {
-        eprintln!("skipping badc_caller_oversize_struct_return_from_foreign: no system C compiler");
+        super::skip("no system C compiler");
         return;
     };
 

@@ -31,6 +31,11 @@ looks.
 The build runs one job on a host whose memory does not hold two compiles of
 the crate at once, and one per CPU elsewhere; `CARGO_BUILD_JOBS` or `-j`
 from the caller takes precedence.
+
+A test that leaves checks out, for want of an external tool (a WebAssembly
+engine, a cross compiler) or another condition, names itself and the reason
+in the file `BADC_SKIP_LOG` names; the run lists those tests after it ends,
+so a lane reports what it did not cover.
 """
 
 from __future__ import annotations
@@ -41,6 +46,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import BinaryIO
@@ -266,6 +272,22 @@ def self_test() -> int:
         1,
     ]
     assert (total_memory_gib() or 1.0) > 0
+    with tempfile.TemporaryDirectory() as tmp:
+        log = os.path.join(tmp, "skipped.txt")
+        assert skipped(log) == []
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(
+                "b::t (x.rs:1): no node\na::t (x.rs:2): no clang\n"
+                "b::t (x.rs:1): no node\nb::t (x.rs:3): -O: no node\n"
+            )
+        sink = io.BytesIO()
+        report_skips(log, sink)
+        assert sink.getvalue() == (
+            b"cargo_test.py: checks skipped in 2 tests:\n"
+            b"cargo_test.py:   a::t (x.rs:2): no clang\n"
+            b"cargo_test.py:   b::t (x.rs:1): no node\n"
+            b"cargo_test.py:   b::t (x.rs:3): -O: no node\n"
+        ), sink.getvalue()
     print("[cargo_test] self-test OK")
     return 0
 
@@ -288,9 +310,36 @@ def phases(args: list[str]) -> list[tuple[list[str], bool]]:
     ]
 
 
+def skipped(log: str) -> list[str]:
+    """The distinct lines of the skip log `log`."""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            return sorted({line.rstrip("\n") for line in f if line.strip()})
+    except FileNotFoundError:
+        return []
+
+
+def report_skips(log: str, out: BinaryIO) -> None:
+    lines = skipped(log)
+    if lines:
+        count = len({line.split(" (", 1)[0] for line in lines})
+        out.write(f"cargo_test.py: checks skipped in {tests(count)}:\n".encode())
+        for line in lines:
+            out.write(f"cargo_test.py:   {line}\n".encode())
+        out.flush()
+
+
 def main() -> int:
     if sys.argv[1:] == ["--self-test"]:
         return self_test()
+    with tempfile.TemporaryDirectory(prefix="cargo-test-") as tmp:
+        log = os.environ.setdefault("BADC_SKIP_LOG", os.path.join(tmp, "skipped.txt"))
+        status = run_phases()
+        report_skips(log, sys.stdout.buffer)
+        return status
+
+
+def run_phases() -> int:
     total, cpus = total_memory_gib(), os.cpu_count() or 1
     if total is not None and "CARGO_BUILD_JOBS" not in os.environ:
         jobs = memory_jobs(total, cpus)

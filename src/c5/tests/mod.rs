@@ -101,6 +101,37 @@ mod vm_host_ext;
 mod x64_frame;
 mod x86_simd;
 
+/// Records that the running test leaves checks out, and `reason`, a missing
+/// external tool or an unmet condition: the test and the reason go to stderr
+/// and to the file `$BADC_SKIP_LOG` names, which scripts/cargo_test.py lists
+/// in its summary.
+#[track_caller]
+pub(crate) fn skip(reason: &str) {
+    let at = std::panic::Location::caller();
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("main");
+    let line = alloc::format!("{test} ({}:{}): {reason}\n", at.file(), at.line());
+    std::eprint!("skipped: {line}");
+    if let Some(log) = std::env::var_os("BADC_SKIP_LOG") {
+        use std::io::Write;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log);
+        let _ = file.and_then(|mut f| f.write_all(line.as_bytes()));
+    }
+}
+
+/// `present`, the presence of the external tool `tool`; its absence is
+/// recorded by [`skip`].
+#[track_caller]
+pub(crate) fn requires(tool: &str, present: bool) -> bool {
+    if !present {
+        skip(&alloc::format!("no {tool}"));
+    }
+    present
+}
+
 /// Absolute path of `tests/fixtures/c/<name>` relative to the crate root.
 fn fixture_path(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

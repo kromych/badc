@@ -3612,10 +3612,11 @@ mod differential {
     use alloc::vec::Vec;
     use std::process::Command;
 
+    #[track_caller]
     fn enabled() -> bool {
+        let runs = |tool| Command::new(tool).arg("--version").output().is_ok();
         std::env::var("BADC_FUZZ_ASM").is_ok()
-            && Command::new("clang").arg("--version").output().is_ok()
-            && Command::new("objdump").arg("--version").output().is_ok()
+            && crate::c5::tests::requires("clang and objdump", runs("clang") && runs("objdump"))
     }
 
     fn hash(b: &[u8]) -> u64 {

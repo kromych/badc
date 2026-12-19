@@ -2815,6 +2815,28 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             ExprKind::UnwrapOptional(base) => {
+                // A payload of a comptime-only type has no run-time value: a
+                // comptime-known optional decides the unwrap, as Zig's
+                // `zirOptionalPayload`.
+                if let Some(cv) = self.try_eval_comptime(base, None)
+                    && let TypeKind::Optional(payload) = *self.sema.types.get(cv.ty)
+                    && self.sema.comptime_only(payload)
+                {
+                    match cv.val {
+                        ComptimeVal::Optional(Some(v)) => {
+                            let v = TypedComptime::new(payload, *v);
+                            return self.comptime_to_hir(v, target_ty, span);
+                        }
+                        ComptimeVal::Optional(None) => {
+                            return HirExpr {
+                                kind: HirExprKind::FailedCheck(PanicFn::UnwrapNull),
+                                ty: TypeId::NORETURN,
+                                span,
+                            };
+                        }
+                        _ => {}
+                    }
+                }
                 let b = self.check_expr(base, None);
                 let inner_ty = match self.sema.types.get(b.ty) {
                     TypeKind::Optional(c) => *c,

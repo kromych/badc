@@ -1556,14 +1556,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 ret_output,
                 volatile,
             } => self.lower_asm(template, outputs, inputs, clobbers, *ret_output, *volatile),
-            HirExprKind::Unreachable => {
-                match self.safety {
-                    true => self.raise(PanicFn::ReachedUnreachable),
-                    false => self.b.unreachable(),
-                }
-                self.terminated = true;
-                IrVal::Void
-            }
+            HirExprKind::Unreachable => self.lower_failed_check(PanicFn::ReachedUnreachable),
+            HirExprKind::FailedCheck(kind) => self.lower_failed_check(*kind),
             HirExprKind::NakedEnd => {
                 match self.safety {
                     true => self.trap(),
@@ -1573,6 +1567,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Void
             }
         }
+    }
+
+    fn lower_failed_check(&mut self, kind: PanicFn) -> IrVal {
+        match self.safety {
+            true => self.raise(kind),
+            false => self.b.unreachable(),
+        }
+        self.terminated = true;
+        IrVal::Void
     }
 
     fn lower_field(&mut self, base: &HirExpr, field_idx: usize, ty: TypeId) -> IrVal {

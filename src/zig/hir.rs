@@ -763,6 +763,9 @@ pub enum HirExprKind {
         volatile: bool,
     },
     Unreachable,
+    /// A run-time safety check the analysis decided fails, as Zig's
+    /// `safetyPanic`: the panic it names, or `unreachable` with safety off.
+    FailedCheck(PanicFn),
     /// The end of a naked function's body, as Zig's `zirRetImplicit`.
     NakedEnd,
 }

@@ -13373,6 +13373,65 @@ pub fn main() u8 {
 }
 
 #[test]
+fn an_unwrapped_optional_of_a_comptime_only_type_is_comptime_known() {
+    run_zig_both(
+        r#"
+const names = [_][]const u8{ "zir", "name", "fqn", "nav", "ns" };
+fn eql(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (x != y) return false;
+    return true;
+}
+fn fieldIndex(comptime name: []const u8) ?comptime_int {
+    inline for (names, 0..) |n, i| {
+        if (comptime eql(n, name)) return i;
+    }
+    return null;
+}
+fn at(base: u32) u32 {
+    return base + fieldIndex("ns").?;
+}
+pub fn main() u8 {
+    var base: u32 = 30;
+    _ = &base;
+    const t1: u32 = fieldIndex("nav").?;
+    const o = fieldIndex("fqn");
+    const t2: u32 = base + o.?;
+    const t3: u32 = base + fieldIndex("name").?;
+    return @intCast(t1 + (t2 - 30) * 2 + (t3 - 30) * 3 + (at(base) - 30) * 7 + 4);
+}
+"#,
+        42,
+    );
+}
+
+/// `.?` of a comptime-known null whose payload type is comptime-only is the
+/// failed check: the program panics with its message.
+#[test]
+fn an_unwrapped_comptime_known_null_of_a_comptime_only_type_panics() {
+    let src = r#"
+const std = @import("std");
+pub const panic = std.debug.FullPanic(lengthOf);
+fn lengthOf(msg: []const u8, ra: ?usize) noreturn {
+    _ = ra;
+    std.process.exit(@intCast(msg.len));
+}
+fn idx() ?comptime_int {
+    return null;
+}
+pub fn main() u8 {
+    var b: u8 = 1;
+    _ = &b;
+    return b + idx().?;
+}
+"#;
+    assert_eq!(
+        vm_status_in(src, BuildMode::Debug),
+        "attempt to use null value".len() as i64
+    );
+}
+
+#[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(
         r#"

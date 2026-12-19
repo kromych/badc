@@ -1529,9 +1529,9 @@ async function run(cdp, origin) {
 
 // 21. A link to a bundled example: every example opens by link in every
 // language it comes in and compiles; an invalid link says why and changes
-// nothing; a link opens a preview, which an edit saves as a new project;
-// Share gives the example's link while the files are the example's, and a
-// #v1 link after an edit; the example menu copies an example's link.
+// nothing, at load too; a link opens a preview, which an edit saves as a new
+// project; Share gives the example's link while the files are the example's,
+// and a #v1 link after an edit; the example menu copies an example's link.
 async function exampleLinks(cdp, origin) {
   const savedProjects = () => cdp.eval(`localStorage.getItem("badc_playground_projects_v4")`);
   const view = () =>
@@ -1605,6 +1605,17 @@ async function exampleLinks(cdp, origin) {
   assert.match(await cdp.eval(`document.getElementById("stdout-pre").textContent`), /total: 1225/);
   assert.equal(await cdp.eval(`document.getElementById("share-status").textContent`), 'Viewing example "N-Queens (bit masks)" in Hare');
   assert.equal(await savedProjects(), before);
+  // An invalid link at load says why once the saved project is open.
+  for (const [hash, message] of [
+    ["#ex=nqueens&l=klingon", 'Invalid example link: unknown language "klingon"'],
+    ["#v1u=!", "Invalid share link: invalid base64url characters"],
+  ]) {
+    await cdp.send("Page.navigate", { url: "about:blank" });
+    await cdp.send("Page.navigate", { url: `${origin}/${hash}` });
+    await cdp.waitFor(`document.getElementById("editor-notice")?.textContent === ${q(message)}`, `${hash} rejected at load`, 60000);
+    assert.equal(await cdp.eval(`document.getElementById("share-bar").classList.contains("hidden")`), true);
+    assert.equal(await savedProjects(), before);
+  }
 
   // Share: the example's link with the settings that differ from its own,
   // then a #v1 link once the source is edited; an edit saves the preview.

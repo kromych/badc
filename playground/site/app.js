@@ -3933,14 +3933,17 @@ async function createAndCopyShareLink() {
   }
 }
 
+// Opens the link in the URL's fragment: true when it opened, else the
+// message an invalid link was rejected with, or null without a link.
 async function applyShareFromHash(triggerRun) {
   const hash = window.location.hash;
   const fromExample = hasExampleHash(hash);
   const res = fromExample ? decodeExampleHash(hash) : await decodeShareHash(hash);
-  if (!res) return false;
+  if (!res) return null;
   if (!res.ok) {
-    flashNotice(`Invalid ${fromExample ? "example" : "share"} link: ${res.reason}`, true);
-    return false;
+    const message = `Invalid ${fromExample ? "example" : "share"} link: ${res.reason}`;
+    flashNotice(message, true);
+    return message;
   }
   const s = res.state;
   loadedFromShare = true;
@@ -6382,9 +6385,11 @@ async function boot() {
   applySettings(loadSettings(loaded.legacyTheme));
   setCliOpen(projectStore.cliOpen);
 
-  const loadedShare = await applyShareFromHash(false);
-  if (!loadedShare) {
+  const shared = await applyShareFromHash(false);
+  if (shared !== true) {
     loadProjectIntoUI(currentProject(), { triggerRun: false, persist: false });
+    // Loading the project clears the notice that rejected the link.
+    if (shared) flashNotice(shared, true);
   }
 
   initMcpBridge();

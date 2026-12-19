@@ -459,7 +459,7 @@ impl<'a> Parser<'a> {
                 if let Some(expanded) =
                     self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
                 {
-                    let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                    let mut sub = self.sub_parser_for_proc_macro(expanded);
                     return sub.parse_type();
                 }
                 return Err(RustError::new(

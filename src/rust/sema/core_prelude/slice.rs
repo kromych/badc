@@ -685,6 +685,35 @@ pub mod slice {
         sort_by(s, compare);
     }
 
+    pub fn select_nth_unstable_by<T, F: FnMut(&T, &T) -> crate::cmp::Ordering>(
+        s: &mut [T],
+        index: usize,
+        compare: F,
+    ) -> (&mut [T], &mut T, &mut [T]) {
+        if index >= s.len() {
+            panic!("index out of bounds");
+        }
+        sort_by(s, compare);
+        let (left, rest) = split_at_mut(s, index);
+        let (mid, right) = split_at_mut(rest, 1);
+        (left, &mut mid[0], right)
+    }
+
+    pub fn select_nth_unstable<T: crate::cmp::Ord>(
+        s: &mut [T],
+        index: usize,
+    ) -> (&mut [T], &mut T, &mut [T]) {
+        select_nth_unstable_by(s, index, |a, b| a.cmp(b))
+    }
+
+    pub fn select_nth_unstable_by_key<T, K: crate::cmp::Ord, F: FnMut(&T) -> K>(
+        s: &mut [T],
+        index: usize,
+        mut f: F,
+    ) -> (&mut [T], &mut T, &mut [T]) {
+        select_nth_unstable_by(s, index, |a, b| f(a).cmp(&f(b)))
+    }
+
     pub fn swap<T>(s: &mut [T], a: usize, b: usize) {
         if a != b {
             let elem_sz = crate::mem::size_of::<T>();

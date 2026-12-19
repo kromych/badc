@@ -95,6 +95,47 @@ impl<'a> DropElaborator<'a> {
             }
         ) {
             let ei = self.elaborate_expr(inner, extend_scope)?;
+            if self.hfn.async_meta.is_some() {
+                let bty = ei.ty;
+                let tmp = self.alloc_local(String::from("__arval"), bty, true, span);
+                let stmts = vec![HirStmt::Let {
+                    pat: HirPat {
+                        kind: HirPatKind::Binding {
+                            local: tmp,
+                            by_ref: false,
+                            subpat: None,
+                        },
+                        ty: bty,
+                        span,
+                    },
+                    init: Some(ei),
+                    span,
+                }];
+                return Ok(HirExpr {
+                    kind: HirExprKind::Block {
+                        label_id: None,
+                        block: HirBlock {
+                            stmts,
+                            tail: Some(Box::new(HirExpr {
+                                kind: HirExprKind::Unary {
+                                    op,
+                                    expr: Box::new(HirExpr {
+                                        kind: HirExprKind::Local(tmp),
+                                        ty: bty,
+                                        span,
+                                    }),
+                                },
+                                ty: ref_ty,
+                                span,
+                            })),
+                            ty: ref_ty,
+                            span,
+                        },
+                    },
+                    ty: ref_ty,
+                    span,
+                });
+            }
             return Ok(HirExpr {
                 kind: HirExprKind::Unary {
                     op,
@@ -213,6 +254,29 @@ impl<'a> DropElaborator<'a> {
                 span,
             });
             stmts.extend(self.set_local_live_stmts(tmp, true, span));
+            HirExpr {
+                kind: HirExprKind::Local(tmp),
+                ty: bty,
+                span,
+            }
+        } else if self.hfn.async_meta.is_some() {
+            // Materialize non-drop rvalue borrows into a HirLocal in async fns so
+            // `compute_async_state_locals` backs them in `State` rather than `poll`'s stack.
+            let bty = ebase.ty;
+            let tmp = self.alloc_local(String::from("__arval"), bty, true, span);
+            stmts.push(HirStmt::Let {
+                pat: HirPat {
+                    kind: HirPatKind::Binding {
+                        local: tmp,
+                        by_ref: false,
+                        subpat: None,
+                    },
+                    ty: bty,
+                    span,
+                },
+                init: Some(ebase),
+                span,
+            });
             HirExpr {
                 kind: HirExprKind::Local(tmp),
                 ty: bty,

@@ -781,9 +781,6 @@ impl Sema {
             }
         }
         if self.types.is_unsized(concrete_ty)
-            && bounds
-                .iter()
-                .any(|b| b.last().map(String::as_str) == Some("Error"))
             && !bounds
                 .iter()
                 .any(|b| b.last().map(String::as_str) == Some("?Sized"))
@@ -951,6 +948,9 @@ impl Sema {
                     Some(concrete_ty),
                     Span::DUMMY,
                 ) && actual_ty != exp_ty
+                    && !(actual_ty == TY_NEVER
+                        && req_tid == self.core_future_trait_id()
+                        && aname == "Output")
                 {
                     return false;
                 }

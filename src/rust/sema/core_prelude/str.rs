@@ -2972,6 +2972,72 @@ pub mod str {
         MatchIndicesFn { s, pred, pos: 0 }
     }
 
+    pub struct MatchIndicesCharSlice {
+        pub s: &str,
+        pub pat: &[char],
+        pub pos: usize,
+    }
+    impl crate::iter::Iterator for MatchIndicesCharSlice {
+        type Item = (usize, &str);
+        fn next(&mut self) -> Option<(usize, &str)> {
+            if self.pos >= self.s.len() {
+                return Option::None;
+            }
+            let rest = &self.s[self.pos..];
+            let mut ci = char_indices(rest);
+            while let Option::Some((off, ch)) = ci.next() {
+                let mut j: usize = 0;
+                while j < self.pat.len() {
+                    if self.pat[j] == ch {
+                        let start = self.pos + off;
+                        let len = ch.len_utf8();
+                        self.pos = start + len;
+                        return Option::Some((start, &self.s[start..start + len]));
+                    }
+                    j += 1;
+                }
+            }
+            self.pos = self.s.len();
+            Option::None
+        }
+    }
+    pub fn match_indices_char_slice(s: &str, pat: &[char]) -> MatchIndicesCharSlice {
+        MatchIndicesCharSlice { s, pat, pos: 0 }
+    }
+
+    pub struct MatchIndicesCharArr<const N: usize> {
+        pub s: &str,
+        pub pat: [char; N],
+        pub pos: usize,
+    }
+    impl<const N: usize> crate::iter::Iterator for MatchIndicesCharArr<N> {
+        type Item = (usize, &str);
+        fn next(&mut self) -> Option<(usize, &str)> {
+            if self.pos >= self.s.len() {
+                return Option::None;
+            }
+            let rest = &self.s[self.pos..];
+            let mut ci = char_indices(rest);
+            while let Option::Some((off, ch)) = ci.next() {
+                let mut j: usize = 0;
+                while j < N {
+                    if self.pat[j] == ch {
+                        let start = self.pos + off;
+                        let len = ch.len_utf8();
+                        self.pos = start + len;
+                        return Option::Some((start, &self.s[start..start + len]));
+                    }
+                    j += 1;
+                }
+            }
+            self.pos = self.s.len();
+            Option::None
+        }
+    }
+    pub fn match_indices_char_arr<const N: usize>(s: &str, pat: [char; N]) -> MatchIndicesCharArr<N> {
+        MatchIndicesCharArr { s, pat, pos: 0 }
+    }
+
     pub struct SplitStr {
         pub s: &str,
         pub pat: &str,

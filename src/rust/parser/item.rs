@@ -7,7 +7,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::Parser;
+use super::{DeferredItemMacro, Parser};
 use crate::rust::ast::*;
 use crate::rust::diag::{Phase, RustError};
 use crate::rust::macros;
@@ -26,6 +26,8 @@ impl<'a> Parser<'a> {
                 items: Vec::new(),
             });
         }
+        let prev_defer = self.allow_defer_item_macros;
+        self.allow_defer_item_macros = true;
         let mut items = Vec::new();
         while !self.at_eof() {
             match self.parse_items_or_macro() {
@@ -36,10 +38,99 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        if self.errors.is_empty()
+            && let Err(e) = self.resolve_deferred_item_macros(&mut items)
+        {
+            self.errors.push(e);
+        }
+        self.allow_defer_item_macros = prev_defer;
         if !self.errors.is_empty() {
             return Err(core::mem::take(&mut self.errors));
         }
         Ok(Crate { attrs, items })
+    }
+
+    /// Resolve deferred item-level macro invocations to a fixed point so macros
+    /// invoked earlier in a module can expand macros generated later in the
+    /// same module (e.g. `ctor`'s `__ctor_parse_internal!(__ctor_features, ...)`
+    /// before `__declare_features!(ctor: __ctor_features; ...)`).
+    fn resolve_deferred_item_macros(&mut self, items: &mut Vec<Item>) -> Result<(), RustError> {
+        loop {
+            let pending = core::mem::take(&mut self.deferred_item_macros);
+            if pending.is_empty() {
+                return Ok(());
+            }
+            let mut resolved_any = false;
+            let mut still_pending = Vec::new();
+            for d in pending {
+                let prev_origin = core::mem::replace(
+                    &mut self.active_macro_origin_crate,
+                    d.active_macro_origin_crate.clone(),
+                );
+                let expanded_opt = if let Some(def) = self.lookup_macro_path(&d.segs) {
+                    let expanded = match self.expand_user_macro(&def, &d.arg_toks, d.full_span) {
+                        Ok(toks) => toks,
+                        Err(e) => {
+                            self.active_macro_origin_crate = prev_origin;
+                            return Err(e);
+                        }
+                    };
+                    let mut sub = self.sub_parser_for_macro(expanded, &def);
+                    let mut sub_items = Vec::new();
+                    while !sub.at_eof() {
+                        match sub.parse_items_or_macro() {
+                            Ok(mut more) => sub_items.append(&mut more),
+                            Err(e) => {
+                                self.active_macro_origin_crate = prev_origin;
+                                return Err(e);
+                            }
+                        }
+                    }
+                    self.merge_sub_macros(sub);
+                    Some(sub_items)
+                } else {
+                    match self.try_expand_func_proc_macro(&d.segs, &d.arg_toks, d.full_span) {
+                        Ok(Some(expanded)) => {
+                            let mut sub = self.sub_parser_for_proc_macro(expanded);
+                            let mut sub_items = Vec::new();
+                            while !sub.at_eof() {
+                                match sub.parse_items_or_macro() {
+                                    Ok(mut more) => sub_items.append(&mut more),
+                                    Err(e) => {
+                                        self.active_macro_origin_crate = prev_origin;
+                                        return Err(e);
+                                    }
+                                }
+                            }
+                            self.merge_sub_macros(sub);
+                            Some(sub_items)
+                        }
+                        Ok(None) => None,
+                        Err(e) => {
+                            self.active_macro_origin_crate = prev_origin;
+                            return Err(e);
+                        }
+                    }
+                };
+                self.active_macro_origin_crate = prev_origin;
+                if let Some(mut more) = expanded_opt {
+                    items.append(&mut more);
+                    resolved_any = true;
+                } else {
+                    still_pending.push(d);
+                }
+            }
+            if !resolved_any {
+                let first = still_pending.into_iter().next().unwrap();
+                return Err(RustError::new(
+                    Phase::Macro,
+                    first.full_span,
+                    format!("unknown macro `{}!`", first.segs.join("::")),
+                ));
+            }
+            still_pending.append(&mut self.deferred_item_macros);
+            self.deferred_item_macros = still_pending;
+        }
     }
 
     /// Skip a balanced `{ ... }` block without constructing AST nodes (used
@@ -269,13 +360,22 @@ impl<'a> Parser<'a> {
                 if let Some(expanded) =
                     self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
                 {
-                    let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                    let mut sub = self.sub_parser_for_proc_macro(expanded);
                     let mut items = Vec::new();
                     while !sub.at_eof() {
                         items.extend(sub.parse_items_or_macro()?);
                     }
                     self.merge_sub_macros(sub);
                     return Ok(items);
+                }
+                if self.allow_defer_item_macros {
+                    self.deferred_item_macros.push(DeferredItemMacro {
+                        segs,
+                        arg_toks,
+                        full_span,
+                        active_macro_origin_crate: self.active_macro_origin_crate.clone(),
+                    });
+                    return Ok(Vec::new());
                 }
                 return Err(RustError::new(
                     Phase::Macro,
@@ -288,11 +388,14 @@ impl<'a> Parser<'a> {
 
         let enabled = !self.skip_macros && self.cfg.attrs_enabled(&attrs);
         let prev_skip = self.skip_macros;
+        let prev_defer = self.allow_defer_item_macros;
         if !enabled {
             self.skip_macros = true;
         }
+        self.allow_defer_item_macros = false;
         let item_res = self.parse_item_after_vis(attrs, vis, start);
         self.skip_macros = prev_skip;
+        self.allow_defer_item_macros = prev_defer;
         let item = item_res?;
         if !enabled {
             return Ok(Vec::new());
@@ -1185,7 +1288,7 @@ impl<'a> Parser<'a> {
                         self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
                     {
                         if !expanded.is_empty() {
-                            let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                            let mut sub = self.sub_parser_for_proc_macro(expanded);
                             sub.parse_extern_items_into(items, false)?;
                         }
                         continue;
@@ -1372,7 +1475,7 @@ impl<'a> Parser<'a> {
                         self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
                     {
                         if !expanded.is_empty() {
-                            let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                            let mut sub = self.sub_parser_for_proc_macro(expanded);
                             sub.parse_trait_items_into(items, false)?;
                         }
                         continue;
@@ -1983,10 +2086,24 @@ impl<'a> Parser<'a> {
             || inner_attrs
                 .iter()
                 .any(|a| a.path.last().map(String::as_str) == Some("macro_use"));
+        let outer_deferred = core::mem::take(&mut self.deferred_item_macros);
+        let prev_defer = self.allow_defer_item_macros;
+        self.allow_defer_item_macros = true;
         let mut items = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            items.extend(self.parse_items_or_macro()?);
+            match self.parse_items_or_macro() {
+                Ok(mut more) => items.append(&mut more),
+                Err(e) => {
+                    self.deferred_item_macros = outer_deferred;
+                    self.allow_defer_item_macros = prev_defer;
+                    return Err(e);
+                }
+            }
         }
+        let defer_res = self.resolve_deferred_item_macros(&mut items);
+        self.deferred_item_macros = outer_deferred;
+        self.allow_defer_item_macros = prev_defer;
+        defer_res?;
         self.cur_use_imports = saved_use_imports;
         let popped = if self.macros.len() > 1 {
             self.macros.pop()

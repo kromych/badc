@@ -1158,6 +1158,7 @@ impl<'a> BodyChecker<'a> {
             in_async: false,
             hint_env: super::body::HintEnv::new(),
             hint_target_gid: None,
+            hint_ctor_chain: Vec::new(),
             hint_partial_idx_ty: None,
             hint_partial_val_ty: None,
             hint_partial_tuple_slots: Vec::new(),

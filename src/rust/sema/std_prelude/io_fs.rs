@@ -3539,6 +3539,12 @@ pub mod fs {
         fn flock(fd: i32, operation: i32) -> i32;
         fn pread(fd: i32, buf: *mut u8, count: usize, offset: i64) -> isize;
         fn pwrite(fd: i32, buf: *const u8, count: usize, offset: i64) -> isize;
+        #[link_name = "read"]
+        fn c_read(fd: i32, buf: *mut u8, count: usize) -> isize;
+        #[link_name = "write"]
+        fn c_write(fd: i32, buf: *const u8, count: usize) -> isize;
+        #[link_name = "lseek"]
+        fn c_lseek(fd: i32, offset: i64, whence: i32) -> i64;
         #[link_name = "stat"]
         fn c_stat(path: *const crate::ffi::c_char, buf: *mut u8) -> i32;
         #[link_name = "lstat"]
@@ -4878,8 +4884,15 @@ pub mod fs {
             }
             #[cfg(not(windows))]
             {
-                let n = unsafe { fread(buf.as_mut_ptr(), 1, buf.len(), self.fp) };
-                CoreResult::Ok(n)
+                if (self.fp as usize) == 0 {
+                    return CoreResult::Err(Error::from(ErrorKind::InvalidInput));
+                }
+                let n = unsafe { c_read(fileno(self.fp), buf.as_mut_ptr(), buf.len()) };
+                if n < 0 {
+                    CoreResult::Err(Error::last_os_error())
+                } else {
+                    CoreResult::Ok(n as usize)
+                }
             }
         }
         fn __write_impl(&self, buf: &[u8]) -> Result<usize> {
@@ -4898,19 +4911,19 @@ pub mod fs {
             }
             #[cfg(not(windows))]
             {
-                let n = unsafe { fwrite(buf.as_ptr(), 1, buf.len(), self.fp) };
-                let _ = unsafe { fflush(self.fp) };
-                CoreResult::Ok(n)
+                if (self.fp as usize) == 0 {
+                    return CoreResult::Err(Error::from(ErrorKind::InvalidInput));
+                }
+                let n = unsafe { c_write(fileno(self.fp), buf.as_ptr(), buf.len()) };
+                if n < 0 {
+                    CoreResult::Err(Error::last_os_error())
+                } else {
+                    CoreResult::Ok(n as usize)
+                }
             }
         }
         fn __flush_impl(&self) -> Result<()> {
-            #[cfg(windows)]
-            { CoreResult::Ok(()) }
-            #[cfg(not(windows))]
-            {
-                let _ = unsafe { fflush(self.fp) };
-                CoreResult::Ok(())
-            }
+            CoreResult::Ok(())
         }
         fn __seek_impl(&self, pos: SeekFrom) -> Result<u64> {
             #[cfg(windows)]
@@ -4931,16 +4944,20 @@ pub mod fs {
             }
             #[cfg(not(windows))]
             {
-                let (off, whence) = match pos {
-                    SeekFrom::Start(n) => (n as isize, 0),
-                    SeekFrom::Current(n) => (n as isize, 1),
-                    SeekFrom::End(n) => (n as isize, 2),
-                };
-                if unsafe { fseek(self.fp, off, whence) } != 0 {
-                    return CoreResult::Err(Error::last_os_error());
+                if (self.fp as usize) == 0 {
+                    return CoreResult::Err(Error::from(ErrorKind::InvalidInput));
                 }
-                let cur = unsafe { ftell(self.fp) };
-                if cur < 0 { CoreResult::Err(Error::last_os_error()) } else { CoreResult::Ok(cur as u64) }
+                let (off, whence) = match pos {
+                    SeekFrom::Start(n) => (n as i64, 0),
+                    SeekFrom::Current(n) => (n, 1),
+                    SeekFrom::End(n) => (n, 2),
+                };
+                let cur = unsafe { c_lseek(fileno(self.fp), off, whence) };
+                if cur < 0 {
+                    CoreResult::Err(Error::last_os_error())
+                } else {
+                    CoreResult::Ok(cur as u64)
+                }
             }
         }
     }

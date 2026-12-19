@@ -4022,6 +4022,129 @@ pub mod arch {
             a.0[(lane & 15) as usize] = val;
             a
         }
+        pub unsafe fn vandq_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t {
+            let mut out = [0u16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i] & b.0[i];
+                i += 1;
+            }
+            uint16x8_t(out)
+        }
+        pub unsafe fn vorrq_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t {
+            let mut out = [0u16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i] | b.0[i];
+                i += 1;
+            }
+            uint16x8_t(out)
+        }
+        pub unsafe fn vsubq_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t {
+            let mut out = [0u16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i].wrapping_sub(b.0[i]);
+                i += 1;
+            }
+            uint16x8_t(out)
+        }
+        pub unsafe fn vmulq_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t {
+            let mut out = [0u16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i].wrapping_mul(b.0[i]);
+                i += 1;
+            }
+            uint16x8_t(out)
+        }
+        pub unsafe fn vmaxq_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t {
+            let mut out = [0u16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = if a.0[i] > b.0[i] { a.0[i] } else { b.0[i] };
+                i += 1;
+            }
+            uint16x8_t(out)
+        }
+        pub unsafe fn vminq_u16(a: uint16x8_t, b: uint16x8_t) -> uint16x8_t {
+            let mut out = [0u16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = if a.0[i] < b.0[i] { a.0[i] } else { b.0[i] };
+                i += 1;
+            }
+            uint16x8_t(out)
+        }
+        pub unsafe fn vmaxq_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
+            let mut out = [0u8; 16];
+            let mut i: usize = 0;
+            while i < 16 {
+                out[i] = if a.0[i] > b.0[i] { a.0[i] } else { b.0[i] };
+                i += 1;
+            }
+            uint8x16_t(out)
+        }
+        pub unsafe fn vminq_u8(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
+            let mut out = [0u8; 16];
+            let mut i: usize = 0;
+            while i < 16 {
+                out[i] = if a.0[i] < b.0[i] { a.0[i] } else { b.0[i] };
+                i += 1;
+            }
+            uint8x16_t(out)
+        }
+        pub unsafe fn vmaxq_f32(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            let mut out = [0.0f32; 4];
+            let mut i: usize = 0;
+            while i < 4 {
+                out[i] = if a.0[i] > b.0[i] { a.0[i] } else { b.0[i] };
+                i += 1;
+            }
+            float32x4_t(out)
+        }
+        pub unsafe fn vsqrtq_f32(a: float32x4_t) -> float32x4_t {
+            let mut out = [0.0f32; 4];
+            let mut i: usize = 0;
+            while i < 4 {
+                out[i] = a.0[i].sqrt();
+                i += 1;
+            }
+            float32x4_t(out)
+        }
+        pub unsafe fn vcvtq_s32_f32(a: float32x4_t) -> int32x4_t {
+            let mut out = [0i32; 4];
+            let mut i: usize = 0;
+            while i < 4 {
+                out[i] = a.0[i] as i32;
+                i += 1;
+            }
+            int32x4_t(out)
+        }
+        pub unsafe fn vreinterpretq_s16_u16(a: uint16x8_t) -> int16x8_t {
+            let mut out = [0i16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i] as i16;
+                i += 1;
+            }
+            int16x8_t(out)
+        }
+        pub unsafe fn vreinterpretq_u16_s16(a: int16x8_t) -> uint16x8_t {
+            let mut out = [0u16; 8];
+            let mut i: usize = 0;
+            while i < 8 {
+                out[i] = a.0[i] as u16;
+                i += 1;
+            }
+            uint16x8_t(out)
+        }
+        pub unsafe fn vzip1q_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+            uint32x4_t([a.0[0], b.0[0], a.0[1], b.0[1]])
+        }
+        pub unsafe fn vzip2q_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+            uint32x4_t([a.0[2], b.0[2], a.0[3], b.0[3]])
+        }
     }
     pub mod x86_64 {
         pub use crate::__arch_x86::*;

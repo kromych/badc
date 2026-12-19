@@ -852,6 +852,13 @@ pub fn harvest_exported_macros_with_env(
     alloc::rc::Rc::unwrap_or_clone(p.exported_macros)
 }
 
+pub(crate) struct DeferredItemMacro {
+    pub(crate) segs: Vec<String>,
+    pub(crate) arg_toks: Vec<Token>,
+    pub(crate) full_span: Span,
+    pub(crate) active_macro_origin_crate: Option<String>,
+}
+
 pub(crate) struct Parser<'a> {
     pub(crate) tokens: Cow<'a, [Token]>,
     pub(crate) eof_tok: Token,
@@ -876,7 +883,10 @@ pub(crate) struct Parser<'a> {
     pub(crate) proc_macro_aliases: alloc::rc::Rc<BTreeMap<String, Vec<String>>>,
     pub(crate) cur_use_imports: alloc::rc::Rc<BTreeMap<String, Vec<String>>>,
     pub(crate) pending_use_macros: Vec<(UseTree, bool)>,
+    pub(crate) deferred_item_macros: Vec<DeferredItemMacro>,
+    pub(crate) allow_defer_item_macros: bool,
     pub(crate) macro_depth: usize,
+    pub(crate) proc_macro_depth: usize,
     pub(crate) macro_recursion_limit: usize,
     pub(crate) skip_macros: bool,
     pub(crate) in_cast_type: bool,
@@ -943,7 +953,10 @@ impl<'a> Parser<'a> {
             proc_macro_aliases: alloc::rc::Rc::new(BTreeMap::new()),
             cur_use_imports: alloc::rc::Rc::new(BTreeMap::new()),
             pending_use_macros: Vec::new(),
+            deferred_item_macros: Vec::new(),
+            allow_defer_item_macros: false,
             macro_depth: 0,
+            proc_macro_depth: 0,
             macro_recursion_limit: MAX_MACRO_DEPTH,
             skip_macros: false,
             in_cast_type: false,
@@ -1075,7 +1088,10 @@ impl<'a> Parser<'a> {
             proc_macro_aliases: alloc::rc::Rc::clone(&self.proc_macro_aliases),
             cur_use_imports: alloc::rc::Rc::clone(&self.cur_use_imports),
             pending_use_macros: Vec::new(),
+            deferred_item_macros: Vec::new(),
+            allow_defer_item_macros: self.allow_defer_item_macros,
             macro_depth: depth,
+            proc_macro_depth: self.proc_macro_depth,
             macro_recursion_limit: self.macro_recursion_limit,
             skip_macros: self.skip_macros,
             in_cast_type: false,
@@ -1112,7 +1128,10 @@ impl<'a> Parser<'a> {
             proc_macro_aliases: alloc::rc::Rc::clone(&self.proc_macro_aliases),
             cur_use_imports: alloc::rc::Rc::clone(&self.cur_use_imports),
             pending_use_macros: Vec::new(),
+            deferred_item_macros: Vec::new(),
+            allow_defer_item_macros: self.allow_defer_item_macros,
             macro_depth: depth,
+            proc_macro_depth: self.proc_macro_depth,
             macro_recursion_limit: self.macro_recursion_limit,
             skip_macros: self.skip_macros,
             in_cast_type: false,
@@ -1137,6 +1156,9 @@ impl<'a> Parser<'a> {
                 dst.insert(k.clone(), v.clone());
             }
         }
+        if !sub.deferred_item_macros.is_empty() {
+            self.deferred_item_macros.extend(sub.deferred_item_macros);
+        }
     }
 
     pub(crate) fn sub_parser_for_macro(&self, tokens: Vec<Token>, def: &MacroDef) -> Parser<'a> {
@@ -1149,6 +1171,12 @@ impl<'a> Parser<'a> {
         sub
     }
 
+    pub(crate) fn sub_parser_for_proc_macro(&self, tokens: Vec<Token>) -> Parser<'a> {
+        let mut sub = self.sub_parser(tokens, self.macro_depth + 1);
+        sub.proc_macro_depth = self.proc_macro_depth + 1;
+        sub
+    }
+
     pub(crate) fn try_expand_func_proc_macro(
         &self,
         segs: &[String],
@@ -1158,7 +1186,7 @@ impl<'a> Parser<'a> {
         let Some(expander) = self.proc_macro_expander else {
             return Ok(None);
         };
-        if self.macro_depth >= 128 {
+        if self.proc_macro_depth >= 128 {
             return Err(RustError::new(
                 Phase::Macro,
                 span,
@@ -1345,6 +1373,26 @@ impl<'a> Parser<'a> {
         {
             return None;
         }
+        let is_reexported_std_builtin = || {
+            if trimmed.len() < 3 {
+                return false;
+            }
+            let mids = &trimmed[1..trimmed.len() - 1];
+            if mids
+                .iter()
+                .any(|s| matches!(s.as_str(), "core" | "std" | "alloc"))
+                && !self
+                    .extern_macros
+                    .is_some_and(|ext| mids.iter().any(|s| ext.contains_key(s)))
+            {
+                return true;
+            }
+            trimmed[trimmed.len() - 2] == "mem"
+                && last == "offset_of"
+                && !self
+                    .extern_macros
+                    .is_some_and(|ext| ext.contains_key("mem"))
+        };
         let lookup_qualified =
             |crate_macros: &BTreeMap<String, MacroDef>, tail: &[String]| -> Option<MacroDef> {
                 for start in 0..tail.len().saturating_sub(1) {
@@ -1403,6 +1451,9 @@ impl<'a> Parser<'a> {
             {
                 return Some(def);
             }
+            if is_reexported_std_builtin() {
+                return None;
+            }
             if let Some(def) = self.lookup_macro(last) {
                 return Some(def);
             }
@@ -1449,6 +1500,9 @@ impl<'a> Parser<'a> {
                     && let Some(def) = lookup_qualified(crate_macros, &trimmed[1..])
                 {
                     return Some(def);
+                }
+                if is_reexported_std_builtin() {
+                    return None;
                 }
                 if let Some(def) = crate_macros.get(last) {
                     return Some(def.clone());
@@ -1542,7 +1596,15 @@ impl<'a> Parser<'a> {
         trimmed[..trimmed.len() - 1].iter().any(|s| {
             matches!(
                 s.as_str(),
-                "core" | "std" | "alloc" | "arch" | "__private" | "__rt" | "reexport"
+                "core"
+                    | "std"
+                    | "alloc"
+                    | "arch"
+                    | "__private"
+                    | "__priv"
+                    | "__macro_helpers"
+                    | "__rt"
+                    | "reexport"
             )
         })
     }

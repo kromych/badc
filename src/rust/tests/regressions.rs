@@ -8589,3 +8589,143 @@ fn main() {
         }
     });
 }
+
+#[test]
+fn zed_util_async_drops_and_generics() {
+    let src = r#"
+use std::collections::HashMap;
+use std::future::Future;
+use std::mem;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+
+struct YieldOnce(bool);
+impl Future for YieldOnce {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            Poll::Pending
+        }
+    }
+}
+
+fn block_on_simple<F: Future>(mut fut: F) -> F::Output {
+    fn noop(_: *const ()) {}
+    fn clone(p: *const ()) -> RawWaker { RawWaker::new(p, &VT) }
+    static VT: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+    let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VT)) };
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = unsafe { Pin::new_unchecked(&mut fut) };
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+struct Tracked {
+    drops: Arc<AtomicUsize>,
+    val: i32,
+}
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+struct Holder {
+    opt: Option<Tracked>,
+}
+
+async fn async_mutex_and_match_ref(m: &Mutex<Vec<i32>>, drops: Arc<AtomicUsize>) -> i32 {
+    let mut sum = 0;
+    for _ in 0..2 {
+        YieldOnce(false).await;
+        // Temporary MutexGuard inside `mem::take(&mut *m.lock().unwrap())` must drop at `;`.
+        let mut taken = mem::take(&mut *m.lock().unwrap());
+        sum += taken.iter().copied().sum::<i32>();
+        taken.push(10);
+        // Second lock in the same loop iteration must not self-deadlock.
+        m.lock().unwrap().append(&mut taken);
+    }
+    let mut holder = Holder {
+        opt: Some(Tracked { drops, val: 7 }),
+    };
+    if let Some(ref mut t) = holder.opt {
+        YieldOnce(false).await;
+        t.val += 5;
+    }
+    let taken_val = holder.opt.take().unwrap().val;
+    sum + taken_val
+}
+
+struct RecNode<T> {
+    val: T,
+    next: Option<Box<RecNode<T>>>,
+}
+
+struct OrFut<A, B>(A, B);
+impl<A: Future, B: Future<Output = A::Output>> Future for OrFut<A, B> {
+    type Output = A::Output;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        unsafe {
+            let this = self.get_unchecked_mut();
+            if let Poll::Ready(v) = Pin::new_unchecked(&mut this.0).poll(cx) {
+                return Poll::Ready(v);
+            }
+            match Pin::new_unchecked(&mut this.1).poll(cx) {
+                Poll::Ready(v) => Poll::Ready(v),
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+}
+
+async fn never_finishes() -> ! {
+    loop {
+        YieldOnce(false).await;
+    }
+}
+
+fn main() -> i32 {
+    let m = Mutex::new(vec![1, 2, 3]);
+    let drops = Arc::new(AtomicUsize::new(0));
+    let res = block_on_simple(async_mutex_and_match_ref(&m, drops.clone()));
+    assert_eq!(res, 6 + 16 + 12);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+    // QualifiedPath with wildcards.
+    let mut map = <HashMap<_, Vec<_>>>::new();
+    map.insert("k", vec![1i32, 2]);
+    assert_eq!(map.get("k").unwrap().len(), 2);
+
+    // str::match_indices with char array and slice::select_nth_unstable.
+    let hits: Vec<(usize, &str)> = "a-b+c".match_indices(&['-', '+']).collect();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0], (1, "-"));
+    assert_eq!(hits[1], (3, "+"));
+
+    let mut nums = [9i32, 2, 7, 1, 5];
+    let (_, med, _) = nums.select_nth_unstable(2);
+    assert_eq!(*med, 5);
+
+    // Recursive generic ADT layout.
+    let n = RecNode {
+        val: 10u64,
+        next: Some(Box::new(RecNode { val: 20u64, next: None })),
+    };
+    assert_eq!(n.val + n.next.unwrap().val, 30);
+
+    // Future<Output = !> satisfies Future<Output = i32>.
+    let v = block_on_simple(OrFut(async { 42i32 }, never_finishes()));
+    assert_eq!(v, 42);
+
+    0
+}
+"#;
+    run_rust_both(src, 0);
+}

@@ -344,6 +344,47 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             expr_needs_inference_hint(base)
         }
         ExprKind::Closure { body, .. } => expr_needs_inference_hint(body),
+        ExprKind::Async { body, .. } => {
+            fn async_blk_needs_hint(b: &Block) -> bool {
+                b.tail.as_deref().is_some_and(async_expr_needs_hint)
+                    || b.stmts.iter().any(|s| match &s.kind {
+                        StmtKind::Expr { expr, .. } => async_expr_needs_hint(expr),
+                        StmtKind::Let { init, else_blk, .. } => {
+                            init.as_ref().is_some_and(async_expr_needs_hint)
+                                || else_blk.as_ref().is_some_and(async_blk_needs_hint)
+                        }
+                        StmtKind::Item(_) => false,
+                    })
+            }
+            fn async_expr_needs_hint(e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::Return { value: Some(v) } => expr_needs_inference_hint(v),
+                    ExprKind::Block { block, .. }
+                    | ExprKind::Loop { body: block, .. }
+                    | ExprKind::While { body: block, .. }
+                    | ExprKind::WhileLet { body: block, .. }
+                    | ExprKind::For { body: block, .. } => async_blk_needs_hint(block),
+                    ExprKind::If {
+                        then_blk,
+                        else_expr,
+                        ..
+                    }
+                    | ExprKind::IfLet {
+                        then_blk,
+                        else_expr,
+                        ..
+                    } => {
+                        async_blk_needs_hint(then_blk)
+                            || else_expr.as_deref().is_some_and(async_expr_needs_hint)
+                    }
+                    ExprKind::Match { arms, .. } => {
+                        arms.iter().any(|a| async_expr_needs_hint(&a.body))
+                    }
+                    _ => expr_needs_inference_hint(e),
+                }
+            }
+            async_blk_needs_hint(body)
+        }
         ExprKind::Array(es) => es.is_empty() || es.iter().any(expr_needs_inference_hint),
         ExprKind::Tuple(es) => es.iter().any(expr_needs_inference_hint),
         ExprKind::ArrayRepeat { value, .. } => {
@@ -708,6 +749,15 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
         ExprKind::Try(inner) => expr_needs_inference_hint(inner),
         ExprKind::Cast { ty, .. } => type_expr_has_infer(ty),
         ExprKind::Call { callee, args } => {
+            if let ExprKind::QualifiedPath {
+                self_ty,
+                trait_path: None,
+                ..
+            } = &callee.kind
+                && type_expr_has_infer(self_ty)
+            {
+                return true;
+            }
             if let ExprKind::Path {
                 segs,
                 parent_ty_args,

@@ -644,6 +644,18 @@ impl Sema {
                     st.size = size;
                     st.align = align;
                 }
+                if self.types.len() > (ty_id.0 as usize) + 1 {
+                    let mut layout_changed = false;
+                    while self
+                        .types
+                        .recompute_aggregate_layouts_from(ty_id.0 as usize)
+                    {
+                        layout_changed = true;
+                    }
+                    if layout_changed {
+                        self.needs_drop_cache.clear();
+                    }
+                }
                 Ok(ty_id)
             }
             GenericTypeKind::Union(ud) => {
@@ -678,6 +690,18 @@ impl Sema {
                     ut.fields = fields;
                     ut.size = size;
                     ut.align = align;
+                }
+                if self.types.len() > (ty_id.0 as usize) + 1 {
+                    let mut layout_changed = false;
+                    while self
+                        .types
+                        .recompute_aggregate_layouts_from(ty_id.0 as usize)
+                    {
+                        layout_changed = true;
+                    }
+                    if layout_changed {
+                        self.needs_drop_cache.clear();
+                    }
                 }
                 Ok(ty_id)
             }
@@ -751,6 +775,18 @@ impl Sema {
                     et.size = lay.size;
                     et.align = lay.align;
                     et.niche = lay.niche;
+                }
+                if self.types.len() > (ty_id.0 as usize) + 1 {
+                    let mut layout_changed = false;
+                    while self
+                        .types
+                        .recompute_aggregate_layouts_from(ty_id.0 as usize)
+                    {
+                        layout_changed = true;
+                    }
+                    if layout_changed {
+                        self.needs_drop_cache.clear();
+                    }
                 }
                 Ok(ty_id)
             }
@@ -2209,7 +2245,7 @@ impl Sema {
             return;
         }
         self.deduce_assoc_depth += 1;
-        for _ in 0..3 {
+        for pass in 0..3 {
             let before = inf_types.len() + inf_consts.len();
             for gp in impl_generics {
                 let GenericParam::Type {
@@ -2330,7 +2366,12 @@ impl Sema {
                                 })
                             })
                     };
-                    if let Some(actual_assoc) = actual_assoc {
+                    if let Some(actual_assoc) = actual_assoc
+                        && !(pass == 0
+                            && actual_assoc == TY_NEVER
+                            && req_tid == self.core_future_trait_id()
+                            && assoc_name == "Output")
+                    {
                         self.unify_type_expr(
                             assoc_te,
                             actual_assoc,

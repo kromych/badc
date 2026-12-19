@@ -3988,6 +3988,19 @@ impl<'a> BodyChecker<'a> {
                         ExprKind::Block { block, .. } => {
                             block.tail.as_deref().is_some_and(is_deferred_err_arm)
                         }
+                        ExprKind::MethodCall { method, args, .. }
+                            if method == "then" && args.len() == 1 =>
+                        {
+                            matches!(
+                                &args[0].kind,
+                                ExprKind::Closure { body, .. } if is_deferred_err_arm(body)
+                            )
+                        }
+                        ExprKind::MethodCall { method, args, .. }
+                            if method == "then_some" && args.len() == 1 =>
+                        {
+                            is_deferred_err_arm(&args[0])
+                        }
                         _ => false,
                     }
                 }
@@ -4006,6 +4019,19 @@ impl<'a> BodyChecker<'a> {
                         ExprKind::Tuple(es) => es.iter().any(is_deferred_ok_arm),
                         ExprKind::Block { block, .. } => {
                             block.tail.as_deref().is_some_and(is_deferred_ok_arm)
+                        }
+                        ExprKind::MethodCall { method, args, .. }
+                            if method == "then" && args.len() == 1 =>
+                        {
+                            matches!(
+                                &args[0].kind,
+                                ExprKind::Closure { body, .. } if is_deferred_ok_arm(body)
+                            )
+                        }
+                        ExprKind::MethodCall { method, args, .. }
+                            if method == "then_some" && args.len() == 1 =>
+                        {
+                            is_deferred_ok_arm(&args[0])
                         }
                         _ => false,
                     }
@@ -6389,14 +6415,24 @@ impl<'a> BodyChecker<'a> {
                         if !mutable
                             && let Some(exp_ty) = expected
                             && let Some(ei) = self.sema.types.deref_inner(exp_ty)
-                            && let ExprKind::Call { args: cargs, .. } = &inner.kind
-                            && !cargs
-                                .iter()
-                                .any(|a| matches!(a.kind, ExprKind::Closure { .. }))
-                            && self.expr_has_unbound_generic_ret(inner)
                             && !matches!(self.sema.types.get(ei), TypeKind::DynTrait(_))
                         {
-                            Some(exp_ty)
+                            let pass_ref_exp = match &inner.kind {
+                                ExprKind::Call { args: cargs, .. } => {
+                                    !cargs
+                                        .iter()
+                                        .any(|a| matches!(a.kind, ExprKind::Closure { .. }))
+                                        && self.expr_has_unbound_generic_ret(inner)
+                                }
+                                ExprKind::MethodCall {
+                                    method,
+                                    ty_args,
+                                    args: margs,
+                                    ..
+                                } => method == "as_ref" && ty_args.is_empty() && margs.is_empty(),
+                                _ => false,
+                            };
+                            if pass_ref_exp { Some(exp_ty) } else { None }
                         } else {
                             None
                         }

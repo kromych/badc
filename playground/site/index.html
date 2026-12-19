@@ -789,6 +789,23 @@
     </div>
   </dialog>
 
+  <dialog id="clear-data-dialog" class="modal modal-sm" aria-labelledby="clear-data-title">
+    <div class="modal-head">
+      <h2 id="clear-data-title">Clear saved data?</h2>
+      <button type="button" class="btn btn-sm btn-ghost modal-close" data-close-dialog aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-note">This deletes the playground's data in this browser:</p>
+      <ul id="clear-data-list" class="saved-data-list"></ul>
+      <p id="clear-data-mcp" class="modal-note hidden">This page is served by the playground's MCP server, which keeps the projects, the breakpoints, the signing identity, and the color scheme, interface scale, editor font size, and time limit in its memory: they are not deleted and return when the page reloads.</p>
+      <p class="modal-note">Other playground tabs of this browser keep what they show and save it again when it changes. This cannot be undone; the page reloads with the defaults.</p>
+    </div>
+    <div class="modal-foot">
+      <button id="clear-data-cancel" type="button" class="btn btn-ghost" data-close-dialog>Cancel</button>
+      <button id="clear-data-ok" type="button" class="btn btn-danger">Delete and Reload</button>
+    </div>
+  </dialog>
+
   <!-- Import Existing Signing Key Dialog -->
   <dialog id="sign-key-dialog" class="modal" aria-labelledby="sign-key-title">
     <div class="modal-head">
@@ -1000,6 +1017,14 @@
           <label for="set-run-timeout">Time limit (seconds)</label>
           <input id="set-run-timeout" class="settings-control" type="number" min="1" max="120" step="1" inputmode="numeric" aria-describedby="set-run-timeout-hint" />
           <p id="set-run-timeout-hint" class="settings-hint">The worker compiling or running a program is stopped after this many seconds, from 1 to 120.</p>
+        </div>
+      </fieldset>
+      <fieldset class="settings-group">
+        <legend>Saved data</legend>
+        <div class="settings-field">
+          <p class="settings-hint">This browser keeps for the playground:</p>
+          <ul id="saved-data-list" class="saved-data-list"></ul>
+          <button id="clear-data-btn" type="button" class="btn btn-danger saved-data-clear" aria-haspopup="dialog">Clear saved data</button>
         </div>
       </fieldset>
     </div>

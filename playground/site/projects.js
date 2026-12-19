@@ -334,6 +334,16 @@ export function loadProjectStore(maxTotalBytes = 256 * 1024) {
   };
 }
 
+// The number of projects saved in this browser.
+export function savedProjectCount() {
+  try {
+    const list = JSON.parse(localStorage.getItem(PROJECTS_STORAGE_KEY) ?? "null")?.projects;
+    return Array.isArray(list) ? list.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export function saveProjectStore(store) {
   try {
     const payload = JSON.stringify({

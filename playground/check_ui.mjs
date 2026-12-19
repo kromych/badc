@@ -4,7 +4,7 @@
 // coarse-pointer target sizes, forced colors, the 150% interface scale, the
 // example menu, a project saved in debug mode, the assistant's panel, the
 // page's installability, the WebGL2 renderer's glyph atlas, the graphics
-// frame clock, and the color-scheme menu.
+// frame clock, the color-scheme menu, and clearing the saved data.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -169,12 +169,15 @@ class Cdp {
     return this.key(" ", "Space", 32, " ");
   }
 
-  // A left click at the center of the element `selector` names, or at (x, y).
+  // A left click at the center of the element `selector` names, scrolled into
+  // view, or at (x, y).
   async click(selector, at = null) {
     const { x, y } =
       at ??
       (await this.eval(`(() => {
-        const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+        const el = document.querySelector(${JSON.stringify(selector)});
+        el.scrollIntoView({ block: "nearest" });
+        const r = el.getBoundingClientRect();
         return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
       })()`));
     const base = { x, y, button: "left", clickCount: 1 };
@@ -1439,6 +1442,85 @@ async function run(cdp, origin) {
   ts = await themeState();
   assert.deepEqual([ts.theme, ts.select, ts.icon], ["light", "light", "sun"]);
   console.log("19. color-scheme menu: mouse, keys, Settings, icon, named schemes, narrow screen, reload: ok");
+
+  // 20. "Clear saved data" lists what is stored; Cancel deletes nothing; the
+  // confirmation deletes the keys with the page's prefix in localStorage and
+  // sessionStorage, and no other key, and the page reloads with the defaults.
+  const storage = () =>
+    cdp.eval(`(() => {
+      const dump = (st) => Object.fromEntries(Array.from({ length: st.length }, (_, i) => st.key(i)).map((k) => [k, st.getItem(k)]));
+      return { local: dump(localStorage), session: dump(sessionStorage) };
+    })()`);
+  const own = await storage();
+  for (const key of [...Object.keys(own.local), ...Object.keys(own.session)]) {
+    assert.ok(key.startsWith("badc_playground_"), `the page stored ${key}`);
+  }
+  await cdp.eval(`(() => {
+    localStorage.setItem("unrelated_key", "kept");
+    sessionStorage.setItem("unrelated_session_key", "kept");
+    localStorage.setItem("badc_playground_theme_v1", "light");
+    localStorage.setItem("badc_playground_ai_presets_v1", JSON.stringify([
+      { id: "p1", name: "one", provider: "custom", model: "m" },
+      { id: "p2", name: "two", provider: "custom", model: "m" },
+    ]));
+    sessionStorage.setItem("badc_playground_ai_keys_v1", JSON.stringify({ "custom|http://127.0.0.1:9": "k" }));
+  })()`);
+  await pickInSettings("dark");
+  await cdp.eval(`(() => {
+    const sel = document.getElementById("set-ui-scale");
+    sel.value = "1.15";
+    sel.dispatchEvent(new Event("change"));
+  })()`);
+  const projects = await cdp.eval(`JSON.parse(localStorage.getItem("badc_playground_projects_v4") ?? "null")?.projects.length ?? 0`);
+  const listed = (id) => cdp.eval(`[...document.querySelectorAll("#${id} li")].map((li) => li.textContent)`);
+  await cdp.click("#settings-btn");
+  const expected = [
+    "Settings: color scheme, interface scale, editor font, time limit",
+    `${projects} project${projects === 1 ? "" : "s"}`,
+    "Assistant settings and 2 presets",
+    "1 API key kept for this tab, in sessionStorage",
+  ];
+  assert.deepEqual(await listed("saved-data-list"), expected);
+  const stored = await storage();
+  await cdp.click("#clear-data-btn");
+  assert.equal(await cdp.eval(`document.getElementById("clear-data-dialog").open`), true);
+  assert.equal(await focusKey(cdp), "clear-data-cancel");
+  assert.deepEqual(await listed("clear-data-list"), expected);
+  assert.equal(await cdp.eval(`document.getElementById("clear-data-mcp").classList.contains("hidden")`), true);
+  await cdp.shot("clear-data-dialog");
+  await cdp.click("#clear-data-cancel");
+  assert.equal(await cdp.eval(`document.getElementById("clear-data-dialog").open`), false);
+  assert.deepEqual(await storage(), stored, "Cancel deletes nothing");
+  await cdp.click("#clear-data-btn");
+  await cdp.key("Escape", "Escape", 27);
+  assert.equal(await cdp.eval(`document.getElementById("clear-data-dialog").open`), false);
+  assert.deepEqual(await storage(), stored, "Escape deletes nothing");
+
+  await cdp.eval("window.__beforeClear = true");
+  await cdp.click("#clear-data-btn");
+  await cdp.click("#clear-data-ok");
+  await cdp.waitFor(
+    `!window.__beforeClear && document.getElementById("run-btn") && !document.getElementById("run-btn").disabled`,
+    "the page reloaded after clearing",
+    60000
+  );
+  const after = await storage();
+  assert.equal(after.local.unrelated_key, "kept");
+  assert.equal(after.session.unrelated_session_key, "kept");
+  for (const key of ["badc_playground_theme_v1", "badc_playground_ai_presets_v1"]) {
+    assert.ok(!(key in after.local), `${key} is deleted`);
+  }
+  assert.ok(!("badc_playground_ai_keys_v1" in after.session), "the tab's API keys are deleted");
+  const fresh = await cdp.eval(`(() => ({
+    settings: JSON.parse(localStorage.getItem("badc_playground_settings_v1")),
+    theme: document.getElementById("set-theme").value,
+    scale: document.getElementById("set-ui-scale").value,
+    projects: [...document.getElementById("project-select").options].map((o) => o.textContent),
+  }))()`);
+  assert.deepEqual(fresh.settings, { theme: "system", uiScale: "1", editorFont: "system", editorFontSize: "13", runTimeoutSec: 20 });
+  assert.deepEqual([fresh.theme, fresh.scale, fresh.projects.length], ["system", "1", 1]);
+  const prefixed = [...Object.keys(stored.local), ...Object.keys(stored.session)].filter((k) => k.startsWith("badc_playground_"));
+  console.log(`20. clear saved data: listed; Cancel and Escape keep; ${prefixed.length} keys deleted, 2 others kept; defaults: ok`);
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

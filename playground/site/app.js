@@ -32,6 +32,7 @@ import {
   projectTotalBytes,
   sanitizeFilename,
   sanitizeProjectName,
+  savedProjectCount,
   saveProjectStore,
   uniqueProjectName as uniqueProjectNameInList,
   utf8ByteLength,
@@ -49,7 +50,7 @@ import {
   signBinary,
   signingKindFor,
 } from "./sign.js";
-import { createAiPanel } from "./ai_ui.js";
+import { createAiPanel, savedAiData } from "./ai_ui.js";
 import {
   applyTextEdits,
   evaluateDebugCondition,
@@ -82,6 +83,8 @@ import {
   slugifyFilename,
 } from "./transfer.js";
 
+// Every key the page stores in localStorage and sessionStorage starts with this.
+const STORAGE_PREFIX = "badc_playground_";
 const SETTINGS_KEY = "badc_playground_settings_v1";
 // The theme choice saved before SETTINGS_KEY existed; read once to migrate.
 const LEGACY_THEME_KEY = "badc_playground_theme_v1";
@@ -187,6 +190,13 @@ const els = {
   setEditorSize: document.getElementById("set-editor-size"),
   setRunTimeout: document.getElementById("set-run-timeout"),
   settingsReset: document.getElementById("settings-reset"),
+  savedDataList: document.getElementById("saved-data-list"),
+  clearDataBtn: document.getElementById("clear-data-btn"),
+  clearDataDialog: document.getElementById("clear-data-dialog"),
+  clearDataList: document.getElementById("clear-data-list"),
+  clearDataMcp: document.getElementById("clear-data-mcp"),
+  clearDataCancel: document.getElementById("clear-data-cancel"),
+  clearDataOk: document.getElementById("clear-data-ok"),
   helpBtn: document.getElementById("help-btn"),
   aboutBtn: document.getElementById("about-btn"),
   helpDialog: document.getElementById("help-dialog"),
@@ -3993,6 +4003,7 @@ wireDialog(els.aboutDialog);
 wireDialog(els.signKeyDialog);
 wireDialog(els.settingsDialog);
 wireDialog(els.dbgConfirmDialog);
+wireDialog(els.clearDataDialog);
 
 els.signKeyDialog.addEventListener("close", () => {
   // Never retain raw private key PEM text in the DOM after dialog closes.
@@ -4837,8 +4848,33 @@ els.cliToggleBtn.addEventListener("click", () => {
   saveState();
 });
 
+function renderSavedData(list) {
+  const plural = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+  const ai = savedAiData();
+  const items = [
+    "Settings: color scheme, interface scale, editor font, time limit",
+    plural(savedProjectCount(), "project"),
+    `Assistant settings and ${plural(ai.presets, "preset")}`,
+    `${plural(ai.keys, "API key")} kept for this tab, in sessionStorage`,
+  ];
+  list.replaceChildren(...items.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
+}
+
+// Deletes the page's keys from both stores and no other key of the origin.
+function clearSavedData() {
+  for (const store of [localStorage, sessionStorage]) {
+    const keys = [];
+    for (let i = 0; i < store.length; i++) {
+      const key = store.key(i);
+      if (key?.startsWith(STORAGE_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) store.removeItem(key);
+  }
+}
+
 function openSettings() {
   syncSettingsControls();
+  renderSavedData(els.savedDataList);
   els.settingsDialog.showModal();
 }
 
@@ -4868,6 +4904,26 @@ els.setRunTimeout.addEventListener("change", () => {
 els.settingsReset.addEventListener("click", () => {
   applySettings(DEFAULT_SETTINGS);
   saveSettings();
+});
+els.clearDataBtn.addEventListener("click", () => {
+  renderSavedData(els.clearDataList);
+  els.clearDataMcp.classList.toggle("hidden", !mcpBridge);
+  els.clearDataDialog.showModal();
+  els.clearDataCancel.focus();
+});
+els.clearDataOk.addEventListener("click", () => {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  try {
+    clearSavedData();
+  } catch (err) {
+    els.clearDataDialog.close();
+    flashNotice(`Could not clear the saved data (${err instanceof Error ? err.message : err})`, true);
+    return;
+  }
+  // The reload opens the defaults, not a shared link.
+  history.replaceState(null, "", location.pathname + location.search);
+  location.reload();
 });
 
 for (const query of [systemLightQuery, moreContrastQuery]) {

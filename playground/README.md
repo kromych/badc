@@ -67,6 +67,14 @@ server beyond the one that serves the files. The site is published at
   menu of *System*, *Light* and *Dark*, with the active named scheme as a
   checked item, and *More schemes...*, which opens Settings. It changes the
   same setting as Settings; the keys are those of a WAI-ARIA menu button.
+* **Saved data:** Settings lists what the page keeps in this browser -- the
+  settings, the projects, the assistant's settings and presets in
+  `localStorage`, and the API keys kept for the tab in `sessionStorage` --
+  and *Clear saved data*, after a confirmation, deletes every key of either
+  store that starts with `badc_playground_`, and no other key of the
+  origin, and reloads the page with the defaults. A page served by the MCP
+  server gets the server's projects and settings back on the reload: the
+  server keeps them in its memory.
 
 * **AI assistant:** **AI** opens a panel that sends prompts from the browser
   to a model server on the same computer (Ollama, LM Studio, llama.cpp, or
@@ -174,7 +182,8 @@ at `/playground/`.
   headless Chromium-based browser (`$CHROME`, or one installed in the usual
   place): keyboard operation and focus, the live region, the stop fallback,
   the editor lock, touch target sizes, forced colors, the 150% scale, the
-  example menu, the assistant's panel, and the color-scheme menu.
+  example menu, the assistant's panel, the color-scheme menu, and clearing
+  the saved data.
   Needs Node 22 or later.
 * `node playground/check_mcp.mjs` -- the MCP server over stdio and HTTP,
   the `Host` and `Origin` checks, and the sync with a page in the headless

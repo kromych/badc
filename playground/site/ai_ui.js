@@ -109,6 +109,18 @@ function loadSavedPresets() {
   }
 }
 
+// The presets saved in this browser and the API keys kept for this tab.
+export function savedAiData() {
+  let keys = 0;
+  try {
+    const map = JSON.parse(sessionStorage.getItem(AI_SESSION_KEYS_MAP) ?? "null");
+    if (map && typeof map === "object") keys = Object.keys(map).length;
+  } catch {
+    // Ignore storage errors.
+  }
+  return { presets: loadSavedPresets().length, keys };
+}
+
 function savePresetsToStorage(presets) {
   try {
     const clean = presets.slice(0, MAX_AI_PRESETS).map((p) => sanitizePresetRecord(p)).filter(Boolean);

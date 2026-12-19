@@ -1217,6 +1217,17 @@ select.ai-control:disabled {
   color: var(--text-muted);
 }
 
+.saved-data-list {
+  margin: 0;
+  padding-left: 1.125rem;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.saved-data-clear {
+  align-self: flex-start;
+}
+
 .modal-foot.modal-foot-split {
   justify-content: space-between;
 }

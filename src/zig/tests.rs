@@ -12747,6 +12747,34 @@ pub fn main() u8 {
     );
 }
 
+/// A C pointer joins a single-item, many-item, or optional pointer to a
+/// child it coerces with in memory as a C pointer with the qualifiers of
+/// both, as Zig's `c_ptr` peer strategy.
+#[test]
+fn a_c_pointer_joins_a_pointer_to_its_child_as_a_c_pointer() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: c_int = 7;
+    var p: [*c]c_int = &x;
+    const q: [*]c_int = @ptrCast(&x);
+    const k: *const c_int = &x;
+    var o: ?*c_int = &x;
+    _ = .{ &p, &o };
+    var r: u8 = 0;
+    if (@TypeOf(q, p) != [*c]c_int) r |= 1;
+    if (@TypeOf(&x, p) != [*c]c_int or @TypeOf(o, p) != [*c]c_int) r |= 2;
+    if (@TypeOf(k, p) != [*c]const c_int) r |= 4;
+    const c = r == 0;
+    const s = if (c) q else p;
+    if (s[0] != 7) r |= 8;
+    return r + 42;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

@@ -1173,6 +1173,33 @@ impl Sema {
         self.types.peer_ptr_align(a, b)
     }
 
+    /// A C pointer and a pointer other than a slice, as Zig's `c_ptr`
+    /// strategy: a C pointer to the child one coerces to in memory, with the
+    /// qualifiers of both and the sentinel they share.
+    fn peer_c_ptr(&mut self, a: &PtrTypeInfo, b: &PtrTypeInfo) -> Option<TypeId> {
+        let (c, o) = match (a.size, b.size) {
+            (PtrSize::C, s) if s != PtrSize::Slice => (a, b),
+            (s, PtrSize::C) if s != PtrSize::Slice => (b, a),
+            _ => return None,
+        };
+        let child = if c.child == o.child || self.in_memory(c.child, o.child, false) {
+            c.child
+        } else if self.in_memory(o.child, c.child, false) {
+            o.child
+        } else {
+            return None;
+        };
+        let align = self.peer_ptr_align(c, o);
+        Some(self.types.intern_ptr(PtrTypeInfo {
+            child,
+            is_const: c.is_const || o.is_const,
+            is_volatile: c.is_volatile || o.is_volatile,
+            align,
+            sentinel: c.sentinel.filter(|_| c.sentinel == o.sentinel),
+            ..*c
+        }))
+    }
+
     /// The pointee of a single-item pointer as an array, as Zig's
     /// `typeIsArrayLike`: a tuple's length and the type all its fields share,
     /// with `noreturn` for the empty tuple, whose pointer joins any element.
@@ -3362,6 +3389,9 @@ impl Sema {
             (self.types.get(a).clone(), self.types.get(b).clone())
         {
             if let Some(t) = self.peer_tuple_ptr(&pa, &pb) {
+                return t;
+            }
+            if let Some(t) = self.peer_c_ptr(&pa, &pb) {
                 return t;
             }
             // Two single pointers to arrays of same element type (e.g. string literals of different lengths).

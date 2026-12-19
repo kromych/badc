@@ -2216,6 +2216,33 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             if found.is_none() {
+                let in_scope: Vec<TraitId> = this.sema.modules[this.mod_id]
+                    .traits
+                    .values()
+                    .copied()
+                    .collect();
+                for tid in in_scope {
+                    let cand = if !trait_arg_hint.is_empty() {
+                        this.sema
+                            .find_trait_impl_method_with_trait_args(
+                                concrete,
+                                mname,
+                                Some(tid),
+                                &trait_arg_hint,
+                            )
+                            .or_else(|| {
+                                this.sema.find_trait_impl_method(concrete, mname, Some(tid))
+                            })
+                    } else {
+                        this.sema.find_trait_impl_method(concrete, mname, Some(tid))
+                    };
+                    if let Some(m) = cand {
+                        found = Some(m);
+                        break;
+                    }
+                }
+            }
+            if found.is_none() {
                 found = if !trait_arg_hint.is_empty() {
                     this.sema
                         .find_trait_impl_method_with_trait_args(

@@ -34,4 +34,10 @@ _Noreturn void __assert_fail(const char *expr, const char *file, unsigned int li
                              const char *func);
 #endif
 
+#ifdef _WIN32
+#pragma dylib(msvcrt, "msvcrt.dll")
+#pragma binding(msvcrt::_wassert, "_wassert")
+_Noreturn void _wassert(const unsigned short *expr, const unsigned short *file, unsigned int line);
+#endif
+
 #endif

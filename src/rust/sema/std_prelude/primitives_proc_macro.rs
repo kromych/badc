@@ -1147,18 +1147,37 @@ pub mod proc_macro {
             // Numeric literal
             if b >= b'0' && b <= b'9' {
                 let start = *pos;
-                let is_hex = b == b'0' && *pos + 1 < n && (bytes[*pos + 1] == b'x' || bytes[*pos + 1] == b'X');
+                let is_radix = b == b'0'
+                    && *pos + 1 < n
+                    && (bytes[*pos + 1] == b'x'
+                        || bytes[*pos + 1] == b'X'
+                        || bytes[*pos + 1] == b'b'
+                        || bytes[*pos + 1] == b'B'
+                        || bytes[*pos + 1] == b'o'
+                        || bytes[*pos + 1] == b'O');
+                let mut seen_dot = false;
+                let mut seen_exp = false;
                 *pos += 1;
                 while *pos < n {
                     let c = bytes[*pos];
                     if __is_ident_cont(c) {
-                        if !is_hex && (c == b'e' || c == b'E') && *pos + 1 < n && (bytes[*pos + 1] == b'+' || bytes[*pos + 1] == b'-') {
-                            *pos += 2;
-                        } else {
-                            *pos += 1;
+                        if !is_radix && (c == b'e' || c == b'E') {
+                            seen_exp = true;
+                            if *pos + 1 < n && (bytes[*pos + 1] == b'+' || bytes[*pos + 1] == b'-') {
+                                *pos += 2;
+                                continue;
+                            }
                         }
-                    } else if c == b'.' && *pos + 1 < n && bytes[*pos + 1] >= b'0' && bytes[*pos + 1] <= b'9' {
                         *pos += 1;
+                    } else if !is_radix && !seen_dot && !seen_exp && c == b'.' {
+                        let next_ok = *pos + 1 >= n
+                            || (bytes[*pos + 1] != b'.' && !__is_ident_start(bytes[*pos + 1]));
+                        if next_ok {
+                            seen_dot = true;
+                            *pos += 1;
+                        } else {
+                            break;
+                        }
                     } else {
                         break;
                     }

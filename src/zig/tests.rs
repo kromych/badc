@@ -5155,7 +5155,7 @@ pub fn main() u8 {
 }
 
 /// A labeled block's one `break` of a constant gives the block the constant,
-/// of its comptime-only type; merged `break`s take a run-time type.
+/// of its comptime-only type; merged `break`s take the result type.
 #[test]
 fn a_labeled_block_yields_the_constant_of_its_one_break() {
     run_zig_both(
@@ -5183,7 +5183,7 @@ fn one(c: bool) u8 {
     return v + 1;
 }
 fn two(c: bool) i64 {
-    const v = blk: {
+    const v: i64 = blk: {
         if (c) break :blk 7;
         break :blk 9;
     };
@@ -13678,6 +13678,269 @@ fn the_void_of_a_break_with_no_operand_is_coerced_and_joined() {
             "{body}: {errs:?}"
         );
     }
+}
+
+/// `fn pick(kind: u32) u32` with `body`, called with a run-time 2.
+fn pick_program(body: &str) -> alloc::string::String {
+    format!(
+        "fn pick(kind: u32) u32 {{\n{body}\n}}\n\
+         pub fn main() u8 {{ var k: u32 = 2; _ = &k; return @intCast(pick(k) + 40); }}"
+    )
+}
+
+/// Asserts that compiling `src` reports an error containing `want`.
+fn assert_rejects(src: &str, want: &str) {
+    let errs = compile_errors(src);
+    assert!(
+        errs.iter().any(|e| e.message.contains(want)),
+        "{src}\nwant `{want}`: {errs:?}"
+    );
+}
+
+/// As Zig's `resolveAnalyzedBlock`, values of a comptime-only type merged
+/// by run-time control flow -- the `break`s of a block, loop, or labeled
+/// switch, or the `return`s of an inline call -- are rejected.
+#[test]
+fn a_comptime_only_value_merged_by_run_time_control_flow_is_rejected() {
+    let flow = "depends on runtime control flow";
+    for (body, ty) in [
+        (
+            "const t = blk: { if (kind == 1) break :blk .{ 0, 0 }; break :blk .{ 0, 2 }; }; return t[1];",
+            "struct {",
+        ),
+        (
+            "const t = blk: { if (kind == 1) break :blk 1; break :blk 2; }; return t;",
+            "comptime_int",
+        ),
+        (
+            "const t = while (true) { if (kind == 1) break 1; break 2; }; return t;",
+            "comptime_int",
+        ),
+        (
+            "const t = sw: switch (kind) { 1 => break :sw 1, else => break :sw 2 }; return t;",
+            "comptime_int",
+        ),
+        (
+            "const t = sw: switch (kind) { 2 => break :sw 2, else => 2 }; return t;",
+            "comptime_int",
+        ),
+        (
+            "const t = blk: { if (kind == 1) break :blk null; break :blk null; }; _ = t; return 2;",
+            "@TypeOf(null)",
+        ),
+    ] {
+        let want = format!("value with comptime-only type `{ty}");
+        let errs = compile_errors(&pick_program(body));
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains(&want) && e.message.contains(flow)),
+            "{body}: {errs:?}"
+        );
+    }
+    assert_rejects(
+        "inline fn f(c: bool) comptime_int { if (c) return 1; return 2; }\n\
+         pub fn main() u8 { var c = true; _ = &c; return f(c) + 40; }",
+        "value with comptime-only type `comptime_int` depends on runtime control flow",
+    );
+}
+
+/// As Zig's tuple peer resolution, a field takes its value from comptime-
+/// known peers only: a comptime number against a run-time value of that
+/// field has no type.
+#[test]
+fn a_tuple_field_of_a_comptime_number_and_a_run_time_value_conflicts() {
+    let want = "struct field `1` has conflicting types";
+    assert_rejects(
+        "pub fn main() u8 { var k: u32 = 2; var c: bool = true; _ = .{ &k, &c };\n\
+         const t = if (c) .{ k, 2 } else .{ k, k }; return @intCast(t[0] + t[1] + 38); }",
+        want,
+    );
+    assert_rejects(
+        &pick_program(
+            "const t = blk: { switch (kind) { 2 => break :blk .{ kind, 2 }, \
+             else => break :blk .{ kind, kind } } }; return t[1];",
+        ),
+        want,
+    );
+    assert_rejects(
+        "fn rl(x: usize) struct { u32, usize } { return .{ 1, x }; }\n\
+         pub fn main() u8 { var c = true; var x: usize = 3; _ = .{ &c, &x };\n\
+         const t = if (c) rl(x) else .{ 0, x }; return @intCast(t[0] + t[1] + 38); }",
+        "struct field `0` has conflicting types",
+    );
+}
+
+/// A destructuring resolves each element of the merged tuples as a value of
+/// its own, as Zig stores each into its own result, so a comptime number
+/// field joins a run-time one.
+#[test]
+fn a_destructured_merge_resolves_each_element() {
+    run_zig_both(
+        r#"
+fn rl(c: bool, x: usize) struct { u32, usize } {
+    return .{ @intFromBool(c), x };
+}
+fn ifCall(c: bool, x: usize) usize {
+    const a, const b = if (c) rl(c, x) else .{ 0, x };
+    return a + b;
+}
+fn ifLiterals(c: bool, k: u32) u32 {
+    const a, const b = if (c) .{ k, 2 } else .{ k, k };
+    return a + b;
+}
+fn block(c: bool, k: u32) u32 {
+    const a, const b = blk: {
+        if (c) break :blk .{ k, 2 };
+        break :blk .{ k, k };
+    };
+    return a + b;
+}
+fn labeledSwitch(k: u32) u32 {
+    const a, const b = sw: switch (k) {
+        2 => break :sw .{ k, 2 },
+        else => break :sw .{ k, k },
+    };
+    return a + b;
+}
+fn plainSwitch(k: u32) u32 {
+    const a, const b = switch (k) {
+        2 => .{ k, 2 },
+        else => .{ k, k },
+    };
+    return a + b;
+}
+pub fn main() u8 {
+    var c = true;
+    var k: u32 = 3;
+    var x: usize = 3;
+    _ = .{ &c, &k, &x };
+    if (ifCall(c, x) != 4 or ifCall(!c, x) != 3) return 1;
+    if (ifLiterals(c, k) != 5 or ifLiterals(!c, k) != 6) return 2;
+    if (block(c, k) != 5 or block(!c, k) != 6) return 3;
+    if (labeledSwitch(2) != 4 or labeledSwitch(k) != 6) return 4;
+    if (plainSwitch(2) != 4 or plainSwitch(k) != 6) return 5;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// As Zig's `coerceExtra`, an error union converts to another error union
+/// only in memory, comptime-known or not.
+#[test]
+fn an_error_union_converts_to_another_only_in_memory() {
+    assert_rejects(
+        "pub fn main() u8 { var x: error{A}!u8 = 1; _ = &x; const y: error{A}!u32 = x;\n\
+         return @intCast((y catch 0) + 41); }",
+        "expected type `error{A}!u32`, found `error{A}!u8`",
+    );
+    let comptime = "expected type `error{A}!u32`, found `error{A}!comptime_int`";
+    assert_rejects(
+        "pub fn main() u8 { const x: error{A}!comptime_int = 1; const y: error{A}!u32 = x;\n\
+         return @intCast((y catch 0) + 41); }",
+        comptime,
+    );
+    assert_rejects(
+        &pick_program(
+            "const t = blk: { if (kind == 1) break :blk @as(error{A}!comptime_int, 1); \
+             if (kind == 2) break :blk 2; break :blk kind; }; return t catch 0;",
+        ),
+        comptime,
+    );
+}
+
+/// Merges that comptime control flow decides, a labeled switch whose one
+/// result is a comptime number, and error set widening are accepted.
+#[test]
+fn comptime_merges_and_one_result_labeled_switches_are_accepted() {
+    run_zig_both(
+        r#"
+fn pick(comptime c: bool) type {
+    return blk: {
+        if (c) break :blk u8;
+        break :blk u16;
+    };
+}
+fn pick2(comptime n: u32) type {
+    return blk: {
+        if (n == 0) break :blk u8;
+        if (n == 1) break :blk u16;
+        break :blk u32;
+    };
+}
+const T3 = blk: {
+    var i: u32 = 0;
+    while (i < 3) : (i += 1) {
+        if (i == 2) break :blk u8;
+    }
+    break :blk u16;
+};
+const T4 = for (.{ u8, u16, u32 }) |t| {
+    if (@sizeOf(t) == 2) break t;
+} else void;
+fn T5(comptime n: u32) type {
+    var i: u32 = 0;
+    return while (i < 4) : (i += 1) {
+        if (i == n) break u64;
+    } else u8;
+}
+fn T7(comptime n: u32) type {
+    return inline for (.{ u8, u16, u32 }, 0..) |t, i| {
+        if (i == n) break t;
+    } else void;
+}
+fn T6(comptime n: u32) type {
+    return sw: switch (n) {
+        0 => break :sw u8,
+        1 => continue :sw 0,
+        else => u32,
+    };
+}
+fn switchBreak(kind: u32) u32 {
+    const t = sw: switch (kind) {
+        2 => break :sw 2,
+        else => unreachable,
+    };
+    return t;
+}
+fn switchContinueBreak(kind: u32) u32 {
+    const t = sw: switch (kind) {
+        0 => continue :sw 2,
+        2 => break :sw 2,
+        else => unreachable,
+    };
+    return t;
+}
+fn switchContinueProng(kind: u32) u32 {
+    const t = sw: switch (kind) {
+        0 => continue :sw 2,
+        else => 2,
+    };
+    return t;
+}
+fn widen(x: error{A}!u32) u32 {
+    const y: anyerror!u32 = x;
+    const z: error{ A, B }!u32 = x;
+    return (y catch 0) + (z catch 0);
+}
+pub fn main() u8 {
+    if (pick(true) != u8 or pick(false) != u16) return 1;
+    if (pick2(1) != u16 or pick2(5) != u32) return 2;
+    if (T3 != u8 or T4 != u16) return 3;
+    if (T5(2) != u64 or T5(9) != u8) return 4;
+    if (T6(1) != u8 or T6(7) != u32) return 5;
+    if (T7(1) != u16 or T7(5) != void) return 6;
+    var k: u32 = 2;
+    _ = &k;
+    if (switchBreak(k) + switchContinueBreak(k) + switchContinueProng(k) != 6) return 7;
+    if (switchContinueBreak(0) != 2 or switchContinueProng(0) != 2) return 8;
+    if (widen(k) != 4) return 9;
+    return 42;
+}
+"#,
+        42,
+    );
 }
 
 #[test]

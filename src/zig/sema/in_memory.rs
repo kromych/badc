@@ -230,8 +230,12 @@ impl Sema {
                 TypeKind::ErrorSet(_) | TypeKind::AnyError,
                 TypeKind::ErrorSet(_) | TypeKind::AnyError,
             ) => {
+                // An inferred set still being collected takes the other's errors.
                 let holds = |this: &mut Self, outer: TypeId, inner: TypeId| {
-                    if matches!(this.types.get(outer), TypeKind::AnyError) {
+                    if matches!(this.types.get(outer), TypeKind::AnyError)
+                        || this.collecting(outer)
+                        || this.collecting(inner)
+                    {
                         return true;
                     }
                     match (this.error_set_members(outer), this.error_set_members(inner)) {

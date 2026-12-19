@@ -3257,8 +3257,35 @@ impl Sema {
     /// "incompatible types" at `at`, with a note at each peer's location
     /// known, and gives `a`'s type.
     pub fn peer_type_at(&mut self, file: FileId, at: Span, a: Peer, b: Peer) -> TypeId {
-        if let Some(ty) = self.peer_join(a.0, b.0) {
+        self.peer_type_in(file, at, a, b, false)
+    }
+
+    /// `peer_type_at`, of the values of a destructuring when `elems`.
+    pub fn peer_type_in(
+        &mut self,
+        file: FileId,
+        at: Span,
+        a: Peer,
+        b: Peer,
+        elems: bool,
+    ) -> TypeId {
+        if let Some(ty) = self.peer_join_in(a.0, b.0, elems) {
             return ty;
+        }
+        if let Some((sa, sb)) = self.tuple_pair(a.0, b.0) {
+            for i in 0..sa.fields.len() {
+                if self
+                    .tuple_field_join((a.0, &sa), (b.0, &sb), i, elems)
+                    .is_none()
+                {
+                    let fa = self.types.type_name(sa.fields[i].ty);
+                    let fb = self.types.type_name(sb.fields[i].ty);
+                    let note = (at, format!("incompatible types: `{fa}` and `{fb}`"));
+                    let msg = format!("struct field `{i}` has conflicting types");
+                    self.err_with_notes(file, at, &msg, vec![note]);
+                    return a.0;
+                }
+            }
         }
         let (na, nb) = (self.types.type_name(a.0), self.types.type_name(b.0));
         let notes = [(a.1, &na), (b.1, &nb)]
@@ -3292,6 +3319,12 @@ impl Sema {
     /// The peer type of `a` and `b` as Zig's `resolvePeerTypes` gives it;
     /// `None` when no rule joins them.
     pub fn peer_join(&mut self, a: TypeId, b: TypeId) -> Option<TypeId> {
+        self.peer_join_in(a, b, false)
+    }
+
+    /// `peer_join` of a destructuring's values when `elems`: Zig stores
+    /// each element into its own result.
+    pub fn peer_join_in(&mut self, a: TypeId, b: TypeId, elems: bool) -> Option<TypeId> {
         if a == b {
             return Some(a);
         }
@@ -3538,34 +3571,58 @@ impl Sema {
             let child = self.peer_join(ca, cb)?;
             return Some(self.types.intern_vector(len, child));
         }
-        // Tuples of as many fields, field by field; a field stays comptime
-        // where both peers hold the same comptime value.
-        if let (TypeKind::Struct(sa), TypeKind::Struct(sb)) =
-            (self.types.get(a).clone(), self.types.get(b).clone())
-            && sa.is_tuple
-            && sb.is_tuple
-            && sa.fields.len() == sb.fields.len()
-        {
+        // Tuples of as many fields, field by field.
+        if let Some((sa, sb)) = self.tuple_pair(a, b) {
             let mut fields = Vec::with_capacity(sa.fields.len());
-            for (fa, fb) in sa.fields.iter().zip(&sb.fields) {
-                let same = fa.ty == fb.ty
-                    && fa.is_comptime == fb.is_comptime
-                    && fa
-                        .comptime_val_idx
-                        .map(|i| self.comptime_defaults[i].val.to_key())
-                        == fb
-                            .comptime_val_idx
-                            .map(|i| self.comptime_defaults[i].val.to_key());
-                let mut f = fa.clone();
-                if !same {
-                    (f.ty, f.is_comptime, f.comptime_val_idx) =
-                        (self.peer_join(fa.ty, fb.ty)?, false, None);
-                }
-                fields.push(f);
+            for i in 0..sa.fields.len() {
+                fields.push(self.tuple_field_join((a, &sa), (b, &sb), i, elems)?);
             }
             return Some(self.intern_tuple(fields));
         }
         None
+    }
+
+    /// The tuples `a` and `b` when they have as many fields.
+    fn tuple_pair(&self, a: TypeId, b: TypeId) -> Option<(StructInfo, StructInfo)> {
+        match (self.types.get(a), self.types.get(b)) {
+            (TypeKind::Struct(sa), TypeKind::Struct(sb))
+                if sa.is_tuple && sb.is_tuple && sa.fields.len() == sb.fields.len() =>
+            {
+                Some((sa.clone(), sb.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Field `i` of the peer type of the tuples `a` and `b`. As Zig's
+    /// `resolvePeerTypes`, a field's value joins only from a comptime-known
+    /// tuple, so a comptime number field of a run-time tuple has no type to
+    /// take, unless `elems`: a destructuring joins each field as a value.
+    fn tuple_field_join(
+        &mut self,
+        (a, sa): (TypeId, &StructInfo),
+        (b, sb): (TypeId, &StructInfo),
+        i: usize,
+        elems: bool,
+    ) -> Option<StructFieldInfo> {
+        let (fa, fb) = (&sa.fields[i], &sb.fields[i]);
+        let key = |s: &Self, f: &StructFieldInfo| {
+            (f.comptime_val_idx).map(|ci| s.comptime_defaults[ci].val.to_key())
+        };
+        if fa.ty == fb.ty && fa.is_comptime == fb.is_comptime && key(self, fa) == key(self, fb) {
+            return Some(fa.clone());
+        }
+        let valueless = |s: &mut Self, t: TypeId, st: &StructInfo, f: &StructFieldInfo| {
+            matches!(f.ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
+                && !st.fields.iter().all(|f| f.is_comptime)
+                && !s.comptime_only(t)
+        };
+        if fa.ty != fb.ty && !elems && (valueless(self, a, sa, fa) || valueless(self, b, sb, fb)) {
+            return None;
+        }
+        let mut f = fa.clone();
+        (f.ty, f.is_comptime, f.comptime_val_idx) = (self.peer_join(fa.ty, fb.ty)?, false, None);
+        Some(f)
     }
 
     /// Coerce a `TypedComptime` value to target type `dst_ty` (handles `comptime_int`,
@@ -3937,6 +3994,13 @@ impl Sema {
                     return TypedComptime::new(dst_ty, ComptimeVal::ErrorUnion(Err(code)));
                 }
                 if let ComptimeVal::ErrorUnion(res) = src.val {
+                    // An error union converts to another only in memory.
+                    if matches!(self.types.get(src.ty), TypeKind::ErrorUnion { .. })
+                        && !self.in_memory(dst_ty, src.ty, false)
+                    {
+                        self.err_coercion(file, span, src.ty, dst_ty);
+                        return TypedComptime::new(dst_ty, ComptimeVal::Undef);
+                    }
                     let out = match res {
                         Ok(v) => {
                             let inner_src_ty = match self.types.get(src.ty) {

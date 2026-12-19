@@ -5,7 +5,8 @@ b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981). Each
 holds the functions of the crate's src/math files listed beside it, with
 the comments trimmed, the expressions that only raise floating-point
 exceptions dropped, round-to-nearest where the crate takes a rounding
-mode, and one NaN where the crate's depends on the host:
+mode, one NaN where the crate's depends on the host, and a NaN from acosh
+and acoshf for every argument below 1:
 
   trig.rs            k_sin.rs, k_cos.rs, k_tan.rs, rem_pio2.rs, sin.rs,
                      cos.rs, tan.rs

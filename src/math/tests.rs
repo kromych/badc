@@ -1,6 +1,7 @@
 //! Known values and edge cases: the results of the libm crate 0.2.16, a
-//! NaN where it gives one; the sign, payload and quietness of a NaN result
-//! are those of the host's arithmetic, so only its class is checked.
+//! NaN where it gives one or the argument is outside the domain; the sign,
+//! payload and quietness of a NaN result are those of the host's
+//! arithmetic, so only its class is checked.
 
 use super::*;
 use core::f32::consts::{E as EF, PI as PIF};
@@ -74,6 +75,8 @@ fn binary64_functions_of_one_argument() {
         ("acosh", acosh, 2.0, 0x3ff5124271980434),
         ("acosh", acosh, 1e300, 0x40859bbfd8b83e43),
         ("acosh", acosh, 0.5, 0x7ff8000000000000),
+        ("acosh", acosh, -49002.41693382872, 0x7ff8000000000000),
+        ("acosh", acosh, -2.0, 0x7ff8000000000000),
         ("acosh", acosh, INF, 0x7ff0000000000000),
         ("asinh", asinh, 0.5, 0x3fdecc2caec5160a),
         ("asinh", asinh, -2.0, 0xbff719218313d087),
@@ -290,6 +293,8 @@ fn binary32_functions_of_one_argument() {
         ("acoshf", acoshf, 2.0, 0x3fa89214),
         ("acoshf", acoshf, 1e30, 0x428b8a99),
         ("acoshf", acoshf, 0.5, 0x7fc00000),
+        ("acoshf", acoshf, -268.02417, 0x7fc00000),
+        ("acoshf", acoshf, -2.0, 0x7fc00000),
         ("asinhf", asinhf, 0.5, 0x3ef66166),
         ("asinhf", asinhf, -2.0, 0xbfb8c90c),
         ("asinhf", asinhf, 1e30, 0x428b8a99),

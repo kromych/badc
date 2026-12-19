@@ -103,7 +103,8 @@ pub fn acoshf(x: f32) -> f32 {
     if a < 0x3f800000 + (1 << 23) {
         return log1pf(x - 1.0 + sqrtf((x - 1.0) * (x - 1.0) + 2.0 * (x - 1.0)));
     }
-    if a < 0x3f800000 + (12 << 23) {
+    // The sign bit sends x <= -2 to the last branch, whose log gives NaN.
+    if u < 0x3f800000 + (12 << 23) {
         return logf(2.0 * x - 1.0 / (x + sqrtf(x * x - 1.0)));
     }
 

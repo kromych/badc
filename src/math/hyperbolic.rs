@@ -119,7 +119,8 @@ pub fn acosh(x: f64) -> f64 {
     if e < 0x3ff + 1 {
         return log1p(x - 1.0 + sqrt((x - 1.0) * (x - 1.0) + 2.0 * (x - 1.0)));
     }
-    if e < 0x3ff + 26 {
+    // The sign bit sends x <= -2 to the last branch, whose log gives NaN.
+    if u >> 52 < 0x3ff + 26 {
         return log(2.0 * x - 1.0 / (x + sqrt(x * x - 1.0)));
     }
 

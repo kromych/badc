@@ -441,6 +441,71 @@ fn over_aligned_objects_keep_their_alignment() {
     }
 }
 
+/// PE/COFF specification 4.2: the `.lk$*` sections of both units join one
+/// `.lk` section ordered by suffix, then link order, so the `$a` and `$c`
+/// entries bracket both units' `$b` ones, beside a named code section or
+/// none; every section starts where the one before it ends.
+#[test]
+fn grouped_sections_join_their_base_across_units() {
+    let entries = r#"
+        __attribute__((used, section(".lk$c"))) const int lk_last = 0;
+        __attribute__((used, section(".lk$b"))) const int lk_one = 1;
+        __attribute__((used, section(".lk$a"))) const int lk_first = 0;
+        int count(void);
+        CODE
+        int main(void) { return count() + other(); }
+    "#;
+    let counter = r#"
+        extern const int lk_first, lk_last;
+        __attribute__((used, section(".lk$b"))) const int lk_two = 2;
+        int count(void) { return (int)(&lk_last - &lk_first); }
+    "#;
+    let compile = |src: &str| {
+        let opts = crate::CompileOptions::default().with_no_entry_point(true);
+        Compiler::with_options(src.to_string(), Target::WindowsX64, opts)
+            .compile()
+            .unwrap_or_else(|e| panic!("compile: {e}"))
+    };
+    for code in [
+        "static int other(void) { return 0; }",
+        "__attribute__((section(\"hot_code\"))) int other(void) { return 0; }",
+    ] {
+        let main = compile(&entries.replace("CODE", code));
+        let bytes = super::link_executable_with_runtime_multi(
+            &[&main, &compile(counter)],
+            Target::WindowsX64,
+            NativeOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("link: {e}"));
+        let at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let pe = at(0x3c) as usize;
+        let count = usize::from(u16::from_le_bytes([bytes[pe + 6], bytes[pe + 7]]));
+        let table = pe + 24 + usize::from(u16::from_le_bytes([bytes[pe + 20], bytes[pe + 21]]));
+        let align = at(pe + 24 + 32);
+        let headers: Vec<(&[u8], u32, u32, usize)> = (0..count)
+            .map(|i| table + i * 40)
+            .map(|h| (&bytes[h..h + 8], at(h + 8), at(h + 12), at(h + 20) as usize))
+            .collect();
+        let lk = headers.iter().find(|h| h.0 == b".lk\0\0\0\0\0");
+        let (_, _, _, raw) = lk.unwrap_or_else(|| panic!("no `.lk` section: {code}"));
+        assert_eq!(
+            bytes[*raw..raw + 16],
+            [0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]
+        );
+        for w in headers.windows(2) {
+            assert_eq!(w[0].2 + w[0].1.next_multiple_of(align), w[1].2, "{code}");
+        }
+        let path = super::unique_temp_path("badc-pe64-test", "grouped_sections", ".exe");
+        std::fs::write(&path, &bytes).expect("write temp file");
+        let output = run_pe(&path, &[]);
+        let _ = std::fs::remove_file(&path);
+        match output {
+            Some(o) => assert_eq!(o.expect("run").status.code(), Some(3), "{code}"),
+            None => eprintln!("skip grouped_sections: no PE runner on this host"),
+        }
+    }
+}
+
 #[test]
 fn malloc_memset_memcmp_roundtrip() {
     let src = r#"

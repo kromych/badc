@@ -3080,9 +3080,10 @@ pub(crate) use crate::c5::object::eh_frame::EH_FRAME;
 
 /// Whether the merge gathers every unit's contribution to `name` into one
 /// output section: a C-identifier name, which `__start_` / `__stop_` bound,
-/// a COFF grouped section of one, a Mach-O `seg,sect` the image writer does
-/// not lay out itself, which `section$start$` / `section$end$` bound, and the
-/// unwind table.
+/// a COFF grouped section, a Mach-O `seg,sect` the image writer does not lay
+/// out itself, which `section$start$` / `section$end$` bound, and the unwind
+/// table. The rule is the same for every image format, as a PE link reads the
+/// units badc compiles as ELF objects.
 pub fn grouped_by_name(name: &str) -> bool {
     use crate::c5::mach_o_name::{section_pair, standard_section};
     is_c_identifier(name)
@@ -3091,10 +3092,20 @@ pub fn grouped_by_name(name: &str) -> bool {
         || section_pair(name).is_some_and(|(seg, sect)| standard_section(seg, sect).is_none())
 }
 
-/// The C-identifier `base` of a COFF grouped section name `base$suffix`.
+/// The bases a PE link lays out itself: the standard sections, the C
+/// runtime's tables, the TLS template, the import, export, exception and
+/// resource data, the debug records, and the data it keeps in `.rdata`.
+const PE_OWN_BASES: [&str; 14] = [
+    ".text", ".rdata", ".data", ".bss", ".CRT", ".tls", ".idata", ".didat", ".edata", ".pdata",
+    ".xdata", ".rsrc", ".debug", ".00cfg",
+];
+
+/// The `base` of a COFF grouped section name `base$suffix` (PE/COFF
+/// specification 4.2), which a PE image gathers in a section of that name: a
+/// nonempty base the link does not lay out itself.
 pub fn coff_group_base(name: &str) -> Option<&str> {
     let (base, _) = name.split_once('$')?;
-    is_c_identifier(base).then_some(base)
+    (!base.is_empty() && !PE_OWN_BASES.contains(&base)).then_some(base)
 }
 
 /// `.init` / `.fini`: the gABI's process initialization and termination

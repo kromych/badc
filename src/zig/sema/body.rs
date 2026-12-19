@@ -7506,7 +7506,7 @@ impl<'a> FnAnalyzer<'a> {
             };
             *else_hir = Some(Box::new(e));
         }
-        if break_ty.is_some_and(|bt| bt != ty) {
+        if break_ty.is_some() {
             self.coerce_breaks_in_expr(body, lid, ty);
         }
         ty
@@ -8345,7 +8345,7 @@ impl<'a> FnAnalyzer<'a> {
                 h
             });
             let bty = self.loop_result_type(&popped, exited, else_hir.as_ref());
-            if popped.break_ty.is_some_and(|bt| bt != bty) && bty != TypeId::NORETURN {
+            if popped.break_ty.is_some() && bty != TypeId::NORETURN {
                 self.coerce_breaks_in_stmts(&mut stmts, lid, bty);
             }
             let else_coerced = else_hir.map(|eh| {
@@ -9688,7 +9688,7 @@ impl<'a> FnAnalyzer<'a> {
             true => eh,
             false => Box::new(self.coerce_hir(*eh, res_ty)),
         });
-        if popped.break_ty.is_some_and(|bt| bt != res_ty) && res_ty != TypeId::NORETURN {
+        if popped.break_ty.is_some() && res_ty != TypeId::NORETURN {
             self.coerce_breaks_in_stmts(&mut stmts, lid, res_ty);
         }
         let res = HirExpr {
@@ -9999,7 +9999,7 @@ impl<'a> FnAnalyzer<'a> {
                 c.body = self.coerce_hir(old, final_ty);
             }
         }
-        // Each `break` was coerced to the peer type of the ones before it.
+        // Each `break` operand is coerced to the peer type of all of them.
         if let Some(lid) = sw_label.filter(|_| breaks)
             && final_ty != TypeId::VOID
             && final_ty != TypeId::NORETURN
@@ -10770,7 +10770,12 @@ impl<'a> FnAnalyzer<'a> {
             self.scopes[sidx].break_runtime_ty = Some(rty);
             self.scopes[sidx].break_ty = Some(bty);
             self.scopes[sidx].break_at = prev_at.or(at);
-            Box::new(self.coerce_hir(h, bty))
+            // Without a result type, the operand is coerced once, to the peer
+            // type of all the `break`s, where its block or loop ends.
+            Box::new(match self.result_type(target_ty) {
+                Some(t) => self.coerce_hir(h, t),
+                None => h,
+            })
         });
         let mut defers = Vec::new();
         self.emit_defers_from(sidx, &mut defers);

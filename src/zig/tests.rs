@@ -13461,6 +13461,97 @@ pub fn main() u8 {
     );
 }
 
+/// As Zig's `resolveAnalyzedBlock`, the peer type is resolved over all the
+/// `break`s of a block, loop or labeled switch, and each operand is coerced
+/// to it once, not through the peer type of the `break`s before it.
+#[test]
+fn a_break_operand_is_coerced_once_to_the_peer_type_of_all_breaks() {
+    run_zig_both(
+        r#"
+fn blockTuple(s: u32) u32 {
+    const t = blk: {
+        if (s == 1) break :blk .{ 0, 0 };
+        if (s == 2) break :blk .{ 0, 2 };
+        break :blk .{ s, s };
+    };
+    return t[1];
+}
+fn blockOptional(s: u32) u32 {
+    const t = blk: {
+        if (s == 1) break :blk null;
+        if (s == 2) break :blk 2;
+        break :blk s;
+    };
+    return t.?;
+}
+fn whileTuple(s: u32) u32 {
+    const t = while (true) {
+        if (s == 2) break .{ 0, 2 };
+        break .{ s, s };
+    };
+    return t[1];
+}
+fn whileOptional(s: u32) u32 {
+    const t = while (true) {
+        if (s == 1) break null;
+        if (s == 2) break 2;
+        break s;
+    };
+    return t.?;
+}
+fn switchTuple(s: u32) u32 {
+    const t = sw: switch (s) {
+        1 => break :sw .{ 0, 0 },
+        2 => break :sw .{ 0, 2 },
+        else => break :sw .{ s, s },
+    };
+    return t[1];
+}
+fn switchExpr(s: u32) u32 {
+    const t = switch (s) {
+        1 => .{ 0, 0 },
+        2 => .{ 0, 2 },
+        else => .{ s, s },
+    };
+    return t[1];
+}
+fn ifChain(s: u32) u32 {
+    const t = if (s == 1) .{ 0, 0 } else if (s == 2) .{ 0, 2 } else .{ s, s };
+    return t[1];
+}
+fn forElse(s: u32) u32 {
+    const t = for (0..1) |_| {
+        if (s == 2) break .{ 0, 2 };
+    } else .{ s, s };
+    return t[1];
+}
+fn blockOneConstant(s: u32) u32 {
+    const t = blk: {
+        if (s == 2) break :blk .{ 0, 2 };
+        break :blk .{ s, s };
+    };
+    return t[1];
+}
+pub fn main() u8 {
+    var s: u32 = 2;
+    var r: u32 = 5;
+    _ = .{ &s, &r };
+    if (blockTuple(s) != 2 or blockTuple(r) != 5) return 1;
+    if (blockOptional(s) != 2 or blockOptional(r) != 5) return 2;
+    if (whileTuple(s) != 2 or whileTuple(r) != 5) return 3;
+    if (whileOptional(s) != 2 or whileOptional(r) != 5) return 4;
+    if (switchTuple(s) != 2 or switchTuple(r) != 5) return 5;
+    if (switchExpr(s) != 2 or switchExpr(r) != 5) return 6;
+    if (ifChain(s) != 2 or ifChain(r) != 5) return 7;
+    if (forElse(s) != 2 or forElse(r) != 5) return 8;
+    if (blockOneConstant(s) != 2 or blockOneConstant(r) != 5) return 9;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

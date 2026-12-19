@@ -3530,64 +3530,64 @@ impl<'a> UnitAllocation<'a> {
     /// Allocates `funcs`, a run of the unit's functions, with the checks
     /// that follow the pass; the caller times the runs together.
     fn allocate(&self, funcs: &mut alloc::vec::Vec<FunctionSsa>) -> alloc::vec::Vec<Allocation> {
-        let (target, native, cx) = (self.target, self.native, self.cx);
         let verify = self.pipeline.verify;
         let label = "ssa::reg_alloc::allocate";
         let allocs = self.pipeline.run_untimed(label, funcs, |funcs| {
-            funcs
-                .iter_mut()
-                .map(|f| {
-                    if target.is_x86_64() {
-                        super::vector_slots::fp_lane_loads(f);
-                        f.frees_rbp =
-                            super::super::x86_64::emit::frame_pointer_free(f, target, native);
-                    } else if target == super::super::Target::LinuxAarch64 {
-                        f.frees_rbp =
-                            super::super::aarch64::emit::frame_pointer_free(f, target, native);
-                    }
-                    super::mem2reg::zero_read_undefs(f);
-                    let allocation = if let Some(limits) = &self.limits
-                        && !f.has_seh()
-                    {
-                        let capacity = limits.of(f);
-                        if native.vectorize_loops && capacity.total[1] >= 8 {
-                            super::super::passes::vectorize::rows::run(f, self.objects);
-                        }
-                        let crowded = super::pressure_order::lower_peaks(f, capacity);
-                        super::remat::split_ranges(f, target, &crowded);
-                        super::licm::allocate_hoisted_with_summaries(
-                            f,
-                            cx,
-                            self.data_len,
-                            self.objects,
-                            &self.call_summaries,
-                        )
-                    } else {
-                        super::reg_alloc::allocate_in(f, cx)
-                    };
-                    #[cfg(feature = "codegen_test")]
-                    if super::pressure::profiling() {
-                        std::eprintln!(
-                            "pressure allocation {} {} {}",
-                            f.name,
-                            allocation.spill_count,
-                            super::split_ranges::spill_traffic(f, &allocation)
-                        );
-                    }
-                    // Verification checks the held tables at the end of the pass.
-                    if !verify {
-                        f.use_counts = Default::default();
-                    }
-                    allocation
-                })
-                .collect()
+            super::pool::map_mut(funcs, |f| self.allocate_one(f, verify))
         });
+        #[cfg(feature = "codegen_test")]
+        if super::pressure::profiling() {
+            for (f, allocation) in funcs.iter().zip(&allocs) {
+                std::eprintln!(
+                    "pressure allocation {} {} {}",
+                    f.name,
+                    allocation.spill_count,
+                    super::split_ranges::spill_traffic(f, allocation)
+                );
+            }
+        }
         if verify {
             for f in funcs.iter_mut() {
                 f.use_counts = Default::default();
             }
         }
         allocs
+    }
+
+    /// Allocate `f` from its own body and what [`UnitAllocation`] holds.
+    fn allocate_one(&self, f: &mut FunctionSsa, verify: bool) -> Allocation {
+        let (target, native, cx) = (self.target, self.native, self.cx);
+        if target.is_x86_64() {
+            super::vector_slots::fp_lane_loads(f);
+            f.frees_rbp = super::super::x86_64::emit::frame_pointer_free(f, target, native);
+        } else if target == super::super::Target::LinuxAarch64 {
+            f.frees_rbp = super::super::aarch64::emit::frame_pointer_free(f, target, native);
+        }
+        super::mem2reg::zero_read_undefs(f);
+        let allocation = if let Some(limits) = &self.limits
+            && !f.has_seh()
+        {
+            let capacity = limits.of(f);
+            if native.vectorize_loops && capacity.total[1] >= 8 {
+                super::super::passes::vectorize::rows::run(f, self.objects);
+            }
+            let crowded = super::pressure_order::lower_peaks(f, capacity);
+            super::remat::split_ranges(f, target, &crowded);
+            super::licm::allocate_hoisted_with_summaries(
+                f,
+                cx,
+                self.data_len,
+                self.objects,
+                &self.call_summaries,
+            )
+        } else {
+            super::reg_alloc::allocate_in(f, cx)
+        };
+        // Verification checks the held tables at the end of the pass.
+        if !verify {
+            f.use_counts = Default::default();
+        }
+        allocation
     }
 }
 

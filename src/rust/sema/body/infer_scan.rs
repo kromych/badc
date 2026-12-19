@@ -1220,6 +1220,30 @@ impl<'a> BodyChecker<'a> {
                 && ty_args.is_empty()
                 && args.is_empty()
                 && is_var_path(receiver, name)
+                && self.hint_prefer_slice
+                && let Some(slice_ref_ty) = {
+                    if let Some((og, margs)) = self.sema.mono_type_origin.get(&expected)
+                        && self.sema.generic_types[og.0 as usize].name == "Cow"
+                        && let Some(&MonoArg::Type(inner_sl)) = margs.first()
+                        && matches!(self.sema.types.get(inner_sl), TypeKind::Slice(_))
+                    {
+                        Some(self.sema.types.intern_ref(false, inner_sl))
+                    } else {
+                        None
+                    }
+                } =>
+            {
+                Some(slice_ref_ty)
+            }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                ty_args,
+                args,
+            } if method == "into"
+                && ty_args.is_empty()
+                && args.is_empty()
+                && is_var_path(receiver, name)
                 && !self.hint_prefer_slice
                 && !self.hint_prefer_int
                 && !self.sema.types.is_unsized(expected)
@@ -9192,6 +9216,7 @@ impl<'a> BodyChecker<'a> {
         if let ExprKind::QualifiedPath {
             self_ty: ty,
             trait_path,
+            trait_args,
             item,
             ..
         } = &callee.kind
@@ -9199,12 +9224,53 @@ impl<'a> BodyChecker<'a> {
             && !type_expr_has_infer(ty)
             && let Ok(self_ty) = self.sema.resolve_type(ty, self.mod_id, self.self_ty)
         {
+            if trait_path.is_none()
+                && args.len() == 1
+                && matches!(
+                    item.as_str(),
+                    "from_be_bytes" | "from_le_bytes" | "from_ne_bytes"
+                )
+                && self.sema.types.is_numeric(self_ty)
+            {
+                let nb = self.sema.types.size_of(self_ty);
+                let arr_ty = self.sema.types.intern_array(TY_U8, nb);
+                if let Some(t) = self.unwrap_var_use(&args[0], name, arr_ty) {
+                    return Some(t);
+                }
+            }
+            if trait_path.is_none()
+                && let Some(fid) = self.sema.get_inherent_method(self_ty, item)
+            {
+                let params = self.sema.fn_sigs[fid.0 as usize].params.clone();
+                for (a, &pt) in args.iter().zip(params.iter()) {
+                    if let Some(t) = self.unwrap_var_use(a, name, pt) {
+                        return Some(t);
+                    }
+                }
+            }
             let req_tid = trait_path
                 .as_ref()
                 .and_then(|tp| self.sema.resolve_trait_path(tp, self.mod_id));
-            if let Some((_, imp_subst, fdecl, _, fn_mod, _)) =
+            let resolved_targs: Vec<TypeId> = trait_args
+                .iter()
+                .filter_map(|ga| match ga {
+                    GenericArg::Type(te) if !type_expr_has_infer(te) => {
+                        self.sema.resolve_type(te, self.mod_id, self.self_ty).ok()
+                    }
+                    _ => None,
+                })
+                .collect();
+            let found = if !resolved_targs.is_empty() {
+                self.sema.find_trait_impl_method_with_trait_args(
+                    self_ty,
+                    item,
+                    req_tid,
+                    &resolved_targs,
+                )
+            } else {
                 self.sema.find_trait_impl_method(self_ty, item, req_tid)
-            {
+            };
+            if let Some((_, imp_subst, fdecl, _, fn_mod, _)) = found {
                 for (a, fp) in args.iter().zip(fdecl.params.iter()) {
                     let pt_opt = match fp {
                         FnParam::SelfParam { is_ref, is_mut, .. } => Some(if *is_ref {

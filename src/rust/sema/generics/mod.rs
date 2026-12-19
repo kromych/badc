@@ -1625,6 +1625,7 @@ impl Sema {
             self.generic_impl_const_index.clear();
             self.generic_impl_index_len = 0;
         }
+        let saved_subst = core::mem::take(&mut self.subst_stack);
         for idx in self.generic_impl_index_len..cur_len {
             let imp_mod = self.generic_impls[idx].mod_id;
             let target_gid = match &self.generic_impls[idx].block.target.kind {
@@ -1678,6 +1679,7 @@ impl Sema {
                 }
             }
         }
+        self.subst_stack = saved_subst;
         self.generic_impl_index_len = cur_len;
     }
 
@@ -2491,6 +2493,7 @@ impl Sema {
         }
         let mut inf_types = BTreeMap::new();
         let mut inf_consts = BTreeMap::new();
+        let outer_subst_stack = core::mem::take(&mut self.subst_stack);
         self.unify_type_expr(
             impl_target,
             concrete_ty,
@@ -2513,6 +2516,7 @@ impl Sema {
                 );
             }
         }
+        self.subst_stack = outer_subst_stack;
         // When no explicit trait args were given, fill any still-unbound impl generic
         // params from defaulted trait parameters (e.g. `SimpleVmbusDevice<M = GpadlRingMem>`).
         if trait_arg_tys.is_empty()

@@ -930,7 +930,7 @@ impl Liveness {
             }
         }
         #[cfg(test)]
-        INTERFERENCE_PAIRS.with(|c| c.set(c.get() + pairs.len() as u64));
+        super::thread_state::count(|w| w.interference_pairs += pairs.len() as u64);
         Interference::from_pairs(n, pairs)
     }
 
@@ -1376,12 +1376,6 @@ impl SparseValueSet {
         }
         self.touched.clear();
     }
-}
-
-// The pairs [`Liveness::interference`] listed on this thread, for a test.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static INTERFERENCE_PAIRS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// The state of [`Liveness::crowded`]'s sweep through a block: the values

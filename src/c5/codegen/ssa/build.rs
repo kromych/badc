@@ -134,13 +134,6 @@ enum FrameSlot {
     Parent(i64),
 }
 
-// Cache entries a call drops on this thread, so a test can bound the
-// work by count rather than by wall clock.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static CALL_CACHE_VISITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
 /// Discriminant for the pure-value CSE cache. Imm / ImmData /
 /// ImmCode produce no side effects and read no memory, so the
 /// cache only needs `switch_to` invalidation. The intra-block
@@ -659,7 +652,7 @@ impl SsaBuilder {
     fn cross_call(&mut self) {
         self.local_cache.clear();
         #[cfg(test)]
-        CALL_CACHE_VISITS.with(|n| n.set(n.get() + self.operand_free.len() as u64));
+        super::thread_state::count(|w| w.build_call_cache_visits += self.operand_free.len() as u64);
         for key in self.operand_free.drain(..) {
             self.pure_cache.remove(&key);
         }

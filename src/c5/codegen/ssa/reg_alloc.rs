@@ -2190,7 +2190,7 @@ pub(crate) fn allocate_in(func: &FunctionSsa, cx: super::selection::Context<'_>)
 #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
 fn verify_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) {
     if cfg!(debug_assertions)
-        || ALLOCATION_CHECK.with(|c| c.get())
+        || super::thread_state::settings().check_allocations
         || std::env::var_os("BADC_VERIFY_ALLOC").is_some()
     {
         check_scratch_sites(func, target, alloc);
@@ -2284,14 +2284,6 @@ fn check_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) {
         );
         panic!("ICE: allocation check: `{}`: {msg}", func.name);
     }
-}
-
-// The analyses and scratch rounds of this thread's allocations, for a test.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static ROUND_WORK: core::cell::Cell<(u64, u64)> = const { core::cell::Cell::new((0, 0)) };
-    /// The use-weight and density costs of the last density trial.
-    pub(crate) static DENSITY_TRIAL: core::cell::Cell<Option<(u64, u64)>> = const { core::cell::Cell::new(None) };
 }
 
 /// Immutable tables needed by scratch checks and then by the emitter.
@@ -2533,7 +2525,7 @@ fn allocate_rounds(func: &FunctionSsa, cx: super::selection::Context<'_>) -> All
     // until every member of its class is dead.
     let emitted = reads.clone();
     #[cfg(test)]
-    ROUND_WORK.with(|c| c.set((c.get().0 + 1, c.get().1)));
+    super::thread_state::count(|w| w.alloc_analyses += 1);
     let liveness = super::emit_common::time_pass("ssa::liveness::Liveness::compute", || {
         super::liveness::Liveness::compute_reading(func, reads)
     });
@@ -2909,7 +2901,7 @@ impl RoundInput<'_> {
             ..
         } = *self;
         #[cfg(test)]
-        ROUND_WORK.with(|c| c.set((c.get().0, c.get().1 + 1)));
+        super::thread_state::count(|w| w.alloc_colorings += 1);
         let RoundTables {
             folded,
             fp_const,
@@ -2980,7 +2972,7 @@ impl RoundInput<'_> {
             let mut alt = color_with(work, masks, order, ColorReason::Density);
             let alt_cost = coloring_cost(&alt, node_cons, banks, loops.as_ref());
             #[cfg(test)]
-            DENSITY_TRIAL.with(|c| c.set(Some((best_cost, alt_cost))));
+            super::thread_state::count(|w| w.alloc_density_trial = Some((best_cost, alt_cost)));
             use_density.set(Some(alt_cost < best_cost));
             if alt_cost < best_cost {
                 active_order = order;
@@ -3908,7 +3900,7 @@ fn verify_allocation(
     saves: SavesRead<'_>,
 ) {
     if cfg!(debug_assertions)
-        || ALLOCATION_CHECK.with(|c| c.get())
+        || super::thread_state::settings().check_allocations
         || std::env::var_os("BADC_VERIFY_ALLOC").is_some()
     {
         check_allocation(
@@ -4378,37 +4370,11 @@ pub(crate) struct NodeConstraints {
     pub follow: [Option<ValueId>; 4],
 }
 
-#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
-thread_local! {
-    /// Per-thread request for the allocation check `BADC_VERIFY_ALLOC`
-    /// enables, set by [`with_allocation_check`].
-    static ALLOCATION_CHECK: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-}
-
 /// Run `f` with every allocation on this thread checked, as under
 /// `BADC_VERIFY_ALLOC`: a violation panics.
 #[cfg(all(test, feature = "codegen_test"))]
 pub(crate) fn with_allocation_check<R>(f: impl FnOnce() -> R) -> R {
-    let prior = ALLOCATION_CHECK.with(|c| c.replace(true));
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            ALLOCATION_CHECK.with(|c| c.set(self.0));
-        }
-    }
-    let _restore = Restore(prior);
-    f()
-}
-
-#[cfg(feature = "std")]
-thread_local! {
-    /// Per-thread override for the register-pressure caps. `Some((g, f))`
-    /// forces the integer / FP bank caps; `None` (the default) consults
-    /// the environment. Tests that need a specific pressure level set this
-    /// via [`with_pool_size_override`] so a parallel test on another thread
-    /// does not see the change.
-    static POOL_SIZE_OVERRIDE: core::cell::Cell<Option<(usize, usize)>> =
-        const { core::cell::Cell::new(None) };
+    super::thread_state::with_settings(|s| s.check_allocations = true, f)
 }
 
 /// Run `f` on the whole register file in its default order, which the
@@ -4427,15 +4393,7 @@ pub(crate) fn with_pool_size_override<R>(
     max_fpr: usize,
     f: impl FnOnce() -> R,
 ) -> R {
-    let prior = POOL_SIZE_OVERRIDE.with(|cell| cell.replace(Some((max_gpr, max_fpr))));
-    struct Restore(Option<(usize, usize)>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            POOL_SIZE_OVERRIDE.with(|cell| cell.set(self.0));
-        }
-    }
-    let _restore = Restore(prior);
-    f()
+    super::thread_state::with_settings(|s| s.register_caps = Some((max_gpr, max_fpr)), f)
 }
 
 /// Per-bank register count caps. Both default to `usize::MAX` (no cap),
@@ -4452,7 +4410,7 @@ pub(crate) fn with_pool_size_override<R>(
 fn scratch_pair_first() -> bool {
     #[cfg(feature = "codegen_test")]
     {
-        POOL_SIZE_OVERRIDE.with(|cell| cell.get()).is_none()
+        super::thread_state::settings().register_caps.is_none()
             && std::env::var_os("BADC_X86_SCRATCH_FIRST").is_some()
     }
     #[cfg(not(feature = "codegen_test"))]
@@ -4462,8 +4420,7 @@ fn scratch_pair_first() -> bool {
 }
 
 fn pool_size_limits() -> (usize, usize) {
-    #[cfg(feature = "std")]
-    if let Some(caps) = POOL_SIZE_OVERRIDE.with(|cell| cell.get()) {
+    if let Some(caps) = super::thread_state::settings().register_caps {
         return caps;
     }
     #[cfg(feature = "codegen_test")]
@@ -5371,43 +5328,22 @@ fn call_plan<'f>(
 /// the point is four times the width of the largest register file.
 const CROWD_BOUND: usize = 128;
 
-// The phis and phi incomes this thread took out of the graph, for a test.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static PHIS_CROWDED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
 /// The values live at once past which a phi or a phi's income leaves the
 /// graph too. In it they share a place, so they stay until the graph is
 /// eight times its usual width; a loop carrying thousands has no other.
 const PHI_CROWD_BOUND: usize = 8 * CROWD_BOUND;
 
-#[cfg(feature = "std")]
-std::thread_local! {
-    static CROWD_OVERRIDE: core::cell::Cell<Option<(usize, usize)>> =
-        const { core::cell::Cell::new(None) };
-}
-
 /// Run `f` with this thread's crowd bounds set, as
 /// [`with_pool_size_override`] sets the register caps.
 #[cfg(all(test, feature = "std"))]
 pub(crate) fn with_crowd_bounds<R>(bounds: (usize, usize), f: impl FnOnce() -> R) -> R {
-    let prior = CROWD_OVERRIDE.with(|cell| cell.replace(Some(bounds)));
-    struct Restore(Option<(usize, usize)>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            CROWD_OVERRIDE.with(|cell| cell.set(self.0));
-        }
-    }
-    let _restore = Restore(prior);
-    f()
+    super::thread_state::with_settings(|s| s.crowd_bounds = Some(bounds), f)
 }
 
 /// [`CROWD_BOUND`] and [`PHI_CROWD_BOUND`], or a thread's override, or
 /// under `codegen_test` the `<n>,<m>` of `BADC_CROWD_BOUNDS`.
 fn crowd_bounds() -> (usize, usize) {
-    #[cfg(feature = "std")]
-    if let Some(bounds) = CROWD_OVERRIDE.with(|cell| cell.get()) {
+    if let Some(bounds) = super::thread_state::settings().crowd_bounds {
         return bounds;
     }
     #[cfg(feature = "codegen_test")]
@@ -5465,9 +5401,8 @@ fn crowded_values(
     let (bound, wide) = crowd_bounds();
     let out = liveness.crowded(func, bound, &eligible, (wide, &last));
     #[cfg(test)]
-    PHIS_CROWDED.with(|c| {
-        let phis = out.iter().zip(&phi_side).filter(|&(o, p)| *o && *p).count();
-        c.set(c.get() + phis as u64);
+    super::thread_state::count(|w| {
+        w.alloc_phis_crowded += out.iter().zip(&phi_side).filter(|&(o, p)| *o && *p).count() as u64;
     });
     out
 }
@@ -8642,10 +8577,12 @@ long f(long a, long b, long c, long d, int n) {
         )
         .expect("ssa");
         let f = funcs.iter().find(|f| f.name == "f").expect("f");
-        DENSITY_TRIAL.with(|c| c.set(None));
+        crate::c5::codegen::ssa::thread_state::count(|w| w.alloc_density_trial = None);
         let alloc = with_pool_size_override(2, usize::MAX, || allocate(f, Target::LinuxX64));
         assert!(alloc.spill_count > 0, "pressure cap should force spills");
-        let (weights, density) = DENSITY_TRIAL.with(|c| c.get()).expect("a density trial");
+        let (weights, density) = crate::c5::codegen::ssa::thread_state::work()
+            .alloc_density_trial
+            .expect("a density trial");
         assert!(
             density < weights,
             "density {density} should beat use weights {weights}"
@@ -9328,9 +9265,9 @@ long f(long a, long b, long c, long d, int n) {
     fn the_statistics_count_scratch_rounds_and_recolorings() {
         let src = values_live_across_a_loop(200);
         let colorings = |f: &FunctionSsa, target: Target| {
-            let before = ROUND_WORK.with(|c| c.get().1);
+            let before = crate::c5::codegen::ssa::thread_state::work().alloc_colorings;
             with_default_registers(|| super::allocate(f, target, FixedRegs::NONE));
-            ROUND_WORK.with(|c| c.get().1) - before
+            crate::c5::codegen::ssa::thread_state::work().alloc_colorings - before
         };
         let before = super::allocation_stats();
         let x86 = colorings(&promoted(&src, Target::LinuxX64), Target::LinuxX64);

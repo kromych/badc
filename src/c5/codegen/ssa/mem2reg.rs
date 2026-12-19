@@ -220,12 +220,6 @@ impl core::ops::Index<usize> for Preds {
 /// The predecessors past which a merge's incoming lists are indexed.
 const MERGE_INDEX_MIN: usize = 16;
 
-// Incoming entries [`income`] searched on this thread, for a test.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static INCOMING_SEARCHES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
 /// Where each predecessor of a merge of [`MERGE_INDEX_MIN`] or more stands
 /// in the incoming list of the merge's first phi, so no list is searched
 /// for each edge. [`income`] checks a position against the list it reads.
@@ -268,7 +262,7 @@ pub(crate) fn income(
         Some(&(p, v)) if p == pred => Some(v),
         _ => {
             #[cfg(test)]
-            INCOMING_SEARCHES.with(|c| c.set(c.get() + incoming.len() as u64));
+            super::thread_state::count(|w| w.mem2reg_incoming_searches += incoming.len() as u64);
             incoming.iter().find(|e| e.0 == pred).map(|e| e.1)
         }
     }
@@ -284,13 +278,6 @@ pub(crate) struct SuccGraph {
     targets: Vec<BlockId>,
     preds: Vec<u32>,
     pred_offsets: Vec<u32>,
-}
-
-// Edge lists read on this thread, so a test can bound a walk's work by
-// count rather than by wall clock.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static EDGE_LIST_READS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// The state of the arrays a successor graph is built from.
@@ -403,7 +390,7 @@ impl SuccGraph {
 
     pub(crate) fn of(&self, b: BlockId) -> &[BlockId] {
         #[cfg(test)]
-        EDGE_LIST_READS.with(|n| n.set(n.get() + 1));
+        super::thread_state::count(|w| w.edge_list_reads += 1);
         &self.targets[self.offsets[b as usize] as usize..self.offsets[b as usize + 1] as usize]
     }
 
@@ -417,7 +404,7 @@ impl SuccGraph {
 
     pub(crate) fn preds_of(&self, b: BlockId) -> &[u32] {
         #[cfg(test)]
-        EDGE_LIST_READS.with(|n| n.set(n.get() + 1));
+        super::thread_state::count(|w| w.edge_list_reads += 1);
         &self.preds
             [self.pred_offsets[b as usize] as usize..self.pred_offsets[b as usize + 1] as usize]
     }
@@ -1943,37 +1930,12 @@ fn fp_double(func: &FunctionSsa, value: ValueId) -> bool {
 // (their frame loads and stores removed), so the debug-info emitter
 // can drop the now-stale frame location for those locals.
 
-#[cfg(feature = "std")]
-thread_local! {
-    /// Per-thread override for phi promotion. `Some(true)` and
-    /// `Some(false)` force promotion on / off respectively; `None`
-    /// (the default) leaves promotion on. Tests that need the
-    /// pre-promotion lowering set this via [`with_phi_promote_override`]
-    /// so a parallel test on a different thread does not see the change.
-    static PHI_PROMOTE_OVERRIDE: core::cell::Cell<Option<bool>> = const { core::cell::Cell::new(None) };
-}
-
-#[cfg(feature = "std")]
-fn phi_promote_override() -> Option<bool> {
-    PHI_PROMOTE_OVERRIDE.with(|cell| cell.get())
-}
-
-/// Run `f` with the per-thread phi-promote override set to `value`,
-/// restoring whatever was there before on return (or unwind). Tests
-/// use this to drive the gate without touching the process-global
-/// env table.
+/// Run `f` with phi promotion on this thread forced to `value`, restoring
+/// the prior setting on return or unwind.
 #[cfg(feature = "std")]
 #[allow(dead_code)]
 pub(crate) fn with_phi_promote_override<R>(value: bool, f: impl FnOnce() -> R) -> R {
-    let prior = PHI_PROMOTE_OVERRIDE.with(|cell| cell.replace(Some(value)));
-    struct Restore(Option<bool>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            PHI_PROMOTE_OVERRIDE.with(|cell| cell.set(self.0));
-        }
-    }
-    let _restore = Restore(prior);
-    f()
+    super::thread_state::with_settings(|s| s.phi_promote = Some(value), f)
 }
 
 /// A copy of 1, 2, 4 or 8 bytes between two one-cell frame objects, each
@@ -2852,10 +2814,7 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
     // congruence. The per-thread override lets a test force the
     // pre-promotion frame-slot lowering for an A/B comparison without
     // touching a sibling test on another thread.
-    #[cfg(feature = "std")]
-    let phi_promote = phi_promote_override().unwrap_or(true);
-    #[cfg(not(feature = "std"))]
-    let phi_promote = true;
+    let phi_promote = super::thread_state::settings().phi_promote.unwrap_or(true);
     let SlotForms {
         slots,
         narrow_load,

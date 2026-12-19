@@ -358,13 +358,6 @@ pub(crate) struct Budget {
     pub caller: usize,
 }
 
-// Entries the search for objects nothing reads examines on this thread, so
-// a test can bound it by count rather than by wall clock.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static UNREAD_SCAN: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
 /// Split local aggregates into per-field scalar slots and re-run mem2reg
 /// to promote them. Returns the base slots of objects that were fully
 /// promoted (every field lifted to a register), for the debug-info
@@ -1358,7 +1351,9 @@ fn split_objects(
     let copied: BTreeSet<i64> = copies.iter().map(|c| c.base).collect();
     let named: BTreeSet<i64> = resolved.iter().flatten().map(|&(b, _)| b).collect();
     #[cfg(test)]
-    UNREAD_SCAN.with(|n| n.set(n.get() + (copies.len() + resolved.len() + cells_of.len()) as u64));
+    crate::c5::codegen::ssa::thread_state::count(|w| {
+        w.sroa_unread_scan += (copies.len() + resolved.len() + cells_of.len()) as u64
+    });
     for &base in cells_of.keys() {
         if !declined.contains(&base)
             && !fields_of.contains_key(&base)

@@ -378,13 +378,6 @@ pub(crate) fn produce_ssa_funcs(
     )
 }
 
-// The units whose ASTs this thread walked into SSA, for a test that a
-// lowering walks its unit once.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static SSA_BUILDS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
 /// [`produce_ssa_funcs`] over the graph a lowering builds once.
 pub(crate) fn produce_ssa_funcs_on(
     graph: &ReachGraph,
@@ -393,7 +386,7 @@ pub(crate) fn produce_ssa_funcs_on(
     jump_tables: bool,
 ) -> Result<Vec<FunctionSsa>, C5Error> {
     #[cfg(test)]
-    SSA_BUILDS.with(|n| n.set(n.get() + 1));
+    super::thread_state::count(|w| w.ssa_builds += 1);
     let program = graph.program;
     if !program.finished_functions.is_empty() {
         // The AST-level pass mirrors compute_live_sets and drops the

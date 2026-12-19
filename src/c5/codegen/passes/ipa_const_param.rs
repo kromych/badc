@@ -90,19 +90,10 @@ fn is_ident_byte(b: u8) -> bool {
 }
 
 #[cfg(test)]
-thread_local! {
-    /// Bytes the asm-name search read, and what re-scanning every
-    /// template for every name would have read. Read by the scaling
-    /// test, which bounds the first against the second.
-    pub(crate) static ASM_NAME_SEARCH: core::cell::Cell<(usize, usize)> =
-        const { core::cell::Cell::new((0, 0)) };
-}
-
-#[cfg(test)]
 fn note_search(read: usize, rescan: usize) {
-    ASM_NAME_SEARCH.with(|c| {
-        let (a, b) = c.get();
-        c.set((a + read, b + rescan));
+    crate::c5::codegen::ssa::thread_state::count(|w| {
+        w.asm_name_search.0 += read as u64;
+        w.asm_name_search.1 += rescan as u64;
     });
 }
 

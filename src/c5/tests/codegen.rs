@@ -10880,7 +10880,7 @@ fn escape_analysis_reads_identifier_runs_not_whole_templates() {
         s.push_str("return t; }\n");
         s
     }
-    let once = |src: &str| -> (usize, usize) {
+    let once = |src: &str| -> (u64, u64) {
         let program = Compiler::with_options(
             src.to_string(),
             Target::LinuxX64,
@@ -10893,9 +10893,9 @@ fn escape_analysis_reads_identifier_runs_not_whole_templates() {
             optimize: true,
             ..NativeOptions::default()
         };
-        crate::c5::codegen::passes::ipa_const_param::ASM_NAME_SEARCH.with(|c| c.set((0, 0)));
+        crate::c5::codegen::ssa::thread_state::count(|w| w.asm_name_search = (0, 0));
         emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
-        crate::c5::codegen::passes::ipa_const_param::ASM_NAME_SEARCH.with(|c| c.get())
+        crate::c5::codegen::ssa::thread_state::work().asm_name_search
     };
     for n in [150usize, 600] {
         let (read, rescan) = once(&unit(n));

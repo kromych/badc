@@ -1756,15 +1756,6 @@ struct CalleeFacts {
 /// Facts keyed by callee entry pc.
 type FactsMap = BTreeMap<usize, CalleeFacts>;
 
-#[cfg(test)]
-thread_local! {
-    /// Candidate entries the pass has materialized on this thread. Every
-    /// candidate container goes through [`CandidatePool::build`], so this
-    /// is the pass's whole candidate bookkeeping; a per-caller set would
-    /// make it grow with callers x candidates. Read by the scaling test.
-    static CANDIDATE_ENTRIES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
-
 /// One fixpoint iteration's candidate bodies under a single gate
 /// combination, shared by every caller the gates admit. Building the
 /// gated sets once per iteration keeps the pass off callers x
@@ -1785,7 +1776,9 @@ impl<'a> CandidatePool<'a> {
             .map(|c| (c.ent_pc, c))
             .collect();
         #[cfg(test)]
-        CANDIDATE_ENTRIES.with(|n| n.set(n.get() + map.len()));
+        crate::c5::codegen::ssa::thread_state::count(|w| {
+            w.inline_candidate_entries += map.len() as u64
+        });
         let unrolled = map
             .iter()
             .filter(|(_, c)| c.did_unroll)
@@ -7750,17 +7743,17 @@ mod tests {
     }
 
     /// The pass copied the candidate map once per caller, so a module of
-    /// N helpers materialized N^2 candidate entries. The count is taken
-    /// from `CANDIDATE_ENTRIES`, which every candidate set the pass
+    /// N helpers materialized N^2 candidate entries. The count is the
+    /// thread's candidate entries, which every candidate set the pass
     /// builds feeds, so the bound holds whatever the machine is doing.
     /// Quadrupling the helper count must not quadruple the entries --
     /// 16x is what a per-caller copy would spend.
     #[test]
     fn candidate_bookkeeping_is_not_quadratic_in_the_module() {
-        let entries = |n: usize| -> usize {
+        let entries = |n: usize| -> u64 {
             let mut funcs: Vec<FunctionSsa> = (0..n).map(|i| leaf_callee(i + 1)).collect();
             funcs.push(driver(0, &(1..=n).collect::<Vec<_>>()));
-            CANDIDATE_ENTRIES.with(|c| c.set(0));
+            crate::c5::codegen::ssa::thread_state::count(|w| w.inline_candidate_entries = 0);
             run(&mut funcs, 64, Target::LinuxX64.abi(), &BTreeMap::new());
             assert!(
                 !funcs
@@ -7771,7 +7764,7 @@ mod tests {
                     .any(|i| matches!(i, Inst::Call { .. })),
                 "the driver's calls must all have been spliced",
             );
-            CANDIDATE_ENTRIES.with(|c| c.get())
+            crate::c5::codegen::ssa::thread_state::work().inline_candidate_entries
         };
         let (small, large) = (entries(500), entries(2000));
         assert!(small > 0, "no candidate bookkeeping to compare");

@@ -611,13 +611,6 @@ fn store_bits_directly(func: &mut FunctionSsa) {
     }
 }
 
-// Exit states copied on this thread, for a test of what a line of blocks
-// costs.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static STATE_COPIES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
 /// Per block, the blocks yet to start from what it ends with: those it
 /// alone reaches, so it dominates them and no other path enters.
 struct Heirs(Vec<u32>);
@@ -651,7 +644,7 @@ impl Heirs {
             0 => exits[p].take(),
             _ => {
                 #[cfg(test)]
-                STATE_COPIES.with(|c| c.set(c.get() + 1));
+                crate::c5::codegen::ssa::thread_state::count(|w| w.store_forward_state_copies += 1);
                 exits[p].clone()
             }
         };

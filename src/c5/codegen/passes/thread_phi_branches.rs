@@ -56,7 +56,7 @@ struct Site {
 /// predecessors.
 pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
     #[cfg(test)]
-    PASSES.with(|c| c.set(c.get() + 1));
+    crate::c5::codegen::ssa::thread_state::count(|w| w.thread_phi_runs += 1);
     let mut pending = repair::Pending::new(func);
     let changed = thread_all(func, &mut pending);
     repair::settle(func, pending);
@@ -446,18 +446,9 @@ impl Reach {
     }
 }
 
-// Blocks the reachability updates visit on this thread, so a test can
-// bound their work by count rather than by wall clock; and the passes
-// over a function.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static REACH_VISITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-    pub(crate) static PASSES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
 fn count_visits(_n: usize) {
     #[cfg(test)]
-    REACH_VISITS.with(|c| c.set(c.get() + _n as u64));
+    crate::c5::codegen::ssa::thread_state::count(|w| w.thread_phi_reach_visits += _n as u64);
 }
 
 /// The site whose branch block `b` is: a phi, its zero test, or another

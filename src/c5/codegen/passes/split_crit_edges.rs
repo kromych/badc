@@ -129,12 +129,6 @@ fn split_label_addresses(func: &mut FunctionSsa) {
     }
 }
 
-// Phi entries the pass read on this thread, for a test.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static PHI_ENTRIES_READ: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
 /// Split `func`'s edges that carry phi moves out of a block with more than
 /// one successor; the `(predecessor, new block)` pairs.
 pub(crate) fn split(func: &mut FunctionSsa) -> Vec<(BlockId, BlockId)> {
@@ -153,7 +147,9 @@ pub(crate) fn split(func: &mut FunctionSsa) -> Vec<(BlockId, BlockId)> {
                 break;
             };
             #[cfg(test)]
-            PHI_ENTRIES_READ.with(|c| c.set(c.get() + incoming.len() as u64));
+            crate::c5::codegen::ssa::thread_state::count(|w| {
+                w.split_phi_entries += incoming.len() as u64
+            });
             named.extend(incoming.iter().map(|&(p, _)| (b as BlockId, p)));
         }
     }
@@ -249,7 +245,9 @@ pub(crate) fn split(func: &mut FunctionSsa) -> Vec<(BlockId, BlockId)> {
                 continue;
             };
             #[cfg(test)]
-            PHI_ENTRIES_READ.with(|c| c.set(c.get() + incoming.len() as u64));
+            crate::c5::codegen::ssa::thread_state::count(|w| {
+                w.split_phi_entries += incoming.len() as u64
+            });
             for (b, _) in incoming.iter_mut() {
                 if let Some(&new_id) = on_edge.get(&(succ, *b)) {
                     *b = new_id;

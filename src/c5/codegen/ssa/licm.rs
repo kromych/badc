@@ -1009,16 +1009,9 @@ fn blocks_between(
         }
     }
     #[cfg(test)]
-    BETWEEN_VISITS.with(|n| n.set(n.get() + (behind.len() + seen.len()) as u64));
+    super::thread_state::count(|w| w.licm_between_visits += (behind.len() + seen.len()) as u64);
     between.sort_unstable();
     between
-}
-
-// The blocks `blocks_between` visited on this thread, so a test can bound
-// its walks by count rather than by wall clock.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static BETWEEN_VISITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// Identity of a load: two with the same key read the same bytes the
@@ -4160,7 +4153,7 @@ mod tests {
         super::super::reg_alloc::with_default_registers(|| {
             let mut f = loop_under_pressure(2);
             let n = plan(&f, Target::LinuxAarch64).len();
-            let work = || super::super::reg_alloc::ROUND_WORK.with(|c| c.get().0);
+            let work = || super::super::thread_state::work().alloc_analyses;
             let before = work();
             allocate_hoisted(&mut f, Target::LinuxAarch64);
             let hoisted = (f.blocks[0].inst_range.clone())

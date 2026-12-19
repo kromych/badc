@@ -1497,9 +1497,9 @@ fn color_slots(
     let words = n.div_ceil(64);
     let (exposed, stores) = slot_accesses(f, slot_bit);
     let live_out = slot_live_out((graph, f.blocks.len()), n, (&exposed, &stores));
-    if n.saturating_mul(words) > MATRIX_MAX || spans_forced() {
+    if n.saturating_mul(words) > MATRIX_MAX || super::thread_state::settings().spans {
         #[cfg(test)]
-        SPANNED.with(|n| n.set(n.get() + 1));
+        super::thread_state::count(|w| w.coalesce_spanned += 1);
         color_by_spans(f, slot_bit, (&exposed, &stores), &live_out)
     } else {
         let interfere = scalar_interference(f, slot_bit, &live_out);
@@ -1577,7 +1577,7 @@ fn slot_live_out(
     match listed {
         Some((_, out)) => {
             #[cfg(test)]
-            LISTED.with(|n| n.set(n.get() + 1));
+            super::thread_state::count(|w| w.coalesce_listed += 1);
             #[cfg(debug_assertions)]
             for (b, row) in dense().chunks(words).enumerate() {
                 let mut listed = alloc::vec![0u64; words];
@@ -1875,32 +1875,12 @@ impl LiveOut {
 /// 16,384 slots. A function of more colors its slots by their spans.
 const MATRIX_MAX: usize = 1 << 22;
 
-#[cfg(feature = "std")]
-std::thread_local! {
-    static SPANS_FORCED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-}
-
 /// Run `f` with this thread coloring every function's scalar slots by
 /// spans, as a function past [`MATRIX_MAX`] is.
 #[cfg(feature = "std")]
 #[allow(dead_code)]
 pub(crate) fn with_spans<R>(f: impl FnOnce() -> R) -> R {
-    let prior = SPANS_FORCED.with(|c| c.replace(true));
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SPANS_FORCED.with(|c| c.set(self.0));
-        }
-    }
-    let _restore = Restore(prior);
-    f()
-}
-
-fn spans_forced() -> bool {
-    #[cfg(feature = "std")]
-    return SPANS_FORCED.with(|c| c.get());
-    #[cfg(not(feature = "std"))]
-    false
+    super::thread_state::with_settings(|s| s.spans = true, f)
 }
 
 /// The scalar slots' interference, a symmetric bit row a slot. Each block
@@ -2025,15 +2005,6 @@ fn transpose64(a: &mut [u64; 64]) {
         j >>= 1;
         m ^= m << j;
     }
-}
-
-// The functions whose live-out sets this thread took as lists, for a test
-// that a function of block-scoped locals takes them, and those whose slots
-// it colored by spans.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static LISTED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-    pub(crate) static SPANNED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// Make the `n`-node relation in `rows` (`words` words a row) symmetric:
@@ -3343,10 +3314,9 @@ mod tests {
         }
         let mut f = multi_block(insts, blocks, 2 * GROUPS as i64);
         f.multi_cell_slots = cells;
-        use crate::c5::codegen::ssa::mem2reg::EDGE_LIST_READS;
-        let before = EDGE_LIST_READS.with(|n| n.get());
+        let before = crate::c5::codegen::ssa::thread_state::work().edge_list_reads;
         coalesce(&mut f, true, false);
-        let reads = EDGE_LIST_READS.with(|n| n.get()) - before;
+        let reads = crate::c5::codegen::ssa::thread_state::work().edge_list_reads - before;
         // Every object is live around the cycle, so none share.
         assert_eq!(f.locals, 2 * GROUPS as i64);
         assert!(
@@ -3441,9 +3411,12 @@ mod tests {
             alloc::vec![(0, end, Terminator::Return(None))],
             2 * N,
         );
-        SPANNED.with(|n| n.set(0));
+        crate::c5::codegen::ssa::thread_state::count(|w| w.coalesce_spanned = 0);
         coalesce(&mut f, false, false);
-        assert_eq!(SPANNED.with(|n| n.get()), 1);
+        assert_eq!(
+            crate::c5::codegen::ssa::thread_state::work().coalesce_spanned,
+            1
+        );
         assert_eq!(f.locals, N + 1);
     }
 

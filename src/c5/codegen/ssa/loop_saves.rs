@@ -654,12 +654,6 @@ fn number(regions: &mut [Region]) {
     }
 }
 
-// Predecessors asked on this thread whether an arm holds them, for a test.
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static PREDS_ASKED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
 /// Each arm's exit edges, with the load of a value live into the target at
 /// the start of a target whose predecessors all lie in the arm and which
 /// heads no loop, or at the end of an exiting block that jumps and stores
@@ -687,7 +681,7 @@ fn arm_exits(
                     let dedicated = *(all_inside.entry((r, s))).or_insert_with(|| {
                         preds[s as usize].iter().all(|&p| {
                             #[cfg(test)]
-                            PREDS_ASKED.with(|c| c.set(c.get() + 1));
+                            super::thread_state::count(|w| w.loop_saves_preds_asked += 1);
                             out.holds(r, p)
                         })
                     });

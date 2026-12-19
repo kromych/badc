@@ -12,6 +12,7 @@ use super::codegen::{
     elf_func_value, function_bytes, function_words, optimized_function_full_pool,
 };
 use crate::Target;
+use crate::c5::codegen::ssa::thread_state;
 use std::collections::BTreeSet;
 
 /// The relocatable object of `src` at `-O` or `-O0`, over the full register
@@ -6596,7 +6597,6 @@ mod scaling {
 /// debug build checks the lists against those rows.
 #[test]
 fn block_scoped_locals_take_live_lists_at_o0() {
-    use crate::c5::codegen::ssa::slot_coalesce::LISTED;
     use core::fmt::Write;
     let mut src = String::from("int f(int a, int b) {\n    int s = 0;\n");
     for i in 0..4500 {
@@ -6607,9 +6607,9 @@ fn block_scoped_locals_take_live_lists_at_o0() {
         );
     }
     src.push_str("    return s;\n}\n");
-    let before = LISTED.with(|n| n.get());
+    let before = thread_state::work().coalesce_listed;
     assert!(!object_at(&src, Target::LinuxX64, false).is_empty());
-    assert_eq!(LISTED.with(|n| n.get()) - before, 1);
+    assert_eq!(thread_state::work().coalesce_listed - before, 1);
 }
 
 /// 18,000 scalar locals at function scope, more than the slot interference
@@ -6625,7 +6625,6 @@ fn block_scoped_locals_take_live_lists_at_o0() {
 ))]
 #[test]
 fn locals_colored_by_spans_keep_their_values() {
-    use crate::c5::codegen::ssa::slot_coalesce::SPANNED;
     use crate::{Compiler, NativeOptions, jit_run_with_options};
     let each = |line: &dyn Fn(usize) -> String| (1000..10000).map(line).collect::<String>();
     let src = format!(
@@ -6644,10 +6643,14 @@ fn locals_colored_by_spans_keep_their_values() {
         each(&|k| format!("    s += a{k};\n")),
     );
     let program = Compiler::new(src).compile().expect("compile");
-    let before = SPANNED.with(|n| n.get());
+    let before = thread_state::work().coalesce_spanned;
     let args = ["p".to_string()];
     let exit = jit_run_with_options(&program, &args, NativeOptions::new(), &mut |_| {});
-    assert_eq!(SPANNED.with(|n| n.get()) - before, 1, "colored by spans");
+    assert_eq!(
+        thread_state::work().coalesce_spanned - before,
+        1,
+        "colored by spans"
+    );
     assert_eq!(exit.expect("run"), 0);
 }
 
@@ -6658,7 +6661,6 @@ fn locals_colored_by_spans_keep_their_values() {
 /// each covered the rest of the function.
 #[test]
 fn the_blocks_between_a_hoist_and_its_loop_are_found_inside_the_loop() {
-    use crate::c5::codegen::ssa::licm::BETWEEN_VISITS;
     use core::fmt::Write;
     const LOOPS: u64 = 1000;
     let mut src = String::from("int f(int *p, int n) {\n    int s = 0;\n");
@@ -6670,9 +6672,9 @@ fn the_blocks_between_a_hoist_and_its_loop_are_found_inside_the_loop() {
         );
     }
     src.push_str("    return s;\n}\n");
-    let before = BETWEEN_VISITS.with(|n| n.get());
+    let before = thread_state::work().licm_between_visits;
     assert!(!object_at(&src, Target::LinuxX64, true).is_empty());
-    let visited = BETWEEN_VISITS.with(|n| n.get()) - before;
+    let visited = thread_state::work().licm_between_visits - before;
     assert!(
         (1..=32 * LOOPS).contains(&visited),
         "{visited} blocks visited for {LOOPS} loops"
@@ -6686,16 +6688,15 @@ fn the_blocks_between_a_hoist_and_its_loop_are_found_inside_the_loop() {
 /// threaded predecessor, and the passes do not grow with the chain.
 #[test]
 fn a_chain_of_merges_threads_in_one_pass() {
-    use crate::c5::codegen::passes::thread_phi_branches::PASSES;
     let passes = |n: usize| {
         let terms: Vec<String> = (0..n).map(|i| format!("p[{i}]")).collect();
         let src = format!(
             "int g(void);\nint f(int *p) {{ if (__builtin_expect({}, 1)) return g(); return 0; }}\n",
             terms.join(" && ")
         );
-        PASSES.with(|c| c.set(0));
+        thread_state::count(|w| w.thread_phi_runs = 0);
         object_at(&src, Target::LinuxX64, true);
-        PASSES.with(|c| c.get())
+        thread_state::work().thread_phi_runs
     };
     let (short, long) = (passes(8), passes(64));
     assert!(
@@ -6711,16 +6712,15 @@ fn a_chain_of_merges_threads_in_one_pass() {
 /// heirs, and do not grow with the line.
 #[test]
 fn a_line_of_blocks_hands_its_forwarding_state_along() {
-    use crate::c5::codegen::passes::store_forward::STATE_COPIES;
     let copies = |n: usize| {
         let terms: Vec<String> = (0..n).map(|i| format!("p[{i}]")).collect();
         let src = format!(
             "int g(void);\nint f(int *p) {{ if (__builtin_expect({}, 1)) return g(); return 0; }}\n",
             terms.join(" && ")
         );
-        STATE_COPIES.with(|c| c.set(0));
+        thread_state::count(|w| w.store_forward_state_copies = 0);
         object_at(&src, Target::LinuxX64, true);
-        STATE_COPIES.with(|c| c.get())
+        thread_state::work().store_forward_state_copies
     };
     let (short, long) = (copies(8), copies(64));
     assert!(
@@ -6735,9 +6735,6 @@ fn a_line_of_blocks_hands_its_forwarding_state_along() {
 /// searched, read, and asked about grow with the labels.
 #[test]
 fn a_wide_merge_is_not_walked_for_each_edge() {
-    use crate::c5::codegen::passes::split_crit_edges::PHI_ENTRIES_READ;
-    use crate::c5::codegen::ssa::loop_saves::PREDS_ASKED;
-    use crate::c5::codegen::ssa::mem2reg::INCOMING_SEARCHES;
     const VARS: usize = 16;
     let counts = |n: usize| {
         let vars: Vec<String> = (0..VARS).map(|j| format!("v{j}")).collect();
@@ -6750,10 +6747,14 @@ fn a_wide_merge_is_not_walked_for_each_edge() {
             src += &format!("    case {}: {} break;\n", i * 1000 + i % 7, sets.join(" "));
         }
         src += &format!("    }}\n    return {};\n}}\n", vars.join(" ^ "));
-        let counters = [&INCOMING_SEARCHES, &PHI_ENTRIES_READ, &PREDS_ASKED];
-        counters.iter().for_each(|c| c.with(|c| c.set(0)));
+        thread_state::take_work();
         object_at(&src, Target::LinuxX64, true);
-        counters.map(|c| c.with(|c| c.get()))
+        let w = thread_state::work();
+        [
+            w.mem2reg_incoming_searches,
+            w.split_phi_entries,
+            w.loop_saves_preds_asked,
+        ]
     };
     let (short, long) = (counts(64), counts(512));
     for (what, (s, l)) in ["searched", "read", "asked"]
@@ -6822,14 +6823,16 @@ fn values_carried_around_a_loop(n: usize) -> String {
 ))]
 #[test]
 fn values_carried_around_a_loop_keep_their_values_out_of_the_graph() {
-    use crate::c5::codegen::ssa::reg_alloc::PHIS_CROWDED;
     use crate::{Compiler, NativeOptions, jit_run_with_options};
     let src = values_carried_around_a_loop(1500);
     let program = Compiler::new(src).compile().expect("compile");
-    PHIS_CROWDED.with(|c| c.set(0));
+    thread_state::count(|w| w.alloc_phis_crowded = 0);
     let opts = NativeOptions::new().with_optimize();
     let exit = jit_run_with_options(&program, &["p".to_string()], opts, &mut |_| {});
-    assert!(PHIS_CROWDED.with(|c| c.get()) > 0, "no phi left the graph");
+    assert!(
+        thread_state::work().alloc_phis_crowded > 0,
+        "no phi left the graph"
+    );
     assert_eq!(exit.expect("run"), 0);
 }
 
@@ -6838,11 +6841,10 @@ fn values_carried_around_a_loop_keep_their_values_out_of_the_graph() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn the_graph_of_a_loop_grows_with_the_values_it_carries() {
-    use crate::c5::codegen::ssa::liveness::INTERFERENCE_PAIRS;
     let pairs = |n: usize| {
-        INTERFERENCE_PAIRS.with(|c| c.set(0));
+        thread_state::count(|w| w.interference_pairs = 0);
         object_at(&values_carried_around_a_loop(n), Target::LinuxX64, true);
-        INTERFERENCE_PAIRS.with(|c| c.get())
+        thread_state::work().interference_pairs
     };
     let (short, long) = (pairs(1200), pairs(4800));
     assert!(
@@ -6856,7 +6858,6 @@ fn the_graph_of_a_loop_grows_with_the_values_it_carries() {
 /// 12 colorings here, which took 12 analyses and take 1.
 #[test]
 fn scratch_rounds_color_over_one_analysis() {
-    use crate::c5::codegen::ssa::reg_alloc::ROUND_WORK;
     let vars: Vec<String> = (0..64).map(|j| format!("v{j}")).collect();
     let mut src = format!("int f(int x) {{\n    int {} = 0;\n", vars.join(" = 0, "));
     src += "    switch (x) {\n";
@@ -6867,9 +6868,13 @@ fn scratch_rounds_color_over_one_analysis() {
         src += &format!("    case {}: {} break;\n", i * 1000 + i % 7, sets.join(" "));
     }
     src += &format!("    }}\n    return {};\n}}\n", vars.join(" ^ "));
-    ROUND_WORK.with(|c| c.set((0, 0)));
+    thread_state::count(|w| (w.alloc_analyses, w.alloc_colorings) = (0, 0));
     object_at(&src, Target::LinuxX64, true);
-    let (analyses, colorings) = ROUND_WORK.with(|c| c.get());
+    let thread_state::Work {
+        alloc_analyses: analyses,
+        alloc_colorings: colorings,
+        ..
+    } = thread_state::work();
     assert!(
         analyses <= 4 && colorings >= 2 * analyses,
         "{analyses} analyses, {colorings} colorings"
@@ -6884,7 +6889,6 @@ fn scratch_rounds_color_over_one_analysis() {
 /// and on AArch64 the materials, the loads and the pure copies.
 #[test]
 fn a_large_function_takes_one_trial_per_transformation() {
-    use crate::c5::codegen::ssa::reg_alloc::ROUND_WORK;
     use core::fmt::Write;
     let src = |calls: usize| {
         let ks: Vec<String> = (0..8).map(|j| format!("int k{j}")).collect();
@@ -6908,9 +6912,9 @@ fn a_large_function_takes_one_trial_per_transformation() {
         s + "    }\n    return s;\n}\n"
     };
     let allocations = |calls: usize, target: Target| {
-        ROUND_WORK.with(|c| c.set((0, 0)));
+        thread_state::count(|w| (w.alloc_analyses, w.alloc_colorings) = (0, 0));
         object_at(&src(calls), target, true);
-        ROUND_WORK.with(|c| c.get().0)
+        thread_state::work().alloc_analyses
     };
     let small = allocations(0, Target::LinuxX64);
     assert!(small > 4, "{small} allocations below the bound: no retry");
@@ -6927,7 +6931,6 @@ fn a_large_function_takes_one_trial_per_transformation() {
 /// before it (two million here). Counted in cache entries visited.
 #[test]
 fn a_call_drops_only_the_cached_operand_free_values() {
-    use crate::c5::codegen::ssa::build::CALL_CACHE_VISITS;
     use core::fmt::Write;
     const N: u64 = 1000;
     let mut src = String::from(
@@ -6938,9 +6941,9 @@ fn a_call_drops_only_the_cached_operand_free_values() {
         let _ = writeln!(src, "    s += helper(a + {i});");
     }
     src.push_str("    return s;\n}\n");
-    let before = CALL_CACHE_VISITS.with(|n| n.get());
+    let before = thread_state::work().build_call_cache_visits;
     object_at(&src, Target::LinuxX64, false);
-    let visits = CALL_CACHE_VISITS.with(|n| n.get()) - before;
+    let visits = thread_state::work().build_call_cache_visits - before;
     assert!(
         visits < 8 * N,
         "{N} calls visited {visits} cache entries: the cache is scanned per call"
@@ -7029,10 +7032,9 @@ fn crowded_vectors_take_slots_the_frame_holds() {
 
 #[test]
 fn splitting_a_wide_block_examines_each_value_once() {
-    use crate::c5::codegen::passes::sroa::UNREAD_SCAN;
-    let before = UNREAD_SCAN.with(|n| n.get());
+    let before = thread_state::work().sroa_unread_scan;
     object_at(&wide_vectors(300), Target::LinuxX64, true);
-    let examined = UNREAD_SCAN.with(|n| n.get()) - before;
+    let examined = thread_state::work().sroa_unread_scan - before;
     assert!(
         examined < 200 * 300,
         "300 vectors took {examined} entries: the objects are scanned for one by one"
@@ -7047,7 +7049,6 @@ fn splitting_a_wide_block_examines_each_value_once() {
 /// visited, which no host load moves.
 #[test]
 fn threaded_edges_settle_reachability_per_component() {
-    use crate::c5::codegen::passes::thread_phi_branches::REACH_VISITS;
     use core::fmt::Write;
     const N: u64 = 1000;
     let mut merges = String::from("int f(int a, int b) {\n    int s = 0;\n");
@@ -7065,9 +7066,9 @@ fn threaded_edges_settle_reachability_per_component() {
     }
     for src in [&mut merges, &mut loops] {
         src.push_str("    return s;\n}\n");
-        let before = REACH_VISITS.with(|n| n.get());
+        let before = thread_state::work().thread_phi_reach_visits;
         object_at(src, Target::LinuxX64, true);
-        let visits = REACH_VISITS.with(|n| n.get()) - before;
+        let visits = thread_state::work().thread_phi_reach_visits - before;
         assert!(
             visits < 32 * N,
             "{N} sites took {visits} block visits: reachability is walked per edge"

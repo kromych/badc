@@ -614,12 +614,7 @@ export fn main() void = { _ = counter; };
         );
     }
 
-    // Windows and compile_source (VM/JIT) still populate `program.init_funcs`.
-    let mut win_opts = CheckOptions::new(Target::WindowsX64);
-    win_opts.read_env_tds = false;
-    let win_out = compile(&[("initfini.ha", src)], win_opts).expect("windows compile");
-    assert_eq!(win_out.program.init_funcs.len(), 2);
-
+    // compile_source (VM/JIT) populates `program.init_funcs`.
     let vm_prog = compile_source(src, Target::LinuxX64).expect("compile_source");
     assert_eq!(vm_prog.init_funcs.len(), 2);
 }
@@ -1103,8 +1098,8 @@ export fn main() void = {
         let mut opts = CheckOptions::new(target);
         opts.read_env_tds = false;
         let out = compile(&[("win_abi.ha", src)], opts).expect("compile win_abi");
-        // Both Windows targets keep `init_funcs` populated for PE CRT `.CRT$XCU`.
-        assert_eq!(out.program.init_funcs.len(), 2, "{target:?} init/fini");
+        // Hare's `rt` runs the `@init`/`@fini` tables, with no `.CRT$XCU` entry.
+        assert_eq!(out.program.init_funcs.len(), 0, "{target:?} init/fini");
 
         for opt in [false, true] {
             let emitted = emit_native_reporting(
@@ -1749,9 +1744,10 @@ export fn main() void = { _ = test_main(); };
 /// On Mach-O the `@init`, `@fini` and `@test` tables go to the `__DATA`
 /// sections ld64's `section$start$` / `section$end$` symbols bound, which
 /// keep their spelling without the C underscore, and no native initializer
-/// runs the functions a second time.
+/// runs the functions a second time. On PE they go to sections with
+/// C-identifier names, which the linker's `__start_` / `__stop_` bound.
 #[test]
-fn mach_o_objects_put_hare_tables_in_data_sections_ld64_bounds() {
+fn hare_tables_go_to_the_sections_each_object_format_bounds() {
     let src = r#"
 @symbol("section$start$__DATA$__hare_init") const init_start: [*]*fn() void;
 @symbol("section$end$__DATA$__hare_init") const init_end: [*]*fn() void;
@@ -1802,4 +1798,9 @@ export fn main() void = {
         ]
     );
     assert_eq!(bound.as_deref(), Some("section$start$__DATA$__hare_init"));
+    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+        let (names, _, natives) = sections(target);
+        assert_eq!(names, ["hare_fini", "hare_init", "hare_test"]);
+        assert_eq!(natives, 0);
+    }
 }

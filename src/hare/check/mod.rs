@@ -33,8 +33,8 @@ pub struct CheckOptions {
     pub read_env_tds: bool,
     /// Whether to also populate `Program::init_funcs` (ELF `.init_array`/`.fini_array`,
     /// Mach-O `__mod_init_func`, Windows `.CRT$XCU`, VM/JIT hooks) in addition to
-    /// the `@init`/`@fini` tables. Defaults to `false` on the targets Hare's `rt`
-    /// runs the tables on (Linux and macOS), so `@init`/`@fini` never run twice.
+    /// the `@init`/`@fini` tables. Defaults to `false`: Hare's `rt` runs the
+    /// tables on every target, so `@init`/`@fini` never run twice.
     pub emit_native_init_funcs: bool,
     /// Reject mutations to `const` bindings (locals, globals, value fields/arrays, and
     /// `append`/`insert`/`delete` on `const` slice headers). Defaults to `false` for
@@ -62,10 +62,7 @@ impl CheckOptions {
             defines: Vec::new(),
             module_tds: BTreeMap::new(),
             read_env_tds: true,
-            emit_native_init_funcs: !matches!(
-                target,
-                Target::LinuxX64 | Target::LinuxAarch64 | Target::MacOSAarch64
-            ),
+            emit_native_init_funcs: false,
             strict_const: false,
             diag: crate::diag::Config::new(),
             mod_path: None,

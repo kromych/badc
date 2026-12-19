@@ -1453,6 +1453,50 @@ fn cli_hare_takes_target_spellings_libraries_and_interp_dump() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `harec` puts `@init` and `@fini` only in the tables Hare's runtime runs,
+/// on every target, so a Hare object linked into a C program without that
+/// runtime runs no `@init`.
+#[test]
+fn cli_hare_object_in_a_c_program_runs_no_init() {
+    let dir = temp_dir("init-in-c");
+    let ha = dir.join("lib.ha");
+    std::fs::write(
+        &ha,
+        "let x: int = 0;\n@init fn setup() void = { x = 1; };\nexport fn get() int = x;\n",
+    )
+    .unwrap();
+    let obj = dir.join("lib.o");
+    let out = Command::new(badc_bin())
+        .args(["--hare", "-c", "-o"])
+        .arg(&obj)
+        .arg(&ha)
+        .output()
+        .expect("compile");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let c = dir.join("main.c");
+    std::fs::write(&c, "int get(void);\nint main(void) { return get(); }\n").unwrap();
+    let exe = dir.join("main.exe");
+    let out = Command::new(badc_bin())
+        .arg("-o")
+        .arg(&exe)
+        .arg(&c)
+        .arg(&obj)
+        .output()
+        .expect("link");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&exe).status().expect("run");
+    assert_eq!(run.code(), Some(0), "@init ran outside Hare's runtime");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A module's `hare.ini` `libs` reaches the link and, with the runtime, adds
 /// the C library, as `hare build` does; a `hare.ini` without `sources` keeps
 /// the directory's files.

@@ -261,8 +261,9 @@ struct Platform {
 fn platform(target: Target, libc: bool) -> Option<Platform> {
     match target {
         Target::LinuxX64 | Target::LinuxAarch64 => Some(Platform { need_libc: libc }),
-        Target::MacOSAarch64 => Some(Platform { need_libc: true }),
-        Target::WindowsX64 | Target::WindowsAarch64 => None,
+        Target::MacOSAarch64 | Target::WindowsX64 | Target::WindowsAarch64 => {
+            Some(Platform { need_libc: true })
+        }
     }
 }
 
@@ -1160,6 +1161,7 @@ fn emit_table_test_runner(
             "section$start$__DATA$__hare_test",
             "section$end$__DATA$__hare_test",
         ),
+        Target::WindowsX64 | Target::WindowsAarch64 => ("__start_hare_test", "__stop_hare_test"),
         _ => ("__hare_test_array_start", "__hare_test_array_end"),
     };
     let runner_src = format!(

@@ -111,29 +111,62 @@ fn is_int_value(func: &FunctionSsa, v: ValueId) -> bool {
     !func.is_f32(idx as ValueId) && !produces_fp_result(inst)
 }
 
+/// A value's lattice element, with the address and range payloads, which
+/// few values reach, kept in the function's side tables.
+#[derive(Clone, Copy)]
+enum Stored {
+    Top,
+    Bottom,
+    Int(i64),
+    Addr(u32),
+    Bounded(u32),
+}
+
 /// Per-function solver state.
 struct FuncState {
     block_exec: Vec<bool>,
     edge_exec: BTreeSet<(BlockId, BlockId)>,
-    values: Vec<LatVal>,
+    values: Vec<Stored>,
+    addrs: Vec<AddrConst>,
+    bounded: Vec<(Range, KnownBits)>,
     value_widens: Vec<u8>,
     param_vals: Vec<LatVal>,
     param_widens: Vec<u8>,
     ret_val: LatVal,
     ret_widens: u8,
     inst_block: Vec<BlockId>,
-    val_users: Vec<Vec<ValueId>>,
-    term_users: Vec<Vec<BlockId>>,
+    /// The readers of value `v` are `users[user_start[v]..user_start[v + 1]]`.
+    user_start: Vec<u32>,
+    users: Vec<ValueId>,
+    /// `(value, block)` for each terminator reading the value, sorted.
+    term_users: Vec<(ValueId, BlockId)>,
     param_refs: Vec<Vec<ValueId>>,
     ret_dependents: Vec<(usize, ValueId)>,
     tracks_return: Vec<bool>,
     ctfe_folded: BTreeSet<ValueId>,
     raw_i64_params: u64,
-    extern_data_vals: BTreeSet<ValueId>,
+    /// Sorted.
+    extern_data_vals: Vec<ValueId>,
     closed_callers: bool,
     /// The body here is all a call does: the definition is neither weak
     /// nor interposable, and its entry runs no hook.
     binds_here: bool,
+}
+
+/// Calls `f(operand, reader)` for each instruction reading a value, once per
+/// run of reads by the same instruction.
+fn each_read(func: &FunctionSsa, last: &mut [ValueId], mut f: impl FnMut(usize, ValueId)) {
+    for b in &func.blocks {
+        for v in b.inst_range.clone() {
+            func.insts[v as usize].for_each_operand(|op| {
+                let oi = op as usize;
+                if oi < last.len() && last[oi] != v {
+                    last[oi] = v;
+                    f(oi, v);
+                }
+            });
+        }
+    }
 }
 
 impl FuncState {
@@ -141,8 +174,7 @@ impl FuncState {
         let n_insts = func.insts.len();
         let n_blocks = func.blocks.len();
         let mut inst_block = vec![0u32; n_insts];
-        let mut val_users: Vec<Vec<ValueId>> = vec![Vec::new(); n_insts];
-        let mut term_users: Vec<Vec<BlockId>> = vec![Vec::new(); n_insts];
+        let mut term_users: Vec<(ValueId, BlockId)> = Vec::new();
         let mut param_refs: Vec<Vec<ValueId>> = vec![Vec::new(); func.n_params];
         let mut raw_i64_params: u64 = 0;
 
@@ -151,8 +183,7 @@ impl FuncState {
             for v in b.inst_range.clone() {
                 let vi = v as usize;
                 inst_block[vi] = bid;
-                let inst = &func.insts[vi];
-                if let Inst::ParamRef { idx, kind } = *inst {
+                if let Inst::ParamRef { idx, kind } = func.insts[vi] {
                     if (idx as usize) < param_refs.len() {
                         param_refs[idx as usize].push(v);
                     }
@@ -160,38 +191,54 @@ impl FuncState {
                         raw_i64_params |= 1u64 << idx;
                     }
                 }
-                inst.for_each_operand(|op| {
-                    if (op as usize) < n_insts && val_users[op as usize].last() != Some(&v) {
-                        val_users[op as usize].push(v);
-                    }
-                });
             }
             b.terminator.for_each_operand(|op| {
-                if (op as usize) < n_insts && term_users[op as usize].last() != Some(&bid) {
-                    term_users[op as usize].push(bid);
+                if (op as usize) < n_insts {
+                    term_users.push((op, bid));
                 }
             });
         }
+        term_users.sort_unstable();
+        term_users.dedup();
+
+        let mut last = vec![NO_VALUE; n_insts];
+        let mut user_start = vec![0u32; n_insts + 1];
+        each_read(func, &mut last, |op, _| user_start[op + 1] += 1);
+        for i in 0..n_insts {
+            user_start[i + 1] += user_start[i];
+        }
+        let mut next = user_start[..n_insts].to_vec();
+        let mut users = vec![0 as ValueId; user_start[n_insts] as usize];
+        last.fill(NO_VALUE);
+        each_read(func, &mut last, |op, v| {
+            users[next[op] as usize] = v;
+            next[op] += 1;
+        });
 
         let initial_param = if closed_callers {
             LatVal::Top
         } else {
             LatVal::Bottom
         };
-        let extern_data_vals: BTreeSet<ValueId> =
+        let mut extern_data_vals: Vec<ValueId> =
             func.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
+        extern_data_vals.sort_unstable();
+        extern_data_vals.dedup();
 
         Self {
             block_exec: vec![false; n_blocks],
             edge_exec: BTreeSet::new(),
-            values: vec![LatVal::Top; n_insts],
+            values: vec![Stored::Top; n_insts],
+            addrs: Vec::new(),
+            bounded: Vec::new(),
             value_widens: vec![0; n_insts],
             param_vals: vec![initial_param; func.n_params],
             param_widens: vec![0; func.n_params],
             ret_val: LatVal::Top,
             ret_widens: 0,
             inst_block,
-            val_users,
+            user_start,
+            users,
             term_users,
             param_refs,
             ret_dependents: Vec::new(),
@@ -202,6 +249,61 @@ impl FuncState {
             closed_callers,
             binds_here,
         }
+    }
+
+    fn value(&self, v: ValueId) -> LatVal {
+        match self.values[v as usize] {
+            Stored::Top => LatVal::Top,
+            Stored::Bottom => LatVal::Bottom,
+            Stored::Int(k) => LatVal::Int(k),
+            Stored::Addr(i) => LatVal::Addr(self.addrs[i as usize]),
+            Stored::Bounded(i) => {
+                let (r, kb) = self.bounded[i as usize];
+                LatVal::Bounded(r, kb)
+            }
+        }
+    }
+
+    /// Stores `val` for `v`, reusing the side-table row `v` already holds.
+    fn set_value(&mut self, v: ValueId, val: LatVal) {
+        let held = self.values[v as usize];
+        self.values[v as usize] = match val {
+            LatVal::Top => Stored::Top,
+            LatVal::Bottom => Stored::Bottom,
+            LatVal::Int(k) => Stored::Int(k),
+            LatVal::Addr(a) => Stored::Addr(match held {
+                Stored::Addr(i) => {
+                    self.addrs[i as usize] = a;
+                    i
+                }
+                _ => {
+                    self.addrs.push(a);
+                    self.addrs.len() as u32 - 1
+                }
+            }),
+            LatVal::Bounded(r, kb) => Stored::Bounded(match held {
+                Stored::Bounded(i) => {
+                    self.bounded[i as usize] = (r, kb);
+                    i
+                }
+                _ => {
+                    self.bounded.push((r, kb));
+                    self.bounded.len() as u32 - 1
+                }
+            }),
+        };
+    }
+
+    /// The span of `users` reading `v`.
+    fn user_span(&self, v: ValueId) -> core::ops::Range<usize> {
+        self.user_start[v as usize] as usize..self.user_start[v as usize + 1] as usize
+    }
+
+    /// The span of `term_users` reading `v`.
+    fn term_user_span(&self, v: ValueId) -> core::ops::Range<usize> {
+        let lo = self.term_users.partition_point(|&(u, _)| u < v);
+        let hi = self.term_users.partition_point(|&(u, _)| u <= v);
+        lo..hi
     }
 }
 
@@ -321,15 +423,15 @@ impl<'a> Solver<'a> {
                 self.visit_terminator(fi, bid);
             }
             while let Some((fi, v)) = self.ssa_worklist.pop() {
-                for i in 0..self.states[fi].val_users[v as usize].len() {
-                    let u = self.states[fi].val_users[v as usize][i];
+                for i in self.states[fi].user_span(v) {
+                    let u = self.states[fi].users[i];
                     let ub = self.states[fi].inst_block[u as usize];
                     if self.states[fi].block_exec[ub as usize] {
                         self.visit_inst(fi, u);
                     }
                 }
-                for i in 0..self.states[fi].term_users[v as usize].len() {
-                    let bid = self.states[fi].term_users[v as usize][i];
+                for i in self.states[fi].term_user_span(v) {
+                    let bid = self.states[fi].term_users[i].1;
                     if self.states[fi].block_exec[bid as usize] {
                         self.visit_terminator(fi, bid);
                     }
@@ -357,12 +459,12 @@ impl<'a> Solver<'a> {
 
     fn update_value(&mut self, fi: usize, v: ValueId, new_val: LatVal) {
         let vi = v as usize;
-        let old = self.states[fi].values[vi];
+        let old = self.states[fi].value(v);
         let mut widens = self.states[fi].value_widens[vi];
         let joined = old.join(new_val, &mut widens);
         self.states[fi].value_widens[vi] = widens;
         if joined != old {
-            self.states[fi].values[vi] = joined;
+            self.states[fi].set_value(v, joined);
             self.ssa_worklist.push((fi, v));
         }
     }
@@ -478,7 +580,7 @@ impl<'a> Solver<'a> {
                     all_const = false;
                     break;
                 }
-                match self.states[fi].values[a as usize] {
+                match self.states[fi].value(a) {
                     LatVal::Int(k) => {
                         const_args.push(k);
                         arg_is_addr.push(false);
@@ -503,7 +605,7 @@ impl<'a> Solver<'a> {
                 self.update_value(fi, v, LatVal::Int(res));
                 // Only a call its result replaces keeps its arguments out of
                 // the callee's parameters: one an earlier visit lowered stays.
-                if self.states[fi].values[v as usize] == LatVal::Int(res) {
+                if self.states[fi].value(v) == LatVal::Int(res) {
                     self.states[fi].ctfe_folded.insert(v);
                     return;
                 }
@@ -531,14 +633,14 @@ impl<'a> Solver<'a> {
                 {
                     LatVal::Bottom
                 } else if low_word && raw_read {
-                    let kb = self.states[fi].values[a as usize].known_bits();
+                    let kb = self.states[fi].value(a).known_bits();
                     let low_kb = KnownBits {
                         zero: kb.zero & 0xFFFF_FFFF,
                         one: kb.one & 0xFFFF_FFFF,
                     };
                     LatVal::from_product(UNIVERSE, low_kb)
                 } else {
-                    self.states[fi].values[a as usize]
+                    self.states[fi].value(a)
                 };
                 self.update_param(callee_idx, pi, av);
             }
@@ -573,7 +675,7 @@ impl<'a> Solver<'a> {
         let val = match inst {
             Inst::Imm(k) => LatVal::Int(*k),
             Inst::ImmData(off) => {
-                if self.states[fi].extern_data_vals.contains(&v) {
+                if self.states[fi].extern_data_vals.binary_search(&v).is_ok() {
                     LatVal::Bottom
                 } else {
                     LatVal::Addr(AddrConst::Data {
@@ -601,7 +703,7 @@ impl<'a> Solver<'a> {
                 volatile,
                 ..
             } => {
-                let av = self.states[fi].values[*addr as usize];
+                let av = self.states[fi].value(*addr);
                 match (av, *volatile, int_load_width(*kind)) {
                     (LatVal::Top, _, _) => LatVal::Top,
                     (LatVal::Addr(AddrConst::Data { base, disp: d }), false, Some(w)) => {
@@ -627,8 +729,8 @@ impl<'a> Solver<'a> {
                 kind,
                 ..
             } => {
-                let bv = self.states[fi].values[*base as usize];
-                let iv = self.states[fi].values[*index as usize];
+                let bv = self.states[fi].value(*base);
+                let iv = self.states[fi].value(*index);
                 match (bv, iv, int_load_width(*kind)) {
                     (LatVal::Top, _, _) | (_, LatVal::Top, _) => LatVal::Top,
                     (
@@ -668,17 +770,15 @@ impl<'a> Solver<'a> {
             Inst::Copy {
                 value,
                 is_fp: false,
-            } => self.states[fi].values[*value as usize],
-            Inst::Neg(x) => match self.states[fi].values[*x as usize] {
+            } => self.states[fi].value(*value),
+            Inst::Neg(x) => match self.states[fi].value(*x) {
                 LatVal::Top => LatVal::Top,
                 LatVal::Int(k) => LatVal::Int(k.wrapping_neg()),
                 LatVal::Bounded(r, _) => LatVal::from_product(range_neg(r), KnownBits::UNKNOWN),
                 _ => LatVal::Bottom,
             },
-            Inst::Extend { value, kind, .. } => {
-                extend_lat(self.states[fi].values[*value as usize], *kind)
-            }
-            Inst::Bswap { value, width } => match self.states[fi].values[*value as usize] {
+            Inst::Extend { value, kind, .. } => extend_lat(self.states[fi].value(*value), *kind),
+            Inst::Bswap { value, width } => match self.states[fi].value(*value) {
                 LatVal::Top => LatVal::Top,
                 LatVal::Int(k) => {
                     let r = match *width {
@@ -695,7 +795,7 @@ impl<'a> Solver<'a> {
                     _ => LatVal::Bottom,
                 },
             },
-            Inst::BitCount { op, value, width } => match self.states[fi].values[*value as usize] {
+            Inst::BitCount { op, value, width } => match self.states[fi].value(*value) {
                 LatVal::Top => LatVal::Top,
                 LatVal::Int(k) => LatVal::Int(eval::eval_bit_count(*op, k, *width)),
                 _ => LatVal::from_product(
@@ -708,7 +808,7 @@ impl<'a> Solver<'a> {
                 width,
                 signed,
                 ..
-            } => match self.states[fi].values[*value as usize] {
+            } => match self.states[fi].value(*value) {
                 LatVal::Top => LatVal::Top,
                 _ if *width > 0 && *width < 64 => {
                     let span = 1i128 << *width;
@@ -728,8 +828,8 @@ impl<'a> Solver<'a> {
                 shift: sh,
                 amount,
             } => {
-                let lv = self.states[fi].values[*lhs as usize];
-                let rv = self.states[fi].values[*rhs as usize];
+                let lv = self.states[fi].value(*lhs);
+                let rv = self.states[fi].value(*rhs);
                 match (lv, rv) {
                     (LatVal::Top, _) | (_, LatVal::Top) => LatVal::Top,
                     _ if !is_fp_op(*op) => {
@@ -755,7 +855,7 @@ impl<'a> Solver<'a> {
             Inst::Intrinsic { kind, args }
                 if *kind == Intrinsic::ConstantP as i64 && args.len() == 1 =>
             {
-                match self.states[fi].values[args[0] as usize] {
+                match self.states[fi].value(args[0]) {
                     LatVal::Top => LatVal::Top,
                     LatVal::Int(_) => LatVal::Int(1),
                     _ => LatVal::Bottom,
@@ -766,11 +866,11 @@ impl<'a> Solver<'a> {
                     || *kind == Intrinsic::BuiltinArg as i64)
                     && !args.is_empty() =>
             {
-                self.states[fi].values[args[0] as usize]
+                self.states[fi].value(args[0])
             }
             Inst::Binop { op, lhs, rhs } => {
-                let lv = self.states[fi].values[*lhs as usize];
-                let rv = self.states[fi].values[*rhs as usize];
+                let lv = self.states[fi].value(*lhs);
+                let rv = self.states[fi].value(*rhs);
                 match (lv, rv) {
                     (LatVal::Top, _) | (_, LatVal::Top) => LatVal::Top,
                     (LatVal::Int(a), LatVal::Int(b)) => {
@@ -804,7 +904,7 @@ impl<'a> Solver<'a> {
                 }
             }
             Inst::BinopI { op, lhs, rhs_imm } => {
-                let lv = self.states[fi].values[*lhs as usize];
+                let lv = self.states[fi].value(*lhs);
                 match lv {
                     LatVal::Top => LatVal::Top,
                     LatVal::Int(a) => {
@@ -822,14 +922,15 @@ impl<'a> Solver<'a> {
                     _ => LatVal::Bottom,
                 }
             }
-            Inst::Select { cond, a, b, .. } => match self.states[fi].values[*cond as usize] {
+            Inst::Select { cond, a, b, .. } => match self.states[fi].value(*cond) {
                 LatVal::Top => LatVal::Top,
-                LatVal::Int(0) => self.states[fi].values[*b as usize],
-                v if v.is_definitely_nonzero() => self.states[fi].values[*a as usize],
+                LatVal::Int(0) => self.states[fi].value(*b),
+                v if v.is_definitely_nonzero() => self.states[fi].value(*a),
                 _ => {
                     let mut w = 0;
-                    self.states[fi].values[*a as usize]
-                        .join(self.states[fi].values[*b as usize], &mut w)
+                    self.states[fi]
+                        .value(*a)
+                        .join(self.states[fi].value(*b), &mut w)
                 }
             },
             Inst::Phi { incoming, .. } => {
@@ -841,7 +942,7 @@ impl<'a> Solver<'a> {
                         let iv = if val_id == NO_VALUE {
                             LatVal::Bottom
                         } else {
-                            self.states[fi].values[val_id as usize]
+                            self.states[fi].value(val_id)
                         };
                         acc = acc.join(iv, &mut w);
                     }
@@ -866,7 +967,7 @@ impl<'a> Solver<'a> {
                 let cv = if cond == NO_VALUE {
                     LatVal::Bottom
                 } else {
-                    self.states[fi].values[cond as usize]
+                    self.states[fi].value(cond)
                 };
                 match cv {
                     LatVal::Top => {}
@@ -886,7 +987,7 @@ impl<'a> Solver<'a> {
                 let cv = if cond == NO_VALUE {
                     LatVal::Bottom
                 } else {
-                    self.states[fi].values[cond as usize]
+                    self.states[fi].value(cond)
                 };
                 match cv {
                     LatVal::Top => {}
@@ -903,7 +1004,7 @@ impl<'a> Solver<'a> {
                     let lv = if v == NO_VALUE {
                         LatVal::Bottom
                     } else {
-                        self.states[fi].values[v as usize]
+                        self.states[fi].value(v)
                     };
                     self.update_return(fi, lv);
                 } else {
@@ -915,7 +1016,7 @@ impl<'a> Solver<'a> {
                 let iv = if idx == NO_VALUE {
                     LatVal::Bottom
                 } else {
-                    self.states[fi].values[idx as usize]
+                    self.states[fi].value(idx)
                 };
                 match iv {
                     LatVal::Top => {}
@@ -967,7 +1068,7 @@ fn materialize_func(func: &mut FunctionSsa, st: &FuncState) -> usize {
         let range = func.blocks[bi].inst_range.clone();
         for v in range {
             let vi = v as usize;
-            let LatVal::Int(k) = st.values[vi] else {
+            let LatVal::Int(k) = st.value(v) else {
                 continue;
             };
             if matches!(func.insts[vi], Inst::Imm(_)) {
@@ -984,7 +1085,7 @@ fn materialize_func(func: &mut FunctionSsa, st: &FuncState) -> usize {
                     if st.ctfe_folded.contains(&v) {
                         true
                     } else {
-                        if !st.val_users[vi].is_empty() || !st.term_users[vi].is_empty() {
+                        if !st.user_span(v).is_empty() || !st.term_user_span(v).is_empty() {
                             const_ret_calls.push((v, k));
                         }
                         false
@@ -1017,7 +1118,7 @@ fn materialize_func(func: &mut FunctionSsa, st: &FuncState) -> usize {
                 cond,
                 target,
                 fall_through,
-            } if cond != NO_VALUE => match st.values[cond as usize] {
+            } if cond != NO_VALUE => match st.value(cond) {
                 LatVal::Int(0) => Some((target, fall_through)),
                 v if v.is_definitely_nonzero() => Some((fall_through, target)),
                 _ => None,
@@ -1026,7 +1127,7 @@ fn materialize_func(func: &mut FunctionSsa, st: &FuncState) -> usize {
                 cond,
                 target,
                 fall_through,
-            } if cond != NO_VALUE => match st.values[cond as usize] {
+            } if cond != NO_VALUE => match st.value(cond) {
                 LatVal::Int(0) => Some((fall_through, target)),
                 v if v.is_definitely_nonzero() => Some((target, fall_through)),
                 _ => None,
@@ -1132,6 +1233,52 @@ pub(crate) fn run(
 mod tests {
     use super::*;
     use crate::c5::codegen::ssa::{mem2reg, shadow};
+
+    #[test]
+    fn readers_are_listed_in_body_order_once_per_reading_instruction() {
+        let src = "int f(int a, int b) { int x = a * a; int y = x + b;
+                                         if (y > a) return x + x; return y; }
+                   int main(void) { return f(2, 3); }";
+        let target = Target::host();
+        let program = crate::Compiler::with_target(src.into(), target)
+            .compile()
+            .unwrap();
+        let mut funcs = shadow::produce_ssa_funcs(&program, target, false, true).unwrap();
+        for f in &mut funcs {
+            mem2reg::run(f);
+        }
+        let mut shared = false;
+        for f in &funcs {
+            let st = FuncState::new(f, false, true);
+            let n = f.insts.len();
+            let mut users: Vec<Vec<ValueId>> = vec![Vec::new(); n];
+            let mut terms: Vec<Vec<BlockId>> = vec![Vec::new(); n];
+            for (bi, b) in f.blocks.iter().enumerate() {
+                for v in b.inst_range.clone() {
+                    f.insts[v as usize].for_each_operand(|op| {
+                        let list = users.get_mut(op as usize);
+                        if let Some(list) = list.filter(|l| l.last() != Some(&v)) {
+                            list.push(v);
+                        }
+                    });
+                }
+                b.terminator.for_each_operand(|op| {
+                    let list = terms.get_mut(op as usize);
+                    if let Some(list) = list.filter(|l| l.last() != Some(&(bi as BlockId))) {
+                        list.push(bi as BlockId);
+                    }
+                });
+            }
+            shared |= users.iter().any(|l| l.len() > 1) && terms.iter().any(|l| !l.is_empty());
+            for v in 0..n {
+                let span = st.term_user_span(v as ValueId);
+                let blocks: Vec<BlockId> = st.term_users[span].iter().map(|&(_, b)| b).collect();
+                assert_eq!(&st.users[st.user_span(v as ValueId)], &users[v][..]);
+                assert_eq!(blocks, terms[v]);
+            }
+        }
+        assert!(shared, "a value with two readers and a terminator reader");
+    }
 
     #[test]
     fn repeated_visits_register_one_return_dependency_per_direct_call() {

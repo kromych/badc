@@ -1,6 +1,6 @@
 [package]
 name = "badc"
-version = "0.5.3"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 description = "A quick, slim cross-platform compiler for C (C17, also older and newer versions), C3, Hare, Modula-2, Fortran, and Zig, with its own assembler and linker, a JIT, and native ELF / PE / Mach-O backends; also a compiler-as-library."

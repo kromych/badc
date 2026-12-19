@@ -308,6 +308,16 @@ impl FuncProcMacroRegistry {
         let entry_idx = if eff_segs.len() == 1 {
             resolve_short_via_deps(owner, &eff_segs[0], &self.dep_map, &self.qual)
                 .or_else(|| self.short.get(&eff_segs[0]).copied())?
+        } else if matches!(eff_segs[0].as_str(), "crate" | "self" | "super") {
+            let last = eff_segs.last()?.as_str();
+            owner
+                .and_then(|own| {
+                    self.qual
+                        .get(&(String::from(own), String::from(last)))
+                        .copied()
+                })
+                .or_else(|| resolve_short_via_deps(owner, last, &self.dep_map, &self.qual))
+                .or_else(|| self.short.get(last).copied())?
         } else {
             let first = resolve_dep_alias(owner, eff_segs.first()?, &self.dep_map);
             let last = eff_segs.last()?.as_str();
@@ -1151,7 +1161,7 @@ fn try_collect_attr_item(
         let synth_slice;
         let raw_slice = valid_item_slice(src, item);
         let body_slice_opt = match raw_slice {
-            Some(vs) if !vs.contains("#[cfg(") && !vs.contains("#[cfg_attr(") => Some(vs),
+            Some(vs) if !vs.contains("#[cfg(") => Some(vs),
             _ => {
                 synth_slice = render_adt_for_derive(item);
                 synth_slice.as_deref().or(raw_slice)
@@ -1609,7 +1619,6 @@ fn try_collect_derive_item(
         Some(ov)
     } else if let Some(vs) = valid_item_slice(src, item)
         && !vs.contains("#[cfg(")
-        && !vs.contains("#[cfg_attr(")
     {
         used_src_slice = true;
         Some(vs)
@@ -3186,6 +3195,24 @@ fn compute_transitive_externs(
         .iter()
         .map(|(n, _)| n.clone())
         .collect();
+    let mut extern_order: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, (n, _)) in cli.front.rust_externs.iter().enumerate() {
+        extern_order.entry(n.clone()).or_insert(idx);
+    }
+    // Top-level local items/modules declared in each crate's root file so
+    // non-leading-`::` references to a crate's own modules (e.g. `syn`'s
+    // `mod path;`) never collide with unrelated workspace extern crates.
+    let mut crate_root_locals: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (fid, fc) in file_crates.iter().enumerate() {
+        let Some(cname) = fc.as_ref() else {
+            continue;
+        };
+        crate_root_locals.entry(cname.clone()).or_insert_with(|| {
+            let mut locals = BTreeSet::new();
+            collect_local_item_names(&files[fid].ast.items, &mut locals);
+            locals
+        });
+    }
     let mut needed = seed_crates.clone();
     loop {
         let mut added = Vec::new();
@@ -3201,8 +3228,26 @@ fn compute_transitive_externs(
             if !needed.contains(cname) {
                 continue;
             }
+            let mut locals = crate_root_locals.get(cname).cloned().unwrap_or_default();
+            collect_local_item_names(&files[fid].ast.items, &mut locals);
             let mut refs = BTreeSet::new();
-            collect_ast_crate_refs(&files[fid].ast.items, &all_names, &mut refs);
+            collect_ast_crate_refs(&files[fid].ast.items, &all_names, &locals, &mut refs);
+            if let Ok(src) = std::fs::read_to_string(&files[fid].path) {
+                let mut macro_refs = BTreeSet::new();
+                collect_source_macro_crate_refs(&src, &all_names, &locals, &mut macro_refs);
+                let owner_ord = extern_order.get(cname).copied();
+                for cand in macro_refs {
+                    // Raw source scanning sees tokens inside `quote! { ::downstream::... }`;
+                    // only pull crates declared strictly earlier in `--extern` topo order.
+                    let earlier = match (owner_ord, extern_order.get(&cand).copied()) {
+                        (Some(o), Some(c)) => c < o,
+                        _ => true,
+                    };
+                    if earlier {
+                        refs.insert(cand);
+                    }
+                }
+            }
             for cand in refs {
                 if !needed.contains(&cand) {
                     added.push(cand);
@@ -3219,8 +3264,140 @@ fn compute_transitive_externs(
     needed
 }
 
-fn record_path_root(segs: &[String], all_names: &BTreeSet<String>, out: &mut BTreeSet<String>) {
-    let first = if segs.first().is_some_and(String::is_empty) {
+/// Scan raw source for macro invocations like `cfg_if::cfg_if! { ... }` whose
+/// crate-root prefix was expanded away before AST construction.
+fn collect_source_macro_crate_refs(
+    src: &str,
+    all_names: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    let bytes = src.as_bytes();
+    let is_id_start = |b: u8| b.is_ascii_alphabetic() || b == b'_';
+    let is_id_cont = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some(next) = skip_rust_non_code(bytes, i) {
+            i = next;
+            continue;
+        }
+        if is_id_start(bytes[i]) {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && is_id_cont(bytes[i]) {
+                i += 1;
+            }
+            let ident = &src[start..i];
+            if all_names.contains(ident) && !locals.contains(ident) {
+                let mut k = i;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k + 1 < bytes.len() && bytes[k] == b':' && bytes[k + 1] == b':' {
+                    let mut p = k;
+                    while p + 1 < bytes.len() && bytes[p] == b':' && bytes[p + 1] == b':' {
+                        p += 2;
+                        while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                            p += 1;
+                        }
+                        if p < bytes.len() && is_id_start(bytes[p]) {
+                            p += 1;
+                            while p < bytes.len() && is_id_cont(bytes[p]) {
+                                p += 1;
+                            }
+                            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                                p += 1;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    if p < bytes.len() && bytes[p] == b'!' {
+                        out.insert(String::from(ident));
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn collect_local_item_names(items: &[Item], out: &mut BTreeSet<String>) {
+    // Only type/module-namespace items can shadow a path root like `mod::Item`
+    // or `use crate_name::*;`. Value-namespace items (`fn`, `const`, `static`)
+    // and macros live in separate namespaces (e.g. `use perf::*; pub fn perf`).
+    for item in items {
+        match &item.kind {
+            ItemKind::Mod { name, .. } | ItemKind::TypeAlias { name, .. } => {
+                out.insert(name.clone());
+            }
+            ItemKind::Struct(s) => {
+                out.insert(s.name.clone());
+            }
+            ItemKind::Enum(e) => {
+                out.insert(e.name.clone());
+            }
+            ItemKind::Union(u) => {
+                out.insert(u.name.clone());
+            }
+            ItemKind::Trait(t) => {
+                out.insert(t.name.clone());
+            }
+            ItemKind::Use(tree) => {
+                collect_use_local_bindings(tree, 0, None, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_use_local_bindings(
+    tree: &UseTree,
+    depth: usize,
+    parent: Option<&str>,
+    out: &mut BTreeSet<String>,
+) {
+    match tree {
+        UseTree::Path { prefix, rest } => {
+            if prefix.is_empty() {
+                collect_use_local_bindings(rest, depth, parent, out);
+            } else {
+                collect_use_local_bindings(rest, depth + 1, Some(prefix.as_str()), out);
+            }
+        }
+        UseTree::Name { name, alias } => {
+            if let Some(a) = alias {
+                if a != "_" {
+                    out.insert(a.clone());
+                }
+            } else if name == "self" {
+                if depth >= 2
+                    && let Some(p) = parent
+                {
+                    out.insert(String::from(p));
+                }
+            } else if depth >= 1 {
+                out.insert(name.clone());
+            }
+        }
+        UseTree::Group(subs) => {
+            for s in subs {
+                collect_use_local_bindings(s, depth, parent, out);
+            }
+        }
+        UseTree::Glob => {}
+    }
+}
+
+fn record_path_root(
+    segs: &[String],
+    all_names: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    let leading_abs = segs.first().is_some_and(String::is_empty);
+    let first = if leading_abs {
         segs.get(1)
     } else if segs.len() >= 2 {
         segs.first()
@@ -3229,50 +3406,48 @@ fn record_path_root(segs: &[String], all_names: &BTreeSet<String>, out: &mut BTr
     };
     if let Some(first) = first
         && all_names.contains(first)
+        && (leading_abs || !locals.contains(first))
     {
         out.insert(first.clone());
+    }
+}
+
+fn record_attr_str_crate_ref(
+    s: &str,
+    all_names: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    let (leading_abs, rest) = match s.strip_prefix("::") {
+        Some(r) => (true, r),
+        None => (false, s),
+    };
+    if let Some((first, _)) = rest.split_once("::")
+        && all_names.contains(first)
+        && (leading_abs || !locals.contains(first))
+    {
+        out.insert(String::from(first));
     }
 }
 
 fn collect_attr_meta_crate_refs(
     metas: &[AttrMeta],
     all_names: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
     out: &mut BTreeSet<String>,
 ) {
     for m in metas {
         match m {
-            AttrMeta::Word(s) => {
-                if let Some((first, _)) = s.split_once("::") {
-                    let first = first.strip_prefix("::").unwrap_or(first);
-                    if all_names.contains(first) {
-                        out.insert(String::from(first));
-                    }
-                }
-            }
+            AttrMeta::Word(s) => record_attr_str_crate_ref(s, all_names, locals, out),
             AttrMeta::NameValue { key, .. } => {
-                if let Some((first, _)) = key.split_once("::") {
-                    let first = first.strip_prefix("::").unwrap_or(first);
-                    if all_names.contains(first) {
-                        out.insert(String::from(first));
-                    }
-                }
+                record_attr_str_crate_ref(key, all_names, locals, out);
             }
             AttrMeta::List { name, items } => {
-                if let Some((first, _)) = name.split_once("::") {
-                    let first = first.strip_prefix("::").unwrap_or(first);
-                    if all_names.contains(first) {
-                        out.insert(String::from(first));
-                    }
-                }
-                collect_attr_meta_crate_refs(items, all_names, out);
+                record_attr_str_crate_ref(name, all_names, locals, out);
+                collect_attr_meta_crate_refs(items, all_names, locals, out);
             }
             AttrMeta::RawList { name, .. } => {
-                if let Some((first, _)) = name.split_once("::") {
-                    let first = first.strip_prefix("::").unwrap_or(first);
-                    if all_names.contains(first) {
-                        out.insert(String::from(first));
-                    }
-                }
+                record_attr_str_crate_ref(name, all_names, locals, out);
             }
             AttrMeta::Int(_) => {}
         }
@@ -3282,22 +3457,18 @@ fn collect_attr_meta_crate_refs(
 fn collect_ast_crate_refs(
     items: &[Item],
     all_names: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
     out: &mut BTreeSet<String>,
 ) {
     for item in items {
         for attr in &item.attrs {
-            let eff = if attr.path.first().is_some_and(String::is_empty) {
-                &attr.path[1..]
-            } else {
-                &attr.path[..]
-            };
-            record_path_root(eff, all_names, out);
+            record_path_root(&attr.path, all_names, locals, out);
             if let AttrArgs::List(metas) = &attr.args {
-                collect_attr_meta_crate_refs(metas, all_names, out);
+                collect_attr_meta_crate_refs(metas, all_names, locals, out);
             }
         }
         match &item.kind {
-            ItemKind::Use(tree) => collect_use_roots(tree, all_names, out),
+            ItemKind::Use(tree) => collect_use_roots(tree, false, all_names, locals, out),
             ItemKind::ExternCrate { name, .. } => {
                 if all_names.contains(name) {
                     out.insert(name.clone());
@@ -3305,41 +3476,45 @@ fn collect_ast_crate_refs(
             }
             ItemKind::Mod {
                 items: Some(inner), ..
-            } => collect_ast_crate_refs(inner, all_names, out),
+            } => {
+                let mut inner_locals = locals.clone();
+                collect_local_item_names(inner, &mut inner_locals);
+                collect_ast_crate_refs(inner, all_names, &inner_locals, out);
+            }
             ItemKind::Fn(f) => {
                 for p in &f.params {
                     if let FnParam::Typed { ty, .. } = p {
-                        collect_ty_crate_refs(ty, all_names, out);
+                        collect_ty_crate_refs(ty, all_names, locals, out);
                     }
                 }
                 if let Some(r) = &f.ret {
-                    collect_ty_crate_refs(r, all_names, out);
+                    collect_ty_crate_refs(r, all_names, locals, out);
                 }
                 if let Some(b) = &f.body {
-                    collect_block_crate_refs(b, all_names, out);
+                    collect_block_crate_refs(b, all_names, locals, out);
                 }
             }
             ItemKind::Impl(imp) => {
                 if let Some((tp, args)) = &imp.trait_path {
-                    record_path_root(tp, all_names, out);
+                    record_path_root(tp, all_names, locals, out);
                     for a in args {
                         if let GenericArg::Type(t) = a {
-                            collect_ty_crate_refs(t, all_names, out);
+                            collect_ty_crate_refs(t, all_names, locals, out);
                         }
                     }
                 }
-                collect_ty_crate_refs(&imp.target, all_names, out);
-                collect_ast_crate_refs(&imp.items, all_names, out);
+                collect_ty_crate_refs(&imp.target, all_names, locals, out);
+                collect_ast_crate_refs(&imp.items, all_names, locals, out);
             }
             ItemKind::Struct(s) => match &s.kind {
                 StructKind::Named(fs) => {
                     for f in fs {
-                        collect_ty_crate_refs(&f.ty, all_names, out);
+                        collect_ty_crate_refs(&f.ty, all_names, locals, out);
                     }
                 }
                 StructKind::Tuple(fs) => {
                     for f in fs {
-                        collect_ty_crate_refs(&f.ty, all_names, out);
+                        collect_ty_crate_refs(&f.ty, all_names, locals, out);
                     }
                 }
                 StructKind::Unit => {}
@@ -3349,27 +3524,27 @@ fn collect_ast_crate_refs(
                     match &v.kind {
                         StructKind::Named(fs) => {
                             for f in fs {
-                                collect_ty_crate_refs(&f.ty, all_names, out);
+                                collect_ty_crate_refs(&f.ty, all_names, locals, out);
                             }
                         }
                         StructKind::Tuple(fs) => {
                             for f in fs {
-                                collect_ty_crate_refs(&f.ty, all_names, out);
+                                collect_ty_crate_refs(&f.ty, all_names, locals, out);
                             }
                         }
                         StructKind::Unit => {}
                     }
                 }
             }
-            ItemKind::TypeAlias { ty, .. } => collect_ty_crate_refs(ty, all_names, out),
+            ItemKind::TypeAlias { ty, .. } => collect_ty_crate_refs(ty, all_names, locals, out),
             ItemKind::Const(c) => {
-                collect_ty_crate_refs(&c.ty, all_names, out);
-                collect_expr_crate_refs(&c.init, all_names, out);
+                collect_ty_crate_refs(&c.ty, all_names, locals, out);
+                collect_expr_crate_refs(&c.init, all_names, locals, out);
             }
             ItemKind::Static(s) => {
-                collect_ty_crate_refs(&s.ty, all_names, out);
+                collect_ty_crate_refs(&s.ty, all_names, locals, out);
                 if let Some(init) = &s.init {
-                    collect_expr_crate_refs(init, all_names, out);
+                    collect_expr_crate_refs(init, all_names, locals, out);
                 }
             }
             ItemKind::Trait(t) => {
@@ -3377,14 +3552,14 @@ fn collect_ast_crate_refs(
                     if let TraitItem::Fn(f) = ti {
                         for p in &f.params {
                             if let FnParam::Typed { ty, .. } = p {
-                                collect_ty_crate_refs(ty, all_names, out);
+                                collect_ty_crate_refs(ty, all_names, locals, out);
                             }
                         }
                         if let Some(r) = &f.ret {
-                            collect_ty_crate_refs(r, all_names, out);
+                            collect_ty_crate_refs(r, all_names, locals, out);
                         }
                         if let Some(b) = &f.body {
-                            collect_block_crate_refs(b, all_names, out);
+                            collect_block_crate_refs(b, all_names, locals, out);
                         }
                     }
                 }
@@ -3394,34 +3569,47 @@ fn collect_ast_crate_refs(
     }
 }
 
-fn collect_use_roots(tree: &UseTree, all_names: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+fn collect_use_roots(
+    tree: &UseTree,
+    leading_abs: bool,
+    all_names: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
     match tree {
-        UseTree::Path { prefix, .. } => {
-            if all_names.contains(prefix) {
+        UseTree::Path { prefix, rest } => {
+            if prefix.is_empty() {
+                collect_use_roots(rest, true, all_names, locals, out);
+            } else if all_names.contains(prefix) && (leading_abs || !locals.contains(prefix)) {
                 out.insert(prefix.clone());
             }
         }
         UseTree::Name { name, .. } => {
-            if all_names.contains(name) {
+            if all_names.contains(name) && (leading_abs || !locals.contains(name)) {
                 out.insert(name.clone());
             }
         }
         UseTree::Group(subs) => {
             for s in subs {
-                collect_use_roots(s, all_names, out);
+                collect_use_roots(s, leading_abs, all_names, locals, out);
             }
         }
         UseTree::Glob => {}
     }
 }
 
-fn collect_ty_crate_refs(ty: &TypeExpr, all_names: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+fn collect_ty_crate_refs(
+    ty: &TypeExpr,
+    all_names: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
     match &ty.kind {
         TypeExprKind::Path { segs, args } => {
-            record_path_root(segs, all_names, out);
+            record_path_root(segs, all_names, locals, out);
             for a in args {
                 if let GenericArg::Type(t) = a {
-                    collect_ty_crate_refs(t, all_names, out);
+                    collect_ty_crate_refs(t, all_names, locals, out);
                 }
             }
         }
@@ -3429,19 +3617,19 @@ fn collect_ty_crate_refs(ty: &TypeExpr, all_names: &BTreeSet<String>, out: &mut 
         | TypeExprKind::Ptr { inner, .. }
         | TypeExprKind::Slice(inner)
         | TypeExprKind::Array(inner, _) => {
-            collect_ty_crate_refs(inner, all_names, out);
+            collect_ty_crate_refs(inner, all_names, locals, out);
         }
         TypeExprKind::Tuple(es) => {
             for e in es {
-                collect_ty_crate_refs(e, all_names, out);
+                collect_ty_crate_refs(e, all_names, locals, out);
             }
         }
         TypeExprKind::FnPtr { params, ret, .. } => {
             for p in params {
-                collect_ty_crate_refs(p, all_names, out);
+                collect_ty_crate_refs(p, all_names, locals, out);
             }
             if let Some(r) = ret {
-                collect_ty_crate_refs(r, all_names, out);
+                collect_ty_crate_refs(r, all_names, locals, out);
             }
         }
         TypeExprKind::Qualified {
@@ -3449,58 +3637,70 @@ fn collect_ty_crate_refs(ty: &TypeExpr, all_names: &BTreeSet<String>, out: &mut 
             trait_path,
             ..
         } => {
-            collect_ty_crate_refs(self_ty, all_names, out);
+            collect_ty_crate_refs(self_ty, all_names, locals, out);
             if let Some(tp) = trait_path {
-                record_path_root(tp, all_names, out);
+                record_path_root(tp, all_names, locals, out);
             }
         }
         _ => {}
     }
 }
 
-fn collect_block_crate_refs(b: &Block, all_names: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+fn collect_block_crate_refs(
+    b: &Block,
+    all_names: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
     for stmt in &b.stmts {
         match &stmt.kind {
             StmtKind::Let {
                 ty, init, else_blk, ..
             } => {
                 if let Some(t) = ty {
-                    collect_ty_crate_refs(t, all_names, out);
+                    collect_ty_crate_refs(t, all_names, locals, out);
                 }
                 if let Some(e) = init {
-                    collect_expr_crate_refs(e, all_names, out);
+                    collect_expr_crate_refs(e, all_names, locals, out);
                 }
                 if let Some(eb) = else_blk {
-                    collect_block_crate_refs(eb, all_names, out);
+                    collect_block_crate_refs(eb, all_names, locals, out);
                 }
             }
-            StmtKind::Expr { expr, .. } => collect_expr_crate_refs(expr, all_names, out),
-            StmtKind::Item(it) => collect_ast_crate_refs(core::slice::from_ref(it), all_names, out),
+            StmtKind::Expr { expr, .. } => collect_expr_crate_refs(expr, all_names, locals, out),
+            StmtKind::Item(it) => {
+                collect_ast_crate_refs(core::slice::from_ref(it), all_names, locals, out)
+            }
         }
     }
     if let Some(t) = &b.tail {
-        collect_expr_crate_refs(t, all_names, out);
+        collect_expr_crate_refs(t, all_names, locals, out);
     }
 }
 
-fn collect_expr_crate_refs(e: &Expr, all_names: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+fn collect_expr_crate_refs(
+    e: &Expr,
+    all_names: &BTreeSet<String>,
+    locals: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
     match &e.kind {
         ExprKind::Path {
             segs,
             parent_ty_args,
             ty_args,
         } => {
-            record_path_root(segs, all_names, out);
+            record_path_root(segs, all_names, locals, out);
             for a in parent_ty_args.iter().chain(ty_args.iter()) {
                 if let GenericArg::Type(t) = a {
-                    collect_ty_crate_refs(t, all_names, out);
+                    collect_ty_crate_refs(t, all_names, locals, out);
                 }
             }
         }
         ExprKind::Call { callee, args } => {
-            collect_expr_crate_refs(callee, all_names, out);
+            collect_expr_crate_refs(callee, all_names, locals, out);
             for a in args {
-                collect_expr_crate_refs(a, all_names, out);
+                collect_expr_crate_refs(a, all_names, locals, out);
             }
         }
         ExprKind::MethodCall {
@@ -3509,65 +3709,65 @@ fn collect_expr_crate_refs(e: &Expr, all_names: &BTreeSet<String>, out: &mut BTr
             args,
             ..
         } => {
-            collect_expr_crate_refs(receiver, all_names, out);
+            collect_expr_crate_refs(receiver, all_names, locals, out);
             for a in ty_args {
                 if let GenericArg::Type(t) = a {
-                    collect_ty_crate_refs(t, all_names, out);
+                    collect_ty_crate_refs(t, all_names, locals, out);
                 }
             }
             for a in args {
-                collect_expr_crate_refs(a, all_names, out);
+                collect_expr_crate_refs(a, all_names, locals, out);
             }
         }
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::Assign { lhs, rhs }
         | ExprKind::CompoundAssign { lhs, rhs, .. } => {
-            collect_expr_crate_refs(lhs, all_names, out);
-            collect_expr_crate_refs(rhs, all_names, out);
+            collect_expr_crate_refs(lhs, all_names, locals, out);
+            collect_expr_crate_refs(rhs, all_names, locals, out);
         }
         ExprKind::Unary { expr, .. } | ExprKind::Try(expr) | ExprKind::Field { base: expr, .. } => {
-            collect_expr_crate_refs(expr, all_names, out)
+            collect_expr_crate_refs(expr, all_names, locals, out)
         }
         ExprKind::Cast { expr, ty } => {
-            collect_expr_crate_refs(expr, all_names, out);
-            collect_ty_crate_refs(ty, all_names, out);
+            collect_expr_crate_refs(expr, all_names, locals, out);
+            collect_ty_crate_refs(ty, all_names, locals, out);
         }
         ExprKind::Index { base, index } => {
-            collect_expr_crate_refs(base, all_names, out);
-            collect_expr_crate_refs(index, all_names, out);
+            collect_expr_crate_refs(base, all_names, locals, out);
+            collect_expr_crate_refs(index, all_names, locals, out);
         }
         ExprKind::Tuple(es) | ExprKind::Array(es) => {
             for x in es {
-                collect_expr_crate_refs(x, all_names, out);
+                collect_expr_crate_refs(x, all_names, locals, out);
             }
         }
         ExprKind::ArrayRepeat { value, count } => {
-            collect_expr_crate_refs(value, all_names, out);
-            collect_expr_crate_refs(count, all_names, out);
+            collect_expr_crate_refs(value, all_names, locals, out);
+            collect_expr_crate_refs(count, all_names, locals, out);
         }
         ExprKind::StructLit {
             path, fields, base, ..
         } => {
-            record_path_root(path, all_names, out);
+            record_path_root(path, all_names, locals, out);
             for (_, fe) in fields {
-                collect_expr_crate_refs(fe, all_names, out);
+                collect_expr_crate_refs(fe, all_names, locals, out);
             }
             if let Some(r) = base {
-                collect_expr_crate_refs(r, all_names, out);
+                collect_expr_crate_refs(r, all_names, locals, out);
             }
         }
         ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => {
-            collect_block_crate_refs(block, all_names, out);
+            collect_block_crate_refs(block, all_names, locals, out);
         }
         ExprKind::If {
             cond,
             then_blk,
             else_expr,
         } => {
-            collect_expr_crate_refs(cond, all_names, out);
-            collect_block_crate_refs(then_blk, all_names, out);
+            collect_expr_crate_refs(cond, all_names, locals, out);
+            collect_block_crate_refs(then_blk, all_names, locals, out);
             if let Some(ee) = else_expr {
-                collect_expr_crate_refs(ee, all_names, out);
+                collect_expr_crate_refs(ee, all_names, locals, out);
             }
         }
         ExprKind::IfLet {
@@ -3576,100 +3776,104 @@ fn collect_expr_crate_refs(e: &Expr, all_names: &BTreeSet<String>, out: &mut BTr
             else_expr,
             ..
         } => {
-            collect_expr_crate_refs(scrutinee, all_names, out);
-            collect_block_crate_refs(then_blk, all_names, out);
+            collect_expr_crate_refs(scrutinee, all_names, locals, out);
+            collect_block_crate_refs(then_blk, all_names, locals, out);
             if let Some(ee) = else_expr {
-                collect_expr_crate_refs(ee, all_names, out);
+                collect_expr_crate_refs(ee, all_names, locals, out);
             }
         }
         ExprKind::Match { scrutinee, arms } => {
-            collect_expr_crate_refs(scrutinee, all_names, out);
+            collect_expr_crate_refs(scrutinee, all_names, locals, out);
             for arm in arms {
                 if let Some(g) = &arm.guard {
-                    collect_expr_crate_refs(g, all_names, out);
+                    collect_expr_crate_refs(g, all_names, locals, out);
                 }
-                collect_expr_crate_refs(&arm.body, all_names, out);
+                collect_expr_crate_refs(&arm.body, all_names, locals, out);
             }
         }
         ExprKind::While { cond, body, .. } => {
-            collect_expr_crate_refs(cond, all_names, out);
-            collect_block_crate_refs(body, all_names, out);
+            collect_expr_crate_refs(cond, all_names, locals, out);
+            collect_block_crate_refs(body, all_names, locals, out);
         }
         ExprKind::WhileLet {
             scrutinee, body, ..
         } => {
-            collect_expr_crate_refs(scrutinee, all_names, out);
-            collect_block_crate_refs(body, all_names, out);
+            collect_expr_crate_refs(scrutinee, all_names, locals, out);
+            collect_block_crate_refs(body, all_names, locals, out);
         }
-        ExprKind::Loop { body, .. } => collect_block_crate_refs(body, all_names, out),
+        ExprKind::Loop { body, .. } => collect_block_crate_refs(body, all_names, locals, out),
         ExprKind::For { iter, body, .. } => {
-            collect_expr_crate_refs(iter, all_names, out);
-            collect_block_crate_refs(body, all_names, out);
+            collect_expr_crate_refs(iter, all_names, locals, out);
+            collect_block_crate_refs(body, all_names, locals, out);
         }
         ExprKind::Closure { body, ret, .. } => {
             if let Some(r) = ret {
-                collect_ty_crate_refs(r, all_names, out);
+                collect_ty_crate_refs(r, all_names, locals, out);
             }
-            collect_expr_crate_refs(body, all_names, out);
+            collect_expr_crate_refs(body, all_names, locals, out);
         }
         ExprKind::Async { body, ret, .. } => {
             if let Some(r) = ret {
-                collect_ty_crate_refs(r, all_names, out);
+                collect_ty_crate_refs(r, all_names, locals, out);
             }
-            collect_block_crate_refs(body, all_names, out);
+            collect_block_crate_refs(body, all_names, locals, out);
         }
         ExprKind::InlineAsm { operands, .. } => {
             for op in operands {
                 match &op.kind {
                     AsmOperandKind::In { expr, .. } | AsmOperandKind::Const(expr) => {
-                        collect_expr_crate_refs(expr, all_names, out);
+                        collect_expr_crate_refs(expr, all_names, locals, out);
                     }
                     AsmOperandKind::Out { expr: Some(e), .. } => {
-                        collect_expr_crate_refs(e, all_names, out);
+                        collect_expr_crate_refs(e, all_names, locals, out);
                     }
                     AsmOperandKind::Out { expr: None, .. } => {}
                     AsmOperandKind::InOut {
                         in_expr, out_expr, ..
                     } => {
-                        collect_expr_crate_refs(in_expr, all_names, out);
+                        collect_expr_crate_refs(in_expr, all_names, locals, out);
                         if let Some(oe) = out_expr {
-                            collect_expr_crate_refs(oe, all_names, out);
+                            collect_expr_crate_refs(oe, all_names, locals, out);
                         }
                     }
                     AsmOperandKind::Sym { path, ty_args } => {
-                        record_path_root(path, all_names, out);
+                        record_path_root(path, all_names, locals, out);
                         for a in ty_args {
                             if let GenericArg::Type(t) = a {
-                                collect_ty_crate_refs(t, all_names, out);
+                                collect_ty_crate_refs(t, all_names, locals, out);
                             }
                         }
                     }
-                    AsmOperandKind::Label(blk) => collect_block_crate_refs(blk, all_names, out),
+                    AsmOperandKind::Label(blk) => {
+                        collect_block_crate_refs(blk, all_names, locals, out)
+                    }
                 }
             }
         }
         ExprKind::Return { value } | ExprKind::Break { value, .. } => {
             if let Some(v) = value {
-                collect_expr_crate_refs(v, all_names, out);
+                collect_expr_crate_refs(v, all_names, locals, out);
             }
         }
         ExprKind::Range { start, end, .. } => {
             if let Some(s) = start {
-                collect_expr_crate_refs(s, all_names, out);
+                collect_expr_crate_refs(s, all_names, locals, out);
             }
             if let Some(en) = end {
-                collect_expr_crate_refs(en, all_names, out);
+                collect_expr_crate_refs(en, all_names, locals, out);
             }
         }
-        ExprKind::Let { scrutinee, .. } => collect_expr_crate_refs(scrutinee, all_names, out),
+        ExprKind::Let { scrutinee, .. } => {
+            collect_expr_crate_refs(scrutinee, all_names, locals, out)
+        }
         ExprKind::QualifiedPath {
             self_ty,
             trait_path,
             ..
         } => {
-            collect_ty_crate_refs(self_ty, all_names, out);
+            collect_ty_crate_refs(self_ty, all_names, locals, out);
             if let Some(tp) = trait_path {
-                record_path_root(tp, all_names, out);
+                record_path_root(tp, all_names, locals, out);
             }
         }
         _ => {}
@@ -3826,6 +4030,52 @@ fn compile_or_get_dispatcher(
             h = fnv1a_update(h, target.as_bytes());
         }
     }
+    let mut pm_lib_dirs: Vec<String> = Vec::new();
+    let mut pm_archives: Vec<PathBuf> = Vec::new();
+    for (cname, k, v) in &cli.front.rust_extern_envs {
+        if dep_crates.contains(cname) && k == "OUT_DIR" && !v.is_empty() {
+            pm_lib_dirs.push(v.clone());
+            if let Ok(entries) = std::fs::read_dir(v) {
+                let mut found: Vec<PathBuf> = entries
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| {
+                        p.is_file()
+                            && p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                                if cfg!(windows) {
+                                    ext.eq_ignore_ascii_case("lib")
+                                } else {
+                                    ext == "a"
+                                }
+                            })
+                    })
+                    .collect();
+                found.sort();
+                pm_archives.extend(found);
+            }
+        }
+    }
+    pm_lib_dirs.sort();
+    pm_lib_dirs.dedup();
+    pm_archives.sort();
+    pm_archives.dedup();
+    for dir in &pm_lib_dirs {
+        h = fnv1a_update(h, dir.as_bytes());
+    }
+    for arc in &pm_archives {
+        h = fnv1a_update(h, arc.to_string_lossy().as_bytes());
+        if let Ok(meta) = std::fs::metadata(arc) {
+            h = fnv1a_update(h, &meta.len().to_le_bytes());
+        }
+    }
+    if let Some(sr) = &cli.sysroot {
+        h = fnv1a_update(h, sr.to_string_lossy().as_bytes());
+    }
+    for dir in &cli.link.library_paths {
+        h = fnv1a_update(h, dir.as_bytes());
+    }
+    for dir in &cli.link.framework_paths {
+        h = fnv1a_update(h, dir.as_bytes());
+    }
 
     let cache_dir = std::env::var_os("BADC_PROC_MACRO_CACHE")
         .filter(|v| !v.is_empty())
@@ -3871,6 +4121,27 @@ fn compile_or_get_dispatcher(
             rsp_args.push(String::from("--extern-dep"));
             rsp_args.push(format!("{owner}:{alias}={target}"));
         }
+    }
+    if let Some(sr) = &cli.sysroot {
+        rsp_args.push(String::from("--sysroot"));
+        rsp_args.push(sr.to_string_lossy().into_owned());
+    }
+    for dir in &pm_lib_dirs {
+        rsp_args.push(String::from("-L"));
+        rsp_args.push(dir.clone());
+    }
+    for dir in &cli.link.library_paths {
+        if !pm_lib_dirs.contains(dir) {
+            rsp_args.push(String::from("-L"));
+            rsp_args.push(dir.clone());
+        }
+    }
+    for dir in &cli.link.framework_paths {
+        rsp_args.push(String::from("-F"));
+        rsp_args.push(dir.clone());
+    }
+    for arc in &pm_archives {
+        rsp_args.push(arc.to_string_lossy().into_owned());
     }
     rsp_args.push(src_path.to_string_lossy().into_owned());
     rsp_args.push(String::from("-o"));
@@ -4008,6 +4279,179 @@ fn invoke_dispatcher(
     Some(results)
 }
 
+fn crate_cfg_for(cli: &Cli, base_cfg: &CfgContext, owner: Option<&str>) -> CfgContext {
+    let Some(cname) = owner else {
+        return base_cfg.clone();
+    };
+    let mut ec = CfgContext::for_target(cli.target);
+    ec.debug_assertions = !cli.front.optimize;
+    ec.test_mode = false;
+    for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
+        if target_crate == cname {
+            match v {
+                Some(val) => {
+                    ec.key_values
+                        .entry(k.clone())
+                        .or_default()
+                        .push(val.clone());
+                }
+                None => {
+                    ec.flags.insert(k.clone());
+                }
+            }
+        }
+    }
+    ec
+}
+
+fn skip_rust_non_code(bytes: &[u8], i: usize) -> Option<usize> {
+    if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+        let mut j = i + 2;
+        while j < bytes.len() && bytes[j] != b'\n' {
+            j += 1;
+        }
+        return Some(j);
+    }
+    if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        let mut j = i + 2;
+        let mut depth = 1usize;
+        while j + 1 < bytes.len() && depth > 0 {
+            if bytes[j] == b'/' && bytes[j + 1] == b'*' {
+                depth += 1;
+                j += 2;
+            } else if bytes[j] == b'*' && bytes[j + 1] == b'/' {
+                depth -= 1;
+                j += 2;
+            } else {
+                j += 1;
+            }
+        }
+        return Some(j);
+    }
+    if bytes[i] == b'"' {
+        let mut j = i + 1;
+        while j < bytes.len() {
+            if bytes[j] == b'\\' {
+                j = (j + 2).min(bytes.len());
+            } else if bytes[j] == b'"' {
+                return Some(j + 1);
+            } else {
+                j += 1;
+            }
+        }
+        return Some(bytes.len());
+    }
+    let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    if bytes[i] == b'r'
+        && (i == 0
+            || !is_id(bytes[i - 1])
+            || (matches!(bytes[i - 1], b'b' | b'c') && (i == 1 || !is_id(bytes[i - 2]))))
+    {
+        let mut j = i + 1;
+        let mut hashes = 0usize;
+        while j < bytes.len() && bytes[j] == b'#' {
+            hashes += 1;
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b'"' {
+            j += 1;
+            while j < bytes.len() {
+                if bytes[j] == b'"' {
+                    let mut k = j + 1;
+                    let mut got = 0usize;
+                    while got < hashes && k < bytes.len() && bytes[k] == b'#' {
+                        got += 1;
+                        k += 1;
+                    }
+                    if got == hashes {
+                        return Some(k);
+                    }
+                }
+                j += 1;
+            }
+            return Some(bytes.len());
+        }
+    }
+    if bytes[i] == b'\'' {
+        if i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+            let mut j = i + 2;
+            while j < bytes.len() {
+                if bytes[j] == b'\'' {
+                    return Some(j + 1);
+                }
+                j += 1;
+            }
+            return Some(bytes.len());
+        }
+        if i + 2 < bytes.len() && bytes[i + 2] == b'\'' {
+            return Some(i + 3);
+        }
+    }
+    None
+}
+
+/// Evaluate `#[cfg_attr(...)]` attributes in a raw item source slice while
+/// preserving all lifetimes, generics, and formatting verbatim.
+fn expand_cfg_attrs_in_slice(vs: &str, cfg: &CfgContext) -> String {
+    let bytes = vs.as_bytes();
+    let mut out = String::with_capacity(vs.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some(next) = skip_rust_non_code(bytes, i) {
+            out.push_str(&vs[i..next]);
+            i = next;
+            continue;
+        }
+        if bytes[i] == b'#' && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            let mut k = i + 2;
+            while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if bytes[k..].starts_with(b"cfg_attr") {
+                let mut after_kw = k + "cfg_attr".len();
+                while after_kw < bytes.len() && bytes[after_kw].is_ascii_whitespace() {
+                    after_kw += 1;
+                }
+                if after_kw < bytes.len() && bytes[after_kw] == b'(' {
+                    let mut j = i + 2;
+                    let mut depth = 1usize;
+                    while j < bytes.len() && depth > 0 {
+                        if let Some(next) = skip_rust_non_code(bytes, j) {
+                            j = next;
+                            continue;
+                        }
+                        if bytes[j] == b'[' {
+                            depth += 1;
+                        } else if bytes[j] == b']' {
+                            depth -= 1;
+                        }
+                        j += 1;
+                    }
+                    if depth == 0 {
+                        let attr_text = &vs[i..j];
+                        let snippet = format!("{attr_text}\nstruct __BadcCfgAttr;");
+                        if let Ok(krate) =
+                            badc::rust::parser::parse_with_cfg(&snippet, "<cfg_attr>", cfg)
+                            && let Some(it) = krate.items.first()
+                        {
+                            for a in &it.attrs {
+                                out.push_str(&format_outer_attr(a));
+                                out.push('\n');
+                            }
+                            i = j;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let ch = vs[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_and_splice(
     cli: &Cli,
@@ -4050,10 +4494,16 @@ fn run_and_splice(
                 let owner_k = file_crates[c.fid].clone();
                 let entry = by_owner.entry(owner_k).or_default();
                 entry.0.push(ci);
+                let item_src = if c.item_src.contains("#[cfg_attr(") {
+                    let crate_cfg = crate_cfg_for(cli, cfg, file_crates[c.fid].as_deref());
+                    expand_cfg_attrs_in_slice(&c.item_src, &crate_cfg)
+                } else {
+                    c.item_src.clone()
+                };
                 entry.1.push((
                     format!("{}::{}", e.pm_crate, e.fn_name),
                     c.attr_src.clone(),
-                    c.item_src.clone(),
+                    item_src,
                 ));
             }
             let owner_batches: Vec<OwnerBatch> = by_owner

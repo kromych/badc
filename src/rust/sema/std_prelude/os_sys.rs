@@ -763,7 +763,7 @@ pub mod process {
             {
                 if self.fd < 0 { return Result::Ok(buf.len()); }
                 let n = unsafe { c_write(self.fd, buf.as_ptr(), buf.len()) };
-                if n < 0 { Result::Err(Error::from(ErrorKind::Other)) } else { Result::Ok(n as usize) }
+                if n < 0 { Result::Err(Error::last_os_error()) } else { Result::Ok(n as usize) }
             }
         }
         fn flush(&mut self) -> IoResult<()> { Result::Ok(()) }
@@ -838,7 +838,7 @@ pub mod process {
             {
                 if self.fd < 0 { return Result::Ok(0); }
                 let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
-                if n < 0 { Result::Err(Error::from(ErrorKind::Other)) } else { Result::Ok(n as usize) }
+                if n < 0 { Result::Err(Error::last_os_error()) } else { Result::Ok(n as usize) }
             }
         }
     }
@@ -912,7 +912,7 @@ pub mod process {
             {
                 if self.fd < 0 { return Result::Ok(0); }
                 let n = unsafe { read(self.fd, buf.as_mut_ptr(), buf.len()) };
-                if n < 0 { Result::Err(Error::from(ErrorKind::Other)) } else { Result::Ok(n as usize) }
+                if n < 0 { Result::Err(Error::last_os_error()) } else { Result::Ok(n as usize) }
             }
         }
     }

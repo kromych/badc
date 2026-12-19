@@ -1351,12 +1351,24 @@ impl<'a> DropElaborator<'a> {
                 })
             }
 
-            // Borrowing `&expr` / `&mut expr`: place borrows don't move; rvalue borrows materialize
-            // into a temporary (extended to `extend_scope` if in `let`-extending position!).
+            // Borrowing `&expr` / `&mut expr` / `&raw const expr` / `&raw mut expr`:
+            // place borrows don't move; rvalue borrows materialize into a temporary
+            // (extended to `extend_scope` if in `let`-extending position!).
             HirExprKind::Unary {
-                op: op @ (UnaryOp::AddrOf | UnaryOp::AddrOfMut),
+                op:
+                    op @ (UnaryOp::AddrOf
+                    | UnaryOp::AddrOfMut
+                    | UnaryOp::RawAddrOfConst
+                    | UnaryOp::RawAddrOfMut),
                 expr: inner,
-            } => self.elaborate_addr_of(op, *inner, ty, extend_scope, span),
+            } => {
+                let ext = if matches!(op, UnaryOp::AddrOf | UnaryOp::AddrOfMut) {
+                    extend_scope
+                } else {
+                    None
+                };
+                self.elaborate_addr_of(op, *inner, ty, ext, span)
+            }
 
             // Move out of `*box_place` (`DerefMove` on `Box<T>` when `T` needs drop):
             // copy `*b.__ptr`, free `b.__ptr` without dropping `T`, clear drop flag on `b` or `s.f`!

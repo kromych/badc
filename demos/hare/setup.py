@@ -77,7 +77,7 @@ HARE = Archive(
     sha256="dcf1d7153df834715fd9a18cfc5fabf2eb2076db9c46833668d57f2622f8eb19",
     src_dirname="hare-0.26.3",
     markers=("Makefile", "makefiles/linux.x86_64.mk", "makefiles/linux.aarch64.mk"),
-    patches=("hare-darwin.patch",),
+    patches=("hare-darwin.patch", "hare-windows.patch"),
 )
 ARCHIVES = (HAREC, QBE, HARE)
 
@@ -105,10 +105,24 @@ def patch_stamp(arc: Archive) -> str:
     return h.hexdigest()
 
 
+def patch_tool() -> str:
+    """`patch` on PATH, else the one Git for Windows ships beside git."""
+    found = shutil.which("patch")
+    git = shutil.which("git")
+    if found is None and git is not None:
+        bundled = Path(git).resolve().parent.parent / "usr" / "bin" / "patch.exe"
+        if bundled.is_file():
+            found = str(bundled)
+    if found is None:
+        sys.exit("setup: no `patch` on PATH or beside Git for Windows")
+    return found
+
+
 def apply_patches(src: Path, arc: Archive, log) -> None:
+    tool = patch_tool()
     for name in arc.patches:
         r = subprocess.run(
-            ["patch", "-s", "-N", "-E", "-p1", "-d", str(src), "-i", str(PATCHES / name)],
+            [tool, "-s", "-N", "-E", "-p1", "-d", str(src), "-i", str(PATCHES / name)],
             capture_output=True, text=True,
         )
         if r.returncode != 0:

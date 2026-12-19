@@ -144,7 +144,7 @@ def resolve_badc() -> Path:
     env = os.environ.get("BADC")
     if env:
         return Path(env)
-    p = REPO_ROOT / "target" / "release" / "badc"
+    p = REPO_ROOT / "target" / "release" / ("badc.exe" if sys.platform.startswith("win") else "badc")
     if not p.is_file():
         sys.exit(
             f"smoke: badc not built at {p} -- run `cargo build --release --features full`"
@@ -667,12 +667,37 @@ def run_linux_execution(
     print(f"smoke OK [badc-O]: self-hosted hare run + stdlib hare test ({summary.strip()})")
 
 
-def main() -> int:
-    if os.name != "posix" or sys.platform.startswith("win"):
-        print("hare smoke skipped (POSIX-only toolchain)")
+def load_frontend():
+    spec = importlib.util.spec_from_file_location("hare_frontend", HARE_DIR / "frontend.py")
+    frontend = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = frontend
+    spec.loader.exec_module(frontend)
+    return frontend
+
+
+def main_windows(badc: Path, start: float) -> int:
+    """QBE has no Windows target: Windows runs the `badc --hare` suites only."""
+    r = subprocess.run([sys.executable, str(HARE_DIR / "setup.py")])
+    if r.returncode == _setup.MISSING_ASSET:
+        print(f"hare smoke skipped: asset not on release {_setup.RELEASE_TAG} yet")
         return 0
+    if r.returncode != 0:
+        fail("setup.py")
+    frontend = load_frontend()
+    if not frontend.has_hare_frontend(badc):
+        fail("badc has no `hare` feature")
+    with tempfile.TemporaryDirectory(prefix="hare-smoke-") as work_str:
+        if frontend.run(badc, Path(work_str)) != 0:
+            fail("`badc --hare` suites under their floors")
+    print(f"hare smoke OK ({time.monotonic() - start:.1f}s)")
+    return 0
+
+
+def main() -> int:
     start = time.monotonic()
     badc = resolve_badc()
+    if sys.platform.startswith("win"):
+        return main_windows(badc, start)
     cc = shutil.which("cc")
     if cc is None:
         fail("reference build: no host C compiler (cc) on PATH")
@@ -733,10 +758,7 @@ def main() -> int:
         elif platform.system() == "Darwin":
             run_darwin_execution(badc, toolchains, work)
 
-        spec = importlib.util.spec_from_file_location("hare_frontend", HARE_DIR / "frontend.py")
-        frontend = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = frontend
-        spec.loader.exec_module(frontend)
+        frontend = load_frontend()
         if not frontend.has_hare_frontend(badc):
             print("hare smoke: badc has no `hare` feature; the `badc --hare` suites are skipped")
         elif frontend.run(badc, work) != 0:

@@ -41,7 +41,27 @@ It then applies `patches/`:
   Darwin has no `ppoll`;
   `time::chrono` reads zic's `leapseconds`, the leap second table macOS
   ships; `cmd/hare` builds for `Darwin` with QBE's Apple target and harec's
-  `-darwin` target.
+  `-darwin` target;
+* `hare-windows.patch`, over the Darwin patch: the standard library's
+  `windows` platform, for `badc --hare` (QBE has no Windows target), through
+  the C runtime (`msvcrt.dll`), `kernel32` and `bcrypt`. `rt` starts from
+  the C library's `main` and bounds its tables by `__start_` / `__stop_`
+  names, its assembly emitting each table's section empty; `sys/+windows`
+  binds the C runtime's descriptor calls, the paths in UTF-16 through the
+  wide variants; `os` opens with `O_BINARY` and, unless `NOCLOEXEC`,
+  `O_NOINHERIT`, lists directories with `_wfindfirst64`, and gives `/` as
+  the separator; `os::exec` starts commands with `CreateProcessW`, quoting
+  the arguments as the C runtime parses them and looking names up in
+  `PATH` with `PATHEXT`, and has no `fork` and no signals; `io::lock`
+  calls `LockFileEx`; `crypto::random` calls `BCryptGenRandom`, its
+  `hare.ini` naming `-lbcrypt`; `debug::image` reads an image into memory,
+  as there is no `mmap`, and `self` returns `errors::unsupported`, a
+  Windows image being PE (TODO(#3021)); the test runner catches no access
+  violation (TODO(#3020)); `crypto::aes`'s AES-NI entries take the Win64
+  convention and run ni.s's SysV bodies; `time::chrono` reads
+  `leap-seconds.list` from the directory `TZDIR` names, else, like
+  `time::date`, from `C:/ProgramData/zoneinfo`, as Windows ships no IANA
+  time zone database.
 
 `patch -E` applies them, so a file a patch deletes is removed.
 
@@ -95,15 +115,17 @@ the patched tree against them.
    has the `hare` feature, and it runs alone too, with no C toolchain):
    * compiles all 39 `harec` tests with `badc --hare` (no `harec`, no QBE) and
      links them with `badc --ld` for `linux-x64` and `linux-aarch64`; runs
-     those of the host's architecture on Linux, and on macOS arm64 builds them
-     for the host, through a C shim for the runtime, and runs them;
+     those of the host's architecture on Linux, and on macOS arm64 and on
+     Windows builds them for the host, through a C shim for the runtime, and
+     runs them;
    * builds the 48-module `cmd/hare` driver module by module and with
      `badc --hare build`, for both architectures;
    * runs `badc --hare test` over each standard library module that holds
-     `@test` functions: on Linux and on macOS arm64 each module's tests run
-     under the runtime's test runner, 91 modules on Linux and 89 on macOS,
-     where `linux::timerfd` does not exist and `os` has no tests; on macOS
-     each module's test binary is also built for both Linux targets;
+     `@test` functions: on Linux, on macOS arm64 and on Windows each module's
+     tests run under the runtime's test runner, 91 modules on Linux, 89 on
+     macOS, where `linux::timerfd` does not exist and `os` has no tests, and
+     81 on Windows, less the modules below; on macOS each module's test
+     binary is also built for both Linux targets;
    * builds the standard library and `cmd/hare` with
      `-Wno-match-not-exhaustive`: 37 of their matches leave a type to the
      case-not-matched abort, which `harec` does not diagnose;
@@ -118,6 +140,16 @@ python3 demos/hare/frontend.py      # BADC names the compiler
 See [`src/hare/README.md`](../../src/hare/README.md) for full documentation of
 the `badc --hare` frontend.
 
-POSIX only: upstream Hare targets POSIX systems and has no Darwin or Windows
-runtime, which `patches/` adds for Darwin; on Windows the smoke prints a skip
-and exits 0.
+Upstream Hare targets POSIX systems; `patches/` adds Darwin and Windows. On
+Windows the smoke runs `frontend.py` only, as QBE has no Windows target:
+harec's 39 tests through a C shim whose `rt::compile` writes the source to a
+file and compiles it with `badc --hare -c` through `_spawnv`, and the
+standard library's test modules, less `unix::passwd`, `unix::signal` and
+`wordexp`, which are POSIX interfaces, and `net`, `net::dial`, `net::dns`
+and `net::unix`, which wait for a Winsock port (TODO(#3019)); the smoke
+names each skipped module with its reason. `os::exec`'s tests run an `env`
+the smoke builds with badc, as Git for Windows' adds `TERM` and `HOME` to
+an environment without them, and `time::chrono`'s read
+[`tzdata/leap-seconds.list`](tzdata/leap-seconds.list) through `TZDIR`:
+IANA's list from tzdata release 2026f, public domain, expiring 28 June
+2027.

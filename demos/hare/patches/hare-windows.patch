@@ -1,0 +1,4593 @@
+diff -ruN a/arch/+x86_64/arch_jmp+windows.ha b/arch/+x86_64/arch_jmp+windows.ha
+--- a/arch/+x86_64/arch_jmp+windows.ha
++++ b/arch/+x86_64/arch_jmp+windows.ha
+@@ -0,0 +1,6 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// rbx, rbp, rdi, rsi, r12-r15, rsp, the return address, and xmm6-xmm15: the
++// registers the Windows x64 calling convention preserves.
++export type arch_jmp_buf = [30]u64;
+diff -ruN a/arch/+x86_64/cpuid+windows.s b/arch/+x86_64/cpuid+windows.s
+--- a/arch/+x86_64/cpuid+windows.s
++++ b/arch/+x86_64/cpuid+windows.s
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// cpuid.s for the Windows x64 calling convention: the buffer is in rcx, which
++// cpuid overwrites, and rbx is preserved.
++.section ".text.arch.cpuid_getvendorstr","ax"
++.global arch.cpuid_getvendorstr
++arch.cpuid_getvendorstr:
++	pushq %rbx
++	mov %rcx,%r8
++	xor %eax,%eax
++	cpuid
++	movl %ebx,(%r8)
++	movl %edx,4(%r8)
++	movl %ecx,8(%r8)
++	popq %rbx
++	ret
++
++.section ".text.arch.cpuid_getfeatureflags","ax"
++.global arch.cpuid_getfeatureflags
++arch.cpuid_getfeatureflags:
++	pushq %rbx
++	mov %rcx,%r8
++	movl $1,%eax
++	cpuid
++	movl %edx,(%r8)
++	movl %ecx,4(%r8)
++	popq %rbx
++	ret
+diff -ruN a/arch/+x86_64/fenv+windows.s b/arch/+x86_64/fenv+windows.s
+--- a/arch/+x86_64/fenv+windows.s
++++ b/arch/+x86_64/fenv+windows.s
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// fenv.s for the Windows x64 calling convention: the argument is in ecx, rsi
++// is preserved, and there is no red zone, so the scratch slot is the
++// caller's home area at 8(%rsp).
++.section ".text.arch.feclearexcept","ax"
++.global arch.feclearexcept
++arch.feclearexcept:
++	and $0x3f,%ecx
++	fnstsw %ax
++	test %eax,%ecx
++	jz 1f
++	fnclex
++1:	stmxcsr 8(%rsp)
++	and $0x3f,%eax
++	or %eax,8(%rsp)
++	test %ecx,8(%rsp)
++	jz 1f
++	not %ecx
++	and %ecx,8(%rsp)
++	ldmxcsr 8(%rsp)
++1:	xor %eax,%eax
++	ret
++
++.section ".text.arch.feraiseexcept","ax"
++.global arch.feraiseexcept
++arch.feraiseexcept:
++	and $0x3f,%ecx
++	stmxcsr 8(%rsp)
++	or %ecx,8(%rsp)
++	ldmxcsr 8(%rsp)
++	xor %eax,%eax
++	ret
++
++.section ".text.arch.fesetround","ax"
++.global arch.fesetround
++arch.fesetround:
++	xor %eax,%eax
++	fnstcw 8(%rsp)
++	andb $0xf3,9(%rsp)
++	or %ch,9(%rsp)
++	fldcw 8(%rsp)
++	stmxcsr 8(%rsp)
++	shl $3,%ch
++	andb $0x9f,9(%rsp)
++	or %ch,9(%rsp)
++	ldmxcsr 8(%rsp)
++	ret
++
++.section ".text.arch.fegetround","ax"
++.global arch.fegetround
++arch.fegetround:
++	stmxcsr 8(%rsp)
++	mov 8(%rsp),%eax
++	shr $3,%eax
++	and $0xc00,%eax
++	ret
++
++.section ".text.arch.fetestexcept","ax"
++.global arch.fetestexcept
++arch.fetestexcept:
++	and $0x3f,%ecx
++	stmxcsr 8(%rsp)
++	mov 8(%rsp),%edx
++	fnstsw %ax
++	or %edx,%eax
++	and %ecx,%eax
++	ret
+diff -ruN a/arch/+x86_64/longjmp+windows.s b/arch/+x86_64/longjmp+windows.s
+--- a/arch/+x86_64/longjmp+windows.s
++++ b/arch/+x86_64/longjmp+windows.s
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++.section ".text.arch.longjmp","ax"
++.global arch.longjmp
++arch.longjmp:
++	xor %eax,%eax
++	cmp $1,%edx             /* CF = val ? 0 : 1 */
++	adc %edx,%eax           /* eax = val + !val */
++	mov (%rcx),%rbx
++	mov 8(%rcx),%rbp
++	mov 16(%rcx),%rdi
++	mov 24(%rcx),%rsi
++	mov 32(%rcx),%r12
++	mov 40(%rcx),%r13
++	mov 48(%rcx),%r14
++	mov 56(%rcx),%r15
++	movdqu 80(%rcx),%xmm6
++	movdqu 96(%rcx),%xmm7
++	movdqu 112(%rcx),%xmm8
++	movdqu 128(%rcx),%xmm9
++	movdqu 144(%rcx),%xmm10
++	movdqu 160(%rcx),%xmm11
++	movdqu 176(%rcx),%xmm12
++	movdqu 192(%rcx),%xmm13
++	movdqu 208(%rcx),%xmm14
++	movdqu 224(%rcx),%xmm15
++	mov 64(%rcx),%rsp
++	jmp *72(%rcx)
+diff -ruN a/arch/+x86_64/setjmp+windows.s b/arch/+x86_64/setjmp+windows.s
+--- a/arch/+x86_64/setjmp+windows.s
++++ b/arch/+x86_64/setjmp+windows.s
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// The Windows x64 calling convention passes the buffer in rcx and preserves
++// rdi, rsi and xmm6-xmm15 besides the registers the System V one does.
++.section ".text.arch.setjmp","ax"
++.global arch.setjmp
++arch.setjmp:
++	mov %rbx,(%rcx)
++	mov %rbp,8(%rcx)
++	mov %rdi,16(%rcx)
++	mov %rsi,24(%rcx)
++	mov %r12,32(%rcx)
++	mov %r13,40(%rcx)
++	mov %r14,48(%rcx)
++	mov %r15,56(%rcx)
++	lea 8(%rsp),%rdx
++	mov %rdx,64(%rcx)
++	mov (%rsp),%rdx
++	mov %rdx,72(%rcx)
++	movdqu %xmm6,80(%rcx)
++	movdqu %xmm7,96(%rcx)
++	movdqu %xmm8,112(%rcx)
++	movdqu %xmm9,128(%rcx)
++	movdqu %xmm10,144(%rcx)
++	movdqu %xmm11,160(%rcx)
++	movdqu %xmm12,176(%rcx)
++	movdqu %xmm13,192(%rcx)
++	movdqu %xmm14,208(%rcx)
++	movdqu %xmm15,224(%rcx)
++	xor %eax,%eax
++	ret
+diff -ruN a/crypto/aes/+x86_64/ni+windows.s b/crypto/aes/+x86_64/ni+windows.s
+--- a/crypto/aes/+x86_64/ni+windows.s
++++ b/crypto/aes/+x86_64/ni+windows.s
+@@ -0,0 +1,571 @@
++# The SysV bodies of ni.s, under local names. Win64 passes each slice by
++# reference in rcx, rdx and r8 and makes xmm6 callee-saved: each entry below
++# copies the slices to the stack, where the bodies read them, and keeps xmm6.
++.section ".text.crypto.aes.x86ni_keyexp","ax"
++.type crypto.aes.x86ni_keyexp_sysv,@function
++crypto.aes.x86ni_keyexp_sysv:
++	pushq %rbp
++	mov %rsp, %rbp
++
++	pushq %rbx
++	pushq %rcx
++	pushq %rdx
++
++	movq 0x10(%rbp), %rbx # &key
++	movq 0x18(%rbp), %rax # keylen
++
++	movq 0x28(%rbp), %rcx # &enk_rk
++
++	mov $0x18, %rdx
++	cmp %rax, %rdx
++	je enc_key_192
++	jle enc_key_256
++
++enc_key_128:
++	movdqu (%rbx), %xmm1
++	movdqu %xmm1, (%rcx)
++	aeskeygenassist $0x1, %xmm1, %xmm2
++	call key_expand_128
++	movdqu %xmm1, 0x10(%rcx)
++	aeskeygenassist $0x2, %xmm1, %xmm2
++	call key_expand_128
++	movdqu %xmm1, 0x20(%rcx)
++	aeskeygenassist $0x4, %xmm1, %xmm2
++	call key_expand_128
++	movdqu %xmm1, 0x30(%rcx)
++	aeskeygenassist $0x8, %xmm1, %xmm2
++	call key_expand_128
++	movdqu %xmm1, 0x40(%rcx)
++	aeskeygenassist $0x10, %xmm1, %xmm2
++	call key_expand_128
++	movdqu %xmm1, 0x50(%rcx)
++	aeskeygenassist $0x20, %xmm1, %xmm2
++	call key_expand_128
++	movdqu %xmm1, 0x60(%rcx)
++	aeskeygenassist $0x40, %xmm1, %xmm2
++	call key_expand_128
++	movdqu %xmm1, 0x70(%rcx)
++	aeskeygenassist $0x80, %xmm1, %xmm2
++	call key_expand_128
++	movdqu %xmm1, 0x80(%rcx)
++	aeskeygenassist $0x1b, %xmm1, %xmm2
++	call key_expand_128
++	movdqu %xmm1, 0x90(%rcx)
++	aeskeygenassist $0x36, %xmm1, %xmm2
++	call key_expand_128
++	movdqu %xmm1, 0xa0(%rcx)
++
++	# return rklen
++	mov $176, %rax
++
++	jmp dec_key
++key_expand_128:
++	vpslldq $0x4, %xmm1, %xmm3
++	pxor %xmm3, %xmm1
++	vpslldq $0x4, %xmm1, %xmm3
++	pxor %xmm3, %xmm1
++	vpslldq $0x4, %xmm1, %xmm3
++	pxor %xmm3, %xmm1
++
++	pshufd $0xff, %xmm2, %xmm2
++	pxor %xmm2, %xmm1
++	ret
++
++enc_key_192:
++	movdqu (%rbx), %xmm1
++	movdqu 0x10(%rbx), %xmm3
++
++	movdqu %xmm1, (%rcx)
++	movdqu %xmm3, %xmm5
++
++	aeskeygenassist $0x1, %xmm3, %xmm2
++	call key_expand_192
++	shufpd $0, %xmm1, %xmm5
++	movdqu %xmm5, 0x10(%rcx)
++	movdqu %xmm1, %xmm6
++	shufpd $1, %xmm3, %xmm6
++	movdqu %xmm6, 0x20(%rcx)
++
++	aeskeygenassist $0x2, %xmm3, %xmm2
++	call key_expand_192
++	movdqu %xmm1, 0x30(%rcx)
++	movdqu %xmm3, %xmm5
++
++	aeskeygenassist $0x4, %xmm3, %xmm2
++	call key_expand_192
++	shufpd $0, %xmm1, %xmm5
++	movdqu %xmm5, 0x40(%rcx)
++	movdqu %xmm1, %xmm6
++	shufpd $1, %xmm3, %xmm6
++	movdqu %xmm6, 0x50(%rcx)
++
++	aeskeygenassist $0x8, %xmm3, %xmm2
++	call key_expand_192
++	movdqu %xmm1, 0x60(%rcx)
++	movdqu %xmm3, %xmm5
++
++	aeskeygenassist $0x10, %xmm3, %xmm2
++	call key_expand_192
++	shufpd $0, %xmm1, %xmm5
++	movdqu %xmm5, 0x70(%rcx)
++	movdqu %xmm1, %xmm6
++	shufpd $1, %xmm3, %xmm6
++	movdqu %xmm6, 0x80(%rcx)
++
++	aeskeygenassist $0x20, %xmm3, %xmm2
++	call key_expand_192
++	movdqu %xmm1, 0x90(%rcx)
++	movdqu %xmm3, %xmm5
++
++	aeskeygenassist $0x40, %xmm3, %xmm2
++	call key_expand_192
++	shufpd $0, %xmm1, %xmm5
++	movdqu %xmm5, 0xa0(%rcx)
++	movdqu %xmm1, %xmm6
++	shufpd $1, %xmm3, %xmm6
++	movdqu %xmm6, 0xb0(%rcx)
++
++	aeskeygenassist $0x80, %xmm3, %xmm2
++	call key_expand_192
++	movdqu %xmm1, 0xc0(%rcx)
++	movdqu %xmm3, %xmm5
++
++	# return rklen
++	mov $208, %rax
++
++	jmp dec_key
++
++key_expand_192:
++	vpslldq $0x4, %xmm1, %xmm4
++	pxor %xmm4, %xmm1
++	vpslldq $0x4, %xmm1, %xmm4
++	pxor %xmm4, %xmm1
++	vpslldq $0x4, %xmm1, %xmm4
++	pxor %xmm4, %xmm1
++
++	pshufd $0x55, %xmm2, %xmm2
++	pxor %xmm2, %xmm1
++
++	pshufd $0xff, %xmm1, %xmm2
++	vpslldq $0x4, %xmm3, %xmm4
++
++	pxor %xmm4, %xmm3
++	pxor %xmm2, %xmm3
++
++	ret
++
++enc_key_256:
++	movdqu (%rbx), %xmm1
++	movdqu 0x10(%rbx), %xmm3
++
++	movdqu %xmm1, (%rcx)
++	movdqu %xmm3, 0x10(%rcx)
++
++	aeskeygenassist $0x1, %xmm3, %xmm2
++	call key_expand_256_a
++	movdqu %xmm1, 0x20(%rcx)
++	aeskeygenassist $0x0, %xmm1, %xmm2
++	call key_expand_256_b
++	movdqu %xmm3, 0x30(%rcx)
++	aeskeygenassist $0x2, %xmm3, %xmm2
++	call key_expand_256_a
++	movdqu %xmm1, 0x40(%rcx)
++	aeskeygenassist $0x0, %xmm1, %xmm2
++	call key_expand_256_b
++	movdqu %xmm3, 0x50(%rcx)
++	aeskeygenassist $0x4, %xmm3, %xmm2
++	call key_expand_256_a
++	movdqu %xmm1, 0x60(%rcx)
++	aeskeygenassist $0x0, %xmm1, %xmm2
++	call key_expand_256_b
++	movdqu %xmm3, 0x70(%rcx)
++	aeskeygenassist $0x8, %xmm3, %xmm2
++	call key_expand_256_a
++	movdqu %xmm1, 0x80(%rcx)
++	aeskeygenassist $0x0, %xmm1, %xmm2
++	call key_expand_256_b
++	movdqu %xmm3, 0x90(%rcx)
++	aeskeygenassist $0x10, %xmm3, %xmm2
++	call key_expand_256_a
++	movdqu %xmm1, 0xa0(%rcx)
++	aeskeygenassist $0x0, %xmm1, %xmm2
++	call key_expand_256_b
++	movdqu %xmm3, 0xb0(%rcx)
++	aeskeygenassist $0x20, %xmm3, %xmm2
++	call key_expand_256_a
++	movdqu %xmm1, 0xc0(%rcx)
++	aeskeygenassist $0x0, %xmm1, %xmm2
++	call key_expand_256_b
++	movdqu %xmm3, 0xd0(%rcx)
++	aeskeygenassist $0x40, %xmm3, %xmm2
++	call key_expand_256_a
++	movdqu %xmm1, 0xe0(%rcx)
++
++	# return rklen
++	mov $240, %rax
++
++	jmp dec_key
++
++key_expand_256_a:
++	movdqa %xmm1, %xmm4
++	pslldq $4, %xmm4
++	pxor   %xmm4, %xmm1
++	pslldq $4, %xmm4
++	pxor   %xmm4, %xmm1
++	pslldq $4, %xmm4
++	pxor   %xmm4, %xmm1
++
++	pshufd $0xff, %xmm2, %xmm2
++	pxor   %xmm2, %xmm1
++
++	ret
++
++key_expand_256_b:
++	movdqa %xmm3, %xmm4
++	pslldq $4, %xmm4
++	pxor   %xmm4, %xmm3
++	pslldq $4, %xmm4
++	pxor   %xmm4, %xmm3
++	pslldq $4, %xmm4
++	pxor   %xmm4, %xmm3
++
++	pshufd $0xaa, %xmm2, %xmm2
++	pxor   %xmm2, %xmm3
++
++	ret
++
++dec_key:
++	movq 0x40(%rbp), %rdx # &dec_rk
++
++	# store key in reverse order, therefore add offset to last rk item
++	add %rax, %rdx
++	sub $16, %rdx
++
++
++dec_key_start:
++	movdqu 0x0(%rcx), %xmm1
++	movdqu %xmm1, 0x0(%rdx)
++
++	movdqu 0x10(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0x10(%rdx)
++	movdqu 0x20(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0x20(%rdx)
++	movdqu 0x30(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0x30(%rdx)
++	movdqu 0x40(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0x40(%rdx)
++	movdqu 0x50(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0x50(%rdx)
++	movdqu 0x60(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0x60(%rdx)
++	movdqu 0x70(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0x70(%rdx)
++	movdqu 0x80(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0x80(%rdx)
++	movdqu 0x90(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0x90(%rdx)
++
++	mov $208, %rbx
++	cmp %rax, %rbx
++	je dec_key_192
++	jle dec_key_256
++
++	movdqu 0xa0(%rcx), %xmm1
++	movdqu %xmm1, -0xa0(%rdx)
++
++	jmp key_exp_end
++
++dec_key_192:
++	movdqu 0xa0(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0xa0(%rdx)
++	movdqu 0xb0(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0xb0(%rdx)
++
++
++	movdqu 0xc0(%rcx), %xmm1
++	movdqu %xmm1, -0xc0(%rdx)
++
++	jmp key_exp_end
++dec_key_256:
++	movdqu 0xa0(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0xa0(%rdx)
++	movdqu 0xb0(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0xb0(%rdx)
++	movdqu 0xc0(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0xc0(%rdx)
++	movdqu 0xd0(%rcx), %xmm1
++	aesimc %xmm1, %xmm1
++	movdqu %xmm1, -0xd0(%rdx)
++
++
++	movdqu 0xe0(%rcx), %xmm1
++	movdqu %xmm1, -0xe0(%rdx)
++
++key_exp_end:
++	pxor %xmm0, %xmm0
++	pxor %xmm1, %xmm1
++	pxor %xmm2, %xmm2
++	pxor %xmm3, %xmm3
++	pxor %xmm4, %xmm4
++	pxor %xmm5, %xmm5
++	pxor %xmm6, %xmm6
++
++	popq %rdx
++	popq %rcx
++	popq %rbx
++
++	leave
++	ret
++
++.section ".text.crypto.aes.x86ni_asencrypt","ax"
++.type crypto.aes.x86ni_asencrypt_sysv,@function
++crypto.aes.x86ni_asencrypt_sysv:
++	pushq %rbp
++	mov %rsp, %rbp
++	pushq %rbx
++	pushq %rcx
++	pushq %rdx
++
++	movq 0x10(%rbp), %rbx # &rk
++	movq 0x18(%rbp), %rax # rklen
++
++	movq 0x28(%rbp), %rcx # &dest
++	movq 0x40(%rbp), %rdx # &src
++
++	movdqu (%rdx), %xmm0
++	movdqu (%rbx), %xmm1
++	pxor %xmm1, %xmm0
++
++	movdqu 0x10(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0x20(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0x30(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0x40(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0x50(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0x60(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0x70(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0x80(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0x90(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++
++	mov $208, %rdx
++	cmp %rax, %rdx
++	jl encrypt_256
++	je encrypt_192
++
++	movdqu 0xa0(%rbx), %xmm1
++	aesenclast %xmm1, %xmm0
++	jmp encrypt_end
++
++encrypt_192:
++	movdqu 0xa0(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0xb0(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0xc0(%rbx), %xmm1
++	aesenclast %xmm1, %xmm0
++	jmp encrypt_end
++
++encrypt_256:
++	movdqu 0xa0(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0xb0(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0xc0(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0xd0(%rbx), %xmm1
++	aesenc %xmm1, %xmm0
++	movdqu 0xe0(%rbx), %xmm1
++	aesenclast %xmm1, %xmm0
++	jmp encrypt_end
++
++encrypt_end:
++
++	movdqu %xmm0, (%rcx)
++
++	pxor %xmm0, %xmm0
++	pxor %xmm1, %xmm1
++
++	popq %rdx
++	popq %rcx
++	popq %rbx
++
++	leave
++	ret
++
++.section ".text.crypto.aes.x86ni_asdescrypt","ax"
++.type crypto.aes.x86ni_asdecrypt_sysv,@function
++crypto.aes.x86ni_asdecrypt_sysv:
++	pushq %rbp
++	mov %rsp, %rbp
++
++	pushq %rbx
++	pushq %rcx
++	pushq %rdx
++
++	movq 0x10(%rbp), %rbx # &rk
++	movq 0x18(%rbp), %rax # rklen
++
++	movq 0x28(%rbp), %rcx # &dest
++	movq 0x40(%rbp), %rdx # &src
++
++	movdqu (%rdx), %xmm0
++	movdqu (%rbx), %xmm1
++	pxor %xmm1, %xmm0
++
++	movdqu 0x10(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0x20(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0x30(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0x40(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0x50(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0x60(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0x70(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0x80(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0x90(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++
++	mov $208, %rdx
++	cmp %rax, %rdx
++	je decrypt_192
++	jl decrypt_256
++
++	movdqu 0xa0(%rbx), %xmm1
++	aesdeclast %xmm1, %xmm0
++	jmp decrypt_end
++
++decrypt_192:
++	movdqu 0xa0(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0xb0(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0xc0(%rbx), %xmm1
++	aesdeclast %xmm1, %xmm0
++	jmp decrypt_end
++
++decrypt_256:
++	movdqu 0xa0(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0xb0(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0xc0(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0xd0(%rbx), %xmm1
++	aesdec %xmm1, %xmm0
++	movdqu 0xe0(%rbx), %xmm1
++	aesdeclast %xmm1, %xmm0
++	jmp decrypt_end
++
++decrypt_end:
++	movdqu %xmm0, (%rcx)
++
++	pxor %xmm0, %xmm0
++	pxor %xmm1, %xmm1
++
++	popq %rdx
++	popq %rcx
++	popq %rbx
++
++	leave
++	ret
++
++
++.section ".text.crypto.aes.x86ni_keyexp_win64","ax"
++.global crypto.aes.x86ni_keyexp
++crypto.aes.x86ni_keyexp:
++	pushq %rbp
++	movq %rsp, %rbp
++	subq $96, %rsp
++	movdqu %xmm6, 72(%rsp)
++	movdqu (%rcx), %xmm0
++	movdqu %xmm0, 0(%rsp)
++	movq 16(%rcx), %rax
++	movq %rax, 16(%rsp)
++	movdqu (%rdx), %xmm0
++	movdqu %xmm0, 24(%rsp)
++	movq 16(%rdx), %rax
++	movq %rax, 40(%rsp)
++	movdqu (%r8), %xmm0
++	movdqu %xmm0, 48(%rsp)
++	movq 16(%r8), %rax
++	movq %rax, 64(%rsp)
++	call crypto.aes.x86ni_keyexp_sysv
++	movdqu 72(%rsp), %xmm6
++	leave
++	ret
++
++.section ".text.crypto.aes.x86ni_asencrypt_win64","ax"
++.global crypto.aes.x86ni_asencrypt
++crypto.aes.x86ni_asencrypt:
++	pushq %rbp
++	movq %rsp, %rbp
++	subq $96, %rsp
++	movdqu %xmm6, 72(%rsp)
++	movdqu (%rcx), %xmm0
++	movdqu %xmm0, 0(%rsp)
++	movq 16(%rcx), %rax
++	movq %rax, 16(%rsp)
++	movdqu (%rdx), %xmm0
++	movdqu %xmm0, 24(%rsp)
++	movq 16(%rdx), %rax
++	movq %rax, 40(%rsp)
++	movdqu (%r8), %xmm0
++	movdqu %xmm0, 48(%rsp)
++	movq 16(%r8), %rax
++	movq %rax, 64(%rsp)
++	call crypto.aes.x86ni_asencrypt_sysv
++	movdqu 72(%rsp), %xmm6
++	leave
++	ret
++
++.section ".text.crypto.aes.x86ni_asdecrypt_win64","ax"
++.global crypto.aes.x86ni_asdecrypt
++crypto.aes.x86ni_asdecrypt:
++	pushq %rbp
++	movq %rsp, %rbp
++	subq $96, %rsp
++	movdqu %xmm6, 72(%rsp)
++	movdqu (%rcx), %xmm0
++	movdqu %xmm0, 0(%rsp)
++	movq 16(%rcx), %rax
++	movq %rax, 16(%rsp)
++	movdqu (%rdx), %xmm0
++	movdqu %xmm0, 24(%rsp)
++	movq 16(%rdx), %rax
++	movq %rax, 40(%rsp)
++	movdqu (%r8), %xmm0
++	movdqu %xmm0, 48(%rsp)
++	movq 16(%r8), %rax
++	movq %rax, 64(%rsp)
++	call crypto.aes.x86ni_asdecrypt_sysv
++	movdqu 72(%rsp), %xmm6
++	leave
++	ret
+diff -ruN a/crypto/random/+windows.ha b/crypto/random/+windows.ha
+--- a/crypto/random/+windows.ha
++++ b/crypto/random/+windows.ha
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use io;
++
++@symbol("BCryptGenRandom") fn bcryptgenrandom(
++	alg: nullable *opaque,
++	buf: *opaque,
++	n: u32,
++	flags: u32,
++) i32;
++
++def BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
++
++// Fills the given buffer with cryptographically random data. If the system is
++// unable to provide random data, abort. If you need to handle errors or want to
++// use whatever random data the system can provide, even if less than the
++// requested amount, use [[stream]] instead.
++export fn buffer(buf: []u8) void = {
++	for (let i = 0z; i < len(buf)) {
++		const n = if (len(buf) - i > 0x40000000z) 0x40000000u32
++			else (len(buf) - i): u32;
++		if (bcryptgenrandom(null, &buf[i], n,
++				BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
++			abort("crypto::random: BCryptGenRandom failed");
++		};
++		i += n;
++	};
++};
++
++fn rand_reader(s: *io::stream, buf: []u8) (size | io::EOF | io::error) = {
++	assert(s == stream);
++	buffer(buf);
++	return len(buf);
++};
+diff -ruN a/crypto/random/hare.ini b/crypto/random/hare.ini
+--- a/crypto/random/hare.ini
++++ b/crypto/random/hare.ini
+@@ -0,0 +1,2 @@
++[+windows]
++libs = -lbcrypt
+diff -ruN a/debug/+windows/translate.ha b/debug/+windows/translate.ha
+--- a/debug/+windows/translate.ha
++++ b/debug/+windows/translate.ha
+@@ -0,0 +1,6 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// Tries to translate a pointer into an address of the currently running
++// image.
++export fn translate(ptr: uintptr) (uintptr | void) = ptr;
+diff -ruN a/debug/fault+windows.ha b/debug/fault+windows.ha
+--- a/debug/fault+windows.ha
++++ b/debug/fault+windows.ha
+@@ -0,0 +1,5 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// Windows reports a fault through structured exception handling, not a signal:
++// no handler is installed.
+diff -ruN a/debug/image/open+windows.ha b/debug/image/open+windows.ha
+--- a/debug/image/open+windows.ha
++++ b/debug/image/open+windows.ha
+@@ -0,0 +1,58 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use format::elf;
++use format::elf::{shn};
++use io;
++
++export type image = struct {
++	fd: io::file,
++	data: []u8,
++	header: *elf::header64,
++	// Cached sections
++	shstrtab: nullable *elf::section64,
++	symtab: nullable *elf::section64,
++	strtab: nullable *elf::section64,
++	debug_abbr: nullable *elf::section64,
++	debug_aranges: nullable *elf::section64,
++	debug_info: nullable *elf::section64,
++	debug_line: nullable *elf::section64,
++	debug_str: nullable *elf::section64,
++};
++
++// Opens an [[io::file]] as a program image. The C library has no mmap, so
++// the image is read into memory.
++export fn open(
++	file: io::file,
++) (image | io::error) = {
++	const orig = io::tell(file)?;
++	io::seek(file, 0, io::whence::SET)?;
++	const data = io::drain(file)?;
++	io::seek(file, orig, io::whence::SET)?;
++	if (len(data) < size(elf::header64)) {
++		free(data);
++		return errors::invalid;
++	};
++	const head = &data[0]: *elf::header64;
++
++	let shstrtab: nullable *elf::section64 = null;
++	if (head.e_shstrndx != shn::UNDEF) {
++		const shoffs = head.e_shoff + head.e_shstrndx * head.e_shentsize;
++		shstrtab = &data[shoffs]: *elf::section64;
++	};
++
++	return image {
++		fd = file,
++		data = data,
++		header = head,
++		shstrtab = shstrtab,
++		...
++	};
++};
++
++// Closes a program [[image]].
++export fn close(image: *image) void = {
++	free(image.data);
++	io::close(image.fd)!;
++};
+diff -ruN a/debug/image/self+windows.ha b/debug/image/self+windows.ha
+--- a/debug/image/self+windows.ha
++++ b/debug/image/self+windows.ha
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use fs;
++use io;
++
++// The image of a Windows program is PE, not the ELF this module reads.
++// TODO(#3021): symbolize through the PE image.
++export fn self() (image | io::error | fs::error) = errors::unsupported: fs::error;
+diff -ruN a/debug/image/self_argv-windows.ha b/debug/image/self_argv-windows.ha
+--- a/debug/image/self_argv-windows.ha
++++ b/debug/image/self_argv-windows.ha
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use fs;
++use io;
++use os;
++use os::exec;
++
++// Fallback implementation of self() that performs path resolution on argv[0]
++fn self_argv() (image | io::error | fs::error) = {
++	const path = exec::lookup(os::args[0])?;
++	const file = os::open(path)?;
++	match (open(file)) {
++	case let img: image =>
++		return img;
++	case let err: io::error =>
++		return err;
++	case errors::invalid =>
++		abort("Running program image is not a valid ELF file");
++	};
++};
+diff -ruN a/debug/image/self_argv.ha b/debug/image/self_argv.ha
+--- a/debug/image/self_argv.ha
++++ /dev/null
+@@ -1,22 +0,0 @@
+-// SPDX-License-Identifier: MPL-2.0
+-// (c) Hare authors <https://harelang.org>
+-
+-use errors;
+-use fs;
+-use io;
+-use os;
+-use os::exec;
+-
+-// Fallback implementation of self() that performs path resolution on argv[0]
+-fn self_argv() (image | io::error | fs::error) = {
+-	const path = exec::lookup(os::args[0])?;
+-	const file = os::open(path)?;
+-	match (open(file)) {
+-	case let img: image =>
+-		return img;
+-	case let err: io::error =>
+-		return err;
+-	case errors::invalid =>
+-		abort("Running program image is not a valid ELF file");
+-	};
+-};
+diff -ruN a/debug/malloc+libc+windows.ha b/debug/malloc+libc+windows.ha
+--- a/debug/malloc+libc+windows.ha
++++ b/debug/malloc+libc+windows.ha
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++fn begin_fatal() void = void;
++
++fn begin_altheap() nullable *opaque = {
++	return null; // no-op on +libc
++};
++
++fn end_altheap(restore: nullable *opaque) void = {
++	void; // no-op on +libc
++};
+diff -ruN a/debug/testaddr+windows.ha b/debug/testaddr+windows.ha
+--- a/debug/testaddr+windows.ha
++++ b/debug/testaddr+windows.ha
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++type memory_basic_information = struct {
++	base: uintptr,
++	allocation_base: uintptr,
++	allocation_protect: u32,
++	partition_id: u16,
++	region_size: size,
++	state: u32,
++	protect: u32,
++	kind: u32,
++};
++
++@symbol("VirtualQuery") fn VirtualQuery(addr: nullable *opaque,
++	info: *memory_basic_information, length: size) size;
++
++fn isaddrmapped(addr: *opaque) bool = {
++	let info = memory_basic_information { ... };
++	if (VirtualQuery(addr, &info, size(memory_basic_information)) == 0) {
++		return false;
++	};
++	// MEM_COMMIT, and neither PAGE_NOACCESS nor PAGE_GUARD.
++	return info.state == 0x1000 && info.protect & 0x101 == 0;
++};
+diff -ruN a/format/elf/platform+windows.ha b/format/elf/platform+windows.ha
+--- a/format/elf/platform+windows.ha
++++ b/format/elf/platform+windows.ha
+@@ -0,0 +1,5 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// The ABI of the target.
++export def TARGET_ABI: ident_abi = ident_abi::SYSV;
+diff -ruN a/io/+windows/dup.ha b/io/+windows/dup.ha
+--- a/io/+windows/dup.ha
++++ b/io/+windows/dup.ha
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use sys;
++
++// Flags for [[dup]] and [[dup2]] operations.
++export type dupflag = enum {
++	NONE = 0,
++	// Accepted for portability; a C runtime descriptor is passed to a
++	// child process only when it is one of the standard three.
++	NOCLOEXEC = 1,
++};
++
++// Duplicates a file descriptor.
++export fn dup(old: file, flags: dupflag = dupflag::NONE) (file | error) = {
++	match (sys::dup(old)) {
++	case let fd: int =>
++		return fd;
++	case let e: sys::errno =>
++		return errors::errno(e);
++	};
++};
++
++// Duplicates a file descriptor and stores the new file at a specific file
++// descriptor number. If the file indicated by "new" already refers to an open
++// file, this file will be closed before the file descriptor is reused.
++export fn dup2(
++	old: file,
++	new: file,
++	flags: dupflag = dupflag::NONE,
++) (file | error) = {
++	match (sys::dup2(old, new)) {
++	case let fd: int =>
++		return fd;
++	case let e: sys::errno =>
++		return errors::errno(e);
++	};
++};
+diff -ruN a/io/+windows/platform_file.ha b/io/+windows/platform_file.ha
+--- a/io/+windows/platform_file.ha
++++ b/io/+windows/platform_file.ha
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use sys;
++
++// This is an opaque type which encloses an OS-level file handle resource. It
++// can be used as a [[handle]] in most situations, but there are some APIs which
++// require a [[file]] with some OS-level handle backing it - this type is used
++// for such APIs.
++//
++// On Windows, [[file]] is a C runtime file descriptor.
++export type file = int;
++
++// Opens a Unix file descriptor as a file. This is a low-level interface, to
++// open files most programs will use something like [[os::open]]. This function
++// is not portable.
++export fn fdopen(fd: int) file = fd;
++
++fn fd_read(fd: file, buf: []u8) (size | EOF | error) = {
++	match (sys::read(fd, buf: *[*]u8, len(buf))) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let n: size =>
++		switch (n) {
++		case 0 =>
++			return EOF;
++		case =>
++			return n;
++		};
++	};
++};
++
++fn fd_write(fd: file, buf: const []u8) (size | error) = {
++	match (sys::write(fd, buf: *const [*]u8, len(buf))) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let n: size =>
++		return n;
++	};
++};
++
++fn fd_close(fd: file) (void | error) = {
++	if (let err: sys::errno = sys::close(fd)) {
++		return errors::errno(err);
++	};
++};
++
++fn fd_seek(
++	fd: file,
++	offs: off,
++	whence: whence,
++) (off | error) = {
++	match (sys::lseek(fd, offs: i64, whence: int)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let n: i64 =>
++		return n: off;
++	};
++};
++
++fn fd_copy(to: file, from: file) (size | error) = errors::unsupported;
++
++fn fd_lock(fd: file, flags: int) (bool | error) = {
++	if (let err: sys::errno = sys::flock(fd: int, flags)) {
++		if (err == sys::EWOULDBLOCK) {
++			return false;
++		} else {
++			return errors::errno(err);
++		};
++	};
++	return true;
++};
++
++fn fd_trunc(fd: file, ln: size) (void | error) = {
++	if (let err: sys::errno = sys::ftruncate(fd: int, ln: i64)) {
++		return errors::errno(err);
++	};
++};
+diff -ruN a/io/+windows/sync.ha b/io/+windows/sync.ha
+--- a/io/+windows/sync.ha
++++ b/io/+windows/sync.ha
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use sys;
++
++// Flushes all in-flight I/O for the given file descriptor to persistent
++// storage, flushing any writes the kernel has cached, and any changes to the
++// corresponding inode.
++export fn fsync(fd: file) (void | error) = {
++	match (sys::fsync(fd)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void =>
++		return;
++	};
++};
++
++// Flushes all in-flight I/O for the given file descriptor to persistent
++// storage, flushing any writes the kernel has cached. Only persists changes to
++// the associated inode if it is not required for the file contents to be
++// successfully retrieved. If the file size has changed, for example, this will
++// block until the inode is updated; but it would not block on an update to its
++// mtime. The C runtime has one flush, which [[fsync]] also takes.
++export fn fdatasync(fd: file) (void | error) = {
++	match (sys::fsync(fd)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void =>
++		return;
++	};
++};
+diff -ruN a/io/+windows/vector.ha b/io/+windows/vector.ha
+--- a/io/+windows/vector.ha
++++ b/io/+windows/vector.ha
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++export type vector = struct {
++	iov_base: *opaque,
++	iov_len: size,
++};
++
++// Creates a vector for use with [[writev]] and [[readv]].
++export fn mkvector(buf: []u8) vector = vector {
++	iov_base = buf: *[*]u8,
++	iov_len = len(buf),
++};
++
++// Returns the byte slice a [[vector]] refers to.
++export fn vector_buf(vec: *vector) []u8 = {
++	return (vec.iov_base: *[*]u8)[..vec.iov_len];
++};
++
++// Performs a vectored read on the given file. A read is performed on each of
++// the vectors, prepared with [[mkvector]], in order, and the total number of
++// bytes read is returned. The C runtime has no vectored read: each vector is
++// read in turn until one is not filled.
++export fn readv(fd: file, vectors: vector...) (size | EOF | error) = {
++	let total = 0z;
++	for (let v &.. vectors) {
++		const buf = vector_buf(v);
++		match (fd_read(fd, buf)?) {
++		case EOF =>
++			break;
++		case let n: size =>
++			total += n;
++			if (n < len(buf)) break;
++		};
++	};
++	if (total == 0) {
++		for (let v &.. vectors) if (v.iov_len != 0) return EOF;
++	};
++	return total;
++};
++
++// Performs a vectored write on the given file. Each of the vectors, prepared
++// with [[mkvector]], are written to the file in order, and the total number of
++// bytes written is returned.
++export fn writev(fd: file, vectors: vector...) (size | error) = {
++	let total = 0z;
++	for (let v &.. vectors) {
++		const buf = vector_buf(v);
++		const n = fd_write(fd, buf)?;
++		total += n;
++		if (n < len(buf)) break;
++	};
++	return total;
++};
+diff -ruN a/makefiles/darwin.aarch64.mk b/makefiles/darwin.aarch64.mk
+--- a/makefiles/darwin.aarch64.mk
++++ b/makefiles/darwin.aarch64.mk
+@@ -147,7 +147,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/types_c.td.tmp -N types::c $(types_c_ha)
+ 
+-os_ha = os/+darwin/dirfdfs.ha os/+darwin/exit.ha os/+darwin/fcntl.ha os/+darwin/fs.ha os/+darwin/memory.ha os/+darwin/platform_environ.ha os/+darwin/shm.ha os/+darwin/status.ha os/+darwin/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+darwin/dirfdfs.ha os/+darwin/exit.ha os/+darwin/fcntl.ha os/+darwin/fs.ha os/+darwin/memory.ha os/+darwin/platform_environ.ha os/+darwin/shm.ha os/+darwin/status.ha os/+darwin/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -231,7 +231,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+darwin/exec.ha os/exec/+darwin/platform_cmd.ha os/exec/+darwin/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+darwin/exec.ha os/exec/+darwin/platform_cmd.ha os/exec/+darwin/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/dragonfly.x86_64.mk b/makefiles/dragonfly.x86_64.mk
+--- a/makefiles/dragonfly.x86_64.mk
++++ b/makefiles/dragonfly.x86_64.mk
+@@ -152,7 +152,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/types_c.td.tmp -N types::c $(types_c_ha)
+ 
+-os_ha = os/+dragonfly/dirfdfs.ha os/+dragonfly/exit.ha os/+dragonfly/fcntl.ha os/+dragonfly/fs.ha os/+dragonfly/platform_environ.ha os/+dragonfly/shm.ha os/+dragonfly/status.ha os/+dragonfly/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+dragonfly/dirfdfs.ha os/+dragonfly/exit.ha os/+dragonfly/fcntl.ha os/+dragonfly/fs.ha os/+dragonfly/platform_environ.ha os/+dragonfly/shm.ha os/+dragonfly/status.ha os/+dragonfly/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -236,7 +236,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+dragonfly/exec.ha os/exec/+dragonfly/platform_cmd.ha os/exec/+dragonfly/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+dragonfly/exec.ha os/exec/+dragonfly/platform_cmd.ha os/exec/+dragonfly/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/freebsd.aarch64.mk b/makefiles/freebsd.aarch64.mk
+--- a/makefiles/freebsd.aarch64.mk
++++ b/makefiles/freebsd.aarch64.mk
+@@ -157,7 +157,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/types_c.td.tmp -N types::c $(types_c_ha)
+ 
+-os_ha = os/+freebsd/dirfdfs.ha os/+freebsd/exit.ha os/+freebsd/fcntl.ha os/+freebsd/fs.ha os/+freebsd/memfd.ha os/+freebsd/platform_environ.ha os/+freebsd/shm.ha os/+freebsd/status.ha os/+freebsd/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+freebsd/dirfdfs.ha os/+freebsd/exit.ha os/+freebsd/fcntl.ha os/+freebsd/fs.ha os/+freebsd/memfd.ha os/+freebsd/platform_environ.ha os/+freebsd/shm.ha os/+freebsd/status.ha os/+freebsd/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -241,7 +241,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+freebsd/exec.ha os/exec/+freebsd/platform_cmd.ha os/exec/+freebsd/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+freebsd/exec.ha os/exec/+freebsd/platform_cmd.ha os/exec/+freebsd/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/freebsd.riscv64.mk b/makefiles/freebsd.riscv64.mk
+--- a/makefiles/freebsd.riscv64.mk
++++ b/makefiles/freebsd.riscv64.mk
+@@ -157,7 +157,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/types_c.td.tmp -N types::c $(types_c_ha)
+ 
+-os_ha = os/+freebsd/dirfdfs.ha os/+freebsd/exit.ha os/+freebsd/fcntl.ha os/+freebsd/fs.ha os/+freebsd/memfd.ha os/+freebsd/platform_environ.ha os/+freebsd/shm.ha os/+freebsd/status.ha os/+freebsd/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+freebsd/dirfdfs.ha os/+freebsd/exit.ha os/+freebsd/fcntl.ha os/+freebsd/fs.ha os/+freebsd/memfd.ha os/+freebsd/platform_environ.ha os/+freebsd/shm.ha os/+freebsd/status.ha os/+freebsd/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -241,7 +241,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+freebsd/exec.ha os/exec/+freebsd/platform_cmd.ha os/exec/+freebsd/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+freebsd/exec.ha os/exec/+freebsd/platform_cmd.ha os/exec/+freebsd/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/freebsd.x86_64.mk b/makefiles/freebsd.x86_64.mk
+--- a/makefiles/freebsd.x86_64.mk
++++ b/makefiles/freebsd.x86_64.mk
+@@ -157,7 +157,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/types_c.td.tmp -N types::c $(types_c_ha)
+ 
+-os_ha = os/+freebsd/dirfdfs.ha os/+freebsd/exit.ha os/+freebsd/fcntl.ha os/+freebsd/fs.ha os/+freebsd/memfd.ha os/+freebsd/platform_environ.ha os/+freebsd/shm.ha os/+freebsd/status.ha os/+freebsd/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+freebsd/dirfdfs.ha os/+freebsd/exit.ha os/+freebsd/fcntl.ha os/+freebsd/fs.ha os/+freebsd/memfd.ha os/+freebsd/platform_environ.ha os/+freebsd/shm.ha os/+freebsd/status.ha os/+freebsd/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -241,7 +241,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+freebsd/exec.ha os/exec/+freebsd/platform_cmd.ha os/exec/+freebsd/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+freebsd/exec.ha os/exec/+freebsd/platform_cmd.ha os/exec/+freebsd/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/linux.aarch64.mk b/makefiles/linux.aarch64.mk
+--- a/makefiles/linux.aarch64.mk
++++ b/makefiles/linux.aarch64.mk
+@@ -169,7 +169,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/fs.td.tmp -N fs $(fs_ha)
+ 
+-os_ha = os/+linux/dirfdfs.ha os/+linux/exit.ha os/+linux/fcntl.ha os/+linux/fs.ha os/+linux/memfd.ha os/+linux/memory.ha os/+linux/platform_environ.ha os/+linux/shm.ha os/+linux/status.ha os/+linux/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+linux/dirfdfs.ha os/+linux/exit.ha os/+linux/fcntl.ha os/+linux/fs.ha os/+linux/memfd.ha os/+linux/memory.ha os/+linux/platform_environ.ha os/+linux/shm.ha os/+linux/status.ha os/+linux/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/math.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -253,7 +253,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+linux/exec.ha os/exec/+linux/platform_cmd.ha os/exec/+linux/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+linux/exec.ha os/exec/+linux/platform_cmd.ha os/exec/+linux/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/linux.riscv64.mk b/makefiles/linux.riscv64.mk
+--- a/makefiles/linux.riscv64.mk
++++ b/makefiles/linux.riscv64.mk
+@@ -169,7 +169,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/fs.td.tmp -N fs $(fs_ha)
+ 
+-os_ha = os/+linux/dirfdfs.ha os/+linux/exit.ha os/+linux/fcntl.ha os/+linux/fs.ha os/+linux/memfd.ha os/+linux/memory.ha os/+linux/platform_environ.ha os/+linux/shm.ha os/+linux/status.ha os/+linux/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+linux/dirfdfs.ha os/+linux/exit.ha os/+linux/fcntl.ha os/+linux/fs.ha os/+linux/memfd.ha os/+linux/memory.ha os/+linux/platform_environ.ha os/+linux/shm.ha os/+linux/status.ha os/+linux/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/math.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -253,7 +253,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+linux/exec.ha os/exec/+linux/platform_cmd.ha os/exec/+linux/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+linux/exec.ha os/exec/+linux/platform_cmd.ha os/exec/+linux/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/linux.x86_64.mk b/makefiles/linux.x86_64.mk
+--- a/makefiles/linux.x86_64.mk
++++ b/makefiles/linux.x86_64.mk
+@@ -169,7 +169,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/fs.td.tmp -N fs $(fs_ha)
+ 
+-os_ha = os/+linux/dirfdfs.ha os/+linux/exit.ha os/+linux/fcntl.ha os/+linux/fs.ha os/+linux/memfd.ha os/+linux/memory.ha os/+linux/platform_environ.ha os/+linux/shm.ha os/+linux/status.ha os/+linux/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+linux/dirfdfs.ha os/+linux/exit.ha os/+linux/fcntl.ha os/+linux/fs.ha os/+linux/memfd.ha os/+linux/memory.ha os/+linux/platform_environ.ha os/+linux/shm.ha os/+linux/status.ha os/+linux/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/math.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -253,7 +253,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+linux/exec.ha os/exec/+linux/platform_cmd.ha os/exec/+linux/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+linux/exec.ha os/exec/+linux/platform_cmd.ha os/exec/+linux/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/netbsd.aarch64.mk b/makefiles/netbsd.aarch64.mk
+--- a/makefiles/netbsd.aarch64.mk
++++ b/makefiles/netbsd.aarch64.mk
+@@ -153,7 +153,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix.td.tmp -N unix $(unix_ha)
+ 
+-os_ha = os/+netbsd/dirfdfs.ha os/+netbsd/exit.ha os/+netbsd/fcntl.ha os/+netbsd/fs.ha os/+netbsd/platform_environ.ha os/+netbsd/shm.ha os/+netbsd/status.ha os/+netbsd/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+netbsd/dirfdfs.ha os/+netbsd/exit.ha os/+netbsd/fcntl.ha os/+netbsd/fs.ha os/+netbsd/platform_environ.ha os/+netbsd/shm.ha os/+netbsd/status.ha os/+netbsd/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -231,7 +231,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+netbsd/exec.ha os/exec/+netbsd/platform_cmd.ha os/exec/+netbsd/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+netbsd/exec.ha os/exec/+netbsd/platform_cmd.ha os/exec/+netbsd/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/netbsd.riscv64.mk b/makefiles/netbsd.riscv64.mk
+--- a/makefiles/netbsd.riscv64.mk
++++ b/makefiles/netbsd.riscv64.mk
+@@ -153,7 +153,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix.td.tmp -N unix $(unix_ha)
+ 
+-os_ha = os/+netbsd/dirfdfs.ha os/+netbsd/exit.ha os/+netbsd/fcntl.ha os/+netbsd/fs.ha os/+netbsd/platform_environ.ha os/+netbsd/shm.ha os/+netbsd/status.ha os/+netbsd/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+netbsd/dirfdfs.ha os/+netbsd/exit.ha os/+netbsd/fcntl.ha os/+netbsd/fs.ha os/+netbsd/platform_environ.ha os/+netbsd/shm.ha os/+netbsd/status.ha os/+netbsd/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -231,7 +231,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+netbsd/exec.ha os/exec/+netbsd/platform_cmd.ha os/exec/+netbsd/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+netbsd/exec.ha os/exec/+netbsd/platform_cmd.ha os/exec/+netbsd/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/netbsd.x86_64.mk b/makefiles/netbsd.x86_64.mk
+--- a/makefiles/netbsd.x86_64.mk
++++ b/makefiles/netbsd.x86_64.mk
+@@ -163,7 +163,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix.td.tmp -N unix $(unix_ha)
+ 
+-os_ha = os/+netbsd/dirfdfs.ha os/+netbsd/exit.ha os/+netbsd/fcntl.ha os/+netbsd/fs.ha os/+netbsd/platform_environ.ha os/+netbsd/shm.ha os/+netbsd/status.ha os/+netbsd/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+netbsd/dirfdfs.ha os/+netbsd/exit.ha os/+netbsd/fcntl.ha os/+netbsd/fs.ha os/+netbsd/platform_environ.ha os/+netbsd/shm.ha os/+netbsd/status.ha os/+netbsd/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -241,7 +241,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+netbsd/exec.ha os/exec/+netbsd/platform_cmd.ha os/exec/+netbsd/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+netbsd/exec.ha os/exec/+netbsd/platform_cmd.ha os/exec/+netbsd/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/openbsd.aarch64.mk b/makefiles/openbsd.aarch64.mk
+--- a/makefiles/openbsd.aarch64.mk
++++ b/makefiles/openbsd.aarch64.mk
+@@ -147,7 +147,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/types_c.td.tmp -N types::c $(types_c_ha)
+ 
+-os_ha = os/+openbsd/dirfdfs.ha os/+openbsd/exit.ha os/+openbsd/fcntl.ha os/+openbsd/fs.ha os/+openbsd/memory.ha os/+openbsd/platform_environ.ha os/+openbsd/shm.ha os/+openbsd/status.ha os/+openbsd/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+openbsd/dirfdfs.ha os/+openbsd/exit.ha os/+openbsd/fcntl.ha os/+openbsd/fs.ha os/+openbsd/memory.ha os/+openbsd/platform_environ.ha os/+openbsd/shm.ha os/+openbsd/status.ha os/+openbsd/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -231,7 +231,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+openbsd/exec.ha os/exec/+openbsd/platform_cmd.ha os/exec/+openbsd/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+openbsd/exec.ha os/exec/+openbsd/platform_cmd.ha os/exec/+openbsd/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/openbsd.riscv64.mk b/makefiles/openbsd.riscv64.mk
+--- a/makefiles/openbsd.riscv64.mk
++++ b/makefiles/openbsd.riscv64.mk
+@@ -147,7 +147,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/types_c.td.tmp -N types::c $(types_c_ha)
+ 
+-os_ha = os/+openbsd/dirfdfs.ha os/+openbsd/exit.ha os/+openbsd/fcntl.ha os/+openbsd/fs.ha os/+openbsd/memory.ha os/+openbsd/platform_environ.ha os/+openbsd/shm.ha os/+openbsd/status.ha os/+openbsd/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+openbsd/dirfdfs.ha os/+openbsd/exit.ha os/+openbsd/fcntl.ha os/+openbsd/fs.ha os/+openbsd/memory.ha os/+openbsd/platform_environ.ha os/+openbsd/shm.ha os/+openbsd/status.ha os/+openbsd/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -231,7 +231,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+openbsd/exec.ha os/exec/+openbsd/platform_cmd.ha os/exec/+openbsd/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+openbsd/exec.ha os/exec/+openbsd/platform_cmd.ha os/exec/+openbsd/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/makefiles/openbsd.x86_64.mk b/makefiles/openbsd.x86_64.mk
+--- a/makefiles/openbsd.x86_64.mk
++++ b/makefiles/openbsd.x86_64.mk
+@@ -147,7 +147,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/types_c.td.tmp -N types::c $(types_c_ha)
+ 
+-os_ha = os/+openbsd/dirfdfs.ha os/+openbsd/exit.ha os/+openbsd/fcntl.ha os/+openbsd/fs.ha os/+openbsd/memory.ha os/+openbsd/platform_environ.ha os/+openbsd/shm.ha os/+openbsd/status.ha os/+openbsd/stdfd.ha os/bufio.ha os/environ.ha os/os.ha
++os_ha = os/+openbsd/dirfdfs.ha os/+openbsd/exit.ha os/+openbsd/fcntl.ha os/+openbsd/fs.ha os/+openbsd/memory.ha os/+openbsd/platform_environ.ha os/+openbsd/shm.ha os/+openbsd/status.ha os/+openbsd/stdfd.ha os/bufio.ha os/diropen-windows.ha os/environ.ha os/os.ha
+ $(HARECACHE)/os.ssa: $(os_ha) $(HARECACHE)/bufio.td $(HARECACHE)/errors.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/path.td $(HARECACHE)/rt.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+@@ -231,7 +231,7 @@
+ 	@printf 'HAREC\t%s\n' "$@"
+ 	@$(TDENV) $(HAREC) $(HARECFLAGS) -o $@ -t $(HARECACHE)/unix_signal.td.tmp -N unix::signal $(unix_signal_ha)
+ 
+-os_exec_ha = os/exec/+openbsd/exec.ha os/exec/+openbsd/platform_cmd.ha os/exec/+openbsd/process.ha os/exec/cmd.ha os/exec/types.ha
++os_exec_ha = os/exec/+openbsd/exec.ha os/exec/+openbsd/platform_cmd.ha os/exec/+openbsd/process.ha os/exec/cmd.ha os/exec/lookup-windows.ha os/exec/types.ha
+ $(HARECACHE)/os_exec.ssa: $(os_exec_ha) $(HARECACHE)/errors.td $(HARECACHE)/fmt.td $(HARECACHE)/fs.td $(HARECACHE)/io.td $(HARECACHE)/os.td $(HARECACHE)/path.td $(HARECACHE)/strings.td $(HARECACHE)/sys.td $(HARECACHE)/time.td $(HARECACHE)/types_c.td $(HARECACHE)/unix.td $(HARECACHE)/unix_signal.td
+ 	@mkdir -p -- "$(HARECACHE)"
+ 	@printf 'HAREC\t%s\n' "$@"
+diff -ruN a/mime/+windows.ha b/mime/+windows.ha
+--- a/mime/+windows.ha
++++ b/mime/+windows.ha
+@@ -0,0 +1,6 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// Path to the system MIME database. Windows keeps its MIME types in the
++// registry; this names where a mime.types file is installed.
++export def SYSTEM_DB: str = "C:/ProgramData/mime.types";
+diff -ruN a/os/+windows/architecture+aarch64.ha b/os/+windows/architecture+aarch64.ha
+--- a/os/+windows/architecture+aarch64.ha
++++ b/os/+windows/architecture+aarch64.ha
+@@ -0,0 +1,5 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// Returns the host CPU architecture.
++export fn architecture() arch = arch::AARCH64;
+diff -ruN a/os/+windows/architecture+x86_64.ha b/os/+windows/architecture+x86_64.ha
+--- a/os/+windows/architecture+x86_64.ha
++++ b/os/+windows/architecture+x86_64.ha
+@@ -0,0 +1,5 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// Returns the host CPU architecture.
++export fn architecture() arch = arch::X86_64;
+diff -ruN a/os/+windows/exit+test.ha b/os/+windows/exit+test.ha
+--- a/os/+windows/exit+test.ha
++++ b/os/+windows/exit+test.ha
+@@ -0,0 +1,7 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// Exit the program with the provided status code.
++export fn exit(status: int) never = {
++	abort("os::exit disabled in +test");
++};
+diff -ruN a/os/+windows/exit.ha b/os/+windows/exit.ha
+--- a/os/+windows/exit.ha
++++ b/os/+windows/exit.ha
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use sys;
++
++// Exit the program with the provided status code.
++export fn exit(status: int) never = {
++	// The @fini functions will be run by the C runtime's exit.
++	sys::exit(status);
++};
+diff -ruN a/os/+windows/fs.ha b/os/+windows/fs.ha
+--- a/os/+windows/fs.ha
++++ b/os/+windows/fs.ha
+@@ -0,0 +1,70 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use fs;
++use io;
++use sys;
++
++@init fn init_cwd() void = {
++	static let cwd_fs = os_filesystem { ... };
++	cwd = pathfs(&cwd_fs, "");
++};
++
++// Returns the current working directory, with slashes for separators. The
++// return value is statically allocated and must be duplicated (see
++// [[strings::dup]]) before calling getcwd again.
++export fn getcwd() str = sys::getcwd()!;
++
++// Change the current working directory.
++export fn chdir(target: (*fs::fs | str)) (void | fs::error) = {
++	const path: str = match (target) {
++	case let fs: *fs::fs =>
++		assert(fs.open == &fs_open);
++		yield fs_resolve(fs, ".");
++	case let s: str =>
++		yield s;
++	};
++	match (sys::chdir(path)) {
++	case let err: sys::errno =>
++		return errno_to_fs(err);
++	case void => void;
++	};
++};
++
++// Changes the root directory of the process; Windows has none to change.
++export fn chroot(target: str) (void | fs::error) = errors::unsupported;
++
++// Access modes for [[access]].
++export type amode = enum int {
++	F_OK = sys::F_OK,
++	R_OK = sys::R_OK,
++	W_OK = sys::W_OK,
++	X_OK = sys::R_OK,
++};
++
++// Returns true if the given mode of access is permissible. The use of this
++// function is discouraged as it can allow for a race condition to occur betwen
++// testing for the desired access mode and actually using the file should the
++// permissions of the file change between these operations. It is recommended
++// instead to attempt to use the file directly and to handle any errors that
++// should occur at that time.
++export fn access(path: str, mode: amode) (bool | fs::error) = {
++	match (sys::access(path, mode)) {
++	case void =>
++		return true;
++	case let err: sys::errno =>
++		if (err == sys::EACCES) return false;
++		return errno_to_fs(err);
++	};
++};
++
++// Makes a FIFO node; Windows has none.
++export fn mkfifo(path: str, mode: fs::mode) (void | fs::error) = errors::unsupported;
++
++// Makes a regular file. This function should only be used if you have a
++// special reason; most of the time you should use [[create]] instead.
++export fn mkfile(path: str, mode: fs::mode) (void | fs::error) = {
++	const file = create(path, mode, fs::flag::RDONLY)?;
++	io::close(file)?;
++};
+diff -ruN a/os/+windows/pathfs.ha b/os/+windows/pathfs.ha
+--- a/os/+windows/pathfs.ha
++++ b/os/+windows/pathfs.ha
+@@ -0,0 +1,366 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use fs;
++use io;
++use path;
++use strings;
++use sys;
++use time;
++
++// A filesystem rooted at a directory, which the C runtime names by path: it
++// has no descriptor for a directory. An empty base is the current directory.
++type os_filesystem = struct {
++	fs: fs::fs,
++	base: str,
++};
++
++let pathbufs: [2]path::buffer = [path::buffer { ... }...];
++
++// The path a filesystem's relative path names, for the C runtime.
++fn fspath(fs: *fs::fs, p: str, which: size = 0) (str | fs::error) = {
++	let fs = fs: *os_filesystem;
++	if (fs.base == "" || path::abs(p)) return p;
++	return pathset(&pathbufs[which], fs.base, p);
++};
++
++fn pathset(buf: *path::buffer, a: str, b: str) (str | fs::error) = {
++	match (path::set(buf, a, b)) {
++	case let s: str =>
++		return s;
++	case path::error =>
++		return errors::invalid;
++	};
++};
++
++fn fsflags_to_crt(flags: fs::flag) (int | errors::unsupported) = {
++	let out = sys::O_NOINHERIT;
++	if (flags & fs::flag::WRONLY == fs::flag::WRONLY) out |= sys::O_WRONLY;
++	if (flags & fs::flag::RDWR == fs::flag::RDWR) out |= sys::O_RDWR;
++	if (flags & fs::flag::CREATE == fs::flag::CREATE) out |= sys::O_CREAT;
++	if (flags & fs::flag::EXCL == fs::flag::EXCL) out |= sys::O_EXCL;
++	if (flags & fs::flag::TRUNC == fs::flag::TRUNC) out |= sys::O_TRUNC;
++	if (flags & fs::flag::APPEND == fs::flag::APPEND) out |= sys::O_APPEND;
++	if (flags & fs::flag::NOCLOEXEC == fs::flag::NOCLOEXEC) {
++		out &= ~sys::O_NOINHERIT;
++	};
++	if (flags & (fs::flag::PATH | fs::flag::NOATIME | fs::flag::TMPFILE
++			| fs::flag::CTTY | fs::flag::DIRECTORY) != 0) {
++		return errors::unsupported;
++	};
++	return out;
++};
++
++fn _fs_open(
++	fs: *fs::fs,
++	path: str,
++	flags: int,
++	mode: uint,
++) (io::file | fs::error) = {
++	const p = fspath(fs, path)?;
++	const pmode = if (mode & 0o200 != 0) sys::S_IREAD | sys::S_IWRITE
++		else sys::S_IREAD;
++	match (sys::open(p, flags, pmode)) {
++	case let err: sys::errno =>
++		if (err == sys::EACCES && isdir(p)) return errors::exists;
++		return errno_to_fs(err);
++	case let fd: int =>
++		return io::fdopen(fd);
++	};
++};
++
++fn isdir(p: str) bool = {
++	let st = sys::stat { ... };
++	return sys::stat_path(p, &st) is void && st.st_mode & sys::S_IFMT == sys::S_IFDIR;
++};
++
++fn fs_open_file(
++	fs: *fs::fs,
++	path: str,
++	flags: fs::flag,
++) (io::file | fs::error) = _fs_open(fs, path, fsflags_to_crt(flags)?, 0o600);
++
++fn fs_open(
++	fs: *fs::fs,
++	path: str,
++	flags: fs::flag,
++) (io::handle | fs::error) = fs_open_file(fs, path, flags)?;
++
++fn fs_create_file(
++	fs: *fs::fs,
++	path: str,
++	mode: fs::mode,
++	flags: fs::flag,
++) (io::file | fs::error) = {
++	flags |= fs::flag::CREATE;
++	return _fs_open(fs, path, fsflags_to_crt(flags)?, mode)?;
++};
++
++fn fs_create(
++	fs: *fs::fs,
++	path: str,
++	mode: fs::mode,
++	flags: fs::flag,
++) (io::handle | fs::error) = fs_create_file(fs, path, mode, flags)?;
++
++fn fs_remove(fs: *fs::fs, path: str) (void | fs::error) = {
++	const p = fspath(fs, path)?;
++	match (sys::unlink(p)) {
++	case let err: sys::errno =>
++		if (err == sys::EACCES && isdir(p)) return fs::wrongtype;
++		return errno_to_fs(err);
++	case void => void;
++	};
++};
++
++fn fs_rename(fs: *fs::fs, oldpath: str, newpath: str) (void | fs::error) = {
++	match (sys::rename(fspath(fs, oldpath)?, fspath(fs, newpath, 1)?)) {
++	case let err: sys::errno =>
++		return errno_to_fs(err);
++	case void => void;
++	};
++};
++
++type os_iterator = struct {
++	fs::iterator,
++	handle: i64,
++	data: sys::finddata,
++	first: bool,
++	name: [sys::PATH_MAX * 3]u8,
++};
++
++fn iter_next(iter: *fs::iterator) (fs::dirent | done | fs::error) = {
++	let iter = iter: *os_iterator;
++	for (true) {
++		if (!iter.first) {
++			match (sys::findnext(iter.handle, &iter.data)) {
++			case let err: sys::errno =>
++				return errno_to_fs(err);
++			case let more: bool =>
++				if (!more) return done;
++			};
++		};
++		iter.first = false;
++		const name = sys::from_wide(&iter.data.name[0], iter.name);
++		const name = strings::fromutf8(name)?;
++		if (name == "." || name == "..") continue;
++		return fs::dirent {
++			name = name,
++			_type = if (iter.data.attrib & sys::A_SUBDIR != 0)
++				fs::mode::DIR else fs::mode::REG,
++		};
++	};
++};
++
++fn iter_finish(iter: *fs::iterator) void = {
++	let iter = iter: *os_iterator;
++	sys::findclose(iter.handle);
++	free(iter);
++};
++
++fn fs_iter(fs: *fs::fs, path: str) (*fs::iterator | fs::error) = {
++	const dir = fspath(fs, path)?;
++	if (!isdir(dir)) {
++		let st = sys::stat { ... };
++		match (sys::stat_path(dir, &st)) {
++		case let err: sys::errno =>
++			return errno_to_fs(err);
++		case void =>
++			return fs::wrongtype;
++		};
++	};
++	let pattern = path::buffer { ... };
++	pathset(&pattern, dir, "*")?;
++	let iter = alloc(os_iterator {
++		private = @undefined,
++		first = true,
++		...
++	})!;
++	match (sys::findfirst(path::string(&pattern), &iter.data)) {
++	case let err: sys::errno =>
++		free(iter);
++		return errno_to_fs(err);
++	case let h: i64 =>
++		iter.handle = h;
++	};
++	return iter;
++};
++
++fn fs_stat(fs: *fs::fs, path: str) (fs::filestat | fs::error) = {
++	let st = sys::stat { ... };
++	match (sys::stat_path(fspath(fs, path)?, &st)) {
++	case let err: sys::errno =>
++		return errno_to_fs(err);
++	case void => void;
++	};
++	return st_to_filestat(&st);
++};
++
++fn fs_fstat(fs: *fs::fs, fd: io::file) (fs::filestat | fs::error) = {
++	let st = sys::stat { ... };
++	match (sys::fstat(fd, &st)) {
++	case let err: sys::errno =>
++		return errno_to_fs(err);
++	case void => void;
++	};
++	return st_to_filestat(&st);
++};
++
++fn st_to_filestat(st: *sys::stat) fs::filestat = fs::filestat {
++	mask = fs::stat_mask::SIZE
++		| fs::stat_mask::ATIME
++		| fs::stat_mask::MTIME
++		| fs::stat_mask::CTIME,
++	mode = st.st_mode: fs::mode,
++	sz = st.st_size: size,
++	atime = time::instant { sec = st.st_atime, nsec = 0 },
++	mtime = time::instant { sec = st.st_mtime, nsec = 0 },
++	ctime = time::instant { sec = st.st_ctime, nsec = 0 },
++	...
++};
++
++fn fs_mkdir(fs: *fs::fs, path: str, mode: fs::mode) (void | fs::error) = {
++	match (sys::mkdir(fspath(fs, path)?)) {
++	case let err: sys::errno =>
++		return errno_to_fs(err);
++	case void => void;
++	};
++};
++
++fn fs_rmdir(fs: *fs::fs, path: str) (void | fs::error) = {
++	const p = fspath(fs, path)?;
++	match (sys::rmdir(p)) {
++	case let err: sys::errno =>
++		if (err == sys::ENOENT && !isdir(p)) {
++			let st = sys::stat { ... };
++			if (sys::stat_path(p, &st) is void) return fs::wrongtype;
++		};
++		return errno_to_fs(err);
++	case void => void;
++	};
++};
++
++// The C runtime keeps one permission, whether the file is writable.
++fn fs_chmod(fs: *fs::fs, path: str, mode: fs::mode) (void | fs::error) = {
++	const pmode = if (mode & 0o200 != 0) sys::S_IREAD | sys::S_IWRITE
++		else sys::S_IREAD;
++	match (sys::chmod(fspath(fs, path)?, pmode)) {
++	case let err: sys::errno =>
++		return errno_to_fs(err);
++	case void => void;
++	};
++};
++
++fn fs_chtimes(fs: *fs::fs, path: str, atime: (time::instant | void),
++		mtime: (time::instant | void)) (void | fs::error) = {
++	match (sys::settimes(fspath(fs, path)?, instant_ft(atime),
++			instant_ft(mtime))) {
++	case let err: sys::errno =>
++		return errno_to_fs(err);
++	case void => void;
++	};
++};
++
++fn fs_fchtimes(fd: io::file, atime: (time::instant | void),
++		mtime: (time::instant | void)) (void | fs::error) = {
++	match (sys::fsettimes(fd, instant_ft(atime), instant_ft(mtime))) {
++	case let err: sys::errno =>
++		return errno_to_fs(err);
++	case void => void;
++	};
++};
++
++// An instant as a Windows file time, 100 ns units since 1601.
++fn instant_ft(t: (time::instant | void)) (u64 | void) = {
++	match (t) {
++	case let t: time::instant =>
++		return ((t.sec + 11644473600) * 10000000 + t.nsec / 100): u64;
++	case void =>
++		return;
++	};
++};
++
++fn fs_resolve(fs: *fs::fs, path: str) str = {
++	let fs = fs: *os_filesystem;
++	static let buf = path::buffer { ... };
++	if (path::abs(path)) return path;
++	const base = if (fs.base == "") getcwd() else fs.base;
++	match (path::set(&buf, base, path)) {
++	case let s: str =>
++		return s;
++	case path::error =>
++		return path;
++	};
++};
++
++fn fs_close(fs: *fs::fs) void = {
++	let fs = fs: *os_filesystem;
++	free(fs.base);
++	free(fs);
++};
++
++fn pathfs(fs: *os_filesystem, base: str) *fs::fs = {
++	*fs = os_filesystem {
++		fs = fs::fs {
++			open = &fs_open,
++			openfile = &fs_open_file,
++			create = &fs_create,
++			createfile = &fs_create_file,
++			remove = &fs_remove,
++			rename = &fs_rename,
++			iter = &fs_iter,
++			iter_next = &iter_next,
++			iter_finish = &iter_finish,
++			stat = &fs_stat,
++			fstat = &fs_fstat,
++			mkdir = &fs_mkdir,
++			rmdir = &fs_rmdir,
++			chmod = &fs_chmod,
++			chtimes = &fs_chtimes,
++			fchtimes = &fs_fchtimes,
++			resolve = &fs_resolve,
++			...
++		},
++		base = base,
++	};
++	return &fs.fs;
++};
++
++// Opens a directory as a filesystem.
++export fn diropen(path: str) (*fs::fs | fs::error) = {
++	const base = fs_resolve(cwd, path);
++	if (!isdir(base)) {
++		let st = sys::stat { ... };
++		match (sys::stat_path(base, &st)) {
++		case let err: sys::errno =>
++			return errno_to_fs(err);
++		case void =>
++			return fs::wrongtype;
++		};
++	};
++	let fs = pathfs(alloc(os_filesystem { ... })!, strings::dup(base)!);
++	fs.close = &fs_close;
++	return fs;
++};
++
++fn errno_to_fs(err: sys::errno) fs::error = {
++	switch (err) {
++	case sys::ENOENT =>
++		return errors::noentry;
++	case sys::EEXIST =>
++		return errors::exists;
++	case sys::EACCES =>
++		return errors::noaccess;
++	case sys::EBUSY =>
++		return errors::busy;
++	case sys::ENOTDIR =>
++		return fs::wrongtype;
++	case sys::EOPNOTSUPP, sys::ENOSYS =>
++		return errors::unsupported;
++	case sys::EXDEV =>
++		return fs::cannotrename;
++	case =>
++		return errors::errno(err);
++	};
++};
+diff -ruN a/os/+windows/platform_environ.ha b/os/+windows/platform_environ.ha
+--- a/os/+windows/platform_environ.ha
++++ b/os/+windows/platform_environ.ha
+@@ -0,0 +1,62 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use rt;
++use strings;
++use sys;
++use types::c;
++
++// The command line arguments provided to the program. By convention, the first
++// member is usually the name of the program.
++export let args: []str = [];
++
++// Statically allocate arg strings if there are few enough arguments, saves a
++// syscall if we don't need it.
++let args_static: [32]str = [""...];
++
++@init fn args() void = {
++	if (rt::argc <= len(args_static)) {
++		args = args_static[..0];
++	} else {
++		args = alloc([], rt::argc)!;
++	};
++
++	for (let i = 0z; i < rt::argc; i += 1) {
++		static append(args, c::tostr(rt::argv[i]: *const c::char)!)!;
++	};
++};
++
++@fini fn args() void = {
++	if (rt::argc > len(args_static)) {
++		free(args);
++	};
++};
++
++// Returns a slice of the environment strings in form KEY=VALUE.
++export fn getenvs() []str = {
++	if (len(envp) > 0) {
++		return envp;
++	};
++	for (let i = 0z; rt::envp[i] != null; i += 1) {
++		let s = c::tostr(rt::envp[i]: *const c::char)!;
++		append(envp, strings::dup(s)!)!;
++	};
++	return envp;
++};
++
++// Returns the host kernel name.
++export fn sysname() const str = "Windows";
++
++// Returns the host system hostname.
++export fn hostname() const str = sys::hostname();
++
++// Returns the host operating system version; the C runtime does not tell it.
++export fn version() const str = "";
++
++// Returns the host CPU architecture, in a platform-specific format. See
++// [[architecture]] for a more portable wrapper.
++export fn machine() const str = arch_name(architecture());
++
++// Returns the number of usable CPUs.
++export fn cpucount() (size | errors::error) = sys::cpucount();
+diff -ruN a/os/+windows/status.ha b/os/+windows/status.ha
+--- a/os/+windows/status.ha
++++ b/os/+windows/status.ha
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// Values that may be passed to [[exit]] to indicate successful or unsuccessful
++// termination, respectively.
++export type status = enum {
++	SUCCESS = 0,
++	FAILURE = 1,
++};
+diff -ruN a/os/+windows/stdfd.ha b/os/+windows/stdfd.ha
+--- a/os/+windows/stdfd.ha
++++ b/os/+windows/stdfd.ha
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use bufio;
++use io;
++use sys;
++
++let stdin_bufio: bufio::stream = @undefined; // overwritten by init_stdfd
++
++let stdout_bufio: bufio::stream = @undefined; // overwritten by init_stdfd
++
++// The standard input. This handle is buffered (i.e. backed by a
++// [[bufio::stream]]).
++export let stdin: io::handle = sys::STDIN_FILENO; // initialized by init_stdfd
++
++// The standard input, as an [[io::file]]. This handle is unbuffered. Reads from
++// this file should not be intermixed with reads from the buffered stream
++// [[stdin]].
++export let stdin_file: io::file = sys::STDIN_FILENO;
++
++// The standard output. This handle is buffered (i.e. backed by a
++// [[bufio::stream]]).
++export let stdout: io::handle = sys::STDOUT_FILENO; // initialized by init_stdfd
++
++// The standard output, as an [[io::file]]. This handle is unbuffered. Writes to
++// this file should not be intermixed with writes to the buffered stream
++// [[stdout]].
++export let stdout_file: io::file = sys::STDOUT_FILENO;
++
++// The standard error. This handle is unbuffered.
++export let stderr: io::handle = sys::STDERR_FILENO;
++
++// The standard error, as an [[io::file]]. This handle is unbuffered.
++export let stderr_file: io::file = sys::STDERR_FILENO;
++
++// The recommended buffer size for reading from disk.
++export def BUFSZ: size = 4096; // 4 KiB
++
++@init fn init_stdfd() void = {
++	static let stdinbuf: [BUFSZ]u8 = [0...];
++	stdin_bufio = bufio::init(stdin_file, stdinbuf, [],
++		bufio::flag::MANAGED_HANDLE);
++	stdin = &stdin_bufio;
++
++	static let stdoutbuf: [BUFSZ]u8 = [0...];
++	stdout_bufio = bufio::init(stdout_file, [], stdoutbuf,
++		bufio::flag::MANAGED_HANDLE);
++	stdout = &stdout_bufio;
++};
++
++@fini fn fini_stdfd() void = {
++	// Flush any pending writes
++	_ = io::close(stdout);
++};
+diff -ruN a/os/diropen-windows.ha b/os/diropen-windows.ha
+--- a/os/diropen-windows.ha
++++ b/os/diropen-windows.ha
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use fs;
++
++// Opens a directory as a filesystem.
++export fn diropen(path: str) (*fs::fs | fs::error) = {
++	const file = open(path, fs::flag::DIRECTORY | fs::flag::RDONLY)?;
++	return dirfdopen(file);
++};
+diff -ruN a/os/exec/+windows/exec.ha b/os/exec/+windows/exec.ha
+--- a/os/exec/+windows/exec.ha
++++ b/os/exec/+windows/exec.ha
+@@ -0,0 +1,214 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use memio;
++use os;
++use path;
++use strings;
++use sys;
++
++// Creates an anonymous pipe for use with [[addfile]]. Any data written to the
++// second file may be read from the first file. The caller should close one or
++// both of the file descriptors after they have transferred them to another
++// process, and after they have finished using them themselves, if applicable.
++//
++// This function will abort the process if the system is unable to allocate the
++// resources for a pipe.
++export fn pipe() (io::file, io::file) = {
++	match (sys::pipe()) {
++	case let p: (int, int) =>
++		return (p.0: io::file, p.1: io::file);
++	case let err: sys::errno =>
++		abort(sys::strerror(err));
++	};
++};
++
++fn open(name: str) (platform_cmd | error) = {
++	static let buf = path::buffer { ... };
++	if (find_in(&buf, "", name)) {
++		return path::init(path::string(&buf))!;
++	};
++	return errors::noentry;
++};
++
++// Windows replaces no process image: the command runs as a child, and this
++// process exits with its status.
++fn platform_exec(cmd: *command) error = {
++	let proc = match (platform_start(cmd)) {
++	case let p: process =>
++		yield p;
++	case let err: errors::error =>
++		return err;
++	};
++	const st = wait(&proc)?;
++	sys::exit(st.status: int);
++};
++
++// Appends arg to the command line as the C runtime's argument parsing reads
++// it back: quoted when it holds a blank or a quote or is empty, a quote
++// escaped, and the backslashes before a quote doubled.
++fn quote(out: io::handle, arg: str) (void | io::error) = {
++	if (len(arg) != 0 && !strings::contains(arg, ' ', '\t', '"')) {
++		memio::concat(out, arg)?;
++		return;
++	};
++	memio::appendrune(out, '"')?;
++	let nbs = 0z;
++	let it = strings::iter(arg);
++	for (let r => strings::next(&it)) {
++		switch (r) {
++		case '\\' =>
++			nbs += 1;
++			continue;
++		case '"' =>
++			for (let i = 0z; i < nbs * 2 + 1; i += 1) {
++				memio::appendrune(out, '\\')?;
++			};
++		case =>
++			for (let i = 0z; i < nbs; i += 1) {
++				memio::appendrune(out, '\\')?;
++			};
++		};
++		nbs = 0;
++		memio::appendrune(out, r)?;
++	};
++	for (let i = 0z; i < nbs * 2; i += 1) {
++		memio::appendrune(out, '\\')?;
++	};
++	memio::appendrune(out, '"')?;
++};
++
++// UTF-8 into a new NUL-terminated UTF-16 buffer.
++fn widen(s: []u8) ([]u16 | errors::error) = {
++	let buf: []u16 = match (alloc([0u16...], len(s) + 3)) {
++	case let b: []u16 =>
++		yield b;
++	case nomem =>
++		return errors::errno(sys::ENOMEM);
++	};
++	match (sys::wide(s, buf)) {
++	case *const u16 =>
++		return buf;
++	case let err: sys::errno =>
++		free(buf);
++		return errors::errno(err);
++	};
++};
++
++fn cmdline(cmd: *command) ([]u16 | errors::error) = {
++	let out = memio::dynamic();
++	defer io::close(&out)!;
++	for (let i = 0z; i < len(cmd.argv); i += 1) {
++		if (i > 0) memio::appendrune(&out, ' ')!;
++		quote(&out, cmd.argv[i])!;
++	};
++	return widen(memio::buffer(&out));
++};
++
++// The KEY=VALUE entries, each NUL-terminated, and a NUL ending the block.
++fn envblock(cmd: *command) ([]u16 | errors::error) = {
++	let out = memio::dynamic();
++	defer io::close(&out)!;
++	for (let e .. cmd.env) {
++		memio::concat(&out, e)!;
++		io::write(&out, [0u8])!;
++	};
++	if (len(cmd.env) == 0) io::write(&out, [0u8])!;
++	return widen(memio::buffer(&out));
++};
++
++// The handle the child receives for its descriptor fd, or void to inherit
++// this process's.
++fn child_handle(cmd: *command, fd: io::file, devnull: *io::file) (sys::HANDLE | void | errors::error) = {
++	let found: (sys::HANDLE | void) = void;
++	for (let file .. cmd.files) {
++		if (file.1 != fd) continue;
++		found = match (file.0) {
++		case let f: io::file =>
++			yield osfhandle(f)?;
++		case nullfd =>
++			if (*devnull == -1) {
++				*devnull = match (sys::open("NUL", sys::O_RDWR, 0)) {
++				case let fd: int =>
++					yield fd: io::file;
++				case let err: sys::errno =>
++					return errors::errno(err);
++				};
++			};
++			yield osfhandle(*devnull)?;
++		case closefd =>
++			yield null;
++		};
++	};
++	return found;
++};
++
++fn osfhandle(f: io::file) (sys::HANDLE | errors::error) = {
++	match (sys::osfhandle(f)) {
++	case let h: sys::HANDLE =>
++		return h;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++fn platform_start(cmd: *command) (process | errors::error) = {
++	for (let file .. cmd.files) {
++		if (file.1 < 0 || file.1 > 2) {
++			// Windows passes a child only its standard handles.
++			return errors::unsupported;
++		};
++	};
++	const me = sys::GetCurrentProcess();
++	const ids = [sys::STD_INPUT_HANDLE, sys::STD_OUTPUT_HANDLE,
++		sys::STD_ERROR_HANDLE];
++	let devnull: io::file = -1;
++	defer if (devnull != -1) io::close(devnull)!;
++	let inherit: [3]sys::HANDLE = [null...];
++	defer for (let h .. inherit) {
++		if (h != null) sys::CloseHandle(h);
++	};
++	for (let i = 0z; i < 3; i += 1) {
++		const h = match (child_handle(cmd, i: io::file, &devnull)?) {
++		case let h: sys::HANDLE =>
++			yield h;
++		case void =>
++			yield sys::GetStdHandle(ids[i]);
++		};
++		if (h == null || h: uintptr == -1i64: uintptr) continue;
++		if (sys::DuplicateHandle(me, h, me, &inherit[i], 0, 1,
++				sys::DUPLICATE_SAME_ACCESS) == 0) {
++			return errors::errno(sys::last_errno());
++		};
++	};
++
++	let si = sys::startupinfo {
++		cb = size(sys::startupinfo): u32,
++		flags = sys::STARTF_USESTDHANDLES,
++		stdin = inherit[0],
++		stdout = inherit[1],
++		stderr = inherit[2],
++		...
++	};
++	let pi = sys::process_information { ... };
++	const app = widen(strings::toutf8(path::string(&cmd.platform)))?;
++	defer free(app);
++	const line = cmdline(cmd)?;
++	defer free(line);
++	const env = envblock(cmd)?;
++	defer free(env);
++	let dirbuf: []u16 = [];
++	defer free(dirbuf);
++	if (cmd.dir != "") dirbuf = widen(strings::toutf8(cmd.dir))?;
++	const dir: nullable *const u16 = if (len(dirbuf) == 0) null else &dirbuf[0];
++	if (sys::CreateProcessW(&app[0], &line[0], null, null, 1,
++			sys::CREATE_UNICODE_ENVIRONMENT, &env[0], dir,
++			&si, &pi) == 0) {
++		return errors::errno(sys::last_errno());
++	};
++	sys::CloseHandle(pi.thread);
++	append(children, pi.process)!;
++	return pi.process;
++};
+diff -ruN a/os/exec/+windows/lookup.ha b/os/exec/+windows/lookup.ha
+--- a/os/exec/+windows/lookup.ha
++++ b/os/exec/+windows/lookup.ha
+@@ -0,0 +1,102 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use fs;
++use os;
++use path;
++use strings;
++
++// Looks up an executable by name in the path, as Windows does: in the
++// directories of the $PATH environment variable, separated by semicolons,
++// if no path argument is provided, with each extension of $PATHEXT when the
++// name has none. A name holding a directory separator is not searched for.
++//
++// The use of this function is lightly discouraged if [[cmd]] is suitable;
++// otherwise you may have a TOCTOU issue.
++export fn lookup(name: str, path: str = "") (str | fs::error) = {
++	static let buf = path::buffer { ... };
++	if (search(&buf, name, path)) {
++		return path::string(&buf);
++	};
++	return errors::noentry;
++};
++
++// Similar to [[lookup]] but returns the command.
++fn lookup_open(name: str, path: str = "") (platform_cmd | void | error) = {
++	static let buf = path::buffer { ... };
++	if (search(&buf, name, path)) {
++		return path::init(path::string(&buf))!;
++	};
++};
++
++fn search(buf: *path::buffer, name: str, path: str) bool = {
++	if (strings::contains(name, '/', '\\')) {
++		return find_in(buf, "", name);
++	};
++	if (path == "") {
++		match (os::getenv("PATH")) {
++		case void =>
++			return false;
++		case let s: str =>
++			path = s;
++		};
++	};
++	let tok = strings::tokenize(path, ";");
++	for (let dir => strings::next_token(&tok)) {
++		if (dir != "" && find_in(buf, dir, name)) {
++			return true;
++		};
++	};
++	return false;
++};
++
++// Sets buf to the file in dir that name names, with an extension of
++// $PATHEXT when name has none.
++fn find_in(buf: *path::buffer, dir: str, name: str) bool = {
++	if (has_ext(name)) {
++		return candidate(buf, dir, name, "");
++	};
++	const exts = match (os::getenv("PATHEXT")) {
++	case let s: str =>
++		yield s;
++	case void =>
++		yield ".COM;.EXE;.BAT;.CMD";
++	};
++	let tok = strings::tokenize(exts, ";");
++	for (let ext => strings::next_token(&tok)) {
++		if (ext != "" && candidate(buf, dir, name, ext)) {
++			return true;
++		};
++	};
++	return false;
++};
++
++fn has_ext(name: str) bool = {
++	let it = strings::riter(name);
++	for (let r => strings::prev(&it)) {
++		switch (r) {
++		case '.' =>
++			return true;
++		case '/', '\\' =>
++			return false;
++		case => void;
++		};
++	};
++	return false;
++};
++
++fn candidate(buf: *path::buffer, dir: str, name: str, ext: str) bool = {
++	const file = strings::concat(name, ext)!;
++	defer free(file);
++	const set = if (dir == "") path::set(buf, file) else path::set(buf, dir, file);
++	if (set is path::error) {
++		return false;
++	};
++	match (os::stat(path::string(buf))) {
++	case let st: fs::filestat =>
++		return fs::isfile(st.mode);
++	case fs::error =>
++		return false;
++	};
++};
+diff -ruN a/os/exec/+windows/platform_cmd.ha b/os/exec/+windows/platform_cmd.ha
+--- a/os/exec/+windows/platform_cmd.ha
++++ b/os/exec/+windows/platform_cmd.ha
+@@ -0,0 +1,70 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use ascii;
++use errors;
++use path;
++use strings;
++
++export type platform_cmd = path::buffer;
++
++fn platform_finish(cmd: *command) void = void;
++
++// The arguments, which [[start]] quotes into a command line.
++export type platform_argv = []str;
++
++fn platform_newargv(name: str, args: str...) (platform_argv | nomem) = {
++	let ok = false;
++	let argv: platform_argv = alloc([""...], len(args) + 1z)?;
++	defer if (!ok) platform_free_argv(argv);
++	argv[0] = strings::dup(name)?;
++	for (let i = 0z; i < len(args); i += 1) {
++		argv[i + 1] = strings::dup(args[i])?;
++	};
++	ok = true;
++	return argv;
++};
++
++fn platform_free_argv(argv: platform_argv) void = strings::freeall(argv);
++
++fn platform_setname(cmd: *command, name: str) (void | nomem) = {
++	const name = strings::dup(name)?;
++	free(cmd.argv[0]);
++	cmd.argv[0] = name;
++};
++
++// The KEY=VALUE entries, which [[start]] writes as an environment block.
++export type platform_env = []str;
++
++fn platfrom_newenv() platform_env = [];
++
++fn platform_dup_env(env: []str) (platform_env | nomem) =
++	strings::dupall(env)?: platform_env;
++
++fn platform_free_env(env: platform_env) void = strings::freeall(env);
++
++fn platform_setenv(
++	cmd: *command,
++	key: str,
++	value: str
++) (void | errors::invalid | nomem) = {
++	platform_unsetenv(cmd, key)?;
++	const entry = strings::join("=", key, value)?;
++	match (append(cmd.env, entry)) {
++	case void => void;
++	case nomem =>
++		free(entry);
++		return nomem;
++	};
++};
++
++// Windows compares the names of environment variables without case.
++fn platform_unsetenv(cmd: *command, key: str) (void | errors::invalid) = {
++	for (let i = 0z; i < len(cmd.env); i += 1) {
++		if (ascii::strcasecmp(strings::cut(cmd.env[i], "=").0, key) == 0) {
++			free(cmd.env[i]);
++			delete(cmd.env[i]);
++			return;
++		};
++	};
++};
+diff -ruN a/os/exec/+windows/process.ha b/os/exec/+windows/process.ha
+--- a/os/exec/+windows/process.ha
++++ b/os/exec/+windows/process.ha
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use fmt;
++use sys;
++use time;
++
++// Stores information about a child process: its handle.
++export type process = sys::HANDLE;
++
++// The children [[start]] created and no wait has collected.
++let children: []process = [];
++
++// Returns the currently running [[process]].
++export fn self() process = sys::GetCurrentProcess();
++
++// Stores information about an exited process.
++export type status = struct {
++	status: int,
++	rusage: struct {
++		utime: time::instant,
++		stime: time::instant,
++	},
++};
++
++// Flags accepted by the [[wait]] family of functions.
++export type wait_flag = enum int {
++	NONE = 0,
++};
++
++// FILETIME intervals, in 100 ns units, as an instant.
++fn interval(t: u64) time::instant = time::instant {
++	sec = (t / 10000000): i64,
++	nsec = (t % 10000000 * 100): i64,
++};
++
++// Collects the exit status of a child that has exited and closes its handle.
++fn collect(proc: process) (status | error) = {
++	let code = 0u32;
++	if (sys::GetExitCodeProcess(proc, &code) == 0) {
++		return errors::errno(sys::last_errno());
++	};
++	let st = status { status = code: int, ... };
++	let (create, exit, kernel, user) = (0u64, 0u64, 0u64, 0u64);
++	if (sys::GetProcessTimes(proc, &create, &exit, &kernel, &user) != 0) {
++		st.rusage.utime = interval(user);
++		st.rusage.stime = interval(kernel);
++	};
++	for (let i = 0z; i < len(children); i += 1) {
++		if (children[i] == proc) {
++			delete(children[i]);
++			break;
++		};
++	};
++	sys::CloseHandle(proc);
++	return st;
++};
++
++// Waits for a process to complete, then returns its status information.
++export fn wait(
++	proc: *process,
++	flags: wait_flag = wait_flag::NONE,
++) (status | error) = {
++	if (sys::WaitForSingleObject(*proc, sys::INFINITE) == sys::WAIT_FAILED) {
++		return errors::errno(sys::last_errno());
++	};
++	return collect(*proc);
++};
++
++// The first child of the first [[sys::MAXIMUM_WAIT_OBJECTS]] to complete
++// within ms milliseconds.
++fn waitchildren(ms: u32) (process | void | error) = {
++	if (len(children) == 0) return errors::errno(sys::ECHILD);
++	const n = if (len(children) > sys::MAXIMUM_WAIT_OBJECTS)
++		sys::MAXIMUM_WAIT_OBJECTS else len(children);
++	const r = sys::WaitForMultipleObjects(n: u32, &children[0], 0, ms);
++	if (r == sys::WAIT_TIMEOUT) return;
++	if (r >= n: u32) return errors::errno(sys::last_errno());
++	return children[r];
++};
++
++// Waits for the first child process to complete, then returns its process info
++// and status
++export fn waitany(
++	flags: wait_flag = wait_flag::NONE,
++) ((process, status) | error) = {
++	for (true) {
++		match (waitchildren(sys::INFINITE)?) {
++		case let proc: process =>
++			return (proc, collect(proc)?);
++		case void => void;
++		};
++	};
++};
++
++// Waits for all children to terminate succesfully. If a child process exits
++// with a nonzero status, returns its process info and exit status immediately,
++// not waiting for the remaining children.
++export fn waitall() (uint | error | !(process, exit_status)) = {
++	for (let i = 0u; true; i += 1) {
++		if (len(children) == 0) return i;
++		let (proc, st) = waitany()?;
++		match (check(&st)) {
++		case void => void;
++		case let es: !exit_status =>
++			return (proc, es);
++		};
++	};
++};
++
++// Checks for process completion, returning its status information on
++// completion, or void if it is still running.
++export fn peek(
++	proc: *process,
++	flags: wait_flag = wait_flag::NONE,
++) (status | void | error) = {
++	switch (sys::WaitForSingleObject(*proc, 0)) {
++	case sys::WAIT_TIMEOUT =>
++		return;
++	case sys::WAIT_FAILED =>
++		return errors::errno(sys::last_errno());
++	case =>
++		return collect(*proc);
++	};
++};
++
++// Checks if any child process has completed, returning its process info and
++// status if so.
++export fn peekany(
++	flags: wait_flag = wait_flag::NONE,
++) ((process, status) | void | error) = {
++	match (waitchildren(0)?) {
++	case let proc: process =>
++		return (proc, collect(proc)?);
++	case void =>
++		return;
++	};
++};
++
++// The exit status code of a process. A process that an exception ended has the
++// exception's code, which is negative.
++export type exited = int;
++
++// The exit status of a process.
++export type exit_status = exited;
++
++// Returns a human friendly string describing the exit status. The string is
++// statically allocated; use [[strings::dup]] to extend its lifetime.
++export fn exitstr(status: exit_status) const str = {
++	static let buf: [64]u8 = [0...];
++	switch (status) {
++	case 0 =>
++		return "exited normally";
++	case =>
++		if (status < 0) {
++			return fmt::bsprintf(buf, "terminated by exception {:x}",
++				status: u32)!;
++		};
++		return fmt::bsprintf(buf, "exited with status {}", status: int)!;
++	};
++};
++
++// Returns the exit status of a completed process.
++export fn exit(stat: *status) exit_status = stat.status: exited;
++
++// Checks the exit status of a completed process, returning void if successful,
++// or its status code as an error type if not.
++export fn check(stat: *status) (void | !exit_status) = {
++	if (stat.status == 0) {
++		return;
++	};
++	return exit(stat);
++};
++
++// Terminates a process with status 1.
++export fn kill(proc: process) (void | errors::error) = {
++	if (sys::TerminateProcess(proc, 1) == 0) {
++		return errors::errno(sys::last_errno());
++	};
++};
+diff -ruN a/os/exec/cmd.ha b/os/exec/cmd.ha
+--- a/os/exec/cmd.ha
++++ b/os/exec/cmd.ha
+@@ -179,92 +179,3 @@
+ export fn chdir(cmd: *command, dir: str) void = {
+ 	cmd.dir = dir;
+ };
+-
+-// Similar to [[lookup]] but TOCTOU-proof.
+-fn lookup_open(name: str, path: str = "") (platform_cmd | void | error) = {
+-	static let buf = path::buffer { ... };
+-	path::set(&buf)!;
+-
+-	// Try to open file directly
+-	if (strings::contains(name, "/")) {
+-		match (open(name)) {
+-		case let err: error =>
+-			return err;
+-		case let p: platform_cmd =>
+-			return p;
+-		};
+-	};
+-
+-	if (path == "") {
+-		match (os::getenv("PATH")) {
+-		case void =>
+-			return;
+-		case let s: str =>
+-			path = s;
+-		};
+-	};
+-
+-	let tok = strings::tokenize(path, ":");
+-	for (let item => strings::next_token(&tok)) {
+-		path::set(&buf, item, name)!;
+-
+-		match (open(path::string(&buf))) {
+-		case (errors::noaccess | errors::noentry) =>
+-			continue;
+-		case let err: error =>
+-			return err;
+-		case let p: platform_cmd =>
+-			return p;
+-		};
+-	};
+-};
+-
+-// Looks up an executable by name in the path. Consults the $PATH environment
+-// variable if no path argument is provided.
+-//
+-// The use of this function is lightly discouraged if [[cmd]] is suitable;
+-// otherwise you may have a TOCTOU issue.
+-//
+-// The return value is statically allocated.
+-export fn lookup(name: str, path: str = "") (str | fs::error) = {
+-	static let buf = path::buffer { ... };
+-	path::set(&buf)!;
+-
+-	// Try to open file directly
+-	if (strings::contains(name, "/")) {
+-		match (os::access(name, os::amode::X_OK)) {
+-		case let exec: bool =>
+-			if (exec) {
+-				path::set(&buf, name)!;
+-				return path::string(&buf);
+-			};
+-			return errors::noaccess;
+-		case =>
+-			return errors::noentry;
+-		};
+-	};
+-
+-	if (path == "") {
+-		match (os::getenv("PATH")) {
+-		case void =>
+-			return errors::noentry;
+-		case let s: str =>
+-			path = s;
+-		};
+-	};
+-
+-	let tok = strings::tokenize(path, ":");
+-	for (let item => strings::next_token(&tok)) {
+-		path::set(&buf, item, name)!;
+-
+-		match (os::access(path::string(&buf), os::amode::X_OK)) {
+-		case let exec: bool =>
+-			if (exec) {
+-				return path::string(&buf);
+-			};
+-		case => void; // Keep looking
+-		};
+-	};
+-
+-	return errors::noentry;
+-};
+diff -ruN a/os/exec/env+test+windows.ha b/os/exec/env+test+windows.ha
+--- a/os/exec/env+test+windows.ha
++++ b/os/exec/env+test+windows.ha
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use io;
++use os;
++use bufio;
++use strings;
++
++@test fn env() void = {
++	let cmd = cmd("env")!;
++	setenv(&cmd, "HARETEST", "vval")!;
++
++	const (rd, wr) = pipe();
++	addfile(&cmd, os::stdout_file, wr)!;
++	let proc = start(&cmd)!;
++	io::close(wr)!;
++
++	let sc = bufio::newscanner(rd);
++	let found = for (let l => bufio::scan_line(&sc)!) {
++		if (l == "HARETEST=vval") {
++			break true;
++		};
++	} else false;
++
++	io::close(rd)!;
++	wait(&proc)!;
++	assert(found);
++};
++
++@test fn args() void = {
++	let cmd = cmd("env", "-i", "HARETEST=vval2")!;
++
++	const (rd, wr) = pipe();
++	addfile(&cmd, os::stdout_file, wr)!;
++	let proc = start(&cmd)!;
++	io::close(wr)!;
++
++	let sc = bufio::newscanner(rd);
++	for (let l => bufio::scan_line(&sc)!) {
++		assert(l == "HARETEST=vval2");
++	};
++	io::close(rd)!;
++	wait(&proc)!;
++};
++
++@test fn clearenv() void = {
++	let cmd = cmd("env")!;
++	clearenv(&cmd);
++	setenv(&cmd, "HARETEST", "single")!;
++
++	const (rd, wr) = pipe();
++	addfile(&cmd, os::stdout_file, wr)!;
++	let proc = start(&cmd)!;
++	io::close(wr)!;
++
++	let sc = bufio::newscanner(rd);
++	defer io::close(&sc)!;
++	for (let l => bufio::scan_line(&sc)!) {
++		// Windows on Arm adds the architecture to the environment of
++		// each process it creates.
++		if (strings::hasprefix(l, "PROCESSOR_ARCHITECTURE=")) continue;
++		assert(l == "HARETEST=single");
++	};
++	io::close(rd)!;
++	wait(&proc)!;
++};
+diff -ruN a/os/exec/lookup-windows.ha b/os/exec/lookup-windows.ha
+--- a/os/exec/lookup-windows.ha
++++ b/os/exec/lookup-windows.ha
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use fs;
++use os;
++use path;
++use strings;
++
++// Similar to [[lookup]] but TOCTOU-proof.
++fn lookup_open(name: str, path: str = "") (platform_cmd | void | error) = {
++	static let buf = path::buffer { ... };
++	path::set(&buf)!;
++
++	// Try to open file directly
++	if (strings::contains(name, "/")) {
++		match (open(name)) {
++		case let err: error =>
++			return err;
++		case let p: platform_cmd =>
++			return p;
++		};
++	};
++
++	if (path == "") {
++		match (os::getenv("PATH")) {
++		case void =>
++			return;
++		case let s: str =>
++			path = s;
++		};
++	};
++
++	let tok = strings::tokenize(path, ":");
++	for (let item => strings::next_token(&tok)) {
++		path::set(&buf, item, name)!;
++
++		match (open(path::string(&buf))) {
++		case (errors::noaccess | errors::noentry) =>
++			continue;
++		case let err: error =>
++			return err;
++		case let p: platform_cmd =>
++			return p;
++		};
++	};
++};
++
++// Looks up an executable by name in the path. Consults the $PATH environment
++// variable if no path argument is provided.
++//
++// The use of this function is lightly discouraged if [[cmd]] is suitable;
++// otherwise you may have a TOCTOU issue.
++//
++// The return value is statically allocated.
++export fn lookup(name: str, path: str = "") (str | fs::error) = {
++	static let buf = path::buffer { ... };
++	path::set(&buf)!;
++
++	// Try to open file directly
++	if (strings::contains(name, "/")) {
++		match (os::access(name, os::amode::X_OK)) {
++		case let exec: bool =>
++			if (exec) {
++				path::set(&buf, name)!;
++				return path::string(&buf);
++			};
++			return errors::noaccess;
++		case =>
++			return errors::noentry;
++		};
++	};
++
++	if (path == "") {
++		match (os::getenv("PATH")) {
++		case void =>
++			return errors::noentry;
++		case let s: str =>
++			path = s;
++		};
++	};
++
++	let tok = strings::tokenize(path, ":");
++	for (let item => strings::next_token(&tok)) {
++		path::set(&buf, item, name)!;
++
++		match (os::access(path::string(&buf), os::amode::X_OK)) {
++		case let exec: bool =>
++			if (exec) {
++				return path::string(&buf);
++			};
++		case => void; // Keep looking
++		};
++	};
++
++	return errors::noentry;
++};
+diff -ruN a/os/os.ha b/os/os.ha
+--- a/os/os.ha
++++ b/os/os.ha
+@@ -139,9 +139,3 @@
+ // statically allocated by [[fs::realpath]]. Thus, calls to this function or to
+ // [[fs::realpath]] will overwrite the return value of either function.
+ export fn realpath(path: str) (str | fs::error) = fs::realpath(cwd, path);
+-
+-// Opens a directory as a filesystem.
+-export fn diropen(path: str) (*fs::fs | fs::error) = {
+-	const file = open(path, fs::flag::DIRECTORY | fs::flag::RDONLY)?;
+-	return dirfdopen(file);
+-};
+diff -ruN a/path/+windows.ha b/path/+windows.ha
+--- a/path/+windows.ha
++++ b/path/+windows.ha
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use sys;
++
++// Platform-specific path separator byte.
++export def SEP: u8 = '/';
++
++const sepstr: str = "/";
++
++// Maximum length of a file path which can be stored in a [[path::buffer]]. On
++// many platforms (including OpenBSD), this is also the maximum supported path
++// length for syscalls (excluding the terminating NUL byte).
++//
++// Note that the actual maximum length for absolute paths (if such a limit
++// exists at all) is dependent on the filesystem implementation, and may not be
++// a constant value.
++export def MAX = sys::PATH_MAX - 1;
+diff -ruN a/rt/hare.ini b/rt/hare.ini
+--- a/rt/hare.ini
++++ b/rt/hare.ini
+@@ -15,10 +15,10 @@
+ [^]
+ sources = main.ha
+ 
+-[-darwin]
++[-darwin -windows]
+ sources = initfini.ha hare.sc
+ 
+-[+libc -darwin]
++[+libc -darwin -windows]
+ sources = libc/start.ha
+ 
+ [-libc]
+@@ -72,3 +72,6 @@
+ 
+ [+darwin]
+ sources = abort_posix.ha darwin/initfini.ha darwin/start.ha
++
++[+windows]
++sources = windows/abort.ha windows/initfini.ha windows/sections.s windows/start.ha
+diff -ruN a/rt/windows/abort.ha b/rt/windows/abort.ha
+--- a/rt/windows/abort.ha
++++ b/rt/windows/abort.ha
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++@symbol("_write") fn c_write(fd: int, buf: *const opaque, n: uint) int;
++@symbol("abort") fn c_abort() never;
++
++fn platform_abort(path: *str, line: u64, col: u64, msg: str) never = {
++	let linebuf: [U64_BUFSZ]u8 = [0...];
++	let colbuf: [U64_BUFSZ]u8 = [0...];
++	for (let s .. [
++		"Abort: ", *path, ":", u64tos(linebuf, line), ":",
++		u64tos(colbuf, col), ": ", msg, "\n",
++	]) {
++		c_write(2, *(&s: **opaque), len(s): uint);
++	};
++	c_abort();
++};
+diff -ruN a/rt/windows/initfini.ha b/rt/windows/initfini.ha
+--- a/rt/windows/initfini.ha
++++ b/rt/windows/initfini.ha
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// The linker bounds the sections of the tables by __start_ and __stop_ names.
++@symbol("__start_hare_init") const init_start: [*]*fn() void;
++@symbol("__stop_hare_init") const init_end: [*]*fn() void;
++@symbol("__start_hare_fini") const fini_start: [*]*fn() void;
++@symbol("__stop_hare_fini") const fini_end: [*]*fn() void;
++
++// Run all global initialization functions.
++export fn init() void = {
++	const ninit = (&init_end: uintptr - &init_start: uintptr): size
++		/ size(*fn() void);
++	for (let i = 0z; i < ninit; i += 1) {
++		init_start[i]();
++	};
++};
++
++// Run all global finalization functions.
++export fn fini() void = {
++	const nfini = (&fini_end: uintptr - &fini_start: uintptr): size
++		/ size(*fn() void);
++	for (let i = nfini; i > 0; i -= 1) {
++		fini_start[i - 1]();
++	};
++};
+diff -ruN a/rt/windows/sections.s b/rt/windows/sections.s
+--- a/rt/windows/sections.s
++++ b/rt/windows/sections.s
+@@ -0,0 +1,4 @@
++# The tables exist when empty, so the linker bounds each.
++.section hare_init,"aw"
++.section hare_fini,"aw"
++.text
+diff -ruN a/rt/windows/start.ha b/rt/windows/start.ha
+--- a/rt/windows/start.ha
++++ b/rt/windows/start.ha
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// The C library's startup passes the environment as main's third argument.
++export @symbol("main") fn start_ha(
++	c_argc: int,
++	c_argv: *[*]*u8,
++	c_envp: *[*]nullable *u8,
++) never = {
++	argc = c_argc: size;
++	argv = c_argv;
++	envp = c_envp;
++
++	init();
++	main();
++	fini();
++	exit(0);
++};
+diff -ruN a/sys/+windows/errno.ha b/sys/+windows/errno.ha
+--- a/sys/+windows/errno.ha
++++ b/sys/+windows/errno.ha
+@@ -0,0 +1,413 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// Represents an error returned from the C runtime.
++export type errno = !int;
++
++// Obtains a human-friendly reading of an [[errno]] (e.g. "Operation not
++// permitted").
++export fn strerror(err: errno) str = {
++	switch (err) {
++	case EPERM =>
++		return "Operation not permitted";
++	case ENOENT =>
++		return "No such file or directory";
++	case ESRCH =>
++		return "No such process";
++	case EINTR =>
++		return "Interrupted system call";
++	case EIO =>
++		return "Input/output error";
++	case ENXIO =>
++		return "Device not configured";
++	case E2BIG =>
++		return "Argument list too long";
++	case ENOEXEC =>
++		return "Exec format error";
++	case EBADF =>
++		return "Bad file descriptor";
++	case ECHILD =>
++		return "No child processes";
++	case EAGAIN =>
++		return "Resource temporarily unavailable";
++	case ENOMEM =>
++		return "Cannot allocate memory";
++	case EACCES =>
++		return "Permission denied";
++	case EFAULT =>
++		return "Bad address";
++	case EBUSY =>
++		return "Resource busy";
++	case EEXIST =>
++		return "File exists";
++	case EXDEV =>
++		return "Cross-device link";
++	case ENODEV =>
++		return "Operation not supported by device";
++	case ENOTDIR =>
++		return "Not a directory";
++	case EISDIR =>
++		return "Is a directory";
++	case EINVAL =>
++		return "Invalid argument";
++	case ENFILE =>
++		return "Too many open files in system";
++	case EMFILE =>
++		return "Too many open files";
++	case ENOTTY =>
++		return "Inappropriate ioctl for device";
++	case EFBIG =>
++		return "File too large";
++	case ENOSPC =>
++		return "No space left on device";
++	case ESPIPE =>
++		return "Illegal seek";
++	case EROFS =>
++		return "Read-only file system";
++	case EMLINK =>
++		return "Too many links";
++	case EPIPE =>
++		return "Broken pipe";
++	case EDOM =>
++		return "Numerical argument out of domain";
++	case ERANGE =>
++		return "Result too large";
++	case EDEADLK =>
++		return "Resource deadlock avoided";
++	case ENAMETOOLONG =>
++		return "File name too long";
++	case ENOLCK =>
++		return "No locks available";
++	case ENOSYS =>
++		return "Function not implemented";
++	case ENOTEMPTY =>
++		return "Directory not empty";
++	case EILSEQ =>
++		return "Illegal byte sequence";
++	case EADDRINUSE =>
++		return "Address already in use";
++	case EADDRNOTAVAIL =>
++		return "Can't assign requested address";
++	case EAFNOSUPPORT =>
++		return "Address family not supported by protocol family";
++	case EALREADY =>
++		return "Operation already in progress";
++	case EBADMSG =>
++		return "Bad message";
++	case ECANCELED =>
++		return "Operation canceled";
++	case ECONNABORTED =>
++		return "Software caused connection abort";
++	case ECONNREFUSED =>
++		return "Connection refused";
++	case ECONNRESET =>
++		return "Connection reset by peer";
++	case EDESTADDRREQ =>
++		return "Destination address required";
++	case EHOSTUNREACH =>
++		return "No route to host";
++	case EIDRM =>
++		return "Identifier removed";
++	case EINPROGRESS =>
++		return "Operation now in progress";
++	case EISCONN =>
++		return "Socket is already connected";
++	case ELOOP =>
++		return "Too many levels of symbolic links";
++	case EMSGSIZE =>
++		return "Message too long";
++	case ENETDOWN =>
++		return "Network is down";
++	case ENETRESET =>
++		return "Network dropped connection on reset";
++	case ENETUNREACH =>
++		return "Network is unreachable";
++	case ENOBUFS =>
++		return "No buffer space available";
++	case ENODATA =>
++		return "No message available on STREAM";
++	case ENOLINK =>
++		return "ENOLINK (Reserved)";
++	case ENOMSG =>
++		return "No message of desired type";
++	case ENOPROTOOPT =>
++		return "Protocol not available";
++	case ENOSR =>
++		return "No STREAM resources";
++	case ENOSTR =>
++		return "Not a STREAM";
++	case ENOTCONN =>
++		return "Socket is not connected";
++	case ENOTRECOVERABLE =>
++		return "State not recoverable";
++	case ENOTSOCK =>
++		return "Socket operation on non-socket";
++	case ENOTSUP =>
++		return "Operation not supported";
++	case EOPNOTSUPP =>
++		return "Operation not supported on socket";
++	case EOVERFLOW =>
++		return "Value too large to be stored in data type";
++	case EOWNERDEAD =>
++		return "Previous owner died";
++	case EPROTO =>
++		return "Protocol error";
++	case EPROTONOSUPPORT =>
++		return "Protocol not supported";
++	case EPROTOTYPE =>
++		return "Protocol wrong type for socket";
++	case ETIME =>
++		return "STREAM ioctl timeout";
++	case ETIMEDOUT =>
++		return "Operation timed out";
++	case ETXTBSY =>
++		return "Text file busy";
++	case EWOULDBLOCK =>
++		return "Operation would block";
++	case =>
++		return unknown_errno(err);
++	};
++};
++
++// Gets the programmer-friendly name for an [[errno]] (e.g. EPERM).
++export fn errname(err: errno) str = {
++	switch (err) {
++	case EPERM =>
++		return "EPERM";
++	case ENOENT =>
++		return "ENOENT";
++	case ESRCH =>
++		return "ESRCH";
++	case EINTR =>
++		return "EINTR";
++	case EIO =>
++		return "EIO";
++	case ENXIO =>
++		return "ENXIO";
++	case E2BIG =>
++		return "E2BIG";
++	case ENOEXEC =>
++		return "ENOEXEC";
++	case EBADF =>
++		return "EBADF";
++	case ECHILD =>
++		return "ECHILD";
++	case EAGAIN =>
++		return "EAGAIN";
++	case ENOMEM =>
++		return "ENOMEM";
++	case EACCES =>
++		return "EACCES";
++	case EFAULT =>
++		return "EFAULT";
++	case EBUSY =>
++		return "EBUSY";
++	case EEXIST =>
++		return "EEXIST";
++	case EXDEV =>
++		return "EXDEV";
++	case ENODEV =>
++		return "ENODEV";
++	case ENOTDIR =>
++		return "ENOTDIR";
++	case EISDIR =>
++		return "EISDIR";
++	case EINVAL =>
++		return "EINVAL";
++	case ENFILE =>
++		return "ENFILE";
++	case EMFILE =>
++		return "EMFILE";
++	case ENOTTY =>
++		return "ENOTTY";
++	case EFBIG =>
++		return "EFBIG";
++	case ENOSPC =>
++		return "ENOSPC";
++	case ESPIPE =>
++		return "ESPIPE";
++	case EROFS =>
++		return "EROFS";
++	case EMLINK =>
++		return "EMLINK";
++	case EPIPE =>
++		return "EPIPE";
++	case EDOM =>
++		return "EDOM";
++	case ERANGE =>
++		return "ERANGE";
++	case EDEADLK =>
++		return "EDEADLK";
++	case ENAMETOOLONG =>
++		return "ENAMETOOLONG";
++	case ENOLCK =>
++		return "ENOLCK";
++	case ENOSYS =>
++		return "ENOSYS";
++	case ENOTEMPTY =>
++		return "ENOTEMPTY";
++	case EILSEQ =>
++		return "EILSEQ";
++	case EADDRINUSE =>
++		return "EADDRINUSE";
++	case EADDRNOTAVAIL =>
++		return "EADDRNOTAVAIL";
++	case EAFNOSUPPORT =>
++		return "EAFNOSUPPORT";
++	case EALREADY =>
++		return "EALREADY";
++	case EBADMSG =>
++		return "EBADMSG";
++	case ECANCELED =>
++		return "ECANCELED";
++	case ECONNABORTED =>
++		return "ECONNABORTED";
++	case ECONNREFUSED =>
++		return "ECONNREFUSED";
++	case ECONNRESET =>
++		return "ECONNRESET";
++	case EDESTADDRREQ =>
++		return "EDESTADDRREQ";
++	case EHOSTUNREACH =>
++		return "EHOSTUNREACH";
++	case EIDRM =>
++		return "EIDRM";
++	case EINPROGRESS =>
++		return "EINPROGRESS";
++	case EISCONN =>
++		return "EISCONN";
++	case ELOOP =>
++		return "ELOOP";
++	case EMSGSIZE =>
++		return "EMSGSIZE";
++	case ENETDOWN =>
++		return "ENETDOWN";
++	case ENETRESET =>
++		return "ENETRESET";
++	case ENETUNREACH =>
++		return "ENETUNREACH";
++	case ENOBUFS =>
++		return "ENOBUFS";
++	case ENODATA =>
++		return "ENODATA";
++	case ENOLINK =>
++		return "ENOLINK";
++	case ENOMSG =>
++		return "ENOMSG";
++	case ENOPROTOOPT =>
++		return "ENOPROTOOPT";
++	case ENOSR =>
++		return "ENOSR";
++	case ENOSTR =>
++		return "ENOSTR";
++	case ENOTCONN =>
++		return "ENOTCONN";
++	case ENOTRECOVERABLE =>
++		return "ENOTRECOVERABLE";
++	case ENOTSOCK =>
++		return "ENOTSOCK";
++	case ENOTSUP =>
++		return "ENOTSUP";
++	case EOPNOTSUPP =>
++		return "EOPNOTSUPP";
++	case EOVERFLOW =>
++		return "EOVERFLOW";
++	case EOWNERDEAD =>
++		return "EOWNERDEAD";
++	case EPROTO =>
++		return "EPROTO";
++	case EPROTONOSUPPORT =>
++		return "EPROTONOSUPPORT";
++	case EPROTOTYPE =>
++		return "EPROTOTYPE";
++	case ETIME =>
++		return "ETIME";
++	case ETIMEDOUT =>
++		return "ETIMEDOUT";
++	case ETXTBSY =>
++		return "ETXTBSY";
++	case EWOULDBLOCK =>
++		return "EWOULDBLOCK";
++	case =>
++		return unknown_errno(err);
++	};
++};
++
++export def EPERM: errno = 1;
++export def ENOENT: errno = 2;
++export def ESRCH: errno = 3;
++export def EINTR: errno = 4;
++export def EIO: errno = 5;
++export def ENXIO: errno = 6;
++export def E2BIG: errno = 7;
++export def ENOEXEC: errno = 8;
++export def EBADF: errno = 9;
++export def ECHILD: errno = 10;
++export def EAGAIN: errno = 11;
++export def ENOMEM: errno = 12;
++export def EACCES: errno = 13;
++export def EFAULT: errno = 14;
++export def EBUSY: errno = 16;
++export def EEXIST: errno = 17;
++export def EXDEV: errno = 18;
++export def ENODEV: errno = 19;
++export def ENOTDIR: errno = 20;
++export def EISDIR: errno = 21;
++export def EINVAL: errno = 22;
++export def ENFILE: errno = 23;
++export def EMFILE: errno = 24;
++export def ENOTTY: errno = 25;
++export def EFBIG: errno = 27;
++export def ENOSPC: errno = 28;
++export def ESPIPE: errno = 29;
++export def EROFS: errno = 30;
++export def EMLINK: errno = 31;
++export def EPIPE: errno = 32;
++export def EDOM: errno = 33;
++export def ERANGE: errno = 34;
++export def EDEADLK: errno = 36;
++export def ENAMETOOLONG: errno = 38;
++export def ENOLCK: errno = 39;
++export def ENOSYS: errno = 40;
++export def ENOTEMPTY: errno = 41;
++export def EILSEQ: errno = 42;
++export def EADDRINUSE: errno = 100;
++export def EADDRNOTAVAIL: errno = 101;
++export def EAFNOSUPPORT: errno = 102;
++export def EALREADY: errno = 103;
++export def EBADMSG: errno = 104;
++export def ECANCELED: errno = 105;
++export def ECONNABORTED: errno = 106;
++export def ECONNREFUSED: errno = 107;
++export def ECONNRESET: errno = 108;
++export def EDESTADDRREQ: errno = 109;
++export def EHOSTUNREACH: errno = 110;
++export def EIDRM: errno = 111;
++export def EINPROGRESS: errno = 112;
++export def EISCONN: errno = 113;
++export def ELOOP: errno = 114;
++export def EMSGSIZE: errno = 115;
++export def ENETDOWN: errno = 116;
++export def ENETRESET: errno = 117;
++export def ENETUNREACH: errno = 118;
++export def ENOBUFS: errno = 119;
++export def ENODATA: errno = 120;
++export def ENOLINK: errno = 121;
++export def ENOMSG: errno = 122;
++export def ENOPROTOOPT: errno = 123;
++export def ENOSR: errno = 124;
++export def ENOSTR: errno = 125;
++export def ENOTCONN: errno = 126;
++export def ENOTRECOVERABLE: errno = 127;
++export def ENOTSOCK: errno = 128;
++export def ENOTSUP: errno = 129;
++export def EOPNOTSUPP: errno = 130;
++export def EOVERFLOW: errno = 132;
++export def EOWNERDEAD: errno = 133;
++export def EPROTO: errno = 134;
++export def EPROTONOSUPPORT: errno = 135;
++export def EPROTOTYPE: errno = 136;
++export def ETIME: errno = 137;
++export def ETIMEDOUT: errno = 138;
++export def ETXTBSY: errno = 139;
++export def EWOULDBLOCK: errno = 140;
+diff -ruN a/sys/+windows/kernel32.ha b/sys/+windows/kernel32.ha
+--- a/sys/+windows/kernel32.ha
++++ b/sys/+windows/kernel32.ha
+@@ -0,0 +1,224 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++export type HANDLE = nullable *opaque;
++
++export type overlapped = struct {
++	internal: uintptr,
++	internal_high: uintptr,
++	offset_low: u32,
++	offset_high: u32,
++	event: HANDLE,
++};
++
++@symbol("_get_osfhandle") fn c_get_osfhandle(fd: int) i64;
++@symbol("GetLastError") fn GetLastError() u32;
++@symbol("LockFileEx") fn LockFileEx(h: HANDLE, flags: u32, reserved: u32,
++	low: u32, high: u32, ov: *overlapped) int;
++@symbol("UnlockFileEx") fn UnlockFileEx(h: HANDLE, reserved: u32,
++	low: u32, high: u32, ov: *overlapped) int;
++
++def ERROR_FILE_NOT_FOUND: u32 = 2;
++def ERROR_PATH_NOT_FOUND: u32 = 3;
++def ERROR_ACCESS_DENIED: u32 = 5;
++def ERROR_INVALID_HANDLE: u32 = 6;
++def ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
++def ERROR_LOCK_VIOLATION: u32 = 33;
++def ERROR_NOT_LOCKED: u32 = 158;
++def ERROR_ALREADY_EXISTS: u32 = 183;
++def ERROR_BROKEN_PIPE: u32 = 109;
++
++// The errno for the calling thread's last Windows error.
++export fn last_errno() errno = {
++	switch (GetLastError()) {
++	case ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND =>
++		return ENOENT;
++	case ERROR_ACCESS_DENIED =>
++		return EACCES;
++	case ERROR_INVALID_HANDLE =>
++		return EBADF;
++	case ERROR_NOT_ENOUGH_MEMORY =>
++		return ENOMEM;
++	case ERROR_LOCK_VIOLATION =>
++		return EWOULDBLOCK;
++	case ERROR_ALREADY_EXISTS =>
++		return EEXIST;
++	case ERROR_BROKEN_PIPE =>
++		return EPIPE;
++	case =>
++		return EINVAL;
++	};
++};
++
++// The Windows handle of a C runtime descriptor.
++export fn osfhandle(fd: int) (HANDLE | errno) = {
++	const h = c_get_osfhandle(fd);
++	if (h == -1) return EBADF;
++	return h: uintptr: HANDLE;
++};
++
++// Takes or releases a lock on the whole file fd names, as BSD flock does.
++export fn flock(fd: int, op: int) (void | errno) = {
++	const h = osfhandle(fd)?;
++	let ov = overlapped { ... };
++	if (op & LOCK_UN != 0) {
++		if (UnlockFileEx(h, 0, ~0u32, ~0u32, &ov) == 0
++				&& GetLastError() != ERROR_NOT_LOCKED) {
++			return last_errno();
++		};
++		return;
++	};
++	let flags = if (op & LOCK_EX != 0) 2u32 else 0u32;
++	if (op & LOCK_NB != 0) flags |= 1;
++	if (LockFileEx(h, flags, 0, ~0u32, ~0u32, &ov) == 0) {
++		return last_errno();
++	};
++};
++
++@symbol("CreateFileW") fn CreateFileW(path: *const u16, access: u32, share: u32,
++	sa: nullable *opaque, disp: u32, flags: u32, template: HANDLE) HANDLE;
++@symbol("SetFileTime") fn SetFileTime(h: HANDLE, create: nullable *u64,
++	access: nullable *u64, write: nullable *u64) int;
++export @symbol("CloseHandle") fn CloseHandle(h: HANDLE) int;
++
++fn settimes_handle(h: HANDLE, atime: (u64 | void), mtime: (u64 | void)) (void | errno) = {
++	let a = match (atime) { case let t: u64 => yield t; case void => yield 0u64; };
++	let m = match (mtime) { case let t: u64 => yield t; case void => yield 0u64; };
++	if (SetFileTime(h, null, if (atime is void) null else &a,
++			if (mtime is void) null else &m) == 0) {
++		return last_errno();
++	};
++};
++
++// Sets the access and modification times, as Windows file times, of the file
++// or directory path names; void leaves a time as it is.
++export fn settimes(path: path, atime: (u64 | void), mtime: (u64 | void)) (void | errno) = {
++	const h = CreateFileW(wpath(path)?, 0x100, 7, null, 3, 0x02000000, null);
++	if (h: uintptr == ~0z: uintptr) return last_errno();
++	defer CloseHandle(h);
++	return settimes_handle(h, atime, mtime);
++};
++
++// [[settimes]] for an open descriptor.
++export fn fsettimes(fd: int, atime: (u64 | void), mtime: (u64 | void)) (void | errno) =
++	settimes_handle(osfhandle(fd)?, atime, mtime);
++
++@symbol("GetActiveProcessorCount") fn GetActiveProcessorCount(group: u16) u32;
++@symbol("GetComputerNameW") fn GetComputerNameW(buf: *u16, n: *u32) int;
++
++// The number of processors in every group.
++export fn cpucount() size = GetActiveProcessorCount(0xFFFF);
++
++let hostbuf: [64 * 3]u8 = [0...];
++
++// The NetBIOS name of the computer.
++export fn hostname() str = {
++	let w: [64]u16 = [0...];
++	let n = len(w): u32;
++	if (GetComputerNameW(&w[0], &n) == 0) return "";
++	const b = from_wide(&w[0], hostbuf);
++	return *(&b: *str);
++};
++
++export type startupinfo = struct {
++	cb: u32,
++	reserved: nullable *u16,
++	desktop: nullable *u16,
++	title: nullable *u16,
++	x: u32,
++	y: u32,
++	xsize: u32,
++	ysize: u32,
++	xcountchars: u32,
++	ycountchars: u32,
++	fillattribute: u32,
++	flags: u32,
++	showwindow: u16,
++	reserved2_len: u16,
++	reserved2: nullable *u8,
++	stdin: HANDLE,
++	stdout: HANDLE,
++	stderr: HANDLE,
++};
++
++export type process_information = struct {
++	process: HANDLE,
++	thread: HANDLE,
++	pid: u32,
++	tid: u32,
++};
++
++export def STARTF_USESTDHANDLES: u32 = 0x100;
++export def CREATE_UNICODE_ENVIRONMENT: u32 = 0x400;
++export def DUPLICATE_SAME_ACCESS: u32 = 2;
++export def INFINITE: u32 = 0xFFFFFFFF;
++export def WAIT_OBJECT_0: u32 = 0;
++export def WAIT_TIMEOUT: u32 = 0x102;
++export def WAIT_FAILED: u32 = 0xFFFFFFFF;
++export def MAXIMUM_WAIT_OBJECTS: size = 64;
++export def STD_INPUT_HANDLE: u32 = -10i32: u32;
++export def STD_OUTPUT_HANDLE: u32 = -11i32: u32;
++export def STD_ERROR_HANDLE: u32 = -12i32: u32;
++
++export @symbol("CreateProcessW") fn CreateProcessW(
++	app: nullable *const u16,
++	cmdline: nullable *u16,
++	pattr: nullable *opaque,
++	tattr: nullable *opaque,
++	inherit: int,
++	flags: u32,
++	env: nullable *opaque,
++	dir: nullable *const u16,
++	si: *startupinfo,
++	pi: *process_information,
++) int;
++export @symbol("WaitForSingleObject") fn WaitForSingleObject(h: HANDLE, ms: u32) u32;
++export @symbol("WaitForMultipleObjects") fn WaitForMultipleObjects(
++	n: u32,
++	hs: *const HANDLE,
++	all: int,
++	ms: u32,
++) u32;
++export @symbol("GetExitCodeProcess") fn GetExitCodeProcess(h: HANDLE, code: *u32) int;
++export @symbol("TerminateProcess") fn TerminateProcess(h: HANDLE, code: u32) int;
++export @symbol("GetCurrentProcess") fn GetCurrentProcess() HANDLE;
++export @symbol("GetProcessId") fn GetProcessId(h: HANDLE) u32;
++export @symbol("GetProcessTimes") fn GetProcessTimes(
++	h: HANDLE,
++	create: *u64,
++	exit: *u64,
++	kernel: *u64,
++	user: *u64,
++) int;
++export @symbol("GetStdHandle") fn GetStdHandle(n: u32) HANDLE;
++export @symbol("DuplicateHandle") fn DuplicateHandle(
++	src_proc: HANDLE,
++	src: HANDLE,
++	dst_proc: HANDLE,
++	dst: *HANDLE,
++	access: u32,
++	inherit: int,
++	opts: u32,
++) int;
++@symbol("CreatePipe") fn CreatePipe(
++	rd: *HANDLE,
++	wr: *HANDLE,
++	attr: nullable *opaque,
++	n: u32,
++) int;
++@symbol("_open_osfhandle") fn c_open_osfhandle(h: i64, flags: int) int;
++
++// A pipe as two C runtime descriptors, read end first, neither inherited by
++// child processes.
++export fn pipe() ((int, int) | errno) = {
++	let rd: HANDLE = null, wr: HANDLE = null;
++	if (CreatePipe(&rd, &wr, null, 0) == 0) return last_errno();
++	const r = c_open_osfhandle(rd: uintptr: i64, O_BINARY | O_NOINHERIT);
++	const w = c_open_osfhandle(wr: uintptr: i64, O_BINARY | O_NOINHERIT);
++	if (r == -1 || w == -1) {
++		CloseHandle(rd);
++		CloseHandle(wr);
++		return EMFILE;
++	};
++	return (r, w);
++};
+diff -ruN a/sys/+windows/libc.ha b/sys/+windows/libc.ha
+--- a/sys/+windows/libc.ha
++++ b/sys/+windows/libc.ha
+@@ -0,0 +1,255 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// The C runtime's descriptor and path functions, the paths in UTF-16 through
++// its wide-character variants.
++
++let pathbuf: [PATH_MAX]u16 = [0...];
++let pathbuf1: [PATH_MAX]u16 = [0...];
++
++export type path = (str | []u8 | *const u8);
++
++fn pathbytes(path: path) []u8 = {
++	match (path) {
++	case let c: *const u8 =>
++		let n = 0z;
++		const p = c: *[*]u8;
++		for (p[n] != 0) n += 1;
++		return p[..n];
++	case let s: str =>
++		let ptr = &s: *struct {
++			buf: *[*]u8,
++			length: size,
++			capacity: size,
++		};
++		return ptr.buf[..ptr.length];
++	case let b: []u8 =>
++		return b;
++	};
++};
++
++// Encodes a UTF-8 path as NUL-terminated UTF-16 in buf.
++fn copy_wpath(path: path, buf: []u16) (*const u16 | errno) = {
++	const in = pathbytes(path);
++	let n = 0z, i = 0z;
++	for (i < len(in)) {
++		const b = in[i];
++		let (cp, l) = if (b < 0x80) (b: u32, 1z)
++			else if (b & 0xE0 == 0xC0) ((b & 0x1F): u32, 2z)
++			else if (b & 0xF0 == 0xE0) ((b & 0x0F): u32, 3z)
++			else ((b & 0x07): u32, 4z);
++		if (i + l > len(in)) return EILSEQ;
++		for (let j = 1z; j < l; j += 1) {
++			cp = cp << 6 | (in[i + j] & 0x3F): u32;
++		};
++		i += l;
++		if (n + 3 > len(buf)) return ENAMETOOLONG;
++		if (cp >= 0x10000) {
++			cp -= 0x10000;
++			buf[n] = (0xD800 | cp >> 10): u16;
++			buf[n + 1] = (0xDC00 | cp & 0x3FF): u16;
++			n += 2;
++		} else {
++			buf[n] = cp: u16;
++			n += 1;
++		};
++	};
++	buf[n] = 0;
++	return buf: *[*]u16: *const u16;
++};
++
++fn wpath(path: path) (*const u16 | errno) = copy_wpath(path, pathbuf);
++
++// Encodes UTF-8, NULs included, as NUL-terminated UTF-16 in buf, which holds
++// three units more than s has bytes.
++export fn wide(s: path, buf: []u16) (*const u16 | errno) = copy_wpath(s, buf);
++
++// Decodes NUL-terminated UTF-16 into buf as UTF-8 with each backslash written
++// as a slash, and returns the bytes written.
++export fn from_wide(w: *const u16, buf: []u8) []u8 = {
++	const w = w: *[*]u16;
++	let n = 0z;
++	for (let i = 0z; w[i] != 0; i += 1) {
++		let cp = w[i]: u32;
++		if (cp >= 0xD800 && cp < 0xDC00 && w[i + 1] >= 0xDC00
++				&& w[i + 1] < 0xE000) {
++			cp = 0x10000 + ((cp - 0xD800) << 10) + (w[i + 1] - 0xDC00);
++			i += 1;
++		};
++		if (cp == '\\') cp = '/';
++		if (n + 4 > len(buf)) break;
++		if (cp < 0x80) {
++			buf[n] = cp: u8;
++			n += 1;
++		} else if (cp < 0x800) {
++			buf[n] = (0xC0 | cp >> 6): u8;
++			buf[n + 1] = (0x80 | cp & 0x3F): u8;
++			n += 2;
++		} else if (cp < 0x10000) {
++			buf[n] = (0xE0 | cp >> 12): u8;
++			buf[n + 1] = (0x80 | (cp >> 6) & 0x3F): u8;
++			buf[n + 2] = (0x80 | cp & 0x3F): u8;
++			n += 3;
++		} else {
++			buf[n] = (0xF0 | cp >> 18): u8;
++			buf[n + 1] = (0x80 | (cp >> 12) & 0x3F): u8;
++			buf[n + 2] = (0x80 | (cp >> 6) & 0x3F): u8;
++			buf[n + 3] = (0x80 | cp & 0x3F): u8;
++			n += 4;
++		};
++	};
++	return buf[..n];
++};
++
++@symbol("_errno") fn c_errno() *int;
++
++fn geterr() errno = *c_errno(): errno;
++
++fn check(rc: int) (void | errno) = if (rc == -1) geterr();
++
++export @symbol("exit") fn exit(status: int) never;
++
++@symbol("_read") fn c_read(fd: int, buf: *opaque, n: uint) int;
++@symbol("_write") fn c_write(fd: int, buf: *const opaque, n: uint) int;
++@symbol("_close") fn c_close(fd: int) int;
++@symbol("_lseeki64") fn c_lseek(fd: int, off: i64, whence: int) i64;
++@symbol("_wopen") fn c_wopen(path: *const u16, flags: int, ...) int;
++@symbol("_fstat64") fn c_fstat(fd: int, st: *stat) int;
++@symbol("_wstat64") fn c_wstat(path: *const u16, st: *stat) int;
++@symbol("_wmkdir") fn c_wmkdir(path: *const u16) int;
++@symbol("_wrmdir") fn c_wrmdir(path: *const u16) int;
++@symbol("_wunlink") fn c_wunlink(path: *const u16) int;
++@symbol("_wrename") fn c_wrename(old: *const u16, new: *const u16) int;
++@symbol("_wchdir") fn c_wchdir(path: *const u16) int;
++@symbol("_wgetcwd") fn c_wgetcwd(buf: *u16, n: int) nullable *u16;
++@symbol("_waccess") fn c_waccess(path: *const u16, mode: int) int;
++@symbol("_wchmod") fn c_wchmod(path: *const u16, mode: int) int;
++@symbol("_dup") fn c_dup(fd: int) int;
++@symbol("_dup2") fn c_dup2(old: int, new: int) int;
++@symbol("_commit") fn c_commit(fd: int) int;
++@symbol("_chsize_s") fn c_chsize(fd: int, sz: i64) int;
++@symbol("_isatty") fn c_isatty(fd: int) int;
++@symbol("_getpid") fn c_getpid() int;
++@symbol("_wfindfirst64") fn c_wfindfirst(path: *const u16, fd: *finddata) i64;
++@symbol("_wfindnext64") fn c_wfindnext(h: i64, fd: *finddata) int;
++@symbol("_findclose") fn c_findclose(h: i64) int;
++@symbol("clock_gettime") fn c_clock_gettime(clock: int, ts: *timespec) int;
++@symbol("nanosleep") fn c_nanosleep(req: *const timespec, rem: nullable *timespec) int;
++@symbol("raise") fn c_raise(sig: int) int;
++
++export fn read(fd: int, buf: *opaque, n: size) (size | errno) = {
++	const rc = c_read(fd, buf, if (n > 0x7FFFFFFF) 0x7FFFFFFF else n: uint);
++	if (rc == -1) return geterr();
++	return rc: size;
++};
++
++export fn write(fd: int, buf: *const opaque, n: size) (size | errno) = {
++	const rc = c_write(fd, buf, if (n > 0x7FFFFFFF) 0x7FFFFFFF else n: uint);
++	if (rc == -1) return geterr();
++	return rc: size;
++};
++
++export fn close(fd: int) (void | errno) = check(c_close(fd));
++
++export fn lseek(fd: int, off: i64, whence: int) (i64 | errno) = {
++	const rc = c_lseek(fd, off, whence);
++	if (rc == -1) return geterr();
++	return rc;
++};
++
++export fn open(path: path, flags: int, mode: int) (int | errno) = {
++	const rc = c_wopen(wpath(path)?, flags | O_BINARY, mode);
++	if (rc == -1) return geterr();
++	return rc;
++};
++
++export fn fstat(fd: int, st: *stat) (void | errno) = check(c_fstat(fd, st));
++export fn stat_path(path: path, st: *stat) (void | errno) =
++	check(c_wstat(wpath(path)?, st));
++export fn mkdir(path: path) (void | errno) = check(c_wmkdir(wpath(path)?));
++export fn rmdir(path: path) (void | errno) = check(c_wrmdir(wpath(path)?));
++export fn unlink(path: path) (void | errno) = check(c_wunlink(wpath(path)?));
++export fn chdir(path: path) (void | errno) = check(c_wchdir(wpath(path)?));
++export fn access(path: path, mode: int) (void | errno) =
++	check(c_waccess(wpath(path)?, mode));
++export fn chmod(path: path, mode: int) (void | errno) =
++	check(c_wchmod(wpath(path)?, mode));
++
++// Renames old to new, replacing a file new names, as POSIX rename does.
++export fn rename(old: path, new: path) (void | errno) = {
++	const o = copy_wpath(old, pathbuf1)?;
++	const n = wpath(new)?;
++	if (c_wrename(o, n) == 0) return;
++	const err = geterr();
++	let st = stat { ... };
++	if ((err != EEXIST && err != EACCES) || c_wstat(n, &st) == -1
++			|| st.st_mode & S_IFMT == S_IFDIR) {
++		return err;
++	};
++	check(c_wunlink(n))?;
++	check(c_wrename(o, n))?;
++};
++
++let cwdbuf: [PATH_MAX * 3]u8 = [0...];
++
++// The current directory, with slashes for separators.
++export fn getcwd() (str | errno) = {
++	let w: [PATH_MAX]u16 = [0...];
++	match (c_wgetcwd(&w[0], len(w): int)) {
++	case null =>
++		return geterr();
++	case let p: *u16 =>
++		const b = from_wide(p, cwdbuf);
++		return *(&b: *str);
++	};
++};
++
++export fn dup(fd: int) (int | errno) = {
++	const rc = c_dup(fd);
++	if (rc == -1) return geterr();
++	return rc;
++};
++
++export fn dup2(old: int, new: int) (int | errno) = {
++	check(c_dup2(old, new))?;
++	return new;
++};
++
++export fn fsync(fd: int) (void | errno) = check(c_commit(fd));
++
++export fn ftruncate(fd: int, ln: i64) (void | errno) = {
++	const rc = c_chsize(fd, ln);
++	if (rc != 0) return rc: errno;
++};
++
++export fn isatty(fd: int) bool = c_isatty(fd) != 0;
++export fn getpid() int = c_getpid();
++
++export fn findfirst(path: path, fd: *finddata) (i64 | errno) = {
++	const h = c_wfindfirst(wpath(path)?, fd);
++	if (h == -1) return geterr();
++	return h;
++};
++
++export fn findnext(h: i64, fd: *finddata) (bool | errno) = {
++	if (c_wfindnext(h, fd) == 0) return true;
++	const err = geterr();
++	if (err == ENOENT) return false;
++	return err;
++};
++
++export fn findclose(h: i64) void = {
++	c_findclose(h);
++};
++
++export fn clock_gettime(clock: int, ts: *timespec) (void | errno) =
++	check(c_clock_gettime(clock, ts));
++
++export fn nanosleep(req: *const timespec, rem: nullable *timespec) (void | errno) =
++	check(c_nanosleep(req, rem));
++
++// Sends sig to the calling process; the C runtime signals no other.
++export fn kill(pid: int, sig: int) (void | errno) = {
++	if (pid != getpid()) return ENOSYS;
++	check(c_raise(sig))?;
++};
+diff -ruN a/sys/+windows/types.ha b/sys/+windows/types.ha
+--- a/sys/+windows/types.ha
++++ b/sys/+windows/types.ha
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++export type off_t = i64;
++export type time_t = i64;
++export type pid_t = int;
++
++export def STDIN_FILENO: int = 0;
++export def STDOUT_FILENO: int = 1;
++export def STDERR_FILENO: int = 2;
++
++// The longest path the C runtime's functions take, its terminating NUL
++// included.
++export def PATH_MAX: size = 260;
++
++export def O_RDONLY: int = 0x0000;
++export def O_WRONLY: int = 0x0001;
++export def O_RDWR: int = 0x0002;
++export def O_APPEND: int = 0x0008;
++export def O_CREAT: int = 0x0100;
++export def O_TRUNC: int = 0x0200;
++export def O_EXCL: int = 0x0400;
++export def O_NOINHERIT: int = 0x0080;
++export def O_BINARY: int = 0x8000;
++
++export def SEEK_SET: int = 0;
++export def SEEK_CUR: int = 1;
++export def SEEK_END: int = 2;
++
++export def S_IFMT: u16 = 0xF000;
++export def S_IFDIR: u16 = 0x4000;
++export def S_IFCHR: u16 = 0x2000;
++export def S_IFIFO: u16 = 0x1000;
++export def S_IFREG: u16 = 0x8000;
++export def S_IREAD: int = 0x0100;
++export def S_IWRITE: int = 0x0080;
++
++export def F_OK: int = 0;
++export def W_OK: int = 2;
++export def R_OK: int = 4;
++
++export def SIGINT: int = 2;
++export def SIGILL: int = 4;
++export def SIGFPE: int = 8;
++export def SIGSEGV: int = 11;
++export def SIGTERM: int = 15;
++export def SIGABRT: int = 22;
++
++export def P_WAIT: int = 0;
++export def P_NOWAIT: int = 1;
++
++export def CLOCK_REALTIME: int = 0;
++export def CLOCK_MONOTONIC: int = 1;
++export def CLOCK_PROCESS_CPUTIME_ID: int = 2;
++export def CLOCK_THREAD_CPUTIME_ID: int = 3;
++
++export def A_RDONLY: u32 = 0x01;
++export def A_SUBDIR: u32 = 0x10;
++
++export type timespec = struct {
++	tv_sec: time_t,
++	tv_nsec: i32,
++};
++
++// The C runtime's struct _stat64.
++export type stat = struct {
++	st_dev: u32,
++	st_ino: u16,
++	st_mode: u16,
++	st_nlink: i16,
++	st_uid: i16,
++	st_gid: i16,
++	st_rdev: u32,
++	st_size: i64,
++	st_atime: time_t,
++	st_mtime: time_t,
++	st_ctime: time_t,
++};
++
++// The C runtime's struct _wfinddata64_t.
++export type finddata = struct {
++	attrib: u32,
++	time_create: time_t,
++	time_access: time_t,
++	time_write: time_t,
++	file_size: i64,
++	name: [260]u16,
++};
++
++export def LOCK_SH: int = 1;
++export def LOCK_EX: int = 2;
++export def LOCK_NB: int = 4;
++export def LOCK_UN: int = 8;
+diff -ruN a/test/+test.ha b/test/+test.ha
+--- a/test/+test.ha
++++ b/test/+test.ha
+@@ -18,7 +18,6 @@
+ use sort;
+ use strings;
+ use time;
+-use unix::signal;
+ use unix::tty;
+ 
+ type test = struct {
+@@ -263,15 +262,14 @@
+ fn reset(ctx: *context) void = {
+ 	arch::fesetround(ctx.default_round);
+ 	arch::feclearexcept(~0u);
+-	signal::resetall();
++	reset_signals();
+ 	want_abort = false;
+ };
+ 
+ fn do_test(ctx: *context, test: *test) (void | fs::error | io::error) = {
+ 	defer reset(ctx);
+ 
+-	signal::handle(signal::sig::SEGV, &handle_segv,
+-		signal::flag::NODEFER | signal::flag::ONSTACK);
++	catch_signals();
+ 	memio::reset(&ctx.stdout);
+ 	memio::reset(&ctx.stderr);
+ 
+@@ -454,14 +452,6 @@
+ 	};
+ };
+ 
+-fn handle_segv(
+-	sig: signal::sig,
+-	info: *signal::siginfo,
+-	uctx: *opaque,
+-) void = {
+-	arch::longjmp(&jmp_buf, status::SEGV);
+-};
+-
+ fn easter_egg(fails: []failure, tests: []test) void = {
+ 	// norwegian deadbeef
+ 	let blob: ([0]u32, [96]u8) = ([], [
+diff -ruN a/test/signal+test+windows.ha b/test/signal+test+windows.ha
+--- a/test/signal+test+windows.ha
++++ b/test/signal+test+windows.ha
+@@ -0,0 +1,7 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// TODO(#3020): catch an access violation through a vectored exception handler.
++fn reset_signals() void = void;
++
++fn catch_signals() void = void;
+diff -ruN a/test/signal+test-windows.ha b/test/signal+test-windows.ha
+--- a/test/signal+test-windows.ha
++++ b/test/signal+test-windows.ha
+@@ -0,0 +1,20 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use arch;
++use unix::signal;
++
++fn reset_signals() void = signal::resetall();
++
++fn catch_signals() void = {
++	signal::handle(signal::sig::SEGV, &handle_segv,
++		signal::flag::NODEFER | signal::flag::ONSTACK);
++};
++
++fn handle_segv(
++	sig: signal::sig,
++	info: *signal::siginfo,
++	uctx: *opaque,
++) void = {
++	arch::longjmp(&jmp_buf, status::SEGV);
++};
+diff -ruN a/test/table+test+windows.ha b/test/table+test+windows.ha
+--- a/test/table+test+windows.ha
++++ b/test/table+test+windows.ha
+@@ -0,0 +1,6 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// The linker bounds the section of the table by __start_ and __stop_ names.
++@symbol("__start_hare_test") const test_start: [*]test;
++@symbol("__stop_hare_test") const test_end: [*]test;
+diff -ruN a/test/table+test+windows.s b/test/table+test+windows.s
+--- a/test/table+test+windows.s
++++ b/test/table+test+windows.s
+@@ -0,0 +1,3 @@
++# The table exists when empty, so the linker bounds it.
++.section hare_test,"aw"
++.text
+diff -ruN a/test/table+test-darwin-windows.ha b/test/table+test-darwin-windows.ha
+--- a/test/table+test-darwin-windows.ha
++++ b/test/table+test-darwin-windows.ha
+@@ -0,0 +1,5 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++@symbol("__hare_test_array_start") const test_start: [*]test;
++@symbol("__hare_test_array_end") const test_end: [*]test;
+diff -ruN a/test/table+test-darwin.ha b/test/table+test-darwin.ha
+--- a/test/table+test-darwin.ha
++++ /dev/null
+@@ -1,5 +0,0 @@
+-// SPDX-License-Identifier: MPL-2.0
+-// (c) Hare authors <https://harelang.org>
+-
+-@symbol("__hare_test_array_start") const test_start: [*]test;
+-@symbol("__hare_test_array_end") const test_end: [*]test;
+diff -ruN a/time/+windows/functions.ha b/time/+windows/functions.ha
+--- a/time/+windows/functions.ha
++++ b/time/+windows/functions.ha
+@@ -0,0 +1,105 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use sys;
++
++// Converts a [[duration]] to an [[sys::timespec]]. This function is
++// non-portable.
++export fn duration_to_timespec(n: duration) sys::timespec = sys::timespec {
++	tv_sec = n / SECOND,
++	tv_nsec = (n % SECOND): i32,
++};
++
++// Converts a [[sys::timespec]] to a [[duration]]. This function is non-portable.
++export fn timespec_to_duration(spec: sys::timespec) duration = {
++	return (spec.tv_sec: i64 * SECOND) + spec.tv_nsec: i64;
++};
++
++// Converts an [[instant]] to an [[sys::timespec]]. This function is
++// non-portable.
++export fn instant_to_timespec(t: instant) sys::timespec = sys::timespec {
++	tv_sec = t.sec,
++	tv_nsec = t.nsec: i32,
++};
++
++// Converts a [[sys::timespec]] to an [[instant]]. This function is
++// non-portable.
++export fn timespec_to_instant(ts: sys::timespec) instant = instant {
++	sec = ts.tv_sec,
++	nsec = ts.tv_nsec,
++};
++
++// Yields the process to the kernel and returns after the requested duration.
++export fn sleep(d: duration) void = {
++	let req = duration_to_timespec(d);
++
++	for (true) {
++		let res = sys::timespec { ... };
++		match (sys::nanosleep(&req, &res)) {
++		case void =>
++			return;
++		case let err: sys::errno =>
++			switch (err) {
++			case sys::EINTR =>
++				req = res;
++			case =>
++				abort("Unexpected error from nanosleep");
++			};
++		};
++	};
++};
++
++// Yields the process to the kernel and returns when [[clock]] c reaches
++// [[instant]] i. This sleeps for the difference, and may sleep longer than
++// intended.
++export fn sleep_until(i: instant, c: clock = clock::MONOTONIC) void =
++	sleep(diff(now(c), i));
++
++// An enumeration of clocks available on this system. Different clocks represent
++// times from different epochs, and have different characteristics with regards
++// to leap seconds, NTP adjustments, and so on. All systems provide the REALTIME
++// and MONOTONIC clocks at least; use of other clocks is not guaranteed to be
++// portable.
++export type clock = enum {
++	// The current wall-clock time. This may jump forwards or backwards in
++	// time to account for leap seconds, NTP adjustments, etc.
++	REALTIME = sys::CLOCK_REALTIME,
++
++	// The current monotonic time. This clock measures from some undefined
++	// epoch and is not affected by leap seconds, NTP adjustments, and
++	// changes to the system time: it always increases by one second per
++	// second. On Windows it is the performance counter, which counts while
++	// the system is suspended: it is the [[clock::BOOT]] clock.
++	MONOTONIC = sys::CLOCK_MONOTONIC,
++
++	// The uptime clock. It is the time that has elapsed since the system
++	// booted. Begins at zero.
++	BOOT = sys::CLOCK_MONOTONIC,
++
++	// The runtime clock. Windows has no clock that stops while the system
++	// is suspended; this is the [[clock::BOOT]] clock.
++	UPTIME = sys::CLOCK_MONOTONIC,
++
++	// The process CPU clock. It begins at zero and is advanced while the
++	// calling process is running in user or kernel mode.
++	PROCESS_CPU = sys::CLOCK_PROCESS_CPUTIME_ID,
++
++	// The thread CPU clock. It begins at zero and is advanced while the
++	// calling thread is running in user or kernel mode.
++	THREAD_CPU = sys::CLOCK_THREAD_CPUTIME_ID,
++};
++
++// Returns the current time for a given clock.
++export fn now(clock: clock) instant = {
++	let ts = sys::timespec { ... };
++	match (sys::clock_gettime(clock, &ts)) {
++	case void =>
++		return timespec_to_instant(ts);
++	case let err: sys::errno =>
++		abort("Unexpected error from clock_gettime");
++	};
++};
++
++// Sets system clock to given time; the C runtime sets no clock.
++export fn set(clock: clock, t: instant) (void | errors::noaccess) = errors::noaccess;
+diff -ruN a/time/chrono/+windows.ha b/time/chrono/+windows.ha
+--- a/time/chrono/+windows.ha
++++ b/time/chrono/+windows.ha
+@@ -0,0 +1,7 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// The filepath of the "leap-seconds.list" file which contains UTC/TAI leap
++// second data, read when TZDIR is unset. Windows ships no IANA time zone
++// database; this names where one is installed.
++export def UTC_LEAPSECS_PATH: str = "C:/ProgramData/zoneinfo/leap-seconds.list";
+diff -ruN a/time/chrono/utc.ha b/time/chrono/utc.ha
+--- a/time/chrono/utc.ha
++++ b/time/chrono/utc.ha
+@@ -5,7 +5,6 @@
+ use encoding::utf8;
+ use fs;
+ use io;
+-use os;
+ use strconv;
+ use strings;
+ 
+@@ -46,18 +45,3 @@
+ @fini fn free_utc() void = {
+ 	free(utc_leapsecs);
+ };
+-
+-fn utc_init_leapsecs() (void | utciniterror | nomem) = {
+-	const file = os::open(UTC_LEAPSECS_PATH)?;
+-	defer io::close(file)!;
+-
+-	match (utc_parse_leapsecs(file)) {
+-	case void => void;
+-	// passing on errors manually since the result is not assignable to
+-	// function result type.
+-	case utf8::invalid =>
+-		return utf8::invalid;
+-	case let e: io::error =>
+-		return e;
+-	};
+-};
+diff -ruN a/time/chrono/utc_init+windows.ha b/time/chrono/utc_init+windows.ha
+--- a/time/chrono/utc_init+windows.ha
++++ b/time/chrono/utc_init+windows.ha
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use encoding::utf8;
++use errors;
++use fs;
++use io;
++use os;
++use path;
++
++// Reads leap-seconds.list from the zoneinfo directory that TZDIR names, as
++// tzcode does, or else from [[UTC_LEAPSECS_PATH]].
++fn utc_init_leapsecs() (void | utciniterror | nomem) = {
++	const file = match (os::getenv("TZDIR")) {
++	case let dir: str =>
++		let buf = match (path::init(dir, "leap-seconds.list")) {
++		case let buf: path::buffer =>
++			yield buf;
++		case path::error =>
++			return (errors::invalid: fs::error): utciniterror;
++		};
++		yield os::open(path::string(&buf))?;
++	case void =>
++		yield os::open(UTC_LEAPSECS_PATH)?;
++	};
++	defer io::close(file)!;
++
++	match (utc_parse_leapsecs(file)) {
++	case void => void;
++	// passing on errors manually since the result is not assignable to
++	// function result type.
++	case utf8::invalid =>
++		return utf8::invalid;
++	case let e: io::error =>
++		return e;
++	};
++};
+diff -ruN a/time/chrono/utc_init.ha b/time/chrono/utc_init.ha
+--- a/time/chrono/utc_init.ha
++++ b/time/chrono/utc_init.ha
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use encoding::utf8;
++use io;
++use os;
++
++fn utc_init_leapsecs() (void | utciniterror | nomem) = {
++	const file = os::open(UTC_LEAPSECS_PATH)?;
++	defer io::close(file)!;
++
++	match (utc_parse_leapsecs(file)) {
++	case void => void;
++	// passing on errors manually since the result is not assignable to
++	// function result type.
++	case utf8::invalid =>
++		return utf8::invalid;
++	case let e: io::error =>
++		return e;
++	};
++};
+diff -ruN a/time/date/+windows.ha b/time/date/+windows.ha
+--- a/time/date/+windows.ha
++++ b/time/date/+windows.ha
+@@ -0,0 +1,11 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// The filepath of the system's "localtime" file, a TZif file. Windows keeps
++// its time zone in the registry and ships no IANA time zone database; this
++// and [[TZDB_PATH]] name where one is installed.
++export def LOCALTIME_PATH: str = "C:/ProgramData/zoneinfo/localtime";
++
++// The filepath of the system's TZDB (Timezone Database) directory, a filetree
++// of TZif (Time Zone Information Format) files and other related files.
++export def TZDB_PATH: str = "C:/ProgramData/zoneinfo";
+diff -ruN a/unix/hosts/+windows.ha b/unix/hosts/+windows.ha
+--- a/unix/hosts/+windows.ha
++++ b/unix/hosts/+windows.ha
+@@ -0,0 +1,4 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++def PATH: str = "C:/Windows/System32/drivers/etc/hosts";
+diff -ruN a/unix/tty/+windows/isatty.ha b/unix/tty/+windows/isatty.ha
+--- a/unix/tty/+windows/isatty.ha
++++ b/unix/tty/+windows/isatty.ha
+@@ -0,0 +1,8 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use io;
++use sys;
++
++// Returns whether the given stream is connected to a terminal.
++export fn isatty(fd: io::file) bool = sys::isatty(fd);
+diff -ruN a/unix/tty/pty_test+test-windows.ha b/unix/tty/pty_test+test-windows.ha
+--- a/unix/tty/pty_test+test-windows.ha
++++ b/unix/tty/pty_test+test-windows.ha
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use bufio;
++use fmt;
++use fs;
++use io;
++use os;
++
++@test fn pty() void = {
++	let pty = openpty()!;
++	defer io::close(pty.1)!;
++	defer io::close(pty.0)!;
++
++	assert(fs::exists(os::cwd, ptsname(pty.0)!));
++
++	for (let i: u16 = 5; i < 100; i += 1) {
++		let sz1 = ttysize { rows = i, columns = i };
++		set_winsize(pty.1, sz1)!;
++		let sz2 = winsize(pty.1)!;
++		assert(sz2.rows == sz1.rows);
++		assert(sz2.columns == sz1.columns);
++	};
++
++	fmt::fprintln(pty.0, "hello, world")!;
++	const scan = bufio::newscanner(pty.1);
++	defer bufio::finish(&scan);
++
++	const s = bufio::scan_line(&scan) as const str;
++	assert(s == "hello, world");
++};
+diff -ruN a/unix/tty/pty_test+test.ha b/unix/tty/pty_test+test.ha
+--- a/unix/tty/pty_test+test.ha
++++ /dev/null
+@@ -1,31 +0,0 @@
+-// SPDX-License-Identifier: MPL-2.0
+-// (c) Hare authors <https://harelang.org>
+-
+-use bufio;
+-use fmt;
+-use fs;
+-use io;
+-use os;
+-
+-@test fn pty() void = {
+-	let pty = openpty()!;
+-	defer io::close(pty.1)!;
+-	defer io::close(pty.0)!;
+-
+-	assert(fs::exists(os::cwd, ptsname(pty.0)!));
+-
+-	for (let i: u16 = 5; i < 100; i += 1) {
+-		let sz1 = ttysize { rows = i, columns = i };
+-		set_winsize(pty.1, sz1)!;
+-		let sz2 = winsize(pty.1)!;
+-		assert(sz2.rows == sz1.rows);
+-		assert(sz2.columns == sz1.columns);
+-	};
+-
+-	fmt::fprintln(pty.0, "hello, world")!;
+-	const scan = bufio::newscanner(pty.1);
+-	defer bufio::finish(&scan);
+-
+-	const s = bufio::scan_line(&scan) as const str;
+-	assert(s == "hello, world");
+-};

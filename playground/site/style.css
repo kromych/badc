@@ -1091,6 +1091,58 @@ body {
   overflow-wrap: anywhere;
 }
 
+.example-leaf {
+  position: relative;
+}
+
+.example-leaf > .example-item-row {
+  padding-right: 2rem;
+}
+
+.example-copy-link {
+  position: absolute;
+  top: 50%;
+  right: 0.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(-50%);
+}
+
+.example-leaf:hover .example-copy-link,
+.example-leaf:focus-within .example-copy-link {
+  opacity: 1;
+}
+
+.example-copy-link:hover {
+  border-color: var(--border);
+  color: var(--accent);
+}
+
+.example-copy-link svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+@media (hover: none) {
+  .example-copy-link {
+    opacity: 1;
+  }
+}
+
 select option,
 select optgroup {
   background: var(--bg-elev);
@@ -4262,6 +4314,14 @@ select.ai-control:disabled {
     min-height: 44px;
     padding: 0.5rem 0.625rem;
   }
+  .example-leaf > .example-item-row {
+    padding-right: 48px;
+  }
+  .example-copy-link {
+    width: 44px;
+    height: 44px;
+    right: 0;
+  }
   #flags-input {
     align-self: stretch;
   }
@@ -4523,6 +4583,12 @@ select.ai-control:disabled {
   .theme-item:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+  .example-copy-link {
+    color: CanvasText;
+  }
+  .example-copy-link:hover {
+    border-color: Highlight;
   }
   .example-item-row.is-selected {
     forced-color-adjust: none;

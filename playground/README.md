@@ -10,8 +10,26 @@ server beyond the one that serves the files. The site is published at
 
 * **Editor:** a project of several files (`#include "local.h"` and `#embed`
   resolve among them), up to 256 KiB of source across all tabs, kept in `localStorage`;
-  projects export and import as `.badc.json` or `.zip`, and a share link
-  carries a project in the URL's fragment.
+  projects export and import as `.badc.json` or `.zip`, and a link carries a
+  project or names a bundled example (below).
+* **Links:** *Share* copies a link to the project. While the project holds
+  a bundled example's files unchanged, the link names the example:
+  `#ex=<example>&l=<language>`, where `<example>` is the example's directory
+  under `examples/` (or the id of one defined in `site/starters.js`) and
+  `<language>` is `c`, `modula2`, `hare`, `c3`, `zig`, `fortran` or `asm`;
+  without `l` the example opens in the first of these it comes in. `t`
+  (platform, such as `windows-x64`), `m` (`run`, `debug`, `asm`, `ssa`, `pp`
+  or `build`), `b` (binary kind, such as `shared`) and `f` (the command-line
+  options) follow where they differ from the example's own. Any other
+  project travels in the link: `#v1z=` (deflate-compressed JSON in
+  base64url) or `#v1u=` (uncompressed), with its files and the same
+  settings. The example menu's link button beside an example, or Ctrl+C or
+  Cmd+C on its row, copies the example's link in the current language, or
+  in the example's own when it has no version in it. A link opens a preview
+  that is not saved: an edit or *Save as project* saves it as a new project,
+  and the link stays in the address bar until then. An unknown example,
+  language, key or value is reported and loads nothing. A `#v1` link's
+  program waits for *Run*; an example runs as the example menu runs it.
 * **Languages:** a file's extension picks its compiler: C (`.c`), assembly
   (`.s`, `.S`, `.asm`), and badc's frontends for Modula-2 (`.mod`, `.def`,
   `.m2`, `.mi`), Hare (`.ha`), C3 (`.c3`, `.c3i`), Zig (`.zig`) and Fortran
@@ -111,8 +129,8 @@ packages:
 Its tools manage the projects and their files, load examples and starters,
 set the flags and target, check flags and explain diagnostics, compile, run,
 and produce the listings, debug in the SSA interpreter, build, sign and
-inspect binaries, report a target's predefined macros, and make and open
-share links; the resources are the state, the projects, the signing
+inspect binaries, report a target's predefined macros, make share links,
+and open links of both forms; the resources are the state, the projects, the signing
 identity, the examples, the limits and the project's files. The server reads
 only the module and the site's files and runs no other program; projects and
 signing keys stay in its memory.

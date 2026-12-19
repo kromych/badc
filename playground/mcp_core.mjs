@@ -31,7 +31,7 @@ import {
   utf8ByteLength,
   validateProjectRecord,
 } from "./site/projects.js";
-import { MAX_SOURCE_BYTES, decodeShareHash, encodeShareHash } from "./site/share.js";
+import { MAX_SOURCE_BYTES, decodeExampleHash, decodeShareHash, encodeShareHash, hasExampleHash } from "./site/share.js";
 import {
   SIGNABLE_BINARY_KINDS,
   generateSelfSignedIdentity,
@@ -872,7 +872,7 @@ export const MCP_TOOLS = [
   {
     name: "playground_load_share_url",
     description:
-      "Decode a playground share link (#v1z=... or #v1u=..., or full URL) and load its files and settings into the active project (or a new project when create_project=true).",
+      "Decode a playground link (#v1z=..., #v1u=..., an example's #ex=...&l=..., or a full URL) and load its files and settings into the active project (or a new project when create_project=true).",
     inputSchema: {
       type: "object",
       properties: {
@@ -2549,8 +2549,8 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
         const raw = String(args.url_or_hash || "").trim();
         const hashIdx = raw.indexOf("#");
         const hash = hashIdx >= 0 ? raw.slice(hashIdx) : raw;
-        const decoded = await decodeShareHash(hash);
-        if (!decoded) return errResult("Input does not contain a valid #v1z=... or #v1u=... share hash.");
+        const decoded = hasExampleHash(hash) ? decodeExampleHash(hash) : await decodeShareHash(hash);
+        if (!decoded) return errResult("Input does not contain a #v1z=..., #v1u=... or #ex=... link.");
         if (!decoded.ok) return errResult(decoded.reason || "Failed to decode share link.");
         const st = decoded.state;
         let dest = proj;

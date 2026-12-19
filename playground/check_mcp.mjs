@@ -383,11 +383,18 @@ try {
   assert.ok(shared.url.startsWith("http://127.0.0.1:8099/#v1"));
 
   await client.callTool("playground_write_file", { name: "main.c", content: "int main(void){return 9;}\n" });
+  const byName = (await client.callTool("playground_load_share_url", {
+    url_or_hash: "http://127.0.0.1:8099/#ex=nbody&l=zig&m=asm&f=-O0",
+  })).structuredContent;
+  assert.deepEqual([byName.files.map((f) => f.name), byName.mode, byName.flags], [["main.zig"], "asm", "-O0"]);
+  const badName = await client.callTool("playground_load_share_url", { url_or_hash: "#ex=nbody&l=cobol" });
+  assert.equal(badName.isError, true);
+  assert.equal(badName.structuredContent.error, `unknown language "cobol"`);
   const restored = (await client.callTool("playground_load_share_url", { url_or_hash: shared.url })).structuredContent;
   assert.equal(restored.ok, true);
   const restoredFile = (await client.callTool("playground_read_file", { name: "main.c" })).structuredContent;
   assert.ok(restoredFile.content.includes("struct Node"), "share link round-trip restored code");
-  console.log("7. #v1z= share URL encode/decode round-trip: ok");
+  console.log("7. #v1z= share URL encode/decode round-trip, an example's #ex= link: ok");
 
   // 8. Projects & file tabs lifecycle (create, add default tab, rename tab/project, ZIP export/import, switch, delete)
   const createdProj = (

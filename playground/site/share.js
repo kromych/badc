@@ -1,11 +1,13 @@
 // Zero-backend shareable URL link encoding/decoding in the URL hash fragment.
 // Uses native deflate-raw CompressionStream when available (#v1z=...) with
 // uncompressed base64url fallback (#v1u=...), plus streaming decompression
-// caps to defend against malformed or adversarial decompression bombs.
+// caps to defend against malformed or adversarial decompression bombs. A
+// bundled example travels by name: #ex=<id>&l=<lang>, with the settings that
+// differ from the example's own.
 
 import { LANGUAGES } from "./highlight.js";
 import { MAX_PROJECT_FILES, sanitizeFilename, sanitizeProjectName } from "./projects.js";
-import { BINARY_KINDS, TARGET_META, isKindCompatible } from "./starters.js";
+import { BINARY_KINDS, EXAMPLES, TARGET_META, exampleLanguages, exampleVariant, isKindCompatible } from "./starters.js";
 
 export const VALID_MODES = new Set(["run", "debug", "asm", "ssa", "pp", "build"]);
 export const MAX_SOURCE_BYTES = 256 * 1024;
@@ -276,4 +278,81 @@ export async function decodeShareHash(hash) {
       reason: err instanceof Error ? err.message : "malformed share link",
     };
   }
+}
+
+const EXAMPLE_KEYS = new Set(["ex", "l", "t", "m", "b", "f"]);
+
+export function hasExampleHash(hash) {
+  return typeof hash === "string" && hash.startsWith("#ex=");
+}
+
+/// The language a link to `ex` names when it names none.
+export function exampleDefaultLang(ex) {
+  return exampleLanguages(ex)[0];
+}
+
+/// The link to an example in `lang`; a setting left undefined, or equal to
+/// the example's own, is left out.
+export function encodeExampleHash({ exampleId, lang, target, mode, binaryKind, flags }) {
+  const ex = EXAMPLES.find((e) => e.id === exampleId);
+  if (!ex) throw new Error(`no example "${exampleId}"`);
+  const own = ex.target || "linux-x64";
+  const variant = exampleVariant(ex, lang, target ?? own);
+  if (!variant) throw new Error(`${ex.name} has no ${LANGUAGES[lang]?.label ?? lang} version`);
+  const params = new URLSearchParams({ ex: ex.id });
+  if (lang !== exampleDefaultLang(ex)) params.set("l", lang);
+  if (target !== undefined && target !== own) params.set("t", target);
+  if (mode !== undefined && mode !== variant.mode) params.set("m", mode);
+  if (binaryKind !== undefined && binaryKind !== variant.binaryKind) params.set("b", binaryKind);
+  if (flags !== undefined && flags !== variant.flags) {
+    params.set("f", String(flags).replace(/[\r\n]+/g, " ").slice(0, MAX_FLAGS_LEN));
+  }
+  return `#${params}`;
+}
+
+/// The example a link names, in the state decodeShareHash returns; any
+/// unknown key or value rejects the whole link.
+export function decodeExampleHash(hash) {
+  if (!hasExampleHash(hash)) return null;
+  if (hash.length > MAX_HASH_CHARS) return { ok: false, reason: "link is too large" };
+  const params = new URLSearchParams(hash.slice(1));
+  const seen = new Set();
+  for (const key of params.keys()) {
+    if (!EXAMPLE_KEYS.has(key)) return { ok: false, reason: `unknown key "${key}"` };
+    if (seen.has(key)) return { ok: false, reason: `"${key}" is given twice` };
+    seen.add(key);
+  }
+  const ex = EXAMPLES.find((e) => e.id === params.get("ex"));
+  if (!ex) return { ok: false, reason: `no example "${params.get("ex")}"` };
+  const lang = params.get("l") ?? exampleDefaultLang(ex);
+  if (!Object.hasOwn(LANGUAGES, lang)) return { ok: false, reason: `unknown language "${lang}"` };
+  const target = params.get("t") ?? ex.target ?? "linux-x64";
+  if (!Object.hasOwn(TARGET_META, target)) return { ok: false, reason: `unknown platform "${target}"` };
+  const variant = exampleVariant(ex, lang, target);
+  if (!variant) return { ok: false, reason: `${ex.name} has no ${LANGUAGES[lang].label} version` };
+  const mode = params.get("m") ?? variant.mode;
+  if (!VALID_MODES.has(mode)) return { ok: false, reason: `unknown mode "${mode}"` };
+  const binaryKind = params.get("b") ?? variant.binaryKind;
+  if (!Object.hasOwn(BINARY_KINDS, binaryKind)) return { ok: false, reason: `unknown binary kind "${binaryKind}"` };
+  if (!isKindCompatible(binaryKind, target)) {
+    return { ok: false, reason: `a ${binaryKind} binary does not build for ${TARGET_META[target].label}` };
+  }
+  const f = params.get("f");
+  const flags = f === null ? variant.flags : f.replace(/[\r\n]+/g, " ").slice(0, MAX_FLAGS_LEN);
+  const files = variant.files.map((file) => ({ name: file.name, content: file.content }));
+  return {
+    ok: true,
+    state: {
+      source: files[0].content,
+      files,
+      activeFile: files[0].name,
+      target,
+      mode,
+      binaryKind,
+      flags,
+      lang,
+      projectName: ex.name,
+      exampleId: ex.id,
+    },
+  };
 }

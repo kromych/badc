@@ -1,6 +1,7 @@
 // The example menu: a WAI-ARIA tree in a popup, with the examples that run
 // everywhere at the root and the others in collapsible groups (Linux, macOS,
-// Windows, Windows -> Drivers).
+// Windows, Windows -> Drivers). A button beside an example's row, outside the
+// tree's rows, and Ctrl+C or Cmd+C on the row copy the example's link.
 
 function slugId(path) {
   return "example-grp-" + path.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -18,6 +19,7 @@ export function createExamplePicker({
   tree,
   getLanguagesLabel,
   onSelect,
+  onCopyLink,
 }) {
   let currentValue = "";
   let openState = false;
@@ -61,7 +63,21 @@ export function createExamplePicker({
 
     btn.append(check, label);
     itemsById.set(ex.id, { name: ex.name, title: btn.title, rowEl: btn, ancestorPaths });
-    return btn;
+    if (!onCopyLink) return btn;
+    btn.setAttribute("aria-keyshortcuts", "Control+C Meta+C");
+    const leaf = document.createElement("div");
+    leaf.className = "example-leaf";
+    leaf.setAttribute("role", "none");
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "example-copy-link";
+    copy.tabIndex = -1;
+    copy.dataset.exampleId = ex.id;
+    copy.title = `Copy link to ${ex.name}`;
+    copy.setAttribute("aria-label", copy.title);
+    copy.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 9.5l3-3M7 4.5l1-1a2.5 2.5 0 013.5 3.5l-1 1M9 11.5l-1 1A2.5 2.5 0 014.5 9l1-1"/></svg>';
+    leaf.append(btn, copy);
+    return leaf;
   }
 
   function renderGroup(groupNode, level, ancestorPaths) {
@@ -174,6 +190,8 @@ export function createExamplePicker({
       for (const child of container.children) {
         if (child.classList.contains("example-item-row")) {
           rows.push(child);
+        } else if (child.classList.contains("example-leaf")) {
+          rows.push(child.firstElementChild);
         } else if (child.classList.contains("example-group")) {
           const header = child.firstElementChild;
           const body = header?.nextElementSibling;
@@ -292,6 +310,11 @@ export function createExamplePicker({
   });
 
   menuEl.addEventListener("click", (e) => {
+    const copy = e.target.closest(".example-copy-link");
+    if (copy) {
+      onCopyLink(copy.dataset.exampleId);
+      return;
+    }
     const row = e.target.closest(".example-row");
     if (!row || !menuEl.contains(row)) return;
     clearTypeAhead();
@@ -303,6 +326,12 @@ export function createExamplePicker({
     const current = document.activeElement?.closest(".example-row");
     const rows = visibleRows();
     const idx = current ? rows.indexOf(current) : -1;
+    if (onCopyLink && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" &&
+        current?.classList.contains("example-item-row")) {
+      e.preventDefault();
+      onCopyLink(current.dataset.exampleId);
+      return;
+    }
 
     switch (e.key) {
       case "ArrowDown":

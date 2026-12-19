@@ -4,7 +4,8 @@
 // coarse-pointer target sizes, forced colors, the 150% interface scale, the
 // example menu, a project saved in debug mode, the assistant's panel, the
 // page's installability, the WebGL2 renderer's glyph atlas, the graphics
-// frame clock, the color-scheme menu, and clearing the saved data.
+// frame clock, the color-scheme menu, clearing the saved data, and the links
+// that name a bundled example.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -15,6 +16,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
+import { EXAMPLES, exampleLanguages, exampleVariant } from "./site/starters.js";
 
 const SITE = new URL("./site/", import.meta.url);
 const BROWSERS = [
@@ -529,7 +531,7 @@ async function run(cdp, origin) {
   await cdp.waitFor(`!document.getElementById("example-menu").classList.contains("hidden")`, "example menu open");
   const treeInfo = await cdp.eval(`(() => {
     const menu = document.getElementById("example-menu");
-    const rootItems = [...menu.querySelectorAll(":scope > .example-item-row")].map((e) => e.dataset.exampleId);
+    const rootItems = [...menu.querySelectorAll(":scope > .example-leaf > .example-item-row")].map((e) => e.dataset.exampleId);
     const rootGroups = [...menu.querySelectorAll(":scope > .example-group > .example-group-row")].map((e) => ({
       path: e.dataset.groupPath,
       expanded: e.getAttribute("aria-expanded"),
@@ -573,7 +575,7 @@ async function run(cdp, origin) {
   await cdp.key("ArrowRight", "ArrowRight", 39);
   assert.equal(await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows/Drivers"]').getAttribute("aria-expanded")`), "true");
   const winTree = await cdp.eval(`(() => ({
-    winDirect: [...document.querySelectorAll('.example-group[data-group-path="Windows"] > .example-group-children > .example-item-row')].map((e) => e.dataset.exampleId),
+    winDirect: [...document.querySelectorAll('.example-group[data-group-path="Windows"] > .example-group-children > .example-leaf > .example-item-row')].map((e) => e.dataset.exampleId),
     drivers: [...document.querySelectorAll('.example-group[data-group-path="Windows/Drivers"] .example-item-row')].map((e) => e.dataset.exampleId),
   }))()`);
   assert.deepEqual(winTree.winDirect, ["win-gui"]);
@@ -1521,6 +1523,127 @@ async function run(cdp, origin) {
   assert.deepEqual([fresh.theme, fresh.scale, fresh.projects.length], ["system", "1", 1]);
   const prefixed = [...Object.keys(stored.local), ...Object.keys(stored.session)].filter((k) => k.startsWith("badc_playground_"));
   console.log(`20. clear saved data: listed; Cancel and Escape keep; ${prefixed.length} keys deleted, 2 others kept; defaults: ok`);
+
+  await exampleLinks(cdp, origin);
+}
+
+// 21. A link to a bundled example: every example opens by link in every
+// language it comes in and compiles; an invalid link says why and changes
+// nothing; a link opens a preview, which an edit saves as a new project;
+// Share gives the example's link while the files are the example's, and a
+// #v1 link after an edit; the example menu copies an example's link.
+async function exampleLinks(cdp, origin) {
+  const savedProjects = () => cdp.eval(`localStorage.getItem("badc_playground_projects_v4")`);
+  const view = () =>
+    cdp.eval(`(() => ({
+      source: document.getElementById("code-editor").value,
+      lang: document.querySelector('input[name="lang"]:checked')?.value,
+      target: document.getElementById("target-select").value,
+      flags: document.getElementById("flags-input").value,
+      mode: document.querySelector(".tab.active")?.dataset.mode,
+      hash: location.hash,
+      notice: document.getElementById("editor-notice").textContent,
+      example: document.getElementById("example-trigger-text").textContent,
+    }))()`);
+  // The status a link's compile ends with.
+  const open = async (hash) => {
+    await cdp.eval(`(() => {
+      document.getElementById("status-pill").textContent = "__wait";
+      location.hash = ${q(hash)};
+    })()`);
+    return cdp.waitFor(`(() => {
+      const p = document.getElementById("status-pill");
+      return p.textContent !== "__wait" && /badge-(ok|warn|err)/.test(p.className) && p.className + " " + p.textContent;
+    })()`, `${hash} to compile`, 150000);
+  };
+
+  // A compile of 0.4 s at load 35 has passed the default 20 s limit at load 90.
+  await cdp.eval(`(() => {
+    const limit = document.getElementById("set-run-timeout");
+    limit.value = "120";
+    limit.dispatchEvent(new Event("change"));
+  })()`);
+  const before = await savedProjects();
+  let opened = 0;
+  for (const ex of EXAMPLES) {
+    const target = ex.target || "linux-x64";
+    for (const lang of exampleLanguages(ex)) {
+      const v = exampleVariant(ex, lang, target);
+      // Asm compiles and links nothing; check_examples builds and runs each version.
+      const hash = `#ex=${ex.id}&l=${lang}${v.mode === "asm" ? "" : "&m=asm"}`;
+      const result = await open(hash);
+      assert.ok(result.startsWith("badge badge-ok"), `${hash}: ${result}`);
+      const now = await view();
+      assert.equal(now.source, v.files[0].content, `${hash} opens the example's first file`);
+      assert.deepEqual([now.target, now.flags, now.example], [target, v.flags, ex.name], hash);
+      opened++;
+    }
+  }
+  assert.equal(await savedProjects(), before, "a link's preview is not saved");
+
+  for (const [hash, reason] of [
+    ["#ex=no-such-example", 'no example "no-such-example"'],
+    ["#ex=nbody&l=cobol", 'unknown language "cobol"'],
+    ["#ex=nbody&x=1", 'unknown key "x"'],
+    ["#ex=nbody&b=win-driver", "a win-driver binary does not build for Linux x86-64"],
+    ["#ex=modula2-modules&l=zig", "Modula-2 Modules (Main.mod + Stack.def + Stack.mod) has no Zig version"],
+  ]) {
+    const was = await view();
+    await cdp.eval(`location.hash = ${q(hash)}`);
+    await cdp.waitFor(`document.getElementById("editor-notice").textContent.startsWith("Invalid example link")`, `${hash} rejected`);
+    const now = await view();
+    assert.equal(now.notice, `Invalid example link: ${reason}`);
+    assert.deepEqual({ ...now, notice: "", hash: "" }, { ...was, notice: "", hash: "" }, `${hash} changes nothing`);
+  }
+  assert.equal(await savedProjects(), before, "an invalid link saves nothing");
+
+  // Opened at load, a program runs as the example menu runs it. A link
+  // differing from the page's address only in the fragment would not reload.
+  await cdp.send("Page.navigate", { url: "about:blank" });
+  await cdp.send("Page.navigate", { url: `${origin}/#ex=nqueens&l=hare` });
+  await cdp.waitFor(`document.getElementById("status-pill")?.textContent === "exit 0"`, "the linked example to run", 150000);
+  assert.match(await cdp.eval(`document.getElementById("stdout-pre").textContent`), /total: 1225/);
+  assert.equal(await cdp.eval(`document.getElementById("share-status").textContent`), 'Viewing example "N-Queens (bit masks)" in Hare');
+  assert.equal(await savedProjects(), before);
+
+  // Share: the example's link with the settings that differ from its own,
+  // then a #v1 link once the source is edited; an edit saves the preview.
+  const copied = [];
+  await cdp.eval(`window.__copied = []; navigator.clipboard.writeText = async (t) => { window.__copied.push(t); };`);
+  const share = async () => {
+    await cdp.eval(`document.getElementById("share-url-input").value = ""`);
+    await cdp.click("#share-btn");
+    return cdp.waitFor(`(() => { const v = document.getElementById("share-url-input").value; return v.includes("#ex=") || v.includes("#v1") ? v : ""; })()`, "the share link");
+  };
+  await open("#ex=nbody&l=zig&m=asm");
+  assert.equal(await share(), `${origin}/#ex=nbody&l=zig&m=asm`);
+  await cdp.eval(`(() => {
+    const f = document.getElementById("flags-input");
+    f.value = "-O0";
+    f.dispatchEvent(new Event("input"));
+  })()`);
+  assert.equal(await share(), `${origin}/#ex=nbody&l=zig&m=asm&f=-O0`);
+  const projects = await cdp.eval(`[...document.getElementById("project-select").options].map((o) => o.textContent)`);
+  assert.ok(projects.includes("N-Body Simulation"), `an edit saves the preview as a project: ${projects}`);
+  assert.ok(projects.length === 2, "the user's project is kept");
+  await loadProgram(cdp, "pub fn main() void {}\n");
+  assert.equal(await cdp.eval("location.hash"), "", "an edit drops the link from the URL");
+  assert.match(await share(), /#v1[zu]=/);
+
+  // The example menu copies an example's link in the current language, or in
+  // the example's own when it has no version in it, by button or Ctrl+C.
+  await cdp.click("#example-select");
+  await cdp.waitFor(`!document.getElementById("example-menu").classList.contains("hidden")`, "example menu open");
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Cross-platform"]').click()`);
+  await cdp.click('.example-copy-link[data-example-id="nqueens"]');
+  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="modula2-modules"]').focus()`);
+  await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 2 });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 2 });
+  copied.push(...(await cdp.eval("window.__copied")));
+  assert.deepEqual(copied.slice(-2), [`${origin}/#ex=nqueens&l=zig`, `${origin}/#ex=modula2-modules`]);
+  assert.equal(await cdp.eval(`document.getElementById("example-menu").classList.contains("hidden")`), false, "copying keeps the menu open");
+  await cdp.key("Escape", "Escape", 27);
+  console.log(`21. example links: ${opened} example versions open by link and compile; invalid links change nothing; Share and Copy link: ok`);
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

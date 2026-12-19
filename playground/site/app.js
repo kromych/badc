@@ -40,8 +40,12 @@ import {
 import {
   MAX_SOURCE_BYTES,
   VALID_MODES,
+  decodeExampleHash,
   decodeShareHash,
+  encodeExampleHash,
   encodeShareHash,
+  exampleDefaultLang,
+  hasExampleHash,
   hasShareHash,
 } from "./share.js";
 import {
@@ -365,6 +369,8 @@ let existingIdentity = null;
 let buildRenderSeq = 0;
 const copyTimers = new WeakMap();
 let loadedFromShare = false;
+// The bundled example a link opened as the preview, or null.
+let previewExampleId = null;
 let nextReqId = 1;
 let inflightId = 0;
 let inflightRev = 0;
@@ -1523,7 +1529,7 @@ function handleWorkerMessage(event) {
     if (next) {
       if (next.boot) {
         if (isCompilableLang()) {
-          if (loadedFromShare && (activeMode === "run" || activeMode === "debug")) {
+          if (loadedFromShare && (activeMode === "debug" || (activeMode === "run" && !previewExampleId))) {
             if (activeMode === "run") showSharedRunGate();
             else showSharedDebugGate();
           } else if (activeMode !== "debug") {
@@ -3305,8 +3311,12 @@ function stripTargetFlagsFromInput() {
   stripFlags((tok) => (tok === "--target" ? 2 : tok.startsWith("--target=") ? 1 : 0));
 }
 
+function hasLinkHash(hash) {
+  return hasShareHash(hash) || hasExampleHash(hash);
+}
+
 function clearShareHash() {
-  if (hasShareHash(window.location.hash)) {
+  if (hasLinkHash(window.location.hash)) {
     history.replaceState(null, "", window.location.pathname + window.location.search);
   }
 }
@@ -3314,6 +3324,7 @@ function clearShareHash() {
 function leaveSharePreview() {
   loadedFromShare = false;
   sharedPreviewProject = null;
+  previewExampleId = null;
   hideSharedRunGate();
   if (els.statusPill.textContent === "shared \u00b7 review") {
     setStatus("muted", "ready");
@@ -3757,6 +3768,7 @@ function initExamples() {
     menuEl: els.exampleMenu,
     tree: buildExampleTree(EXAMPLES),
     getLanguagesLabel: (ex) => exampleLanguages(ex).map((l) => LANGUAGES[l].label).join(", "),
+    onCopyLink: copyExampleLink,
     onSelect: async (nextEx) => {
       if (!nextEx) return;
       if (isDebugActive()) {
@@ -3880,17 +3892,23 @@ async function createAndCopyShareLink() {
       flashNotice(`Cannot share: project exceeds ${MAX_SOURCE_BYTES} B`, true);
       return;
     }
-    const hash = await encodeShareHash({
-      source: currentFile().content,
-      files: proj.files,
-      activeFile: proj.activeFile,
-      projectName: proj.name,
+    const settingsNow = {
       target: els.targetSelect.value,
       mode: activeMode,
       binaryKind: els.binarySelect.value,
       flags: els.flagsInput.value,
-      lang: activeLang,
-    });
+    };
+    const match = exampleInProject();
+    const hash = match
+      ? encodeExampleHash({ exampleId: match.ex.id, lang: match.lang, ...settingsNow })
+      : await encodeShareHash({
+        source: currentFile().content,
+        files: proj.files,
+        activeFile: proj.activeFile,
+        projectName: proj.name,
+        lang: activeLang,
+        ...settingsNow,
+      });
     const url = new URL(hash, window.location.href).href;
     history.replaceState(null, "", hash);
 
@@ -3916,14 +3934,17 @@ async function createAndCopyShareLink() {
 }
 
 async function applyShareFromHash(triggerRun) {
-  const res = await decodeShareHash(window.location.hash);
+  const hash = window.location.hash;
+  const fromExample = hasExampleHash(hash);
+  const res = fromExample ? decodeExampleHash(hash) : await decodeShareHash(hash);
   if (!res) return false;
   if (!res.ok) {
-    flashNotice(`Invalid share link: ${res.reason}`, true);
+    flashNotice(`Invalid ${fromExample ? "example" : "share"} link: ${res.reason}`, true);
     return false;
   }
   const s = res.state;
   loadedFromShare = true;
+  previewExampleId = s.exampleId ?? null;
   sharedPreviewProject = makeDefaultProject({
     id: "__shared__",
     name: s.projectName || (s.files.length > 1 ? "Shared Project" : "Shared Snippet"),
@@ -3937,27 +3958,59 @@ async function applyShareFromHash(triggerRun) {
   });
   // A share preview, which is not saved, keeps a link's "debug" mode until the user runs it.
   if (s.mode === "debug") sharedPreviewProject.mode = "debug";
-  const shouldAutoRun = triggerRun && s.mode !== "run" && s.mode !== "debug";
-  loadProjectIntoUI(sharedPreviewProject, { triggerRun: shouldAutoRun, persist: false });
-  const pausedRun = (activeMode === "run" || activeMode === "debug") && isCompilableLang();
+  // A bundled example runs as the example menu runs it; shared code waits.
+  const waits = (mode) => mode === "debug" || (mode === "run" && !previewExampleId);
+  loadProjectIntoUI(sharedPreviewProject, { triggerRun: triggerRun && !waits(s.mode), persist: false });
+  if (previewExampleId) {
+    loadedExample = { id: previewExampleId, project: sharedPreviewProject, files: s.files.map((f) => ({ ...f })) };
+    examplePicker?.setValue(previewExampleId);
+  }
+  const pausedRun = waits(activeMode) && isCompilableLang();
   if (pausedRun) {
     if (activeMode === "debug") showSharedDebugGate();
     else showSharedRunGate();
   }
   els.shareUrlInput.value = window.location.href;
   const pausedNote = pausedRun ? " (auto-run paused)" : "";
-  els.shareStatus.textContent =
-    s.files.length > 1
-      ? `Viewing shared ${s.files.length}-file project${pausedNote}`
-      : `Viewing shared snippet${pausedNote}`;
+  const what = previewExampleId
+    ? `example "${s.projectName}" in ${LANGUAGES[s.lang].label}`
+    : s.files.length > 1 ? `shared ${s.files.length}-file project` : "shared snippet";
+  els.shareStatus.textContent = `Viewing ${what}${pausedNote}`;
   els.shareSaveProjectBtn.classList.remove("hidden");
   els.shareBar.classList.remove("hidden");
-  flashNotice(
-    s.files.length > 1
-      ? `Loaded shared ${s.files.length}-file project from link`
-      : "Loaded shared snippet from link"
-  );
+  flashNotice(`Loaded ${what} from link`);
   return true;
+}
+
+// The bundled example, and its language, whose files for the current
+// platform the project holds unchanged, or null.
+function exampleInProject() {
+  const proj = currentProject();
+  const files = proj.files.map((f) =>
+    f.name === proj.activeFile ? { name: f.name, content: els.codeEditor.value } : f);
+  const target = els.targetSelect.value;
+  const same = (v) => v && v.files.length === files.length &&
+    v.files.every((f, i) => f.name === files[i].name && f.content === files[i].content);
+  const first = EXAMPLES.find((e) => e.id === loadedExample?.id);
+  for (const ex of first ? [first, ...EXAMPLES] : EXAMPLES) {
+    const lang = exampleLanguages(ex).find((l) => same(exampleVariant(ex, l, target)));
+    if (lang) return { ex, lang };
+  }
+  return null;
+}
+
+// The link to an example in the language the example menu would load it in.
+async function copyExampleLink(id) {
+  const ex = EXAMPLES.find((e) => e.id === id);
+  if (!ex) return;
+  const lang = exampleVariant(ex, activeLang, ex.target || "linux-x64") ? activeLang : exampleDefaultLang(ex);
+  const url = new URL(encodeExampleHash({ exampleId: ex.id, lang }), window.location.href).href;
+  try {
+    await navigator.clipboard.writeText(url);
+    flashNotice(`Copied the link to "${ex.name}" in ${LANGUAGES[lang].label}`);
+  } catch {
+    flashNotice(`Could not copy the link: ${url}`, true);
+  }
 }
 
 // The splitter sets --split, the left pane's share of a side-by-side
@@ -5224,7 +5277,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 window.addEventListener("hashchange", async () => {
-  if (hasShareHash(window.location.hash)) {
+  if (hasLinkHash(window.location.hash)) {
     if (isDebugActive()) {
       const ok = await confirmEndDebugSession(
         "Opening this shared link will end your active debug session and replace the current project.",

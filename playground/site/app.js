@@ -390,6 +390,8 @@ const gfxState = {
   // The run waits in pg_frame (SUSP_WAIT_FRAME) or in pg_present (SUSP_PRESENT).
   suspendTag: 0,
   rafId: 0,
+  // A page frame passed since the last tick.
+  tickDue: false,
   dbgRafId: 0,
   paused: false,
   stepPending: false,
@@ -415,6 +417,7 @@ function cancelGfxLoop() {
   }
   gfxState.suspendedId = 0;
   gfxState.suspendTag = 0;
+  gfxState.tickDue = false;
 }
 
 function cancelDbgGfxLoop() {
@@ -547,42 +550,52 @@ function armRunWatchdog(id, mode) {
   }, limitSec * 1000);
 }
 
+// A run continues at the page's first frame after it suspends, or at once
+// when a page frame passed while it computed: a run slower than the display
+// waits for no further frame.
 function scheduleGfxFrame() {
-  if (gfxState.rafId || gfxState.suspendedId === 0 || gfxState.suspendedId !== inflightId || !worker) return;
+  if (gfxState.rafId || inflightId === 0 || !worker) return;
   if (gfxState.paused && !gfxState.stepPending) return;
   if (gfxState.contextLost) return;
   gfxState.rafId = requestAnimationFrame((now) => {
     gfxState.rafId = 0;
-    if (gfxState.suspendedId === 0 || gfxState.suspendedId !== inflightId || !worker) return;
-    if (gfxState.paused && !gfxState.stepPending) return;
-    const stepOnce = gfxState.stepPending;
-    gfxState.stepPending = false;
-    let dt = gfxState.lastTickMs > 0 ? (now - gfxState.lastTickMs) * 0.001 : 1 / 60;
-    if (!Number.isFinite(dt) || dt < 0 || dt > 0.1) dt = 1 / 60;
-    gfxState.lastTickMs = now;
-    gfxState.elapsedSec += dt;
-
-    const id = gfxState.suspendedId;
-    gfxState.suspendedId = 0;
-    armRunWatchdog(id, "run");
-    const caps = gfxState.renderer ? gfxState.renderer.caps : 0;
-    const snap = gfxState.input
-      ? gfxState.input.drainSnapshot({
-          caps,
-          dt,
-          time: gfxState.elapsedSec,
-          stop: false,
-          controls: gfxState.controls.drainUpdates(),
-        })
-      : { stop: false, caps, dt, time: gfxState.elapsedSec, controls: gfxState.controls.drainUpdates() };
-    if (snap.width > 0 && snap.height > 0 && gfxState.renderer) {
-      if (snap.width !== gfxState.renderer.width || snap.height !== gfxState.renderer.height) {
-        gfxState.pendingResize = { w: snap.width, h: snap.height };
-      }
-    }
-    worker.postMessage({ type: "gfx_tick", id, input: snap });
-    if (stepOnce) updateGfxToolbar();
+    gfxState.tickDue = true;
+    sendGfxTick(now);
   });
+}
+
+function sendGfxTick(now) {
+  if (gfxState.suspendedId === 0 || gfxState.suspendedId !== inflightId || !worker) return;
+  if (gfxState.paused && !gfxState.stepPending) return;
+  gfxState.tickDue = false;
+  const stepOnce = gfxState.stepPending;
+  gfxState.stepPending = false;
+  let dt = gfxState.lastTickMs > 0 ? (now - gfxState.lastTickMs) * 0.001 : 1 / 60;
+  if (!Number.isFinite(dt) || dt < 0 || dt > 0.1) dt = 1 / 60;
+  gfxState.lastTickMs = now;
+  gfxState.elapsedSec += dt;
+
+  const id = gfxState.suspendedId;
+  gfxState.suspendedId = 0;
+  armRunWatchdog(id, "run");
+  const caps = gfxState.renderer ? gfxState.renderer.caps : 0;
+  const snap = gfxState.input
+    ? gfxState.input.drainSnapshot({
+        caps,
+        dt,
+        time: gfxState.elapsedSec,
+        stop: false,
+        controls: gfxState.controls.drainUpdates(),
+      })
+    : { stop: false, caps, dt, time: gfxState.elapsedSec, controls: gfxState.controls.drainUpdates() };
+  if (snap.width > 0 && snap.height > 0 && gfxState.renderer) {
+    if (snap.width !== gfxState.renderer.width || snap.height !== gfxState.renderer.height) {
+      gfxState.pendingResize = { w: snap.width, h: snap.height };
+    }
+  }
+  worker.postMessage({ type: "gfx_tick", id, input: snap });
+  if (stepOnce) updateGfxToolbar();
+  scheduleGfxFrame();
 }
 
 function notifyRunWaiters(summary) {
@@ -1588,7 +1601,8 @@ function handleWorkerMessage(event) {
         binary_bytes: 0,
       });
     }
-    scheduleGfxFrame();
+    if (gfxState.tickDue) sendGfxTick(performance.now());
+    else scheduleGfxFrame();
     return;
   }
 

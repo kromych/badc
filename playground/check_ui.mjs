@@ -3,7 +3,8 @@
 // breakpoints a session starts with, the stop fallback, the editor lock, the
 // coarse-pointer target sizes, forced colors, the 150% interface scale, the
 // example menu, a project saved in debug mode, the assistant's panel, the
-// page's installability, and the WebGL2 renderer's glyph atlas.
+// page's installability, the WebGL2 renderer's glyph atlas, and the graphics
+// frame clock.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -54,20 +55,51 @@ int main(void) {
 // end
 `;
 const SPIN = "int main(void) {\n    volatile int k = 0;\n    while (1) {\n        k++;\n    }\n}\n";
+// A graphics program whose frames each take at least BUSY_MS milliseconds.
+const GFX_BUSY = `#include <playground.h>
+#include <time.h>
+
+int main(void) {
+    pg_init(64, 48, "ticks");
+    while (pg_frame()) {
+        clock_t end = clock() + CLOCKS_PER_SEC / 1000 * BUSY_MS;
+        while (clock() < end) {
+        }
+        pg_clear(PG_RGB(0, 0, 0));
+    }
+    return 0;
+}
+`;
 
 // Counts the workers the page makes, and drops its `stop` commands while
-// `__dropStop` is set, to stand for a worker that does not answer.
+// `__dropStop` is set, to stand for a worker that does not answer. Records
+// for each graphics tick whether a frame callback posted it, and whether a
+// frame callback ran between the previous tick and the run's suspension.
 const PAGE_HOOK = `
 window.__workers = 0;
 window.__dropStop = false;
+window.__ticks = [];
+let inFrame = false, framed = false, framedAtSuspend = false;
+const pageRaf = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = (cb) => pageRaf((t) => {
+  inFrame = framed = true;
+  try { cb(t); } finally { inFrame = false; }
+});
 const PageWorker = window.Worker;
 window.Worker = class extends PageWorker {
   constructor(...args) {
     super(...args);
     window.__workers++;
+    this.addEventListener("message", (e) => {
+      if (e.data && e.data.type === "run_suspended") framedAtSuspend = framed;
+    });
   }
   postMessage(msg, transfer) {
     if (window.__dropStop && msg && msg.op === "stop") return;
+    if (msg && msg.type === "gfx_tick") {
+      window.__ticks.push({ inFrame, framedAtSuspend });
+      framed = framedAtSuspend = false;
+    }
     return super.postMessage(msg, transfer);
   }
 };
@@ -1224,6 +1256,33 @@ async function run(cdp, origin) {
   assert.ok(glyphs.lit > 40, `text pixels: ${JSON.stringify(glyphs)}`);
   assert.ok(glyphs.minX >= 6 && glyphs.maxX - glyphs.minX > 60, `text extent: ${JSON.stringify(glyphs)}`);
   console.log("17. graphics: the WebGL2 renderer draws text from its glyph atlas: ok");
+
+  // 18. A graphics run continues at the page's first frame after it suspends,
+  // or at once when a page frame passed while it computed. Frames run only
+  // while the page is visible.
+  await cdp.send("Page.bringToFront");
+  await cdp.waitFor(`document.visibilityState === "visible"`, "the page visible");
+  await cdp.eval(`document.querySelector('input[name="lang"][value="c"]').click()`);
+  await cdp.waitFor(`document.getElementById("editor-filename").textContent === "main.c"`, "the C starter");
+  await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
+  await cdp.waitFor(`!document.getElementById("run-btn").disabled`, "the C starter's run");
+  const ticks = async (busyMs) => {
+    await loadProgram(cdp, GFX_BUSY.replace("BUSY_MS", String(busyMs)));
+    await cdp.eval(`(() => {
+      window.__ticks = [];
+      document.getElementById("run-btn").click();
+    })()`);
+    await cdp.waitFor("window.__ticks.length >= 12", `12 ticks of ${busyMs} ms frames`, 60000);
+    const got = await cdp.eval("window.__ticks.slice(2, 12)");
+    await cdp.eval(`document.getElementById("stop-btn").click()`);
+    await cdp.waitFor(`document.getElementById("stop-btn").classList.contains("hidden")`, "the run stopped", 30000);
+    return got;
+  };
+  const fast = await ticks(0);
+  assert.ok(fast.every((t) => t.inFrame || t.framedAtSuspend), `a tick waits for a page frame: ${JSON.stringify(fast)}`);
+  const slow = await ticks(40);
+  assert.ok(slow.every((t) => !t.inFrame), `a 40 ms frame continues at its suspension: ${JSON.stringify(slow)}`);
+  console.log("18. graphics: a run waits for no page frame beyond the one that passed while it computed: ok");
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

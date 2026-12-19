@@ -3340,6 +3340,23 @@ impl Sema {
         if let (Some(fa), Some(fb)) = (self.types.float_bits(a), self.types.float_bits(b)) {
             return if fa >= fb { a } else { b };
         }
+        // A float and an integer of at most its significand's precision.
+        for (f, i) in [(a, b), (b, a)] {
+            if let (Some(fbits), Some((signed, bits))) =
+                (self.types.float_bits(f), self.types.int_info(i))
+            {
+                let significand = match fbits {
+                    16 => 11,
+                    32 => 24,
+                    64 => 53,
+                    80 => 64,
+                    _ => 113,
+                };
+                if bits - u16::from(signed) <= significand {
+                    return f;
+                }
+            }
+        }
         // `*const [N:0]u8` + `*const [M:0]u8` or `[]const u8` -> `[]const u8`
         if let (TypeKind::Pointer(pa), TypeKind::Pointer(pb)) =
             (self.types.get(a).clone(), self.types.get(b).clone())

@@ -1402,6 +1402,17 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// The operand `h` of `e` beside an operand of type `other`: a
+    /// comptime-known integer takes a float's type whatever its width, as
+    /// Zig's `fixed_float` peer strategy admits it.
+    fn known_int_operand(&mut self, h: HirExpr, e: ExprId, other: TypeId) -> HirExpr {
+        let t = &self.sema.types;
+        if !t.is_int(h.ty) || !t.is_float(other) || self.try_eval_comptime(e, None).is_none() {
+            return h;
+        }
+        self.coerce_hir(h, other)
+    }
+
     /// The literal `v` of the float type `ty`, rounded to its precision.
     fn float_lit(&self, v: F128, ty: TypeId, span: Span) -> HirExpr {
         let kind = HirExprKind::Float(self.sema.round_float(ty, v));
@@ -4217,6 +4228,8 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
 
+        let l = self.known_int_operand(l, lhs_expr, r.ty);
+        let r = self.known_int_operand(r, rhs_expr, l.ty);
         // Optional == null or null == Optional
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
             let l_null = l.ty == TypeId::NULL || self.is_null_literal(lhs_expr);
@@ -11884,6 +11897,8 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(h) = self.fold_binary_builtin(name, &a, &b, span) {
                     return h;
                 }
+                let a = self.known_int_operand(a, args[0], b.ty);
+                let b = self.known_int_operand(b, args[1], a.ty);
                 let peer = self.sema.peer_type(a.ty, b.ty);
                 let pty = self.sema.default_runtime_type(peer);
                 let a = self.coerce_hir(a, pty);

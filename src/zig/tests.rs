@@ -12670,6 +12670,42 @@ pub fn main() u8 {
     );
 }
 
+/// A float joins an integer of at most its significand's precision, or a
+/// comptime-known one of any width, as Zig's `fixed_float` peer strategy.
+#[test]
+fn a_float_joins_an_integer_it_holds_exactly() {
+    run_zig_both(
+        r#"
+const k: u32 = 2;
+noinline fn div(a: f32, b: u16) f32 {
+    return a / b;
+}
+noinline fn divInt(a: u16, b: f32) f32 {
+    return a / b;
+}
+noinline fn divk(a: f32) f32 {
+    return a / k;
+}
+noinline fn kdiv(a: f32) f32 {
+    return k * 42 / a;
+}
+noinline fn pick(c: bool, a: f32, b: i25) f32 {
+    return if (c) a else b;
+}
+noinline fn pickInt(c: bool, b: i25, a: f32) f32 {
+    return if (c) b else a;
+}
+pub fn main() u8 {
+    if (div(84, 2) != 42 or divInt(84, 2) != 42) return 1;
+    if (pick(false, 1.5, -7) != -7 or pickInt(false, -7, 1.5) != 1.5) return 2;
+    if (kdiv(2) != 42) return 3;
+    return @intFromFloat(divk(84));
+}
+"#,
+        42,
+    );
+}
+
 /// The `break` operands and branches of a destructured value are stored
 /// element by element: a typed target takes each, and an untyped one
 /// joins them, so an array and a tuple of its length meet.

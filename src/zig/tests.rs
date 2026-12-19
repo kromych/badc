@@ -12634,6 +12634,42 @@ pub fn main() u8 {
     );
 }
 
+/// A value `_ =` discards resolves no peer type: the branches of an `if` or
+/// `switch`, the handler of a `catch` or `orelse`, and the `break` operands
+/// of a labeled block or switch may have types no rule joins.
+#[test]
+fn a_discarded_merge_resolves_no_peer_type() {
+    run_zig_both(
+        r#"
+fn pick(c: bool) !bool {
+    return if (c) error.X else true;
+}
+pub fn main() u8 {
+    var c = true;
+    _ = &c;
+    _ = if (c) @as(u8, 1) else true;
+    _ = pick(true) catch {};
+    _ = switch (c) {
+        true => @as(u8, 1),
+        false => "x",
+    };
+    const v: ?u8 = null;
+    _ = v orelse {};
+    _ = blk: {
+        if (c) break :blk @as(u8, 1);
+        break :blk true;
+    };
+    _ = s: switch (c) {
+        true => break :s @as(u8, 1),
+        false => break :s true,
+    };
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(
@@ -13387,7 +13423,7 @@ pub fn main() u8 {
 "#,
         255,
     );
-    let src = "const TE = enum { a, b }; pub fn main() void { var o: ?TE = null; _ = &o; _ = o orelse .c; }";
+    let src = "const TE = enum { a, b }; pub fn main() void { var o: ?TE = null; _ = &o; const x = o orelse .c; _ = x; }";
     let errs = compile_errors(src);
     assert!(
         errs.iter()

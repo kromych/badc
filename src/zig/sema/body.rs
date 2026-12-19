@@ -68,6 +68,8 @@ struct Scope {
     break_result: Option<TypeId>,
     break_ty: Option<TypeId>,
     break_runtime_ty: Option<TypeId>,
+    /// The labeled block's value is discarded: its `break` operands are too.
+    break_discard: bool,
     /// The `break`s that target this scope.
     breaks: u32,
     /// The `continue`s that target this scope.
@@ -99,6 +101,7 @@ impl Scope {
             break_result: None,
             break_ty: None,
             break_runtime_ty: None,
+            break_discard: false,
             breaks: 0,
             continues: 0,
             break_ref: false,
@@ -136,6 +139,11 @@ pub struct FnAnalyzer<'a> {
     destructure_results: BTreeMap<ExprId, Vec<Option<TypeId>>>,
     /// The element result types for the `break`s of the next labeled block.
     block_destructure: Option<Vec<Option<TypeId>>>,
+    /// The values `_ =` discards, reached through branches and `break`s as
+    /// Zig's `discard` result location is: their merges resolve no peer type.
+    discard_results: BTreeSet<ExprId>,
+    /// The next labeled block's value is discarded.
+    block_discard: bool,
     /// The labeled blocks one `break` leaves.
     sole_break_labels: BTreeSet<u32>,
     /// The inline calls whose bodies are being analyzed here, outermost first.
@@ -165,6 +173,8 @@ struct CallerState {
     comptime_field_read: Option<(Span, TypedComptime)>,
     block_by_ref: bool,
     block_destructure: Option<Vec<Option<TypeId>>>,
+    discard_results: BTreeSet<ExprId>,
+    block_discard: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -195,6 +205,8 @@ pub fn analyze_body_expr(
         block_by_ref: false,
         destructure_results: BTreeMap::new(),
         block_destructure: None,
+        discard_results: BTreeSet::new(),
+        block_discard: false,
         sole_break_labels: BTreeSet::new(),
         inlined: Vec::new(),
     };
@@ -1996,7 +2008,11 @@ impl<'a> FnAnalyzer<'a> {
                     {
                         return;
                     }
+                    let added = self.discard_results.insert(*rhs);
                     let r = self.check_expr(*rhs, None);
+                    if added {
+                        self.discard_results.remove(rhs);
+                    }
                     if !self.sema.comptime_only(r.ty) {
                         out.push(HirStmt::Expr(r));
                     }
@@ -2369,7 +2385,74 @@ impl<'a> FnAnalyzer<'a> {
             self.destructure_results.insert(expr_id, tys);
             return h;
         }
+        if self.discard_results.remove(&expr_id) {
+            let h = self.check_discarded(expr_id);
+            self.discard_results.insert(expr_id);
+            return h;
+        }
         self.check_expr_kind(expr_id, target_ty)
+    }
+
+    /// `value`, which `_ =` discards: the branches of an `if` or `switch`,
+    /// the handler of a `catch` or `orelse`, and the `break` operands of a
+    /// labeled block are discarded with it, and it has type `void`.
+    fn check_discarded(&mut self, value: ExprId) -> HirExpr {
+        let branches = match self.sema.files[self.file.0 as usize]
+            .ast
+            .expr(value)
+            .kind
+            .clone()
+        {
+            ExprKind::If {
+                then_expr,
+                else_expr: Some(else_expr),
+                ..
+            } => vec![then_expr, else_expr],
+            ExprKind::Switch { label, prongs, .. } => {
+                self.block_discard = label.is_some();
+                prongs.iter().map(|p| p.body).collect()
+            }
+            ExprKind::Block { label: Some(_), .. } => {
+                self.block_discard = true;
+                Vec::new()
+            }
+            ExprKind::Catch { rhs, .. }
+            | ExprKind::Binary {
+                op: BinaryOp::Orelse,
+                rhs,
+                ..
+            } => vec![rhs],
+            _ => Vec::new(),
+        };
+        let added: Vec<ExprId> = (branches.into_iter())
+            .filter(|&e| self.discard_results.insert(e))
+            .collect();
+        let h = self.check_expr_kind(value, None);
+        self.block_discard = false;
+        for e in added {
+            self.discard_results.remove(&e);
+        }
+        self.discard_value(h)
+    }
+
+    /// `h` as a statement of type `void` whose value is discarded.
+    fn discard_value(&mut self, h: HirExpr) -> HirExpr {
+        let span = h.span;
+        match h.ty {
+            TypeId::VOID | TypeId::NORETURN => h,
+            t if self.sema.comptime_only(t) => self.void_expr(span),
+            _ => HirExpr {
+                kind: HirExprKind::Block(HirBlock {
+                    label: None,
+                    stmts: vec![HirStmt::Expr(h)],
+                    result: None,
+                    ty: TypeId::VOID,
+                    span,
+                }),
+                ty: TypeId::VOID,
+                span,
+            },
+        }
     }
 
     /// `value` with the element result types `tys` of a destructuring: a
@@ -3833,7 +3916,10 @@ impl<'a> FnAnalyzer<'a> {
             };
             let tmp = self.alloc_local(String::from("__orelse"), l.ty, false, None, span);
             let r = self.check_expr(rhs_expr, target_ty);
-            let res_ty = if r.ty == TypeId::NORETURN {
+            let discard = self.discard_results.contains(&rhs_expr);
+            let res_ty = if discard {
+                TypeId::VOID
+            } else if r.ty == TypeId::NORETURN {
                 inner_ty
             } else {
                 self.merge_type(target_ty, inner_ty, r.ty)
@@ -3844,7 +3930,10 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             };
             let unwrapped = self.payload_hir(held.clone(), inner_ty, c_ptr, span);
-            let unwrap = self.coerce_hir(unwrapped, res_ty);
+            let unwrap = match discard {
+                true => self.discard_value(unwrapped),
+                false => self.coerce_hir(unwrapped, res_ty),
+            };
             let r_coerced = if r.ty == TypeId::NORETURN {
                 r
             } else {
@@ -5210,23 +5299,27 @@ impl<'a> FnAnalyzer<'a> {
         };
         self.scopes.pop();
 
-        let res_ty = if rhs.ty == TypeId::NORETURN {
+        let discard = self.discard_results.contains(&rhs_expr);
+        let res_ty = if discard {
+            TypeId::VOID
+        } else if rhs.ty == TypeId::NORETURN {
             payload_ty
         } else {
             self.merge_type(target_ty, payload_ty, rhs.ty)
         };
-        let ok_val = self.coerce_hir(
-            HirExpr {
-                kind: HirExprKind::ErrorUnionPayload(Box::new(HirExpr {
-                    kind: HirExprKind::Local(tmp),
-                    ty: lhs.ty,
-                    span,
-                })),
-                ty: payload_ty,
+        let payload = HirExpr {
+            kind: HirExprKind::ErrorUnionPayload(Box::new(HirExpr {
+                kind: HirExprKind::Local(tmp),
+                ty: lhs.ty,
                 span,
-            },
-            res_ty,
-        );
+            })),
+            ty: payload_ty,
+            span,
+        };
+        let ok_val = match discard {
+            true => self.discard_value(payload),
+            false => self.coerce_hir(payload, res_ty),
+        };
         let rhs_c = if rhs.ty == TypeId::NORETURN {
             rhs
         } else {
@@ -6411,6 +6504,8 @@ impl<'a> FnAnalyzer<'a> {
             comptime_field_read: take(&mut self.comptime_field_read),
             block_by_ref: take(&mut self.block_by_ref),
             block_destructure: take(&mut self.block_destructure),
+            discard_results: take(&mut self.discard_results),
+            block_discard: take(&mut self.block_discard),
         }
     }
 
@@ -6425,6 +6520,8 @@ impl<'a> FnAnalyzer<'a> {
         self.comptime_field_read = c.comptime_field_read;
         self.block_by_ref = c.block_by_ref;
         self.block_destructure = c.block_destructure;
+        self.discard_results = c.discard_results;
+        self.block_discard = c.block_discard;
         scopes.swap_remove(0)
     }
 
@@ -6925,6 +7022,7 @@ impl<'a> FnAnalyzer<'a> {
     ) -> HirExpr {
         let by_ref = core::mem::take(&mut self.block_by_ref);
         let destructure = self.block_destructure.take();
+        let discard = core::mem::take(&mut self.block_discard);
         let lid = label.map(|_| self.sema.fresh_label());
         let mut sc = Scope::new();
         if let (Some(name), Some(id)) = (label, lid) {
@@ -6932,6 +7030,7 @@ impl<'a> FnAnalyzer<'a> {
             (sc.break_result, sc.break_ty) = (target_ty, target_ty);
             sc.break_ref = by_ref;
             sc.break_destructure = destructure;
+            sc.break_discard = discard;
         }
         self.scopes.push(sc);
         let mut hir_stmts = Vec::new();
@@ -9450,6 +9549,7 @@ impl<'a> FnAnalyzer<'a> {
         span: Span,
     ) -> HirExpr {
         let destructure = self.block_destructure.take();
+        let discard = core::mem::take(&mut self.block_discard);
         // A comptime-known operand selects one prong, unless a `continue`
         // to the switch's label can dispatch again on a runtime value.
         let ast = &self.sema.files[self.file.0 as usize].ast;
@@ -9472,6 +9572,7 @@ impl<'a> FnAnalyzer<'a> {
                     sc.label = Some((String::from(name), id));
                     (sc.break_result, sc.break_ty) = (target_ty, target_ty);
                     sc.break_destructure = destructure.clone();
+                    sc.break_discard = discard;
                 }
                 self.scopes.push(sc);
                 if let Some(ref cap) = p.capture
@@ -9582,6 +9683,7 @@ impl<'a> FnAnalyzer<'a> {
             sc.is_loop = true;
             (sc.break_result, sc.break_ty) = (target_ty, target_ty);
             sc.break_destructure = destructure;
+            sc.break_discard = discard;
             sc.continue_ty = Some(cond_ty);
             sc.switch_operand = Some((operand_loc, has_ptr_cap));
             self.scopes.push(sc);
@@ -10467,7 +10569,11 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 _ => false,
             };
+            let discard = self.scopes[sidx].break_discard && self.discard_results.insert(ve);
             let h = self.check_operand(ve, target_ty, comptime);
+            if discard {
+                self.discard_results.remove(&ve);
+            }
             if by_ref {
                 self.ref_results.remove(&ve);
             }

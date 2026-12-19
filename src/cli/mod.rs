@@ -45,6 +45,7 @@ mod options;
 mod output;
 mod paths;
 mod preprocess;
+mod rsp;
 mod script_link;
 pub(crate) mod stats;
 mod usage;

@@ -69,6 +69,12 @@ Output mode -- pick at most one (defaults to a native binary):
                            the build; with no input, only report it.
                            -Wl,-v reports the linker's.
   --version                Print the version and exit.
+  @<file>                  Read arguments from <file>, which may name
+                           other response files; an unreadable one
+                           stays an argument.
+  --rsp-quoting=posix|windows
+                           How a response file splits into arguments:
+                           GNU's (the default) or CommandLineToArgvW's.
   --install [<dir>]        Write every embedded header and the runtime
                            source under <dir> (default $BADC_HOME, else
                            ~/.badc), recreating the include/ + lib/

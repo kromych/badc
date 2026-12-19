@@ -144,6 +144,7 @@ that run the program.
 | `-q` | drop the `info: compiling` and `info: wrote file` lines |
 | `-v` | print the version and configuration to stderr and go on with the build; `--version` prints them and exits |
 | `--track-pointers`, `--trace` | interpreter options; `--interp` only |
+| `@<file>` | the arguments `<file>` holds, in place, as GCC and clang read response files: nested files expand, an unreadable one stays an argument; the quoting is GNU's on every host, and `--rsp-quoting=windows` takes `CommandLineToArgvW`'s |
 
 Options may come before or after the inputs. Under `--jit` and `--interp`,
 every argument after the source goes to the program, as for `tcc -run`,

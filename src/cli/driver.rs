@@ -19,7 +19,10 @@ use super::script_link::run_script_link;
 use super::vm::run_in_process;
 
 pub(crate) fn run() {
-    let raw: Vec<String> = std::env::args().collect();
+    let raw = super::rsp::expand(std::env::args().collect()).unwrap_or_else(|e| {
+        eprintln!("badc: error: {e}");
+        std::process::exit(1)
+    });
     super::compile::set_thread_budget(None);
 
     // Linker-driver dispatch: invoked as `ld` (argv[0]) or with a

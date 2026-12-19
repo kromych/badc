@@ -6789,3 +6789,36 @@ fn dump_ssa_prints_under_the_interpreter_and_the_jit() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An argument `@file` stands for the arguments the file holds, nested
+/// files included, as GCC and clang read them; an unreadable one stays an
+/// argument.
+#[test]
+fn response_files_expand_in_place() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-rsp");
+    std::fs::create_dir_all(dir.join("dir with space")).expect("mkdir");
+    std::fs::write(dir.join("dir with space/r.c"), "int v = VAL + OTHER;\n").expect("write");
+    std::fs::write(
+        dir.join("a.rsp"),
+        "-E \"dir with space/r.c\" -DVAL=42 @b.rsp\n",
+    )
+    .expect("write");
+    std::fs::write(dir.join("b.rsp"), "-DOTHER=7").expect("write");
+    let run = |arg: &str| {
+        Command::new(badc)
+            .arg(arg)
+            .current_dir(&dir)
+            .output()
+            .expect("run badc")
+    };
+    let out = run("@a.rsp");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("int v = 42 + 7;"),
+        "{text}"
+    );
+    let out = run("@missing.rsp");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("@missing.rsp"));
+}

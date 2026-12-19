@@ -6414,19 +6414,16 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
-        // If the return type is comptime-only (e.g. `comptime_float`, `comptime_int`, `type`)
-        // and all arguments are comptime-known, evaluate the call at comptime.
+        // A call whose return type is comptime-only is a comptime call, with
+        // every argument comptime-known, as in Zig's `analyzeCall`.
         let eval_ret_ty =
             self.sema
                 .eval_type_expr(key.file, key.container, &const_env(&ct_env), proto.ret_ty);
         if eval_ret_ty.is_some_and(|rt| self.sema.comptime_only(rt))
-            && arg_specs.iter().all(|(_, ct)| ct.is_some())
+            && let Some(ct_args) = self.comptime_call_args(&arg_specs, has_recv, arg_exprs)
+            && let Some(res) = self.sema.call_comptime_fn(key, &ct_args, self.site(span))
         {
-            let ct_args: Vec<TypedComptime> =
-                arg_specs.iter().filter_map(|(_, ct)| ct.clone()).collect();
-            if let Some(res) = self.sema.call_comptime_fn(key, &ct_args, self.site(span)) {
-                return self.comptime_to_hir(res, target_ty, span);
-            }
+            return self.comptime_to_hir(res, target_ty, span);
         }
 
         if self.sema.is_inline_fn(key)
@@ -6736,6 +6733,31 @@ impl<'a> FnAnalyzer<'a> {
         };
         let vty = self.sema.types.intern_vector(len, elem);
         self.coerce_hir(op, vty)
+    }
+
+    /// The comptime values of a call's arguments: those analyzed as
+    /// comptime-known and the others evaluated now; none when one is known
+    /// only at run time.
+    fn comptime_call_args(
+        &mut self,
+        specs: &[(TypeId, Option<TypedComptime>)],
+        has_recv: bool,
+        arg_exprs: &[ExprId],
+    ) -> Option<Vec<TypedComptime>> {
+        let mut out = Vec::with_capacity(specs.len());
+        for (i, (ty, ct)) in specs.iter().enumerate() {
+            let v = match ct {
+                Some(v) => v.clone(),
+                None => {
+                    let ae = *arg_exprs.get(i.checked_sub(usize::from(has_recv))?)?;
+                    let v = self.try_eval_comptime(ae, Some(*ty))?;
+                    self.sema
+                        .coerce_comptime(self.file, self.expr_span(ae), v, *ty)
+                }
+            };
+            out.push(v);
+        }
+        Some(out)
     }
 
     /// The receiver of a method call as an `anytype` first parameter: Zig's

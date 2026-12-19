@@ -13211,6 +13211,42 @@ pub fn main() u8 {
     );
 }
 
+/// A call whose return type is comptime-only is evaluated at comptime when
+/// its arguments are comptime-known, those of run-time parameters included,
+/// also as the receiver of a method call.
+#[test]
+fn a_call_returning_a_comptime_only_type_is_a_comptime_call() {
+    run_zig_both(
+        r#"
+const S = struct {
+    min: comptime_int = 0,
+    bits: u8,
+    fn get(comptime s: S, x: u8) u8 {
+        return x + s.bits + s.min;
+    }
+};
+fn make(v: anytype) S {
+    var r: S = undefined;
+    r.bits = v.bits;
+    r.min = 0;
+    return r;
+}
+fn make2(b: u8) S {
+    var r: S = undefined;
+    r.bits = b;
+    r.min = 1;
+    return r;
+}
+pub fn main() u8 {
+    var x: u8 = 1;
+    _ = &x;
+    return make(.{ .bits = 20 }).get(x) + make2(19).get(x);
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

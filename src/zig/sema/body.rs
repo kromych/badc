@@ -8750,6 +8750,9 @@ impl<'a> FnAnalyzer<'a> {
         // The length of each operand that has one; the first is the loop's.
         let mut lens: Vec<HirExpr> = Vec::new();
         let mut known = Vec::new();
+        // The captures are checked in the body, which a zero length leaves
+        // unanalyzed.
+        let mut operands = Vec::new();
 
         for (i, inp) in inputs.iter().enumerate() {
             match inp {
@@ -8804,9 +8807,7 @@ impl<'a> FnAnalyzer<'a> {
                 ForInput::Expr(e) => {
                     let v = self.check_expr(*e, None);
                     let vty = v.ty;
-                    if !self.capture_operand_ok(*e, vty, captures.get(i)) {
-                        return self.void_expr(span);
-                    }
+                    operands.push((*e, vty, captures.get(i)));
                     if let Some(n) = self.for_operand_len(*e, vty) {
                         known.push((self.expr_span(*e), n));
                     }
@@ -8969,6 +8970,11 @@ impl<'a> FnAnalyzer<'a> {
                 ty,
                 span,
             };
+        }
+        for (e, ty, cap) in operands {
+            if !self.capture_operand_ok(e, ty, cap) {
+                return self.void_expr(span);
+            }
         }
 
         let idx_loc = self.alloc_local(String::from("__fi"), TypeId::USIZE, false, None, span);

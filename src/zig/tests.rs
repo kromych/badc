@@ -12943,6 +12943,34 @@ pub fn main() u8 {
     );
 }
 
+/// A for loop whose length is comptime-known to be zero has its body
+/// unanalyzed: a pointer capture over a `[0]void` value is not checked.
+#[test]
+fn a_for_loop_of_zero_length_checks_no_capture() {
+    run_zig_both(
+        r#"
+const S = struct {
+    pub fn values(_: @This()) [0]void {
+        return .{};
+    }
+};
+fn three() [3]u8 {
+    return .{ 10, 12, 20 };
+}
+pub fn main() u8 {
+    const s: S = .{};
+    for (s.values()) |*value| {
+        value.deinit();
+    }
+    var sum: u8 = 42;
+    _ = &sum;
+    return sum + @as(u8, @intCast(three()[0] - 10));
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

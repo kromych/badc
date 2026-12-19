@@ -100,9 +100,10 @@ the patched tree against them.
    * builds the 48-module `cmd/hare` driver module by module and with
      `badc --hare build`, for both architectures;
    * runs `badc --hare test` over each standard library module that holds
-     `@test` functions: on Linux each module's tests run under the runtime's
-     test runner; elsewhere each module's test binary is built for both Linux
-     targets;
+     `@test` functions: on Linux and on macOS arm64 each module's tests run
+     under the runtime's test runner, 91 modules on Linux and 89 on macOS,
+     where `linux::timerfd` does not exist and `os` has no tests; on macOS
+     each module's test binary is also built for both Linux targets;
    * builds the standard library and `cmd/hare` with
      `-Wno-match-not-exhaustive`: 37 of their matches leave a type to the
      case-not-matched abort, which `harec` does not diagnose;

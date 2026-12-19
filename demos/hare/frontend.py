@@ -13,9 +13,9 @@ by ``badc --hare`` alone, with no harec and no QBE:
   - the 48-module ``cmd/hare`` driver is built module by module and by
     ``badc --hare build`` for both architectures.
   - each standard library module with ``@test`` functions goes through
-    ``badc --hare test``: on Linux its test binary runs under the runtime's
-    test runner; elsewhere the binary is built for ``linux-x64`` and
-    ``linux-aarch64``.
+    ``badc --hare test``: on Linux and macOS arm64 its test binary runs
+    under the runtime's test runner; on a host other than Linux the
+    binary is also built for ``linux-x64`` and ``linux-aarch64``.
 
 Each count is compared with the floor ``FLOORS`` records for the host, and a
 count under its floor fails the run (exit 1). A host with no floors for a
@@ -62,6 +62,8 @@ FLOORS: dict[str, dict[str, int]] = {
         "harec tests built for linux-x64": 39,
         "harec tests built for linux-aarch64": 39,
         "harec tests passed on darwin-aarch64": 39,
+        "stdlib modules whose tests pass": 89,
+        "stdlib tests passed": 620,
         "stdlib modules whose tests build for linux-x64": 90,
         "stdlib modules whose tests build for linux-aarch64": 90,
     },
@@ -542,9 +544,14 @@ def cmd_hare_builds(badc: Path, work: Path) -> None:
 RUNNER_TALLY = re.compile(r"^\s*(\d+) passed; (\d+) failed", re.MULTILINE)
 
 
-def stdlib_test_modules(arch: str) -> list[str]:
-    """The standard library modules for Linux on `arch` that hold `@test` functions."""
-    modules = _discover_hare_modules(HARE_SRC, {"linux", arch, "test"})
+# The tags `badc --hare` selects sources by for each host platform it runs
+# the standard library's tests on.
+NATIVE_TAGS = {"Linux": {"linux"}, "Darwin": {"darwin", "libc"}}
+
+
+def stdlib_test_modules(tags: set[str], arch: str) -> list[str]:
+    """The standard library modules for `tags` on `arch` that hold `@test` functions."""
+    modules = _discover_hare_modules(HARE_SRC, tags | {arch, "test"})
     return sorted(
         m for m, (ha_files, _) in modules.items()
         if any("@test" in f.read_text(errors="ignore") for f in ha_files)
@@ -554,8 +561,9 @@ def stdlib_test_modules(arch: str) -> list[str]:
 def stdlib_tests(badc: Path, work: Path, counts: dict[str, int]) -> None:
     """`badc --hare test` over each standard library module with tests, named by
     its path under the library as `hare test` names it (`-N`)."""
-    if platform.system() == "Linux":
-        mods = stdlib_test_modules(host_hare_arch())
+    native = NATIVE_TAGS.get(platform.system())
+    if native:
+        mods = stdlib_test_modules(native, host_hare_arch())
         modules_passed = tests_passed = 0
         for m in mods:
             path = HARE_SRC / m.replace("::", "/")
@@ -579,9 +587,10 @@ def stdlib_tests(badc: Path, work: Path, counts: dict[str, int]) -> None:
         counts["stdlib modules whose tests pass"] = modules_passed
         counts["stdlib tests passed"] = tests_passed
         print(f"frontend: {len(mods)} standard library modules hold tests")
+    if platform.system() == "Linux":
         return
     for arch, _, badc_tgt, _em in TARGET_SPECS:
-        mods = stdlib_test_modules(arch)
+        mods = stdlib_test_modules({"linux"}, arch)
         built = 0
         for m in mods:
             path = HARE_SRC / m.replace("::", "/")

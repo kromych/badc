@@ -694,18 +694,15 @@ impl Sema {
         flow
     }
 
-    fn eval_expr_kind(
+    /// A literal's value, coerced to `target_ty` when one is given.
+    fn eval_literal(
         &mut self,
         file: FileId,
-        cid: ContainerId,
-        frame: &mut EvalFrame,
-        expr_id: ExprId,
+        span: Span,
+        kind: ExprKind,
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
-        let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
-        let span = expr.span;
-
-        match expr.kind {
+        let cv = match kind {
             ExprKind::IntLit(v) => {
                 let lit_ty = match target_ty {
                     Some(tt) if self.types.is_int(tt) => tt,
@@ -714,43 +711,27 @@ impl Sema {
                 let Some(cv) = self.int_lit(file, span, v, lit_ty) else {
                     return EvalFlow::Err;
                 };
-                EvalFlow::Value(match target_ty {
-                    Some(tt) if tt != cv.ty => self.coerce_comptime(file, span, cv, tt),
-                    _ => cv,
-                })
+                if target_ty == Some(cv.ty) {
+                    return EvalFlow::Value(cv);
+                }
+                cv
             }
-            ExprKind::BigIntLit(limbs) => {
-                let v = ComptimeVal::from_big(BigInt::from_limbs(&limbs));
-                let cv = TypedComptime::new(TypeId::COMPTIME_INT, v);
-                EvalFlow::Value(match target_ty {
-                    Some(tt) => self.coerce_comptime(file, span, cv, tt),
-                    None => cv,
-                })
-            }
+            ExprKind::BigIntLit(limbs) => TypedComptime::new(
+                TypeId::COMPTIME_INT,
+                ComptimeVal::from_big(BigInt::from_limbs(&limbs)),
+            ),
             ExprKind::FloatLit(v) => {
-                let cv = TypedComptime::new(TypeId::COMPTIME_FLOAT, ComptimeVal::Float(v));
-                let out = if let Some(tt) = target_ty {
-                    self.coerce_comptime(file, span, cv, tt)
-                } else {
-                    cv
-                };
-                EvalFlow::Value(out)
+                TypedComptime::new(TypeId::COMPTIME_FLOAT, ComptimeVal::Float(v))
             }
             ExprKind::CharLit(c) => {
-                let cv = TypedComptime::new(TypeId::COMPTIME_INT, ComptimeVal::Int(i128::from(c)));
-                let out = if let Some(tt) = target_ty {
-                    self.coerce_comptime(file, span, cv, tt)
-                } else {
-                    cv
-                };
-                EvalFlow::Value(out)
+                TypedComptime::new(TypeId::COMPTIME_INT, ComptimeVal::Int(i128::from(c)))
             }
             ExprKind::StringLit(bytes) => {
                 let arr_ty =
                     self.types
                         .intern_array(bytes.len() as u64, TypeId::U8, Some(Sentinel::ZERO));
                 let ptr_ty = self.types.intern_one_ptr(arr_ty, true);
-                let cv = TypedComptime::new(
+                TypedComptime::new(
                     ptr_ty,
                     ComptimeVal::Ptr(ComptimePtr::Bytes {
                         bytes,
@@ -758,19 +739,9 @@ impl Sema {
                         nul_terminated: true,
                         within: None,
                     }),
-                );
-                let out = if let Some(tt) = target_ty {
-                    self.coerce_comptime(file, span, cv, tt)
-                } else {
-                    cv
-                };
-                EvalFlow::Value(out)
+                )
             }
             ExprKind::EnumLiteral(name) => {
-                let cv = TypedComptime::new(
-                    TypeId::ENUM_LITERAL,
-                    ComptimeVal::EnumLiteral(name.clone()),
-                );
                 if let Some(tt) = target_ty {
                     // Support Zig 0.14+ decl literals like `var list: std.ArrayList(T) = .empty;`.
                     if let Some(tcid) = self
@@ -791,10 +762,35 @@ impl Sema {
                         );
                         return EvalFlow::Err;
                     }
-                    return EvalFlow::Value(self.coerce_comptime(file, span, cv, tt));
                 }
-                EvalFlow::Value(cv)
+                TypedComptime::new(TypeId::ENUM_LITERAL, ComptimeVal::EnumLiteral(name))
             }
+            _ => unreachable!("not a literal"),
+        };
+        EvalFlow::Value(match target_ty {
+            Some(tt) => self.coerce_comptime(file, span, cv, tt),
+            None => cv,
+        })
+    }
+
+    fn eval_expr_kind(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr_id: ExprId,
+        target_ty: Option<TypeId>,
+    ) -> EvalFlow {
+        let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
+        let span = expr.span;
+
+        match expr.kind {
+            kind @ (ExprKind::IntLit(_)
+            | ExprKind::BigIntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::CharLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::EnumLiteral(_)) => self.eval_literal(file, span, kind, target_ty),
             ExprKind::Unreachable => {
                 self.err(
                     file,

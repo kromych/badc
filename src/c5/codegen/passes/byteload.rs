@@ -896,6 +896,7 @@ mod tests {
             did_unroll: false,
             did_inline: false,
             frees_rbp: false,
+            edges_split: false,
             fenv_access: false,
             ret_low_word: false,
             insts: insts.into(),

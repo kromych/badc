@@ -7,7 +7,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v1   Imm(0)                                           -> x6
     v2   ImmData(160)                                     -> x7
     v3   Imm(0)                                           -> -
-    terminator Jmp(b7)
+    terminator Jmp(b8)
   block 1  start_pc=0
     v10  ImmData(160)                                     -> -
     v11  Extend { value=v4, kind=I32 }                    -> -
@@ -23,7 +23,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v21  Imm(0)                                           -> -
     v22  Extend { value=v15, kind=I32 }                   -> -
     v23  BinopI { op=lt, lhs=v15, rhs_imm=5 }             -> x0 [cmp32]
-    terminator Bz { cond=v23, target=b6, fall=b2 }
+    terminator Bz { cond=v23, target=b7, fall=b2 }
   block 2  start_pc=0
     v121 Load { addr=v13, disp=24, kind=F64 }             -> d0
     v122 Load { addr=v13, disp=32, kind=F64 }             -> d1
@@ -33,10 +33,10 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v126 Load { addr=v13, disp=8, kind=F64 }              -> -
     terminator Jmp(b3)
   block 3  start_pc=0
-    v27  Phi { incoming=[b2:v121, b4:v60], kind=F64 }     -> d0
-    v28  Phi { incoming=[b2:v122, b4:v71], kind=F64 }     -> d1
-    v29  Phi { incoming=[b2:v123, b4:v82], kind=F64 }     -> d2
-    v30  Phi { incoming=[b2:v15, b4:v119], kind=I64 }     -> x1
+    v27  Phi { incoming=[b2:v121, b5:v60], kind=F64 }     -> d0
+    v28  Phi { incoming=[b2:v122, b5:v71], kind=F64 }     -> d1
+    v29  Phi { incoming=[b2:v123, b5:v82], kind=F64 }     -> d2
+    v30  Phi { incoming=[b2:v15, b5:v119], kind=I64 }     -> x1
     v31  ImmData(160)                                     -> -
     v32  Extend { value=v30, kind=I32 }                   -> -
     v33  BinopI { op=mul, lhs=v30, rhs_imm=56 }           -> x0
@@ -132,23 +132,25 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v24  Undef                                            -> -
     v25  Extend { value=v119, kind=I32 }                  -> -
     v26  BinopI { op=lt, lhs=v119, rhs_imm=5 }            -> x0 [cmp32]
-    terminator Bz { cond=v26, target=b5, fall=b3 }
+    terminator Bz { cond=v26, target=b6, fall=b5 }
   block 5  start_pc=0
+    terminator Jmp(b3)
+  block 6  start_pc=0
     v127 Store { addr=v13, disp=24, value=v60, kind=F64 } -> -
     v128 Store { addr=v13, disp=32, value=v71, kind=F64 } -> -
     v129 Store { addr=v13, disp=40, value=v82, kind=F64 } -> -
-    terminator Jmp(b6)
-  block 6  start_pc=0
+    terminator Jmp(b7)
+  block 7  start_pc=0
     v7   Extend { value=v4, kind=I32 }                    -> -
     v8   BinopI { op=add, lhs=v4, rhs_imm=1 }             -> x6
     v9   Extend { value=v8, kind=I32, nsw }               -> -
-    terminator Jmp(b7)
-  block 7  start_pc=0
-    v4   Phi { incoming=[b0:v1, b6:v8], kind=I64 }        -> x6
+    terminator Jmp(b8)
+  block 8  start_pc=0
+    v4   Phi { incoming=[b0:v1, b7:v8], kind=I64 }        -> x6
     v5   Extend { value=v4, kind=I32 }                    -> -
     v6   BinopI { op=lt, lhs=v4, rhs_imm=5 }              -> x0 [cmp32]
-    terminator Bz { cond=v6, target=b8, fall=b1 }
-  block 8  start_pc=0
+    terminator Bz { cond=v6, target=b9, fall=b1 }
+  block 9  start_pc=0
     terminator Return
 ; --- SSA dump (ok=true) ent_pc=1 ---
 ; name=next_row

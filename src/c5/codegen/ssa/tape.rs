@@ -96,6 +96,7 @@ fn keyed(func: &mut FunctionSsa) -> Keyed<'_> {
         did_unroll: _,
         did_inline: _,
         frees_rbp: _,
+        edges_split: _,
         fenv_access: _,
         ret_low_word: _,
     } = func;

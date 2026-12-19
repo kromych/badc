@@ -3723,6 +3723,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         did_unroll: original.did_unroll,
         did_inline: original.did_inline,
         frees_rbp: original.frees_rbp,
+        edges_split: original.edges_split,
         fenv_access: frame.fenv_access,
     };
 }

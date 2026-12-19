@@ -3345,6 +3345,9 @@ pub(crate) struct FunctionSsa {
     /// callee-saved bank, decided ahead of the allocation
     /// (`x86_64::emit::frame_pointer_free`).
     pub frees_rbp: bool,
+    /// `passes::split_crit_edges` ran: from then on no block with more than
+    /// one successor feeds a phi, as the predecessor-exit phi moves require.
+    pub edges_split: bool,
     /// Some of the body was translated with `#pragma STDC FENV_ACCESS ON`
     /// (C17 7.6.1): its floating-point operations raise flags and read the
     /// control modes the program may test or set, so none is folded,
@@ -3889,6 +3892,7 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
             did_unroll: _,
             did_inline: _,
             frees_rbp: _,
+            edges_split: _,
             fenv_access: _,
             ret_low_word: _,
         } = self;

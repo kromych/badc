@@ -3200,20 +3200,26 @@ fn apply_rmw_loop(func: &mut FunctionSsa, plan: &RmwLoopPlan) -> (Vec<ValueId>, 
         })
         .collect();
 
-    // 6. Splice newly created edge blocks next to `rot_header` / exit blocks so
-    // fallthrough chains stay branch-free.
-    if new_pre.is_some() || !new_wbs.is_empty() {
+    // 6. The header's new phis make a conditional latch edge critical: split
+    // it. Splice the new blocks next to `rot_header`, the latch and the exit
+    // blocks so fallthrough chains stay branch-free.
+    let split = crate::c5::codegen::passes::split_crit_edges::split(func);
+    if new_pre.is_some() || !new_wbs.is_empty() || !split.is_empty() {
         let mut order: Vec<BlockId> = Vec::with_capacity(func.blocks.len());
+        let mut place = |b: BlockId| {
+            order.push(b);
+            order.extend(split.iter().filter(|e| e.0 == b).map(|e| e.1));
+        };
         for b in 0..old_n as BlockId {
             if let Some((h, b_pre)) = new_pre
                 && b == h
             {
-                order.push(b_pre);
+                place(b_pre);
             }
-            order.push(b);
+            place(b);
             for &(x, b_wb) in &new_wbs {
                 if b == x {
-                    order.push(b_wb);
+                    place(b_wb);
                 }
             }
         }
@@ -4963,5 +4969,92 @@ mod tests {
                 "{k:#x}"
             );
         }
+    }
+
+    /// `do { old = *p; *p = old + 1; } while (old < 10); return old;`: the
+    /// promoted value's phi makes the single-block loop's back edge critical,
+    /// and `old`, live on the exit, would take the back edge's phi move. The
+    /// edge is split, and its block follows the latch.
+    #[test]
+    fn rmw_promotion_splits_the_critical_back_edge_it_makes() {
+        let mut f = func_with(
+            vec![
+                Inst::ParamRef {
+                    idx: 0,
+                    kind: LoadKind::I64,
+                },
+                Inst::Load {
+                    addr: 0,
+                    disp: 0,
+                    kind: LoadKind::I64,
+                    volatile: false,
+                    align: 0,
+                    pc_rel: false,
+                },
+                Inst::BinopI {
+                    op: BinOp::Add,
+                    lhs: 1,
+                    rhs_imm: 1,
+                },
+                Inst::Store {
+                    addr: 0,
+                    disp: 0,
+                    value: 2,
+                    kind: StoreKind::I64,
+                    volatile: false,
+                    align: 0,
+                    pc_rel: false,
+                },
+                Inst::BinopI {
+                    op: BinOp::Lt,
+                    lhs: 1,
+                    rhs_imm: 10,
+                },
+            ],
+            vec![
+                block(0..1, Terminator::Jmp(1)),
+                block(
+                    1..5,
+                    Terminator::Bnz {
+                        cond: 4,
+                        target: 1,
+                        fall_through: 2,
+                    },
+                ),
+                block(5..5, Terminator::Return(Some(1))),
+            ],
+        );
+        f.n_params = 1;
+        f.edges_split = true;
+        let skip = alloc::collections::BTreeSet::new();
+        let weights = Weights::default();
+        let plans = plan_rmw(
+            &f,
+            Target::LinuxAarch64,
+            FixedRegs::NONE,
+            &[],
+            None,
+            &weights,
+            &skip,
+        );
+        assert_eq!(plans.len(), 1, "one read-modify-write loop");
+        let (phis, _) = apply_rmw_loop(&mut f, &plans[0]);
+        assert!(!phis.is_empty(), "the location is promoted");
+        assert_eq!(crate::c5::codegen::ssa::verify::check(&f), Ok(()));
+        let latch = (f.blocks.iter())
+            .position(|b| matches!(b.terminator, Terminator::Bnz { .. }))
+            .expect("the latch");
+        let Terminator::Bnz { target, .. } = f.blocks[latch].terminator else {
+            unreachable!()
+        };
+        assert_eq!(
+            target as usize,
+            latch + 1,
+            "the back edge's block follows the latch"
+        );
+        assert_eq!(
+            f.blocks[latch + 1].terminator,
+            Terminator::Jmp(latch as BlockId)
+        );
     }
 }

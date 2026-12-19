@@ -19,6 +19,157 @@ diff -ruN a/Makefile b/Makefile
  
  HARE_BUILD_ENV = HAREPATH=. HAREC="$(HAREC)" QBE="$(QBE)" AS="$(AS)" \
  	LD="$(LD)" HARECFLAGS="$(HARECFLAGS)" QBEFLAGS="$(QBEFLAGS)" \
+diff -ruN a/arch/+aarch64/fenv+darwin.s b/arch/+aarch64/fenv+darwin.s
+--- a/arch/+aarch64/fenv+darwin.s
++++ b/arch/+aarch64/fenv+darwin.s
+@@ -0,0 +1,99 @@
++# This file is vendored from musl and is licensed under MIT license:
++#
++# ----------------------------------------------------------------------
++# Copyright © 2005-2020 Rich Felker, et al.
++#
++# Permission is hereby granted, free of charge, to any person obtaining
++# a copy of this software and associated documentation files (the
++# "Software"), to deal in the Software without restriction, including
++# without limitation the rights to use, copy, modify, merge, publish,
++# distribute, sublicense, and/or sell copies of the Software, and to
++# permit persons to whom the Software is furnished to do so, subject to
++# the following conditions:
++#
++# The above copyright notice and this permission notice shall be
++# included in all copies or substantial portions of the Software.
++#
++# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++# EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++# MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
++# IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++# CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
++# TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
++# SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++# ----------------------------------------------------------------------
++
++.text
++.p2align 2
++.globl _arch.fegetround
++_arch.fegetround:
++	mrs x0, fpcr
++	and w0, w0, #0xc00000
++	ret
++
++.text
++.p2align 2
++.globl _arch.fesetround
++_arch.fesetround:
++	mrs x1, fpcr
++	bic w1, w1, #0xc00000
++	orr w1, w1, w0
++	msr fpcr, x1
++	mov w0, #0
++	ret
++
++.text
++.p2align 2
++.globl _arch.fetestexcept
++_arch.fetestexcept:
++	and w0, w0, #0x1f
++	mrs x1, fpsr
++	and w0, w0, w1
++	ret
++
++.text
++.p2align 2
++.globl _arch.feclearexcept
++_arch.feclearexcept:
++	and w0, w0, #0x1f
++	mrs x1, fpsr
++	bic w1, w1, w0
++	msr fpsr, x1
++	mov w0, #0
++	ret
++
++.text
++.p2align 2
++.globl _arch.feraiseexcept
++_arch.feraiseexcept:
++	and w0, w0, #0x1f
++	mrs x1, fpsr
++	orr w1, w1, w0
++	msr fpsr, x1
++	mov w0, #0
++	ret
++
++.text
++.p2align 2
++.globl _arch.fegetenv
++_arch.fegetenv:
++	mrs x1, fpcr
++	mrs x2, fpsr
++	stp w1, w2, [x0]
++	mov w0, #0
++	ret
++
++// TODO preserve some bits
++.text
++.p2align 2
++.globl _arch.fesetenv
++_arch.fesetenv:
++	mov x1, #0
++	mov x2, #0
++	cmn x0, #1
++	b.eq 1f
++	ldp w1, w2, [x0]
++1:	msr fpcr, x1
++	msr fpsr, x2
++	mov w0, #0
++	ret
+diff -ruN a/arch/+aarch64/longjmp+darwin.s b/arch/+aarch64/longjmp+darwin.s
+--- a/arch/+aarch64/longjmp+darwin.s
++++ b/arch/+aarch64/longjmp+darwin.s
+@@ -0,0 +1,21 @@
++.text
++.p2align 2
++.globl _arch.longjmp
++_arch.longjmp:
++	// IHI0055B_aapcs64.pdf 5.1.1, 5.1.2 callee saved registers
++	ldp x19, x20, [x0,#0]
++	ldp x21, x22, [x0,#16]
++	ldp x23, x24, [x0,#32]
++	ldp x25, x26, [x0,#48]
++	ldp x27, x28, [x0,#64]
++	ldp x29, x30, [x0,#80]
++	ldr x2, [x0,#104]
++	mov sp, x2
++	ldp d8 , d9, [x0,#112]
++	ldp d10, d11, [x0,#128]
++	ldp d12, d13, [x0,#144]
++	ldp d14, d15, [x0,#160]
++
++	cmp w1, 0
++	csinc w0, w1, wzr, ne
++	br x30
+diff -ruN a/arch/+aarch64/setjmp+darwin.s b/arch/+aarch64/setjmp+darwin.s
+--- a/arch/+aarch64/setjmp+darwin.s
++++ b/arch/+aarch64/setjmp+darwin.s
+@@ -0,0 +1,19 @@
++.text
++.p2align 2
++.globl _arch.setjmp
++_arch.setjmp:
++	// IHI0055B_aapcs64.pdf 5.1.1, 5.1.2 callee saved registers
++	stp x19, x20, [x0,#0]
++	stp x21, x22, [x0,#16]
++	stp x23, x24, [x0,#32]
++	stp x25, x26, [x0,#48]
++	stp x27, x28, [x0,#64]
++	stp x29, x30, [x0,#80]
++	mov x2, sp
++	str x2, [x0,#104]
++	stp  d8,  d9, [x0,#112]
++	stp d10, d11, [x0,#128]
++	stp d12, d13, [x0,#144]
++	stp d14, d15, [x0,#160]
++	mov x0, #0
++	ret
 diff -ruN a/cmd/hare/arch.ha b/cmd/hare/arch.ha
 --- a/cmd/hare/arch.ha
 +++ b/cmd/hare/arch.ha
@@ -66,20 +217,20 @@ diff -ruN a/cmd/hare/build/platform.ha b/cmd/hare/build/platform.ha
  		default_flags = [
  			[],
  			[],
-@@ -48,6 +51,13 @@
- 			// creating a custom segment.
+@@ -49,6 +52,13 @@
  			["-z", "nobtcfi"],
  		],
-+	},
+ 	},
 +	platform {
 +		name = "Darwin",
 +		need_libc = true,
 +		debug_supported = false,
 +		mach_o = true,
 +		...
- 	},
++	},
  ];
  
+ export fn get_platform(name: str) (*platform | unknown_platform) = {
 diff -ruN a/cmd/hare/build/types.ha b/cmd/hare/build/types.ha
 --- a/cmd/hare/build/types.ha
 +++ b/cmd/hare/build/types.ha
@@ -189,6 +340,154 @@ diff -ruN a/configs/darwin.mk b/configs/darwin.mk
 +X86_64_AS=as
 +X86_64_CC=cc
 +X86_64_LD=cc
+diff -ruN a/crypto/random/+darwin.ha b/crypto/random/+darwin.ha
+--- a/crypto/random/+darwin.ha
++++ b/crypto/random/+darwin.ha
+@@ -0,0 +1,19 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use sys;
++use io;
++
++// Fills the given buffer with cryptographically random data. If the system is
++// unable to provide random data, abort. If you need to handle errors or want to
++// use whatever random data the system can provide, even if less than the
++// requested amount, use [[stream]] instead.
++export fn buffer(buf: []u8) void = {
++	sys::arc4random_buf(buf: *[*]u8: *const opaque, len(buf));
++};
++
++fn rand_reader(s: *io::stream, buf: []u8) (size | io::EOF | io::error) = {
++	assert(s == stream);
++	buffer(buf);
++	return len(buf);
++};
+diff -ruN a/debug/+aarch64/getfp+darwin.s b/debug/+aarch64/getfp+darwin.s
+--- a/debug/+aarch64/getfp+darwin.s
++++ b/debug/+aarch64/getfp+darwin.s
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++.text
++.p2align 2
++.globl _debug.getfp
++_debug.getfp:
++	mov x0, x29
++	ret
+diff -ruN a/debug/+darwin/+aarch64/ucontext.ha b/debug/+darwin/+aarch64/ucontext.ha
+--- a/debug/+darwin/+aarch64/ucontext.ha
++++ b/debug/+darwin/+aarch64/ucontext.ha
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use sys;
++
++// The machine context ucontext_t points to begins with the exception state
++// and the thread state.
++type mcontext = struct {
++	es: sys::arm_exception_state64,
++	ss: sys::arm_thread_state64,
++};
++
++fn mctx(uctx: *opaque) *mcontext = {
++	const uctx = uctx: *sys::ucontext_t;
++	return uctx.uc_mcontext: *mcontext;
++};
++
++// Returns the stack pointer from a ucontext.
++fn uctx_sp(uctx: *opaque) uintptr = mctx(uctx).ss.__sp: uintptr;
++
++// Returns the instruction pointer from a ucontext.
++fn uctx_ip(uctx: *opaque) uintptr = mctx(uctx).ss.__pc: uintptr;
++
++// Returns the current call frame from a ucontext.
++fn uctx_frame(uctx: *opaque) stackframe =
++	*(mctx(uctx).ss.__fp: uintptr: *stackframe);
+diff -ruN a/debug/+darwin/translate.ha b/debug/+darwin/translate.ha
+--- a/debug/+darwin/translate.ha
++++ b/debug/+darwin/translate.ha
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use sys;
++
++// Tries to translate a pointer into an ELF address of the currently running
++// binary.
++export fn translate(ptr: uintptr) (uintptr | void) = {
++	let dl_info = sys::dl_info { ... };
++
++	// In order to avoid translating symbols in shared libaries and
++	// producing invalid results, use the current function (which should be
++	// in the main binary) to get the base image address.
++	//
++	// Theoretically, it should be possible to get symbol names from shared
++	// libaries. You would have to load the ELF shared libary at the path
++	// [[dl_info.fname]] as an ELF image and resolve the symbol name
++	// from there. Then you could do "s/&translate/ptr" below.
++	const ret = sys::dladdr(&translate: *opaque, &dl_info);
++	if (ret != 0) {
++		return ptr - dl_info.fbase: uintptr;
++	};
++};
+diff -ruN a/debug/altstack+darwin.s b/debug/altstack+darwin.s
+--- a/debug/altstack+darwin.s
++++ b/debug/altstack+darwin.s
+@@ -0,0 +1,5 @@
++.bss
++.globl _debug.altstack
++.balign 16
++_debug.altstack:
++	.skip 32768
+diff -ruN a/debug/altstack_size+darwin.ha b/debug/altstack_size+darwin.ha
+--- a/debug/altstack_size+darwin.ha
++++ b/debug/altstack_size+darwin.ha
+@@ -0,0 +1,5 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// 32 KiB, MINSIGSTKSZ, sync with altstack+darwin.s
++def ALTSTACK_SIZE: size = 32768;
+diff -ruN a/debug/altstack_size.ha b/debug/altstack_size.ha
+--- a/debug/altstack_size.ha
++++ b/debug/altstack_size.ha
+@@ -0,0 +1,5 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// 16 KiB, sync with altstack.s
++def ALTSTACK_SIZE: size = 16384;
+diff -ruN a/debug/fault.ha b/debug/fault.ha
+--- a/debug/fault.ha
++++ b/debug/fault.ha
+@@ -11,9 +11,6 @@
+ // altstack.s
+ let altstack: [ALTSTACK_SIZE]uintptr;
+ 
+-// 16 KiB, sync with altstack.s
+-def ALTSTACK_SIZE: size = 16384;
+-
+ @init fn init_overflow() void = {
+ 	sys::sigaltstack(&sys::stack_t {
+ 		ss_sp = &altstack,
+diff -ruN a/debug/image/self+darwin.ha b/debug/image/self+darwin.ha
+--- a/debug/image/self+darwin.ha
++++ b/debug/image/self+darwin.ha
+@@ -0,0 +1,11 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use fs;
++use io;
++
++// Opens the executing process's binary image.
++export fn self() (image | io::error | fs::error) = {
++	// Darwin has no procfs: the image is found through argv[0].
++	return self_argv();
++};
 diff -ruN a/format/elf/platform+darwin.ha b/format/elf/platform+darwin.ha
 --- a/format/elf/platform+darwin.ha
 +++ b/format/elf/platform+darwin.ha
@@ -766,6 +1065,834 @@ diff -ruN a/makefiles/darwin.aarch64.mk b/makefiles/darwin.aarch64.mk
 +	@mkdir -p -- "$(HARECACHE)"
 +	@printf 'HAREC\t%s\n' "$@"
 +	@$(TDENV) $(HAREC) $(HARECFLAGS) -N "" -o $@ -t $(HARECACHE)/cmd_hare.td.tmp $(HARE_DEFINES)  $(cmd_hare_ha)
+diff -ruN a/mime/+darwin.ha b/mime/+darwin.ha
+--- a/mime/+darwin.ha
++++ b/mime/+darwin.ha
+@@ -0,0 +1,5 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// Path to the system MIME database.
++export def SYSTEM_DB: str = "/etc/apache2/mime.types";
+diff -ruN a/net/+darwin.ha b/net/+darwin.ha
+--- a/net/+darwin.ha
++++ b/net/+darwin.ha
+@@ -0,0 +1,187 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use net::ip;
++use sys;
++
++// A network socket.
++export type socket = io::file;
++
++// Optional flags to [[accept]] to be set on the returned [[socket]].
++// See the O_CLOEXEC and O_NONBLOCK sections of open(2) for details.
++// Note that CLOEXEC is on by default, and NOCLOEXEC flag disables it.
++export type sockflag = enum int {
++	NOCLOEXEC = sys::O_CLOEXEC,
++	NONBLOCK = sys::O_NONBLOCK
++};
++
++// Accepts the next connection from a socket. Blocks until a new connection is
++// available. Optionally accepts NOCLOEXEC and NONBLOCK flags. If flags are
++// supplied, the [[io::file]] returned will have the supplied flags set.
++export fn accept(sock: socket, flags: sockflag = 0) (socket | error) = {
++	flags ^= sys::O_CLOEXEC: sockflag; // invert CLOEXEC
++	const fd = match (sys::accept4(sock, null, null, flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++	return io::fdopen(fd);
++};
++
++fn msg_to_native(msg: *msghdr) *sys::msghdr = {
++	let native = &msg.native;
++	native.msg_iov = if (len(msg.vectors) != 0) {
++	        yield msg.vectors: *[*]sys::iovec: *sys::iovec;
++	} else {
++	        yield null;
++	};
++	native.msg_iovlen = len(msg.vectors): int; // XXX: may overflow
++
++	native.msg_control = if (len(msg.control) != 0) {
++	        yield msg.control: *[*]u8;
++	} else {
++	        yield null;
++	};
++	native.msg_controllen = len(msg.control): sys::socklen_t; // XXX: may overflow
++	return native;
++};
++
++// Sends a message to a socket. See [[newmsg]] for details.
++export fn sendmsg(sock: socket, msg: *msghdr) (size | error) = {
++	// TODO: Flags
++	match (sys::sendmsg(sock, msg_to_native(msg), 0)) {
++	case let n: int =>
++		return n: size;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Receives a message from a socket. See [[newmsg]] for details.
++export fn recvmsg(sock: socket, msg: *msghdr) (size | error) = {
++	// TODO: Flags
++	match (sys::recvmsg(sock, msg_to_native(msg), 0)) {
++	case let n: int =>
++		return n: size;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Closes a [[socket]]. No further operations against this socket are permitted
++// after calling this function. Closing a socket can fail only under certain
++// conditions (for example, closing a socket twice, or an interrupted syscall).
++// However, the user should not attempt to close the file again on failure - at
++// best the user should print a diagnostic message and move on. See close(2) for
++// details.
++//
++// On OpenBSD, this function is an alias for [[io::close]].
++export fn close(sock: socket) (void | error) = {
++	match (io::close(sock)) {
++	case void => void;
++	case io::underread => abort();
++	case let err: errors::error =>
++		return err;
++	};
++};
++
++// Shuts down part of a full-duplex connection.
++export fn shutdown(sock: socket, how: shut) (void | error) = {
++	match (sys::shutdown(sock, how)) {
++	case void => void;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Joins an IPv4 multicast group. "group" must be a valid multicast address, and
++// "iface" is the local interface address which shall join the group, or
++// [[net::ip::ANY_V4]] to allow the system to choose a suitable default.
++//
++// See also [[leave_multicast_v4]].
++export fn join_multicast_v4(
++	sock: socket,
++	group: ip::addr4,
++	iface: ip::addr4,
++) (void | error) = {
++	const group = ip::to_native(group, 0).in.sin_addr;
++	const iface = ip::to_native(iface, 0).in.sin_addr;
++	return do_mreq(sock, sys::IPPROTO_IP, sys::IP_ADD_MEMBERSHIP,
++		&sys::ip_mreq {
++			imr_multiaddr = group,
++			imr_interface = iface,
++		}, size(sys::ip_mreq));
++};
++
++// Joins an IPv6 multicast group. "group" must be a valid multicast address, and
++// "iface" is the local interface index which shall join the group, or 0 to
++// allow the system to choose a suitable default.
++//
++// See also [[leave_multicast_v6]].
++export fn join_multicast_v6(
++	sock: socket,
++	group: ip::addr6,
++	iface: uint,
++) (void | error) = {
++	const group = ip::to_native(group, 0).in6.sin6_addr;
++	return do_mreq(sock, sys::IPPROTO_IPV6, sys::IPV6_JOIN_GROUP,
++		&sys::ipv6_mreq {
++			ipv6mr_multiaddr = group,
++			ipv6mr_interface = iface,
++		}, size(sys::ipv6_mreq));
++};
++
++// Leaves an IPv4 multicast group. "group" must be a valid multicast address,
++// and "iface" is the local interface address which shall join the group, or
++// [[net::ip::ANY_V4]] to allow the system to choose a suitable default.
++//
++// See also [[join_multicast_v4]].
++export fn leave_multicast_v4(
++	sock: socket,
++	group: ip::addr4,
++	iface: ip::addr4,
++) (void | error) = {
++	const group = ip::to_native(group, 0).in.sin_addr;
++	const iface = ip::to_native(iface, 0).in.sin_addr;
++	return do_mreq(sock, sys::IPPROTO_IP, sys::IP_DROP_MEMBERSHIP,
++		&sys::ip_mreq {
++			imr_multiaddr = group,
++			imr_interface = iface,
++		}, size(sys::ip_mreq));
++};
++
++// Leaves an IPv6 multicast group. "group" must be a valid multicast address,
++// and "iface" is the local interface index which shall join the group, or 0 to
++// allow the system to choose a suitable default.
++//
++// See also [[join_multicast_v6]].
++export fn leave_multicast_v6(
++	sock: socket,
++	group: ip::addr6,
++	iface: uint,
++) (void | error) = {
++	const group = ip::to_native(group, 0).in6.sin6_addr;
++	return do_mreq(sock, sys::IPPROTO_IPV6, sys::IPV6_LEAVE_GROUP,
++		&sys::ipv6_mreq {
++			ipv6mr_multiaddr = group,
++			ipv6mr_interface = iface,
++		}, size(sys::ipv6_mreq));
++};
++
++fn do_mreq(
++	sock: socket,
++	proto: int,
++	optname: int,
++	optval: *opaque,
++	optlen: size,
++) (void | error) = {
++	match (sys::setsockopt(sock, proto, optname, optval, optlen: u32)) {
++	case int =>
++		return;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
+diff -ruN a/net/ip/+darwin.ha b/net/ip/+darwin.ha
+--- a/net/ip/+darwin.ha
++++ b/net/ip/+darwin.ha
+@@ -0,0 +1,65 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use endian;
++use sys;
++
++export fn to_native(a: addr, port: u16) sys::sockaddr = {
++	match (a) {
++	case let v4: addr4 =>
++		const addr = sys::in_addr {
++			s_addr = endian::host.getu32(v4),
++		};
++		return sys::sockaddr {
++			in = sys::sockaddr_in {
++				sin_len = size(sys::sockaddr_in): u8,
++				sin_family = sys::AF_INET,
++				sin_port = endian::htonu16(port),
++				sin_addr = addr,
++				...
++			},
++			...
++		};
++	case let v6: addr6 =>
++		let sa = sys::sockaddr {
++			in6 = sys::sockaddr_in6 {
++				sin6_len = size(sys::sockaddr_in6): u8,
++				sin6_family = sys::AF_INET6,
++				sin6_port = endian::htonu16(port),
++				...
++			},
++			...
++		};
++		sa.in6.sin6_addr.__u6_addr.__u6_addr8 = v6;
++		return sa;
++	};
++};
++
++export fn from_native(a: sys::sockaddr) (addr, u16)  = {
++	let family = a.in.sin_family;
++	switch (family) {
++	case sys::AF_INET =>
++		let addr = a.in.sin_addr.s_addr;
++		return (
++			[addr: u8, (addr >> 8): u8, (addr >> 16): u8,
++				(addr >> 24):  u8]: addr4,
++			endian::ntohu16(a.in.sin_port)
++		);
++	case sys::AF_INET6 =>
++		return (
++			a.in6.sin6_addr.__u6_addr.__u6_addr8: addr6,
++			endian::ntohu16(a.in6.sin6_port)
++		);
++	case =>
++		abort("Wrong address family!");
++	};
++};
++
++export fn native_addrlen(a: addr) u32 = {
++	match (a) {
++	case addr4 =>
++		return size(sys::sockaddr_in): u32;
++	case addr6 =>
++		return size(sys::sockaddr_in6): u32;
++	};
++};
+diff -ruN a/net/tcp/+darwin.ha b/net/tcp/+darwin.ha
+--- a/net/tcp/+darwin.ha
++++ b/net/tcp/+darwin.ha
+@@ -0,0 +1,158 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use net;
++use net::ip;
++use sys;
++
++// Opens a TCP connection to the given host and port. Blocks until the
++// connection is established.
++export fn connect(
++	addr: ip::addr,
++	port: u16,
++	options: connect_option...
++) (net::socket | net::error) = {
++	const sockaddr = ip::to_native(addr, port);
++	const family = match (addr) {
++	case ip::addr4 =>
++		yield sys::AF_INET: int;
++	case ip::addr6 =>
++		yield sys::AF_INET6: int;
++	};
++	let flags = 0i;
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case let fl: net::sockflag =>
++			flags |= fl;
++		case => void;
++		};
++	};
++	flags ^= sys::O_CLOEXEC; // invert CLOEXEC
++	const sockfd = match (sys::socket_flags(family, sys::SOCK_STREAM, 0, flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case keepalive =>
++			setsockopt(sockfd, sys::SO_KEEPALIVE, true)?;
++		case => void;
++		};
++	};
++	const sz = ip::native_addrlen(addr);
++	match (sys::connect(sockfd, &sockaddr, sz)) {
++	case let err: sys::errno =>
++		if (err != sys::EINPROGRESS) {
++			return errors::errno(err);
++		};
++	case void => void;
++	};
++	return io::fdopen(sockfd);
++};
++
++// Binds a TCP socket to the given address.
++export fn listen(
++	addr: ip::addr,
++	port: u16,
++	options: listen_option...
++) (net::socket | net::error) = {
++	const sockaddr = ip::to_native(addr, port);
++	const family = match (addr) {
++	case ip::addr4 =>
++		yield sys::AF_INET: int;
++	case ip::addr6 =>
++		yield sys::AF_INET6: int;
++	};
++	let flags = 0i;
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case let fl: net::sockflag =>
++			flags |= fl;
++		case => void;
++		};
++	};
++	flags ^= sys::O_CLOEXEC; // invert CLOEXEC
++	const sockfd = match (sys::socket_flags(family, sys::SOCK_STREAM, 0, flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++
++	let bk: u32 = 10;
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case reuseaddr =>
++			setsockopt(sockfd, sys::SO_REUSEADDR, true)?;
++		case reuseport =>
++			setsockopt(sockfd, sys::SO_REUSEPORT, true)?;
++		case keepalive =>
++			setsockopt(sockfd, sys::SO_KEEPALIVE, true)?;
++		case let b: backlog =>
++			bk = b;
++		case => void;
++		};
++	};
++
++	const sz = ip::native_addrlen(addr);
++	match (sys::bind(sockfd, &sockaddr, sz)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++	match (sys::listen(sockfd, bk)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++
++	for (let i = 0z; i < len(options); i += 1) {
++		let portout = match (options[i]) {
++		case let p: portassignment =>
++			yield p;
++		case =>
++			continue;
++		};
++		let sn = sys::sockaddr {...};
++		let al = size(sys::sockaddr): u32;
++		match (sys::getsockname(sockfd, &sn, &al)) {
++		case let err: sys::errno =>
++			return errors::errno(err);
++		case void => void;
++		};
++		const addr = ip::from_native(sn);
++		*portout = addr.1;
++	};
++
++	return sockfd;
++};
++
++// Returns the remote address for a given connection, or void if none is
++// available.
++export fn peeraddr(peer: net::socket) ((ip::addr, u16) | void) = {
++	let sn = sys::sockaddr {...};
++	let sz = size(sys::sockaddr): u32;
++	if (sys::getpeername(peer, &sn, &sz) is sys::errno) {
++		return;
++	};
++	return ip::from_native(sn);
++};
++
++fn setsockopt(
++	sockfd: int,
++	option: int,
++	value: bool,
++) (void | net::error) = {
++	let val: int = if (value) 1 else 0;
++	match (sys::setsockopt(sockfd, sys::SOL_SOCKET, option,
++			&val: *opaque, size(int): u32)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++};
+diff -ruN a/net/udp/+darwin.ha b/net/udp/+darwin.ha
+--- a/net/udp/+darwin.ha
++++ b/net/udp/+darwin.ha
+@@ -0,0 +1,199 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use net;
++use net::ip;
++use sys;
++
++// Creates a UDP socket and sets the default destination to the given address.
++export fn connect(
++	dest: ip::addr,
++	port: u16,
++	options: connect_option...
++) (net::socket | net::error) = {
++	const family = match (dest) {
++	case ip::addr4 =>
++		yield sys::AF_INET: int;
++	case ip::addr6 =>
++		yield sys::AF_INET6: int;
++	};
++	let flags = 0i;
++	for (let i = 0z; i < len(options); i += 1) {
++		// Only sockflag for now
++		flags |= options[i];
++	};
++	flags ^= sys::O_CLOEXEC; // invert CLOEXEC
++	const sockfd = match (sys::socket_flags(family, sys::SOCK_DGRAM, 0, flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++
++	const sockaddr = ip::to_native(dest, port);
++	const sz = ip::native_addrlen(dest);
++	match (sys::connect(sockfd, &sockaddr, sz)) {
++	case void =>
++		return io::fdopen(sockfd);
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Creates a UDP socket bound to an interface.
++export fn listen(
++	addr: ip::addr,
++	port: u16,
++	options: listen_option...
++) (net::socket | net::error) = {
++	const family = match (addr) {
++	case ip::addr4 =>
++		yield sys::AF_INET: int;
++	case ip::addr6 =>
++		yield sys::AF_INET6: int;
++	};
++	let flags = 0i;
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case let fl: net::sockflag =>
++			flags |= fl;
++		case => void;
++		};
++	};
++	flags ^= sys::O_CLOEXEC; // invert CLOEXEC
++	const sockfd = match (sys::socket_flags(family, sys::SOCK_DGRAM, 0, flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case reuseaddr =>
++			setsockopt(sockfd, sys::SO_REUSEADDR, true)?;
++		case reuseport =>
++			setsockopt(sockfd, sys::SO_REUSEPORT, true)?;
++		case broadcast =>
++			setsockopt(sockfd, sys::SO_BROADCAST, true)?;
++		case => void;
++		};
++	};
++
++	const sockaddr = ip::to_native(addr, port);
++	const sz = ip::native_addrlen(addr);
++	match (sys::bind(sockfd, &sockaddr, sz)) {
++	case void => void;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++
++	for (let i = 0z; i < len(options); i += 1) {
++		let portout = match (options[i]) {
++		case let p: portassignment =>
++			yield p;
++		case =>
++			continue;
++		};
++		let sn = sys::sockaddr {...};
++		let al = size(sys::sockaddr): u32;
++		match (sys::getsockname(sockfd, &sn, &al)) {
++		case let err: sys::errno =>
++			return errors::errno(err);
++		case void => void;
++		};
++		const addr = ip::from_native(sn);
++		*portout = addr.1;
++	};
++
++	return io::fdopen(sockfd);
++};
++
++// Sends a UDP packet to a [[connect]]ed UDP socket.
++export fn send(sock: net::socket, buf: []u8) (size | net::error) = {
++	match (sys::sendto(sock, buf: *[*]u8, len(buf), 0, null, 0)) {
++	case let sz: size =>
++		return sz;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Sends a UDP packet using this socket.
++export fn sendto(
++	sock: net::socket,
++	buf: []u8,
++	dest: ip::addr,
++	port: u16,
++) (size | net::error) = {
++	const sockaddr = ip::to_native(dest, port);
++	const sz = ip::native_addrlen(dest);
++	match (sys::sendto(sock, buf: *[*]u8, len(buf), 0, &sockaddr, sz)) {
++	case let sz: size =>
++		return sz;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Receives a UDP packet from a [[connect]]ed UDP socket.
++export fn recv(
++	sock: net::socket,
++	buf: []u8,
++) (size | net::error) = {
++	match (sys::recvfrom(sock, buf: *[*]u8, len(buf), 0, null, null)) {
++	case let sz: size =>
++		return sz;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++};
++
++// Receives a UDP packet from a bound socket.
++export fn recvfrom(
++	sock: net::socket,
++	buf: []u8,
++	src: nullable *ip::addr,
++	port: nullable *u16,
++) (size | net::error) = {
++	let addrsz = size(sys::sockaddr): u32;
++	const sockaddr = sys::sockaddr { ... };
++	const sz = match (sys::recvfrom(sock, buf: *[*]u8, len(buf), 0,
++		&sockaddr, &addrsz)) {
++	case let sz: size =>
++		yield sz;
++	case let err: sys::errno =>
++		return errors::errno(err);
++	};
++
++	assert(addrsz <= size(sys::sockaddr));
++	const peer = ip::from_native(sockaddr);
++	match (src) {
++	case null => void;
++	case let src: *ip::addr =>
++		*src = peer.0;
++	};
++	match (port) {
++	case null => void;
++	case let port: *u16 =>
++		*port = peer.1;
++	};
++
++	return sz;
++};
++
++fn setsockopt(
++	sockfd: int,
++	option: int,
++	value: bool,
++) (void | net::error) = {
++	let val: int = if (value) 1 else 0;
++	match (sys::setsockopt(sockfd, sys::SOL_SOCKET, option,
++			&val: *opaque, size(int): u32)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++};
+diff -ruN a/net/unix/+darwin.ha b/net/unix/+darwin.ha
+--- a/net/unix/+darwin.ha
++++ b/net/unix/+darwin.ha
+@@ -0,0 +1,109 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use net;
++use sys;
++use types::c;
++
++// Opens a UNIX socket connection to the path. Blocks until the connection is
++// established.
++export fn connect(
++	addr: addr,
++	options: connect_option...
++) (net::socket | net::error) = {
++	let sockaddr = match (to_native(addr)) {
++	case let a: sys::sockaddr =>
++		yield a;
++	case invalid =>
++		return errors::unsupported; // path too long
++	};
++	let flags = 0i;
++	for (let i = 0z; i < len(options); i += 1) {
++		// Only sockflag for now
++		flags |= options[i];
++	};
++	flags ^= sys::O_CLOEXEC; // invert CLOEXEC
++	const sockfd = match (sys::socket_flags(sys::AF_UNIX: int, sys::SOCK_STREAM, 0, flags)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++
++	const sz = size(sys::sockaddr_un): u32;
++	match (sys::connect(sockfd, &sockaddr, sz)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++	return io::fdopen(sockfd);
++};
++
++// Binds a UNIX socket to the given path.
++export fn listen(
++	addr: addr,
++	options: listen_option...
++) (net::socket | net::error) = {
++	let sockaddr = match (to_native(addr)) {
++	case let a: sys::sockaddr =>
++		yield a;
++	case invalid =>
++		return errors::unsupported; // path too long
++	};
++	let f = 0i;
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case let fl: net::sockflag =>
++			f |= fl;
++		case => void;
++		};
++	};
++	f ^= sys::O_CLOEXEC; // invert CLOEXEC
++	const sockfd = match (sys::socket_flags(sys::AF_UNIX: int, sys::SOCK_STREAM, 0, f)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let fd: int =>
++		yield fd;
++	};
++
++	let bk: u32 = 10;
++	for (let i = 0z; i < len(options); i += 1) {
++		match (options[i]) {
++		case let b: backlog =>
++			bk = b;
++		case => void;
++		};
++	};
++
++	match (sys::bind(sockfd, &sockaddr, size(sys::sockaddr_un): u32)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++	match (sys::listen(sockfd, bk)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case void => void;
++	};
++
++	return sockfd;
++};
++
++// Converts a UNIX socket address to a native sockaddr.
++fn to_native(addr: addr) (sys::sockaddr | invalid) = {
++	let ret = sys::sockaddr {
++		un = sys::sockaddr_un {
++			sun_len = size(sys::sockaddr_un): u8,
++			sun_family = sys::AF_UNIX,
++			...
++		}
++	};
++	// sun_path should be NUL-terminated and fit into sun_path
++	if (len(addr) > len(ret.un.sun_path) - 1) {
++		return invalid;
++	};
++	c::fromstr_buf(addr, ret.un.sun_path: []c::char)!;
++	return ret;
++};
+diff -ruN a/net/unix/socketpair+darwin.ha b/net/unix/socketpair+darwin.ha
+--- a/net/unix/socketpair+darwin.ha
++++ b/net/unix/socketpair+darwin.ha
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use net;
++use sys;
++
++// A thin wrapper around socketpair(2) that presumes [[sys::AF_UNIX]] for the
++// domain and returns an unnamed pair of sockets of type [[sys::SOCK_STREAM]].
++export fn socketpair(flags: net::sockflag = 0) ((net::socket, net::socket) | net::error) = {
++	let sv: [2]int = [0...];
++	flags ^= sys::O_CLOEXEC: net::sockflag; // invert CLOEXEC
++	match (sys::socketpair(sys::AF_UNIX: int, sys::SOCK_STREAM, 0, &sv)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case => void;
++	};
++	for (let fd .. sv) {
++		match (sys::setfdflags(fd, flags)) {
++		case let err: sys::errno =>
++			sys::close(sv[0])!;
++			sys::close(sv[1])!;
++			return errors::errno(err);
++		case void => void;
++		};
++	};
++	return (io::fdopen(sv[0]), io::fdopen(sv[1]));
++};
+diff -ruN a/net/unix/socketpair-darwin.ha b/net/unix/socketpair-darwin.ha
+--- a/net/unix/socketpair-darwin.ha
++++ b/net/unix/socketpair-darwin.ha
+@@ -0,0 +1,20 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use net;
++use sys;
++
++// A thin wrapper around socketpair(2) that presumes [[sys::AF_UNIX]] for the
++// domain and returns an unnamed pair of sockets of type [[sys::SOCK_STREAM]].
++export fn socketpair(flags: net::sockflag = 0) ((net::socket, net::socket) | net::error) = {
++	let sv: [2]int = [0...];
++	flags ^= sys::SOCK_CLOEXEC: net::sockflag; // invert CLOEXEC
++	match (sys::socketpair(sys::AF_UNIX: int, sys::SOCK_STREAM | flags, 0, &sv)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case =>
++		return (io::fdopen(sv[0]), io::fdopen(sv[1]));
++	};
++};
+diff -ruN a/net/unix/socketpair.ha b/net/unix/socketpair.ha
+--- a/net/unix/socketpair.ha
++++ /dev/null
+@@ -1,20 +0,0 @@
+-// SPDX-License-Identifier: MPL-2.0
+-// (c) Hare authors <https://harelang.org>
+-
+-use errors;
+-use io;
+-use net;
+-use sys;
+-
+-// A thin wrapper around socketpair(2) that presumes [[sys::AF_UNIX]] for the
+-// domain and returns an unnamed pair of sockets of type [[sys::SOCK_STREAM]].
+-export fn socketpair(flags: net::sockflag = 0) ((net::socket, net::socket) | net::error) = {
+-	let sv: [2]int = [0...];
+-	flags ^= sys::SOCK_CLOEXEC: net::sockflag; // invert CLOEXEC
+-	match (sys::socketpair(sys::AF_UNIX: int, sys::SOCK_STREAM | flags, 0, &sv)) {
+-	case let err: sys::errno =>
+-		return errors::errno(err);
+-	case =>
+-		return (io::fdopen(sv[0]), io::fdopen(sv[1]));
+-	};
+-};
 diff -ruN a/os/+darwin/dirfdfs.ha b/os/+darwin/dirfdfs.ha
 --- a/os/+darwin/dirfdfs.ha
 +++ b/os/+darwin/dirfdfs.ha
@@ -2492,7 +3619,7 @@ diff -ruN a/rt/hare.ini b/rt/hare.ini
 diff -ruN a/sys/+darwin/+aarch64.ha b/sys/+darwin/+aarch64.ha
 --- a/sys/+darwin/+aarch64.ha
 +++ b/sys/+darwin/+aarch64.ha
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,27 @@
 +// SPDX-License-Identifier: MPL-2.0
 +// (c) Hare authors <https://harelang.org>
 +
@@ -2503,6 +3630,22 @@ diff -ruN a/sys/+darwin/+aarch64.ha b/sys/+darwin/+aarch64.ha
 +	uc_link: nullable *ucontext_t,
 +	uc_mcsize: size,
 +	uc_mcontext: nullable *opaque,
++};
++
++export type arm_exception_state64 = struct {
++	__far: u64,
++	__esr: uint,
++	__exception: uint,
++};
++
++export type arm_thread_state64 = struct {
++	__x: [29]u64,
++	__fp: u64,
++	__lr: u64,
++	__sp: u64,
++	__pc: u64,
++	__cpsr: uint,
++	__pad: uint,
 +};
 diff -ruN a/sys/+darwin/dynamic_linker.ha b/sys/+darwin/dynamic_linker.ha
 --- a/sys/+darwin/dynamic_linker.ha
@@ -3117,15 +4260,15 @@ diff -ruN a/sys/+darwin/libc.ha b/sys/+darwin/libc.ha
 +	};
 +};
 +
-+@symbol("ptsname") fn libc_ptsname(flides: int) *u8;
++@symbol("ptsname") fn libc_ptsname(flides: int) nullable *u8;
 +
 +export fn ptsname(flides: int) (*u8 | errno) = {
-+	let res = libc_ptsname(flides);
-+
-+	if (res == null) {
++	match (libc_ptsname(flides)) {
++	case null =>
 +		return *__errno(): errno;
++	case let res: *u8 =>
++		return res;
 +	};
-+	return res;
 +};
 +
 +@symbol("grantpt") fn libc_grantpt(fildes: int) int;
@@ -3439,7 +4582,7 @@ diff -ruN a/sys/+darwin/socket.ha b/sys/+darwin/socket.ha
 diff -ruN a/sys/+darwin/syscalls.ha b/sys/+darwin/syscalls.ha
 --- a/sys/+darwin/syscalls.ha
 +++ b/sys/+darwin/syscalls.ha
-@@ -0,0 +1,1505 @@
+@@ -0,0 +1,1558 @@
 +// SPDX-License-Identifier: MPL-2.0
 +// (c) Hare authors <https://harelang.org>
 +
@@ -4273,6 +5416,17 @@ diff -ruN a/sys/+darwin/syscalls.ha b/sys/+darwin/syscalls.ha
 +
 +@symbol("pipe") fn libc_pipe(pipefd: *[2]int) int;
 +
++// Sets the O_CLOEXEC and O_NONBLOCK of flags on a new file descriptor, which
++// Darwin's pipe, socket and accept take no flags for.
++export fn setfdflags(fd: int, flags: int) (void | errno) = {
++	if (flags & O_CLOEXEC != 0) {
++		fcntl(fd, F_SETFD, FD_CLOEXEC)?;
++	};
++	if (flags & O_NONBLOCK != 0) {
++		fcntl(fd, F_SETFL, O_NONBLOCK)?;
++	};
++};
++
 +// macOS has pipe2 from release 27 only; this sets O_CLOEXEC and O_NONBLOCK
 +// after pipe.
 +export fn pipe2(pipefd: *[2]int, flags: int) (void | errno) = {
@@ -4280,24 +5434,66 @@ diff -ruN a/sys/+darwin/syscalls.ha b/sys/+darwin/syscalls.ha
 +		return *__errno(): errno;
 +	};
 +	for (let fd .. *pipefd) {
-+		if (flags & O_CLOEXEC != 0) {
-+			match (fcntl(fd, F_SETFD, FD_CLOEXEC)) {
-+			case let e: errno =>
-+				close(pipefd[0])!;
-+				close(pipefd[1])!;
-+				return e;
-+			case int => void;
-+			};
++		match (setfdflags(fd, flags)) {
++		case let e: errno =>
++			close(pipefd[0])!;
++			close(pipefd[1])!;
++			return e;
++		case void => void;
 +		};
-+		if (flags & O_NONBLOCK != 0) {
-+			match (fcntl(fd, F_SETFL, O_NONBLOCK)) {
-+			case let e: errno =>
-+				close(pipefd[0])!;
-+				close(pipefd[1])!;
-+				return e;
-+			case int => void;
-+			};
-+		};
++	};
++};
++
++// Darwin's socket takes no SOCK_CLOEXEC or SOCK_NONBLOCK; this sets the
++// O_CLOEXEC and O_NONBLOCK of flags after socket.
++export fn socket_flags(domain: int, t: int, protocol: int, flags: int) (int | errno) = {
++	const fd = socket(domain, t, protocol)?;
++	match (setfdflags(fd, flags)) {
++	case let e: errno =>
++		close(fd)!;
++		return e;
++	case void =>
++		return fd;
++	};
++};
++
++// poll
++
++@symbol("poll") fn libc_poll(fds: *[*]pollfd, nfds: nfds_t, timeout: int) int;
++
++export fn poll(fds: *[*]pollfd, nfds: nfds_t, timeout: int) (int | errno) = {
++	let res = libc_poll(fds, nfds, timeout);
++	if (res == -1) {
++		return *__errno(): errno;
++	};
++	return res;
++};
++
++// accept
++
++@symbol("accept") fn libc_accept(
++	s: int,
++	addr: nullable *sockaddr,
++	addrlen: nullable *u32,
++) int;
++
++// Darwin has no accept4; this sets O_CLOEXEC and O_NONBLOCK after accept.
++export fn accept4(
++	sockfd: int,
++	addr: nullable *sockaddr,
++	addrlen: nullable *u32,
++	flags: int
++) (int | errno) = {
++	let fd = libc_accept(sockfd, addr, addrlen);
++	if (fd == -1) {
++		return *__errno(): errno;
++	};
++	match (setfdflags(fd, flags)) {
++	case let e: errno =>
++		close(fd)!;
++		return e;
++	case void =>
++		return fd;
 +	};
 +};
 +
@@ -4737,19 +5933,19 @@ diff -ruN a/sys/+darwin/syscalls.ha b/sys/+darwin/syscalls.ha
 +
 +// getcwd
 +
-+@symbol("getcwd") fn libc_getcwd(buf: *u8, bufsz: size) *u8;
++@symbol("getcwd") fn libc_getcwd(buf: *u8, bufsz: size) nullable *u8;
 +
 +// The return value is statically allocated and must be duplicated before
 +// calling getcwd again.
 +export fn getcwd() (*const u8 | errno) = {
 +	static let pathbuf: [PATH_MAX]u8 = [0...];
 +
-+	let res = libc_getcwd(&pathbuf: *u8, len(pathbuf));
-+	if (res == null) {
++	match (libc_getcwd(&pathbuf: *u8, len(pathbuf))) {
++	case null =>
 +		return *__errno(): errno;
++	case let res: *u8 =>
++		return res;
 +	};
-+
-+	return res;
 +};
 +
 +// fchmodat
@@ -5901,6 +7097,224 @@ diff -ruN a/time/+darwin/functions.ha b/time/+darwin/functions.ha
 +	};
 +	abort("Unexpected error from clock_settime");
 +};
+diff -ruN a/time/chrono/+darwin.ha b/time/chrono/+darwin.ha
+--- a/time/chrono/+darwin.ha
++++ b/time/chrono/+darwin.ha
+@@ -0,0 +1,6 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// The filepath of the system's "leapseconds" file, in the format of zic(8),
++// which contains UTC/TAI leap second data.
++export def UTC_LEAPSECS_PATH: str = "/usr/share/zoneinfo/leapseconds";
+diff -ruN a/time/chrono/leapsecs+darwin.ha b/time/chrono/leapsecs+darwin.ha
+--- a/time/chrono/leapsecs+darwin.ha
++++ b/time/chrono/leapsecs+darwin.ha
+@@ -0,0 +1,67 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use bufio;
++use encoding::utf8;
++use io;
++use strconv;
++use strings;
++
++const months: [_]str = [
++	"Jan", "Feb", "Mar", "Apr", "May", "Jun",
++	"Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
++];
++
++// Parse UTC/TAI leapsecond data from [[UTC_LEAPSECS_PATH]]: zic(8) lines
++// "Leap YEAR MONTH DAY HH:MM:SS CORR R/S", each a leap second inserted (CORR
++// "+") or removed ("-") at the end of the given day.
++fn utc_parse_leapsecs(h: io::handle) (void | utf8::invalid | io::error | nomem) = {
++	const scan = bufio::newscanner(h);
++	defer bufio::finish(&scan);
++
++	// TAI - UTC is 10 seconds from 1972-01-01 to the first leap second.
++	let diff = 10i64;
++	append(utc_leapsecs, (days_from_civil(1972, 1, 1) * 86400, diff))?;
++	for (let line => bufio::scan_line(&scan)?) {
++		const fields = strings::split(line, "\t")?;
++		defer free(fields);
++		if (len(fields) < 6 || fields[0] != "Leap") {
++			continue;
++		};
++		let month = 0i64;
++		for (let i = 0z; i < len(months); i += 1) {
++			if (months[i] == fields[2]) {
++				month = i: i64 + 1;
++			};
++		};
++		const year = match (strconv::stoi64(fields[1])) {
++		case let y: i64 =>
++			yield y;
++		case =>
++			continue;
++		};
++		const day = match (strconv::stoi64(fields[3])) {
++		case let d: i64 =>
++			yield d;
++		case =>
++			continue;
++		};
++		if (month == 0) {
++			continue;
++		};
++		diff += if (fields[5] == "-") -1 else 1;
++		const secs = (days_from_civil(year, month, day) + 1) * 86400;
++		append(utc_leapsecs, (secs, diff))?;
++	};
++};
++
++// Days from 1970-01-01 to the given date of the proleptic Gregorian calendar.
++fn days_from_civil(year: i64, month: i64, day: i64) i64 = {
++	const y = if (month <= 2) year - 1 else year;
++	const era = (if (y >= 0) y else y - 399) / 400;
++	const yoe = y - era * 400;
++	const mp = if (month > 2) month - 3 else month + 9;
++	const doy = (153 * mp + 2) / 5 + day - 1;
++	const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
++	return era * 146097 + doe - 719468;
++};
+diff -ruN a/time/chrono/leapsecs-darwin.ha b/time/chrono/leapsecs-darwin.ha
+--- a/time/chrono/leapsecs-darwin.ha
++++ b/time/chrono/leapsecs-darwin.ha
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use bufio;
++use encoding::utf8;
++use io;
++use strconv;
++use strings;
++
++// Parse UTC/TAI leapsecond data from [[UTC_LEAPSECS_PATH]].
++// See that file for format details.
++fn utc_parse_leapsecs(h: io::handle) (void | utf8::invalid | io::error | nomem) = {
++	const scan = bufio::newscanner(h);
++	defer bufio::finish(&scan);
++
++	for (let line => bufio::scan_line(&scan)?) {
++		if (strings::hasprefix(line, '#')) {
++			continue;
++		};
++
++		const iter = strings::iter(line);
++		const secs = scan_number(&iter); scan_whitespace(&iter);
++		const diff = scan_number(&iter);
++		if (secs is void || diff is void) {
++			continue;
++		};
++
++		let secs = secs as i64 - SECONDS_1900_1970;
++		let diff = diff as i64;
++		append(utc_leapsecs, (secs, diff))?;
++	};
++};
++
++fn scan_number(iter: *strings::iterator) (i64 | void) = {
++	let begin = *iter;
++
++	for (let rn => strings::next(iter)) {
++		switch (rn) {
++		case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' =>
++			continue;
++		case =>
++			strings::prev(iter);
++			break;
++		};
++	};
++
++	return strconv::stoi64(strings::slice(&begin, iter))!;
++};
++
++fn scan_whitespace(iter: *strings::iterator) void = {
++	for (let rn => strings::next(iter)) {
++		switch (rn) {
++		case ' ', '\t' =>
++			continue;
++		case =>
++			strings::prev(iter);
++			return;
++		};
++	};
++};
+diff -ruN a/time/chrono/utc.ha b/time/chrono/utc.ha
+--- a/time/chrono/utc.ha
++++ b/time/chrono/utc.ha
+@@ -61,55 +61,3 @@
+ 		return e;
+ 	};
+ };
+-
+-// Parse UTC/TAI leapsecond data from [[UTC_LEAPSECS_PATH]].
+-// See that file for format details.
+-fn utc_parse_leapsecs(h: io::handle) (void | utf8::invalid | io::error | nomem) = {
+-	const scan = bufio::newscanner(h);
+-	defer bufio::finish(&scan);
+-
+-	for (let line => bufio::scan_line(&scan)?) {
+-		if (strings::hasprefix(line, '#')) {
+-			continue;
+-		};
+-
+-		const iter = strings::iter(line);
+-		const secs = scan_number(&iter); scan_whitespace(&iter);
+-		const diff = scan_number(&iter);
+-		if (secs is void || diff is void) {
+-			continue;
+-		};
+-
+-		let secs = secs as i64 - SECONDS_1900_1970;
+-		let diff = diff as i64;
+-		append(utc_leapsecs, (secs, diff))?;
+-	};
+-};
+-
+-fn scan_number(iter: *strings::iterator) (i64 | void) = {
+-	let begin = *iter;
+-
+-	for (let rn => strings::next(iter)) {
+-		switch (rn) {
+-		case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' =>
+-			continue;
+-		case =>
+-			strings::prev(iter);
+-			break;
+-		};
+-	};
+-
+-	return strconv::stoi64(strings::slice(&begin, iter))!;
+-};
+-
+-fn scan_whitespace(iter: *strings::iterator) void = {
+-	for (let rn => strings::next(iter)) {
+-		switch (rn) {
+-		case ' ', '\t' =>
+-			continue;
+-		case =>
+-			strings::prev(iter);
+-			return;
+-		};
+-	};
+-};
+diff -ruN a/time/date/+darwin.ha b/time/date/+darwin.ha
+--- a/time/date/+darwin.ha
++++ b/time/date/+darwin.ha
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// The filepath of the system's "localtime" file, typically a symlink to a TZif
++// file under [[TZDB_PATH]].
++export def LOCALTIME_PATH: str = "/etc/localtime";
++
++// The filepath of the system's TZDB (Timezone Database) directory, a filetree
++// of TZif (Time Zone Information Format) files and other related files.
++export def TZDB_PATH: str = "/usr/share/zoneinfo";
 diff -ruN a/unix/+darwin/creds.ha b/unix/+darwin/creds.ha
 --- a/unix/+darwin/creds.ha
 +++ b/unix/+darwin/creds.ha
@@ -6193,6 +7607,77 @@ diff -ruN a/unix/+darwin/umask.ha b/unix/+darwin/umask.ha
 +// Sets the file mode creation mask for the current process and return the
 +// previous value of the mask.
 +export fn umask(mode: fs::mode) fs::mode = sys::umask(mode: sys::mode_t)!: fs::mode;
+diff -ruN a/unix/hosts/+darwin.ha b/unix/hosts/+darwin.ha
+--- a/unix/hosts/+darwin.ha
++++ b/unix/hosts/+darwin.ha
+@@ -0,0 +1,4 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++def PATH: str = "/etc/hosts";
+diff -ruN a/unix/poll/+darwin.ha b/unix/poll/+darwin.ha
+--- a/unix/poll/+darwin.ha
++++ b/unix/poll/+darwin.ha
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++use errors;
++use io;
++use sys;
++use time;
++
++// Events bitfield for the events and revents field of [[pollfd]].
++export type event = enum i16 {
++	POLLIN = 1,
++	POLLPRI = 2,
++	POLLOUT = 4,
++	POLLERR = 8,
++	POLLHUP = 16,
++};
++
++// A single file descriptor to be polled.
++export type pollfd = struct {
++	fd: io::file,
++	events: i16,
++	revents: i16,
++};
++
++// Pass this [[time::duration]] to [[poll]] to cause it to wait indefinitely for
++// the next event.
++export def INDEF: time::duration = -1;
++
++// Pass this [[time::duration]] to [[poll]] to cause it to return immediately if
++// no events are available.
++export def NONBLOCK: time::duration = 0;
++
++// Polls for the desired events on a slice of [[pollfd]]s, blocking until an
++// event is available, or the timeout expires. Set the timeout to [[INDEF]] to
++// block forever, or [[NONBLOCK]] to return immediately if no events are
++// available. Returns the number of [[pollfd]] items which have events, i.e.
++// those which have revents set to a nonzero value.
++export fn poll(
++	fds: []pollfd,
++	timeout: time::duration = INDEF,
++) (uint | error) = {
++	// Darwin has no ppoll: poll takes milliseconds, rounded up.
++	const ms = if (timeout == INDEF) -1 else
++		((timeout + time::MILLISECOND - 1) / time::MILLISECOND): int;
++	match (sys::poll(fds: *[*]pollfd: *[*]sys::pollfd, len(fds): sys::nfds_t, ms)) {
++	case let err: sys::errno =>
++		return errors::errno(err);
++	case let n: int =>
++		return n: uint;
++	};
++};
+diff -ruN a/unix/resolvconf/+darwin.ha b/unix/resolvconf/+darwin.ha
+--- a/unix/resolvconf/+darwin.ha
++++ b/unix/resolvconf/+darwin.ha
+@@ -0,0 +1,4 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++def PATH: str = "/etc/resolv.conf";
 diff -ruN a/unix/signal/+darwin.ha b/unix/signal/+darwin.ha
 --- a/unix/signal/+darwin.ha
 +++ b/unix/signal/+darwin.ha
@@ -6593,6 +8078,84 @@ diff -ruN a/unix/signal/+darwin.ha b/unix/signal/+darwin.ha
 +		return "SIGUSR2";
 +	};
 +};
+diff -ruN a/unix/signal/sigtimedwait+test-openbsd-darwin.ha b/unix/signal/sigtimedwait+test-openbsd-darwin.ha
+--- a/unix/signal/sigtimedwait+test-openbsd-darwin.ha
++++ b/unix/signal/sigtimedwait+test-openbsd-darwin.ha
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: MPL-2.0
++// (c) Hare authors <https://harelang.org>
++
++// XXX: sigtimedwait is not yet available in OpenBSD. Quoting from OpenBSD's
++// lib/libc/gen/sigwait.c: "need kernel to fill in more siginfo_t bits first".
++// Also see: https://marc.info/?l=openbsd-tech&m=163283240306383&w=2
++
++use errors;
++use time;
++
++let handled = false;
++
++fn handle_signal_usr2(
++	_sig: sig,
++	info: *siginfo,
++	ucontext: *opaque
++) void = {
++	handled = true;
++};
++
++@test fn test_timedwait() void = {
++	test::require("integration");
++
++	handle(sig::USR2, &handle_signal_usr2);
++	const set = newsigset(sig::USR2);
++	match (timedwait(&set, time::MILLISECOND)) {
++	case let si: siginfo =>
++		abort("Unexpected signal");
++	case let err: errors::interrupted =>
++		abort("Unexpected interruption");
++	case let err: errors::again => void;
++	};
++
++	assert(!handled);
++};
+diff -ruN a/unix/signal/sigtimedwait+test-openbsd.ha b/unix/signal/sigtimedwait+test-openbsd.ha
+--- a/unix/signal/sigtimedwait+test-openbsd.ha
++++ /dev/null
+@@ -1,35 +0,0 @@
+-// SPDX-License-Identifier: MPL-2.0
+-// (c) Hare authors <https://harelang.org>
+-
+-// XXX: sigtimedwait is not yet available in OpenBSD. Quoting from OpenBSD's
+-// lib/libc/gen/sigwait.c: "need kernel to fill in more siginfo_t bits first".
+-// Also see: https://marc.info/?l=openbsd-tech&m=163283240306383&w=2
+-
+-use errors;
+-use time;
+-
+-let handled = false;
+-
+-fn handle_signal_usr2(
+-	_sig: sig,
+-	info: *siginfo,
+-	ucontext: *opaque
+-) void = {
+-	handled = true;
+-};
+-
+-@test fn test_timedwait() void = {
+-	test::require("integration");
+-
+-	handle(sig::USR2, &handle_signal_usr2);
+-	const set = newsigset(sig::USR2);
+-	match (timedwait(&set, time::MILLISECOND)) {
+-	case let si: siginfo =>
+-		abort("Unexpected signal");
+-	case let err: errors::interrupted =>
+-		abort("Unexpected interruption");
+-	case let err: errors::again => void;
+-	};
+-
+-	assert(!handled);
+-};
 diff -ruN a/unix/tty/+darwin/isatty.ha b/unix/tty/+darwin/isatty.ha
 --- a/unix/tty/+darwin/isatty.ha
 +++ b/unix/tty/+darwin/isatty.ha

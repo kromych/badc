@@ -33,16 +33,26 @@ It then applies `patches/`:
 * `qbe-apple-section.patch`: QBE writes an Apple `.section` name unquoted;
 * `hare-darwin.patch`: the standard library's `darwin` platform, through
   libSystem after `+openbsd`; `rt` starts from the C library's `main` and
-  bounds its tables by ld64's section names; `cmd/hare` builds for `Darwin`
-  with QBE's Apple target and harec's `-darwin` target.
+  bounds its tables by ld64's section names; the assembly takes Mach-O's
+  spellings; `debug` finds the image through `argv[0]` and allocates
+  Darwin's 32 KiB minimum signal stack; `net` and the pipes set
+  `O_CLOEXEC` and `O_NONBLOCK` with `fcntl`, since Darwin's `socket`,
+  `accept` and `pipe` take no flags; `unix::poll` calls `poll`, since
+  Darwin has no `ppoll`;
+  `time::chrono` reads zic's `leapseconds`, the leap second table macOS
+  ships; `cmd/hare` builds for `Darwin` with QBE's Apple target and harec's
+  `-darwin` target.
+
+`patch -E` applies them, so a file a patch deletes is removed.
 
 `darwin_abi.py check FILE...` compares the constants and struct layouts of
 Hare files with the macOS SDK's headers, through a C program compiled by the
 host cc and by badc, and each libc binding's parameters, variadism, and
 availability with the C function's; `darwin_abi.py errno` generates
 `rt/+darwin/errno.ha`. `darwin_abi.py sys` generates the types, sockets,
-signals, errno, and `ucontext` of `sys/+darwin` from OpenBSD's files and the
-SDK, and `sys --check` verifies the patched tree against them.
+signals, errno, and `ucontext` with its thread and exception states of
+`sys/+darwin` from OpenBSD's files and the SDK, and `sys --check` verifies
+the patched tree against them.
 
 ## What the smoke checks
 

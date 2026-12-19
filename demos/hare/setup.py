@@ -108,7 +108,7 @@ def patch_stamp(arc: Archive) -> str:
 def apply_patches(src: Path, arc: Archive, log) -> None:
     for name in arc.patches:
         r = subprocess.run(
-            ["patch", "-s", "-N", "-p1", "-d", str(src), "-i", str(PATCHES / name)],
+            ["patch", "-s", "-N", "-E", "-p1", "-d", str(src), "-i", str(PATCHES / name)],
             capture_output=True, text=True,
         )
         if r.returncode != 0:

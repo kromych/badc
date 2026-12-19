@@ -23,7 +23,7 @@ each type ``C_TYPES`` names defined as the SDK's C type, from clang's AST. A
 
 ``sys OPENBSD DARWIN`` writes the generated files of ``sys/+darwin``: the
 types, socket and signal files ported from OpenBSD's, ``errno.ha``, and the
-arm64 ``ucontext``. ``sys --check`` requires DARWIN's files to be what it
+arm64 ``ucontext`` with its exception and thread states. ``sys --check`` requires DARWIN's files to be what it
 would write, and checks the libc bindings of DARWIN's files as ``check`` does.
 """
 
@@ -87,6 +87,8 @@ C_TYPES = {
     "cmsghdr": "struct cmsghdr", "ip_mreq": "struct ip_mreq",
     "ipv6_mreq": "struct ipv6_mreq", "fsstat": "struct statfs",
     "ucontext_t": "ucontext_t",
+    "arm_exception_state64": "struct __darwin_arm_exception_state64",
+    "arm_thread_state64": "struct __darwin_arm_thread_state64",
 }
 
 # The Hare enums of `sys` whose storage is the SDK's C type and whose
@@ -505,13 +507,18 @@ LICENSE = "// SPDX-License-Identifier: MPL-2.0\n// (c) Hare authors <https://har
 
 
 def sys_files(openbsd: Path) -> dict[str, str]:
-    """The generated files of `sys/+darwin`, by name, from OpenBSD's `sys`."""
+    """The generated files of `sys/+darwin`, by name, from OpenBSD's `sys`;
+    `+aarch64.ha` has the machine state `ucontext_t.uc_mcontext` begins with."""
+    ctypes = CTypes()
     return {
         "types.ha": port(openbsd / "types.ha") + darwin_defs(),
         "socket.ha": port(openbsd / "socket.ha"),
         "signal.ha": port(openbsd / "signal.ha"),
         "errno.ha": errno_defs(module=True),
-        "+aarch64.ha": LICENSE + "\n" + CTypes().definition("ucontext_t") + "\n",
+        "+aarch64.ha": LICENSE + "\n" + "\n\n".join(
+            ctypes.definition(t)
+            for t in ("ucontext_t", "arm_exception_state64", "arm_thread_state64")
+        ) + "\n",
     }
 
 

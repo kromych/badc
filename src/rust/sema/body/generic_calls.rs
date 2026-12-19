@@ -1932,6 +1932,32 @@ impl<'a> BodyChecker<'a> {
                 _ => None,
             }
         };
+        let empty_slice_ref_mut: Option<bool> = match &arg.kind {
+            ExprKind::Unary {
+                op: op @ (UnaryOp::AddrOf | UnaryOp::AddrOfMut),
+                expr,
+            } if pte_ref_mut.is_none() => match &expr.kind {
+                ExprKind::Index { base, index }
+                    if matches!(index.kind, ExprKind::Range { .. })
+                        && matches!(&base.kind, ExprKind::Array(es) if es.is_empty()) =>
+                {
+                    Some(*op == UnaryOp::AddrOfMut)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let empty_arr_ref_mut: Option<bool> = match &arg.kind {
+            ExprKind::Unary {
+                op: op @ (UnaryOp::AddrOf | UnaryOp::AddrOfMut),
+                expr,
+            } if pte_ref_mut.is_none()
+                && matches!(&expr.kind, ExprKind::Array(es) if es.is_empty()) =>
+            {
+                Some(*op == UnaryOp::AddrOfMut)
+            }
+            _ => None,
+        };
         let is_empty_arr = match &arg.kind {
             ExprKind::Array(es) => es.is_empty() && pte_ref_mut.is_none(),
             ExprKind::Unary {
@@ -1941,7 +1967,8 @@ impl<'a> BodyChecker<'a> {
                 matches!(&expr.kind, ExprKind::Array(es) if es.is_empty())
             }
             _ => false,
-        };
+        } || empty_slice_ref_mut.is_some()
+            || empty_arr_ref_mut.is_some();
         let is_vec_new_expr = |e: &Expr| -> bool {
             match &e.kind {
                 ExprKind::Call { callee, args } if args.len() <= 1 => match &callee.kind {
@@ -2500,6 +2527,53 @@ impl<'a> BodyChecker<'a> {
                     {
                         return Some(target_ty);
                     }
+                    if pte_ref_mut.is_none()
+                        && !targs.is_empty()
+                        && (super::ast_util::is_untyped_float_expr(arg) || is_untyped_int_expr(arg))
+                        && let Some(btid) = self.sema.resolve_trait_path(tpath, tpl_mod)
+                    {
+                        let mut resolved_bt: Vec<TypeId> = Vec::with_capacity(targs.len());
+                        let mut all_bt_ok = true;
+                        for ga in targs {
+                            if let GenericArg::Type(ate) = ga
+                                && let Some(at) = self.try_resolve_under(
+                                    ate, tpl_mod, tpl_self, base_subst, inf_types, inf_consts,
+                                )
+                            {
+                                resolved_bt.push(at);
+                            } else {
+                                all_bt_ok = false;
+                                break;
+                            }
+                        }
+                        if all_bt_ok && !resolved_bt.is_empty() {
+                            let cands: &[TypeId] = if super::ast_util::is_untyped_float_expr(arg) {
+                                &[TY_F32, TY_F64]
+                            } else {
+                                &[
+                                    TY_U8, TY_U16, TY_U32, TY_U64, TY_U128, TY_USIZE, TY_I8,
+                                    TY_I16, TY_I32, TY_I64, TY_I128, TY_ISIZE,
+                                ]
+                            };
+                            let mut uniq_num: Option<TypeId> = None;
+                            let mut multi_num = false;
+                            for &ct in cands {
+                                if self
+                                    .sema
+                                    .type_implements_trait_with_args(ct, btid, &resolved_bt)
+                                {
+                                    if uniq_num.is_some() {
+                                        multi_num = true;
+                                        break;
+                                    }
+                                    uniq_num = Some(ct);
+                                }
+                            }
+                            if !multi_num && let Some(ct) = uniq_num {
+                                return Some(ct);
+                            }
+                        }
+                    }
                 }
                 if !is_vec_new && !is_empty_arr && untyped_int_arr_len.is_none() {
                     continue;
@@ -2527,8 +2601,12 @@ impl<'a> BodyChecker<'a> {
                         if is_empty_arr {
                             if let TypeKind::Slice(elem_ty) = self.sema.types.get(target_ty).clone()
                             {
+                                if let Some(rm) = empty_slice_ref_mut {
+                                    let sl = self.sema.types.intern_slice(elem_ty);
+                                    return Some(self.sema.types.intern_ref(rm, sl));
+                                }
                                 let arr = self.sema.types.intern_array(elem_ty, 0);
-                                return Some(match pte_ref_mut {
+                                return Some(match pte_ref_mut.or(empty_arr_ref_mut) {
                                     Some(rm) => self.sema.types.intern_ref(rm, arr),
                                     None => arr,
                                 });
@@ -7138,13 +7216,13 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                 }
-                // For `iter.try_fold(0, |n, x| ...)` where `init` is an untyped int literal and
-                // `B` is still unbound after Pass A1, seed `B` from `expected`'s `Ok`/`Some`
-                // payload or `outer_try_ok` before Pass A2 defaults `0` to `i32`.
+                // For `iter.try_fold(0, |n, x| ...)` or `iter.try_fold((0, None), ...)` where
+                // `init` needs an inference hint and `B` is still unbound after Pass A1, seed `B`
+                // from `expected`'s `Ok`/`Some` payload or `outer_try_ok` before Pass A2.
                 if decl.name == "try_fold"
                     && args.len() == 2
                     && param_tes.len() == 2
-                    && is_untyped_int_expr(&args[0])
+                    && (is_untyped_int_expr(&args[0]) || super::expr_needs_inference_hint(&args[0]))
                     && let TypeExprKind::Path {
                         segs: b_segs,
                         args: b_args,
@@ -7166,7 +7244,7 @@ impl<'a> BodyChecker<'a> {
                         })
                     });
                     if let Some(bt) = try_ok
-                        && self.sema.types.is_int(bt)
+                        && (!is_untyped_int_expr(&args[0]) || self.sema.types.is_int(bt))
                     {
                         inf_types.insert(b_segs[0].clone(), bt);
                     }

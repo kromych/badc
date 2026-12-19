@@ -313,6 +313,9 @@ impl<'a> BodyChecker<'a> {
                 | "sort_unstable"
                 | "sort_unstable_by"
                 | "sort_unstable_by_key"
+                | "select_nth_unstable"
+                | "select_nth_unstable_by"
+                | "select_nth_unstable_by_key"
                 | "partition_dedup"
                 | "partition_dedup_by"
                 | "partition_dedup_by_key"
@@ -578,6 +581,38 @@ impl<'a> BodyChecker<'a> {
                     {
                         return Ok(Some(ranged));
                     }
+                    if matches!(method, "get" | "get_unchecked")
+                        && args.len() == 1
+                        && let Some(arg_ty) = self.quick_infer_expr_ty(&args[0])
+                        && !self.sema.types.is_int(arg_ty)
+                        && !self
+                            .sema
+                            .mono_type_origin
+                            .get(&arg_ty)
+                            .is_some_and(|(gid, _)| {
+                                matches!(
+                                    self.sema.generic_types[gid.0 as usize].name.as_str(),
+                                    "Range"
+                                        | "RangeFrom"
+                                        | "RangeTo"
+                                        | "RangeInclusive"
+                                        | "RangeToInclusive"
+                                )
+                            })
+                        && !matches!(
+                            self.sema.types.get(arg_ty),
+                            TypeKind::Struct(st) if st.name == "RangeFull"
+                        )
+                        && (self
+                            .sema
+                            .find_trait_impl_method(rty, method, None)
+                            .is_some()
+                            || self.sema.types.deref_inner(rty).is_some_and(|d| {
+                                self.sema.find_trait_impl_method(d, method, None).is_some()
+                            }))
+                    {
+                        return Ok(None);
+                    }
                     let helper_name = if method == "join" && args.len() == 1 && {
                         let arg_ty = self.quick_infer_expr_ty(&args[0]);
                         let is_os = |t: TypeId| {
@@ -633,6 +668,9 @@ impl<'a> BodyChecker<'a> {
                         | "sort_unstable"
                         | "sort_unstable_by"
                         | "sort_unstable_by_key"
+                        | "select_nth_unstable"
+                        | "select_nth_unstable_by"
+                        | "select_nth_unstable_by_key"
                         | "partition_dedup"
                         | "partition_dedup_by"
                         | "partition_dedup_by_key"
@@ -933,6 +971,7 @@ impl<'a> BodyChecker<'a> {
                             | "split_terminator"
                             | "split_once"
                             | "rsplit_once"
+                            | "match_indices"
                     ) && (arg_is_char_arr || arg_is_char_slice)
                     {
                         match (norm_method, arg_is_char_arr) {
@@ -972,6 +1011,8 @@ impl<'a> BodyChecker<'a> {
                             ("split_once", false) => "split_once_char_slice",
                             ("rsplit_once", true) => "rsplit_once_char_arr",
                             ("rsplit_once", false) => "rsplit_once_char_slice",
+                            ("match_indices", true) => "match_indices_char_arr",
+                            ("match_indices", false) => "match_indices_char_slice",
                             _ => norm_method,
                         }
                     } else if matches!(
@@ -1208,6 +1249,9 @@ impl<'a> BodyChecker<'a> {
                 | "sort_unstable"
                 | "sort_unstable_by"
                 | "sort_unstable_by_key"
+                | "select_nth_unstable"
+                | "select_nth_unstable_by"
+                | "select_nth_unstable_by_key"
                 | "partition_dedup"
                 | "partition_dedup_by"
                 | "partition_dedup_by_key"
@@ -1393,6 +1437,38 @@ impl<'a> BodyChecker<'a> {
                         )?
                     {
                         return Ok(Some(ranged));
+                    }
+                    if matches!(method, "get" | "get_unchecked")
+                        && args.len() == 1
+                        && let Some(arg_ty) = self.quick_infer_expr_ty(&args[0])
+                        && !self.sema.types.is_int(arg_ty)
+                        && !self
+                            .sema
+                            .mono_type_origin
+                            .get(&arg_ty)
+                            .is_some_and(|(gid, _)| {
+                                matches!(
+                                    self.sema.generic_types[gid.0 as usize].name.as_str(),
+                                    "Range"
+                                        | "RangeFrom"
+                                        | "RangeTo"
+                                        | "RangeInclusive"
+                                        | "RangeToInclusive"
+                                )
+                            })
+                        && !matches!(
+                            self.sema.types.get(arg_ty),
+                            TypeKind::Struct(st) if st.name == "RangeFull"
+                        )
+                        && (self
+                            .sema
+                            .find_trait_impl_method(rty, method, None)
+                            .is_some()
+                            || self.sema.types.deref_inner(rty).is_some_and(|d| {
+                                self.sema.find_trait_impl_method(d, method, None).is_some()
+                            }))
+                    {
+                        return Ok(None);
                     }
                     let helper_name = if method == "join" && args.len() == 1 && {
                         let arg_ty = self.quick_infer_expr_ty(&args[0]);

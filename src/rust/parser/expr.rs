@@ -271,7 +271,7 @@ impl<'a> Parser<'a> {
                                     if expanded.is_empty() {
                                         continue;
                                     }
-                                    let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                                    let mut sub = self.sub_parser_for_proc_macro(expanded);
                                     let (sub_stmts, sub_tail) =
                                         sub.parse_block_stmts_until(false)?;
                                     self.merge_sub_macros(sub);
@@ -1088,13 +1088,14 @@ impl<'a> Parser<'a> {
                     segs.len()
                 };
                 if trimmed_len >= 3
+                    && !Self::is_builtin_macro_path(&segs)
                     && let Some(expanded) =
                         self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
                 {
                     if expanded.is_empty() {
                         return Ok(None);
                     }
-                    let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                    let mut sub = self.sub_parser_for_proc_macro(expanded);
                     return sub.parse_cfg_elem_expr();
                 }
                 if let Some(def) = self.lookup_macro_path(&segs) {
@@ -1111,7 +1112,7 @@ impl<'a> Parser<'a> {
                     if expanded.is_empty() {
                         return Ok(None);
                     }
-                    let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                    let mut sub = self.sub_parser_for_proc_macro(expanded);
                     return sub.parse_cfg_elem_expr();
                 }
             }
@@ -2192,6 +2193,7 @@ impl<'a> Parser<'a> {
                 segs.len()
             };
             if trimmed_len >= 3
+                && !Self::is_builtin_macro_path(&segs)
                 && let Some(expanded) =
                     self.try_expand_func_proc_macro(&segs, &arg_toks, full_span)?
             {
@@ -2201,7 +2203,7 @@ impl<'a> Parser<'a> {
                         span: full_span,
                     });
                 }
-                let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                let mut sub = self.sub_parser_for_proc_macro(expanded);
                 return sub.parse_expr();
             }
             if let Some(def) = self.lookup_macro_path(&segs) {
@@ -2235,7 +2237,7 @@ impl<'a> Parser<'a> {
                         span: full_span,
                     });
                 }
-                let mut sub = self.sub_parser(expanded, self.macro_depth + 1);
+                let mut sub = self.sub_parser_for_proc_macro(expanded);
                 return sub.parse_expr();
             }
             return Err(RustError::new(

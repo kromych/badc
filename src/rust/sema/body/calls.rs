@@ -98,6 +98,17 @@ impl<'a> BodyChecker<'a> {
                         span,
                     );
                 }
+                let mut synth_segs = qsegs.clone();
+                synth_segs.push(item.clone());
+                let synth_callee = Expr {
+                    kind: ExprKind::Path {
+                        segs: synth_segs,
+                        parent_ty_args: qargs.clone(),
+                        ty_args: ty_args.clone(),
+                    },
+                    span: callee.span,
+                };
+                return self.check_call_expr(&synth_callee, args, expected, span);
             }
             let ptr_infer_qself_mut = match &qself.kind {
                 TypeExprKind::Ptr { mutable, inner }
@@ -4534,6 +4545,144 @@ impl<'a> BodyChecker<'a> {
                                 );
                             }
                         }
+                        // Generic trait impl on an uninstantiated generic type
+                        // (e.g. `u8x32::from_slice(simd, slice)` via
+                        // `impl<S: Simd> SimdBase<u8, S> for u8x32<S>`).
+                        let mut matched_gen_ti = None;
+                        let mut gen_ti_ambig = false;
+                        for &ti_idx in if matches!(
+                            fn_name.as_str(),
+                            "from" | "try_from" | "default" | "from_iter"
+                        ) {
+                            &[][..]
+                        } else {
+                            cand_idxs.as_slice()
+                        } {
+                            let (imp_mod, imp_gens, imp_target) = {
+                                let imp = &self.sema.trait_impls[ti_idx];
+                                if imp.block.generics.is_empty() {
+                                    continue;
+                                }
+                                (
+                                    imp.mod_id,
+                                    imp.block.generics.clone(),
+                                    imp.block.target.clone(),
+                                )
+                            };
+                            let Some((fdecl, fattrs, fn_mod, fn_file)) =
+                                self.sema.lookup_trait_impl_or_default_method(
+                                    &self.sema.trait_impls[ti_idx],
+                                    fn_name,
+                                )
+                            else {
+                                continue;
+                            };
+                            if matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
+                                || fdecl.params.len() != args.len()
+                            {
+                                continue;
+                            }
+                            let mut inf_t = BTreeMap::new();
+                            let mut inf_c = BTreeMap::new();
+                            if let TypeExprKind::Path { args: targs, .. } = &imp_target.kind {
+                                for (ta, pf_opt) in targs.iter().zip(prefilled.iter()) {
+                                    if let (GenericArg::Type(te), Some(MonoArg::Type(ty))) =
+                                        (ta, pf_opt)
+                                    {
+                                        self.sema.unify_type_expr(
+                                            te, *ty, &imp_gens, &mut inf_t, &mut inf_c, imp_mod,
+                                            None,
+                                        );
+                                    }
+                                }
+                            }
+                            for (a, fp) in args.iter().zip(fdecl.params.iter()) {
+                                if let FnParam::Typed { ty: pte, .. } = fp
+                                    && let Some(aty) = self.quick_infer_expr_ty(a)
+                                {
+                                    let rep =
+                                        super::ast_util::replace_self_type_expr(pte, &imp_target);
+                                    self.sema.unify_type_expr(
+                                        &rep, aty, &imp_gens, &mut inf_t, &mut inf_c, fn_mod, None,
+                                    );
+                                }
+                            }
+                            if let Some(exp_ty) = expected
+                                && let Some(ref ret_te) = fdecl.ret
+                            {
+                                let rep =
+                                    super::ast_util::replace_self_type_expr(ret_te, &imp_target);
+                                self.sema.unify_type_expr(
+                                    &rep, exp_ty, &imp_gens, &mut inf_t, &mut inf_c, fn_mod, None,
+                                );
+                            }
+                            if (!inf_t.is_empty() || !inf_c.is_empty())
+                                && let Some(target_ty) = self.try_resolve_under(
+                                    &imp_target,
+                                    imp_mod,
+                                    None,
+                                    None,
+                                    &inf_t,
+                                    &inf_c,
+                                )
+                                && let Some(imp_subst) = self.sema.match_impl_target(
+                                    &imp_gens,
+                                    &imp_target,
+                                    target_ty,
+                                    imp_mod,
+                                )
+                            {
+                                let bounds_ok = self.sema.satisfies_subst_bounds_for_self(
+                                    &imp_subst,
+                                    &imp_gens,
+                                    imp_mod,
+                                    Some(target_ty),
+                                    0,
+                                );
+                                if !bounds_ok {
+                                    continue;
+                                }
+                                if matched_gen_ti.is_some() {
+                                    gen_ti_ambig = true;
+                                    break;
+                                }
+                                matched_gen_ti = Some((
+                                    ti_idx, target_ty, imp_gens, imp_subst, fdecl, fattrs, fn_mod,
+                                    fn_file,
+                                ));
+                            }
+                        }
+                        if !gen_ti_ambig
+                            && let Some((
+                                ti_idx,
+                                target_ty,
+                                imp_gens,
+                                imp_subst,
+                                fdecl,
+                                fattrs,
+                                fn_mod,
+                                fn_file,
+                            )) = matched_gen_ti
+                        {
+                            return self.call_generic_fn_or_method(
+                                MonoFnKey::TraitMethod {
+                                    impl_idx: ti_idx,
+                                    method_name: fn_name.clone(),
+                                },
+                                fn_mod,
+                                fn_file,
+                                Some(target_ty),
+                                &imp_gens,
+                                Some(&imp_subst),
+                                &fdecl,
+                                &fattrs,
+                                ty_args,
+                                None,
+                                args,
+                                expected,
+                                span,
+                            );
+                        }
                     }
                     let exp_is_dyn_smart_from = fn_name == "from"
                         && args.len() == 1
@@ -6736,6 +6885,25 @@ impl<'a> BodyChecker<'a> {
                 let saved_csig = self.expected_closure_sig.take();
                 if let Some(sig) = csig {
                     self.expected_closure_sig = Some(sig);
+                } else if hint.is_none()
+                    && tfs.len() == 1
+                    && super::expr_is_closure_like(a)
+                    && let Some(ref outer_sig) = saved_csig
+                    && let TypeExprKind::Path {
+                        segs: fsegs,
+                        args: fargs,
+                    } = &tf.ty.kind
+                    && fsegs.len() == 1
+                    && fargs.is_empty()
+                    && tpl.generics.iter().any(
+                        |gp| matches!(gp, GenericParam::Type { name, .. } if name == &fsegs[0]),
+                    )
+                    && match &a.kind {
+                        ExprKind::Closure { params, .. } => params.len() == outer_sig.0.len(),
+                        _ => true,
+                    }
+                {
+                    self.expected_closure_sig = Some(outer_sig.clone());
                 }
                 let ha_res = if let Some(item_ty) = iter_item_hint {
                     self.check_iter_expr_with_item_hint(a, item_ty)

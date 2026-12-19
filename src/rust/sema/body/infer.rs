@@ -10420,6 +10420,7 @@ impl<'a> BodyChecker<'a> {
                     || last_name.starts_with("new_")
                     || last_name == "default"
                     || last_name == "with_capacity"
+                    || last_name.starts_with("with_")
                     || last_name.starts_with("from_elem")
                     || last_name.starts_with("from_fn")
                     || last_name == "load"

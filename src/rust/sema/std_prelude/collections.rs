@@ -3412,6 +3412,8 @@ pub mod collections {
                 self.reserve(additional);
             }
 
+            pub fn shrink_to_fit(&mut self) {}
+
             pub fn resize(&mut self, new_len: usize, value: T)
             where
                 T: crate::clone::Clone,

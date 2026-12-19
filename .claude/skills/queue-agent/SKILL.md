@@ -159,10 +159,12 @@ reported as a rerun.
   `badc` binary the integration tests start (a `full zig` build failed every c3
   CLI test of an all-frontends suite). Build into a dir no suite is running from.
 - Trees of one package built into one target dir with the same features share
-  artifacts, and cargo rebuilds only for sources newer than them: a tree whose
-  files are older than another tree's last build reuses that build. Touch an
-  exported tree, touch a worktree's changed files before building after another
-  tree, and check the log for `Compiling badc` (`--quiet` hides it).
+  artifacts and build-script output, and cargo reruns either only for inputs
+  newer than its last run: a tree whose files are older than another tree's last
+  build reuses that build, and its build.rs tables (the libc manifest and symbol
+  versions) can be the other tree's while the log shows `Compiling badc` for
+  this tree. Give each tree its own target dir; where one must be shared, touch
+  the changed files and build.rs before building after another tree.
 - The permission classifier refuses some git operations (e.g. `git reset --hard`
   over unlanded commits). Do not look for another route to the same effect; report
   it and let the coordinator take it to the user.

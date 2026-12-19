@@ -27,6 +27,8 @@ pub(super) enum Supply {
     Library(Intrinsic),
     /// A registry entry of the AArch64 targets only, as clang has it.
     Aarch64(Intrinsic),
+    /// A registry entry of the Wasm targets only, as clang has it.
+    Wasm(Intrinsic),
 }
 
 pub(super) struct Builtin {
@@ -99,6 +101,14 @@ pub(super) const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "__builtin_sponentry",
         supply: Supply::Aarch64(Intrinsic::SpEntry),
+    },
+    Builtin {
+        name: "__builtin_wasm_memory_size",
+        supply: Supply::Wasm(Intrinsic::WasmMemorySize),
+    },
+    Builtin {
+        name: "__builtin_wasm_memory_grow",
+        supply: Supply::Wasm(Intrinsic::WasmMemoryGrow),
     },
     // `unsigned long` is 8 bytes on LP64 (matching the `ll` forms) and 4
     // on LLP64 (matching the plain forms).
@@ -495,6 +505,7 @@ fn registry_id(supply: Supply, target: Target) -> Option<i64> {
     match supply {
         Supply::Registry(kind) | Supply::Library(kind) => Some(kind as i64),
         Supply::Aarch64(kind) => target.is_aarch64().then_some(kind as i64),
+        Supply::Wasm(kind) => target.is_wasm().then_some(kind as i64),
         Supply::RegistryByLong { lp64, llp64 } => Some(if target.long_width_bytes() == 8 {
             lp64 as i64
         } else {
@@ -508,9 +519,10 @@ fn registry_id(supply: Supply, target: Target) -> Option<i64> {
 /// builtin usable with no header that lowers through the registry.
 pub(super) fn preseeded(target: Target) -> impl Iterator<Item = (&'static str, i64)> {
     BUILTINS.iter().filter_map(move |b| match b.supply {
-        Supply::Registry(_) | Supply::RegistryByLong { .. } | Supply::Aarch64(_) => {
-            registry_id(b.supply, target).map(|id| (b.name, id))
-        }
+        Supply::Registry(_)
+        | Supply::RegistryByLong { .. }
+        | Supply::Aarch64(_)
+        | Supply::Wasm(_) => registry_id(b.supply, target).map(|id| (b.name, id)),
         Supply::Direct | Supply::Library(_) => None,
     })
 }
@@ -571,6 +583,7 @@ pub(super) fn has_builtin(name: &str, target: Target) -> bool {
         Some(b) => match b.supply {
             Supply::Library(_) => false,
             Supply::Aarch64(_) => target.is_aarch64(),
+            Supply::Wasm(_) => target.is_wasm(),
             _ => true,
         },
         None => {

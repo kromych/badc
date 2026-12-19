@@ -867,8 +867,10 @@ float remainderf(float x, float y);
 // `fmaf` is the single-precision form. The prototypes give the
 // call-site type-checker the operand precision so non-matching
 // arguments take the usual conversion path.
+#ifndef __wasm__
 #pragma intrinsic("fma")
 #pragma intrinsic("fmaf")
+#endif
 double fma(double x, double y, double z);
 float fmaf(float x, float y, float z);
 

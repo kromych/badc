@@ -494,6 +494,16 @@ impl WasmEncoder {
         self.write_memarg(m);
     }
 
+    pub(crate) fn memory_size(&mut self) {
+        self.buf.push(0x3F);
+        self.buf.push(0x00);
+    }
+
+    pub(crate) fn memory_grow(&mut self) {
+        self.buf.push(0x40);
+        self.buf.push(0x00);
+    }
+
     pub(crate) fn memory_copy(&mut self) {
         self.buf.push(0xFC);
         write_u32_leb(&mut self.buf, 10);

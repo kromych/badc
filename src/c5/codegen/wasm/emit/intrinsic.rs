@@ -186,6 +186,26 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.enc.op(op::I64_EXTEND_I32_U);
                 self.store_dst(v);
             }
+            Intrinsic::WasmMemorySize | Intrinsic::WasmMemoryGrow => {
+                if !matches!(
+                    args.first()
+                        .and_then(|&id| self.func.insts.get(id as usize)),
+                    Some(Inst::Imm(0))
+                ) {
+                    return Err(self.unsupported("WebAssembly memory index != constant 0"));
+                }
+                if intr == Intrinsic::WasmMemoryGrow {
+                    let delta = *args
+                        .get(1)
+                        .ok_or_else(|| self.unsupported("missing memory.grow delta operand"))?;
+                    self.emit_i32(delta);
+                    self.enc.memory_grow();
+                } else {
+                    self.enc.memory_size();
+                }
+                self.enc.op(op::I64_EXTEND_I32_U);
+                self.store_dst(v);
+            }
             Intrinsic::CpuRelax
             | Intrinsic::AtomicThreadFence
             | Intrinsic::AtomicAcquireFence
@@ -195,7 +215,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 return Err(self.unsupported("`__builtin_return_address`"));
             }
             Intrinsic::SetjmpAArch64 | Intrinsic::LongjmpAArch64 => {
-                return Err(self.unsupported("`setjmp`/`longjmp` (planned for M5)"));
+                return Err(self.unsupported("`setjmp`/`longjmp`"));
             }
             Intrinsic::CoroInit | Intrinsic::CoroSwitch => {
                 return Err(self.unsupported("coroutines"));

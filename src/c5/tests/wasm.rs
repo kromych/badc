@@ -859,3 +859,21 @@ fn freestanding_fixture_corpus_matches_manifest_under_wasm32_vm() {
         mismatches.join("\n")
     );
 }
+
+/// Each bundled header the registry serves on wasm32-wasi compiles there on
+/// its own.
+#[test]
+fn every_header_served_on_wasm32_wasi_compiles_there() {
+    let mut failures = Vec::new();
+    for &(name, targets, _) in crate::c5::headers::embedded_headers() {
+        if !targets.contains(Target::Wasm32Wasi) {
+            continue;
+        }
+        let src = format!("#include <{name}>\n");
+        let opts = CompileOptions::default().with_no_entry_point(true);
+        if let Err(e) = Compiler::with_options(src, Target::Wasm32Wasi, opts).compile() {
+            failures.push(format!("<{name}>: {e}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

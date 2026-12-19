@@ -4655,7 +4655,9 @@ fn has_builtin_reports_every_accepted_builtin() {
         .filter(|b| {
             !matches!(
                 b.supply,
-                builtins::Supply::Library(_) | builtins::Supply::Aarch64(_)
+                builtins::Supply::Library(_)
+                    | builtins::Supply::Aarch64(_)
+                    | builtins::Supply::Wasm(_)
             )
         })
         .map(|b| b.name.to_string())
@@ -4665,6 +4667,10 @@ fn has_builtin_reports_every_accepted_builtin() {
         .map(|b| b.name)
         .collect();
     assert!(a64.contains(&"__builtin_sponentry"));
+    let wasm: Vec<&str> = (builtins::BUILTINS.iter())
+        .filter(|b| matches!(b.supply, builtins::Supply::Wasm(_)))
+        .map(|b| b.name)
+        .collect();
     names.extend(
         builtins::LIBRARY_BUILTINS
             .iter()
@@ -4675,6 +4681,7 @@ fn has_builtin_reports_every_accepted_builtin() {
     for n in (names.iter().map(String::as_str))
         .chain(simd.iter().copied())
         .chain(a64.iter().copied())
+        .chain(wasm.iter().copied())
     {
         src.push_str(&format!(
             "#if __has_builtin({n})\nY {n}\n#else\nN {n}\n#endif\n"
@@ -4707,6 +4714,23 @@ fn has_builtin_reports_every_accepted_builtin() {
         for n in &a64 {
             assert!(
                 out.contains(&format!("{want} {n}\n")),
+                "{target:?}: __has_builtin({n})"
+            );
+        }
+        for n in &wasm {
+            assert!(
+                out.contains(&format!("N {n}\n")),
+                "{target:?}: __has_builtin({n})"
+            );
+        }
+    }
+    for target in [Target::Wasm32, Target::Wasm32Wasi] {
+        let out = Preprocessor::new(target.id_str(), target, "0.1.0")
+            .process(&src)
+            .expect("preprocess");
+        for n in &wasm {
+            assert!(
+                out.contains(&format!("Y {n}\n")),
                 "{target:?}: __has_builtin({n})"
             );
         }

@@ -2862,6 +2862,19 @@ impl Compiler {
                 frame_walk_levels = level;
                 walked_return_slot = is(Intrinsic::ReturnAddress);
             }
+        } else if is(Intrinsic::WasmMemorySize) {
+            self.parse_converted_operand(Ty::Int as i64, &mut ast_intrinsic_args, fn_name, 0)?;
+        } else if is(Intrinsic::WasmMemoryGrow) {
+            self.parse_converted_operand(Ty::Int as i64, &mut ast_intrinsic_args, fn_name, 0)?;
+            if self.lex.tk != ',' {
+                return Err(self.compile_err(
+                    Code::INVALID_ARGUMENTS,
+                    format!("intrinsic `{fn_name}` takes two operands"),
+                ));
+            }
+            self.next()?;
+            let size_ty = self.size_t_ty();
+            self.parse_converted_operand(size_ty, &mut ast_intrinsic_args, fn_name, 1)?;
         } else {
             self.expr(Token::Assign as i64)?;
             // The remaining intrinsics take an integer or pointer operand: a
@@ -3284,6 +3297,8 @@ impl Compiler {
                 Some(crate::c5::op::Intrinsic::Bswap64) => Ty::LongLong as i64,
                 _ => Ty::Int as i64,
             })
+        } else if is(Intrinsic::WasmMemorySize) || is(Intrinsic::WasmMemoryGrow) {
+            self.size_t_ty()
         } else {
             // `alloca`, `__builtin_frame_address` and
             // `__builtin_return_address` are `void *` in GNU C.

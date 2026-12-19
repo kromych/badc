@@ -5964,6 +5964,9 @@ fn run_intrinsic(
         Intrinsic::PlatformRegister => Err(C5Error::Runtime(
             "vm_ssa: the platform register x18 is not modeled under --interp".to_string(),
         )),
+        Intrinsic::WasmMemorySize | Intrinsic::WasmMemoryGrow => Err(C5Error::Runtime(format!(
+            "vm_ssa: Intrinsic::{intr:?} is WebAssembly-only and not supported here",
+        ))),
         Intrinsic::ReturnAddress => {
             // The return slot of a frame record: this frame's without an
             // operand, the walked-to frame's with one, as natively.

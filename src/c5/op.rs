@@ -269,6 +269,11 @@ pub enum Intrinsic {
     /// x86-64, `CNTVCT_EL0` on AArch64. The interpreter answers with the
     /// host's elapsed time.
     CycleCounter = 109,
+    /// `__builtin_wasm_memory_size(mem)`: `memory.size`, in 64 KiB pages.
+    WasmMemorySize = 110,
+    /// `__builtin_wasm_memory_grow(mem, delta)`: `memory.grow`, the previous
+    /// size, or `(size_t)-1` when the memory cannot grow.
+    WasmMemoryGrow = 111,
 }
 
 /// The low half of [`Intrinsic::FunctionPrefix`] for a function that
@@ -435,6 +440,8 @@ impl Intrinsic {
             107 => Some(Intrinsic::VaArgPackLen),
             108 => Some(Intrinsic::SpEntry),
             109 => Some(Intrinsic::CycleCounter),
+            110 => Some(Intrinsic::WasmMemorySize),
+            111 => Some(Intrinsic::WasmMemoryGrow),
             _ => None,
         }
     }

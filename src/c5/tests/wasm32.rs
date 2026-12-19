@@ -581,6 +581,34 @@ fn wasm32_variadic_structs_and_wide_arity_calls() {
     assert_eq!(run_wasm_src(&mut runner, src, true), 0);
 }
 
+/// `__builtin_wasm_memory_size` and `__builtin_wasm_memory_grow` lower to
+/// `memory.size` and `memory.grow`: the size in 64 KiB pages, and the size
+/// before a grow.
+#[test]
+fn wasm32_memory_size_and_grow_builtins() {
+    let Some(mut runner) = NodeRunner::spawn() else {
+        return;
+    };
+    let src = r#"
+        #include <stddef.h>
+        int main(void) {
+            size_t pages = __builtin_wasm_memory_size(0);
+            if (pages == 0) return 1;
+            size_t prev = __builtin_wasm_memory_grow(0, 1);
+            if (prev != pages) return 2;
+            if (__builtin_wasm_memory_size(0) != pages + 1) return 3;
+            return 0;
+        }
+    "#;
+    for optimize in [false, true] {
+        assert_eq!(
+            run_wasm_src(&mut runner, src, optimize),
+            0,
+            "optimize={optimize}"
+        );
+    }
+}
+
 #[cfg(feature = "linker")]
 #[test]
 fn wasm32_int128_and_long_double_runtime() {

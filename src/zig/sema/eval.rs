@@ -15,7 +15,7 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::layout::LayoutReason;
-use super::{CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Sema};
+use super::{CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Peer, Sema};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::{F128, Format};
 
@@ -2665,7 +2665,7 @@ impl Sema {
             } else if matches!(op, BinaryOp::Add | BinaryOp::Sub) && self.is_non_slice_ptr(lv.ty) {
                 lv.ty
             } else {
-                self.peer_type(lv.ty, rv.ty)
+                self.peer_type_at(file, span, (lv.ty, None), (rv.ty, None))
             };
             return EvalFlow::Value(TypedComptime::new(res_ty, ComptimeVal::RuntimeValue));
         }
@@ -2818,7 +2818,7 @@ impl Sema {
         }
 
         // Arithmetic & bitwise on ints/floats.
-        let pty = self.peer_type(lv.ty, rv.ty);
+        let pty = self.peer_type_at(file, span, (lv.ty, None), (rv.ty, None));
         if self.types.is_float(pty) {
             let (Some(x), Some(y)) = (self.float_value(&lv, pty), self.float_value(&rv, pty))
             else {
@@ -4631,7 +4631,7 @@ impl Sema {
             TypeKind::ErrorUnion { err, payload } => (*payload, *err),
             _ => (TypeId::VOID, TypeId::VOID),
         };
-        let mut res = TypeId::NORETURN;
+        let mut res: Peer = (TypeId::NORETURN, None);
         for (&(body, cap), cap_ty) in branches.iter().zip([then_ty, else_ty]) {
             frame.push_scope();
             if let Some(cap) = cap {
@@ -4648,14 +4648,18 @@ impl Sema {
                 None => EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void)),
             };
             frame.pop_scope();
+            let at = body.map(|b| self.files[file.0 as usize].ast.expr(b).span);
             match flow {
-                EvalFlow::Value(v) if res == TypeId::NORETURN => res = v.ty,
-                EvalFlow::Value(v) => res = self.peer_type(res, v.ty),
+                EvalFlow::Value(v) if res.0 == TypeId::NORETURN => res = (v.ty, at),
+                EvalFlow::Value(v) => {
+                    let span = at.or(res.1).unwrap_or_default();
+                    res.0 = self.peer_type_at(file, span, res, (v.ty, at));
+                }
                 EvalFlow::Err => return EvalFlow::Err,
                 _ => {}
             }
         }
-        EvalFlow::Value(TypedComptime::new(res, ComptimeVal::RuntimeValue))
+        EvalFlow::Value(TypedComptime::new(res.0, ComptimeVal::RuntimeValue))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5036,7 +5040,8 @@ impl Sema {
             };
             let attrs = self.types.field_place(base, union_ty, i);
             let fptr = self.types.place_ptr(u.fields[i].ty, attrs);
-            res = self.peer_type(res, fptr);
+            let at = self.files[file.0 as usize].ast.expr(*ce).span;
+            res = self.peer_type_at(file, prong.span, (res, None), (fptr, Some(at)));
         }
         res
     }

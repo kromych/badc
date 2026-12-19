@@ -233,6 +233,10 @@ pub type FnMemoKey = (FnTemplateKey, Vec<(TypeId, Option<ComptimeKey>)>);
 /// identifier spells it.
 pub const CALL_ARGS: &str = "@call args";
 
+/// A peer of a peer type resolution: its type and, when known, where it
+/// comes from.
+pub type Peer = (TypeId, Option<Span>);
+
 pub struct Sema {
     pub files: Vec<SourceFile>,
     pub config: SemaConfig,
@@ -3222,17 +3226,36 @@ impl Sema {
         ok
     }
 
-    /// The peer type of `tys`, whatever their order. Zig resolves all peers
-    /// at once, so a many-item or C pointer joins pointers to arrays of any
-    /// lengths; it is taken first, before two such pointers meet as a slice.
-    pub fn peer_types(&mut self, tys: &[TypeId]) -> TypeId {
+    /// The peer type of `peers`, whatever their order. Zig resolves all
+    /// peers at once, so a many-item or C pointer joins pointers to arrays of
+    /// any lengths; it is taken first, before two such pointers meet as a
+    /// slice. Reports as [`Self::peer_type_at`] does.
+    pub fn peer_types_at(&mut self, file: FileId, at: Span, peers: &[Peer]) -> TypeId {
         let many = |s: &Self, t: TypeId| matches!(s.types.get(t), TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C));
-        let (first, rest): (Vec<TypeId>, Vec<TypeId>) = tys.iter().partition(|&&t| many(self, t));
-        let mut res = TypeId::NORETURN;
-        for t in first.into_iter().chain(rest) {
-            res = self.peer_type(res, t);
+        let (first, rest): (Vec<Peer>, Vec<Peer>) = peers.iter().partition(|p| many(self, p.0));
+        let mut res: Peer = (TypeId::NORETURN, None);
+        for p in first.into_iter().chain(rest) {
+            let ty = self.peer_type_at(file, at, res, p);
+            res = (ty, res.1.or(p.1).filter(|_| ty != TypeId::NORETURN));
         }
-        res
+        res.0
+    }
+
+    /// The peer type of `a` and `b`. When no rule joins them, reports Zig's
+    /// "incompatible types" at `at`, with a note at each peer's location
+    /// known, and gives `a`'s type.
+    pub fn peer_type_at(&mut self, file: FileId, at: Span, a: Peer, b: Peer) -> TypeId {
+        if let Some(ty) = self.peer_join(a.0, b.0) {
+            return ty;
+        }
+        let (na, nb) = (self.types.type_name(a.0), self.types.type_name(b.0));
+        let notes = [(a.1, &na), (b.1, &nb)]
+            .into_iter()
+            .filter_map(|(at, n)| Some((at?, format!("type `{n}` here"))))
+            .collect();
+        let msg = format!("incompatible types: `{na}` and `{nb}`");
+        self.err_with_notes(file, at, &msg, notes);
+        a.0
     }
 
     /// The type two integers of different types compare in, as Zig's
@@ -3254,92 +3277,109 @@ impl Sema {
         )
     }
 
-    pub fn peer_type(&mut self, a: TypeId, b: TypeId) -> TypeId {
+    /// The peer type of `a` and `b` as Zig's `resolvePeerTypes` gives it;
+    /// `None` when no rule joins them.
+    pub fn peer_join(&mut self, a: TypeId, b: TypeId) -> Option<TypeId> {
         if a == b {
-            return a;
+            return Some(a);
         }
         if a == TypeId::NORETURN || a == TypeId::UNDEFINED {
-            return b;
+            return Some(b);
         }
         if b == TypeId::NORETURN || b == TypeId::UNDEFINED {
-            return a;
+            return Some(a);
         }
         if a == TypeId::COMPTIME_INT && (self.types.is_int(b) || self.types.is_float(b)) {
-            return b;
+            return Some(b);
         }
         if b == TypeId::COMPTIME_INT && (self.types.is_int(a) || self.types.is_float(a)) {
-            return a;
+            return Some(a);
         }
         if a == TypeId::COMPTIME_FLOAT && self.types.is_float(b) {
-            return b;
+            return Some(b);
         }
         if b == TypeId::COMPTIME_FLOAT && self.types.is_float(a) {
-            return a;
+            return Some(a);
         }
         if a == TypeId::ENUM_LITERAL
             && matches!(self.types.get(b), TypeKind::Enum(_) | TypeKind::Union(_))
         {
-            return b;
+            return Some(b);
         }
         if b == TypeId::ENUM_LITERAL
             && matches!(self.types.get(a), TypeKind::Enum(_) | TypeKind::Union(_))
         {
-            return a;
+            return Some(a);
+        }
+        // An enum joins a union whose tag type it is, as the union.
+        let tagged_by = |s: &Self, u: TypeId, e: TypeId| {
+            matches!(s.types.get(e), TypeKind::Enum(_))
+                && matches!(s.types.get(u), TypeKind::Union(info) if info.tag_ty == Some(e))
+        };
+        if tagged_by(self, b, a) {
+            return Some(b);
+        }
+        if tagged_by(self, a, b) {
+            return Some(a);
         }
         // Error sets merge; an error set and a payload make an error union,
         // which holds any optional, as `E!?T`.
         let (ka, kb) = (self.types.get(a).clone(), self.types.get(b).clone());
         let is_set = |k: &TypeKind| matches!(k, TypeKind::ErrorSet(_) | TypeKind::AnyError);
         match (ka, kb) {
-            (ka, kb) if is_set(&ka) && is_set(&kb) => return self.merge_error_sets(a, b),
+            (ka, kb) if is_set(&ka) && is_set(&kb) => return Some(self.merge_error_sets(a, b)),
             (ka, TypeKind::ErrorUnion { err, payload }) if is_set(&ka) => {
                 let e = self.merge_error_sets(a, err);
-                return self.types.intern_error_union(e, payload);
+                return Some(self.types.intern_error_union(e, payload));
             }
             (TypeKind::ErrorUnion { err, payload }, kb) if is_set(&kb) => {
                 let e = self.merge_error_sets(err, b);
-                return self.types.intern_error_union(e, payload);
+                return Some(self.types.intern_error_union(e, payload));
             }
-            (ka, _) if is_set(&ka) => return self.types.intern_error_union(a, b),
-            (_, kb) if is_set(&kb) => return self.types.intern_error_union(b, a),
+            (ka, _) if is_set(&ka) => return Some(self.types.intern_error_union(a, b)),
+            (_, kb) if is_set(&kb) => return Some(self.types.intern_error_union(b, a)),
             (TypeKind::ErrorUnion { err, payload }, kb) => {
                 let (e, p) = match kb {
                     TypeKind::ErrorUnion {
                         err: eb,
                         payload: pb,
-                    } => (self.merge_error_sets(err, eb), self.peer_type(payload, pb)),
-                    _ => (err, self.peer_type(payload, b)),
+                    } => (self.merge_error_sets(err, eb), self.peer_join(payload, pb)?),
+                    _ => (err, self.peer_join(payload, b)?),
                 };
-                return self.types.intern_error_union(e, p);
+                return Some(self.types.intern_error_union(e, p));
             }
             (_, TypeKind::ErrorUnion { err, payload }) => {
-                let p = self.peer_type(a, payload);
-                return self.types.intern_error_union(err, p);
+                let p = self.peer_join(a, payload)?;
+                return Some(self.types.intern_error_union(err, p));
             }
             _ => {}
         }
         // `null` + `T` -> `?T` (or if `T` is already `?U`, `?U`); a C pointer
         // takes `null` and an optional as it is (Sema.PeerResolveStrategy).
         if a == TypeId::NULL {
-            return if matches!(self.types.get(b), TypeKind::Optional(_)) || self.types.is_c_ptr(b) {
-                b
-            } else {
-                self.types.intern_optional(b)
-            };
+            return Some(
+                if matches!(self.types.get(b), TypeKind::Optional(_)) || self.types.is_c_ptr(b) {
+                    b
+                } else {
+                    self.types.intern_optional(b)
+                },
+            );
         }
         if b == TypeId::NULL {
-            return if matches!(self.types.get(a), TypeKind::Optional(_)) || self.types.is_c_ptr(a) {
-                a
-            } else {
-                self.types.intern_optional(a)
-            };
+            return Some(
+                if matches!(self.types.get(a), TypeKind::Optional(_)) || self.types.is_c_ptr(a) {
+                    a
+                } else {
+                    self.types.intern_optional(a)
+                },
+            );
         }
         match (self.types.get(a).clone(), self.types.get(b).clone()) {
             (TypeKind::Optional(inner), _) if self.types.is_c_ptr(b) => {
-                return self.peer_type(inner, b);
+                return self.peer_join(inner, b);
             }
             (_, TypeKind::Optional(inner)) if self.types.is_c_ptr(a) => {
-                return self.peer_type(a, inner);
+                return self.peer_join(a, inner);
             }
             _ => {}
         }
@@ -3349,23 +3389,23 @@ impl Sema {
                 TypeKind::Optional(c) => *c,
                 _ => b,
             };
-            let p = self.peer_type(inner, b_inner);
-            return self.types.intern_optional(p);
+            let p = self.peer_join(inner, b_inner)?;
+            return Some(self.types.intern_optional(p));
         }
         if let TypeKind::Optional(inner) = self.types.get(b).clone() {
-            let p = self.peer_type(a, inner);
-            return self.types.intern_optional(p);
+            let p = self.peer_join(a, inner)?;
+            return Some(self.types.intern_optional(p));
         }
         // Integer widening: two ints -> larger bit width (preferring signed if mixed).
         if let (Some((sa, ba)), Some((sb, bb))) = (self.types.int_info(a), self.types.int_info(b)) {
             if sa == sb {
-                return if ba >= bb { a } else { b };
+                return Some(if ba >= bb { a } else { b });
             }
             let bits = ba.max(bb);
-            return self.types.intern_int(true, bits);
+            return Some(self.types.intern_int(true, bits));
         }
         if let (Some(fa), Some(fb)) = (self.types.float_bits(a), self.types.float_bits(b)) {
-            return if fa >= fb { a } else { b };
+            return Some(if fa >= fb { a } else { b });
         }
         // A float and an integer of at most its significand's precision.
         for (f, i) in [(a, b), (b, a)] {
@@ -3379,9 +3419,7 @@ impl Sema {
                     80 => 64,
                     _ => 113,
                 };
-                if bits - u16::from(signed) <= significand {
-                    return f;
-                }
+                return (bits - u16::from(signed) <= significand).then_some(f);
             }
         }
         // `*const [N:0]u8` + `*const [M:0]u8` or `[]const u8` -> `[]const u8`
@@ -3389,10 +3427,10 @@ impl Sema {
             (self.types.get(a).clone(), self.types.get(b).clone())
         {
             if let Some(t) = self.peer_tuple_ptr(&pa, &pb) {
-                return t;
+                return Some(t);
             }
             if let Some(t) = self.peer_c_ptr(&pa, &pb) {
-                return t;
+                return Some(t);
             }
             // Two single pointers to arrays of same element type (e.g. string literals of different lengths).
             if pa.size == PtrSize::One
@@ -3404,7 +3442,7 @@ impl Sema {
                 && aa.child == ab.child
             {
                 let sent = aa.sentinel.filter(|_| aa.sentinel == ab.sentinel);
-                return self.peer_slice(aa.child, &pa, &pb, sent);
+                return Some(self.peer_slice(aa.child, &pa, &pb, sent));
             }
             // Slice + pointer to array -> slice.
             if pa.size == PtrSize::Slice {
@@ -3413,11 +3451,11 @@ impl Sema {
                         && ab.child == pa.child
                     {
                         let sent = pa.sentinel.filter(|_| pa.sentinel == ab.sentinel);
-                        return self.peer_slice(pa.child, &pa, &pb, sent);
+                        return Some(self.peer_slice(pa.child, &pa, &pb, sent));
                     }
                 } else if pb.size == PtrSize::Slice && pa.child == pb.child {
                     let sent = pa.sentinel.filter(|_| pa.sentinel == pb.sentinel);
-                    return self.peer_slice(pa.child, &pa, &pb, sent);
+                    return Some(self.peer_slice(pa.child, &pa, &pb, sent));
                 }
             }
             if pb.size == PtrSize::Slice
@@ -3426,7 +3464,7 @@ impl Sema {
                 && aa.child == pb.child
             {
                 let sent = pb.sentinel.filter(|_| pb.sentinel == aa.sentinel);
-                return self.peer_slice(pb.child, &pb, &pa, sent);
+                return Some(self.peer_slice(pb.child, &pb, &pa, sent));
             }
             // A many-item pointer and a pointer to an array of its element.
             for (m, o) in [(&pa, &pb), (&pb, &pa)] {
@@ -3437,19 +3475,19 @@ impl Sema {
                 {
                     let sentinel = m.sentinel.filter(|_| m.sentinel == arr.sentinel);
                     let align = self.peer_ptr_align(m, o);
-                    return self.types.intern_ptr(PtrTypeInfo {
+                    return Some(self.types.intern_ptr(PtrTypeInfo {
                         is_const: m.is_const || o.is_const,
                         is_volatile: m.is_volatile || o.is_volatile,
                         align,
                         sentinel,
                         ..*m
-                    });
+                    }));
                 }
             }
             // Const widening on pointers of same child, size, and bit range.
             if pa.size == pb.size && pa.child == pb.child && pa.packed == pb.packed {
                 let align = self.peer_ptr_align(&pa, &pb);
-                return self.types.intern_ptr(PtrTypeInfo {
+                return Some(self.types.intern_ptr(PtrTypeInfo {
                     align,
                     is_const: pa.is_const || pb.is_const,
                     is_volatile: pa.is_volatile || pb.is_volatile,
@@ -3460,7 +3498,7 @@ impl Sema {
                         None
                     },
                     ..pa
-                });
+                }));
             }
         }
         // Arrays of one length and element type keep a sentinel they share.
@@ -3470,7 +3508,7 @@ impl Sema {
         {
             let (len, child) = (aa.len, aa.child);
             let sentinel = aa.sentinel.filter(|_| aa.sentinel == ab.sentinel);
-            return self.types.intern_array(len, child, sentinel);
+            return Some(self.types.intern_array(len, child, sentinel));
         }
         // A vector and a vector or array of its length: a vector of the
         // elements' peer type.
@@ -3485,8 +3523,8 @@ impl Sema {
             && la == lb
             && let Ok(len) = u32::try_from(la)
         {
-            let child = self.peer_type(ca, cb);
-            return self.types.intern_vector(len, child);
+            let child = self.peer_join(ca, cb)?;
+            return Some(self.types.intern_vector(len, child));
         }
         // Tuples of as many fields, field by field; a field stays comptime
         // where both peers hold the same comptime value.
@@ -3509,13 +3547,13 @@ impl Sema {
                 let mut f = fa.clone();
                 if !same {
                     (f.ty, f.is_comptime, f.comptime_val_idx) =
-                        (self.peer_type(fa.ty, fb.ty), false, None);
+                        (self.peer_join(fa.ty, fb.ty)?, false, None);
                 }
                 fields.push(f);
             }
-            return self.intern_tuple(fields);
+            return Some(self.intern_tuple(fields));
         }
-        a
+        None
     }
 
     /// Coerce a `TypedComptime` value to target type `dst_ty` (handles `comptime_int`,
@@ -3924,10 +3962,16 @@ impl Sema {
                 }
             }
             TypeKind::Union(u) => {
-                if let ComptimeVal::EnumLiteral(ref lit) = src.val
-                    && let Some((idx, f)) =
+                let field = match src.val {
+                    ComptimeVal::EnumLiteral(ref lit) => {
                         u.fields.iter().enumerate().find(|(_, f)| &f.name == lit)
-                {
+                    }
+                    ComptimeVal::Int(v) if u.tag_ty == Some(src.ty) => {
+                        u.fields.iter().enumerate().find(|(_, f)| f.tag_val == v)
+                    }
+                    _ => None,
+                };
+                if let Some((idx, f)) = field {
                     return TypedComptime::new(
                         dst_ty,
                         ComptimeVal::Union {

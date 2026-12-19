@@ -12704,6 +12704,13 @@ pub fn main() u8 {
 "#,
         42,
     );
+    let src = "fn div(a: f32, b: u32) f32 { return a / b; }\npub fn main() u8 { return @intFromFloat(div(84, 2)); }";
+    let errs = compile_errors(src);
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("incompatible types: `f32` and `u32`")),
+        "{errs:?}"
+    );
 }
 
 /// The `break` operands and branches of a destructured value are stored
@@ -12773,6 +12780,100 @@ pub fn main() u8 {
 "#,
         42,
     );
+}
+
+/// Peers no rule of Zig's peer type resolution joins are incompatible:
+/// the merge of an `if`, a labeled block's `break` operands, and
+/// `@TypeOf` report both types, with a note at each peer.
+#[test]
+fn peers_no_rule_joins_are_incompatible_types() {
+    let sig = "fn f(c: bool, s: []const u8, n: u32) usize {";
+    for body in [
+        "const x = if (c) s else n; return x.len;",
+        "const x = blk: { if (c) break :blk s; break :blk n; }; return x.len;",
+        "_ = c; return if (@TypeOf(s, n) == u8) 1 else 0;",
+    ] {
+        let src =
+            format!("{sig} {body} }}\npub fn main() u8 {{ return @intCast(f(true, \"ab\", 3)); }}");
+        let errs = compile_errors(&src);
+        let want = "incompatible types: `[]const u8` and `u32`";
+        let e = errs.iter().find(|e| e.message.contains(want));
+        let notes = e.map(|e| {
+            e.notes
+                .iter()
+                .map(|n| n.message.as_str())
+                .collect::<Vec<_>>()
+        });
+        let here = ["type `[]const u8` here", "type `u32` here"];
+        assert!(
+            notes.is_some_and(|n| here.iter().all(|h| n.contains(h))),
+            "{body}: {errs:?}"
+        );
+    }
+}
+
+/// An enum joins a union whose tag type it is as the union, and an enum
+/// literal joins either; another enum, a union over another tag, an
+/// untagged union, a second union, and a non-enum peer join none of them.
+/// An enum value coerces to the union as the field it tags.
+#[test]
+fn an_enum_joins_the_union_it_tags() {
+    let decls = "const E = enum { a, b };\nconst F = enum { a, b };\nconst U = union(E) { a: void, b: u8 };\nconst V = union(enum) { x: void, y: u32 };\nconst VT = @typeInfo(V).@\"union\".tag_type.?;\n";
+    run_zig_both(
+        &format!(
+            r#"{decls}fn pick(c: bool, u: U) U {{
+    return if (c) E.a else u;
+}}
+fn isA(u: U) bool {{
+    return u == .a;
+}}
+pub fn main() u8 {{
+    var u: U = .{{ .b = 3 }};
+    var v: V = .{{ .y = 1 }};
+    _ = .{{ &u, &v }};
+    var ok: u8 = 0;
+    if (@TypeOf(E.a, u) == U) ok += 1;
+    if (@TypeOf(u, E.a) == U) ok += 1;
+    if (@TypeOf(VT.x, v) == V) ok += 1;
+    if (@TypeOf(v, VT.x, .x) == V) ok += 1;
+    if (@TypeOf(.a, E.b) == E) ok += 1;
+    if (@TypeOf(E.b, .a, u) == U) ok += 1;
+    if (@TypeOf(u, .a, E.b) == U) ok += 1;
+    if (pick(true, u) == .a) ok += 1;
+    if (pick(false, u) == .b) ok += 1;
+    const c: U = E.a;
+    if (c == .a) ok += 1;
+    if (comptime c == .a) ok += 1;
+    if (isA(E.a)) ok += 1;
+    return ok;
+}}
+"#
+        ),
+        12,
+    );
+    for (more, peers, want) in [
+        (
+            "const W = union(F) { a: void, b: u8 };",
+            "E.a, w",
+            ("E", "W"),
+        ),
+        ("const W = union { a: void, b: u8 };", "E.a, w", ("E", "W")),
+        ("const W = union(E) { a: void, b: u8 };", "u, w", ("U", "W")),
+        ("const W = F;", "E.a, F.a", ("E", "F")),
+        ("const W = u8;", "E.a, w", ("E", "u8")),
+    ] {
+        let src = format!(
+            "{decls}{more}\npub fn main() u8 {{\n    var u: U = .a;\n    var w: W = undefined;\n    _ = .{{ &u, &w }};\n    return if (@TypeOf({peers}) == void) 1 else 0;\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        let (a, b) = want;
+        let hit = errs.iter().any(|e| {
+            e.message.starts_with("incompatible types: `")
+                && e.message.contains(&format!("{a}` and `"))
+                && e.message.ends_with(&format!("{b}`"))
+        });
+        assert!(hit, "{peers} with {more}: {errs:?}");
+    }
 }
 
 #[test]

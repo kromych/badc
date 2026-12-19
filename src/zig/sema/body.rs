@@ -16,7 +16,7 @@ use crate::zig::types::*;
 use super::comptime_val::*;
 use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
 use super::layout::LayoutReason;
-use super::{CALL_ARGS, CallPos, DeclBinding, EvalSite, Sema};
+use super::{CALL_ARGS, CallPos, DeclBinding, EvalSite, Peer, Sema};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::F128;
 use core::cmp::Ordering;
@@ -52,6 +52,10 @@ struct SwitchArmOperand<'h> {
 /// The most values one `inline` prong is expanded to.
 const MAX_INLINE_PRONG_VALUES: i128 = 1 << 16;
 
+/// A label's break type, when a `break` to it has a value, and the span of
+/// the `break` that gave it.
+type LabelBreaks = (Option<TypeId>, Option<Span>);
+
 struct Scope {
     bindings: BTreeMap<String, LocalEntry>,
     cleanups: Vec<DeferItem>,
@@ -68,6 +72,8 @@ struct Scope {
     break_result: Option<TypeId>,
     break_ty: Option<TypeId>,
     break_runtime_ty: Option<TypeId>,
+    /// Where the first `break` operand is.
+    break_at: Option<Span>,
     /// The labeled block's value is discarded: its `break` operands are too.
     break_discard: bool,
     /// The `break`s that target this scope.
@@ -101,6 +107,7 @@ impl Scope {
             break_result: None,
             break_ty: None,
             break_runtime_ty: None,
+            break_at: None,
             break_discard: false,
             breaks: 0,
             continues: 0,
@@ -738,9 +745,10 @@ impl<'a> FnAnalyzer<'a> {
                         .collect()
                 }
             };
+            let at = Some(self.expr_span(e));
             elem_ty = Some(match elem_ty {
-                None => ety,
-                Some(t) => self.sema.peer_type(t, ety),
+                None => (ety, at),
+                Some(t) => (self.peer(span, t, (ety, at)), t.1),
             });
             sentinels.push(sentinel);
             by_ptr |= ptr;
@@ -780,7 +788,7 @@ impl<'a> FnAnalyzer<'a> {
         } else {
             let ety = self
                 .sema
-                .default_runtime_type(elem_ty.unwrap_or(TypeId::U8));
+                .default_runtime_type(elem_ty.map_or(TypeId::U8, |t| t.0));
             let sentinel = match sentinels[..] {
                 [a, b] => super::eval::cat_sentinel(a, b),
                 [a] => a,
@@ -1393,13 +1401,18 @@ impl<'a> FnAnalyzer<'a> {
         target_ty.filter(|&t| !self.sema.comptime_only(t))
     }
 
-    /// The type of a merge of results of types `a` and `b`: the result type
+    /// The type of a merge of results `a` and `b` at `at`: the result type
     /// `target_ty` if it fixes one, else their peer type.
-    fn merge_type(&mut self, target_ty: Option<TypeId>, a: TypeId, b: TypeId) -> TypeId {
+    fn merge_type(&mut self, target_ty: Option<TypeId>, at: Span, a: Peer, b: Peer) -> TypeId {
         match self.result_type(target_ty) {
             Some(t) => t,
-            None => self.sema.peer_type(a, b),
+            None => self.peer(at, a, b),
         }
+    }
+
+    /// The peer type of `a` and `b`, reported as incompatible at `at`.
+    fn peer(&mut self, at: Span, a: Peer, b: Peer) -> TypeId {
+        self.sema.peer_type_at(self.file, at, a, b)
     }
 
     /// The operand `h` of `e` beside an operand of type `other`: a
@@ -3975,7 +3988,9 @@ impl<'a> FnAnalyzer<'a> {
             } else if r.ty == TypeId::NORETURN {
                 inner_ty
             } else {
-                self.merge_type(target_ty, inner_ty, r.ty)
+                let l_at = Some(self.expr_span(lhs_expr));
+                let r_at = Some(self.expr_span(rhs_expr));
+                self.merge_type(target_ty, span, (inner_ty, l_at), (r.ty, r_at))
             };
             let held = HirExpr {
                 kind: HirExprKind::Local(tmp),
@@ -4272,7 +4287,8 @@ impl<'a> FnAnalyzer<'a> {
                     is_some
                 };
             }
-            let pty = self.sema.peer_type(l.ty, r.ty);
+            let (l_at, r_at) = (self.expr_span(lhs_expr), self.expr_span(rhs_expr));
+            let pty = self.peer(span, (l.ty, Some(l_at)), (r.ty, Some(r_at)));
             if !self.sema.types.equality_comparable(pty) {
                 let sym = if op == BinaryOp::Eq { "==" } else { "!=" };
                 let name = self.sema.types.type_name(pty);
@@ -4422,7 +4438,7 @@ impl<'a> FnAnalyzer<'a> {
         let pty = match cmp.then(|| self.sema.int_cmp_type(l.ty, r.ty)).flatten() {
             Some(t) => t,
             None => {
-                let pty = self.sema.peer_type(l.ty, r.ty);
+                let pty = self.peer(span, (l.ty, Some(l.span)), (r.ty, Some(r.span)));
                 self.sema.default_runtime_type(pty)
             }
         };
@@ -4946,7 +4962,9 @@ impl<'a> FnAnalyzer<'a> {
             };
             let handler = self.coerce_hir(handler, hty);
             let else_ty = self.place_ptr_ty(&handler, hty, true);
-            let res_ty = self.sema.peer_type(then_ty, else_ty);
+            let then_at = Some(self.expr_span(place_expr));
+            let else_at = Some(self.expr_span(rhs_expr));
+            let res_ty = self.peer(span, (then_ty, then_at), (else_ty, else_at));
             let else_ptr = HirExpr {
                 kind: HirExprKind::AddrOf(Box::new(handler)),
                 ty: else_ty,
@@ -5360,7 +5378,9 @@ impl<'a> FnAnalyzer<'a> {
         } else if rhs.ty == TypeId::NORETURN {
             payload_ty
         } else {
-            self.merge_type(target_ty, payload_ty, rhs.ty)
+            let l_at = Some(self.expr_span(lhs_expr));
+            let r_at = Some(self.expr_span(rhs_expr));
+            self.merge_type(target_ty, span, (payload_ty, l_at), (rhs.ty, r_at))
         };
         let payload = HirExpr {
             kind: HirExprKind::ErrorUnionPayload(Box::new(HirExpr {
@@ -7255,7 +7275,7 @@ impl<'a> FnAnalyzer<'a> {
         e: ExprId,
         target_ty: Option<TypeId>,
         break_ty: Option<TypeId>,
-    ) -> (HirExpr, Option<(u32, Option<TypeId>)>) {
+    ) -> (HirExpr, Option<(u32, LabelBreaks)>) {
         let Some(name) = label else {
             return (self.check_expr(e, target_ty), None);
         };
@@ -7266,14 +7286,17 @@ impl<'a> FnAnalyzer<'a> {
         self.scopes.push(sc);
         let h = self.check_expr(e, target_ty);
         let sc = self.scopes.pop().unwrap();
-        (h, (sc.breaks > 0).then_some((id, sc.break_ty)))
+        (
+            h,
+            (sc.breaks > 0).then_some((id, (sc.break_ty, sc.break_at))),
+        )
     }
 
     /// `res`, the loop the `else` branch of which breaks as `brk` says.
     fn loop_with_else_breaks(
         &mut self,
         res: HirExpr,
-        brk: Option<(u32, Option<TypeId>)>,
+        brk: Option<(u32, LabelBreaks)>,
         span: Span,
     ) -> HirExpr {
         match brk {
@@ -7287,13 +7310,13 @@ impl<'a> FnAnalyzer<'a> {
     fn labeled_value(
         &mut self,
         id: u32,
-        break_ty: Option<TypeId>,
+        (break_ty, break_at): LabelBreaks,
         res: HirExpr,
         span: Span,
     ) -> HirExpr {
         let diverges = res.ty == TypeId::NORETURN;
         let ty = match break_ty {
-            Some(b) if !diverges => self.sema.peer_type(b, res.ty),
+            Some(b) if !diverges => self.peer(span, (b, break_at), (res.ty, Some(res.span))),
             Some(b) => b,
             None if diverges => TypeId::VOID,
             None => res.ty,
@@ -7344,7 +7367,8 @@ impl<'a> FnAnalyzer<'a> {
             };
         };
         let value = else_hir.filter(|e| e.ty != TypeId::NORETURN);
-        let ty = value.map_or(bt, |e| self.sema.peer_type(bt, e.ty));
+        let at = sc.break_at;
+        let ty = value.map_or(bt, |e| self.peer(e.span, (bt, at), (e.ty, Some(e.span))));
         if !matches!(ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT) {
             return ty;
         }
@@ -7353,7 +7377,7 @@ impl<'a> FnAnalyzer<'a> {
             None => rt,
             Some(e) => {
                 let et = self.runtime_type_of(e);
-                self.sema.peer_type(rt, et)
+                self.peer(e.span, (rt, at), (et, Some(e.span)))
             }
         }
     }
@@ -7818,7 +7842,14 @@ impl<'a> FnAnalyzer<'a> {
                 });
                 let res_ty = match &else_body {
                     Some(eb) => {
-                        let p = self.sema.peer_type(then_body.ty, eb.ty);
+                        let then_at = Some(self.expr_span(then_expr));
+                        let else_at = else_expr.map(|e| self.expr_span(e));
+                        let p = self.merge_type(
+                            target_ty,
+                            span,
+                            (then_body.ty, then_at),
+                            (eb.ty, else_at),
+                        );
                         let merged = [then_body.ty, eb.ty].map(|t| t != TypeId::NORETURN);
                         self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
                         target_ty.unwrap_or(p)
@@ -7992,8 +8023,12 @@ impl<'a> FnAnalyzer<'a> {
                 });
                 let res_ty = match &else_body {
                     Some((_, eb)) => {
-                        let ty =
-                            target_ty.unwrap_or_else(|| self.sema.peer_type(then_body.ty, eb.ty));
+                        let then_at = Some(self.expr_span(then_expr));
+                        let else_at = else_expr.map(|e| self.expr_span(e));
+                        let ty = match target_ty {
+                            Some(t) => t,
+                            None => self.peer(span, (then_body.ty, then_at), (eb.ty, else_at)),
+                        };
                         let merged = [then_body.ty, eb.ty].map(|t| t != TypeId::NORETURN);
                         self.check_runtime_merge(ty, merged, cond_expr, span);
                         ty
@@ -8067,7 +8102,14 @@ impl<'a> FnAnalyzer<'a> {
                 });
                 let res_ty = match &else_b {
                     Some(eb) => {
-                        let p = self.sema.peer_type(then_b.ty, eb.ty);
+                        let then_at = Some(self.expr_span(then_expr));
+                        let else_at = else_expr.map(|e| self.expr_span(e));
+                        let p = self.merge_type(
+                            target_ty,
+                            span,
+                            (then_b.ty, then_at),
+                            (eb.ty, else_at),
+                        );
                         let merged = [then_b.ty, eb.ty].map(|t| t != TypeId::NORETURN);
                         self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
                         if let Some(tt) = target_ty {
@@ -9668,7 +9710,9 @@ impl<'a> FnAnalyzer<'a> {
                 let res = self.check_expr(p.body, target_ty);
                 let popped = self.scopes.pop().unwrap();
                 return match lid.filter(|_| popped.breaks > 0) {
-                    Some(id) => self.labeled_value(id, popped.break_ty, res, span),
+                    Some(id) => {
+                        self.labeled_value(id, (popped.break_ty, popped.break_at), res, span)
+                    }
                     None => res,
                 };
             }
@@ -9750,12 +9794,16 @@ impl<'a> FnAnalyzer<'a> {
         let mut else_hir = None;
         let mut res_ty: Option<TypeId> = target_ty;
         let fixed = self.result_type(target_ty);
+        let (file, mut res_at) = (self.file, None);
         let mut peer = |sema: &mut Sema, b: &HirExpr| {
             res_ty = Some(match (fixed, res_ty) {
                 (Some(t), _) => t,
-                (None, Some(rt)) => sema.peer_type(rt, b.ty),
+                (None, Some(rt)) => {
+                    sema.peer_type_at(file, span, (rt, res_at), (b.ty, Some(b.span)))
+                }
                 (None, None) => b.ty,
             });
+            res_at = res_at.or(Some(b.span));
         };
 
         let arm = SwitchArmOperand {
@@ -9849,7 +9897,7 @@ impl<'a> FnAnalyzer<'a> {
             let bt = sc.break_ty.unwrap_or(TypeId::VOID);
             breaks = true;
             res_ty = Some(match res_ty {
-                Some(rt) => self.merge_type(fixed, rt, bt),
+                Some(rt) => self.merge_type(fixed, span, (rt, res_at), (bt, sc.break_at)),
                 None => bt,
             });
         }
@@ -10635,14 +10683,15 @@ impl<'a> FnAnalyzer<'a> {
             if marked {
                 self.destructure_results.remove(&ve);
             }
+            let (prev_at, at) = (self.scopes[sidx].break_at, Some(self.expr_span(ve)));
             let rty = match self.scopes[sidx].break_runtime_ty {
-                Some(prev) => self.merge_type(target_ty, prev, h.ty),
+                Some(prev) => self.merge_type(target_ty, span, (prev, prev_at), (h.ty, at)),
                 None => self.runtime_type_of(&h),
             };
             // A labeled block may yield a constant of a comptime-only type.
             let constant = constant_of(&h).is_some();
             let bty = match self.scopes[sidx].break_ty {
-                Some(prev) => self.merge_type(target_ty, prev, h.ty),
+                Some(prev) => self.merge_type(target_ty, span, (prev, prev_at), (h.ty, at)),
                 None if constant
                     && (!self.scopes[sidx].is_loop || self.scopes[sidx].resolves_breaks) =>
                 {
@@ -10652,6 +10701,7 @@ impl<'a> FnAnalyzer<'a> {
             };
             self.scopes[sidx].break_runtime_ty = Some(rty);
             self.scopes[sidx].break_ty = Some(bty);
+            self.scopes[sidx].break_at = prev_at.or(at);
             Box::new(self.coerce_hir(h, bty))
         });
         let mut defers = Vec::new();
@@ -11019,16 +11069,12 @@ impl<'a> FnAnalyzer<'a> {
             },
             "call" => self.check_call_builtin(args, target_ty, span),
             "TypeOf" => {
-                let mut res = TypeId::NORETURN;
-                for &a in args {
-                    let h = self.check_expr(a, None);
-                    res = if res == TypeId::NORETURN {
-                        h.ty
-                    } else {
-                        self.sema.peer_type(res, h.ty)
-                    };
-                }
-                let _ = res;
+                // The type is the comptime evaluation's; one that failed
+                // leaves the operands' peer type to be reported here.
+                let peers: Vec<Peer> = (args.iter())
+                    .map(|&a| (self.check_expr(a, None).ty, Some(self.expr_span(a))))
+                    .collect();
+                self.sema.peer_types_at(self.file, span, &peers);
                 HirExpr {
                     kind: HirExprKind::Void,
                     ty: TypeId::TYPE,
@@ -11688,7 +11734,8 @@ impl<'a> FnAnalyzer<'a> {
                 let lty = match shl {
                     true => self.sema.default_runtime_type(a.ty),
                     false => {
-                        let peer = self.sema.peer_type(a.ty, b.ty);
+                        let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
+                        let peer = self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
                         self.sema.default_runtime_type(peer)
                     }
                 };
@@ -11840,8 +11887,10 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                 }
-                let tys: Vec<TypeId> = hargs.iter().map(|h| h.ty).collect();
-                let pty = self.sema.peer_types(&tys);
+                let peers: Vec<Peer> = (hargs.iter().zip(args))
+                    .map(|(h, &a)| (h.ty, Some(self.expr_span(a))))
+                    .collect();
+                let pty = self.sema.peer_types_at(self.file, span, &peers);
                 let pty = self.sema.default_runtime_type(pty);
                 let hargs: Vec<HirExpr> =
                     hargs.into_iter().map(|h| self.coerce_hir(h, pty)).collect();
@@ -11899,7 +11948,8 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 let a = self.known_int_operand(a, args[0], b.ty);
                 let b = self.known_int_operand(b, args[1], a.ty);
-                let peer = self.sema.peer_type(a.ty, b.ty);
+                let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
+                let peer = self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
                 let pty = self.sema.default_runtime_type(peer);
                 let a = self.coerce_hir(a, pty);
                 let b = self.coerce_hir(b, pty);

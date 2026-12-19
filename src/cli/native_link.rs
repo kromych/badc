@@ -1136,8 +1136,11 @@ impl Selection {
     /// member is pulled on its non-local definitions, global or weak and
     /// absolute ones included (gABI, Symbol Table), and its COFF alias
     /// weak externals, and read first when the archive's index lists a
-    /// name still undefined.
-    fn pull(&mut self, slots: &mut [Slot], span: &[usize]) {
+    /// name still undefined. A name a shared library before the archive
+    /// exports does not pull it: each name resolves from the first library
+    /// on the line that defines it, the order GNU ld, ld64 and link.exe
+    /// search libraries in.
+    fn pull(&mut self, slots: &mut [Slot], span: &[usize], shared: &[badc::SharedLibrary]) {
         let at: Vec<(usize, usize)> = (span.iter())
             .filter_map(|&k| match &slots[k] {
                 Slot::Lazy { members, .. } => Some((k, members.len())),
@@ -1148,18 +1151,32 @@ impl Selection {
         let Ok(()) = badc::rescan_members(
             at.len(),
             &mut (self, slots),
-            |(sel, slots), m| Ok::<_, core::convert::Infallible>(sel.pull_member(slots, at[m])),
+            |(sel, slots), m| {
+                Ok::<_, core::convert::Infallible>(sel.pull_member(slots, at[m], shared))
+            },
             |(sel, _)| sel.take_alternates(),
         );
     }
 
     /// Pull member `i` of the lazy slot `k` if it defines a name still
-    /// undefined, reading it first when its index names one.
-    fn pull_member(&mut self, slots: &mut [Slot], (k, i): (usize, usize)) -> bool {
-        let Slot::Lazy { members, pulled } = &mut slots[k] else {
+    /// undefined that no shared library before the slot exports, reading it
+    /// first when its index names one.
+    fn pull_member(
+        &mut self,
+        slots: &mut [Slot],
+        (k, i): (usize, usize),
+        shared: &[badc::SharedLibrary],
+    ) -> bool {
+        let (before, rest) = slots.split_at_mut(k);
+        let Slot::Lazy { members, pulled } = &mut rest[0] else {
             return false;
         };
-        let wanted = |n: &str| self.undefined.contains_key(n);
+        let before = &*before;
+        let exported = |n: &str| {
+            (before.iter()).any(|s| matches!(s, Slot::Shared(j) if shared[*j].exports.contains(n)))
+        };
+        let undefined = &self.undefined;
+        let wanted = |n: &str| undefined.contains_key(n) && !exported(n);
         if matches!(&members[i], Member::Source(s) if s.names.iter().any(|n| wanted(n))) {
             read_sources(members, wanted);
         }
@@ -1167,16 +1184,10 @@ impl Selection {
         member.read_if(self.target, wanted);
         let wanted = member.object().and_then(|o| {
             let defined = o.symbols.iter().find_map(|s| {
-                (s.binding != 0
-                    && s.section != badc::NativeSymSection::Undef
-                    && self.undefined.contains_key(&s.name))
-                .then(|| s.name.clone())
+                (s.binding != 0 && s.section != badc::NativeSymSection::Undef && wanted(&s.name))
+                    .then(|| s.name.clone())
             });
-            let aliased = || {
-                (o.weak_aliases.iter())
-                    .find(|n| self.undefined.contains_key(*n))
-                    .cloned()
-            };
+            let aliased = || o.weak_aliases.iter().find(|n| wanted(n)).cloned();
             defined.or_else(aliased)
         });
         let Some(symbol) = wanted else {
@@ -1219,7 +1230,8 @@ impl Selection {
 /// made before it, rescanning itself (a group, its archives together)
 /// until it pulls nothing, and a shared library the names it exports
 /// from its place on. Mach-O and PE links search every archive until
-/// nothing changes, as ld64 and link.exe do.
+/// nothing changes, as ld64 and link.exe do; a shared library answers the
+/// names it exports before any archive after it on the line.
 fn select_archive_members(
     embedded: &mut EmbeddedSources,
     mut slots: Vec<Slot>,
@@ -1255,7 +1267,7 @@ fn select_archive_members(
             Slot::Fixed(objs) => objs.iter().for_each(|o| sel.account(o)),
             Slot::Lazy { .. } if !in_order => {}
             Slot::Lazy { .. } if depth > 0 => group.push(k),
-            Slot::Lazy { .. } => sel.pull(&mut slots, &[k]),
+            Slot::Lazy { .. } => sel.pull(&mut slots, &[k], shared_libs),
             Slot::Shared(i) if in_order => {
                 for name in &shared_libs[*i].exports {
                     sel.undefined.remove(name);
@@ -1268,7 +1280,7 @@ fn select_archive_members(
             Slot::Group(false) => {
                 depth -= 1;
                 if depth == 0 {
-                    sel.pull(&mut slots, &core::mem::take(&mut group));
+                    sel.pull(&mut slots, &core::mem::take(&mut group), shared_libs);
                 }
             }
         }
@@ -1280,7 +1292,7 @@ fn select_archive_members(
     };
     if !in_order {
         let span = all_lazy(&slots);
-        sel.pull(&mut slots, &span);
+        sel.pull(&mut slots, &span, shared_libs);
     }
     pull_default_libraries(embedded.cli, &mut sel, &mut slots, shared_libs);
     // An image no library gives one goes without it, unless it claims
@@ -1311,7 +1323,7 @@ fn select_archive_members(
         } else {
             all_lazy(&slots)
         };
-        sel.pull(&mut slots, &span);
+        sel.pull(&mut slots, &span, shared_libs);
     }
     let mut native_objs: Vec<badc::NativeObject> = Vec::new();
     let mut pool = 0..0;
@@ -1326,7 +1338,7 @@ fn select_archive_members(
             pool = start..native_objs.len();
         }
     }
-    yield_pool_definitions(&mut native_objs, pool);
+    yield_pool_definitions(&mut native_objs, pool, shared_libs);
     bind_alternates(&mut native_objs, &sel, shared_libs);
     // Whatever the selection left undefined is what the target's C
     // library has to cover for the link to resolve it as an import.
@@ -1425,7 +1437,16 @@ fn bind_alternates(
 
 /// A pulled on-demand source's definition of a name the program defines is
 /// weak, as a C library archive's one-function member would stay unpulled.
-fn yield_pool_definitions(objs: &mut [badc::NativeObject], pool: core::ops::Range<usize>) {
+/// One of a name a library on the line exports, which the source was not
+/// pulled for, yields the name to the library: the definition and the
+/// sources' references to it take an internal name (GCC's `.localalias`), as
+/// a C library's internal calls bypass interposition. An interposer
+/// ([`badc::CRT_INTERPOSERS`]) stays the program's whatever the line names.
+fn yield_pool_definitions(
+    objs: &mut [badc::NativeObject],
+    pool: core::ops::Range<usize>,
+    shared: &[badc::SharedLibrary],
+) {
     let defines =
         |s: &badc::NativeSymbol| s.binding != 0 && s.section != badc::NativeSymSection::Undef;
     let program: badc::hash::HashSet<String> = (objs[..pool.start].iter())
@@ -1437,9 +1458,26 @@ fn yield_pool_definitions(objs: &mut [badc::NativeObject], pool: core::ops::Rang
                 .map(|s| s.name.clone())
         })
         .collect();
-    for s in objs[pool].iter_mut().flat_map(|o| o.symbols.iter_mut()) {
+    let exported = |n: &str| shared.iter().any(|l| l.exports.contains(n));
+    let mut yielded = badc::hash::HashSet::<String>::default();
+    for s in objs[pool.clone()]
+        .iter_mut()
+        .flat_map(|o| o.symbols.iter_mut())
+    {
         if s.binding == 1 && defines(s) && program.contains(&s.name) {
             s.binding = 2;
+        } else if defines(s)
+            && !program.contains(&s.name)
+            && exported(&s.name)
+            && !badc::CRT_INTERPOSERS.contains(&s.name.as_str())
+        {
+            yielded.insert(s.name.clone());
+        }
+    }
+    for o in &mut objs[pool] {
+        let names = (o.symbols.iter_mut().map(|s| &mut s.name)).chain(&mut o.extern_data_names);
+        for n in names.filter(|n| yielded.contains(n.as_str())) {
+            n.push_str(".localalias");
         }
     }
 }
@@ -1538,7 +1576,7 @@ fn pull_default_libraries(
         let span: Vec<usize> = (from..slots.len())
             .filter(|&k| matches!(slots[k], Slot::Lazy { .. }))
             .collect();
-        sel.pull(slots, &span);
+        sel.pull(slots, &span, shared_libs);
     }
 }
 

@@ -7633,6 +7633,257 @@ fn an_import_library_outranks_a_header_binding() {
     }
 }
 
+/// A program that takes the standard output stream from the UCRT's accessor,
+/// writes it with `fputc` and `fflush`, and formats with `snprintf`, which no
+/// C runtime DLL exports and so pulls the runtime sources.
+const CRT_LINE_ORDER_C: &str = "typedef struct FILE FILE;\n\
+     FILE *__acrt_iob_func(unsigned);\n\
+     int fputc(int, FILE *);\n\
+     int fflush(FILE *);\n\
+     int snprintf(char *, unsigned long long, const char *, ...);\n\
+     int main(int argc, char **argv) {\n\
+         char buf[8];\n\
+         FILE *out = __acrt_iob_func(1);\n\
+         (void)argv;\n\
+         snprintf(buf, sizeof buf, \"%d\", argc);\n\
+         fputc('a', out);\n\
+         fflush(out);\n\
+         fputc(buf[0], out);\n\
+         fputc('\\n', out);\n\
+         return fflush(out);\n\
+     }\n";
+
+/// A name a DLL on the line exports resolves to the first such DLL, ahead of
+/// the runtime sources however they are pulled, so the stream and the
+/// functions given it come from one C runtime: ucrtbase.dll's stream when it
+/// is on the line, else the sources' over msvcrt.dll's table. On a Windows
+/// host of the target's machine the image links against System32 and runs.
+#[test]
+fn a_dll_on_the_line_answers_its_names_before_the_runtime_sources() {
+    let lines: [&[&str]; 3] = [&["-lucrtbase"], &["-lmsvcrt"], &["-lucrtbase", "-lmsvcrt"]];
+    for (target, machine) in [("windows-x64", 0x8664), ("windows-arm64", 0xaa64)] {
+        let dir = tempdir(&format!("pe-crt-line-order-{target}"));
+        write_source(&dir, "crt.c", CRT_LINE_ORDER_C);
+        let stdio = ["fputc", "fflush", "fclose"];
+        let members = |names: &[&'static str]| -> Vec<_> {
+            names.iter().map(|&n| (machine, n, None)).collect()
+        };
+        let ucrt = members(&[&stdio[..], &["__acrt_iob_func"]].concat());
+        std::fs::write(
+            dir.join("ucrtbase.lib"),
+            short_import_library("ucrtbase.dll", &ucrt),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("msvcrt.lib"),
+            short_import_library("msvcrt.dll", &members(&stdio)),
+        )
+        .unwrap();
+        let native = cfg!(windows)
+            && target.ends_with(
+                (std::env::consts::ARCH.replace("aarch64", "arm64"))
+                    .replace("x86_64", "x64")
+                    .as_str(),
+            );
+        for line in lines {
+            run(
+                Command::new(badc())
+                    .arg(format!("--target={target}"))
+                    .args(["crt.c", "-L."])
+                    .args(line)
+                    .args(["-Map", "crt.map", "-o", "crt.exe"])
+                    .current_dir(&dir),
+                &format!("link {target} {line:?}"),
+            );
+            let imports = pe_imports(&std::fs::read(dir.join("crt.exe")).expect("read image"));
+            let from = |name: &str| -> Vec<String> {
+                (imports.iter())
+                    .filter(|(_, n)| n == name)
+                    .map(|(d, _)| d.clone())
+                    .collect()
+            };
+            let first = format!("{}.dll", &line[0][2..]);
+            let iob: Vec<String> = match line.contains(&"-lucrtbase") {
+                true => vec!["ucrtbase.dll".into()],
+                false => vec![],
+            };
+            assert!(
+                from("fputc") == [first.clone()]
+                    && from("fflush") == [first.clone()]
+                    && from("__acrt_iob_func") == iob,
+                "{target} {line:?}: {imports:?}"
+            );
+            let map = std::fs::read_to_string(dir.join("crt.map")).expect("read map");
+            assert!(!map.contains("stdio_flush.c"), "{target} {line:?}:\n{map}");
+            if native {
+                let system = std::env::var("SystemRoot").expect("SystemRoot");
+                run(
+                    Command::new(badc())
+                        .args(["crt.c", &format!("-L{system}\\System32")])
+                        .args(line)
+                        .args(["-o", "crt-run.exe"])
+                        .current_dir(&dir),
+                    &format!("link {target} {line:?} against System32"),
+                );
+                let out = run(&mut Command::new(dir.join("crt-run.exe")), "run the image");
+                assert_eq!(out.stdout, b"a1\r\n", "{target} {line:?}");
+            }
+        }
+    }
+}
+
+/// A runtime source pulled for one name gives way on another a DLL on the
+/// line exports: the program's reference binds to the DLL, and the sources'
+/// own references keep the source's definition under an internal name. The
+/// memory-stream source, pulled for `open_memstream`, gives way on `fmemopen`;
+/// the source it pulls for its hook keeps `fflush` and `fclose`, which wrap
+/// the C runtime's of the same names, and its import slots take ucrtbase.dll's.
+#[test]
+fn a_runtime_source_gives_way_on_a_name_a_dll_on_the_line_exports() {
+    for (target, machine) in [("windows-x64", 0x8664), ("windows-arm64", 0xaa64)] {
+        let dir = tempdir(&format!("pe-crt-yield-{target}"));
+        write_source(
+            &dir,
+            "mem.c",
+            "typedef struct FILE FILE;\n\
+             FILE *open_memstream(char **, unsigned long long *);\n\
+             FILE *fmemopen(void *, unsigned long long, const char *);\n\
+             int fflush(FILE *);\n\
+             int main(void) {\n\
+                 char *buf, b[4];\n\
+                 unsigned long long len;\n\
+                 return fflush(open_memstream(&buf, &len)) + !fmemopen(b, 4, \"w\");\n\
+             }\n",
+        );
+        let ucrt: Vec<_> = (["fputc", "fflush", "fclose"].iter())
+            .map(|&n| (machine, n, None))
+            .collect();
+        std::fs::write(
+            dir.join("ucrtbase.lib"),
+            short_import_library("ucrtbase.dll", &ucrt),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("own.lib"),
+            short_import_library("own.dll", &[(machine, "fmemopen", None)]),
+        )
+        .unwrap();
+        run(
+            Command::new(badc())
+                .arg(format!("--target={target}"))
+                .args([
+                    "mem.c",
+                    "-L.",
+                    "-lucrtbase",
+                    "-lown",
+                    "-Map",
+                    "mem.map",
+                    "-o",
+                    "mem.exe",
+                ])
+                .current_dir(&dir),
+            &format!("link {target}"),
+        );
+        let imports = pe_imports(&std::fs::read(dir.join("mem.exe")).expect("read image"));
+        let has = |dll: &str, name: &str| imports.contains(&(dll.into(), name.into()));
+        assert!(
+            has("own.dll", "fmemopen")
+                && has("ucrtbase.dll", "fflush")
+                && has("ucrtbase.dll", "fclose"),
+            "{target}: {imports:?}"
+        );
+        let map = std::fs::read_to_string(dir.join("mem.map")).expect("read map");
+        let defines = |name: &str| {
+            map.lines()
+                .any(|l| l.split_whitespace().last() == Some(name))
+        };
+        assert!(
+            map.contains("stdio_flush.c")
+                && defines("fmemopen.localalias")
+                && !defines("fmemopen")
+                && defines("fflush")
+                && defines("fclose")
+                && !defines("fflush.localalias"),
+            "{target}:\n{map}"
+        );
+    }
+}
+
+/// On ELF and Mach-O as on PE, a shared library on the line answers the names
+/// it exports before the runtime sources: the source defining one is not
+/// pulled for it, and one pulled for another of its names gives way on it.
+#[test]
+fn a_shared_library_on_the_line_answers_its_names_before_the_runtime_sources() {
+    for (target, lib, other, name) in [
+        ("linux-x64", "libown.so", "strlcat", "strlcpy"),
+        ("macos-aarch64", "libown.dylib", "memrchr", "strchrnul"),
+    ] {
+        let dir = tempdir(&format!("shared-before-runtime-{target}"));
+        write_source(
+            &dir,
+            "own.c",
+            "unsigned long strlcpy(char *d, const char *s, unsigned long n) {\n\
+                 (void)d; (void)s; return n;\n\
+             }\n\
+             char *strchrnul(const char *s, int c) { (void)c; return (char *)s; }\n",
+        );
+        run(
+            Command::new(badc())
+                .arg(format!("--target={target}"))
+                .args(["-shared", "own.c", "-o", lib])
+                .current_dir(&dir),
+            &format!("link {lib}"),
+        );
+        let decls = "unsigned long strlcpy(char *, const char *, unsigned long);\n\
+                     unsigned long strlcat(char *, const char *, unsigned long);\n\
+                     char *strchrnul(const char *, int);\n\
+                     void *memrchr(const void *, int, unsigned long);\n\
+                     long imaxabs(long);\n";
+        let call = |f: &str| match f {
+            "strlcpy" | "strlcat" => format!("(long){f}(b, \"x\", 4)"),
+            "strchrnul" => "(long)strchrnul(b, 'x')".to_string(),
+            "memrchr" => "(long)memrchr(b, 'x', 4)".to_string(),
+            _ => format!("{f}(-argc)"),
+        };
+        for (unit, with) in [("pulled", other), ("pushed", "imaxabs")] {
+            write_source(
+                &dir,
+                &format!("{unit}.c"),
+                &format!(
+                    "{decls}int main(int argc, char **argv) {{\n\
+                         char b[4] = \"\"; (void)argv;\n\
+                         return (int)({} + {});\n\
+                     }}\n",
+                    call(with),
+                    call(name)
+                ),
+            );
+            run(
+                Command::new(badc())
+                    .arg(format!("--target={target}"))
+                    .args([
+                        &format!("{unit}.c"),
+                        "-L.",
+                        "-lown",
+                        "-Map",
+                        "u.map",
+                        "-o",
+                        "u.out",
+                    ])
+                    .current_dir(&dir),
+                &format!("link {target} {unit}"),
+            );
+            let map = std::fs::read_to_string(dir.join("u.map")).expect("read map");
+            let defines = |n: &str| map.lines().any(|l| l.split_whitespace().last() == Some(n));
+            let ok = match unit {
+                "pulled" => defines(&format!("{name}.localalias")) && !defines(name),
+                _ => !map.contains("string_ext.c") && !defines(name),
+            };
+            assert!(ok, "{target} {unit}:\n{map}");
+        }
+    }
+}
+
 /// A machine-neutral COFF object whose one weak external of the alias kind
 /// (`IMAGE_WEAK_EXTERN_SEARCH_ALIAS`) makes `alias` stand for `target`, as
 /// each member of MSVC's oldnames.lib is.

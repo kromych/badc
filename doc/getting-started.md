@@ -24,7 +24,10 @@ the `badc` binary, and `badc-x-<tag>-<triple>` holds `badc-x`, the same
 compiler with the
 [Modula-2, Hare, C3, Zig and Fortran frontends](languages.md). Each
 also holds `README.md` and `LICENSE`. The headers and the C runtime are built
-into the binary.
+into the binary. A release also carries `SHA256SUMS`, and every archive and
+binary has a build-provenance attestation that ties it to the release
+workflow's run: `gh attestation verify <file> --repo kromych/badc` checks
+it.
 
 With Rust installed, build from a clone or from crates.io:
 

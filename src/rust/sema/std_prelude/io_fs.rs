@@ -3210,76 +3210,76 @@ pub mod path {
         fn eq(&self, other: &PathBuf) -> bool { *self == other.as_path() }
     }
     impl crate::cmp::PartialEq<OsStr> for PathBuf {
-        fn eq(&self, other: &OsStr) -> bool { self.as_os_str() == other }
+        fn eq(&self, other: &OsStr) -> bool { self.as_path() == Path::new(other) }
     }
     impl crate::cmp::PartialEq<&OsStr> for PathBuf {
-        fn eq(&self, other: &&OsStr) -> bool { self.as_os_str() == *other }
+        fn eq(&self, other: &&OsStr) -> bool { self.as_path() == Path::new(*other) }
     }
     impl crate::cmp::PartialEq<OsString> for PathBuf {
-        fn eq(&self, other: &OsString) -> bool { self.as_os_str() == other.as_os_str() }
+        fn eq(&self, other: &OsString) -> bool { self.as_path() == Path::new(other.as_os_str()) }
     }
     impl crate::cmp::PartialEq<PathBuf> for OsStr {
-        fn eq(&self, other: &PathBuf) -> bool { self == other.as_os_str() }
+        fn eq(&self, other: &PathBuf) -> bool { Path::new(self) == other.as_path() }
     }
     impl crate::cmp::PartialEq<PathBuf> for &OsStr {
-        fn eq(&self, other: &PathBuf) -> bool { *self == other.as_os_str() }
+        fn eq(&self, other: &PathBuf) -> bool { Path::new(*self) == other.as_path() }
     }
     impl crate::cmp::PartialEq<PathBuf> for OsString {
-        fn eq(&self, other: &PathBuf) -> bool { self.as_os_str() == other.as_os_str() }
+        fn eq(&self, other: &PathBuf) -> bool { Path::new(self.as_os_str()) == other.as_path() }
     }
     impl crate::cmp::PartialEq<OsStr> for Path {
-        fn eq(&self, other: &OsStr) -> bool { self.as_os_str() == other }
+        fn eq(&self, other: &OsStr) -> bool { self == Path::new(other) }
     }
     impl crate::cmp::PartialEq<&OsStr> for Path {
-        fn eq(&self, other: &&OsStr) -> bool { self.as_os_str() == *other }
+        fn eq(&self, other: &&OsStr) -> bool { self == Path::new(*other) }
     }
     impl crate::cmp::PartialEq<OsString> for Path {
-        fn eq(&self, other: &OsString) -> bool { self.as_os_str() == other.as_os_str() }
+        fn eq(&self, other: &OsString) -> bool { self == Path::new(other.as_os_str()) }
     }
     impl crate::cmp::PartialEq<Path> for OsStr {
-        fn eq(&self, other: &Path) -> bool { self == other.as_os_str() }
+        fn eq(&self, other: &Path) -> bool { Path::new(self) == other }
     }
     impl crate::cmp::PartialEq<Path> for &OsStr {
-        fn eq(&self, other: &Path) -> bool { *self == other.as_os_str() }
+        fn eq(&self, other: &Path) -> bool { Path::new(*self) == other }
     }
     impl crate::cmp::PartialEq<Path> for OsString {
-        fn eq(&self, other: &Path) -> bool { self.as_os_str() == other.as_os_str() }
+        fn eq(&self, other: &Path) -> bool { Path::new(self.as_os_str()) == other }
     }
     impl<'a> crate::cmp::PartialEq<PathBuf> for crate::borrow::Cow<'a, OsStr> {
-        fn eq(&self, other: &PathBuf) -> bool { self.as_ref() == other.as_os_str() }
+        fn eq(&self, other: &PathBuf) -> bool { Path::new(self.as_ref()) == other.as_path() }
     }
     impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, OsStr>> for PathBuf {
-        fn eq(&self, other: &crate::borrow::Cow<'a, OsStr>) -> bool { self.as_os_str() == other.as_ref() }
+        fn eq(&self, other: &crate::borrow::Cow<'a, OsStr>) -> bool { self.as_path() == Path::new(other.as_ref()) }
     }
     impl<'a> crate::cmp::PartialEq<Path> for crate::borrow::Cow<'a, OsStr> {
-        fn eq(&self, other: &Path) -> bool { self.as_ref() == other.as_os_str() }
+        fn eq(&self, other: &Path) -> bool { Path::new(self.as_ref()) == other }
     }
     impl<'a> crate::cmp::PartialEq<&Path> for crate::borrow::Cow<'a, OsStr> {
-        fn eq(&self, other: &&Path) -> bool { self.as_ref() == (*other).as_os_str() }
+        fn eq(&self, other: &&Path) -> bool { Path::new(self.as_ref()) == *other }
     }
     impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, OsStr>> for Path {
-        fn eq(&self, other: &crate::borrow::Cow<'a, OsStr>) -> bool { self.as_os_str() == other.as_ref() }
+        fn eq(&self, other: &crate::borrow::Cow<'a, OsStr>) -> bool { self == Path::new(other.as_ref()) }
     }
     impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, OsStr>> for &Path {
-        fn eq(&self, other: &crate::borrow::Cow<'a, OsStr>) -> bool { (*self).as_os_str() == other.as_ref() }
+        fn eq(&self, other: &crate::borrow::Cow<'a, OsStr>) -> bool { *self == Path::new(other.as_ref()) }
     }
     impl<'a> crate::cmp::PartialEq<PathBuf> for crate::borrow::Cow<'a, Path> {
-        fn eq(&self, other: &PathBuf) -> bool { self.as_ref().as_str() == other.as_str() }
+        fn eq(&self, other: &PathBuf) -> bool { self.as_ref() == other.as_path() }
     }
     impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, Path>> for PathBuf {
-        fn eq(&self, other: &crate::borrow::Cow<'a, Path>) -> bool { self.as_str() == other.as_ref().as_str() }
+        fn eq(&self, other: &crate::borrow::Cow<'a, Path>) -> bool { self.as_path() == other.as_ref() }
     }
     impl<'a> crate::cmp::PartialEq<Path> for crate::borrow::Cow<'a, Path> {
-        fn eq(&self, other: &Path) -> bool { self.as_ref().as_str() == other.as_str() }
+        fn eq(&self, other: &Path) -> bool { self.as_ref() == other }
     }
     impl<'a> crate::cmp::PartialEq<&Path> for crate::borrow::Cow<'a, Path> {
-        fn eq(&self, other: &&Path) -> bool { self.as_ref().as_str() == (*other).as_str() }
+        fn eq(&self, other: &&Path) -> bool { self.as_ref() == *other }
     }
     impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, Path>> for Path {
-        fn eq(&self, other: &crate::borrow::Cow<'a, Path>) -> bool { self.as_str() == other.as_ref().as_str() }
+        fn eq(&self, other: &crate::borrow::Cow<'a, Path>) -> bool { self == other.as_ref() }
     }
     impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, Path>> for &Path {
-        fn eq(&self, other: &crate::borrow::Cow<'a, Path>) -> bool { (*self).as_str() == other.as_ref().as_str() }
+        fn eq(&self, other: &crate::borrow::Cow<'a, Path>) -> bool { *self == other.as_ref() }
     }
     impl crate::default::Default for crate::borrow::Cow<Path> {
         fn default() -> crate::borrow::Cow<Path> { crate::borrow::Cow::Borrowed(Path::new("")) }

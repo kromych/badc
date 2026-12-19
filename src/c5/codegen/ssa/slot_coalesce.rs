@@ -78,17 +78,12 @@ pub(crate) fn run(
     compact: bool,
     ssp: super::super::StackProtect,
 ) -> CoalesceDwarf {
-    let mut out = CoalesceDwarf::new();
-    for f in funcs.iter_mut() {
-        let ent_pc = f.ent_pc;
+    let moves = super::pool::map_mut(funcs, |f| {
         // `has_frame` is true here: a function with storage to order has one.
         let protected = super::emit_common::protected(f, ssp, true);
-        let m = coalesce(f, compact, protected);
-        if !m.is_empty() {
-            out.insert(ent_pc, m);
-        }
-    }
-    out
+        (f.ent_pc, coalesce(f, compact, protected))
+    });
+    moves.into_iter().filter(|(_, m)| !m.is_empty()).collect()
 }
 
 /// One block of the compacted frame, in the order the blocks are placed.

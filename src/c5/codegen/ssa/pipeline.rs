@@ -284,11 +284,22 @@ fn unrolls(cx: &Cx<'_>, _: &[FunctionSsa]) -> bool {
 
 /// mem2reg over `f`, after the vector and asm-output slot rewrites it
 /// promotes.
-fn promote(cx: &mut Cx<'_>, f: &mut FunctionSsa) {
+fn promote(f: &mut FunctionSsa) -> Vec<i64> {
     super::vector_slots::run(f);
     super::asm_outputs::run(f);
-    let promoted = super::mem2reg::run(f);
-    cx.free_slots(f.ent_pc, promoted);
+    super::mem2reg::run(f)
+}
+
+/// Run `pass` over `funcs` on the pool and free the slots it returns for
+/// each, in the order of `funcs`.
+fn free_from_each(
+    cx: &mut Cx<'_>,
+    funcs: &mut [FunctionSsa],
+    pass: impl Fn(&mut FunctionSsa) -> Vec<i64> + Sync,
+) {
+    for (ent_pc, slots) in super::pool::map_mut(funcs, |f| (f.ent_pc, pass(f))) {
+        cx.free_slots(ent_pc, slots);
+    }
 }
 
 /// The data liveness after the -O passes. Inlining a static callee into
@@ -351,10 +362,13 @@ pub(crate) static O0: &[Pass] = &[
         name: "ssa::mem2reg::run naked",
         when: |cx, funcs| cx.walked && funcs.iter().any(|f| f.is_naked),
         run: |cx, funcs| {
-            for f in funcs.iter_mut().filter(|f| f.is_naked && !f.has_seh()) {
-                let promoted = super::mem2reg::run(f);
-                cx.free_slots(f.ent_pc, promoted);
-            }
+            free_from_each(cx, funcs, |f| {
+                if f.is_naked && !f.has_seh() {
+                    super::mem2reg::run(f)
+                } else {
+                    Vec::new()
+                }
+            });
         },
     },
     // Reuse non-overlapping synthetic stack slots. At -O, mem2reg promotes
@@ -402,10 +416,7 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::owned_params::run",
         when: walked,
         run: |cx, funcs| {
-            for f in funcs.iter_mut() {
-                let freed = passes::owned_params::run(f);
-                cx.free_slots(f.ent_pc, freed);
-            }
+            free_from_each(cx, funcs, passes::owned_params::run);
         },
     },
     // Vector slots become `V128` slot accesses, and inline-asm register
@@ -435,10 +446,7 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::sve_objects::run",
         when: walked,
         run: |cx, funcs| {
-            for f in funcs.iter_mut() {
-                let promoted = super::sve_objects::run(f);
-                cx.free_slots(f.ent_pc, promoted);
-            }
+            free_from_each(cx, funcs, super::sve_objects::run);
         },
     },
     // Promote address-free local slots to SSA values before register
@@ -447,10 +455,13 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::mem2reg::run",
         when: walked,
         run: |cx, funcs| {
-            for f in funcs.iter_mut().filter(|f| !f.has_seh()) {
-                let promoted = super::mem2reg::run(f);
-                cx.free_slots(f.ent_pc, promoted);
-            }
+            free_from_each(cx, funcs, |f| {
+                if f.has_seh() {
+                    Vec::new()
+                } else {
+                    super::mem2reg::run(f)
+                }
+            });
         },
     },
     // Simplify each body before the inliner reads it. A helper whose
@@ -514,10 +525,9 @@ pub(crate) static O: &[Pass] = &[
         run: |cx, funcs| {
             cx.inline(funcs, true);
             if cx.native.inline_cap > 0 {
-                cx.post_inline_sizes = funcs
-                    .iter()
-                    .map(|f| (f.ent_pc, inline::emitted_inst_count(f)))
-                    .collect();
+                let sizes =
+                    super::pool::map_mut(funcs, |f| (f.ent_pc, inline::emitted_inst_count(f)));
+                cx.post_inline_sizes = sizes.into_iter().collect();
             }
         },
     },
@@ -583,9 +593,9 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::mem2reg::run post-inline",
         when: walked,
         run: |cx, funcs| {
-            for f in funcs.iter_mut().filter(|f| f.did_inline) {
-                promote(cx, f);
-            }
+            free_from_each(cx, funcs, |f| {
+                if f.did_inline { promote(f) } else { Vec::new() }
+            });
         },
     },
     // The register transfers of an aggregate parameter or return join
@@ -601,11 +611,13 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::mem2reg::run vector parts",
         when: walked,
         run: |cx, funcs| {
-            for f in funcs.iter_mut().filter(|f| !f.has_seh()) {
-                if carries_vector_parts(f) {
-                    promote(cx, f);
+            free_from_each(cx, funcs, |f| {
+                if !f.has_seh() && carries_vector_parts(f) {
+                    promote(f)
+                } else {
+                    Vec::new()
                 }
-            }
+            });
         },
     },
     // One value inserted into every lane is a broadcast, formed while a
@@ -648,10 +660,13 @@ pub(crate) static O: &[Pass] = &[
             } else {
                 Default::default()
             };
-            for f in funcs.iter_mut().filter(|f| !f.has_seh()) {
-                let promoted = passes::sroa::run(f, budget, &footprints);
-                cx.free_slots(f.ent_pc, promoted);
-            }
+            free_from_each(cx, funcs, |f| {
+                if f.has_seh() {
+                    Vec::new()
+                } else {
+                    passes::sroa::run(f, budget, &footprints)
+                }
+            });
         },
     },
     // An aggregate built in a frame temporary and copied once is
@@ -876,10 +891,7 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::dead_slot_stores::run",
         when: always,
         run: |cx, funcs| {
-            for f in funcs.iter_mut() {
-                let freed = passes::dead_slot_stores::run(f);
-                cx.free_slots(f.ent_pc, freed);
-            }
+            free_from_each(cx, funcs, passes::dead_slot_stores::run);
         },
     },
     // Narrow stores the forwarding left that tile a word become one.
@@ -1081,13 +1093,14 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
                 .map(|f| f.ent_pc)
                 .collect();
             if !inlined.is_empty() {
-                for f in funcs
-                    .iter_mut()
-                    .filter(|f| inlined.contains(&f.ent_pc) && !f.has_seh())
-                {
-                    promote(cx, f);
+                free_from_each(cx, funcs, |f| {
+                    if !inlined.contains(&f.ent_pc) || f.has_seh() {
+                        return Vec::new();
+                    }
+                    let promoted = promote(f);
                     passes::constfold::run_one(f);
-                }
+                    promoted
+                });
                 passes::simplify_branches::run_with_const_data_on(
                     funcs,
                     cx.program,

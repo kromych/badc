@@ -8059,3 +8059,147 @@ fn main() {}
         assert!(!obj.is_empty());
     });
 }
+
+#[test]
+fn cli_tui_phase26_batch9c_regressions() {
+    let src = r#"
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+// 1. FnOnce::Output associated type on closure in `where` clause (rayon-1.12.0 MapConsumer).
+trait Consumer<T> {
+    fn full(&self) -> bool { false }
+}
+struct Sink;
+impl Consumer<u64> for Sink {
+    fn full(&self) -> bool { true }
+}
+struct MapC<'f, C, F> { base: C, op: &'f F }
+impl<'f, T, R, C, F> Consumer<T> for MapC<'f, C, F>
+where
+    C: Consumer<F::Output>,
+    F: Fn(T) -> R,
+{
+    fn full(&self) -> bool { self.base.full() }
+}
+fn check_consumer<C: Consumer<u32>>(c: C) -> bool {
+    c.full()
+}
+
+// 2. `&Default::default()` passed to `P: Param<BSTR>` (windows-0.57.0 ConnectServer).
+mod wc {
+    pub trait TypeKind { type TypeKind; }
+    pub struct CloneType;
+    pub trait Type<T>: Sized {}
+    pub struct Bstr(pub u32);
+    impl Default for Bstr { fn default() -> Self { Bstr(11) } }
+    impl TypeKind for Bstr { type TypeKind = CloneType; }
+    impl Type<Bstr> for Bstr {}
+    pub trait Param<T: TypeKind, C = <T as TypeKind>::TypeKind>: Sized where T: Type<T> {
+        fn param(self) -> u32;
+    }
+    impl<T: TypeKind<TypeKind = CloneType> + Type<T>> Param<T, CloneType> for &T {
+        fn param(self) -> u32 { 7 }
+    }
+    impl<T: TypeKind + Type<T>> Param<T> for Option<&T> {
+        fn param(self) -> u32 { 0 }
+    }
+}
+struct Loc;
+impl Loc {
+    fn connect<P0, P1>(&self, user: P0, ctx: P1) -> Result<u32, ()>
+    where
+        P0: wc::Param<wc::Bstr>,
+        P1: wc::Param<wc::Bstr>,
+    {
+        Ok(user.param() + ctx.param())
+    }
+}
+struct Conn(u32);
+fn open_conn(l: &Loc) -> Option<Conn> {
+    let v = l.connect(&Default::default(), None).ok()?;
+    Some(Conn(v))
+}
+
+// 3. In-scope trait preference for primitive assoc fn (two versions of encode_unicode::CharExt).
+mod v1 {
+    pub enum OldErr { Bad }
+    pub trait CharExt {
+        fn from_pair(x: u16) -> Result<char, OldErr>;
+    }
+    impl CharExt for char {
+        fn from_pair(_x: u16) -> Result<char, OldErr> { Err(OldErr::Bad) }
+    }
+}
+mod v2 {
+    pub enum NewErr { MissingSecond }
+    pub trait CharExt {
+        fn from_pair(x: u16) -> Result<char, NewErr>;
+    }
+    impl CharExt for char {
+        fn from_pair(x: u16) -> Result<char, NewErr> {
+            if x == 0 { Err(NewErr::MissingSecond) } else { Ok('A') }
+        }
+    }
+}
+mod consumer_v2 {
+    use super::v2::{CharExt, NewErr};
+    pub fn check() -> bool {
+        matches!(char::from_pair(0), Err(NewErr::MissingSecond))
+    }
+}
+
+// 4. Untyped RangeFrom with `.take_while(|&i| *ptr.offset(i) != 0).count()` (sysinfo-0.29.11).
+unsafe fn wide_len(ptr: *const u16) -> usize {
+    (0..).take_while(|&i| *ptr.offset(i) != 0).count()
+}
+
+fn main() -> i32 {
+    let f = |x: u32| -> u64 { x as u64 + 1 };
+    assert!(check_consumer(MapC { base: Sink, op: &f }));
+
+    let l = Loc;
+    assert_eq!(open_conn(&l).unwrap().0, 7);
+
+    assert!(consumer_v2::check());
+
+    let buf: [u16; 4] = [65, 66, 67, 0];
+    assert_eq!(unsafe { wide_len(buf.as_ptr()) }, 3);
+
+    // 5. Component-based Path / PathBuf PartialEq, Ord, and Hash.
+    assert_eq!(Path::new("/a/b/"), Path::new("/a/./b"));
+    assert_eq!(PathBuf::from("/a/b/"), PathBuf::from("/a//b"));
+    let mut set = HashSet::new();
+    set.insert(PathBuf::from("/x/y/"));
+    assert!(set.contains(&PathBuf::from("/x/./y")));
+
+    // 6. proc_macro TokenStream trailing-dot float literal (`256.,`).
+    let ts: proc_macro::TokenStream = "x / 256., y".parse().unwrap();
+    let rendered = ts.to_string();
+    assert!(rendered.contains("256."));
+    assert!(!rendered.contains("256 ."));
+
+    // 7. x86_64 AVX2/SSE pure-Rust intrinsics used by zune-jpeg / moxcms.
+    unsafe {
+        use core::arch::x86_64::*;
+        let a = _mm256_set1_epi32(10);
+        let b = _mm256_set1_epi32(20);
+        let bl = _mm256_blend_epi32::<0b1010_1010>(a, b);
+        assert_eq!(_mm256_extract_epi32(bl, 0), 10);
+        assert_eq!(_mm256_extract_epi32(bl, 1), 20);
+        let sh = _mm256_srai_epi32::<2>(_mm256_set1_epi32(-16));
+        assert_eq!(_mm256_extract_epi32(sh, 0), -4);
+        let f = 3.5f32;
+        let bf = _mm_broadcast_ss(&f);
+        assert_eq!(f32::from_bits(_mm_extract_ps::<2>(bf) as u32), 3.5f32);
+        let lo = _mm256_unpacklo_epi16(_mm256_set1_epi16(1), _mm256_set1_epi16(2));
+        let packed = _mm256_packs_epi32(_mm256_set1_epi32(40000), _mm256_set1_epi32(-40000));
+        assert_eq!(_mm256_extract_epi32(lo, 0), 0x0002_0001);
+        assert_eq!(_mm256_extract_epi32(packed, 0), 0x7fff_7fff);
+    }
+
+    0
+}
+"#;
+    run_rust_both(src, 0);
+}

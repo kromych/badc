@@ -2579,7 +2579,9 @@ impl<'a> BodyChecker<'a> {
                                 | "flat_map"
                                 | "inspect"
                                 | "take"
+                                | "take_while"
                                 | "skip"
+                                | "skip_while"
                                 | "rev"
                                 | "cycle"
                                 | "peekable"
@@ -2603,9 +2605,8 @@ impl<'a> BodyChecker<'a> {
                     | "all" | "find_map" | "position" | "try_for_each" => {
                         (args.first(), 0usize, false)
                     }
-                    "filter" | "find" | "inspect" | "min_by_key" | "max_by_key" => {
-                        (args.first(), 0usize, true)
-                    }
+                    "filter" | "find" | "inspect" | "take_while" | "skip_while" | "min_by_key"
+                    | "max_by_key" => (args.first(), 0usize, true),
                     "fold" | "try_fold" => (args.get(1), 1usize, false),
                     _ => (None, 0usize, false),
                 };

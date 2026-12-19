@@ -2,10 +2,6 @@ pub mod fmt {
     use crate::result::Result as CoreResult;
 
     extern "C" {
-        #[cfg(not(windows))]
-        fn snprintf(s: *mut u8, n: usize, fmt: *const u8, ...) -> i32;
-        #[cfg(windows)]
-        #[link_name = "_snprintf"]
         fn snprintf(s: *mut u8, n: usize, fmt: *const u8, ...) -> i32;
         fn malloc(size: usize) -> *mut u8;
         fn free(ptr: *mut u8);

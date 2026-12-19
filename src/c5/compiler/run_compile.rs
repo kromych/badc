@@ -1118,7 +1118,7 @@ impl Compiler {
             ..
         } = b;
         let PriorDecl {
-            was_sys,
+            mut was_sys,
             prior_params,
             ..
         } = prior;
@@ -1149,6 +1149,12 @@ impl Compiler {
         if self.lex.tk == Token::Asm {
             self.parse_declarator_asm_label(id_idx)?;
             self.skip_attribute_specifiers()?;
+        }
+        // A label naming another symbol than the binding's is the function's
+        // symbol (GCC's "Asm Labels"), so the declaration is no longer bound.
+        if was_sys && self.label_replaces_binding(id_idx) {
+            self.record_function_declaration(id_idx, static_seen, extern_seen);
+            was_sys = false;
         }
         // A type attribute among them applies to the return type
         // (`float *f(void) __attribute__((vector_size(16)))` returns a pointer
@@ -1356,6 +1362,19 @@ impl Compiler {
     /// the native lowering reads the variadic ABI choice and the return
     /// convention off it, and the DWARF subprogram DIE over each PLT
     /// trampoline reads the parameter types.
+    /// Whether `id_idx`, a `Sys` symbol, carries an asm label other than the
+    /// symbol its binding imports.
+    fn label_replaces_binding(&self, id_idx: usize) -> bool {
+        let sym = &self.symbols[id_idx];
+        let bindings = self.dylibs.iter().flat_map(|spec| &spec.bindings);
+        let bound = usize::try_from(sym.val)
+            .ok()
+            .and_then(|slot| bindings.clone().nth(slot));
+        sym.asm_name
+            .as_ref()
+            .is_some_and(|label| bound.is_none_or(|b| b.real_symbol != *label))
+    }
+
     fn update_libc_binding(
         &mut self,
         id_idx: usize,

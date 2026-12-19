@@ -64,7 +64,9 @@
 //! (`LocalAddr` taken, e.g. by an asm output) still forwards, under a
 //! stricter discipline: any instruction that can write memory through a
 //! pointer also kills its entries. A volatile access neither forwards
-//! nor seeds on either discipline.
+//! nor seeds on either discipline. An entry serves only an access through
+//! its own slot: slot coalescing gives a dead slot's cells to a later
+//! object, whose writes an address-free slot's entries survive.
 
 use super::value_range;
 use crate::c5::codegen::ssa::alias::{Access, Alias, CallSummaries, Effect, Term};
@@ -1487,13 +1489,14 @@ fn copy_as_store(
                 .then_some((value, kind))
             })
             .or_else(|| {
-                let at = slot_bytes(func, src, 0)?;
+                let (off, at) = slot_access(func, src, 0)?;
                 slot_table.iter().find_map(|e| {
                     let Inst::StoreLocal { value, kind, .. } = func.insts[e.src_idx as usize]
                     else {
                         return None;
                     };
-                    (e.off * 8 + i64::from(e.disp) == at
+                    (e.off == off
+                        && e.off * 8 + i64::from(e.disp) == at
                         && value == e.value
                         && i64::from(kind.object_bytes()) == size
                         && whole(kind, e.src_idx))
@@ -1925,9 +1928,9 @@ fn known_const(
     (addr, disp): (ValueId, i32),
     width: u8,
 ) -> Option<i64> {
-    if let Some((_, at)) = slot_access(func, addr, disp) {
+    if let Some((off, at)) = slot_access(func, addr, disp) {
         return (slot_table.iter())
-            .find(|e| e.at == at && e.width == width)
+            .find(|e| e.off == off && e.at == at && e.width == width)
             .map(|e| e.bits);
     }
     let (addr, disp) = super::byteload::resolve_base_offset(func, addr, disp);
@@ -2026,7 +2029,8 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     volatile: false,
                 } => {
                     let (at, w) = (off * 8 + i64::from(disp), kind.bytes());
-                    if let Some(e) = slot_table.iter().find(|e| e.at == at && e.width == w)
+                    let held = |e: &&ConstSlotEntry| e.off == off && e.at == at && e.width == w;
+                    if let Some(e) = slot_table.iter().find(held)
                         && let Some(c) = const_for_load(e.bits, kind)
                     {
                         folds.push((i, c));
@@ -2909,6 +2913,49 @@ mod tests {
             f.blocks[0].terminator,
             Terminator::Return(Some(1))
         ));
+    }
+
+    /// Slot -1's store is dead and slot -2's object takes its cell, as slot
+    /// coalescing may: a copy out of the object reads the object's bytes, so
+    /// it does not forward slot -1's value.
+    #[test]
+    fn a_copy_out_of_an_object_forwards_no_other_slot_on_its_cell() {
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let mut f = fresh(
+            alloc::vec![
+                param(0),
+                Inst::StoreLocal {
+                    off: -1,
+                    disp: 0,
+                    value: 0,
+                    kind: StoreKind::I64,
+                    volatile: false,
+                    nsw: false,
+                },
+                Inst::LocalAddr(-2),
+                param(1),
+                Inst::Mcpy {
+                    dst: 2,
+                    src: 3,
+                    size: 16,
+                    align: 8,
+                },
+                param(2),
+                binop_imm(crate::c5::ir::BinOp::Add, 2, 8),
+                Inst::Mcpy {
+                    dst: 5,
+                    src: 6,
+                    size: 8,
+                    align: 4,
+                },
+            ],
+            Terminator::Return(None),
+        );
+        run_one(&mut f, &[]);
+        assert!(matches!(f.insts[7], Inst::Mcpy { .. }), "{:?}", f.insts[7]);
     }
 
     /// A store to another field of a 56-byte row leaves a load of row `j`'s

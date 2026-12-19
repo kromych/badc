@@ -298,6 +298,7 @@ fchown                                   GLIBC_2.2.5
 fchownat                                 GLIBC_2.4
 fclose                                   GLIBC_2.2.5
 fcntl                                    GLIBC_2.2.5
+fcntl64                                  GLIBC_2.28
 fdatasync                                GLIBC_2.2.5
 fdopen                                   GLIBC_2.2.5
 fdopendir                                GLIBC_2.4
@@ -338,6 +339,7 @@ fseeko                                   GLIBC_2.2.5
 fsetpos                                  GLIBC_2.2.5
 fsetxattr                                GLIBC_2.3
 fstat                                    GLIBC_2.33
+fstat64                                  GLIBC_2.33
 fstatat                                  GLIBC_2.33
 fstatfs                                  GLIBC_2.2.5
 fstatvfs                                 GLIBC_2.2.5
@@ -346,6 +348,7 @@ ftell                                    GLIBC_2.2.5
 ftello                                   GLIBC_2.2.5
 ftok                                     GLIBC_2.2.5
 ftruncate                                GLIBC_2.2.5
+ftruncate64                              GLIBC_2.2.5
 ftrylockfile                             GLIBC_2.2.5
 fts_close                                GLIBC_2.2.5
 fts_open                                 GLIBC_2.2.5
@@ -552,8 +555,10 @@ lrand48                                  GLIBC_2.2.5
 lremovexattr                             GLIBC_2.3
 lsearch                                  GLIBC_2.2.5
 lseek                                    GLIBC_2.2.5
+lseek64                                  GLIBC_2.2.5
 lsetxattr                                GLIBC_2.3
 lstat                                    GLIBC_2.33
+lstat64                                  GLIBC_2.33
 lutimes                                  GLIBC_2.3
 madvise                                  GLIBC_2.2.5
 makecontext                              GLIBC_2.2.5
@@ -629,6 +634,7 @@ nrand48                                  GLIBC_2.2.5
 ntohl                                    GLIBC_2.2.5
 ntohs                                    GLIBC_2.2.5
 open                                     GLIBC_2.2.5
+open64                                   GLIBC_2.2.5
 open_memstream                           GLIBC_2.2.5
 openat                                   GLIBC_2.4
 opendir                                  GLIBC_2.2.5
@@ -935,6 +941,7 @@ srand                                    GLIBC_2.2.5
 srand48                                  GLIBC_2.2.5
 srandom                                  GLIBC_2.2.5
 stat                                     GLIBC_2.33
+stat64                                   GLIBC_2.33
 statfs                                   GLIBC_2.2.5
 statvfs                                  GLIBC_2.2.5
 statx                                    GLIBC_2.28

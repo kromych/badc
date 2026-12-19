@@ -236,6 +236,14 @@ struct stat {
 #pragma binding(libc::stat,  "stat")
 #pragma binding(libc::lstat, "lstat")
 #pragma binding(libc::fstat, "fstat")
+#if defined(_LARGEFILE64_SOURCE) || defined(_GNU_SOURCE)
+#pragma binding(libc::stat64,  "stat64")
+#pragma binding(libc::lstat64, "lstat64")
+#pragma binding(libc::fstat64, "fstat64")
+int stat64(const char *path, struct stat *buf);
+int lstat64(const char *path, struct stat *buf);
+int fstat64(int fd, struct stat *buf);
+#endif
 #elif defined(_WIN32)
 #pragma dylib(msvcrt, "msvcrt.dll")
 #pragma binding(msvcrt::stat,        "_stat")

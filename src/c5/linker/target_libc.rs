@@ -591,4 +591,22 @@ mod tests {
             Some("_puts")
         );
     }
+
+    #[test]
+    fn the_linux_lfs64_entry_points_are_bound() {
+        for target in [Target::LinuxX64, Target::LinuxAarch64] {
+            let mut libc = TargetCLibrary::new(target);
+            for name in [
+                "open64",
+                "stat64",
+                "lstat64",
+                "fstat64",
+                "lseek64",
+                "ftruncate64",
+                "fcntl64",
+            ] {
+                assert!(libc.admit(name), "{target:?} missing {name}");
+            }
+        }
+    }
 }

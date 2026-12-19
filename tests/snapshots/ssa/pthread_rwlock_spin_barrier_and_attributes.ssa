@@ -428,7 +428,7 @@ fn ent_pc=13 n_params=0 variadic=false locals=42
     v182 LocalAddr(-1)                                    -> -
     v183 Imm(42)                                          -> -
     v184 StoreLocal { off=-1, value=v183, kind=I32 }      -> -
-    v185 CallExt { binding_idx=391, args=[], fp_arg_mask=0x0 } -> [spill 0]
+    v185 CallExt { binding_idx=398, args=[], fp_arg_mask=0x0 } -> [spill 0]
     v186 CallExt { binding_idx=327, args=[], fp_arg_mask=0x0 } -> x6
     v187 LocalAddr(-1)                                    -> x2
     v188 CallExt { binding_idx=326, args=[v185, v186, v187], fp_arg_mask=0x0 } -> x0

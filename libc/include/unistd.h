@@ -372,6 +372,12 @@ int __getdomainname_chk(char *, size_t, size_t);
 #pragma binding(libc::fsync,     "fsync")
 #pragma binding(libc::ftruncate, "ftruncate")
 #pragma binding(libc::fcntl,     "fcntl")
+#if defined(_LARGEFILE64_SOURCE) || defined(_GNU_SOURCE)
+#pragma binding(libc::open64,      "open64")
+#pragma binding(libc::lseek64,     "lseek64")
+#pragma binding(libc::ftruncate64, "ftruncate64")
+#pragma binding(libc::fcntl64,     "fcntl64")
+#endif
 #pragma binding(libc::unlink,    "unlink")
 #pragma binding(libc::rmdir,     "rmdir")
 #pragma binding(libc::getcwd,    "getcwd")
@@ -548,6 +554,12 @@ ssize_t pwrite(int fd, const void *buf, size_t n, off_t offset);
 // result are 64-bit; a program may reach for these names directly.
 long pread64(int fd, void *buf, unsigned long n, long offset);
 long pwrite64(int fd, const void *buf, unsigned long n, long offset);
+#if defined(_LARGEFILE64_SOURCE) || defined(_GNU_SOURCE)
+int open64(const char *path, int flags, ...);
+long lseek64(int fd, long offset, int whence);
+int ftruncate64(int fd, long len);
+int fcntl64(int fd, int cmd, ...);
+#endif
 #endif
 int access(const char *path, int mode);
 #ifndef _WIN32

@@ -261,6 +261,10 @@ int __open64_2(const char *, int);
 int __openat_2(int, const char *, int);
 int __openat64_2(int, const char *, int);
 #pragma binding(libc::fcntl, "fcntl")
+#if defined(_LARGEFILE64_SOURCE) || defined(_GNU_SOURCE)
+#pragma binding(libc::fcntl64, "fcntl64")
+#pragma binding(libc::open64, "open64")
+#endif
 #pragma binding(libc::openat, "openat")
 #pragma binding(libc::splice, "splice")
 #pragma binding(libc::posix_fadvise, "posix_fadvise")
@@ -268,6 +272,10 @@ int __openat64_2(int, const char *, int);
 #pragma binding(libc::fallocate, "fallocate")
 #pragma binding(libc::sync_file_range, "sync_file_range")
 int fcntl(int fd, int cmd, ...);
+#if defined(_LARGEFILE64_SOURCE) || defined(_GNU_SOURCE)
+int fcntl64(int fd, int cmd, ...);
+int open64(const char *path, int flags, ...);
+#endif
 int openat(int dirfd, const char *path, int flags, ...);
 // Move data between two descriptors, one of which must be a pipe; the
 // `off_*` parameters are in/out file offsets or null.

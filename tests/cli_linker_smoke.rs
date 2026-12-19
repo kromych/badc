@@ -27685,6 +27685,114 @@ fn a_shared_librarys_destructor_runs_at_exit() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "main\nfini\n");
 }
 
+/// A Mach-O shared library's exit handlers run in the order Apple clang's
+/// build of it gives, whether loaded at launch or opened and closed with
+/// `dlopen`: its destructors, a handler a constructor registers with
+/// `atexit`, and one registered with `__cxa_atexit` under the image's
+/// `__dso_handle`, the call clang lowers a destructor and a static object's
+/// destructor to. A library linked from clang's object runs them alike.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_shared_librarys_exit_handlers_run_at_unload_and_at_exit() {
+    let dir = tempdir("shared-library-exit-handlers");
+    write_source(
+        &dir,
+        "lib.c",
+        "#include <stdio.h>\n#include <stdlib.h>\n\
+         extern char __dso_handle;\n\
+         int __cxa_atexit(void (*)(void *), void *, void *);\n\
+         static void handler(void) { puts(\"lib handler\"); }\n\
+         static void object(void *p) { puts(p); }\n\
+         __attribute__((constructor)) static void init(void) {\n\
+         \x20   puts(\"lib init\");\n\
+         \x20   atexit(handler);\n\
+         \x20   __cxa_atexit(object, \"lib object\", &__dso_handle);\n\
+         }\n\
+         __attribute__((destructor)) static void fini(void) { puts(\"lib destructor\"); }\n\
+         __attribute__((destructor(200))) static void fini200(void) { puts(\"lib destructor 200\"); }\n\
+         int lib_value(void) { return 42; }\n",
+    );
+    write_source(
+        &dir,
+        "open.c",
+        "#include <dlfcn.h>\n#include <stdio.h>\n#include <stdlib.h>\n\
+         static void handler(void) { puts(\"main handler\"); }\n\
+         int main(int argc, char **argv) {\n\
+         \x20   atexit(handler);\n\
+         \x20   void *h = argc > 1 ? dlopen(argv[1], RTLD_NOW) : 0;\n\
+         \x20   int (*f)(void) = h ? (int (*)(void))dlsym(h, \"lib_value\") : 0;\n\
+         \x20   if (!f) return 1;\n\
+         \x20   printf(\"value %d\\n\", f());\n\
+         \x20   if (dlclose(h)) return 2;\n\
+         \x20   puts(\"closed\");\n\
+         \x20   return 0;\n\
+         }\n",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\n#include <stdlib.h>\n\
+         int lib_value(void);\n\
+         static void handler(void) { puts(\"main handler\"); }\n\
+         int main(void) {\n\
+         \x20   atexit(handler);\n\
+         \x20   printf(\"value %d\\n\", lib_value());\n\
+         \x20   return 0;\n\
+         }\n",
+    );
+    let at_close = "lib init\nvalue 42\nlib destructor\nlib object\nlib handler\n\
+                    lib destructor 200\nclosed\nmain handler\n";
+    let at_exit = "lib init\nvalue 42\nmain handler\nlib destructor\nlib object\n\
+                   lib handler\nlib destructor 200\n";
+    let badc_in = |args: &[&str], what: &str| {
+        run(
+            Command::new(badc()).arg("-q").args(args).current_dir(&dir),
+            what,
+        )
+    };
+    let output = |out: std::process::Output| {
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    badc_in(&["open.c", "-o", "open"], "link the loader");
+    for opt in ["-O0", "-O"] {
+        badc_in(
+            &[opt, "-shared", "lib.c", "-o", "libexit.dylib"],
+            "link the library",
+        );
+        let opened = Command::new(dir.join("open"))
+            .arg(dir.join("libexit.dylib"))
+            .output();
+        assert_eq!(output(opened.expect("run the loader")), at_close, "{opt}");
+        badc_in(
+            &[opt, "main.c", "-L.", "-lexit", "-o", "main"],
+            "link the program",
+        );
+        let launched = Command::new(dir.join("main"))
+            .env("DYLD_LIBRARY_PATH", &*dir)
+            .output();
+        assert_eq!(output(launched.expect("run the program")), at_exit, "{opt}");
+    }
+    let Some(cc) = host_cc() else {
+        common::skip("no host C compiler");
+        return;
+    };
+    run(
+        Command::new(&cc)
+            .args(["-c", "-fPIC", "lib.c", "-o", "lib.o"])
+            .current_dir(&dir),
+        "compile with the host compiler",
+    );
+    badc_in(
+        &["-shared", "lib.o", "-o", "libhost.dylib"],
+        "link its object",
+    );
+    let opened = Command::new(dir.join("open"))
+        .arg(dir.join("libhost.dylib"))
+        .output();
+    assert_eq!(output(opened.expect("run the loader")), at_close);
+}
+
 /// A Mach-O link, and the JIT, import from libSystem a name that the inputs,
 /// the archives and the bundled runtime leave undefined, as ld64 does through
 /// `-lSystem`: the entry points clang lowers a sine and a cosine of one value

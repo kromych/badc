@@ -2707,6 +2707,32 @@ impl<'a> BodyChecker<'a> {
                                                 .resolve_generic_fn_path(segs, self.mod_id)
                                                 .is_some()
                                     )
+                                    || matches!(
+                                        &ie.kind,
+                                        ExprKind::MethodCall { args, .. }
+                                            if args.iter().any(|a| matches!(
+                                                &a.kind,
+                                                ExprKind::Closure { body, .. }
+                                                    if matches!(&body.kind, ExprKind::Match { arms, .. } if arms.is_empty())
+                                                        || matches!(&body.kind, ExprKind::Panic { .. })
+                                            ))
+                                    )
+                                    || matches!(
+                                        &ie.kind,
+                                        ExprKind::Unary {
+                                            op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                            expr: u_inner,
+                                        } if matches!(
+                                            &u_inner.kind,
+                                            ExprKind::Index { base, index }
+                                                if matches!(index.kind, ExprKind::Range { .. })
+                                                    && matches!(
+                                                        base.kind,
+                                                        ExprKind::Array(_)
+                                                            | ExprKind::ArrayRepeat { .. }
+                                                    )
+                                        )
+                                    )
                                 {
                                     let init_mc = {
                                         let mut cur = ie;
@@ -3577,6 +3603,21 @@ impl<'a> BodyChecker<'a> {
                                         if matches!(
                                             ie.kind,
                                             ExprKind::Array(_) | ExprKind::ArrayRepeat { .. }
+                                        ) || matches!(
+                                            &ie.kind,
+                                            ExprKind::Unary {
+                                                op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                                expr: u_inner,
+                                            } if matches!(
+                                                &u_inner.kind,
+                                                ExprKind::Index { base, index }
+                                                    if matches!(index.kind, ExprKind::Range { .. })
+                                                        && matches!(
+                                                            base.kind,
+                                                            ExprKind::Array(_)
+                                                                | ExprKind::ArrayRepeat { .. }
+                                                        )
+                                            )
                                         ) {
                                             self.hint_prefer_slice = true;
                                         }

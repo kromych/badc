@@ -3599,6 +3599,61 @@ pub mod collections {
                 if self.len == 0 { Option::None } else { self.get_mut(self.len - 1) }
             }
 
+            pub fn binary_search(&self, x: &T) -> crate::result::Result<usize, usize>
+            where
+                T: crate::cmp::Ord,
+            {
+                self.binary_search_by(|p| crate::cmp::Ord::cmp(p, x))
+            }
+
+            pub fn binary_search_by<F>(&self, mut f: F) -> crate::result::Result<usize, usize>
+            where
+                F: FnMut(&T) -> crate::cmp::Ordering,
+            {
+                let mut size = self.len;
+                let mut left: usize = 0;
+                let mut right = size;
+                while left < right {
+                    let mid = left + size / 2;
+                    let elem = self.get(mid).unwrap();
+                    let cmp = f(elem);
+                    if cmp == crate::cmp::Ordering::Less {
+                        left = mid + 1;
+                    } else if cmp == crate::cmp::Ordering::Greater {
+                        right = mid;
+                    } else {
+                        return crate::result::Result::Ok(mid);
+                    }
+                    size = right - left;
+                }
+                crate::result::Result::Err(left)
+            }
+
+            pub fn binary_search_by_key<B, F>(&self, b: &B, mut f: F) -> crate::result::Result<usize, usize>
+            where
+                F: FnMut(&T) -> B,
+                B: crate::cmp::Ord,
+            {
+                self.binary_search_by(|k| crate::cmp::Ord::cmp(&f(k), b))
+            }
+
+            pub fn partition_point<P>(&self, mut pred: P) -> usize
+            where
+                P: FnMut(&T) -> bool,
+            {
+                let mut left: usize = 0;
+                let mut right = self.len;
+                while left < right {
+                    let mid = left + (right - left) / 2;
+                    if pred(self.get(mid).unwrap()) {
+                        left = mid + 1;
+                    } else {
+                        right = mid;
+                    }
+                }
+                left
+            }
+
             pub fn clear(&mut self) {
                 if crate::mem::needs_drop::<T>() {
                     while let Option::Some(_) = self.pop_front() {}

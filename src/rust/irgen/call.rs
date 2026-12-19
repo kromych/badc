@@ -341,15 +341,23 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 w.set(pos, wb);
                 all_args.push(v);
             }
-            let snp_name = if self.m.target.is_windows() {
-                "_snprintf"
+            let n = if self.m.target.is_windows() {
+                let pc = self
+                    .m
+                    .ensure_extern_c_fn_pc("snprintf", super::Ty::Int as i64, true);
+                self.b.call(
+                    pc,
+                    all_args.clone(),
+                    3,
+                    false,
+                    fp_mask.clone(),
+                    CallConv::Target,
+                )
             } else {
-                "snprintf"
+                let snp = self.m.ensure_c_binding("snprintf");
+                self.b
+                    .call_ext(snp, all_args.clone(), fp_mask.clone(), false)
             };
-            let snp = self.m.ensure_c_binding(snp_name);
-            let n = self
-                .b
-                .call_ext(snp, all_args.clone(), fp_mask.clone(), false);
             self.b.set_call_arg_widths(n, w);
             self.b.set_call_variadic(n, 3);
             let n32 = self.b.extend(n, LoadKind::I32);
@@ -394,7 +402,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             self.b.switch_to(bb_heap_ok);
             all_args[0] = heap_ptr;
             all_args[1] = need;
-            let n2 = self.b.call_ext(snp, all_args, fp_mask, false);
+            let n2 = if self.m.target.is_windows() {
+                let pc = self
+                    .m
+                    .ensure_extern_c_fn_pc("snprintf", super::Ty::Int as i64, true);
+                self.b
+                    .call(pc, all_args, 3, false, fp_mask, CallConv::Target)
+            } else {
+                let snp = self.m.ensure_c_binding("snprintf");
+                self.b.call_ext(snp, all_args, fp_mask, false)
+            };
             self.b.set_call_arg_widths(n2, w);
             self.b.set_call_variadic(n2, 3);
             let fd_h = self.b.imm(2);
@@ -431,8 +448,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 w.set(pos, wb);
                 all_args.push(v);
             }
-            let pf = self.m.ensure_c_binding("printf");
-            let c = self.b.call_ext(pf, all_args, fp_mask, false);
+            let c = if self.m.target.is_windows() {
+                let pc = self
+                    .m
+                    .ensure_extern_c_fn_pc("printf", super::Ty::Int as i64, true);
+                self.b
+                    .call(pc, all_args, 1, false, fp_mask, CallConv::Target)
+            } else {
+                let pf = self.m.ensure_c_binding("printf");
+                self.b.call_ext(pf, all_args, fp_mask, false)
+            };
             self.b.set_call_arg_widths(c, w);
             self.b.set_call_variadic(c, 1);
             let ff = self.m.ensure_c_binding("fflush");

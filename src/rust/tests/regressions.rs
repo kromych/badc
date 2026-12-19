@@ -8203,3 +8203,341 @@ fn main() -> i32 {
 "#;
     run_rust_both(src, 0);
 }
+
+#[test]
+fn cli_tui_phase26_batch9d_regressions() {
+    let src = r#"
+use std::any::Any;
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::marker::PhantomData;
+
+// 1. VecDeque binary_search / binary_search_by_key / partition_point.
+fn test_vecdeque_search() {
+    let mut dq = VecDeque::new();
+    dq.push_back((10u32, "a"));
+    dq.push_back((20u32, "b"));
+    dq.push_back((30u32, "c"));
+    dq.pop_front();
+    dq.push_back((40u32, "d"));
+    assert_eq!(dq.binary_search_by_key(&30u32, |x| x.0), Ok(1));
+    assert_eq!(dq.binary_search_by_key(&25u32, |x| x.0), Err(1));
+    assert_eq!(dq.partition_point(|x| x.0 < 30), 1);
+    let mut nums = VecDeque::new();
+    for v in [1i32, 3, 5, 7] {
+        nums.push_back(v);
+    }
+    assert_eq!(nums.binary_search(&5), Ok(2));
+    assert_eq!(nums.binary_search(&4), Err(2));
+}
+
+// 2. `.collect::<SmallVec<[_; INLINE_ARGS]>>()` array infer element.
+const INLINE_ARGS: usize = 4;
+struct SmallVec<A> {
+    data: Vec<u32>,
+    _m: PhantomData<A>,
+}
+impl<const N: usize> FromIterator<u32> for SmallVec<[u32; N]> {
+    fn from_iter<I: IntoIterator<Item = u32>>(iter: I) -> Self {
+        SmallVec { data: iter.into_iter().collect(), _m: PhantomData }
+    }
+}
+fn test_smallvec_collect() {
+    let sv: SmallVec<[u32; INLINE_ARGS]> = [1u32, 2, 3]
+        .into_iter()
+        .map(|x| x * 2)
+        .collect::<SmallVec<[_; INLINE_ARGS]>>();
+    assert_eq!(sv.data, vec![2, 4, 6]);
+}
+
+// 3. `Option<impl Iterator<Item = u8> + '_>` returning `Some(PropIter::new(&self.val))`.
+struct PropIter<'a, T> {
+    data: &'a [u8],
+    _m: PhantomData<T>,
+}
+impl<'a, T> PropIter<'a, T> {
+    fn new(data: &'a [u8]) -> Self {
+        PropIter { data, _m: PhantomData }
+    }
+}
+impl<'a> Iterator for PropIter<'a, u8> {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> {
+        let (&first, rest) = self.data.split_first()?;
+        self.data = rest;
+        Some(first)
+    }
+}
+struct Reply {
+    fmt: u8,
+    val: Vec<u8>,
+}
+impl Reply {
+    fn value8(&self) -> Option<impl Iterator<Item = u8> + '_> {
+        if self.fmt == 8 {
+            Some(PropIter::new(&self.val))
+        } else {
+            None
+        }
+    }
+}
+
+// 4. `let padding0 = &[0; 3][..n]; ([req.into(), data, padding0.into()], vec![])` with Cow<[u8]>.
+fn build_req<'a>(data: Cow<'a, [u8]>) -> ([Cow<'a, [u8]>; 3], Vec<u8>) {
+    let req: [u8; 2] = [1, 2];
+    let n = (4 - ((req.len() + data.len()) % 4)) % 4;
+    let padding0 = &[0; 3][..n];
+    ([Cow::Owned(req.to_vec()), data, padding0.into()], vec![])
+}
+
+// 5. `TryParse::try_parse(event)?.0` + `<$t>::from_ne_bytes(bytes)` via try_into.
+#[derive(Debug, PartialEq)]
+struct ParseErr;
+trait TryParse: Sized {
+    fn try_parse(value: &[u8]) -> Result<(Self, &[u8]), ParseErr>;
+}
+macro_rules! impl_tp {
+    ($t:ty) => {
+        impl TryParse for $t {
+            fn try_parse(value: &[u8]) -> Result<(Self, &[u8]), ParseErr> {
+                let len = core::mem::size_of::<$t>();
+                let bytes = value.get(..len).ok_or(ParseErr)?.try_into().unwrap();
+                Ok((<$t>::from_ne_bytes(bytes), &value[len..]))
+            }
+        }
+    };
+}
+impl_tp!(u16);
+impl_tp!(u32);
+struct BtnEv(u16);
+impl TryParse for BtnEv {
+    fn try_parse(value: &[u8]) -> Result<(Self, &[u8]), ParseErr> {
+        let (v, r) = u16::try_parse(value)?;
+        Ok((BtnEv(v), r))
+    }
+}
+enum Ev {
+    Btn(BtnEv),
+}
+fn parse_ev(raw: &[u8]) -> Result<Ev, ParseErr> {
+    Ok(Ev::Btn(TryParse::try_parse(raw)?.0))
+}
+
+// 6. `let msg = msg.map_fd(|v| match v {});` diverging closure inferring target from later use.
+enum Void {}
+struct Msg<Fd> {
+    id: u32,
+    fd: Option<Fd>,
+}
+impl<Fd> Msg<Fd> {
+    fn map_fd<G, F: FnMut(Fd) -> G>(self, mut f: F) -> Msg<G> {
+        Msg { id: self.id, fd: self.fd.map(|x| f(x)) }
+    }
+}
+fn consume_msg(m: Msg<i32>) -> u32 {
+    m.id + m.fd.unwrap_or(0) as u32
+}
+fn test_map_fd_never() -> u32 {
+    let m: Msg<Void> = Msg { id: 9, fd: None };
+    let m = m.map_fd(|v| match v {});
+    consume_msg(m)
+}
+
+// 7. nom-8 style `super::be_uint(bound).parse_complete(input)` returning `impl Parser<I, Output = Uint, Error = E>`.
+mod nom8 {
+    use std::marker::PhantomData;
+    pub enum Err<E> { Error(E) }
+    pub struct Error<I>(pub I);
+    pub type IResult<I, O, E> = Result<(I, O), Err<E>>;
+    pub trait Parser<I> {
+        type Output;
+        type Error;
+        fn parse_complete(&mut self, input: I) -> IResult<I, Self::Output, Self::Error>;
+    }
+    struct BeUint<Uint, E> {
+        bound: usize,
+        _u: PhantomData<Uint>,
+        _e: PhantomData<E>,
+    }
+    impl<Uint: From<u8>, E> Parser<&[u8]> for BeUint<Uint, E> {
+        type Output = Uint;
+        type Error = E;
+        fn parse_complete(&mut self, input: &[u8]) -> IResult<&[u8], Uint, E> {
+            Ok((&input[self.bound..], Uint::from(input[0])))
+        }
+    }
+    fn be_uint_inner<Uint: From<u8>, E>(bound: usize) -> impl Parser<&[u8], Output = Uint, Error = E> {
+        BeUint { bound, _u: PhantomData, _e: PhantomData }
+    }
+    pub fn be_u16_c(input: &[u8]) -> IResult<&[u8], u16, Error<&[u8]>> {
+        be_uint_inner(1).parse_complete(input)
+    }
+}
+
+// 8. `let map_malformed = |_| malformed();` with unhinted `.parse().map_err(map_malformed)?`.
+#[derive(Debug, PartialEq)]
+struct BadDisp;
+struct ParsedDisp {
+    display: u16,
+    screen: u16,
+}
+fn parse_disp(d: &str, s: &str) -> Result<ParsedDisp, BadDisp> {
+    let malformed = || BadDisp;
+    let map_malformed = |_| malformed();
+    let (display, screen) = (
+        d.parse().map_err(map_malformed)?,
+        s.parse().map_err(map_malformed)?,
+    );
+    Ok(ParsedDisp { display, screen })
+}
+
+// 9. QualifiedPath `trait_args` in `downcast_ref()` hint + `subst_stack` `State` isolation.
+mod wl_sim {
+    use std::any::Any;
+    pub struct Seat(pub u32);
+    pub trait Dispatch<I, U, State = Self> {
+        fn event(state: &mut State, iface: &I, data: &U);
+    }
+    pub struct Obj(Box<dyn Any>);
+    impl Obj {
+        pub fn data_as_any(&self) -> &dyn Any { &*self.0 }
+    }
+    pub fn queue_cb<I, U: 'static, State: Dispatch<I, U, State>>(
+        data: &mut State,
+        iface: &I,
+        obj: &Obj,
+    ) {
+        let udata = obj.data_as_any().downcast_ref().expect("bad udata");
+        <State as Dispatch<I, U, State>>::event(data, iface, udata);
+    }
+    pub mod common {
+        use super::{Dispatch, Seat};
+        pub struct State { pub seen: u32 }
+        impl<S> Dispatch<Seat, (), S> for State
+        where
+            S: Dispatch<Seat, ()> + AsMut<State>,
+        {
+            fn event(parent: &mut S, seat: &Seat, _data: &()) {
+                parent.as_mut().seen = seat.0;
+            }
+        }
+    }
+    pub mod watch {
+        use super::{common, Dispatch, Obj, Seat};
+        pub struct Dev;
+        pub struct State {
+            pub common: common::State,
+            pub dev_seat: u32,
+        }
+        impl Dispatch<Seat, ()> for State {
+            fn event(state: &mut Self, seat: &Seat, data: &()) {
+                <common::State as Dispatch<Seat, (), Self>>::event(state, seat, data);
+            }
+        }
+        impl Dispatch<Dev, Seat> for State {
+            fn event(state: &mut Self, _dev: &Dev, seat: &Seat) {
+                state.dev_seat = seat.0;
+            }
+        }
+        impl AsMut<common::State> for State {
+            fn as_mut(&mut self) -> &mut common::State { &mut self.common }
+        }
+        pub fn run() -> (u32, u32) {
+            let mut st = State { common: common::State { seen: 0 }, dev_seat: 0 };
+            let obj_unit = Obj(Box::new(()));
+            let obj_seat = Obj(Box::new(Seat(77)));
+            super::queue_cb::<Seat, (), State>(&mut st, &Seat(11), &obj_unit);
+            super::queue_cb::<Dev, Seat, State>(&mut st, &Dev, &obj_seat);
+            (st.common.seen, st.dev_seat)
+        }
+    }
+}
+
+fn main() -> i32 {
+    test_vecdeque_search();
+    test_smallvec_collect();
+    let r = Reply { fmt: 8, val: vec![3, 4, 5] };
+    let got: Vec<u8> = r.value8().unwrap().collect();
+    assert_eq!(got, vec![3, 4, 5]);
+    let (parts, _) = build_req(Cow::Borrowed(&[9u8]));
+    assert_eq!(parts[2].len(), 1);
+    let raw = 0x1234u16.to_ne_bytes();
+    let Ev::Btn(b) = parse_ev(&raw).unwrap();
+    assert_eq!(b.0, 0x1234);
+    assert_eq!(test_map_fd_never(), 9);
+    let (_, v) = nom8::be_u16_c(&[42u8, 99]).ok().unwrap();
+    assert_eq!(v, 42u16);
+    let pd = parse_disp("12", "3").unwrap();
+    assert_eq!((pd.display, pd.screen), (12, 3));
+    assert_eq!(wl_sim::watch::run(), (11, 77));
+    0
+}
+"#;
+    run_rust_both(src, 0);
+
+    // Cross-target Windows check: `snprintf` and `printf` stay unbound external
+    // symbols (satisfied from `libc/lib/printf_ext.c` -> `ucrtbase.dll`) rather
+    // than binding directly to `msvcrt.dll`, and `fmaf` binds to `ucrtbase.dll`.
+    let win_src = r#"
+unsafe extern "C" {
+    fn fmaf(a: f32, b: f32, c: f32) -> f32;
+}
+fn main() {
+    let s = format!("{:.1}", 111.05f64);
+    println!("{} {:.1}", s, 1.5f64);
+    eprintln!("err {:.1}", 2.5f64);
+    let _ = unsafe { fmaf(1.0, 2.0, 3.0) };
+}
+"#;
+    super::with_large_stack(move || {
+        use super::format_errors;
+        use crate::rust::{CompileOptions, compile_source_with_options};
+        use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
+
+        for target in [Target::WindowsX64, Target::WindowsAarch64] {
+            let opts = CompileOptions::default().with_target(target);
+            let prog = compile_source_with_options(win_src, &opts).unwrap_or_else(|e| {
+                panic!(
+                    "compile failed for {target:?}:\n{}",
+                    format_errors(win_src, &e)
+                );
+            });
+            for dylib in &prog.dylibs {
+                for b in &dylib.bindings {
+                    assert!(
+                        !matches!(
+                            b.real_symbol.as_str(),
+                            "snprintf" | "_snprintf" | "printf" | "fprintf" | "sprintf"
+                        ),
+                        "{target:?}: unexpected direct DLL binding {} -> {}",
+                        dylib.path,
+                        b.real_symbol
+                    );
+                }
+            }
+            assert!(
+                prog.dylibs.iter().any(|d| d.path.contains("ucrtbase")
+                    && d.bindings.iter().any(|b| b.real_symbol == "fmaf")),
+                "{target:?}: expected fmaf bound to ucrtbase"
+            );
+            assert!(
+                prog.extern_function_imports
+                    .iter()
+                    .any(|(_, n)| n == "snprintf"),
+                "{target:?}: expected unbound external snprintf for printf_ext.c"
+            );
+            assert!(
+                prog.extern_function_imports
+                    .iter()
+                    .any(|(_, n)| n == "printf"),
+                "{target:?}: expected unbound external printf for printf_ext.c"
+            );
+            let mut nopts = NativeOptions::new().with_optimize();
+            nopts.output_kind = OutputKind::Relocatable;
+            nopts.verify_ssa = true;
+            let obj = emit_native_with_options(&prog, target, nopts)
+                .unwrap_or_else(|e| panic!("emit_native failed for {target:?}: {e}"));
+            assert!(!obj.is_empty());
+        }
+    });
+}

@@ -8489,6 +8489,29 @@ impl<'a> BodyChecker<'a> {
             }
         {
             self.check_expr(base, Some(tup_exp))?
+        } else if let (Some(exp), FieldName::Index(0)) = (expected, field)
+            && let ExprKind::Try(inner) = &base.kind
+            && let ExprKind::Call {
+                callee,
+                args: cargs,
+            } = &inner.kind
+            && !cargs.is_empty()
+            && let ExprKind::Path {
+                segs,
+                parent_ty_args,
+                ty_args,
+            } = &callee.kind
+            && segs.len() >= 2
+            && parent_ty_args.is_empty()
+            && ty_args.is_empty()
+            && let Some(tid) = self
+                .sema
+                .resolve_trait_path(&segs[..segs.len() - 1], self.mod_id)
+            && self.sema.type_implements_trait(exp, tid)
+            && let Some(rem_ty) = self.quick_infer_expr_ty(&cargs[0])
+        {
+            let tup_exp = self.sema.types.intern_tuple(vec![exp, rem_ty]);
+            self.check_expr(base, Some(tup_exp))?
         } else if let (Some(exp), FieldName::Index(fidx)) = (expected, field)
             && let Some(tup_exp) = {
                 let (mut cur, is_try) = match &base.kind {

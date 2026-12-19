@@ -988,6 +988,7 @@ impl Sema {
         if self.trait_impl_index_len > cur_len {
             self.clear_trait_impl_indices();
         }
+        let saved_subst = core::mem::take(&mut self.subst_stack);
         for idx in self.trait_impl_index_len..cur_len {
             let imp = &self.trait_impls[idx];
             let target_head = self.classify_impl_target_head(imp);
@@ -1147,6 +1148,7 @@ impl Sema {
                 }
             }
         }
+        self.subst_stack = saved_subst;
         self.trait_impl_index_len = cur_len;
     }
 
@@ -1281,10 +1283,13 @@ impl Sema {
                     .trait_path
                     .as_ref()
                     .map_or(&[][..], |(_, a)| a.as_slice());
-                let (matched, is_exact_match) = if let Some(rt) = imp_resolved {
+                let (matched, is_exact_match) = if let Some(rt) = imp_resolved
+                    && imp_gens.is_empty()
+                {
                     if rt == target_ty {
                         let mut args_ok = true;
                         if !trait_arg_tys.is_empty() {
+                            let saved_subst = core::mem::take(&mut self.subst_stack);
                             for (i, &aty) in trait_arg_tys.iter().enumerate() {
                                 if let Some(ga) = trait_args.get(i) {
                                     if let GenericArg::Type(te) = ga
@@ -1313,6 +1318,7 @@ impl Sema {
                                     break;
                                 }
                             }
+                            self.subst_stack = saved_subst;
                         }
                         (args_ok.then(SubstEnv::default), true)
                     } else {

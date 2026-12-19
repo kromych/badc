@@ -426,16 +426,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
     }
 
-    /// The run-time operand of a zero-sized `ty`, 0. A comptime-only type
-    /// has no run-time value: one here is a value the analysis left to run
-    /// time.
+    /// The run-time operand of a zero-sized `ty`, 0.
     fn zero_sized_operand(&mut self, ty: TypeId) -> ValueId {
+        self.check_run_time_type(ty);
+        self.b.imm(0)
+    }
+
+    /// Reports a value of `ty` lowered without a run-time representation
+    /// when `ty` is comptime-only: the analysis left such a value to run
+    /// time.
+    fn check_run_time_type(&mut self, ty: TypeId) {
         if self.types().is_comptime_only(ty) {
             let name = self.types().type_name(ty);
             let msg = format!("a value of the comptime-only type `{name}` reached run-time code");
             self.m.internal_error(self.file, self.at, msg);
         }
-        self.b.imm(0)
     }
 
     /// The operand `v` of type `ty` of an atomic operation or an asm statement
@@ -486,7 +491,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.store_scalar(a, v, ty);
                 a
             }
-            IrVal::Void => self.alloc_temp_addr(TypeId::U8),
+            IrVal::Void => {
+                self.check_run_time_type(ty);
+                self.alloc_temp_addr(TypeId::U8)
+            }
         }
     }
 

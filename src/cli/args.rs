@@ -423,15 +423,28 @@ pub(crate) struct Link {
     /// `--emit-relocs`: keep the resolved relocations in the image.
     pub(crate) emit_relocs: bool,
     /// The last of GNU ld's `--gc-sections` / `--no-gc-sections` and
-    /// ld64's `-dead_strip`: drop the input sections the image does not
-    /// reach.
-    pub(crate) gc_sections: bool,
+    /// ld64's `-dead_strip`, if any; [`Cli::gc_sections`] applies it.
+    pub(crate) gc_sections: Option<bool>,
     /// `--export-all`: every non-static function joins the dynamic
     /// symbol table of native output.
     pub(crate) export_all: bool,
     /// `--export-data`: every defined non-static global joins an ELF
     /// executable's dynamic symbol table.
     pub(crate) export_data: bool,
+    /// `--export=<name>`: explicitly export a WebAssembly symbol.
+    pub(crate) wasm_exports: Vec<String>,
+    /// `--no-entry`: omit default entry symbol export on WebAssembly.
+    pub(crate) no_entry: bool,
+    /// `--import-memory`: import `env.memory` instead of defining linear memory.
+    pub(crate) import_memory: bool,
+    /// `--initial-memory=<bytes>`: initial WebAssembly linear memory size.
+    pub(crate) initial_memory: Option<u32>,
+    /// `--max-memory=<bytes>`: maximum WebAssembly linear memory size.
+    pub(crate) max_memory: Option<u32>,
+    /// `--stack-size=<bytes>`: the Wasm shadow stack size, over `-z stack-size=`.
+    pub(crate) stack_size: Option<u32>,
+    /// `--allow-undefined`: turn unresolved Wasm references into host imports.
+    pub(crate) allow_undefined: bool,
     /// `--entry=<sym>` / `--subsystem=<kind>` fix the image entry and
     /// the PE subsystem for a link of precompiled objects, and win over
     /// any per-translation-unit pragma.
@@ -540,9 +553,16 @@ impl Default for Link {
             symbolic: false,
             symbolic_functions: false,
             emit_relocs: false,
-            gc_sections: false,
+            gc_sections: None,
             export_all: false,
             export_data: false,
+            wasm_exports: Vec::new(),
+            no_entry: false,
+            import_memory: false,
+            initial_memory: None,
+            max_memory: None,
+            stack_size: None,
+            allow_undefined: false,
             delay_load: Vec::new(),
             entry: None,
             subsystem: None,
@@ -706,17 +726,27 @@ impl Cli {
                 self.mode == Mode::SharedLibrary && self.link.z.defs() != Some(true)
             }
             badc::BinaryFormat::MachO => self.link.undefined.is_some_and(Undefined::looks_up),
-            badc::BinaryFormat::Pe | badc::BinaryFormat::Wasm => false,
+            badc::BinaryFormat::Pe => false,
+            badc::BinaryFormat::Wasm => self.link.allow_undefined,
         }
+    }
+
+    /// Whether the link drops the input sections, or a WebAssembly
+    /// module's functions and data segments, the image does not reach: as
+    /// the command line last asked, else only for WebAssembly, which
+    /// wasm-ld collects by default.
+    pub(crate) fn gc_sections(&self) -> bool {
+        self.link.gc_sections.unwrap_or(self.target.is_wasm())
     }
 
     pub(crate) fn link_refusal(&self, script: bool) -> Option<(String, &'static str)> {
         let link = &self.link;
         let elf = self.target.binary_format() == badc::BinaryFormat::Elf;
         let shared = self.mode == Mode::SharedLibrary;
+        let wasm = self.target.is_wasm();
         let elf_only = link.build_id != badc::BuildId::None
             || !link.apply_dynamic_relocs
-            || link.z.iter().next().is_some();
+            || (link.z.iter()).any(|kw| !wasm || !matches!(kw, badc::ZKeyword::StackSize(_)));
         let z_refusal = link.z.refusal(|kw| {
             if script {
                 kw.in_script_link()
@@ -725,8 +755,23 @@ impl Cli {
             }
         });
         let mach_o = self.target.binary_format() == badc::BinaryFormat::MachO;
+        let wasm_only = !link.wasm_exports.is_empty()
+            || link.no_entry
+            || link.import_memory
+            || link.initial_memory.is_some()
+            || link.max_memory.is_some()
+            || link.stack_size.is_some()
+            || link.allow_undefined;
         let refusal = if !elf && elf_only {
             (String::from("-z / --build-id"), "it shapes an ELF image")
+        } else if !wasm && wasm_only {
+            (
+                String::from(
+                    "--export / --no-entry / --import-memory / --initial-memory / --max-memory / \
+                     --stack-size / --allow-undefined",
+                ),
+                "it shapes a WebAssembly module",
+            )
         } else if !mach_o && link.undefined.is_some() {
             (
                 String::from("-undefined"),
@@ -3161,8 +3206,8 @@ impl Parser {
                 );
             }
             "--emit-relocs" => link.emit_relocs = true,
-            "--gc-sections" | "-dead_strip" => link.gc_sections = true,
-            "--no-gc-sections" => link.gc_sections = false,
+            "--gc-sections" | "-dead_strip" => link.gc_sections = Some(true),
+            "--no-gc-sections" => link.gc_sections = Some(false),
             // GNU ld's `--out-implib`: a PE DLL's import library, as link.exe
             // writes beside the DLL.
             "--out-implib" => {
@@ -3196,6 +3241,42 @@ impl Parser {
                 .push(s.split_once('=').map_or("", |(_, d)| d).to_string()),
             "--export-all" => link.export_all = true,
             "--export-data" => link.export_data = true,
+            "--export" => {
+                let name = operand(iter, "badc: error: --export requires a symbol name")?;
+                link.wasm_exports.push(name);
+            }
+            s if s.starts_with("--export=") => {
+                link.wasm_exports.push(s["--export=".len()..].to_string());
+            }
+            "--no-entry" => link.no_entry = true,
+            "--import-memory" => link.import_memory = true,
+            "--initial-memory" => {
+                let val = operand(iter, "badc: error: --initial-memory requires a byte size")?;
+                link.initial_memory = Some(parse_wasm_u32("--initial-memory", &val)?);
+            }
+            s if s.starts_with("--initial-memory=") => {
+                link.initial_memory = Some(parse_wasm_u32(
+                    "--initial-memory",
+                    &s["--initial-memory=".len()..],
+                )?);
+            }
+            "--max-memory" => {
+                let val = operand(iter, "badc: error: --max-memory requires a byte size")?;
+                link.max_memory = Some(parse_wasm_u32("--max-memory", &val)?);
+            }
+            s if s.starts_with("--max-memory=") => {
+                link.max_memory =
+                    Some(parse_wasm_u32("--max-memory", &s["--max-memory=".len()..])?);
+            }
+            "--stack-size" => {
+                let val = operand(iter, "badc: error: --stack-size requires a byte size")?;
+                link.stack_size = Some(parse_wasm_u32("--stack-size", &val)?);
+            }
+            s if s.starts_with("--stack-size=") => {
+                link.stack_size =
+                    Some(parse_wasm_u32("--stack-size", &s["--stack-size=".len()..])?);
+            }
+            "--allow-undefined" => link.allow_undefined = true,
             "--strip-debug" | "-S" => link.strip_debug = true,
             // The last of `-X` and `--discard-none` holds.
             "-X" | "--discard-locals" => (link.discard_locals, link.discard_none) = (true, false),
@@ -4315,6 +4396,23 @@ fn parse_stack(value: &str) -> Result<(u64, u64), ParseError> {
             "badc: error: --stack takes reserve[,commit] in bytes, got `{value}`"
         ))),
     }
+}
+
+/// Parse an unsigned 32-bit byte size (decimal or `0x` hexadecimal) for
+/// WebAssembly linker options (`--initial-memory`, `--max-memory`, `--stack-size`).
+fn parse_wasm_u32(flag: &str, value: &str) -> Result<u32, ParseError> {
+    let parsed = match value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => value.parse::<u32>().ok(),
+    };
+    parsed.ok_or_else(|| {
+        ParseError::diag(format!(
+            "badc: error: {flag} takes a 32-bit byte size, got `{value}`"
+        ))
+    })
 }
 
 /// The checks and groups a `-fsanitize=` list names, and where `all` may
@@ -6332,13 +6430,30 @@ mod tests {
                     &[target, "-Xlinker", spelling, "a.c"],
                 ] {
                     let cli = parse(args);
-                    assert!(cli.link.gc_sections, "{args:?}");
+                    assert!(cli.gc_sections(), "{args:?}");
                     assert_eq!(cli.link_refusal(false), None, "{args:?}");
                 }
             }
             let off = parse(&[target, "-Wl,-dead_strip,--no-gc-sections", "a.c"]);
-            assert!(!off.link.gc_sections, "{target}");
-            assert!(!parse(&[target, "a.c"]).link.gc_sections, "{target}");
+            assert!(!off.gc_sections(), "{target}");
+            assert!(!parse(&[target, "a.c"]).gc_sections(), "{target}");
+        }
+    }
+
+    /// A WebAssembly link collects unreached functions and data segments
+    /// unless `--no-gc-sections` comes last, as wasm-ld does.
+    #[test]
+    fn a_wasm_link_collects_sections_by_default() {
+        for target in ["--target=wasm32", "--target=wasm32-wasi"] {
+            assert!(parse(&[target, "a.c"]).gc_sections(), "{target}");
+            for off in ["--no-gc-sections", "-Wl,--no-gc-sections"] {
+                assert!(
+                    !parse(&[target, off, "a.c"]).gc_sections(),
+                    "{target} {off}"
+                );
+            }
+            let on = parse(&[target, "-Wl,--no-gc-sections,--gc-sections", "a.c"]);
+            assert!(on.gc_sections(), "{target}");
         }
     }
 

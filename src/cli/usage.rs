@@ -482,6 +482,21 @@ Compile knobs:
                            another module resolves it, the data half
                            of the toolchain's -rdynamic. Pair with
                            --export-all for full coverage.
+  --export=<name>          WebAssembly: export symbol <name> (repeatable).
+  --no-entry               WebAssembly: omit the default entry export.
+  --gc-sections            Drop the input sections, or a WebAssembly
+                           module's functions and data, the output
+                           does not reach; --no-gc-sections undoes it.
+  --import-memory          WebAssembly: import `env.memory` instead of
+                           defining linear memory.
+  --initial-memory=N       WebAssembly: initial linear memory size in bytes
+                           (multiple of 65536).
+  --max-memory=N           WebAssembly: maximum linear memory size in bytes
+                           (multiple of 65536).
+  --stack-size=N           WebAssembly: shadow stack size in bytes (default
+                           1048576; also `-Wl,-z,stack-size=N`).
+  --allow-undefined        WebAssembly: emit unresolved references as host
+                           imports instead of failing the link.
   --gnu                    Define the GNU C identity macros (__GNUC__,
                            __VERSION__, __extension__, ...). Off by
                            default: badc implements most but not all of

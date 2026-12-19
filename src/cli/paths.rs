@@ -192,6 +192,9 @@ pub(crate) fn default_output_path(source: &str, target: Target, mode: Mode) -> P
     // and is opaque, so fall back to the conventional `a` base.
     let source = if source == "-" { "a" } else { source };
     let p = PathBuf::from(source);
+    if target.is_wasm() {
+        return p.with_extension("wasm");
+    }
     let is_windows = matches!(target, Target::WindowsX64 | Target::WindowsAarch64);
     let is_macos = matches!(target, Target::MacOSAarch64);
     if mode == Mode::SharedLibrary {
@@ -262,6 +265,14 @@ mod output_path_tests {
         assert_eq!(
             default_output_path("-", Target::WindowsX64, Mode::NativeExecutable),
             PathBuf::from("a.exe")
+        );
+        assert_eq!(
+            default_output_path("foo.c", Target::Wasm32, Mode::NativeExecutable),
+            PathBuf::from("foo.wasm")
+        );
+        assert_eq!(
+            default_output_path("-", Target::Wasm32Wasi, Mode::NativeExecutable),
+            PathBuf::from("a.wasm")
         );
     }
 }

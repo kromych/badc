@@ -77,3 +77,13 @@ pub fn requires(tool: &str, present: bool) -> bool {
     }
     present
 }
+
+/// Whether `node` runs here, the WebAssembly engine the Wasm tests use.
+#[allow(dead_code)]
+pub fn node_runs() -> bool {
+    static RUNS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *RUNS.get_or_init(|| {
+        let out = std::process::Command::new("node").arg("--version").output();
+        out.is_ok_and(|o| o.status.success())
+    })
+}

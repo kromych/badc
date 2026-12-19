@@ -111,15 +111,46 @@ fn is_int_value(func: &FunctionSsa, v: ValueId) -> bool {
     !func.is_f32(idx as ValueId) && !produces_fp_result(inst)
 }
 
-/// A value's lattice element, with the address and range payloads, which
-/// few values reach, kept in the function's side tables.
+/// A value's lattice element in four bytes: a kind in the low three bits
+/// over an integer that fits the other 29, or over the row of the function's
+/// side table holding a wider integer, an address or a range.
 #[derive(Clone, Copy)]
-enum Stored {
-    Top,
-    Bottom,
-    Int(i64),
-    Addr(u32),
-    Bounded(u32),
+struct Stored(u32);
+
+impl Stored {
+    const TOP: u32 = 0;
+    const BOTTOM: u32 = 1;
+    const SMALL_INT: u32 = 2;
+    const INT: u32 = 3;
+    const ADDR: u32 = 4;
+    const BOUNDED: u32 = 5;
+
+    fn new(kind: u32, payload: u32) -> Self {
+        debug_assert!(payload < 1 << 29);
+        Stored(payload << 3 | kind)
+    }
+
+    fn kind(self) -> u32 {
+        self.0 & 7
+    }
+
+    fn row(self) -> usize {
+        (self.0 >> 3) as usize
+    }
+}
+
+/// Writes `x` to row `at` of `table`, or to a new row; returns the row.
+fn put<T>(table: &mut Vec<T>, at: Option<usize>, x: T) -> u32 {
+    match at {
+        Some(i) => {
+            table[i] = x;
+            i as u32
+        }
+        None => {
+            table.push(x);
+            table.len() as u32 - 1
+        }
+    }
 }
 
 /// Per-function solver state.
@@ -127,6 +158,7 @@ struct FuncState {
     block_exec: Vec<bool>,
     edge_exec: BTreeSet<(BlockId, BlockId)>,
     values: Vec<Stored>,
+    ints: Vec<i64>,
     addrs: Vec<AddrConst>,
     bounded: Vec<(Range, KnownBits)>,
     value_widens: Vec<u8>,
@@ -230,7 +262,8 @@ impl FuncState {
         Self {
             block_exec: vec![false; n_blocks],
             edge_exec: BTreeSet::new(),
-            values: vec![Stored::Top; n_insts],
+            values: vec![Stored::new(Stored::TOP, 0); n_insts],
+            ints: Vec::new(),
             addrs: Vec::new(),
             bounded: Vec::new(),
             value_widens: vec![0; n_insts],
@@ -254,13 +287,15 @@ impl FuncState {
     }
 
     fn value(&self, v: ValueId) -> LatVal {
-        match self.values[v as usize] {
-            Stored::Top => LatVal::Top,
-            Stored::Bottom => LatVal::Bottom,
-            Stored::Int(k) => LatVal::Int(k),
-            Stored::Addr(i) => LatVal::Addr(self.addrs[i as usize]),
-            Stored::Bounded(i) => {
-                let (r, kb) = self.bounded[i as usize];
+        let s = self.values[v as usize];
+        match s.kind() {
+            Stored::TOP => LatVal::Top,
+            Stored::BOTTOM => LatVal::Bottom,
+            Stored::SMALL_INT => LatVal::Int(i64::from(s.0 as i32 >> 3)),
+            Stored::INT => LatVal::Int(self.ints[s.row()]),
+            Stored::ADDR => LatVal::Addr(self.addrs[s.row()]),
+            _ => {
+                let (r, kb) = self.bounded[s.row()];
                 LatVal::Bounded(r, kb)
             }
         }
@@ -269,30 +304,19 @@ impl FuncState {
     /// Stores `val` for `v`, reusing the side-table row `v` already holds.
     fn set_value(&mut self, v: ValueId, val: LatVal) {
         let held = self.values[v as usize];
+        let at = |kind| (held.kind() == kind).then(|| held.row());
         self.values[v as usize] = match val {
-            LatVal::Top => Stored::Top,
-            LatVal::Bottom => Stored::Bottom,
-            LatVal::Int(k) => Stored::Int(k),
-            LatVal::Addr(a) => Stored::Addr(match held {
-                Stored::Addr(i) => {
-                    self.addrs[i as usize] = a;
-                    i
-                }
-                _ => {
-                    self.addrs.push(a);
-                    self.addrs.len() as u32 - 1
-                }
-            }),
-            LatVal::Bounded(r, kb) => Stored::Bounded(match held {
-                Stored::Bounded(i) => {
-                    self.bounded[i as usize] = (r, kb);
-                    i
-                }
-                _ => {
-                    self.bounded.push((r, kb));
-                    self.bounded.len() as u32 - 1
-                }
-            }),
+            LatVal::Top => Stored::new(Stored::TOP, 0),
+            LatVal::Bottom => Stored::new(Stored::BOTTOM, 0),
+            LatVal::Int(k) if (-(1 << 28)..1 << 28).contains(&k) => {
+                Stored(((k as i32) << 3) as u32 | Stored::SMALL_INT)
+            }
+            LatVal::Int(k) => Stored::new(Stored::INT, put(&mut self.ints, at(Stored::INT), k)),
+            LatVal::Addr(a) => Stored::new(Stored::ADDR, put(&mut self.addrs, at(Stored::ADDR), a)),
+            LatVal::Bounded(r, kb) => {
+                let row = put(&mut self.bounded, at(Stored::BOUNDED), (r, kb));
+                Stored::new(Stored::BOUNDED, row)
+            }
         };
     }
 
@@ -1245,6 +1269,41 @@ pub(crate) fn run(
 mod tests {
     use super::*;
     use crate::c5::codegen::ssa::{mem2reg, shadow};
+
+    #[test]
+    fn a_value_reads_back_what_was_stored_at_every_width() {
+        let mut st = FuncState::new(&FunctionSsa::default(), false, true);
+        st.values = vec![Stored::new(Stored::TOP, 0); 4];
+        let mut widens = 0;
+        let range = LatVal::Int(-1).join(LatVal::Int(0), &mut widens);
+        let vals = [
+            LatVal::Top,
+            LatVal::Bottom,
+            LatVal::Int(0),
+            LatVal::Int(-(1 << 28)),
+            LatVal::Int((1 << 28) - 1),
+            LatVal::Int(-(1 << 28) - 1),
+            LatVal::Int(1 << 28),
+            LatVal::Int(i64::MIN),
+            LatVal::Int(i64::MAX),
+            LatVal::Addr(AddrConst::Code(7)),
+            range,
+        ];
+        for (i, &a) in vals.iter().enumerate() {
+            for (j, &b) in vals.iter().enumerate() {
+                let v = (i % 2 * 2 + j % 2) as ValueId;
+                st.set_value(v, a);
+                assert_eq!(st.value(v), a);
+                st.set_value(v, b);
+                assert_eq!(st.value(v), b);
+            }
+        }
+        // A value moving between payloads of one kind keeps its row.
+        let rows = st.ints.len();
+        st.set_value(0, LatVal::Int(1 << 40));
+        st.set_value(0, LatVal::Int(-(1 << 40)));
+        assert_eq!(st.ints.len(), rows + 1);
+    }
 
     #[test]
     fn readers_are_listed_in_body_order_once_per_reading_instruction() {

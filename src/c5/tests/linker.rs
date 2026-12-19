@@ -15892,6 +15892,37 @@ fn an_initializer_naming_an_undefined_function_in_a_single_tu_image_is_diagnosed
     }
 }
 
+/// A function's name and section outlive its body: a call to a weak
+/// definition emitted several allocation runs earlier is still a relocation.
+#[test]
+fn a_call_to_a_weak_definition_in_an_earlier_run_is_a_relocation() {
+    use crate::c5::codegen::ssa::emit_common::ALLOCATION_RUN;
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let mut src =
+        String::from("int pick(void) __attribute__((weak));\nint pick(void) { return 1; }\n");
+    for i in 0..2 * ALLOCATION_RUN {
+        src.push_str(&format!("int f{i}(int x) {{ return x + {i}; }}\n"));
+    }
+    src.push_str("int call_pick(void) { return pick(); }\n");
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let options = crate::CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.clone(), target, options)
+            .compile()
+            .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, target, opts).expect("emit");
+        let obj = parse_native_elf(&bytes).expect("parse ET_REL");
+        let calls = (obj.text_relocs.iter())
+            .filter(|r| obj.symbols[r.sym_idx].name == "pick")
+            .count();
+        assert_eq!(calls, 1, "{target:?}: the call to `pick` is a relocation");
+    }
+}
+
 /// A call to a function defined `__attribute__((weak))` in the same TU
 /// must go through a relocation, not a baked local displacement, and
 /// the linker must resolve that relocation against the strong sibling

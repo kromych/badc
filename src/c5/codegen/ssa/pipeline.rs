@@ -196,11 +196,28 @@ impl Pipeline {
         pass: impl FnOnce(&mut Funcs) -> R,
     ) -> R {
         let r = time_pass_arch(label, self.arch, || pass(funcs));
+        self.after(funcs, label);
+        r
+    }
+
+    /// [`Pipeline::run`] without the timing, for a pass applied to the
+    /// unit's functions a run at a time.
+    pub(crate) fn run_untimed<R>(
+        self,
+        label: &str,
+        funcs: &mut Funcs,
+        pass: impl FnOnce(&mut Funcs) -> R,
+    ) -> R {
+        let r = pass(funcs);
+        self.after(funcs, label);
+        r
+    }
+
+    fn after(self, funcs: &[FunctionSsa], label: &str) {
         self.check(funcs, label);
         #[cfg(feature = "codegen_test")]
         super::operands::report(label, funcs);
         dump_after_pass(funcs, label);
-        r
     }
 
     /// With `verify` set, the SSA checks of what the step named `label` left.

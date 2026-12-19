@@ -3478,77 +3478,117 @@ fn prepare_for_allocation(
     Ok(())
 }
 
-/// Allocates every function of the unit. At -O the operand-free values are
-/// set again past the calls they would otherwise cross, then each function is
-/// allocated and reallocated with its loop-invariant materializations hoisted
-/// and with the spilled values' call-free reuse runs split out; a retry is
-/// kept only when it lowers the function's loop-weighted cost.
-fn allocate_unit(
+/// Functions allocated before the first of them is emitted: the unit holds
+/// at most this many allocations at once.
+pub(crate) const ALLOCATION_RUN: usize = 128;
+
+/// What allocating a function reads from the rest of its unit. At -O the
+/// operand-free values are set again past the calls they would otherwise
+/// cross, then each function is allocated and reallocated with its
+/// loop-invariant materializations hoisted and with the spilled values'
+/// call-free reuse runs split out; a retry is kept only when it lowers the
+/// function's loop-weighted cost.
+struct UnitAllocation<'a> {
     pipeline: super::pipeline::Pipeline,
-    ssa_funcs: &mut alloc::vec::Vec<FunctionSsa>,
-    program: &super::super::program::Program,
     target: super::Target,
-    native: &super::NativeOptions,
-    objects: &[(i64, i64)],
-) -> alloc::vec::Vec<Allocation> {
-    let data_len = program.data.len() + program.zero_fill_len;
-    let call_summaries = if native.optimizes() {
-        super::alias::CallSummaries::compute(ssa_funcs, program, objects)
-    } else {
-        super::alias::CallSummaries::empty()
-    };
-    let cx = super::selection::Context::new(target, native);
-    let limits = native
-        .optimizes()
-        .then(|| super::pressure::Limits::new(target, native.fixed_regs));
-    pipeline.run("ssa::reg_alloc::allocate", ssa_funcs, |funcs| {
-        funcs
-            .iter_mut()
-            .map(|f| {
-                if target.is_x86_64() {
-                    super::vector_slots::fp_lane_loads(f);
-                    f.frees_rbp = super::super::x86_64::emit::frame_pointer_free(f, target, native);
-                } else if target == super::super::Target::LinuxAarch64 {
-                    f.frees_rbp =
-                        super::super::aarch64::emit::frame_pointer_free(f, target, native);
-                }
-                super::mem2reg::zero_read_undefs(f);
-                let allocation = if let Some(limits) = &limits
-                    && !f.has_seh()
-                {
-                    let capacity = limits.of(f);
-                    if native.vectorize_loops && capacity.total[1] >= 8 {
-                        super::super::passes::vectorize::rows::run(f, objects);
+    native: &'a super::NativeOptions,
+    objects: &'a [(i64, i64)],
+    data_len: usize,
+    call_summaries: super::alias::CallSummaries,
+    cx: super::selection::Context<'a>,
+    limits: Option<super::pressure::Limits>,
+}
+
+impl<'a> UnitAllocation<'a> {
+    fn new(
+        pipeline: super::pipeline::Pipeline,
+        funcs: &[FunctionSsa],
+        program: &super::super::program::Program,
+        target: super::Target,
+        native: &'a super::NativeOptions,
+        objects: &'a [(i64, i64)],
+    ) -> Self {
+        let call_summaries = if native.optimizes() {
+            super::alias::CallSummaries::compute(funcs, program, objects)
+        } else {
+            super::alias::CallSummaries::empty()
+        };
+        Self {
+            pipeline,
+            target,
+            native,
+            objects,
+            data_len: program.data.len() + program.zero_fill_len,
+            call_summaries,
+            cx: super::selection::Context::new(target, native),
+            limits: native
+                .optimizes()
+                .then(|| super::pressure::Limits::new(target, native.fixed_regs)),
+        }
+    }
+
+    /// Allocates `funcs`, a run of the unit's functions, with the checks
+    /// that follow the pass; the caller times the runs together.
+    fn allocate(&self, funcs: &mut alloc::vec::Vec<FunctionSsa>) -> alloc::vec::Vec<Allocation> {
+        let (target, native, cx) = (self.target, self.native, self.cx);
+        let verify = self.pipeline.verify;
+        let label = "ssa::reg_alloc::allocate";
+        let allocs = self.pipeline.run_untimed(label, funcs, |funcs| {
+            funcs
+                .iter_mut()
+                .map(|f| {
+                    if target.is_x86_64() {
+                        super::vector_slots::fp_lane_loads(f);
+                        f.frees_rbp =
+                            super::super::x86_64::emit::frame_pointer_free(f, target, native);
+                    } else if target == super::super::Target::LinuxAarch64 {
+                        f.frees_rbp =
+                            super::super::aarch64::emit::frame_pointer_free(f, target, native);
                     }
-                    let crowded = super::pressure_order::lower_peaks(f, capacity);
-                    super::remat::split_ranges(f, target, &crowded);
-                    super::licm::allocate_hoisted_with_summaries(
-                        f,
-                        cx,
-                        data_len,
-                        objects,
-                        &call_summaries,
-                    )
-                } else {
-                    super::reg_alloc::allocate_in(f, cx)
-                };
-                #[cfg(feature = "codegen_test")]
-                if super::pressure::profiling() {
-                    std::eprintln!(
-                        "pressure allocation {} {} {}",
-                        f.name,
-                        allocation.spill_count,
-                        super::split_ranges::spill_traffic(f, &allocation)
-                    );
-                }
-                // Verification checks the held tables at the end of the pass.
-                if !pipeline.verify {
-                    f.use_counts = Default::default();
-                }
-                allocation
-            })
-            .collect()
-    })
+                    super::mem2reg::zero_read_undefs(f);
+                    let allocation = if let Some(limits) = &self.limits
+                        && !f.has_seh()
+                    {
+                        let capacity = limits.of(f);
+                        if native.vectorize_loops && capacity.total[1] >= 8 {
+                            super::super::passes::vectorize::rows::run(f, self.objects);
+                        }
+                        let crowded = super::pressure_order::lower_peaks(f, capacity);
+                        super::remat::split_ranges(f, target, &crowded);
+                        super::licm::allocate_hoisted_with_summaries(
+                            f,
+                            cx,
+                            self.data_len,
+                            self.objects,
+                            &self.call_summaries,
+                        )
+                    } else {
+                        super::reg_alloc::allocate_in(f, cx)
+                    };
+                    #[cfg(feature = "codegen_test")]
+                    if super::pressure::profiling() {
+                        std::eprintln!(
+                            "pressure allocation {} {} {}",
+                            f.name,
+                            allocation.spill_count,
+                            super::split_ranges::spill_traffic(f, &allocation)
+                        );
+                    }
+                    // Verification checks the held tables at the end of the pass.
+                    if !verify {
+                        f.use_counts = Default::default();
+                    }
+                    allocation
+                })
+                .collect()
+        });
+        if verify {
+            for f in funcs.iter_mut() {
+                f.use_counts = Default::default();
+            }
+        }
+        allocs
+    }
 }
 
 /// Lower one translation unit: SSA production, the optimizer pipeline,
@@ -3757,18 +3797,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             std::eprintln!("badc: compacted {_removed} dead arithmetic and phi rows");
         }
     }
-    let ssa_allocs = allocate_unit(pipeline, &mut ssa_funcs, program, target, &native, &objects);
-    if pipeline.verify {
-        for f in &mut ssa_funcs {
-            f.use_counts = Default::default();
-        }
-    }
-    #[cfg(feature = "std")]
-    if super::dump::enabled(&native) {
-        b.dump_unit(program, &ssa_funcs, &ssa_allocs, &mut ssa_dump);
-    }
-    #[cfg(feature = "std")]
-    let emit_start = time_passes_enabled().then(std::time::Instant::now);
+    let unit_alloc = UnitAllocation::new(pipeline, &ssa_funcs, program, target, &native, &objects);
     let name2entpc: alloc::collections::BTreeMap<alloc::string::String, usize> = ssa_funcs
         .iter()
         .map(|f| (f.name.clone(), f.ent_pc))
@@ -3787,46 +3816,90 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         .map(|s| (s.def_link_name(), s.code_align as usize))
         .collect();
     let marked = call_diagnostic_functions(program);
-    for (func_ssa, alloc_for) in ssa_funcs.iter().zip(ssa_allocs.iter()) {
-        debug_assert_eq!(alloc_for.selection.strict_align, native.strict_align);
-        let entry = super::FunctionEntry::of(func_ssa, &native);
-        place_entry(b, &mut st, func_ssa, &entry, fn_align, &code_aligns);
-        let (extern_data_names, extern_tls_names) = extern_symbol_names(program, func_ssa);
-        let inputs = FunctionInputs {
-            program,
-            extern_data_names: &extern_data_names,
-            extern_tls_names: &extern_tls_names,
-            variadic_targets: &variadic_targets,
-            name2entpc: &name2entpc,
-        };
-        let lowered = b.emit_function(
-            st.function_emit(),
-            &inputs,
-            func_ssa,
-            alloc_for,
-            target,
-            &native,
-            imports,
-            entry,
-        );
+    #[cfg(feature = "std")]
+    let timed = time_passes_enabled();
+    #[cfg(feature = "std")]
+    let (mut alloc_us, mut emit_us) = (0u128, 0u128);
+    let relocatable = native.output_kind == super::OutputKind::Relocatable;
+    let mut emitted = alloc::vec::Vec::new();
+    // Functions are allocated and emitted a run at a time, and each is
+    // dropped with its allocation once emitted.
+    let mut pending = ssa_funcs.into_iter();
+    let mut run = alloc::vec::Vec::with_capacity(ALLOCATION_RUN);
+    loop {
+        run.extend(pending.by_ref().take(ALLOCATION_RUN));
+        if run.is_empty() {
+            break;
+        }
+        #[cfg(feature = "std")]
+        let start = timed.then(std::time::Instant::now);
+        let allocs = unit_alloc.allocate(&mut run);
+        #[cfg(feature = "std")]
+        if let Some(start) = start {
+            alloc_us += start.elapsed().as_micros();
+        }
         #[cfg(feature = "std")]
         if super::dump::enabled(&native) {
-            b.dump_function(func_ssa, alloc_for, lowered.is_ok(), &mut ssa_dump);
+            b.dump_unit(program, &run, &allocs, &mut ssa_dump);
         }
-        #[cfg(feature = "codegen_test")]
-        super::operands::report("emitted", core::slice::from_ref(func_ssa));
-        if let Err(e) = lowered {
-            return Err(unsupported_error(&e, B::ARCH, &func_ssa.name));
+        #[cfg(feature = "std")]
+        let start = timed.then(std::time::Instant::now);
+        for (func_ssa, alloc_for) in run.drain(..).zip(allocs) {
+            debug_assert_eq!(alloc_for.selection.strict_align, native.strict_align);
+            let entry = super::FunctionEntry::of(&func_ssa, &native);
+            place_entry(b, &mut st, &func_ssa, &entry, fn_align, &code_aligns);
+            let (extern_data_names, extern_tls_names) = extern_symbol_names(program, &func_ssa);
+            let inputs = FunctionInputs {
+                program,
+                extern_data_names: &extern_data_names,
+                extern_tls_names: &extern_tls_names,
+                variadic_targets: &variadic_targets,
+                name2entpc: &name2entpc,
+            };
+            let lowered = b.emit_function(
+                st.function_emit(),
+                &inputs,
+                &func_ssa,
+                &alloc_for,
+                target,
+                &native,
+                imports,
+                entry,
+            );
+            #[cfg(feature = "std")]
+            if super::dump::enabled(&native) {
+                b.dump_function(&func_ssa, &alloc_for, lowered.is_ok(), &mut ssa_dump);
+            }
+            #[cfg(feature = "codegen_test")]
+            super::operands::report("emitted", core::slice::from_ref(&func_ssa));
+            if let Err(e) = lowered {
+                return Err(unsupported_error(&e, B::ARCH, &func_ssa.name));
+            }
+            report_function_diagnostics(
+                &mut sink, &mut st, program, imports, &native, &marked, &func_ssa,
+            );
+            st.func_ends.push(st.code.len());
+            if relocatable {
+                emitted.push(super::EmittedFunction {
+                    name: func_ssa.name,
+                    section: func_ssa.section,
+                    ent_pc: func_ssa.ent_pc,
+                });
+            }
         }
-        report_function_diagnostics(
-            &mut sink, &mut st, program, imports, &native, &marked, func_ssa,
-        );
-        st.func_ends.push(st.code.len());
+        #[cfg(feature = "std")]
+        if let Some(start) = start {
+            emit_us += start.elapsed().as_micros();
+        }
     }
+    #[cfg(feature = "std")]
+    let start = timed.then(std::time::Instant::now);
     b.after_functions(&mut st, &native);
     #[cfg(feature = "std")]
-    if let Some(start) = emit_start {
-        let us = start.elapsed().as_micros();
+    if let Some(start) = start {
+        let arch = pipeline.arch;
+        eprintln!("pass: ssa::reg_alloc::allocate ({arch}) -- {alloc_us}us");
+        let us = emit_us + start.elapsed().as_micros();
         eprintln!("pass: {} -- {us}us", B::WALK_PASS);
     }
     st.pc_to_native[pc_extent] = st.code.len();
@@ -3845,8 +3918,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // named-section boundary, or to a weak definition a sibling unit
     // may override -- likewise becomes a by-name call relocation.
     let reloc_ctx =
-        super::reloc_callee_ctx(program, &ssa_funcs, &st.pc_to_native, native.output_kind);
-    let relocatable = native.output_kind == super::OutputKind::Relocatable;
+        super::reloc_callee_ctx(program, &emitted, &st.pc_to_native, native.output_kind);
     let (user_extern_call_sites, far_branch_sites) = resolve_call_fixups(
         b,
         &mut st,

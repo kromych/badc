@@ -8203,7 +8203,9 @@ impl<'a> FnAnalyzer<'a> {
                 .ast
                 .expr(cond_expr)
                 .span;
-            loop {
+            // A failed analysis unrolls no further: Zig abandons it at its
+            // first error.
+            while self.sema.unit_failed != Some(true) {
                 self.sema.eval_steps += 1;
                 if self.sema.eval_steps > self.sema.eval_quota {
                     self.sema.err(
@@ -9393,7 +9395,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut stmts = init_stmts;
         let mut exited = false;
         for i in 0..n {
-            if exited {
+            if exited || self.sema.unit_failed == Some(true) {
                 break;
             }
             let iter_lid = self.sema.fresh_label();

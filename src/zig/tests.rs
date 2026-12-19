@@ -13168,6 +13168,49 @@ pub fn main() u8 {
     );
 }
 
+/// An inline loop unrolls no iteration after one that reported an error:
+/// Zig abandons the analysis at its first error.
+#[test]
+fn an_inline_loop_unrolls_nothing_after_an_error() {
+    let errs = compile_errors(
+        r#"
+fn f(x: u8) u8 {
+    comptime var i: u16 = 0;
+    inline while (true) {
+        @compileLog(i);
+        if (i == 0) {
+            const t: u8 = 300;
+            _ = t;
+        }
+        if (i == 3) return x;
+        i += 1;
+    }
+}
+fn g(x: u8) u8 {
+    inline for (10..13) |i| {
+        @compileLog(i);
+        if (i == 10) {
+            const t: u8 = 300;
+            _ = t;
+        }
+    }
+    return x;
+}
+pub fn main() u8 {
+    return f(42) + g(0);
+}
+"#,
+    );
+    let log = errs
+        .iter()
+        .find(|e| e.message.contains("Compile Log Output:"));
+    let log = log.map(|e| e.message.as_str()).unwrap_or_default();
+    assert!(
+        log.ends_with("Compile Log Output:\n@as(u16, 0)\n@as(usize, 10)"),
+        "{errs:?}"
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

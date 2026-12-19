@@ -1000,10 +1000,12 @@
     </div>
     <div class="modal-body modal-prose">
       <p>
-        <strong>badc playground</strong> is a zero-backend, client-side C17/C23, Modula-2, Hare, C3, Zig and Fortran 90 compiler, SSA interpreter,
-        assembly explorer, and cross-platform native binary builder running
-        <a href="https://github.com/kromych/badc" target="_blank" rel="noopener noreferrer"><code>badc</code></a>
-        compiled to WebAssembly (<code>wasm32-unknown-unknown</code>).
+        <strong>badc playground</strong> runs
+        <a href="https://github.com/kromych/badc" target="_blank" rel="noopener noreferrer"><code>badc</code></a>,
+        compilers for C, C3, Fortran, Hare, Modula-2, and Zig that share one optimizing
+        backend, compiled to WebAssembly (<code>wasm32-unknown-unknown</code>) and running
+        entirely in your browser: compile, run in the SSA interpreter, debug, read the
+        assembly and SSA, and build native executables for Linux, macOS, and Windows.
       </p>
       <dl class="about-facts">
         <div>
@@ -1012,11 +1014,11 @@
         </div>
         <div>
           <dt>Execution</dt>
-          <dd>In-browser Web Worker (multi-TU SSA VM + native ELF / Mach-O / PE32+ compiler &amp; linker)</dd>
+          <dd>In a Web Worker: the SSA interpreter for runs and the debugger; the native backends, assembler, and linker for ELF, Mach-O, and PE32+ builds</dd>
         </div>
         <div>
           <dt>Languages</dt>
-          <dd>C &amp; Asm, and Modula-2 (ISO, PIM, gm2), Hare 0.26, C3, Zig and Fortran 90 through badc's frontends</dd>
+          <dd>C (C17, with the older standards and much of the newer ones) and assembly, C3, Fortran 90 and FORTRAN 77 fixed form, Hare 0.26.3, Modula-2 (ISO, PIM, gm2), and Zig, one front end each over the shared backend</dd>
         </div>
         <div>
           <dt>Privacy</dt>

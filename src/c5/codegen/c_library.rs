@@ -61,6 +61,8 @@ impl Target {
             Target::LinuxX64 => &tables::LINUX_X64,
             Target::WindowsX64 => &tables::WINDOWS_X64,
             Target::WindowsAarch64 => &tables::WINDOWS_ARM64,
+            Target::Wasm32 => &tables::WASM32,
+            Target::Wasm32Wasi => &tables::WASM32_WASI,
         }
     }
 }

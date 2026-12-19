@@ -3860,7 +3860,7 @@ fn a_link_defined_library_function_keeps_its_declaration_without_its_binding() {
     use crate::c5::token::Token;
     use crate::{CompileOptions, Target};
     let src = "#include <time.h>\nint main(void) { return difftime(7, 2) == 5.0 ? 0 : 1; }";
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         let id = target.id_str();
         let compile = |opts: CompileOptions| {
             let prog = (Compiler::with_options(src.into(), target, opts).compile())

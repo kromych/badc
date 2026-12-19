@@ -162,6 +162,17 @@ pub fn compile_parsed_modules(
     main_unit: Option<&CompilationUnit>,
     options: CompileOptions,
 ) -> Result<Program, Vec<ParseError>> {
+    if options.target.is_wasm() {
+        return Err(alloc::vec![ParseError::new(
+            ErrorKind::Semantic,
+            Span {
+                start: 0,
+                end: 0,
+                unit: 0,
+            },
+            "WebAssembly targets are not supported for Modula-2",
+        )]);
+    }
     let (std_defs, std_impls) = if options.use_stdlib {
         resolve_stdlib_modules_opt(def_units, impl_units, main_unit)?
     } else {

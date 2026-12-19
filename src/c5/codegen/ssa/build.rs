@@ -295,6 +295,7 @@ impl SsaBuilder {
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
+            extra_param_widths: Vec::new(),
             agg_descs: alloc::vec::Vec::new(),
             param_aggs: alloc::vec::Vec::new(),
             param_local_slots: alloc::vec::Vec::new(),
@@ -810,8 +811,13 @@ impl SsaBuilder {
         | Inst::CallIndirect { call, .. }
         | Inst::CallExt { call, .. } = &mut self.func.insts[v as usize]
         {
-            let CallOperands { ret_slot_local, .. } = &mut **call;
+            let CallOperands {
+                ret_slot_local,
+                ret_type_tag,
+                ..
+            } = &mut **call;
             *ret_slot_local = slot;
+            *ret_type_tag = Some(crate::c5::compiler::types::void_ty());
         }
     }
 
@@ -836,6 +842,38 @@ impl SsaBuilder {
             }
             _ => {}
         }
+    }
+
+    /// Record overflow argument widths for call arguments at index >= 64.
+    pub(crate) fn set_call_extra_arg_widths(&mut self, v: ValueId, extra: Vec<u8>) {
+        if extra.is_empty() {
+            return;
+        }
+        match &mut self.func.insts[v as usize] {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                call.extra_arg_widths = extra;
+            }
+            _ => {}
+        }
+    }
+
+    /// Record the declared C return type tag of a call site.
+    pub(crate) fn set_call_ret_type_tag(&mut self, v: ValueId, ty: Option<i64>) {
+        match &mut self.func.insts[v as usize] {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                call.ret_type_tag = ty;
+            }
+            _ => {}
+        }
+    }
+
+    /// Record overflow parameter widths for parameters at index >= 64.
+    pub(crate) fn set_extra_param_widths(&mut self, extra: Vec<u8>) {
+        self.func.extra_param_widths = extra;
     }
 
     /// Record the call's `low_word_args` ([`Inst::Call`]).
@@ -1857,6 +1895,8 @@ impl SsaBuilder {
                 fp_arg_mask,
                 low_word_args: 0,
                 arg_widths: crate::c5::ir::ArgWidths::default(),
+                extra_arg_widths: Vec::new(),
+                ret_type_tag: None,
                 callee_conv,
                 arg_aggs: alloc::vec::Vec::new(),
                 ret_agg: None,
@@ -1893,6 +1933,8 @@ impl SsaBuilder {
                 fp_arg_mask,
                 low_word_args: 0,
                 arg_widths: crate::c5::ir::ArgWidths::default(),
+                extra_arg_widths: Vec::new(),
+                ret_type_tag: None,
                 callee_conv,
                 arg_aggs: alloc::vec::Vec::new(),
                 ret_agg: None,
@@ -1931,6 +1973,8 @@ impl SsaBuilder {
                 fp_arg_mask,
                 low_word_args: 0,
                 arg_widths: crate::c5::ir::ArgWidths::default(),
+                extra_arg_widths: Vec::new(),
+                ret_type_tag: None,
                 callee_conv,
                 arg_aggs: alloc::vec::Vec::new(),
                 ret_agg: None,

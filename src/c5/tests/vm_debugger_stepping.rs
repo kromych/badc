@@ -635,10 +635,11 @@ int main(void) {
     }
 }
 
-/// [`super::ATEXIT_BY_ADDRESS`] on every target, `atexit` the interpreter's.
+/// [`super::ATEXIT_BY_ADDRESS`] on every native target, `atexit` the
+/// interpreter's.
 #[test]
 fn atexit_is_a_function_on_every_target() {
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         let run = run_c(super::ATEXIT_BY_ADDRESS, target);
         assert_eq!(run, (Ok(0), String::new()), "{target:?}");
     }
@@ -662,13 +663,13 @@ __attribute__((constructor)) static void c3(void) { puts(\"c3\"); atexit(h3); }
 int main(void) { puts(\"main\"); return 0; }
 ";
 
-/// [`PRIORITIES`] on every target. On Mach-O each destructor is registered
+/// [`PRIORITIES`] on every native target. On Mach-O each destructor is registered
 /// after its priority's constructors, as Apple clang registers them, so it
 /// runs before the handlers those registered; elsewhere every destructor
 /// runs after the handlers, as the C library walks `.fini_array` last.
 #[test]
 fn destructors_run_where_the_targets_runtime_registers_them() {
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         let order = if target.binary_format() == crate::c5::codegen::BinaryFormat::MachO {
             "c1 c2 c3 main d4 d3 h3 d2 h2 d1 h1"
         } else {

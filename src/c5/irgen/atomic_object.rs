@@ -165,11 +165,31 @@ impl<'a> Walker<'a> {
         let n = args.len();
         let conv = crate::c5::codegen::CallConv::Target;
         let mask = crate::c5::ir::FpMask::EMPTY;
-        Ok(if target_pc == 0 {
+        let call = if target_pc == 0 {
             b.call_extern(sym, args, n, false, mask, conv)
         } else {
             b.call(target_pc as usize, args, n, false, mask, conv)
-        })
+        };
+        let pw = self.target.ptr_width_bytes() as u32;
+        let mut widths = crate::c5::ir::ArgWidths::default();
+        widths.set(0, pw);
+        widths.set(1, pw);
+        widths.set(2, pw);
+        if name == "__atomic_compare_exchange" {
+            widths.set(3, pw);
+            widths.set(4, 4);
+            widths.set(5, 4);
+            b.set_call_ret_type_tag(call, Some(crate::c5::token::Ty::Bool as i64));
+        } else if name == "__atomic_exchange" {
+            widths.set(3, pw);
+            widths.set(4, 4);
+            b.set_call_ret_type_tag(call, Some(crate::c5::compiler::types::void_ty()));
+        } else {
+            widths.set(3, 4);
+            b.set_call_ret_type_tag(call, Some(crate::c5::compiler::types::void_ty()));
+        }
+        b.set_call_arg_widths(call, widths);
+        Ok(call)
     }
 
     /// Exchange 1 in until the prior value is 0.

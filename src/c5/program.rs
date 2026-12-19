@@ -714,10 +714,11 @@ impl Program {
         };
         let (data_slots, tls_slots) = (slots(&self.data_relocs), slots(&self.tls_data_relocs));
         DataOffsets::remap_data_offsets(self, &placement);
+        let pw = self.target.ptr_width_bytes();
         let rewrite = |image: &mut [u8], relocs: &[DataReloc], slots: &BTreeSet<u64>| {
             for r in relocs.iter().filter(|r| slots.contains(&r.data_offset)) {
                 let at = r.data_offset as usize;
-                image[at..at + 8].copy_from_slice(&r.target_offset.to_le_bytes());
+                image[at..at + pw].copy_from_slice(&r.target_offset.to_le_bytes()[..pw]);
             }
         };
         rewrite(&mut self.data, &self.data_relocs, &data_slots);

@@ -307,6 +307,13 @@ pub fn compile_source_with_options(
 
 /// Compile a pre-parsed multi-file Zig `ModuleGraph` into a `badc::Program`.
 pub fn compile_graph(graph: ModuleGraph, opts: &CompileOptions) -> Result<Program, Vec<ZigError>> {
+    if opts.target.is_wasm() {
+        return Err(alloc::vec![ZigError::new(
+            diag::Phase::Lower,
+            Span { start: 0, end: 0 },
+            "WebAssembly targets are not supported for Zig",
+        )]);
+    }
     // A test runner in the graph is the program's `main`.
     let test_mode = opts.test_mode && graph.main_module.is_none();
     let hir = analyze_graph(graph, opts)?;

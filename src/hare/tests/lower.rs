@@ -748,6 +748,7 @@ export fn main() void = { _ = test_main(); };
                 assert!(d_hfa3.by_ref);
                 assert!(d_big.by_ref);
             }
+            Target::Wasm32 | Target::Wasm32Wasi => {}
         }
 
         #[cfg(feature = "full")]

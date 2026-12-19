@@ -5967,12 +5967,14 @@ fn a_redefinition_replaces_the_cached_body() {
     assert!(out.contains("(9 + 1)") && out.contains("(9 - 1)"), "{out}");
 }
 
-const PREDEFINE_TARGETS: [(&str, Target); 5] = [
+const PREDEFINE_TARGETS: [(&str, Target); 7] = [
     ("linux-x64", Target::LinuxX64),
     ("linux-aarch64", Target::LinuxAarch64),
     ("macos-aarch64", Target::MacOSAarch64),
     ("windows-x64", Target::WindowsX64),
     ("windows-aarch64", Target::WindowsAarch64),
+    ("wasm32", Target::Wasm32),
+    ("wasm32-wasi", Target::Wasm32Wasi),
 ];
 
 /// `Preprocessor::new` installs exactly the predefine rows covering the
@@ -6037,6 +6039,16 @@ fn target_predefines_are_locked() {
         ("__int32", "int"),
         ("__int64", "long long"),
     ];
+    const WASM: &[(&str, &str)] = &[
+        ("__wasm__", "1"),
+        ("__wasm", "1"),
+        ("__wasm_sign_ext__", "1"),
+        ("__wasm_bulk_memory__", "1"),
+        ("__wasm_nontrapping_fptoint__", "1"),
+        ("__wasm32__", "1"),
+        ("__wasm32", "1"),
+    ];
+    const WASI: &[(&str, &str)] = &[("__wasi__", "1")];
     let every: Vec<(&str, &str)> = AARCH64
         .iter()
         .chain(X86_64)
@@ -6045,6 +6057,8 @@ fn target_predefines_are_locked() {
         .chain(ELF)
         .chain(ALWAYS_PIC)
         .chain(WINDOWS)
+        .chain(WASM)
+        .chain(WASI)
         .copied()
         .collect();
     for (spec, target) in PREDEFINE_TARGETS {
@@ -6069,6 +6083,8 @@ fn target_predefines_are_locked() {
                 .chain(ALWAYS_PIC)
                 .copied()
                 .collect(),
+            Target::Wasm32 => WASM.to_vec(),
+            Target::Wasm32Wasi => WASM.iter().chain(WASI).copied().collect(),
         };
         let pp = Preprocessor::new(spec, target, "0.1.0");
         for (name, _) in &every {

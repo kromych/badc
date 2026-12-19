@@ -1343,7 +1343,8 @@ impl Compiler {
             ConstVal::Float { val, .. } if is_bool => i128::from(!val.is_zero()),
             v => v.as_i128(),
         };
-        let val = narrow_const_int(self.size_of_type(ty), is_unsigned_ty(ty), is_bool, val);
+        let unsigned = is_unsigned_ty(ty) || (is_pointer_ty(ty) && !super::types::is_ptr32_ty(ty));
+        let val = narrow_const_int(self.size_of_type(ty), unsigned, is_bool, val);
         ConstVal::Int {
             val,
             ty,
@@ -2191,14 +2192,9 @@ impl Compiler {
         Ok(Some((start, self.data.len() - start)))
     }
 
-    /// The `size_t` type tag: `unsigned long` on LP64,
-    /// `unsigned long long` on LLP64.
+    /// The `size_t` type tag of the target.
     pub(super) fn size_t_ty(&self) -> i64 {
-        if self.target.is_windows() {
-            unsigned_ty(Ty::LongLong as i64)
-        } else {
-            unsigned_ty(Ty::Long as i64)
-        }
+        super::types::size_t_ty(self.target)
     }
 
     /// The `ptrdiff_t` type tag: the signed type of `size_t`'s width.
@@ -2821,7 +2817,8 @@ impl Compiler {
     /// Whether a relocation patches any byte of `data[at..at + size]`: its
     /// value is then an address known only at link time.
     fn data_range_relocated(&self, at: usize, size: usize) -> bool {
-        let hit = |o: u64| o >= at as u64 && o < (at + size) as u64;
+        let pw = self.target.ptr_width_bytes() as u64;
+        let hit = |o: u64| o < (at + size) as u64 && o + pw > at as u64;
         self.data_relocs.iter().any(|r| hit(r.data_offset))
             || self.code_relocs.iter().any(|r| hit(r.data_offset))
             || self.extern_data_relocs.iter().any(|r| hit(r.data_offset))
@@ -2882,7 +2879,8 @@ impl Compiler {
     /// Whether a relocation patches any byte of the thread-local template's
     /// `tls_data[at..at + size]`.
     fn tls_range_relocated(&self, at: usize, size: usize) -> bool {
-        let hit = |o: u64| o >= at as u64 && o < (at + size) as u64;
+        let pw = self.target.ptr_width_bytes() as u64;
+        let hit = |o: u64| o < (at + size) as u64 && o + pw > at as u64;
         self.tls_data_relocs.iter().any(|r| hit(r.data_offset))
             || self.tls_code_relocs.iter().any(|r| hit(r.data_offset))
             || self
@@ -2896,8 +2894,13 @@ impl Compiler {
     /// pointee (6.5.6p8), or by bytes for a `function` pointer (GNU C).
     pub(super) fn const_pointer_of(&self, v: i128, ty: i64, function: bool) -> ConstVal {
         let pointee = (!function).then(|| pointee_ty(ty));
+        let value = if self.target.ptr_width_bytes() == 4 && !super::types::is_ptr32_ty(ty) {
+            u64::from(v as u32) as i64
+        } else {
+            v as i64
+        };
         ConstVal::Addr(ConstAddr {
-            value: v as i64,
+            value,
             root: ConstRoot::None,
             elem_size: pointee.map_or(1, |p| (self.size_of_type(p) as i64).max(1)),
             pointee,
@@ -3666,5 +3669,6 @@ fn read_image_int(image: &[u8], at: usize, size: usize, ty: i64) -> i128 {
     for k in 0..size {
         v |= (image[at + k] as u64) << (k * 8);
     }
-    narrow_const_int(size, is_unsigned_ty(ty), false, v as i128)
+    let unsigned = is_unsigned_ty(ty) || (is_pointer_ty(ty) && !super::types::is_ptr32_ty(ty));
+    narrow_const_int(size, unsigned, false, v as i128)
 }

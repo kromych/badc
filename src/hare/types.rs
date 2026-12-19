@@ -283,6 +283,7 @@ impl TypeStore {
             Target::LinuxX64 => 24,
             Target::LinuxAarch64 => 32,
             Target::MacOSAarch64 | Target::WindowsX64 | Target::WindowsAarch64 => 8,
+            Target::Wasm32 | Target::Wasm32Wasi => 4,
         };
         // Storage discriminant numbers follow the Hare ABI type-hash encoding
         // (with `void` hashing to 0).

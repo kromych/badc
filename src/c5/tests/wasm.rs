@@ -1,0 +1,777 @@
+//! The wasm32 ILP32 data model, the Basic C ABI, `CallOperands` signature
+//! metadata, and the interpreter's 32-bit pointer and relocation parity on
+//! `Target::Wasm32`.
+
+use super::{Compiler, Vm, fixture_tables, load_fixture};
+use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
+use crate::c5::codegen::ssa::pipeline::{OptimizedUnit, optimize_unit};
+use crate::c5::codegen::{LowerMode, NativeOptions, ResolvedImports, Target};
+use crate::c5::compiler::{
+    AutoVarInit, CompileOptions, StructReturnAbi, host_abi_agg_desc, passes_by_reference,
+    struct_return_abi,
+};
+use crate::c5::diag::{Code, Sink};
+use crate::c5::ir::Inst;
+
+fn compile_wasm(src: &str, target: Target, freestanding: bool) -> crate::Program {
+    let opts = CompileOptions {
+        freestanding,
+        ..Default::default()
+    };
+    Compiler::with_options(src.to_string(), target, opts)
+        .compile()
+        .unwrap_or_else(|e| panic!("failed to compile for {target:?}: {e}"))
+}
+
+fn run_wasm_vm(src: &str, target: Target) -> i64 {
+    let prog = compile_wasm(src, target, true);
+    Vm::new(prog)
+        .run()
+        .unwrap_or_else(|e| panic!("VM run failed on {target:?}: {e}"))
+}
+
+fn optimize_wasm(src: &str, optimize: bool) -> OptimizedUnit {
+    let prog = compile_wasm(src, Target::Wasm32, true);
+    let native = NativeOptions {
+        optimize,
+        ..Default::default()
+    };
+    let imports = ResolvedImports::default();
+    let mut sink = Sink::new(Default::default(), prog.diag_control.clone());
+    optimize_unit(
+        &prog,
+        Target::Wasm32,
+        &native,
+        &imports,
+        None,
+        LowerMode::Full,
+        "wasm32",
+        &[],
+        &mut sink,
+    )
+    .expect("optimize_unit on wasm32")
+}
+
+#[test]
+fn ilp32_type_sizes_alignments_and_struct_layouts() {
+    let src = r#"
+        #include <stddef.h>
+        #include <stdint.h>
+
+        struct S1 { char a; void *p; };
+        struct S2 { int a; void *p; long b; };
+        struct S3 { void *p; long long x; };
+        struct S4 { char c; long double ld; };
+
+        int main(void) {
+            if (sizeof(void *) != 4 || _Alignof(void *) != 4) return 1;
+            if (sizeof(int *) != 4 || sizeof(int (*)(void)) != 4) return 2;
+            if (sizeof(long) != 4 || _Alignof(long) != 4) return 3;
+            if (sizeof(long long) != 8 || _Alignof(long long) != 8) return 4;
+            if (sizeof(size_t) != 4 || sizeof(ptrdiff_t) != 4) return 5;
+            if (sizeof(intptr_t) != 4 || sizeof(uintptr_t) != 4) return 6;
+            if (sizeof(wchar_t) != 4) return 7;
+            if (sizeof(long double) != 16 || _Alignof(long double) != 16) return 8;
+
+            if (sizeof(struct S1) != 8 || offsetof(struct S1, p) != 4) return 9;
+            if (sizeof(struct S2) != 12 || offsetof(struct S2, b) != 8) return 10;
+            if (sizeof(struct S3) != 16 || offsetof(struct S3, x) != 8) return 11;
+            if (sizeof(struct S4) != 32 || offsetof(struct S4, ld) != 16) return 12;
+
+            int **pp = (int **)0;
+            if ((uintptr_t)(pp + 1) != 4) return 13;
+            long *lp = (long *)0;
+            if ((uintptr_t)(lp + 1) != 4) return 14;
+            long double *ldp = (long double *)0;
+            if ((uintptr_t)(ldp + 1) != 16) return 15;
+
+            // C17 6.3.1.8 ILP32 usual arithmetic conversions.
+            long s_neg = -1L;
+            unsigned int u_one = 1U;
+            if (!(s_neg > u_one)) return 16;
+            long long ll_neg = -1LL;
+            unsigned long ul_one = 1UL;
+            if (!(ll_neg < ul_one)) return 17;
+
+            return 0;
+        }
+    "#;
+    assert_eq!(run_wasm_vm(src, Target::Wasm32), 0);
+    assert_eq!(run_wasm_vm(src, Target::Wasm32Wasi), 0);
+}
+
+#[test]
+fn wasm_predefines_and_freestanding_headers() {
+    let common = r#"
+        #include <stddef.h>
+        #include <stdint.h>
+        #include <limits.h>
+        #include <stdarg.h>
+        #include <stdbool.h>
+        #include <stdalign.h>
+        #include <float.h>
+        #include <iso646.h>
+        #include <stdnoreturn.h>
+        #include <stdatomic.h>
+
+        #if !defined(__wasm__) || !defined(__wasm) || !defined(__wasm32__) || !defined(__wasm32)
+        #error missing wasm32 predefines
+        #endif
+        #if !defined(__ILP32__) || !defined(_ILP32)
+        #error missing ILP32 predefines
+        #endif
+        #if __SIZEOF_POINTER__ != 4 || __SIZEOF_LONG__ != 4 || __SIZEOF_SIZE_T__ != 4
+        #error wrong ILP32 sizeof predefines
+        #endif
+        #if !defined(__wasm_sign_ext__) || !defined(__wasm_bulk_memory__) || !defined(__wasm_nontrapping_fptoint__)
+        #error missing wasm baseline feature predefines
+        #endif
+        #if LONG_MAX != 2147483647L || ULONG_MAX != 4294967295UL
+        #error wrong 32-bit long limits
+        #endif
+        #if SIZE_MAX != 4294967295UL || INTPTR_MAX != 2147483647L || UINTPTR_MAX != 4294967295UL
+        #error wrong 32-bit pointer/size limits
+        #endif
+    "#;
+    let freestanding_src = format!(
+        "{common}\n#ifdef __wasi__\n#error __wasi__ set on wasm32\n#endif\nint main(void) {{ return 0; }}\n"
+    );
+    let wasi_src = format!(
+        "{common}\n#ifndef __wasi__\n#error __wasi__ missing on wasm32-wasi\n#endif\nint main(void) {{ return 0; }}\n"
+    );
+    assert_eq!(run_wasm_vm(&freestanding_src, Target::Wasm32), 0);
+    assert_eq!(run_wasm_vm(&wasi_src, Target::Wasm32Wasi), 0);
+}
+
+#[test]
+fn wasm_import_export_attributes_and_asm_guards() {
+    let src = r#"
+        __attribute__((import_module("env"), import_name("host_log")))
+        extern void log_msg(int x);
+
+        __attribute__((export_name("entry_run")))
+        int run(int x) {
+            asm volatile("" ::: "memory");
+            return x + 1;
+        }
+
+        int main(void) { return run(41); }
+    "#;
+    let prog = compile_wasm(src, Target::Wasm32, true);
+    let imp = prog
+        .symbols
+        .iter()
+        .find(|s| s.name == "log_msg")
+        .expect("import symbol");
+    assert_eq!(imp.wasm_import_module.as_deref(), Some("env"));
+    assert_eq!(imp.wasm_import_name.as_deref(), Some("host_log"));
+    let exp = prog
+        .symbols
+        .iter()
+        .find(|s| s.name == "run")
+        .expect("export symbol");
+    assert_eq!(exp.wasm_export_name.as_deref(), Some("entry_run"));
+    assert_eq!(Vm::new(prog).run().expect("run"), 42);
+
+    for bad in [
+        "int main(void) { asm(\"nop\"); return 0; }",
+        "int main(void) { asm volatile(\"\" ::: \"eax\"); return 0; }",
+        "int main(void) { register int x asm(\"r0\") = 1; return x; }",
+        "asm(\".text\\nnop\"); int main(void) { return 0; }",
+    ] {
+        let opts = CompileOptions {
+            freestanding: true,
+            ..Default::default()
+        };
+        let err = Compiler::with_options(bad.to_string(), Target::Wasm32, opts)
+            .compile()
+            .expect_err(&format!("expected wasm asm error for: {bad}"));
+        let code = err.diagnostics().first().map(|d| d.code);
+        assert!(
+            matches!(
+                code,
+                Some(Code::UNSUPPORTED | Code::ASM_SYNTAX | Code::ASSEMBLER)
+            ),
+            "unexpected diagnostic for `{bad}`: {err}"
+        );
+    }
+}
+
+#[test]
+fn wasm_pointer_casts_zero_extension_and_high_bit() {
+    let src = r#"
+        #include <stdint.h>
+
+        struct Box { int x; };
+
+        static void *g_hi = (void *)0x80000000U;
+
+        int main(void) {
+            void *p = (void *)0x80000000U;
+            uintptr_t u = (uintptr_t)p;
+            if (u != 0x80000000UL) return 1;
+            unsigned long long ull = (unsigned long long)u;
+            if (ull != 0x80000000ULL) return 2;
+            if ((unsigned long long)(uintptr_t)g_hi != 0x80000000ULL) return 3;
+
+            unsigned long long wide = 0x100000001ULL;
+            void *narrow = (void *)wide;
+            if (narrow != (void *)1U) return 4;
+
+            int signed_p = (int)p;
+            if (!(signed_p < 0)) return 5;
+            if ((long long)signed_p != -2147483648LL) return 6;
+
+            struct Box *bp = (struct Box *)0x100000004ULL;
+            if ((uintptr_t)bp != 4UL) return 7;
+
+            void *slot = p;
+            void *volatile vslot = p;
+            if ((unsigned long long)(uintptr_t)slot != 0x80000000ULL) return 8;
+            if ((unsigned long long)(uintptr_t)vslot != 0x80000000ULL) return 9;
+            return 0;
+        }
+    "#;
+    assert_eq!(run_wasm_vm(src, Target::Wasm32), 0);
+}
+
+#[test]
+fn wasm_four_byte_static_and_tls_relocations() {
+    let src = r#"
+        #include <stdint.h>
+
+        int a = 11;
+        int b = 22;
+        int *p1 = &a;
+        int *p2 = &b;
+        int *arr[3] = { &a, &b, &a };
+
+        struct Pair { int *x; int *y; int tag; };
+        struct Pair pair = { &b, &a, 7 };
+
+        static int inc(int v) { return v + 1; }
+        static int dec(int v) { return v - 1; }
+        int (*fns[2])(int) = { inc, dec };
+
+        const char *s1 = "hi";
+        const char *s2 = "lo";
+
+        _Thread_local int *tp1 = &a;
+        _Thread_local int *tp2 = &b;
+
+        static int dispatch(int idx) {
+            static void *tabs[2] = { &&L0, &&L1 };
+            goto *tabs[idx];
+        L0:
+            return 100;
+        L1:
+            return 200;
+        }
+
+        int main(void) {
+            if (*p1 != 11 || *p2 != 22) return 1;
+            if (*arr[0] + *arr[1] + *arr[2] != 44) return 2;
+            if (*pair.x != 22 || *pair.y != 11 || pair.tag != 7) return 3;
+            if (fns[0](10) != 11 || fns[1](10) != 9) return 4;
+            if (s1[0] != 'h' || s2[0] != 'l') return 5;
+            if (*tp1 != 11 || *tp2 != 22) return 6;
+            if (dispatch(0) != 100 || dispatch(1) != 200) return 7;
+            if (sizeof(arr) != 12 || sizeof(fns) != 8 || sizeof(pair) != 12) return 8;
+            return 0;
+        }
+    "#;
+    let prog = compile_wasm(src, Target::Wasm32, true);
+    let arr_sym = prog.symbols.iter().find(|s| s.name == "arr").unwrap();
+    let arr_off = arr_sym.val as u64;
+    let arr_relocs: Vec<u64> = prog
+        .data_relocs
+        .iter()
+        .map(|r| r.data_offset)
+        .filter(|&o| o >= arr_off && o < arr_off + 12)
+        .collect();
+    assert_eq!(arr_relocs, vec![arr_off, arr_off + 4, arr_off + 8]);
+
+    let fns_sym = prog.symbols.iter().find(|s| s.name == "fns").unwrap();
+    let fns_off = fns_sym.val as u64;
+    let fns_relocs: Vec<u64> = prog
+        .code_relocs
+        .iter()
+        .map(|r| r.data_offset)
+        .filter(|&o| o >= fns_off && o < fns_off + 8)
+        .collect();
+    assert_eq!(fns_relocs, vec![fns_off, fns_off + 4]);
+
+    assert_eq!(Vm::new(prog).run().expect("run"), 0);
+}
+
+#[test]
+fn wasm_basic_c_abi_classification_and_wide_arity() {
+    let src = r#"
+        struct Empty {};
+        struct OneInt { int x; };
+        struct OneFloat { struct { float f; } inner; };
+        union OneUnion { double d; };
+        union TwoUnion { int a; float b; };
+        struct TwoInt { int a, b; };
+        struct __attribute__((aligned(8))) Padded { int x; };
+        typedef int v4i __attribute__((vector_size(16)));
+
+        struct Empty e;
+        struct OneInt oi;
+        struct OneFloat of;
+        union OneUnion ou;
+        union TwoUnion tu;
+        struct TwoInt ti;
+        struct Padded pd;
+        __int128 i128v;
+        long double ldv;
+        v4i vecv;
+
+        int sum70(
+            int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int a9,
+            int a10, int a11, int a12, int a13, int a14, int a15, int a16, int a17, int a18, int a19,
+            int a20, int a21, int a22, int a23, int a24, int a25, int a26, int a27, int a28, int a29,
+            int a30, int a31, int a32, int a33, int a34, int a35, int a36, int a37, int a38, int a39,
+            int a40, int a41, int a42, int a43, int a44, int a45, int a46, int a47, int a48, int a49,
+            int a50, int a51, int a52, int a53, int a54, int a55, int a56, int a57, int a58, int a59,
+            int a60, int a61, int a62, int a63, int a64, long long a65, int a66, long long a67, int a68, int a69
+        ) {
+            return a0 + a63 + a64 + (int)a65 + a66 + (int)a67 + a68 + a69;
+        }
+
+        struct TwoInt make_pair(int x, int y) { struct TwoInt r = { x, y }; return r; }
+
+        int main(void) {
+            struct TwoInt p = make_pair(10, 20);
+            int s = sum70(
+                1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 2, 3, 4LL, 5, 6LL, 7, 8
+            );
+            return (p.a == 10 && p.b == 20 && s == 36) ? 0 : 1;
+        }
+    "#;
+    let prog = compile_wasm(src, Target::Wasm32, true);
+    let abi = Target::Wasm32.abi();
+    let ty_of = |name: &str| prog.symbols.iter().find(|s| s.name == name).unwrap().type_;
+
+    let empty_desc = host_abi_agg_desc(&prog.structs, Target::Wasm32, ty_of("e")).unwrap();
+    assert_eq!(
+        classify_aggregate(&empty_desc, abi, false),
+        AggClass::Regs(vec![])
+    );
+    assert!(!passes_by_reference(
+        &prog.structs,
+        Target::Wasm32,
+        Default::default(),
+        ty_of("e"),
+        false
+    ));
+
+    let oi_desc = host_abi_agg_desc(&prog.structs, Target::Wasm32, ty_of("oi")).unwrap();
+    assert_eq!(
+        classify_aggregate(&oi_desc, abi, false),
+        AggClass::Regs(vec![RegClass::Integer])
+    );
+    assert!(matches!(
+        struct_return_abi(&prog.structs, Target::Wasm32, ty_of("oi")),
+        StructReturnAbi::Regs(_)
+    ));
+
+    let of_desc = host_abi_agg_desc(&prog.structs, Target::Wasm32, ty_of("of")).unwrap();
+    assert_eq!(
+        classify_aggregate(&of_desc, abi, false),
+        AggClass::Regs(vec![RegClass::Sse])
+    );
+
+    let ou_desc = host_abi_agg_desc(&prog.structs, Target::Wasm32, ty_of("ou")).unwrap();
+    assert_eq!(
+        classify_aggregate(&ou_desc, abi, true),
+        AggClass::Regs(vec![RegClass::Sse])
+    );
+
+    for indirect in ["tu", "ti", "pd"] {
+        let t = ty_of(indirect);
+        assert!(
+            host_abi_agg_desc(&prog.structs, Target::Wasm32, t).is_none(),
+            "{indirect}"
+        );
+        assert!(
+            passes_by_reference(&prog.structs, Target::Wasm32, Default::default(), t, false),
+            "{indirect}"
+        );
+        assert!(
+            passes_by_reference(&prog.structs, Target::Wasm32, Default::default(), t, true),
+            "{indirect}"
+        );
+        assert!(
+            matches!(
+                struct_return_abi(&prog.structs, Target::Wasm32, t),
+                StructReturnAbi::OutPtr
+            ),
+            "{indirect}"
+        );
+    }
+
+    for wide in ["i128v", "ldv"] {
+        let t = ty_of(wide);
+        let d = host_abi_agg_desc(&prog.structs, Target::Wasm32, t).unwrap();
+        assert_eq!(
+            classify_aggregate(&d, abi, false),
+            AggClass::Regs(vec![RegClass::Integer, RegClass::Integer])
+        );
+        assert!(matches!(
+            struct_return_abi(&prog.structs, Target::Wasm32, t),
+            StructReturnAbi::OutPtr
+        ));
+    }
+
+    let vec_desc = host_abi_agg_desc(&prog.structs, Target::Wasm32, ty_of("vecv")).unwrap();
+    assert_eq!(
+        classify_aggregate(&vec_desc, abi, false),
+        AggClass::Regs(vec![RegClass::Vector])
+    );
+
+    // Verify CallOperands::ret_type_tag and >64 arg/param widths on SSA.
+    let opt = optimize_wasm(src, false);
+    let sum70 = opt.funcs.iter().find(|f| f.name == "sum70").unwrap();
+    assert_eq!(sum70.param_width_bytes(64), 4);
+    assert_eq!(sum70.param_width_bytes(65), 8);
+    assert_eq!(sum70.param_width_bytes(66), 4);
+    assert_eq!(sum70.param_width_bytes(67), 8);
+    let main_fn = opt.funcs.iter().find(|f| f.name == "main").unwrap();
+    let mut saw_wide_call = false;
+    let mut saw_outptr_void = false;
+    for inst in main_fn.insts.iter() {
+        if let Inst::Call { call, .. } = inst {
+            assert!(
+                call.ret_type_tag.is_some(),
+                "every call must record ret_type_tag"
+            );
+            if call.args.len() == 70 {
+                assert_eq!(call.arg_width_bytes(64), 4);
+                assert_eq!(call.arg_width_bytes(65), 8);
+                assert_eq!(call.arg_width_bytes(67), 8);
+                saw_wide_call = true;
+            }
+            if call.ret_slot_local != 0 {
+                assert!(crate::c5::compiler::types::is_void_ty(
+                    call.ret_type_tag.unwrap()
+                ));
+                saw_outptr_void = true;
+            }
+        }
+    }
+    assert!(saw_wide_call && saw_outptr_void);
+    assert_eq!(Vm::new(prog).run().expect("run"), 0);
+}
+
+#[test]
+fn wasm_va_arg_argv_and_long_double_vm() {
+    let src = r#"
+        #include <stdarg.h>
+
+        struct Big { int a, b, c; };
+
+        static int sum_va(int n, ...) {
+            va_list ap, cp;
+            va_start(ap, n);
+            va_copy(cp, ap);
+            int a = va_arg(ap, int);
+            long b = va_arg(ap, long);
+            long long c = va_arg(ap, long long);
+            double d = va_arg(ap, double);
+            int *p = va_arg(ap, int *);
+            struct Big big = va_arg(ap, struct Big);
+            va_end(ap);
+            int a2 = va_arg(cp, int);
+            va_end(cp);
+            if (a != a2) return -1;
+            return a + (int)b + (int)c + (int)d + *p + big.a + big.b + big.c;
+        }
+
+        static long double add_ld(long double x, long double y) {
+            return x + y;
+        }
+
+        int main(int argc, char **argv) {
+            if (argc != 3) return 1;
+            if (argv[0][0] != 'p' || argv[1][0] != 'a' || argv[2][0] != 'b') return 2;
+            if (argv[3] != 0) return 3;
+            int v = 5;
+            struct Big b = { 10, 20, 30 };
+            int s = sum_va(6, 1, 2L, 3LL, 4.0, &v, b);
+            if (s != 75) return 4;
+            long double r = add_ld(1.5L, 2.5L);
+            if ((int)r != 4) return 5;
+            return 0;
+        }
+    "#;
+    let prog = compile_wasm(src, Target::Wasm32, true);
+    let vm = Vm::new(prog).with_args(["prog", "alpha", "beta"]);
+    assert_eq!(vm.run().expect("run"), 0);
+}
+
+#[test]
+fn wasm_ilp32_offsetof_object_size_and_wide_enum() {
+    let src = r#"
+        #include <stddef.h>
+        #include <stdint.h>
+
+        static uintptr_t first_bss[4];
+        static uintptr_t before_bss1 = (uintptr_t)&first_bss - 1;
+        static uintptr_t before_bss16 = (uintptr_t)&first_bss - 16;
+
+        struct Mat { char tag; short m[4][5]; };
+
+        enum wide_u { TOP = 0x100000000 };
+        enum wide_s { LOW = -1, HIGH = 0x100000000 };
+
+        #define KIND(x) _Generic((x), \
+            int: 1, unsigned int: 2, long: 3, unsigned long: 4, \
+            long long: 5, unsigned long long: 6, default: 0)
+
+        __attribute__((noinline)) static int check_bos(unsigned char *data) {
+            unsigned char *p = data;
+            if (__builtin_object_size(*(&p), 0) != (size_t)-1) return 1;
+            if (__builtin_object_size(*(&p), 1) != 0xFFFFFFFFUL) return 2;
+            if (__builtin_object_size(*(&p), 2) != 0) return 3;
+            return 0;
+        }
+
+        int main(void) {
+            if ((uintptr_t)&first_bss - before_bss1 != 1) return 10;
+            if ((uintptr_t)&first_bss - before_bss16 != 16) return 11;
+
+            int neg = -2;
+            size_t got = __builtin_offsetof(struct Mat, m[1][neg]);
+            size_t want = __builtin_offsetof(struct Mat, m[1]) - 2 * sizeof(short);
+            if (got != want) return 12;
+
+            if (KIND((enum wide_u)0) != 6 || KIND(TOP) != 6) return 13;
+            if (KIND((enum wide_s)0) != 5 || KIND(HIGH) != 5) return 14;
+            if (sizeof(enum wide_u) != 8 || LOW >= 0 || HIGH <= 0) return 15;
+
+            unsigned char buf[8];
+            if (check_bos(buf) != 0) return 16;
+            return 0;
+        }
+    "#;
+    assert_eq!(run_wasm_vm(src, Target::Wasm32), 0);
+
+    // Also verify `-O` deferred `__builtin_object_size` resolves to 32-bit
+    // `(size_t)-1` (`0xFFFF_FFFF`) so all three guards fold away to `return 0`.
+    let opt = optimize_wasm(src, true);
+    let check_bos = opt.funcs.iter().find(|f| f.name == "check_bos").unwrap();
+    assert_eq!(
+        check_bos.blocks.len(),
+        1,
+        "expected check_bos guards to fold at -O on wasm32, blocks: {:?}",
+        check_bos.blocks
+    );
+    match check_bos.blocks[0].terminator {
+        crate::c5::ir::Terminator::Return(Some(v)) => {
+            assert!(
+                matches!(check_bos.insts[v as usize], Inst::Imm(0)),
+                "expected check_bos to fold to Imm(0), got {:?}",
+                check_bos.insts[v as usize]
+            );
+        }
+        other => panic!("expected check_bos to fold to Return(0), got {other:?}"),
+    }
+    // Also verify `-O` folds both a 4-byte relocated pointer in a const struct
+    // and the adjacent 4-byte scalar field at offset 4 (`const_global_fold`).
+    let const_pair_src = r#"
+        struct ConstPair { const char *msg; int tag; };
+        static const struct ConstPair CP = { "ok", 42 };
+        int read_const_pair(void) {
+            if (!CP.msg) return -1;
+            return CP.tag + (CP.msg[0] == 'o' ? 1 : 0);
+        }
+        int main(void) { return read_const_pair() == 43 ? 0 : 1; }
+    "#;
+    assert_eq!(run_wasm_vm(const_pair_src, Target::Wasm32), 0);
+    let opt_cp = optimize_wasm(const_pair_src, true);
+    let reader = opt_cp
+        .funcs
+        .iter()
+        .find(|f| f.name == "read_const_pair")
+        .unwrap();
+    assert_eq!(
+        reader.blocks.len(),
+        1,
+        "expected const_pair null check to fold"
+    );
+    match reader.blocks[0].terminator {
+        crate::c5::ir::Terminator::Return(Some(v)) => {
+            assert!(
+                matches!(reader.insts[v as usize], Inst::Imm(43)),
+                "expected read_const_pair to fold to Imm(43), got {:?}",
+                reader.insts[v as usize]
+            );
+        }
+        other => panic!("expected read_const_pair to fold to Return(43), got {other:?}"),
+    }
+}
+
+#[test]
+fn wasm_jit_and_non_c_frontends_reject_target() {
+    let prog = compile_wasm("int main(void) { return 0; }", Target::Wasm32, true);
+    let err = crate::jit_run_with_options(&prog, &[], NativeOptions::default(), &mut |_| {})
+        .expect_err("JIT must reject Target::Wasm32");
+    assert_eq!(
+        err.diagnostics().first().map(|d| d.code),
+        Some(Code::UNSUPPORTED)
+    );
+
+    let prog_wasi = compile_wasm("int main(void) { return 0; }", Target::Wasm32Wasi, true);
+    let err_wasi =
+        crate::jit_run_with_options(&prog_wasi, &[], NativeOptions::default(), &mut |_| {})
+            .expect_err("JIT must reject Target::Wasm32Wasi");
+    assert_eq!(
+        err_wasi.diagnostics().first().map(|d| d.code),
+        Some(Code::UNSUPPORTED)
+    );
+
+    #[cfg(feature = "c3")]
+    {
+        let opts = crate::c3::CompileOptions {
+            target: Target::Wasm32,
+            ..Default::default()
+        };
+        assert!(crate::c3::compile_units(&[], &opts).is_err());
+    }
+    #[cfg(feature = "hare")]
+    {
+        let opts = crate::hare::CheckOptions::new(Target::Wasm32);
+        assert!(crate::hare::compile(&[], opts).is_err());
+    }
+    #[cfg(feature = "modula2")]
+    {
+        let opts = crate::m2::CompileOptions {
+            target: Target::Wasm32,
+            ..Default::default()
+        };
+        assert!(crate::m2::compile_parsed_modules(&[], &[], None, opts).is_err());
+    }
+    #[cfg(feature = "zig")]
+    {
+        let opts = crate::zig::CompileOptions {
+            target: Target::Wasm32,
+            ..Default::default()
+        };
+        assert!(crate::zig::compile_source_with_options("pub fn main() void {}", &opts).is_err());
+    }
+    #[cfg(feature = "fortran")]
+    {
+        let opts = crate::fortran::CompileOptions {
+            target: Target::Wasm32,
+            ..Default::default()
+        };
+        assert!(crate::fortran::compile_units_with_mods(&[], &opts).is_err());
+    }
+}
+
+#[test]
+fn freestanding_fixture_corpus_matches_manifest_under_wasm32_vm() {
+    // Fixtures whose C source explicitly asserts 64-bit pointer/long/size_t
+    // widths, native ELF/Mach-O layout/asm behavior, or >256 KiB VM stack.
+    const SKIP_NON_ILP32_OR_NATIVE: &[&str] = &[
+        // 64-bit pointer / long / size_t / address-space assertions:
+        "alignof_operator.c",
+        "builtin_object_size.c",
+        "c99_qualifiers.c",
+        "enum_wide_compatible_long.c",
+        "offsetof_multi_runtime_subscript.c",
+        "pointer_difference_wide.c",
+        "pointer_relational_unsigned.c",
+        "size_t_is_unsigned.c",
+        "sizeof_basic.c",
+        "sizeof_expr.c",
+        "strict_flex_arrays.c",
+        "struct_sizeof.c",
+        "typedef_aligned_layout.c",
+        "unnamed_field_tagged_type.c",
+        // Native machine-code, inline asm, or ELF/Mach-O linker section bounds:
+        "asm_template_names_renamed_static.c",
+        "function_address_offset_outside_the_text.c",
+        "function_alignment_attribute.c",
+        "named_code_section_bounds.c",
+        "named_data_section_bounds.c",
+        // VLA exceeds the SSA VM's 256 KiB stack window:
+        "vla_large_runtime.c",
+        "vla_loop_stack_restore.c",
+    ];
+    let mut ran = 0usize;
+    let mut mismatches = Vec::new();
+    for fx in fixture_tables::FIXTURES {
+        if fx.exit == fixture_tables::NO_STATUS || SKIP_NON_ILP32_OR_NATIVE.contains(&fx.name) {
+            continue;
+        }
+        // Skip fixtures that assume 64-bit `long` or 64-bit `size_t`, or
+        // target-specific assembly/JIT/OS features.
+        let skip_ilp32 = fx.skipped.iter().any(|&(_, why)| {
+            why.contains("LLP64")
+                || why.contains("assembly")
+                || why.contains("SVE")
+                || why.contains("Windows")
+                || why.contains("Mach-O")
+                || why.contains("glibc")
+                || why.contains("Linux")
+                || why.contains("only once -O")
+        });
+        if skip_ilp32 {
+            continue;
+        }
+        let src = load_fixture(fx.name);
+        // Only run strictly freestanding fixtures (those that compile cleanly
+        // with `freestanding = true` for `Target::Wasm32`).
+        let mut opts = CompileOptions {
+            freestanding: true,
+            ..Default::default()
+        };
+        if src.contains("-ftrivial-auto-var-init=zero") {
+            opts.auto_var_init = AutoVarInit::Zero;
+        }
+        let Ok(prog) = Compiler::with_options(src, Target::Wasm32, opts).compile() else {
+            continue;
+        };
+        // Skip fixtures that reference undefined external symbols other than
+        // freestanding compiler-rt helpers.
+        let has_host_extern = prog.symbols.iter().any(|s| {
+            s.binding.was_referenced
+                && !s.defined_here
+                && !s.name.ends_with(".libcall")
+                && !s.name.starts_with("__")
+        });
+        if has_host_extern {
+            continue;
+        }
+        match Vm::new(prog).with_args([fx.name]).run() {
+            Ok(got) => {
+                ran += 1;
+                if (got as i32) != fx.exit {
+                    mismatches.push(format!("{}: expected {}, got {}", fx.name, fx.exit, got));
+                }
+            }
+            Err(e) => {
+                mismatches.push(format!("{}: VM error: {e}", fx.name));
+            }
+        }
+    }
+    eprintln!("wasm32 freestanding VM corpus: ran {ran} fixtures");
+    assert!(
+        ran >= 100,
+        "expected a substantial freestanding corpus under wasm32 VM, only ran {ran}"
+    );
+    assert!(
+        mismatches.is_empty(),
+        "wasm32 freestanding VM mismatches ({} of {ran} ran):\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
+}

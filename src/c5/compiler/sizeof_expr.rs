@@ -325,7 +325,7 @@ impl Compiler {
         }
         let v = match extent {
             Some(e) => e.remaining(),
-            None => object_size_fallback(kind),
+            None => object_size_fallback(kind, self.target),
         };
         self.emit_imm(v);
         self.ast_emit_int_lit(v, self.ty);
@@ -989,6 +989,14 @@ impl Compiler {
 
 /// `__builtin_object_size`'s answer where the size is not known: the
 /// maximum forms (types 0 and 1) `(size_t)-1`, the minimum forms 0.
-pub(crate) fn object_size_fallback(kind: i64) -> i64 {
-    if kind & 2 == 0 { -1 } else { 0 }
+pub(crate) fn object_size_fallback(kind: i64, target: crate::c5::codegen::Target) -> i64 {
+    if kind & 2 == 0 {
+        if target.ptr_width_bytes() == 4 {
+            u32::MAX as i64
+        } else {
+            -1
+        }
+    } else {
+        0
+    }
 }

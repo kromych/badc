@@ -10,7 +10,7 @@ use super::ssa::engine::{
     self, Entered, Entering, Live, Machine, Monitor, Outcome, ParkedStack, Phase, Stack, StackFrame,
 };
 use super::ssa::{self, Frame, Memory, Program as SsaProgram};
-use super::{Launch, Linked, RunOptions, host_index, host_index_u64};
+use super::{Launch, Linked, RunOptions, host_index_u64};
 use crate::c5::codegen::{LongDoubleKind, Target};
 use crate::c5::compiler::{EnumDef, StructDef, StructField, SveElem, SveType, types};
 use crate::c5::error::C5Error;
@@ -1679,19 +1679,24 @@ impl<H: Host> VmDebugger<H> {
         mem: &Memory,
     ) -> DebugVar {
         let type_name = self.format_var_type(unit_idx, ty, 0, &[], indirection);
-        let Some(bytes) = mem.peek_bytes(addr, 8) else {
+        let pw = self.target.ptr_width_bytes();
+        let Some(bytes) = mem.peek_bytes(addr, pw) else {
             return DebugVar::leaf(name, type_name, "<unreadable>", Some(addr));
         };
-        let raw = i64::from_le_bytes(bytes.try_into().unwrap());
+        let raw = if pw == 4 {
+            u64::from(u32::from_le_bytes(bytes.try_into().unwrap())) as i64
+        } else {
+            i64::from_le_bytes(bytes.try_into().unwrap())
+        };
         let mut expand = None;
         let value = if raw == 0 {
             "NULL".to_string()
         } else if indirection == 1 {
             self.format_code_addr(mem, raw)
         } else {
-            if raw & (ssa::CODE_ADDR_MASK | ssa::IMPORT_ADDR_TAG) == 0 {
+            if !ssa::is_tagged_addr(self.target, raw) {
                 let target_addr = host_index_u64(raw as u64);
-                if mem.peek_bytes(target_addr, 8).is_some() {
+                if mem.peek_bytes(target_addr, pw).is_some() {
                     expand = Some(ExpandRef {
                         unit_idx,
                         type_tag: types::pointee_ty(ty),
@@ -1714,23 +1719,13 @@ impl<H: Host> VmDebugger<H> {
     }
 
     fn format_code_addr(&self, mem: &Memory, raw: i64) -> String {
-        if raw & ssa::IMPORT_ADDR_TAG != 0 {
+        if ssa::decode_import_addr(self.target, raw).is_some() {
             if let Some(name) = mem.proc_name(raw) {
                 return format!("&{name}");
             }
             return format!("0x{:x}", raw as u64);
         }
-        let pos = ssa::CODE_ADDR_TAG | ssa::CODE_POSITION_TAG;
-        if raw & pos == pos {
-            return format!("0x{:x}", raw as u64);
-        }
-        let target_pc = if raw & ssa::CODE_ADDR_MASK != 0 {
-            Some(host_index(raw & !ssa::CODE_ADDR_MASK))
-        } else if host_index(raw) >= crate::c5::CODE_BASE {
-            Some(host_index(raw) - crate::c5::CODE_BASE)
-        } else {
-            None
-        };
+        let target_pc = ssa::decode_code_addr(self.target, raw);
         if let (Some(pc), Ok(funcs)) = (target_pc, self.ssa_funcs.as_ref())
             && let Some(&idx) = self.ent_pc_to_idx.get(&pc)
             && !funcs[idx].name.is_empty()
@@ -1749,7 +1744,11 @@ impl<H: Host> VmDebugger<H> {
         mem: &Memory,
     ) -> DebugVar {
         let type_name = self.format_var_type(unit_idx, ty, 0, &[], 0);
-        let ptr_size = if types::is_ptr32_ty(ty) { 4 } else { 8 };
+        let ptr_size = if types::is_ptr32_ty(ty) {
+            4
+        } else {
+            self.target.ptr_width_bytes()
+        };
         let Some(bytes) = mem.peek_bytes(addr, ptr_size) else {
             return DebugVar::leaf(name, type_name, "<unreadable>", Some(addr));
         };
@@ -1762,7 +1761,7 @@ impl<H: Host> VmDebugger<H> {
             return DebugVar::leaf(name, type_name, "NULL", Some(addr));
         }
         let raw_i64 = raw as i64;
-        if raw_i64 & (ssa::CODE_ADDR_MASK | ssa::IMPORT_ADDR_TAG) != 0 {
+        if ssa::is_tagged_addr(self.target, raw_i64) {
             let value = self.format_code_addr(mem, raw_i64);
             return DebugVar::leaf(name, type_name, value, Some(addr));
         }

@@ -75,6 +75,11 @@ pub(crate) struct CallOperands {
     /// The width of each argument narrower than 8 bytes: a named
     /// parameter's type, past the prototype the promoted argument's.
     pub arg_widths: ArgWidths,
+    /// The byte widths of the arguments past the 64 `arg_widths` holds.
+    pub extra_arg_widths: Vec<u8>,
+    /// The callee's declared return type tag, when known; a typed call
+    /// signature (WebAssembly) states it.
+    pub ret_type_tag: Option<i64>,
     /// The calling convention the callee's declaration names.
     pub callee_conv: crate::c5::codegen::CallConv,
     /// Host-ABI aggregate metadata. Parallel to `args`:
@@ -125,6 +130,19 @@ impl CallOperands {
                 _ => &[],
             })
             .copied()
+    }
+
+    /// The byte width of argument `i`: 1, 2, 4, or 8.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn arg_width_bytes(&self, i: usize) -> u32 {
+        if i < 64 {
+            self.arg_widths.bytes(i)
+        } else {
+            self.extra_arg_widths
+                .get(i - 64)
+                .copied()
+                .map_or(8, u32::from)
+        }
     }
 }
 
@@ -3228,6 +3246,8 @@ pub(crate) struct FunctionSsa {
     /// The width of each parameter narrower than 8 bytes, as the caller's
     /// `Inst::Call::arg_widths` gives it.
     pub param_widths: ArgWidths,
+    /// The byte widths of the parameters past the 64 `param_widths` holds.
+    pub extra_param_widths: Vec<u8>,
     /// Interned aggregate layouts referenced by the call
     /// instructions' `arg_aggs` / `ret_agg` and this function's
     /// `param_aggs` / `ret_agg`. Empty for SSA built outside the
@@ -3487,6 +3507,19 @@ impl FunctionSsa {
 
     pub(crate) fn has_seh(&self) -> bool {
         !self.seh_scopes.is_empty()
+    }
+
+    /// The byte width of parameter `i`: 1, 2, 4, or 8.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn param_width_bytes(&self, i: usize) -> u32 {
+        if i < 64 {
+            self.param_widths.bytes(i)
+        } else {
+            self.extra_param_widths
+                .get(i - 64)
+                .copied()
+                .map_or(8, u32::from)
+        }
     }
 
     /// The stamps of the body and of its per-value marks: equal keys name
@@ -3906,6 +3939,7 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
             low_word_tests: _,
             param_fp_mask: _,
             param_widths: _,
+            extra_param_widths: _,
             agg_descs: _,
             param_aggs: _,
             param_local_slots: _,

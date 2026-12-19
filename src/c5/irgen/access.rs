@@ -378,7 +378,7 @@ pub(super) fn store_kind_for(ty: i64, target: Target) -> StoreKind {
     // `__seg_fs`-qualified type classifies by its underlying width.
     let stripped = strip_unsigned(ty);
     if is_pointer_ty(ty) {
-        return if crate::c5::compiler::types::is_ptr32_ty(ty) {
+        return if crate::c5::compiler::types::is_ptr32_ty(ty) || target.ptr_width_bytes() == 4 {
             StoreKind::I32
         } else {
             StoreKind::I64
@@ -394,7 +394,7 @@ pub(super) fn store_kind_for(ty: i64, target: Target) -> StoreKind {
         StoreKind::F32
     } else if stripped == Ty::Double as i64 {
         StoreKind::F64
-    } else if stripped == Ty::Long as i64 && target.is_windows() {
+    } else if stripped == Ty::Long as i64 && target.long_width_bytes() == 4 {
         StoreKind::I32
     } else {
         StoreKind::I64

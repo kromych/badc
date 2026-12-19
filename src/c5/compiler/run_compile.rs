@@ -270,6 +270,17 @@ impl Compiler {
         if !cfg!(feature = "assembler") {
             return Err(crate::c5::asm::NO_ASSEMBLER.into());
         }
+        if self.target.is_wasm() {
+            if text.trim().is_empty() {
+                return Ok(Vec::new());
+            }
+            return Err(crate::c5::asm::AsmErrors::at(
+                0,
+                alloc::string::String::from(
+                    "file-scope inline assembly is not supported for WebAssembly",
+                ),
+            ));
+        }
         use crate::c5::asm::{AsmError, AsmErrors, AsmSectionItem};
         // Comment stripping, assembler macro expansion, and the per-definition
         // rename of redefined numeric labels, once; the stored text is the
@@ -3774,6 +3785,15 @@ impl Compiler {
         }
         if let Some(sec) = self.pending.attrs.section.take() {
             self.symbols[id_idx].section_name = Some(sec);
+        }
+        if let Some(m) = self.pending.attrs.import_module.take() {
+            self.symbols[id_idx].wasm_import_module = Some(m);
+        }
+        if let Some(n) = self.pending.attrs.import_name.take() {
+            self.symbols[id_idx].wasm_import_name = Some(n);
+        }
+        if let Some(e) = self.pending.attrs.export_name.take() {
+            self.symbols[id_idx].wasm_export_name = Some(e);
         }
         if let Some(d) = self.pending.attrs.call_diagnostic.take() {
             self.symbols[id_idx].call_diagnostic = Some(d);

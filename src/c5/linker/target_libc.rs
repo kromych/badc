@@ -55,6 +55,7 @@ fn c_library_dylib(target: Target) -> &'static str {
     match target.binary_format() {
         BinaryFormat::Elf | BinaryFormat::MachO => "libc",
         BinaryFormat::Pe => "msvcrt",
+        BinaryFormat::Wasm => "wasi_snapshot_preview1",
     }
 }
 
@@ -78,7 +79,7 @@ fn c_library_parts(target: Target) -> &'static [&'static str] {
     match target.binary_format() {
         BinaryFormat::Elf => &["libm", "libdl", "libpthread", "librt", "libutil"],
         BinaryFormat::Pe => &[UCRT_DYLIB],
-        BinaryFormat::MachO => &[],
+        BinaryFormat::MachO | BinaryFormat::Wasm => &[],
     }
 }
 
@@ -99,6 +100,7 @@ pub fn c_library_part(name: &str, target: Target) -> bool {
         BinaryFormat::Elf => matches!(name, "c" | "m" | "pthread" | "dl" | "rt" | "util"),
         BinaryFormat::MachO => matches!(name, "System" | "c" | "m" | "pthread" | "dl"),
         BinaryFormat::Pe => matches!(name, "m" | "pthread"),
+        BinaryFormat::Wasm => matches!(name, "c" | "m"),
     }
 }
 
@@ -208,10 +210,10 @@ impl TargetCLibrary {
 
     /// [`Self::admit`], else whether the platform's C library exports `name`,
     /// admitting it: on Mach-O libSystem's export list, on ELF glibc's in the
-    /// symbol-version manifest, on PE msvcrt.dll's and ucrtbase.dll's. ld64
-    /// takes `-lSystem`, GNU ld the driver's `-lc`, and link.exe the default
-    /// libraries after the archives, so a link asks this of what its inputs
-    /// and on-demand sources leave.
+    /// symbol-version manifest, on PE msvcrt.dll's and ucrtbase.dll's; a Wasm
+    /// module imports none. ld64 takes `-lSystem`, GNU ld the driver's `-lc`,
+    /// and link.exe the default libraries after the archives, so a link asks
+    /// this of what its inputs and on-demand sources leave.
     pub fn admit_system(&mut self, name: &str) -> bool {
         if self.admit(name) {
             return true;
@@ -220,6 +222,7 @@ impl TargetCLibrary {
             BinaryFormat::MachO => self.admit_libsystem(name),
             BinaryFormat::Elf => self.admit_glibc(name),
             BinaryFormat::Pe => self.admit_crt(name),
+            BinaryFormat::Wasm => false,
         }
     }
 
@@ -670,7 +673,7 @@ mod tests {
         }
     }
 
-    /// The export list is what the `.tbd` reader takes from the SDK it was    /// The export list is what the `.tbd` reader takes from the SDK it was
+    /// The export list is what the `.tbd` reader takes from the SDK it was
     /// written from, less the `$ld$` directives. Skipped where the host has
     /// no SDK of that version.
     #[cfg(target_os = "macos")]

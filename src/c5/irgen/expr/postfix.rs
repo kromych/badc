@@ -176,7 +176,11 @@ impl<'a> Walker<'a> {
     /// True when the call returns its aggregate through the c5
     /// out-pointer convention: the caller allocates the result object
     /// and passes its address as the hidden first argument.
-    fn returns_through_out_ptr(&self, conv: crate::c5::codegen::CallConv, ty: i64) -> bool {
+    pub(super) fn returns_through_out_ptr(
+        &self,
+        conv: crate::c5::codegen::CallConv,
+        ty: i64,
+    ) -> bool {
         matches!(
             crate::c5::compiler::struct_return_abi_conv(self.structs, self.target, conv, ty),
             crate::c5::compiler::StructReturnAbi::OutPtr
@@ -186,7 +190,10 @@ impl<'a> Walker<'a> {
     fn hidden_result_ptr_is_host(&self, conv: crate::c5::codegen::CallConv) -> bool {
         matches!(
             self.target.abi_row(conv),
-            crate::Target::LinuxX64 | crate::Target::WindowsX64
+            crate::Target::LinuxX64
+                | crate::Target::WindowsX64
+                | crate::Target::Wasm32
+                | crate::Target::Wasm32Wasi
         )
     }
 
@@ -267,6 +274,9 @@ impl<'a> Walker<'a> {
             call_fp_mask,
             conv,
         );
+        if hidden && variadic {
+            b.set_call_variadic(call, 1 + named);
+        }
         let params = Some(self.symbols[sym as usize].params());
         self.set_arg_widths(b, call, params, named, exprs, 1);
         b.set_call_out_slot(call, result_slot);
@@ -569,6 +579,7 @@ impl<'a> Walker<'a> {
         ty: i64,
         extend: bool,
     ) -> ValueId {
+        b.set_call_ret_type_tag(call, Some(ty));
         // An SVE result arrives in z0 or p0 (AAPCS64 6.9).
         if let Some(kind) = self.sve_kind(ty) {
             return b.sve_result(kind);
@@ -892,37 +903,76 @@ impl<'a> Walker<'a> {
     ) {
         let known = params.unwrap_or_default();
         let (mut low, mut widths) = (0u64, crate::c5::ir::ArgWidths::default());
+        let mut extra_widths = alloc::vec::Vec::new();
+        if shift == 1 {
+            let pw = self.target.ptr_width_bytes() as u32;
+            widths.set(0, pw);
+            if pw == 4 {
+                low |= 1;
+            }
+        }
         for (i, &e) in exprs.iter().enumerate() {
             let param = known.get(i).filter(|_| i < named).copied();
             let promoted = param.is_none() && params.is_some();
             let Some(ty) = param.or_else(|| arg_value_ty(self.ast.expr(e))) else {
+                if i + shift >= 64 {
+                    extra_widths.push(8);
+                }
                 continue;
             };
-            widths.set(i + shift, arg_width(ty, self.target, promoted));
+            let w = if is_struct_value_ty(ty) {
+                if crate::c5::compiler::passes_by_reference(
+                    self.structs,
+                    self.target,
+                    crate::c5::codegen::CallConv::Target,
+                    ty,
+                    i >= named,
+                ) {
+                    self.target.ptr_width_bytes() as u32
+                } else if self.target.is_wasm() && self.struct_size(ty) <= 4 {
+                    4
+                } else {
+                    arg_width(ty, self.target, promoted)
+                }
+            } else {
+                arg_width(ty, self.target, promoted)
+            };
+            let pos = i + shift;
+            if pos < 64 {
+                widths.set(pos, w);
+            } else {
+                extra_widths.push(w as u8);
+            }
             // `va_arg` of an `int` reads four bytes on every target, so a
             // promoted argument is read in the low word as a parameter is.
-            if (param.is_some() || promoted) && i + shift < 64 && low_word_param(ty, self.target) {
-                low |= 1 << (i + shift);
+            if (param.is_some() || promoted) && pos < 64 && low_word_param(ty, self.target) {
+                low |= 1 << pos;
             }
         }
         b.set_call_low_word_args(call, low);
         b.set_call_arg_widths(call, widths);
+        b.set_call_extra_arg_widths(call, extra_widths);
     }
 
     /// Allocate the result object a c5 out-pointer return writes through,
     /// and route its address via an integer slot so the codegen passes it in
     /// a host integer argument register the way every other pointer argument
     /// goes. Returns the object's frame slot and the argument value.
-    fn out_ptr_arg(&mut self, b: &mut SsaBuilder, ty: i64) -> (i64, ValueId) {
-        // The callee writes the whole struct through the pointer, so the
-        // object holds `sizeof(struct)` bytes, not a single slot.
-        let result_size = self.struct_size(ty);
-        let result_slot = b.alloc_synthetic_struct(result_size, i64::from(self.struct_align(ty)));
+    pub(super) fn out_ptr_arg(&mut self, b: &mut SsaBuilder, ty: i64) -> (i64, ValueId) {
+        // The callee writes the whole aggregate (or wide `long double`) through
+        // the pointer, so the object holds its full size and alignment.
+        let (result_size, result_align) = self.value_size_align(ty);
+        let result_slot = b.alloc_synthetic_struct(result_size as i64, result_align as i64);
         self.call_temps.push(result_slot);
         let addr = b.local_addr(result_slot);
         let temp = b.alloc_synthetic_local();
-        b.store_local(temp, addr, StoreKind::I64);
-        (result_slot, b.load_local(temp, LoadKind::I64))
+        let (store_kind, load_kind) = if self.target.ptr_width_bytes() == 4 {
+            (StoreKind::I32, LoadKind::U32)
+        } else {
+            (StoreKind::I64, LoadKind::I64)
+        };
+        b.store_local(temp, addr, store_kind);
+        (result_slot, b.load_local(temp, load_kind))
     }
 
     /// C99 6.5.2.3 member access.

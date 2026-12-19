@@ -46,8 +46,8 @@
 #define INT_MAX     2147483647
 #define UINT_MAX    4294967295
 
-#ifdef __BADC_WINDOWS__
-// LLP64: long is 32 bits, same range as int.
+#if defined(__BADC_WINDOWS__) || __SIZEOF_LONG__ == 4
+// LLP64 / ILP32: long is 32 bits, same range as int.
 #define LONG_MIN  INT_MIN
 #define LONG_MAX  INT_MAX
 #define ULONG_MAX UINT_MAX
@@ -85,6 +85,9 @@
 #define OPEN_MAX    10240
 #endif
 
-// `ssize_t` is 64-bit on every supported target (see <sys/types.h>), so
-// its maximum is the signed 64-bit limit.
+// `ssize_t` matches the target pointer / `size_t` width.
+#if __SIZEOF_POINTER__ == 4
+#define SSIZE_MAX   2147483647
+#else
 #define SSIZE_MAX   9223372036854775807
+#endif

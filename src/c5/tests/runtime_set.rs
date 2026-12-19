@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 fn sets() -> &'static [(Target, bool, Vec<u8>)] {
     static SETS: OnceLock<Vec<(Target, bool, Vec<u8>)>> = OnceLock::new();
     SETS.get_or_init(|| {
-        let jobs: Vec<(Target, bool)> = (Target::ALL.iter())
+        let jobs: Vec<(Target, bool)> = (Target::NATIVE.iter())
             .flat_map(|&t| [(t, false), (t, true)])
             .collect();
         let sets = crate::c5::map_concurrently(&jobs, |&(t, optimize)| {
@@ -40,7 +40,7 @@ fn every_target_and_level_reads_back_with_each_startup_variant() {
 #[test]
 fn a_set_reads_back_for_its_own_target_and_level_only() {
     let (target, optimize, bytes) = &sets()[0];
-    let other = Target::ALL.into_iter().find(|t| t != target).unwrap();
+    let other = Target::NATIVE.into_iter().find(|t| t != target).unwrap();
     assert!(RuntimeSet::read(bytes, other, *optimize).is_err());
     assert!(RuntimeSet::read(bytes, *target, !*optimize).is_err());
 }

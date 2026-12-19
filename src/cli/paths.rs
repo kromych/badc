@@ -125,6 +125,11 @@ pub(crate) fn sysroot_library_paths(target: Target, sysroot: &Path) -> Vec<Strin
         ],
         badc::BinaryFormat::MachO => vec!["usr/lib".to_string(), "usr/local/lib".to_string()],
         badc::BinaryFormat::Pe => vec!["lib".to_string(), "usr/lib".to_string()],
+        badc::BinaryFormat::Wasm => vec![
+            "lib/wasm32-wasi".to_string(),
+            "lib/wasm32-wasip1".to_string(),
+            "lib".to_string(),
+        ],
     };
     existing_dirs(sysroot, dirs)
 }
@@ -143,6 +148,11 @@ pub(crate) fn sysroot_include_paths(target: Target, sysroot: &Path) -> Vec<Strin
             vec!["usr/local/include".to_string(), "usr/include".to_string()]
         }
         badc::BinaryFormat::Pe => vec!["include".to_string(), "usr/include".to_string()],
+        badc::BinaryFormat::Wasm => vec![
+            "include/wasm32-wasi".to_string(),
+            "include/wasm32-wasip1".to_string(),
+            "include".to_string(),
+        ],
     };
     existing_dirs(sysroot, dirs)
 }
@@ -150,6 +160,8 @@ pub(crate) fn sysroot_include_paths(target: Target, sysroot: &Path) -> Vec<Strin
 fn target_arch_name(target: Target) -> &'static str {
     if target.is_x86_64() {
         "x86_64"
+    } else if target.is_wasm() {
+        "wasm32"
     } else {
         "aarch64"
     }

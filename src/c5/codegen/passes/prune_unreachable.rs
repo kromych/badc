@@ -235,6 +235,8 @@ mod tests {
                         ret_slot_local: 0,
                         parts: Vec::new(),
                         pack: false,
+                        extra_arg_widths: alloc::vec::Vec::new(),
+                        ret_type_tag: None,
                     }
                     .into(),
                 }, // v2 (b2, dead)
@@ -361,6 +363,8 @@ mod tests {
                         ret_slot_local: 0,
                         parts: Vec::new(),
                         pack: false,
+                        extra_arg_widths: alloc::vec::Vec::new(),
+                        ret_type_tag: None,
                     }
                     .into(),
                 }, // v2 (b2, dead)

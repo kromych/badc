@@ -135,7 +135,7 @@ impl<'a> Walker<'a> {
         // 2^64 -- and the convert narrows that to `to_ty`. A floating
         // target converts the whole 128-bit value (C99 6.3.1.4), and
         // `_Bool` tests it (6.3.1.2).
-        if self.is_int128_value_ty(src_ty) && !is_struct_ty(to_ty) {
+        if self.is_int128_value_ty(src_ty) && !is_struct_value_ty(to_ty) {
             let v = self.flatten_copy_operand(b, child, v)?;
             let align = self.int128_align(child);
             if self.wide_ld(to_ty) {
@@ -159,7 +159,7 @@ impl<'a> Walker<'a> {
         if self.wide_ld(src_ty) && self.is_int128_value_ty(to_ty) {
             return Ok(self.ld_to_int128(b, v, to_ty));
         }
-        if !is_struct_ty(src_ty) && self.is_int128_value_ty(to_ty) {
+        if !is_struct_value_ty(src_ty) && self.is_int128_value_ty(to_ty) {
             let slot = b.alloc_synthetic_struct(16, 8);
             let addr = b.local_addr(slot);
             self.store_scalar_as_int128(b, addr, v, src_ty, to_ty);

@@ -6,13 +6,17 @@
 // (`__BADC_INTERP__`) through <fenv.h>. Nothing is offered without FP
 // registers (-mgeneral-regs-only, -mno-sse).
 
-#if defined(__SIZEOF_INT128__) && (defined __SSE2__ || defined __ARM_FP)
+#if defined(__SIZEOF_INT128__) && (defined __SSE2__ || defined __ARM_FP || defined __wasm__)
 
 typedef unsigned long long __bq_u64;
 typedef long long __bq_s64;
 typedef unsigned __int128 __bq_u128;
 typedef __int128 __bq_s128;
+#ifdef __wasm__
+typedef long double __bq_tf;
+#else
 typedef __bq_u64 __bq_tf __attribute__((vector_size(16)));
+#endif
 
 // A format: precision with the leading bit, exponent bias and width.
 struct __bq_fmt {
@@ -33,7 +37,10 @@ static int __bq_sp(struct __bq_fmt f) { return f.prec - 1 + f.ew; }
 enum { __BQ_RN, __BQ_RU, __BQ_RD, __BQ_RZ };
 enum { __BQ_FV = 1, __BQ_FZ = 2, __BQ_FO = 4, __BQ_FU = 8, __BQ_FX = 16 };
 
-#if defined(__BADC_INTERP__)
+#if defined(__wasm__)
+static int __bq_mode(void) { return __BQ_RN; }
+static void __bq_raise(int flags) { (void)flags; }
+#elif defined(__BADC_INTERP__)
 #include <fenv.h>
 static int __bq_mode(void) {
     int r = fegetround();
@@ -104,12 +111,32 @@ struct __bq_val {
     __bq_u128 sig;
 };
 
+#ifdef __wasm__
+static __bq_u128 __bq_bits(__bq_tf v) {
+    union {
+        __bq_tf f;
+        __bq_u128 u;
+    } x;
+    x.f = v;
+    return x.u;
+}
+
+static __bq_tf __bq_vec(__bq_u128 u) {
+    union {
+        __bq_tf f;
+        __bq_u128 u;
+    } x;
+    x.u = u;
+    return x.f;
+}
+#else
 static __bq_u128 __bq_bits(__bq_tf v) { return (__bq_u128)v[1] << 64 | v[0]; }
 
 static __bq_tf __bq_vec(__bq_u128 u) {
     __bq_tf v = {(__bq_u64)u, (__bq_u64)(u >> 64)};
     return v;
 }
+#endif
 
 static int __bq_bitlen(__bq_u128 x) {
     int n = 0;

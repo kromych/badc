@@ -1746,6 +1746,13 @@ impl Compiler {
         use super::super::ast::{AsmBlockAst, Expr};
         use super::super::ir::{AsmBlock, AsmConstraint, AsmOperand, AsmSeg};
         use super::types::{Segment, segment_of_object_ty};
+        if self.target.is_wasm() && !template.trim_ascii().is_empty() {
+            return Err(self.compile_err_at(
+                Code::UNSUPPORTED,
+                at.line,
+                "non-empty inline assembly is not supported for WebAssembly",
+            ));
+        }
         let mut operands: alloc::vec::Vec<AsmOperand> = alloc::vec::Vec::new();
         let mut operand_names: alloc::vec::Vec<Option<alloc::string::String>> =
             alloc::vec::Vec::new();
@@ -1856,7 +1863,7 @@ impl Compiler {
                 continue;
             }
             let is_output = section == 1;
-            let is_x86 = !self.target.is_aarch64();
+            let is_x86 = self.target.is_x86_64();
             let Some((constraint, is_rw)) =
                 asm::parse_asm_constraint(cstr, is_output, n_outputs, is_x86)
             else {
@@ -2288,7 +2295,7 @@ impl Compiler {
         if !bare {
             return Ok(None);
         }
-        if self.target.is_aarch64() {
+        if !self.target.is_x86_64() {
             // TODO: the aarch64 asm surface is pattern-matched rather
             // than constraint-based, so a bound operand cannot be
             // resolved there yet. Reject instead of mis-encoding.

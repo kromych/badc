@@ -2580,7 +2580,7 @@ fn an_extern_c_function_binds_as_the_headers_bind_it() {
                extern \"c\" fn copysign(x: f64, y: f64) f64;\n\
                pub fn main() u8 {\n    _ = fflush(null);\n    \
                return if (copysign(1.0, -1.0) < 0) 0 else 1;\n}\n";
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         let opts = CompileOptions::default().with_target(target);
         let prog = compile_source_with_options(src, &opts).expect("compile");
         for name in ["fflush", "copysign"] {
@@ -17244,6 +17244,7 @@ fn a_c_calling_convention_takes_only_extern_types() {
             Target::WindowsAarch64 => "aarch64_aapcs_win",
             Target::LinuxX64 => "x86_64_sysv",
             Target::WindowsX64 => "x86_64_win",
+            Target::Wasm32 | Target::Wasm32Wasi => "wasm_mvp",
         };
         let src = alloc::format!("{src}\npub fn main() void {{}}\n");
         let errs = compile_errors(&src);

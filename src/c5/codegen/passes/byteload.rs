@@ -911,6 +911,7 @@ mod tests {
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
             extern_tls_refs: Vec::new(),
+            extra_param_widths: alloc::vec::Vec::new(),
         }
     }
 
@@ -962,6 +963,8 @@ mod tests {
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
                 arg_widths: crate::c5::ir::ArgWidths::default(),
+                extra_arg_widths: Vec::new(),
+                ret_type_tag: None,
                 callee_conv: crate::c5::codegen::CallConv::Target,
                 arg_aggs: Vec::new(),
                 ret_agg: None,

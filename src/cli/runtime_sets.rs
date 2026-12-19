@@ -60,11 +60,11 @@ fn write_set(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-/// `--emit-runtime-sets <dir>`: write the sets of every target at both
-/// levels under `dir`, as `BADC_RUNTIME_SETS_DIR` lays them out.
+/// `--emit-runtime-sets <dir>`: write the sets of every native target at
+/// both levels under `dir`, as `BADC_RUNTIME_SETS_DIR` lays them out.
 pub(crate) fn emit_runtime_sets(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut written = Vec::new();
-    for target in badc::Target::ALL {
+    for target in badc::Target::NATIVE {
         for optimize in [false, true] {
             let path = set_path(dir, target, optimize);
             let bytes = badc::generate_runtime_set(target, optimize)
@@ -81,7 +81,7 @@ pub(crate) fn emit_runtime_sets(dir: &Path) -> Result<Vec<PathBuf>, String> {
 /// with more front ends holds among others. Returns how many sets matched.
 pub(crate) fn verify_runtime_sets() -> Result<usize, String> {
     let mut matched = 0;
-    for target in badc::Target::ALL {
+    for target in badc::Target::NATIVE {
         for optimize in [false, true] {
             let set = format!("{}-{}", target.id_str(), if optimize { "O" } else { "O0" });
             let embedded = badc::embedded_runtime_set(target, optimize)

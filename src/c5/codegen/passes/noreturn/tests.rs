@@ -20,6 +20,8 @@ fn call(target_pc: usize) -> Inst {
             ret_slot_local: 0,
             parts: Vec::new(),
             pack: false,
+            extra_arg_widths: alloc::vec::Vec::new(),
+            ret_type_tag: None,
         }
         .into(),
     }

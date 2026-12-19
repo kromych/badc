@@ -39,6 +39,7 @@ impl<'a> Walker<'a> {
         if matches!(kind, AtomicKind::LoadInto | AtomicKind::StoreFrom)
             && !matches!(width, 1 | 2 | 4 | 8)
             && !self.target.is_windows()
+            && !self.target.is_wasm()
         {
             let obj = self.walk_expr_rvalue(b, args[0])?;
             let other = self.walk_expr_rvalue(b, args[1])?;
@@ -466,7 +467,7 @@ impl<'a> Walker<'a> {
         src_ty: i64,
         to_ty: i64,
     ) -> ValueId {
-        if is_floating_scalar(to_ty) || is_struct_ty(to_ty) {
+        if is_floating_scalar(to_ty) || is_struct_value_ty(to_ty) {
             return v;
         }
         let target_size = type_size_bytes(to_ty, self.target);
@@ -481,8 +482,10 @@ impl<'a> Walker<'a> {
         if target_size == 0 || target_size >= 8 {
             return v;
         }
-        let source_unsigned = is_unsigned_ty(src_ty);
-        let target_unsigned = is_unsigned_ty(to_ty);
+        let source_unsigned = is_unsigned_ty(src_ty)
+            || (is_pointer_ty(src_ty) && !crate::c5::compiler::types::is_ptr32_ty(src_ty));
+        let target_unsigned = is_unsigned_ty(to_ty)
+            || (is_pointer_ty(to_ty) && !crate::c5::compiler::types::is_ptr32_ty(to_ty));
         if target_unsigned {
             let mask: i64 = match target_size {
                 1 => 0xff,

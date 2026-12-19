@@ -1757,7 +1757,7 @@ fn sysclock_reads_the_processors_counter() {
                    if (t1 == 0) return 1;\n\
                    return t2 >= t1 ? 100 : 2;\n\
                }";
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         let opts = CompileOptions::default()
             .with_target(target)
             .with_stdlib(false);
@@ -1822,7 +1822,7 @@ fn an_extern_function_binds_as_the_headers_bind_it() {
     let src = "extern fn int fflush(void* f);\nextern fn long labs(long x);\n\
                extern fn double pow(double x, double y);\nextern fn char* strdup(char* s);\n\
                fn int main() { fflush(null); strdup(\"a\"); return (int)labs(-1) + (int)pow(2, 2); }";
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         let opts = CompileOptions::default()
             .with_target(target)
             .with_stdlib(false);

@@ -248,6 +248,7 @@ fn output_marker_is_version_only_and_present_in_every_target() {
                     "{target:?}: marker not in .rdata"
                 );
             }
+            Target::Wasm32 | Target::Wasm32Wasi => {}
         }
     }
 }
@@ -550,6 +551,7 @@ fn string_literals_land_read_only_in_every_target() {
                     "{target:?}: literal also present in .data"
                 );
             }
+            Target::Wasm32 | Target::Wasm32Wasi => {}
         }
     }
 }
@@ -672,6 +674,7 @@ fn relocated_const_lands_in_relro_region_in_every_target() {
                     "{target:?}: relocated const also present in .data"
                 );
             }
+            Target::Wasm32 | Target::Wasm32Wasi => {}
         }
     }
 }
@@ -815,6 +818,7 @@ fn relro_const_leaves_the_rodata_prefix_intact_in_every_target() {
                     "{target:?}: const storage also present in .data"
                 );
             }
+            Target::Wasm32 | Target::Wasm32Wasi => {}
         }
     }
 }
@@ -1104,6 +1108,7 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
                     "{target:?}: const storage also present in .data"
                 );
             }
+            Target::Wasm32 | Target::Wasm32Wasi => {}
         }
     }
 }
@@ -3916,6 +3921,7 @@ fn import_slot_layout(
             let (got_addr, got) = macho_section_addr_bytes(image, b"__got")?;
             Some((text_addr, text, got_addr..got_addr + got.len() as u64))
         }
+        Target::Wasm32 | Target::Wasm32Wasi => None,
     }
 }
 
@@ -3972,6 +3978,7 @@ fn count_slot_references(
                 }
             }
         }
+        Target::Wasm32 | Target::Wasm32Wasi => {}
     }
     (through, addressed)
 }
@@ -11609,7 +11616,7 @@ fn no_builtin_keeps_the_header_operations_no_library_defines() {
         int g(int n) { char *p = alloca(n); p[0] = 1; return p[0]; }\n\
         int h(void) { if (setjmp(jb)) return 1; longjmp(jb, 1); }\n";
     const BARE: &str = "int g(int n) { char *p = alloca(n); p[0] = 1; return p[0]; }\n";
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         let src = match target.is_windows() {
             true => SRC.to_string(),
             false => SRC.replace("<malloc.h>", "<alloca.h>"),
@@ -20562,7 +20569,7 @@ fn malloc_size_reaches_the_call_unextended() {
     let src = "#include <stdlib.h>\n\
                void *big(size_t n) { return malloc(n); }\n\
                int main(void) { return big((size_t)3 << 30) != 0; }\n";
-    for target in crate::Target::ALL {
+    for target in crate::Target::NATIVE {
         let program = crate::Compiler::with_target(src.to_string(), target)
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));

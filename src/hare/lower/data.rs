@@ -834,7 +834,9 @@ fn table_section(target: Target, table: &str) -> String {
     match target {
         Target::MacOSAarch64 => format!("__DATA,__hare_{table}"),
         Target::WindowsX64 | Target::WindowsAarch64 => format!("hare_{table}"),
-        Target::LinuxX64 | Target::LinuxAarch64 => format!(".data.hare_{table}_array"),
+        Target::LinuxX64 | Target::LinuxAarch64 | Target::Wasm32 | Target::Wasm32Wasi => {
+            format!(".data.hare_{table}_array")
+        }
     }
 }
 

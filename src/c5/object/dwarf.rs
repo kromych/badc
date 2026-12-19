@@ -464,7 +464,11 @@ pub(super) fn base_key_for_leaf(
     } else if bare == Ty::Long as i64 {
         // LLP64 keeps `long` at 4 bytes; the other data models give it the
         // address width, as the codegen's load width does.
-        let byte_size = if target.is_windows() { 4 } else { addr_bytes };
+        let byte_size = if target.long_width_bytes() == 4 {
+            4
+        } else {
+            addr_bytes
+        };
         BaseTypeKey {
             name: if unsigned { "unsigned long" } else { "long" },
             byte_size,
@@ -524,7 +528,9 @@ impl CfiArch {
             Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
                 CfiArch::Aarch64
             }
-            Target::LinuxX64 | Target::WindowsX64 => CfiArch::X86_64,
+            Target::LinuxX64 | Target::WindowsX64 | Target::Wasm32 | Target::Wasm32Wasi => {
+                CfiArch::X86_64
+            }
         }
     }
 }

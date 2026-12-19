@@ -13,9 +13,9 @@ use alloc::vec::Vec;
 
 use super::sort::{self, Sort};
 use super::{
-    CODE_POSITION_FIELD, CallLink, Flow, Frame, Memory, Program, branch, collect_call_args,
-    ctfe_track_addr, dispatch_callext, dispatch_host_or_lib, enter_frame, eval_phis,
-    finish_agg_return, function_at, import_index, pass_sve_args, run_inst, slot_addr,
+    CODE_POSITION_FIELD, CODE_POSITION_FIELD_32, CallLink, Flow, Frame, Memory, Program, branch,
+    collect_call_args, ctfe_track_addr, decode_import_addr, dispatch_callext, dispatch_host_or_lib,
+    enter_frame, eval_phis, finish_agg_return, function_at, pass_sve_args, run_inst, slot_addr,
     stage_main_args,
 };
 use crate::c5::error::C5Error;
@@ -468,7 +468,7 @@ enum Exit {
     /// The instruction calls, operates on coroutines, or calls a library
     /// function that calls the program back.
     Call(ValueId),
-    Return(i64),
+    Return(Option<i64>),
     Fault(C5Error),
 }
 
@@ -576,7 +576,8 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
                 ret_slot,
             } => {
                 let frame = &mut top.frame;
-                frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, ret)?;
+                frame.regs[v as usize] =
+                    finish_agg_return(frame, cx.mem, ret_agg, ret_slot, Some(ret))?;
                 completed(&mut cx, active, v)
             }
             other => {
@@ -615,7 +616,8 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
                         return Ok(Outcome::Suspended(tag));
                     }
                 }
-                Exit::Return(r) => {
+                Exit::Return(rv) => {
+                    let r = rv.unwrap_or(0);
                     let (done, callers) = active.frames.split_last_mut().expect("the top");
                     cx.mem.release_frame(done.frame.stack_base);
                     cx.monitor.left(&mut done.data, r, callers);
@@ -632,7 +634,7 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
                         }
                         return Ok(Outcome::Returned(r));
                     }
-                    returned(&mut cx, active, r)?;
+                    returned(&mut cx, active, rv)?;
                 }
                 Exit::Stop => return Ok(Outcome::Stopped),
                 Exit::Fault(e) => return Err(e),
@@ -787,9 +789,9 @@ fn call<'a, H: Host, M: Monitor>(
             let raw = top.frame.regs[*target as usize];
             // A call through the address of an imported function
             // (`Inst::ImmExtCode`, `fp = strcmp; fp(...)`) carries the
-            // binding index under `IMPORT_ADDR_TAG`, past the program's
+            // binding index under the import tag, past the program's
             // bindings one a lookup by name added.
-            if let Some(idx) = import_index(raw) {
+            if let Some(idx) = decode_import_addr(prog.target, raw) {
                 if prog.ctfe {
                     return Err(ctfe_external());
                 }
@@ -853,11 +855,11 @@ fn call<'a, H: Host, M: Monitor>(
     }
 }
 
-/// The callee of the top frame of `active` returned `r` to it.
+/// The callee of the top frame of `active` returned `rv` to it.
 fn returned<'a, H: Host, M: Monitor>(
     cx: &mut Cx<'_, 'a, H, M>,
     active: &mut Stack<'a, M::Data>,
-    r: i64,
+    rv: Option<i64>,
 ) -> Result<(), C5Error> {
     let top = active.frames.last_mut().expect("the caller");
     match core::mem::take(&mut top.wait) {
@@ -869,10 +871,10 @@ fn returned<'a, H: Host, M: Monitor>(
         } => {
             cx.mem.release_frame(copies);
             let frame = &mut top.frame;
-            frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, r)?;
+            frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, rv)?;
             completed(cx, active, v)
         }
-        Wait::Library(lib) => compare(cx, active, lib, Some(r)),
+        Wait::Library(lib) => compare(cx, active, lib, Some(rv.unwrap_or(0))),
         Wait::HostSuspend { .. } | Wait::Nothing => Err(C5Error::Runtime(
             "vm_ssa: a frame not waiting for a call was returned to".to_string(),
         )),
@@ -926,7 +928,7 @@ fn enter<'a, H: Host, M: Monitor>(
         Ok(Entered::Answered(r)) => {
             cx.mem.release_frame(copies);
             frame.regs[v as usize] =
-                finish_agg_return(frame, cx.mem, *ret_agg, *ret_slot_local, r)?;
+                finish_agg_return(frame, cx.mem, *ret_agg, *ret_slot_local, Some(r))?;
             top.cursor.pos += 1;
             return completed(cx, active, v);
         }
@@ -935,7 +937,7 @@ fn enter<'a, H: Host, M: Monitor>(
             return Err(e);
         }
     };
-    let link = frame.link_to(callee, v);
+    let link = frame.link_to(cx.prog.target, callee, v);
     let regs = cx.pool.pop().unwrap_or_default();
     let frame = match enter_frame(
         cx.prog,
@@ -990,7 +992,8 @@ fn library<'a, H: Host, M: Monitor>(
     let Some(sort) = Sort::start(name, &args, cx.mem) else {
         return match dispatch_host_or_lib(name, &args, cx.mem, cx.host)? {
             HostCall::Return(ret) => {
-                frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, ret)?;
+                frame.regs[v as usize] =
+                    finish_agg_return(frame, cx.mem, ret_agg, ret_slot, Some(ret))?;
                 top.cursor.pos += 1;
                 completed(cx, active, v)?;
                 Ok(None)
@@ -1039,14 +1042,14 @@ fn compare<'a, H: Host, M: Monitor>(
             sort::Step::Done(ret) => {
                 let v = lib.v;
                 frame.regs[v as usize] =
-                    finish_agg_return(frame, cx.mem, lib.ret_agg, lib.ret_slot, ret)?;
+                    finish_agg_return(frame, cx.mem, lib.ret_agg, lib.ret_slot, Some(ret))?;
                 top.cursor.pos = past(frame, v);
                 return completed(cx, active, v);
             }
             sort::Step::Compare { f, operands } => (f, operands),
         };
         let operands = operands.as_slice();
-        if let Some(idx) = import_index(f) {
+        if let Some(idx) = decode_import_addr(cx.prog.target, f) {
             let name = cx.prog.binding_name(idx)?;
             answer = Some(dispatch_callext(name, operands, cx.mem, cx.host)?);
             continue;
@@ -1071,7 +1074,7 @@ fn compare<'a, H: Host, M: Monitor>(
         match cx.monitor.enter(cx.prog, cx.mem, entering)? {
             Entered::Answered(r) => answer = Some(r),
             Entered::Frame(data) => {
-                let link = frame.link_to(callee, lib.v);
+                let link = frame.link_to(cx.prog.target, callee, lib.v);
                 let regs = cx.pool.pop().unwrap_or_default();
                 let callee = enter_frame(cx.prog, cx.mem, link, operands, &[], Vec::new(), regs)?;
                 top.cursor.pos = past(frame, lib.v);
@@ -1234,11 +1237,19 @@ pub(in crate::c5::vm) fn load(
     env: &[String],
     target: crate::c5::codegen::Target,
 ) -> Result<(Memory, [i64; 3]), C5Error> {
-    let too_large = prog.funcs.len() >= CODE_POSITION_FIELD
-        || prog.funcs.iter().any(|f| {
-            f.blocks.len() >= CODE_POSITION_FIELD
-                || (f.blocks.iter()).any(|b| b.inst_range.len() >= CODE_POSITION_FIELD)
-        });
+    let too_large = if target.ptr_width_bytes() == 4 {
+        prog.funcs.len() >= CODE_POSITION_FIELD_32
+            || prog
+                .funcs
+                .iter()
+                .any(|f| f.blocks.len() >= CODE_POSITION_FIELD_32)
+    } else {
+        prog.funcs.len() >= CODE_POSITION_FIELD
+            || prog.funcs.iter().any(|f| {
+                f.blocks.len() >= CODE_POSITION_FIELD
+                    || (f.blocks.iter()).any(|b| b.inst_range.len() >= CODE_POSITION_FIELD)
+            })
+    };
     if too_large {
         return Err(C5Error::Runtime(
             "vm_ssa: the program has more functions, blocks or instructions in a block \
@@ -1246,7 +1257,7 @@ pub(in crate::c5::vm) fn load(
                 .to_string(),
         ));
     }
-    let (data, main_args) = stage_main_args(&launch.data, &options.args, env);
+    let (data, main_args) = stage_main_args(&launch.data, &options.args, env, target);
     let mut mem = Memory::try_new(
         &data,
         data.len(),

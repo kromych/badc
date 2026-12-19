@@ -1248,7 +1248,7 @@ fn a_freestanding_large_atomic_needs_no_runtime_function() {
             .map(|s| s.name.clone())
             .collect()
     };
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         let refs = atomic_refs(target, true);
         assert!(refs.is_empty(), "{target:?} freestanding: {refs:?}");
     }
@@ -1279,7 +1279,7 @@ fn atomic_init_and_fresh_objects_take_no_lock() {
                int f_param(_Atomic struct s3 p) { struct s3 r = p; return r.c[0]; }\n\
                int f_literal(void) { _Atomic struct s3 *p = &(_Atomic struct s3){{1, 2, 3}}; \
                  struct s3 r = *p; return r.c[0]; }\n";
-    let cases = (Target::ALL.iter().map(|&t| (t, true)))
+    let cases = (Target::NATIVE.iter().map(|&t| (t, true)))
         .chain([(Target::WindowsX64, false), (Target::WindowsAarch64, false)]);
     for (target, freestanding) in cases {
         let opts = CompileOptions::default()

@@ -258,6 +258,7 @@ enum Len {
     None,
     Long,
     LongLong,
+    Size,
     Max,
     LongDouble,
 }
@@ -310,7 +311,8 @@ pub(super) fn scan(
             (Some(b'l'), Some(b'l')) => (Len::LongLong, 2),
             (Some(b'l'), _) => (Len::Long, 1),
             (Some(b'q'), _) => (Len::LongLong, 1),
-            (Some(b'j' | b'z' | b't'), _) => (Len::Max, 1),
+            (Some(b'j'), _) => (Len::Max, 1),
+            (Some(b'z' | b't'), _) => (Len::Size, 1),
             (Some(b'L'), _) => (Len::LongDouble, 1),
             _ => (Len::None, 0),
         };
@@ -394,7 +396,7 @@ pub(super) fn scan(
                     let sub = sub.as_ref().expect("a subject");
                     let signed = matches!(conv, b'd' | b'i');
                     let (v, _) = strtox::int_value(sub, 64, signed);
-                    let len = if conv == b'p' { Len::Max } else { len };
+                    let len = if conv == b'p' { Len::Size } else { len };
                     store_int(mem, &mut args, len, v as u64)?;
                     assigned += 1;
                 }
@@ -447,6 +449,7 @@ fn store_int(mem: &mut Memory, args: &mut Varargs<'_>, len: Len, v: u64) -> Resu
         Len::Short => 2,
         Len::None => 4,
         Len::Long => mem.target.long_width_bytes(),
+        Len::Size => mem.ptr_width(),
         _ => 8,
     };
     mem.write_checked(dst, &v.to_le_bytes()[..n])

@@ -4953,7 +4953,7 @@ fn a_failed_check_traps_in_an_image_without_a_c_library() {
 fn a_c_library_call_binds_as_the_headers_bind_it() {
     use crate::c5::Target;
     let src = "MODULE Fl;\nIMPORT FIO;\nBEGIN\n  FIO.FlushBuffer(FIO.StdOut)\nEND Fl.\n";
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         let prog =
             compile_modules(&[], &[], src, CompileOptions::for_target(target)).expect("compiles");
         let bound = (prog.dylibs.iter())

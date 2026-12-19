@@ -9,8 +9,7 @@ use super::Memory;
 
 pub(super) const NAMES: &[&str] = &["setlocale", "localeconv"];
 
-/// `struct lconv`'s string pointers and `char` members (C99 7.11.2.1).
-const POINTERS: usize = 10 * 8;
+/// `struct lconv`'s `char` members (C99 7.11.2.1).
 const CHARS: usize = 14;
 
 /// Offsets of `"C"`, `"."`, `""`, `L"."`, `L""` and the structure.
@@ -28,7 +27,8 @@ fn block(mem: &mut Memory) -> Result<usize, C5Error> {
         return Ok(mem.locale);
     }
     let windows = mem.target.is_windows();
-    let size = if windows { 160 } else { POINTERS + CHARS };
+    let pw = mem.ptr_width();
+    let size = if windows { 160 } else { 10 * pw + CHARS };
     let base = super::host_index(super::guest_alloc(mem, Some((LCONV + size) as u64)));
     if base == 0 {
         return Err(C5Error::Runtime("vm_ssa: localeconv: out of memory".into()));
@@ -40,8 +40,8 @@ fn block(mem: &mut Memory) -> Result<usize, C5Error> {
     let ptr = |off: usize| ((base + off) as u64).to_le_bytes();
     let mut at = LCONV;
     for i in 0..10 {
-        b[at..at + 8].copy_from_slice(&ptr(if i == 0 { POINT } else { EMPTY }));
-        at += 8;
+        b[at..at + pw].copy_from_slice(&ptr(if i == 0 { POINT } else { EMPTY })[..pw]);
+        at += pw;
     }
     let chars: Vec<usize> = if windows {
         b[at..at + 8].fill(127);

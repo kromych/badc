@@ -380,6 +380,7 @@ fn binary_filename(target: Target, kind: BinaryKind) -> String {
             BinaryFormat::Elf => format!("libplayground-{id}.so"),
             BinaryFormat::MachO => format!("libplayground-{id}.dylib"),
             BinaryFormat::Pe => format!("playground-{id}.dll"),
+            BinaryFormat::Wasm => format!("playground-{id}.wasm"),
         },
         BinaryKind::MacosBundle => format!("playground-{id}.bundle"),
         BinaryKind::Freestanding => format!("playground-{id}-freestanding.elf"),
@@ -392,18 +393,23 @@ fn binary_filename(target: Target, kind: BinaryKind) -> String {
         BinaryKind::EfiRom => format!("playground-{id}.rom"),
         BinaryKind::Exe => match target.binary_format() {
             BinaryFormat::Pe => format!("playground-{id}.exe"),
+            BinaryFormat::Wasm => format!("playground-{id}.wasm"),
             BinaryFormat::Elf | BinaryFormat::MachO => format!("playground-{id}"),
         },
     }
 }
 
 fn binary_format_label(target: Target, kind: BinaryKind, no_pie: bool) -> String {
-    let arch = if target.is_x86_64() {
+    let arch = if target.is_wasm() {
+        "wasm32"
+    } else if target.is_x86_64() {
         "x86_64"
     } else {
         "aarch64"
     };
+    let wasm_module = || format!("WebAssembly module (.wasm, {arch})");
     match kind {
+        BinaryKind::Obj if target.is_wasm() => format!("WebAssembly relocatable (.o) {arch}"),
         BinaryKind::Obj => format!("ELF64 relocatable (.o) {arch}"),
         BinaryKind::Shared => match target.binary_format() {
             BinaryFormat::Elf => format!("ELF64 shared library (.so, {arch})"),
@@ -411,6 +417,7 @@ fn binary_format_label(target: Target, kind: BinaryKind, no_pie: bool) -> String
                 format!("Mach-O dynamic library (.dylib, {arch}, ad-hoc signed)")
             }
             BinaryFormat::Pe => format!("PE32+ DLL (.dll, {arch})"),
+            BinaryFormat::Wasm => wasm_module(),
         },
         BinaryKind::MacosBundle => {
             format!("Mach-O loadable bundle (.bundle, {arch}, ad-hoc signed)")
@@ -428,6 +435,7 @@ fn binary_format_label(target: Target, kind: BinaryKind, no_pie: bool) -> String
             BinaryFormat::Elf => format!("ELF64 PIE executable ({arch})"),
             BinaryFormat::MachO => format!("Mach-O executable ({arch}, ad-hoc signed)"),
             BinaryFormat::Pe => format!("PE32+ console executable ({arch})"),
+            BinaryFormat::Wasm => wasm_module(),
         },
     }
 }

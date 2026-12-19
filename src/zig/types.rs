@@ -104,6 +104,7 @@ impl CallConvKind {
                 Target::WindowsAarch64 => "aarch64_aapcs_win",
                 Target::LinuxX64 => "x86_64_sysv",
                 Target::WindowsX64 => "x86_64_win",
+                Target::Wasm32 | Target::Wasm32Wasi => "wasm_mvp",
             },
         }
     }

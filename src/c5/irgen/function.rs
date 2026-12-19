@@ -78,8 +78,14 @@ pub(crate) fn walk_function(
         aligns: Default::default(),
         volatiles: Default::default(),
         call_temps: alloc::vec::Vec::new(),
-        returns_struct: fun.returns_struct,
-        return_struct_size: fun.return_struct_size,
+        returns_struct: fun.returns_struct || ret.outptr,
+        return_struct_size: if fun.returns_struct {
+            fun.return_struct_size
+        } else if ret.outptr && is_long_double_scalar(fun.return_ty) {
+            target.long_double().size() as i64
+        } else {
+            0
+        },
         ret_in_regs: ret.in_regs,
         ret_indirect: ret.indirect,
         scalar_return_ty: fun.return_ty,
@@ -147,11 +153,12 @@ impl ReturnAbi {
     ) -> Self {
         let abi = crate::c5::compiler::struct_return_abi_conv(structs, target, conv, return_ty);
         let agg = matches!(abi, StructReturnAbi::Regs(_) | StructReturnAbi::Indirect(_));
+        let outptr = matches!(abi, StructReturnAbi::OutPtr);
         if let StructReturnAbi::Regs(desc) | StructReturnAbi::Indirect(desc) = &abi {
             let idx = b.intern_agg_desc(desc.clone());
             b.set_ret_agg(idx);
         }
-        b.set_ret_is_fp(is_floating_scalar(return_ty) && !agg);
+        b.set_ret_is_fp(is_floating_scalar(return_ty) && !agg && !outptr);
         b.set_ret_type_tag(return_ty, target);
         let indirect = matches!(abi, StructReturnAbi::Indirect(_));
         if indirect {
@@ -159,7 +166,7 @@ impl ReturnAbi {
             b.set_indirect_result_slot(slot);
         }
         Self {
-            outptr: matches!(abi, StructReturnAbi::OutPtr),
+            outptr,
             in_regs: matches!(abi, StructReturnAbi::Regs(_)),
             indirect,
         }
@@ -217,9 +224,13 @@ impl<'a> ParamEntry<'a> {
         // convention's.
         let abi_target = target.abi_row(fun.conv);
         let param_tys = &fun.param_tys[..];
-        // System V AMD64 3.2.3 and Win64 pass the result address as integer
-        // argument 0, to a variadic definition as well.
-        let hidden = ret_outptr && matches!(abi_target, Target::LinuxX64 | Target::WindowsX64);
+        // System V AMD64 3.2.3, Win64, and Wasm32 pass the result address as
+        // integer argument 0, to a variadic definition as well.
+        let hidden = ret_outptr
+            && matches!(
+                abi_target,
+                Target::LinuxX64 | Target::WindowsX64 | Target::Wasm32 | Target::Wasm32Wasi
+            );
         let shift = usize::from(hidden);
         b.set_n_params(shift + fun.n_params);
         b.set_restrict_params(fun.restrict_params.checked_shl(shift as u32).unwrap_or(0));
@@ -283,11 +294,30 @@ impl<'a> ParamEntry<'a> {
             }
         }
         let mut widths = crate::c5::ir::ArgWidths::default();
+        let mut extra_widths = alloc::vec::Vec::new();
+        if hidden {
+            widths.set(0, target.ptr_width_bytes() as u32);
+        }
         for (i, &pty) in param_tys.iter().enumerate() {
             let arrives = fun.param_arrival_tys.get(i).copied().unwrap_or(pty);
-            widths.set(shift + i, arg_width(arrives, target, false));
+            let width = if is_struct_value_ty(arrives)
+                && aggs.get(shift + i).copied().flatten().is_none()
+            {
+                target.ptr_width_bytes() as u32
+            } else {
+                arg_width(arrives, target, false)
+            };
+            let pos = shift + i;
+            if pos < 64 {
+                widths.set(pos, width);
+            } else {
+                extra_widths.push(width as u8);
+            }
         }
         b.set_param_widths(widths);
+        if !extra_widths.is_empty() {
+            b.set_extra_param_widths(extra_widths);
+        }
         let plan = plan_param_regs_aggs(
             shift + param_tys.len(),
             b.param_fp_mask(),
@@ -482,7 +512,12 @@ impl<'a> ParamEntry<'a> {
                     });
                 }
                 let dst = b.local_addr(local_slot);
-                let src = b.load_local(arg_slot, LoadKind::I64);
+                let ptr_load = if self.target.ptr_width_bytes() == 4 {
+                    LoadKind::U32
+                } else {
+                    LoadKind::I64
+                };
+                let src = b.load_local(arg_slot, ptr_load);
                 if is_volatile_ty(pty) {
                     let none = AsmSeg::None;
                     seg_copy_bytes(b, dst, none, src, none, size, align, false, true);

@@ -149,6 +149,12 @@ pub fn jit_run_with_options(
     options: NativeOptions,
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<i32, C5Error> {
+    if program.target.is_wasm() {
+        return Err(C5Error::hard(
+            crate::c5::diag::Code::UNSUPPORTED,
+            "JIT is not supported for WebAssembly",
+        ));
+    }
     #[cfg(all(
         feature = "std",
         any(
@@ -194,6 +200,12 @@ pub fn jit_run_with_sources(
     sources: &crate::c5::linker::OnDemandSources,
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<i32, C5Error> {
+    if program.target.is_wasm() {
+        return Err(C5Error::hard(
+            crate::c5::diag::Code::UNSUPPORTED,
+            "JIT is not supported for WebAssembly",
+        ));
+    }
     #[cfg(all(
         feature = "std",
         any(
@@ -3501,6 +3513,10 @@ mod jit_impl {
                 super::super::require_whole_addr(part, label)?;
                 patch_call_qword_rip32(code, code_vmaddr, instr_offset, target_vmaddr, label)
             }
+            Target::Wasm32 | Target::Wasm32Wasi => Err(C5Error::hard(
+                Code::UNSUPPORTED,
+                "JIT is not supported for WebAssembly",
+            )),
         }
     }
 
@@ -3561,6 +3577,10 @@ mod jit_impl {
                 code[op_off] = 0x8B;
                 patch_rip_disp32(code, code_vmaddr, instr_offset + 3, target_vmaddr, label)
             }
+            Target::Wasm32 | Target::Wasm32Wasi => Err(C5Error::hard(
+                Code::UNSUPPORTED,
+                "JIT is not supported for WebAssembly",
+            )),
         }
     }
 
@@ -3610,6 +3630,10 @@ mod jit_impl {
                 let field = super::super::x86_disp32_field(instr_offset, part, label)?;
                 patch_rip_disp32(code, code_vmaddr, field, target_vmaddr, label)
             }
+            Target::Wasm32 | Target::Wasm32Wasi => Err(C5Error::hard(
+                Code::UNSUPPORTED,
+                "JIT is not supported for WebAssembly",
+            )),
         }
     }
 

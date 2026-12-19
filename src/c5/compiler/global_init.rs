@@ -241,6 +241,7 @@ impl Compiler {
             return Ok(());
         }
         let bytes = (target_offset as u64).to_le_bytes();
+        let pw = self.target.ptr_width_bytes();
         let reloc = crate::c5::program::DataReloc {
             data_offset: var_offset as u64,
             target_offset: target_offset as u64,
@@ -248,10 +249,11 @@ impl Compiler {
             target_sym: Some(target_idx as u32),
         };
         if is_thread_local {
-            self.tls_data[var_offset as usize..var_offset as usize + 8].copy_from_slice(&bytes);
+            self.tls_data[var_offset as usize..var_offset as usize + pw]
+                .copy_from_slice(&bytes[..pw]);
             self.tls_data_relocs.push(reloc);
         } else {
-            self.data[var_offset as usize..var_offset as usize + 8].copy_from_slice(&bytes);
+            self.data[var_offset as usize..var_offset as usize + pw].copy_from_slice(&bytes[..pw]);
             self.data_relocs.push(reloc);
         }
         Ok(())
@@ -475,11 +477,14 @@ impl Compiler {
                 };
             }
             let bytes = (ent_pc as u64).to_le_bytes();
+            let pw = self.target.ptr_width_bytes();
             if is_thread_local {
-                self.tls_data[var_offset as usize..var_offset as usize + 8].copy_from_slice(&bytes);
-                self.note_tls_init(var_offset, 8);
+                self.tls_data[var_offset as usize..var_offset as usize + pw]
+                    .copy_from_slice(&bytes[..pw]);
+                self.note_tls_init(var_offset, pw);
             } else {
-                self.data[var_offset as usize..var_offset as usize + 8].copy_from_slice(&bytes);
+                self.data[var_offset as usize..var_offset as usize + pw]
+                    .copy_from_slice(&bytes[..pw]);
                 self.note_init_reloc(var_offset as usize);
             }
             self.push_code_reloc(is_thread_local, var_offset as u64, sym_idx, ent_pc);
@@ -501,7 +506,7 @@ impl Compiler {
             // symbol itself, so the addend is zero.
             let target_offset = self.symbols[target_idx].val;
             if is_thread_local {
-                self.note_tls_init(var_offset, 8);
+                self.note_tls_init(var_offset, self.target.ptr_width_bytes());
             }
             self.emit_addr_reloc(var_offset, target_idx, target_offset, is_thread_local)?;
             return Ok(());
@@ -524,7 +529,7 @@ impl Compiler {
             {
                 self.check_constant_init_conversion(var_ty, target_fn, a.ty, (false, false), at)?;
                 if is_thread_local {
-                    self.note_tls_init(var_offset, 8);
+                    self.note_tls_init(var_offset, self.target.ptr_width_bytes());
                 }
                 self.emit_addr_reloc(var_offset, a.sym_idx, a.off, is_thread_local)?;
                 return Ok(());
@@ -546,6 +551,7 @@ impl Compiler {
                 self.rewind_parse(cp);
             } else {
                 let bytes = (addr as u64).to_le_bytes();
+                let pw = self.target.ptr_width_bytes();
                 let reloc = crate::c5::program::DataReloc {
                     data_offset: var_offset as u64,
                     target_offset: addr as u64,
@@ -553,12 +559,13 @@ impl Compiler {
                     target_sym: None,
                 };
                 if is_thread_local {
-                    self.tls_data[var_offset as usize..var_offset as usize + 8]
-                        .copy_from_slice(&bytes);
-                    self.note_tls_init(var_offset, 8);
+                    self.tls_data[var_offset as usize..var_offset as usize + pw]
+                        .copy_from_slice(&bytes[..pw]);
+                    self.note_tls_init(var_offset, pw);
                     self.tls_data_relocs.push(reloc);
                 } else {
-                    self.data[var_offset as usize..var_offset as usize + 8].copy_from_slice(&bytes);
+                    self.data[var_offset as usize..var_offset as usize + pw]
+                        .copy_from_slice(&bytes[..pw]);
                     self.note_init_reloc(var_offset as usize);
                     self.data_relocs.push(reloc);
                 }
@@ -716,28 +723,30 @@ impl Compiler {
         // offset is the symbol's own address: a const-expr addend is not
         // scaled by the pointee size here, so it stays rejected rather than
         // stored at a wrong offset.
+        let pw = self.target.ptr_width_bytes();
         if let ConstVal::Addr(a) = cv
             && let Some(sym_idx) = a.root.sym()
             && a.value == self.symbols[sym_idx].val
             && !var_is_float
-            && self.size_of_type(var_ty) == 8
+            && self.size_of_type(var_ty) >= pw
         {
             if matches!(a.root, super::const_expr::ConstRoot::Code(_)) {
                 self.symbols[sym_idx].binding.was_referenced = true;
                 let ent_pc = self.symbols[sym_idx].val;
                 let bytes = (ent_pc as u64).to_le_bytes();
                 if is_thread_local {
-                    self.tls_data[var_offset as usize..var_offset as usize + 8]
-                        .copy_from_slice(&bytes);
-                    self.note_tls_init(var_offset, 8);
+                    self.tls_data[var_offset as usize..var_offset as usize + pw]
+                        .copy_from_slice(&bytes[..pw]);
+                    self.note_tls_init(var_offset, pw);
                 } else {
-                    self.data[var_offset as usize..var_offset as usize + 8].copy_from_slice(&bytes);
+                    self.data[var_offset as usize..var_offset as usize + pw]
+                        .copy_from_slice(&bytes[..pw]);
                     self.note_init_reloc(var_offset as usize);
                 }
                 self.push_code_reloc(is_thread_local, var_offset as u64, sym_idx, ent_pc);
             } else {
                 if is_thread_local {
-                    self.note_tls_init(var_offset, 8);
+                    self.note_tls_init(var_offset, pw);
                 }
                 self.emit_addr_reloc(var_offset, sym_idx, a.value, is_thread_local)?;
             }

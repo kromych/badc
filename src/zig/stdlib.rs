@@ -17,15 +17,19 @@ pub fn builtin_source(opts: &super::CompileOptions) -> String {
         Target::MacOSAarch64 => "macos",
         Target::LinuxX64 | Target::LinuxAarch64 => "linux",
         Target::WindowsX64 | Target::WindowsAarch64 => "windows",
+        Target::Wasm32 => "freestanding",
+        Target::Wasm32Wasi => "wasi",
     };
     let arch_tag = match target {
         Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => "aarch64",
         Target::LinuxX64 | Target::WindowsX64 => "x86_64",
+        Target::Wasm32 | Target::Wasm32Wasi => "wasm32",
     };
     let abi_tag = match target {
-        Target::MacOSAarch64 => "none",
+        Target::MacOSAarch64 | Target::Wasm32 => "none",
         Target::LinuxX64 | Target::LinuxAarch64 => "gnu",
         Target::WindowsX64 | Target::WindowsAarch64 => "msvc",
+        Target::Wasm32Wasi => "musl",
     };
     let mode_name = mode.as_enum_name();
     let words = super::cpu::bundled_cpu_words(target, &opts.cpu);
@@ -204,6 +208,8 @@ pub fn upstream_builtin_source(opts: &super::CompileOptions) -> String {
         Target::LinuxAarch64 => ("aarch64", "linux", "gnu", "elf"),
         Target::WindowsX64 => ("x86_64", "windows", "msvc", "coff"),
         Target::WindowsAarch64 => ("aarch64", "windows", "msvc", "coff"),
+        Target::Wasm32 => ("wasm32", "freestanding", "none", "wasm"),
+        Target::Wasm32Wasi => ("wasm32", "wasi", "musl", "wasm"),
     };
     let mode_name = opts.build_mode.as_enum_name();
     let cpu_decl = super::cpu::upstream_cpu_decl(arch, &opts.cpu);

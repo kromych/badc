@@ -137,6 +137,7 @@ impl Unit {
         match self.target {
             Target::LinuxX64 | Target::WindowsX64 => Fp::X87,
             Target::LinuxAarch64 => Fp::Quad,
+            _ if self.target.is_wasm() => Fp::Quad,
             _ => Fp::Double,
         }
     }
@@ -147,7 +148,7 @@ impl Unit {
 
     /// Aro's `isPICdefault`: Darwin and Windows on 64-bit targets.
     fn pic(&self) -> bool {
-        !self.ilp32 && !matches!(self.target, Target::LinuxX64 | Target::LinuxAarch64)
+        !self.ilp32 && (self.target.is_windows() || self.target == Target::MacOSAarch64)
     }
 
     fn spell(&self, t: CInt) -> &'static str {
@@ -318,13 +319,16 @@ impl Unit {
                      #define __ENVIRONMENT_OS_VERSION_MIN_REQUIRED__ {version}"
                 );
             }
+            // Aro predefines no macro of WASI or of a Wasm architecture.
+            Target::Wasm32 | Target::Wasm32Wasi => {}
         }
         if matches!(self.target, Target::LinuxX64 | Target::LinuxAarch64) {
             define_std(w, "unix");
         }
-        match self.target.is_aarch64() {
-            true => self.aarch64_defines(w),
-            false => self.x86_defines(w, define_std),
+        if self.target.is_aarch64() {
+            self.aarch64_defines(w);
+        } else if self.target.is_x86_64() {
+            self.x86_defines(w, define_std);
         }
         if self.lp64() {
             define(w, "_LP64");
@@ -1139,7 +1143,7 @@ pub fn command_line_defines(
                 ("_WIN32_WINNT", "0x0a00"),
                 ("__CRT__NO_INLINE", "1"),
             ]),
-            Target::MacOSAarch64 => {}
+            _ => {}
         }
     }
     out

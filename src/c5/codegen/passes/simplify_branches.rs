@@ -37,6 +37,7 @@ use alloc::vec::Vec;
 /// there for the inliner's later argument substitution, and the others
 /// are `-O` capabilities.
 struct Opts<'a> {
+    target: crate::c5::codegen::Target,
     const_data: Option<&'a super::const_global_fold::ConstData<'a>>,
     addr_facts: Option<&'a super::constfold::AddrFacts>,
     resolve_constant_p: bool,
@@ -57,6 +58,7 @@ struct Opts<'a> {
 }
 
 const CLEANUP: Opts<'static> = Opts {
+    target: crate::c5::codegen::Target::LinuxX64,
     const_data: None,
     addr_facts: None,
     resolve_constant_p: false,
@@ -111,6 +113,7 @@ pub(crate) fn run_with_const_data_on(
 ) {
     let cd = super::const_global_fold::ConstData::build(program);
     let facts = super::constfold::addr_facts(program);
+    let target = program.target;
     crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         if !pick(func) {
             return;
@@ -121,6 +124,7 @@ pub(crate) fn run_with_const_data_on(
         run_one(
             func,
             &Opts {
+                target,
                 const_data: Some(&cd),
                 addr_facts: Some(&facts),
                 resolve_constant_p,
@@ -251,7 +255,7 @@ fn run_one(func: &mut FunctionSsa, opts: &Opts<'_>) {
             // function re-enters the loop to fold what it exposed.
             if !resolved {
                 resolved = true;
-                if super::constfold::resolve_constant_p(func) {
+                if super::constfold::resolve_constant_p(func, opts.target) {
                     bound = func.blocks.len() + func.insts.len() + 1;
                     continue;
                 }

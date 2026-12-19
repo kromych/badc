@@ -263,17 +263,66 @@ pub(crate) fn arg_align(align: u32, member_align: u32, abi: Abi) -> u32 {
 /// the return-value rules (indirect via hidden pointer) over the
 /// argument rules (by-reference / by-stack).
 pub(crate) fn classify_aggregate(desc: &AggDesc, abi: Abi, is_return: bool) -> AggClass {
-    if abi.arch == Arch::X86_64 {
-        if abi.position_indexed_args {
-            classify_win64(desc.size, is_return)
-        } else {
-            classify_sysv(desc, is_return)
+    match abi.arch {
+        Arch::X86_64 => {
+            if abi.position_indexed_args {
+                classify_win64(desc.size, is_return)
+            } else {
+                classify_sysv(desc, is_return)
+            }
         }
-    } else {
-        // AAPCS64: Linux / macOS aarch64 and Windows aarch64, which
-        // follows AAPCS64 aggregate rules.
-        classify_aapcs64(desc, is_return)
+        Arch::Aarch64 => {
+            // AAPCS64: Linux / macOS aarch64 and Windows aarch64, which
+            // follows AAPCS64 aggregate rules.
+            classify_aapcs64(desc, is_return)
+        }
+        Arch::Wasm32 => classify_wasm32(desc, is_return),
     }
+}
+
+/// WebAssembly Tool Conventions Basic C ABI: empty aggregates take no values;
+/// a single-leaf scalar or 16-byte vector unboxes to one value; 16-byte
+/// `i128`/`fp128` splits into two 64-bit integer params and returns indirectly;
+/// every other aggregate passes by pointer in linear memory or returns via a
+/// hidden `sret` pointer.
+fn classify_wasm32(desc: &AggDesc, is_return: bool) -> AggClass {
+    let indirect = if is_return {
+        AggClass::ReturnIndirect
+    } else {
+        AggClass::ByRef
+    };
+    if desc.size == 0 {
+        return AggClass::Regs(alloc::vec::Vec::new());
+    }
+    if desc.vector && desc.size == 16 {
+        return AggClass::Regs(alloc::vec![RegClass::Vector]);
+    }
+    if let [f] = desc.fields.as_slice()
+        && f.offset == 0
+        && f.size == desc.size
+    {
+        return match f.kind {
+            ScalarKind::F128 => {
+                if is_return {
+                    AggClass::ReturnIndirect
+                } else {
+                    AggClass::Regs(alloc::vec![RegClass::Integer, RegClass::Integer])
+                }
+            }
+            ScalarKind::Int if f.size == 16 => {
+                if is_return {
+                    AggClass::ReturnIndirect
+                } else {
+                    AggClass::Regs(alloc::vec![RegClass::Integer, RegClass::Integer])
+                }
+            }
+            ScalarKind::Int if f.size <= 8 => AggClass::Regs(alloc::vec![RegClass::Integer]),
+            ScalarKind::F32 | ScalarKind::F64 => AggClass::Regs(alloc::vec![RegClass::Sse]),
+            ScalarKind::Vector if f.size == 16 => AggClass::Regs(alloc::vec![RegClass::Vector]),
+            _ => indirect,
+        };
+    }
+    indirect
 }
 
 /// Win64 (x64): an aggregate whose size is exactly 1, 2, 4, or 8
@@ -493,7 +542,7 @@ pub(crate) fn register_parts(
     }
     let (size, fields) = (desc.size, &desc.fields);
     let layout: alloc::vec::Vec<(u32, u32, RegClass)> = match desc.homogeneous {
-        Some(hfa) if abi.arch != Arch::X86_64 => hfa
+        Some(hfa) if abi.arch == Arch::Aarch64 => hfa
             .members()
             .into_iter()
             .map(|(off, msize)| (off, msize, hfa.reg_class()))

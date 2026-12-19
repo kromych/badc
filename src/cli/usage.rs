@@ -95,9 +95,10 @@ Output mode -- pick at most one (defaults to a native binary):
                            and the environment alone.
   --emit-runtime-sets <dir>
                            Compile the runtime and the on-demand C library
-                           for every target, at -O0 with debug information
-                           and at -O, under <dir>/<source fingerprint>,
-                           then exit. A link takes them from the directory
+                           for every native target, at -O0 with debug
+                           information and at -O, under
+                           <dir>/<source fingerprint>, then exit. A link
+                           takes them from the directory
                            $BADC_RUNTIME_SETS_DIR names, writing a missing
                            one there, instead of compiling those sources,
                            unless $BADC_RUNTIME_SOURCE is set. A release

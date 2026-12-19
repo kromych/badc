@@ -55,6 +55,12 @@ pub(crate) enum Attr {
     Availability,
     /// clang's `unavailable`, with an optional message: a use is an error.
     Unavailable,
+    /// WebAssembly `import_module("m")`: an undefined function's import module.
+    ImportModule,
+    /// WebAssembly `import_name("f")`: an undefined function's import field.
+    ImportName,
+    /// WebAssembly `export_name("name")`: a function's export name.
+    ExportName,
     /// Parsed with its operands and without effect on the code badc emits.
     Accepted,
 }
@@ -118,6 +124,9 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("nonnull", Nonnull, Gnu),
     ("returns_nonnull", ReturnsNonnull, Gnu),
     ("address_space", AddressSpace, Gnu),
+    ("import_module", ImportModule, Gnu),
+    ("import_name", ImportName, Gnu),
+    ("export_name", ExportName, Gnu),
     ("warn_unused_result", Accepted, Gnu),
     ("alloc_size", Accepted, Gnu),
     ("alloc_align", Accepted, Gnu),

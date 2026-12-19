@@ -103,6 +103,8 @@ pub(crate) struct ConstData<'a> {
     /// The unit lets a `strlen` call fold; `-fno-builtin` folds only the
     /// builtin spelling's.
     strlen_folds: bool,
+    /// Pointer byte width of the target unit (`4` on wasm32, `8` elsewhere).
+    ptr_width: i64,
     data: &'a [u8],
 }
 
@@ -226,6 +228,7 @@ impl<'a> ConstData<'a> {
             relocs,
             strlen,
             strlen_folds: program.strlen_folds,
+            ptr_width: program.target.ptr_width_bytes() as i64,
             data: &program.data,
         }
     }
@@ -252,7 +255,9 @@ impl<'a> ConstData<'a> {
             },
             None => return None,
         };
-        let i = self.relocs.partition_point(|&(r, _)| r + 8 <= off);
+        let i = self
+            .relocs
+            .partition_point(|&(r, _)| r + self.ptr_width <= off);
         (self.relocs.get(i))
             .is_none_or(|&(r, _)| r > off + len)
             .then_some(len)
@@ -279,11 +284,13 @@ impl<'a> ConstData<'a> {
         if self.interval_end(off).is_none_or(|hi| off + width > hi) {
             return None;
         }
-        // A relocation patches 8 bytes at its offset with a link-time
+        // A relocation patches `ptr_width` bytes at its offset with a link-time
         // address; a partial read of one has no value here.
-        let i = self.relocs.partition_point(|&(r, _)| r + 8 <= off);
+        let i = self
+            .relocs
+            .partition_point(|&(r, _)| r + self.ptr_width <= off);
         if let Some(&(r, addr)) = self.relocs.get(i).filter(|&&(r, _)| r < off + width) {
-            return (r == off && width == 8)
+            return (r == off && width == self.ptr_width)
                 .then_some(addr)
                 .flatten()
                 .map(ConstValue::Addr);
@@ -710,6 +717,12 @@ pub(crate) fn fold_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
         let Some(value) = cd.read(off, width) else {
             continue;
         };
+        if matches!(value, ConstValue::Addr(_))
+            && kind != LoadKind::I64
+            && !(cd.ptr_width == 4 && kind == LoadKind::U32)
+        {
+            continue;
+        }
         let f = Folded::of(value, kind);
         if let Folded::Imm(k) = f {
             folded.insert(i, Some(k));
@@ -1224,6 +1237,11 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program) {
         return;
     }
 
+    let ptr_load = if program.target.ptr_width_bytes() == 4 {
+        LoadKind::U32
+    } else {
+        LoadKind::I64
+    };
     for f in funcs.iter_mut() {
         let ext = extern_imm_data(f);
         // A value's id is its instruction index, so `insts[id]` is the
@@ -1241,10 +1259,10 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program) {
                 Some(Inst::Load {
                     addr,
                     disp,
-                    kind: LoadKind::I64,
+                    kind,
                     volatile: false,
                     ..
-                }) => (*addr, *disp),
+                }) if *kind == ptr_load => (*addr, *disp),
                 _ => continue,
             };
             // The member address is an `ImmData(base)` plus the constant
@@ -1287,6 +1305,7 @@ mod tests {
             relocs: Vec::new(),
             strlen: (None, None),
             strlen_folds: true,
+            ptr_width: 8,
             data: &data,
         };
         assert_eq!(cd.intervals, [(0, 24), (40, 48), (48, 56), (60, 100)]);
@@ -1310,6 +1329,7 @@ mod tests {
             relocs: Vec::new(),
             strlen: (None, None),
             strlen_folds: true,
+            ptr_width: 8,
             data: &data,
         };
         let query = |extern_ref: bool| {

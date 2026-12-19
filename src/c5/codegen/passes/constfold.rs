@@ -1338,7 +1338,10 @@ pub(crate) fn has_deferred_queries(func: &FunctionSsa) -> bool {
 /// `__builtin_object_size` to its type's fallback. Called once the
 /// branch-fold fixed point stalls: no later pass discovers new constants or
 /// objects, so an operand not resolved by now never is.
-pub(crate) fn resolve_constant_p(func: &mut FunctionSsa) -> bool {
+pub(crate) fn resolve_constant_p(
+    func: &mut FunctionSsa,
+    target: crate::c5::codegen::Target,
+) -> bool {
     use crate::c5::op::Intrinsic;
     let n = func.insts.len();
     let mut redirect = alloc::vec![None; n];
@@ -1348,7 +1351,7 @@ pub(crate) fn resolve_constant_p(func: &mut FunctionSsa) -> bool {
             Inst::Intrinsic { kind, .. } if *kind == Intrinsic::ConstantP as i64 => Inst::Imm(0),
             Inst::Intrinsic { kind, args } if *kind == Intrinsic::ObjectSize as i64 => {
                 let ty = args.get(1).and_then(|&t| imm_of(func, t)).unwrap_or(0);
-                Inst::Imm(crate::c5::compiler::object_size_fallback(ty))
+                Inst::Imm(crate::c5::compiler::object_size_fallback(ty, target))
             }
             // A subobject bound no query is left to read is its pointer, and
             // a builtin's argument no fold took is the argument itself;
@@ -1989,6 +1992,7 @@ mod tests {
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
             extern_tls_refs: Vec::new(),
+            extra_param_widths: alloc::vec::Vec::new(),
         }
     }
 

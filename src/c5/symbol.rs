@@ -158,6 +158,12 @@ pub(crate) struct Symbol {
     /// symbol's bytes go to instead of the default `.text` / `.data` /
     /// `.bss` placement.
     pub section_name: Option<String>,
+    /// WebAssembly `__attribute__((import_module("...")))`.
+    pub wasm_import_module: Option<String>,
+    /// WebAssembly `__attribute__((import_name("...")))`.
+    pub wasm_import_name: Option<String>,
+    /// WebAssembly `__attribute__((export_name("...")))`.
+    pub wasm_export_name: Option<String>,
 
     /// One bit per parameter whose subobject the body's `__builtin_object_size`
     /// measures; a caller's argument to it carries the subobject's bound.
@@ -1078,6 +1084,9 @@ impl crate::c5::layout::DataOffsets for Symbol {
             visibility: _,
             visibility_stated: _,
             section_name,
+            wasm_import_module: _,
+            wasm_import_name: _,
+            wasm_export_name: _,
             object_size_params: _,
             call_diagnostic: _,
             patchable_function_entry: _,

@@ -438,10 +438,7 @@ fn run(name: &str, args: &[i64], mem: &mut Memory) -> Result<i64, C5Error> {
                 None
             };
             let start = match (s, save) {
-                (0, Some(slot)) => {
-                    mem.check_data_access(slot, 8, AccessKind::Read)?;
-                    super::host_index(super::load_from_memory(mem, slot, super::LoadKind::I64)?)
-                }
+                (0, Some(slot)) => super::host_index(mem.read_ptr(slot)?),
                 (0, None) => mem.strtok_next,
                 (s, _) => super::host_index(s),
             };
@@ -450,16 +447,14 @@ fn run(name: &str, args: &[i64], mem: &mut Memory) -> Result<i64, C5Error> {
             }
             let (tok, next) = token(mem, start, &delim)?;
             match save {
-                Some(slot) => mem.write_checked(slot, &(next as u64).to_le_bytes())?,
+                Some(slot) => mem.write_ptr(slot, next as i64)?,
                 None => mem.strtok_next = next,
             }
             tok
         }
         "strsep" => {
             let slot = p(0)?;
-            mem.check_data_access(slot, 8, AccessKind::Read)?;
-            let start =
-                super::host_index(super::load_from_memory(mem, slot, super::LoadKind::I64)?);
+            let start = super::host_index(mem.read_ptr(slot)?);
             if start == 0 {
                 return Ok(0);
             }
@@ -471,7 +466,7 @@ fn run(name: &str, args: &[i64], mem: &mut Memory) -> Result<i64, C5Error> {
                 }
                 None => 0,
             };
-            mem.write_checked(slot, &(next as u64).to_le_bytes())?;
+            mem.write_ptr(slot, next as i64)?;
             start as i64
         }
         "strlcpy" | "strlcat" => {

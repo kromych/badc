@@ -1511,7 +1511,7 @@ pub(crate) fn fp_callee_saved(target: Target, r: u8) -> bool {
             (8..=15).contains(&r)
         }
         Target::WindowsX64 => (6..=15).contains(&r),
-        Target::LinuxX64 => false,
+        Target::LinuxX64 | Target::Wasm32 | Target::Wasm32Wasi => false,
     }
 }
 
@@ -1993,6 +1993,13 @@ impl Rows {
                 fp_scratch: &[
                     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
                 ],
+            },
+            Target::Wasm32 | Target::Wasm32Wasi => Self {
+                callee_gprs: &[],
+                caller_gprs: &[],
+                callee_fprs: &[],
+                caller_fprs: &[],
+                fp_scratch: &[],
             },
             Target::LinuxX64 => Self {
                 // System V x86_64. Callee-saved: rbx, r12, r13, r14,
@@ -6507,6 +6514,7 @@ fn populate_call_result_hints(
         | Target::WindowsAarch64
         | Target::LinuxX64
         | Target::WindowsX64 => (0u8, 0u8),
+        Target::Wasm32 | Target::Wasm32Wasi => return,
     };
     for (idx, inst) in func.insts.iter().enumerate() {
         if !matches!(
@@ -6559,6 +6567,7 @@ fn populate_return_hints(
         | Target::WindowsAarch64
         | Target::LinuxX64
         | Target::WindowsX64 => (0u8, 0u8),
+        Target::Wasm32 | Target::Wasm32Wasi => return,
     };
 
     fn try_set(hints: &mut [Option<u8>], id: ValueId, reg: u8) {
@@ -9758,6 +9767,7 @@ long f(long a, long b, long c, long d, int n) {
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
             extern_tls_refs: Vec::new(),
+            extra_param_widths: alloc::vec::Vec::new(),
         };
         for target in [
             Target::MacOSAarch64,
@@ -10020,6 +10030,7 @@ long f(long a, long b, long c, long d, int n) {
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
             extern_tls_refs: Vec::new(),
+            extra_param_widths: alloc::vec::Vec::new(),
         }
     }
 
@@ -10087,6 +10098,8 @@ long f(long a, long b, long c, long d, int n) {
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
+                extra_arg_widths: alloc::vec::Vec::new(),
+                ret_type_tag: None,
             }
             .into(),
         };
@@ -10627,6 +10640,8 @@ long f(long a, long b, long c, long d, int n) {
                         ret_slot_local: 0,
                         parts: Vec::new(),
                         pack: false,
+                        extra_arg_widths: alloc::vec::Vec::new(),
+                        ret_type_tag: None,
                     }
                     .into(),
                 },
@@ -10842,6 +10857,8 @@ long f(long a, long b, long c, long d, int n) {
                     ret_slot_local: 0,
                     parts: Vec::new(),
                     pack: false,
+                    extra_arg_widths: alloc::vec::Vec::new(),
+                    ret_type_tag: None,
                 }
                 .into(),
             };
@@ -10919,6 +10936,8 @@ long f(long a, long b, long c, long d, int n) {
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
+                extra_arg_widths: alloc::vec::Vec::new(),
+                ret_type_tag: None,
             }
             .into(),
         };

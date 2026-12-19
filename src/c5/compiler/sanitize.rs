@@ -1061,25 +1061,29 @@ impl Compiler {
     /// [`Self::ubsan_site`] at line and column `(line, column)`.
     fn ubsan_site_at(&mut self, (line, column): (u32, u32), types: &[i64]) -> i64 {
         let file = self.ubsan_file();
-        self.align_data_to(8);
+        let pw = self.target.ptr_width_bytes();
+        let loc_size = pw + 8;
+        self.align_data_to(pw);
         let site = self.data.len() as i64;
-        self.data.resize(self.data.len() + 16 + 8 * types.len(), 0);
+        self.data
+            .resize(self.data.len() + loc_size + pw * types.len(), 0);
         self.data_object_starts.push(site);
         self.data_pointer(site, file);
-        let at = site as usize + 8;
+        let at = site as usize + pw;
         self.data[at..at + 4].copy_from_slice(&line.to_le_bytes());
         self.data[at + 4..at + 8].copy_from_slice(&column.to_le_bytes());
         for (k, &descriptor) in types.iter().enumerate() {
-            self.data_pointer(site + 16 + 8 * k as i64, descriptor);
+            self.data_pointer(site + (loc_size + pw * k) as i64, descriptor);
         }
         site
     }
 
-    /// Record the address of the data object at `target` in the 8-byte
+    /// Record the address of the data object at `target` in the pointer-width
     /// slot at `slot`.
     fn data_pointer(&mut self, slot: i64, target: i64) {
         let at = slot as usize;
-        self.data[at..at + 8].copy_from_slice(&(target as u64).to_le_bytes());
+        let pw = self.target.ptr_width_bytes();
+        self.data[at..at + pw].copy_from_slice(&(target as u64).to_le_bytes()[..pw]);
         self.note_init_reloc(at);
         self.data_relocs.push(DataReloc {
             data_offset: slot as u64,
@@ -1090,12 +1094,13 @@ impl Compiler {
     }
 
     /// Write the `SourceLocation` of `(file, line, column)`, a file of
-    /// `source_files`, into the 16 bytes at `slot`.
+    /// `source_files`, at `slot`.
     fn ubsan_location(&mut self, slot: i64, (file, line, column): (u32, u32, u32)) {
         let name = self.source_files[file as usize].clone();
         let name = self.ubsan_file_named(name);
+        let pw = self.target.ptr_width_bytes();
         self.data_pointer(slot, name);
-        let at = slot as usize + 8;
+        let at = slot as usize + pw;
         self.data[at..at + 4].copy_from_slice(&line.to_le_bytes());
         self.data[at + 4..at + 8].copy_from_slice(&column.to_le_bytes());
     }

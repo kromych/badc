@@ -456,12 +456,12 @@ const DECLARATIONS: &[&str] = &[
 ];
 
 /// The index of a source lists the external names its object defines, under
-/// the C17 6.7.4p7 and the GNU89 inline rules, on every target.
+/// the C17 6.7.4p7 and the GNU89 inline rules, on every native target.
 #[test]
 fn a_sources_index_lists_the_names_it_defines() {
     let options = CompileOptions::default().with_no_entry_point(true);
     for options in [options.clone(), options.with_gnu89_inline(true)] {
-        for target in Target::ALL {
+        for target in Target::NATIVE {
             for src in DECLARATIONS {
                 let [indexed, _, in_object] = definitions(src, target, &options).expect("compile");
                 assert_eq!(indexed, in_object, "{target:?}: {src}");
@@ -471,7 +471,8 @@ fn a_sources_index_lists_the_names_it_defines() {
 }
 
 /// Each on-demand source's index lists the names its program and its object
-/// define on every target, under each setting the pool compiles it with.
+/// define on every native target, under each setting the pool compiles it
+/// with.
 /// Release-only: it compiles every source 30 times.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release builds run it")]
@@ -493,7 +494,7 @@ fn each_on_demand_sources_index_lists_the_names_it_defines() {
     let sources = crate::c5::runtime::embedded_compiler_rt().iter();
     let sources: alloc::vec::Vec<_> = sources.chain(crate::c5::runtime::embedded_libc()).collect();
     let mut wrong = alloc::vec::Vec::new();
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         for (i, options) in settings.iter().enumerate() {
             for (name, body) in &sources {
                 let Some([indexed, in_program, in_object]) = definitions(body, target, options)
@@ -533,11 +534,11 @@ const UNIT_DEFINITIONS: &[&str] = &[
 ];
 
 /// `Program::external_definitions` lists exactly the global and the weak
-/// definitions of the unit's object, on every target.
+/// definitions of the unit's object, on every native target.
 #[test]
 fn a_programs_external_definitions_are_its_objects() {
     let mut wrong = alloc::vec::Vec::new();
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         for src in UNIT_DEFINITIONS {
             let options = CompileOptions::default().with_no_entry_point(true);
             let program = Compiler::with_options(src.to_string(), target, options).compile();
@@ -579,7 +580,7 @@ fn no_c_library_binding_names_what_a_libc_member_defines() {
     let sources = crate::c5::runtime::embedded_compiler_rt().iter();
     let sources: alloc::vec::Vec<_> = sources.chain(crate::c5::runtime::embedded_libc()).collect();
     let mut wrong = alloc::vec::Vec::new();
-    for target in Target::ALL {
+    for target in Target::NATIVE {
         let mut defined = alloc::collections::BTreeMap::new();
         let mut bound = alloc::vec::Vec::new();
         for (member, body) in &sources {

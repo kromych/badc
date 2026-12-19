@@ -706,7 +706,7 @@ impl Cli {
                 self.mode == Mode::SharedLibrary && self.link.z.defs() != Some(true)
             }
             badc::BinaryFormat::MachO => self.link.undefined.is_some_and(Undefined::looks_up),
-            badc::BinaryFormat::Pe => false,
+            badc::BinaryFormat::Pe | badc::BinaryFormat::Wasm => false,
         }
     }
 
@@ -6852,7 +6852,7 @@ mod tests {
             (
                 "badc: error: unknown target `linux-x86` (--target=); badc targets \
                  `macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64`, \
-                 `windows-arm64`"
+                 `windows-arm64`, `wasm32`, `wasm32-wasi`"
                     .to_string(),
                 1
             )

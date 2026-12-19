@@ -3679,6 +3679,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         low_word_tests: Vec::new(),
         param_fp_mask: original.param_fp_mask,
         param_widths: original.param_widths,
+        extra_param_widths: original.extra_param_widths,
         // The caller's own layouts, plus the callees' (merged above so a
         // spliced call's `arg_aggs` can name them).
         agg_descs: original.agg_descs,
@@ -5300,6 +5301,8 @@ mod tests {
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
+                extra_arg_widths: alloc::vec::Vec::new(),
+                ret_type_tag: None,
             }
             .into(),
         }
@@ -5631,6 +5634,8 @@ mod tests {
                     ret_slot_local: 0,
                     parts: Vec::new(),
                     pack: false,
+                    extra_arg_widths: alloc::vec::Vec::new(),
+                    ret_type_tag: None,
                 }
                 .into()
             },
@@ -6204,6 +6209,8 @@ mod tests {
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
+                extra_arg_widths: alloc::vec::Vec::new(),
+                ret_type_tag: None,
             }
             .into(),
         };
@@ -7261,6 +7268,8 @@ mod tests {
                     ret_slot_local: 0,
                     parts: Vec::new(),
                     pack: false,
+                    extra_arg_widths: alloc::vec::Vec::new(),
+                    ret_type_tag: None,
                 }
                 .into(),
             }]
@@ -7358,6 +7367,8 @@ mod tests {
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
+                extra_arg_widths: alloc::vec::Vec::new(),
+                ret_type_tag: None,
             }
             .into(),
         };
@@ -7657,6 +7668,8 @@ mod tests {
                 ret_slot_local: 0,
                 parts: Vec::new(),
                 pack: false,
+                extra_arg_widths: alloc::vec::Vec::new(),
+                ret_type_tag: None,
             }
             .into(),
         };
@@ -7898,6 +7911,8 @@ mod tests {
                     ret_slot_local: 0,
                     parts: Vec::new(),
                     pack: false,
+                    extra_arg_widths: alloc::vec::Vec::new(),
+                    ret_type_tag: None,
                 }
                 .into()
             },

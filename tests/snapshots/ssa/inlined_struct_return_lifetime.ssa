@@ -14,7 +14,7 @@ fn ent_pc=0 n_params=1 variadic=false locals=1
     v8   Store { addr=v6, disp=0, value=v7, kind=I16 pc_rel } -> -
     v9   ImmData(16)                                      -> -
     v10  Load { addr=v6, disp=0, kind=I16 pc_rel }        -> -
-    v11  Imm(0)                                           -> - [cmp32]
+    v11  Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
     v17  ImmData(18)                                      -> -
@@ -65,7 +65,7 @@ fn ent_pc=1 n_params=2 variadic=false locals=1
     v21  Store { addr=v19, disp=0, value=v20, kind=I16 pc_rel } -> -
     v22  ImmData(16)                                      -> -
     v23  Load { addr=v19, disp=0, kind=I16 pc_rel }       -> -
-    v24  Imm(0)                                           -> - [cmp32]
+    v24  Imm(0)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
     v36  ImmData(18)                                      -> -

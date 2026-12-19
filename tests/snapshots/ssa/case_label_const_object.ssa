@@ -101,13 +101,13 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
   block 1  start_pc=0
     v206 ImmData(16)                                      -> -
     v207 Load { addr=v66, disp=0, kind=I32 pc_rel }       -> -
-    v208 Imm(1)                                           -> - [cmp32]
+    v208 Imm(1)                                           -> -
     v209 Imm(0)                                           -> -
     v210 Imm(1)                                           -> -
     v211 LifetimeEnd(0)                                   -> -
     v212 LifetimeEnd(0)                                   -> -
     v213 Imm(1)                                           -> -
-    v214 Imm(0)                                           -> - [cmp32]
+    v214 Imm(0)                                           -> -
     terminator Jmp(b2)
   block 2  start_pc=0
     v104 Imm(1)                                           -> -

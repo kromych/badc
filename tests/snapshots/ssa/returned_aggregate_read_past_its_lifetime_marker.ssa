@@ -149,7 +149,7 @@ fn ent_pc=0 n_params=5 variadic=false locals=1
     v143 Load { addr=v137, disp=0, kind=U8 pc_rel }       -> -
     v144 Imm(7)                                           -> -
     v145 Imm(7)                                           -> -
-    v146 Imm(1)                                           -> - [cmp32]
+    v146 Imm(1)                                           -> -
     terminator Jmp(b1)
   block 1  start_pc=0
     v147 Imm(5)                                           -> -

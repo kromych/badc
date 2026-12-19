@@ -10,7 +10,8 @@
 //! is of a value defined earlier in the block or in a dominating block.
 //! That rule also keeps the instructions of an emptied block, which the
 //! passes leave in the tape, unread. An SVE value is read only by a reader
-//! of its register file.
+//! of its register file, and the 32-bit marks stand only on the forms that
+//! read them (`narrow::check_marks`).
 
 use crate::c5::ir::CallOperands;
 use alloc::format;
@@ -174,7 +175,8 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
             return Err(format!("block {b} ends reading {e}"));
         }
     }
-    sve_files(f)
+    sve_files(f)?;
+    crate::c5::codegen::passes::narrow::check_marks(f)
 }
 
 /// An SVE vector is read as the value an `SveStoreZ` stores, by a vector
@@ -286,7 +288,7 @@ fn sve_files(f: &FunctionSsa) -> Result<(), String> {
             return Err(format!("block {b} ends reading SVE value v{v}"));
         }
     }
-    crate::c5::codegen::passes::narrow::check_marks(f)
+    Ok(())
 }
 
 /// The SVE kind of each operand of SVE row `op`, by its shape.

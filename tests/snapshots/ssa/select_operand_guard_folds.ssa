@@ -99,7 +99,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v85  Imm(0)                                           -> -
     v86  Imm(0)                                           -> -
     v87  Imm(0)                                           -> -
-    v88  Imm(0)                                           -> - [cmp32]
+    v88  Imm(0)                                           -> -
     terminator Jmp(b6)
   block 6  start_pc=0
     v20  ImmData(48)                                      -> -
@@ -126,7 +126,7 @@ fn ent_pc=4 n_params=0 variadic=false locals=0
     v100 Imm(1)                                           -> -
     v101 Imm(1)                                           -> -
     v102 Imm(1)                                           -> -
-    v103 Imm(0)                                           -> - [cmp32]
+    v103 Imm(0)                                           -> -
     terminator Jmp(b9)
   block 9  start_pc=0
     v28  ImmData(16)                                      -> -

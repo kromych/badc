@@ -83,7 +83,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=6
   block 2  start_pc=0
     v38  ImmData(20)                                      -> -
     v39  Load { addr=v26, disp=0, kind=I32 pc_rel }       -> -
-    v40  Imm(0)                                           -> - [cmp32]
+    v40  Imm(0)                                           -> -
     terminator Jmp(b3)
   block 3  start_pc=0
     v135 Imm(0)                                           -> -
@@ -179,7 +179,7 @@ fn ent_pc=6 n_params=0 variadic=false locals=6
   block 6  start_pc=0
     v67  ImmData(20)                                      -> -
     v68  Load { addr=v57, disp=0, kind=I32 pc_rel }       -> -
-    v69  Imm(0)                                           -> - [cmp32]
+    v69  Imm(0)                                           -> -
     v70  Imm(0)                                           -> -
     v71  Imm(0)                                           -> -
     v72  Imm(0)                                           -> -

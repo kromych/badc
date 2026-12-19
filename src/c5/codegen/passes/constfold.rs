@@ -81,6 +81,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) {
     if !fenv {
         compared_truncations(func);
     }
+    super::narrow::drop_unread_marks(func);
 }
 
 /// `(float)(int)x` that only comparisons read is `trunc(x)`: the two are

@@ -9480,6 +9480,26 @@ pub fn main() u8 {
     );
 }
 
+/// The types of an enum literal, `null`, and `undefined` are named as Zig
+/// prints them: `@EnumLiteral()`, `@TypeOf(null)`, and `@TypeOf(undefined)`.
+#[test]
+fn builtin_types_take_the_names_zig_prints() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+pub fn main() u8 {
+    const eql = std.mem.eql;
+    if (!eql(u8, @typeName(@TypeOf(.a)), "@EnumLiteral()")) return 1;
+    if (!eql(u8, @typeName(@TypeOf(null)), "@TypeOf(null)")) return 2;
+    if (!eql(u8, @typeName(@TypeOf(undefined)), "@TypeOf(undefined)")) return 3;
+    if (!eql(u8, @typeName(?@TypeOf(.a)), "?@EnumLiteral()")) return 4;
+    return 0;
+}
+"#,
+        0,
+    );
+}
+
 #[test]
 fn containers_take_the_names_of_what_declares_them() {
     run_zig_both(

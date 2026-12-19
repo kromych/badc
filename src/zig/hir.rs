@@ -567,7 +567,7 @@ pub enum HirExprKind {
     /// A float of the expression's type, exactly.
     Float(F128),
     ErrorCode(u16),
-    /// An enum literal of type `@Type(.enum_literal)`, resolved by name when
+    /// An enum literal of type `@EnumLiteral()`, resolved by name when
     /// coerced to an enum, a union, or an optional or error union of one.
     EnumLiteral(String),
     /// Pointer to static constant bytes (with optional relocs).

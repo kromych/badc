@@ -788,6 +788,22 @@ pub mod iter {
         }
     }
 
+    impl<I: DoubleEndedIterator> DoubleEndedIterator for Peekable<I> {
+        fn next_back(&mut self) -> Option<I::Item> {
+            match self.peeked.as_mut() {
+                Option::Some(Option::None) => Option::None,
+                Option::Some(_) => match self.iter.next_back() {
+                    Option::Some(v) => Option::Some(v),
+                    Option::None => match self.peeked.take() {
+                        Option::Some(v) => v,
+                        Option::None => Option::None,
+                    },
+                },
+                Option::None => self.iter.next_back(),
+            }
+        }
+    }
+
     pub struct Intersperse<I: Iterator> {
         pub iter: Peekable<I>,
         pub separator: I::Item,
@@ -1821,6 +1837,7 @@ pub mod iter {
         }
     }
 
+    #[derive(crate::clone::Clone)]
     pub struct Rev<I> {
         pub iter: I,
     }
@@ -1932,6 +1949,7 @@ pub mod iter {
         }
     }
 
+    #[derive(crate::clone::Clone)]
     pub struct Once<T> {
         pub inner: Option<T>,
     }

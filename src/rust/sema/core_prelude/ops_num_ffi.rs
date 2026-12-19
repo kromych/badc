@@ -136,9 +136,29 @@ pub mod ops {
                 impl BitXor<$t> for $t { type Output = $t; #[inline] fn bitxor(self, rhs: $t) -> $t { self ^ rhs } }
                 impl BitXor<&$t> for $t { type Output = $t; #[inline] fn bitxor(self, rhs: &$t) -> $t { self ^ *rhs } }
                 impl BitXor<$t> for &$t { type Output = $t; #[inline] fn bitxor(self, rhs: $t) -> $t { *self ^ rhs } }
+                impl Shl<i8> for $t { type Output = $t; #[inline] fn shl(self, rhs: i8) -> $t { self << rhs } }
+                impl Shl<i16> for $t { type Output = $t; #[inline] fn shl(self, rhs: i16) -> $t { self << rhs } }
+                impl Shl<i32> for $t { type Output = $t; #[inline] fn shl(self, rhs: i32) -> $t { self << rhs } }
+                impl Shl<i64> for $t { type Output = $t; #[inline] fn shl(self, rhs: i64) -> $t { self << rhs } }
+                impl Shl<i128> for $t { type Output = $t; #[inline] fn shl(self, rhs: i128) -> $t { self << rhs } }
+                impl Shl<isize> for $t { type Output = $t; #[inline] fn shl(self, rhs: isize) -> $t { self << rhs } }
+                impl Shl<u8> for $t { type Output = $t; #[inline] fn shl(self, rhs: u8) -> $t { self << rhs } }
+                impl Shl<u16> for $t { type Output = $t; #[inline] fn shl(self, rhs: u16) -> $t { self << rhs } }
                 impl Shl<u32> for $t { type Output = $t; #[inline] fn shl(self, rhs: u32) -> $t { self << rhs } }
+                impl Shl<u64> for $t { type Output = $t; #[inline] fn shl(self, rhs: u64) -> $t { self << rhs } }
+                impl Shl<u128> for $t { type Output = $t; #[inline] fn shl(self, rhs: u128) -> $t { self << rhs } }
                 impl Shl<usize> for $t { type Output = $t; #[inline] fn shl(self, rhs: usize) -> $t { self << rhs } }
+                impl Shr<i8> for $t { type Output = $t; #[inline] fn shr(self, rhs: i8) -> $t { self >> rhs } }
+                impl Shr<i16> for $t { type Output = $t; #[inline] fn shr(self, rhs: i16) -> $t { self >> rhs } }
+                impl Shr<i32> for $t { type Output = $t; #[inline] fn shr(self, rhs: i32) -> $t { self >> rhs } }
+                impl Shr<i64> for $t { type Output = $t; #[inline] fn shr(self, rhs: i64) -> $t { self >> rhs } }
+                impl Shr<i128> for $t { type Output = $t; #[inline] fn shr(self, rhs: i128) -> $t { self >> rhs } }
+                impl Shr<isize> for $t { type Output = $t; #[inline] fn shr(self, rhs: isize) -> $t { self >> rhs } }
+                impl Shr<u8> for $t { type Output = $t; #[inline] fn shr(self, rhs: u8) -> $t { self >> rhs } }
+                impl Shr<u16> for $t { type Output = $t; #[inline] fn shr(self, rhs: u16) -> $t { self >> rhs } }
                 impl Shr<u32> for $t { type Output = $t; #[inline] fn shr(self, rhs: u32) -> $t { self >> rhs } }
+                impl Shr<u64> for $t { type Output = $t; #[inline] fn shr(self, rhs: u64) -> $t { self >> rhs } }
+                impl Shr<u128> for $t { type Output = $t; #[inline] fn shr(self, rhs: u128) -> $t { self >> rhs } }
                 impl Shr<usize> for $t { type Output = $t; #[inline] fn shr(self, rhs: usize) -> $t { self >> rhs } }
                 impl Not for $t { type Output = $t; #[inline] fn not(self) -> $t { !self } }
                 impl Not for &$t { type Output = $t; #[inline] fn not(self) -> $t { !*self } }
@@ -926,6 +946,26 @@ pub mod ops {
         fn start_bound(&self) -> Bound<&T> { self.0 }
         fn end_bound(&self) -> Bound<&T> { self.1 }
     }
+    impl<T> RangeBounds<T> for Range<&T> {
+        fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) }
+        fn end_bound(&self) -> Bound<&T> { Bound::Excluded(self.end) }
+    }
+    impl<T> RangeBounds<T> for RangeFrom<&T> {
+        fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) }
+        fn end_bound(&self) -> Bound<&T> { Bound::Unbounded }
+    }
+    impl<T> RangeBounds<T> for RangeTo<&T> {
+        fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
+        fn end_bound(&self) -> Bound<&T> { Bound::Excluded(self.end) }
+    }
+    impl<T> RangeBounds<T> for RangeInclusive<&T> {
+        fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) }
+        fn end_bound(&self) -> Bound<&T> { Bound::Included(self.end) }
+    }
+    impl<T> RangeBounds<T> for RangeToInclusive<&T> {
+        fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
+        fn end_bound(&self) -> Bound<&T> { Bound::Included(self.end) }
+    }
 }
 
 pub mod __fmath {
@@ -980,9 +1020,13 @@ pub mod __fmath {
         #[link_name = "log1pf"] fn c_log1pf(x: f32) -> f32;
         #[link_name = "fma"] fn c_fma(x: f64, y: f64, z: f64) -> f64;
         #[link_name = "fmaf"] fn c_fmaf(x: f32, y: f32, z: f32) -> f32;
+        #[link_name = "rint"] fn c_rint(x: f64) -> f64;
+        #[link_name = "rintf"] fn c_rintf(x: f32) -> f32;
     }
     #[inline] pub fn round(x: f64) -> f64 { unsafe { c_round(x) } }
     #[inline] pub fn roundf(x: f32) -> f32 { unsafe { c_roundf(x) } }
+    #[inline] pub fn rint(x: f64) -> f64 { unsafe { c_rint(x) } }
+    #[inline] pub fn rintf(x: f32) -> f32 { unsafe { c_rintf(x) } }
     #[inline] pub fn pow(x: f64, y: f64) -> f64 { unsafe { c_pow(x, y) } }
     #[inline] pub fn powf(x: f32, y: f32) -> f32 { unsafe { c_powf(x, y) } }
     #[inline] pub fn exp(x: f64) -> f64 { unsafe { c_exp(x) } }
@@ -2541,7 +2585,9 @@ pub mod ffi {
         }
         pub fn to_os_string(&self) -> OsString {
             OsString {
-                inner: crate::string::String::from(self.to_str().unwrap_or("")),
+                inner: unsafe {
+                    crate::string::String::from_utf8_unchecked(self.as_encoded_bytes().to_vec())
+                },
             }
         }
         pub fn len(&self) -> usize {
@@ -2707,20 +2753,29 @@ pub mod ffi {
         pub fn with_capacity(capacity: usize) -> OsString {
             OsString { inner: crate::string::String::with_capacity(capacity) }
         }
-        pub fn as_os_str(&self) -> &OsStr { OsStr::from_str(self.inner.as_str()) }
-        pub fn to_str(&self) -> crate::option::Option<&str> { crate::option::Option::Some(self.inner.as_str()) }
+        pub fn as_os_str(&self) -> &OsStr {
+            unsafe { OsStr::from_encoded_bytes_unchecked(self.inner.as_bytes()) }
+        }
+        pub fn to_str(&self) -> crate::option::Option<&str> {
+            crate::str::from_utf8(self.inner.as_bytes()).ok()
+        }
         pub fn to_string_lossy(&self) -> crate::borrow::Cow<str> {
-            crate::borrow::Cow::Borrowed(self.inner.as_str())
+            crate::string::String::from_utf8_lossy(self.inner.as_bytes())
         }
         pub fn into_string(self) -> crate::result::Result<crate::string::String, OsString> {
-            crate::result::Result::Ok(self.inner)
+            if crate::str::from_utf8(self.inner.as_bytes()).is_ok() {
+                crate::result::Result::Ok(self.inner)
+            } else {
+                crate::result::Result::Err(self)
+            }
         }
         pub fn into_boxed_os_str(self) -> crate::boxed::Box<OsStr> {
             <crate::boxed::Box<OsStr> as crate::convert::From<OsString>>::from(self)
         }
         pub fn push<P: crate::convert::AsRef<OsStr>>(&mut self, s: P) {
-            if let crate::option::Option::Some(st) = <P as crate::convert::AsRef<OsStr>>::as_ref(&s).to_str() {
-                self.inner.push_str(st);
+            let bytes = <P as crate::convert::AsRef<OsStr>>::as_ref(&s).as_encoded_bytes();
+            unsafe {
+                self.inner.as_mut_vec().extend_from_slice(bytes);
             }
         }
         pub fn len(&self) -> usize { self.inner.len() }
@@ -3326,6 +3381,12 @@ pub mod os {
                 fn gid(&self) -> u32;
                 fn rdev(&self) -> u64;
                 fn size(&self) -> u64;
+                fn atime(&self) -> i64;
+                fn atime_nsec(&self) -> i64;
+                fn mtime(&self) -> i64;
+                fn mtime_nsec(&self) -> i64;
+                fn ctime(&self) -> i64;
+                fn ctime_nsec(&self) -> i64;
                 fn blksize(&self) -> u64;
                 fn blocks(&self) -> u64;
             }
@@ -3338,6 +3399,12 @@ pub mod os {
                 fn gid(&self) -> u32 { 0 }
                 fn rdev(&self) -> u64 { 0 }
                 fn size(&self) -> u64 { self.len() }
+                fn atime(&self) -> i64 { self.__atime() }
+                fn atime_nsec(&self) -> i64 { self.__atime_nsec() }
+                fn mtime(&self) -> i64 { self.__mtime() }
+                fn mtime_nsec(&self) -> i64 { self.__mtime_nsec() }
+                fn ctime(&self) -> i64 { self.__ctime() }
+                fn ctime_nsec(&self) -> i64 { self.__ctime_nsec() }
                 fn blksize(&self) -> u64 { 4096 }
                 fn blocks(&self) -> u64 { (self.len() + 511) / 512 }
             }
@@ -3403,6 +3470,19 @@ pub mod os {
         }
 
         pub mod process {
+            pub fn parent_id() -> u32 {
+                #[cfg(not(windows))]
+                {
+                    extern "C" {
+                        fn getppid() -> i32;
+                    }
+                    unsafe { getppid() as u32 }
+                }
+                #[cfg(windows)]
+                {
+                    0
+                }
+            }
             pub trait CommandExt {
                 fn uid(&mut self, id: u32) -> &mut crate::process::Command;
                 fn gid(&mut self, id: u32) -> &mut crate::process::Command;
@@ -3481,11 +3561,9 @@ pub mod os {
             }
             impl OsStringExt for crate::ffi::OsString {
                 fn from_vec(vec: crate::vec::Vec<u8>) -> crate::ffi::OsString {
-                    let s = match crate::string::String::from_utf8(vec) {
-                        crate::result::Result::Ok(s) => s,
-                        crate::result::Result::Err(_) => crate::string::String::new(),
-                    };
-                    crate::ffi::OsString { inner: s }
+                    crate::ffi::OsString {
+                        inner: unsafe { crate::string::String::from_utf8_unchecked(vec) },
+                    }
                 }
                 fn into_vec(self) -> crate::vec::Vec<u8> {
                     self.inner.into_bytes()
@@ -4123,12 +4201,12 @@ pub mod os {
                 fn st_gid(&self) -> u32 { 0 }
                 fn st_rdev(&self) -> u64 { 0 }
                 fn st_size(&self) -> u64 { self.len() }
-                fn st_atime(&self) -> i64 { 0 }
-                fn st_atime_nsec(&self) -> i64 { 0 }
-                fn st_mtime(&self) -> i64 { 0 }
-                fn st_mtime_nsec(&self) -> i64 { 0 }
-                fn st_ctime(&self) -> i64 { 0 }
-                fn st_ctime_nsec(&self) -> i64 { 0 }
+                fn st_atime(&self) -> i64 { self.__atime() }
+                fn st_atime_nsec(&self) -> i64 { self.__atime_nsec() }
+                fn st_mtime(&self) -> i64 { self.__mtime() }
+                fn st_mtime_nsec(&self) -> i64 { self.__mtime_nsec() }
+                fn st_ctime(&self) -> i64 { self.__ctime() }
+                fn st_ctime_nsec(&self) -> i64 { self.__ctime_nsec() }
                 fn st_blksize(&self) -> u64 { 4096 }
                 fn st_blocks(&self) -> u64 { (self.len() + 511) / 512 }
             }

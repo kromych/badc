@@ -412,7 +412,9 @@ impl<'a> Parser<'a> {
                     let (segs, pspan) = self.parse_simple_path()?;
                     (segs, pspan, Vec::new())
                 };
-            // Optional turbofish inside patterns: `Option::<i32>::Some(x)` or `Pair::<i32> { .. }`.
+            // Optional turbofish inside patterns: `Option::<i32>::Some(x)`,
+            // `Pair::<i32> { .. }`, or `Tagged::<()>::NAME`.
+            let mut parent_ty_args: Vec<GenericArg> = Vec::new();
             while self.at(&TokenKind::ColonColon) && self.peek(1).kind == TokenKind::Lt {
                 self.bump(); // `::`
                 let gargs = self.parse_type_generic_args()?;
@@ -428,6 +430,8 @@ impl<'a> Parser<'a> {
                 }
                 if !had_more {
                     pat_ty_args = gargs;
+                } else {
+                    parent_ty_args = gargs;
                 }
             }
 
@@ -629,6 +633,26 @@ impl<'a> Parser<'a> {
                         subpat,
                     },
                     span: pspan.merge(end),
+                });
+            }
+
+            if !parent_ty_args.is_empty() && segs.len() >= 2 {
+                let mut parent_segs = segs;
+                let item = parent_segs.pop().unwrap();
+                return Ok(Pat {
+                    kind: PatKind::QualifiedPath {
+                        self_ty: Box::new(TypeExpr {
+                            kind: TypeExprKind::Path {
+                                segs: parent_segs,
+                                args: parent_ty_args,
+                            },
+                            span: pspan,
+                        }),
+                        trait_path: None,
+                        trait_args: Vec::new(),
+                        item,
+                    },
+                    span: pspan,
                 });
             }
 

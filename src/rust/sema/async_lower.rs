@@ -1448,6 +1448,39 @@ impl<'a> BodyChecker<'a> {
         } else {
             None
         };
+        let (ep_ok_ty, ep_err_ty, ep_partial) = if explicit_ret.is_none()
+            && let Some((ep_mod, ep_te, ep_sub)) = self.expected_partial_ty.clone()
+        {
+            let (umod, exp_te) = self.expand_type_alias_for_unify(ep_mod, ep_te.clone());
+            let mut ok_r = None;
+            let mut err_r = None;
+            if let TypeExprKind::Path { segs, args } = &exp_te.kind
+                && segs.last().map(String::as_str) == Some("Result")
+            {
+                let pushed = if let Some(ref sub) = ep_sub {
+                    self.sema.push_subst(sub.clone());
+                    true
+                } else {
+                    false
+                };
+                if let Some(GenericArg::Type(ok_te)) = args.first()
+                    && !super::body::type_expr_has_infer(ok_te)
+                {
+                    ok_r = self.sema.resolve_type(ok_te, umod, self.self_ty).ok();
+                }
+                if let Some(GenericArg::Type(err_te)) = args.get(1)
+                    && !super::body::type_expr_has_infer(err_te)
+                {
+                    err_r = self.sema.resolve_type(err_te, umod, self.self_ty).ok();
+                }
+                if pushed {
+                    self.sema.pop_subst();
+                }
+            }
+            (ok_r, err_r, Some((ep_mod, ep_te, ep_sub)))
+        } else {
+            (None, None, None)
+        };
         let mut inner_bc = BodyChecker {
             sema: self.sema,
             mod_id: self.mod_id,
@@ -1462,20 +1495,25 @@ impl<'a> BodyChecker<'a> {
             provisional_try_ret: None,
             provisional_result_ok: explicit_ret
                 .is_none()
-                .then_some(self.provisional_result_ok)
+                .then_some(ep_ok_ty.or(self.provisional_result_ok))
                 .flatten(),
             provisional_result_err: explicit_ret
                 .is_none()
-                .then_some(self.provisional_result_err.or(tail_ok_err_ty))
+                .then_some(ep_err_ty.or(self.provisional_result_err).or(tail_ok_err_ty))
                 .flatten(),
             provisional_either_arm: None,
             closure_known_param_hints: Vec::new(),
-            partial_rpit_ret: None,
+            closure_local_inits: alloc::collections::BTreeMap::new(),
+            partial_rpit_ret: ep_partial,
             rpit_sig: None,
             rpit_iter_item: None,
+            rpit_iter_wrapped: false,
             rpit_future_output: None,
             arg_future_output: None,
             expected_closure_sig: None,
+            expected_rpit_assoc: None,
+            nom_parser_ie: self.nom_parser_ie,
+            split_tuple_try_ok: false,
             expected_closure_iter_item: None,
             rpit_inner_fn_sig: None,
             expected_closure_partial_ret: None,
@@ -1527,6 +1565,8 @@ impl<'a> BodyChecker<'a> {
             cur_local_block_span: Span::DUMMY,
         };
 
+        let pre_body_locals_len = inner_bc.locals.len();
+        let pre_body_scopes = explicit_ret.is_none().then(|| inner_bc.scopes.clone());
         let hbody = inner_bc.check_block(body, explicit_ret)?;
         let out_ty = match explicit_ret {
             Some(rt) => rt,
@@ -1535,6 +1575,29 @@ impl<'a> BodyChecker<'a> {
             } else {
                 hbody.ty
             }),
+        };
+        let hbody = if explicit_ret.is_none()
+            && inner_bc.rpit_needs_recheck
+            && out_ty != TY_NEVER
+            && let Some(saved_scopes) = pre_body_scopes
+        {
+            inner_bc.locals.truncate(pre_body_locals_len);
+            inner_bc.scopes = saved_scopes;
+            inner_bc.uninit_locals.clear();
+            inner_bc.loops.clear();
+            inner_bc.deferred_empty_vecs.clear();
+            inner_bc.provisional_try_ret = None;
+            inner_bc.provisional_result_ok = None;
+            inner_bc.provisional_result_err = None;
+            inner_bc.provisional_either_arm = None;
+            inner_bc.partial_rpit_ret = None;
+            inner_bc.rpit_needs_recheck = false;
+            inner_bc.is_inferring_ret = false;
+            inner_bc.ret_ty = out_ty;
+            inner_bc.inferred_ret = Some(out_ty);
+            inner_bc.check_block(body, Some(out_ty))?
+        } else {
+            hbody
         };
         let hbody_ty = hbody.ty;
         let mut hbody_expr = inner_bc.coerce_expr(

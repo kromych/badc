@@ -1033,7 +1033,14 @@ impl<'a> Parser<'a> {
     /// returning `Ok(None)` when a direct or macro-expanded outer `#[cfg(...)]`
     /// attribute evaluates to false.
     pub(super) fn parse_cfg_elem_expr(&mut self) -> Result<Option<Expr>, RustError> {
-        if self.eat(&TokenKind::FragOpen(FragGroup::Expr)) {
+        let mut frag_look = 0usize;
+        while self.peek(frag_look).kind == TokenKind::FragOpen(FragGroup::Expr) {
+            frag_look += 1;
+        }
+        if frag_look > 0
+            && self.peek(frag_look).kind == TokenKind::Pound
+            && self.eat(&TokenKind::FragOpen(FragGroup::Expr))
+        {
             let eattrs = self.parse_outer_attrs()?;
             if !self.cfg.attrs_enabled(&eattrs) {
                 let mut depth = 1usize;

@@ -147,6 +147,29 @@ impl<'a> BodyChecker<'a> {
             });
         }
 
+        // By-value closure coerced to `&dyn Fn(...)` / `&mut dyn Fn(...)` (e.g. RPIT
+        // `impl Fn(..., F)` instantiated with `F = &dyn Fn(...)`).
+        if self.sema.closures.contains_key(&src)
+            && let TypeKind::Ref { mutable, inner } = self.sema.types.get(target).clone()
+            && let TypeKind::DynTrait(dt) = self.sema.types.get(inner)
+            && dt.fn_sig.is_some()
+        {
+            let ref_src = self.sema.types.intern_ref(mutable, src);
+            let addr_expr = HirExpr {
+                kind: HirExprKind::Unary {
+                    op: if mutable {
+                        UnaryOp::AddrOfMut
+                    } else {
+                        UnaryOp::AddrOf
+                    },
+                    expr: Box::new(expr),
+                },
+                ty: ref_src,
+                span,
+            };
+            return self.coerce_expr(addr_expr, target);
+        }
+
         // Unsized coercion: `&[T; N]` -> `&[T]`, `&mut [T; N]` -> `&mut [T]` or `&[T]`.
         if let (
             TypeKind::Ref {
@@ -168,9 +191,20 @@ impl<'a> BodyChecker<'a> {
             ) && (ae == se || (len == 0 && ae == TY_UNIT))
                 && (!tm || sm)
             {
+                let array_ptr = if !tm
+                    && let HirExprKind::Unary {
+                        op: UnaryOp::AddrOf,
+                        expr: ref inner,
+                    } = expr.kind
+                    && let Some(promoted) = self.try_promote_hir_rvalue_ref(inner, src, span)
+                {
+                    promoted
+                } else {
+                    expr
+                };
                 return Ok(HirExpr {
                     kind: HirExprKind::ArrayToSlice {
-                        array_ptr: Box::new(expr),
+                        array_ptr: Box::new(array_ptr),
                         len,
                     },
                     ty: target,
@@ -264,7 +298,7 @@ impl<'a> BodyChecker<'a> {
                         span,
                     });
                 }
-                if !self.sema.types.is_unsized(inner2) {
+                {
                     let derefed = HirExpr {
                         kind: HirExprKind::Unary {
                             op: UnaryOp::Deref,
@@ -1637,6 +1671,30 @@ impl<'a> BodyChecker<'a> {
         })
     }
 
+    pub(super) fn make_ref_expr(
+        &mut self,
+        expr: HirExpr,
+        mutable: bool,
+        ref_ty: TypeId,
+        span: Span,
+    ) -> HirExpr {
+        if !mutable && let Some(promoted) = self.try_promote_hir_rvalue_ref(&expr, ref_ty, span) {
+            return promoted;
+        }
+        HirExpr {
+            kind: HirExprKind::Unary {
+                op: if mutable {
+                    UnaryOp::AddrOfMut
+                } else {
+                    UnaryOp::AddrOf
+                },
+                expr: Box::new(expr),
+            },
+            ty: ref_ty,
+            span,
+        }
+    }
+
     pub(super) fn try_promote_hir_rvalue_ref(
         &mut self,
         hi: &HirExpr,
@@ -2628,17 +2686,11 @@ impl<'a> BodyChecker<'a> {
                 let aref = self.sema.types.intern_ref(false, recv.ty);
                 let sl = self.sema.types.intern_slice(e);
                 let sref = self.sema.types.intern_ref(false, sl);
+                let arr_ref = self.make_ref_expr(recv, false, aref, span);
                 (
                     HirExpr {
                         kind: HirExprKind::ArrayToSlice {
-                            array_ptr: Box::new(HirExpr {
-                                kind: HirExprKind::Unary {
-                                    op: UnaryOp::AddrOf,
-                                    expr: Box::new(recv),
-                                },
-                                ty: aref,
-                                span,
-                            }),
+                            array_ptr: Box::new(arr_ref),
                             len,
                         },
                         ty: sref,
@@ -2906,6 +2958,7 @@ impl<'a> BodyChecker<'a> {
                             a,
                             pte,
                             &tpl.decl.generics,
+                            &tpl.decl.where_assoc_bounds,
                             tpl.mod_id,
                             None,
                             None,

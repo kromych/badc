@@ -784,10 +784,14 @@ impl<'a> Parser<'a> {
                     let _ = self.parse_type_generic_args()?;
                 }
             } else {
+                let in_parens = self.eat(&TokenKind::LParen);
                 let is_maybe = self.eat(&TokenKind::Question);
                 if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
                     let bty = self.parse_type()?;
                     self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
+                    if in_parens {
+                        self.expect(&TokenKind::RParen)?;
+                    }
                     if !is_maybe
                         && let TypeExprKind::Path { segs, args } = bty.kind
                         && principal.is_none()
@@ -800,6 +804,9 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 if !self.is_path_start() {
+                    if in_parens {
+                        self.expect(&TokenKind::RParen)?;
+                    }
                     break;
                 }
                 let (segs, _) = self.parse_simple_path()?;
@@ -857,6 +864,9 @@ impl<'a> Parser<'a> {
                             fallback = Some((segs, args, assocs));
                         }
                     }
+                }
+                if in_parens {
+                    self.expect(&TokenKind::RParen)?;
                 }
             }
             if !self.eat(&TokenKind::Plus) {

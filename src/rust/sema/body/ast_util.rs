@@ -3,6 +3,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use hashbrown::HashSet;
 
 use crate::rust::ast::*;
 use crate::rust::hir::*;
@@ -230,6 +231,22 @@ pub(super) fn expr_has_untyped_num_lit(e: &Expr) -> bool {
         ExprKind::ArrayRepeat { value, .. } => expr_has_untyped_num_lit(value),
         ExprKind::Index { base, .. } => expr_has_untyped_num_lit(base),
         ExprKind::Match { arms, .. } => arms.iter().any(|a| expr_has_untyped_num_lit(&a.body)),
+        ExprKind::If {
+            then_blk,
+            else_expr,
+            ..
+        }
+        | ExprKind::IfLet {
+            then_blk,
+            else_expr,
+            ..
+        } => {
+            then_blk
+                .tail
+                .as_deref()
+                .is_some_and(expr_has_untyped_num_lit)
+                || else_expr.as_deref().is_some_and(expr_has_untyped_num_lit)
+        }
         ExprKind::Range { start, end, .. } => {
             start.as_deref().is_some_and(expr_has_untyped_num_lit)
                 || end.as_deref().is_some_and(expr_has_untyped_num_lit)
@@ -318,6 +335,7 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
         return true;
     }
     match &e.kind {
+        ExprKind::Cast { ty, .. } if matches!(ty.kind, TypeExprKind::Infer) => true,
         ExprKind::Unary {
             op: UnaryOp::AddrOf | UnaryOp::AddrOfMut | UnaryOp::Deref | UnaryOp::Neg | UnaryOp::Not,
             expr,
@@ -409,7 +427,24 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             };
             blk_needs(then_blk) || else_expr.as_deref().is_some_and(expr_needs_inference_hint)
         }
-        ExprKind::Match { arms, .. } => {
+        ExprKind::Match { scrutinee, arms } => {
+            if expr_needs_inference_hint(scrutinee)
+                && arms.iter().any(|a| {
+                    matches!(
+                        &a.pat.kind,
+                        PatKind::TupleStruct { path, elems, .. }
+                            if elems.len() == 1
+                                && matches!(path.last().map(String::as_str), Some("Some" | "Ok"))
+                                && matches!(
+                                    &elems[0].kind,
+                                    PatKind::Ident { name, subpat: None, .. }
+                                        if is_var_path(&a.body, name)
+                                )
+                    )
+                })
+            {
+                return true;
+            }
             let mut has_untyped_num_arm = false;
             let mut has_other_hint_arm = false;
             let mut has_concrete_cast_or_typed_lit = false;
@@ -519,6 +554,7 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             method.as_str(),
             "into"
                 | "collect"
+                | "collect_vec"
                 | "try_into"
                 | "parse"
                 | "cast"
@@ -550,7 +586,7 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                         GenericArg::Type(TypeExpr {
                             kind: TypeExprKind::Path { segs, args: pa },
                             ..
-                        }) if matches!(segs.last().map(String::as_str), Some("Result" | "Option"))
+                        }) if matches!(segs.last().map(String::as_str), Some("Result" | "Option" | "SmallVec"))
                             && pa.iter().any(|a| matches!(a, GenericArg::Type(t) if type_expr_has_infer(t)))
                     )
                 }))
@@ -567,6 +603,12 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             || (matches!(method.as_str(), "iter" | "iter_mut" | "into_iter")
                 && args.is_empty()
                 && matches!(&receiver.kind, ExprKind::Array(es) if es.is_empty()))
+            || (method == "map"
+                && args.len() == 1
+                && matches!(
+                    &args[0].kind,
+                    ExprKind::Closure { body, .. } if expr_needs_inference_hint(body)
+                ))
             || (matches!(
                 method.as_str(),
                 "unwrap"
@@ -584,6 +626,7 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                     | "into_iter"
                     | "as_slice"
                     | "as_mut_slice"
+                    | "parse2"
             ) && (expr_needs_inference_hint(receiver)
                 || (matches!(method.as_str(), "map_err" | "and_then" | "or_else")
                     && args.iter().any(|a| {
@@ -681,8 +724,9 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 if parent_ty_args.is_empty()
                     && ty_args.is_empty()
                     && segs.last().is_some_and(|s| match s.as_str() {
-                        "Ok" | "Err" | "default" | "null" | "null_mut" | "zeroed"
-                        | "conjure_zst" | "transmute" | "uninit" | "try_into" | "into" => true,
+                        "Ok" | "Err" | "default" | "zero" | "one" | "null" | "null_mut"
+                        | "zeroed" | "conjure_zst" | "transmute" | "uninit" | "try_into"
+                        | "into" => true,
                         "try_from" | "from" => matches!(
                             segs.len()
                                 .checked_sub(2)
@@ -690,7 +734,7 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                                 .map(String::as_str),
                             Some("From" | "TryFrom")
                         ),
-                        "new" | "with_capacity" => !matches!(
+                        "new" | "with_capacity" | "with_hasher" | "with_capacity_and_hasher" => !matches!(
                             segs.len()
                                 .checked_sub(2)
                                 .and_then(|i| segs.get(i))
@@ -710,20 +754,24 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             parent_ty_args,
             ty_args,
         } => {
-            parent_ty_args.is_empty()
-                && ty_args.is_empty()
-                && (segs.last().is_some_and(|s| {
-                    s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                        && s.bytes().any(|b| b.is_ascii_lowercase())
-                }) || (segs.len() >= 2
-                    && segs[segs.len() - 2]
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_uppercase())
-                    && matches!(
-                        segs.last().map(String::as_str),
-                        Some("from" | "try_from" | "into" | "try_into" | "default" | "new")
-                    )))
+            parent_ty_args
+                .iter()
+                .chain(ty_args.iter())
+                .any(|ga| matches!(ga, GenericArg::Type(t) if type_expr_has_infer(t)))
+                || (parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+                    && (segs.last().is_some_and(|s| {
+                        s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                            && s.bytes().any(|b| b.is_ascii_lowercase())
+                    }) || (segs.len() >= 2
+                        && segs[segs.len() - 2]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_uppercase())
+                        && matches!(
+                            segs.last().map(String::as_str),
+                            Some("from" | "try_from" | "into" | "try_into" | "default" | "new")
+                        ))))
         }
         ExprKind::Block { label, block, .. } => {
             if let Some(lbl) = label {
@@ -1103,45 +1151,231 @@ pub(super) fn stmts_mention_both(stmts: &[Stmt], tail: Option<&Expr>, a: &str, b
     tail.is_some_and(|te| expr_mentions_ident(te, a) && expr_mentions_ident(te, b))
 }
 
-pub(super) fn pat_binds_any_mentioned(pat: &Pat, stmts: &[Stmt], tail: Option<&Expr>) -> bool {
-    let mentions = |n: &str| -> bool {
-        for st in stmts {
-            if stmt_mentions_ident(st, n) {
-                return true;
-            }
-            if matches!(&st.kind, StmtKind::Let { pat, .. } if pat_binds_name(pat, n)) {
-                return false;
+pub(super) fn collect_expr_idents<'a>(expr: &'a Expr, out: &mut HashSet<&'a str>) {
+    match &expr.kind {
+        ExprKind::Path { segs, .. } => {
+            if let Some(first) = segs.first() {
+                out.insert(first.as_str());
             }
         }
-        tail.is_some_and(|te| expr_mentions_ident(te, n))
-    };
-    fn check_pat(pat: &Pat, mentions: &impl Fn(&str) -> bool) -> bool {
-        match &pat.kind {
-            PatKind::Ident { name, subpat, .. } => {
-                mentions(name) || subpat.as_deref().is_some_and(|s| check_pat(s, mentions))
-            }
-            PatKind::Tuple { elems, .. } | PatKind::TupleStruct { elems, .. } => {
-                elems.iter().any(|e| check_pat(e, mentions))
-            }
-            PatKind::Struct { fields, .. } => fields.iter().any(|f| check_pat(&f.pat, mentions)),
-            PatKind::Slice {
-                prefix,
-                rest,
-                suffix,
-            } => {
-                prefix.iter().any(|p| check_pat(p, mentions))
-                    || suffix.iter().any(|p| check_pat(p, mentions))
-                    || rest
-                        .as_ref()
-                        .and_then(|r| r.as_deref())
-                        .is_some_and(mentions)
-            }
-            PatKind::Or(ps) => ps.iter().any(|p| check_pat(p, mentions)),
-            PatKind::Ref { inner, .. } => check_pat(inner, mentions),
-            _ => false,
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::Field { base: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Let {
+            scrutinee: inner, ..
         }
+        | ExprKind::Return { value: Some(inner) }
+        | ExprKind::Break {
+            value: Some(inner), ..
+        } => collect_expr_idents(inner, out),
+        ExprKind::Binary { lhs, rhs, .. }
+        | ExprKind::Assign { lhs, rhs }
+        | ExprKind::CompoundAssign { lhs, rhs, .. }
+        | ExprKind::AssertEq { lhs, rhs, .. } => {
+            collect_expr_idents(lhs, out);
+            collect_expr_idents(rhs, out);
+        }
+        ExprKind::Call { callee, args } => {
+            collect_expr_idents(callee, out);
+            for a in args {
+                collect_expr_idents(a, out);
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            collect_expr_idents(receiver, out);
+            for a in args {
+                collect_expr_idents(a, out);
+            }
+        }
+        ExprKind::Index { base, index } => {
+            collect_expr_idents(base, out);
+            collect_expr_idents(index, out);
+        }
+        ExprKind::Range { start, end, .. } => {
+            if let Some(s) = start.as_deref() {
+                collect_expr_idents(s, out);
+            }
+            if let Some(e) = end.as_deref() {
+                collect_expr_idents(e, out);
+            }
+        }
+        ExprKind::Tuple(es) | ExprKind::Array(es) => {
+            for e in es {
+                collect_expr_idents(e, out);
+            }
+        }
+        ExprKind::ArrayRepeat { value, count } => {
+            collect_expr_idents(value, out);
+            collect_expr_idents(count, out);
+        }
+        ExprKind::StructLit { fields, base, .. } => {
+            for (_, e) in fields {
+                collect_expr_idents(e, out);
+            }
+            if let Some(b) = base.as_deref() {
+                collect_expr_idents(b, out);
+            }
+        }
+        ExprKind::Closure { body, .. } => collect_expr_idents(body, out),
+        ExprKind::Block { block, .. }
+        | ExprKind::Loop { body: block, .. }
+        | ExprKind::Async { body: block, .. }
+        | ExprKind::ConstBlock(block) => collect_block_idents(block, out),
+        ExprKind::If {
+            cond,
+            then_blk,
+            else_expr,
+        } => {
+            collect_expr_idents(cond, out);
+            collect_block_idents(then_blk, out);
+            if let Some(e) = else_expr.as_deref() {
+                collect_expr_idents(e, out);
+            }
+        }
+        ExprKind::IfLet {
+            scrutinee,
+            then_blk,
+            else_expr,
+            ..
+        } => {
+            collect_expr_idents(scrutinee, out);
+            collect_block_idents(then_blk, out);
+            if let Some(e) = else_expr.as_deref() {
+                collect_expr_idents(e, out);
+            }
+        }
+        ExprKind::While { cond, body, .. } => {
+            collect_expr_idents(cond, out);
+            collect_block_idents(body, out);
+        }
+        ExprKind::WhileLet {
+            scrutinee, body, ..
+        } => {
+            collect_expr_idents(scrutinee, out);
+            collect_block_idents(body, out);
+        }
+        ExprKind::For { iter, body, .. } => {
+            collect_expr_idents(iter, out);
+            collect_block_idents(body, out);
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_expr_idents(scrutinee, out);
+            for a in arms {
+                if let Some(g) = a.guard.as_ref() {
+                    collect_expr_idents(g, out);
+                }
+                collect_expr_idents(&a.body, out);
+            }
+        }
+        ExprKind::FormatPrint { args, .. } | ExprKind::Panic { args, .. } => {
+            for a in args {
+                collect_expr_idents(a, out);
+            }
+        }
+        ExprKind::FormatWrite { target, args, .. } => {
+            collect_expr_idents(target, out);
+            for a in args {
+                collect_expr_idents(a, out);
+            }
+        }
+        _ => {}
     }
-    check_pat(pat, &mentions)
+}
+
+pub(super) fn collect_block_idents<'a>(block: &'a Block, out: &mut HashSet<&'a str>) {
+    for st in &block.stmts {
+        collect_stmt_idents(st, out);
+    }
+    if let Some(t) = block.tail.as_deref() {
+        collect_expr_idents(t, out);
+    }
+}
+
+pub(super) fn collect_stmt_idents<'a>(st: &'a Stmt, out: &mut HashSet<&'a str>) {
+    match &st.kind {
+        StmtKind::Let { init, else_blk, .. } => {
+            if let Some(e) = init {
+                collect_expr_idents(e, out);
+            }
+            if let Some(b) = else_blk {
+                collect_block_idents(b, out);
+            }
+        }
+        StmtKind::Expr { expr, .. } => collect_expr_idents(expr, out),
+        StmtKind::Item(_) => {}
+    }
+}
+
+pub(super) fn collect_pat_bound_idents<'a>(pat: &'a Pat, out: &mut HashSet<&'a str>) {
+    match &pat.kind {
+        PatKind::Ident { name, subpat, .. } => {
+            out.insert(name.as_str());
+            if let Some(s) = subpat.as_deref() {
+                collect_pat_bound_idents(s, out);
+            }
+        }
+        PatKind::Tuple { elems, .. } | PatKind::TupleStruct { elems, .. } => {
+            for e in elems {
+                collect_pat_bound_idents(e, out);
+            }
+        }
+        PatKind::Struct { fields, .. } => {
+            for f in fields {
+                collect_pat_bound_idents(&f.pat, out);
+            }
+        }
+        PatKind::Slice {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            for p in prefix {
+                collect_pat_bound_idents(p, out);
+            }
+            for p in suffix {
+                collect_pat_bound_idents(p, out);
+            }
+            if let Some(Some(r)) = rest.as_ref() {
+                out.insert(r.as_str());
+            }
+        }
+        PatKind::Or(ps) => {
+            for p in ps {
+                collect_pat_bound_idents(p, out);
+            }
+        }
+        PatKind::Ref { inner, .. } => collect_pat_bound_idents(inner, out),
+        _ => {}
+    }
+}
+
+pub(super) fn pat_binds_any_in(pat: &Pat, set: &HashSet<&str>) -> bool {
+    match &pat.kind {
+        PatKind::Ident { name, subpat, .. } => {
+            set.contains(name.as_str())
+                || subpat.as_deref().is_some_and(|s| pat_binds_any_in(s, set))
+        }
+        PatKind::Tuple { elems, .. } | PatKind::TupleStruct { elems, .. } => {
+            elems.iter().any(|e| pat_binds_any_in(e, set))
+        }
+        PatKind::Struct { fields, .. } => fields.iter().any(|f| pat_binds_any_in(&f.pat, set)),
+        PatKind::Slice {
+            prefix,
+            rest,
+            suffix,
+        } => {
+            prefix.iter().any(|p| pat_binds_any_in(p, set))
+                || suffix.iter().any(|p| pat_binds_any_in(p, set))
+                || rest
+                    .as_ref()
+                    .and_then(|r| r.as_deref())
+                    .is_some_and(|r| set.contains(r))
+        }
+        PatKind::Or(ps) => ps.iter().any(|p| pat_binds_any_in(p, set)),
+        PatKind::Ref { inner, .. } => pat_binds_any_in(inner, set),
+        _ => false,
+    }
 }
 
 #[inline]

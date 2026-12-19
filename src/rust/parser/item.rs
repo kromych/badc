@@ -1255,7 +1255,8 @@ impl<'a> Parser<'a> {
         let (name, _) = self.expect_ident()?;
         let mut generics = self.parse_generic_params()?;
         if self.eat(&TokenKind::Eq) {
-            let (_, supertraits, supertrait_bound_args, assoc_bounds) = self.parse_bounds()?;
+            let (supertrait_fn_bound, supertraits, supertrait_bound_args, assoc_bounds) =
+                self.parse_bounds()?;
             let supertrait_assocs = assoc_bounds
                 .into_iter()
                 .map(|(_, aname, ate)| (aname, ate))
@@ -1268,23 +1269,24 @@ impl<'a> Parser<'a> {
                 supertraits,
                 supertrait_bound_args,
                 supertrait_assocs,
+                supertrait_fn_bound,
                 items: Vec::new(),
                 is_alias: true,
                 is_auto: false,
                 span: start.merge(end),
             });
         }
-        let (supertraits, supertrait_bound_args, supertrait_assocs) = if self.eat(&TokenKind::Colon)
-        {
-            let (_, bounds, bound_args, assoc_bounds) = self.parse_bounds()?;
-            let assocs = assoc_bounds
-                .into_iter()
-                .map(|(_, aname, ate)| (aname, ate))
-                .collect();
-            (bounds, bound_args, assocs)
-        } else {
-            (Vec::new(), Vec::new(), Vec::new())
-        };
+        let (supertrait_fn_bound, supertraits, supertrait_bound_args, supertrait_assocs) =
+            if self.eat(&TokenKind::Colon) {
+                let (fn_bound, bounds, bound_args, assoc_bounds) = self.parse_bounds()?;
+                let assocs = assoc_bounds
+                    .into_iter()
+                    .map(|(_, aname, ate)| (aname, ate))
+                    .collect();
+                (fn_bound, bounds, bound_args, assocs)
+            } else {
+                (None, Vec::new(), Vec::new(), Vec::new())
+            };
         self.parse_where_clause(&mut generics)?;
         if self.skip_macros && self.at(&TokenKind::LBrace) {
             let end = self.skip_balanced_braces()?;
@@ -1294,6 +1296,7 @@ impl<'a> Parser<'a> {
                 supertraits,
                 supertrait_bound_args,
                 supertrait_assocs,
+                supertrait_fn_bound,
                 items: Vec::new(),
                 is_alias: false,
                 is_auto: false,
@@ -1311,6 +1314,7 @@ impl<'a> Parser<'a> {
             supertraits,
             supertrait_bound_args,
             supertrait_assocs,
+            supertrait_fn_bound,
             items,
             is_alias: false,
             is_auto: false,
@@ -1914,13 +1918,15 @@ impl<'a> Parser<'a> {
         let is_macro_use = has_attr(&attrs, "macro_use");
         if self.eat(&TokenKind::Semi) {
             let end = self.tokens[self.pos.saturating_sub(1)].span;
-            // Eagerly load external `#[macro_use] mod foo;` files so macros defined in
-            // them are available to subsequent items in the parent file.
-            if is_macro_use && !self.skip_macros && self.cfg.attrs_enabled(&attrs) {
+            // Eagerly load external `#[macro_use] mod foo;` files (or external modules
+            // containing inner `#![macro_use]`) so macros defined in them are available
+            // to subsequent items in the parent file.
+            if !self.skip_macros && self.cfg.attrs_enabled(&attrs) {
                 let explicit_path = extract_path_attr(&attrs);
                 if let Some((child_display, child_src)) = self
                     .mod_loader
                     .and_then(|loader| loader(&self.mod_prefix, &name, explicit_path.as_deref()))
+                    && (is_macro_use || child_src.contains("#![macro_use]"))
                 {
                     self.mod_prefix.push(name.clone());
                     let res = self.parse_included_items(&child_display, &child_src, false);
@@ -1972,7 +1978,11 @@ impl<'a> Parser<'a> {
         let saved_use_imports = alloc::rc::Rc::clone(&self.cur_use_imports);
         self.cur_use_imports = alloc::rc::Rc::new(alloc::collections::BTreeMap::new());
         self.push_macro_scope();
-        let _inner_attrs = self.parse_inner_attrs()?;
+        let inner_attrs = self.parse_inner_attrs()?;
+        let is_macro_use = is_macro_use
+            || inner_attrs
+                .iter()
+                .any(|a| a.path.last().map(String::as_str) == Some("macro_use"));
         let mut items = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             items.extend(self.parse_items_or_macro()?);
@@ -2102,6 +2112,7 @@ impl<'a> Parser<'a> {
                         | "debug_assert_matches"
                         | "matches"
                         | "ready"
+                        | "try"
                         | "vec"
                         | "cfg"
                         | "concat"
@@ -2442,6 +2453,7 @@ impl<'a> Parser<'a> {
                             | "todo"
                             | "matches"
                             | "ready"
+                            | "try"
                             | "vec"
                             | "dbg"
                             | "cfg_select"
@@ -2744,6 +2756,26 @@ fn desugar_arg_impl_trait(
             bound_args,
             assoc_bounds,
         } => {
+            let bound_args = bound_args
+                .into_iter()
+                .map(|(p, args)| {
+                    (
+                        p,
+                        args.into_iter()
+                            .map(|a| match a {
+                                GenericArg::Type(t) => {
+                                    GenericArg::Type(desugar_arg_impl_trait(t, generics, counter))
+                                }
+                                other => other,
+                            })
+                            .collect(),
+                    )
+                })
+                .collect();
+            let assoc_bounds = assoc_bounds
+                .into_iter()
+                .map(|(p, n, t)| (p, n, desugar_arg_impl_trait(t, generics, counter)))
+                .collect();
             let gname = format!("__impl_tr_{}", *counter);
             *counter += 1;
             generics.push(GenericParam::Type {
@@ -2763,6 +2795,31 @@ fn desugar_arg_impl_trait(
                 span,
             }
         }
+        TypeExprKind::DynTrait {
+            path,
+            args,
+            assoc_bindings,
+            fn_bound,
+        } => TypeExpr {
+            kind: TypeExprKind::DynTrait {
+                path,
+                args: args
+                    .into_iter()
+                    .map(|a| match a {
+                        GenericArg::Type(t) => {
+                            GenericArg::Type(desugar_arg_impl_trait(t, generics, counter))
+                        }
+                        other => other,
+                    })
+                    .collect(),
+                assoc_bindings: assoc_bindings
+                    .into_iter()
+                    .map(|(n, t)| (n, desugar_arg_impl_trait(t, generics, counter)))
+                    .collect(),
+                fn_bound,
+            },
+            span,
+        },
         TypeExprKind::Ref { mutable, inner } => TypeExpr {
             kind: TypeExprKind::Ref {
                 mutable,

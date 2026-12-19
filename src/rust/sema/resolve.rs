@@ -465,7 +465,18 @@ impl Sema {
                     {
                         return Ok(tid);
                     }
-                    if self.resolve_trait_path(segs, mod_id).is_some() {
+                    let is_pending_local_alias = !self.pending_alias_names.is_empty()
+                        && if segs.len() == 1 {
+                            self.pending_alias_names
+                                .contains(&(mod_id, segs[0].clone()))
+                        } else {
+                            self.resolve_module_path(&segs[..segs.len() - 1], mod_id)
+                                .is_some_and(|m| {
+                                    self.pending_alias_names
+                                        .contains(&(m, segs.last().unwrap().clone()))
+                                })
+                        };
+                    if !is_pending_local_alias && self.resolve_trait_path(segs, mod_id).is_some() {
                         return self.resolve_type(
                             &TypeExpr {
                                 kind: TypeExprKind::DynTrait {
@@ -497,7 +508,18 @@ impl Sema {
                 if let Some(gid) = self.resolve_generic_type_path(segs, mod_id) {
                     return self.instantiate_generic_type(gid, &[], mod_id, self_ty, ty.span);
                 }
-                if self.resolve_trait_path(segs, mod_id).is_some() {
+                let is_pending_local_alias = !self.pending_alias_names.is_empty()
+                    && if segs.len() == 1 {
+                        self.pending_alias_names
+                            .contains(&(mod_id, segs[0].clone()))
+                    } else {
+                        self.resolve_module_path(&segs[..segs.len() - 1], mod_id)
+                            .is_some_and(|m| {
+                                self.pending_alias_names
+                                    .contains(&(m, segs.last().unwrap().clone()))
+                            })
+                    };
+                if !is_pending_local_alias && self.resolve_trait_path(segs, mod_id).is_some() {
                     return self.resolve_type(
                         &TypeExpr {
                             kind: TypeExprKind::DynTrait {
@@ -862,8 +884,26 @@ impl Sema {
             if self.modules[mod_id].generic_types.contains_key(name) {
                 return None;
             }
+            let mut anon_cur = mod_id;
+            while self.modules[anon_cur].is_transparent_scope {
+                let Some(parent) = self.modules[anon_cur].parent else {
+                    break;
+                };
+                if let Some(&tid) = self.modules[parent].types.get(name) {
+                    return Some(tid);
+                }
+                if self.modules[parent].generic_types.contains_key(name) {
+                    return None;
+                }
+                anon_cur = parent;
+            }
             if let Some(prim) = primitive_type(name) {
                 return Some(prim);
+            }
+            if !self.pending_use_names.is_empty()
+                && self.pending_use_names.contains(&(mod_id, name.to_string()))
+            {
+                return None;
             }
             if let Some(pm) = self.prelude_mod_id
                 && let Some(&tid) = self.modules[pm].types.get(name)

@@ -43,13 +43,27 @@ impl<'a> BodyChecker<'a> {
     }
 
     fn resolve_pat_enum_variant(
-        &self,
+        &mut self,
         segs: &[String],
         expected_ty: TypeId,
     ) -> Option<(TypeId, usize)> {
         if let Some((enum_ty, v_idx)) =
             self.sema
                 .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
+        {
+            return Some((enum_ty, v_idx));
+        }
+        if segs.len() >= 2
+            && let Some(enum_ty) = self.sema.resolve_type_path_or_assoc(
+                &segs[..segs.len() - 1],
+                self.mod_id,
+                self.self_ty,
+            )
+            && let TypeKind::Enum(et) = self.sema.types.get(enum_ty)
+            && let Some(v_idx) = et
+                .variants
+                .iter()
+                .position(|v| v.name == *segs.last().unwrap())
         {
             return Some((enum_ty, v_idx));
         }
@@ -137,17 +151,21 @@ impl<'a> BodyChecker<'a> {
                     }) {
                         ty_ref_depth <= ref_depth_of(&self.sema.types, cty)
                     } else {
+                        let mut deepest = inner;
+                        while let TypeKind::Ref { inner: ri, .. } = self.sema.types.get(deepest) {
+                            deepest = *ri;
+                        }
                         let is_unit_struct = matches!(
-                            self.sema.types.get(inner),
+                            self.sema.types.get(deepest),
                             TypeKind::Struct(st) if st.fields.is_empty()
                         ) && self.sema.resolve_type_path(
                             core::slice::from_ref(name),
                             self.mod_id,
                             self.self_ty,
-                        ) == Some(inner);
+                        ) == Some(deepest);
                         !is_unit_struct
                             && self
-                                .resolve_pat_enum_variant(core::slice::from_ref(name), inner)
+                                .resolve_pat_enum_variant(core::slice::from_ref(name), deepest)
                                 .is_none()
                     }
                 }

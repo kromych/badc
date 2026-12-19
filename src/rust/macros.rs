@@ -788,6 +788,7 @@ pub fn expand_macro_in_crate(
                 &def.def_imports,
                 false,
                 false,
+                false,
                 call_span,
                 &hygiene,
                 &mut out,
@@ -1194,6 +1195,7 @@ struct HygieneRenames {
     exp_id: u64,
     labels: alloc::collections::BTreeSet<String>,
     vars: alloc::collections::BTreeSet<String>,
+    mut_vars: alloc::collections::BTreeSet<String>,
 }
 
 impl HygieneRenames {
@@ -1201,9 +1203,16 @@ impl HygieneRenames {
         static NEXT_EXP_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
         let mut labels = alloc::collections::BTreeSet::new();
         let mut vars = alloc::collections::BTreeSet::new();
+        let mut mut_vars = alloc::collections::BTreeSet::new();
         let mut caller_bound = alloc::collections::BTreeSet::new();
         collect_caller_bound_idents(template, bindings, &mut caller_bound);
-        collect_hygiene_items(template, &caller_bound, &mut labels, &mut vars);
+        collect_hygiene_items(
+            template,
+            &caller_bound,
+            &mut labels,
+            &mut vars,
+            &mut mut_vars,
+        );
         exclude_colon_bound_idents(template, &caller_bound, &mut vars);
         exclude_format_interpolated_idents(template, &mut vars);
         exclude_outer_shadowed_idents(template, &mut vars);
@@ -1216,6 +1225,7 @@ impl HygieneRenames {
             exp_id,
             labels,
             vars,
+            mut_vars,
         }
     }
 }
@@ -1252,17 +1262,51 @@ fn collect_binding_idents(b: &Binding, out: &mut alloc::collections::BTreeSet<St
     }
 }
 
+fn collect_expr_binding_idents(tokens: &[Token], out: &mut alloc::collections::BTreeSet<String>) {
+    for (i, tok) in tokens.iter().enumerate() {
+        if let TokenKind::Ident(v) = &tok.kind
+            && is_hygienic_var_name(v)
+        {
+            let prev_blocked = i
+                .checked_sub(1)
+                .and_then(|p| tokens.get(p))
+                .is_some_and(|pt| matches!(pt.kind, TokenKind::Dot | TokenKind::ColonColon));
+            let next_blocked = tokens.get(i + 1).is_some_and(|nt| {
+                matches!(
+                    nt.kind,
+                    TokenKind::ColonColon | TokenKind::Bang | TokenKind::Colon
+                )
+            });
+            if !prev_blocked && !next_blocked {
+                out.insert(v.clone());
+            }
+        }
+    }
+}
+
 fn collect_caller_bound_idents(
     items: &[TemplateItem],
     bindings: &Bindings,
     out: &mut alloc::collections::BTreeSet<String>,
 ) {
-    for b in bindings.values() {
-        if let Binding::Single { tokens, .. } = b
-            && tokens.len() > 1
-        {
-            collect_binding_idents(b, out);
+    fn collect_expr_bindings(b: &Binding, out: &mut alloc::collections::BTreeSet<String>) {
+        match b {
+            Binding::Single { tokens, frag } => {
+                if *frag == FragSpec::Expr {
+                    collect_expr_binding_idents(tokens, out);
+                } else if tokens.len() > 1 {
+                    collect_binding_idents(b, out);
+                }
+            }
+            Binding::Seq(elems) => {
+                for e in elems {
+                    collect_expr_bindings(e, out);
+                }
+            }
         }
+    }
+    for b in bindings.values() {
+        collect_expr_bindings(b, out);
     }
     fn scan(
         items: &[TemplateItem],
@@ -1427,12 +1471,12 @@ fn exclude_outer_shadowed_idents(
         shadowed: &mut alloc::collections::BTreeSet<String>,
     ) {
         let mut i = 0usize;
-        let mut pending_let: Option<String> = None;
+        let mut pending_let: Vec<String> = Vec::new();
         while i < items.len() {
             match &items[i] {
                 TemplateItem::Token(t) => match &t.kind {
                     TokenKind::Semi => {
-                        if let Some(v) = pending_let.take() {
+                        for v in pending_let.drain(..) {
                             declared.insert(v);
                         }
                     }
@@ -1446,9 +1490,54 @@ fn exclude_outer_shadowed_idents(
                             && let TokenKind::Ident(v) = &id.kind
                             && vars.contains(v)
                         {
-                            pending_let = Some(v.clone());
+                            pending_let.push(v.clone());
                             i = j + 1;
                             continue;
+                        }
+                        if let Some(TemplateItem::Group(Delim::Paren, _, tup_items)) = items.get(j)
+                        {
+                            let mut any = false;
+                            let mut k = 0usize;
+                            while k < tup_items.len() {
+                                if matches!(
+                                    tup_items.get(k),
+                                    Some(TemplateItem::Token(m)) if m.kind == TokenKind::Kw(Kw::Mut)
+                                ) {
+                                    k += 1;
+                                }
+                                if let Some(TemplateItem::Token(id)) = tup_items.get(k)
+                                    && let TokenKind::Ident(v) = &id.kind
+                                    && vars.contains(v)
+                                    && matches!(
+                                        tup_items.get(k + 1),
+                                        None | Some(TemplateItem::Token(Token {
+                                            kind: TokenKind::Comma,
+                                            ..
+                                        }))
+                                    )
+                                {
+                                    pending_let.push(v.clone());
+                                    any = true;
+                                    k += 2;
+                                } else {
+                                    while k < tup_items.len()
+                                        && !matches!(
+                                            tup_items.get(k),
+                                            Some(TemplateItem::Token(Token {
+                                                kind: TokenKind::Comma,
+                                                ..
+                                            }))
+                                        )
+                                    {
+                                        k += 1;
+                                    }
+                                    k += 1;
+                                }
+                            }
+                            if any {
+                                i = j + 1;
+                                continue;
+                            }
                         }
                     }
                     TokenKind::Kw(Kw::For) => {
@@ -1696,7 +1785,7 @@ fn exclude_outer_shadowed_idents(
             }
             i += 1;
         }
-        if let Some(v) = pending_let {
+        for v in pending_let {
             declared.insert(v);
         }
     }
@@ -1711,6 +1800,7 @@ fn collect_hygiene_items(
     caller_bound: &alloc::collections::BTreeSet<String>,
     labels: &mut alloc::collections::BTreeSet<String>,
     vars: &mut alloc::collections::BTreeSet<String>,
+    mut_vars: &mut alloc::collections::BTreeSet<String>,
 ) {
     let mut i = 0;
     while i < items.len() {
@@ -1753,15 +1843,23 @@ fn collect_hygiene_items(
                             i += 3;
                             continue;
                         }
-                    } else if let Some(TemplateItem::Group(_, _, call_args)) = items.get(i + 1) {
+                    } else if let Some(TemplateItem::Group(_, _, call_args)) = items.get(i + 1)
+                        && !matches!(
+                            i.checked_sub(1).and_then(|p| items.get(p)),
+                            Some(TemplateItem::Token(pt))
+                                if matches!(&pt.kind, TokenKind::Ident(s) if matches!(s.as_str(), "asm" | "global_asm" | "naked_asm"))
+                        )
+                    {
                         collect_macro_arrow_hyg_vars(call_args, vars);
                     }
                 }
                 // Local `let [mut] x`
                 TokenKind::Kw(Kw::Let) => {
                     let mut j = i + 1;
+                    let mut is_mut = false;
                     if matches!(items.get(j), Some(TemplateItem::Token(m)) if m.kind == TokenKind::Kw(Kw::Mut))
                     {
+                        is_mut = true;
                         j += 1;
                     }
                     if let Some(TemplateItem::Token(id)) = items.get(j)
@@ -1777,6 +1875,53 @@ fn collect_hygiene_items(
                         )
                     {
                         vars.insert(v.clone());
+                        if is_mut {
+                            mut_vars.insert(v.clone());
+                        }
+                    } else if let Some(TemplateItem::Group(Delim::Paren, _, tup_items)) =
+                        items.get(j)
+                    {
+                        let mut k = 0usize;
+                        while k < tup_items.len() {
+                            let mut elem_mut = false;
+                            if matches!(
+                                tup_items.get(k),
+                                Some(TemplateItem::Token(m)) if m.kind == TokenKind::Kw(Kw::Mut)
+                            ) {
+                                elem_mut = true;
+                                k += 1;
+                            }
+                            if let Some(TemplateItem::Token(id)) = tup_items.get(k)
+                                && let TokenKind::Ident(v) = &id.kind
+                                && is_hygienic_var_name(v)
+                                && matches!(
+                                    tup_items.get(k + 1),
+                                    None | Some(TemplateItem::Token(Token {
+                                        kind: TokenKind::Comma,
+                                        ..
+                                    }))
+                                )
+                            {
+                                vars.insert(v.clone());
+                                if elem_mut {
+                                    mut_vars.insert(v.clone());
+                                }
+                                k += 2;
+                            } else {
+                                while k < tup_items.len()
+                                    && !matches!(
+                                        tup_items.get(k),
+                                        Some(TemplateItem::Token(Token {
+                                            kind: TokenKind::Comma,
+                                            ..
+                                        }))
+                                    )
+                                {
+                                    k += 1;
+                                }
+                                k += 1;
+                            }
+                        }
                     }
                 }
                 // `for x in`
@@ -1930,7 +2075,7 @@ fn collect_hygiene_items(
                 _ => {}
             },
             TemplateItem::Group(_, _, sub) | TemplateItem::Repeat { items: sub, .. } => {
-                collect_hygiene_items(sub, caller_bound, labels, vars);
+                collect_hygiene_items(sub, caller_bound, labels, vars, mut_vars);
             }
             TemplateItem::MetaVar(..) | TemplateItem::MetaVarExpr { .. } => {}
         }
@@ -2186,6 +2331,7 @@ fn transcribe_seq(
     def_imports: &BTreeMap<String, Vec<String>>,
     in_nested_macro_rules: bool,
     in_fn_params: bool,
+    in_macro_call: bool,
     call_span: Span,
     hygiene: &HygieneRenames,
     out: &mut Vec<Token>,
@@ -2354,7 +2500,11 @@ fn transcribe_seq(
                                         && !matches!(
                                             prev_tok,
                                             Some(TokenKind::Kw(Kw::Let | Kw::Mut))
-                                        ));
+                                        ))
+                                    || (in_macro_call
+                                        && matches!(next_tok, Some(TokenKind::Eq))
+                                        && matches!(prev_tok, None | Some(TokenKind::Comma))
+                                        && !hygiene.mut_vars.contains(v));
                             if !blocked_prev && !blocked_next {
                                 TokenKind::Ident(alloc::format!("{v}__hyg_{}", hygiene.exp_id))
                             } else {
@@ -2464,6 +2614,13 @@ fn transcribe_seq(
                 } else {
                     None
                 };
+                let is_macro_call_args = !is_macro_rules_body
+                    && !is_attr_bracket
+                    && ti >= 1
+                    && matches!(
+                        &template[ti - 1],
+                        TemplateItem::Token(t) if t.kind == TokenKind::Bang
+                    );
                 out.push(Token::new(open, call_span));
                 transcribe_seq(
                     expanded_struct_pat_sub.as_deref().unwrap_or(sub),
@@ -2474,6 +2631,7 @@ fn transcribe_seq(
                     def_imports,
                     in_nested_macro_rules || is_macro_rules_body,
                     is_fn_params,
+                    is_macro_call_args,
                     call_span,
                     if is_attr_bracket {
                         &no_hygiene
@@ -2679,6 +2837,7 @@ fn transcribe_seq(
                         def_imports,
                         in_nested_macro_rules,
                         in_fn_params,
+                        in_macro_call,
                         call_span,
                         hygiene,
                         out,
@@ -2715,6 +2874,7 @@ fn transcribe_seq(
                         def_imports,
                         in_nested_macro_rules,
                         in_fn_params,
+                        in_macro_call,
                         call_span,
                         hygiene,
                         out,

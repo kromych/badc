@@ -679,6 +679,21 @@ pub mod proc_macro {
             fmt::Write::write_char(f, self.ch)
         }
     }
+    impl crate::cmp::PartialEq<char> for Punct {
+        fn eq(&self, other: &char) -> bool {
+            self.ch == *other
+        }
+    }
+    impl crate::cmp::PartialEq<Punct> for char {
+        fn eq(&self, other: &Punct) -> bool {
+            *self == other.ch
+        }
+    }
+    impl crate::cmp::PartialEq for Punct {
+        fn eq(&self, other: &Punct) -> bool {
+            self.ch == other.ch
+        }
+    }
 
     fn __fmt_u128(mut n: u128, suffix: &str) -> String {
         let mut digits: Vec<u8> = Vec::new();

@@ -951,6 +951,96 @@ impl<'a> BodyChecker<'a> {
                     );
                 }
             }
+            if let Some(wf_fid) = self.sema.get_inherent_method(w_ty, "write_fmt")
+                && let wf_sig = self.sema.fn_sigs[wf_fid.0 as usize].clone()
+                && wf_sig.params.len() == 2
+                && let Some(str_ty) = self.sema.core_string_ty()
+                && let Some(str_new_fid) = self.sema.get_inherent_method(str_ty, "new")
+                && let Some(from_str_fid) = self
+                    .sema
+                    .get_inherent_method(wf_sig.params[1], "__from_string")
+            {
+                let buf_lid =
+                    self.alloc_local(String::from("__inherent_wf_buf"), str_ty, true, false, span);
+                let buf_ref_mut = self.sema.types.intern_ref(true, str_ty);
+                let fmt_call = self.check_format_write_hir(
+                    HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::AddrOfMut,
+                            expr: Box::new(HirExpr {
+                                kind: HirExprKind::Local(buf_lid),
+                                ty: str_ty,
+                                span,
+                            }),
+                        },
+                        ty: buf_ref_mut,
+                        span,
+                    },
+                    target_span,
+                    newline,
+                    fmt,
+                    checked_args,
+                    span,
+                )?;
+                let args_val = HirExpr {
+                    kind: HirExprKind::CallDirect {
+                        callee: from_str_fid,
+                        args: vec![HirExpr {
+                            kind: HirExprKind::Local(buf_lid),
+                            ty: str_ty,
+                            span,
+                        }],
+                    },
+                    ty: wf_sig.params[1],
+                    span,
+                };
+                let wf_call = HirExpr {
+                    kind: HirExprKind::CallDirect {
+                        callee: wf_fid,
+                        args: vec![w_init, args_val],
+                    },
+                    ty: wf_sig.ret,
+                    span,
+                };
+                return Ok(HirExpr {
+                    kind: HirExprKind::Block {
+                        label_id: None,
+                        block: HirBlock {
+                            stmts: vec![
+                                HirStmt::Let {
+                                    pat: HirPat {
+                                        kind: HirPatKind::Binding {
+                                            local: buf_lid,
+                                            by_ref: false,
+                                            subpat: None,
+                                        },
+                                        ty: str_ty,
+                                        span,
+                                    },
+                                    init: Some(HirExpr {
+                                        kind: HirExprKind::CallDirect {
+                                            callee: str_new_fid,
+                                            args: Vec::new(),
+                                        },
+                                        ty: str_ty,
+                                        span,
+                                    }),
+                                    span,
+                                },
+                                HirStmt::Expr {
+                                    expr: fmt_call,
+                                    span,
+                                },
+                            ],
+                            tail: Some(Box::new(wf_call)),
+                            ty: wf_sig.ret,
+                            span,
+                        },
+                    },
+                    ty: wf_sig.ret,
+                    span,
+                });
+            }
             return Err(RustError::new(
                 Phase::Sema,
                 target_span,
@@ -1250,6 +1340,7 @@ impl<'a> BodyChecker<'a> {
                             );
                             let reuse_fmtr = w_ty == formatter_ty
                                 && !spec.alt
+                                && !spec.sign_plus
                                 && spec.width == 0
                                 && !spec.dyn_width
                                 && spec.align == 0
@@ -1287,6 +1378,11 @@ impl<'a> BodyChecker<'a> {
                                             HirExpr {
                                                 kind: HirExprKind::CharLit(spec.fill as u32),
                                                 ty: TY_CHAR,
+                                                span,
+                                            },
+                                            HirExpr {
+                                                kind: HirExprKind::BoolLit(spec.sign_plus),
+                                                ty: TY_BOOL,
                                                 span,
                                             },
                                         ],
@@ -1429,6 +1525,11 @@ impl<'a> BodyChecker<'a> {
                                         HirExpr {
                                             kind: HirExprKind::CharLit(spec.fill as u32),
                                             ty: TY_CHAR,
+                                            span,
+                                        },
+                                        HirExpr {
+                                            kind: HirExprKind::BoolLit(spec.sign_plus),
+                                            ty: TY_BOOL,
                                             span,
                                         },
                                     ],
@@ -1799,6 +1900,41 @@ impl<'a> BodyChecker<'a> {
                             ],
                             span,
                         )?
+                    } else if (spec.octal || spec.binary) && matches!(arg_ty, TY_U128 | TY_I128) {
+                        let u128_val = if arg_ty == TY_U128 {
+                            ha
+                        } else {
+                            HirExpr {
+                                kind: HirExprKind::Cast { expr: Box::new(ha) },
+                                ty: TY_U128,
+                                span,
+                            }
+                        };
+                        self.emit_core_fmt_generic_call(
+                            core_fmt_mod,
+                            if spec.octal {
+                                "__write_u128_oct"
+                            } else {
+                                "__write_u128_bin"
+                            },
+                            prim_w_ty,
+                            vec![
+                                prim_w_local,
+                                u128_val,
+                                HirExpr {
+                                    kind: HirExprKind::BoolLit(spec.alt),
+                                    ty: TY_BOOL,
+                                    span,
+                                },
+                                prim_width_hir,
+                                HirExpr {
+                                    kind: HirExprKind::BoolLit(prim_zero_pad),
+                                    ty: TY_BOOL,
+                                    span,
+                                },
+                            ],
+                            span,
+                        )?
                     } else if (spec.octal || spec.binary) && self.sema.types.is_int(arg_ty) {
                         let unsigned_same = match self.sema.types.get(arg_ty) {
                             TypeKind::Int(IntKind::I8) => Some(TY_U8),
@@ -1864,7 +2000,11 @@ impl<'a> BodyChecker<'a> {
                         };
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
-                            "__write_f64_exp",
+                            if spec.sign_plus {
+                                "__write_f64_exp_sign"
+                            } else {
+                                "__write_f64_exp"
+                            },
                             prim_w_ty,
                             vec![
                                 prim_w_local,
@@ -1916,7 +2056,11 @@ impl<'a> BodyChecker<'a> {
                     } else if arg_ty == TY_F32 && spec.prec.is_none() && !spec.dyn_prec {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
-                            "__write_f32",
+                            if spec.sign_plus {
+                                "__write_f32_sign"
+                            } else {
+                                "__write_f32"
+                            },
                             prim_w_ty,
                             vec![
                                 prim_w_local,
@@ -1941,7 +2085,11 @@ impl<'a> BodyChecker<'a> {
                         };
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
-                            "__write_f64",
+                            if spec.sign_plus {
+                                "__write_f64_sign"
+                            } else {
+                                "__write_f64"
+                            },
                             prim_w_ty,
                             vec![prim_w_local, f64_val, prec_hir.clone()],
                             span,
@@ -1977,7 +2125,11 @@ impl<'a> BodyChecker<'a> {
                     } else if arg_ty == TY_I128 {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
-                            "__write_i128_dec",
+                            if spec.sign_plus {
+                                "__write_i128_dec_sign"
+                            } else {
+                                "__write_i128_dec"
+                            },
                             prim_w_ty,
                             vec![
                                 prim_w_local,
@@ -1994,7 +2146,11 @@ impl<'a> BodyChecker<'a> {
                     } else if arg_ty == TY_U128 {
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
-                            "__write_u128_dec",
+                            if spec.sign_plus {
+                                "__write_u128_dec_sign"
+                            } else {
+                                "__write_u128_dec"
+                            },
                             prim_w_ty,
                             vec![
                                 prim_w_local,
@@ -2020,7 +2176,11 @@ impl<'a> BodyChecker<'a> {
                         };
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
-                            "__write_i64_dec",
+                            if spec.sign_plus {
+                                "__write_i64_dec_sign"
+                            } else {
+                                "__write_i64_dec"
+                            },
                             prim_w_ty,
                             vec![
                                 prim_w_local,
@@ -2046,7 +2206,11 @@ impl<'a> BodyChecker<'a> {
                         };
                         self.emit_core_fmt_generic_call(
                             core_fmt_mod,
-                            "__write_u64_dec",
+                            if spec.sign_plus {
+                                "__write_u64_dec_sign"
+                            } else {
+                                "__write_u64_dec"
+                            },
                             prim_w_ty,
                             vec![
                                 prim_w_local,
@@ -2214,6 +2378,7 @@ impl<'a> BodyChecker<'a> {
 struct FmtSpec {
     debug: bool,
     alt: bool,
+    sign_plus: bool,
     hex_lo: bool,
     hex_hi: bool,
     octal: bool,
@@ -2235,6 +2400,7 @@ impl Default for FmtSpec {
         Self {
             debug: false,
             alt: false,
+            sign_plus: false,
             hex_lo: false,
             hex_hi: false,
             octal: false,
@@ -2366,6 +2532,9 @@ fn parse_fmt_spec(s: &str) -> FmtSpec {
     }
     if rest.contains('#') {
         spec.alt = true;
+    }
+    if rest.contains('+') {
+        spec.sign_plus = true;
     }
     let wpart = rest.trim_start_matches(['#', '+', '-', ' ']);
     if let Some(after0) = wpart.strip_prefix('0') {

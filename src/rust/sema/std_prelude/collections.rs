@@ -68,6 +68,11 @@ pub mod collections {
             }
 
             #[inline]
+            pub fn hasher(&self) -> &S {
+                &self.hasher
+            }
+
+            #[inline]
             pub fn is_empty(&self) -> bool {
                 self.entries.is_empty()
             }
@@ -217,6 +222,8 @@ pub mod collections {
                     self.rehash(needed.saturating_mul(2).max(8));
                 }
             }
+
+            pub fn shrink_to_fit(&mut self) {}
 
             fn find_entry<Q: Hash + Eq>(&self, key: &Q) -> Option<(usize, usize)>
             where
@@ -1009,6 +1016,7 @@ pub mod collections {
             pub fn len(&self) -> usize { self.map.len() }
             pub fn is_empty(&self) -> bool { self.map.is_empty() }
             pub fn clear(&mut self) { self.map.clear(); }
+            pub fn shrink_to_fit(&mut self) {}
             pub fn drain(&mut self) -> crate::vec::IntoIter<T> {
                 let mut out: Vec<T> = Vec::new();
                 for (k, _) in self.map.drain() {
@@ -1017,6 +1025,9 @@ pub mod collections {
                 out.into_iter()
             }
             pub fn iter(&self) -> super::hash_map::Keys<T, ()> { self.map.keys() }
+            pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) {
+                self.map.retain(|k, _| f(k));
+            }
         }
 
         impl<T: Eq + Hash, S: BuildHasher> HashSet<T, S> {
@@ -1269,6 +1280,14 @@ pub mod collections {
                 self.inner.size_hint()
             }
         }
+        impl<T> crate::iter::DoubleEndedIterator for IntoIter<T> {
+            fn next_back(&mut self) -> Option<T> {
+                match self.inner.next_back() {
+                    Option::Some((k, _)) => Option::Some(k),
+                    Option::None => Option::None,
+                }
+            }
+        }
         impl<T> crate::iter::ExactSizeIterator for IntoIter<T> {
             fn len(&self) -> usize {
                 self.inner.len()
@@ -1315,6 +1334,16 @@ pub mod collections {
                 let mut it = iter.into_iter();
                 while let Option::Some(v) = it.next() {
                     let _ = self.insert(v);
+                }
+            }
+        }
+        impl<'a, T: Eq + Hash + crate::marker::Copy, S: BuildHasher> crate::iter::Extend<&'a T>
+            for HashSet<T, S>
+        {
+            fn extend<I: crate::iter::IntoIterator<Item = &'a T>>(&mut self, iter: I) {
+                let mut it = iter.into_iter();
+                while let Option::Some(v) = it.next() {
+                    let _ = self.insert(*v);
                 }
             }
         }
@@ -1813,11 +1842,11 @@ pub mod collections {
             }
 
             pub fn iter(&self) -> Iter<K, V> {
-                Iter::new_full(self.root)
+                Iter::new_full(self.root, self.len)
             }
             pub fn iter_mut(&mut self) -> IterMut<K, V> {
                 IterMut {
-                    inner: Iter::new_full(self.root),
+                    inner: Iter::new_full(self.root, self.len),
                 }
             }
             pub fn keys(&self) -> Keys<K, V> {
@@ -1853,6 +1882,7 @@ pub mod collections {
             fdepth: u8,
             back: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
             bdepth: u8,
+            len: usize,
         }
 
         impl<K, V> Iter<K, V> {
@@ -1863,15 +1893,17 @@ pub mod collections {
                     fdepth: 0,
                     back: [(0 as *mut BTreeNode<K, V>, 0usize); BTREE_MAX_DEPTH],
                     bdepth: 0,
+                    len: 0,
                 }
             }
 
-            fn new_full(root: *mut BTreeNode<K, V>) -> Iter<K, V> {
+            fn new_full(root: *mut BTreeNode<K, V>, len: usize) -> Iter<K, V> {
                 let mut it = Iter::empty();
                 if (root as usize) == 0 {
                     return it;
                 }
                 it.root = root;
+                it.len = len;
                 unsafe {
                     let mut cur = root;
                     while !(*cur).children.is_empty() {
@@ -1899,6 +1931,9 @@ pub mod collections {
                         if (n as usize) == (self.back[btop].0 as usize) && i == self.back[btop].1 {
                             self.fdepth = 0;
                             self.bdepth = 0;
+                            if self.len > 0 {
+                                self.len -= 1;
+                            }
                             return Option::Some(elem_ptr);
                         }
                     }
@@ -1923,6 +1958,9 @@ pub mod collections {
                             }
                             self.fdepth -= 1;
                         }
+                    }
+                    if self.len > 0 {
+                        self.len -= 1;
                     }
                     Option::Some(elem_ptr)
                 }
@@ -1956,6 +1994,9 @@ pub mod collections {
                     if (n as usize) == (self.front[ftop].0 as usize) && i == self.front[ftop].1 {
                         self.fdepth = 0;
                         self.bdepth = 0;
+                        if self.len > 0 {
+                            self.len -= 1;
+                        }
                         return Option::Some(elem_ptr);
                     }
                     if !(*n).children.is_empty() {
@@ -1981,6 +2022,9 @@ pub mod collections {
                             self.bdepth -= 1;
                         }
                     }
+                    if self.len > 0 {
+                        self.len -= 1;
+                    }
                     Option::Some(elem_ptr)
                 }
             }
@@ -1994,6 +2038,7 @@ pub mod collections {
                     fdepth: self.fdepth,
                     back: self.back,
                     bdepth: self.bdepth,
+                    len: self.len,
                 }
             }
         }
@@ -2005,6 +2050,16 @@ pub mod collections {
                     Option::Some(p) => unsafe { Option::Some((&(*p).0, &(*p).1)) },
                     Option::None => Option::None,
                 }
+            }
+            #[inline]
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                (self.len, Option::Some(self.len))
+            }
+        }
+        impl<K, V> crate::iter::ExactSizeIterator for Iter<K, V> {
+            #[inline]
+            fn len(&self) -> usize {
+                self.len
             }
         }
         impl<K, V> crate::iter::DoubleEndedIterator for Iter<K, V> {
@@ -2028,6 +2083,16 @@ pub mod collections {
                     Option::Some(p) => unsafe { Option::Some((&(*p).0, &mut (*p).1)) },
                     Option::None => Option::None,
                 }
+            }
+            #[inline]
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                self.inner.size_hint()
+            }
+        }
+        impl<K, V> crate::iter::ExactSizeIterator for IterMut<K, V> {
+            #[inline]
+            fn len(&self) -> usize {
+                self.inner.len
             }
         }
         impl<K, V> crate::iter::DoubleEndedIterator for IterMut<K, V> {
@@ -2059,6 +2124,16 @@ pub mod collections {
                     Option::None => Option::None,
                 }
             }
+            #[inline]
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                self.inner.size_hint()
+            }
+        }
+        impl<K, V> crate::iter::ExactSizeIterator for Keys<K, V> {
+            #[inline]
+            fn len(&self) -> usize {
+                self.inner.len
+            }
         }
         impl<K, V> crate::iter::DoubleEndedIterator for Keys<K, V> {
             #[inline]
@@ -2089,6 +2164,16 @@ pub mod collections {
                     Option::None => Option::None,
                 }
             }
+            #[inline]
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                self.inner.size_hint()
+            }
+        }
+        impl<K, V> crate::iter::ExactSizeIterator for Values<K, V> {
+            #[inline]
+            fn len(&self) -> usize {
+                self.inner.len
+            }
         }
         impl<K, V> crate::iter::DoubleEndedIterator for Values<K, V> {
             #[inline]
@@ -2111,6 +2196,16 @@ pub mod collections {
                     Option::Some((_, v)) => Option::Some(v),
                     Option::None => Option::None,
                 }
+            }
+            #[inline]
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                self.inner.size_hint()
+            }
+        }
+        impl<K, V> crate::iter::ExactSizeIterator for ValuesMut<K, V> {
+            #[inline]
+            fn len(&self) -> usize {
+                self.inner.inner.len
             }
         }
         impl<K, V> crate::iter::DoubleEndedIterator for ValuesMut<K, V> {
@@ -3374,6 +3469,34 @@ pub mod collections {
                 self.len += 1;
             }
 
+            pub fn insert(&mut self, index: usize, value: T) {
+                if index > self.len {
+                    panic!("index out of bounds");
+                }
+                if self.len == self.cap {
+                    self.grow();
+                }
+                let elem_sz = crate::mem::size_of::<T>();
+                let mut i = self.len;
+                while i > index {
+                    let src_idx = self.phys(i - 1);
+                    let dst_idx = self.phys(i);
+                    unsafe {
+                        let src = ((self.buf as usize) + src_idx * elem_sz) as *const T;
+                        let dst = ((self.buf as usize) + dst_idx * elem_sz) as *mut T;
+                        let v = crate::ptr::read(src);
+                        crate::ptr::write(dst, v);
+                    }
+                    i -= 1;
+                }
+                let dst_idx = self.phys(index);
+                unsafe {
+                    let dst = ((self.buf as usize) + dst_idx * elem_sz) as *mut T;
+                    crate::ptr::write(dst, value);
+                }
+                self.len += 1;
+            }
+
             pub fn pop_back(&mut self) -> Option<T> {
                 if self.len == 0 {
                     return Option::None;
@@ -3736,6 +3859,10 @@ pub mod collections {
                     Option::None
                 }
             }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let n = self.end - self.idx;
+                (n, Option::Some(n))
+            }
         }
         pub struct IterMut<T> {
             deque: *mut VecDeque<T>,
@@ -3753,6 +3880,10 @@ pub mod collections {
                 } else {
                     Option::None
                 }
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let n = self.end - self.idx;
+                (n, Option::Some(n))
             }
         }
         impl<T> crate::iter::DoubleEndedIterator for Iter<T> {
@@ -3795,6 +3926,20 @@ pub mod collections {
             type Item = T;
             fn next(&mut self) -> Option<T> {
                 self.deque.pop_front()
+            }
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                let n = self.deque.len();
+                (n, Option::Some(n))
+            }
+        }
+        impl<T> crate::iter::DoubleEndedIterator for IntoIter<T> {
+            fn next_back(&mut self) -> Option<T> {
+                self.deque.pop_back()
+            }
+        }
+        impl<T> crate::iter::ExactSizeIterator for IntoIter<T> {
+            fn len(&self) -> usize {
+                self.deque.len()
             }
         }
         impl<T> crate::iter::IntoIterator for VecDeque<T> {
@@ -4090,6 +4235,13 @@ pub mod collections {
             pub fn pop_front(&mut self) -> Option<T> { self.inner.pop_front() }
             pub fn front(&self) -> Option<&T> { self.inner.front() }
             pub fn back(&self) -> Option<&T> { self.inner.back() }
+            pub fn front_mut(&mut self) -> Option<&mut T> { self.inner.front_mut() }
+            pub fn back_mut(&mut self) -> Option<&mut T> { self.inner.back_mut() }
+            pub fn append(&mut self, other: &mut LinkedList<T>) {
+                while let Option::Some(elt) = other.pop_front() {
+                    self.push_back(elt);
+                }
+            }
             pub fn iter(&self) -> super::vec_deque::Iter<T> { self.inner.iter() }
         }
         impl<T> crate::default::Default for LinkedList<T> {

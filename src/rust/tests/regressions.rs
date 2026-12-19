@@ -7213,3 +7213,259 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn cli_tui_phase26_macos_regressions() {
+    run_rust_both(
+        r#"
+use core::fmt;
+use core::ops::Deref;
+use std::cell::Cell;
+use std::io::{Cursor, Write};
+use std::sync::{Arc, Weak};
+
+// 1. Display + Deref<Target = str> `.to_string()` must dispatch to Display, not str::to_string.
+struct TaggedStr(String);
+impl Deref for TaggedStr {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Display for TaggedStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}]", self.0)
+    }
+}
+
+// 2. pub use Trait as _; re-export.
+mod trait_mod {
+    pub trait Ext {
+        fn doubled(&self) -> i32;
+    }
+    impl Ext for i32 {
+        fn doubled(&self) -> i32 {
+            *self * 2
+        }
+    }
+}
+mod reexport_mod {
+    pub use super::trait_mod::Ext as _;
+}
+
+// 3. macro_rules! :expr hygiene with match-arm Err(e) shadowing (no double-free).
+struct DropErr<'a>(&'a Cell<i32>);
+impl<'a> Drop for DropErr<'a> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+macro_rules! alt_chain {
+    ($err:expr, $next:expr) => {
+        match $next {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                let _prev = $err;
+                Err(e)
+            }
+        }
+    };
+}
+fn run_alt_hygiene<'a>(c: &'a Cell<i32>) -> Result<i32, DropErr<'a>> {
+    let first: Result<i32, DropErr<'a>> = Err(DropErr(c));
+    match first {
+        Ok(v) => Ok(v),
+        Err(e) => alt_chain!(e, Err(DropErr(c))),
+    }
+}
+
+// 4. Nested Result closure + .or_raise() + seeded/unseeded (_, u32) tuple.
+struct Chunks;
+struct Msg;
+struct ErrWrap;
+struct IoErr;
+struct Handle;
+impl Msg {
+    fn raise(self) -> ErrWrap {
+        ErrWrap
+    }
+}
+trait OrRaise<T> {
+    fn or_raise(self, f: impl FnOnce() -> Msg) -> Result<T, ErrWrap>;
+}
+impl<T, E> OrRaise<T> for Result<T, E> {
+    fn or_raise(self, _f: impl FnOnce() -> Msg) -> Result<T, ErrWrap> {
+        match self {
+            Ok(v) => Ok(v),
+            Err(_) => Err(ErrWrap),
+        }
+    }
+}
+impl Chunks {
+    fn validated<T>(&self, f: impl FnOnce(usize) -> T) -> Result<T, ErrWrap> {
+        Ok(f(12))
+    }
+}
+impl Handle {
+    fn write_all(&mut self, _d: &[u8]) -> Result<(), IoErr> {
+        Ok(())
+    }
+    fn with_mut<T>(&mut self, f: impl FnOnce(&mut Handle) -> T) -> Result<T, IoErr> {
+        Ok(f(self))
+    }
+}
+fn nested_or_raise_checks(c: &Chunks, h: &mut Handle) -> Result<u32, ErrWrap> {
+    let fan: usize = c
+        .validated(|x| {
+            if x == 0 {
+                return Err(Msg.raise());
+            }
+            Ok(x)
+        })?
+        .or_raise(|| Msg)?;
+    let (a, b): (_, u32) = c
+        .validated(|x| {
+            if x == 0 {
+                return Err(Msg.raise());
+            }
+            Ok((x, x.try_into().expect("fit")))
+        })?
+        .or_raise(|| Msg)?;
+    h.with_mut(|f| f.write_all(b"ok"))
+        .or_raise(|| Msg)?
+        .or_raise(|| Msg)?;
+    Ok(fan as u32 + a as u32 + b)
+}
+
+// 5. RPIT early `return Err(e).with_context(...)` before `Ok(iter)`.
+trait WithCtx<T> {
+    fn with_context(self, f: impl FnOnce() -> &'static str) -> Result<T, &'static str>;
+}
+impl<T, E> WithCtx<T> for Result<T, E> {
+    fn with_context(self, f: impl FnOnce() -> &'static str) -> Result<T, &'static str> {
+        match self {
+            Ok(v) => Ok(v),
+            Err(_) => Err(f()),
+        }
+    }
+}
+fn rpit_early_ctx(fail: bool) -> Result<impl Iterator<Item = i32>, &'static str> {
+    if fail {
+        return Err(0u8).with_context(|| "failed");
+    }
+    Ok([1, 2, 3].into_iter())
+}
+
+// 6. `.collect::<AliasResult<Vec<_>>>().ok()?`
+type AliasRes<T> = Result<T, &'static str>;
+fn collect_alias_ok(xs: &[&str]) -> Option<Vec<u32>> {
+    let parsed = xs
+        .iter()
+        .map(|s| s.parse::<u32>().map_err(|_| "bad"))
+        .collect::<AliasRes<Vec<_>>>()
+        .ok()?;
+    Some(parsed)
+}
+
+fn static_ref_num() -> &'static i32 {
+    &42
+}
+
+fn write_dyn(w: &mut dyn Write) -> usize {
+    w.write(b"abc").unwrap()
+}
+
+fn main() -> i32 {
+    use reexport_mod::*;
+
+    let tagged = TaggedStr(String::from("hi"));
+    let disp_s = tagged.to_string();
+
+    let fptr = (|x: i32| x + 5) as fn(i32) -> i32;
+
+    let drops = Cell::new(0);
+    {
+        let _r = run_alt_hygiene(&drops);
+    }
+
+    let utf8 = "a\u{00e9}b";
+    let bad_slice = utf8.get(1..2);
+    let ok_slice = utf8.get(1..3);
+
+    let sep = '\u{27e6}';
+    let joined = format!("foo{sep}bar{sep}baz");
+    let sp: Vec<&str> = joined.split(sep).collect();
+    let spn: Vec<&str> = joined.splitn(2, sep).collect();
+    let rsp: Vec<&str> = joined.rsplit(sep).collect();
+    let rspn: Vec<&str> = joined.rsplitn(2, sep).collect();
+
+    let kana_alpha = '\u{30fc}'.is_alphabetic();
+
+    let arc = Arc::new(99i32);
+    let weak = Arc::downgrade(&arc);
+    let raw = Weak::into_raw(weak);
+    let weak2 = unsafe { Weak::from_raw(raw) };
+    let upgraded = weak2.upgrade().map(|a| *a).unwrap_or(0);
+
+    let big: u128 = 0x1234_5678_9abc_def0_0000_0000_0000_00ff;
+    let hex_lo = format!("{:x}", big);
+    let hex_hi = format!("{:X}", 255u128);
+    let oct_s = format!("{:o}", 64u128);
+    let bin_s = format!("{:b}", 10u128);
+
+    let s_owned = String::from("deref_cast");
+    let s_ref = &s_owned as &str;
+
+    let mut cur = Cursor::new(Vec::<u8>::new());
+    let wn = write_dyn(&mut cur);
+    let mut v = Vec::new();
+    v.extend(b"xyz");
+
+    let mut opt_sum = 0i32;
+    for (opt, k) in vec![(None, 1i32), (Some(10i32), 2i32)] {
+        opt_sum += opt.unwrap_or(0) + k;
+    }
+
+    let c = Chunks;
+    let mut h = Handle;
+    let cg_sum = nested_or_raise_checks(&c, &mut h).unwrap_or(0);
+    let rpit_sum: i32 = rpit_early_ctx(false).unwrap().sum();
+    let rpit_err = rpit_early_ctx(true).is_err();
+    let col_ok = collect_alias_ok(&["10", "20"]).unwrap_or_default();
+
+    if disp_s == "[hi]"
+        && 21i32.doubled() == 42
+        && fptr(37) == 42
+        && drops.get() == 2
+        && bad_slice.is_none()
+        && ok_slice == Some("\u{00e9}")
+        && sp == vec!["foo", "bar", "baz"]
+        && spn == vec!["foo", &format!("bar{sep}baz")]
+        && rsp == vec!["baz", "bar", "foo"]
+        && rspn == vec!["baz", &format!("foo{sep}bar")]
+        && kana_alpha
+        && upgraded == 99
+        && hex_lo == "123456789abcdef000000000000000ff"
+        && hex_hi == "FF"
+        && oct_s == "100"
+        && bin_s == "1010"
+        && *static_ref_num() == 42
+        && s_ref == "deref_cast"
+        && wn == 3
+        && cur.into_inner() == b"abc"
+        && v == b"xyz"
+        && opt_sum == 13
+        && cg_sum == 36
+        && rpit_sum == 6
+        && rpit_err
+        && col_ok == vec![10, 20]
+    {
+        42
+    } else {
+        1
+    }
+}
+"#,
+        42,
+    );
+}

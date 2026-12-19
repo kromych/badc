@@ -615,9 +615,27 @@ impl Sema {
                 {
                     return Ok((ConstVal::UntypedNone, TY_UNIT));
                 }
-                if self.layouts_resolved
-                    && let Some(tid) = self.resolve_type_path(segs, mod_id, self_ty)
-                    && matches!(self.types.get(tid), TypeKind::Struct(s) if s.fields.is_empty())
+                if let Some(tid) = self.resolve_type_path(segs, mod_id, self_ty)
+                    && ((self.layouts_resolved
+                        && matches!(self.types.get(tid), TypeKind::Struct(s) if s.fields.is_empty()))
+                        || (!self.layouts_resolved && self.is_pending_unit_struct(tid)))
+                {
+                    return Ok((
+                        ConstVal::Aggregate {
+                            bytes: Vec::new(),
+                            relocs: Vec::new(),
+                        },
+                        tid,
+                    ));
+                }
+                if let Some(gid) = self.resolve_generic_type_path(segs, mod_id)
+                    && matches!(
+                        &self.generic_types[gid.0 as usize].kind,
+                        crate::rust::sema::generics::GenericTypeKind::Struct(sd)
+                            if matches!(sd.kind, StructKind::Unit)
+                    )
+                    && let Ok(tid) =
+                        self.instantiate_generic_type(gid, ty_args, mod_id, self_ty, expr.span)
                 {
                     return Ok((
                         ConstVal::Aggregate {
@@ -1168,6 +1186,151 @@ impl Sema {
                         return Ok((ConstVal::FnRef(fid), fp_ty));
                     }
                 }
+                // Associated function on an unspecialized generic type inferred from an
+                // expected `fn(...) -> ...` type (e.g. `LazyLock::new(Vec::new)`).
+                if segs.len() >= 2
+                    && let Some(exp) = expected_ty
+                    && let TypeKind::FnPtr(fp) = self.types.get(exp).clone()
+                    && let Some(mut gid) =
+                        self.resolve_generic_type_path(&segs[..segs.len() - 1], mod_id)
+                {
+                    for _ in 0..8 {
+                        let tpl = &self.generic_types[gid.0 as usize];
+                        if let crate::rust::sema::generics::GenericTypeKind::Alias(TypeExpr {
+                            kind: TypeExprKind::Path { segs: asegs, .. },
+                            ..
+                        }) = &tpl.kind
+                        {
+                            let amod = tpl.mod_id;
+                            let asegs = asegs.clone();
+                            if let Some(next_gid) = self.resolve_generic_type_path(&asegs, amod) {
+                                gid = next_gid;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    let mut parent_ty = None;
+                    for cand in core::iter::once(fp.ret).chain(fp.params.iter().copied()) {
+                        let base = self.types.deref_inner(cand).unwrap_or(cand);
+                        if self
+                            .mono_type_origin
+                            .get(&base)
+                            .is_some_and(|(og, _)| *og == gid)
+                        {
+                            parent_ty = Some(base);
+                            break;
+                        }
+                    }
+                    if let Some(parent_ty) = parent_ty
+                        && let Some((impl_idx, mut impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
+                            self.find_generic_impl_method(parent_ty, segs.last().unwrap())
+                    {
+                        let impl_generics = self.generic_impls[impl_idx].block.generics.clone();
+                        let mut mono_args =
+                            Vec::with_capacity(impl_generics.len() + fdecl.generics.len());
+                        let mut all_ok = true;
+                        for gp in &impl_generics {
+                            match gp {
+                                GenericParam::Type { name, .. } => {
+                                    if let Some(&tid) = impl_subst.types.get(name) {
+                                        mono_args
+                                            .push(crate::rust::sema::generics::MonoArg::Type(tid));
+                                    } else {
+                                        all_ok = false;
+                                    }
+                                }
+                                GenericParam::Const { name, .. } => {
+                                    if let Some(&(val, _)) = impl_subst.consts.get(name) {
+                                        mono_args
+                                            .push(crate::rust::sema::generics::MonoArg::Const(val));
+                                    } else {
+                                        all_ok = false;
+                                    }
+                                }
+                            }
+                        }
+                        if all_ok && !fdecl.generics.is_empty() {
+                            let mut inf_types = impl_subst.types.clone();
+                            let mut inf_consts = impl_subst.consts.clone();
+                            for (p, &pt) in fdecl.params.iter().zip(fp.params.iter()) {
+                                if let FnParam::Typed { ty, .. } = p {
+                                    self.unify_type_expr(
+                                        ty,
+                                        pt,
+                                        &fdecl.generics,
+                                        &mut inf_types,
+                                        &mut inf_consts,
+                                        imp_mod,
+                                        Some(parent_ty),
+                                    );
+                                }
+                            }
+                            if let Some(ret_te) = &fdecl.ret {
+                                self.unify_type_expr(
+                                    ret_te,
+                                    fp.ret,
+                                    &fdecl.generics,
+                                    &mut inf_types,
+                                    &mut inf_consts,
+                                    imp_mod,
+                                    Some(parent_ty),
+                                );
+                            }
+                            for gp in &fdecl.generics {
+                                match gp {
+                                    GenericParam::Type { name, .. } => {
+                                        if let Some(&tid) = inf_types.get(name) {
+                                            impl_subst.types.insert(name.clone(), tid);
+                                            mono_args.push(
+                                                crate::rust::sema::generics::MonoArg::Type(tid),
+                                            );
+                                        } else {
+                                            all_ok = false;
+                                            break;
+                                        }
+                                    }
+                                    GenericParam::Const { name, .. } => {
+                                        if let Some(&(val, cty)) = inf_consts.get(name) {
+                                            impl_subst.consts.insert(name.clone(), (val, cty));
+                                            mono_args.push(
+                                                crate::rust::sema::generics::MonoArg::Const(val),
+                                            );
+                                        } else {
+                                            all_ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if all_ok
+                            && let Ok(fid) = self.instantiate_mono_fn(
+                                crate::rust::sema::generics::MonoFnKey::ImplMethod {
+                                    impl_idx,
+                                    method_name: segs.last().unwrap().clone(),
+                                },
+                                mono_args,
+                                imp_mod,
+                                imp_file,
+                                Some(parent_ty),
+                                &fdecl,
+                                &fattrs,
+                                impl_subst,
+                                expr.span,
+                            )
+                        {
+                            let f = &self.fn_sigs[fid.0 as usize];
+                            let fp_ty = self.types.intern_fn_ptr(FnPtrType {
+                                params: f.params.clone(),
+                                ret: f.ret,
+                                is_c_abi: f.is_c_abi,
+                                is_variadic: false,
+                            });
+                            return Ok((ConstVal::FnRef(fid), fp_ty));
+                        }
+                    }
+                }
                 Err(RustError::new(
                     Phase::Sema,
                     expr.span,
@@ -1652,20 +1815,37 @@ impl Sema {
                     && segs.last().is_some_and(|s| s == "transmute")
                     && args.len() == 1
                 {
+                    let is_infer = |ga: &GenericArg| {
+                        matches!(
+                            ga,
+                            GenericArg::Type(TypeExpr {
+                                kind: TypeExprKind::Infer,
+                                ..
+                            })
+                        )
+                    };
                     let (src_hint, dst_ty) = match ty_args.len() {
                         2 => (
-                            Some(self.eval_generic_type_arg(
-                                &ty_args[0],
-                                mod_id,
-                                self_ty,
-                                expr.span,
-                            )?),
-                            Some(self.eval_generic_type_arg(
-                                &ty_args[1],
-                                mod_id,
-                                self_ty,
-                                expr.span,
-                            )?),
+                            if is_infer(&ty_args[0]) {
+                                None
+                            } else {
+                                Some(self.eval_generic_type_arg(
+                                    &ty_args[0],
+                                    mod_id,
+                                    self_ty,
+                                    expr.span,
+                                )?)
+                            },
+                            if is_infer(&ty_args[1]) {
+                                expected_ty
+                            } else {
+                                Some(self.eval_generic_type_arg(
+                                    &ty_args[1],
+                                    mod_id,
+                                    self_ty,
+                                    expr.span,
+                                )?)
+                            },
                         ),
                         0 => (None, expected_ty),
                         _ => (None, None),
@@ -2523,6 +2703,40 @@ impl Sema {
                             return Ok((ConstVal::Aggregate { bytes, relocs }, struct_ty));
                         }
                     }
+                    if segs.len() >= 2
+                        && args.len() == 1
+                        && matches!(segs[segs.len() - 2].as_str(), "f32" | "f64")
+                        && matches!(
+                            segs.last().map(String::as_str),
+                            Some("from_bits" | "to_bits")
+                        )
+                    {
+                        let is_f32 = segs[segs.len() - 2] == "f32";
+                        let fn_nm = segs.last().unwrap().as_str();
+                        if fn_nm == "from_bits" {
+                            let int_exp = if is_f32 { TY_U32 } else { TY_U64 };
+                            let (av, _) =
+                                self.eval_const_expr(&args[0], Some(int_exp), mod_id, self_ty)?;
+                            if let Some(iv) = av.as_i128() {
+                                return if is_f32 {
+                                    Ok((ConstVal::Float(f32::from_bits(iv as u32) as f64), TY_F32))
+                                } else {
+                                    Ok((ConstVal::Float(f64::from_bits(iv as u64)), TY_F64))
+                                };
+                            }
+                        } else {
+                            let flt_exp = if is_f32 { TY_F32 } else { TY_F64 };
+                            let (av, _) =
+                                self.eval_const_expr(&args[0], Some(flt_exp), mod_id, self_ty)?;
+                            if let ConstVal::Float(fv) = av {
+                                return if is_f32 {
+                                    Ok((ConstVal::Int((fv as f32).to_bits() as i128), TY_U32))
+                                } else {
+                                    Ok((ConstVal::Int(fv.to_bits() as i128), TY_U64))
+                                };
+                            }
+                        }
+                    }
                     if let Some(fid) = self.resolve_fn_path(segs, mod_id, self_ty)
                         && self.const_fns.contains_key(&fid)
                     {
@@ -2579,6 +2793,68 @@ impl Sema {
                             return self.eval_generic_const_method_call(
                                 &impl_generics,
                                 imp_subst,
+                                parent_ty,
+                                imp_mod,
+                                &fdecl,
+                                ty_args,
+                                args,
+                                expected_ty,
+                                mod_id,
+                                self_ty,
+                                expr.span,
+                            );
+                        }
+                        // Before Pass 4 (`resolve_impl_headers`), concrete inherent `const fn`
+                        // associated functions (generic or non-generic) still reside in
+                        // `self.pending_impls` (e.g. `Time::count_positive_digits`, `Nanosecond::per_t`).
+                        let mname = segs.last().unwrap();
+                        let mut pending_assoc: Option<(usize, FnDecl)> = None;
+                        for pi in 0..self.pending_impls.len() {
+                            if self.pending_impls[pi].block.trait_path.is_some()
+                                || !self.pending_impls[pi].block.generics.is_empty()
+                            {
+                                continue;
+                            }
+                            let imp_mod = self.pending_impls[pi].mod_id;
+                            let has_const_m = self.pending_impls[pi].block.items.iter().any(|it| {
+                                matches!(&it.kind, ItemKind::Fn(f) if f.is_const && f.name == *mname)
+                            });
+                            if !has_const_m {
+                                continue;
+                            }
+                            let imp_target = self.pending_impls[pi].block.target.clone();
+                            if self.resolve_type(&imp_target, imp_mod, None).ok() == Some(parent_ty)
+                                && let Some(fdecl) =
+                                    self.pending_impls[pi].block.items.iter().find_map(|it| {
+                                        match &it.kind {
+                                            ItemKind::Fn(f) if f.is_const && f.name == *mname => {
+                                                Some(f.clone())
+                                            }
+                                            _ => None,
+                                        }
+                                    })
+                            {
+                                pending_assoc = Some((imp_mod, fdecl));
+                                break;
+                            }
+                        }
+                        if let Some((imp_mod, fdecl)) = pending_assoc {
+                            if fdecl.generics.is_empty() {
+                                return self.eval_const_fn_decl(
+                                    imp_mod,
+                                    Some(parent_ty),
+                                    &fdecl,
+                                    None,
+                                    None,
+                                    args,
+                                    mod_id,
+                                    self_ty,
+                                    expr.span,
+                                );
+                            }
+                            return self.eval_generic_const_method_call(
+                                &[],
+                                crate::rust::sema::generics::SubstEnv::default(),
                                 parent_ty,
                                 imp_mod,
                                 &fdecl,
@@ -2686,6 +2962,70 @@ impl Sema {
                                 self_ty,
                                 expr.span,
                             );
+                        }
+                        if let Some(parent_ty) = default_parent {
+                            let mut pending_assoc: Option<(usize, FnDecl)> = None;
+                            for pi in 0..self.pending_impls.len() {
+                                if self.pending_impls[pi].block.trait_path.is_some()
+                                    || !self.pending_impls[pi].block.generics.is_empty()
+                                {
+                                    continue;
+                                }
+                                let imp_mod = self.pending_impls[pi].mod_id;
+                                let has_const_m = self.pending_impls[pi].block.items.iter().any(
+                                    |it| {
+                                        matches!(&it.kind, ItemKind::Fn(f) if f.is_const && f.name == *last)
+                                    },
+                                );
+                                if !has_const_m {
+                                    continue;
+                                }
+                                let imp_target = self.pending_impls[pi].block.target.clone();
+                                if self.resolve_type(&imp_target, imp_mod, None).ok()
+                                    == Some(parent_ty)
+                                    && let Some(fdecl) = self.pending_impls[pi]
+                                        .block
+                                        .items
+                                        .iter()
+                                        .find_map(|it| match &it.kind {
+                                            ItemKind::Fn(f) if f.is_const && f.name == *last => {
+                                                Some(f.clone())
+                                            }
+                                            _ => None,
+                                        })
+                                {
+                                    pending_assoc = Some((imp_mod, fdecl));
+                                    break;
+                                }
+                            }
+                            if let Some((imp_mod, fdecl)) = pending_assoc {
+                                if fdecl.generics.is_empty() {
+                                    return self.eval_const_fn_decl(
+                                        imp_mod,
+                                        Some(parent_ty),
+                                        &fdecl,
+                                        None,
+                                        None,
+                                        args,
+                                        mod_id,
+                                        self_ty,
+                                        expr.span,
+                                    );
+                                }
+                                return self.eval_generic_const_method_call(
+                                    &[],
+                                    crate::rust::sema::generics::SubstEnv::default(),
+                                    parent_ty,
+                                    imp_mod,
+                                    &fdecl,
+                                    ty_args,
+                                    args,
+                                    expected_ty,
+                                    mod_id,
+                                    self_ty,
+                                    expr.span,
+                                );
+                            }
                         }
                         // Specialized concrete inherent `const fn` on a generic type
                         // (e.g. `impl FieldName<0> { pub const fn len(input: &str) -> usize }`).
@@ -3203,6 +3543,54 @@ impl Sema {
                         return Ok((out_val, res_ty));
                     }
                 }
+                // Builtin `is_ascii()` on `u8`, `char`, `&str`, `&[u8]`, `[u8; N]`.
+                if method == "is_ascii" && args.is_empty() {
+                    let is_asc = match &rv {
+                        ConstVal::Int(n) => Some(*n >= 0 && *n <= 0x7f),
+                        ConstVal::Char(c) => Some(*c <= 0x7f),
+                        ConstVal::Str(s) => Some(s.is_ascii()),
+                        ConstVal::Bytes(b) => Some(b.iter().all(|&c| c <= 0x7f)),
+                        ConstVal::Aggregate { bytes, relocs } => {
+                            let inner_t = match self.types.get(rty).clone() {
+                                TypeKind::Ref { inner, .. } => inner,
+                                _ => rty,
+                            };
+                            match self.types.get(inner_t).clone() {
+                                TypeKind::Array { elem: TY_U8, .. } => {
+                                    Some(bytes.iter().all(|&c| c <= 0x7f))
+                                }
+                                TypeKind::Str | TypeKind::Slice(TY_U8) if bytes.len() >= 16 => {
+                                    let len = u64::from_le_bytes([
+                                        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12],
+                                        bytes[13], bytes[14], bytes[15],
+                                    ]) as usize;
+                                    if len == 0 {
+                                        Some(true)
+                                    } else {
+                                        relocs.iter().find_map(|r| match r {
+                                            HirReloc::Bytes {
+                                                offset: 0,
+                                                bytes: rb,
+                                                addend,
+                                                ..
+                                            } => {
+                                                let s = (*addend).max(0) as usize;
+                                                rb.get(s..s + len)
+                                                    .map(|sl| sl.iter().all(|&c| c <= 0x7f))
+                                            }
+                                            _ => None,
+                                        })
+                                    }
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some(b) = is_asc {
+                        return Ok((ConstVal::Bool(b), TY_BOOL));
+                    }
+                }
                 // Builtin slice / array `.len()` and `.is_empty()`.
                 if (method == "len" || method == "is_empty") && args.is_empty() {
                     let inner_t = match self.types.get(rty).clone() {
@@ -3257,6 +3645,97 @@ impl Sema {
                         } else {
                             Ok((ConstVal::Bool(n == 0), TY_BOOL))
                         };
+                    }
+                }
+                // Builtin float primitive const methods (including auto-deref `&f64`).
+                let (flt_rv, flt_rty) = match self.types.get(rty) {
+                    TypeKind::Ref { inner, .. } if self.types.is_float(*inner) => {
+                        (self.deref_const_val(&rv, rty), *inner)
+                    }
+                    _ => (rv.clone(), rty),
+                };
+                if let ConstVal::Float(fv) = flt_rv
+                    && self.types.is_float(flt_rty)
+                {
+                    let is_f32 = matches!(self.types.get(flt_rty), TypeKind::Float(FloatKind::F32));
+                    let eval_f = |this: &mut Self, idx: usize| -> Result<f64, RustError> {
+                        let (av, _) =
+                            this.eval_const_expr(&args[idx], Some(flt_rty), mod_id, self_ty)?;
+                        match av {
+                            ConstVal::Float(v) => Ok(v),
+                            ConstVal::Int(v) => Ok(v as f64),
+                            _ => Err(RustError::new(
+                                Phase::Sema,
+                                expr.span,
+                                "expected float argument in const method",
+                            )),
+                        }
+                    };
+                    match (method.as_str(), args.len()) {
+                        ("clamp", 2) => {
+                            let lo = eval_f(self, 0)?;
+                            let hi = eval_f(self, 1)?;
+                            let res = if is_f32 {
+                                (fv as f32).clamp(lo as f32, hi as f32) as f64
+                            } else {
+                                fv.clamp(lo, hi)
+                            };
+                            return Ok((ConstVal::Float(res), flt_rty));
+                        }
+                        ("min", 1) => {
+                            let b = eval_f(self, 0)?;
+                            let res = if is_f32 {
+                                (fv as f32).min(b as f32) as f64
+                            } else {
+                                fv.min(b)
+                            };
+                            return Ok((ConstVal::Float(res), flt_rty));
+                        }
+                        ("max", 1) => {
+                            let b = eval_f(self, 0)?;
+                            let res = if is_f32 {
+                                (fv as f32).max(b as f32) as f64
+                            } else {
+                                fv.max(b)
+                            };
+                            return Ok((ConstVal::Float(res), flt_rty));
+                        }
+                        ("abs", 0) => {
+                            let res = if is_f32 {
+                                (fv as f32).abs() as f64
+                            } else {
+                                fv.abs()
+                            };
+                            return Ok((ConstVal::Float(res), flt_rty));
+                        }
+                        ("copysign", 1) => {
+                            let b = eval_f(self, 0)?;
+                            let res = if is_f32 {
+                                (fv as f32).copysign(b as f32) as f64
+                            } else {
+                                fv.copysign(b)
+                            };
+                            return Ok((ConstVal::Float(res), flt_rty));
+                        }
+                        ("to_bits", 0) => {
+                            return if is_f32 {
+                                Ok((ConstVal::Int((fv as f32).to_bits() as i128), TY_U32))
+                            } else {
+                                Ok((ConstVal::Int(fv.to_bits() as i128), TY_U64))
+                            };
+                        }
+                        ("is_nan", 0) => return Ok((ConstVal::Bool(fv.is_nan()), TY_BOOL)),
+                        ("is_infinite", 0) => {
+                            return Ok((ConstVal::Bool(fv.is_infinite()), TY_BOOL));
+                        }
+                        ("is_finite", 0) => return Ok((ConstVal::Bool(fv.is_finite()), TY_BOOL)),
+                        ("is_sign_positive", 0) => {
+                            return Ok((ConstVal::Bool(fv.is_sign_positive()), TY_BOOL));
+                        }
+                        ("is_sign_negative", 0) => {
+                            return Ok((ConstVal::Bool(fv.is_sign_negative()), TY_BOOL));
+                        }
+                        _ => {}
                     }
                 }
                 // Builtin integer primitive const methods (including auto-deref `&u8`).
@@ -3632,31 +4111,74 @@ impl Sema {
                             let mut lb = [0u8; 8];
                             lb.copy_from_slice(&bytes[8..16]);
                             let len = u64::from_le_bytes(lb) as usize;
-                            let Some(HirReloc::Bytes {
-                                bytes: rb,
-                                addend,
-                                sub_relocs,
-                                ..
-                            }) = relocs.first()
-                            else {
-                                return Err(RustError::new(
+                            let esz = self.types.size_of(et) as usize;
+                            match relocs.first() {
+                                Some(HirReloc::Bytes {
+                                    bytes: rb,
+                                    addend,
+                                    sub_relocs,
+                                    ..
+                                }) => {
+                                    let base_off = (*addend).max(0) as usize;
+                                    let elem_off = base_off + idx * esz;
+                                    if idx >= len || elem_off + esz > rb.len() {
+                                        return Err(RustError::new(
+                                            Phase::Sema,
+                                            expr.span,
+                                            "slice index out of bounds in constant",
+                                        ));
+                                    }
+                                    let val =
+                                        decode_const_val(&self.types, et, elem_off, rb, sub_relocs);
+                                    Ok((val, et))
+                                }
+                                Some(HirReloc::Global {
+                                    target: global,
+                                    addend,
+                                    ..
+                                }) => {
+                                    let Some(sv) = self.static_vals.get(global).cloned() else {
+                                        return Err(RustError::new(
+                                            Phase::Sema,
+                                            expr.span,
+                                            "cannot index uninitialized static slice in constant",
+                                        ));
+                                    };
+                                    let Some(g) = self.globals.get(global.0 as usize) else {
+                                        return Err(RustError::new(
+                                            Phase::Sema,
+                                            expr.span,
+                                            "cannot index unknown static slice in constant",
+                                        ));
+                                    };
+                                    let sz = self.types.size_of(g.ty) as usize;
+                                    let mut buf = vec![0u8; sz.max(1)];
+                                    let mut sub_relocs = Vec::new();
+                                    sv.encode(&self.types, g.ty, 0, &mut buf, &mut sub_relocs);
+                                    let base_off = (*addend).max(0) as usize;
+                                    let elem_off = base_off + idx * esz;
+                                    if idx >= len || elem_off + esz > buf.len() {
+                                        return Err(RustError::new(
+                                            Phase::Sema,
+                                            expr.span,
+                                            "slice index out of bounds in constant",
+                                        ));
+                                    }
+                                    let val = decode_const_val(
+                                        &self.types,
+                                        et,
+                                        elem_off,
+                                        &buf,
+                                        &sub_relocs,
+                                    );
+                                    Ok((val, et))
+                                }
+                                _ => Err(RustError::new(
                                     Phase::Sema,
                                     expr.span,
                                     "cannot index empty slice in constant",
-                                ));
-                            };
-                            let esz = self.types.size_of(et) as usize;
-                            let base_off = (*addend).max(0) as usize;
-                            let elem_off = base_off + idx * esz;
-                            if idx >= len || elem_off + esz > rb.len() {
-                                return Err(RustError::new(
-                                    Phase::Sema,
-                                    expr.span,
-                                    "slice index out of bounds in constant",
-                                ));
+                                )),
                             }
-                            let val = decode_const_val(&self.types, et, elem_off, rb, sub_relocs);
-                            Ok((val, et))
                         }
                         ConstVal::LocalRef { frame, name, .. } => {
                             let Some((lv, lty)) = self
@@ -4099,10 +4621,34 @@ impl Sema {
                             exp,
                         ));
                     }
-                    // Unsized slice coercion in const context: `&[T; N]` -> `&[T]` (16-byte fat ptr).
+                    // Unsized slice or custom-DST struct coercion in const context:
+                    // `&[T; N]` -> `&[T]` or `&AlignAs<[u8; N], u32>` -> `&AlignAs<[u8], u32>`.
+                    let unsized_tail_len = if expected_ty.is_some_and(|e| self.types.is_fat_ptr(e))
+                    {
+                        let mut cur = ity;
+                        let mut found_len = None;
+                        for _ in 0..8 {
+                            match self.types.get(cur) {
+                                TypeKind::Array { len, .. } => {
+                                    found_len = Some(*len);
+                                    break;
+                                }
+                                TypeKind::Struct(st) => {
+                                    if let Some(lf) = st.fields.last() {
+                                        cur = lf.ty;
+                                        continue;
+                                    }
+                                    break;
+                                }
+                                _ => break,
+                            }
+                        }
+                        found_len
+                    } else {
+                        None
+                    };
                     if let Some(exp) = expected_ty
-                        && self.types.is_fat_ptr(exp)
-                        && let TypeKind::Array { len, .. } = self.types.get(ity).clone()
+                        && let Some(len) = unsized_tail_len
                     {
                         let mut fat_bytes = vec![0u8; 16];
                         fat_bytes[8..16].copy_from_slice(&len.to_le_bytes());
@@ -4667,6 +5213,7 @@ impl Sema {
                 let resolved_ty = self.resolve_type_path(path, mod_id, self_ty).or_else(|| {
                     let gid = self.resolve_generic_type_path(path, mod_id)?;
                     if let Some(exp) = expected_ty
+                        && !self.types.is_unsized(exp)
                         && self
                             .mono_type_origin
                             .get(&exp)
@@ -4805,9 +5352,44 @@ impl Sema {
                     let generics = sdecl.generics.clone();
                     let mut inf_types = BTreeMap::new();
                     let mut inf_consts = BTreeMap::new();
+                    if let Some(exp) = expected_ty
+                        && let Some((og, emargs)) = self.mono_type_origin.get(&exp).cloned()
+                        && og == gid
+                    {
+                        for (gp, ma) in generics.iter().zip(emargs.iter()) {
+                            match (gp, ma) {
+                                (
+                                    GenericParam::Type { name, .. },
+                                    crate::rust::sema::generics::MonoArg::Type(t),
+                                ) if !self.types.is_unsized(*t) => {
+                                    inf_types.insert(name.clone(), *t);
+                                }
+                                (
+                                    GenericParam::Const { name, ty, .. },
+                                    crate::rust::sema::generics::MonoArg::Const(v),
+                                ) => {
+                                    if let Ok(cty) = self.resolve_type(ty, gmod, None) {
+                                        inf_consts.insert(name.clone(), (*v, cty));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     let mut eval_fields = Vec::with_capacity(fields.len());
                     for (fname, fexpr) in fields {
-                        let (fv, fty) = self.eval_const_expr(fexpr, None, mod_id, self_ty)?;
+                        let fexp = nfs.iter().find(|f| f.name == *fname).and_then(|nf| {
+                            let partial = crate::rust::sema::generics::SubstEnv {
+                                types: inf_types.clone(),
+                                consts: inf_consts.clone(),
+                                ..Default::default()
+                            };
+                            self.push_subst(partial);
+                            let r = self.resolve_type(&nf.ty, gmod, None).ok();
+                            self.pop_subst();
+                            r.filter(|&t| !self.types.is_unsized(t))
+                        });
+                        let (fv, fty) = self.eval_const_expr(fexpr, fexp, mod_id, self_ty)?;
                         if let Some(nf) = nfs.iter().find(|f| f.name == *fname) {
                             self.unify_type_expr(
                                 &nf.ty,

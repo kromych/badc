@@ -435,7 +435,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            if rank == 1 || rank == 3 {
+            if rank == 1 || rank == 3 || rank == 5 {
                 for item in &flat_items {
                     if matches!(item.kind, ItemKind::Use(_)) {
                         self.check_local_item(item)?;
@@ -809,6 +809,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 let key = (
                     self.file,
+                    self.mod_id,
                     self.cur_local_block_span,
                     s.span,
                     s.name.clone(),
@@ -853,6 +854,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 let key = (
                     self.file,
+                    self.mod_id,
                     self.cur_local_block_span,
                     u.span,
                     u.name.clone(),
@@ -897,6 +899,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 let key = (
                     self.file,
+                    self.mod_id,
                     self.cur_local_block_span,
                     e.span,
                     e.name.clone(),
@@ -941,6 +944,7 @@ impl<'a> BodyChecker<'a> {
                 }
                 let key = (
                     self.file,
+                    self.mod_id,
                     self.cur_local_block_span,
                     item.span,
                     name.clone(),

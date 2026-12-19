@@ -1,6 +1,7 @@
 //! Module item collection, `use` import resolution, and top-level signature,
 //! layout, constant, and static declaration passes.
 
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -88,6 +89,9 @@ impl Sema {
                                 decl: DeriveDecl::Struct(s.clone()),
                                 resolved_target: Some(ty_id),
                             });
+                        }
+                        if matches!(s.kind, StructKind::Unit) {
+                            self.unit_struct_tys.insert(ty_id);
                         }
                         self.pending_structs.push(PendingStruct {
                             mod_id,
@@ -346,7 +350,6 @@ impl Sema {
                             name: name.clone(),
                             ty: eff_ty,
                             is_priv: matches!(item.vis, Vis::Private),
-                            span: item.span,
                         });
                     }
                 }
@@ -1118,6 +1121,18 @@ impl Sema {
                         if k.starts_with("__anon_trait_") {
                             continue;
                         }
+                        if k.starts_with("__pub_anon_trait_") {
+                            let dst_key = if is_pub {
+                                k.clone()
+                            } else {
+                                format!("__anon_trait_{}", v.0)
+                            };
+                            if dst.traits.get(&dst_key) != Some(&v) {
+                                dst.traits.insert(dst_key, v);
+                                *changed = true;
+                            }
+                            continue;
+                        }
                         if !dst.traits.contains_key(k) {
                             dst.traits.insert(k.clone(), v);
                             *changed = true;
@@ -1151,7 +1166,11 @@ impl Sema {
                         if let Some(tm) = self.resolve_module_path(parent_segs, mod_id)
                             && let Some(v) = self.modules[tm].traits.get(last).copied()
                         {
-                            let anon_key = format!("__anon_trait_{}", v.0);
+                            let anon_key = if is_pub {
+                                format!("__pub_anon_trait_{}", v.0)
+                            } else {
+                                format!("__anon_trait_{}", v.0)
+                            };
                             let dst = &mut self.modules[mod_id];
                             if dst.traits.get(&anon_key) != Some(&v) {
                                 dst.traits.insert(anon_key, v);
@@ -1372,7 +1391,15 @@ impl Sema {
                         }
                     }
                 } else {
-                    if let Some(ty) = self.resolve_type_path(prefix, mod_id, None)
+                    let croot = self.modules[mod_id].crate_root;
+                    let croot_hit = full_len == 1
+                        && croot != mod_id
+                        && !matches!(prefix[0].as_str(), "" | "self" | "super" | "crate");
+                    let ty = croot_hit
+                        .then(|| self.modules[croot].types.get(&prefix[0]).copied())
+                        .flatten()
+                        .or_else(|| self.resolve_type_path(prefix, mod_id, None));
+                    if let Some(ty) = ty
                         && self.modules[mod_id].types.get(bind_name) != Some(&ty)
                     {
                         self.modules[mod_id]
@@ -1380,7 +1407,11 @@ impl Sema {
                             .insert(String::from(bind_name), ty);
                         *changed = true;
                     }
-                    if let Some(gid) = self.resolve_generic_type_path(prefix, mod_id)
+                    let gid = croot_hit
+                        .then(|| self.modules[croot].generic_types.get(&prefix[0]).copied())
+                        .flatten()
+                        .or_else(|| self.resolve_generic_type_path(prefix, mod_id));
+                    if let Some(gid) = gid
                         && self.modules[mod_id].generic_types.get(bind_name) != Some(&gid)
                     {
                         self.modules[mod_id]
@@ -1388,7 +1419,11 @@ impl Sema {
                             .insert(String::from(bind_name), gid);
                         *changed = true;
                     }
-                    if let Some(tid) = self.resolve_trait_path(prefix, mod_id)
+                    let tid = croot_hit
+                        .then(|| self.modules[croot].traits.get(&prefix[0]).copied())
+                        .flatten()
+                        .or_else(|| self.resolve_trait_path(prefix, mod_id));
+                    if let Some(tid) = tid
                         && self.modules[mod_id].traits.get(bind_name) != Some(&tid)
                     {
                         self.modules[mod_id]
@@ -1469,12 +1504,57 @@ impl Sema {
     }
 
     pub(super) fn resolve_type_aliases_prelim(&mut self) -> bool {
+        fn collect_use_leaf_names(
+            tree: &UseTree,
+            mod_id: usize,
+            modules: &[ModuleScope],
+            out: &mut BTreeSet<(usize, String)>,
+        ) {
+            match tree {
+                UseTree::Path { rest, .. } => collect_use_leaf_names(rest, mod_id, modules, out),
+                UseTree::Group(list) => {
+                    for sub in list {
+                        collect_use_leaf_names(sub, mod_id, modules, out);
+                    }
+                }
+                UseTree::Name { name, alias } => {
+                    let local = alias.as_deref().unwrap_or(name.as_str());
+                    let m = &modules[mod_id];
+                    if !m.types.contains_key(local)
+                        && !m.generic_types.contains_key(local)
+                        && !m.submodules.contains_key(local)
+                        && !m.traits.contains_key(local)
+                        && !m.fns.contains_key(local)
+                        && !m.generic_fns.contains_key(local)
+                        && !m.consts.contains_key(local)
+                        && !m.statics.contains_key(local)
+                    {
+                        out.insert((mod_id, local.to_string()));
+                    }
+                }
+                UseTree::Glob => {}
+            }
+        }
         let mut remaining = core::mem::take(&mut self.pending_aliases);
+        self.pending_alias_names.clear();
+        for pa in &remaining {
+            self.pending_alias_names
+                .insert((pa.mod_id, pa.name.clone()));
+        }
         let mut any_progress = false;
         let mut tried_consts = false;
         for _ in 0..16 {
             if remaining.is_empty() {
                 break;
+            }
+            self.pending_use_names.clear();
+            for u in &self.pending_uses {
+                collect_use_leaf_names(
+                    &u.tree,
+                    u.mod_id,
+                    &self.modules,
+                    &mut self.pending_use_names,
+                );
             }
             let mut next = Vec::new();
             let mut progress = false;
@@ -1485,6 +1565,8 @@ impl Sema {
                 self.allow_tait = prev_tait;
                 match res {
                     Ok(tid) => {
+                        self.pending_alias_names
+                            .remove(&(pa.mod_id, pa.name.clone()));
                         if pa.is_priv {
                             self.modules[pa.mod_id]
                                 .private_types
@@ -1501,10 +1583,12 @@ impl Sema {
             }
             remaining = next;
             if progress {
+                self.pending_use_names.clear();
                 self.resolve_uses();
             }
             if !remaining.is_empty() && (!tried_consts || progress) {
                 tried_consts = true;
+                self.pending_use_names.clear();
                 let prev_consts = self.pending_consts.len();
                 let prev_inh = self.inherent_consts.len();
                 self.resolve_impl_consts_prelim();
@@ -1520,21 +1604,24 @@ impl Sema {
                 break;
             }
         }
+        self.pending_use_names.clear();
         self.pending_aliases = remaining;
         any_progress
     }
 
     pub(super) fn resolve_type_aliases_finalize(&mut self) {
         let remaining = core::mem::take(&mut self.pending_aliases);
+        self.pending_alias_names.clear();
         for pa in remaining {
             let prev_tait = self.allow_tait;
             self.allow_tait = true;
             let res = self.resolve_type(&pa.ty, pa.mod_id, None);
             self.allow_tait = prev_tait;
-            if let Err(e) = res {
-                self.errors.push(e);
-            } else {
-                let _ = pa.span;
+            match res {
+                Ok(tid) => {
+                    self.modules[pa.mod_id].types.insert(pa.name, tid);
+                }
+                Err(e) => self.errors.push(e),
             }
         }
     }

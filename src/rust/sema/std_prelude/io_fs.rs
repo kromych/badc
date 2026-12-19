@@ -239,6 +239,28 @@ pub mod io {
                 Option::None => Option::None,
             }
         }
+        pub fn get_mut(&mut self) -> Option<&mut dyn crate::error::Error> {
+            match &mut self.inner_ {
+                Option::Some(b) => Option::Some(unsafe { &mut *b.__ptr }),
+                Option::None => Option::None,
+            }
+        }
+        pub fn downcast<E: crate::error::Error + 'static>(
+            self,
+        ) -> CoreResult<E, Error> {
+            match self.inner_ {
+                Option::Some(b) => match b.downcast::<E>() {
+                    CoreResult::Ok(boxed) => CoreResult::Ok(*boxed),
+                    CoreResult::Err(orig) => CoreResult::Err(Error {
+                        kind_: self.kind_,
+                        msg_: self.msg_,
+                        inner_: Option::Some(orig),
+                        os_code_: self.os_code_,
+                    }),
+                },
+                Option::None => CoreResult::Err(self),
+            }
+        }
     }
 
     impl crate::fmt::Debug for Error {
@@ -728,6 +750,31 @@ pub mod io {
         }
     }
 
+    impl<T: BufRead> BufRead for Take<T> {
+        fn fill_buf(&mut self) -> Result<&[u8]> {
+            if self.limit == 0 {
+                return CoreResult::Ok(&[]);
+            }
+            let buf = self.inner.fill_buf()?;
+            let max = if (buf.len() as u64) < self.limit {
+                buf.len()
+            } else {
+                self.limit as usize
+            };
+            CoreResult::Ok(&buf[..max])
+        }
+
+        fn consume(&mut self, amt: usize) {
+            let amt = if (amt as u64) < self.limit {
+                amt
+            } else {
+                self.limit as usize
+            };
+            self.limit -= amt as u64;
+            self.inner.consume(amt);
+        }
+    }
+
     pub struct Bytes<R> {
         inner: R,
     }
@@ -934,6 +981,10 @@ pub mod io {
         fn stream_position(&mut self) -> Result<u64> {
             self.seek(SeekFrom::Current(0))
         }
+        fn seek_relative(&mut self, offset: i64) -> Result<()> {
+            self.seek(SeekFrom::Current(offset))?;
+            Ok(())
+        }
     }
 
     impl Read for &[u8] {
@@ -1004,6 +1055,15 @@ pub mod io {
     impl<R: Read + ?Sized> Read for &mut R {
         fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
             (**self).read(buf)
+        }
+    }
+
+    impl<B: BufRead + ?Sized> BufRead for &mut B {
+        fn fill_buf(&mut self) -> Result<&[u8]> {
+            (**self).fill_buf()
+        }
+        fn consume(&mut self, amt: usize) {
+            (**self).consume(amt)
         }
     }
 
@@ -1229,6 +1289,35 @@ pub mod io {
         }
     }
 
+    pub struct IntoInnerError<W>(W, Error);
+    impl<W> IntoInnerError<W> {
+        fn new(writer: W, error: Error) -> IntoInnerError<W> {
+            IntoInnerError(writer, error)
+        }
+        pub fn error(&self) -> &Error { &self.1 }
+        pub fn into_inner(self) -> W { self.0 }
+        pub fn into_error(self) -> Error { self.1 }
+        pub fn into_parts(self) -> (Error, W) { (self.1, self.0) }
+    }
+    impl<W> crate::convert::From<IntoInnerError<W>> for Error {
+        fn from(iie: IntoInnerError<W>) -> Error { iie.1 }
+    }
+    impl<W> crate::fmt::Display for IntoInnerError<W> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Display::fmt(&self.1, f)
+        }
+    }
+    impl<W> crate::fmt::Debug for IntoInnerError<W> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            crate::fmt::Debug::fmt(&self.1, f)
+        }
+    }
+    impl<W> crate::error::Error for IntoInnerError<W> {
+        fn source(&self) -> crate::option::Option<&dyn crate::error::Error> {
+            crate::option::Option::Some(&self.1)
+        }
+    }
+
     pub struct BufWriter<W: Write> {
         inner: crate::option::Option<W>,
         buf: Vec<u8>,
@@ -1244,9 +1333,11 @@ pub mod io {
         pub fn get_mut(&mut self) -> &mut W { self.inner.as_mut().unwrap() }
         pub fn buffer(&self) -> &[u8] { self.buf.as_slice() }
         pub fn capacity(&self) -> usize { self.buf.capacity() }
-        pub fn into_inner(mut self) -> CoreResult<W, Error> {
-            self.flush()?;
-            CoreResult::Ok(self.inner.take().unwrap())
+        pub fn into_inner(mut self) -> CoreResult<W, IntoInnerError<BufWriter<W>>> {
+            match self.flush() {
+                CoreResult::Err(err) => CoreResult::Err(IntoInnerError::new(self, err)),
+                CoreResult::Ok(()) => CoreResult::Ok(self.inner.take().unwrap()),
+            }
         }
     }
     impl<W: Write> Write for BufWriter<W> {
@@ -1301,8 +1392,14 @@ pub mod io {
         }
         pub fn get_ref(&self) -> &W { self.inner.get_ref() }
         pub fn get_mut(&mut self) -> &mut W { self.inner.get_mut() }
-        pub fn into_inner(self) -> CoreResult<W, Error> {
-            self.inner.into_inner()
+        pub fn into_inner(self) -> CoreResult<W, IntoInnerError<LineWriter<W>>> {
+            match self.inner.into_inner() {
+                CoreResult::Ok(w) => CoreResult::Ok(w),
+                CoreResult::Err(err) => {
+                    let (e, bw) = err.into_parts();
+                    CoreResult::Err(IntoInnerError::new(LineWriter { inner: bw }, e))
+                }
+            }
         }
     }
     impl<W: Write> Write for LineWriter<W> {
@@ -1393,6 +1490,10 @@ pub mod io {
         }
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
     }
+    impl Write for &Stdout {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> { stdout().write(buf) }
+        fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
+    }
     impl Write for StdoutLock {
         fn write(&mut self, buf: &[u8]) -> Result<usize> { stdout().write(buf) }
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
@@ -1456,6 +1557,10 @@ pub mod io {
                 if n < 0 { CoreResult::Err(Error::from(ErrorKind::Other)) } else { CoreResult::Ok(n as usize) }
             }
         }
+        fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
+    }
+    impl Write for &Stderr {
+        fn write(&mut self, buf: &[u8]) -> Result<usize> { stderr().write(buf) }
         fn flush(&mut self) -> Result<()> { CoreResult::Ok(()) }
     }
     impl Write for StderrLock {
@@ -1626,6 +1731,12 @@ pub mod io {
                 if fd < 0 { false } else { unsafe { isatty(fd) != 0 } }
             }
         }
+    }
+
+    pub fn read_to_string<R: Read>(mut reader: R) -> Result<String> {
+        let mut s = String::new();
+        reader.read_to_string(&mut s)?;
+        CoreResult::Ok(s)
     }
 
     pub fn copy<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> Result<u64> {
@@ -1968,8 +2079,21 @@ pub mod path {
     use crate::option::Option;
     use crate::string::String;
 
+    #[cfg(windows)]
+    pub const MAIN_SEPARATOR: char = '\\';
+    #[cfg(not(windows))]
     pub const MAIN_SEPARATOR: char = '/';
+    #[cfg(windows)]
+    pub const MAIN_SEPARATOR_STR: &str = "\\";
+    #[cfg(not(windows))]
     pub const MAIN_SEPARATOR_STR: &str = "/";
+
+    pub fn is_separator(c: char) -> bool {
+        #[cfg(windows)]
+        { c == '/' || c == '\\' }
+        #[cfg(not(windows))]
+        { c == '/' }
+    }
 
     #[repr(transparent)]
     pub struct Path {
@@ -2219,6 +2343,17 @@ pub mod path {
     }
     impl crate::error::Error for StripPrefixError {}
 
+    impl<'a> crate::convert::AsRef<Path> for Components<'a> {
+        fn as_ref(&self) -> &Path {
+            self.as_path()
+        }
+    }
+    impl<'a> crate::convert::AsRef<OsStr> for Components<'a> {
+        fn as_ref(&self) -> &OsStr {
+            self.as_path().as_os_str()
+        }
+    }
+
     #[derive(Copy, Clone, Debug)]
     pub struct Ancestors<'a> {
         next: Option<&'a Path>,
@@ -2260,6 +2395,16 @@ pub mod path {
         }
     }
     impl<'a> crate::iter::FusedIterator for Iter<'a> {}
+    impl<'a> crate::convert::AsRef<Path> for Iter<'a> {
+        fn as_ref(&self) -> &Path {
+            self.as_path()
+        }
+    }
+    impl<'a> crate::convert::AsRef<OsStr> for Iter<'a> {
+        fn as_ref(&self) -> &OsStr {
+            self.as_path().as_os_str()
+        }
+    }
 
     impl Path {
         pub fn new<S: crate::convert::AsRef<OsStr>>(s: &S) -> &Path {
@@ -2328,8 +2473,7 @@ pub mod path {
             !self.is_absolute()
         }
         pub fn parent(&self) -> Option<&Path> {
-            let s = self.as_str();
-            let bs = s.as_bytes();
+            let bs = self.as_os_str().as_encoded_bytes();
             let root = __win_root_len(bs);
             let mut end = bs.len();
             while end > root.max(1) && __is_sep(bs[end - 1]) {
@@ -2342,18 +2486,17 @@ pub mod path {
             while i > root {
                 i -= 1;
                 if __is_sep(bs[i]) {
-                    let p = if i == 0 { &s[..1] } else { &s[..i] };
-                    return Option::Some(Path::from_str(p));
+                    let p = if i == 0 { &bs[..1] } else { &bs[..i] };
+                    return Option::Some(unsafe { crate::mem::transmute::<&[u8], &Path>(p) });
                 }
             }
             if root > 0 {
-                return Option::Some(Path::from_str(&s[..root]));
+                return Option::Some(unsafe { crate::mem::transmute::<&[u8], &Path>(&bs[..root]) });
             }
             Option::Some(Path::from_str(""))
         }
         pub fn file_name(&self) -> Option<&OsStr> {
-            let s = self.as_str();
-            let bs = s.as_bytes();
+            let bs = self.as_os_str().as_encoded_bytes();
             let root = __win_root_len(bs);
             let mut end = bs.len();
             loop {
@@ -2367,49 +2510,48 @@ pub mod path {
                 while start > root && !__is_sep(bs[start - 1]) {
                     start -= 1;
                 }
-                let comp = &s[start..end];
-                if comp == "." {
+                let comp = &bs[start..end];
+                if comp.len() == 1 && comp[0] == b'.' {
                     end = start;
                     continue;
                 }
-                if comp == ".." {
+                if comp.len() == 2 && comp[0] == b'.' && comp[1] == b'.' {
                     return Option::None;
                 }
-                return Option::Some(OsStr::from_str(comp));
+                return Option::Some(unsafe { crate::mem::transmute::<&[u8], &OsStr>(comp) });
             }
         }
         pub fn extension(&self) -> Option<&OsStr> {
-            let fname = self.file_name()?.to_str()?;
-            let bs = fname.as_bytes();
+            let bs = self.file_name()?.as_encoded_bytes();
             let mut i = bs.len();
             while i > 0 {
                 i -= 1;
                 if bs[i] == b'.' {
                     if i == 0 { return Option::None; }
-                    return Option::Some(OsStr::from_str(&fname[i + 1..]));
+                    return Option::Some(unsafe { crate::mem::transmute::<&[u8], &OsStr>(&bs[i + 1..]) });
                 }
             }
             Option::None
         }
         pub fn file_stem(&self) -> Option<&OsStr> {
-            let fname = self.file_name()?.to_str()?;
-            let bs = fname.as_bytes();
+            let fname = self.file_name()?;
+            let bs = fname.as_encoded_bytes();
             let mut i = bs.len();
             while i > 0 {
                 i -= 1;
                 if bs[i] == b'.' {
-                    if i == 0 { return Option::Some(OsStr::from_str(fname)); }
-                    return Option::Some(OsStr::from_str(&fname[..i]));
+                    if i == 0 { return Option::Some(fname); }
+                    return Option::Some(unsafe { crate::mem::transmute::<&[u8], &OsStr>(&bs[..i]) });
                 }
             }
-            Option::Some(OsStr::from_str(fname))
+            Option::Some(fname)
         }
         pub fn join<P: crate::convert::AsRef<Path>>(&self, path: P) -> PathBuf {
             let mut buf = self.to_path_buf();
             buf.push(path);
             buf
         }
-        pub fn with_extension(&self, extension: &str) -> PathBuf {
+        pub fn with_extension<S: crate::convert::AsRef<OsStr>>(&self, extension: S) -> PathBuf {
             let mut buf = self.to_path_buf();
             let _ = buf.set_extension(extension);
             buf
@@ -2450,6 +2592,12 @@ pub mod path {
         pub fn is_file(&self) -> bool {
             match crate::fs::metadata(self) {
                 crate::result::Result::Ok(m) => m.is_file(),
+                crate::result::Result::Err(_) => false,
+            }
+        }
+        pub fn is_symlink(&self) -> bool {
+            match crate::fs::symlink_metadata(self) {
+                crate::result::Result::Ok(m) => m.is_symlink(),
                 crate::result::Result::Err(_) => false,
             }
         }
@@ -2597,6 +2745,11 @@ pub mod path {
     impl crate::convert::AsRef<Path> for Path {
         fn as_ref(&self) -> &Path { self }
     }
+    impl<'a> crate::iter::IntoIterator for &'a Path {
+        type Item = &'a OsStr;
+        type IntoIter = Iter<'a>;
+        fn into_iter(self) -> Iter<'a> { self.iter() }
+    }
     impl crate::convert::AsRef<Path> for &Path {
         fn as_ref(&self) -> &Path { *self }
     }
@@ -2630,6 +2783,32 @@ pub mod path {
     impl crate::convert::AsRef<Path> for &&OsString {
         fn as_ref(&self) -> &Path { Path::from_str((**self).inner.as_str()) }
     }
+    impl crate::convert::AsRef<Path> for crate::borrow::Cow<OsStr> {
+        fn as_ref(&self) -> &Path {
+            let s: &OsStr = match self {
+                crate::borrow::Cow::Borrowed(b) => b,
+                crate::borrow::Cow::Owned(o) => o.as_os_str(),
+            };
+            Path::new(&s)
+        }
+    }
+    impl crate::convert::AsRef<Path> for crate::borrow::Cow<Path> {
+        fn as_ref(&self) -> &Path {
+            match self {
+                crate::borrow::Cow::Borrowed(b) => b,
+                crate::borrow::Cow::Owned(o) => o.as_path(),
+            }
+        }
+    }
+    impl crate::convert::AsRef<Path> for crate::borrow::Cow<str> {
+        fn as_ref(&self) -> &Path {
+            let s: &str = match self {
+                crate::borrow::Cow::Borrowed(b) => b,
+                crate::borrow::Cow::Owned(o) => o.as_str(),
+            };
+            Path::from_str(s)
+        }
+    }
 
     #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     pub struct PathBuf {
@@ -2637,6 +2816,12 @@ pub mod path {
     }
     impl PathBuf {
         pub fn new() -> PathBuf { PathBuf { inner: String::new() } }
+        pub fn with_capacity(capacity: usize) -> PathBuf {
+            PathBuf { inner: String::with_capacity(capacity) }
+        }
+        pub fn clear(&mut self) {
+            self.inner.clear();
+        }
         pub fn as_path(&self) -> &Path { Path::from_str(self.inner.as_str()) }
         pub fn push<P: crate::convert::AsRef<Path>>(&mut self, path: P) {
             let other_p = <P as crate::convert::AsRef<Path>>::as_ref(&path);
@@ -2671,7 +2856,9 @@ pub mod path {
             let os = <S as crate::convert::AsRef<OsStr>>::as_ref(&file_name);
             self.push(os.to_str().unwrap_or(""));
         }
-        pub fn set_extension(&mut self, extension: &str) -> bool {
+        pub fn set_extension<S: crate::convert::AsRef<OsStr>>(&mut self, extension: S) -> bool {
+            let ext = <S as crate::convert::AsRef<OsStr>>::as_ref(&extension);
+            let ext_bytes = ext.as_encoded_bytes();
             let s = self.inner.as_str();
             let bs = s.as_bytes();
             let mut dot: Option<usize> = Option::None;
@@ -2687,9 +2874,9 @@ pub mod path {
             if let Option::Some(d) = dot {
                 self.inner.truncate(d);
             }
-            if !extension.is_empty() {
+            if !ext_bytes.is_empty() {
                 self.inner.push('.');
-                self.inner.push_str(extension);
+                self.inner.push_str(unsafe { crate::str::from_utf8_unchecked(ext_bytes) });
             }
             true
         }
@@ -2753,7 +2940,7 @@ pub mod path {
         fn from(s: OsString) -> PathBuf { PathBuf { inner: s.inner } }
     }
     impl crate::convert::From<&OsStr> for PathBuf {
-        fn from(s: &OsStr) -> PathBuf { PathBuf { inner: String::from(s.to_str().unwrap_or("")) } }
+        fn from(s: &OsStr) -> PathBuf { PathBuf { inner: s.to_os_string().inner } }
     }
     impl crate::convert::From<&Path> for PathBuf {
         fn from(p: &Path) -> PathBuf { p.to_path_buf() }
@@ -2763,18 +2950,18 @@ pub mod path {
     }
     impl crate::convert::From<crate::sync::Arc<OsStr>> for PathBuf {
         fn from(s: crate::sync::Arc<OsStr>) -> PathBuf {
-            PathBuf { inner: String::from((*s).to_str().unwrap_or("")) }
+            PathBuf { inner: (*s).to_os_string().inner }
         }
     }
     impl crate::convert::From<&crate::sync::Arc<OsStr>> for PathBuf {
         fn from(s: &crate::sync::Arc<OsStr>) -> PathBuf {
-            PathBuf { inner: String::from((**s).to_str().unwrap_or("")) }
+            PathBuf { inner: (**s).to_os_string().inner }
         }
     }
     impl<T: crate::convert::AsRef<OsStr> + ?Sized> crate::convert::From<&T> for PathBuf {
         fn from(s: &T) -> PathBuf {
             let os = <T as crate::convert::AsRef<OsStr>>::as_ref(s);
-            PathBuf { inner: String::from(os.to_str().unwrap_or("")) }
+            PathBuf { inner: os.to_os_string().inner }
         }
     }
     impl crate::convert::AsRef<Path> for crate::borrow::Cow<Path> {
@@ -2826,6 +3013,78 @@ pub mod path {
     }
     impl crate::cmp::PartialEq<PathBuf> for &Path {
         fn eq(&self, other: &PathBuf) -> bool { *self == other.as_path() }
+    }
+    impl crate::cmp::PartialEq<OsStr> for PathBuf {
+        fn eq(&self, other: &OsStr) -> bool { self.as_os_str() == other }
+    }
+    impl crate::cmp::PartialEq<&OsStr> for PathBuf {
+        fn eq(&self, other: &&OsStr) -> bool { self.as_os_str() == *other }
+    }
+    impl crate::cmp::PartialEq<OsString> for PathBuf {
+        fn eq(&self, other: &OsString) -> bool { self.as_os_str() == other.as_os_str() }
+    }
+    impl crate::cmp::PartialEq<PathBuf> for OsStr {
+        fn eq(&self, other: &PathBuf) -> bool { self == other.as_os_str() }
+    }
+    impl crate::cmp::PartialEq<PathBuf> for &OsStr {
+        fn eq(&self, other: &PathBuf) -> bool { *self == other.as_os_str() }
+    }
+    impl crate::cmp::PartialEq<PathBuf> for OsString {
+        fn eq(&self, other: &PathBuf) -> bool { self.as_os_str() == other.as_os_str() }
+    }
+    impl crate::cmp::PartialEq<OsStr> for Path {
+        fn eq(&self, other: &OsStr) -> bool { self.as_os_str() == other }
+    }
+    impl crate::cmp::PartialEq<&OsStr> for Path {
+        fn eq(&self, other: &&OsStr) -> bool { self.as_os_str() == *other }
+    }
+    impl crate::cmp::PartialEq<OsString> for Path {
+        fn eq(&self, other: &OsString) -> bool { self.as_os_str() == other.as_os_str() }
+    }
+    impl crate::cmp::PartialEq<Path> for OsStr {
+        fn eq(&self, other: &Path) -> bool { self == other.as_os_str() }
+    }
+    impl crate::cmp::PartialEq<Path> for &OsStr {
+        fn eq(&self, other: &Path) -> bool { *self == other.as_os_str() }
+    }
+    impl crate::cmp::PartialEq<Path> for OsString {
+        fn eq(&self, other: &Path) -> bool { self.as_os_str() == other.as_os_str() }
+    }
+    impl<'a> crate::cmp::PartialEq<PathBuf> for crate::borrow::Cow<'a, OsStr> {
+        fn eq(&self, other: &PathBuf) -> bool { self.as_ref() == other.as_os_str() }
+    }
+    impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, OsStr>> for PathBuf {
+        fn eq(&self, other: &crate::borrow::Cow<'a, OsStr>) -> bool { self.as_os_str() == other.as_ref() }
+    }
+    impl<'a> crate::cmp::PartialEq<Path> for crate::borrow::Cow<'a, OsStr> {
+        fn eq(&self, other: &Path) -> bool { self.as_ref() == other.as_os_str() }
+    }
+    impl<'a> crate::cmp::PartialEq<&Path> for crate::borrow::Cow<'a, OsStr> {
+        fn eq(&self, other: &&Path) -> bool { self.as_ref() == (*other).as_os_str() }
+    }
+    impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, OsStr>> for Path {
+        fn eq(&self, other: &crate::borrow::Cow<'a, OsStr>) -> bool { self.as_os_str() == other.as_ref() }
+    }
+    impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, OsStr>> for &Path {
+        fn eq(&self, other: &crate::borrow::Cow<'a, OsStr>) -> bool { (*self).as_os_str() == other.as_ref() }
+    }
+    impl<'a> crate::cmp::PartialEq<PathBuf> for crate::borrow::Cow<'a, Path> {
+        fn eq(&self, other: &PathBuf) -> bool { self.as_ref().as_str() == other.as_str() }
+    }
+    impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, Path>> for PathBuf {
+        fn eq(&self, other: &crate::borrow::Cow<'a, Path>) -> bool { self.as_str() == other.as_ref().as_str() }
+    }
+    impl<'a> crate::cmp::PartialEq<Path> for crate::borrow::Cow<'a, Path> {
+        fn eq(&self, other: &Path) -> bool { self.as_ref().as_str() == other.as_str() }
+    }
+    impl<'a> crate::cmp::PartialEq<&Path> for crate::borrow::Cow<'a, Path> {
+        fn eq(&self, other: &&Path) -> bool { self.as_ref().as_str() == (*other).as_str() }
+    }
+    impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, Path>> for Path {
+        fn eq(&self, other: &crate::borrow::Cow<'a, Path>) -> bool { self.as_str() == other.as_ref().as_str() }
+    }
+    impl<'a> crate::cmp::PartialEq<crate::borrow::Cow<'a, Path>> for &Path {
+        fn eq(&self, other: &crate::borrow::Cow<'a, Path>) -> bool { (*self).as_str() == other.as_ref().as_str() }
     }
     impl crate::default::Default for crate::borrow::Cow<Path> {
         fn default() -> crate::borrow::Cow<Path> { crate::borrow::Cow::Borrowed(Path::new("")) }
@@ -3056,6 +3315,7 @@ pub mod fs {
         fn fopen(path: *const crate::ffi::c_char, mode: *const crate::ffi::c_char) -> *mut u8;
         fn fdopen(fd: i32, mode: *const crate::ffi::c_char) -> *mut u8;
         fn dup(fd: i32) -> i32;
+        fn dup2(oldfd: i32, newfd: i32) -> i32;
         fn fsync(fd: i32) -> i32;
         fn ftruncate(fd: i32, length: i64) -> i32;
         fn fread(ptr: *mut u8, size: usize, nmemb: usize, stream: *mut u8) -> usize;
@@ -3418,6 +3678,7 @@ pub mod fs {
         pub fn is_char_device(&self) -> bool { (self.mode & 0o170000) == 0o020000 }
     }
 
+    #[derive(Clone, Debug)]
     pub struct Metadata {
         is_dir: bool,
         is_file: bool,
@@ -3427,8 +3688,14 @@ pub mod fs {
         len: u64,
         dev: u64,
         ino: u64,
-        mtime_secs: u64,
-        mtime_nanos: u32,
+        atime_secs: i64,
+        atime_nanos: i64,
+        mtime_secs: i64,
+        mtime_nanos: i64,
+        ctime_secs: i64,
+        ctime_nanos: i64,
+        birthtime_secs: i64,
+        birthtime_nanos: i64,
     }
     impl Metadata {
         pub fn is_dir(&self) -> bool { self.is_dir }
@@ -3443,14 +3710,44 @@ pub mod fs {
             }
         }
         pub fn len(&self) -> u64 { self.len }
+        pub fn accessed(&self) -> Result<crate::time::SystemTime> {
+            let s = if self.atime_secs > 0 { self.atime_secs as u64 } else { 0u64 };
+            let n = if self.atime_nanos > 0 { self.atime_nanos as u32 } else { 0u32 };
+            CoreResult::Ok(crate::time::SystemTime::__from_unix(s, n))
+        }
         pub fn modified(&self) -> Result<crate::time::SystemTime> {
-            CoreResult::Ok(crate::time::SystemTime::__from_unix(self.mtime_secs, self.mtime_nanos))
+            let s = if self.mtime_secs > 0 { self.mtime_secs as u64 } else { 0u64 };
+            let n = if self.mtime_nanos > 0 { self.mtime_nanos as u32 } else { 0u32 };
+            CoreResult::Ok(crate::time::SystemTime::__from_unix(s, n))
+        }
+        pub fn created(&self) -> Result<crate::time::SystemTime> {
+            let s = if self.birthtime_secs > 0 {
+                self.birthtime_secs as u64
+            } else if self.mtime_secs > 0 {
+                self.mtime_secs as u64
+            } else {
+                0u64
+            };
+            let n = if self.birthtime_secs > 0 {
+                if self.birthtime_nanos > 0 { self.birthtime_nanos as u32 } else { 0u32 }
+            } else if self.mtime_nanos > 0 {
+                self.mtime_nanos as u32
+            } else {
+                0u32
+            };
+            CoreResult::Ok(crate::time::SystemTime::__from_unix(s, n))
         }
         pub fn permissions(&self) -> Permissions { Permissions { readonly: (self.mode & 0o222) == 0, mode: self.mode } }
         pub fn __dev(&self) -> u64 { self.dev }
         pub fn __ino(&self) -> u64 { self.ino }
         pub fn __mode(&self) -> u32 { self.mode }
         pub fn __nlink(&self) -> u64 { self.nlink }
+        pub fn __atime(&self) -> i64 { self.atime_secs }
+        pub fn __atime_nsec(&self) -> i64 { self.atime_nanos }
+        pub fn __mtime(&self) -> i64 { self.mtime_secs }
+        pub fn __mtime_nsec(&self) -> i64 { self.mtime_nanos }
+        pub fn __ctime(&self) -> i64 { self.ctime_secs }
+        pub fn __ctime_nsec(&self) -> i64 { self.ctime_nanos }
     }
 
     fn metadata_from_stat_buf(base: *const u8) -> Metadata {
@@ -3460,8 +3757,14 @@ pub mod fs {
             let st_mode = unsafe { *(base.add(4) as *const u16) } as u32;
             let st_nlink = unsafe { *(base.add(6) as *const u16) } as u64;
             let st_ino = unsafe { *(base.add(8) as *const u64) };
+            let at_sec = unsafe { *(base.add(32) as *const i64) };
+            let at_nsec = unsafe { *(base.add(40) as *const i64) };
             let mt_sec = unsafe { *(base.add(48) as *const i64) };
             let mt_nsec = unsafe { *(base.add(56) as *const i64) };
+            let ct_sec = unsafe { *(base.add(64) as *const i64) };
+            let ct_nsec = unsafe { *(base.add(72) as *const i64) };
+            let bt_sec = unsafe { *(base.add(80) as *const i64) };
+            let bt_nsec = unsafe { *(base.add(88) as *const i64) };
             let st_size = unsafe { *(base.add(96) as *const i64) };
             let ftype = st_mode & 0o170000;
             return Metadata {
@@ -3473,8 +3776,14 @@ pub mod fs {
                 len: if st_size > 0 { st_size as u64 } else { 0u64 },
                 dev: st_dev,
                 ino: st_ino,
-                mtime_secs: if mt_sec > 0 { mt_sec as u64 } else { 0u64 },
-                mtime_nanos: if mt_nsec > 0 { mt_nsec as u32 } else { 0u32 },
+                atime_secs: at_sec,
+                atime_nanos: at_nsec,
+                mtime_secs: mt_sec,
+                mtime_nanos: mt_nsec,
+                ctime_secs: ct_sec,
+                ctime_nanos: ct_nsec,
+                birthtime_secs: bt_sec,
+                birthtime_nanos: bt_nsec,
             };
         }
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -3484,8 +3793,12 @@ pub mod fs {
             let st_nlink = unsafe { *(base.add(16) as *const u64) };
             let st_mode = unsafe { *(base.add(24) as *const u32) };
             let st_size = unsafe { *(base.add(48) as *const i64) };
+            let at_sec = unsafe { *(base.add(72) as *const i64) };
+            let at_nsec = unsafe { *(base.add(80) as *const i64) };
             let mt_sec = unsafe { *(base.add(88) as *const i64) };
             let mt_nsec = unsafe { *(base.add(96) as *const i64) };
+            let ct_sec = unsafe { *(base.add(104) as *const i64) };
+            let ct_nsec = unsafe { *(base.add(112) as *const i64) };
             let ftype = st_mode & 0o170000;
             return Metadata {
                 is_dir: ftype == 0o040000,
@@ -3496,8 +3809,14 @@ pub mod fs {
                 len: if st_size > 0 { st_size as u64 } else { 0u64 },
                 dev: st_dev,
                 ino: st_ino,
-                mtime_secs: if mt_sec > 0 { mt_sec as u64 } else { 0u64 },
-                mtime_nanos: if mt_nsec > 0 { mt_nsec as u32 } else { 0u32 },
+                atime_secs: at_sec,
+                atime_nanos: at_nsec,
+                mtime_secs: mt_sec,
+                mtime_nanos: mt_nsec,
+                ctime_secs: ct_sec,
+                ctime_nanos: ct_nsec,
+                birthtime_secs: mt_sec,
+                birthtime_nanos: mt_nsec,
             };
         }
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
@@ -3507,8 +3826,12 @@ pub mod fs {
             let st_mode = unsafe { *(base.add(16) as *const u32) };
             let st_nlink = unsafe { *(base.add(20) as *const u32) } as u64;
             let st_size = unsafe { *(base.add(48) as *const i64) };
+            let at_sec = unsafe { *(base.add(72) as *const i64) };
+            let at_nsec = unsafe { *(base.add(80) as *const i64) };
             let mt_sec = unsafe { *(base.add(88) as *const i64) };
             let mt_nsec = unsafe { *(base.add(96) as *const i64) };
+            let ct_sec = unsafe { *(base.add(104) as *const i64) };
+            let ct_nsec = unsafe { *(base.add(112) as *const i64) };
             let ftype = st_mode & 0o170000;
             return Metadata {
                 is_dir: ftype == 0o040000,
@@ -3519,8 +3842,14 @@ pub mod fs {
                 len: if st_size > 0 { st_size as u64 } else { 0u64 },
                 dev: st_dev,
                 ino: st_ino,
-                mtime_secs: if mt_sec > 0 { mt_sec as u64 } else { 0u64 },
-                mtime_nanos: if mt_nsec > 0 { mt_nsec as u32 } else { 0u32 },
+                atime_secs: at_sec,
+                atime_nanos: at_nsec,
+                mtime_secs: mt_sec,
+                mtime_nanos: mt_nsec,
+                ctime_secs: ct_sec,
+                ctime_nanos: ct_nsec,
+                birthtime_secs: mt_sec,
+                birthtime_nanos: mt_nsec,
             };
         }
         #[cfg(not(any(
@@ -3538,8 +3867,14 @@ pub mod fs {
                 len: 0u64,
                 dev: 1,
                 ino: 0,
+                atime_secs: 0,
+                atime_nanos: 0,
                 mtime_secs: 0,
                 mtime_nanos: 0,
+                ctime_secs: 0,
+                ctime_nanos: 0,
+                birthtime_secs: 0,
+                birthtime_nanos: 0,
             }
         }
     }
@@ -3557,9 +3892,13 @@ pub mod fs {
                 return CoreResult::Err(Error::last_os_error());
             }
             let attrs = __win_read_u32(info.as_ptr(), 0);
+            let ctime_ft = __win_read_ft(info.as_ptr(), 4);
+            let atime_ft = __win_read_ft(info.as_ptr(), 12);
             let mtime_ft = __win_read_ft(info.as_ptr(), 20);
             let sz_hi = __win_read_u32(info.as_ptr(), 28) as u64;
             let sz_lo = __win_read_u32(info.as_ptr(), 32) as u64;
+            let (ctime_secs, ctime_nanos) = __win_filetime_to_unix(ctime_ft);
+            let (atime_secs, atime_nanos) = __win_filetime_to_unix(atime_ft);
             let (mtime_secs, mtime_nanos) = __win_filetime_to_unix(mtime_ft);
             let is_dir = (attrs & 0x10u32) != 0;
             let is_symlink = (attrs & 0x400u32) != 0;
@@ -3575,8 +3914,14 @@ pub mod fs {
                 len: (sz_hi << 32) | sz_lo,
                 dev: 0,
                 ino: 0,
-                mtime_secs,
-                mtime_nanos,
+                atime_secs: atime_secs as i64,
+                atime_nanos: atime_nanos as i64,
+                mtime_secs: mtime_secs as i64,
+                mtime_nanos: mtime_nanos as i64,
+                ctime_secs: mtime_secs as i64,
+                ctime_nanos: mtime_nanos as i64,
+                birthtime_secs: ctime_secs as i64,
+                birthtime_nanos: ctime_nanos as i64,
             });
         }
         #[cfg(not(windows))]
@@ -3830,6 +4175,7 @@ pub mod fs {
     pub struct FileTimes {
         accessed: crate::option::Option<crate::time::SystemTime>,
         modified: crate::option::Option<crate::time::SystemTime>,
+        created: crate::option::Option<crate::time::SystemTime>,
     }
 
     impl FileTimes {
@@ -3837,6 +4183,7 @@ pub mod fs {
             FileTimes {
                 accessed: crate::option::Option::None,
                 modified: crate::option::Option::None,
+                created: crate::option::Option::None,
             }
         }
         pub fn set_accessed(mut self, t: crate::time::SystemTime) -> FileTimes {
@@ -3845,6 +4192,10 @@ pub mod fs {
         }
         pub fn set_modified(mut self, t: crate::time::SystemTime) -> FileTimes {
             self.modified = crate::option::Option::Some(t);
+            self
+        }
+        pub fn set_created(mut self, t: crate::time::SystemTime) -> FileTimes {
+            self.created = crate::option::Option::Some(t);
             self
         }
     }
@@ -3900,10 +4251,19 @@ pub mod fs {
             }
             unsafe {
                 let _ = fflush(self.fp);
-                let new_fd = dup(fileno(self.fp));
+                let orig_fd = fileno(self.fp);
+                let tmp_fd = dup(orig_fd);
                 let _ = fclose(self.fp);
                 self.fp = 0 as *mut u8;
-                new_fd
+                if tmp_fd >= 0 && orig_fd >= 0 {
+                    if tmp_fd != orig_fd {
+                        let _ = dup2(tmp_fd, orig_fd);
+                        let _ = c_close(tmp_fd);
+                    }
+                    orig_fd
+                } else {
+                    tmp_fd
+                }
             }
         }
     }
@@ -4239,6 +4599,8 @@ pub mod fs {
                     let mut info = [0u8; 52];
                     if unsafe { GetFileInformationByHandle(self.fp, info.as_mut_ptr()) } != 0 {
                         let attrs = __win_read_u32(info.as_ptr(), 0);
+                        let ctime_ft = __win_read_ft(info.as_ptr(), 4);
+                        let atime_ft = __win_read_ft(info.as_ptr(), 12);
                         let mtime_ft = __win_read_ft(info.as_ptr(), 20);
                         let vol = __win_read_u32(info.as_ptr(), 28) as u64;
                         let sz_hi = __win_read_u32(info.as_ptr(), 32) as u64;
@@ -4246,6 +4608,8 @@ pub mod fs {
                         let nlink = __win_read_u32(info.as_ptr(), 40) as u64;
                         let idx_hi = __win_read_u32(info.as_ptr(), 44) as u64;
                         let idx_lo = __win_read_u32(info.as_ptr(), 48) as u64;
+                        let (ctime_secs, ctime_nanos) = __win_filetime_to_unix(ctime_ft);
+                        let (atime_secs, atime_nanos) = __win_filetime_to_unix(atime_ft);
                         let (mtime_secs, mtime_nanos) = __win_filetime_to_unix(mtime_ft);
                         let is_dir = (attrs & 0x10u32) != 0;
                         let is_symlink = (attrs & 0x400u32) != 0;
@@ -4261,8 +4625,14 @@ pub mod fs {
                             len: (sz_hi << 32) | sz_lo,
                             dev: vol,
                             ino: (idx_hi << 32) | idx_lo,
-                            mtime_secs,
-                            mtime_nanos,
+                            atime_secs: atime_secs as i64,
+                            atime_nanos: atime_nanos as i64,
+                            mtime_secs: mtime_secs as i64,
+                            mtime_nanos: mtime_nanos as i64,
+                            ctime_secs: mtime_secs as i64,
+                            ctime_nanos: mtime_nanos as i64,
+                            birthtime_secs: ctime_secs as i64,
+                            birthtime_nanos: ctime_nanos as i64,
                         });
                     }
                     return CoreResult::Err(Error::last_os_error());

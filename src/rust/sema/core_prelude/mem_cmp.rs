@@ -752,11 +752,11 @@ pub mod cmp {
             true
         }
     }
-    impl<T: PartialEq, const N: usize> PartialEq for [T; N] {
-        fn eq(&self, other: &[T; N]) -> bool {
+    impl<T: PartialEq<U>, U, const N: usize> PartialEq<[U; N]> for [T; N] {
+        fn eq(&self, other: &[U; N]) -> bool {
             let mut i: usize = 0;
             while i < N {
-                if !<T as PartialEq>::eq(&self[i], &other[i]) { return false; }
+                if !PartialEq::eq(&self[i], &other[i]) { return false; }
                 i += 1;
             }
             true
@@ -1701,6 +1701,13 @@ pub mod cell {
         pub fn map<U, F: FnOnce(&mut T) -> &mut U>(mut orig: RefMut<T>, f: F) -> RefMut<U> {
             RefMut { value: f(orig.deref_mut()) as *mut U }
         }
+        pub fn map_split<U, V, F: FnOnce(&mut T) -> (&mut U, &mut V)>(
+            mut orig: RefMut<T>,
+            f: F,
+        ) -> (RefMut<U>, RefMut<V>) {
+            let (u, v) = f(orig.deref_mut());
+            (RefMut { value: u as *mut U }, RefMut { value: v as *mut V })
+        }
         pub fn filter_map<U, F: FnOnce(&mut T) -> crate::option::Option<&mut U>>(
             mut orig: RefMut<T>,
             f: F,
@@ -2210,6 +2217,10 @@ pub mod hint {
         panic!("entered unreachable_unchecked")
     }
     pub fn spin_loop() {}
+    #[inline]
+    pub const fn select_unpredictable<T>(condition: bool, true_val: T, false_val: T) -> T {
+        if condition { true_val } else { false_val }
+    }
 }
 
 pub mod intrinsics {

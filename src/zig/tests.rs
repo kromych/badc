@@ -13247,6 +13247,35 @@ pub fn main() u8 {
     );
 }
 
+/// `.len` and `.ptr` through a pointer to a slice at comptime read the
+/// slice, as a pointer capture over an array of slices does.
+#[test]
+fn a_comptime_pointer_to_a_slice_reads_its_length() {
+    run_zig_both(
+        r#"
+const total = init: {
+    var map: [3][]u8 = @splat(&.{});
+    map[0].len += 2;
+    map[2].len += 1;
+    var storage: [3]u8 = undefined;
+    var idx: usize = 0;
+    for (&map) |*v| {
+        v.ptr = storage[idx..].ptr;
+        idx += v.len;
+    }
+    map[0][1] = 30;
+    map[2][0] = 9;
+    const p = &map[2];
+    break :init idx + storage[1] + p.ptr[0];
+};
+pub fn main() u8 {
+    return total;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

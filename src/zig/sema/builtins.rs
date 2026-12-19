@@ -1387,6 +1387,12 @@ impl Sema {
                     cur_ty = p.child;
                     cur_val = derefed;
                 }
+                // `.len` and `.ptr` through a `*[]T` are the slice's.
+                if matches!(self.types.get(cur_ty), TypeKind::Pointer(q) if q.size == PtrSize::Slice)
+                {
+                    let slice = TypedComptime::new(cur_ty, cur_val);
+                    return self.eval_comptime_field_access(file, _cid, slice, fname, span);
+                }
             }
         }
 

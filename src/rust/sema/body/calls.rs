@@ -3465,20 +3465,40 @@ impl<'a> BodyChecker<'a> {
                                 for v in &et.variants {
                                     if matches!(v.name.as_str(), "Ok" | "Some" | "Err")
                                         && v.fields.len() == 1
-                                        && !candidate_tys.contains(&v.fields[0].ty)
                                     {
-                                        candidate_tys.push(v.fields[0].ty);
+                                        let ft = v.fields[0].ty;
+                                        if !candidate_tys.contains(&ft) {
+                                            candidate_tys.push(ft);
+                                        }
+                                        if let TypeKind::Tuple(tt) = self.sema.types.get(ft)
+                                            && let Some(&e0) = tt.elems.first()
+                                            && !candidate_tys.contains(&e0)
+                                        {
+                                            candidate_tys.push(e0);
+                                        }
                                     }
                                 }
+                            }
+                            if let TypeKind::Tuple(tt) = self.sema.types.get(exp)
+                                && let Some(&e0) = tt.elems.first()
+                                && !candidate_tys.contains(&e0)
+                            {
+                                candidate_tys.push(e0);
                             }
                             if !ret_is_bare_self && !candidate_tys.contains(&exp) {
                                 candidate_tys.push(exp);
                             }
                         }
-                        if let Some(tok) = self.try_ok_hint
-                            && !candidate_tys.contains(&tok)
-                        {
-                            candidate_tys.push(tok);
+                        if let Some(tok) = self.try_ok_hint {
+                            if !candidate_tys.contains(&tok) {
+                                candidate_tys.push(tok);
+                            }
+                            if let TypeKind::Tuple(tt) = self.sema.types.get(tok)
+                                && let Some(&e0) = tt.elems.first()
+                                && !candidate_tys.contains(&e0)
+                            {
+                                candidate_tys.push(e0);
+                            }
                         }
                         if let Some(te) = self.try_err_hint
                             && !candidate_tys.contains(&te)
@@ -6157,15 +6177,22 @@ impl<'a> BodyChecker<'a> {
                 let saved_partial_ty = if hint.is_none()
                     && expected.is_none()
                     && self.is_inferring_ret
-                    && Some(self.sema.unwrap_generic_type_alias(gid)) == self.sema.core_result_gid()
-                    && variant.name == "Ok"
+                    && ((Some(self.sema.unwrap_generic_type_alias(gid))
+                        == self.sema.core_result_gid()
+                        && variant.name == "Ok")
+                        || (Some(self.sema.unwrap_generic_type_alias(gid))
+                            == self.sema.core_option_gid()
+                            && variant.name == "Some"))
                     && let Some((pr_mod, pr_te, pr_sub)) = self.partial_rpit_ret.clone()
                     && let (umod, exp_pr) = self.expand_type_alias_for_unify(pr_mod, pr_te)
                     && let TypeExprKind::Path {
                         segs: rsegs,
                         args: rargs,
                     } = &exp_pr.kind
-                    && rsegs.last().map(String::as_str) == Some("Result")
+                    && matches!(
+                        (variant.name.as_str(), rsegs.last().map(String::as_str)),
+                        ("Ok", Some("Result")) | ("Some", Some("Option"))
+                    )
                     && let Some(GenericArg::Type(ok_te)) = rargs.first()
                 {
                     Some(

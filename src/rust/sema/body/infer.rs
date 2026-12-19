@@ -13233,6 +13233,159 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                     if let Some(ie) = init
+                        && ann.is_none()
+                        && let PatKind::Tuple {
+                            elems: pelems,
+                            rest_pos: None,
+                        } = &pat.kind
+                    {
+                        if let ExprKind::Tuple(ies) = &ie.kind
+                            && ies.len() == pelems.len()
+                        {
+                            for (ep, ie_i) in pelems.iter().zip(ies.iter()) {
+                                if !expr_mentions_ident(ie_i, name) {
+                                    continue;
+                                }
+                                let elem_ann = if let PatKind::Ident {
+                                    name: vname,
+                                    subpat: None,
+                                    ..
+                                } = &ep.kind
+                                    && vname != name
+                                {
+                                    self.infer_local_hint(
+                                        vname,
+                                        &rem_stmts[si + 1..],
+                                        tail,
+                                        block_expected,
+                                    )
+                                    .filter(|&t| !self.sema.types.is_unsized(t))
+                                } else {
+                                    None
+                                };
+                                if let Some(sig) =
+                                    self.scan_expr_for_closure_sig(name, ie_i, elem_ann)
+                                {
+                                    found = Some(sig);
+                                    break;
+                                }
+                            }
+                            if found.is_some() {
+                                break;
+                            }
+                        }
+                        let parse_inner = match &ie.kind {
+                            ExprKind::Try(inner) => inner.as_ref(),
+                            _ => ie,
+                        };
+                        if pelems.len() == 2
+                            && let ExprKind::MethodCall {
+                                receiver: preceiver,
+                                method: pm,
+                                args: pargs,
+                                ..
+                            } = &parse_inner.kind
+                            && matches!(pm.as_str(), "parse" | "parse_complete")
+                            && pargs.len() == 1
+                            && expr_mentions_ident(preceiver, name)
+                        {
+                            fn peel_nom_parser(mut e: &Expr) -> (&Expr, bool) {
+                                let mut had_opt = false;
+                                for _ in 0..8 {
+                                    let ExprKind::Call { callee, args } = &e.kind else {
+                                        break;
+                                    };
+                                    let ExprKind::Path { segs, .. } = &callee.kind else {
+                                        break;
+                                    };
+                                    match (segs.last().map(String::as_str), args.len()) {
+                                        (Some("terminated"), 2) => e = &args[0],
+                                        (Some("preceded"), 2) => e = &args[1],
+                                        (Some("delimited"), 3) => e = &args[1],
+                                        (Some("opt"), 1) => {
+                                            had_opt = true;
+                                            e = &args[0];
+                                        }
+                                        _ => break,
+                                    }
+                                }
+                                (e, had_opt)
+                            }
+                            fn collect_nom_pairs<'a>(
+                                p: &'a Pat,
+                                e: &'a Expr,
+                                had_opt: bool,
+                                out: &mut Vec<(&'a str, &'a Expr, bool)>,
+                            ) {
+                                let (peeled, o2) = peel_nom_parser(e);
+                                let opt = had_opt || o2;
+                                match (&p.kind, &peeled.kind) {
+                                    (
+                                        PatKind::Tuple {
+                                            elems: ps,
+                                            rest_pos: None,
+                                        },
+                                        ExprKind::Tuple(es),
+                                    ) if ps.len() == es.len() => {
+                                        for (pp, ee) in ps.iter().zip(es.iter()) {
+                                            collect_nom_pairs(pp, ee, opt, out);
+                                        }
+                                    }
+                                    (
+                                        PatKind::Ident {
+                                            name: vn,
+                                            subpat: None,
+                                            ..
+                                        },
+                                        _,
+                                    ) => {
+                                        out.push((vn.as_str(), peeled, opt));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            let mut pairs = Vec::new();
+                            collect_nom_pairs(&pelems[1], preceiver, false, &mut pairs);
+                            for (vn, pe, opt_wrapped) in pairs {
+                                if vn == name {
+                                    continue;
+                                }
+                                if let ExprKind::Call {
+                                    callee,
+                                    args: cargs,
+                                } = &pe.kind
+                                    && is_var_path(callee, name)
+                                    && cargs.len() == 1
+                                    && is_untyped_int_expr(&cargs[0])
+                                    && let Some(raw_ht) = self.infer_local_hint(
+                                        vn,
+                                        &rem_stmts[si + 1..],
+                                        tail,
+                                        block_expected,
+                                    )
+                                {
+                                    let eff_ht = if opt_wrapped
+                                        && let Some((og, ma)) =
+                                            self.sema.mono_type_origin.get(&raw_ht)
+                                        && Some(*og) == self.sema.core_option_gid()
+                                        && let Some(&MonoArg::Type(it)) = ma.first()
+                                    {
+                                        it
+                                    } else {
+                                        raw_ht
+                                    };
+                                    if self.sema.types.is_int(eff_ht) {
+                                        found = Some((vec![eff_ht], None));
+                                        break;
+                                    }
+                                }
+                            }
+                            if found.is_some() {
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(ie) = init
                         && let Some(sig) = self.scan_expr_for_closure_sig(name, ie, ann)
                     {
                         let complete = sig.1.is_some()
@@ -14075,6 +14228,35 @@ impl<'a> BodyChecker<'a> {
                             return Some(sig);
                         }
                         if rty_opt.is_none() {
+                            if method == "map_err"
+                                && i == 0
+                                && let ExprKind::MethodCall {
+                                    method: pm,
+                                    ty_args: pta,
+                                    args: pargs,
+                                    ..
+                                } = &receiver.kind
+                                && pm == "parse"
+                                && pta.is_empty()
+                                && pargs.is_empty()
+                                && let Some(exp_ty) = expected
+                                && let TypeKind::Enum(et) = self.sema.types.get(exp_ty).clone()
+                                && let Some(ok_ty) = et
+                                    .variants
+                                    .iter()
+                                    .find(|v| v.name == "Ok" && v.fields.len() == 1)
+                                    .map(|v| v.fields[0].ty)
+                                && let Some(fs_tid) = self.sema.core_trait_id("str", "FromStr")
+                                && let Some(parse_err_ty) =
+                                    self.sema.resolve_assoc_type(ok_ty, Some(fs_tid), "Err")
+                            {
+                                let err_ty = et
+                                    .variants
+                                    .iter()
+                                    .find(|v| v.name == "Err" && v.fields.len() == 1)
+                                    .map(|v| v.fields[0].ty);
+                                return Some((vec![parse_err_ty], err_ty));
+                            }
                             // Peel builder chains (`Picker::new(columns, 1, [], (), ...).with_preview(...)`)
                             // to infer generic type args on `Picker<T, D>` from concrete args and partial
                             // closure-annotated element arrays (`columns`).

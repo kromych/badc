@@ -3444,7 +3444,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
             }
-            if method == "parse"
+            if matches!(method, "parse" | "parse_complete")
                 && args.len() == 1
                 && let Some(a0_ty) = self.quick_infer_expr_ty(&args[0])
             {
@@ -3471,19 +3471,29 @@ impl<'a> BodyChecker<'a> {
                             .flatten()
                     });
                 if let Some(pe_ty) = outer_e
-                    && let Some((pe_gid, pe_margs)) = self.sema.mono_type_origin.get(&pe_ty)
-                    && self.sema.generic_types[pe_gid.0 as usize].name == "ParseError"
-                    && pe_margs.len() == 2
-                    && let MonoArg::Type(ctx_err_ty) = pe_margs[1]
-                    && let pe_mod = self.sema.generic_types[pe_gid.0 as usize].mod_id
-                    && let Some(&em_gid) = self.sema.modules[pe_mod].generic_types.get("ErrMode")
-                    && let Ok(em_ty) = self.sema.instantiate_generic_type_mono(
-                        em_gid,
-                        vec![MonoArg::Type(ctx_err_ty)],
-                        span,
-                    )
+                    && let Some((pe_gid, pe_margs)) =
+                        self.sema.mono_type_origin.get(&pe_ty).cloned()
                 {
-                    self.nom_parser_ie = Some((a0_ty, em_ty));
+                    let pe_name = self.sema.generic_types[pe_gid.0 as usize].name.clone();
+                    if pe_name == "ParseError"
+                        && pe_margs.len() == 2
+                        && let MonoArg::Type(ctx_err_ty) = pe_margs[1]
+                        && let pe_mod = self.sema.generic_types[pe_gid.0 as usize].mod_id
+                        && let Some(&em_gid) =
+                            self.sema.modules[pe_mod].generic_types.get("ErrMode")
+                        && let Ok(em_ty) = self.sema.instantiate_generic_type_mono(
+                            em_gid,
+                            vec![MonoArg::Type(ctx_err_ty)],
+                            span,
+                        )
+                    {
+                        self.nom_parser_ie = Some((a0_ty, em_ty));
+                    } else if pe_name == "Err"
+                        && pe_margs.len() == 1
+                        && let MonoArg::Type(inner_e) = pe_margs[0]
+                    {
+                        self.nom_parser_ie = Some((a0_ty, inner_e));
+                    }
                 }
                 let parse_ok = eff_expected
                     .or_else(|| (!self.is_inferring_ret).then_some(self.ret_ty))
@@ -3507,9 +3517,10 @@ impl<'a> BodyChecker<'a> {
                         args: rargs,
                     } = &receiver.kind
                     && let ExprKind::Path { segs: rsegs, .. } = &rcallee.kind
-                    && ((rargs.len() == 2
-                        && matches!(rargs[1].kind, ExprKind::Closure { .. })
-                        && rsegs.last().map(String::as_str) == Some("map"))
+                    && (method == "parse_complete"
+                        || (rargs.len() == 2
+                            && matches!(rargs[1].kind, ExprKind::Closure { .. })
+                            && rsegs.last().map(String::as_str) == Some("map"))
                         || matches!(
                             rsegs.last().map(String::as_str),
                             Some("alt" | "delimited" | "preceded" | "terminated")

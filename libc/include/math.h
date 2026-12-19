@@ -556,6 +556,10 @@
 short _dclass(double _X);
 #pragma binding(ucrtbase::_fdclass, "_fdclass")
 short _fdclass(float _X);
+#pragma binding(ucrtbase::_dsign, "_dsign")
+int _dsign(double _X);
+#pragma binding(ucrtbase::_fdsign, "_fdsign")
+int _fdsign(float _X);
 #endif
 
 // C99 7.12p3-5: HUGE_VAL, HUGE_VALF and HUGE_VALL have the type their name

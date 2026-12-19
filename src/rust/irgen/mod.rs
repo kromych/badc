@@ -210,6 +210,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) extern_fn_bindings: BTreeMap<ExternFnId, i64>,
     pub(crate) extern_fn_pcs: BTreeMap<ExternFnId, usize>,
     pub(crate) extern_fn_abis: BTreeMap<ExternFnId, AbiSig>,
+    pub(crate) extern_sym_pcs: BTreeMap<String, usize>,
     pub(crate) extern_function_imports: Vec<(usize, String)>,
     pub(crate) next_ent_pc: usize,
     pub(crate) ssa_funcs: Vec<FunctionSsa>,
@@ -289,6 +290,7 @@ impl<'a> ModuleIrGen<'a> {
             extern_fn_bindings: BTreeMap::new(),
             extern_fn_pcs: BTreeMap::new(),
             extern_fn_abis: BTreeMap::new(),
+            extern_sym_pcs: BTreeMap::new(),
             extern_function_imports: Vec::new(),
             next_ent_pc: 1,
             ssa_funcs: Vec::new(),
@@ -359,6 +361,34 @@ impl<'a> ModuleIrGen<'a> {
 
     pub(crate) fn ensure_c_binding(&mut self, name: &str) -> i64 {
         self.ensure_c_binding_ex(name, false, 0, Vec::new(), None)
+    }
+
+    pub(crate) fn ensure_extern_c_fn_pc(
+        &mut self,
+        link_name: &str,
+        ret_tag: i64,
+        is_variadic: bool,
+    ) -> usize {
+        if let Some(&pc) = self.extern_sym_pcs.get(link_name) {
+            return pc;
+        }
+        let placeholder_pc = self.alloc_ent_pc();
+        let mut sym = make_symbol(String::from(link_name), Token::Id as i64);
+        sym.class = Token::Fun as i64;
+        sym.val = placeholder_pc as i64;
+        sym.defined_here = false;
+        sym.linkage = Linkage::External;
+        sym.type_ = ret_tag;
+        let mut fp = sym.fn_params();
+        fp.prototyped = true;
+        fp.variadic = is_variadic;
+        sym.set_fn_params(fp);
+        self.symbols.push(sym);
+        self.extern_sym_pcs
+            .insert(String::from(link_name), placeholder_pc);
+        self.extern_function_imports
+            .push((placeholder_pc, String::from(link_name)));
+        placeholder_pc
     }
 
     pub(crate) fn ensure_c_binding_typed(
@@ -675,21 +705,10 @@ impl<'a> ModuleIrGen<'a> {
                     self.ensure_c_binding_typed(&ef.link_name, &ef.params, ef.ret, ef.is_variadic);
                 self.extern_fn_bindings.insert(ef.id, bidx);
             } else {
-                let placeholder_pc = self.alloc_ent_pc();
-                let mut sym = make_symbol(ef.link_name.clone(), Token::Id as i64);
-                sym.class = Token::Fun as i64;
-                sym.val = placeholder_pc as i64;
-                sym.defined_here = false;
-                sym.linkage = Linkage::External;
-                sym.type_ = c5_type_tag(&self.hir.types, ef.ret).unwrap_or(Ty::Int as i64);
-                let mut fp = sym.fn_params();
-                fp.prototyped = true;
-                fp.variadic = ef.is_variadic;
-                sym.set_fn_params(fp);
-                self.symbols.push(sym);
+                let ret_tag = c5_type_tag(&self.hir.types, ef.ret).unwrap_or(Ty::Int as i64);
+                let placeholder_pc =
+                    self.ensure_extern_c_fn_pc(&ef.link_name, ret_tag, ef.is_variadic);
                 self.extern_fn_pcs.insert(ef.id, placeholder_pc);
-                self.extern_function_imports
-                    .push((placeholder_pc, ef.link_name.clone()));
             }
         }
     }
@@ -2049,6 +2068,7 @@ fn is_known_libm_fn(name: &str) -> bool {
             | "roundf"
             | "truncf"
             | "fmodf"
+            | "fmaf"
     )
 }
 
@@ -2066,11 +2086,7 @@ fn is_known_libc_fn(target: Target, name: &str) -> bool {
             | "memchr"
             | "strlen"
             | "strcmp"
-            | "printf"
-            | "fprintf"
-            | "snprintf"
             | "_snprintf"
-            | "sprintf"
             | "puts"
             | "putchar"
             | "fflush"
@@ -2101,7 +2117,11 @@ fn is_known_libc_fn(target: Target, name: &str) -> bool {
     if !target.is_windows() {
         return matches!(
             name,
-            "open"
+            "printf"
+                | "fprintf"
+                | "snprintf"
+                | "sprintf"
+                | "open"
                 | "close"
                 | "read"
                 | "write"

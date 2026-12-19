@@ -100,11 +100,13 @@ SITE_ADDRESS_RE = re.compile(
 )
 
 
-# Files whose address literals are the data under test rather than a
+# Files whose address literals are the data under test, or clause numbers of
+# a standard (Fortran's clause 10 reads as 10.x.x.x), rather than a
 # machine's identity.
 SITE_ADDRESS_ALLOW_PATHS = frozenset(
     {
         "tests/fixtures/c/libc_struct_arg_by_value.c",
+        "src/fortran/README.md",
     }
 )
 

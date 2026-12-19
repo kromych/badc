@@ -1054,8 +1054,8 @@ pub(crate) fn mnemonic_by_name(name: &str) -> Option<Mnemonic> {
         },
         "hlt" => Mnemonic::Hlt,
         "lock" => Mnemonic::Prefix(0xF0),
-        "rep" | "repe" | "repz" => Mnemonic::Prefix(0xF3),
-        "repne" | "repnz" => Mnemonic::Prefix(0xF2),
+        "rep" | "repe" | "repz" | "xrelease" => Mnemonic::Prefix(0xF3),
+        "repne" | "repnz" | "xacquire" => Mnemonic::Prefix(0xF2),
         // Segment overrides lead the instruction they apply to, the same
         // shape as `lock` / `rep`. The name is a register only in an operand
         // position, which this table is never consulted for. `es` and `ss`

@@ -267,6 +267,23 @@ pub(crate) fn find_windows_system_dll(name: &str, target: Target) -> Option<badc
         .or_else(|| lower.strip_suffix(".dll"))
         .unwrap_or(&lower);
     let machine = target_machine(target);
+    if stem == "synchronization" || stem == "api-ms-win-core-synch-l1-2-0" {
+        let mut lib = badc::SharedLibrary::described(
+            String::from("api-ms-win-core-synch-l1-2-0.dll"),
+            machine,
+        );
+        for sym in [
+            "DeleteSynchronizationBarrier",
+            "EnterSynchronizationBarrier",
+            "InitializeSynchronizationBarrier",
+            "WaitOnAddress",
+            "WakeByAddressAll",
+            "WakeByAddressSingle",
+        ] {
+            lib.exports.insert(String::from(sym));
+        }
+        return Some(lib);
+    }
     let mut from_disk: Option<badc::SharedLibrary> = None;
     let sys_root = std::env::var_os("SystemRoot")
         .or_else(|| std::env::var_os("WINDIR"))

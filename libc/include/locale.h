@@ -204,4 +204,8 @@ int freelocale(locale_t locobj);
 void freelocale(locale_t locobj);
 #endif
 locale_t uselocale(locale_t newloc);
+#if defined(__linux__) && defined(_GNU_SOURCE)
+#pragma binding(libc::__ctype_b_loc, "__ctype_b_loc")
+const unsigned short **__ctype_b_loc(void);
+#endif
 #endif

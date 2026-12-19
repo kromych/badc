@@ -19,9 +19,11 @@
 [libc.so.6]
 _Exit                                    GLIBC_2.17
 __asprintf_chk                           GLIBC_2.17
+__assert_fail                            GLIBC_2.17
 __chk_fail                               GLIBC_2.17
 __cmsg_nxthdr                            GLIBC_2.17
 __confstr_chk                            GLIBC_2.17
+__ctype_b_loc                            GLIBC_2.17
 __cxa_at_quick_exit                      GLIBC_2.17
 __cxa_atexit                             GLIBC_2.17
 __dprintf_chk                            GLIBC_2.17
@@ -592,6 +594,7 @@ mktime                                   GLIBC_2.17
 mlock                                    GLIBC_2.17
 mlockall                                 GLIBC_2.17
 mmap                                     GLIBC_2.17
+mmap64                                   GLIBC_2.17
 mount                                    GLIBC_2.17
 mprotect                                 GLIBC_2.17
 mq_close                                 GLIBC_2.17

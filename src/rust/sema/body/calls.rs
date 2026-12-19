@@ -4509,41 +4509,37 @@ impl<'a> BodyChecker<'a> {
                                     matches!(self.sema.types.get(ri), TypeKind::DynTrait(_))
                                 })
                         });
-                    let cand_exp = if exp_is_dyn_smart_from {
-                        None
-                    } else {
-                        expected.or(self.try_ok_hint).and_then(|exp| {
-                            let matches_gid = |t: TypeId| {
-                                self.sema.mono_type_origin.get(&t).is_some_and(|(og, _)| {
-                                    self.unwrap_generic_type_alias(*og) == eff_gid
-                                })
-                            };
-                            if matches_gid(exp) {
-                                return Some(exp);
+                    let cand_exp = expected.or(self.try_ok_hint).and_then(|exp| {
+                        let matches_gid = |t: TypeId| {
+                            self.sema.mono_type_origin.get(&t).is_some_and(|(og, _)| {
+                                self.unwrap_generic_type_alias(*og) == eff_gid
+                            })
+                        };
+                        if matches_gid(exp) {
+                            return Some(exp);
+                        }
+                        if let Some(d) = self.sema.types.deref_inner(exp)
+                            && matches_gid(d)
+                        {
+                            return Some(d);
+                        }
+                        if let TypeKind::Enum(et) = self.sema.types.get(exp).clone()
+                            && let Some(v) = et.variants.iter().find(|v| {
+                                matches!(v.name.as_str(), "Some" | "Ok") && v.fields.len() == 1
+                            })
+                        {
+                            let inner_t = v.fields[0].ty;
+                            if matches_gid(inner_t) {
+                                return Some(inner_t);
                             }
-                            if let Some(d) = self.sema.types.deref_inner(exp)
+                            if let Some(d) = self.sema.types.deref_inner(inner_t)
                                 && matches_gid(d)
                             {
                                 return Some(d);
                             }
-                            if let TypeKind::Enum(et) = self.sema.types.get(exp).clone()
-                                && let Some(v) = et.variants.iter().find(|v| {
-                                    matches!(v.name.as_str(), "Some" | "Ok") && v.fields.len() == 1
-                                })
-                            {
-                                let inner_t = v.fields[0].ty;
-                                if matches_gid(inner_t) {
-                                    return Some(inner_t);
-                                }
-                                if let Some(d) = self.sema.types.deref_inner(inner_t)
-                                    && matches_gid(d)
-                                {
-                                    return Some(d);
-                                }
-                            }
-                            None
-                        })
-                    };
+                        }
+                        None
+                    });
                     let all_params_have_defaults = {
                         let gens = &self.sema.generic_types[eff_gid.0 as usize].generics;
                         !gens.is_empty()
@@ -4749,7 +4745,10 @@ impl<'a> BodyChecker<'a> {
                                 }
                             }
                         }
-                        if found_trait_m.is_none() && !skip_untyped_from_fallback {
+                        if found_trait_m.is_none()
+                            && !skip_untyped_from_fallback
+                            && !exp_is_dyn_smart_from
+                        {
                             found_trait_m = self.sema.find_trait_impl_method(exp, fn_name, None);
                         }
                         if let Some((impl_idx, mut impl_subst, fdecl, fattrs, fn_mod, fn_file)) =

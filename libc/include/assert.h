@@ -27,4 +27,11 @@ static _Noreturn void __c5_assert_fail(const char *expr, const char *func, const
     abort();
 }
 
+#if defined(__linux__) && defined(_GNU_SOURCE)
+#pragma dylib(libc, "libc.so.6")
+#pragma binding(libc::__assert_fail, "__assert_fail")
+_Noreturn void __assert_fail(const char *expr, const char *file, unsigned int line,
+                             const char *func);
+#endif
+
 #endif

@@ -799,6 +799,25 @@ pub mod slice {
         (head, tail)
     }
 
+    pub fn as_rchunks<const N: usize, T>(s: &[T]) -> (&[T], &[[T; N]]) {
+        assert!(N != 0, "chunk size must be non-zero");
+        let len = s.len() / N;
+        let rem = s.len() % N;
+        let head = &s[..rem];
+        let tail = unsafe { from_raw_parts(s.as_ptr().add(rem) as *const [T; N], len) };
+        (head, tail)
+    }
+
+    pub fn as_rchunks_mut<const N: usize, T>(s: &mut [T]) -> (&mut [T], &mut [[T; N]]) {
+        assert!(N != 0, "chunk size must be non-zero");
+        let len = s.len() / N;
+        let rem = s.len() % N;
+        let ptr = s.as_mut_ptr();
+        let head = unsafe { from_raw_parts_mut(ptr, rem) };
+        let tail = unsafe { from_raw_parts_mut(ptr.add(rem) as *mut [T; N], len) };
+        (head, tail)
+    }
+
     #[inline]
     pub const fn as_flattened<T, const N: usize>(s: &[[T; N]]) -> &[T] {
         unsafe { from_raw_parts(s.as_ptr() as *const T, s.len() * N) }
@@ -1424,7 +1443,17 @@ pub mod slice {
         if n <= run {
             return;
         }
-        let buf = unsafe { crate::alloc::malloc(n * elem_sz) } as *mut T;
+        let align = crate::mem::align_of::<T>();
+        let buf = if align > 16 {
+            unsafe {
+                crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
+                    n * elem_sz,
+                    align,
+                ))
+            } as *mut T
+        } else {
+            unsafe { crate::alloc::malloc(n * elem_sz) } as *mut T
+        };
         let mut src = base_ptr;
         let mut dst = buf;
         let mut in_buf = false;
@@ -1484,7 +1513,7 @@ pub mod slice {
         if in_buf {
             unsafe { crate::ptr::copy_nonoverlapping(buf as *const T, base_ptr, n); }
         }
-        unsafe { crate::alloc::free(buf as *mut u8); }
+        unsafe { crate::alloc::__dealloc_aligned(buf as *mut u8, align); }
     }
 
     pub fn sort_by_key<T, K: crate::cmp::Ord, F: FnMut(&T) -> K>(s: &mut [T], mut f: F) {
@@ -1509,7 +1538,17 @@ pub mod slice {
         }
         sort_by(pairs.as_mut_slice(), |a, b| a.0.cmp(&b.0));
         let base_ptr = s.as_mut_ptr();
-        let buf = unsafe { crate::alloc::malloc(n * elem_sz) } as *mut T;
+        let align = crate::mem::align_of::<T>();
+        let buf = if align > 16 {
+            unsafe {
+                crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
+                    n * elem_sz,
+                    align,
+                ))
+            } as *mut T
+        } else {
+            unsafe { crate::alloc::malloc(n * elem_sz) } as *mut T
+        };
         i = 0;
         while i < n {
             let src_i = pairs[i].1;
@@ -1520,7 +1559,7 @@ pub mod slice {
         }
         unsafe {
             crate::ptr::copy_nonoverlapping(buf as *const T, base_ptr, n);
-            crate::alloc::free(buf as *mut u8);
+            crate::alloc::__dealloc_aligned(buf as *mut u8, align);
         }
     }
 

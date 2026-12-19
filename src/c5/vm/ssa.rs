@@ -492,6 +492,14 @@ impl Memory {
     /// [`Self::MAX_ALIGN`] bytes, so each pointer returned is distinct
     /// (C99 7.20.3p1).
     pub(super) fn heap_alloc(&mut self, n: u64) -> usize {
+        self.heap_alloc_aligned(n, Self::MAX_ALIGN as u64)
+    }
+
+    pub(super) fn heap_alloc_aligned(&mut self, n: u64, align: u64) -> usize {
+        let align = align.max(Self::MAX_ALIGN as u64);
+        if !align.is_power_of_two() {
+            return 0;
+        }
         let Some(size) = (n.max(1))
             .checked_next_multiple_of(Self::MAX_ALIGN as u64)
             .filter(|&size| size <= self.limit)
@@ -499,10 +507,22 @@ impl Memory {
         else {
             return 0;
         };
-        if let Some(start) = self.reuse(size, host_index_u64(n)) {
+        if align <= Self::MAX_ALIGN as u64
+            && let Some(start) = self.reuse(size, host_index_u64(n))
+        {
             return start;
         }
-        let base = past_code_window(self.heap_top, size);
+        let align_usize = host_index_u64(align);
+        let Some(mut base) = self.heap_top.checked_next_multiple_of(align_usize) else {
+            return 0;
+        };
+        let past = past_code_window(base, size);
+        if past != base {
+            let Some(aligned) = past.checked_next_multiple_of(align_usize) else {
+                return 0;
+            };
+            base = aligned;
+        }
         let next = (base as u64)
             .checked_add(size as u64)
             .filter(|&end| end <= self.limit)
@@ -2816,6 +2836,7 @@ pub(super) fn interp_supplies(name: &str) -> bool {
                 | "malloc"
                 | "calloc"
                 | "realloc"
+                | "posix_memalign"
                 | "free"
                 | "__iob_func"
                 | "errno_location"
@@ -3238,6 +3259,20 @@ fn dispatch_callext<H: Host>(
                 }
             }
             Ok(base)
+        }
+        "posix_memalign" => {
+            let out_ptr = args.first().copied().unwrap_or(0);
+            let align = alloc_size(name, args, 1)?;
+            let n = alloc_size(name, args, 2)?;
+            if !align.is_power_of_two() || align < 8 {
+                return Ok(22);
+            }
+            let base = mem.heap_alloc_aligned(n, align);
+            if base == 0 {
+                return Ok(12);
+            }
+            mem.write_bytes(host_index(out_ptr), &(base as u64).to_le_bytes())?;
+            Ok(0)
         }
         "free" => mem
             .free(host_index(args.first().copied().unwrap_or(0)))
@@ -6737,6 +6772,7 @@ mod tests {
             "copy_file_range",
             "close",
             "malloc",
+            "posix_memalign",
             "free",
             "printf",
             "__iob_func",

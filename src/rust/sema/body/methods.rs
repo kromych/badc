@@ -757,6 +757,7 @@ impl<'a> BodyChecker<'a> {
                 | "copy_from_slice"
                 | "clone_from_slice"
                 | "as_chunks_mut"
+                | "as_rchunks_mut"
                 | "as_flattened_mut"
                 | "copy_within"
                 | "fill"
@@ -14565,6 +14566,8 @@ impl<'a> BodyChecker<'a> {
                         | "cast"
                         | "as_chunks"
                         | "as_chunks_mut"
+                        | "as_rchunks"
+                        | "as_rchunks_mut"
                         | "as_flattened_mut"
                         | "as_array"
                         | "as_array_mut"
@@ -16063,6 +16066,19 @@ impl<'a> BodyChecker<'a> {
                             method,
                             Some(ext_tid),
                             &[item_ty],
+                            true,
+                        );
+                    }
+                    if found_tr.is_none()
+                        && let Some(et) = self.sema.vec_elem_ty(tr_self)
+                        && let Ok(h_hinted) = self.check_iter_expr_with_item_hint(&args[0], et)
+                        && let Some(hint_item) = resolve_item(self, h_hinted.ty)
+                    {
+                        found_tr = self.sema.find_trait_impl_method_ex(
+                            tr_self,
+                            method,
+                            Some(ext_tid),
+                            &[hint_item],
                             true,
                         );
                     }

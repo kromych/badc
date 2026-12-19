@@ -113,6 +113,9 @@
 #pragma binding(libc::posix_madvise, "posix_madvise")
 #pragma binding(libc::munlock,    "munlock")
 #pragma binding(libc::memfd_create, "memfd_create")
+#if defined(_LARGEFILE64_SOURCE) || defined(_GNU_SOURCE)
+#pragma binding(libc::mmap64,   "mmap64")
+#endif
 // The MFD_* flags live in their canonical kernel header.
 #include <linux/memfd.h>
 int memfd_create(const char *name, unsigned int flags);
@@ -132,6 +135,9 @@ int mincore(const void *addr, size_t len, char *vec);
 int mincore(void *addr, size_t len, unsigned char *vec);
 #endif
 #ifdef __linux__
+#if defined(_LARGEFILE64_SOURCE) || defined(_GNU_SOURCE)
+void *mmap64(void *addr, size_t len, int prot, int flags, int fd, off_t offset);
+#endif
 void *mremap(void *old, size_t old_size, size_t new_size, int flags, ...);
 #endif
 int msync(void *addr, unsigned long len, int flags);

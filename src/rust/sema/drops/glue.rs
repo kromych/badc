@@ -344,6 +344,22 @@ impl Sema {
                         && let Some(free_eid) = self.resolve_core_alloc_free()
                     {
                         let u8_ptr = self.types.intern_ptr(true, crate::rust::types::TY_U8);
+                        let ptr_u8 = HirExpr {
+                            kind: HirExprKind::Cast {
+                                expr: Box::new(HirExpr {
+                                    kind: HirExprKind::SlicePtr(Box::new(HirExpr {
+                                        kind: HirExprKind::Local(fat_lid),
+                                        ty: fat_ptr_ty,
+                                        span,
+                                    })),
+                                    ty: u8_ptr,
+                                    span,
+                                }),
+                            },
+                            ty: u8_ptr,
+                            span,
+                        };
+                        let free_arg = self.adjust_free_ptr_expr(ptr_u8, elem, span);
                         stmts.push(HirStmt::Expr {
                             expr: HirExpr {
                                 kind: HirExprKind::If {
@@ -369,25 +385,7 @@ impl Sema {
                                             expr: HirExpr {
                                                 kind: HirExprKind::CallExtern {
                                                     callee: free_eid,
-                                                    args: vec![HirExpr {
-                                                        kind: HirExprKind::Cast {
-                                                            expr: Box::new(HirExpr {
-                                                                kind: HirExprKind::SlicePtr(
-                                                                    Box::new(HirExpr {
-                                                                        kind: HirExprKind::Local(
-                                                                            fat_lid,
-                                                                        ),
-                                                                        ty: fat_ptr_ty,
-                                                                        span,
-                                                                    }),
-                                                                ),
-                                                                ty: u8_ptr,
-                                                                span,
-                                                            }),
-                                                        },
-                                                        ty: u8_ptr,
-                                                        span,
-                                                    }],
+                                                    args: vec![free_arg],
                                                 },
                                                 ty: TY_UNIT,
                                                 span,

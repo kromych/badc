@@ -142,7 +142,9 @@ struct FuncState {
     term_users: Vec<(ValueId, BlockId)>,
     param_refs: Vec<Vec<ValueId>>,
     ret_dependents: Vec<(usize, ValueId)>,
-    tracks_return: Vec<bool>,
+    /// One bit per value: the calls registered in their callee's
+    /// `ret_dependents`.
+    returns_tracked: Vec<u64>,
     ctfe_folded: BTreeSet<ValueId>,
     raw_i64_params: u64,
     /// Sorted.
@@ -242,7 +244,7 @@ impl FuncState {
             term_users,
             param_refs,
             ret_dependents: Vec::new(),
-            tracks_return: vec![false; n_insts],
+            returns_tracked: vec![0; n_insts.div_ceil(64)],
             ctfe_folded: BTreeSet::new(),
             raw_i64_params,
             extern_data_vals,
@@ -294,6 +296,14 @@ impl FuncState {
         };
     }
 
+    /// Marks call `v` as tracking its callee's return; false if it was.
+    fn track_return(&mut self, v: ValueId) -> bool {
+        let (word, bit) = (&mut self.returns_tracked[v as usize / 64], 1u64 << (v % 64));
+        let fresh = *word & bit == 0;
+        *word |= bit;
+        fresh
+    }
+
     /// The span of `users` reading `v`.
     fn user_span(&self, v: ValueId) -> core::ops::Range<usize> {
         self.user_start[v as usize] as usize..self.user_start[v as usize + 1] as usize
@@ -314,8 +324,8 @@ struct Solver<'a> {
     addr_facts: super::constfold::AddrFacts,
     opaque: BTreeSet<usize>,
     states: Vec<FuncState>,
-    cfg_worklist: Vec<(usize, BlockId)>,
-    ssa_worklist: Vec<(usize, ValueId)>,
+    cfg_worklist: Vec<(u32, BlockId)>,
+    ssa_worklist: Vec<(u32, ValueId)>,
     ctfe_cache: BTreeMap<(usize, Vec<i64>), Option<i64>>,
     ctfe_calls_used: usize,
     data: &'a [u8],
@@ -387,7 +397,7 @@ impl<'a> Solver<'a> {
             let binds_here = !opaque.contains(&f.ent_pc);
             states.push(FuncState::new(f, closed, binds_here));
             if !closed && !f.blocks.is_empty() {
-                cfg_worklist.push((fi, 0));
+                cfg_worklist.push((fi as u32, 0));
             }
         }
 
@@ -412,6 +422,7 @@ impl<'a> Solver<'a> {
     fn run(&mut self) {
         while !self.cfg_worklist.is_empty() || !self.ssa_worklist.is_empty() {
             while let Some((fi, bid)) = self.cfg_worklist.pop() {
+                let fi = fi as usize;
                 if self.states[fi].block_exec[bid as usize] {
                     continue;
                 }
@@ -423,6 +434,7 @@ impl<'a> Solver<'a> {
                 self.visit_terminator(fi, bid);
             }
             while let Some((fi, v)) = self.ssa_worklist.pop() {
+                let fi = fi as usize;
                 for i in self.states[fi].user_span(v) {
                     let u = self.states[fi].users[i];
                     let ub = self.states[fi].inst_block[u as usize];
@@ -443,7 +455,7 @@ impl<'a> Solver<'a> {
     fn mark_edge(&mut self, fi: usize, from: BlockId, to: BlockId) {
         if self.states[fi].edge_exec.insert((from, to)) {
             if !self.states[fi].block_exec[to as usize] {
-                self.cfg_worklist.push((fi, to));
+                self.cfg_worklist.push((fi as u32, to));
             } else {
                 let range = self.funcs[fi].blocks[to as usize].inst_range.clone();
                 for v in range {
@@ -465,7 +477,7 @@ impl<'a> Solver<'a> {
         self.states[fi].value_widens[vi] = widens;
         if joined != old {
             self.states[fi].set_value(v, joined);
-            self.ssa_worklist.push((fi, v));
+            self.ssa_worklist.push((fi as u32, v));
         }
     }
 
@@ -619,7 +631,7 @@ impl<'a> Solver<'a> {
         }
 
         if !self.funcs[callee_idx].blocks.is_empty() && !self.states[callee_idx].block_exec[0] {
-            self.cfg_worklist.push((callee_idx, 0));
+            self.cfg_worklist.push((callee_idx as u32, 0));
         }
 
         if self.states[callee_idx].closed_callers {
@@ -647,7 +659,7 @@ impl<'a> Solver<'a> {
         }
 
         // Each direct call has one callee throughout the solve.
-        if !core::mem::replace(&mut self.states[fi].tracks_return[v as usize], true) {
+        if self.states[fi].track_return(v) {
             self.states[callee_idx].ret_dependents.push((fi, v));
         }
         let val = if simple_int_call && self.states[callee_idx].binds_here {
@@ -1303,7 +1315,7 @@ mod tests {
         for &(caller, v) in &deps {
             assert_eq!(caller, g);
             solver.visit_call(caller, v);
-            assert!(solver.states[caller].tracks_return[v as usize]);
+            assert!(!solver.states[caller].track_return(v));
         }
         assert_eq!(solver.states[f].ret_dependents, deps);
     }

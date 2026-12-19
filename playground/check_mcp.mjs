@@ -846,8 +846,30 @@ try {
       await new Promise((r) => setTimeout(r, 80));
     }
     assert.ok(syncedFromBrowser, "user edit in browser synced back to MCP server");
+
+    // A setting changed in the page reaches the server with no project edit:
+    // the scheme from the header menu, the scale from Settings.
+    const serverUi = async (key, value) => {
+      const until = Date.now() + 5000;
+      while (Date.now() < until) {
+        if (mcp.getPublicSnapshot().ui?.[key] === value) return true;
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      return false;
+    };
+    await evalJs(`(() => {
+      document.getElementById("theme-btn").click();
+      document.querySelector('#theme-menu [data-theme-choice="light"]').click();
+    })()`);
+    assert.ok(await serverUi("theme", "light"), "a scheme chosen in the header menu reaches the server");
+    await evalJs(`(() => {
+      const sel = document.getElementById("set-ui-scale");
+      sel.value = "1.3";
+      sel.dispatchEvent(new Event("change"));
+    })()`);
+    assert.ok(await serverUi("uiScale", "1.3"), "a scale chosen in Settings reaches the server");
     ws.close();
-    console.log("11. Streamable HTTP (/mcp), Origin guard, live browser sync (projects/tabs/CLI/signing): ok");
+    console.log("11. Streamable HTTP (/mcp), Origin guard, live browser sync (projects/tabs/CLI/signing/settings): ok");
   } finally {
     proc.kill();
     await new Promise((r) => (proc.exitCode !== null ? r() : proc.once("exit", r)));

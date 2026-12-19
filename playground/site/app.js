@@ -996,6 +996,7 @@ function saveSettings() {
   } catch {
     // Ignore storage errors.
   }
+  mcpBridge?.schedulePush();
 }
 
 // The saved settings, or the defaults with the theme an earlier version

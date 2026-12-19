@@ -893,15 +893,10 @@ impl<'a> FnAnalyzer<'a> {
                     return self.decl_slot(owner, &n).map(|s| (e, s));
                 }
                 ExprKind::Field { base, name, .. } => {
-                    let ns = matches!(
-                        self.sema.files[self.file.0 as usize].ast.expr(base).kind,
-                        ExprKind::Ident(_) | ExprKind::Field { .. }
-                    )
-                    .then(|| self.try_eval_comptime(base, None))
-                    .flatten()
-                    .filter(|cv| cv.ty == TypeId::TYPE)
-                    .and_then(|cv| cv.val.as_type())
-                    .and_then(|t| self.sema.types.container_id_of(t));
+                    let ns = (self.try_eval_comptime(base, None))
+                        .filter(|cv| cv.ty == TypeId::TYPE)
+                        .and_then(|cv| cv.val.as_type())
+                        .and_then(|t| self.sema.types.container_id_of(t));
                     if let Some(owner) = ns {
                         self.sema.ensure_container_fields(owner);
                         return self.decl_slot(owner, &name).map(|s| (e, s));

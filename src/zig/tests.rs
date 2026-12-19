@@ -13337,6 +13337,42 @@ pub fn main() u8 {
 }
 
 #[test]
+fn a_constant_reached_through_a_computed_namespace_is_one_object() {
+    run_zig_both(
+        r#"
+const A = struct {
+    pub const arr = [_]u32{ 1, 2, 3 };
+};
+const B = struct {
+    pub const arr = [_]u32{ 4, 5, 6, 30 };
+};
+const NS = struct {
+    pub const a = A;
+    pub const b = B;
+};
+const K = enum { a, b };
+fn list(k: K) []const u32 {
+    return switch (k) {
+        inline else => |f| &@field(NS, @tagName(f)).arr,
+    };
+}
+fn direct() []const u32 {
+    return &B.arr;
+}
+pub fn main() u8 {
+    var k: K = .b;
+    _ = &k;
+    const l = list(k);
+    const d = direct();
+    const same = @as(u32, if (l.ptr == &B.arr) 1 else 0) + @as(u32, if (d.ptr == &B.arr) 2 else 0);
+    return @intCast(l[0] + l[3] + same * 8 - 16);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(
         r#"

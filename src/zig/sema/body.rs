@@ -2339,6 +2339,47 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// A destructured branch or `break` operand `h` that is an array or
+    /// vector of `n` elements as the tuple of them: the branches join
+    /// element by element, as the elements' result locations take them.
+    fn destructure_elems(&mut self, h: HirExpr, n: usize) -> HirExpr {
+        let (span, ty) = (h.span, h.ty);
+        let elem = match self.sema.types.get(ty) {
+            TypeKind::Array(a) if a.len == n as u64 => a.child,
+            TypeKind::Vector(v) if v.len as usize == n => v.child,
+            _ => return h,
+        };
+        let tmp = self.alloc_local(String::from("__destr_elems"), ty, false, None, span);
+        let base = HirExpr {
+            kind: HirExprKind::Local(tmp),
+            ty,
+            span,
+        };
+        let inits = (0..n)
+            .map(|i| (i, self.extract_destructure_elem(base.clone(), ty, i, span)))
+            .collect();
+        let tuple = self.sema.tuple_of(&vec![elem; n]);
+        HirExpr {
+            kind: HirExprKind::Block(HirBlock {
+                label: None,
+                stmts: vec![HirStmt::InitLocal {
+                    local: tmp,
+                    value: Some(h),
+                    span,
+                }],
+                result: Some(Box::new(HirExpr {
+                    kind: HirExprKind::StructInit(inits),
+                    ty: tuple,
+                    span,
+                })),
+                ty: tuple,
+                span,
+            }),
+            ty: tuple,
+            span,
+        }
+    }
+
     fn extract_destructure_elem(
         &mut self,
         base: HirExpr,
@@ -2382,6 +2423,7 @@ impl<'a> FnAnalyzer<'a> {
         }
         if let Some(tys) = self.destructure_results.remove(&expr_id) {
             let h = self.check_destructured(expr_id, &tys);
+            let h = self.destructure_elems(h, tys.len());
             self.destructure_results.insert(expr_id, tys);
             return h;
         }
@@ -10581,7 +10623,7 @@ impl<'a> FnAnalyzer<'a> {
                 self.destructure_results.remove(&ve);
             }
             let rty = match self.scopes[sidx].break_runtime_ty {
-                Some(prev) => self.sema.peer_type(prev, h.ty),
+                Some(prev) => self.merge_type(target_ty, prev, h.ty),
                 None => self.runtime_type_of(&h),
             };
             // A labeled block may yield a constant of a comptime-only type.

@@ -12670,6 +12670,47 @@ pub fn main() u8 {
     );
 }
 
+/// The `break` operands and branches of a destructured value are stored
+/// element by element: a typed target takes each, and an untyped one
+/// joins them, so an array and a tuple of its length meet.
+#[test]
+fn a_destructured_merge_joins_element_by_element() {
+    run_zig_both(
+        r#"
+noinline fn typed(c: bool, s: []const u32) u32 {
+    const a: u32, const b: u32, const d: u32 = lens: {
+        if (c) break :lens .{ 0, 0, 0 };
+        const l = s[0..][0..3].*;
+        break :lens l;
+    };
+    return a + b + d;
+}
+noinline fn untyped(c: bool, s: []const u32) u32 {
+    const a, const b = blk: {
+        if (c) break :blk .{ @as(u8, 1), @as(u16, 2) };
+        break :blk s[0..2].*;
+    };
+    return a + b;
+}
+noinline fn sw(k: u8, s: []const u32) u32 {
+    const a: u32, const b: u32 = switch (k) {
+        0 => .{ 1, 2 },
+        else => s[0..2].*,
+    };
+    return a + b;
+}
+pub fn main() u8 {
+    const s = [_]u32{ 10, 11, 12 };
+    if (typed(true, &s) != 0 or typed(false, &s) != 33) return 1;
+    if (untyped(true, &s) != 3 or untyped(false, &s) != 21) return 2;
+    if (sw(0, &s) != 3 or sw(1, &s) != 21) return 3;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

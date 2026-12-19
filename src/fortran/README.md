@@ -1,9 +1,10 @@
 # Fortran 90 frontend (`badc::fortran`)
 
-The Fortran frontend compiles ISO Fortran 90 (with Fortran 77 fixed-form
-compatibility and key Fortran 2003/2008 extensions) directly onto `badc`'s SSA
-IR (`Program` and `FunctionSsa`) with no C intermediate. Compiled programs run
-under the interpreter (`--interp`), the host JIT (`--jit`), the SSA optimizer
+The Fortran frontend compiles ISO Fortran 90 and 95, Fortran 77 fixed form,
+and the Fortran 2003, 2008, and 2018 features under
+[Compatibility](#compatibility) directly onto `badc`'s SSA IR (`Program` and
+`FunctionSsa`) with no C intermediate. Compiled programs run under the
+interpreter (`--interp`), the host JIT (`--jit`), the SSA optimizer
 (`-O --verify-ssa`), and all five native targets (`macos-aarch64`, `linux-x64`,
 `linux-aarch64`, `windows-x64`, `windows-arm64`), with no external Fortran
 runtime library (`libgfortran` is not required).
@@ -120,17 +121,96 @@ badc --interp hello.f90
 * `-cpp` / `-nocpp`: enable or disable C preprocessing explicitly.
 * `-J <dir>` / `-I <dir>`: module `.mod` output and search directories.
 
-## Upstream libraries
+## Compatibility
 
-[`demos/fortran`](../../demos/fortran/README.md) builds and checks upstream
-Fortran libraries with the frontend and lists the further projects it was
-measured against.
+What the frontend accepts and how it relates to gfortran 16. The exceptions
+are listed under [Deviations from the standard](#deviations-from-the-standard).
+
+### Source forms
+
+* Free form: `.f90`, `.f95`, `.f03`, `.f08`. Fixed form: `.f`, `.for`, `.f77`,
+  `.ftn`, 72 columns unless `-ffixed-line-length-*` says otherwise, with
+  tab-formatted lines and Hollerith constants. The uppercase extensions are
+  preprocessed first, as gfortran's are; `-x`, `-ffree-form`, and
+  `-ffixed-form` override the extension.
+
+### Language
+
+* Fortran 90 and 95, and the Fortran 77 constructs they keep or mark
+  obsolescent: `COMMON`, `EQUIVALENCE`, `ENTRY`, statement functions,
+  alternate returns, arithmetic `IF`, and assigned and computed `GOTO`.
+* From Fortran 2003: `ISO_C_BINDING` with `BIND(C)` and `VALUE`, procedure
+  pointers and `PROCEDURE` declarations, `ABSTRACT INTERFACE` and `IMPORT`,
+  `ASSOCIATE`, allocatable components, dummy arguments, and results, with
+  reallocation on assignment, deferred-length `CHARACTER`, `ALLOCATE` with
+  `SOURCE=` and a type specification, `MOVE_ALLOC`, `VOLATILE`, `[...]` array
+  constructors, stream access, `IOMSG=`, the `DECIMAL=`, `ROUND=`, and `SIGN=`
+  modes, `ISO_FORTRAN_ENV`, and the part of `IEEE_ARITHMETIC` the deviations
+  name.
+* From Fortran 2008: `SUBMODULE`, `BLOCK`, `DO CONCURRENT`, `CONTIGUOUS`,
+  implied-shape `PARAMETER` arrays, `ALLOCATE` with `MOLD=`, `NEWUNIT=`,
+  `ERROR STOP`, `EXIT` from a named construct, pointer initialization,
+  `IMPURE ELEMENTAL`, internal procedures as actual arguments and pointer
+  targets, and the unlimited format item `*(...)`.
+* From Fortran 2018: assumed-rank dummy arguments `A(..)`, `STOP` and
+  `ERROR STOP` with a variable code and `QUIET=`, `IMPLICIT NONE (TYPE,
+  EXTERNAL)`, and the `EX` edit descriptor, which gfortran 16 does not take.
+
+### Intrinsic procedures
+
+* Every Fortran 90 and 95 intrinsic procedure, with the Fortran 77 specific
+  names (`DSQRT`, `CDABS`, `AMAX1`, ...).
+* From Fortran 2003 and 2008: `COMMAND_ARGUMENT_COUNT`,
+  `GET_COMMAND_ARGUMENT`, `GET_ENVIRONMENT_VARIABLE`, `EXECUTE_COMMAND_LINE`,
+  `IS_IOSTAT_END`, `IS_IOSTAT_EOR`, `NEW_LINE`, `STORAGE_SIZE`, `HYPOT`, `ERF`,
+  `ERFC`, `GAMMA`, `LOG_GAMMA`, `LEADZ`, `TRAILZ`, `POPCNT`, `SHIFTL`,
+  `SHIFTR`, `SHIFTA`, `COMPILER_VERSION`, and `COMPILER_OPTIONS`; from
+  Fortran 2018, `RANK`.
+* gfortran's `ISNAN`, `IARGC`, `GETARG`, `GETENV`, `ETIME`, `DFLOAT`, and
+  `DREAL`.
+
+### Input and output
+
+* Formatted, list-directed, namelist, and unformatted transfers over
+  sequential, direct (`REC=`), and stream access, and internal files. Units 5
+  and 6 are standard input and output, and unit 0 is standard error, as in
+  gfortran.
+* The edit descriptors `I`, `B`, `O`, `Z`, `F`, `E`, `EN`, `ES`, `EX`, `D`,
+  `G` (with `G0`), `L`, `A`, character strings and `H`, and the controls `P`,
+  `X`, `T`, `TL`, `TR`, `/`, `:`, `S`, `SP`, `SS`, `BN`, `BZ`, `RU`, `RD`,
+  `RZ`, `RN`, `RC`, `RP`, `DC`, and `DP`.
+* List-directed and namelist output take gfortran's layout, and sequential
+  unformatted records gfortran's record markers, so each compiler reads the
+  other's unformatted files. `scripts/fortran_format_diff.py`,
+  `scripts/fortran_input_diff.py`, and `scripts/fortran_unformatted_interop.py`
+  compare them with gfortran's.
+
+### gfortran
+
+* The options under [Fortran-specific options](#fortran-specific-options) are
+  gfortran's. Other gfortran options are refused as unknown, among them
+  `-std=f2008`, `-fcheck=`, `-fopenmp`, `-frecursive`, `-fbackslash`,
+  `-fno-range-check`, and `-ffree-line-length-*` (TODO(#3025)).
+* Procedures follow gfortran's ABI, so an object gfortran compiled links into
+  a badc program when it makes no call into libgfortran, which badc does not
+  provide. Module files are badc's own: a module only gfortran compiled is
+  "cannot find module".
+
+### Targets and run modes
+
+* The five native targets, the interpreter (`--interp`), and the JIT
+  (`--jit`), at `-O0` and `-O`; `-g` gives line tables and variable locations
+  as for C.
+
+### Libraries
+
+* [`demos/fortran`](../../demos/fortran/README.md) builds Reference BLAS and
+  LAPACK, MINPACK, FFTPACK, and QUADPACK at `-O --verify-ssa` and runs their
+  tests, on every platform of the pre-push gate, and lists the further
+  projects the frontend was measured against.
 
 ## Limits
 
-* The constructs the frontend does not implement, and how it rejects them, are
-  listed under [Deviations from the standard](#deviations-from-the-standard).
-* `REAL(16)` (quad precision) maps to IEEE 754 `f64` (`real128 = 8`).
 * Internal `CONTAINS` procedures passed as direct call arguments save and
   restore their static-link slot across re-entrant calls; closures escaped into
   long-lived procedure pointers share a per-procedure static-link slot.
@@ -167,8 +247,9 @@ are rejected by name:
   bindings are type-bound procedures.
 * The intrinsic module procedures outside those implemented: "the
   ISO_C_BINDING procedure C_FUNLOC is not supported".
-  - `ISO_C_BINDING` (18.2.3): `C_F_PROCPOINTER`, `C_FUNLOC`, and `C_SIZEOF`;
-    `C_LOC`, `C_ASSOCIATED`, and `C_F_POINTER` are implemented.
+  - `ISO_C_BINDING` (18.2.3): `C_F_PROCPOINTER`, `C_FUNLOC`, and `C_SIZEOF`
+    (TODO(#2724)); `C_LOC`, `C_ASSOCIATED`, and `C_F_POINTER` are
+    implemented.
   - `IEEE_EXCEPTIONS` (17.10): every procedure. Its flags are `INTEGER`
     constants; the types `IEEE_FLAG_TYPE`, `IEEE_MODES_TYPE`, and
     `IEEE_STATUS_TYPE` are not provided.
@@ -178,7 +259,8 @@ are rejected by name:
     Its classes are `INTEGER` constants; the types `IEEE_CLASS_TYPE` and
     `IEEE_ROUND_TYPE` are not provided.
 * The complex part designators `%RE` and `%IM` (9.4.4): "the complex part
-  designator %RE is not supported". `REAL` and `AIMAG` give the parts.
+  designator %RE is not supported". `REAL` and `AIMAG` give the parts
+  (TODO(#2906)).
 * An I/O specifier outside these: "X= is not supported".
   - Data transfer: `UNIT=`, `FMT=`, `NML=`, `ADVANCE=` as a constant, `REC=`,
     `IOSTAT=`, `IOMSG=`, `ERR=`, `END=`, and the modes `BLANK=`, `DECIMAL=`,
@@ -192,7 +274,52 @@ are rejected by name:
   - `BACKSPACE`, `ENDFILE`, `REWIND`, `FLUSH`: `UNIT=`, `IOSTAT=`, `IOMSG=`,
     `ERR=`.
 
-### Processor-dependent behavior
+These are compile-time errors that do not name the construct, such as
+"expected attribute specifier before `::`"; gfortran 16 compiles all but one
+(TODO(#3023)):
+
+* The `PROTECTED` and `ASYNCHRONOUS` attributes (8.5.15, 8.5.4).
+* The `GENERIC` statement (15.4.3.3).
+* The `NON_RECURSIVE` prefix (15.6.2.1), which gfortran 16 refuses too.
+* Procedure pointer components, `PROCEDURE(f), POINTER, NOPASS :: p` in a type
+  definition (7.5.4.1).
+* Pointer assignment with bounds remapping, `q(1:2, 1:2) => a` (10.2.2.3):
+  "left-hand side of pointer assignment must be a modifiable POINTER".
+* The locality specifications of `DO CONCURRENT`, `LOCAL(t)` and the others
+  (11.1.7.2).
+* The `WAIT` statement (12.7.2) and `INQUIRE(IOLENGTH=)` (12.10.3).
+* `IBSET` in a constant expression (10.1.12): `INTEGER, PARAMETER :: a =
+  ibset(0, 3)` is "PARAMETER `a` initializer is not a constant expression",
+  where gfortran 16 gives 8 (TODO(#2725)).
+
+The intrinsic procedures outside those under
+[Intrinsic procedures](#intrinsic-procedures) are not provided (16.9), among
+them `ACOSH`, `ASINH`, `ATANH`, `ATAN` with two arguments, `BESSEL_J0` and the
+other Bessel functions, `BGE`, `BGT`, `BLE`, `BLT`, `DSHIFTL`, `DSHIFTR`,
+`ERFC_SCALED`, `FINDLOC`, `GET_COMMAND`, `IALL`, `IANY`, `IPARITY`,
+`IS_CONTIGUOUS`, `MASKL`, `MASKR`, `MERGE_BITS`, `NORM2`, `OUT_OF_RANGE`,
+`PARITY`, `POPPAR`, `RANDOM_INIT`, `REDUCE`, `SELECTED_CHAR_KIND`, and the
+coarray, atomic, and collective procedures. A reference to one is a reference
+to an external procedure of the name: "undeclared function `acosh`" under
+`IMPLICIT NONE`, otherwise "undefined reference to `acosh_`" at link time.
+`ATAN` with two arguments is "too many arguments in `atan`" (TODO(#3024)).
+
+### Not diagnosed
+
+* A `USE ... ONLY` list may name an entity the module does not have (14.2.2):
+  the name is ignored. gfortran 16 reports "Symbol 'c_bogus' referenced at (1)
+  not found" (TODO(#2720)).
+
+### Debug information
+
+Not governed by the standard; gfortran 16 is the reference.
+
+* A procedure's DWARF `DW_AT_name` is its symbol, `____fortran_main_int_fib`
+  for the internal function `fib` of the main program, where gfortran names it
+  `fib` (TODO(#2726)).
+* Line rows carry column 0 (TODO(#2759)).
+
+### Processor-dependent behavior and differences from gfortran
 
 * IOSTAT values (12.11.5): an error the operating system reports gives its
   `errno` and IOMSG its `strerror` text, as gfortran's do for OPEN. A failed
@@ -204,10 +331,40 @@ are rejected by name:
   input value, 5011 for an integer input value outside its kind, 5014 when
   memory runs out or an output field needs more than the engine's limit, 5016
   for an input list longer than its record.
+* `REAL(16)` is binary64 (7.4.3.2): `REAL128` is 8, `PRECISION` of a
+  `REAL(16)` value 15, and `SELECTED_REAL_KIND(30)` -1. gfortran 16's
+  `REAL(16)` is binary128, `PRECISION` 33.
 * List-directed and namelist input in the decimal mode COMMA separate values
-  with a semicolon only (13.10.2): a comma between values is a bad value, IOSTAT
-  5010, where gfortran 16 takes it as a value separator.
-* A blank L input field is IOSTAT 5010; gfortran 16 reads on past the field.
+  with a semicolon or blanks (13.10.2), and a comma is the decimal symbol: of
+  `1 , 2` read into two reals the lone comma is a bad value, IOSTAT 5010, and
+  of `1 ,2` the second value is 0.2. gfortran 16 takes the comma after a blank
+  as a value separator, so the second value of both is null and IOSTAT 0.
+* A blank L input field (13.7.3) is IOSTAT 5010. gfortran 16 reads on past the
+  field, and past the end of an internal file, to the first nonblank byte:
+  `read(t(1:2), '(L2)')` of `t = '   T    '` gives T and IOSTAT 0.
+* Real input is correctly rounded by the rounding mode (13.7.2.3.8), RC away
+  from zero on a tie. gfortran 16 rounds a tie to even under RC, and rounds
+  other fields otherwise than the mode gives in 1 of the 2000 cases of
+  `scripts/fortran_input_diff.py` at seed 1. A field with an exponent of 10000
+  or more takes the value the mode gives, an infinity, `HUGE`, or zero;
+  gfortran 16 refuses it, IOSTAT 5010.
+* Real output under RU and RD (13.7.2.3.8) gives the nearest value of the
+  field above or below: `RU,F6.2` of 4.9d-23 is 0.01. gfortran 16 prints 0.00
+  for a value that far below the field's last digit.
+* `Zw.0` and `Ow.0` output (13.7.2.4) is blank only for a zero value: `Z20.0`
+  of 1.5d0 is `3FF8000000000000`. gfortran 16 prints blanks for every real(8)
+  value.
+* `EN` output (13.7.2.3.4) of a value just below a power of ten has the digits
+  of the value: `EN26.14` of the real(4) value 999.99993896484375 is
+  `999.99993896484375E+00`, where gfortran 16 prints
+  `999.99993896484400E+00`.
+* A real(4) signaling NaN is quiet once a variable holds it, as the IR carries
+  a real(4) value as binary64: `Z9` (13.7.2.4) of `FF8E176F` prints
+  `FFCE176F`, where gfortran 16 prints `FF8E176F`.
+* A namelist WRITE to an internal file ends at the record a value overflows
+  (12.11.2), IOSTAT -2, and leaves the later records as they were. gfortran 16
+  writes on into the later records, leaving out the values, with the same
+  IOSTAT.
 * Stream errors (12.11.2): a WRITE, READ, FLUSH, CLOSE, ENDFILE, REWIND, or
   BACKSPACE whose stream reports an error is an error condition of the
   statement. gfortran 16 built with `-fno-backtrace` reports 0 for WRITE, FLUSH,

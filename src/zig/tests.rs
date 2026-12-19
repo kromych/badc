@@ -13071,6 +13071,36 @@ pub fn main() u8 {
     );
 }
 
+/// A comparison of a run-time integer with a constant that every value of
+/// its type orders alike is comptime-known in a comptime scope as well.
+#[test]
+fn a_comparison_decided_by_the_operand_type_is_known_in_comptime_code() {
+    run_zig_both(
+        r#"
+const P = struct { locality: u2, n: i8 };
+fn check(p: P) u8 {
+    comptime {
+        if (!(p.locality >= 0)) unreachable;
+        if (!(p.locality <= 3)) unreachable;
+        if (p.locality > 3) unreachable;
+        if (p.n > 127) unreachable;
+        if (!(p.n >= -128)) unreachable;
+        if (300 <= p.n) unreachable;
+        if (p.locality == 4) unreachable;
+        if (!(p.locality != 7)) unreachable;
+    }
+    return @as(u8, p.locality) + 39;
+}
+pub fn main() u8 {
+    var p: P = .{ .locality = 3, .n = -1 };
+    _ = &p;
+    return check(p);
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

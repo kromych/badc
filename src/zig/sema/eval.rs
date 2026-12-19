@@ -2635,6 +2635,33 @@ impl Sema {
         self.eval_binary_values(file, span, op, lv, rv)
     }
 
+    /// The comparison of a run-time integer with an integer constant that
+    /// every value of the run-time operand's type gives, as Zig's
+    /// `compareIntsOnlyPossibleResult` decides it.
+    fn cmp_over_type(&self, op: BinaryOp, lv: &TypedComptime, rv: &TypedComptime) -> Option<bool> {
+        let (c, other_ty, c_left) = match (&lv.val, &rv.val) {
+            (ComptimeVal::RuntimeValue, ComptimeVal::RuntimeValue) => return None,
+            (ComptimeVal::RuntimeValue, _) => (rv, lv.ty, false),
+            (_, ComptimeVal::RuntimeValue) => (lv, rv.ty, true),
+            _ => return None,
+        };
+        if !self.types.is_int(c.ty) {
+            return None;
+        }
+        let (signed, bits) = self.types.int_info(other_ty)?;
+        let c = int_value(&self.types, &c.val, c.ty)?;
+        let holds: fn(Ordering) -> bool = match op {
+            BinaryOp::Eq => |o| o.is_eq(),
+            BinaryOp::Ne => |o| o.is_ne(),
+            BinaryOp::Lt => |o| o.is_lt(),
+            BinaryOp::Le => |o| o.is_le(),
+            BinaryOp::Gt => |o| o.is_gt(),
+            BinaryOp::Ge => |o| o.is_ge(),
+            _ => return None,
+        };
+        cmp_known_over_type(&c, c_left, signed, bits, holds)
+    }
+
     /// `lv op rv` over comptime values, for every operator but the
     /// short-circuiting ones and `orelse`.
     pub(crate) fn eval_binary_values(
@@ -2648,6 +2675,9 @@ impl Sema {
         if matches!(lv.val, ComptimeVal::RuntimeValue)
             || matches!(rv.val, ComptimeVal::RuntimeValue)
         {
+            if let Some(b) = self.cmp_over_type(op, &lv, &rv) {
+                return EvalFlow::Value(TypedComptime::new(TypeId::BOOL, ComptimeVal::Bool(b)));
+            }
             let res_ty = if matches!(
                 op,
                 BinaryOp::Eq

@@ -39,13 +39,23 @@ def functions(lines: list[str]) -> list[tuple[str, int, int]]:
             i = end + 1
             continue
         m = FN.match(line)
-        if m and not line.rstrip().endswith(";"):
+        if m and not declaration(lines, i):
             # A body that opens and closes on the `fn` line is that line.
             one_line = line.count("{") > 0 and line.count("{") == line.count("}")
             end = i if one_line else closing(lines, i, m.group(1))
             out.append((m.group(2), i + 1, end - i + 1))
         i += 1
     return out
+
+
+def declaration(lines: list[str], start: int) -> bool:
+    """Whether the signature at `start` ends in `;` before a body opens."""
+    for line in lines[start:]:
+        if "{" in line:
+            return False
+        if line.rstrip().endswith(";"):
+            return True
+    return False
 
 
 def closing(lines: list[str], start: int, indent: str) -> int:
@@ -75,6 +85,9 @@ def self_test() -> int:
         "}",
         "fn empty(_a: usize) {}",
         "pub(crate) fn decl();",
+        "    fn extern_decl(",
+        "        a: usize,",
+        "    ) -> usize;",
         "#[cfg(test)]",
         "mod tests {",
         "    fn in_test() {",
@@ -86,7 +99,7 @@ def self_test() -> int:
         "    }",
     ]
     got = functions(src)
-    want = [("short", 1, 3), ("empty", 4, 1), ("nested", 11, 4)]
+    want = [("short", 1, 3), ("empty", 4, 1), ("nested", 14, 4)]
     if got != want:
         print(f"long_functions self-test: {got} != {want}", file=sys.stderr)
         return 1

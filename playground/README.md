@@ -28,8 +28,10 @@ server beyond the one that serves the files. The site is published at
   in the example's own when it has no version in it. A link opens a preview
   that is not saved: an edit or *Save as project* saves it as a new project,
   and the link stays in the address bar until then. An unknown example,
-  language, key or value is reported and loads nothing. A `#v1` link's
-  program waits for *Run*; an example runs as the example menu runs it.
+  language, key or value is reported and loads nothing. A `#v1` link
+  carries someone else's code, so its program waits for *Run*; an example
+  link opens only code bundled with the playground, so it runs as the
+  example menu runs it.
 * **Languages:** a file's extension picks its compiler: C (`.c`), assembly
   (`.s`, `.S`, `.asm`), and badc's frontends for Modula-2 (`.mod`, `.def`,
   `.m2`, `.mi`), Hare (`.ha`), C3 (`.c3`, `.c3i`), Zig (`.zig`) and Fortran

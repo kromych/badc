@@ -1,12 +1,12 @@
 // Check the color schemes: each `html[data-theme=...]` block in style.css
 // defines exactly the color variables `:root` does, the picker in index.html
-// offers exactly those schemes, and the WCAG 2.x ratios hold. Text on the
-// surfaces, the read-only editor and every tint it is drawn on (`TINTED`),
-// and `--on-accent` and `--on-err` on their fills, is at least 4.5:1, and
-// 7:1 except muted and faint text in a high-contrast scheme; under the
-// selection over a tint, a step lower: 3:1, and 4.5:1 for 7:1. Icons and the
-// focus ring are at least 3:1, and in a high-contrast scheme borders and the
-// active-line marker too.
+// offers exactly those schemes, and the WCAG 2.x ratios hold. Text on its
+// grounds, every tint it is drawn on (`TINTED`) and the selection, and
+// `--on-accent` and `--on-err` on their fills, is at least 4.5:1, and 7:1
+// except muted and faint text in a high-contrast scheme; under the selection
+// over a tint, a step lower: 3:1, and 4.5:1 for 7:1. Icons and the focus ring
+// are at least 3:1, and in a high-contrast scheme borders and the active-line
+// marker too.
 //   node playground/check_themes.mjs
 import { readFile } from "node:fs/promises";
 
@@ -117,18 +117,24 @@ if (!picker) {
 
 const SYNTAX = colorVars.filter((k) => k.startsWith("--syn-") || k.startsWith("--asm-"));
 const CODE = ["--text", ...SYNTAX];
-// The tints text is drawn on, from the stylesheet's rules: [tint, the
-// grounds under it, the text colors on it].
+// Code is on EDITOR: --syn-* in the editor, --asm-* in the listings; PANEL_CODE also on surfaces.
+const [EDITOR_CODE, LISTING] = ["--asm-", "--syn-"].map((p) => CODE.filter((k) => !k.startsWith(p)));
+const PANEL_CODE = ["--syn-fn", "--syn-type", "--syn-num", "--syn-str", "--syn-kw", "--asm-reg"];
+const groundsOf = (f) =>
+  !CODE.includes(f) ? SURFACES : f === "--text" || PANEL_CODE.includes(f) ? SURFACES.concat("--bg-readonly") : EDITOR;
+// The tints text is drawn on: [tint, grounds, text colors, where]. The editor's
+// selection is above the text, the page's under it, and the gutter has none.
 const TINTED = [
-  ...["--dbg-pc-bg", "--dbg-caller-bg", ...BANDS].map((t) => [t, EDITOR, CODE]),
-  ["--band-active", ["--bg-panel"], ["--accent"]],
-  ["--dbg-pc-bg", ["--bg-panel"], ["--warn"]],
-  ["--dbg-caller-bg", ["--bg-panel"], ["--accent"]],
-  ["--accent-soft", SURFACES, ["--text", "--text-muted", "--text-faint", "--syn-fn", "--accent"]],
-  ["--ok-soft", SURFACES, ["--text", "--text-muted", "--ok"]],
-  ["--warn-soft", SURFACES, ["--text", "--warn"]],
-  ["--err-soft", SURFACES, ["--text", "--text-muted", "--err"]],
-  ["--dbg-changed-bg", SURFACES, ["--text", "--text-muted", "--text-faint", "--syn-fn", "--syn-type", "--syn-num", "--syn-str", "--syn-kw", "--asm-reg"]],
+  ...["--dbg-pc-bg", "--dbg-caller-bg", ...BANDS].map((t) => [t, EDITOR, EDITOR_CODE, "editor"]),
+  ...BANDS.map((t) => [t, ["--bg-input"], LISTING, "page"]),
+  ["--band-active", ["--bg-panel"], ["--accent"], "gutter"],
+  ["--dbg-pc-bg", ["--bg-panel"], ["--warn"], "gutter"],
+  ["--dbg-caller-bg", ["--bg-panel"], ["--accent"], "gutter"],
+  ["--accent-soft", SURFACES, ["--text", "--text-muted", "--text-faint", "--syn-fn", "--accent"], "page"],
+  ["--ok-soft", SURFACES, ["--text", "--text-muted", "--ok"], "page"],
+  ["--warn-soft", SURFACES, ["--text", "--warn"], "page"],
+  ["--err-soft", SURFACES, ["--text", "--text-muted", "--err"], "page"],
+  ["--dbg-changed-bg", SURFACES, ["--text", "--text-muted", "--text-faint", "--syn-fn", "--syn-type", "--syn-num", "--syn-str", "--syn-kw", "--asm-reg"], "page"],
 ];
 
 // Every translucent background a rule paints is measured or carries no text.
@@ -144,24 +150,34 @@ for (const [, sel, decls] of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{
   }
 }
 
-// The weakest pair of the colors `fgs`, each on the surfaces, the
-// read-only editor for code, and the tints it is drawn on; or, `selected`,
-// under the selection over each of those tints, painted as the editor
-// paints it: above the text, over text and ground.
+// The weakest pair of the colors `fgs` on their grounds, tints and the
+// selection; or, `selected`, under the selection over each tint. The editor's
+// selection is a veil over text and ground (the third member).
 function weakest(vars, fgs, selected = false) {
   const color = (k) => resolve(vars.get(k) ?? root.get(k), vars) ?? fail(`${k} is not a color`) ?? [0, 0, 0, 1];
   const sel = color("--selection");
   let best = { r: Infinity, fg: "", bg: "" };
   for (const f of fgs) {
-    const grounds = selected ? [] : (CODE.includes(f) ? SURFACES.concat("--bg-readonly") : SURFACES).map((k) => [k, color(k)]);
-    for (const [tint, under, on] of TINTED) {
-      if (!on.includes(f)) continue;
+    const grounds = [];
+    if (!selected) {
+      for (const k of groundsOf(f)) {
+        grounds.push([k, color(k)]);
+        if (k !== "--bg-readonly") grounds.push([`--selection over ${k}`, over(sel, color(k))]);
+      }
+      if (EDITOR_CODE.includes(f)) for (const k of EDITOR) grounds.push([`the editor's --selection over ${k}`, color(k), sel]);
+    }
+    for (const [tint, under, on, where] of TINTED) {
+      if (!on.includes(f) || (selected && where === "gutter")) continue;
       for (const k of under) {
         const g = over(color(tint), color(k));
-        grounds.push(selected ? [`--selection over ${tint} over ${k}`, g, sel] : [`${tint} over ${k}`, g]);
+        if (!selected) {
+          grounds.push([`${tint} over ${k}`, g]);
+          continue;
+        }
+        if (where === "page") grounds.push([`--selection over ${tint} over ${k}`, over(sel, g)]);
+        else grounds.push([`the editor's --selection over ${tint} over ${k}`, g, sel]);
       }
     }
-    if (CODE.includes(f) && !selected) for (const k of EDITOR) grounds.push([`--selection over ${k}`, color(k), sel]);
     for (const [bgName, bg, veil] of grounds) {
       const fg = over(color(f), bg);
       const r = veil ? ratio(over(veil, fg), over(veil, bg)) : ratio(fg, bg);

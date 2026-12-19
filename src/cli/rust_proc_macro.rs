@@ -89,6 +89,10 @@ pub(crate) fn scoped_extern_macros_for(
     Some(scoped)
 }
 
+type FuncExpCacheKey = (usize, Option<String>, String);
+type PmRequest = (String, String, String);
+type OwnerBatch = (Vec<usize>, Vec<PmRequest>, Vec<(String, String)>);
+
 /// Registry for function-like `#[proc_macro]` entrypoints discovered incrementally
 /// as `--extern` crates are parsed in topological order.
 pub(crate) struct FuncProcMacroRegistry {
@@ -99,7 +103,7 @@ pub(crate) struct FuncProcMacroRegistry {
     dollar_crate: BTreeMap<usize, String>,
     dep_map: DepMap,
     dispatchers: RefCell<BTreeMap<String, Option<PathBuf>>>,
-    expansion_cache: RefCell<BTreeMap<(usize, String), String>>,
+    expansion_cache: RefCell<BTreeMap<FuncExpCacheKey, String>>,
 }
 
 impl FuncProcMacroRegistry {
@@ -302,7 +306,8 @@ impl FuncProcMacroRegistry {
             segs
         };
         let entry_idx = if eff_segs.len() == 1 {
-            self.short.get(&eff_segs[0]).copied()?
+            resolve_short_via_deps(owner, &eff_segs[0], &self.dep_map, &self.qual)
+                .or_else(|| self.short.get(&eff_segs[0]).copied())?
         } else {
             let first = resolve_dep_alias(owner, eff_segs.first()?, &self.dep_map);
             let last = eff_segs.last()?.as_str();
@@ -325,7 +330,7 @@ impl FuncProcMacroRegistry {
                         .copied()
                 })?
         };
-        let cache_key = (entry_idx, String::from(arg_src));
+        let cache_key = (entry_idx, owner.map(String::from), String::from(arg_src));
         if let Some(hit) = self.expansion_cache.borrow().get(&cache_key) {
             return Some(hit.clone());
         }
@@ -350,7 +355,12 @@ impl FuncProcMacroRegistry {
             }
         };
         let req_key = format!("{}::{}", e.pm_crate, e.fn_name);
-        let outs = invoke_dispatcher(&bin, &[(req_key, String::new(), String::from(arg_src))])?;
+        let extra_envs = caller_crate_envs(cli, owner);
+        let outs = invoke_dispatcher(
+            &bin,
+            &[(req_key, String::new(), String::from(arg_src))],
+            &extra_envs,
+        )?;
         let mut res = outs.into_iter().next()?;
         if let Some(dc) = self.dollar_crate.get(&entry_idx) {
             let repl = format!("::{dc}");
@@ -1125,8 +1135,10 @@ fn try_collect_attr_item(
                         attr_qual
                             .get(&(String::from(resolved), src_item.clone()))
                             .copied()
+                            .or_else(|| resolve_short_via_deps(owner, src_item, dep_map, attr_qual))
                             .or_else(|| attr_short.get(src_item).copied())
                     })
+                    .or_else(|| resolve_short_via_deps(owner, name, dep_map, attr_qual))
                     .or_else(|| attr_short.get(name).copied());
                 if let Some(eidx) = eidx {
                     matched = Some((ai, eidx));
@@ -1642,10 +1654,15 @@ fn try_collect_derive_item(
                         derive_qual
                             .get(&(String::from(resolved), src_item.clone()))
                             .copied()
+                            .or_else(|| {
+                                resolve_short_via_deps(owner, src_item, dep_map, derive_qual)
+                            })
                             .or_else(|| derive_short.get(src_item).copied())
+                            .or_else(|| resolve_short_via_deps(owner, last, dep_map, derive_qual))
                             .or_else(|| derive_short.get(last).copied())
                     } else {
-                        derive_short.get(last).copied()
+                        resolve_short_via_deps(owner, last, dep_map, derive_qual)
+                            .or_else(|| derive_short.get(last).copied())
                     };
                     if let Some(ei) = eidx
                         && !matched_entries.contains(&ei)
@@ -3899,8 +3916,53 @@ fn compile_or_get_dispatcher(
     Some(bin_path)
 }
 
-fn invoke_dispatcher(bin: &Path, requests: &[(String, String, String)]) -> Option<Vec<String>> {
-    let mut child = Command::new(bin)
+fn caller_crate_envs(cli: &Cli, owner: Option<&str>) -> Vec<(String, String)> {
+    let Some(cname) = owner else {
+        return Vec::new();
+    };
+    cli.front
+        .rust_extern_envs
+        .iter()
+        .filter(|(c, _, _)| c == cname)
+        .map(|(_, k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn resolve_short_via_deps(
+    owner: Option<&str>,
+    name: &str,
+    dep_map: &DepMap,
+    qual: &BTreeMap<(String, String), usize>,
+) -> Option<usize> {
+    let owner_key = owner.map(String::from);
+    let direct = dep_map.get(&owner_key)?;
+    for target in direct.values() {
+        if let Some(&idx) = qual.get(&(target.clone(), String::from(name))) {
+            return Some(idx);
+        }
+    }
+    for target in direct.values() {
+        if let Some(sub) = dep_map.get(&Some(target.clone())) {
+            for sub_target in sub.values() {
+                if let Some(&idx) = qual.get(&(sub_target.clone(), String::from(name))) {
+                    return Some(idx);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn invoke_dispatcher(
+    bin: &Path,
+    requests: &[(String, String, String)],
+    extra_envs: &[(String, String)],
+) -> Option<Vec<String>> {
+    let mut cmd = Command::new(bin);
+    for (k, v) in extra_envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -3980,28 +4042,47 @@ fn run_and_splice(
                 indices.iter().map(|&ci| calls[ci].entry_idx).collect();
             let (dep_crates, driver_src) =
                 prepare_dispatcher_plan(cli, files, file_crates, entries, &used_entries);
-            let requests: Vec<(String, String, String)> = indices
-                .iter()
-                .map(|&ci| {
-                    let c = &calls[ci];
-                    let e = &entries[c.entry_idx];
-                    (
-                        format!("{}::{}", e.pm_crate, e.fn_name),
-                        c.attr_src.clone(),
-                        c.item_src.clone(),
-                    )
+            let mut by_owner: BTreeMap<Option<String>, (Vec<usize>, Vec<PmRequest>)> =
+                BTreeMap::new();
+            for &ci in &indices {
+                let c = &calls[ci];
+                let e = &entries[c.entry_idx];
+                let owner_k = file_crates[c.fid].clone();
+                let entry = by_owner.entry(owner_k).or_default();
+                entry.0.push(ci);
+                entry.1.push((
+                    format!("{}::{}", e.pm_crate, e.fn_name),
+                    c.attr_src.clone(),
+                    c.item_src.clone(),
+                ));
+            }
+            let owner_batches: Vec<OwnerBatch> = by_owner
+                .into_iter()
+                .map(|(owner_k, (idxs, reqs))| {
+                    let envs = caller_crate_envs(cli, owner_k.as_deref());
+                    (idxs, reqs, envs)
                 })
                 .collect();
-            (indices, dep_crates, driver_src, requests)
+            (dep_crates, driver_src, owner_batches)
         })
         .collect();
+    let run_owner_batches =
+        |bin: &Path, owner_batches: &[OwnerBatch]| -> Vec<(Vec<usize>, Option<Vec<String>>)> {
+            owner_batches
+                .iter()
+                .map(|(idxs, reqs, envs)| (idxs.clone(), invoke_dispatcher(bin, reqs, envs)))
+                .collect()
+        };
     let batch_results: Vec<(Vec<usize>, Option<Vec<String>>)> = if jobs.len() <= 1 {
         jobs.into_iter()
             .enumerate()
-            .map(|(job_idx, (indices, dep_crates, driver_src, requests))| {
-                let res = compile_or_get_dispatcher(cli, &dep_crates, &driver_src, job_idx)
-                    .and_then(|bin| invoke_dispatcher(&bin, &requests));
-                (indices, res)
+            .flat_map(|(job_idx, (dep_crates, driver_src, owner_batches))| {
+                if let Some(bin) = compile_or_get_dispatcher(cli, &dep_crates, &driver_src, job_idx)
+                {
+                    run_owner_batches(&bin, &owner_batches)
+                } else {
+                    Vec::new()
+                }
             })
             .collect()
     } else {
@@ -4009,17 +4090,21 @@ fn run_and_splice(
             let handles: Vec<_> = jobs
                 .into_iter()
                 .enumerate()
-                .map(|(job_idx, (indices, dep_crates, driver_src, requests))| {
+                .map(|(job_idx, (dep_crates, driver_src, owner_batches))| {
                     scope.spawn(move || {
-                        let res = compile_or_get_dispatcher(cli, &dep_crates, &driver_src, job_idx)
-                            .and_then(|bin| invoke_dispatcher(&bin, &requests));
-                        (indices, res)
+                        if let Some(bin) =
+                            compile_or_get_dispatcher(cli, &dep_crates, &driver_src, job_idx)
+                        {
+                            run_owner_batches(&bin, &owner_batches)
+                        } else {
+                            Vec::new()
+                        }
                     })
                 })
                 .collect();
             handles
                 .into_iter()
-                .map(|h| h.join().expect("proc-macro dispatcher thread panicked"))
+                .flat_map(|h| h.join().expect("proc-macro dispatcher thread panicked"))
                 .collect()
         })
     };

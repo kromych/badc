@@ -228,6 +228,16 @@ errno_t _localtime64_s(struct tm *_Tm, const __time64_t *_Time);
 errno_t _gmtime32_s(struct tm *_Tm, const __time32_t *_Time);
 #pragma binding(msvcrt::_gmtime64_s, "_gmtime64_s")
 errno_t _gmtime64_s(struct tm *_Tm, const __time64_t *_Time);
+#pragma binding(msvcrt::_time64, "_time64")
+__time64_t _time64(__time64_t *_Time);
+#pragma binding(msvcrt::_difftime64, "_difftime64")
+double _difftime64(__time64_t _Time1, __time64_t _Time2);
+#pragma binding(msvcrt::_mktime64, "_mktime64")
+__time64_t _mktime64(struct tm *_Tm);
+#pragma binding(msvcrt::_localtime64, "_localtime64")
+struct tm *_localtime64(const __time64_t *_Time);
+#pragma binding(msvcrt::_gmtime64, "_gmtime64")
+struct tm *_gmtime64(const __time64_t *_Time);
 #if defined(_POSIX_C_SOURCE) && !defined(_POSIX_THREAD_SAFE_FUNCTIONS)
 #define _POSIX_THREAD_SAFE_FUNCTIONS 200112L
 #endif

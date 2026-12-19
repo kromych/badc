@@ -207,5 +207,7 @@ locale_t uselocale(locale_t newloc);
 #if defined(__linux__) && defined(_GNU_SOURCE)
 #pragma binding(libc::__ctype_b_loc, "__ctype_b_loc")
 const unsigned short **__ctype_b_loc(void);
+#pragma binding(libc::__xpg_strerror_r, "__xpg_strerror_r")
+int __xpg_strerror_r(int errnum, char *buf, unsigned long buflen);
 #endif
 #endif

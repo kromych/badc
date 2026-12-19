@@ -11,6 +11,7 @@
 #pragma binding(msvcrt::_rmdir,  "_rmdir")
 #pragma binding(msvcrt::_chdir,  "_chdir")
 #pragma binding(msvcrt::_getcwd, "_getcwd")
+#pragma binding(msvcrt::_getdrive, "_getdrive")
 #pragma binding(msvcrt::mkdir,   "_mkdir")
 #pragma binding(msvcrt::rmdir,   "_rmdir")
 #pragma binding(msvcrt::chdir,   "_chdir")
@@ -20,6 +21,7 @@ int   _mkdir(const char *path);
 int   _rmdir(const char *path);
 int   _chdir(const char *path);
 char *_getcwd(char *buf, int size);
+int   _getdrive(void);
 int   mkdir(const char *path);
 int   rmdir(const char *path);
 int   chdir(const char *path);

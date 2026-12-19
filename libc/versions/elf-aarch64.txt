@@ -168,6 +168,7 @@ __wmemset_chk                            GLIBC_2.17
 __wprintf_chk                            GLIBC_2.17
 __xpg_basename                           GLIBC_2.17
 __xpg_sigpause                           GLIBC_2.17
+__xpg_strerror_r                         GLIBC_2.17
 _exit                                    GLIBC_2.17
 _longjmp                                 GLIBC_2.17
 _setjmp                                  GLIBC_2.17

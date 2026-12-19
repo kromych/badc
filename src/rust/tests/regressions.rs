@@ -7818,3 +7818,244 @@ fn main() {}
         }
     });
 }
+
+#[test]
+fn cli_tui_phase26_batch9b_regressions() {
+    let src = r#"
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+
+// 1. Rayon-style nested Consumer where FilterMapConsumer binds `U` only via where-clause Fn bound.
+trait Consumer<Item>: Sized {
+    type Result;
+    fn full(&self) -> bool;
+}
+trait UnindexedConsumer<I>: Consumer<I> {}
+struct ListVecConsumer;
+impl<T> Consumer<T> for ListVecConsumer {
+    type Result = Vec<T>;
+    fn full(&self) -> bool { false }
+}
+impl<T> UnindexedConsumer<T> for ListVecConsumer {}
+struct FilterMapConsumer<'p, C, P> { base: C, op: &'p P }
+impl<'p, T, U, C, P> Consumer<T> for FilterMapConsumer<'p, C, P>
+where
+    C: Consumer<U>,
+    P: Fn(T) -> Option<U> + Sync + 'p,
+{
+    type Result = C::Result;
+    fn full(&self) -> bool { self.base.full() }
+}
+impl<'p, T, U, C, P> UnindexedConsumer<T> for FilterMapConsumer<'p, C, P>
+where
+    C: UnindexedConsumer<U>,
+    P: Fn(T) -> Option<U> + Sync + 'p,
+{}
+struct FilterConsumer<'p, C, P> { base: C, op: &'p P }
+impl<'p, T, C, P: 'p> Consumer<T> for FilterConsumer<'p, C, P>
+where
+    C: Consumer<T>,
+    P: Fn(&T) -> bool + Sync,
+{
+    type Result = C::Result;
+    fn full(&self) -> bool { self.base.full() }
+}
+impl<'p, T, C, P: 'p> UnindexedConsumer<T> for FilterConsumer<'p, C, P>
+where
+    C: UnindexedConsumer<T>,
+    P: Fn(&T) -> bool + Sync,
+{}
+struct FlattenConsumer<C> { base: C }
+impl<T, C> Consumer<T> for FlattenConsumer<C>
+where
+    C: UnindexedConsumer<T::Item>,
+    T: IntoIterator,
+{
+    type Result = C::Result;
+    fn full(&self) -> bool { self.base.full() }
+}
+impl<T, C> UnindexedConsumer<T> for FlattenConsumer<C>
+where
+    C: UnindexedConsumer<T::Item>,
+    T: IntoIterator,
+{}
+struct MapConsumer<'f, C, F> { base: C, op: &'f F }
+impl<'f, T, R, C, F> Consumer<T> for MapConsumer<'f, C, F>
+where
+    C: Consumer<F::Output>,
+    F: Fn(T) -> R + Sync,
+    R: Send,
+{
+    type Result = C::Result;
+    fn full(&self) -> bool { self.base.full() }
+}
+impl<'f, T, R, C, F> UnindexedConsumer<T> for MapConsumer<'f, C, F>
+where
+    C: UnindexedConsumer<F::Output>,
+    F: Fn(T) -> R + Sync,
+    R: Send,
+{}
+trait UnindexedProducer { type Item; }
+struct Prod;
+impl UnindexedProducer for &Prod { type Item = i32; }
+fn bridge<P, C>(_p: P, c: C) -> bool
+where
+    P: UnindexedProducer,
+    C: UnindexedConsumer<P::Item>,
+{
+    c.full()
+}
+
+// 2. Vec<u8>::extend(enclosing.take()) with untyped `None` and foreign `Extend<ForeignChar> for Vec<u8>`.
+struct ForeignChar(u8);
+impl core::iter::Extend<ForeignChar> for Vec<u8> {
+    fn extend<T: IntoIterator<Item = ForeignChar>>(&mut self, iter: T) {
+        for c in iter { self.push(c.0); }
+    }
+}
+fn test_extend_untyped_option() -> Vec<u8> {
+    let mut scratch: Vec<u8> = Vec::new();
+    let mut enclosing = None;
+    scratch.extend(enclosing.take());
+    enclosing = Some(b'[');
+    scratch.extend(enclosing.take());
+    scratch
+}
+
+// 3. windows_core::Param<T> where-clause inference for bare `None` inside `fn -> Option<Connection>`.
+struct IWbemContext(u32);
+struct Connection(u32);
+trait Param<T> {
+    fn is_some(&self) -> bool;
+}
+impl<T> Param<T> for Option<&T> {
+    fn is_some(&self) -> bool { Option::is_some(self) }
+}
+fn connect_server<P5>(pctx: P5) -> Result<u32, ()>
+where
+    P5: Param<IWbemContext>,
+{
+    Ok(if pctx.is_some() { 1 } else { 7 })
+}
+fn open_connection() -> Option<Connection> {
+    let v = connect_server(None).ok()?;
+    Some(Connection(v))
+}
+
+// 4. Bare trait object `Box<Iterator<Item = PathBuf>>` with `iter::empty()`.
+#[allow(bare_trait_objects)]
+fn bare_iter(empty: bool) -> Box<Iterator<Item = PathBuf>> {
+    if empty {
+        return Box::new(core::iter::empty());
+    }
+    Box::new(vec![PathBuf::from("alpha"), PathBuf::from("beta")].into_iter())
+}
+
+// 5. Shadowed `let mut path = PathBuf::from(path);` inside `Option::and_then(...).map(|path| ...)`.
+struct RegKey;
+impl RegKey {
+    fn open(&self, _k: &OsStr) -> Result<RegKey, ()> { Ok(RegKey) }
+    fn query_str(&self, _name: &str) -> Result<OsString, ()> { Ok(OsString::from("bin")) }
+}
+fn max_ver(_k: &RegKey) -> Option<(OsString, RegKey)> { Some((OsString::from("1"), RegKey)) }
+struct Tool { tool: PathBuf, env: Vec<(OsString, OsString)> }
+fn find_tool() -> Option<Tool> {
+    let key = "root";
+    RegKey
+        .open(key.as_ref())
+        .ok()
+        .and_then(|key| max_ver(&key).and_then(|(_v, key)| key.query_str("p").ok()))
+        .map(|path| {
+            let mut path = PathBuf::from(path);
+            path.push("tool.exe");
+            let mut tool = Tool { tool: path, env: Vec::new() };
+            tool.env.push(("K".into(), "V".into()));
+            tool
+        })
+}
+
+// 6. `let v: Vec<_> = input.into();` via unique `From<BStrOwned> for Vec<u8>`.
+struct BStrOwned(Vec<u8>);
+impl From<BStrOwned> for Vec<u8> {
+    fn from(b: BStrOwned) -> Vec<u8> { b.0 }
+}
+fn convert_bstr(input: BStrOwned) -> usize {
+    let v: Vec<_> = input.into();
+    v.len()
+}
+
+fn main() -> i32 {
+    let f1 = |x: i32| -> Vec<u32> { vec![x as u32] };
+    let f2 = |x: &u32| -> bool { *x > 0 };
+    let f3 = |x: u32| -> Option<u64> { Some(x as u64) };
+    let c = MapConsumer {
+        base: FlattenConsumer {
+            base: FilterConsumer {
+                base: FilterMapConsumer { base: ListVecConsumer, op: &f3 },
+                op: &f2,
+            },
+        },
+        op: &f1,
+    };
+    let p = Prod;
+    assert!(!bridge(&p, c));
+
+    assert_eq!(test_extend_untyped_option(), vec![b'[']);
+
+    let os = OsString::from("hello");
+    let bs = os.into_encoded_bytes();
+    assert_eq!(bs.len(), 5);
+    let os2 = unsafe { OsString::from_encoded_bytes_unchecked(bs) };
+    assert_eq!(os2.to_str(), Some("hello"));
+
+    assert_eq!(open_connection().unwrap().0, 7);
+
+    let names: Vec<PathBuf> = bare_iter(false).filter_map(|p| Some(p)).collect();
+    assert_eq!(names.len(), 2);
+    assert_eq!(bare_iter(true).count(), 0);
+
+    let t = find_tool().unwrap();
+    assert_eq!(t.env.len(), 1);
+    assert_eq!(convert_bstr(BStrOwned(vec![1, 2, 3, 4])), 4);
+    0
+}
+"#;
+    run_rust_both(src, 0);
+
+    let win_src = r#"
+use std::io::IsTerminal;
+use std::os::windows::io::{BorrowedHandle, OwnedHandle};
+use std::path::Path;
+
+pub fn win_batch9b(bh: BorrowedHandle<'_>, oh: &OwnedHandle) -> bool {
+    let p1 = Path::new("C:").parent().is_none();
+    let p2 = Path::new("\\").parent().is_none();
+    let p3 = Path::new("C:foo").parent() == Some(Path::new("C:"));
+    let p4 = Path::new("C:foo").file_name().and_then(|s| s.to_str()) == Some("foo");
+    let _ = bh.is_terminal();
+    let _ = oh.is_terminal();
+    p1 && p2 && p3 && p4
+}
+
+fn main() {}
+"#;
+    super::with_large_stack(move || {
+        use super::format_errors;
+        use crate::rust::{CompileOptions, compile_source_with_options};
+        use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
+
+        let opts = CompileOptions::default().with_target(Target::WindowsAarch64);
+        let prog = compile_source_with_options(win_src, &opts).unwrap_or_else(|e| {
+            panic!(
+                "compile failed for WindowsAarch64:\n{}",
+                format_errors(win_src, &e)
+            );
+        });
+        let mut nopts = NativeOptions::new().with_optimize();
+        nopts.output_kind = OutputKind::Relocatable;
+        nopts.verify_ssa = true;
+        let obj = emit_native_with_options(&prog, Target::WindowsAarch64, nopts)
+            .unwrap_or_else(|e| panic!("emit_native failed for WindowsAarch64: {e}"));
+        assert!(!obj.is_empty());
+    });
+}

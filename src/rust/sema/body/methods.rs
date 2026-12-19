@@ -16071,16 +16071,27 @@ impl<'a> BodyChecker<'a> {
                     }
                     if found_tr.is_none()
                         && let Some(et) = self.sema.vec_elem_ty(tr_self)
-                        && let Ok(h_hinted) = self.check_iter_expr_with_item_hint(&args[0], et)
-                        && let Some(hint_item) = resolve_item(self, h_hinted.ty)
                     {
-                        found_tr = self.sema.find_trait_impl_method_ex(
-                            tr_self,
-                            method,
-                            Some(ext_tid),
-                            &[hint_item],
-                            true,
-                        );
+                        if let Ok(h_hinted) = self.check_iter_expr_with_item_hint(&args[0], et)
+                            && let Some(hint_item) = resolve_item(self, h_hinted.ty)
+                        {
+                            found_tr = self.sema.find_trait_impl_method_ex(
+                                tr_self,
+                                method,
+                                Some(ext_tid),
+                                &[hint_item],
+                                true,
+                            );
+                        }
+                        if found_tr.is_none() && item_ty_opt.is_none() {
+                            found_tr = self.sema.find_trait_impl_method_ex(
+                                tr_self,
+                                method,
+                                Some(ext_tid),
+                                &[et],
+                                true,
+                            );
+                        }
                     }
                 }
                 if found_tr.is_none()

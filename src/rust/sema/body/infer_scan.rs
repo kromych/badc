@@ -3784,26 +3784,38 @@ impl<'a> BodyChecker<'a> {
                 {
                     let tname = &segs[0];
                     if tname == name {
-                        return Some(expected);
-                    }
-                    for st in block.stmts.iter().rev() {
-                        if let StmtKind::Let {
-                            pat:
-                                Pat {
-                                    kind:
-                                        PatKind::Ident {
-                                            name: lname,
-                                            subpat: None,
-                                            ..
-                                        },
-                                    ..
-                                },
-                            init: Some(ie),
-                            ..
-                        } = &st.kind
-                            && lname == tname
-                        {
-                            return self.unwrap_var_use(ie, name, expected);
+                        let shadowed = block.stmts.iter().any(|st| {
+                            matches!(&st.kind, StmtKind::Let { pat, .. } if pat_binds_name(pat, name))
+                        });
+                        if !shadowed {
+                            return Some(expected);
+                        }
+                    } else {
+                        for (idx, st) in block.stmts.iter().enumerate().rev() {
+                            if let StmtKind::Let {
+                                pat:
+                                    Pat {
+                                        kind:
+                                            PatKind::Ident {
+                                                name: lname,
+                                                subpat: None,
+                                                ..
+                                            },
+                                        ..
+                                    },
+                                init: Some(ie),
+                                ..
+                            } = &st.kind
+                                && lname == tname
+                            {
+                                let shadowed_before = block.stmts[..idx].iter().any(|prev| {
+                                    matches!(&prev.kind, StmtKind::Let { pat, .. } if pat_binds_name(pat, name))
+                                });
+                                if !shadowed_before {
+                                    return self.unwrap_var_use(ie, name, expected);
+                                }
+                                break;
+                            }
                         }
                     }
                 }
@@ -13384,6 +13396,19 @@ impl<'a> BodyChecker<'a> {
                                 return Some(m);
                             }
                         }
+                    }
+                    if method == "extend"
+                        && let Some(et) = self.sema.vec_elem_ty(rty)
+                        && let Some(ext_tid) = self.sema.core_trait_id("iter", "Extend")
+                        && let Some(m) = self.sema.find_trait_impl_method_ex(
+                            rty,
+                            method,
+                            Some(ext_tid),
+                            &[et],
+                            true,
+                        )
+                    {
+                        return Some(m);
                     }
                     self.sema.find_trait_impl_method(rty, method, None)
                 });

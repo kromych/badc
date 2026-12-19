@@ -1,11 +1,11 @@
 // Check the color schemes: each `html[data-theme=...]` block in style.css
 // defines exactly the color variables `:root` does, the picker in index.html
-// offers exactly those schemes, and the WCAG 2.x ratios hold. Text -- `--text`,
-// muted, faint, syntax and status colors on the surfaces, the line bands, a
-// highlighted row and the status tints, and `--on-accent` and `--on-err` on
-// their fills -- is at least 4.5:1, and 7:1 except muted and faint text in a
-// high-contrast scheme; icons and the focus ring are at least 3:1, and in a
-// high-contrast scheme borders and the active-line marker too.
+// offers exactly those schemes, and the WCAG 2.x ratios hold. Text on the
+// surfaces, the read-only editor and every tint it is drawn on (`TINTED`),
+// and `--on-accent` and `--on-err` on their fills, is at least 4.5:1, and
+// 7:1 except muted and faint text in a high-contrast scheme; icons and the
+// focus ring are at least 3:1, and in a high-contrast scheme borders and the
+// active-line marker too.
 //   node playground/check_themes.mjs
 import { readFile } from "node:fs/promises";
 
@@ -16,6 +16,8 @@ const html = await readFile(new URL("index.html", SITE), "utf8");
 const SURFACES = ["--bg", "--bg-elev", "--bg-panel", "--bg-input"];
 const BANDS = ["--band-0", "--band-1", "--band-2", "--band-3", "--band-4", "--band-5", "--band-6", "--band-7", "--band-active"];
 const STATUS = [["--accent", "--accent-soft"], ["--ok", "--ok-soft"], ["--warn", "--warn-soft"], ["--err", "--err-soft"]];
+const DIM = ["--syn-cmt", "--asm-comment", "--asm-hex"];
+const EDITOR = ["--bg-input", "--bg-readonly"];
 const HC_PREFIX = "high-contrast-";
 
 function parseColor(v) {
@@ -28,6 +30,25 @@ function parseColor(v) {
   m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(s);
   if (m) return [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]];
   return null;
+}
+
+// A value's color: a literal, a var() reference, or a two-color
+// color-mix(in srgb, ...) mixed with premultiplied alpha (CSS Color 5).
+function resolve(value, vars, depth = 0) {
+  const v = (value ?? "").trim();
+  if (v === "transparent") return [0, 0, 0, 0];
+  const lit = parseColor(v);
+  if (lit || depth > 8) return lit;
+  let m = /^var\((--[a-z0-9-]+)\)$/.exec(v);
+  if (m) return resolve(vars.get(m[1]) ?? root.get(m[1]), vars, depth + 1);
+  m = /^color-mix\(in srgb,\s*(.+?)(?:\s+([\d.]+)%)?,\s*(.+?)(?:\s+([\d.]+)%)?\)$/.exec(v);
+  if (!m) return null;
+  const [a, b] = [resolve(m[1], vars, depth + 1), resolve(m[3], vars, depth + 1)];
+  if (!a || !b) return null;
+  const p = m[2] !== undefined ? m[2] / 100 : m[4] !== undefined ? 1 - m[4] / 100 : 0.5;
+  const alpha = a[3] * p + b[3] * (1 - p);
+  if (alpha === 0) return [0, 0, 0, 0];
+  return [0, 1, 2].map((i) => (a[i] * a[3] * p + b[i] * b[3] * (1 - p)) / alpha).concat(alpha);
 }
 
 function over(fg, bg) {
@@ -93,10 +114,61 @@ if (!picker) {
   if (!offered.includes("system")) fail("index.html: the picker does not offer system");
 }
 
+const SYNTAX = colorVars.filter((k) => k.startsWith("--syn-") || k.startsWith("--asm-"));
+const CODE = ["--text", ...SYNTAX];
+// The tints text is drawn on, from the stylesheet's rules: [tint, the
+// grounds under it, the text colors on it].
+const TINTED = [
+  ...["--dbg-pc-bg", "--dbg-caller-bg", ...BANDS].map((t) => [t, EDITOR, CODE]),
+  ["--band-active", ["--bg-panel"], ["--accent"]],
+  ["--dbg-pc-bg", ["--bg-panel"], ["--warn"]],
+  ["--dbg-caller-bg", ["--bg-panel"], ["--accent"]],
+  ["--accent-soft", SURFACES, ["--text", "--text-muted", "--text-faint", "--syn-fn", "--accent"]],
+  ["--ok-soft", SURFACES, ["--text", "--text-muted", "--ok"]],
+  ["--warn-soft", SURFACES, ["--text", "--warn"]],
+  ["--err-soft", SURFACES, ["--text", "--text-muted", "--err"]],
+  ["--dbg-changed-bg", SURFACES, ["--text", "--text-muted", "--text-faint", "--syn-fn", "--syn-type", "--syn-num", "--syn-str", "--syn-kw", "--asm-reg"]],
+];
+
+// Every translucent background a rule paints is measured or carries no text.
+const NO_TEXT = ["--dbg-bp-ghost"];
+const covered = new Set([...TINTED.map(([t]) => t), "--selection", ...NO_TEXT]);
+for (const [, sel, decls] of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+  for (const [, v] of decls.matchAll(/(?<![-\w])background(?:-color)?\s*:\s*([^;]+?)\s*(?:!important)?\s*(?:;|$)/g)) {
+    const k = /^var\((--[a-z0-9-]+)\)$/.exec(v)?.[1];
+    const c = resolve(v, root);
+    if (c && c[3] > 0 && c[3] < 1 && !covered.has(k) && !sel.includes("::backdrop")) {
+      fail(`style.css: ${sel.trim()} paints ${v}, which no measured pair covers`);
+    }
+  }
+}
+
+// The weakest pair of the colors `fgs`, each on the surfaces, the
+// read-only editor for code, and the tints it is drawn on.
+function weakest(vars, fgs) {
+  const color = (k) => resolve(vars.get(k) ?? root.get(k), vars) ?? fail(`${k} is not a color`) ?? [0, 0, 0, 1];
+  let best = { r: Infinity, fg: "", bg: "" };
+  for (const f of fgs) {
+    const grounds = (CODE.includes(f) ? SURFACES.concat("--bg-readonly") : SURFACES).map((k) => [k, color(k)]);
+    for (const [tint, under, on] of TINTED) {
+      if (!on.includes(f)) continue;
+      for (const k of under) grounds.push([`${tint} over ${k}`, over(color(tint), color(k))]);
+    }
+    // The editor paints the selection above the code text, over both.
+    if (CODE.includes(f)) for (const k of EDITOR) grounds.push([`--selection over ${k}`, color(k), color("--selection")]);
+    for (const [bgName, bg, veil] of grounds) {
+      const fg = over(color(f), bg);
+      const r = veil ? ratio(over(veil, fg), over(veil, bg)) : ratio(fg, bg);
+      if (r < best.r) best = { r, fg: f, bg: bgName };
+    }
+  }
+  return best;
+}
+
 function minOver(vars, fgNames, bgColors) {
   let best = { r: Infinity, fg: "", bg: "" };
   for (const f of fgNames) {
-    const fg = parseColor(vars.get(f) ?? root.get(f));
+    const fg = resolve(vars.get(f) ?? root.get(f), vars);
     for (const [bgName, bg] of bgColors) {
       const r = ratio(over(fg, bg), bg);
       if (r < best.r) best = { r, fg: f, bg: bgName };
@@ -107,25 +179,18 @@ function minOver(vars, fgNames, bgColors) {
 
 const rows = [];
 for (const [id, vars] of schemes) {
-  const color = (k) => parseColor(vars.get(k) ?? root.get(k));
+  const color = (k) => resolve(vars.get(k) ?? root.get(k), vars);
   const hc = id.startsWith(HC_PREFIX);
   const surfaces = SURFACES.map((k) => [k, color(k)]);
   const input = color("--bg-input");
-  const code = surfaces.concat(BANDS.map((k) => [`${k} on --bg-input`, over(color(k), input)]));
-  const tinted = (soft) => surfaces.map(([k, c]) => [`${soft} over ${k}`, over(color(soft), c)]);
-  const syntax = colorVars.filter((k) => k.startsWith("--syn-") || k.startsWith("--asm-"));
-  const dim = ["--syn-cmt", "--asm-comment", "--asm-hex"];
-  const onTint = STATUS.map(([fg, soft]) => minOver(vars, [fg], tinted(soft))).reduce((x, y) => (y.r < x.r ? y : x));
   // [name, weakest pair, floor in a high-contrast scheme]
   const text = [
-    ["text", minOver(vars, ["--text"], code), 7],
-    ["highlighted row", minOver(vars, ["--text"], tinted("--accent-soft")), 7],
-    ["muted text", minOver(vars, ["--text-muted"], surfaces), 4.5],
-    ["faint text", minOver(vars, ["--text-faint"], surfaces), 4.5],
-    ["syntax", minOver(vars, syntax.filter((k) => !dim.includes(k)), code), 7],
-    ["comments and hex", minOver(vars, dim, code), 7],
-    ["status", minOver(vars, STATUS.map(([k]) => k), surfaces), 7],
-    ["status on its tint", onTint, 7],
+    ["text", weakest(vars, ["--text"]), 7],
+    ["muted text", weakest(vars, ["--text-muted"]), 4.5],
+    ["faint text", weakest(vars, ["--text-faint"]), 4.5],
+    ["syntax", weakest(vars, SYNTAX.filter((k) => !DIM.includes(k))), 7],
+    ["comments and hex", weakest(vars, DIM), 7],
+    ["status", weakest(vars, STATUS.map(([k]) => k)), 7],
     ["on-accent", minOver(vars, ["--on-accent"], [["--accent", color("--accent")]]), 7],
     ["on-err", minOver(vars, ["--on-err"], [["--err", color("--err")]]), 7],
   ];

@@ -5,7 +5,10 @@
 // in every scheme; in a high-contrast scheme, text, syntax, assembly and
 // status colors at least 7:1 on every surface and on the line bands,
 // `--text-muted` and `--text-faint` at least 4.5:1, and borders and the
-// active-line marker at least 3:1. Prints the minimum ratios per scheme.
+// active-line marker at least 3:1. In every scheme the header's icon buttons
+// (`--text-muted` on `--bg-elev`) and the color-scheme menu's focus ring
+// (`--accent` on `--bg-elev` and `--bg-input`) are at least 3:1, the WCAG
+// 1.4.11 floor for graphics. Prints the minimum ratios per scheme.
 //   node playground/check_themes.mjs
 import { readFile } from "node:fs/promises";
 
@@ -126,12 +129,17 @@ for (const [id, vars] of schemes) {
   const border = minOver(vars, ["--border"], surfaces);
   const onAccent = ratio(color("--on-accent"), color("--accent"));
   const onErr = ratio(color("--on-err"), color("--err"));
-  rows.push({ id, text, muted, faint, tokens, comments, status, border, onAccent, onErr });
+  const header = [["--bg-elev", color("--bg-elev")]];
+  const icons = minOver(vars, ["--text-muted"], header);
+  const ring = minOver(vars, ["--accent"], header.concat([["--bg-input", input]]));
+  rows.push({ id, text, muted, faint, tokens, comments, status, border, icons, ring, onAccent, onErr });
 
   const need = (what, got, min) => {
     if (got.r < min) fail(`${id}: ${what} ${got.fg} on ${got.bg} is ${got.r.toFixed(2)}:1, under ${min}:1`);
   };
   need("text", text, 4.5);
+  need("header icon", icons, 3);
+  need("menu focus ring", ring, 3);
   if (!hc) continue;
   need("text", text, 7);
   need("syntax", syn, 7);
@@ -153,12 +161,12 @@ for (const [id, vars] of schemes) {
 
 const fmt = (x) => x.r.toFixed(2);
 const weakest = (x) => `${fmt(x)} ${x.fg}`;
-console.log("| scheme | text | muted | faint | syntax and asm tokens | comments and hex | status | border | on-accent | on-err |");
-console.log("|---|---|---|---|---|---|---|---|---|---|");
+console.log("| scheme | text | muted | faint | syntax and asm tokens | comments and hex | status | border | icons | focus ring | on-accent | on-err |");
+console.log("|---|---|---|---|---|---|---|---|---|---|---|---|");
 for (const r of rows) {
   console.log(
     `| ${r.id} | ${fmt(r.text)} | ${fmt(r.muted)} | ${fmt(r.faint)} | ${weakest(r.tokens)} | ${weakest(r.comments)} | ` +
-      `${fmt(r.status)} | ${fmt(r.border)} | ${r.onAccent.toFixed(2)} | ${r.onErr.toFixed(2)} |`
+      `${fmt(r.status)} | ${fmt(r.border)} | ${fmt(r.icons)} | ${fmt(r.ring)} | ${r.onAccent.toFixed(2)} | ${r.onErr.toFixed(2)} |`
   );
 }
 if (failures.length) {

@@ -62,6 +62,11 @@ server beyond the one that serves the files. The site is published at
   forced colors, and on a narrow screen the panes stack and the page
   scrolls. `node playground/check_themes.mjs` checks that each scheme sets
   every color and meets the contrast floors.
+* **Color-scheme menu:** the button left of Settings shows a monitor for
+  *System*, a sun for a light scheme and a moon for a dark one, and opens a
+  menu of *System*, *Light* and *Dark*, with the active named scheme as a
+  checked item, and *More schemes...*, which opens Settings. It changes the
+  same setting as Settings; the keys are those of a WAI-ARIA menu button.
 
 * **AI assistant:** **AI** opens a panel that sends prompts from the browser
   to a model server on the same computer (Ollama, LM Studio, llama.cpp, or
@@ -132,7 +137,7 @@ clipboard need.
   compile, link and run paths (`lib.rs`, `link.rs`), the interactive debugger
   session (`debug.rs`), and the JSON replies (`json.rs`).
 * `site/` -- the page (`index.html`, `style.css`), the UI (`app.js`,
-  `debugger_ui.js`, `example_picker.js`), the module worker that hosts the
+  `debugger_ui.js`, `example_picker.js`, `theme_menu.js`), the module worker that hosts the
   module (`worker.js`), the requests it sends the module (`protocol.js`), the
   highlighter, the project store, share links, import and export, the
   starter programs, the Mach-O and PE signers, and the assistant
@@ -169,7 +174,7 @@ at `/playground/`.
   headless Chromium-based browser (`$CHROME`, or one installed in the usual
   place): keyboard operation and focus, the live region, the stop fallback,
   the editor lock, touch target sizes, forced colors, the 150% scale, the
-  example menu, and the assistant's panel.
+  example menu, the assistant's panel, and the color-scheme menu.
   Needs Node 22 or later.
 * `node playground/check_mcp.mjs` -- the MCP server over stdio and HTTP,
   the `Host` and `Origin` checks, and the sync with a page in the headless

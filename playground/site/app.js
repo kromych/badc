@@ -58,6 +58,7 @@ import {
   resolveBreakpointSpecs,
 } from "./text_edit.js";
 import { createExamplePicker } from "./example_picker.js";
+import { createThemeMenu } from "./theme_menu.js";
 import {
   BINARY_KINDS,
   EXAMPLES,
@@ -172,6 +173,12 @@ const els = {
   aiSendBtn: document.getElementById("ai-send-btn"),
   aiStopBtn: document.getElementById("ai-stop-btn"),
   themeColorMeta: document.querySelector('meta[name="theme-color"]'),
+  themePicker: document.getElementById("theme-picker"),
+  themeBtn: document.getElementById("theme-btn"),
+  themeMenu: document.getElementById("theme-menu"),
+  themeItemNamed: document.getElementById("theme-item-named"),
+  themeItemNamedLabel: document.getElementById("theme-item-named-label"),
+  themeItemMore: document.getElementById("theme-item-more"),
   settingsBtn: document.getElementById("settings-btn"),
   settingsDialog: document.getElementById("settings-dialog"),
   setTheme: document.getElementById("set-theme"),
@@ -941,8 +948,15 @@ function resolvedTheme(pref) {
 function applyTheme() {
   const root = document.documentElement;
   root.dataset.theme = resolvedTheme(settings.theme);
-  const bar = getComputedStyle(root).getPropertyValue("--bg-elev").trim();
+  const style = getComputedStyle(root);
+  const bar = style.getPropertyValue("--bg-elev").trim();
   if (bar && els.themeColorMeta) els.themeColorMeta.setAttribute("content", bar);
+  const option = Array.from(els.setTheme.options).find((o) => o.value === settings.theme);
+  themeMenu.sync({
+    theme: settings.theme,
+    label: option ? option.textContent : settings.theme,
+    icon: settings.theme === "system" ? "system" : style.colorScheme === "light" ? "sun" : "moon",
+  });
 }
 
 function selectOffers(select, value) {
@@ -4823,10 +4837,26 @@ els.cliToggleBtn.addEventListener("click", () => {
   saveState();
 });
 
-els.settingsBtn.addEventListener("click", () => {
+function openSettings() {
   syncSettingsControls();
   els.settingsDialog.showModal();
+}
+
+const themeMenu = createThemeMenu({
+  rootEl: els.themePicker,
+  buttonEl: els.themeBtn,
+  menuEl: els.themeMenu,
+  namedEl: els.themeItemNamed,
+  namedLabelEl: els.themeItemNamedLabel,
+  moreEl: els.themeItemMore,
+  onChoose: (theme) => updateSetting("theme", theme),
+  onMore: () => {
+    openSettings();
+    els.setTheme.focus();
+  },
 });
+
+els.settingsBtn.addEventListener("click", openSettings);
 els.setTheme.addEventListener("change", () => updateSetting("theme", els.setTheme.value));
 els.setUiScale.addEventListener("change", () => updateSetting("uiScale", els.setUiScale.value));
 els.setEditorFont.addEventListener("change", () => updateSetting("editorFont", els.setEditorFont.value));

@@ -3,8 +3,8 @@
 // breakpoints a session starts with, the stop fallback, the editor lock, the
 // coarse-pointer target sizes, forced colors, the 150% interface scale, the
 // example menu, a project saved in debug mode, the assistant's panel, the
-// page's installability, the WebGL2 renderer's glyph atlas, and the graphics
-// frame clock.
+// page's installability, the WebGL2 renderer's glyph atlas, the graphics
+// frame clock, and the color-scheme menu.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -167,6 +167,20 @@ class Cdp {
 
   space() {
     return this.key(" ", "Space", 32, " ");
+  }
+
+  // A left click at the center of the element `selector` names, or at (x, y).
+  async click(selector, at = null) {
+    const { x, y } =
+      at ??
+      (await this.eval(`(() => {
+        const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`));
+    const base = { x, y, button: "left", clickCount: 1 };
+    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...base });
+    await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...base });
   }
 
   async shot(name) {
@@ -1283,6 +1297,148 @@ async function run(cdp, origin) {
   const slow = await ticks(40);
   assert.ok(slow.every((t) => !t.inFrame), `a 40 ms frame continues at its suspension: ${JSON.stringify(slow)}`);
   console.log("18. graphics: a run waits for no page frame beyond the one that passed while it computed: ok");
+
+  // 19. The color-scheme menu button: mouse and keyboard, the choice applied,
+  // shared with Settings and kept across a reload, the icon, a named scheme,
+  // "More schemes...", and a narrow screen.
+  const themeState = () =>
+    cdp.eval(`(() => {
+      const btn = document.getElementById("theme-btn");
+      const shown = [...btn.querySelectorAll(".icon")].filter((i) => getComputedStyle(i).display !== "none");
+      return {
+        open: !document.getElementById("theme-menu").classList.contains("hidden"),
+        expanded: btn.getAttribute("aria-expanded"),
+        icon: btn.dataset.icon,
+        shown: shown.map((i) => i.getAttribute("class")),
+        iconFill: shown.length ? getComputedStyle(shown[0].querySelector("path")).fill : "",
+        btnColor: getComputedStyle(btn).color,
+        label: btn.getAttribute("aria-label"),
+        theme: document.documentElement.dataset.theme,
+        select: document.getElementById("set-theme").value,
+        saved: JSON.parse(localStorage.getItem("badc_playground_settings_v1") || "{}").theme,
+        checked: [...document.querySelectorAll('#theme-menu [aria-checked="true"]')].map((e) => e.textContent.trim().slice(1)),
+        named: document.getElementById("theme-item-named").classList.contains("hidden") ? null : document.getElementById("theme-item-named-label").textContent,
+        focus: document.activeElement?.dataset?.themeChoice || document.activeElement?.id || "",
+      };
+    })()`);
+  const pickInSettings = (value) =>
+    cdp.eval(`(() => {
+      const sel = document.getElementById("set-theme");
+      sel.value = ${q(value)};
+      sel.dispatchEvent(new Event("change"));
+    })()`);
+  // The page runs the saved project after each reload: one whose run ends.
+  await loadProgram(cdp, PROGRAM);
+  await pickInSettings("system");
+  let ts = await themeState();
+  assert.equal(ts.icon, "system");
+  assert.deepEqual(ts.shown, ["icon icon-system"]);
+  assert.equal(ts.label, "Color scheme: System");
+  await cdp.click("#theme-btn");
+  ts = await themeState();
+  assert.ok(ts.open && ts.expanded === "true", "a click opens the menu");
+  assert.equal(ts.focus, "system", "the first item has the focus");
+  assert.deepEqual(ts.checked, ["System"]);
+  assert.equal(ts.named, null);
+  await cdp.click('#theme-menu [data-theme-choice="light"]');
+  ts = await themeState();
+  assert.ok(!ts.open && ts.expanded === "false", "a choice closes the menu");
+  assert.deepEqual(
+    [ts.theme, ts.select, ts.saved, ts.icon, ts.shown, ts.focus],
+    ["light", "light", "light", "sun", ["icon icon-sun"], "theme-btn"]
+  );
+  assert.equal(ts.iconFill, ts.btnColor, "the icon is drawn in the button's color");
+  await cdp.click("#theme-btn");
+  await cdp.click(null, { x: 700, y: 600 });
+  ts = await themeState();
+  assert.ok(!ts.open, "a click outside closes the menu");
+  assert.equal(ts.theme, "light");
+
+  await cdp.eval(`document.getElementById("theme-btn").focus()`);
+  const nav = [];
+  await cdp.enter();
+  nav.push((await themeState()).focus);
+  for (const [k, c, n] of [
+    ["ArrowDown", "ArrowDown", 40],
+    ["ArrowDown", "ArrowDown", 40],
+    ["ArrowDown", "ArrowDown", 40],
+    ["ArrowDown", "ArrowDown", 40],
+    ["End", "End", 35],
+    ["Home", "Home", 36],
+    ["ArrowUp", "ArrowUp", 38],
+  ]) {
+    await cdp.key(k, c, n);
+    nav.push((await themeState()).focus);
+  }
+  assert.deepEqual(nav, ["system", "light", "dark", "theme-item-more", "system", "theme-item-more", "system", "theme-item-more"]);
+  await cdp.key("Escape", "Escape", 27);
+  ts = await themeState();
+  assert.ok(!ts.open && ts.focus === "theme-btn", "Escape closes the menu and returns the focus");
+  await cdp.space();
+  assert.ok((await themeState()).open, "Space opens the menu");
+  await cdp.tab();
+  ts = await themeState();
+  assert.ok(!ts.open && ts.focus === "settings-btn", "Tab closes the menu and moves to the next control");
+  await cdp.eval(`document.getElementById("theme-btn").focus()`);
+  await cdp.key("ArrowDown", "ArrowDown", 40);
+  assert.ok((await themeState()).open, "Down opens the menu");
+  await cdp.key("ArrowDown", "ArrowDown", 40);
+  await cdp.key("ArrowDown", "ArrowDown", 40);
+  await cdp.enter();
+  ts = await themeState();
+  assert.deepEqual([ts.open, ts.theme, ts.select, ts.saved, ts.icon], [false, "dark", "dark", "dark", "moon"]);
+
+  // A scheme chosen in Settings: the menu checks it by name.
+  for (const [scheme, name, icon] of [
+    ["nord", "Nord", "moon"],
+    ["solarized-light", "Solarized Light", "sun"],
+    ["high-contrast-dark", "High contrast dark", "moon"],
+    ["high-contrast-light", "High contrast light", "sun"],
+  ]) {
+    await pickInSettings(scheme);
+    await cdp.click("#theme-btn");
+    ts = await themeState();
+    assert.deepEqual([ts.icon, ts.named, ts.checked, ts.label], [icon, name, [name], `Color scheme: ${name}`], scheme);
+    assert.equal(ts.iconFill, ts.btnColor, `${scheme}: the icon is drawn in the button's color`);
+    if (scheme === "nord") await cdp.shot("theme-menu-dark");
+    await cdp.key("Escape", "Escape", 27);
+  }
+
+  // "More schemes..." opens Settings on the color-scheme select.
+  await cdp.eval(`document.getElementById("theme-btn").focus()`);
+  await cdp.key("ArrowUp", "ArrowUp", 38);
+  await cdp.enter();
+  assert.equal(await cdp.eval(`document.getElementById("settings-dialog").open`), true);
+  assert.equal((await themeState()).focus, "set-theme");
+  await cdp.eval(`document.getElementById("settings-dialog").close()`);
+
+  // A narrow screen: the menu stays within the viewport.
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 780, deviceScaleFactor: 1, mobile: false });
+  await cdp.click("#theme-btn");
+  const narrow = await cdp.eval(`(() => {
+    const m = document.getElementById("theme-menu").getBoundingClientRect();
+    return { left: m.left, right: m.right, width: innerWidth };
+  })()`);
+  assert.ok(narrow.left >= 0 && narrow.right <= narrow.width, `the menu at 360 px: ${JSON.stringify(narrow)}`);
+  await cdp.key("Escape", "Escape", 27);
+  await cdp.send("Emulation.clearDeviceMetricsOverride");
+
+  // The menu's choice is the saved setting after a reload.
+  await cdp.click("#theme-btn");
+  await cdp.click('#theme-menu [data-theme-choice="light"]');
+  await cdp.click("#theme-btn");
+  await cdp.shot("theme-menu-light");
+  await cdp.key("Escape", "Escape", 27);
+  await cdp.eval("window.__beforeReload = true");
+  await cdp.send("Page.reload");
+  await cdp.waitFor(
+    `!window.__beforeReload && document.getElementById("run-btn") && !document.getElementById("run-btn").disabled`,
+    "the page after the reload",
+    60000
+  );
+  ts = await themeState();
+  assert.deepEqual([ts.theme, ts.select, ts.icon], ["light", "light", "sun"]);
+  console.log("19. color-scheme menu: mouse, keys, Settings, icon, named schemes, narrow screen, reload: ok");
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

@@ -921,3 +921,20 @@ fn ipsccp_keeps_the_calls_of_a_hooked_entry() {
     assert!(calls.contains(&add), "the hooked call stays");
     assert!(!calls.contains(&mul), "the other folds");
 }
+
+/// A call whose result is floating point still reaches its callee, so the
+/// arguments the callee passes on join their callees' parameters.
+#[test]
+fn ipsccp_a_call_with_a_floating_point_result_reaches_its_callee() {
+    let src = "\
+        extern int sink(int);\n\
+        __attribute__((noinline)) static int shared(int x) { return sink(x) + x; }\n\
+        __attribute__((noinline)) static double via_fp(int y) { return (double)shared(y); }\n\
+        int main(void) { return shared(123) + (int)via_fp(456); }\n";
+    let (_prog, funcs, _touched) = compile_and_ipsccp(src);
+    let shared = funcs.iter().find(|f| f.name == "shared").expect("shared");
+    assert!(
+        (shared.insts.iter()).any(|i| matches!(i, crate::c5::ir::Inst::ParamRef { idx: 0, .. })),
+        "`shared` keeps its parameter: via_fp passes it 456"
+    );
+}

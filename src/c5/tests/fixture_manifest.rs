@@ -88,6 +88,7 @@ impl Fixture {
 /// `.skip(RUNNERS, why)` for the runners it stays off, or
 /// `no_status(name, why)`.
 pub(crate) const FIXTURES: &[Fixture] = &[
+    row("parameter_passed_on_by_a_floating_point_function.c", 0),
     row("copy_out_of_an_object_in_a_reused_frame_cell.c", 0),
     row("assert_writes_to_stderr_and_aborts.c", 0),
     row("two_stored_doubles_read_as_a_vector.c", 0),

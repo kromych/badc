@@ -559,12 +559,14 @@ impl<'a> Solver<'a> {
     fn visit_inst(&mut self, fi: usize, v: ValueId) {
         let func = &self.funcs[fi];
         let inst = &func.insts[v as usize];
-        if !is_int_value(func, v) {
-            self.update_value(fi, v, LatVal::Bottom);
-            return;
-        }
+        // A call reaches its callee whatever its result; `visit_call` sets a
+        // result that is not an integer to Bottom.
         if matches!(inst, Inst::Call { .. }) {
             self.visit_call(fi, v);
+            return;
+        }
+        if !is_int_value(func, v) {
+            self.update_value(fi, v, LatVal::Bottom);
             return;
         }
 

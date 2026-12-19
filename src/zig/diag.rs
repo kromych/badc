@@ -16,6 +16,8 @@ pub enum Phase {
     Parse,
     Sema,
     Lower,
+    /// A defect in badc found while compiling, not in the program.
+    Internal,
 }
 
 impl Phase {
@@ -25,6 +27,7 @@ impl Phase {
             Phase::Parse => "parse",
             Phase::Sema => "sema",
             Phase::Lower => "lower",
+            Phase::Internal => "internal",
         }
     }
 
@@ -34,6 +37,7 @@ impl Phase {
             Phase::Lex => Code::INVALID_TOKEN,
             Phase::Parse => Code::SYNTAX,
             Phase::Sema | Phase::Lower => Code::INVALID_DECLARATION,
+            Phase::Internal => Code::INTERNAL,
         }
     }
 }

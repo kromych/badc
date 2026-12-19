@@ -419,11 +419,23 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 IrVal::Scalar(v) => v,
                 _ => {
                     debug_assert!(self.types().size_of(ty) == 0, "an aggregate as a scalar");
-                    self.b.imm(0)
+                    self.zero_sized_operand(ty)
                 }
             },
-            IrVal::Void => self.b.imm(0),
+            IrVal::Void => self.zero_sized_operand(ty),
         }
+    }
+
+    /// The run-time operand of a zero-sized `ty`, 0. A comptime-only type
+    /// has no run-time value: one here is a value the analysis left to run
+    /// time.
+    fn zero_sized_operand(&mut self, ty: TypeId) -> ValueId {
+        if self.types().is_comptime_only(ty) {
+            let name = self.types().type_name(ty);
+            let msg = format!("a value of the comptime-only type `{name}` reached run-time code");
+            self.m.internal_error(self.file, self.at, msg);
+        }
+        self.b.imm(0)
     }
 
     /// The operand `v` of type `ty` of an atomic operation or an asm statement

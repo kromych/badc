@@ -2,6 +2,7 @@
 //! writes `panic: `, the message with its operands in decimal, and a newline
 //! to standard error and aborts, as Zig's default panic handler.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -115,6 +116,18 @@ impl ModuleIrGen<'_> {
             file: path.clone(),
             notes,
             ..ZigError::new(Phase::Lower, at, message)
+        });
+    }
+
+    /// Reports a defect in badc found while lowering the expression at
+    /// `at`, which the analysis should have rejected or resolved.
+    pub(crate) fn internal_error(&mut self, file: u32, at: Span, message: String) {
+        let path = self.hir.debug_sources.get(file as usize);
+        let path = path.map(|(p, _)| p.clone());
+        let message = format!("internal compiler error: {message}");
+        self.errors.push(ZigError {
+            file: path,
+            ..ZigError::new(Phase::Internal, at, message)
         });
     }
 

@@ -14,7 +14,9 @@ use crate::rust::span::Span;
 use crate::rust::types::*;
 
 use super::BodyChecker;
-use super::ast_util::{is_bare_none_path, is_untyped_int_expr, is_untyped_num_lit};
+use super::ast_util::{
+    is_bare_none_path, is_untyped_float_expr, is_untyped_int_expr, is_untyped_num_lit,
+};
 
 impl<'a> BodyChecker<'a> {
     pub(super) fn check_let_expr(
@@ -186,21 +188,143 @@ impl<'a> BodyChecker<'a> {
             else {
                 return false;
             };
+            let arg0 = match &args[0].kind {
+                ExprKind::Unary {
+                    op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                    expr: inner,
+                } => inner.as_ref(),
+                _ => &args[0],
+            };
+            let arg0_needs_hint = is_untyped_num_lit(arg0)
+                || is_untyped_int_expr(arg0)
+                || is_bare_none_path(arg0)
+                || super::ast_util::expr_needs_inference_hint(arg0)
+                || matches!(
+                    &arg0.kind,
+                    ExprKind::Call { callee: ic, .. }
+                        if matches!(
+                            &ic.kind,
+                            ExprKind::Path { segs: isegs, parent_ty_args: ipta, ty_args: ita }
+                                if ipta.is_empty()
+                                    && ita.is_empty()
+                                    && isegs.len() >= 2
+                                    && matches!(
+                                        isegs.last().map(String::as_str),
+                                        Some("Left" | "Right" | "Ok" | "Err")
+                                    )
+                        )
+                );
             parent_ty_args.is_empty()
                 && ty_args.is_empty()
                 && matches!(segs.last().map(String::as_str), Some("Some" | "Ok" | "Err"))
-                && (is_untyped_num_lit(&args[0])
-                    || is_untyped_int_expr(&args[0])
-                    || is_bare_none_path(&args[0]))
+                && arg0_needs_hint
+        }
+        fn is_untyped_int_tuple(e: &Expr) -> bool {
+            matches!(
+                &e.kind,
+                ExprKind::Tuple(es)
+                    if !es.is_empty()
+                        && es.iter().all(|x| is_untyped_int_expr(x) || is_untyped_num_lit(x))
+            )
+        }
+        fn is_untyped_array_index(e: &Expr) -> bool {
+            if let ExprKind::Index { base, .. } = &e.kind
+                && let ExprKind::Array(es) = &base.kind
+                && !es.is_empty()
+                && es
+                    .iter()
+                    .all(|x| is_untyped_int_expr(x) || is_untyped_num_lit(x))
+            {
+                true
+            } else {
+                false
+            }
+        }
+        fn is_black_box_untyped(e: &Expr) -> bool {
+            let ExprKind::Call { callee, args } = &e.kind else {
+                return false;
+            };
+            if args.len() != 1 {
+                return false;
+            }
+            matches!(
+                &callee.kind,
+                ExprKind::Path { segs, parent_ty_args, ty_args }
+                    if parent_ty_args.is_empty()
+                        && ty_args.is_empty()
+                        && segs.last().map(String::as_str) == Some("black_box")
+            ) && (is_untyped_num_lit(&args[0])
+                || is_untyped_int_expr(&args[0])
+                || is_untyped_float_expr(&args[0]))
         }
         let lhs_is_untyped = is_untyped_num_lit(lhs)
             || is_untyped_int_expr(lhs)
+            || is_untyped_array_index(lhs)
+            || is_black_box_untyped(lhs)
             || is_bare_none_path(lhs)
-            || (is_cmp && is_ctor_with_untyped(lhs));
+            || (is_cmp && (is_ctor_with_untyped(lhs) || is_untyped_int_tuple(lhs)));
         let rhs_is_untyped = is_untyped_num_lit(rhs)
             || is_untyped_int_expr(rhs)
+            || is_untyped_array_index(rhs)
+            || is_black_box_untyped(rhs)
             || is_bare_none_path(rhs)
-            || (is_cmp && is_ctor_with_untyped(rhs));
+            || (is_cmp && (is_ctor_with_untyped(rhs) || is_untyped_int_tuple(rhs)));
+        if matches!(op, BinOpKind::Eq | BinOpKind::Ne) {
+            let deferred_opt_local = |this: &Self, e: &Expr| -> Option<LocalId> {
+                let ExprKind::Path {
+                    segs,
+                    parent_ty_args,
+                    ty_args,
+                } = &e.kind
+                else {
+                    return None;
+                };
+                if segs.len() != 1 || !parent_ty_args.is_empty() || !ty_args.is_empty() {
+                    return None;
+                }
+                let (lid, _) = this.lookup_local(&segs[0])?;
+                let d = this.deferred_empty_vecs.get(&lid)?;
+                (d.resolved_ty.is_none() && Some(d.container_gid) == this.sema.core_option_gid())
+                    .then_some(lid)
+            };
+            if let Some(lid) = deferred_opt_local(self, lhs)
+                && !is_bare_none_path(rhs)
+            {
+                let hr = self.check_expr(rhs, None)?;
+                if self
+                    .sema
+                    .mono_type_origin
+                    .get(&hr.ty)
+                    .is_some_and(|(g, _)| Some(*g) == self.sema.core_option_gid())
+                {
+                    let init_ast = self.deferred_empty_vecs[&lid].init_expr.clone();
+                    let real_init = self.check_expr(&init_ast, Some(hr.ty))?;
+                    self.locals[lid.0 as usize].ty = hr.ty;
+                    if let Some(d) = self.deferred_empty_vecs.get_mut(&lid) {
+                        d.resolved_ty = Some(hr.ty);
+                        d.resolved_init = Some(real_init);
+                    }
+                }
+            } else if let Some(lid) = deferred_opt_local(self, rhs)
+                && !is_bare_none_path(lhs)
+            {
+                let hl = self.check_expr(lhs, None)?;
+                if self
+                    .sema
+                    .mono_type_origin
+                    .get(&hl.ty)
+                    .is_some_and(|(g, _)| Some(*g) == self.sema.core_option_gid())
+                {
+                    let init_ast = self.deferred_empty_vecs[&lid].init_expr.clone();
+                    let real_init = self.check_expr(&init_ast, Some(hl.ty))?;
+                    self.locals[lid.0 as usize].ty = hl.ty;
+                    if let Some(d) = self.deferred_empty_vecs.get_mut(&lid) {
+                        d.resolved_ty = Some(hl.ty);
+                        d.resolved_init = Some(real_init);
+                    }
+                }
+            }
+        }
         let exp_is_num_or_bool =
             expected.is_some_and(|t| self.sema.types.is_numeric(t) || t == TY_BOOL);
         fn is_ok_ctor_call(e: &Expr) -> Option<&Expr> {
@@ -379,6 +503,13 @@ impl<'a> BodyChecker<'a> {
                 (hl, hr)
             }
         } else {
+            let lhs_is_ref = matches!(
+                lhs.kind,
+                ExprKind::Unary {
+                    op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                    ..
+                }
+            );
             let l_exp = if is_cmp {
                 if let ExprKind::MethodCall { method, args, .. } = &lhs.kind
                     && args.is_empty()
@@ -394,6 +525,13 @@ impl<'a> BodyChecker<'a> {
             } else {
                 expected
                     .filter(|&t| self.sema.types.is_numeric(t) || t == TY_BOOL)
+                    .map(|t| {
+                        if lhs_is_ref {
+                            self.sema.types.intern_ref(false, t)
+                        } else {
+                            t
+                        }
+                    })
                     .or_else(|| {
                         if !is_shift
                             && let ExprKind::MethodCall { method, args, .. } = &lhs.kind
@@ -1203,16 +1341,10 @@ impl<'a> BodyChecker<'a> {
                     && ae == elem
                 {
                     let aref = this.sema.types.intern_ref(false, e.ty);
+                    let arr_ref = this.make_ref_expr(e, false, aref, span);
                     return Ok(HirExpr {
                         kind: HirExprKind::ArrayToSlice {
-                            array_ptr: Box::new(HirExpr {
-                                kind: HirExprKind::Unary {
-                                    op: UnaryOp::AddrOf,
-                                    expr: Box::new(e),
-                                },
-                                ty: aref,
-                                span,
-                            }),
+                            array_ptr: Box::new(arr_ref),
                             len,
                         },
                         ty: sl_ref,
@@ -2028,6 +2160,57 @@ impl<'a> BodyChecker<'a> {
                 if m.is_some() {
                     prechecked_idx = Some(ih_u);
                 }
+            } else if let ExprKind::Tuple(es) = &idx_expr.kind
+                && !es.is_empty()
+                && es
+                    .iter()
+                    .any(|e| is_untyped_int_expr(e) || super::ast_util::is_untyped_float_expr(e))
+                && let TypeKind::Tuple(cur_tup) = self.sema.types.get(it).clone()
+                && cur_tup.elems.len() == es.len()
+            {
+                let mut cand_tup: Option<TypeId> = None;
+                let mut multi = false;
+                for src_ty in self.infer_index_into_tuple_candidates(tid, target_ty, es.len()) {
+                    let TypeKind::Tuple(ftup) = self.sema.types.get(src_ty).clone() else {
+                        continue;
+                    };
+                    let compatible = es
+                        .iter()
+                        .zip(cur_tup.elems.iter().zip(ftup.elems.iter()))
+                        .all(|(e, (&cur_e, &cand_e))| {
+                            if is_untyped_int_expr(e) {
+                                self.sema.types.is_int(cand_e)
+                            } else if super::ast_util::is_untyped_float_expr(e) {
+                                self.sema.types.is_float(cand_e)
+                            } else {
+                                cur_e == cand_e
+                            }
+                        });
+                    if compatible {
+                        if let Some(prev) = cand_tup {
+                            if prev != src_ty {
+                                multi = true;
+                                break;
+                            }
+                        } else {
+                            cand_tup = Some(src_ty);
+                        }
+                    }
+                }
+                if !multi
+                    && let Some(tup_ty) = cand_tup
+                    && let Ok(ih_u) = self.check_expr(idx_expr, Some(tup_ty))
+                {
+                    m = self.sema.find_trait_impl_method_with_trait_args(
+                        target_ty,
+                        method_name,
+                        Some(tid),
+                        &[ih_u.ty],
+                    );
+                    if m.is_some() {
+                        prechecked_idx = Some(ih_u);
+                    }
+                }
             }
             found = m;
         }
@@ -2579,5 +2762,128 @@ impl<'a> BodyChecker<'a> {
             }
         }
         Ok(None)
+    }
+
+    pub(super) fn infer_index_into_tuple_candidates(
+        &mut self,
+        tid: TraitId,
+        target_ty: TypeId,
+        arity: usize,
+    ) -> Vec<TypeId> {
+        let Some(from_tid) = self.sema.core_trait_id("convert", "From") else {
+            return Vec::new();
+        };
+        self.sema.sync_trait_impl_index();
+        let mut into_targets: Vec<TypeId> = Vec::new();
+        for imp_idx in self.sema.collect_trait_impl_candidates(tid, target_ty) {
+            let imp_mod = self.sema.trait_impls[imp_idx].mod_id;
+            let imp_blk = alloc::rc::Rc::clone(&self.sema.trait_impls[imp_idx].block);
+            let mut inf_t = alloc::collections::BTreeMap::new();
+            let mut inf_c = alloc::collections::BTreeMap::new();
+            self.sema.unify_type_expr(
+                &imp_blk.target,
+                target_ty,
+                &imp_blk.generics,
+                &mut inf_t,
+                &mut inf_c,
+                imp_mod,
+                None,
+            );
+            if self.try_resolve_under(&imp_blk.target, imp_mod, None, None, &inf_t, &inf_c)
+                != Some(target_ty)
+            {
+                continue;
+            }
+            let subst = SubstEnv {
+                types: inf_t,
+                consts: inf_c,
+                ..SubstEnv::default()
+            };
+            let Some((_, ref imp_targs)) = imp_blk.trait_path else {
+                continue;
+            };
+            let Some(GenericArg::Type(TypeExpr {
+                kind:
+                    TypeExprKind::Path {
+                        segs: psegs,
+                        args: pargs,
+                    },
+                ..
+            })) = imp_targs.first()
+            else {
+                continue;
+            };
+            if psegs.len() != 1 || !pargs.is_empty() {
+                continue;
+            }
+            let pname = &psegs[0];
+            self.sema.push_subst(subst);
+            for gp in &imp_blk.generics {
+                if let GenericParam::Type {
+                    name,
+                    trait_bound_args,
+                    ..
+                } = gp
+                    && name == pname
+                {
+                    for (bp, ba) in trait_bound_args {
+                        if bp.last().map(String::as_str) == Some("Into")
+                            && let Some(GenericArg::Type(tgt_te)) = ba.first()
+                            && let Ok(tgt_ty) =
+                                self.sema.resolve_type(tgt_te, imp_mod, Some(target_ty))
+                            && !into_targets.contains(&tgt_ty)
+                        {
+                            into_targets.push(tgt_ty);
+                        }
+                    }
+                }
+            }
+            for (lhs_te, bp, ba) in &imp_blk.where_trait_bounds {
+                if matches!(
+                    &lhs_te.kind,
+                    TypeExprKind::Path { segs, args }
+                        if segs.len() == 1 && args.is_empty() && &segs[0] == pname
+                ) && bp.last().map(String::as_str) == Some("Into")
+                    && let Some(GenericArg::Type(tgt_te)) = ba.first()
+                    && let Ok(tgt_ty) = self.sema.resolve_type(tgt_te, imp_mod, Some(target_ty))
+                    && !into_targets.contains(&tgt_ty)
+                {
+                    into_targets.push(tgt_ty);
+                }
+            }
+            self.sema.pop_subst();
+        }
+        let mut out: Vec<TypeId> = Vec::new();
+        for tgt_ty in into_targets {
+            for f_idx in self.sema.collect_trait_impl_candidates(from_tid, tgt_ty) {
+                let f_mod = self.sema.trait_impls[f_idx].mod_id;
+                let f_blk = alloc::rc::Rc::clone(&self.sema.trait_impls[f_idx].block);
+                let Some(f_subst) =
+                    self.sema
+                        .match_impl_target(&f_blk.generics, &f_blk.target, tgt_ty, f_mod)
+                else {
+                    continue;
+                };
+                let Some((_, ref f_targs)) = f_blk.trait_path else {
+                    continue;
+                };
+                let Some(GenericArg::Type(src_te)) = f_targs.first() else {
+                    continue;
+                };
+                self.sema.push_subst(f_subst);
+                let src_ty_opt = self.sema.resolve_type(src_te, f_mod, Some(tgt_ty)).ok();
+                self.sema.pop_subst();
+                let Some(src_ty) = src_ty_opt else {
+                    continue;
+                };
+                if let TypeKind::Tuple(ftup) = self.sema.types.get(src_ty)
+                    && ftup.elems.len() == arity
+                    && !out.contains(&src_ty)
+                {
+                    out.push(src_ty);
+                }
+            }
+        }
+        out
     }
 }

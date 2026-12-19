@@ -2,12 +2,11 @@
 // match the macOS SDK header of the same name; every entry below is
 // exported by libSystem.
 //
-// The audit-token and rusage variants (proc_pidpath_audittoken,
-// proc_pid_rusage, the signal/terminate delegates) take types from
-// <bsm/audit.h> and <sys/resource.h> that badc does not bundle, and are
-// left out. The per-flavor info structures live in <sys/proc_info.h>,
-// which is likewise not bundled: proc_pidinfo callers supply their own
-// buffer layout.
+// The audit-token variants (proc_pidpath_audittoken, signal/terminate
+// delegates) take types from <bsm/audit.h> that badc does not bundle,
+// and are left out. The per-flavor info and rusage structures live in
+// <sys/proc_info.h> and <sys/resource.h>: proc_pidinfo and
+// proc_pid_rusage callers supply their own buffer layout.
 
 #pragma once
 
@@ -36,6 +35,7 @@
 #pragma binding(libc::proc_listpgrppids,    "_proc_listpgrppids")
 #pragma binding(libc::proc_listchildpids,   "_proc_listchildpids")
 #pragma binding(libc::proc_pidinfo,         "_proc_pidinfo")
+#pragma binding(libc::proc_pid_rusage,      "_proc_pid_rusage")
 #pragma binding(libc::proc_pidfdinfo,       "_proc_pidfdinfo")
 #pragma binding(libc::proc_pidfileportinfo, "_proc_pidfileportinfo")
 #pragma binding(libc::proc_name,            "_proc_name")
@@ -58,6 +58,7 @@ int proc_listpgrppids(pid_t pgrpid, void *buffer, int buffersize);
 int proc_listchildpids(pid_t ppid, void *buffer, int buffersize);
 
 int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int buffersize);
+int proc_pid_rusage(int pid, int flavor, void *buffer);
 int proc_pidfdinfo(int pid, int fd, int flavor, void *buffer, int buffersize);
 int proc_pidfileportinfo(int pid, uint32_t fileport, int flavor, void *buffer,
                          int buffersize);

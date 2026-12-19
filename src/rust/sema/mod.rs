@@ -171,7 +171,6 @@ pub(super) struct PendingTypeAlias {
     name: String,
     ty: TypeExpr,
     is_priv: bool,
-    span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -462,7 +461,8 @@ pub(crate) struct Sema {
     pub(crate) deferred_async_const_cache: BTreeMap<(TypeId, String), GlobalId>,
     pub(crate) static_vals: BTreeMap<GlobalId, ConstVal>,
     pub(crate) local_item_types: BTreeMap<(FileId, Option<TypeId>, Span, Span, String), TypeId>,
-    pub(crate) local_generic_types: BTreeMap<(FileId, Span, Span, String, usize), GenericTypeId>,
+    pub(crate) local_generic_types:
+        BTreeMap<(FileId, usize, Span, Span, String, usize), GenericTypeId>,
     pub(crate) local_traits: BTreeMap<(FileId, Span, String), TraitId>,
     pub(crate) local_impl_spans: BTreeSet<(FileId, Option<TypeId>, Span, Span, String)>,
     pub(crate) derived_partial_eq: BTreeSet<TypeId>,
@@ -511,12 +511,15 @@ pub(crate) struct Sema {
     pub(crate) drop_glue_cache: HashMap<TypeId, FnId>,
     pub(crate) drop_glue_fn_ids: HashSet<FnId>,
     pub(crate) resolved_layouts: HashSet<TypeId>,
+    pub(crate) unit_struct_tys: HashSet<TypeId>,
     pub(crate) layouts_resolved: bool,
 
     pending_structs: Vec<PendingStruct>,
     pending_unions: Vec<PendingUnion>,
     pending_enums: Vec<PendingEnum>,
     pending_aliases: Vec<PendingTypeAlias>,
+    pub(super) pending_alias_names: BTreeSet<(usize, String)>,
+    pub(super) pending_use_names: BTreeSet<(usize, String)>,
     pending_consts: Vec<PendingConst>,
     pending_statics: Vec<PendingStatic>,
     pending_fns: Vec<PendingFn>,
@@ -652,11 +655,14 @@ impl Sema {
             drop_glue_cache: HashMap::new(),
             drop_glue_fn_ids: HashSet::new(),
             resolved_layouts: HashSet::new(),
+            unit_struct_tys: HashSet::new(),
             layouts_resolved: false,
             pending_structs: Vec::new(),
             pending_unions: Vec::new(),
             pending_enums: Vec::new(),
             pending_aliases: Vec::new(),
+            pending_alias_names: BTreeSet::new(),
+            pending_use_names: BTreeSet::new(),
             pending_consts: Vec::new(),
             pending_statics: Vec::new(),
             pending_fns: Vec::new(),
@@ -670,6 +676,10 @@ impl Sema {
             file_asm: Vec::new(),
             next_label_id: 1,
         }
+    }
+
+    pub(super) fn is_pending_unit_struct(&self, tid: TypeId) -> bool {
+        self.unit_struct_tys.contains(&tid)
     }
 
     pub(crate) fn fresh_label_id(&mut self) -> u32 {

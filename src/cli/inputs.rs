@@ -314,6 +314,27 @@ pub(crate) fn ingest_rust_native_links(
         && let Some(sdk) = macos_sdk_root(cli.sysroot.as_deref())
     {
         lib_paths.push(format!("{sdk}/usr/lib"));
+        if !cli.freestanding {
+            let sys_tbd = format!("{sdk}/usr/lib/libSystem.tbd");
+            if let Ok(bytes) = std::fs::read(&sys_tbd)
+                && let Ok(Some(lib)) = read_shared_library(&sys_tbd, &bytes, cli.target)
+            {
+                if let Some(existing) = inputs
+                    .shared_libs
+                    .iter_mut()
+                    .find(|l| l.soname.eq_ignore_ascii_case(&lib.soname))
+                {
+                    existing.exports.extend(lib.exports);
+                    existing.data_exports.extend(lib.data_exports);
+                } else {
+                    inputs.shared_lib_paths.push(lib.soname.clone());
+                    inputs.shared_libs.push(lib);
+                    inputs
+                        .ordered
+                        .push(LinkInput::Shared(inputs.shared_libs.len() - 1));
+                }
+            }
+        }
     }
     lib_paths.extend(super::paths::pe_lib_env_paths(cli.target));
     let is_pe = cli.target.binary_format() == badc::BinaryFormat::Pe;

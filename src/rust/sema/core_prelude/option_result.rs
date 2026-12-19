@@ -153,6 +153,15 @@ pub mod option {
         }
 
         #[inline]
+        pub fn xor(self, optb: Option<T>) -> Option<T> {
+            match (self, optb) {
+                (Option::Some(a), Option::None) => Option::Some(a),
+                (Option::None, Option::Some(b)) => Option::Some(b),
+                _ => Option::None,
+            }
+        }
+
+        #[inline]
         pub fn and_then<U, F: FnOnce(T) -> Option<U>>(self, f: F) -> Option<U> {
             match self {
                 Option::Some(v) => f(v),
@@ -858,6 +867,50 @@ pub mod result {
         }
     }
 
+    impl<T, E> Result<T, E> {
+        #[inline]
+        pub fn iter(&self) -> crate::option::Iter<T> {
+            match self {
+                Result::Ok(v) => crate::option::Iter { ptr: v as *const T },
+                Result::Err(_) => crate::option::Iter { ptr: 0 as *const T },
+            }
+        }
+        #[inline]
+        pub fn iter_mut(&mut self) -> crate::option::IterMut<T> {
+            match self {
+                Result::Ok(v) => crate::option::IterMut { ptr: v as *mut T },
+                Result::Err(_) => crate::option::IterMut { ptr: 0 as *mut T },
+            }
+        }
+    }
+
+    impl<T, E> crate::iter::IntoIterator for Result<T, E> {
+        type Item = T;
+        type IntoIter = crate::option::IntoIter<T>;
+        #[inline]
+        fn into_iter(self) -> crate::option::IntoIter<T> {
+            crate::option::IntoIter { val: self.ok() }
+        }
+    }
+
+    impl<T, E> crate::iter::IntoIterator for &Result<T, E> {
+        type Item = &T;
+        type IntoIter = crate::option::Iter<T>;
+        #[inline]
+        fn into_iter(self) -> crate::option::Iter<T> {
+            self.iter()
+        }
+    }
+
+    impl<T, E> crate::iter::IntoIterator for &mut Result<T, E> {
+        type Item = &mut T;
+        type IntoIter = crate::option::IterMut<T>;
+        #[inline]
+        fn into_iter(self) -> crate::option::IterMut<T> {
+            self.iter_mut()
+        }
+    }
+
     impl<T, E> Result<Result<T, E>, E> {
         pub fn flatten(self) -> Result<T, E> {
             match self {
@@ -919,6 +972,35 @@ pub mod result {
             match self {
                 Result::Ok(v) => match v {},
                 Result::Err(e) => e,
+            }
+        }
+    }
+
+    impl<T: crate::cmp::PartialOrd, E: crate::cmp::PartialOrd> crate::cmp::PartialOrd
+        for Result<T, E>
+    {
+        #[inline]
+        fn partial_cmp(&self, other: &Result<T, E>) -> crate::option::Option<crate::cmp::Ordering> {
+            match (self, other) {
+                (Result::Ok(a), Result::Ok(b)) => a.partial_cmp(b),
+                (Result::Err(a), Result::Err(b)) => a.partial_cmp(b),
+                (Result::Ok(_), Result::Err(_)) => {
+                    crate::option::Option::Some(crate::cmp::Ordering::Less)
+                }
+                (Result::Err(_), Result::Ok(_)) => {
+                    crate::option::Option::Some(crate::cmp::Ordering::Greater)
+                }
+            }
+        }
+    }
+    impl<T: crate::cmp::Ord, E: crate::cmp::Ord> crate::cmp::Ord for Result<T, E> {
+        #[inline]
+        fn cmp(&self, other: &Result<T, E>) -> crate::cmp::Ordering {
+            match (self, other) {
+                (Result::Ok(a), Result::Ok(b)) => a.cmp(b),
+                (Result::Err(a), Result::Err(b)) => a.cmp(b),
+                (Result::Ok(_), Result::Err(_)) => crate::cmp::Ordering::Less,
+                (Result::Err(_), Result::Ok(_)) => crate::cmp::Ordering::Greater,
             }
         }
     }

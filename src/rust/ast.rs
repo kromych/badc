@@ -249,6 +249,7 @@ pub struct TraitDecl {
     pub supertraits: Vec<Vec<String>>,
     pub supertrait_bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
     pub supertrait_assocs: Vec<(String, TypeExpr)>,
+    pub supertrait_fn_bound: Option<FnBound>,
     pub items: Vec<TraitItem>,
     pub is_alias: bool,
     pub is_auto: bool,

@@ -594,7 +594,7 @@ pub mod process {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
     pub struct ExitStatus {
         raw: i32,
     }
@@ -687,6 +687,12 @@ pub mod process {
             Stdio { mode: 3, fd: crate::os::fd::IntoRawFd::into_raw_fd(fd) }
         }
     }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::os::fd::FromRawFd for Stdio {
+        unsafe fn from_raw_fd(fd: crate::os::fd::RawFd) -> Stdio {
+            Stdio { mode: 3, fd }
+        }
+    }
     #[cfg(target_os = "windows")]
     impl crate::convert::From<crate::io::PipeReader> for Stdio {
         fn from(r: crate::io::PipeReader) -> Stdio {
@@ -777,6 +783,38 @@ pub mod process {
             }
         }
     }
+    #[cfg(not(windows))]
+    impl crate::os::fd::AsRawFd for ChildStdin {
+        fn as_raw_fd(&self) -> crate::os::fd::RawFd { self.fd }
+    }
+    #[cfg(not(windows))]
+    impl crate::os::fd::IntoRawFd for ChildStdin {
+        fn into_raw_fd(mut self) -> crate::os::fd::RawFd {
+            let fd = self.fd;
+            self.fd = -1;
+            fd
+        }
+    }
+    #[cfg(not(windows))]
+    impl crate::os::fd::AsFd for ChildStdin {
+        fn as_fd(&self) -> crate::os::fd::BorrowedFd {
+            unsafe { crate::os::fd::BorrowedFd::borrow_raw(self.fd) }
+        }
+    }
+    #[cfg(windows)]
+    impl crate::os::windows::io::AsRawHandle for ChildStdin {
+        fn as_raw_handle(&self) -> crate::os::windows::io::RawHandle {
+            self.handle as crate::os::windows::io::RawHandle
+        }
+    }
+    #[cfg(windows)]
+    impl crate::os::windows::io::IntoRawHandle for ChildStdin {
+        fn into_raw_handle(mut self) -> crate::os::windows::io::RawHandle {
+            let h = self.handle as crate::os::windows::io::RawHandle;
+            self.handle = 0 as *mut u8;
+            h
+        }
+    }
     pub struct ChildStdout {
         fd: i32,
         #[cfg(windows)]
@@ -817,6 +855,38 @@ pub mod process {
             {
                 if self.fd >= 0 { unsafe { let _ = close(self.fd); } self.fd = -1; }
             }
+        }
+    }
+    #[cfg(not(windows))]
+    impl crate::os::fd::AsRawFd for ChildStdout {
+        fn as_raw_fd(&self) -> crate::os::fd::RawFd { self.fd }
+    }
+    #[cfg(not(windows))]
+    impl crate::os::fd::IntoRawFd for ChildStdout {
+        fn into_raw_fd(mut self) -> crate::os::fd::RawFd {
+            let fd = self.fd;
+            self.fd = -1;
+            fd
+        }
+    }
+    #[cfg(not(windows))]
+    impl crate::os::fd::AsFd for ChildStdout {
+        fn as_fd(&self) -> crate::os::fd::BorrowedFd {
+            unsafe { crate::os::fd::BorrowedFd::borrow_raw(self.fd) }
+        }
+    }
+    #[cfg(windows)]
+    impl crate::os::windows::io::AsRawHandle for ChildStdout {
+        fn as_raw_handle(&self) -> crate::os::windows::io::RawHandle {
+            self.handle as crate::os::windows::io::RawHandle
+        }
+    }
+    #[cfg(windows)]
+    impl crate::os::windows::io::IntoRawHandle for ChildStdout {
+        fn into_raw_handle(mut self) -> crate::os::windows::io::RawHandle {
+            let h = self.handle as crate::os::windows::io::RawHandle;
+            self.handle = 0 as *mut u8;
+            h
         }
     }
     pub struct ChildStderr {
@@ -861,6 +931,38 @@ pub mod process {
             }
         }
     }
+    #[cfg(not(windows))]
+    impl crate::os::fd::AsRawFd for ChildStderr {
+        fn as_raw_fd(&self) -> crate::os::fd::RawFd { self.fd }
+    }
+    #[cfg(not(windows))]
+    impl crate::os::fd::IntoRawFd for ChildStderr {
+        fn into_raw_fd(mut self) -> crate::os::fd::RawFd {
+            let fd = self.fd;
+            self.fd = -1;
+            fd
+        }
+    }
+    #[cfg(not(windows))]
+    impl crate::os::fd::AsFd for ChildStderr {
+        fn as_fd(&self) -> crate::os::fd::BorrowedFd {
+            unsafe { crate::os::fd::BorrowedFd::borrow_raw(self.fd) }
+        }
+    }
+    #[cfg(windows)]
+    impl crate::os::windows::io::AsRawHandle for ChildStderr {
+        fn as_raw_handle(&self) -> crate::os::windows::io::RawHandle {
+            self.handle as crate::os::windows::io::RawHandle
+        }
+    }
+    #[cfg(windows)]
+    impl crate::os::windows::io::IntoRawHandle for ChildStderr {
+        fn into_raw_handle(mut self) -> crate::os::windows::io::RawHandle {
+            let h = self.handle as crate::os::windows::io::RawHandle;
+            self.handle = 0 as *mut u8;
+            h
+        }
+    }
 
     pub struct Child {
         pub stdin: crate::option::Option<ChildStdin>,
@@ -878,6 +980,11 @@ pub mod process {
                 unsafe { let _ = CloseHandle(self.h_process); }
                 self.h_process = 0 as *mut u8;
             }
+        }
+    }
+    impl crate::fmt::Debug for Child {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.write_str("Child")
         }
     }
     impl Child {
@@ -907,6 +1014,7 @@ pub mod process {
             if let crate::option::Option::Some(st) = self.exited {
                 return Result::Ok(st);
             }
+            let _ = self.stdin.take();
             #[cfg(windows)]
             {
                 if (self.h_process as usize) == 0 || (self.h_process as isize) == -1 {

@@ -167,6 +167,12 @@ pub mod sync {
                 self.compare_exchange(current, new, s, f)
             }
             #[inline]
+            pub fn compare_and_swap(&self, current: bool, new: bool, order: Ordering) -> bool {
+                match self.compare_exchange(current, new, order, order) {
+                    Result::Ok(v) | Result::Err(v) => v,
+                }
+            }
+            #[inline]
             pub fn fetch_and(&self, val: bool, order: Ordering) -> bool {
                 let mut cur = self.load(Ordering::Relaxed);
                 loop {
@@ -429,6 +435,12 @@ pub mod sync {
                     pub fn compare_exchange_weak(&self, current: $ty, new: $ty, s: Ordering, f: Ordering) -> Result<$ty, $ty> {
                         self.compare_exchange(current, new, s, f)
                     }
+                    #[inline]
+                    pub fn compare_and_swap(&self, current: $ty, new: $ty, order: Ordering) -> $ty {
+                        match self.compare_exchange(current, new, order, order) {
+                            Result::Ok(v) | Result::Err(v) => v,
+                        }
+                    }
                     pub fn fetch_update<F: FnMut($ty) -> crate::option::Option<$ty>>(
                         &self,
                         set_order: Ordering,
@@ -619,6 +631,12 @@ pub mod sync {
                 failure: Ordering,
             ) -> crate::result::Result<*mut T, *mut T> {
                 self.compare_exchange(current, new, success, failure)
+            }
+            #[inline]
+            pub fn compare_and_swap(&self, current: *mut T, new: *mut T, order: Ordering) -> *mut T {
+                match self.compare_exchange(current, new, order, order) {
+                    crate::result::Result::Ok(v) | crate::result::Result::Err(v) => v,
+                }
             }
             pub fn fetch_update<F: FnMut(*mut T) -> crate::option::Option<*mut T>>(
                 &self,
@@ -1281,9 +1299,27 @@ pub mod sync {
         }
     }
 
-    impl<T> crate::convert::From<crate::boxed::Box<T>> for Arc<T> {
+    impl<T: ?Sized> crate::convert::From<crate::boxed::Box<T>> for Arc<T> {
         fn from(b: crate::boxed::Box<T>) -> Arc<T> {
-            Arc::new(*b)
+            let mut p: *mut T = crate::boxed::Box::into_raw(b);
+            unsafe {
+                let sz = crate::mem::size_of_val_raw(p as *const T);
+                let align = crate::mem::align_of_val_raw(p as *const T);
+                let min_hdr = 2 * crate::mem::size_of::<usize>();
+                let hdr = if align > min_hdr { align } else { min_hdr };
+                let raw = crate::alloc::alloc(
+                    crate::alloc::Layout::from_size_align_unchecked(hdr + sz, hdr),
+                );
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
+                let src_data = *(&p as *const *mut T as *const *mut u8);
+                if sz > 0 {
+                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, src_data as *const u8, sz);
+                    crate::alloc::free(src_data);
+                }
+                *(&mut p as *mut *mut T as *mut *mut u8) = raw;
+                Arc { __arc_ptr: crate::mem::transmute_copy(&p) }
+            }
         }
     }
 
@@ -1363,6 +1399,24 @@ pub mod sync {
                 0 as *const T
             } else {
                 unsafe { &(*self.__arc_ptr).value as *const T }
+            }
+        }
+        pub fn into_raw(self) -> *const T {
+            let p = self.as_ptr();
+            crate::mem::forget(self);
+            p
+        }
+        pub unsafe fn from_raw(ptr: *const T) -> Weak<T> {
+            let a = crate::mem::align_of::<T>();
+            let hdr = 2 * crate::mem::size_of::<usize>();
+            let off = if a > hdr { a } else { hdr };
+            if (ptr as usize) <= off {
+                Weak {
+                    __arc_ptr: 0 as *mut ArcInner<T>,
+                }
+            } else {
+                let raw = ((ptr as usize) - off) as *mut ArcInner<T>;
+                Weak { __arc_ptr: raw }
             }
         }
     }

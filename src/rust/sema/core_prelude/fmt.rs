@@ -9,6 +9,7 @@ pub mod fmt {
         fn snprintf(s: *mut u8, n: usize, fmt: *const u8, ...) -> i32;
         fn malloc(size: usize) -> *mut u8;
         fn free(ptr: *mut u8);
+        fn strtod(nptr: *const u8, endptr: *mut *mut u8) -> f64;
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
@@ -44,6 +45,7 @@ pub mod fmt {
         pub __ctx: *mut u8,
         pub __write_fn: fn(*mut u8, &str) -> Result,
         pub __alt: bool,
+        pub __sign_plus: bool,
         pub __indent: usize,
         pub __width: usize,
         pub __align: u8,
@@ -565,7 +567,7 @@ pub mod fmt {
             }
         }
         pub fn fill(&self) -> char { self.__fill }
-        pub fn sign_plus(&self) -> bool { false }
+        pub fn sign_plus(&self) -> bool { self.__sign_plus }
         pub fn sign_minus(&self) -> bool { false }
         pub fn sign_aware_zero_pad(&self) -> bool { false }
         pub fn write_fmt(&mut self, args: Arguments) -> Result {
@@ -573,6 +575,19 @@ pub mod fmt {
         }
         pub fn pad(&mut self, s: &str) -> Result {
             __write_padded(self, s, self.__width, self.__align, self.__fill)
+        }
+        pub fn pad_integral(&mut self, is_nonnegative: bool, prefix: &str, buf: &str) -> Result {
+            let mut out = crate::string::String::new();
+            if !is_nonnegative {
+                out.push('-');
+            } else if self.__sign_plus {
+                out.push('+');
+            }
+            if self.__alt && !prefix.is_empty() {
+                out.push_str(prefix);
+            }
+            out.push_str(buf);
+            self.pad(out.as_str())
         }
         pub fn __write_indent(&mut self) -> Result {
             let mut n = self.__indent;
@@ -618,11 +633,13 @@ pub mod fmt {
         width: usize,
         align: u8,
         fill: char,
+        sign_plus: bool,
     ) -> Formatter {
         Formatter {
             __ctx: (w as *mut W) as *mut u8,
             __write_fn: __trampoline::<W>,
             __alt: alt,
+            __sign_plus: sign_plus,
             __indent: 0,
             __width: width,
             __align: align,
@@ -631,7 +648,7 @@ pub mod fmt {
     }
 
     pub fn __make_formatter_alt<W: Write>(w: &mut W, alt: bool) -> Formatter {
-        __make_formatter_spec(w, alt, 0, 0, ' ')
+        __make_formatter_spec(w, alt, 0, 0, ' ', false)
     }
 
     pub fn __make_formatter<W: Write>(w: &mut W) -> Formatter {
@@ -885,7 +902,34 @@ pub mod fmt {
             )*
         };
     }
-    __impl_radix_fmt!(u8, u16, u32, u64, usize, u128, i8, i16, i32, i64, isize, i128);
+    __impl_radix_fmt!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
+    macro_rules! __impl_radix_fmt_128 {
+        ($($t:ty),*) => {
+            $(
+                impl Binary for $t {
+                    fn fmt(&self, f: &mut Formatter) -> Result {
+                        __write_u128_bin(f, (*self) as u128, f.__alt, 0, false)
+                    }
+                }
+                impl Octal for $t {
+                    fn fmt(&self, f: &mut Formatter) -> Result {
+                        __write_u128_oct(f, (*self) as u128, f.__alt, 0, false)
+                    }
+                }
+                impl LowerHex for $t {
+                    fn fmt(&self, f: &mut Formatter) -> Result {
+                        __write_u128_hex(f, (*self) as u128, f.__alt, false, 0, false)
+                    }
+                }
+                impl UpperHex for $t {
+                    fn fmt(&self, f: &mut Formatter) -> Result {
+                        __write_u128_hex(f, (*self) as u128, f.__alt, true, 0, false)
+                    }
+                }
+            )*
+        };
+    }
+    __impl_radix_fmt_128!(u128, i128);
 
     const ASCII_PRINT: &str =
         " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
@@ -1082,6 +1126,142 @@ pub mod fmt {
         CoreResult::Ok(())
     }
 
+    pub fn __write_u64_dec_sign<W: Write>(
+        w: &mut W,
+        mut val: u64,
+        width: usize,
+        zero_pad: bool,
+    ) -> Result {
+        let mut buf: [u8; 24] = [0u8; 24];
+        let mut len: usize = 0;
+        if val == 0 {
+            buf[0] = 0;
+            len = 1;
+        } else {
+            while val > 0 {
+                buf[len] = (val % 10) as u8;
+                val /= 10;
+                len += 1;
+            }
+        }
+        let total = len + 1;
+        let mut pad = if width > total { width - total } else { 0 };
+        if !zero_pad {
+            while pad > 0 {
+                w.write_str(" ")?;
+                pad -= 1;
+            }
+        }
+        w.write_str("+")?;
+        if zero_pad {
+            while pad > 0 {
+                w.write_str("0")?;
+                pad -= 1;
+            }
+        }
+        let mut i = len;
+        while i > 0 {
+            i -= 1;
+            let d = buf[i] as usize;
+            w.write_str(&DIGITS_LO[d..d + 1])?;
+        }
+        CoreResult::Ok(())
+    }
+
+    pub fn __write_i64_dec_sign<W: Write>(
+        w: &mut W,
+        val: i64,
+        width: usize,
+        zero_pad: bool,
+    ) -> Result {
+        if val >= 0 {
+            __write_u64_dec_sign(w, val as u64, width, zero_pad)
+        } else {
+            __write_i64_dec(w, val, width, zero_pad)
+        }
+    }
+
+    pub fn __write_u128_dec_sign<W: Write>(
+        w: &mut W,
+        mut val: u128,
+        width: usize,
+        zero_pad: bool,
+    ) -> Result {
+        let mut buf: [u8; 40] = [0u8; 40];
+        let mut len: usize = 0;
+        if val == 0 {
+            buf[0] = 0;
+            len = 1;
+        } else {
+            while val > 0 {
+                buf[len] = (val % 10) as u8;
+                val /= 10;
+                len += 1;
+            }
+        }
+        let total = len + 1;
+        let mut pad = if width > total { width - total } else { 0 };
+        if !zero_pad {
+            while pad > 0 {
+                w.write_str(" ")?;
+                pad -= 1;
+            }
+        }
+        w.write_str("+")?;
+        if zero_pad {
+            while pad > 0 {
+                w.write_str("0")?;
+                pad -= 1;
+            }
+        }
+        let mut i = len;
+        while i > 0 {
+            i -= 1;
+            let d = buf[i] as usize;
+            w.write_str(&DIGITS_LO[d..d + 1])?;
+        }
+        CoreResult::Ok(())
+    }
+
+    pub fn __write_i128_dec_sign<W: Write>(
+        w: &mut W,
+        val: i128,
+        width: usize,
+        zero_pad: bool,
+    ) -> Result {
+        if val >= 0 {
+            __write_u128_dec_sign(w, val as u128, width, zero_pad)
+        } else {
+            __write_i128_dec(w, val, width, zero_pad)
+        }
+    }
+
+    pub fn __write_f64_sign<W: Write>(w: &mut W, val: f64, prec: i32) -> Result {
+        if val == val && (val.to_bits() >> 63) == 0 {
+            w.write_str("+")?;
+        }
+        __write_f64(w, val, prec)
+    }
+
+    pub fn __write_f32_sign<W: Write>(w: &mut W, val: f32, prec: i32) -> Result {
+        if val == val && (val.to_bits() >> 31) == 0 {
+            w.write_str("+")?;
+        }
+        __write_f32(w, val, prec)
+    }
+
+    pub fn __write_f64_exp_sign<W: Write>(
+        w: &mut W,
+        val: f64,
+        prec: i32,
+        upper: bool,
+    ) -> Result {
+        if val == val && (val.to_bits() >> 63) == 0 {
+            w.write_str("+")?;
+        }
+        __write_f64_exp(w, val, prec, upper)
+    }
+
     pub fn __write_u64_oct<W: Write>(
         w: &mut W,
         mut val: u64,
@@ -1216,6 +1396,96 @@ pub mod fmt {
             i -= 1;
             let d = buf[i] as usize;
             w.write_str(&digits[d..d + 1])?;
+        }
+        CoreResult::Ok(())
+    }
+
+    pub fn __write_u128_oct<W: Write>(
+        w: &mut W,
+        mut val: u128,
+        alt: bool,
+        width: usize,
+        zero_pad: bool,
+    ) -> Result {
+        let mut buf: [u8; 44] = [0u8; 44];
+        let mut len: usize = 0;
+        if val == 0 {
+            buf[0] = 0;
+            len = 1;
+        } else {
+            while val > 0 {
+                buf[len] = (val & 7) as u8;
+                val >>= 3;
+                len += 1;
+            }
+        }
+        let pref_len: usize = if alt { 2 } else { 0 };
+        let mut pad = if width > len + pref_len { width - len - pref_len } else { 0 };
+        if !zero_pad {
+            while pad > 0 {
+                w.write_str(" ")?;
+                pad -= 1;
+            }
+        }
+        if alt {
+            w.write_str("0o")?;
+        }
+        if zero_pad {
+            while pad > 0 {
+                w.write_str("0")?;
+                pad -= 1;
+            }
+        }
+        let mut i = len;
+        while i > 0 {
+            i -= 1;
+            let d = buf[i] as usize;
+            w.write_str(&DIGITS_LO[d..d + 1])?;
+        }
+        CoreResult::Ok(())
+    }
+
+    pub fn __write_u128_bin<W: Write>(
+        w: &mut W,
+        mut val: u128,
+        alt: bool,
+        width: usize,
+        zero_pad: bool,
+    ) -> Result {
+        let mut buf: [u8; 128] = [0u8; 128];
+        let mut len: usize = 0;
+        if val == 0 {
+            buf[0] = 0;
+            len = 1;
+        } else {
+            while val > 0 {
+                buf[len] = (val & 1) as u8;
+                val >>= 1;
+                len += 1;
+            }
+        }
+        let pref_len: usize = if alt { 2 } else { 0 };
+        let mut pad = if width > len + pref_len { width - len - pref_len } else { 0 };
+        if !zero_pad {
+            while pad > 0 {
+                w.write_str(" ")?;
+                pad -= 1;
+            }
+        }
+        if alt {
+            w.write_str("0b")?;
+        }
+        if zero_pad {
+            while pad > 0 {
+                w.write_str("0")?;
+                pad -= 1;
+            }
+        }
+        let mut i = len;
+        while i > 0 {
+            i -= 1;
+            let d = buf[i] as usize;
+            w.write_str(&DIGITS_LO[d..d + 1])?;
         }
         CoreResult::Ok(())
     }
@@ -1564,6 +1834,79 @@ pub mod fmt {
             iscale *= 10;
             d += 1;
         }
+        let fmt_e = b"%.*e\0".as_ptr();
+        let mut ebuf: [u8; 64] = [0u8; 64];
+        let mut sig: i32 = 1;
+        while sig <= 17 {
+            let n = unsafe { snprintf(ebuf.as_mut_ptr(), 64, fmt_e, sig - 1, val) };
+            if n > 0 && (n as usize) < 63 {
+                let len = n as usize;
+                ebuf[len] = 0;
+                let parsed = unsafe { strtod(ebuf.as_ptr(), 0 as *mut *mut u8) };
+                if parsed == val || sig == 17 {
+                    let mut mdigs: [u8; 24] = [0u8; 24];
+                    let mut mlen: usize = 0;
+                    let mut pos: usize = 0;
+                    while pos < len && ebuf[pos] != b'e' && ebuf[pos] != b'E' {
+                        let ch = ebuf[pos];
+                        if ch >= b'0' && ch <= b'9' && mlen < 24 {
+                            mdigs[mlen] = ch;
+                            mlen += 1;
+                        }
+                        pos += 1;
+                    }
+                    let mut exp_neg = false;
+                    let mut exp_abs: i32 = 0;
+                    if pos < len && (ebuf[pos] == b'e' || ebuf[pos] == b'E') {
+                        pos += 1;
+                        if pos < len && ebuf[pos] == b'-' {
+                            exp_neg = true;
+                            pos += 1;
+                        } else if pos < len && ebuf[pos] == b'+' {
+                            pos += 1;
+                        }
+                        while pos < len && ebuf[pos] >= b'0' && ebuf[pos] <= b'9' {
+                            exp_abs = exp_abs * 10 + ((ebuf[pos] - b'0') as i32);
+                            pos += 1;
+                        }
+                    }
+                    let exp10: i32 = if exp_neg { -exp_abs } else { exp_abs };
+                    while mlen > 1 && mdigs[mlen - 1] == b'0' {
+                        mlen -= 1;
+                    }
+                    if mlen > 0 {
+                        if exp10 < 0 {
+                            w.write_str("0.")?;
+                            let mut z: i32 = -exp10 - 1;
+                            while z > 0 {
+                                w.write_str("0")?;
+                                z -= 1;
+                            }
+                            let s = unsafe { crate::str::from_utf8_unchecked(&mdigs[..mlen]) };
+                            return w.write_str(s);
+                        }
+                        let int_len = (exp10 as usize) + 1;
+                        if int_len >= mlen {
+                            let s = unsafe { crate::str::from_utf8_unchecked(&mdigs[..mlen]) };
+                            w.write_str(s)?;
+                            let mut z = int_len - mlen;
+                            while z > 0 {
+                                w.write_str("0")?;
+                                z -= 1;
+                            }
+                            return CoreResult::Ok(());
+                        }
+                        let s_int = unsafe { crate::str::from_utf8_unchecked(&mdigs[..int_len]) };
+                        w.write_str(s_int)?;
+                        w.write_str(".")?;
+                        let s_frac =
+                            unsafe { crate::str::from_utf8_unchecked(&mdigs[int_len..mlen]) };
+                        return w.write_str(s_frac);
+                    }
+                }
+            }
+            sig += 1;
+        }
         let int_part = val.floor();
         let ip = int_part as u64;
         __write_u64_dec(w, ip, 0, false)?;
@@ -1665,6 +2008,13 @@ pub mod fmt {
     impl<'a> Arguments<'a> {
         pub fn as_str(&self) -> crate::option::Option<&'static str> {
             self.__lit
+        }
+        pub fn __from_string(fmt: crate::string::String) -> Arguments<'a> {
+            Arguments {
+                fmt,
+                __lit: crate::option::Option::None,
+                _marker: crate::marker::PhantomData,
+            }
         }
     }
 

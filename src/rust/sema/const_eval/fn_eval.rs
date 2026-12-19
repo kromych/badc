@@ -457,6 +457,86 @@ impl Sema {
                                 .insert(s.name.clone(), gid);
                         }
                     }
+                    ItemKind::Enum(e) => {
+                        let repr = crate::rust::sema::resolve::parse_repr_attrs(&it.attrs);
+                        if e.generics.is_empty() {
+                            let mut vlist = Vec::new();
+                            let disc_ty = repr
+                                .int_tag
+                                .map(|k| self.types.int_type(k))
+                                .unwrap_or(TY_ISIZE);
+                            let mut next_disc: i128 = 0;
+                            for v in &e.variants {
+                                let disc = if let Some(de) = &v.discriminant {
+                                    let (cv, _) =
+                                        self.eval_const_expr(de, Some(disc_ty), sub_id, None)?;
+                                    cv.as_i128().unwrap_or(next_disc)
+                                } else {
+                                    next_disc
+                                };
+                                next_disc = disc.wrapping_add(1);
+                                let mut vfields = Vec::new();
+                                let is_tuple = matches!(v.kind, StructKind::Tuple(_));
+                                match &v.kind {
+                                    StructKind::Unit => {}
+                                    StructKind::Tuple(tfs) => {
+                                        for (i, tf) in tfs.iter().enumerate() {
+                                            let ft = self.resolve_type(&tf.ty, sub_id, None)?;
+                                            vfields.push((format!("{i}"), ft));
+                                        }
+                                    }
+                                    StructKind::Named(nfs) => {
+                                        for nf in nfs {
+                                            let ft = self.resolve_type(&nf.ty, sub_id, None)?;
+                                            vfields.push((nf.name.clone(), ft));
+                                        }
+                                    }
+                                }
+                                vlist.push((v.name.clone(), disc, is_tuple, vfields));
+                            }
+                            let lay = self.layout_enum(repr, &vlist);
+                            let tid =
+                                self.types.push(TypeKind::Enum(alloc::rc::Rc::new(EnumType {
+                                    name: e.name.clone(),
+                                    repr,
+                                    tag_ty: lay.tag_ty,
+                                    has_payload: lay.has_payload,
+                                    payload_offset: lay.payload_offset,
+                                    variants: lay.variants,
+                                    size: lay.size,
+                                    align: lay.align,
+                                    niche: lay.niche,
+                                })));
+                            self.modules[sub_id].types.insert(e.name.clone(), tid);
+                            if !it.attrs.is_empty() {
+                                self.synthesize_derives_for(
+                                    sub_id,
+                                    file,
+                                    &it.attrs,
+                                    &crate::rust::sema::derive::DeriveDecl::Enum(e.clone()),
+                                    Some(tid),
+                                );
+                            }
+                        } else {
+                            let gid = crate::rust::sema::generics::GenericTypeId(
+                                self.generic_types.len() as u32,
+                            );
+                            self.generic_types.push(
+                                crate::rust::sema::generics::GenericTypeTemplate {
+                                    mod_id: sub_id,
+                                    name: e.name.clone(),
+                                    generics: e.generics.clone(),
+                                    repr,
+                                    kind: crate::rust::sema::generics::GenericTypeKind::Enum(
+                                        e.clone(),
+                                    ),
+                                },
+                            );
+                            self.modules[sub_id]
+                                .generic_types
+                                .insert(e.name.clone(), gid);
+                        }
+                    }
                     ItemKind::Trait(t) => {
                         let tid = crate::rust::sema::generics::TraitId(self.traits.len() as u32);
                         self.traits
@@ -790,9 +870,30 @@ impl Sema {
             resolved.encode(&self.types, *inner_ty, 0, &mut buf, &mut sub_relocs);
             let buf = Rc::new(buf);
             let sub_relocs = Rc::new(sub_relocs);
-            if self.types.is_fat_ptr(ty)
-                && let TypeKind::Array { len, .. } = self.types.get(*inner_ty).clone()
-            {
+            let mat_unsized_len = if self.types.is_fat_ptr(ty) {
+                let mut cur = *inner_ty;
+                let mut found_len = None;
+                for _ in 0..8 {
+                    match self.types.get(cur) {
+                        TypeKind::Array { len, .. } => {
+                            found_len = Some(*len);
+                            break;
+                        }
+                        TypeKind::Struct(st) => {
+                            if let Some(lf) = st.fields.last() {
+                                cur = lf.ty;
+                                continue;
+                            }
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+                found_len
+            } else {
+                None
+            };
+            if let Some(len) = mat_unsized_len {
                 let mut fat_bytes = vec![0u8; 16];
                 fat_bytes[8..16].copy_from_slice(&len.to_le_bytes());
                 return ConstVal::Aggregate {
@@ -1298,10 +1399,18 @@ impl Sema {
             }
             self.pop_subst();
             for (pname, btid, resolved) in extra_bounds {
+                let lty = out_subst.types.get(&pname).copied();
                 let entry = out_subst.trait_bound_args.entry(pname).or_default();
-                let pair = (btid, resolved);
+                let pair = (btid, resolved.clone());
                 if !entry.contains(&pair) {
                     entry.push(pair);
+                }
+                if let Some(lty) = lty {
+                    let tentry = out_subst.ty_trait_bound_args.entry(lty).or_default();
+                    let tpair = (btid, resolved);
+                    if !tentry.contains(&tpair) {
+                        tentry.push(tpair);
+                    }
                 }
             }
         }
@@ -1330,6 +1439,56 @@ impl Sema {
                 let Some(btid) = this.resolve_trait_path(tpath, callee_mod) else {
                     return;
                 };
+                // Prefer caller-scoped trait bound arguments (e.g. `impl MultipleOf<Self, Output>`
+                // forwarded into `multiple_of_value`) before scanning all trait impls.
+                if let Some(caller_bounds) = this
+                    .subst_stack
+                    .last()
+                    .and_then(|s| s.ty_trait_bound_args.get(&lhs_ty))
+                    .cloned()
+                {
+                    for (cb_tid, cb_args) in caller_bounds {
+                        if cb_tid != btid || cb_args.len() != targs.len() {
+                            continue;
+                        }
+                        let mut compatible = true;
+                        for (bga, rt) in targs.iter().zip(cb_args.iter()) {
+                            if let GenericArg::Type(bte) = bga {
+                                let partial = crate::rust::sema::generics::SubstEnv {
+                                    types: inf_types.clone(),
+                                    consts: inf_consts.clone(),
+                                    ..Default::default()
+                                };
+                                this.push_subst(partial);
+                                let known = this.resolve_type(bte, callee_mod, callee_self).ok();
+                                this.pop_subst();
+                                if let Some(k) = known
+                                    && k != *rt
+                                {
+                                    compatible = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !compatible {
+                            continue;
+                        }
+                        for (bga, rt) in targs.iter().zip(cb_args.iter()) {
+                            if let GenericArg::Type(bte) = bga {
+                                this.unify_type_expr(
+                                    bte,
+                                    *rt,
+                                    all_generics,
+                                    inf_types,
+                                    inf_consts,
+                                    callee_mod,
+                                    callee_self,
+                                );
+                            }
+                        }
+                        return;
+                    }
+                }
                 for idx in 0..this.trait_impls.len() {
                     if this.trait_impls[idx].trait_id != Some(btid) {
                         continue;
@@ -1904,10 +2063,17 @@ impl Sema {
                         _ => None,
                     };
                     if let Some(ie) = init {
+                        let mut eff_ie = ie;
+                        while let ExprKind::Block { block: ib, .. } = &eff_ie.kind
+                            && ib.stmts.is_empty()
+                            && let Some(tail) = ib.tail.as_deref()
+                        {
+                            eff_ie = tail;
+                        }
                         let inferred_hint = if ann.is_none()
-                            && (matches!(&ie.kind, ExprKind::Call { .. })
+                            && (matches!(&eff_ie.kind, ExprKind::Call { .. })
                                 || matches!(
-                                    &ie.kind,
+                                    &eff_ie.kind,
                                     ExprKind::MethodCall { method, .. }
                                         if matches!(method.as_str(), "unwrap" | "expect")
                                 )) {
@@ -2013,6 +2179,9 @@ impl Sema {
                             .insert(name.clone(), cid);
                     }
                     ItemKind::Const(c) => {
+                        if c.name == "_" {
+                            continue;
+                        }
                         let cty = self.resolve_type(&c.ty, active_mod, self_ty)?;
                         let (cv, _) =
                             self.eval_const_expr(&c.init, Some(cty), active_mod, self_ty)?;
@@ -2359,7 +2528,40 @@ impl Sema {
                 }
                 None
             }
-            ExprKind::Assign { rhs, .. } => {
+            ExprKind::Assign { lhs, rhs } => {
+                if is_var(rhs) {
+                    match &lhs.kind {
+                        ExprKind::Path {
+                            segs,
+                            parent_ty_args,
+                            ty_args,
+                        } if segs.len() == 1 && parent_ty_args.is_empty() && ty_args.is_empty() => {
+                            if let Some((_, lty)) = self.lookup_const_local(&segs[0]) {
+                                return Some(lty);
+                            }
+                        }
+                        ExprKind::Index { base, .. } => {
+                            if let ExprKind::Path {
+                                segs,
+                                parent_ty_args,
+                                ty_args,
+                            } = &base.kind
+                                && segs.len() == 1
+                                && parent_ty_args.is_empty()
+                                && ty_args.is_empty()
+                                && let Some((_, bty)) = self.lookup_const_local(&segs[0])
+                            {
+                                let inner = self.types.deref_inner(bty).unwrap_or(bty);
+                                if let TypeKind::Array { elem, .. } | TypeKind::Slice(elem) =
+                                    self.types.get(inner)
+                                {
+                                    return Some(*elem);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 self.infer_const_var_ty_in_expr(var_name, rhs, mod_id, self_ty)
             }
             ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => self
@@ -2850,6 +3052,16 @@ impl Sema {
             })
         };
         match (method, args.len()) {
+            ("clamp", 2) => {
+                let lo = eval_arg(self, 0, rty)?;
+                let hi = eval_arg(self, 1, rty)?;
+                let out = if !signed && bits == 128 {
+                    uv.clamp(lo as u128, hi as u128) as i128
+                } else {
+                    iv.clamp(lo, hi)
+                };
+                Ok(Some((ConstVal::Int(mask_int(&self.types, rty, out)), rty)))
+            }
             ("wrapping_add", 1) => {
                 let b = eval_arg(self, 0, rty)?;
                 Ok(Some((

@@ -510,9 +510,16 @@ impl Sema {
                         imp_gens,
                         Some(&subst),
                         imp_mod,
+                        Some(concrete_ty),
                         depth + 1,
                     )
-                    && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, depth + 1)
+                    && self.satisfies_subst_bounds_for_self(
+                        &subst,
+                        imp_gens,
+                        imp_mod,
+                        Some(concrete_ty),
+                        depth + 1,
+                    )
                     && self.satisfies_where_trait_bounds(
                         &subst,
                         &block.where_trait_bounds,
@@ -532,15 +539,19 @@ impl Sema {
                 trait_arg_tys,
                 imp_mod,
                 trait_arg_tys.is_empty() && !imp_targs.is_empty(),
-            ) && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, depth + 1)
-                && self.satisfies_where_trait_bounds(
-                    &subst,
-                    &block.where_trait_bounds,
-                    imp_mod,
-                    Some(concrete_ty),
-                    depth + 1,
-                )
-            {
+            ) && self.satisfies_subst_bounds_for_self(
+                &subst,
+                imp_gens,
+                imp_mod,
+                Some(concrete_ty),
+                depth + 1,
+            ) && self.satisfies_where_trait_bounds(
+                &subst,
+                &block.where_trait_bounds,
+                imp_mod,
+                Some(concrete_ty),
+                depth + 1,
+            ) {
                 return true;
             }
         }
@@ -559,8 +570,27 @@ impl Sema {
         mod_id: usize,
         depth: usize,
     ) -> bool {
+        self.satisfies_subst_bounds_for_self(subst, generics, mod_id, None, depth)
+    }
+
+    pub(crate) fn satisfies_subst_bounds_for_self(
+        &mut self,
+        subst: &SubstEnv,
+        generics: &[GenericParam],
+        mod_id: usize,
+        impl_self_ty: Option<TypeId>,
+        depth: usize,
+    ) -> bool {
         for (pname, &ty) in &subst.types {
-            if !self.satisfies_param_bounds(ty, pname, generics, Some(subst), mod_id, depth) {
+            if !self.satisfies_param_bounds(
+                ty,
+                pname,
+                generics,
+                Some(subst),
+                mod_id,
+                impl_self_ty,
+                depth,
+            ) {
                 return false;
             }
         }
@@ -661,6 +691,7 @@ impl Sema {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn satisfies_param_bounds(
         &mut self,
         concrete_ty: TypeId,
@@ -668,8 +699,10 @@ impl Sema {
         generics: &[GenericParam],
         subst: Option<&SubstEnv>,
         mod_id: usize,
+        impl_self_ty: Option<TypeId>,
         depth: usize,
     ) -> bool {
+        let self_for_resolve = impl_self_ty.or(Some(concrete_ty));
         let Some((bounds, bound_args, assoc_bounds, fn_bound_opt)) =
             generics.iter().find_map(|g| match g {
                 GenericParam::Type {
@@ -728,7 +761,7 @@ impl Sema {
                     }
                 });
                 if !mentions_generic
-                    && let Ok(ep_ty) = self.resolve_type(ep_te, mod_id, Some(concrete_ty))
+                    && let Ok(ep_ty) = self.resolve_type(ep_te, mod_id, self_for_resolve)
                     && ap != ep_ty
                 {
                     params_ok = false;
@@ -780,7 +813,7 @@ impl Sema {
                     if let Some(s) = subst {
                         self.push_subst(s.clone());
                     }
-                    let target_res = self.resolve_type(te, mod_id, Some(concrete_ty));
+                    let target_res = self.resolve_type(te, mod_id, self_for_resolve);
                     if subst.is_some() {
                         self.pop_subst();
                     }
@@ -823,7 +856,7 @@ impl Sema {
                         continue;
                     }
                     if let GenericArg::Type(te) = ga {
-                        if let Ok(t) = self.resolve_type(te, mod_id, Some(concrete_ty)) {
+                        if let Ok(t) = self.resolve_type(te, mod_id, self_for_resolve) {
                             arg_tys.push(t);
                         } else {
                             ok_all = false;
@@ -867,7 +900,7 @@ impl Sema {
                     continue;
                 }
                 self.push_subst(local_subst.clone());
-                let exp_res = self.resolve_type(rhs_te, mod_id, Some(concrete_ty));
+                let exp_res = self.resolve_type(rhs_te, mod_id, self_for_resolve);
                 self.pop_subst();
                 let Ok(exp_ty) = exp_res else {
                     continue;
@@ -1291,15 +1324,19 @@ impl Sema {
                     &block.where_trait_bounds,
                     imp_mod,
                     false,
-                ) && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, 1)
-                    && self.satisfies_where_trait_bounds(
-                        &subst,
-                        &block.where_trait_bounds,
-                        imp_mod,
-                        Some(target_ty),
-                        1,
-                    )
-                {
+                ) && self.satisfies_subst_bounds_for_self(
+                    &subst,
+                    imp_gens,
+                    imp_mod,
+                    Some(target_ty),
+                    1,
+                ) && self.satisfies_where_trait_bounds(
+                    &subst,
+                    &block.where_trait_bounds,
+                    imp_mod,
+                    Some(target_ty),
+                    1,
+                ) {
                     (Some(subst), true)
                 } else if trait_arg_tys.is_empty()
                     && !trait_args.is_empty()
@@ -1315,7 +1352,13 @@ impl Sema {
                         imp_mod,
                         true,
                     )
-                    && self.satisfies_subst_bounds(&subst, imp_gens, imp_mod, 1)
+                    && self.satisfies_subst_bounds_for_self(
+                        &subst,
+                        imp_gens,
+                        imp_mod,
+                        Some(target_ty),
+                        1,
+                    )
                     && self.satisfies_where_trait_bounds(
                         &subst,
                         &block.where_trait_bounds,
@@ -1402,7 +1445,7 @@ impl Sema {
                 ) else {
                     continue;
                 };
-                if !self.satisfies_subst_bounds(&s, imp_gens, imp_mod, 1)
+                if !self.satisfies_subst_bounds_for_self(&s, imp_gens, imp_mod, Some(target_ty), 1)
                     || !self.satisfies_where_trait_bounds(
                         &s,
                         &block.where_trait_bounds,
@@ -1415,7 +1458,15 @@ impl Sema {
                 }
                 s
             } else {
-                if !self.satisfies_param_bounds(target_ty, pname, imp_gens, None, imp_mod, 1) {
+                if !self.satisfies_param_bounds(
+                    target_ty,
+                    pname,
+                    imp_gens,
+                    None,
+                    imp_mod,
+                    Some(target_ty),
+                    1,
+                ) {
                     continue;
                 }
                 let mut s = SubstEnv::default();
@@ -1454,7 +1505,13 @@ impl Sema {
                     GenericParam::Const { name, .. } => s.consts.contains_key(name),
                 });
                 if !all_bound
-                    || !self.satisfies_subst_bounds(&s, imp_gens, imp_mod, 1)
+                    || !self.satisfies_subst_bounds_for_self(
+                        &s,
+                        imp_gens,
+                        imp_mod,
+                        Some(target_ty),
+                        1,
+                    )
                     || !self.satisfies_where_trait_bounds(
                         &s,
                         &block.where_trait_bounds,
@@ -1791,7 +1848,8 @@ impl Sema {
             return Vec::new();
         }
         let mut slots = Vec::new();
-        for tid in self.collect_supertraits(TraitId(dt.trait_id as u32)) {
+        let supertraits = self.collect_supertraits(TraitId(dt.trait_id as u32));
+        for &tid in &supertraits {
             let tr = &self.traits[tid.0 as usize];
             for it in &tr.decl.items {
                 if let TraitItem::Fn(f) = it
@@ -1801,7 +1859,71 @@ impl Sema {
                 }
             }
         }
+        if supertraits.iter().any(|&tid| {
+            self.traits[tid.0 as usize]
+                .decl
+                .supertrait_fn_bound
+                .is_some()
+        }) {
+            slots.push((None, String::from("call"), None));
+        }
         slots
+    }
+
+    pub(crate) fn dyn_trait_has_fn_supertrait(&self, ty: TypeId) -> bool {
+        let TypeKind::DynTrait(dt) = self.types.get(ty) else {
+            return false;
+        };
+        if dt.fn_sig.is_some() {
+            return true;
+        }
+        if dt.trait_id >= self.traits.len() {
+            return false;
+        }
+        self.collect_supertraits(TraitId(dt.trait_id as u32))
+            .iter()
+            .any(|&tid| {
+                self.traits[tid.0 as usize]
+                    .decl
+                    .supertrait_fn_bound
+                    .is_some()
+            })
+    }
+
+    pub(crate) fn dyn_trait_supertrait_fn_sig(
+        &mut self,
+        dyn_ty: TypeId,
+    ) -> Option<(Vec<TypeId>, TypeId, bool)> {
+        let TypeKind::DynTrait(dt) = self.types.get(dyn_ty).clone() else {
+            return None;
+        };
+        if dt.trait_id >= self.traits.len() {
+            return None;
+        }
+        for tid in self.collect_supertraits(TraitId(dt.trait_id as u32)) {
+            let (fb_opt, tr_mod, is_fn_once) = {
+                let tr = &self.traits[tid.0 as usize];
+                let fo = tr
+                    .decl
+                    .supertraits
+                    .iter()
+                    .any(|st| st.last().map(String::as_str) == Some("FnOnce"));
+                (tr.decl.supertrait_fn_bound.clone(), tr.mod_id, fo)
+            };
+            let Some(fb) = fb_opt else {
+                continue;
+            };
+            let mut fparams = Vec::with_capacity(fb.params.len());
+            for pte in &fb.params {
+                fparams.push(self.resolve_type(pte, tr_mod, None).ok()?);
+            }
+            let fret = match &fb.ret {
+                Some(rte) => self.resolve_type(rte, tr_mod, None).ok()?,
+                None => TY_UNIT,
+            };
+            return Some((fparams, fret, is_fn_once));
+        }
+        None
     }
 
     pub(crate) fn dyn_vtable_slots_for_trait(&self, tid: TraitId) -> Vec<VtableSlot> {
@@ -1957,6 +2079,17 @@ impl Sema {
         let mut methods: Vec<Option<FnId>> = Vec::new();
         if let Some((ref fparams, fret)) = dt.fn_sig {
             let is_fn_once = dt.name.rsplit("::").next() == Some("FnOnce");
+            let peeled_fnptr = {
+                let mut cur = concrete_ty;
+                while let TypeKind::Ref { inner, .. } = *self.types.get(cur) {
+                    cur = inner;
+                }
+                if let TypeKind::FnPtr(fp) = self.types.get(cur).clone() {
+                    Some(fp)
+                } else {
+                    None
+                }
+            };
             if let Some(cinfo) = self.closures.get(&concrete_ty).cloned() {
                 if cinfo.params != *fparams || cinfo.ret != fret {
                     return Err(RustError::new(
@@ -1975,7 +2108,7 @@ impl Sema {
                 } else {
                     methods.push(Some(cinfo.call_fn));
                 }
-            } else if let TypeKind::FnPtr(fp) = self.types.get(concrete_ty).clone() {
+            } else if let Some(fp) = peeled_fnptr {
                 if fp.params != *fparams || fp.ret != fret {
                     return Err(RustError::new(
                         Phase::Sema,
@@ -1987,6 +2120,23 @@ impl Sema {
                     ));
                 }
                 let shim = self.get_or_create_fnptr_vtable_shim(concrete_ty, &fp, is_fn_once, span);
+                methods.push(Some(shim));
+            } else if let Some(box_in) = self.box_inner_ty(concrete_ty)
+                && let TypeKind::DynTrait(inner_dt) = self.types.get(box_in).clone()
+                && let Some((ref inner_params, inner_ret)) = inner_dt.fn_sig
+                && inner_params == fparams
+                && inner_ret == fret
+            {
+                let inner_is_fn_once = inner_dt.name.rsplit("::").next() == Some("FnOnce");
+                let shim = self.get_or_create_box_dyn_fn_vtable_shim(
+                    concrete_ty,
+                    box_in,
+                    inner_is_fn_once,
+                    fparams,
+                    fret,
+                    is_fn_once,
+                    span,
+                );
                 methods.push(Some(shim));
             } else {
                 return Err(RustError::new(
@@ -2002,6 +2152,91 @@ impl Sema {
         } else if dt.trait_id < self.traits.len() {
             let slots = self.dyn_vtable_slots(dyn_ty);
             for (slot_tid, mname, _) in slots {
+                if slot_tid.is_none()
+                    && mname == "call"
+                    && let Some((fparams, fret, is_fn_once)) =
+                        self.dyn_trait_supertrait_fn_sig(dyn_ty)
+                {
+                    if let Some(cinfo) = self.closures.get(&concrete_ty).cloned() {
+                        if cinfo.params != fparams || cinfo.ret != fret {
+                            return Err(RustError::new(
+                                Phase::Sema,
+                                span,
+                                format!(
+                                    "closure signature does not match `{}`",
+                                    self.types.type_name(dyn_ty)
+                                ),
+                            ));
+                        }
+                        if is_fn_once || cinfo.consumes_env {
+                            let shim = self
+                                .get_or_create_byval_closure_vtable_shim(&cinfo, is_fn_once, span);
+                            methods.push(Some(shim));
+                        } else {
+                            methods.push(Some(cinfo.call_fn));
+                        }
+                        continue;
+                    }
+                    let peeled_fp = {
+                        let mut cur = concrete_ty;
+                        while let TypeKind::Ref { inner, .. } = *self.types.get(cur) {
+                            cur = inner;
+                        }
+                        if let TypeKind::FnPtr(fp) = self.types.get(cur).clone() {
+                            Some(fp)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(fp) = peeled_fp {
+                        if fp.params != fparams || fp.ret != fret {
+                            return Err(RustError::new(
+                                Phase::Sema,
+                                span,
+                                format!(
+                                    "function pointer signature does not match `{}`",
+                                    self.types.type_name(dyn_ty)
+                                ),
+                            ));
+                        }
+                        let shim = self.get_or_create_fnptr_vtable_shim(
+                            concrete_ty,
+                            &fp,
+                            is_fn_once,
+                            span,
+                        );
+                        methods.push(Some(shim));
+                        continue;
+                    }
+                    if let Some(box_in) = self.box_inner_ty(concrete_ty)
+                        && let TypeKind::DynTrait(inner_dt) = self.types.get(box_in).clone()
+                        && let Some((ref inner_params, inner_ret)) = inner_dt.fn_sig
+                        && *inner_params == fparams
+                        && inner_ret == fret
+                    {
+                        let inner_is_fn_once = inner_dt.name.rsplit("::").next() == Some("FnOnce");
+                        let shim = self.get_or_create_box_dyn_fn_vtable_shim(
+                            concrete_ty,
+                            box_in,
+                            inner_is_fn_once,
+                            &fparams,
+                            fret,
+                            is_fn_once,
+                            span,
+                        );
+                        methods.push(Some(shim));
+                        continue;
+                    }
+                    return Err(RustError::new(
+                        Phase::Sema,
+                        span,
+                        format!(
+                            "`{}` does not implement `{}`",
+                            self.types.type_name(concrete_ty),
+                            self.types.type_name(dyn_ty)
+                        ),
+                    ));
+                }
                 if let Some(stid) = slot_tid
                     && let Some(&fid) = self.local_trait_impl_methods.get(&LocalTraitMethodRef(
                         concrete_ty,
@@ -2345,7 +2580,7 @@ impl Sema {
                 span,
             }
         };
-        let deref_fn = HirExpr {
+        let mut deref_fn = HirExpr {
             kind: HirExprKind::Unary {
                 op: UnaryOp::Deref,
                 expr: Box::new(ptr_expr),
@@ -2353,6 +2588,16 @@ impl Sema {
             ty: fnptr_ty,
             span,
         };
+        while let TypeKind::Ref { inner, .. } = *self.types.get(deref_fn.ty) {
+            deref_fn = HirExpr {
+                kind: HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: Box::new(deref_fn),
+                },
+                ty: inner,
+                span,
+            };
+        }
         let call = HirExpr {
             kind: HirExprKind::CallIndirect {
                 callee: Box::new(deref_fn),
@@ -2385,6 +2630,170 @@ impl Sema {
             span,
         });
         self.fn_ptr_vtable_shims.insert((fnptr_ty, is_fn_once), fid);
+        fid
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_or_create_box_dyn_fn_vtable_shim(
+        &mut self,
+        box_dyn_ty: TypeId,
+        inner_dyn_ty: TypeId,
+        inner_is_fn_once: bool,
+        fparams: &[TypeId],
+        fret: TypeId,
+        outer_is_fn_once: bool,
+        span: Span,
+    ) -> FnId {
+        if let Some(&fid) = self
+            .fn_ptr_vtable_shims
+            .get(&(box_dyn_ty, outer_is_fn_once))
+        {
+            return fid;
+        }
+        let env_ptr_ty = self.types.intern_ptr(false, box_dyn_ty);
+        let outer_box_ty = if outer_is_fn_once && let Some(box_gid) = self.core_box_gid() {
+            self.instantiate_generic_type_mono(box_gid, vec![MonoArg::Type(box_dyn_ty)], span)
+                .ok()
+        } else {
+            None
+        };
+        let fid = FnId(self.fn_sigs.len() as u32);
+        let recv_ty = outer_box_ty.unwrap_or(env_ptr_ty);
+        let mut sig_params = Vec::with_capacity(1 + fparams.len());
+        sig_params.push(recv_ty);
+        sig_params.extend_from_slice(fparams);
+        let name = if outer_is_fn_once {
+            format!("__dyn_boxfn_once_shim_{}", fid.0)
+        } else {
+            format!("__dyn_boxfn_shim_{}", fid.0)
+        };
+        self.fn_sigs.push(super::FnSig {
+            name: name.clone(),
+            link_name: name.clone(),
+            is_exported: false,
+            is_c_abi: false,
+            is_inline: false,
+            is_always_inline: false,
+            is_noinline: false,
+            is_cold: false,
+            self_param: None,
+            params: sig_params.clone(),
+            ret: fret,
+            rpit_sig: None,
+            is_rpit: false,
+            needs_rpit_body: false,
+        });
+        let mut locals = Vec::with_capacity(sig_params.len());
+        let mut fn_params = Vec::with_capacity(sig_params.len());
+        let mut call_args = Vec::with_capacity(fparams.len());
+        for (i, &pty) in sig_params.iter().enumerate() {
+            let lid = LocalId(i as u32);
+            locals.push(HirLocal {
+                id: lid,
+                name: format!("__p{i}"),
+                ty: pty,
+                is_mut: false,
+                is_param: true,
+                span,
+            });
+            fn_params.push((lid, pty));
+            if i > 0 {
+                call_args.push(HirExpr {
+                    kind: HirExprKind::Local(lid),
+                    ty: pty,
+                    span,
+                });
+            }
+        }
+        let ptr_expr = if outer_box_ty.is_some() {
+            let mut_ptr_ty = self.types.intern_ptr(true, box_dyn_ty);
+            HirExpr {
+                kind: HirExprKind::Field {
+                    base: Box::new(HirExpr {
+                        kind: HirExprKind::Local(LocalId(0)),
+                        ty: recv_ty,
+                        span,
+                    }),
+                    field_idx: 0,
+                    offset: 0,
+                    is_packed: false,
+                },
+                ty: mut_ptr_ty,
+                span,
+            }
+        } else {
+            HirExpr {
+                kind: HirExprKind::Local(LocalId(0)),
+                ty: env_ptr_ty,
+                span,
+            }
+        };
+        let box_val = HirExpr {
+            kind: HirExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr: Box::new(ptr_expr),
+            },
+            ty: box_dyn_ty,
+            span,
+        };
+        let dyn_recv = if inner_is_fn_once {
+            box_val
+        } else {
+            let mut_dyn_ptr = self.types.intern_ptr(true, inner_dyn_ty);
+            let ref_dyn = self.types.intern_ref(false, inner_dyn_ty);
+            let raw_field = HirExpr {
+                kind: HirExprKind::Field {
+                    base: Box::new(box_val),
+                    field_idx: 0,
+                    offset: 0,
+                    is_packed: false,
+                },
+                ty: mut_dyn_ptr,
+                span,
+            };
+            HirExpr {
+                kind: HirExprKind::Transmute(Box::new(raw_field)),
+                ty: ref_dyn,
+                span,
+            }
+        };
+        let call = HirExpr {
+            kind: HirExprKind::DynMethodCall {
+                receiver: Box::new(dyn_recv),
+                slot: 0,
+                args: call_args,
+                self_param_ty: TY_USIZE,
+                param_tys: fparams.to_vec(),
+                ret_ty: fret,
+            },
+            ty: fret,
+            span,
+        };
+        self.completed_hir_fns.push(HirFn {
+            id: fid,
+            name: name.clone(),
+            link_name: name,
+            is_exported: false,
+            is_c_abi: false,
+            is_inline: false,
+            is_always_inline: false,
+            is_noinline: false,
+            is_cold: false,
+            params: fn_params,
+            ret: fret,
+            locals,
+            body: HirBlock {
+                stmts: Vec::new(),
+                tail: Some(Box::new(call)),
+                ty: fret,
+                span,
+            },
+            async_meta: None,
+            file: FileId(0),
+            span,
+        });
+        self.fn_ptr_vtable_shims
+            .insert((box_dyn_ty, outer_is_fn_once), fid);
         fid
     }
 
@@ -2738,6 +3147,9 @@ impl Sema {
                 else {
                     continue;
                 };
+                if !gat_args.is_empty() && gat_params.len() < gat_args.len() {
+                    continue;
+                }
                 self.assoc_type_active
                     .push((concrete_ty, idx, String::from(assoc_name)));
                 self.bind_trait_impl_header_type_args(
@@ -2850,8 +3262,15 @@ impl Sema {
             };
             self.assoc_type_active
                 .push((concrete_ty, idx, String::from(assoc_name)));
-            let sat_ok =
-                self.satisfies_param_bounds(concrete_ty, pname, imp_gens, None, imp_mod, 1);
+            let sat_ok = self.satisfies_param_bounds(
+                concrete_ty,
+                pname,
+                imp_gens,
+                None,
+                imp_mod,
+                Some(concrete_ty),
+                3,
+            );
             self.assoc_type_active.pop();
             if sat_ok {
                 let mut subst = if !trait_arg_tys.is_empty() {
@@ -2870,7 +3289,13 @@ impl Sema {
                     let Some(s) = matched_s else {
                         continue;
                     };
-                    if !self.satisfies_subst_bounds(&s, imp_gens, imp_mod, 1) {
+                    if !self.satisfies_subst_bounds_for_self(
+                        &s,
+                        imp_gens,
+                        imp_mod,
+                        Some(concrete_ty),
+                        1,
+                    ) {
                         continue;
                     }
                     s
@@ -2946,6 +3371,9 @@ impl Sema {
                 else {
                     continue;
                 };
+                if !gat_args.is_empty() && gat_params.len() < gat_args.len() {
+                    continue;
+                }
                 self.assoc_type_active
                     .push((concrete_ty, idx, String::from(assoc_name)));
                 self.bind_trait_impl_header_type_args(
@@ -3278,6 +3706,7 @@ impl Sema {
                         &block.generics,
                         None,
                         imp_mod,
+                        Some(concrete_ty),
                         1,
                     ) {
                         continue;
@@ -3297,7 +3726,13 @@ impl Sema {
                     ) else {
                         continue;
                     };
-                    if !self.satisfies_subst_bounds(&s, &block.generics, imp_mod, 1) {
+                    if !self.satisfies_subst_bounds_for_self(
+                        &s,
+                        &block.generics,
+                        imp_mod,
+                        Some(concrete_ty),
+                        1,
+                    ) {
                         continue;
                     }
                     s

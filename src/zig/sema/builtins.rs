@@ -129,6 +129,10 @@ impl Sema {
                     return None;
                 };
                 let mod_cid = self.ensure_file_container(fid);
+                // A ZON file is its value, coerced to the result type.
+                if let Some(root) = self.files[fid.0 as usize].ast.zon_root {
+                    return self.eval_comptime_expr(fid, mod_cid, &EvalEnv::new(), root, target_ty);
+                }
                 let mod_ty = self.containers[mod_cid.0 as usize].ty;
                 Some(TypedComptime::new(TypeId::TYPE, ComptimeVal::Type(mod_ty)))
             }

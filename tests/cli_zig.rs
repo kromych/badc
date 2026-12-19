@@ -853,6 +853,84 @@ export fn zig_dot(a: Point, b: Point) i64 {
 /// `@embedFile` reads the file beside the module that embeds it, named by a
 /// literal or by a comptime-known value, and a missing one is an error; a diagnostic in the bundled `std` shows its
 /// line there.
+/// `@import` of a ZON file is its expression coerced to the result type,
+/// as Zig's `LowerZon`: a struct takes its fields and their defaults, and a
+/// list with a slice result type is a slice; with no result type the value
+/// keeps its literal types.
+#[test]
+fn zig_zon_import_is_its_value_coerced_to_the_result_type() {
+    let dir = TempDir::new("badc-cli-zig-zon");
+    std::fs::write(
+        dir.join("data.zon"),
+        r#".{
+    .name = "badc",
+    .kind = .beta,
+    .count = 3,
+    .ratio = 0.5,
+    .tags = .{ "a", "bc" },
+    .pairs = .{ .{ 1, "x" }, .{ 2, "yz" } },
+    .none = null,
+    .empty = .{},
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("list.zon"),
+        r#".{ 1, 2, 3 }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("anon.zon"),
+        r#".{ .a = 10, .b = .{ 1, 2 } }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.zig"),
+        r#"const Kind = enum { alpha, beta };
+const Config = struct {
+    name: []const u8,
+    kind: Kind,
+    count: u8,
+    ratio: f32,
+    tags: []const []const u8,
+    pairs: []const struct { u8, []const u8 },
+    none: ?u8,
+    empty: []const u16,
+    extra: u8 = 7,
+};
+const cfg: Config = @import("data.zon");
+const list: []const u8 = @import("list.zon");
+const anon = @import("anon.zon");
+pub fn main() u8 {
+    var n: usize = cfg.name.len + @intFromEnum(cfg.kind) + cfg.count;
+    for (cfg.tags) |t| n += t.len;
+    n += cfg.pairs[1][0] + cfg.pairs[1][1].len;
+    if (cfg.none == null) n += 1;
+    n += cfg.empty.len + cfg.extra;
+    for (list) |v| n += v;
+    n += anon.a + anon.b[1];
+    n += @intFromFloat(cfg.ratio * 2);
+    return @intCast(n);
+}
+"#,
+    )
+    .unwrap();
+    let run = badc()
+        .arg("--interp")
+        .arg(dir.join("main.zig"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(42),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 #[test]
 fn zig_driver_rules() {
     let dir = TempDir::new("badc-cli-zig-rules");

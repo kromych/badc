@@ -22,6 +22,22 @@ pub fn parse(source: &str) -> Result<AstFile, Vec<ZigError>> {
     p.parse_file()
 }
 
+/// Parses a ZON file, which holds one expression, as Zig's `Ast.parse` in
+/// its `zon` mode.
+pub fn parse_zon(source: &str) -> Result<AstFile, Vec<ZigError>> {
+    let tokens = lex(source)?;
+    let mut p = Parser::new(tokens);
+    let root = p.parse_expr(true);
+    if *p.peek() != TokenKind::Eof {
+        p.err_here(format!("expected end of file, found {}", p.peek()));
+    }
+    p.ast.zon_root = Some(root);
+    match p.errors.is_empty() {
+        true => Ok(p.ast),
+        false => Err(p.errors),
+    }
+}
+
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,

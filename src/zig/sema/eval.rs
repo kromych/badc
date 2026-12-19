@@ -1032,6 +1032,19 @@ impl Sema {
                 target_ty,
             ),
             ExprKind::Init { ty, fields } => {
+                // A ZON list with a slice result type is a slice of an array
+                // of its elements, as Zig's `LowerZon` lowers it.
+                let zon = self.files[file.0 as usize].ast.zon_root.is_some();
+                if let Some(t) = target_ty.filter(|_| zon && ty.is_none())
+                    && matches!(self.types.get(t), TypeKind::Pointer(p) if p.size == PtrSize::Slice)
+                {
+                    return match self.eval_addr_of(file, cid, frame, expr_id, target_ty) {
+                        EvalFlow::Value(v) => {
+                            EvalFlow::Value(self.coerce_comptime(file, span, v, t))
+                        }
+                        flow => flow,
+                    };
+                }
                 self.eval_comptime_init(EvalSite { file, cid, span }, frame, ty, &fields, target_ty)
             }
             ExprKind::Block {

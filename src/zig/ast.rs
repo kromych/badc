@@ -34,6 +34,8 @@ pub struct AstFile {
     /// pointer casts with an `@alignCast` wraps: those may increase the
     /// pointer's alignment.
     pub align_cast_parents: BTreeSet<ExprId>,
+    /// The one expression of a ZON file; `None` for a Zig file.
+    pub zon_root: Option<ExprId>,
 }
 
 impl AstFile {

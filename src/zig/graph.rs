@@ -1,5 +1,5 @@
 //! Loading a program's module graph: its named modules, then every file a
-//! loaded file imports by a `.zig` path, and the files it embeds. The walk
+//! loaded file imports by a `.zig` or `.zon` path, and the files it embeds. The walk
 //! is the same for every host; a [`Loader`] says how a host finds files.
 
 use alloc::collections::{BTreeMap, VecDeque};
@@ -7,7 +7,9 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::{ModuleGraph, SourceFile, ZigError, collect_ast_imports, is_global_module, parse};
+use super::{
+    ModuleGraph, SourceFile, ZigError, collect_ast_imports, is_global_module, parse, parse_zon,
+};
 use crate::zig::diag::{Phase, ZigNote};
 use crate::zig::span::{LineMap, Span};
 use crate::zig::types::FileId;
@@ -153,14 +155,18 @@ impl GraphBuilder {
             for imp in imports {
                 let named = is_global_module(&imp)
                     || (self.module_deps).contains_key(&(module, imp.clone()));
-                if named || !imp.ends_with(".zig") {
+                if named || !(imp.ends_with(".zig") || imp.ends_with(".zon")) {
                     continue;
                 }
                 let Some(found) = loader.load(Some(&key), &imp)? else {
                     continue;
                 };
                 let stem = imp.rsplit('/').next().unwrap_or(&imp);
-                let name = stem.strip_suffix(".zig").unwrap_or(stem).to_string();
+                let name = (stem
+                    .strip_suffix(".zig")
+                    .or_else(|| stem.strip_suffix(".zon")))
+                .unwrap_or(stem)
+                .to_string();
                 let sub = module_sub_path(&sub_path, &imp);
                 let Some(child) = self.add_file(found, name, sub, Some(module)) else {
                     continue;
@@ -200,7 +206,11 @@ impl GraphBuilder {
             return Some(id);
         }
         let line_map = LineMap::new(&found.text);
-        let ast = match parse(&found.text) {
+        let parsed = match found.path.ends_with(".zon") {
+            true => parse_zon(&found.text),
+            false => parse(&found.text),
+        };
+        let ast = match parsed {
             Ok(ast) => ast,
             Err(errs) => {
                 let path = found.path.clone();

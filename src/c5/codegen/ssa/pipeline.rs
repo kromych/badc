@@ -241,6 +241,132 @@ impl Pipeline {
     }
 }
 
+/// What [`optimize_unit`] yields: the optimized functions and their side
+/// tables, or, for a data-liveness probe, the report it stops at.
+pub(crate) struct OptimizedUnit {
+    pub funcs: Vec<FunctionSsa>,
+    pub promoted_local_slots: BTreeMap<usize, Vec<i64>>,
+    pub coalesced_slot_remap: super::slot_coalesce::CoalesceDwarf,
+    pub objects: Vec<(i64, i64)>,
+    pub data_liveness: Option<super::shadow::DataLiveness>,
+}
+
+/// Lifts `program` into SSA, or takes `prebuilt`, and runs the optimization
+/// lists with `target_passes` between the shared ones: the steps every
+/// backend takes before it lowers the functions.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn optimize_unit(
+    program: &Program,
+    target: Target,
+    native: &NativeOptions,
+    imports: &crate::c5::codegen::ResolvedImports,
+    prebuilt: Option<super::shadow::PrebuiltSsa>,
+    mode: LowerMode,
+    arch: &'static str,
+    target_passes: &'static [Pass],
+    sink: &mut Sink,
+) -> Result<OptimizedUnit, crate::c5::error::C5Error> {
+    let walked = prebuilt.is_none();
+    let graph_cell = OnceCell::new();
+    let graph = || graph_cell.get_or_init(|| ReachGraph::new(program, target));
+    let pipeline = Pipeline {
+        arch,
+        verify: cfg!(debug_assertions) || native.verify_ssa,
+    };
+    let (mut ssa_funcs, prebuilt_promoted, prebuilt_owners, param_ranges) = match prebuilt {
+        Some(p) => (
+            p.funcs,
+            p.promoted_local_slots,
+            Some(p.reachable_owners),
+            p.param_ranges,
+        ),
+        None => (
+            time_pass_arch("ssa::produce_ssa_funcs", arch, || {
+                super::shadow::produce_ssa_funcs_on(
+                    graph(),
+                    target,
+                    native.optimizes(),
+                    native.jump_tables,
+                )
+            })?,
+            BTreeMap::new(),
+            None,
+            ParamRanges::new(),
+        ),
+    };
+    // The walk's own output is the reachable set the -O passes below
+    // start from; they rewrite the call graph, so the post-inline DCE
+    // cannot re-derive it.
+    pipeline.check(&ssa_funcs, "ssa::produce_ssa_funcs");
+    let reachable_owners =
+        prebuilt_owners.unwrap_or_else(|| ssa_funcs.iter().map(|f| f.ent_pc).collect());
+    // A final image is its own link step: bind import placeholders a
+    // function alias of this unit resolves. A relocatable object keeps
+    // them symbolic for the linker.
+    if native.output_kind != crate::c5::codegen::OutputKind::Relocatable {
+        super::shadow::bind_alias_imports(program, &mut ssa_funcs);
+    }
+    if native.in_process {
+        super::emit_common::unwind_free_jumps(&mut ssa_funcs, imports, target);
+    }
+    super::emit_common::check_frame_limits(&ssa_funcs)?;
+    let objects = super::alias::data_objects(program);
+    let mut cx = Cx::new(
+        program,
+        target,
+        native,
+        mode,
+        walked,
+        sink,
+        graph_cell,
+        &reachable_owners,
+        &objects,
+    );
+    cx.promoted_local_slots = prebuilt_promoted;
+    cx.param_ranges = param_ranges;
+    let lists: [&[Pass]; 3] = if native.optimizes() {
+        [O, target_passes, O_LAST]
+    } else {
+        [O0, &[], &[]]
+    };
+    pipeline.run_lists(&lists, &mut cx, &mut ssa_funcs);
+    let Cx {
+        promoted_local_slots,
+        coalesced_slot_remap,
+        param_ranges,
+        liveness,
+        ..
+    } = cx;
+    if let Some(sets) = liveness {
+        let funcs = core::mem::take(&mut ssa_funcs)
+            .into_iter()
+            .filter(|f| sets.func_pcs.contains(&f.ent_pc))
+            .collect();
+        return Ok(OptimizedUnit {
+            funcs: Vec::new(),
+            promoted_local_slots: BTreeMap::new(),
+            coalesced_slot_remap: Default::default(),
+            objects,
+            data_liveness: Some(super::shadow::DataLiveness {
+                sets,
+                ssa: super::shadow::PrebuiltSsa {
+                    funcs,
+                    promoted_local_slots,
+                    reachable_owners,
+                    param_ranges,
+                },
+            }),
+        });
+    }
+    Ok(OptimizedUnit {
+        funcs: ssa_funcs,
+        promoted_local_slots,
+        coalesced_slot_remap,
+        objects,
+        data_liveness: None,
+    })
+}
+
 /// Under the `codegen_test` feature, print the SSA of every function after
 /// each pass whose label contains `BADC_DUMP_AFTER` (`all` matches every
 /// pass), optionally only the functions named in `BADC_DUMP_FN`.

@@ -2125,7 +2125,7 @@ pub(crate) fn record_block_src(
 /// `longjmp` from unwinding: `setjmp` stores 0 as the frame, which makes
 /// msvcrt's x64 `longjmp` restore directly, and on Windows on ARM64, whose
 /// msvcrt `longjmp` unwinds for that frame too, the pair is the inline one.
-fn unwind_free_jumps(
+pub(super) fn unwind_free_jumps(
     funcs: &mut [super::super::ir::FunctionSsa],
     imports: &super::ResolvedImports,
     target: super::Target,
@@ -3633,103 +3633,40 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // control layer stays empty.
     let mut sink = Sink::new(native.diag.clone(), program.diag_control.clone());
 
-    // Lift the program into SSA once and run the graph-coloring allocator
-    // per function. A per-function emit bail is a hard error so any IR + emit
-    // coverage gap surfaces immediately. A recompaction retry supplies the
+    // Lift the program into SSA once and run the optimizer pipeline, then
+    // register allocation per function. A recompaction retry supplies the
     // post-inline bodies directly; the walk and the -O passes that produced
     // them are skipped, the rest of the pipeline runs unchanged.
-    let walked = prebuilt.is_none();
-    let graph_cell = core::cell::OnceCell::new();
-    let graph = || graph_cell.get_or_init(|| super::shadow::ReachGraph::new(program, target));
     let pipeline = super::pipeline::Pipeline {
         arch: B::ARCH,
         verify: cfg!(debug_assertions) || native.verify_ssa,
     };
-    let (mut ssa_funcs, prebuilt_promoted, prebuilt_owners, param_ranges) = match prebuilt {
-        Some(p) => (
-            p.funcs,
-            p.promoted_local_slots,
-            Some(p.reachable_owners),
-            p.param_ranges,
-        ),
-        None => (
-            time_pass_arch("ssa::produce_ssa_funcs", B::ARCH, || {
-                super::shadow::produce_ssa_funcs_on(
-                    graph(),
-                    target,
-                    native.optimizes(),
-                    native.jump_tables,
-                )
-            })?,
-            alloc::collections::BTreeMap::new(),
-            None,
-            super::shadow::ParamRanges::new(),
-        ),
-    };
-    // The walk's own output is the reachable set the -O passes below
-    // start from; they rewrite the call graph, so the post-inline DCE
-    // cannot re-derive it.
-    pipeline.check(&ssa_funcs, "ssa::produce_ssa_funcs");
-    let reachable_owners =
-        prebuilt_owners.unwrap_or_else(|| ssa_funcs.iter().map(|f| f.ent_pc).collect());
-    // A final image is its own link step: bind import placeholders a
-    // function alias of this unit resolves. A relocatable object keeps
-    // them symbolic for the linker.
-    if native.output_kind != super::OutputKind::Relocatable {
-        super::shadow::bind_alias_imports(program, &mut ssa_funcs);
-    }
-    if native.in_process {
-        unwind_free_jumps(&mut ssa_funcs, imports, target);
-    }
-    check_frame_limits(&ssa_funcs)?;
+    let super::pipeline::OptimizedUnit {
+        funcs: mut ssa_funcs,
+        promoted_local_slots,
+        coalesced_slot_remap,
+        objects,
+        data_liveness,
+    } = super::pipeline::optimize_unit(
+        program,
+        target,
+        &native,
+        imports,
+        prebuilt,
+        mode,
+        B::ARCH,
+        B::PASSES,
+        &mut sink,
+    )?;
     // Written only under the `std` dump path; the Build field is
     // unconditional.
     #[cfg(feature = "std")]
     let mut ssa_dump = super::dump::SsaDump::default();
-    let objects = super::alias::data_objects(program);
-    let mut cx = super::pipeline::Cx::new(
-        program,
-        target,
-        &native,
-        mode,
-        walked,
-        &mut sink,
-        graph_cell,
-        &reachable_owners,
-        &objects,
-    );
-    cx.promoted_local_slots = prebuilt_promoted;
-    cx.param_ranges = param_ranges;
-    let lists: [&[super::pipeline::Pass]; 3] = if native.optimizes() {
-        [super::pipeline::O, B::PASSES, super::pipeline::O_LAST]
-    } else {
-        [super::pipeline::O0, &[], &[]]
-    };
-    pipeline.run_lists(&lists, &mut cx, &mut ssa_funcs);
-    let super::pipeline::Cx {
-        promoted_local_slots,
-        coalesced_slot_remap,
-        param_ranges,
-        liveness,
-        ..
-    } = cx;
     // The probe's caller relowers the kept bodies; they move into the report.
-    if let Some(sets) = liveness {
-        let funcs = core::mem::take(&mut ssa_funcs)
-            .into_iter()
-            .filter(|f| sets.func_pcs.contains(&f.ent_pc))
-            .collect();
+    if let Some(dl) = data_liveness {
         return Ok(super::Build {
             diagnostics: reported(&mut sink)?,
-            data_liveness: Some(super::shadow::DataLiveness {
-                sets,
-                ssa: super::shadow::PrebuiltSsa {
-                    funcs,
-                    promoted_local_slots,
-                    reachable_owners,
-                    param_ranges,
-                },
-            }),
+            data_liveness: Some(dl),
             stopped_at_data_liveness: true,
             ..Default::default()
         });

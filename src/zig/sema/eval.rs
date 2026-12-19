@@ -3240,23 +3240,12 @@ impl Sema {
         let fmt = float_format(&self.types, rty);
         let f = self.float_value(&v, rty)?;
         // A `comptime_float` operand is an `f128`.
-        let wide =
-            (self.types.wide_float_bits(rty)).or((rty == TypeId::COMPTIME_FLOAT).then_some(128));
-        if let Some(r) = wide.and_then(|bits| self.eval_float_routine(name, f, bits)) {
-            return Some(TypedComptime::new(rty, ComptimeVal::Float(r)));
-        }
-        // Narrower operands compute in binary64.
-        let via_f64 = |op: fn(f64) -> f64| F128::from_f64(op(f.to_f64())).to_format(fmt);
+        let bits = (self.types.float_bits(rty)).or((rty == TypeId::COMPTIME_FLOAT).then_some(128));
         let r = match name {
+            "sin" | "cos" | "tan" | "exp" | "exp2" | "log" | "log2" | "log10" => {
+                self.eval_float_routine(name, f, bits?)?
+            }
             "sqrt" => f.sqrt(fmt),
-            "sin" => via_f64(crate::math::sin),
-            "cos" => via_f64(crate::math::cos),
-            "tan" => via_f64(crate::math::tan),
-            "exp" => via_f64(crate::math::exp),
-            "exp2" => via_f64(crate::math::exp2),
-            "log" => via_f64(crate::math::log),
-            "log2" => via_f64(crate::math::log2),
-            "log10" => via_f64(crate::math::log10),
             "floor" => f.floor(),
             "ceil" => f.ceil(),
             "trunc" => f.trunc(),

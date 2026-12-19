@@ -4185,6 +4185,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let r = self.b.intrinsic(intr as i64, vec![args[0]]);
                 if is_f32 { self.b.mark_f32(r) } else { r }
             }
+            _ if self.has_float_routine(op, in_ty) => {
+                let family = op.float_routine().unwrap_or_default();
+                let r = self.call_float_routine(family, IrVal::Scalar(args[0]), in_ty);
+                let r = self.as_scalar(r, in_ty);
+                if is_f32 { self.b.mark_f32(r) } else { r }
+            }
             HirBuiltinOp::Sin
             | HirBuiltinOp::Cos
             | HirBuiltinOp::Tan

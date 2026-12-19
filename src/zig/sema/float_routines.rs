@@ -1,12 +1,12 @@
-//! The `f80` and `f128` routines of Zig's compiler-rt that the
-//! transcendental builtins call (`src/zig/compiler_rt.zig`): an operand
-//! known at comptime is evaluated by the routine, as Zig's `Value` does, and
-//! one known at run time calls its instance.
+//! The routines of Zig's compiler-rt that the transcendental builtins call
+//! (`src/zig/compiler_rt.zig`): an operand known at comptime is evaluated by
+//! the routine, as Zig's `Value` does, and one known at run time calls its
+//! instance. An `f16` goes through the `f32` routine, as compiler-rt's does.
 
 use alloc::format;
 use alloc::string::String;
 
-use crate::c5::softfloat::F128;
+use crate::c5::softfloat::{F128, Format};
 use crate::zig::parser::parse;
 use crate::zig::span::{LineMap, Span};
 use crate::zig::stdlib::COMPILER_RT_SOURCE;
@@ -19,7 +19,7 @@ impl Sema {
     /// The routine of the family `name` (`sin`) for floats of `bits`, when
     /// compiler-rt has one: `sin_f128`.
     fn float_routine(&mut self, name: &str, bits: u16) -> Option<(String, FnTemplateKey)> {
-        if !matches!(bits, 80 | 128) {
+        if !matches!(bits, 32 | 64 | 80 | 128) {
             return None;
         }
         let routine = format!("{name}_f{bits}");
@@ -57,7 +57,7 @@ impl Sema {
     /// Instantiates the routine of `name` a run-time operand of the float
     /// type `ty` calls, when compiler-rt computes it.
     pub(crate) fn use_float_routine(&mut self, name: &str, ty: TypeId) {
-        let Some(bits) = self.types.wide_float_bits(ty) else {
+        let Some(bits) = self.types.float_bits(ty).map(|b| b.max(32)) else {
             return;
         };
         let Some((routine, key)) = self.float_routine(name, bits) else {
@@ -75,11 +75,13 @@ impl Sema {
     /// none where compiler-rt has no routine. Like Zig's evaluation, which
     /// runs the compiler's own, it does not count against the branch quota.
     pub(crate) fn eval_float_routine(&mut self, name: &str, f: F128, bits: u16) -> Option<F128> {
-        let (_, key) = self.float_routine(name, bits)?;
-        let ty = if bits == 80 {
-            TypeId::F80
-        } else {
-            TypeId::F128
+        let (_, key) = self.float_routine(name, bits.max(32))?;
+        let (ty, f) = match bits {
+            16 => (TypeId::F32, f.convert(Format::F16, Format::F32)),
+            32 => (TypeId::F32, f),
+            64 => (TypeId::F64, f),
+            80 => (TypeId::F80, f),
+            _ => (TypeId::F128, f),
         };
         let site = CallSite::root(self.compiler_rt_file()?, Span::DUMMY);
         let arg = TypedComptime::new(ty, ComptimeVal::Float(f));
@@ -87,6 +89,11 @@ impl Sema {
             s.eval_quota = usize::MAX;
             s.call_comptime_fn(&key, &[arg], site)
         })?;
-        self.float_value(&r, ty)
+        let r = self.float_value(&r, ty)?;
+        Some(if bits == 16 {
+            r.convert(Format::F32, Format::F16)
+        } else {
+            r
+        })
     }
 }

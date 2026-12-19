@@ -7978,6 +7978,52 @@ pub fn main() void {
     assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
 }
 
+/// The transcendental builtins compute with Zig's compiler-rt routines at run
+/// time, on scalars and vector lanes, and at comptime: `@exp` and `@tan` of
+/// these `f32` operands give compiler-rt's results, which differ in the last
+/// place from a correctly rounded one. An `f16` goes through the `f32` routine.
+#[test]
+fn float_builtins_compute_with_compiler_rt() {
+    run_zig_both(
+        r#"
+fn bits(x: f32) u32 {
+    return @bitCast(x);
+}
+pub fn main() u8 {
+    var v: @Vector(2, f32) = .{ 0.3, 4.4 };
+    var s: f32 = 0.4;
+    var h: f16 = 0.3;
+    _ = .{ &v, &s, &h };
+    const e = @exp(v);
+    const t = @tan(v);
+    if (bits(e[0]) != 0x3facc82c or bits(@exp(s)) != 0x3fbef41c) return 1;
+    if (bits(t[1]) != 0x40462a2f) return 2;
+    if (bits(comptime @exp(@as(f32, 0.3))) != 0x3facc82c) return 3;
+    if (bits(comptime @tan(@as(f32, 1.1))) != 0x3ffb7d40) return 4;
+    if (@as(u16, @bitCast(@exp(h))) != @as(u16, @bitCast(comptime @exp(@as(f16, 0.3))))) return 5;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// The bundled compiler-rt parses and declares the routine of each
+/// transcendental builtin for every width that computes through one.
+#[test]
+fn bundled_compiler_rt_declares_every_float_routine() {
+    let src = crate::zig::stdlib::COMPILER_RT_SOURCE;
+    assert!(crate::zig::parser::parse(src).is_ok());
+    for family in ["sin", "cos", "tan", "exp", "exp2", "log", "log2", "log10"] {
+        for bits in [32, 64, 80, 128] {
+            assert!(
+                src.contains(&format!("pub fn {family}_f{bits}(")),
+                "{family}_f{bits}"
+            );
+        }
+    }
+}
+
 #[test]
 fn std_math_float_constants_cover_f16() {
     run_zig_both(

@@ -48,9 +48,20 @@ impl FnIrGen<'_, '_> {
         self.call_with_abi(pc, &abi, args, ret)
     }
 
+    /// Whether sema instantiated the compiler-rt routine `op` calls for `ty`.
+    pub(super) fn has_float_routine(&self, op: HirBuiltinOp, ty: TypeId) -> bool {
+        let bits = self.types().float_bits(ty).unwrap_or(128);
+        op.float_routine().is_some_and(|f| {
+            self.m
+                .hir
+                .float_routines
+                .contains_key(&format!("{f}_f{bits}"))
+        })
+    }
+
     /// The compiler-rt routine of `family` (`sin`) for the `ty` value `arg`,
     /// which sema instantiated for the builtin that calls it.
-    fn call_float_routine(&mut self, family: &str, arg: IrVal, ty: TypeId) -> IrVal {
+    pub(super) fn call_float_routine(&mut self, family: &str, arg: IrVal, ty: TypeId) -> IrVal {
         let bits = self.types().float_bits(ty).unwrap_or(128);
         let fid = self.m.hir.float_routines[&format!("{family}_f{bits}")];
         let (pc, abi) = (self.m.fn_ent_pcs[&fid], self.m.fn_abis[&fid].clone());

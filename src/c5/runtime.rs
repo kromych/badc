@@ -13,9 +13,10 @@
 //! only), which selects the `environ` / `tzname` data and the
 //! `__c5_exit` / `__c5_entry` startup. Passthrough-entry subsystems
 //! (native / EFI), freestanding images and shared libraries leave it
-//! undefined, so the source compiles to nothing for them: no user-mode
-//! CRT import, and no `environ` definition (a library inherits it from
-//! the host process).
+//! undefined: no user-mode CRT import, and no `environ` definition (a
+//! library inherits it from the host process). `__BADC_SHARED__` marks
+//! a shared library that loads the user-mode CRT, whose unload runs its
+//! exit handlers on Linux.
 
 /// Runtime sources compiled + linked alongside the user's
 /// translation units on the native-link path.
@@ -44,8 +45,14 @@ pub(super) static EMBEDDED_COMPILER_RT: &[(&str, &str)] = &[
         include_str!("../../libc/lib/stack_protector.c"),
     ),
     ("dso_handle.c", include_str!("../../libc/lib/dso_handle.c")),
+    (
+        "global_dtors.c",
+        include_str!("../../libc/lib/global_dtors.c"),
+    ),
     ("divti3.c", include_str!("../../libc/lib/divti3.c")),
     ("ti3.c", include_str!("../../libc/lib/ti3.c")),
+    ("float16.c", include_str!("../../libc/lib/float16.c")),
+    ("float128.c", include_str!("../../libc/lib/float128.c")),
     ("ubsan.c", include_str!("../../libc/lib/ubsan.c")),
     (
         "crash_report.c",
@@ -92,7 +99,54 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
     ("dirent_ext.c", include_str!("../../libc/lib/dirent_ext.c")),
     ("dlfcn_ext.c", include_str!("../../libc/lib/dlfcn_ext.c")),
     ("fenv_ext.c", include_str!("../../libc/lib/fenv_ext.c")),
+    (
+        "fortify_mem.c",
+        include_str!("../../libc/lib/fortify_mem.c"),
+    ),
+    (
+        "fortify_printf.c",
+        include_str!("../../libc/lib/fortify_printf.c"),
+    ),
+    (
+        "fortify_str.c",
+        include_str!("../../libc/lib/fortify_str.c"),
+    ),
     ("ftw_ext.c", include_str!("../../libc/lib/ftw_ext.c")),
+    #[cfg(feature = "fortran")]
+    (
+        "fortran_cond.c",
+        include_str!("../../libc/lib/fortran_cond.c"),
+    ),
+    #[cfg(feature = "fortran")]
+    (
+        "fortran_fmt.c",
+        include_str!("../../libc/lib/fortran_fmt.c"),
+    ),
+    #[cfg(feature = "fortran")]
+    (
+        "fortran_fmtcheck.c",
+        include_str!("../../libc/lib/fortran_fmtcheck.c"),
+    ),
+    #[cfg(feature = "fortran")]
+    (
+        "fortran_ioerr.c",
+        include_str!("../../libc/lib/fortran_ioerr.c"),
+    ),
+    #[cfg(feature = "fortran")]
+    (
+        "fortran_iomsg.c",
+        include_str!("../../libc/lib/fortran_iomsg.c"),
+    ),
+    #[cfg(feature = "fortran")]
+    (
+        "fortran_rec.c",
+        include_str!("../../libc/lib/fortran_rec.c"),
+    ),
+    #[cfg(feature = "fortran")]
+    (
+        "fortran_unit.c",
+        include_str!("../../libc/lib/fortran_unit.c"),
+    ),
     ("getopt_ext.c", include_str!("../../libc/lib/getopt_ext.c")),
     ("libgen_ext.c", include_str!("../../libc/lib/libgen_ext.c")),
     ("locale_ext.c", include_str!("../../libc/lib/locale_ext.c")),
@@ -100,8 +154,14 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
         "mbctype_ext.c",
         include_str!("../../libc/lib/mbctype_ext.c"),
     ),
+    ("malloc_ext.c", include_str!("../../libc/lib/malloc_ext.c")),
+    ("memstream.c", include_str!("../../libc/lib/memstream.c")),
     ("pattern.c", include_str!("../../libc/lib/pattern.c")),
     ("search_ext.c", include_str!("../../libc/lib/search_ext.c")),
+    (
+        "printf_common.c",
+        include_str!("../../libc/lib/printf_common.c"),
+    ),
     ("printf_ext.c", include_str!("../../libc/lib/printf_ext.c")),
     (
         "pthread_ext.c",
@@ -113,6 +173,10 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
         include_str!("../../libc/lib/semaphore_ext.c"),
     ),
     ("stdio_ext.c", include_str!("../../libc/lib/stdio_ext.c")),
+    (
+        "stdio_flush.c",
+        include_str!("../../libc/lib/stdio_flush.c"),
+    ),
     ("stdlib_ext.c", include_str!("../../libc/lib/stdlib_ext.c")),
     (
         "stream_lock.c",
@@ -126,5 +190,31 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
         "ucrt_locale.c",
         include_str!("../../libc/lib/ucrt_locale.c"),
     ),
+    (
+        "ucrt_printf.c",
+        include_str!("../../libc/lib/ucrt_printf.c"),
+    ),
+    ("ucrt_stdio.c", include_str!("../../libc/lib/ucrt_stdio.c")),
     ("unistd_ext.c", include_str!("../../libc/lib/unistd_ext.c")),
+    ("wctype_ext.c", include_str!("../../libc/lib/wctype_ext.c")),
+    (
+        "wprintf_ext.c",
+        include_str!("../../libc/lib/wprintf_ext.c"),
+    ),
+    ("atoflt.c", include_str!("../../libc/lib/atoflt.c")),
+    ("frexpf.c", include_str!("../../libc/lib/frexpf.c")),
+    (
+        "inttypes_defs.c",
+        include_str!("../../libc/lib/inttypes_defs.c"),
+    ),
+    ("math_defs.c", include_str!("../../libc/lib/math_defs.c")),
+    ("scalbn.c", include_str!("../../libc/lib/scalbn.c")),
+    (
+        "stdlib_defs.c",
+        include_str!("../../libc/lib/stdlib_defs.c"),
+    ),
+    ("strtoimax.c", include_str!("../../libc/lib/strtoimax.c")),
+    ("wchar_defs.c", include_str!("../../libc/lib/wchar_defs.c")),
+    ("asctime.c", include_str!("../../libc/lib/asctime.c")),
+    ("ctime.c", include_str!("../../libc/lib/ctime.c")),
 ];

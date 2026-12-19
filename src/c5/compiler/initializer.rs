@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 
 use super::super::error::C5Error;
 use super::super::lexer::{InitEntry, LexerSnapshot};
+use super::super::softfloat::F128;
 use super::super::token::{Token, Ty};
 use super::AnonMember;
 use super::Compiler;
@@ -159,8 +160,8 @@ impl InitLeaf {
                 ty: self.ty,
                 enumeration: self.enumeration,
             }),
-            InitElemReloc::Float64Bits => Some(ConstVal::Float {
-                val: f64::from_bits(self.value as u64),
+            InitElemReloc::FloatBits => Some(ConstVal::Float {
+                val: F128::from_bits(self.value as u128),
                 ty: self.ty,
             }),
             _ => None,
@@ -199,12 +200,12 @@ pub(super) enum InitElemReloc {
     /// label id, which the walker resolves to a basic block and native
     /// emit to a text offset.
     Label(crate::c5::ast::LabelId),
-    /// Value is an IEEE-754 f64 bit pattern from a float literal or a
-    /// constant-folded float expression. No on-image relocation: the
-    /// marker separates `static float a[] = { 1.0f }`, already a bit
-    /// pattern, from `static float a[] = { 1 }`, an integer the writer
+    /// Value is the binary128 encoding of a floating constant, which
+    /// holds every floating type's value exactly. No on-image relocation:
+    /// the marker separates `static float a[] = { 1.0f }`, a floating
+    /// value, from `static float a[] = { 1 }`, an integer the writer
     /// still has to convert.
-    Float64Bits,
+    FloatBits,
 }
 
 /// Where an initializer engine writes its leaves. The aggregate walk is
@@ -228,6 +229,7 @@ pub(super) enum InitTarget {
 pub(super) struct RuntimeInitStores {
     list: Vec<super::super::ast::RuntimeInitElement>,
     written: alloc::collections::BTreeMap<i64, i64>,
+    unions: super::super::ast::UnionMembers,
 }
 
 impl RuntimeInitStores {
@@ -259,14 +261,23 @@ impl RuntimeInitStores {
         below.is_some_and(|(_, &end)| end > lo)
     }
 
-    pub(super) fn take(&mut self) -> Vec<super::super::ast::RuntimeInitElement> {
+    pub(super) fn take(
+        &mut self,
+    ) -> (
+        Vec<super::super::ast::RuntimeInitElement>,
+        super::super::ast::UnionMembers,
+    ) {
         self.written.clear();
-        core::mem::take(&mut self.list)
+        (
+            core::mem::take(&mut self.list),
+            core::mem::take(&mut self.unions),
+        )
     }
 
     pub(super) fn clear(&mut self) {
         self.list.clear();
         self.written.clear();
+        self.unions.clear();
     }
 }
 
@@ -791,8 +802,7 @@ impl Compiler {
         reloc: InitElemReloc,
         ty: i64,
     ) -> Result<InitElemReloc, C5Error> {
-        if matches!(reloc, InitElemReloc::None | InitElemReloc::Float64Bits)
-            || self.holds_address(ty)
+        if matches!(reloc, InitElemReloc::None | InitElemReloc::FloatBits) || self.holds_address(ty)
         {
             return Ok(reloc);
         }
@@ -815,7 +825,7 @@ impl Compiler {
         reloc: InitElemReloc,
     ) -> Result<(), C5Error> {
         match reloc {
-            InitElemReloc::None | InitElemReloc::Float64Bits => {}
+            InitElemReloc::None | InitElemReloc::FloatBits => {}
             InitElemReloc::Data(src_sym) => {
                 if let Some(sym_idx) = src_sym {
                     self.reject_load_time_addr_const(sym_idx)?;
@@ -1029,9 +1039,7 @@ impl Compiler {
     /// `size_of_type(elem_ty)` low bytes of the result.
     pub(super) fn to_storage_bits(&self, value: i128, reloc: InitElemReloc, elem_ty: i64) -> i128 {
         let stripped = strip_unsigned(elem_ty);
-        let is_float = stripped == Ty::Float as i64;
-        let is_double = stripped == Ty::Double as i64;
-        if !is_float && !is_double {
+        if stripped != Ty::Float as i64 && stripped != Ty::Double as i64 {
             // C99 6.3.1.2: a scalar converted to `_Bool` is 0 when it
             // compares equal to 0 and 1 otherwise -- not its low bit,
             // and for a floating source not its truncation either
@@ -1039,7 +1047,7 @@ impl Compiler {
             // address, which is never null.
             if is_bool_ty(elem_ty) && !is_pointer_ty(elem_ty) {
                 let nonzero = match reloc {
-                    InitElemReloc::Float64Bits => f64::from_bits(value as u64) != 0.0,
+                    InitElemReloc::FloatBits => !F128::from_bits(value as u128).is_zero(),
                     InitElemReloc::None => value != 0,
                     _ => true,
                 };
@@ -1049,34 +1057,22 @@ impl Compiler {
             // converts to the integer value (C99 6.3.1.4, truncation
             // toward zero); without this the raw IEEE-754 bit pattern
             // would land in the slot (e.g. `int a[] = {1.5}` -> 0).
-            if matches!(reloc, InitElemReloc::Float64Bits) {
-                return f64::from_bits(value as u64) as i128;
+            if matches!(reloc, InitElemReloc::FloatBits) {
+                return super::const_expr::float_to_i128(F128::from_bits(value as u128));
             }
             return value;
         }
-        // The f64 pattern first, then a narrowing conversion for a
-        // `float` slot: truncating the f64 pattern to 4 bytes drops the
-        // whole mantissa (`1.0` reads back as `+0.0f`).
-        let f64_bits = match reloc {
-            InitElemReloc::Float64Bits => value,
-            InitElemReloc::None => (value as f64).to_bits() as i128,
+        // The value rounds once to the element's format (C99 6.3.1.4p2,
+        // 6.3.1.5p1); the caller writes `size_of_type` bytes of its image.
+        let fmt = super::const_expr::float_format(elem_ty, self.ld_format());
+        let v = match reloc {
+            InitElemReloc::FloatBits => F128::from_bits(value as u128),
+            InitElemReloc::None => F128::from_i128(value, fmt),
             // A relocation lands in a pointer-typed slot; the type mix
             // is rejected upstream.
             _ => return value,
         };
-        if is_float {
-            return crate::c5::softfp::f64_to_f32(f64_bits as u64) as i128;
-        }
-        // A wide-format `long double` object stores the widened image;
-        // the caller writes `size_of_type` bytes of it.
-        if super::types::is_long_double_scalar(elem_ty) {
-            let kind = self.target.long_double();
-            if kind.size() > 8 {
-                let img = crate::c5::softfp::long_double_image(f64_bits as u64, kind);
-                return i128::from_le_bytes(img);
-            }
-        }
-        f64_bits
+        v.image(fmt) as i128
     }
 
     /// Write `n_bytes` little-endian bytes of `value` into
@@ -1282,6 +1278,10 @@ impl Compiler {
         for k in 0..count {
             let v = self.string_init_elem(lit, k);
             let value = self.ast_emit_int_lit(v, elem_ty);
+            if k == 0 {
+                let bytes = (lit.chars + 1) * lit.elem_bytes;
+                self.zig_string_init(value, lit.start, bytes, elem_ty);
+            }
             self.stage_runtime_store(super::super::ast::RuntimeInitElement {
                 offset: base + (k * lit.elem_bytes) as i64,
                 value: super::super::ast::RuntimeInitValue::Expr(value),
@@ -1289,6 +1289,25 @@ impl Compiler {
                 bitfield: None,
             });
         }
+    }
+
+    /// For a translation, a string literal that initializes a
+    /// one-dimensional automatic array of `elem_ty`, braced or not, as the
+    /// stores of its `count` elements, or all the literal holds for `None`:
+    /// the count, or `None` with the cursor in place for another
+    /// initializer.
+    pub(super) fn zig_string_stores(
+        &mut self,
+        elem_ty: i64,
+        count: Option<usize>,
+    ) -> Result<Option<usize>, C5Error> {
+        let Some(lit) = self.take_string_init(elem_ty)? else {
+            return Ok(None);
+        };
+        let n = count.unwrap_or_else(|| lit.elem_count(None));
+        self.warn_string_overrun(&lit, n);
+        self.push_string_init_stores(0, &lit, n, elem_ty);
+        Ok(Some(n))
     }
 
     fn member_excess_err(&self, struct_id: usize, field: &super::StructField) -> C5Error {
@@ -1966,6 +1985,7 @@ impl Compiler {
                 elem
             }
         };
+        self.warn_deprecated_use(sym_idx);
         self.next()?; // consume the identifier
         loop {
             // A `.` or `[` after a group that took an address applies to a
@@ -2017,6 +2037,7 @@ impl Compiler {
                     self.rewind_parse(snap.clone());
                     return Ok(None);
                 };
+                self.warn_deprecated_member(sid, &fname, self.site());
                 let field = self.structs[sid].fields[fpos].clone();
                 off += field.offset as i64;
                 cur_ty = field.ty;
@@ -2400,7 +2421,8 @@ impl Compiler {
             self.next()?; // consume `-`
             if self.lex.tk == Token::FloatNum {
                 let v = self.const_float_literal()?;
-                return self.float_init_chain(ConstVal::float(-v.as_float(), v.expr_ty()));
+                let neg = ConstVal::float(-v.as_f128(), v.expr_ty(), self.ld_format());
+                return self.float_init_chain(neg);
             }
             if self.lex.tk == Token::Num {
                 // A leading `-Num` may head a binary integer chain, so
@@ -2553,7 +2575,7 @@ impl Compiler {
                 let v = self.parse_const_expr_cond_from(seed)?;
                 return self.init_scalar_of(v);
             }
-            if !matches!(leaf.reloc, InitElemReloc::None | InitElemReloc::Float64Bits)
+            if !matches!(leaf.reloc, InitElemReloc::None | InitElemReloc::FloatBits)
                 && self.lex.tk == ')'
             {
                 self.next()?; // consume the matching `)`
@@ -2785,6 +2807,7 @@ impl Compiler {
             return self.parse_constant_init_scalar();
         }
         if class == Token::Fun as i64 {
+            self.warn_deprecated_use(idx);
             self.symbols[idx].binding.was_referenced = true;
             let ent_pc = self.symbols[idx].val;
             self.next()?;
@@ -2806,6 +2829,7 @@ impl Compiler {
             // fills in during the post-parse fixup; a call through the
             // slot sees an ordinary function pointer.
             let tr_idx = self.ensure_sys_trampoline_sym(idx);
+            self.warn_deprecated_use(idx);
             self.next()?;
             let ty = self.ptr_level(self.symbols[idx].type_);
             return Ok(InitLeaf::of(0, InitElemReloc::Code(tr_idx), ty));
@@ -2821,6 +2845,7 @@ impl Compiler {
             // C99 6.3.2.1p3 array decay: the value is the array's
             // data-segment offset plus a DataReloc.
             let cp = self.mark_parse();
+            self.warn_deprecated_use(idx);
             let mut off = self.symbols[idx].val;
             let array_size = self.symbols[idx].array_size;
             let inner_dim = self.symbols[idx].inner_array_size;
@@ -2947,7 +2972,7 @@ impl Compiler {
             )),
             ConstVal::Float { val, ty } => Ok(InitLeaf::of(
                 val.to_bits() as i128,
-                InitElemReloc::Float64Bits,
+                InitElemReloc::FloatBits,
                 ty,
             )),
             v => {
@@ -3334,6 +3359,7 @@ impl Compiler {
     ) -> Result<(), C5Error> {
         let d =
             self.resolve_nested_designator_chain(entry_base as i64, entry.ty, Some(entry.clone()))?;
+        self.zig_union_steps(&d, target);
         if self.lex.tk != Token::Assign {
             return Err(
                 self.compile_err(Code::SYNTAX, "`=` expected after nested-designator chain")
@@ -3405,6 +3431,7 @@ impl Compiler {
         resume: bool,
     ) -> Result<(), C5Error> {
         let d = self.resolve_nested_designator_chain(elem_base, elem_ty, None)?;
+        self.zig_union_steps(&d, target);
         if self.lex.tk != Token::Assign {
             return Err(self.compile_err(Code::SYNTAX, "`=` expected after `[N].field` designator"));
         }
@@ -3722,6 +3749,30 @@ impl Compiler {
     }
 
     /// Stage a store of the local being initialized.
+    /// Member `idx` of `struct_id` at `target` is the one its initializer
+    /// initializes, which a translation spells where `struct_id` is a union.
+    fn zig_union_member(&mut self, target: InitTarget, struct_id: usize, idx: usize) {
+        if let InitTarget::Runtime { base, .. } = target
+            && self.zig.is_some()
+            && self.structs[struct_id].is_union
+        {
+            let key = (base, struct_id as u32);
+            self.pending_local_runtime_elements
+                .unions
+                .insert(key, idx as u32);
+        }
+    }
+
+    /// [`Self::zig_union_member`] for each member step of designator list
+    /// `d`, which names a member of the object at `target`.
+    fn zig_union_steps(&mut self, d: &DesignatedSubobject, target: InitTarget) {
+        for step in &d.steps {
+            if let &DesignatorStep::Member { sid, idx, base } = step {
+                self.zig_union_member(target.rebased(base), sid, idx);
+            }
+        }
+    }
+
     pub(super) fn stage_runtime_store(&mut self, e: super::super::ast::RuntimeInitElement) {
         use super::super::ast::RuntimeInitValue;
         let bytes = match e.value {
@@ -4478,6 +4529,7 @@ impl Compiler {
                 // member is named directly. Falls through to the
                 // single-level path when no extra steps follow.
                 if self.lex.tk == Token::Dot || self.lex.tk == Token::Brak {
+                    self.zig_union_member(target, struct_id, outer_idx);
                     let outer = self.structs[struct_id].fields[outer_idx].clone();
                     let chain_base = (var_offset as usize) + outer.offset;
                     self.fill_member_designator_chain_t(struct_id, &outer, chain_base, target)?;
@@ -4509,6 +4561,7 @@ impl Compiler {
                 }
                 break;
             }
+            self.zig_union_member(target, struct_id, field_idx);
             let field = self.structs[struct_id].fields[field_idx].clone();
             let field_base = (var_offset as usize) + field.offset;
             // A member value written as a compound literal `(Type){ ... }`
@@ -4829,7 +4882,7 @@ impl Compiler {
                 self.parse_init_leaf_for_bits(field.ty, field.bit_width, &None)?;
             if !matches!(
                 self.init_reloc_for(reloc, field.ty)?,
-                InitElemReloc::None | InitElemReloc::Float64Bits
+                InitElemReloc::None | InitElemReloc::FloatBits
             ) {
                 return Err(self.compile_err(
                     Code::CONSTANT_EXPRESSION,
@@ -5166,9 +5219,9 @@ impl Compiler {
                         "`constexpr` pointer initializer must be a null pointer constant",
                     ));
                 }
-                InitElemReloc::Float64Bits => {
-                    let cv =
-                        super::const_expr::ConstVal::float(f64::from_bits(value as u64), elem_ty);
+                InitElemReloc::FloatBits => {
+                    let val = F128::from_bits(value as u128);
+                    let cv = super::const_expr::ConstVal::float(val, elem_ty, self.ld_format());
                     self.check_constexpr_representable(&cv, elem_ty)?;
                 }
                 InitElemReloc::None => {

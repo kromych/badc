@@ -37,9 +37,9 @@ Disassembly of section .text:
                	retq
                	jmpq	*%rax
                	movl	$0xa, %eax
-               	incq	%rax
-               	incq	%rax
-               	incq	%rax
+               	incl	%eax
+               	incl	%eax
+               	incl	%eax
                	retq
                	movl	$0x14, %eax
                	jmp	<addr>

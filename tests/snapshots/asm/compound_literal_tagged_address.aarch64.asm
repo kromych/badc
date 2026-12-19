@@ -20,14 +20,14 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	orr	x1, x0, #0x1
-               	stur	x1, [x29, #-0x8]
-               	ldur	x1, [x29, #-0x8]
+               	str	x1, [sp, #0x8]
+               	ldr	x1, [sp, #0x8]
                	tbnz	w1, #0x0, <addr>
                	mov	x0, #0x1                // =1
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x1, [x29, #-0x8]
+               	ldr	x1, [sp, #0x8]
                	and	x1, x1, #0xfffffffffffffffe
                	cmp	x1, x0
                	b.eq	<addr>
@@ -36,8 +36,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	lsr	x0, x0, #2
-               	stur	x0, [x29, #-0x8]
-               	ldur	x1, [x29, #-0x8]
+               	str	x0, [sp, #0x8]
+               	ldr	x1, [sp, #0x8]
                	cmp	x1, x0
                	b.eq	<addr>
                	mov	x0, #0x3                // =3

@@ -30,8 +30,7 @@ Disassembly of section .text:
                	ret
                	add	x1, x1, #0x1
                	str	w1, [x0, #0x30]
-               	mov	x0, x1
-               	cmp	w0, #0x3
+               	cmp	w1, #0x3
                	b.eq	<addr>
                	mov	x0, #0x3                // =3
                	ret
@@ -71,8 +70,7 @@ Disassembly of section .text:
                	add	x3, x4, x3
                	str	w3, [x2, #0x38]
                	ldrsw	x1, [x1, #0xc]
-               	mov	x2, x3
-               	add	x1, x1, x2
+               	add	x1, x1, x3
                	cmp	w1, #0xca
                	b.eq	<addr>
                	mov	x0, #0x6                // =6
@@ -101,16 +99,14 @@ Disassembly of section .text:
                	ret
                	add	x3, x3, #0x1
                	str	w3, [x2, #0x10]
-               	mov	x2, x3
-               	cmp	w2, #0x3ea
+               	cmp	w3, #0x3ea
                	b.eq	<addr>
                	mov	x0, #0xa                // =10
                	ret
                	ldrsw	x2, [x1, #0x34]
                	add	x2, x2, #0x1
                	str	w2, [x1, #0x34]
-               	mov	x1, x2
-               	cmp	w1, #0x3
+               	cmp	w2, #0x3
                	b.eq	<addr>
                	mov	x0, #0xb                // =11
                	ret

@@ -28,19 +28,19 @@ Disassembly of section .text:
 <main>:
                	movl	<rip>, %eax # <addr>
                	movl	$0x7, <rip> # <addr>
-               	addq	$0x5, %rax
+               	addl	$0x5, %eax
                	cmpl	$0x69, %eax
                	je	<addr>
                	movl	$0x2, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	addq	$0x9, %rax
+               	addl	$0x9, %eax
                	cmpl	$0x40, %eax
                	je	<addr>
                	movl	$0x5, %eax
                	retq
                	movl	<rip>, %eax # <addr>
-               	addq	$0x3, %rax
+               	addl	$0x3, %eax
                	cmpl	$0x50, %eax
                	je	<addr>
                	movl	$0x6, %eax

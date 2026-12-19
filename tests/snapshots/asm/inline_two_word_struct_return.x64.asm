@@ -32,42 +32,34 @@ Disassembly of section .text:
                	movq	%rax, %rdx
                	shlq	$0x4, %rdx
                	addq	%rdx, %rcx
-               	imulq	$0xa, %rax, %rdx
+               	imull	$0xa, %eax, %edx
                	movl	%edx, (%rcx)
                	movq	$0x1, 0x8(%rcx)
                	incq	%rax
                	cmpl	$0x8, %eax
                	jl	<addr>
                	movslq	(%rsp), %rax
-               	movq	0x8(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x8(%rsp), %rax
                	movslq	0x10(%rsp), %rcx
-               	movq	0x18(%rsp), %rdx
-               	addq	%rdx, %rcx
+               	addq	0x18(%rsp), %rcx
                	addq	%rcx, %rax
                	movslq	0x20(%rsp), %rcx
-               	movq	0x28(%rsp), %rdx
-               	addq	%rdx, %rcx
+               	addq	0x28(%rsp), %rcx
                	addq	%rcx, %rax
                	movslq	0x30(%rsp), %rcx
-               	movq	0x38(%rsp), %rdx
-               	addq	%rdx, %rcx
+               	addq	0x38(%rsp), %rcx
                	addq	%rcx, %rax
                	movslq	0x40(%rsp), %rcx
-               	movq	0x48(%rsp), %rdx
-               	addq	%rdx, %rcx
+               	addq	0x48(%rsp), %rcx
                	addq	%rcx, %rax
                	movslq	0x50(%rsp), %rcx
-               	movq	0x58(%rsp), %rdx
-               	addq	%rdx, %rcx
+               	addq	0x58(%rsp), %rcx
                	addq	%rcx, %rax
                	movslq	0x60(%rsp), %rcx
-               	movq	0x68(%rsp), %rdx
-               	addq	%rdx, %rcx
+               	addq	0x68(%rsp), %rcx
                	addq	%rcx, %rax
                	movslq	0x70(%rsp), %rcx
-               	movq	0x78(%rsp), %rdx
-               	addq	%rdx, %rcx
+               	addq	0x78(%rsp), %rcx
                	addq	%rcx, %rax
                	addq	$0x16665, %rax          # imm = 0x16665
                	xorl	%ecx, %ecx

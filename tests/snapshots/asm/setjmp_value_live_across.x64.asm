@@ -36,8 +36,8 @@ Disassembly of section .text:
                	pushq	%rbp
                	movq	%rsp, %rbp
                	subq	$0x10, %rsp
-               	imulq	$0x7, %rdi, %rax
-               	leaq	(%rax,%rsi), %r10
+               	imull	$0x7, %edi, %eax
+               	leal	(%rax,%rsi), %r10d
                	movq	%r10, 0x8(%rsp)
                	leaq	<rip>, %rdi # <addr>
                	callq	<addr>

@@ -24,15 +24,16 @@ use crate::c5::object::elf_abi::{
 };
 
 use crate::c5::diag::Code;
+use crate::hash::{HashMap, HashSet};
 use alloc::borrow::ToOwned;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use hashbrown::{HashMap, HashSet};
 
 use crate::c5::codegen::BuildId;
 use crate::c5::error::C5Error;
+use crate::c5::object::elf_class::{SymSection, e_shnum_field, e_shstrndx_field};
 use crate::c5::object::strtab::build_string_table;
 
 use super::attributes;
@@ -884,8 +885,8 @@ fn build_output_sections(
     exec_fill: ExecFill,
 ) -> (Vec<OutSec>, HashMap<SecId, usize>) {
     let mut outsecs: Vec<OutSec> = Vec::new();
-    let mut group_outsec: HashMap<SecId, usize> = HashMap::new();
-    let mut claimed: HashSet<SecId> = HashSet::new();
+    let mut group_outsec: HashMap<SecId, usize> = HashMap::default();
+    let mut claimed: HashSet<SecId> = HashSet::default();
     for rule in &script.outsecs {
         let mut out = OutSec::new(&rule.name, exec_fill);
         out.addralign = rule.align;
@@ -939,7 +940,7 @@ fn build_output_sections(
             outsecs.push(out);
         }
     }
-    let mut by_name: HashMap<String, usize> = HashMap::new();
+    let mut by_name: HashMap<String, usize> = HashMap::default();
     for (oi, o) in objs.iter().enumerate() {
         for (si, s) in o.sections.iter().enumerate() {
             if dropped.contains(&(oi, si)) || claimed.contains(&(oi, si)) {
@@ -1028,7 +1029,7 @@ fn push_side_sections(
 
 /// Input section -> (output section, offset).
 fn placement_lookup(outsecs: &[OutSec]) -> HashMap<SecId, (usize, u64)> {
-    let mut placed: HashMap<SecId, (usize, u64)> = HashMap::new();
+    let mut placed: HashMap<SecId, (usize, u64)> = HashMap::default();
     for (idx, out) in outsecs.iter().enumerate() {
         for c in &out.contribs {
             placed.insert((c.obj, c.sec), (idx, c.offset));
@@ -1066,8 +1067,8 @@ fn resolve_globals(
     allow_multiple_definition: bool,
 ) -> Result<Globals, C5Error> {
     let mut order: Vec<String> = Vec::new();
-    let mut globals: HashMap<String, GState> = HashMap::new();
-    let mut kind_hint: HashMap<String, u8> = HashMap::new();
+    let mut globals: HashMap<String, GState> = HashMap::default();
+    let mut kind_hint: HashMap<String, u8> = HashMap::default();
     let vis_rank = |v: u8| -> u8 { [0u8, 3, 2, 1][(v & 3) as usize] };
     let merge_other = |a: u8, b: u8| -> u8 {
         if vis_rank(b & 3) > vis_rank(a & 3) {
@@ -1209,7 +1210,7 @@ struct OutSym {
     name: String,
     info: u8,
     other: u8,
-    sec: OutRef,
+    sec: SymSection,
     value: u64,
     size: u64,
 }
@@ -1237,7 +1238,7 @@ fn build_symtab<'g>(
         name: String::new(),
         info: 0,
         other: 0,
-        sec: OutRef::Undef,
+        sec: SymSection::Undef,
         value: 0,
         size: 0,
     });
@@ -1248,7 +1249,7 @@ fn build_symtab<'g>(
             name: String::new(),
             info: STT_SECTION, // STB_LOCAL << 4 | STT_SECTION
             other: 0,
-            sec: OutRef::Sec(i as u32),
+            sec: SymSection::Sec(i as u32),
             value: 0,
             size: 0,
         });
@@ -1256,7 +1257,7 @@ fn build_symtab<'g>(
     // An object that keeps locals but carries no STT_FILE symbol (an
     // assembler object without a `.file` directive) gets one synthesized
     // from its basename.
-    let mut local_map: HashMap<(usize, u32), u32> = HashMap::new();
+    let mut local_map: HashMap<(usize, u32), u32> = HashMap::default();
     for (oi, o) in objs.iter().enumerate() {
         let has_file = o.symbols.iter().any(|s| s.kind == STT_FILE);
         let keeps_locals = o.symbols.iter().enumerate().any(|(yi, s)| {
@@ -1280,7 +1281,7 @@ fn build_symtab<'g>(
                 name: base.to_string(),
                 info: (STB_LOCAL << 4) | STT_FILE,
                 other: 0,
-                sec: OutRef::Abs,
+                sec: SymSection::Abs,
                 value: 0,
                 size: 0,
             });
@@ -1290,20 +1291,20 @@ fn build_symtab<'g>(
                 continue;
             }
             let (sec, value) = match sym.sec {
-                EtSymRef::Abs => (OutRef::Abs, sym.value),
+                EtSymRef::Abs => (SymSection::Abs, sym.value),
                 EtSymRef::Undef => {
                     if sym.kind == STT_FILE {
-                        (OutRef::Abs, sym.value)
+                        (SymSection::Abs, sym.value)
                     } else {
                         continue;
                     }
                 }
-                EtSymRef::Common => (OutRef::Common, sym.value),
+                EtSymRef::Common => (SymSection::Common, sym.value),
                 EtSymRef::Section(si) => {
                     let Some(&(outsec, off)) = placed.get(&(oi, si)) else {
                         continue; // section dropped; its locals go with it
                     };
-                    (OutRef::Sec(outsec as u32), sym.value + off)
+                    (SymSection::Sec(outsec as u32), sym.value + off)
                 }
             };
             let discard = match opts.discard_locals {
@@ -1326,7 +1327,7 @@ fn build_symtab<'g>(
         }
     }
     let first_global = syms.len() as u32;
-    let mut global_index: HashMap<&'g str, u32> = HashMap::new();
+    let mut global_index: HashMap<&'g str, u32> = HashMap::default();
     for name in &globals.order {
         let idx = syms.len() as u32;
         let hinted = |kind: u8| -> u8 {
@@ -1346,7 +1347,7 @@ fn build_symtab<'g>(
                     name: name.clone(),
                     info: (binding << 4) | hinted(*kind),
                     other: *other,
-                    sec: OutRef::Undef,
+                    sec: SymSection::Undef,
                     value: 0,
                     size: 0,
                 },
@@ -1354,14 +1355,14 @@ fn build_symtab<'g>(
                     name: name.clone(),
                     info: (STB_GLOBAL << 4) | 1, // STT_OBJECT
                     other: *other,
-                    sec: OutRef::Common,
+                    sec: SymSection::Common,
                     value: *align,
                     size: *size,
                 },
                 GState::Def { obj, sym, .. } => {
                     let s = &objs[*obj].symbols[*sym];
                     let (sec, value) = match s.sec {
-                        EtSymRef::Abs => (OutRef::Abs, s.value),
+                        EtSymRef::Abs => (SymSection::Abs, s.value),
                         EtSymRef::Section(si) => {
                             let &(outsec, off) = placed.get(&(*obj, si)).ok_or_else(|| {
                                 link_err(
@@ -1373,7 +1374,7 @@ fn build_symtab<'g>(
                                     ),
                                 )
                             })?;
-                            (OutRef::Sec(outsec as u32), s.value + off)
+                            (SymSection::Sec(outsec as u32), s.value + off)
                         }
                         _ => unreachable!(),
                     };
@@ -1395,7 +1396,7 @@ fn build_symtab<'g>(
                 name: name.clone(),
                 info: STB_GLOBAL << 4, // STT_NOTYPE
                 other: 0,
-                sec: OutRef::Sec(*outsec as u32),
+                sec: SymSection::Sec(*outsec as u32),
                 value: *off,
                 size: 0,
             });
@@ -1585,37 +1586,13 @@ struct OutGroup {
     members: Vec<usize>, // outsec indices
 }
 
-/// Where an output symbol points. A section reference numbers the
-/// output section until [`write_et_rel`] patches it to the final
-/// section numbering.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OutRef {
-    Undef,
-    Abs,
-    Common,
-    Sec(u32),
-}
-
-impl OutRef {
-    /// `(st_shndx, extended index)`. A section past `SHN_LORESERVE`
-    /// only fits the 16-bit field through `SHN_XINDEX` plus an
-    /// `SHT_SYMTAB_SHNDX` entry.
-    fn encode(self) -> (u16, u32) {
-        match self {
-            OutRef::Undef => (SHN_UNDEF, 0),
-            OutRef::Abs => (SHN_ABS, 0),
-            OutRef::Common => (SHN_COMMON, 0),
-            OutRef::Sec(n) if n < SHN_LORESERVE as u32 => (n as u16, 0),
-            OutRef::Sec(n) => (SHN_XINDEX, n),
-        }
-    }
-}
-
 struct RawSym {
     name: String,
     info: u8,
     other: u8,
-    sec: OutRef,
+    /// Numbers the output section until [`write_et_rel`] patches it to the
+    /// final section numbering.
+    sec: SymSection,
     value: u64,
     size: u64,
 }
@@ -1649,7 +1626,7 @@ fn write_et_rel(
     let mut ents: Vec<Ent> = Vec::new();
     // Group precedes its first member; every member of a group carries
     // the group's entry only once.
-    let mut group_before: HashMap<usize, usize> = HashMap::new(); // outsec -> group
+    let mut group_before: HashMap<usize, usize> = HashMap::default(); // outsec -> group
     for (gi, g) in out_groups.iter().enumerate() {
         if let Some(&first) = g.members.first() {
             group_before.insert(first, gi);
@@ -1669,8 +1646,8 @@ fn write_et_rel(
 
     // Patch symbol section references from outsec to final numbering.
     for s in syms.iter_mut() {
-        if let OutRef::Sec(i) = s.sec {
-            s.sec = OutRef::Sec(final_of_outsec[i as usize]);
+        if let SymSection::Sec(i) = s.sec {
+            s.sec = SymSection::Sec(final_of_outsec[i as usize]);
         }
     }
 
@@ -1725,7 +1702,7 @@ fn write_et_rel(
 
     // Group bodies (final indices; a group lists its members and their
     // rela sections).
-    let mut rela_final: HashMap<usize, u32> = HashMap::new();
+    let mut rela_final: HashMap<usize, u32> = HashMap::default();
     for (fi, e) in ents.iter().enumerate() {
         if let Ent::Rela(i) = e {
             rela_final.insert(*i, (fi + 1) as u32);
@@ -1870,7 +1847,7 @@ fn write_et_rel(
     // SHF_LINK_ORDER sh_link fixup: resolve via first contribution's
     // link target now that final numbering exists.
     {
-        let mut placed_final: HashMap<SecId, u32> = HashMap::new();
+        let mut placed_final: HashMap<SecId, u32> = HashMap::default();
         for (i, out) in outsecs.iter().enumerate() {
             for c in &out.contribs {
                 placed_final.insert((c.obj, c.sec), final_of_outsec[i]);
@@ -1918,16 +1895,8 @@ fn write_et_rel(
     file[54..56].copy_from_slice(&0u16.to_le_bytes()); // e_phentsize
     file[56..58].copy_from_slice(&0u16.to_le_bytes()); // e_phnum
     file[58..60].copy_from_slice(&(ELF64_SHDR_SIZE as u16).to_le_bytes());
-    let e_shnum = if shnum >= SHN_LORESERVE as usize {
-        0
-    } else {
-        shnum as u16
-    };
-    let e_shstrndx = if shstrndx >= SHN_LORESERVE as u32 {
-        SHN_XINDEX
-    } else {
-        shstrndx as u16 // .shstrtab is last
-    };
+    let e_shnum = e_shnum_field(shnum);
+    let e_shstrndx = e_shstrndx_field(shstrndx);
     file[60..62].copy_from_slice(&e_shnum.to_le_bytes());
     file[62..64].copy_from_slice(&e_shstrndx.to_le_bytes());
 

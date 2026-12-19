@@ -965,6 +965,7 @@ fn encode_table(fdes: &[Fde], t: CfiTarget, eh: bool) -> Result<AsmSection, Stri
         entsize: 0,
         link: None,
         group: None,
+        unique: None,
         bytes,
         relocs,
         labels: Vec::new(),

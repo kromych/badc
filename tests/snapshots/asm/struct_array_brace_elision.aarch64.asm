@@ -17,40 +17,40 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x30
-               	sub	x0, x29, #0x30
+               	mov	x0, sp
                	stp	xzr, xzr, [x0]
                	stp	xzr, xzr, [x0, #0x10]
                	stp	xzr, xzr, [x0, #0x20]
-               	adrp	x3, <page>
-               	add	x3, x3, <lo12>
-               	mov	x2, #0x0                // =0
+               	adrp	x5, <page>
+               	add	x5, x5, <lo12>
+               	mov	x4, #0x0                // =0
+               	add	x2, x5, x4, lsl #4
                	mov	x0, #0x0                // =0
-               	add	x1, x3, x2, lsl #4
-               	add	x1, x1, x0, lsl #3
-               	ldrsw	x4, [x1]
-               	cbnz	w4, <addr>
+               	add	x1, x2, x0, lsl #3
+               	ldrsw	x3, [x1]
+               	cbnz	w3, <addr>
                	ldrsw	x1, [x1, #0x4]
                	cbnz	w1, <addr>
                	add	x0, x0, #0x1
                	cmp	w0, #0x2
                	b.lt	<addr>
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x3
+               	add	x4, x4, #0x1
+               	cmp	w4, #0x3
                	b.lt	<addr>
-               	sub	x3, x29, #0x30
-               	mov	x2, #0x0                // =0
+               	mov	x5, sp
+               	mov	x4, #0x0                // =0
+               	add	x2, x5, x4, lsl #4
                	mov	x0, #0x0                // =0
-               	add	x1, x3, x2, lsl #4
-               	add	x1, x1, x0, lsl #3
-               	ldrsw	x4, [x1]
-               	cbnz	w4, <addr>
+               	add	x1, x2, x0, lsl #3
+               	ldrsw	x3, [x1]
+               	cbnz	w3, <addr>
                	ldrsw	x1, [x1, #0x4]
                	cbnz	w1, <addr>
                	add	x0, x0, #0x1
                	cmp	w0, #0x2
                	b.lt	<addr>
-               	add	x2, x2, #0x1
-               	cmp	w2, #0x3
+               	add	x4, x4, #0x1
+               	cmp	w4, #0x3
                	b.lt	<addr>
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0xc]

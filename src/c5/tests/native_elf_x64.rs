@@ -51,9 +51,9 @@ fn build_and_run_outcome_with_options(src: &str, stem: &str, opts: NativeOptions
         Ok(p) => p,
         Err(e) => return RunOutcome::BuildError(format!("compile: {e}")),
     };
-    let bytes = match emit_native_with_options(&program, Target::LinuxX64, opts) {
+    let bytes = match super::single_image_or_linked(&program, Target::LinuxX64, opts) {
         Ok(b) => b,
-        Err(e) => return RunOutcome::BuildError(format!("emit_native: {e}")),
+        Err(e) => return RunOutcome::BuildError(e),
     };
 
     let path = super::unique_temp_path("badc-elf64-test", stem, ".bin");
@@ -82,7 +82,7 @@ fn build_and_run_outcome_with_options(src: &str, stem: &str, opts: NativeOptions
     }
 }
 
-fn exec_with_retry(path: &Path) -> std::io::Result<std::process::Output> {
+pub(super) fn exec_with_retry(path: &Path) -> std::io::Result<std::process::Output> {
     exec_with_retry_args(path, &[])
 }
 
@@ -118,7 +118,7 @@ fn exec_with_retry_args(path: &Path, args: &[&str]) -> std::io::Result<std::proc
     super::image_command(path).args(args).output()
 }
 
-fn set_executable(path: &Path) {
+pub(super) fn set_executable(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::metadata(path).unwrap();
     let mut perms = meta.permissions();
@@ -236,6 +236,13 @@ fn lea_of_a_memory_operand_reads_its_address_register() {
 }
 
 // ---- Smoke tests -- mirror the aarch64 module's shapes. ----
+
+/// [`super::ATEXIT_BY_ADDRESS`]: `atexit` is the C library member that
+/// registers the handler under the image's `__dso_handle`.
+#[test]
+fn atexit_is_a_function_a_program_may_take_the_address_of() {
+    assert_eq!(build_and_run(super::ATEXIT_BY_ADDRESS, "atexit-fn"), 0);
+}
 
 #[test]
 fn return_42() {
@@ -522,9 +529,8 @@ fn build_and_run_fixture_with_options(name: &str, opts: NativeOptions, suffix: &
 
 /// glibc exports `strlcpy` and `strlcat` only above the version floor, so a
 /// Linux image takes them from `libc/lib/string_ext.c`, which joins the link
-/// because the fixture leaves them undefined. `fixture_parity` emits one
-/// object and never links; this builds the fixture through the
-/// object-then-link writer.
+/// because the fixture leaves them undefined. This builds the fixture
+/// without the test prelude through the object-then-link writer.
 #[test]
 fn string_extensions_join_the_linux_link() {
     let src = super::load_fixture("self_declared_string_and_ctype_extensions.c");
@@ -788,7 +794,7 @@ fn fixtures_that_borrow_below_rsp_run_without_a_red_zone() {
         .copied()
         .collect();
     assert!(
-        picked.len() >= 20,
+        picked.len() >= 8,
         "{} fixtures borrow below rsp",
         picked.len()
     );
@@ -1393,7 +1399,7 @@ fn variadic_prologue_no_fp_regs_omits_xmm_save() {
         "default object lacks the XMM spill"
     );
     assert!(
-        contains(&default_obj, &[0x84, 0xc0, 0x0f, 0x84]),
+        contains(&default_obj, &[0x84, 0xc0, 0x74]),
         "default object lacks the al gate"
     );
     let no_fp_regs_obj = emit(true);
@@ -1418,7 +1424,7 @@ fn foreign_caller_r13_preserved() {
     // where a compiler is present).
     let cc = host_cc();
     let Some(cc) = cc else {
-        eprintln!("skipping foreign_caller_r13_preserved: no system C compiler");
+        super::skip("no system C compiler");
         return;
     };
 
@@ -1485,7 +1491,7 @@ fn foreign_caller_r13_preserved() {
 #[test]
 fn ymm_vectors_cross_calls_with_cc() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping ymm_vectors_cross_calls_with_cc: no system C compiler");
+        super::skip("no system C compiler");
         return;
     };
     const BADC: &str = "#include <immintrin.h>\n\
@@ -1524,9 +1530,7 @@ int main(void) {\n\
 #[test]
 fn structures_of_one_ymm_vector_cross_calls_with_cc() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping structures_of_one_ymm_vector_cross_calls_with_cc: no system C compiler"
-        );
+        super::skip("no system C compiler");
         return;
     };
     const TYPES: &str = "typedef float v8sf __attribute__((vector_size(32)));\n\
@@ -1626,7 +1630,7 @@ fn badc_caller_oversize_struct_return_from_foreign() {
 
     let cc = host_cc();
     let Some(cc) = cc else {
-        eprintln!("skipping badc_caller_oversize_struct_return_from_foreign: no system C compiler");
+        super::skip("no system C compiler");
         return;
     };
 

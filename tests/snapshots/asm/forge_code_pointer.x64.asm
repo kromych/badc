@@ -29,6 +29,5 @@ Disassembly of section .text:
                	pushq	%rax
                	movl	$0x2a, %eax
                	xorl	%edi, %edi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax

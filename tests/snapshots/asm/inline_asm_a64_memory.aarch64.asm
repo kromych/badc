@@ -16,39 +16,37 @@ Disassembly of section .text:
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	sub	sp, sp, #0x40
-               	sub	x0, x29, #0x20
+               	sub	sp, sp, #0x30
+               	add	x0, sp, #0x10
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
                	ldp	x16, x17, [x1, #0x10]
                	stp	x16, x17, [x0, #0x10]
-               	sub	x16, x29, #0x20
+               	add	x16, sp, #0x10
                	ldr	x0, [x16]
-               	sub	x16, x29, #0x20
+               	add	x16, sp, #0x10
                	ldr	x1, [x16, #0x8]
                	add	x0, x0, x1
-               	sub	x16, x29, #0x20
+               	add	x16, sp, #0x10
                	str	x0, [x16]
-               	stur	xzr, [x29, #-0x28]
-               	sub	x16, x29, #0x28
+               	str	xzr, [sp, #0x8]
+               	add	x16, sp, #0x8
                	stlr	x0, [x16]
-               	sub	x16, x29, #0x28
-               	str	x16, [sp]
-               	ldr	x1, [sp]
-               	ldar	x0, [x1]
+               	add	x16, sp, #0x8
+               	ldar	x0, [x16]
                	cmp	x0, #0x2a
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x40
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x16, x29, #0x20
+               	add	x16, sp, #0x10
                	ldur	x0, [x16, #0x10]
-               	sub	x16, x29, #0x20
+               	add	x16, sp, #0x10
                	ldtr	x1, [x16, #0x8]
-               	sub	x16, x29, #0x20
+               	add	x16, sp, #0x10
                	ldtrsb	w2, [x16, #0x18]
                	cmp	x0, #0x100
                	b.ne	<addr>
@@ -57,10 +55,10 @@ Disassembly of section .text:
                	cmn	w2, #0x7
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x40
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x20]
-               	add	sp, sp, #0x40
+               	ldr	x0, [sp, #0x10]
+               	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret

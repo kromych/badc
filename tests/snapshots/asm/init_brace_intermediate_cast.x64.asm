@@ -26,8 +26,8 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$-0x6db6db6d, %rax      # imm = 0x92492493
+               	cmpq	$-0x6db6db6d, <rip> # imm = 0x92492493
+                                                # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	retq
@@ -37,53 +37,47 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$-0x1, %rax
+               	cmpq	$-0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$-0x1, %rax
+               	cmpq	$-0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$-0x1, %rax
+               	cmpq	$-0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$-0x6db6db6d, %rax      # imm = 0x92492493
+               	cmpq	$-0x6db6db6d, <rip> # imm = 0x92492493
+                                                # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$-0x38, %eax
+               	cmpl	$-0x38, <rip> # <addr>
                	je	<addr>
                	movl	$0x7, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0xffff8000, %eax       # imm = 0xFFFF8000
+               	cmpl	$0xffff8000, <rip> # imm = 0xFFFF8000
+                                                # <addr>
                	je	<addr>
                	movl	$0x8, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$-0x6db6db6d, %rax      # imm = 0x92492493
+               	cmpq	$-0x6db6db6d, <rip> # imm = 0x92492493
+                                                # <addr>
                	je	<addr>
                	movl	$0x9, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$-0x1, %rax
+               	cmpq	$-0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0xa, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$-0x38, %eax
+               	cmpl	$-0x38, <rip> # <addr>
                	je	<addr>
                	movl	$0xb, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$-0x6db6db6d, %rax      # imm = 0x92492493
+               	cmpq	$-0x6db6db6d, <rip> # imm = 0x92492493
+                                                # <addr>
                	je	<addr>
                	movl	$0xc, %eax
                	retq
@@ -91,13 +85,11 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0xd, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$-0x1, %rax
+               	cmpq	$-0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0xe, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	je	<addr>
                	movl	$0xf, %eax
                	retq

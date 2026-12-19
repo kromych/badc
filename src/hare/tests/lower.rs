@@ -614,12 +614,7 @@ export fn main() void = { _ = counter; };
         );
     }
 
-    // Mach-O, Windows, and compile_source (VM/JIT) still populate `program.init_funcs`.
-    let mut mac_opts = CheckOptions::new(Target::MacOSAarch64);
-    mac_opts.read_env_tds = false;
-    let mac_out = compile(&[("initfini.ha", src)], mac_opts).expect("mac compile");
-    assert_eq!(mac_out.program.init_funcs.len(), 2);
-
+    // compile_source (VM/JIT) populates `program.init_funcs`.
     let vm_prog = compile_source(src, Target::LinuxX64).expect("compile_source");
     assert_eq!(vm_prog.init_funcs.len(), 2);
 }
@@ -1103,8 +1098,8 @@ export fn main() void = {
         let mut opts = CheckOptions::new(target);
         opts.read_env_tds = false;
         let out = compile(&[("win_abi.ha", src)], opts).expect("compile win_abi");
-        // Both Windows targets keep `init_funcs` populated for PE CRT `.CRT$XCU`.
-        assert_eq!(out.program.init_funcs.len(), 2, "{target:?} init/fini");
+        // Hare's `rt` runs the `@init`/`@fini` tables, with no `.CRT$XCU` entry.
+        assert_eq!(out.program.init_funcs.len(), 0, "{target:?} init/fini");
 
         for opt in [false, true] {
             let emitted = emit_native_reporting(
@@ -1702,4 +1697,110 @@ export fn main() void = {
         "{:?}",
         ty("p")
     );
+}
+
+/// A tagged union case type selects a value it can be assigned from
+/// (specification 6.7.46.4): one whose type is among its members, held
+/// directly or in a member that is itself a tagged union, bound with its tag
+/// and payload. A `c` held in the `fe` member falls to `case fe`, and a `b`
+/// held directly selects `(a | b)`; harec 0.26.3 selects `(a | b)` for the
+/// first and no case for the second.
+#[test]
+fn a_tagged_union_case_matches_its_members_at_any_depth() {
+    let src = "\
+type a = !void;
+type b = !u64;
+type c = !void;
+type ab = !(a | b);
+type fe = !(a | b | c);
+type outer = !(...ab | fe | str);
+fn pick(n: int) outer = {
+\tif (n == 0) return 7u64: b;
+\tif (n == 1) { let x: fe = 9u64: b; return x; };
+\tif (n == 2) { let x: fe = c; return x; };
+\tif (n == 3) { let x: fe = a; return x; };
+\treturn \"s\";
+};
+fn val(v: outer) int = match (v) {
+case let e: (a | b) =>
+\tyield match (e) {
+\tcase a => yield 1;
+\tcase let n: b => yield n: int;
+\t};
+case fe => yield 100;
+case str => yield 200;
+};
+export fn test_main() int = {
+\tif (val(pick(0)) != 7 || val(pick(1)) != 9 || val(pick(2)) != 100) return 1;
+\tif (val(pick(3)) != 1 || val(pick(4)) != 200) return 2;
+\tif (!(pick(1) is (a | b)) || pick(2) is (a | b)) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// On Mach-O the `@init`, `@fini` and `@test` tables go to the `__DATA`
+/// sections ld64's `section$start$` / `section$end$` symbols bound, which
+/// keep their spelling without the C underscore, and no native initializer
+/// runs the functions a second time. On PE they go to sections with
+/// C-identifier names, which the linker's `__start_` / `__stop_` bound.
+#[test]
+fn hare_tables_go_to_the_sections_each_object_format_bounds() {
+    let src = r#"
+@symbol("section$start$__DATA$__hare_init") const init_start: [*]*fn() void;
+@symbol("section$end$__DATA$__hare_init") const init_end: [*]*fn() void;
+let counter: int = 0;
+@init fn my_init() void = { counter += 1; };
+@fini fn my_fini() void = { counter -= 1; };
+@test fn my_test() void = void;
+export fn main() void = {
+    _ = (&init_end: uintptr - &init_start: uintptr) + counter: uintptr;
+};
+"#;
+    let sections = |target: Target| {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        opts.is_test = true;
+        let prog = compile(&[("tables.ha", src)], opts)
+            .expect("compile")
+            .program;
+        let mut names: Vec<String> = (prog.symbols.iter())
+            .filter_map(|s| s.section_name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        let bound = (prog.symbols.iter())
+            .find(|s| s.name.contains("section$start$__DATA$__hare_init"))
+            .map(|s| s.name.clone());
+        (names, bound, prog.init_funcs.len())
+    };
+    let (names, bound, natives) = sections(Target::MacOSAarch64);
+    assert_eq!(
+        names,
+        [
+            "__DATA,__hare_fini",
+            "__DATA,__hare_init",
+            "__DATA,__hare_test"
+        ]
+    );
+    let raw = crate::c5::mach_o_symbol_name("section$start$__DATA$__hare_init");
+    assert_eq!(bound.as_deref(), Some(&*raw));
+    assert_eq!(natives, 0);
+    let (names, bound, _) = sections(Target::LinuxX64);
+    assert_eq!(
+        names,
+        [
+            ".data.hare_fini_array",
+            ".data.hare_init_array",
+            ".data.hare_test_array"
+        ]
+    );
+    assert_eq!(bound.as_deref(), Some("section$start$__DATA$__hare_init"));
+    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+        let (names, _, natives) = sections(target);
+        assert_eq!(names, ["hare_fini", "hare_init", "hare_test"]);
+        assert_eq!(natives, 0);
+    }
 }

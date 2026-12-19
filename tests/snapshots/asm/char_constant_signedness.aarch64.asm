@@ -37,8 +37,8 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	mov	x0, #0x80               // =128
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x1, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldrsw	x1, [sp, #0x8]
                	and	x1, x1, #0xff
                	cmp	w1, #0x80
                	b.eq	<addr>
@@ -47,8 +47,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x1, #0xff               // =255
-               	stur	w1, [x29, #-0x8]
-               	ldursw	x1, [x29, #-0x8]
+               	str	w1, [sp, #0x8]
+               	ldrsw	x1, [sp, #0x8]
                	and	x1, x1, #0xff
                	cmp	w1, #0xff
                	b.eq	<addr>
@@ -56,13 +56,13 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldrsw	x0, [sp, #0x8]
                	and	x0, x0, #0xff
-               	sturb	w0, [x29, #-0x10]
+               	strb	w0, [sp]
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x10]
-               	sub	x0, x29, #0x10
+               	mov	x0, sp
                	blr	x1
                	cmp	w0, #0x1
                	b.eq	<addr>
@@ -71,13 +71,13 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0xff               // =255
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldrsw	x0, [sp, #0x8]
                	and	x0, x0, #0xff
-               	sturb	w0, [x29, #-0x10]
+               	strb	w0, [sp]
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x10]
-               	sub	x0, x29, #0x10
+               	mov	x0, sp
                	blr	x1
                	cmp	w0, #0x2
                	b.eq	<addr>

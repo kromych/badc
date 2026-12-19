@@ -248,7 +248,7 @@ fn normalized(s: u64, e: i32) -> (u64, i32) {
 
 /// `floor(sqrt(n))` and whether the root is inexact.
 fn isqrt(n: u128) -> (u128, bool) {
-    let mut r = (libm::sqrt(n as f64) as u128).max(1);
+    let mut r = (crate::math::sqrt(n as f64) as u128).max(1);
     r = (r + n / r) / 2;
     while r * r > n {
         r -= 1;
@@ -391,17 +391,28 @@ impl FpEnv {
         signed(self.round == Round::Down, 0)
     }
 
-    /// To nearest, a binary64 result `r` above the smallest normal and
-    /// finite is the host's, inexact as `exact` says; `None` otherwise.
+    /// To nearest, the host's binary64 result `r` of an operation on values
+    /// of `f`, rounded to `f`, when that is finite and above `f`'s smallest
+    /// normal, inexact as `exact` says or as the narrowing is; `None`
+    /// otherwise. Binary64 holds over twice binary32's precision plus two
+    /// bits, so rounding a `+`, `-`, `*`, `/` or square root of binary32
+    /// operands twice gives the result rounded once.
     fn nearest(&mut self, f: Format, r: f64, exact: impl Fn() -> bool) -> Option<u64> {
-        let fast = self.round == Round::Nearest
-            && f == BINARY64
-            && r.abs() > f64::MIN_POSITIVE
-            && r.abs() <= f64::MAX;
-        if fast && !exact() {
+        if self.round != Round::Nearest {
+            return None;
+        }
+        let (n, min) = match f {
+            BINARY64 => (r, f64::MIN_POSITIVE),
+            BINARY32 => (f64::from(r as f32), f64::from(f32::MIN_POSITIVE)),
+            _ => return None,
+        };
+        if !(r.abs() > min && n.abs() <= f64::MAX) {
+            return None;
+        }
+        if n != r || !exact() {
             self.flags |= INEXACT;
         }
-        fast.then(|| r.to_bits())
+        Some(n.to_bits())
     }
 
     pub(super) fn add(&mut self, a: u64, b: u64, f: Format) -> u64 {
@@ -517,7 +528,7 @@ impl FpEnv {
     }
 
     pub(super) fn sqrt(&mut self, a: u64, f: Format) -> u64 {
-        let r = libm::sqrt(f64::from_bits(a));
+        let r = crate::math::sqrt(f64::from_bits(a));
         let exact = || {
             let (sr, er) = finite(r.to_bits());
             equal_scaled(sr * sr, 2 * er, finite(a))
@@ -596,6 +607,9 @@ impl FpEnv {
     }
 
     pub(super) fn narrow(&mut self, a: u64) -> u64 {
+        if let Some(r) = self.nearest(BINARY32, f64::from_bits(a), || true) {
+            return r;
+        }
         match class(a) {
             Class::Nan => self.propagate(a, a, BINARY32),
             Class::Zero | Class::Inf => a,
@@ -607,6 +621,10 @@ impl FpEnv {
     pub(super) fn int_to_float(&mut self, n: i128, f: Format) -> u64 {
         if n == 0 {
             return 0;
+        }
+        // An integer within the format's precision converts exactly.
+        if (f == BINARY32 || f == BINARY64) && n.unsigned_abs() <= 1 << f.p {
+            return (n as f64).to_bits();
         }
         self.round(n < 0, n.unsigned_abs(), 0, false, f)
     }
@@ -790,11 +808,11 @@ impl FpEnv {
     /// rounding direction apart from that word's.
     pub(super) fn set_mxcsr(&mut self, v: u32) -> Result<(), &'static str> {
         if v & !0x603f != 0x1f80 {
-            return Err("unmasks an exception or sets DAZ or FZ");
+            return Err("MXCSR unmasks an exception or sets DAZ or FZ");
         }
         let round = [Round::Nearest, Round::Down, Round::Up, Round::Zero][(v >> 13 & 3) as usize];
         if self.target == Target::LinuxX64 && round != self.round {
-            return Err("sets a rounding direction apart from the x87 control word's");
+            return Err("MXCSR rounds apart from the x87 control word");
         }
         const BITS: [u32; 5] = [0x01, 0x04, 0x08, 0x10, 0x20];
         self.flags = (0..5)
@@ -1107,9 +1125,12 @@ mod tests {
                 same(e.div(bits(a), bits(b), BINARY64), a / b),
                 "{a:e} / {b:e}"
             );
-            let r = libm::fma(a, b, c);
+            let r = crate::math::fma(a, b, c);
             assert!(same(e.fma(bits(a), bits(b), bits(c), BINARY64), r), "fma");
-            assert!(same(e.sqrt(bits(a.abs()), BINARY64), libm::sqrt(a.abs())));
+            assert!(same(
+                e.sqrt(bits(a.abs()), BINARY64),
+                crate::math::sqrt(a.abs())
+            ));
             let (fa, fb) = (a as f32, b as f32);
             let wide = |x: f32| bits(f64::from(x));
             let same32 = |got: u64, want: f32| same(got, f64::from(want));
@@ -1120,6 +1141,70 @@ mod tests {
             assert!(same32(e.mul(wide(fa), wide(fb), BINARY32), fa * fb));
             assert!(same32(e.div(wide(fa), wide(fb), BINARY32), fa / fb));
             assert!(same32(e.narrow(bits(a)), a as f32), "narrow {a:e}");
+        }
+    }
+
+    /// To nearest, a binary32 operation the host computes in binary64 gives
+    /// the result and the flags of the exact value rounded once.
+    #[test]
+    fn binary32_to_nearest_rounds_once() {
+        type Op<'a> = &'a dyn Fn(&mut FpEnv) -> u64;
+        let v: alloc::vec::Vec<u64> = (samples().into_iter())
+            .map(|x| bits(f64::from(x as f32)))
+            .filter(|&x| matches!(class(x), Class::Finite(..)))
+            .collect();
+        let term = |x: u64| match class(x) {
+            Class::Finite(s, e) => (negative(x), u128::from(s), e),
+            _ => unreachable!(),
+        };
+        for w in v.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let ((na, sa, ea), (nb, sb, eb)) = (term(a), term(b));
+            let quotient = |e: &mut FpEnv| {
+                let ((sa, ea), (sb, eb)) = (normalized(sa as u64, ea), normalized(sb as u64, eb));
+                let num = u128::from(sa) << 74;
+                let rem = num % u128::from(sb) != 0;
+                e.round(na != nb, num / u128::from(sb), ea - 74 - eb, rem, BINARY32)
+            };
+            let root = |e: &mut FpEnv| {
+                let (s, e2) = normalized(sa as u64, ea);
+                let (n, e2) = if e2 & 1 != 0 {
+                    (u128::from(s) << 73, e2 - 73)
+                } else {
+                    (u128::from(s) << 72, e2 - 72)
+                };
+                let (r, inexact) = isqrt(n);
+                e.round(false, r, e2 / 2, inexact, BINARY32)
+            };
+            let cases: [(Op, Op); 4] = [
+                (&|e| e.add(a, b, BINARY32), &|e| {
+                    e.sum((na, sa, ea), (nb, sb, eb), BINARY32)
+                }),
+                (&|e| e.mul(a, b, BINARY32), &|e| {
+                    e.round(na != nb, sa * sb, ea + eb, false, BINARY32)
+                }),
+                (&|e| e.div(a, b, BINARY32), &quotient),
+                (&|e| e.sqrt(a & !SIGN, BINARY32), &root),
+            ];
+            for (i, (fast, exact)) in cases.into_iter().enumerate() {
+                for t in [Target::LinuxX64, Target::LinuxAarch64] {
+                    let (mut x, mut y) = (env(t, Round::Nearest), env(t, Round::Nearest));
+                    let got = (fast(&mut x), x.flags);
+                    let want = (exact(&mut y), y.flags);
+                    assert_eq!(got, want, "op {i} of {a:#x} {b:#x} on {t:?}");
+                }
+            }
+        }
+        for a in samples().into_iter().map(bits) {
+            let Class::Finite(s, e) = class(a) else {
+                continue;
+            };
+            let (mut x, mut y) = (
+                env(Target::LinuxX64, Round::Nearest),
+                env(Target::LinuxX64, Round::Nearest),
+            );
+            let want = y.round(negative(a), u128::from(s), e, false, BINARY32);
+            assert_eq!((x.narrow(a), x.flags), (want, y.flags), "narrow {a:#x}");
         }
     }
 
@@ -1148,7 +1233,7 @@ mod tests {
                 if nf & INEXACT == 0 {
                     assert!(down == up && up == near);
                 } else if down.is_finite() && up.is_finite() {
-                    assert_eq!(libm::nextafter(down, f64::INFINITY), up);
+                    assert_eq!(crate::math::nextafter(down, f64::INFINITY), up);
                 }
                 assert_eq!(zero, if near.is_sign_negative() { up } else { down });
             }

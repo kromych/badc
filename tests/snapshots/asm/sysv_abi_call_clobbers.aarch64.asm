@@ -240,9 +240,8 @@ Disassembly of section .text:
                	add	x1, x1, x24, lsl #2
                	add	x2, x25, x25, lsl #2
                	add	x1, x1, x2
-               	mov	x17, #0x6               // =6
-               	mul	x2, x26, x17
-               	add	x1, x1, x2
+               	mov	x2, #0x6                // =6
+               	madd	x1, x26, x2, x1
                	orr	x2, x0, #0x40
                	cmp	x1, #0x12d
                	csel	x0, x2, x0, ne

@@ -17,6 +17,7 @@
 //! there a storage-class keyword ends the specifier run.
 
 use alloc::format;
+use alloc::string::ToString;
 
 use super::super::codegen::CallConv;
 use super::super::diag::Code;
@@ -27,6 +28,7 @@ use super::types::{
     self, CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, as_long_double,
     is_decl_modifier, long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
 };
+use crate::c5::symbol::Disuse;
 
 /// The declaration decorators a `__attribute__` / `__declspec` / `[[ ]]`
 /// run names. `note_attribute_name` fills one of these per attribute; the
@@ -259,11 +261,12 @@ impl Compiler {
         // An attribute may sit between the keyword and the tag
         // (`struct __attribute__((packed)) name`).
         let leading_dllimport = self.pending.attrs.dllimport;
-        let packed = self.skip_attribute_specifiers()?;
+        let (packed, head_deprecated) = self.own_deprecated(Self::skip_attribute_specifiers)?;
         self.dllimport_on_type(leading_dllimport);
         let head_transparent = core::mem::take(&mut self.pending.attrs.transparent_union);
         let head_designated = core::mem::take(&mut self.pending.attrs.designated_init);
         let mut anonymous = false;
+        let name_at = self.site();
         let name = if self.lex.tk == Token::Id {
             let n = self.symbols[self.lex.curr_id_idx].name.clone();
             self.next()?;
@@ -282,20 +285,29 @@ impl Compiler {
             self.structs[id].is_anonymous = anonymous;
             // `struct name { ... } __attribute__((...))`: the attributes
             // follow the body and apply to the aggregate just laid out.
-            self.apply_post_body_attributes(id)?;
+            let ((), post) = self.own_deprecated(|c| c.apply_post_body_attributes(id))?;
             if head_transparent {
                 self.mark_transparent_union(id);
             }
             if head_designated {
                 self.mark_designated_init(id)?;
             }
-            self.settle_tag_redefinition(id, prior)?
+            let id = self.settle_tag_redefinition(id, prior)?;
+            self.deprecate_tag(id, "", head_deprecated.or(post));
+            self.zig_block_tag(id);
+            id
         } else {
             // A trailing attribute on a tag use without a body
             // (`struct name __attribute__((...))`); consume it.
             self.skip_attribute_specifiers()?;
             let standalone = self.lex.tk == ';';
-            self.find_or_forward_declare_struct(&name, is_union, standalone)?
+            let id = self.find_or_forward_declare_struct(&name, is_union, standalone)?;
+            match head_deprecated {
+                Some(_) => self.deprecate_tag(id, "", head_deprecated),
+                None if !standalone => self.note_tag_use(id, name_at),
+                None => {}
+            }
+            id
         };
         self.pending.attrs.align = self.pending.attrs.align.max(leading_align);
         self.pending.attrs.alignas = self.pending.attrs.alignas.max(leading_alignas);
@@ -416,6 +428,9 @@ impl Compiler {
     /// reads, as a typedef of the named type would: an array's bounds, the
     /// function type the name denotes or leads to, the alignment.
     fn seed_type_name_carriers(&mut self, name: &super::expr::TypeName) -> Result<(), C5Error> {
+        if name.typedef.is_some() {
+            self.pending.spell_base_typedef = name.typedef;
+        }
         // TODO: a declaration through a variably modified type, whose size
         // the declaration would store when it is reached.
         if name.vla.is_some() {
@@ -944,7 +959,8 @@ impl Compiler {
     /// aarch64 the encoders stage large immediates and veneers through
     /// x16 / x17 unconditionally and x18 is the platform register on the
     /// supported OS ABIs, so a block-scope binding of those three is
-    /// rejected. Non-general-purpose registers are rejected on both.
+    /// rejected. A block-scope binding may also name a SIMD register,
+    /// `xmm0`-`xmm15` or AArch64 `vN` / `qN` / `dN` / `sN`.
     ///
     /// A file-scope binding holds its register for the whole unit, so it
     /// takes only a register no function allocates: the stack and frame
@@ -997,7 +1013,7 @@ impl Compiler {
                             }
                             Some(R::Gp(i))
                         } else {
-                            None
+                            simd_number(m, &["v", "q", "d", "s"], 31).map(R::Simd)
                         }
                     }
                 }
@@ -1019,7 +1035,7 @@ impl Compiler {
                     "r13" | "r13d" => Some(R::Gp(13)),
                     "r14" | "r14d" => Some(R::Gp(14)),
                     "r15" | "r15d" => Some(R::Gp(15)),
-                    _ => None,
+                    _ => simd_number(n, &["xmm"], 15).map(R::Simd),
                 }
             };
         let reg = resolved.ok_or_else(|| {
@@ -1034,6 +1050,7 @@ impl Compiler {
         let reserved = match reg {
             R::StackPointer | R::FramePointer => true,
             R::Gp(i) => aarch64 && i == 18 && self.target.reserves_platform_register(),
+            R::Simd(_) => false,
         };
         if file_scope && !reserved {
             return Err(self.compile_err(
@@ -1164,6 +1181,9 @@ impl Compiler {
             | Attr::Nonnull
             | Attr::ReturnsNonnull
             | Attr::AddressSpace
+            | Attr::Deprecated
+            | Attr::Availability
+            | Attr::Unavailable
             | Attr::Accepted => {}
         }
     }
@@ -1227,6 +1247,9 @@ impl Compiler {
         let is_visibility = named == Some(Attr::Visibility);
         let is_patchable_entry = named == Some(Attr::PatchableFunctionEntry);
         let is_address_space = named == Some(Attr::AddressSpace);
+        let is_deprecated = named == Some(Attr::Deprecated);
+        let is_availability = named == Some(Attr::Availability);
+        let is_unavailable = named == Some(Attr::Unavailable);
         // Where `nonnull` / `returns_nonnull` is written, which
         // a sanitizer report's note names.
         let nonnull_at = matches!(named, Some(Attr::Nonnull | Attr::ReturnsNonnull)).then(|| {
@@ -1280,11 +1303,44 @@ impl Compiler {
                 return Err(self.compile_err(Code::SYNTAX, "`)` expected after `mode` operand"));
             }
             self.next()?;
+        } else if is_availability && self.lex.tk == '(' {
+            self.parse_availability()?;
+        } else if is_unavailable {
+            let mut why = alloc::string::String::new();
+            if self.lex.tk == '(' {
+                self.next()?;
+                why = self.parse_attribute_string_operand("unavailable")?;
+                if self.lex.tk != ')' {
+                    let text = "`)` expected after `unavailable` operand";
+                    return Err(self.compile_err(Code::SYNTAX, text));
+                }
+                self.next()?;
+            }
+            self.note_disuse(Disuse {
+                unavailable: true,
+                message: why.into(),
+            });
+        } else if is_deprecated {
+            let mut message = alloc::string::String::new();
+            if self.lex.tk == '(' {
+                self.next()?;
+                message = self.parse_attribute_string_operand("deprecated")?;
+                if self.lex.tk != ')' {
+                    let text = "`)` expected after `deprecated` operand";
+                    return Err(self.compile_err(Code::SYNTAX, text));
+                }
+                self.next()?;
+            }
+            self.note_disuse(Disuse {
+                unavailable: false,
+                message: message.into(),
+            });
         } else if is_section && self.lex.tk == '(' {
             // `section("name")`: place the declared symbol's
             // bytes in the named object section.
             self.next()?; // `(`
             let name = self.parse_attribute_string_operand("section")?;
+            let name = self.section_operand(name)?;
             self.pending.attrs.section = Some(name);
             if self.lex.tk != ')' {
                 return Err(self.compile_err(Code::SYNTAX, "`)` expected after `section` operand"));
@@ -1510,6 +1566,9 @@ impl Compiler {
                     } else if depth == list_depth && self.lex.tk == ',' {
                         listed = false;
                         self.next()?;
+                    } else if depth > list_depth.max(1) {
+                        // An operand of an attribute the item did not read.
+                        self.next()?;
                     } else {
                         if depth == list_depth {
                             if listed {
@@ -1692,7 +1751,7 @@ impl Compiler {
     /// is `("...")`. The current token is the opening `"`; on return
     /// the cursor is at the token after the literal. Adjacent literals
     /// concatenate (C99 5.1.1.2 phase 6).
-    fn parse_attribute_string_operand(
+    pub(super) fn parse_attribute_string_operand(
         &mut self,
         attr: &str,
     ) -> Result<alloc::string::String, C5Error> {
@@ -1713,6 +1772,28 @@ impl Compiler {
             bytes.pop();
         }
         Ok(alloc::string::String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// A `section` operand as the target reads it: on Mach-O, one with a
+    /// comma is a section specifier, kept in one spelling.
+    fn section_operand(
+        &self,
+        name: alloc::string::String,
+    ) -> Result<alloc::string::String, C5Error> {
+        use crate::c5::codegen::BinaryFormat;
+        if self.target.binary_format() != BinaryFormat::MachO || !name.contains(',') {
+            return Ok(name);
+        }
+        let spec = crate::c5::mach_o_name::MachOSection::parse(&name).map_err(|why| {
+            let text = format!(
+                "argument to `section` is not valid for this target: \
+                 mach-o section specifier {why}"
+            );
+            self.compile_err(Code::INVALID_DECLARATION, text)
+        })?;
+        spec.elf_form(false)
+            .map_err(|text| self.compile_err(Code::UNSUPPORTED, text))?;
+        Ok(spec.to_string())
     }
 
     /// Parse the operand of `__attribute__((mode(M)))` and return the
@@ -2066,23 +2147,31 @@ impl Compiler {
             // `enum [Tag] [{ ... }]` is `int`, or the packed underlying type
             // for `enum __attribute__((packed))`; the shared parse_enum_decl
             // captures the tag + body for DWARF.
+            let at = self.zig_site();
             let (ty, tag) = self.parse_enum_decl()?;
+            self.zig_note_tag(ty, at);
             enum_tag = tag;
             ty
         } else if self.lex.tk == Token::Struct || self.lex.tk == Token::Union {
-            self.parse_aggregate_base_type()?
+            let at = self.zig_site();
+            let ty = self.parse_aggregate_base_type()?;
+            self.zig_note_tag(ty, at);
+            ty
         } else if self.is_lex_int128_spelling() {
             // GNU C `__int128` / `__int128_t` / `__uint128_t` (and, through the
             // modifier soup, `unsigned __int128`): a 16-byte integer type,
             // modeled as a 16-byte aggregate for layout / sizeof / copy.
             let tag = self.lex_int128_tag(m.saw_unsigned);
+            self.zig_spell_implicit_typedef(tag);
             self.next()?;
             tag
         } else if self.is_lex_va_list_spelling() {
             // GNU C `__builtin_va_list`: the target's `va_list`
             // representation, usable with no header.
+            let tag = self.builtin_va_list_tag();
+            self.zig_spell_implicit_typedef(tag);
             self.next()?;
-            self.builtin_va_list_tag()
+            tag
         } else if let Some(sve) = self.lex_sve_type() {
             let tag = self.sve_type_tag(sve);
             self.next()?;
@@ -2285,6 +2374,10 @@ impl Compiler {
     /// Consumes the identifier.
     pub(super) fn typedef_name_base_type(&mut self) -> Result<(i64, Option<u32>), C5Error> {
         let idx = self.lex.curr_id_idx;
+        if let Some(m) = self.symbols[idx].binding.deprecated.clone() {
+            let name = self.symbols[idx].name.clone();
+            self.note_deprecated_type(&name, &m, self.site());
+        }
         let (aliased, enum_tag) = (
             self.symbols[idx].type_,
             self.symbols[idx].incomplete_enum_tag,
@@ -2365,4 +2458,12 @@ impl Compiler {
         }
         Ok((saw_int_mod, qual_bits))
     }
+}
+
+/// The number of SIMD register `name` with one of the `prefixes`, up to
+/// `last`.
+fn simd_number(name: &str, prefixes: &[&str], last: u8) -> Option<u8> {
+    let digits = prefixes.iter().find_map(|p| name.strip_prefix(p))?;
+    let plain = !digits.is_empty() && (digits == "0" || !digits.starts_with('0'));
+    digits.parse().ok().filter(|&i| plain && i <= last)
 }

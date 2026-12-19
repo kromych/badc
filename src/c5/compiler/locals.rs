@@ -99,16 +99,17 @@ impl Compiler {
     /// `LocalInit`: a scalar AST expression, a runtime per-element store
     /// list (over an optional aggregate zero-fill), an aggregate Mcpy
     /// source, or nothing. Takes the carriers, leaving them empty.
-    fn drain_pending_local_init(&mut self) -> super::super::ast::LocalInit {
+    pub(super) fn drain_pending_local_init(&mut self) -> super::super::ast::LocalInit {
         let scalar = self.pending_local_init_ast.take();
         let aggregate = self.pending_local_aggregate_ast.take();
-        let runtime_elements = self.pending_local_runtime_elements.take();
+        let (runtime_elements, unions) = self.pending_local_runtime_elements.take();
         if let Some(e) = scalar {
             super::super::ast::LocalInit::Scalar(e)
         } else if !runtime_elements.is_empty() {
             super::super::ast::LocalInit::Runtime {
                 zero_init: aggregate,
                 elements: runtime_elements,
+                unions,
             }
         } else {
             match aggregate {
@@ -630,6 +631,7 @@ impl Compiler {
             if self.pending.attrs.maybe_unused {
                 self.symbols[loc_idx].binding.maybe_unused = true;
             }
+            self.settle_deprecated(Some(loc_idx));
 
             // C99 6.7p7: an object declared with no linkage must have a
             // complete type by the end of its declarator; an enum used
@@ -850,6 +852,7 @@ impl Compiler {
             if d.is_constexpr {
                 self.constexpr_init += 1;
             }
+            let zig_from = self.zig_block_init_from();
             let r = self.allocate_static_local(d.loc_idx, d.ty, d.array_size);
             if d.is_constexpr {
                 self.constexpr_init -= 1;
@@ -862,7 +865,8 @@ impl Compiler {
             {
                 self.place_by_segment_pragma(record as usize, kind);
             }
-            self.ast_emit_static_local_decl(d.loc_idx as u32);
+            let init = self.zig_block_static_init(d.loc_idx, d.ty, zig_from);
+            self.ast_emit_static_local_decl(d.loc_idx as u32, init);
         } else {
             // TR 18037 5.1.2 (GNU C named address spaces): an object
             // in `__seg_gs` / `__seg_fs` needs static storage; a
@@ -1115,6 +1119,7 @@ impl Compiler {
                 conv,
                 conv_named,
                 ret: f.ret_fn,
+                block: false,
             },
             lineage: f.lineage,
             is_extern_decl: true,
@@ -2239,13 +2244,7 @@ impl Compiler {
                 ConstVal::Int { ty: vty, .. } if is_pointer_ty(vty) => None,
                 ConstVal::Int { .. } | ConstVal::Float { .. } => {
                     if super::types::is_floating_scalar(ty) {
-                        let f = val.as_float();
-                        let f = if self.size_of_type(ty) == 4 {
-                            f as f32 as f64
-                        } else {
-                            f
-                        };
-                        Some(ConstObjectValue::FloatBits(f.to_bits()))
+                        Some(ConstObjectValue::FloatBits(self.float_image(val, ty)))
                     } else {
                         // Convert to the declared type (C99 6.7.8p11).
                         let bytes = self.size_of_type(ty);
@@ -2319,13 +2318,7 @@ impl Compiler {
         let rec = if is_pointer_ty(ty) {
             ConstObjectValue::Int(0)
         } else if super::types::is_floating_scalar(ty) {
-            let f = val.as_float();
-            let f = if self.size_of_type(ty) == 4 {
-                f as f32 as f64
-            } else {
-                f
-            };
-            ConstObjectValue::FloatBits(f.to_bits())
+            ConstObjectValue::FloatBits(self.float_image(val, ty))
         } else {
             let bytes = self.size_of_type(ty);
             let is_bool = super::types::strip_unsigned(ty) == Ty::Bool as i64;
@@ -2414,7 +2407,17 @@ impl Compiler {
                 // and the staged on-disk image stays compact.
                 let elem_size = self.size_of_type(ty);
                 let full_bytes = elem_size * declared_array_size as usize;
-                if self.lex.tk == '{' && self.array_init_needs_runtime()? {
+                if self.zig_keeps_init()
+                    && self.inner_dims_of(loc_idx).is_empty()
+                    && self
+                        .zig_string_stores(ty, Some(declared_array_size as usize))?
+                        .is_some()
+                {
+                    return Ok(());
+                }
+                if self.lex.tk == '{'
+                    && (self.zig_keeps_init() || self.array_init_needs_runtime()?)
+                {
                     // C99 6.7.9p21: trailing positions in a
                     // partially-initialized array receive
                     // static-storage zero-init. Seed the slot
@@ -2474,7 +2477,7 @@ impl Compiler {
                 // "omitted fields are zero" rule (6.7.8p19), then
                 // emit per-field runtime stores for each entry.
                 let sid = struct_id_of(ty);
-                let needs_runtime = self.struct_init_needs_runtime()?;
+                let needs_runtime = self.zig_keeps_init() || self.struct_init_needs_runtime()?;
                 let elem_size = self.size_of_type(ty);
                 let staged_off = self.stage_template_bytes(elem_size);
                 if needs_runtime {
@@ -2555,7 +2558,7 @@ impl Compiler {
             let bound = self.struct_array_init_rows(ty, &inner_dims)?;
             let total = bound * inner_dim;
             let rows_of = |reached: i64| (reached + inner_dim - 1) / inner_dim;
-            if self.struct_init_needs_runtime()? {
+            if self.zig_keeps_init() || self.struct_init_needs_runtime()? {
                 self.symbols[loc_idx].val = self.reserve_slots(self.local_storage_slots(ty, total));
                 let local_val = self.symbols[loc_idx].val;
                 let var_name = self.symbols[loc_idx].name.clone();
@@ -2612,9 +2615,17 @@ impl Compiler {
         // arrays may carry non-constant initializers, with
         // each element initialized as if by assignment in
         // declaration order.
+        if self.zig_keeps_init()
+            && self.inner_dims_of(loc_idx).is_empty()
+            && let Some(n) = self.zig_string_stores(ty, None)?
+        {
+            self.symbols[loc_idx].array_size = n as i64;
+            self.symbols[loc_idx].val = self.reserve_slots(self.local_storage_slots(ty, n as i64));
+            return Ok(());
+        }
         if self.lex.tk == '{' {
             let (scan_count, needs_runtime) = self.scan_array_init()?;
-            if needs_runtime {
+            if needs_runtime || self.zig_keeps_init() {
                 // C99 6.7.8p22: `[N]` / `[lo ... hi]` designators can
                 // push the size past the positional entry count; a row
                 // of a multi-dimensional array counts once per entry.
@@ -2686,7 +2697,7 @@ impl Compiler {
         // with a depth counter, so a `{ {...}, {...} }`
         // outer brace list works the same way as a
         // single-struct `{ ... }` initializer.
-        let needs_runtime = self.struct_init_needs_runtime()?;
+        let needs_runtime = self.zig_keeps_init() || self.struct_init_needs_runtime()?;
         let staged_off = self.stage_template_bytes(declared_array_size as usize * elem_size);
         if needs_runtime {
             // Zero the entire array slot in one Mcpy
@@ -2858,20 +2869,22 @@ impl Compiler {
                 slot =
                     self.reserve_object_slots(elem_ty, self.local_storage_slots(elem_ty, count))?;
                 let full = elem_size * count as usize;
-                if needs_runtime {
+                if needs_runtime || self.zig_keeps_init() {
                     let zero_off = self.stage_template_bytes(full);
                     self.emit_local_array_init(slot, zero_off, full);
-                    let reached = self.emit_local_array_init_runtime(
-                        slot,
-                        0,
-                        (elem_ty, elem_fn.clone()),
-                        count,
-                        inner_dims,
-                        "<compound literal>",
-                    )?;
-                    if elem_is_aggregate {
-                        rows = (reached + inner_span - 1) / inner_span;
-                        count = rows * inner_span;
+                    if !self.zig_literal_string(elem_ty, inner_dims, count)? {
+                        let reached = self.emit_local_array_init_runtime(
+                            slot,
+                            0,
+                            (elem_ty, elem_fn.clone()),
+                            count,
+                            inner_dims,
+                            "<compound literal>",
+                        )?;
+                        if elem_is_aggregate {
+                            rows = (reached + inner_span - 1) / inner_span;
+                            count = rows * inner_span;
+                        }
                     }
                 } else if elem_is_aggregate {
                     self.stage_struct_array_literal(slot, elem_ty, rows, inner_dims, full)?;
@@ -2887,22 +2900,25 @@ impl Compiler {
                 slot =
                     self.reserve_object_slots(elem_ty, self.local_storage_slots(elem_ty, count))?;
                 let needs_runtime = self.lex.tk == '{'
-                    && if elem_is_aggregate {
-                        self.struct_init_needs_runtime()?
-                    } else {
-                        self.array_init_needs_runtime()?
-                    };
+                    && (self.zig_keeps_init()
+                        || if elem_is_aggregate {
+                            self.struct_init_needs_runtime()?
+                        } else {
+                            self.array_init_needs_runtime()?
+                        });
                 if needs_runtime {
                     let zero_off = self.stage_template_bytes(full);
                     self.emit_local_array_init(slot, zero_off, full);
-                    self.emit_local_array_init_runtime(
-                        slot,
-                        0,
-                        (elem_ty, elem_fn.clone()),
-                        count,
-                        inner_dims,
-                        "<compound literal>",
-                    )?;
+                    if !self.zig_literal_string(elem_ty, inner_dims, count)? {
+                        self.emit_local_array_init_runtime(
+                            slot,
+                            0,
+                            (elem_ty, elem_fn.clone()),
+                            count,
+                            inner_dims,
+                            "<compound literal>",
+                        )?;
+                    }
                 } else if elem_is_aggregate {
                     // The fill holds the entries to the bound, dropping a
                     // surplus and refusing a designator past it.
@@ -2932,7 +2948,7 @@ impl Compiler {
             if cl_slots >= 1 {
                 self.record_multi_cell_temp(slot, cl_slots, t);
             }
-            let needs_runtime = self.struct_init_needs_runtime()?;
+            let needs_runtime = self.zig_keeps_init() || self.struct_init_needs_runtime()?;
             let staged = self.stage_template_bytes(elem_size);
             if needs_runtime {
                 self.emit_local_array_init(slot, staged, elem_size);
@@ -3004,6 +3020,22 @@ impl Compiler {
         Ok(())
     }
 
+    /// For a translation, a string literal that initializes a
+    /// one-dimensional array literal of `count` elements of `elem_ty`, as
+    /// the stores of its elements; whether one did.
+    fn zig_literal_string(
+        &mut self,
+        elem_ty: i64,
+        inner_dims: &[i64],
+        count: i64,
+    ) -> Result<bool, C5Error> {
+        Ok(self.zig_keeps_init()
+            && inner_dims.is_empty()
+            && self
+                .zig_string_stores(elem_ty, Some(count as usize))?
+                .is_some())
+    }
+
     /// Copy a constant array literal's `elements` into its `count`-element
     /// slot at `slot`, zero-padded to `full` bytes (C99 6.7.8p21).
     fn store_literal_elements(
@@ -3057,6 +3089,7 @@ impl Compiler {
                 size_bytes,
             }),
             elements: alloc::vec![element],
+            unions: Default::default(),
         };
         self.commit_block_slot(slot);
         self.ast_emit_compound_literal(slot, t, 0, init);

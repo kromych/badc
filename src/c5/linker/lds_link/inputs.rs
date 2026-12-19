@@ -3,9 +3,9 @@
 
 use crate::c5::error::C5Error;
 use crate::c5::linker::object::ElfClass;
+use crate::hash::HashMap;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 use super::{
     SHF_EXCLUDE, SHN_UNDEF, SHT_GROUP, SHT_LLVM_ADDRSIG, SHT_LLVM_DEPENDENT_LIBRARIES, SHT_NOBITS,
@@ -132,7 +132,7 @@ pub fn parse_lds_object(source: &str, bytes: Vec<u8>) -> Result<LdsObject, C5Err
     // Content sections. Metadata section types are consumed or dropped,
     // never placed.
     let mut sections: Vec<RawSection> = Vec::new();
-    let mut shndx_map: HashMap<u32, usize> = HashMap::new();
+    let mut shndx_map: HashMap<u32, usize> = HashMap::default();
     for (i, sh) in o.sections.iter().enumerate().skip(1) {
         match sh.sh_type {
             SHT_SYMTAB

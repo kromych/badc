@@ -1,4 +1,4 @@
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -77,6 +77,25 @@ pub struct FunctionAlias {
     /// Byte offset from the target (`.set name, target + 8`). A reference
     /// through the alias takes it in the relocation addend.
     pub addend: i64,
+}
+
+/// The end of an alias's `.set` chain and the offsets accumulated along it.
+pub(crate) fn alias_chain_end<'p>(
+    aliases: &'p [FunctionAlias],
+    a: &'p FunctionAlias,
+) -> (&'p str, i64) {
+    let mut target = a.target.as_str();
+    let mut off = a.addend;
+    for _ in 0..aliases.len() {
+        match aliases.iter().find(|x| x.name == target) {
+            Some(next) => {
+                target = next.target.as_str();
+                off += next.addend;
+            }
+            None => break,
+        }
+    }
+    (target, off)
 }
 
 /// ELF symbol visibility, as the `.hidden` / `.internal` / `.protected`
@@ -213,6 +232,12 @@ pub struct TypedefLayout {
 /// non-fatal diagnostics the compiler emitted (type mismatches,
 /// arity issues). The compiler never fails on a warning -- callers
 /// decide whether to print, ignore, or treat them as errors.
+/// `DW_AT_language` of a C unit.
+pub const DW_LANG_C99: u8 = 0x0c;
+/// `DW_AT_language` of a Zig unit (std's `dwarf/LANG.zig`).
+#[cfg(feature = "zig")]
+pub const DW_LANG_ZIG: u8 = 0x27;
+
 #[derive(Debug, Clone)]
 pub struct Program {
     /// Target the unit was compiled for. Sole source of the target
@@ -236,6 +261,10 @@ pub struct Program {
     /// defines nor references still gets an undefined global entry, which
     /// `ld -r` carries into the next link stage.
     pub asm_global_names: Vec<String>,
+    /// Names the file-scope asm defines -- labels, constant assignments, and
+    /// commons -- each with whether the definition is external without a
+    /// `.globl`, as a common's is.
+    pub asm_definitions: BTreeMap<String, bool>,
     /// Symbol visibility named by `.hidden` / `.internal` / `.protected` in
     /// file-scope asm. The object writer sets `st_other` wherever the name
     /// surfaces. A later directive on the same name wins.
@@ -471,6 +500,12 @@ pub struct Program {
     /// instead of `<unknown>:N`. Empty falls back to `<unknown>`.
     /// The VM / JIT / interpreter ignore it.
     pub source_path: String,
+    /// The unit's `DW_AT_language`: `DW_LANG_C99` unless the frontend sets
+    /// its own.
+    pub dwarf_language: u8,
+    /// The source names of the functions whose link names differ from
+    /// them, by link name, for their `DW_AT_name`.
+    pub debug_names: BTreeMap<String, String>,
     /// Per-function local + formal-parameter records, captured at
     /// function-body close (just before the c5 `Token::Loc`
     /// shadowing is unwound). Indexed by lookup -- consumers
@@ -504,6 +539,9 @@ pub struct Program {
     /// a pointer to what it names, spelled in C; recorded under
     /// `CompileOptions::prototypes`.
     pub prototypes: Vec<(String, String)>,
+    /// The unit's declarations and macros as a Zig source, recorded under
+    /// `CompileOptions::zig_translate`.
+    pub zig_translation: String,
     /// Captured enum definitions. Sourced from
     /// `Compiler::enums` at `compile()`; the DWARF emitter walks
     /// this to produce DW_TAG_enumeration_type + DW_TAG_enumerator
@@ -661,8 +699,12 @@ impl Program {
             base: base as i64,
         };
         // A pointer slot's bytes hold its target's offset, which the remap
-        // below moves in the relocation record alone.
-        let moved = |r: &DataReloc| crate::c5::layout::in_zero_region(r.target_offset as i64);
+        // below moves in the relocation record alone. The target follows its
+        // anchor's object, which an offset before that object leaves.
+        let moved = |r: &DataReloc| {
+            crate::c5::layout::in_zero_region(r.target_anchor as i64)
+                || crate::c5::layout::in_zero_region(r.target_offset as i64)
+        };
         let slots = |relocs: &[DataReloc]| -> BTreeSet<u64> {
             relocs
                 .iter()
@@ -705,8 +747,11 @@ impl Program {
             .collect()
     }
 
-    /// The names the unit defines with external linkage, strong and weak, its
-    /// aliases and file-scope asm's included.
+    /// The names the unit's object defines with external linkage, strong and
+    /// weak: its functions and objects, the aliases whose chain ends at a
+    /// definition, and what file-scope asm defines and binds global or weak.
+    /// TODO: a label a function's asm defines and binds global is missing;
+    /// which functions the object keeps, and their templates, are the codegen's.
     pub(crate) fn external_definitions(&self) -> (BTreeSet<String>, BTreeSet<String>) {
         use crate::c5::symbol::Linkage;
         use crate::c5::token::Token;
@@ -718,18 +763,32 @@ impl Program {
                 strong.insert(String::from(name));
             }
         };
+        let asm_weak = |n: &str| self.asm_weak_names.iter().any(|w| w == n);
+        let asm_global = |n: &str| self.asm_global_names.iter().any(|g| g == n);
+        let mut defined: BTreeSet<&str> = BTreeSet::new();
         for s in &self.symbols {
-            if s.defined_here
-                && s.linkage == Linkage::External
-                && !s.name.is_empty()
-                && (s.is_fun_entity() || s.class == Token::Glo as i64)
-            {
+            let object = s.class == Token::Glo as i64
+                && matches!(s.linkage, Linkage::External | Linkage::Internal);
+            if !s.defined_here || s.name.is_empty() || !(s.is_fun_entity() || object) {
+                continue;
+            }
+            defined.insert(s.link_name());
+            if s.linkage == Linkage::External {
                 add(s.link_name(), s.is_weak);
             }
         }
-        let asm_weak = |n: &str| self.asm_weak_names.iter().any(|w| w == n);
-        let asm_global = |n: &str| self.asm_global_names.iter().any(|g| g == n);
-        for a in &self.function_aliases {
+        for (n, &external) in &self.asm_definitions {
+            defined.insert(n);
+            if external {
+                add(n, asm_weak(n));
+            }
+        }
+        let aliases = &self.function_aliases;
+        let aliased = aliases
+            .iter()
+            .filter(|a| defined.contains(alias_chain_end(aliases, a).0));
+        let aliased: Vec<&FunctionAlias> = aliased.collect();
+        for a in &aliased {
             match a.bind {
                 AliasBind::Global => add(&a.name, false),
                 AliasBind::Weak => add(&a.name, true),
@@ -739,8 +798,11 @@ impl Program {
                 AliasBind::Assigned | AliasBind::Local => {}
             }
         }
+        defined.extend(aliased.iter().map(|a| a.name.as_str()));
         for n in self.asm_global_names.iter().chain(&self.asm_weak_names) {
-            add(n, asm_weak(n));
+            if defined.contains(n.as_str()) {
+                add(n, asm_weak(n));
+            }
         }
         strong.retain(|n| !weak.contains(n));
         (strong, weak)
@@ -975,6 +1037,7 @@ impl DataOffsets for Program {
             file_asm: _,
             asm_weak_names: _,
             asm_global_names: _,
+            asm_definitions: _,
             asm_visibility: _,
             variant_pcs: _,
             asm_unit: _,
@@ -1015,10 +1078,13 @@ impl DataOffsets for Program {
             dllmain_pc: _,
             source_files: _,
             source_path: _,
+            dwarf_language: _,
+            debug_names: _,
             variables: _, // frame-relative slots
             structs: _,
             typedefs: _,
             prototypes: _,
+            zig_translation: _,
             enums: _,
             entry_name: _,
             entry_pragma: _,
@@ -1133,6 +1199,7 @@ mod data_offset_tests {
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),
             asm_global_names: Vec::new(),
+            asm_definitions: Default::default(),
             asm_visibility: Vec::new(),
             variant_pcs: Vec::new(),
             asm_unit: false,
@@ -1171,10 +1238,13 @@ mod data_offset_tests {
             dllmain_pc: None,
             source_files: Vec::new(),
             source_path: String::new(),
+            dwarf_language: DW_LANG_C99,
+            debug_names: BTreeMap::new(),
             variables: Vec::new(),
             structs: Vec::new(),
             typedefs: Vec::new(),
             prototypes: Vec::new(),
+            zig_translation: String::new(),
             enums: Vec::new(),
             entry_name: None,
             entry_pragma: None,

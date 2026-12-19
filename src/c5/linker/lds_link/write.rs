@@ -4,10 +4,10 @@ use crate::c5::object::elf_abi::ELFOSABI_GNU;
 
 use crate::c5::error::C5Error;
 use crate::c5::linker::object::{Elf64Shdr, ElfClass};
+use crate::hash::HashMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 use super::{
     ChunkSrc, ET_DYN, ET_EXEC, Elf64Phdr, FinalSym, LdsEmit, LdsLinker, PT_LOAD, PT_PHDR, Piece,
@@ -91,7 +91,7 @@ impl ShStrTab {
     fn new() -> Self {
         ShStrTab {
             bytes: alloc::vec![0],
-            names: HashMap::new(),
+            names: HashMap::default(),
         }
     }
 
@@ -435,10 +435,10 @@ impl<'a> LdsLinker<'a> {
         phdrs: &[(Elf64Phdr, Vec<usize>)],
     ) -> (HashMap<usize, u64>, u64) {
         let class = self.class;
-        let mut file_off: HashMap<usize, u64> = HashMap::new();
+        let mut file_off: HashMap<usize, u64> = HashMap::default();
         let mut pos = class.ehdr_size() + phdrs.len() as u64 * class.phdr_size();
         // Which PT_LOAD each section belongs to (first membership).
-        let mut load_of: HashMap<usize, usize> = HashMap::new();
+        let mut load_of: HashMap<usize, usize> = HashMap::default();
         for (k, (ph, members)) in phdrs.iter().enumerate() {
             if ph.p_type != PT_LOAD {
                 continue;
@@ -447,7 +447,7 @@ impl<'a> LdsLinker<'a> {
                 load_of.entry(oi).or_insert(k);
             }
         }
-        let mut load_positions: HashMap<usize, (u64, u64)> = HashMap::new(); // seg -> (off, vaddr)
+        let mut load_positions: HashMap<usize, (u64, u64)> = HashMap::default(); // seg -> (off, vaddr)
         for &oi in emit_order {
             let (alloc, addr, size, nobits, is_tls, salign) = {
                 let o = &self.outs[oi];

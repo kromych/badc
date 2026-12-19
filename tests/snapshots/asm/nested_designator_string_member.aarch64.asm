@@ -59,15 +59,14 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x1, x29, #0x10
+               	mov	x1, sp
                	mov	x2, #0x7877             // =30839
                	movk	x2, #0x7a79, lsl #16
-               	stur	w2, [x29, #-0xc]
-               	stur	wzr, [x29, #-0x8]
+               	str	w2, [sp, #0x4]
                	add	x2, x0, #0x6
-               	stur	w2, [x29, #-0x4]
+               	stp	wzr, w2, [sp, #0x8]
                	add	x2, x0, #0x4
-               	stur	w2, [x29, #-0x10]
+               	str	w2, [sp]
                	add	x1, x1, #0x4
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
@@ -88,11 +87,11 @@ Disassembly of section .text:
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldursw	x1, [x29, #-0x4]
+               	ldrsw	x1, [sp, #0xc]
                	add	x2, x0, #0x6
                	cmp	w1, w2
                	b.ne	<addr>
-               	ldursw	x1, [x29, #-0x10]
+               	ldrsw	x1, [sp]
                	add	x0, x0, #0x4
                	cmp	w1, w0
                	b.eq	<addr>

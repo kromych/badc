@@ -29,6 +29,92 @@ pub(crate) const STD_HAS_CLOCK: bool = !cfg!(all(target_family = "wasm", target_
 pub(crate) const STD_HAS_THREADS: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
 
 use alloc::string::String;
+use alloc::vec::Vec;
+
+/// The access and creation an open asks for: `open`'s flags (POSIX) or
+/// `fopen`'s mode (C99 7.19.5.3), decoded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpenHow {
+    pub read: bool,
+    pub write: bool,
+    pub append: bool,
+    pub create: bool,
+    pub truncate: bool,
+    /// Fail when the file exists (`O_EXCL`, `fopen`'s `x`).
+    pub exclusive: bool,
+}
+
+impl OpenHow {
+    /// `fopen`'s `mode`: `r` reads, `w` creates or truncates, `a` appends,
+    /// `+` adds the other direction, and `x` fails when the file exists
+    /// (C11 7.21.5.3p5). `None` for another first letter.
+    pub fn of_fopen_mode(mode: &str) -> Option<Self> {
+        let plus = mode.contains('+');
+        let how = match mode.as_bytes().first()? {
+            b'r' => Self {
+                read: true,
+                write: plus,
+                ..Self::default()
+            },
+            b'w' => Self {
+                read: plus,
+                write: true,
+                create: true,
+                truncate: true,
+                ..Self::default()
+            },
+            b'a' => Self {
+                read: plus,
+                write: true,
+                append: true,
+                create: true,
+                ..Self::default()
+            },
+            _ => return None,
+        };
+        Some(Self {
+            exclusive: mode.contains('x'),
+            ..how
+        })
+    }
+}
+
+/// The file [`Host::stat`] describes: an open descriptor's, or the one a
+/// path names, through a final symbolic link (`Path`) or not (`Link`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatOf<'a> {
+    Fd(i64),
+    Path(&'a str),
+    Link(&'a str),
+}
+
+/// A file's metadata as POSIX `struct stat` holds it (POSIX.1-2017
+/// `<sys/stat.h>`): `mode` carries the `S_IF*` type bits and the permission
+/// bits with the values every POSIX target gives them, and each time is
+/// seconds and nanoseconds since 1970-01-01 UTC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileStat {
+    pub dev: u64,
+    pub ino: u64,
+    pub mode: u32,
+    pub nlink: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub rdev: u64,
+    pub size: i64,
+    pub blksize: i64,
+    pub blocks: i64,
+    pub atime: (i64, i64),
+    pub mtime: (i64, i64),
+    pub ctime: (i64, i64),
+    pub birthtime: (i64, i64),
+}
+
+/// `S_IFMT` and the file types in it, as every POSIX target numbers them.
+pub const S_IFMT: u32 = 0o170_000;
+pub const S_IFIFO: u32 = 0o010_000;
+pub const S_IFCHR: u32 = 0o020_000;
+pub const S_IFDIR: u32 = 0o040_000;
 
 /// Whether [`Host::setenv`] should replace an existing value.
 ///
@@ -40,6 +126,18 @@ pub enum Overwrite {
     Skip,
     /// Replace any existing value.
     Force,
+}
+
+/// Outcome of a host-supplied external function call ([`Host::call_ext`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostCall {
+    /// Call completed synchronously with scalar return value `val`.
+    Return(i64),
+    /// Suspend the interpreter cooperatively with host-defined `tag`;
+    /// the embedder later delivers the call's return value via
+    /// [`crate::c5::vm::VmSession::resume_with`] or
+    /// [`crate::c5::vm::VmDebugger::resume_after_host`].
+    Suspend(u64),
 }
 
 /// The last component of `path`, split at `/` or `\`: the object writer
@@ -59,15 +157,26 @@ pub trait Host {
     /// number of bytes read, or `-1` on failure. fd 0 reads stdin.
     fn read(&mut self, fd: i64, buf: &mut [u8]) -> i64;
 
-    /// Write `buf` to `fd`. Returns bytes written, or `-1` on failure.
-    /// fd 1 -> stdout, fd 2 -> stderr.
+    /// Write `buf` to `fd`. Returns the bytes written, which may be fewer than `buf.len()`,
+    /// or minus the `errno` value of the failure. fd 1 -> stdout, fd 2 -> stderr.
     fn write(&mut self, fd: i64, buf: &[u8]) -> i64;
+
+    /// Deliver the output to `fd` that the host holds in a buffer. Returns 0, or minus the
+    /// `errno` value of the failure; the default holds none.
+    fn flush(&mut self, _fd: i64) -> i64 {
+        0
+    }
 
     /// Look up `name` in the host environment. None on miss.
     fn getenv(&mut self, name: &str) -> Option<String>;
 
     /// Set `name` to `value`, honoring `overwrite`.
     fn setenv(&mut self, name: &str, value: &str, overwrite: Overwrite);
+
+    /// The environment as `NAME=value` strings, what `getenv` reads.
+    fn environment(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// `dlopen` -- load a shared library at runtime. `path = None`
     /// is POSIX `dlopen(NULL, ...)` (the global symbol table). Return
@@ -90,16 +199,20 @@ pub trait Host {
     /// fetching the error consumes it.
     fn dlerror(&mut self) -> Option<String>;
 
-    /// Open `name` as `fopen`'s `mode` asks (C99 7.19.5.3): `r` reads, `w`
-    /// creates or truncates, `a` appends, `+` adds the other direction.
-    /// Returns a fresh fd, or minus the `errno` value of the failure, as
-    /// every target numbers it. The default opens `r` through [`Self::open`]
-    /// and fails a writing mode with `EROFS`.
-    fn open_mode(&mut self, name: &str, mode: &str) -> i64 {
-        if mode.starts_with('r') && !mode.contains('+') {
+    /// Open `name` as `how` asks. Returns a fresh fd, or minus the `errno`
+    /// value of the failure, as every target numbers it. The default opens
+    /// a read through [`Self::open`] and fails a write with `EROFS`.
+    fn open_how(&mut self, name: &str, how: OpenHow) -> i64 {
+        if !how.write && !how.create {
             let fd = self.open(name);
             return if fd >= 0 { fd } else { -ENOENT };
         }
+        -EROFS
+    }
+
+    /// Remove the file named `name` (C99 7.19.4.1). Returns 0 on success or
+    /// minus an `errno` value on failure; the default refuses writes.
+    fn remove(&mut self, _name: &str) -> i64 {
         -EROFS
     }
 
@@ -117,27 +230,68 @@ pub trait Host {
         -1
     }
 
+    /// Cut or extend the file of `fd` to `len` bytes, as `ftruncate` does; the position
+    /// stays. Returns 0, or minus the `errno` value of the failure; the default refuses
+    /// writes.
+    fn truncate(&mut self, _fd: i64, _len: i64) -> i64 {
+        -EROFS
+    }
+
+    /// The metadata of the file `of` names, or minus the `errno` value of the
+    /// failure, as every target numbers it. The default has no files.
+    fn stat(&mut self, of: StatOf<'_>) -> Result<FileStat, i64> {
+        Err(if matches!(of, StatOf::Fd(_)) {
+            -EBADF
+        } else {
+            -ENOENT
+        })
+    }
+
     /// The calendar time in seconds since 1970-01-01 UTC, or -1 where the
     /// host has no clock (C99 7.23.2.4).
     fn time(&mut self) -> i64 {
         -1
     }
 
+    /// The host's current directory, `None` where it has none.
+    fn current_dir(&mut self) -> Option<String> {
+        None
+    }
+
     /// Microseconds since the host was made, or -1 where it cannot tell.
     fn elapsed_micros(&mut self) -> i64 {
         -1
     }
+
+    /// Whether this host supplies the external symbol `name` for interpreted
+    /// calls. Checked during VM linking alongside the interpreter's C library.
+    fn supplies_ext(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Invoke a host-supplied external function. Arguments arrive in scalar
+    /// SSA register form (`f32` values use [`crate::c5::vm::vm_arg_f32`]).
+    /// Returns `None` if `name` is not handled by this host.
+    fn call_ext(
+        &mut self,
+        _name: &str,
+        _args: &[i64],
+        _mem: &mut crate::c5::vm::VmMemory<'_>,
+    ) -> Option<Result<HostCall, crate::c5::error::C5Error>> {
+        None
+    }
 }
 
-/// The `errno` values [`Host::open_mode`] reports, the same on every target.
+/// The `errno` values the host reports, the same on every target.
 const ENOENT: i64 = 2;
+pub(crate) const EBADF: i64 = 9;
 const EROFS: i64 = 30;
 
 #[cfg(feature = "std")]
 mod std_host {
-    use super::{Host, Overwrite};
+    use super::{FileStat, Host, OpenHow, Overwrite, StatOf};
+    use crate::hash::HashMap;
     use alloc::string::String;
-    use std::collections::HashMap;
     use std::fs::File;
     use std::io::{Read, Write as IoWrite};
 
@@ -165,12 +319,12 @@ mod std_host {
             // Start fds at 3: 0/1/2 are stdin/stdout/stderr (never in
             // the table; the trait's read/write special-case them).
             Self {
-                fd_table: HashMap::new(),
+                fd_table: HashMap::default(),
                 next_fd: 3,
                 started: std::time::Instant::now(),
-                libraries: HashMap::new(),
+                libraries: HashMap::default(),
                 loader_error: None,
-                env: HashMap::new(),
+                env: HashMap::default(),
             }
         }
     }
@@ -219,9 +373,27 @@ mod std_host {
             self.fd_table.insert(fd, file);
             fd
         }
+
+        /// The names `tmpfile` tries, in the system's temporary directory. They come from
+        /// one sequence for every host in the process, so no name is made twice.
+        pub(super) fn tmpfile_names(&self) -> impl Iterator<Item = std::path::PathBuf> + use<> {
+            use core::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let (dir, pid) = (std::env::temp_dir(), std::process::id());
+            (0..64).map(move |_| {
+                let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+                dir.join(format!("badc-tmpfile-{pid}-{seq}"))
+            })
+        }
+
+        /// The file open at `fd`.
+        #[cfg(all(test, windows))]
+        pub(super) fn fd_file(&self, fd: i64) -> Option<&File> {
+            self.fd_table.get(&fd)
+        }
     }
 
-    /// The `errno` value of an open failure, numbered as on every target.
+    /// The `errno` value of a failure, numbered as on every target.
     fn errno_of(e: &std::io::Error) -> i64 {
         use std::io::ErrorKind;
         match e.kind() {
@@ -231,8 +403,119 @@ mod std_host {
             ErrorKind::NotADirectory => 20,
             ErrorKind::IsADirectory => 21,
             ErrorKind::InvalidInput => 22,
+            ErrorKind::FileTooLarge => 27,
+            ErrorKind::StorageFull => 28,
+            ErrorKind::ReadOnlyFilesystem => 30,
+            ErrorKind::BrokenPipe => 32,
             _ => 5,
         }
+    }
+
+    /// The metadata of `meta`'s file (Unix hosts).
+    #[cfg(unix)]
+    fn file_stat(meta: &std::fs::Metadata) -> FileStat {
+        use std::os::unix::fs::MetadataExt;
+        let birth = (meta.created().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| (d.as_secs() as i64, i64::from(d.subsec_nanos())));
+        FileStat {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            mode: meta.mode(),
+            nlink: meta.nlink(),
+            uid: meta.uid(),
+            gid: meta.gid(),
+            rdev: meta.rdev(),
+            size: meta.size() as i64,
+            blksize: meta.blksize() as i64,
+            blocks: meta.blocks() as i64,
+            atime: (meta.atime(), meta.atime_nsec()),
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+            birthtime: birth.unwrap_or((meta.ctime(), meta.ctime_nsec())),
+        }
+    }
+
+    /// The metadata of the open handle `h` (Windows hosts): the volume
+    /// serial number and file index as the device and inode, a character
+    /// device or a pipe by its type alone. `None` when Windows has none.
+    #[cfg(windows)]
+    fn handle_stat(h: std::os::windows::io::RawHandle) -> Option<FileStat> {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Info {
+            attributes: u32,
+            // FILETIMEs: two DWORDs each, so 4-byte aligned.
+            times: [[u32; 2]; 3],
+            volume: u32,
+            size_high: u32,
+            size_low: u32,
+            links: u32,
+            index_high: u32,
+            index_low: u32,
+        }
+        const _: () = assert!(size_of::<Info>() == 52);
+        unsafe extern "system" {
+            fn GetFileInformationByHandle(
+                h: std::os::windows::io::RawHandle,
+                info: *mut Info,
+            ) -> i32;
+            fn GetFileType(h: std::os::windows::io::RawHandle) -> u32;
+        }
+        const FILE_TYPE_CHAR: u32 = 2;
+        const FILE_TYPE_PIPE: u32 = 3;
+        const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+        const S_IFREG: u32 = 0o100_000;
+        // 100-nanosecond intervals from 1601-01-01 to 1970-01-01.
+        const EPOCH: u64 = 116_444_736_000_000_000;
+        match unsafe { GetFileType(h) } {
+            FILE_TYPE_CHAR => {
+                return Some(FileStat {
+                    mode: super::S_IFCHR | 0o666,
+                    nlink: 1,
+                    ..FileStat::default()
+                });
+            }
+            FILE_TYPE_PIPE => {
+                return Some(FileStat {
+                    mode: super::S_IFIFO | 0o666,
+                    nlink: 1,
+                    ..FileStat::default()
+                });
+            }
+            _ => {}
+        }
+        let mut info = Info::default();
+        if unsafe { GetFileInformationByHandle(h, &mut info) } == 0 {
+            return None;
+        }
+        let time = |[low, high]: [u32; 2]| {
+            let t = (u64::from(high) << 32 | u64::from(low)).saturating_sub(EPOCH);
+            ((t / 10_000_000) as i64, ((t % 10_000_000) * 100) as i64)
+        };
+        let kind = if info.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            super::S_IFDIR | 0o755
+        } else if info.attributes & FILE_ATTRIBUTE_READONLY != 0 {
+            S_IFREG | 0o444
+        } else {
+            S_IFREG | 0o644
+        };
+        let size = (u64::from(info.size_high) << 32 | u64::from(info.size_low)) as i64;
+        Some(FileStat {
+            dev: u64::from(info.volume),
+            ino: u64::from(info.index_high) << 32 | u64::from(info.index_low),
+            mode: kind,
+            nlink: u64::from(info.links),
+            size,
+            blksize: 4096,
+            blocks: (size + 511) / 512,
+            atime: time(info.times[1]),
+            mtime: time(info.times[2]),
+            ctime: time(info.times[2]),
+            birthtime: time(info.times[0]),
+            ..FileStat::default()
+        })
     }
 
     impl Host for StdHost {
@@ -243,30 +526,28 @@ mod std_host {
             }
         }
 
-        fn open_mode(&mut self, name: &str, mode: &str) -> i64 {
+        fn open_how(&mut self, name: &str, how: OpenHow) -> i64 {
             let mut options = std::fs::OpenOptions::new();
-            let plus = mode.contains('+');
-            match mode.as_bytes().first() {
-                Some(b'r') => options.read(true).write(plus),
-                Some(b'w') => options.write(true).create(true).truncate(true).read(plus),
-                Some(b'a') => options.append(true).create(true).read(plus),
-                _ => return -22,
-            };
-            // C11 7.21.5.3p5: `x` fails when the file exists.
-            if mode.contains('x') {
-                options.create_new(true);
-            }
+            (options.read(how.read).write(how.write).append(how.append))
+                .truncate(how.truncate)
+                .create(how.create)
+                .create_new(how.create && how.exclusive);
             match options.open(name) {
                 Ok(file) => self.install(file),
                 Err(e) => -errno_of(&e),
             }
         }
 
+        fn remove(&mut self, name: &str) -> i64 {
+            match std::fs::remove_file(name) {
+                Ok(()) => 0,
+                Err(e) => -errno_of(&e),
+            }
+        }
+
         fn tmpfile(&mut self) -> i64 {
-            let dir = std::env::temp_dir();
-            for k in 0..64 {
-                let name = format!("badc-tmpfile-{}-{}-{k}", std::process::id(), self.next_fd);
-                let path = dir.join(name);
+            let mut err = -17;
+            for path in self.tmpfile_names() {
                 let mut options = std::fs::OpenOptions::new();
                 options.read(true).write(true).create_new(true);
                 // Windows removes the file when its handle closes; other
@@ -285,11 +566,85 @@ mod std_host {
                         let _ = std::fs::remove_file(&path);
                         return self.install(file);
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return -errno_of(&e),
+                    Err(e) => {
+                        use std::io::ErrorKind::{AlreadyExists, PermissionDenied};
+                        err = -errno_of(&e);
+                        // Windows refuses to create a name whose file is still being deleted.
+                        if e.kind() != AlreadyExists
+                            && !(cfg!(windows) && e.kind() == PermissionDenied)
+                        {
+                            return err;
+                        }
+                    }
                 }
             }
-            -17
+            err
+        }
+
+        fn stat(&mut self, of: StatOf<'_>) -> Result<FileStat, i64> {
+            #[cfg(unix)]
+            {
+                use std::os::fd::AsFd;
+                let std_file = |fd: i64| -> std::io::Result<File> {
+                    let owned = match fd {
+                        0 => std::io::stdin().as_fd().try_clone_to_owned(),
+                        1 => std::io::stdout().as_fd().try_clone_to_owned(),
+                        _ => std::io::stderr().as_fd().try_clone_to_owned(),
+                    };
+                    owned.map(File::from)
+                };
+                let meta = match of {
+                    StatOf::Fd(fd @ 0..=2) => std_file(fd).and_then(|f| f.metadata()),
+                    StatOf::Fd(fd) => match self.fd_table.get(&fd) {
+                        Some(file) => file.metadata(),
+                        None => return Err(-super::EBADF),
+                    },
+                    StatOf::Path(name) => std::fs::metadata(name),
+                    StatOf::Link(name) => std::fs::symlink_metadata(name),
+                };
+                meta.map(|m| file_stat(&m)).map_err(|e| -errno_of(&e))
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use std::os::windows::io::AsRawHandle;
+                const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+                let (file, link) = match of {
+                    StatOf::Fd(fd @ 0..=2) => {
+                        let h = match fd {
+                            0 => std::io::stdin().as_raw_handle(),
+                            1 => std::io::stdout().as_raw_handle(),
+                            _ => std::io::stderr().as_raw_handle(),
+                        };
+                        return handle_stat(h).ok_or(-5);
+                    }
+                    StatOf::Fd(fd) => match self.fd_table.get(&fd) {
+                        Some(file) => return handle_stat(file.as_raw_handle()).ok_or(-5),
+                        None => return Err(-super::EBADF),
+                    },
+                    StatOf::Path(name) => (name, 0),
+                    StatOf::Link(name) => (name, FILE_FLAG_OPEN_REPARSE_POINT),
+                };
+                let opened = std::fs::OpenOptions::new()
+                    .access_mode(0)
+                    .share_mode(7)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | link)
+                    .open(file);
+                match opened {
+                    Ok(f) => handle_stat(f.as_raw_handle()).ok_or(-5),
+                    Err(e) => Err(-errno_of(&e)),
+                }
+            }
+            #[cfg(not(any(unix, windows)))]
+            {
+                let _ = of;
+                Err(-super::ENOENT)
+            }
+        }
+
+        fn current_dir(&mut self) -> Option<String> {
+            (std::env::current_dir().ok()).map(|d| d.to_string_lossy().into_owned())
         }
 
         fn time(&mut self) -> i64 {
@@ -312,6 +667,15 @@ mod std_host {
             match self.fd_table.get_mut(&fd) {
                 Some(file) => file.seek(pos).map_or(-1, |p| p as i64),
                 None => -1,
+            }
+        }
+
+        fn truncate(&mut self, fd: i64, len: i64) -> i64 {
+            match self.fd_table.get_mut(&fd) {
+                Some(file) => file
+                    .set_len(len as u64)
+                    .map_or_else(|e| -errno_of(&e), |()| 0),
+                None => -super::EBADF,
             }
         }
 
@@ -341,10 +705,20 @@ mod std_host {
                 2 => std::io::stderr().write(buf),
                 _ => match self.fd_table.get_mut(&fd) {
                     Some(file) => file.write(buf),
-                    None => return -1,
+                    None => return -super::EBADF,
                 },
             };
-            res.map(|n| n as i64).unwrap_or(-1)
+            res.map_or_else(|e| -errno_of(&e), |n| n as i64)
+        }
+
+        /// Standard output is line buffered; the other descriptors write through.
+        fn flush(&mut self, fd: i64) -> i64 {
+            match fd {
+                1 => std::io::stdout()
+                    .flush()
+                    .map_or_else(|e| -errno_of(&e), |()| 0),
+                _ => 0,
+            }
         }
 
         fn getenv(&mut self, name: &str) -> Option<String> {
@@ -355,6 +729,17 @@ mod std_host {
             if overwrite == Overwrite::Force || self.getenv(name).is_none() {
                 self.env.insert(String::from(name), String::from(value));
             }
+        }
+
+        fn environment(&mut self) -> Vec<String> {
+            let host = std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+            let host: Vec<(String, String)> =
+                host.filter(|(k, _)| !self.env.contains_key(k)).collect();
+            let set = self.env.iter().map(|(k, v)| (k.clone(), v.clone()));
+            (host.into_iter().chain(set))
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect()
         }
 
         // ---- libdl bridge. POSIX has `dlopen` / `dlsym` /
@@ -605,5 +990,61 @@ mod tests {
         let path = std::env::var("PATH").ok();
         a.setenv("PATH", "/nowhere", Overwrite::Skip);
         assert_eq!(a.getenv("PATH"), path);
+    }
+
+    /// Two hosts in one process name their temporary files apart.
+    #[test]
+    fn fresh_hosts_name_their_temporary_files_apart() {
+        let (a, b) = (StdHost::default(), StdHost::default());
+        assert_ne!(a.tmpfile_names().next(), b.tmpfile_names().next());
+    }
+
+    /// On Windows a temporary file that another open holds when its host closes it stays
+    /// pending deletion, and creating its name again is refused: a fresh host makes its
+    /// file under another name. The host's handle is not inheritable.
+    #[test]
+    #[cfg(windows)]
+    fn a_name_pending_deletion_is_not_made_again() {
+        use std::os::windows::ffi::OsStringExt;
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        type Handle = *mut core::ffi::c_void;
+        unsafe extern "system" {
+            fn GetHandleInformation(handle: Handle, flags: *mut u32) -> i32;
+            fn GetFinalPathNameByHandleW(
+                handle: Handle,
+                buf: *mut u16,
+                len: u32,
+                flags: u32,
+            ) -> u32;
+        }
+        const HANDLE_FLAG_INHERIT: u32 = 1;
+        let mut a = StdHost::default();
+        let fd = a.tmpfile();
+        assert!(fd >= 0, "errno {}", -fd);
+        let handle = a
+            .fd_file(fd)
+            .expect("the file of the descriptor")
+            .as_raw_handle();
+        let (mut flags, mut name) = (0, [0u16; 1024]);
+        // SAFETY: the handle is open, and each buffer is as long as the call is told.
+        let n = unsafe {
+            assert_ne!(GetHandleInformation(handle, &mut flags), 0);
+            GetFinalPathNameByHandleW(handle, name.as_mut_ptr(), 1024, 0)
+        };
+        assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
+        assert!(n > 0 && n < 1024);
+        let path = std::ffi::OsString::from_wide(&name[..n as usize]);
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(7)
+            .open(&path)
+            .expect("a second open of the file");
+        assert_eq!(a.close(fd), 0);
+        let mut b = StdHost::default();
+        let fd = b.tmpfile();
+        assert!(fd >= 0, "errno {}", -fd);
+        assert_eq!(b.close(fd), 0);
+        drop(held);
     }
 }

@@ -31,7 +31,8 @@ pub(crate) fn out_of_reach(format: &str, what: &str, value: i64) -> C5Error {
 /// resolved to its link-time address (the writer's load-time relocation
 /// slides it) and every object-linked pc-relative slot holding `target -
 /// slot` at its width, which slides on its own; an image-relative one holds
-/// `target - image_base`, which only a PE image has.
+/// `target - image_base`, which a PE image has at `__ImageBase` and a Mach-O
+/// image at its header.
 pub(crate) fn bake_data_relocs(
     format: &str,
     span: &str,
@@ -155,7 +156,8 @@ pub(crate) fn bake_data_relocs(
     Ok(data)
 }
 
-/// The link-time value of an `__ImageBase` slot, which only a PE image has.
+/// The link-time value of a slot naming the image base: PE's `__ImageBase`,
+/// the Mach-O header.
 fn image_base_value(
     format: &str,
     image_base: Option<u64>,
@@ -339,7 +341,8 @@ fn unit_dwarf_at(
         Target::LinuxX64 | Target::WindowsX64 => super::Machine::X86_64,
         _ => super::Machine::Aarch64,
     };
-    let mut d = super::dwarf_reloc::emit(program, build, &program.source_path, machine, target);
+    let mut d =
+        super::dwarf_reloc::emit(program, build, &program.source_path, machine, target, &[]);
     let mut objects: alloc::collections::BTreeMap<&str, u64> = alloc::collections::BTreeMap::new();
     for s in &program.symbols {
         if s.class == crate::c5::token::Token::Glo as i64 && s.defined_here && !s.name.is_empty() {

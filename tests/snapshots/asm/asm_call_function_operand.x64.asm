@@ -36,9 +36,8 @@ Disassembly of section .text:
                	pushq	%rbp
                	movq	%rsp, %rbp
                	subq	$0x10, %rsp
-               	movq	$0x0, %rax
-		R_X86_64_32S	other_stack_ptr
-               	movq	(%rax), %rax
+               	movq	(%rip), %rax            # <addr>
+		R_X86_64_PC32	other_stack_ptr-0x4
                	movq	%rax, -0x8(%rbp)
                	movq	%rsp, %rax
                	movq	-0x8(%rbp), %rcx
@@ -55,15 +54,17 @@ Disassembly of section .text:
 		R_X86_64_PLT32	__x86_return_thunk-0x4
                	nop
                	nop
+               	nop
+               	nop
+               	nop
 
 <run_local>:
                	endbr64
                	pushq	%rbp
                	movq	%rsp, %rbp
                	subq	$0x10, %rsp
-               	movq	$0x0, %rax
-		R_X86_64_32S	other_stack_ptr
-               	movq	(%rax), %rax
+               	movq	(%rip), %rax            # <addr>
+		R_X86_64_PC32	other_stack_ptr-0x4
                	movq	%rax, -0x8(%rbp)
                	movq	%rsp, %rax
                	movq	-0x8(%rbp), %rcx
@@ -77,6 +78,9 @@ Disassembly of section .text:
                	leave
                	jmp	<addr>
 		R_X86_64_PLT32	__x86_return_thunk-0x4
+               	nop
+               	nop
+               	nop
                	nop
                	nop
 

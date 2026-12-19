@@ -28,9 +28,9 @@ Disassembly of section .text:
 <get_subrequest>:
                	movq	%rdi, %rax
                	movl	(%rax), %ecx
-               	andq	$0xff, %rsi
-               	leaq	0x1(%rsi), %rdx
-               	addq	%rdx, %rcx
+               	andl	$0xff, %esi
+               	leal	0x1(%rsi), %edx
+               	addl	%edx, %ecx
                	movl	%ecx, (%rax)
                	retq
 
@@ -39,7 +39,7 @@ Disassembly of section .text:
                	retq
 
 <scale>:
-               	leaq	(%rdi,%rdi,2), %rax
+               	leal	(%rdi,%rdi,2), %eax
                	retq
 
 <main>:

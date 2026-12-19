@@ -252,22 +252,27 @@ impl Analyzer {
         }
     }
 
-    pub(crate) fn eval_feature_expr(&self, expr: &Expr) -> bool {
+    /// The value of a feature expression, which the parser has limited to
+    /// feature names, `!`, `&` and `|`; both operands are evaluated.
+    pub(crate) fn eval_feature_expr(&mut self, expr: &Expr) -> bool {
         match &expr.kind {
-            ExprKind::Ident(name) => self.features.contains(name),
+            ExprKind::Ident(name) => self.feature_enabled(name, expr.span),
             ExprKind::Unary {
                 op: UnaryOp::LogNot,
                 expr: sub,
             } => !self.eval_feature_expr(sub),
-            ExprKind::Binary { op, lhs, rhs } => match op {
-                BinaryOp::BitAnd | BinaryOp::LogAnd | BinaryOp::CtAnd => {
-                    self.eval_feature_expr(lhs) && self.eval_feature_expr(rhs)
+            ExprKind::Binary {
+                op: op @ (BinaryOp::BitAnd | BinaryOp::BitOr),
+                lhs,
+                rhs,
+            } => {
+                let (l, r) = (self.eval_feature_expr(lhs), self.eval_feature_expr(rhs));
+                if *op == BinaryOp::BitAnd {
+                    l && r
+                } else {
+                    l || r
                 }
-                BinaryOp::BitOr | BinaryOp::LogOr | BinaryOp::CtOr => {
-                    self.eval_feature_expr(lhs) || self.eval_feature_expr(rhs)
-                }
-                _ => false,
-            },
+            }
             _ => false,
         }
     }
@@ -527,16 +532,12 @@ impl Analyzer {
                     return self.eval_const_ct_concat(lhs, rhs).map(|(_, v)| v);
                 }
                 let (lty, lv) = self.eval_const_typed(lhs)?;
-                let rv = if let ExprKind::Ident(rn) = &rhs.kind
-                    && let Some(ev) = self.lookup_enum_variant_const(lty, rn)
-                {
-                    ev
-                } else if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                let rv = if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                     && matches!(rhs.kind, ExprKind::InitList(_))
                 {
                     self.eval_const_for_type(rhs, lty)?
                 } else {
-                    self.eval_const_expr(rhs)?
+                    self.eval_const_operand_of(lty, rhs)?
                 };
                 if let Some((_, ptr_cv)) = self.eval_const_ptr_offset(*op, lty, &lv, rhs, &rv) {
                     return Some(ptr_cv);
@@ -743,6 +744,17 @@ impl Analyzer {
             ExprKind::BuiltinCall { name, args } => self.eval_builtin_const(name, args, expr.span),
             ExprKind::Call { callee, args, .. } => {
                 self.eval_const_call_expr(callee, args, expr.span)
+            }
+            ExprKind::Lengthof(sub) => {
+                if let ExprKind::InitList(elems) = &sub.kind
+                    && elems.iter().all(|e| e.designator.is_none() && !e.is_splat)
+                {
+                    return Some(ConstVal::Int(elems.len() as i128));
+                }
+                let ty = self.resolve_type_or_expr_type(sub);
+                let (_, len) =
+                    (self.types.array_info(ty)).or_else(|| self.types.vector_info(ty))?;
+                Some(ConstVal::Int(i128::from(len)))
             }
             _ => None,
         }
@@ -986,6 +998,38 @@ impl Analyzer {
             return Some(ConstVal::Bool(
                 self.validate_and_eval_is_generic(tid, &args[0].value),
             ));
+        }
+        if args.len() == 1
+            && let Some(enum_ty) = self.resolve_enum_type_prop_callee(callee, "from_ordinal")
+            && let Some((arg_ty, arg)) = self.eval_const_typed(&args[0].value)
+            && let Some(lanes) = self.const_vector_lanes(arg_ty, &arg)
+            && let TypeKind::Enum(ref el) = self.types.get(enum_ty).kind.clone()
+        {
+            let max_ord = el.variants.len().saturating_sub(1);
+            let mut out = Vec::with_capacity(lanes.len());
+            for lane in lanes {
+                let ord = match lane {
+                    ConstVal::Int(v) => v,
+                    ConstVal::Uint(u) => i128::try_from(u).unwrap_or(i128::MAX),
+                    _ => return None,
+                };
+                let Some(v) = usize::try_from(ord).ok().and_then(|i| el.variants.get(i)) else {
+                    let msg = if ord < 0 {
+                        String::from("'from_ordinal' doesn't work on negative numbers.")
+                    } else {
+                        format!("The ordinal '{ord}' exceeds the max ordinal '{max_ord}'.")
+                    };
+                    self.err(args[0].span, msg);
+                    return None;
+                };
+                out.push(ConstVal::Int(v.value));
+            }
+            let vty = self.types.vector_with_elem(arg_ty, enum_ty);
+            self.last_ct_ret_ty = vty;
+            return Some(match vty {
+                Some(vty) => self.const_vector(vty, out),
+                None => ConstVal::List(out),
+            });
         }
         if args.len() == 1
             && let Some(enum_ty) = self.resolve_enum_type_prop_callee(callee, "from_ordinal")
@@ -1610,7 +1654,15 @@ impl Analyzer {
                         return (None, true);
                     }
                 }
-                StmtKind::Empty | StmtKind::CtAssert { .. } | StmtKind::CtEcho(_) => {}
+                StmtKind::CtAssert { cond, .. } => {
+                    if !self
+                        .eval_const_expr(cond)
+                        .is_some_and(|v| super::const_is_truthy(&v))
+                    {
+                        return (None, true);
+                    }
+                }
+                StmtKind::Empty | StmtKind::CtEcho(_) => {}
                 _ => return (None, true),
             }
         }
@@ -1923,6 +1975,47 @@ impl Analyzer {
         }
     }
 
+    /// The right operand of a binary operator whose left one has type `ty`: a
+    /// bare name is one of `ty`'s enum constants when it names one, also when
+    /// it arrives as a macro's `$vaarg[i]` or `#` argument.
+    fn eval_const_operand_of(&mut self, ty: TypeId, rhs: &Expr) -> Option<ConstVal> {
+        match &rhs.kind {
+            ExprKind::Ident(name) => {
+                if let Some(ev) = self.lookup_enum_variant_const(ty, name) {
+                    return Some(ev);
+                }
+                if name.starts_with('#')
+                    && let Some(binding) = self
+                        .macro_expr_frames
+                        .iter()
+                        .rev()
+                        .find_map(|f| f.get(name))
+                        .and_then(|o| o.as_ref())
+                        .cloned()
+                {
+                    return self.with_macro_binding_context(&binding, |this| {
+                        this.eval_const_operand_of(ty, &binding.expr)
+                    });
+                }
+            }
+            ExprKind::CtVaarg(idx_e) => {
+                let idx = usize::try_from(self.eval_const_int(idx_e)?).ok()?;
+                let frame = self.macro_va_frames.pop()?;
+                let saved_mod = core::mem::replace(&mut self.cur_mod, frame.caller_mod.clone());
+                let res = frame
+                    .args
+                    .get(idx)
+                    .cloned()
+                    .and_then(|arg| self.eval_const_operand_of(ty, &arg));
+                self.cur_mod = saved_mod;
+                self.macro_va_frames.push(frame);
+                return res;
+            }
+            _ => {}
+        }
+        self.eval_const_expr(rhs)
+    }
+
     pub(crate) fn lookup_enum_variant_const(&self, ty: TypeId, name: &str) -> Option<ConstVal> {
         let unw = self.types.unwrap_distinct(ty);
         if let TypeKind::Enum(ref el) = self.types.get(unw).kind {
@@ -1993,6 +2086,11 @@ impl Analyzer {
             return self.eval_reflect_prop(&args[0].value, name);
         }
         if let Some((bty, bv)) = self.eval_const_typed(base) {
+            if name == "ordinal"
+                && let Some((_, ords)) = self.const_vector_ordinals(bty, &bv)
+            {
+                return Some(ords);
+            }
             match bv {
                 ConstVal::Null if self.types.is_ptr(bty) => {
                     self.err(
@@ -2069,6 +2167,7 @@ impl Analyzer {
                 ConstVal::List(v) if name == "len" => {
                     return Some(ConstVal::Uint(v.len() as u128));
                 }
+
                 ConstVal::GlobalSlice { len, .. } if name == "len" => {
                     return Some(ConstVal::Uint(u128::from(len)));
                 }
@@ -3091,8 +3190,12 @@ impl Analyzer {
                     || self.lookup_type_in_scope(n).is_some()
                     || self.lookup_fn_in_scope(n).is_some()
                     || self.lookup_global_in_scope(n).is_some()
-                    || self.lookup_fault_in_scope(n).is_some();
+                    || self.lookup_fault_in_scope(n).is_some()
+                    || self.names_visible_macro(expr);
             }
+        }
+        if matches!(expr.kind, ExprKind::Path { .. }) && self.names_visible_macro(expr) {
+            return true;
         }
         // Speculative semantic check with full state rollback so `$defined(...)`
         // cannot poison generic caches, method/operator tables, globals, locals, or CT bindings.
@@ -3106,6 +3209,18 @@ impl Analyzer {
             this.in_defined_probe = prev_defined;
         });
         ok
+    }
+
+    /// `expr`, a name or a module path, names a macro the current module
+    /// may call.
+    fn names_visible_macro(&mut self, expr: &Expr) -> bool {
+        let (found, ok) = self.with_speculative_probe(|this| {
+            this.resolve_macro_callee(expr, expr.span)
+                .is_some_and(|(m, mac)| {
+                    m == "__prelude__" || this.is_item_accessible(&m, &mac.name)
+                })
+        });
+        found && ok
     }
 
     pub(crate) fn eval_ct_iterable(&mut self, expr: &Expr) -> Vec<ConstVal> {
@@ -3735,6 +3850,15 @@ impl Analyzer {
                 Some((rty, cv))
             }
             ExprKind::Field { base, name } => {
+                if name == "ordinal" {
+                    let mark = self.errors.len();
+                    if let Some((bty, bv)) = self.eval_const_typed(base)
+                        && let Some(ords) = self.const_vector_ordinals(bty, &bv)
+                    {
+                        return Some(ords);
+                    }
+                    self.errors.truncate(mark);
+                }
                 if let ExprKind::Cast { ty, .. } = &base.kind {
                     let err_mark = self.errors.len();
                     let cty = self.resolve_type(ty);
@@ -3934,7 +4058,48 @@ impl Analyzer {
         }
     }
 
-    fn decode_const_elem(&self, bytes: &[u8], idx: usize, elem_ty: TypeId) -> Option<ConstVal> {
+    /// The ordinals of constant enum vector `cv` of type `ty`, typed as a
+    /// vector of the enum's backing type.
+    fn const_vector_ordinals(&mut self, ty: TypeId, cv: &ConstVal) -> Option<(TypeId, ConstVal)> {
+        let (elem, _) = self.types.vector_info(ty)?;
+        let TypeKind::Enum(ref el) = self.types.get(self.types.unwrap_distinct(elem)).kind else {
+            return None;
+        };
+        if el.is_constset {
+            return None;
+        }
+        let backing = el.backing;
+        let lanes = self.const_vector_lanes(ty, cv)?;
+        let vty = self.types.vector_with_elem(ty, backing)?;
+        Some((vty, self.const_vector(vty, lanes)))
+    }
+
+    /// Constant vector of type `ty` with `lanes`, in the byte form an
+    /// initializer list of that type folds to.
+    fn const_vector(&self, ty: TypeId, lanes: Vec<ConstVal>) -> ConstVal {
+        let list = ConstVal::List(lanes);
+        self.serialize_const_bytes(&list, ty)
+            .map_or(list, ConstVal::Bytes)
+    }
+
+    /// The lanes of constant vector `cv` of type `ty`.
+    fn const_vector_lanes(&self, ty: TypeId, cv: &ConstVal) -> Option<Vec<ConstVal>> {
+        let (elem, len) = self.types.vector_info(ty)?;
+        match cv {
+            ConstVal::List(items) => Some(items.clone()),
+            ConstVal::Bytes(b) => (0..len as usize)
+                .map(|i| self.decode_const_elem(b, i, elem))
+                .collect(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn decode_const_elem(
+        &self,
+        bytes: &[u8],
+        idx: usize,
+        elem_ty: TypeId,
+    ) -> Option<ConstVal> {
         let ut = self.types.underlying_repr(elem_ty);
         let esz = self.types.size_of(ut) as usize;
         if esz == 0 {

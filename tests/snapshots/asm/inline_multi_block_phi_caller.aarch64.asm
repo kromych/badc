@@ -54,8 +54,7 @@ Disassembly of section .text:
                	b	<addr>
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	w1, [x0]
-               	ldr	w2, [x0, #0x4]
+               	ldp	w1, w2, [x0]
                	eor	x1, x1, x2
                	ldr	w2, [x0, #0x8]
                	eor	x1, x1, x2

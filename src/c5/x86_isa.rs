@@ -349,6 +349,14 @@ impl X86Features {
         f
     }
 
+    /// Each extension the set tracks, by its option name, with whether it is
+    /// on; MMX's too.
+    pub fn names(self) -> impl Iterator<Item = (&'static str, bool)> {
+        EXTS.iter()
+            .map(move |e| (e.name, self.0 & e.bit != 0))
+            .chain([("mmx", self.mmx())])
+    }
+
     /// The feature macros of the set; AVX512VL's
     /// `__EVEX256__` too.
     pub fn macros(self) -> impl Iterator<Item = &'static str> {

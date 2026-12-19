@@ -8,6 +8,10 @@
 
 #pragma once
 
+#ifdef _WIN32
+#include <corecrt.h>
+#endif
+
 // C99 7.23.1p2: `<time.h>` declares `size_t`.
 #include <stddef.h>
 
@@ -141,6 +145,9 @@ typedef long clock_t;
 #pragma binding(libc::strftime,      "_strftime")
 #pragma binding(libc::strptime,      "_strptime")
 #pragma binding(libc::tzset,         "_tzset")
+#if !defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)
+#pragma binding(libc::timegm,        "_timegm")
+#endif
 // `tzset` outputs, bound as data imports to libSystem (the underscored
 // symbols), mirroring the `environ` GOT-import treatment.
 #pragma binding(data libc::tzname,   "_tzname")
@@ -177,6 +184,7 @@ typedef long clock_t;
 #pragma binding(libc::strftime,      "strftime")
 #pragma binding(libc::strptime,      "strptime")
 #pragma binding(libc::tzset,         "tzset")
+#pragma binding(libc::timegm,        "timegm")
 // `tzset` writes the zone names / offset / DST flag into these C library
 // data symbols; bind them as data imports so a read after `tzset()` sees
 // the library's values (the COPY-relocation analogue of `environ`).
@@ -193,8 +201,6 @@ typedef long clock_t;
 #pragma binding(msvcrt::mktime,   "mktime")
 #pragma binding(msvcrt::localtime,"localtime")
 #pragma binding(msvcrt::gmtime,   "gmtime")
-#pragma binding(msvcrt::ctime,    "ctime")
-#pragma binding(msvcrt::asctime,  "asctime")
 #pragma binding(msvcrt::strftime, "strftime")
 #pragma binding(msvcrt::tzset,    "_tzset")
 // msvcrt.dll exports the tzset outputs as data on both x64 and
@@ -207,7 +213,9 @@ typedef long clock_t;
 // msvcrt has none of the POSIX clocks, nanosleep or gettimeofday, which
 // mingw-w64 declares here; libc/lib/time_ext.c defines them over
 // kernel32. The reentrant localtime_r / gmtime_r / ctime_r / asctime_r are
-// declared, as there, under `_POSIX_C_SOURCE` alone.
+// declared, as there, under `_POSIX_C_SOURCE` alone. msvcrt.dll's asctime
+// and ctime pad the day of the month with a zero; libc/lib/asctime.c and
+// libc/lib/ctime.c define them and their reentrant forms in C17's format.
 #include <corecrt.h>
 #include <__badc_wtime.h>
 // The bounds-checked forms <tchar.h>'s _s mappings reach, with mingw-w64's
@@ -220,6 +228,16 @@ errno_t _ctime64_s(char *_Buf, size_t _SizeInBytes, const __time64_t *_Time);
 errno_t _strdate_s(char *_Buf, size_t _SizeInBytes);
 #pragma binding(msvcrt::_strtime_s, "_strtime_s")
 errno_t _strtime_s(char *_Buf, size_t _SizeInBytes);
+// The UCRT's 64-bit conversions, which msvcrt.dll exports on both targets,
+// and its accessor of `_timezone`, which libc/lib/time_ext.c defines over
+// msvcrt.dll's.
+#pragma binding(msvcrt::_difftime64, "_difftime64")
+double _difftime64(__time64_t _Time1, __time64_t _Time2);
+#pragma binding(msvcrt::_mktime64, "_mktime64")
+__time64_t _mktime64(struct tm *_Tm);
+#pragma binding(msvcrt::_mkgmtime64, "_mkgmtime64")
+__time64_t _mkgmtime64(struct tm *_Tm);
+errno_t _get_timezone(long *_Timezone);
 #if defined(_POSIX_C_SOURCE) && !defined(_POSIX_THREAD_SAFE_FUNCTIONS)
 #define _POSIX_THREAD_SAFE_FUNCTIONS 200112L
 #endif
@@ -315,9 +333,16 @@ int timer_getoverrun(timer_t timerid);
 // The Windows C runtime has no equivalent.
 char *strptime(const char *buf, const char *fmt, struct tm *tm);
 #endif
+// C23 7.29.2.4: mktime for a broken-down UTC time, which glibc and the SDK
+// declare as an extension.
+#if defined(__linux__) || (defined(__APPLE__) && (!defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)))
+time_t timegm(struct tm *tm);
+#endif
 // POSIX 7.24.1: initialize the timezone conversion state from the TZ
 // environment variable (or the system default). No arguments, no result.
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 void tzset(void);
+#endif
 // POSIX `tzset` outputs: the two timezone-abbreviation strings (standard
 // and daylight), the seconds west of UTC, and a daylight-saving flag.
 extern char *tzname[2];

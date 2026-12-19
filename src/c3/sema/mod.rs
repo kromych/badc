@@ -3,6 +3,8 @@
 mod builtins;
 mod eval;
 mod expr;
+mod featdef;
+pub use featdef::is_builtin_feature;
 mod safety;
 mod stmt;
 mod types_resolve;
@@ -258,9 +260,18 @@ pub(crate) struct GenericItemTemplate {
 #[derive(Debug, Clone)]
 pub struct SemaConfig {
     pub features: BTreeSet<String>,
+    /// The features `-U` removes, which a derived `$featdef` may not be.
+    pub removed_features: BTreeSet<String>,
+    /// The `-D` options that set `features` also define C macros, so one
+    /// naming no declared feature does not warn.
+    pub defines_reach_c: bool,
+    /// The `$featdef`s of library files the program does not load.
+    pub library_feature_defs: Vec<super::ast::FeatDefDecl>,
     pub embedded_files: BTreeMap<String, Vec<u8>>,
     pub unit_line_maps: Vec<super::span::LineMap>,
     pub unit_sources: Vec<String>,
+    /// The levels the `-W` options give the cataloged warnings.
+    pub diag: crate::diag::Config,
     pub runtime_checks: bool,
     pub compiler_rt_module: Option<String>,
 }
@@ -269,9 +280,13 @@ impl Default for SemaConfig {
     fn default() -> Self {
         Self {
             features: BTreeSet::new(),
+            removed_features: BTreeSet::new(),
+            defines_reach_c: false,
+            library_feature_defs: Vec::new(),
             embedded_files: BTreeMap::new(),
             unit_line_maps: Vec::new(),
             unit_sources: Vec::new(),
+            diag: crate::diag::Config::default(),
             runtime_checks: true,
             compiler_rt_module: None,
         }
@@ -289,12 +304,26 @@ pub fn analyze_units_with_config(
     target: Target,
     cfg: &SemaConfig,
 ) -> Result<TypedProgram, Vec<C3Error>> {
+    analyze_units_with_warnings(units, target, cfg).0
+}
+
+/// Analyze the units, and return the cataloged warnings `cfg.diag` reports
+/// whether or not analysis succeeds.
+pub fn analyze_units_with_warnings(
+    units: &[SourceUnit],
+    target: Target,
+    cfg: &SemaConfig,
+) -> (
+    Result<TypedProgram, Vec<C3Error>>,
+    Vec<crate::diag::Diagnostic>,
+) {
     let mut a = Analyzer::new(target, cfg);
     a.run(units);
+    let warnings = a.diag.take();
     if a.errors.is_empty() {
-        Ok(a.finish())
+        (Ok(a.finish()), warnings)
     } else {
-        Err(a.errors)
+        (Err(a.errors), warnings)
     }
 }
 
@@ -406,6 +435,7 @@ pub(crate) struct Analyzer {
     pub(crate) unit_files: Vec<String>,
     pub(crate) unit_line_maps: Vec<super::span::LineMap>,
     pub(crate) unit_sources: Vec<String>,
+    pub(crate) diag: crate::diag::Sink,
     pub(crate) unit_external_only: Vec<bool>,
     pub(crate) runtime_checks: bool,
     pub(crate) in_addr_of_deref: bool,
@@ -471,6 +501,14 @@ pub(crate) struct Analyzer {
     pub(crate) const_backing_globals: BTreeMap<(String, String), GlobalId>,
     /// Enabled `$feature(...)` flags and preloaded `$embed(...)` byte blobs.
     pub(crate) features: BTreeSet<String>,
+    /// The features `-D` sets and those `-U` removes.
+    pub(crate) given_features: BTreeSet<String>,
+    pub(crate) removed_features: BTreeSet<String>,
+    pub(crate) defines_reach_c: bool,
+    /// The names `$featdef` declares, and the undeclared names already warned about.
+    pub(crate) declared_features: BTreeSet<String>,
+    pub(crate) warned_features: BTreeSet<String>,
+    pub(crate) library_feature_defs: Vec<super::ast::FeatDefDecl>,
     pub(crate) embedded_files: BTreeMap<String, Vec<u8>>,
     pub(crate) compiler_rt_module: String,
     pub(crate) all_declared_modules: BTreeSet<String>,
@@ -702,6 +740,7 @@ impl Analyzer {
             unit_files: Vec::new(),
             unit_line_maps: cfg.unit_line_maps.clone(),
             unit_sources: cfg.unit_sources.clone(),
+            diag: crate::diag::Sink::new(cfg.diag.clone(), Default::default()),
             unit_external_only: Vec::new(),
             runtime_checks: cfg.runtime_checks,
             in_addr_of_deref: false,
@@ -743,6 +782,12 @@ impl Analyzer {
             lambda_cache: BTreeMap::new(),
             const_backing_globals: BTreeMap::new(),
             features: cfg.features.clone(),
+            given_features: cfg.features.clone(),
+            removed_features: cfg.removed_features.clone(),
+            defines_reach_c: cfg.defines_reach_c,
+            declared_features: BTreeSet::new(),
+            warned_features: BTreeSet::new(),
+            library_feature_defs: cfg.library_feature_defs.clone(),
             embedded_files: cfg.embedded_files.clone(),
             compiler_rt_module: cfg
                 .compiler_rt_module
@@ -893,11 +938,12 @@ impl Analyzer {
         true
     }
 
-    /// The value of a `$if` condition. A path it is built from that names
-    /// nothing is an error, as it is outside a `$if`, and takes the `$else`
-    /// branch.
+    /// The value of a `$if` condition. A condition that does not fold to a
+    /// constant is an error, a path in it that names nothing reported as
+    /// such, and takes the `$else` branch.
     pub(crate) fn ct_if_condition(&mut self, cond: &super::ast::Expr) -> bool {
         use super::ast::ExprKind;
+        let err_mark = self.errors.len();
         if let Some(v) = self.eval_const_expr(cond) {
             return const_is_truthy(&v);
         }
@@ -914,6 +960,15 @@ impl Analyzer {
                 }
                 _ => {}
             }
+        }
+        if self.errors.len() == err_mark {
+            let _ = self.check_expr(cond, None);
+        }
+        if self.errors.len() == err_mark {
+            self.err(
+                cond.span,
+                "Compile time evaluation requires a compile time constant value.",
+            );
         }
         false
     }
@@ -1109,6 +1164,20 @@ impl Analyzer {
         self.errors.push(e);
     }
 
+    /// Reports the cataloged warning `code` at `span` in the current unit, at
+    /// the level the `-W` options give it.
+    pub(crate) fn warn(&mut self, code: crate::diag::Code, span: Span, msg: impl Into<String>) {
+        let ui = self.cur_unit_idx;
+        let file = self.unit_files.get(ui).map_or("", String::as_str);
+        let source = self.unit_sources.get(ui).map_or("", String::as_str);
+        let Some(map) = self.unit_line_maps.get(ui) else {
+            self.diag.emit(code, None, msg);
+            return;
+        };
+        let (loc, line) = super::diag::locate(span, file, source, map);
+        self.diag.emit_with_source(code, Some(loc), msg, line);
+    }
+
     pub(crate) fn alloc_static_const_global(&mut self, ty: TypeId, init: GlobalInit) -> GlobalId {
         let gid = GlobalId(self.globals.len() as u32);
         let name = format!("__c3_const_tmp_{}", gid.0);
@@ -1274,7 +1343,7 @@ impl Analyzer {
         id
     }
 
-    fn feat_attrs_enabled(&self, attrs: &[Attribute]) -> bool {
+    fn feat_attrs_enabled(&mut self, attrs: &[Attribute]) -> bool {
         attrs.iter().all(|a| {
             a.name != "feat"
                 || a.args.is_empty()
@@ -1530,10 +1599,12 @@ impl Analyzer {
     fn run(&mut self, units: &[SourceUnit]) {
         self.unit_files = units.iter().map(|u| u.file_name.clone()).collect();
         self.unit_external_only = units.iter().map(|u| u.external_only).collect();
+        self.resolve_feature_defs(units);
         // Pass 1: collect generic templates & partition concrete sections into unconditional vs @if-gated.
         let mut concrete_sections: Vec<(usize, String, ModuleSection)> = Vec::new();
         let mut cond_sections: Vec<(usize, String, ModuleSection)> = Vec::new();
         for (unit_idx, unit) in units.iter().enumerate() {
+            self.cur_unit_idx = unit_idx;
             for sec in &unit.file.sections {
                 let mname = if sec.name.is_empty() {
                     unit.default_module.clone()

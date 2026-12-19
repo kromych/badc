@@ -5,12 +5,12 @@
 //! `Top > {Int(k), Addr(a)} > Bounded(Range, KnownBits) > Bottom`.
 
 use super::super::const_global_fold::AddrConst;
-use super::super::value_range::{Range, UNIVERSE};
+use super::super::value_range::{Range, UNIVERSE, comparison, decide, extend_range, range_binop};
 use crate::c5::ir::{BinOp, LoadKind};
 
 /// Maximum `Range -> Range` widenings on one lattice cell before widening to
 /// `Bottom`, guaranteeing strictly finite lattice height on loop phis.
-pub(super) const MAX_RANGE_WIDENS: u8 = 4;
+pub(super) const MAX_RANGE_WIDENS: u8 = 2;
 
 /// Bitwise abstract domain: bit `i` set in `zero` means bit `i` is proven 0;
 /// bit `i` set in `one` means bit `i` is proven 1. Invariant: `zero & one == 0`.
@@ -159,18 +159,38 @@ pub(super) enum LatVal {
 }
 
 impl LatVal {
-    pub fn from_product(r: Range, kb: KnownBits) -> Self {
-        if let Some(k) = kb.as_const() {
-            return LatVal::Int(k);
-        }
+    pub fn from_product(r: Range, mut kb: KnownBits) -> Self {
         let (lo, hi) = r.bounds();
         if lo == hi {
             return LatVal::Int(lo as i64);
+        }
+        if lo >= 0 {
+            let hi_u = hi as u64;
+            let mask = if hi_u == 0 {
+                0
+            } else {
+                u64::MAX >> hi_u.leading_zeros()
+            };
+            let extra_zero = !mask;
+            if (kb.one & extra_zero) == 0 {
+                kb.zero |= extra_zero;
+            }
+        }
+        if let Some(k) = kb.as_const() {
+            return LatVal::Int(k);
         }
         if r.is_universe() && kb.is_unknown() {
             LatVal::Bottom
         } else {
             LatVal::Bounded(r, kb)
+        }
+    }
+
+    pub fn range(self) -> Range {
+        match self {
+            LatVal::Int(k) => Range::exact(k),
+            LatVal::Bounded(r, _) => r,
+            LatVal::Top | LatVal::Addr(_) | LatVal::Bottom => UNIVERSE,
         }
     }
 
@@ -244,107 +264,89 @@ impl LatVal {
     }
 }
 
-/// Evaluate a comparison when at least one operand is a `Range` and the
-/// result is settled for every value in the range(s).
-pub(super) fn eval_range_compare(op: BinOp, lhs: LatVal, rhs: LatVal) -> Option<LatVal> {
-    let (lr, rr) = (lhs.as_range()?, rhs.as_range()?);
-    let (llo, lhi) = lr.bounds();
-    let (rlo, rhi) = rr.bounds();
-    let ans = match op {
-        BinOp::Eq => (lhi < rlo || rhi < llo).then_some(0),
-        BinOp::Ne => (lhi < rlo || rhi < llo).then_some(1),
-        BinOp::Lt => {
-            if lhi < rlo {
-                Some(1)
-            } else if llo >= rhi {
-                Some(0)
-            } else {
-                None
-            }
-        }
-        BinOp::Le => {
-            if lhi <= rlo {
-                Some(1)
-            } else if llo > rhi {
-                Some(0)
-            } else {
-                None
-            }
-        }
-        BinOp::Gt => {
-            if llo > rhi {
-                Some(1)
-            } else if lhi <= rlo {
-                Some(0)
-            } else {
-                None
-            }
-        }
-        BinOp::Ge => {
-            if llo >= rhi {
-                Some(1)
-            } else if lhi < rlo {
-                Some(0)
-            } else {
-                None
-            }
-        }
-        _ => None,
+/// Narrow `r` to what a 32-bit comparison reads out of an operand register.
+fn narrow_cmp_range(op: BinOp, r: Range, narrow: bool) -> Range {
+    if !narrow {
+        return r;
+    }
+    let kind = if comparison(op) == Some(true) {
+        LoadKind::U32
+    } else {
+        LoadKind::I32
     };
-    ans.map(LatVal::Int)
+    let w = extend_range(kind).unwrap_or(UNIVERSE);
+    if w.contains(r) { r } else { w }
 }
 
-/// Bitwise transfer function over `KnownBits`. Collapses to `LatVal::Int`
-/// whenever all 64 bits become known (e.g. `(x << 3) & 7 == 0`).
-pub(super) fn eval_known_bits_binop(op: BinOp, lhs: LatVal, rhs: LatVal) -> Option<LatVal> {
-    let lk = lhs.known_bits();
+/// Bitwise transfer function for shift/logic ops returning updated `KnownBits`.
+pub(super) fn eval_known_bits_shift(op: BinOp, lk: KnownBits, by: i64) -> KnownBits {
+    if !(0..64).contains(&by) {
+        return KnownBits::UNKNOWN;
+    }
+    let k = by as u32;
+    match op {
+        BinOp::Shl => lk.shl_const(k),
+        BinOp::Shru => lk.shru_const(k),
+        BinOp::Shr => lk.shr_const(k),
+        _ => KnownBits::UNKNOWN,
+    }
+}
+
+fn eval_known_bits_op(op: BinOp, lk: KnownBits, rhs: LatVal) -> KnownBits {
     let rk = rhs.known_bits();
     match op {
-        BinOp::And => {
-            let kb = lk.bit_and(rk);
-            (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb))
+        BinOp::And => lk.bit_and(rk),
+        BinOp::Or => lk.bit_or(rk),
+        BinOp::Xor => lk.bit_xor(rk),
+        BinOp::Shl | BinOp::Shru | BinOp::Shr => match rhs {
+            LatVal::Int(k) => eval_known_bits_shift(op, lk, k),
+            _ => KnownBits::UNKNOWN,
+        },
+        _ => KnownBits::UNKNOWN,
+    }
+}
+
+/// Combined reduced-product transfer function for a pure integer binary op.
+pub(super) fn eval_binop(op: BinOp, lhs: LatVal, rhs: LatVal, narrow_cmp32: bool) -> LatVal {
+    if comparison(op).is_some() {
+        let lr = narrow_cmp_range(op, lhs.range(), narrow_cmp32);
+        let rr = narrow_cmp_range(op, rhs.range(), narrow_cmp32);
+        if let Some(ans) = decide(op, lr, rr) {
+            return LatVal::Int(i64::from(ans));
         }
-        BinOp::Or => {
-            let kb = lk.bit_or(rk);
-            (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb))
-        }
-        BinOp::Xor => {
-            let kb = lk.bit_xor(rk);
-            (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb))
-        }
-        BinOp::Shl => {
-            let LatVal::Int(k) = rhs else {
-                return None;
-            };
-            if !(0..64).contains(&k) {
-                return None;
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            let mut lk = lhs.known_bits();
+            let mut rk = rhs.known_bits();
+            if narrow_cmp32 {
+                lk.zero &= 0xFFFF_FFFF;
+                lk.one &= 0xFFFF_FFFF;
+                rk.zero &= 0xFFFF_FFFF;
+                rk.one &= 0xFFFF_FFFF;
             }
-            let kb = lk.shl_const(k as u32);
-            (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb))
-        }
-        BinOp::Shru => {
-            let LatVal::Int(k) = rhs else {
-                return None;
-            };
-            if !(0..64).contains(&k) {
-                return None;
+            if lk.known_ne(rk) {
+                return LatVal::Int(i64::from(op == BinOp::Ne));
             }
-            let kb = lk.shru_const(k as u32);
-            (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb))
         }
-        BinOp::Shr => {
-            let LatVal::Int(k) = rhs else {
-                return None;
-            };
-            if !(0..64).contains(&k) {
-                return None;
-            }
-            let kb = lk.shr_const(k as u32);
-            (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb))
-        }
-        BinOp::Eq => lk.known_ne(rk).then_some(LatVal::Int(0)),
-        BinOp::Ne => lk.known_ne(rk).then_some(LatVal::Int(1)),
-        _ => None,
+        return LatVal::from_product(Range::from_bounds(0, 1), KnownBits::UNKNOWN);
+    }
+    let r = range_binop(op, lhs.range(), rhs.range());
+    let kb = eval_known_bits_op(op, lhs.known_bits(), rhs);
+    LatVal::from_product(r, kb)
+}
+
+#[cfg(test)]
+fn eval_known_bits_binop(op: BinOp, lhs: LatVal, rhs: LatVal) -> Option<LatVal> {
+    let kb = eval_known_bits_op(op, lhs.known_bits(), rhs);
+    match op {
+        BinOp::Eq => lhs
+            .known_bits()
+            .known_ne(rhs.known_bits())
+            .then_some(LatVal::Int(0)),
+        BinOp::Ne => lhs
+            .known_bits()
+            .known_ne(rhs.known_bits())
+            .then_some(LatVal::Int(1)),
+        _ => (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb)),
     }
 }
 
@@ -367,5 +369,18 @@ mod tests {
         // Bit 2 is 1 in both 4 and 6 -> `(j & 4) == 4`.
         let bit2 = eval_known_bits_binop(BinOp::And, j, LatVal::Int(4));
         assert_eq!(bit2, Some(LatVal::Int(4)));
+    }
+
+    /// A cell's range widens at most twice; the third widening drops it to
+    /// `Bottom`, which bounds the updates of a loop-carried cell.
+    #[test]
+    fn a_range_cell_falls_to_bottom_on_its_third_widening() {
+        let mut widens = 0;
+        let mut cell = LatVal::Int(-1).join(LatVal::Int(0), &mut widens);
+        for k in 1..=2 {
+            cell = cell.join(LatVal::Int(k), &mut widens);
+            assert_eq!(cell.as_range(), Some(Range::from_bounds(-1, i128::from(k))));
+        }
+        assert_eq!(cell.join(LatVal::Int(3), &mut widens), LatVal::Bottom);
     }
 }

@@ -36,5 +36,5 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	retq

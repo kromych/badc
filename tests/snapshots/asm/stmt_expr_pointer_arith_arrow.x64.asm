@@ -31,10 +31,6 @@ Disassembly of section .text:
                	leaq	0x14(%rcx), %rax
                	addq	$0x4, %rcx
                	subq	%rcx, %rax
-               	movq	%rax, %rcx
-               	sarq	$0x3f, %rcx
-               	shrq	$0x3e, %rcx
-               	addq	%rcx, %rax
                	sarq	$0x2, %rax
                	cmpq	$0x4, %rax
                	je	<addr>

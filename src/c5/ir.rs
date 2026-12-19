@@ -1,7 +1,7 @@
 //! Per-function SSA IR.
 //!
 //! The shape consumed by the register allocator
-//! ([`super::codegen::ssa::reg_alloc::allocate`]) and the per-arch SSA
+//! ([`super::codegen::ssa::reg_alloc::allocate_in`]) and the per-arch SSA
 //! emitters. Every function is built through
 //! [`super::codegen::ssa::build::SsaBuilder`]: by the AST walker
 //! ([`super::irgen::walk_function`]) for each parser-produced function,
@@ -47,6 +47,10 @@ pub(crate) struct CallOperands {
     /// stride for the variadic tail) places the variadic
     /// arguments correctly.
     pub fixed_args: usize,
+    /// True when the callee is variadic (declared with `...`), recorded on
+    /// direct, import, and indirect calls so argument register hints match
+    /// the emitter's variadic placement rules.
+    pub callee_variadic: bool,
     /// True when the callee's return type is a floating-point
     /// scalar (C99 6.2.5p10). The return value lives in the FP
     /// return register (xmm0 / d0), so the call's result is
@@ -94,6 +98,9 @@ pub(crate) struct CallOperands {
     /// here: the marshalling moves them from their places, so they live
     /// up to the call whatever comes between it and the `AggParts`.
     pub parts: Vec<ValueId>,
+    /// The call ends in `__builtin_va_arg_pack()`, the variadic arguments of
+    /// the call the inliner splices the enclosing function at.
+    pub pack: bool,
 }
 
 /// A single SSA instruction. Each variant carries enough operand
@@ -278,6 +285,9 @@ pub(crate) enum Inst {
         kind: LoadKind,
         volatile: bool,
         seg: AsmSeg,
+        /// `addr` is an `ImmData` offset the x86-64 emitter forms PC-relative
+        /// (`%seg:disp32(%rip)`).
+        pc_rel: bool,
     },
     /// Store through an x86 named-address-space pointer. Companion to
     /// [`Self::SegLoad`]; leaves the stored value in the accumulator like
@@ -288,6 +298,9 @@ pub(crate) enum Inst {
         kind: StoreKind,
         volatile: bool,
         seg: AsmSeg,
+        /// `addr` is an `ImmData` offset the x86-64 emitter forms PC-relative
+        /// (`%seg:disp32(%rip)`).
+        pc_rel: bool,
     },
     /// Binary arithmetic / comparison / shift. `lhs` is the value
     /// that was on top of the c5 stack at the op; `rhs` is the
@@ -807,7 +820,7 @@ impl Inst {
                 | Inst::VecConst { .. }
                 | Inst::VecExtract { .. }
                 | Inst::Select { .. }
-        )
+        ) || matches!(self, Inst::InlineAsm { asm, .. } if asm.is_pure_value())
     }
 
     /// Whether the inst may write memory, or transfer control to code that
@@ -1378,6 +1391,17 @@ pub(crate) enum LoadKind {
 }
 
 impl LoadKind {
+    /// The zero-extending integer load of `width` bytes, the access an
+    /// `Inst::AtomicLoad` performs.
+    pub(crate) fn int_of_width(width: u8) -> LoadKind {
+        match width {
+            1 => LoadKind::U8,
+            2 => LoadKind::U16,
+            4 => LoadKind::U32,
+            _ => LoadKind::I64,
+        }
+    }
+
     /// Bytes the access reads; an `F80` reads its 10 bytes from a 16-byte
     /// object. Zero for the SVE kinds, which no access carries.
     pub(crate) fn bytes(self) -> u8 {
@@ -1468,6 +1492,16 @@ pub(crate) enum StoreKind {
 }
 
 impl StoreKind {
+    /// The integer store of `width` bytes.
+    pub(crate) fn int_of_width(width: u8) -> StoreKind {
+        match width {
+            1 => StoreKind::I8,
+            2 => StoreKind::I16,
+            4 => StoreKind::I32,
+            _ => StoreKind::I64,
+        }
+    }
+
     /// Bytes the access writes; an `F80` writes 10 of its object's 16.
     pub(crate) fn bytes(self) -> u8 {
         match self {
@@ -1960,7 +1994,7 @@ impl AsmRegSize {
 }
 
 /// Constraint on one extended-asm operand (x86_64 register classes).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AsmConstraint {
     /// Any allocatable general register (`r`, or the register arm of
     /// `rm`/`g`).
@@ -1990,6 +2024,11 @@ pub(crate) enum AsmConstraint {
     RegOrImm { reg: Option<u8>, imm: char },
     /// Immediate-only (`i`, `n`).
     Imm,
+    /// GCC `X`, any operand. `asm::resolve_any_operands` settles it as the
+    /// SSA builder finishes the function, before any pass reads it: to `Imm`
+    /// for a constant or a link-time address, which prints as `i` prints
+    /// one, and to `Reg` otherwise.
+    Any,
     /// A memory operand (`m`, `=m`, `+m`): the operand argument is the
     /// object's address, and the template `%N` is a memory reference
     /// through it (not a register). Assigned a register to hold the
@@ -2011,7 +2050,7 @@ pub(crate) enum AsmConstraint {
 /// (`__seg_gs` / `__seg_fs`): the memory reference rides a segment
 /// override prefix. `None` for an unqualified operand and on every
 /// target without segment registers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum AsmSeg {
     None,
     Gs,
@@ -2019,7 +2058,7 @@ pub(crate) enum AsmSeg {
 }
 
 /// One operand of an extended-asm statement.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct AsmOperand {
     pub constraint: AsmConstraint,
     /// `=`/`+` output: the operand argument is the destination address.
@@ -2048,15 +2087,16 @@ pub(crate) struct AsmOperand {
     /// `&` output: the template writes it before it has read every input,
     /// so it may not share a register with one.
     pub early_clobber: bool,
-    /// AArch64 `x` / `y`: the operand takes one of the first 16 / 8 SIMD
-    /// registers; 0 for any.
-    pub fp_limit: u8,
+    /// The SIMD registers an `Fp` operand may take, as a mask over the FP
+    /// register file: AArch64 `x` / `y` the first 16 / 8, x86 `Yz` and a
+    /// named register one; 0 for any.
+    pub fp_regs: u32,
 }
 
 /// A parsed GNU C extended-asm statement (`asm(template : outputs :
 /// inputs : clobbers)`). The template's `%N` / `%<size>N` references
 /// are substituted with the operands' assigned registers at emit time.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AsmBlock {
     /// Template bytes, adjacent-literal concatenation already resolved.
     pub template: Vec<u8>,
@@ -2077,6 +2117,8 @@ pub(crate) struct AsmBlock {
     /// A basic asm statement, with no operand lists: its template reaches the
     /// assembler without substitution (`%k1` is an opmask register).
     pub basic: bool,
+    /// `asm volatile`, basic asm, `asm goto`, or extended asm with no outputs.
+    pub volatile: bool,
 }
 
 /// The register class operand `i` of `operands` takes: a matching input
@@ -2096,6 +2138,211 @@ impl AsmBlock {
         asm_operand_class(&self.operands, i)
     }
 
+    /// True when this statement is a non-volatile extended asm computing a
+    /// single register value purely from its operands and read-only machine
+    /// state, with no memory syntax, directives, labels, or side effects.
+    pub fn is_pure_value(&self) -> bool {
+        if self.volatile
+            || self.basic
+            || self.clobber_memory
+            || self.template.is_empty()
+            || self.references_sp()
+        {
+            return false;
+        }
+        let mut outputs = 0usize;
+        for o in &self.operands {
+            if o.volatile_object
+                || matches!(
+                    o.constraint,
+                    AsmConstraint::Mem | AsmConstraint::MemBase | AsmConstraint::Bound(_)
+                )
+            {
+                return false;
+            }
+            if o.is_output {
+                outputs += 1;
+                if !o.value {
+                    return false;
+                }
+            }
+        }
+        outputs == 1 && Self::template_is_register_pure(&self.template)
+    }
+
+    fn template_is_register_pure(t: &[u8]) -> bool {
+        let Ok(s) = core::str::from_utf8(t) else {
+            return false;
+        };
+        if s.bytes()
+            .any(|b| matches!(b, b'[' | b'(' | b'.' | b':' | b'"'))
+        {
+            return false;
+        }
+        let mut has_insn = false;
+        let bytes = s.as_bytes();
+        let mut cleaned = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                cleaned.push(b' ');
+            } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            } else {
+                cleaned.push(bytes[i]);
+                i += 1;
+            }
+        }
+        let Ok(clean) = core::str::from_utf8(&cleaned) else {
+            return false;
+        };
+        for stmt in clean.split(['\n', ';']) {
+            let trimmed = stmt.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut word = trimmed
+                .split(|c: char| c.is_ascii_whitespace())
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if word.is_empty() {
+                return false;
+            }
+            if matches!(word.as_str(), "rex" | "data16" | "addr32") {
+                word = trimmed
+                    .split(|c: char| c.is_ascii_whitespace())
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+            }
+            let m = word.as_str();
+            let impure = matches!(
+                m,
+                "b" | "bl"
+                    | "blr"
+                    | "br"
+                    | "brk"
+                    | "cbz"
+                    | "cbnz"
+                    | "tbz"
+                    | "tbnz"
+                    | "ret"
+                    | "retq"
+                    | "svc"
+                    | "hvc"
+                    | "smc"
+                    | "hlt"
+                    | "msr"
+                    | "rdmsr"
+                    | "wrmsr"
+                    | "cli"
+                    | "cld"
+                    | "clac"
+                    | "clts"
+                    | "clrex"
+                    | "eret"
+                    | "lock"
+                    | "dc"
+                    | "ic"
+                    | "tlbi"
+                    | "at"
+                    | "dsb"
+                    | "dmb"
+                    | "isb"
+                    | "mfence"
+                    | "lfence"
+                    | "sfence"
+                    | "pause"
+                    | "yield"
+                    | "wfi"
+                    | "wfe"
+                    | "sev"
+                    | "sevl"
+                    | "cpuid"
+                    | "xgetbv"
+                    | "xsetbv"
+                    | "rdtsc"
+                    | "rdtscp"
+                    | "rdpmc"
+                    | "rdseed"
+                    | "rdrand"
+                    | "in"
+                    | "inb"
+                    | "inw"
+                    | "inl"
+                    | "out"
+                    | "outb"
+                    | "outw"
+                    | "outl"
+                    | "sgdt"
+                    | "sidt"
+                    | "sldt"
+                    | "str"
+                    | "lgdt"
+                    | "lidt"
+                    | "lldt"
+                    | "ltr"
+            ) || m.starts_with("call")
+                || m.starts_with("jmp")
+                || m.starts_with('j')
+                || m.starts_with("int")
+                || m.starts_with("iret")
+                || m.starts_with("sys")
+                || m.starts_with("ud")
+                || m.starts_with("push")
+                || m.starts_with("pop")
+                || m.starts_with("rep")
+                || m.starts_with("movs")
+                || m.starts_with("stos")
+                || m.starts_with("lods")
+                || m.starts_with("cmps")
+                || m.starts_with("scas")
+                || m.starts_with("xchg")
+                || m.starts_with("cmpxchg")
+                || m.starts_with("ld")
+                || m.starts_with("st")
+                || m.starts_with("cas")
+                || m.starts_with("swp")
+                || m.starts_with("clflush")
+                || m.starts_with("fnst")
+                || m.starts_with("fld")
+                || m.starts_with("fxsave")
+                || m.starts_with("fxrstor")
+                || m.starts_with("nop")
+                || (m == "mrs" && Self::mrs_reads_changing_state(trimmed));
+            if impure {
+                return false;
+            }
+            has_insn = true;
+        }
+        has_insn
+    }
+
+    /// Whether the system register an `mrs` statement reads changes with no
+    /// write from software: the counter-timer, performance-monitor and
+    /// random-number registers (`rdtsc`, `rdpmc` and `rdrand` on x86-64), or
+    /// one named by its generic `s<op0>_<op1>_c<n>_c<m>_<op2>` encoding.
+    fn mrs_reads_changing_state(stmt: &str) -> bool {
+        let reg = stmt
+            .split(',')
+            .nth(1)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        reg.starts_with("cnt")
+            || reg.starts_with("pm")
+            || reg.starts_with("rndr")
+            || (reg.starts_with('s') && reg.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+    }
+
     /// True when the template names the stack pointer (a token
     /// [`sp_tokens`] finds) other than as text a directive keeps from every
     /// instruction ([`directive_keeps_token`]). Such asm can capture or
@@ -2108,6 +2355,38 @@ impl AsmBlock {
         let t = &self.template;
         self.names_bound_operand(false)
             || sp_tokens(t).any(|(start, _)| !directive_keeps_token(t, start))
+    }
+
+    /// True when the template names an x86-64 frame-pointer register (`rbp`,
+    /// `ebp`, `bp`, `bpl`), including inside directives such as `.cfi_*`.
+    pub fn references_bp(&self) -> bool {
+        self.references_any(&[b"rbp", b"ebp", b"bp", b"bpl"])
+    }
+
+    /// True when the template names an AArch64 frame-pointer register (`x29`,
+    /// `w29`, `fp`), including inside directives such as `.cfi_*`.
+    pub fn references_x29(&self) -> bool {
+        self.references_any(&[b"x29", b"w29", b"fp"])
+    }
+
+    fn references_any(&self, names: &[&[u8]]) -> bool {
+        let t = &self.template;
+        let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let mut i = 0;
+        while i < t.len() {
+            if !is_word(t[i]) {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < t.len() && is_word(t[i]) {
+                i += 1;
+            }
+            if names.iter().any(|n| t[start..i].eq_ignore_ascii_case(n)) {
+                return true;
+            }
+        }
+        false
     }
 
     /// True when the template may leave the stack pointer moved, as a stack
@@ -2686,12 +2965,14 @@ pub(crate) struct LabelDataReloc {
     pub block: BlockId,
 }
 
-/// An instruction's source position: its statement's line, the index of
-/// its file in `Program::source_files`, and the unit offset the diagnostic
-/// pragmas resolve at.
+/// An instruction's source position: its statement's line and 1-based
+/// column (0 where the frontend records none), the index of its file in
+/// `Program::source_files`, and the unit offset the diagnostic pragmas
+/// resolve at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct InstSrc {
     pub line: u32,
+    pub col: u32,
     pub file: u32,
     pub offset: u32,
 }
@@ -2844,9 +3125,8 @@ pub(crate) struct FunctionSsa {
     /// Basic blocks in source / execution order. Block 0 is the
     /// entry block.
     pub blocks: Stamped<Block>,
-    /// The use counts of the body, held with the state of `insts`,
-    /// `blocks` and `fenv_access` they were counted at.
-    pub use_counts: Derived<(u64, u64, bool), Vec<u32>>,
+    /// Operand counts keyed by the body revision they were measured on.
+    pub use_counts: crate::c5::codegen::ssa::operands::HeldCounts,
     /// The states at which passes found nothing to change.
     pub settled: crate::c5::codegen::ssa::settled::Settled,
     /// The successor graph and dominator tree, held with the state of
@@ -3065,6 +3345,9 @@ pub(crate) struct FunctionSsa {
     /// callee-saved bank, decided ahead of the allocation
     /// (`x86_64::emit::frame_pointer_free`).
     pub frees_rbp: bool,
+    /// `passes::split_crit_edges` ran: from then on no block with more than
+    /// one successor feeds a phi, as the predecessor-exit phi moves require.
+    pub edges_split: bool,
     /// Some of the body was translated with `#pragma STDC FENV_ACCESS ON`
     /// (C17 7.6.1): its floating-point operations raise flags and read the
     /// control modes the program may test or set, so none is folded,
@@ -3181,6 +3464,17 @@ impl FunctionSsa {
                 self.div32.stamp(),
             ],
             fenv_access: self.fenv_access,
+        }
+    }
+
+    /// Empty slot `v` of an instruction nothing reads any longer: an inert
+    /// zero, without the 32-bit marks of the form it held.
+    pub(crate) fn blank(&mut self, v: usize) {
+        self.insts[v] = Inst::Imm(0);
+        for marks in [&mut self.cmp32, &mut self.div32] {
+            if marks.get(v) == Some(&true) {
+                marks[v] = false;
+            }
         }
     }
 
@@ -3344,6 +3638,45 @@ impl FunctionSsa {
         self.blocks.iter().enumerate().filter_map(|(b, block)| {
             matches!(block.terminator, Terminator::GotoIndirect { .. }).then_some(b as BlockId)
         })
+    }
+}
+
+/// A function's `multi_cell_slots` by the cells they hold, for a pass
+/// that asks per access: the first object listed that holds a cell.
+/// Where no two objects overlap they are sorted by base and found by a
+/// search; otherwise the list is read in order.
+pub(crate) struct ObjectCells<'a> {
+    listed: &'a [(i64, i64)],
+    sorted: Option<Vec<(i64, i64)>>,
+}
+
+impl<'a> ObjectCells<'a> {
+    pub(crate) fn new(listed: &'a [(i64, i64)]) -> Self {
+        let mut sorted = listed.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let disjoint = sorted.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0);
+        ObjectCells {
+            listed,
+            sorted: disjoint.then_some(sorted),
+        }
+    }
+
+    /// The first listed object, `(base, cells)`, that holds `cell`.
+    pub(crate) fn holder(&self, cell: i64) -> Option<(i64, i64)> {
+        let holds = |&(b, c): &(i64, i64)| b <= cell && cell < b + c;
+        match &self.sorted {
+            Some(s) => s[..s.partition_point(|&(b, _)| b <= cell)]
+                .last()
+                .copied()
+                .filter(holds),
+            None => self.listed.iter().copied().find(holds),
+        }
+    }
+
+    /// [`Self::holder`], or the cell alone.
+    pub(crate) fn of(&self, cell: i64) -> (i64, i64) {
+        self.holder(cell).unwrap_or((cell, 1))
     }
 }
 
@@ -3559,6 +3892,7 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
             did_unroll: _,
             did_inline: _,
             frees_rbp: _,
+            edges_split: _,
             fenv_access: _,
             ret_low_word: _,
         } = self;
@@ -3572,6 +3906,64 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
 
 #[cfg(test)]
 mod tests {
+    /// A cell belongs to the first listed object that holds it: found by
+    /// a search where no two objects overlap, and down the list where two
+    /// do. A cell of no object stands alone.
+    #[test]
+    fn a_cell_belongs_to_the_first_object_listed_that_holds_it() {
+        let disjoint = [(-8, 4), (-3, 2), (-20, 10), (-8, 4)];
+        let o = ObjectCells::new(&disjoint);
+        assert!(o.sorted.is_some());
+        for (cell, object) in [
+            (-6, (-8, 4)),
+            (-2, (-3, 2)),
+            (-11, (-20, 10)),
+            (-9, (-9, 1)),
+        ] {
+            assert_eq!(o.of(cell), object, "cell {cell}");
+        }
+        let overlapping = [(-10, 2), (-10, 4), (-12, 4)];
+        let o = ObjectCells::new(&overlapping);
+        assert!(o.sorted.is_none());
+        for (cell, object) in [
+            (-9, (-10, 2)),
+            (-7, (-10, 4)),
+            (-11, (-12, 4)),
+            (-13, (-13, 1)),
+        ] {
+            assert_eq!(o.of(cell), object, "cell {cell}");
+        }
+    }
+
+    #[test]
+    fn a_template_reading_or_writing_machine_state_is_not_register_pure() {
+        for t in [
+            "add %0, %1, %2",
+            "bswap %0",
+            "rbit %w0, %w1",
+            "clz %0, %1",
+            "mrs %0, sp_el0",
+            "mrs %0, tpidr_el0",
+        ] {
+            assert!(AsmBlock::template_is_register_pure(t.as_bytes()), "{t}");
+        }
+        for t in [
+            "rdtsc",
+            "mrs %0, cntvct_el0",
+            "mrs %0, rndr",
+            "mrs %0, pmccntr_el0",
+            "mrs %0, s3_3_c14_c0_2",
+            "sysl %0, #0, c7, c14, #0",
+            "rdmsr",
+            "wrmsr",
+            "cli",
+            "iretq",
+            "sysexit",
+        ] {
+            assert!(!AsmBlock::template_is_register_pure(t.as_bytes()), "{t}");
+        }
+    }
+
     use super::*;
 
     /// The call operands live out of line and an aggregate's part mask is
@@ -3641,7 +4033,8 @@ mod tests {
                     addr: 1,
                     kind: LoadKind::I64,
                     volatile: false,
-                    seg: AsmSeg::Gs
+                    seg: AsmSeg::Gs,
+                    pc_rel: false,
                 },
                 alloc::vec![1]
             ),
@@ -3652,6 +4045,7 @@ mod tests {
                     kind: StoreKind::I64,
                     volatile: false,
                     seg: AsmSeg::Fs,
+                    pc_rel: false,
                 },
                 alloc::vec![1, 2]
             ),
@@ -3868,6 +4262,7 @@ mod tests {
             kind: LoadKind::I64,
             volatile: false,
             seg: AsmSeg::Gs,
+            pc_rel: false,
         };
         load.for_each_operand_mut(|v| *v += 100);
         assert!(matches!(load, Inst::SegLoad { addr: 101, .. }));
@@ -3878,6 +4273,7 @@ mod tests {
             kind: StoreKind::I64,
             volatile: false,
             seg: AsmSeg::Gs,
+            pc_rel: false,
         };
         store.for_each_operand_mut(|v| *v += 100);
         assert!(matches!(

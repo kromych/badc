@@ -17,9 +17,9 @@ use crate::c5::object::elf_abi::{
     DT_SYMBOLIC, DT_SYMENT, DT_SYMTAB, DT_VERSYM, VER_NDX_LOCAL,
 };
 
+use crate::hash::HashMap;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 use super::object::ElfClass;
 
@@ -208,7 +208,8 @@ impl StrTab {
         order.sort_unstable_by(|a, b| a.bytes().rev().cmp(b.bytes().rev()).then(a.cmp(b)));
         order.dedup();
         let mut bytes = alloc::vec![0u8];
-        let mut offsets: HashMap<String, u32> = HashMap::with_capacity(order.len());
+        let mut offsets: HashMap<String, u32> =
+            HashMap::with_capacity_and_hasher(order.len(), Default::default());
         // Right to left: a string is shared only when the string after
         // it in this order ends with it.
         for (i, &s) in order.iter().enumerate().rev() {

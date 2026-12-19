@@ -1935,7 +1935,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 TypeId::INT,
                 false,
             );
-            let call = self.b.call_ext(
+            let call = self.b.call_c(
                 memcmp_bind,
                 alloc::vec![a_ptr, b_ptr, bytes],
                 FpMask::EMPTY,
@@ -1981,7 +1981,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             false,
         );
         let len = self.b.imm(size as i64);
-        let call = self.b.call_ext(
+        let call = self.b.call_c(
             memcmp_bind,
             alloc::vec![a_addr, b_addr, len],
             FpMask::EMPTY,

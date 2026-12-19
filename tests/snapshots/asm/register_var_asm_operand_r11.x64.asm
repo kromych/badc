@@ -40,13 +40,11 @@ Disassembly of section .text:
                	movl	$0x2a, %r11d
                	movq	%r11, <rip> # <addr>
                	callq	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x2a, %rax
+               	cmpq	$0x2a, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	retq

@@ -29,12 +29,12 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	testl	%edi, %edi
                	jle	<addr>
-               	leaq	-0x1(%rdi), %rcx
-               	addq	%rdi, %rax
+               	leal	-0x1(%rdi), %ecx
+               	addl	%edi, %eax
                	movq	%rcx, %rdi
                	testl	%edi, %edi
                	jg	<addr>
-               	incq	%rax
+               	incl	%eax
                	retq
 
 <quad>:
@@ -43,17 +43,17 @@ Disassembly of section .text:
                	movq	%r9, %rdi
                	testl	%edi, %edi
                	jle	<addr>
-               	leaq	-0x1(%rdi), %r10
-               	addq	%rdi, %rax
+               	leal	-0x1(%rdi), %r10d
+               	addl	%edi, %eax
                	movq	%r10, %rdi
                	testl	%edi, %edi
                	jg	<addr>
-               	incq	%rax
-               	addq	%r9, %rax
-               	addq	%rsi, %rax
-               	addq	%rdx, %rax
-               	addq	%rcx, %rax
-               	addq	%r8, %rax
+               	incl	%eax
+               	addl	%r9d, %eax
+               	addl	%esi, %eax
+               	addl	%edx, %eax
+               	addl	%ecx, %eax
+               	addl	%r8d, %eax
                	retq
 
 <main>:

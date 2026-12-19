@@ -39,23 +39,23 @@ Disassembly of section .text:
                	movq	%r10, 0x10(%rsp)
                	leaq	0x9(%rax), %r10
                	movq	%r10, 0x18(%rsp)
+               	leaq	(%rdi,%rdi,2), %rdi
+               	leaq	(%r8,%r8,4), %r8
+               	imulq	$0x6, %r9, %r9
+               	movq	0x10(%rsp), %r10
+               	imulq	$0x7, %r10, %r10
+               	leaq	(%r11,%r11,8), %r11
                	shlq	%rcx
                	addq	%rcx, %rax
-               	leaq	(%rdi,%rdi,2), %rcx
-               	addq	%rcx, %rax
+               	addq	%rdi, %rax
                	shlq	$0x2, %rdx
                	addq	%rdx, %rax
-               	leaq	(%r8,%r8,4), %rcx
-               	addq	%rcx, %rax
-               	imulq	$0x6, %r9, %rcx
-               	addq	%rcx, %rax
-               	movq	0x10(%rsp), %r10
-               	imulq	$0x7, %r10, %rcx
-               	addq	%rcx, %rax
+               	addq	%r8, %rax
+               	addq	%r9, %rax
+               	addq	%r10, %rax
                	shlq	$0x3, %rsi
                	addq	%rsi, %rax
-               	leaq	(%r11,%r11,8), %rcx
-               	addq	%rcx, %rax
+               	addq	%r11, %rax
                	movq	0x18(%rsp), %rcx
                	imulq	$0xa, %rcx, %rcx
                	addq	%rcx, %rax

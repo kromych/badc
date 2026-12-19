@@ -97,6 +97,46 @@ pub(crate) fn read(s: &Sections, machine: Machine) -> DebugInfo {
     info
 }
 
+/// A unit's code, by its header's offset in `.debug_info`.
+pub(crate) struct UnitRanges {
+    pub offset: usize,
+    /// 4, or 8 for DWARF64.
+    pub offset_size: u8,
+    /// `[low, high)` address ranges.
+    pub ranges: Vec<(u64, u64)>,
+}
+
+/// The code of each unit: its unit DIE's range, or else its functions'.
+pub(crate) fn unit_ranges(s: &Sections) -> Vec<UnitRanges> {
+    let mut units = Vec::new();
+    let mut at = 0usize;
+    while at < s.info.len() {
+        let Some(header) = UnitHeader::parse(s.info, at) else {
+            break;
+        };
+        if let Some(dies) = parse_dies(s, &header) {
+            let ranges: Vec<(u64, u64)> = match dies.first().and_then(pc_range) {
+                Some(unit) => alloc::vec![unit],
+                None => (dies.iter())
+                    .filter(|d| d.tag == DW_TAG_SUBPROGRAM)
+                    .filter_map(pc_range)
+                    .collect(),
+            };
+            let ranges = ranges
+                .into_iter()
+                .filter(|(low, high)| high > low)
+                .collect();
+            units.push(UnitRanges {
+                offset: header.offset,
+                offset_size: header.offset_size,
+                ranges,
+            });
+        }
+        at = header.end;
+    }
+    units
+}
+
 const DW_TAG_ARRAY_TYPE: u16 = 0x01;
 const DW_TAG_ENUMERATION_TYPE: u16 = 0x04;
 const DW_TAG_FORMAL_PARAMETER: u16 = 0x05;
@@ -132,6 +172,7 @@ const DW_AT_COMP_DIR: u16 = 0x1b;
 const DW_AT_CONST_VALUE: u16 = 0x1c;
 const DW_AT_UPPER_BOUND: u16 = 0x2f;
 const DW_AT_PRODUCER: u16 = 0x25;
+const DW_AT_LANGUAGE: u16 = 0x13;
 const DW_AT_PROTOTYPED: u16 = 0x27;
 const DW_AT_ABSTRACT_ORIGIN: u16 = 0x31;
 const DW_AT_COUNT: u16 = 0x37;
@@ -504,6 +545,7 @@ impl<'a> UnitReader<'_, 'a> {
         let mut unit = Unit {
             name: text(cu.attr(DW_AT_NAME)).unwrap_or_default(),
             producer: text(cu.attr(DW_AT_PRODUCER)).unwrap_or_default(),
+            language: unsigned(cu.attr(DW_AT_LANGUAGE)).map_or(0, |l| l as u16),
             ..Unit::default()
         };
         let comp_dir = text(cu.attr(DW_AT_COMP_DIR));
@@ -897,12 +939,14 @@ fn read_line_program<'a>(
     let mut seqs = Vec::new();
     let mut seq = LineSequence::default();
     let (mut addr, mut file, mut line, mut prologue_end) = (0u64, 1u64, 1i64, false);
-    let row = |seq: &mut LineSequence, addr: u64, file: u64, line: i64, pe: bool| {
+    let mut column = 0u64;
+    let row = |seq: &mut LineSequence, addr: u64, file: u64, (line, col): (i64, u64), pe: bool| {
         if let (Some(f), Ok(l)) = (file.checked_sub(file_base), u32::try_from(line)) {
             seq.rows.push(LineRow {
                 address: addr,
                 file: f as u32,
                 line: l,
+                column: u32::try_from(col).unwrap_or(0),
                 prologue_end: pe,
             });
         }
@@ -913,7 +957,7 @@ fn read_line_program<'a>(
             let adj = op - opcode_base;
             addr = addr.wrapping_add(u64::from(adj / line_range) * min_inst);
             line += i64::from(line_base) + i64::from(adj % line_range);
-            row(&mut seq, addr, file, line, prologue_end);
+            row(&mut seq, addr, file, (line, column), prologue_end);
             prologue_end = false;
             continue;
         }
@@ -926,18 +970,20 @@ fn read_line_program<'a>(
                         seq.end = addr;
                         seqs.push(core::mem::take(&mut seq));
                         (addr, file, line, prologue_end) = (0, 1, 1, false);
+                        column = 0;
                     }
                     2 => addr = e.sized(addr_size)?,
                     _ => {}
                 }
             }
             1 => {
-                row(&mut seq, addr, file, line, prologue_end);
+                row(&mut seq, addr, file, (line, column), prologue_end);
                 prologue_end = false;
             }
             2 => addr = addr.wrapping_add(c.uleb()? * min_inst),
             3 => line += c.sleb()?,
             4 => file = c.uleb()?,
+            5 => column = c.uleb()?,
             8 => addr = addr.wrapping_add(u64::from((255 - opcode_base) / line_range) * min_inst),
             9 => addr = addr.wrapping_add(u64::from(c.u16()?)),
             10 => prologue_end = true,

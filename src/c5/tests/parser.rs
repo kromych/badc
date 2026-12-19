@@ -2472,7 +2472,14 @@ fn constructor_attribute_is_recorded() {
         void plain(void) {}
         int main(void) { return 0; }
     ";
-    let prog = super::compile_str_bare_with_diags(src, &["all"]);
+    // A Mach-O target registers its destructors from constructors instead.
+    let prog = Compiler::with_options(
+        src.into(),
+        crate::c5::Target::LinuxX64,
+        crate::CompileOptions::default().with_diag(super::diag_config(&["all"])),
+    )
+    .compile()
+    .unwrap();
     let by_name = |n: &str| prog.init_funcs.iter().find(|f| f.name == n);
     let a = by_name("a").expect("a is a constructor");
     assert!(!a.is_destructor && a.priority.is_none());
@@ -2506,7 +2513,7 @@ fn constructor_attribute_on_prototype_reaches_definition() {
         static void e(void) {}
         int main(void) { return 0; }
     ";
-    let prog = super::compile_str_bare(src);
+    let prog = super::compile_str_bare_for(src, crate::c5::Target::LinuxX64);
     let by_name = |n: &str| prog.init_funcs.iter().find(|f| f.name == n);
     let a = by_name("a").expect("a is a constructor");
     assert!(!a.is_destructor && a.priority.is_none());
@@ -6637,6 +6644,340 @@ fn enumerators_are_separated_by_commas() {
     );
 }
 
+/// gcc 16 and clang ignore an attribute they do not know, operands and all,
+/// in the GNU and `__declspec` forms: an operand spelled as an attribute
+/// applies nothing, on every target.
+#[test]
+fn an_unmodeled_attributes_operands_name_no_attribute() {
+    use crate::{CompileOptions, Compiler, Target};
+    let src = "struct __attribute__((no_such_attribute(packed))) S { char c; int i; };\n\
+               struct __attribute__((no_such_attribute(aligned))) A { char c; };\n\
+               struct __declspec(no_such_modifier(align(64))) D { char c; };\n\
+               _Static_assert(sizeof(struct S) == 2 * sizeof(int), \"packed\");\n\
+               _Static_assert(_Alignof(struct A) == 1, \"aligned\");\n\
+               _Static_assert(_Alignof(struct D) == 1, \"align\");\n\
+               void f(void) __attribute__((availability(ios, introduced=8.0, deprecated=13.0)));\n\
+               enum { E __attribute__((availability(tvos, deprecated=9.0))) = 1 };\n\
+               int main(void) { f(); return E - 1; }\n\
+               void f(void) {}\n";
+    for target in Target::ALL {
+        let opts = CompileOptions::default();
+        let program = Compiler::with_options(src.to_string(), target, opts).compile();
+        let program = program.unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        assert!(
+            program.warnings.is_empty(),
+            "{target:?}: {:?}",
+            program.warnings
+        );
+    }
+}
+
+#[test]
+fn enumerators_take_attributes_after_their_names() {
+    // C23 6.7.2.2p1 and GNU C: an attribute specifier may follow the
+    // enumeration constant, before its `=`; a C23 redefinition takes it too.
+    let src = "enum E { A __attribute__((deprecated)) = 2, B [[deprecated]], \
+               C __attribute__((availability(macosx, introduced = 10.12))) = 7 };\n\
+               int main(void) { enum F { X [[maybe_unused]] }; return A + B + C - 12 + X; }";
+    assert_eq!(super::run_str(src), 0);
+    let src = "enum E { A, B __attribute__((deprecated)) = 4 };\n\
+               enum E { A [[deprecated]], B = 4 };\n\
+               int main(void) { return B - 4; }";
+    let std = crate::CStd::from_dialect("c23").unwrap();
+    let opts = crate::CompileOptions::default().with_std(std);
+    let program = Compiler::with_options(src.to_string(), crate::Target::LinuxX64, opts).compile();
+    assert_eq!(super::Vm::new(program.unwrap()).run().unwrap(), 0);
+}
+
+#[test]
+fn a_deprecated_enumerator_warns_where_it_is_used() {
+    // GNU C `deprecated`, C23 `[[deprecated]]`: a use of an enumerator so declared
+    // is diagnosed on its own line, with the attribute's message, in a value
+    // or a constant expression; an inner scope's enumerator of that name is not.
+    let src = "enum E { A __attribute__((deprecated)) = 2, B [[deprecated(\"use C\")]], C };\n\
+               int a[B\n\
+               ];\n\
+               int main(void) {\n\
+               int x = A\n\
+               + C;\n\
+               { enum { A = 5 }; x += A; }\n\
+               return x + a[0] - 11;\n\
+               }\n";
+    let prog = super::compile_str_bare_with_diags(src, &[]);
+    let uses: Vec<_> = (prog.warnings.iter())
+        .filter(|w| w.code == crate::c5::diag::Code::DEPRECATED_DECLARATIONS)
+        .map(|w| (w.loc.as_ref().map(|l| l.line), w.text.as_str()))
+        .collect();
+    let expected = [
+        (Some(2), "`B` is deprecated: use C"),
+        (Some(5), "`A` is deprecated"),
+    ];
+    assert_eq!(uses, expected);
+    assert_eq!(super::Vm::new(prog).run().unwrap(), 0);
+}
+
+/// clang's `availability` on macOS: a use of a declaration deprecated at or
+/// before the deployment target warns, and one obsoleted at or before it,
+/// unavailable there, or `strict` and introduced after it is an error.
+/// Another platform's clauses, and every clause on another target, leave
+/// the use alone; clang's `unavailable` makes a use of a function, object,
+/// typedef, tag, or enumerator an error on every target. The
+/// operands of an attribute badc does not model name no attribute.
+#[test]
+fn availability_is_checked_against_the_deployment_target() {
+    use crate::c5::diag::Code;
+    use crate::{CompileOptions, Compiler, Target};
+    let decls = "void dep(void) __attribute__((availability(macos,introduced=10.4,\
+                     deprecated=10.10,message=\"use g\")));\n\
+                 void dep3(void) __attribute__((availability(macosx, introduced = 10_4, \
+                     deprecated = 10.12.4)));\n\
+                 void obs(void) __attribute__((availability(macos,obsoleted=10.15)));\n\
+                 void una(void) __attribute__((availability(macos,unavailable,message=\"gone\")));\n\
+                 void ios(void) __attribute__((availability(ios,unavailable), \
+                     availability(macos,introduced=14.0,deprecated=100000)));\n\
+                 void late(void) __attribute__((availability(macos,strict,introduced=12.0)));\n\
+                 void plain(void) __attribute__((unavailable(\"no\")));\n\
+                 void other(void) __attribute__((no_such_attribute(deprecated, unavailable)));\n\
+                 enum { OLD __attribute__((availability(macos,deprecated=10.0))) = 1 };\n\
+                 typedef int T __attribute__((unavailable(\"t\")));\n\
+                 struct __attribute__((unavailable)) S { int a; };\n\
+                 enum { E __attribute__((unavailable)) = 1 };\n\
+                 extern int v __attribute__((availability(macos,unavailable)));\n";
+    let compile = |body: &str, target: Target, min: Option<u32>| {
+        let opts = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_macos_min(min);
+        let src = alloc::format!("{decls}int f(void) {{ {body} return 0; }}\n");
+        Compiler::with_options(src, target, opts).compile()
+    };
+    // The rows of `code`: an unavailable use is an error the parse goes past.
+    let rows = |body: &str, target: Target, min: Option<u32>, code| -> Vec<String> {
+        let program = compile(body, target, min).expect(body);
+        (program.warnings.iter())
+            .filter(|w| w.code == code)
+            .inspect(|w| assert_eq!(w.level, code.default_level(), "{w:?}"))
+            .map(|w| w.text.clone())
+            .collect()
+    };
+    let deprecated = |body: &str, min: Option<u32>| {
+        rows(
+            body,
+            Target::MacOSAarch64,
+            min,
+            Code::DEPRECATED_DECLARATIONS,
+        )
+    };
+    let unavailable = |body: &str, target: Target, min: Option<u32>| {
+        rows(body, target, min, Code::UNAVAILABLE_DECLARATIONS)
+    };
+    let all = "dep(); dep3(); ios(); other(); (void)OLD;";
+    assert_eq!(
+        deprecated(all, None),
+        [
+            "`dep` is deprecated: first deprecated in macOS 10.10 - use g",
+            "`dep3` is deprecated: first deprecated in macOS 10.12.4",
+            "`OLD` is deprecated: first deprecated in macOS 10.0",
+        ]
+    );
+    let at_10_11 = Some(10 << 16 | 11 << 8);
+    assert_eq!(
+        deprecated(all, at_10_11),
+        [
+            "`dep` is deprecated: first deprecated in macOS 10.10 - use g",
+            "`OLD` is deprecated: first deprecated in macOS 10.0",
+        ]
+    );
+    for (body, min, error) in [
+        (
+            "obs();",
+            None,
+            Some("`obs` is unavailable: obsoleted in macOS 10.15"),
+        ),
+        ("obs();", at_10_11, None),
+        (
+            "una();",
+            None,
+            Some("`una` is unavailable: not available on macOS - gone"),
+        ),
+        (
+            "late();",
+            None,
+            Some("`late` is unavailable: introduced in macOS 12.0"),
+        ),
+        ("late();", Some(12 << 16), None),
+        ("plain();", None, Some("`plain` is unavailable: no")),
+        ("T t = 0; (void)t;", None, Some("`T` is unavailable: t")),
+        (
+            "struct S *s = 0; (void)s;",
+            None,
+            Some("`S` is unavailable"),
+        ),
+        ("(void)E;", None, Some("`E` is unavailable")),
+        (
+            "(void)&v;",
+            None,
+            Some("`v` is unavailable: not available on macOS"),
+        ),
+    ] {
+        let want: Vec<&str> = error.into_iter().collect();
+        assert_eq!(unavailable(body, Target::MacOSAarch64, min), want, "{body}");
+    }
+    assert_eq!(
+        unavailable("una(); obs();", Target::MacOSAarch64, None).len(),
+        2
+    );
+    for target in [Target::LinuxX64, Target::WindowsAarch64] {
+        let all = "dep(); obs(); una(); late(); plain();";
+        assert_eq!(
+            rows(all, target, None, Code::DEPRECATED_DECLARATIONS),
+            [""; 0]
+        );
+        assert_eq!(
+            unavailable(all, target, None),
+            ["`plain` is unavailable: no"]
+        );
+    }
+}
+
+#[test]
+fn deprecated_declarations_warn_where_they_are_used() {
+    // GNU C `deprecated`, as gcc 16 diagnoses these sources: a use of a
+    // function, object, member, typedef, or tag so declared warns, once for
+    // each declarator whose specifiers name a deprecated type unless the
+    // declarator is itself deprecated, and inside a deprecated function too;
+    // a designator names a member without using it.
+    let deprecated_uses = |src: &str| -> Vec<(u32, String)> {
+        let prog = super::compile_str_bare_with_diags(src, &[]);
+        (prog.warnings.iter())
+            .filter(|w| w.code == crate::c5::diag::Code::DEPRECATED_DECLARATIONS)
+            .map(|w| (w.loc.as_ref().map_or(0, |l| l.line), w.text.clone()))
+            .collect()
+    };
+    let src = "struct __attribute__((deprecated)) S { int a; };\n\
+               typedef int T __attribute__((deprecated(\"use int\")));\n\
+               int g __attribute__((deprecated));\n\
+               int f(void) __attribute__((deprecated));\n\
+               enum __attribute__((deprecated)) E { E1 };\n\
+               struct S;\n\
+               struct S a1, b1;\n\
+               T a2, b2 __attribute__((deprecated));\n\
+               T a3 __attribute__((deprecated)), b3;\n\
+               __attribute__((deprecated)) T a4, b4;\n\
+               struct S *h1(void) __attribute__((deprecated));\n\
+               T h2(void) __attribute__((deprecated));\n\
+               void p(struct S *q, T r);\n\
+               struct X { struct S m; T n, o; };\n\
+               typedef struct S U __attribute__((deprecated));\n\
+               typedef struct S V;\n\
+               enum E e;\n\
+               int k __attribute__((deprecated)) = 1, m = 2;\n\
+               int (*fp)(void) = f;\n\
+               int *gp = &g;\n\
+               int z = sizeof(T) + sizeof(struct S);\n\
+               __attribute__((deprecated)) int h3(void) { return f() + g; }\n\
+               int use(void) {\n\
+                 T t = (T)1;\n\
+                 int g = 2;\n\
+                 return t + g + k + m + f();\n\
+               }\n\
+               int f(void) { return 0; }\n\
+               int main(void) { return use() - 6; }\n";
+    let expected: Vec<(u32, String)> = [
+        (7, "`S` is deprecated"),
+        (7, "`S` is deprecated"),
+        (8, "`T` is deprecated: use int"),
+        (9, "`T` is deprecated: use int"),
+        (13, "`S` is deprecated"),
+        (13, "`T` is deprecated: use int"),
+        (14, "`S` is deprecated"),
+        (14, "`T` is deprecated: use int"),
+        (14, "`T` is deprecated: use int"),
+        (16, "`S` is deprecated"),
+        (17, "`E` is deprecated"),
+        (19, "`f` is deprecated"),
+        (20, "`g` is deprecated"),
+        (21, "`T` is deprecated: use int"),
+        (21, "`S` is deprecated"),
+        (22, "`f` is deprecated"),
+        (22, "`g` is deprecated"),
+        (24, "`T` is deprecated: use int"),
+        (24, "`T` is deprecated: use int"),
+        (26, "`k` is deprecated"),
+        (26, "`f` is deprecated"),
+    ]
+    .map(|(l, t)| (l, t.to_string()))
+    .into();
+    assert_eq!(deprecated_uses(src), expected);
+    let src = "struct __attribute__((deprecated)) S { int a; };\n\
+               typedef int T __attribute__((deprecated));\n\
+               int g __attribute__((deprecated));\n\
+               enum E { E1 } __attribute__((deprecated));\n\
+               struct R { int a; } __attribute__((deprecated(\"old\")));\n\
+               T h4(void) { return 0; }\n\
+               int q(int x __attribute__((deprecated))) { return x; }\n\
+               int use(void) {\n\
+                 int n = 0;\n\
+                 for (T i = 0; i < 2; i++) n += i;\n\
+                 typedef T T2;\n\
+                 typedef T T3 __attribute__((deprecated));\n\
+                 struct S s = {1};\n\
+                 static T st;\n\
+                 enum E e2 = E1;\n\
+                 struct R r = {2};\n\
+                 extern int g;\n\
+                 n += sizeof g;\n\
+                 n += (T){1};\n\
+                 n += sizeof(typeof(T));\n\
+                 n += ((struct S *)0 == 0);\n\
+                 return n + s.a + st + e2 + r.a + g;\n\
+               }\n\
+               int main(void) { return use() - 13; }\n";
+    let expected: Vec<(u32, String)> = [
+        (6, "`T` is deprecated"),
+        (7, "`x` is deprecated"),
+        (10, "`T` is deprecated"),
+        (11, "`T` is deprecated"),
+        (13, "`S` is deprecated"),
+        (14, "`T` is deprecated"),
+        (15, "`E` is deprecated"),
+        (16, "`R` is deprecated: old"),
+        (18, "`g` is deprecated"),
+        (19, "`T` is deprecated"),
+        (20, "`T` is deprecated"),
+        (21, "`S` is deprecated"),
+        (22, "`g` is deprecated"),
+    ]
+    .map(|(l, t)| (l, t.to_string()))
+    .into();
+    assert_eq!(deprecated_uses(src), expected);
+    let src = "struct M { int a __attribute__((deprecated)); int b, c __attribute__((deprecated(\"use b\"))); };\n\
+               struct M gm = { .a = 1 };\n\
+               int *ga = &gm.a;\n\
+               struct N { struct M in; int d; } gn;\n\
+               int *gc = &gn.in.c;\n\
+               int use(struct M *p) {\n\
+                 struct M m = { 1, 2, 3 };\n\
+                 m.a = 4;\n\
+                 int x = p->c + m.b;\n\
+                 int s = sizeof m.a;\n\
+                 return x + s + m.a + __builtin_offsetof(struct M, c) + gn.in.a;\n\
+               }\n\
+               int main(void) { return use(&gm) * 0; }\n";
+    let expected: Vec<(u32, String)> = [
+        (3, "`a` is deprecated"),
+        (5, "`c` is deprecated: use b"),
+        (8, "`a` is deprecated"),
+        (9, "`c` is deprecated: use b"),
+        (10, "`a` is deprecated"),
+        (11, "`a` is deprecated"),
+        (11, "`c` is deprecated: use b"),
+        (11, "`a` is deprecated"),
+    ]
+    .map(|(l, t)| (l, t.to_string()))
+    .into();
+    assert_eq!(deprecated_uses(src), expected);
+}
+
 #[test]
 fn a_function_definition_names_its_parameters() {
     // C99 6.9.1p5: a definition names its parameters; a declaration need not.
@@ -6737,6 +7078,27 @@ fn attributes_are_separated_by_commas() {
     Compiler::new(src.to_string())
         .compile()
         .expect("comma-separated attribute lists");
+}
+
+#[test]
+fn a_declaration_ends_at_a_semicolon_and_a_definition_at_its_body() {
+    // C17 6.7p1: a declaration ends at `;`; only a function definition
+    // (6.9.1p1) ends at the `}` of its body.
+    for src in [
+        "int f}",
+        "int f } int g;",
+        "int x = 1 }",
+        "int(f)}",
+        "int f",
+        "int main(void) { int x } ",
+    ] {
+        expect_syntax_error(src, "expected `,` or `;` after declarator (got ");
+    }
+    let src = "int a, b;\n\
+               int f(void) { return a; } int g;\n\
+               int h(c) int c; { return c; }\n\
+               int main(void) { return f() + h(b) + g; }";
+    assert_eq!(super::run_str(src), 0);
 }
 
 #[test]
@@ -6902,6 +7264,311 @@ fn value_builtins_check_their_operands() {
     assert!(
         warnings("void *f(int *p, int a) { return __builtin_assume_aligned(p, a); }").is_empty()
     );
+}
+
+/// The classification builtins take one real floating operand, which
+/// `signbitf` and `signbitl` convert as a parameter would; `fpclassify`
+/// takes its five classes as integer constants first.
+#[test]
+fn classification_builtins_check_their_operands() {
+    let with_main = |body: &str| alloc::format!("{body}\nint main(void) {{ return 0; }}\n");
+    for (body, needle) in [
+        (
+            "int f(int i) { return __builtin_isnan(i); }",
+            "non-floating-point argument in call to `__builtin_isnan`",
+        ),
+        (
+            "int f(double *p) { return __builtin_signbit(p); }",
+            "non-floating-point argument in call to `__builtin_signbit`",
+        ),
+        (
+            "int f(void) { return __builtin_fpclassify(0, 1, 2, 3, 4, 5); }",
+            "non-floating-point argument in call to `__builtin_fpclassify`",
+        ),
+        (
+            "static int s = __builtin_isinf_sign(1);",
+            "non-floating-point argument in call to `__builtin_isinf_sign`",
+        ),
+        (
+            "int f(double x, int k) { return __builtin_fpclassify(k, 1, 2, 3, 4, x); }",
+            "argument 1 of `__builtin_fpclassify` is not an integer constant expression",
+        ),
+        (
+            "int f(double x) { return __builtin_isinf(x, x); }",
+            "too many arguments to `__builtin_isinf` (expected 1)",
+        ),
+        (
+            "int f(void) { return __builtin_fpclassify(0, 1, 2, 3, 4); }",
+            "too few arguments to `__builtin_fpclassify` (expected 6, got 5)",
+        ),
+    ] {
+        expect_compile_error(&with_main(body), needle);
+    }
+    let converted = "static int s = __builtin_signbitf(-1) + __builtin_signbitl(-1);\n\
+                     int f(int i) { return __builtin_signbitf(i) + __builtin_signbitl(i); }";
+    Compiler::new(with_main(converted))
+        .compile()
+        .expect("compile");
+}
+
+/// `__builtin_classify_type` classifies a type name as it stands, as gcc 14
+/// does, and an expression as a variadic argument converts it, unevaluated.
+/// `__builtin_assume` takes a scalar it does not evaluate.
+#[test]
+fn type_class_and_assume_builtins_check_their_operands() {
+    let src = "typedef int v4 __attribute__((vector_size(16)));\n\
+               struct s { int a; }; union u { int a; }; enum e { E0 };\n\
+               _Static_assert(__builtin_classify_type(void) == 0, \"void\");\n\
+               _Static_assert(__builtin_classify_type(char) == 1, \"char\");\n\
+               _Static_assert(__builtin_classify_type(enum e) == 3, \"enum\");\n\
+               _Static_assert(__builtin_classify_type(_Bool) == 4, \"bool\");\n\
+               _Static_assert(__builtin_classify_type(void *) == 5, \"pointer\");\n\
+               _Static_assert(__builtin_classify_type(long double) == 8, \"real\");\n\
+               _Static_assert(__builtin_classify_type(int(void)) == 10, \"function\");\n\
+               _Static_assert(__builtin_classify_type(struct s) == 12, \"record\");\n\
+               _Static_assert(__builtin_classify_type(union u) == 13, \"union\");\n\
+               _Static_assert(__builtin_classify_type(int[3]) == 14, \"array\");\n\
+               _Static_assert(__builtin_classify_type(v4) == 19, \"vector\");\n\
+               _Static_assert(__builtin_classify_type((_Bool)1) == 1, \"promoted\");\n\
+               int main(void) { int i = 0; __builtin_assume(i++ == 0); return i; }\n";
+    assert_eq!(super::run_str(src), 0);
+    let with_main = |body: &str| alloc::format!("{body}\nint main(void) {{ return 0; }}\n");
+    for (body, needle) in [
+        (
+            "int f(void) { return __builtin_classify_type((void)0); }",
+            "`void` expression used as a value",
+        ),
+        (
+            "struct s { int a; } v; void f(void) { __builtin_assume(v); }",
+            "argument 1 of `__builtin_assume` is not of scalar type",
+        ),
+        (
+            "int f(void) { return __builtin_flt_rounds(1); }",
+            "too many arguments to `__builtin_flt_rounds` (expected 0)",
+        ),
+        (
+            "double f(char *s) { return __builtin_nans(s); }\n\
+             static double d = __builtin_nans(\"x\");",
+            "`__builtin_nans` is constant only for a literal spelling a number",
+        ),
+    ] {
+        expect_compile_error(&with_main(body), needle);
+    }
+}
+
+/// `__builtin_dynamic_object_size` answers as `__builtin_object_size` does,
+/// and a diagnostic about either names the spelling the call used.
+#[test]
+fn dynamic_object_size_answers_the_object_size() {
+    let src = "int main(void) {\n\
+                   char buf[16];\n\
+                   return __builtin_dynamic_object_size(buf + 4, 1) == 12\n\
+                       && __builtin_dynamic_object_size(buf, 2) == 16 ? 0 : 1;\n\
+               }\n";
+    assert_eq!(super::run_str(src), 0);
+    expect_compile_error(
+        "int f(char *p) { return __builtin_dynamic_object_size(p, 4); }",
+        "`__builtin_dynamic_object_size` type must be 0..=3",
+    );
+}
+
+/// `__builtin_va_arg_pack()` is the last argument of a call, past the named
+/// parameters of a variadic prototype, in a variadic function; the count
+/// needs a variadic function as well.
+#[test]
+fn va_arg_pack_is_a_variadic_call_s_last_argument() {
+    let bad = "is valid only as the last argument of a call";
+    for body in [
+        "return sum(__builtin_va_arg_pack(), 1);",
+        "return sum(n, 1 + __builtin_va_arg_pack());",
+        "return two(n, __builtin_va_arg_pack());",
+        "int x = __builtin_va_arg_pack(); return x;",
+    ] {
+        let src = alloc::format!(
+            "int sum(int n, ...);
+int two(int a, int b);
+int f(int n, ...) {{ {body} }}
+"
+        );
+        expect_compile_error(&src, bad);
+    }
+    for builtin in ["__builtin_va_arg_pack", "__builtin_va_arg_pack_len"] {
+        expect_compile_error(
+            &alloc::format!(
+                "int sum(int n, ...);
+int f(int n) {{ return sum(n, {builtin}()); }}
+"
+            ),
+            &alloc::format!("`{builtin}` used in function with fixed arguments"),
+        );
+    }
+}
+
+/// clang's `__builtin_sponentry()` is an AArch64 builtin: a `void *` with no
+/// operand there, and an unknown function on x86-64.
+#[test]
+fn sponentry_is_an_aarch64_builtin() {
+    use crate::{CompileOptions, Compiler, Target};
+    let compile = |src: &str, target: Target| {
+        let opts = CompileOptions::default().with_no_entry_point(true);
+        Compiler::with_options(src.into(), target, opts)
+            .compile()
+            .map(|_| ())
+    };
+    let ok = "void *f(void) { return __builtin_sponentry(); }\n";
+    for target in [
+        Target::LinuxX64,
+        Target::WindowsX64,
+        Target::LinuxAarch64,
+        Target::WindowsAarch64,
+        Target::MacOSAarch64,
+    ] {
+        let at = alloc::format!("{target:?}");
+        if !target.is_aarch64() {
+            let err = compile(ok, target).expect_err(&at).to_string();
+            assert!(
+                err.contains("unknown function `__builtin_sponentry`"),
+                "{at}: {err}"
+            );
+            continue;
+        }
+        compile(ok, target).expect(&at);
+        for (src, want) in [
+            (
+                "void *f(void) { return __builtin_sponentry(1); }\n",
+                "too many arguments",
+            ),
+            (
+                "int f(void) { int x = __builtin_sponentry(); return x; }\n",
+                "pointer assigned to integer",
+            ),
+        ] {
+            let err = compile(src, target).expect_err(&at).to_string();
+            assert!(err.contains(want), "{at}: {err}");
+        }
+    }
+}
+
+/// clang's os_log builtins take a string literal format with no `%n` and
+/// a mask type of 1 to 8 characters, and scalar arguments; the size
+/// builtin, which clang does not check the format for, accepts `%n`.
+#[test]
+fn os_log_builtins_check_the_format_and_arguments() {
+    for (call, want) in [
+        ("__builtin_os_log_format(b, g, 1)", "is a string literal"),
+        (
+            "__builtin_os_log_format(b, \"%n\", &i)",
+            "`%n` is not allowed",
+        ),
+        (
+            "__builtin_os_log_format(b, \"%{mask.abcdefghi}d\", 1)",
+            "mask type is 1 to 8 characters",
+        ),
+        (
+            "__builtin_os_log_format(b, \"%{mask.}d\", 1)",
+            "mask type is 1 to 8 characters",
+        ),
+        (
+            "__builtin_os_log_format(b, \"%d\", p)",
+            "argument 3 of `__builtin_os_log_format` is not a scalar",
+        ),
+        (
+            "__builtin_os_log_format_buffer_size(\"%d\", p)",
+            "argument 2 of `__builtin_os_log_format_buffer_size` is not a scalar",
+        ),
+        ("__builtin_os_log_format(b)", "too few arguments"),
+    ] {
+        let src = alloc::format!(
+            "struct P {{ int a; }};
+const char *g;
+void f(unsigned char *b, struct P p, int i) {{ {call}; }}
+"
+        );
+        expect_compile_error(&src, want);
+    }
+    expect_compiles(
+        "int i;
+_Static_assert(__builtin_os_log_format_buffer_size(\"%n %d\", &i, 1) == 2 + 10 + 6, \"\");
+int main(void) { return 0; }
+",
+        "a %n in the size builtin's format",
+    );
+}
+
+/// On Mach-O a `section` operand with a comma is a section specifier, read
+/// as clang reads it; elsewhere it names an ELF or COFF section.
+#[test]
+fn a_mach_o_section_attribute_is_a_section_specifier() {
+    use crate::{CompileOptions, Compiler, Target};
+    let compile = |spec: &str, target: Target| {
+        let src = alloc::format!("int v __attribute__((section(\"{spec}\"))) = 1;\n");
+        let opts = CompileOptions::default().with_no_entry_point(true);
+        Compiler::with_options(src, target, opts)
+            .compile()
+            .map(|_| ())
+    };
+    for (spec, want) in [
+        ("__DATA,__x,bogus", "uses an unknown section type"),
+        ("__DATA,__x,regular,bogus", "has invalid attribute"),
+        ("__DATA,__x,symbol_stubs", "requires a size specifier"),
+        (",__x", "requires a segment whose length"),
+        (
+            "__DATA,__0123456789abcdefg",
+            "requires a section whose length",
+        ),
+        (
+            "__DATA,__init,mod_init_funcs",
+            "which badc's images do not model",
+        ),
+        (
+            "__FOO,__x",
+            "segment `__FOO`, which badc's images do not model",
+        ),
+        (
+            "__TEXT,__z,zerofill",
+            "where badc's images do not model one",
+        ),
+        ("__DATA_CONST,__z,zerofill", "`__DATA_CONST`, where"),
+    ] {
+        let err = compile(spec, Target::MacOSAarch64)
+            .expect_err(spec)
+            .to_string();
+        assert!(err.contains(want), "{spec}: {err}");
+        compile(spec, Target::LinuxX64).expect(spec);
+    }
+    for spec in [
+        " __TEXT , __s , cstring_literals ",
+        "__DATA,__x,regular,no_dead_strip",
+        "plain",
+    ] {
+        compile(spec, Target::MacOSAarch64).expect(spec);
+    }
+}
+
+/// Under the interpreter a checking builtin makes its plain function's call
+/// when the write fits the object size, and aborts the program when not.
+#[test]
+fn checking_builtins_check_the_object_size_under_the_interpreter() {
+    let src = "#include <stdio.h>\n\
+               #include <string.h>\n\
+               int main(int argc, char **argv) {\n\
+                   char b[8];\n\
+                   size_t n = (size_t)argc + 3;\n\
+                   if (__builtin___memcpy_chk(b, \"abcd\", n, sizeof b) != b) return 1;\n\
+                   if (__builtin___strcpy_chk(b, \"xy\", sizeof b) != b || strcmp(b, \"xy\")) return 2;\n\
+                   if (__builtin___strncat_chk(b, \"zzzz\", 2, sizeof b) != b || strcmp(b, \"xyzz\")) return 3;\n\
+                   if (__builtin___sprintf_chk(b, 1, sizeof b, \"%d\", 1234567) != 7) return 4;\n\
+                   if (__builtin___snprintf_chk(b, 3, 1, sizeof b, \"%d\", 99999) != 5 || strcmp(b, \"99\")) return 5;\n\
+                   return argc > 1 ? __builtin___memcpy_chk(b, argv[0], n + 8, sizeof b) == b : 0;\n\
+               }\n";
+    assert_eq!(super::run_str(src), 0);
+    let overflow = "#include <stdio.h>\n\
+                    int main(void) {\n\
+                        char b[4];\n\
+                        return __builtin___sprintf_chk(b, 1, sizeof b, \"%d\", 12345);\n\
+                    }\n";
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    assert_eq!(super::run_str(overflow), aborted);
 }
 
 /// A diagnostic about a `__builtin_` call names the spelling the call used:
@@ -7958,4 +8625,86 @@ fn noreturn_is_an_identifier_without_stdnoreturn_h() {
     Compiler::new(with_header.into())
         .compile()
         .expect("the <stdnoreturn.h> macro and the attribute");
+}
+
+/// C23 7.20: `<stdckdint.h>`'s macros store the result wrapped to the type
+/// of `*r` and yield whether the mathematical result does not fit. gcc and
+/// clang define them in every language mode.
+#[test]
+fn stdckdint_h_checks_integer_arithmetic() {
+    let src = "#include <stdckdint.h>\n\
+               int main(void) {\n    \
+               int r; unsigned char u; long long w;\n    \
+               int a = ckd_add(&r, 0x7fffffff, 1) * (r == -0x7fffffff - 1);\n    \
+               int b = ckd_sub(&u, 1, 2) * (u == 255);\n    \
+               int c = !ckd_mul(&w, 1 << 30, 8) * (w == 8589934592LL);\n    \
+               return a + 2 * b + 4 * c + 8 * (__STDC_VERSION_STDCKDINT_H__ == 202311L);\n\
+               }\n";
+    assert_eq!(super::run_str(src), 15);
+}
+
+/// clang's `<ptrcheck.h>` where no bounds are checked: the annotations
+/// expand to nothing, and a forge or conversion to its pointer operand.
+/// It is served on macOS, where clang is the platform compiler; gcc has
+/// none.
+#[test]
+fn ptrcheck_h_annotations_expand_without_bounds_checking() {
+    let src = "#include <ptrcheck.h>\n\
+               struct buf { int n; int *__counted_by(n) p; };\n\
+               static int first(const char *__null_terminated s) { return s[0]; }\n\
+               int main(void) {\n    \
+               int v[2] = { 3, 4 };\n    \
+               struct buf b = { 2, __unsafe_forge_bidi_indexable(int *, v, sizeof v) };\n    \
+               const char *__null_terminated c = __unsafe_null_terminated_from_indexable(\"x\");\n    \
+               return b.p[1] + first(__unsafe_forge_null_terminated(const char *, \"a\")) - 'a' + (c[0] == 'x') + __has_ptrcheck;\n\
+               }\n";
+    use crate::{CompileOptions, Target};
+    let compile = |t| Compiler::with_options(src.into(), t, CompileOptions::default()).compile();
+    compile(Target::MacOSAarch64).expect("<ptrcheck.h> on macOS");
+    let err = compile(Target::LinuxX64)
+        .err()
+        .map(|e| alloc::format!("{e}"));
+    assert!(
+        err.as_deref().is_some_and(|e| e.contains("[B1010]")),
+        "{err:?}"
+    );
+}
+
+/// gcc's and clang's `<stdarg.h>`: `__need___va_list` asks for
+/// `__gnuc_va_list` alone, a later include brings `va_list` and the
+/// macros, and `__va_copy` copies as `va_copy` does.
+#[test]
+fn stdarg_h_gives_gnuc_va_list_alone_on_request() {
+    let src = "#define __need___va_list\n\
+               #include <stdarg.h>\n\
+               #ifdef va_arg\n\
+               #error \"va_arg before the full include\"\n\
+               #endif\n\
+               typedef __gnuc_va_list list;\n\
+               #include <stdarg.h>\n\
+               static int sum(int n, list ap) { int s = 0; while (n--) s += va_arg(ap, int); return s; }\n\
+               static int total(int n, ...) {\n    \
+               va_list ap, aq;\n    \
+               va_start(ap, n);\n    \
+               __va_copy(aq, ap);\n    \
+               int s = sum(n, aq) + sum(n, ap);\n    \
+               va_end(aq);\n    \
+               va_end(ap);\n    \
+               return s;\n\
+               }\n\
+               int main(void) { return total(3, 1, 2, 3); }\n";
+    assert_eq!(super::run_str(src), 12);
+}
+
+/// gcc's and clang's `<varargs.h>` reject the interface before C89 for
+/// `<stdarg.h>`; badc serves none, as for every header its reference
+/// toolchain carries but refuses to compile.
+#[test]
+fn varargs_h_is_not_served() {
+    let src = "#include <varargs.h>\nint main(void) { return 0; }\n";
+    let err = match Compiler::new(src.into()).compile() {
+        Ok(_) => panic!("<varargs.h> compiled"),
+        Err(e) => alloc::format!("{e}"),
+    };
+    assert!(err.contains("[B1010]"), "{err}");
 }

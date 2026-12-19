@@ -1,0 +1,12 @@
+{
+  "name": "badc playground",
+  "short_name": "badc",
+  "description": "Compile, run, debug, and disassemble C, C3, Hare, Modula-2, Fortran, and Zig with badc, an optimizing compiler built to WebAssembly.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#161922",
+  "theme_color": "#161922",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

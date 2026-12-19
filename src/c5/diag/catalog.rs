@@ -100,6 +100,9 @@ catalog! {
     1016, "expansion-to-defined", [], Ignore, Controllable,
         [EXTRA, PEDANTIC], Live,
         "a `defined` in an `#if` expression that a macro replacement produced (C99 6.10.1p4 leaves it undefined), outside a system header; its operand is taken as written";
+    1017, "import-preprocessor-directive-pedantic", ["deprecated"], Warning, Controllable,
+        [DEFAULT], Live,
+        "an `#import` directive under `--gnu`, as gcc deprecates it, outside a system header; the file is included once";
     2001, "unused-variable", ["C4101", "unused"], Ignore, Controllable,
         [ALL], Live,
         "a variable declared and never used";
@@ -271,6 +274,18 @@ catalog! {
     3035, "match-not-exhaustive", [], Warning, Controllable,
         [DEFAULT], Live,
         "a Hare `match` with no default case whose cases leave a type of the matching expression unselected (Hare specification 6.7.46.8); such a value reaches the case-not-matched abort";
+    3036, "undeclared-feature", ["deprecated"], Warning, Controllable,
+        [DEFAULT], Live,
+        "a C3 `$feat` or `@feat` naming a feature that no `$featdef` declares, no `-D` sets, and the compiler does not define, which C3 deprecates";
+    3037, "unknown-feature", [], Warning, Controllable,
+        [DEFAULT], Live,
+        "a `-D` naming a C3 feature that no `$featdef` declares and the compiler does not define, in a build with no source the C preprocessor runs over";
+    3038, "deprecated-declarations", ["C4996"], Warning, Controllable,
+        [DEFAULT], Live,
+        "a use of a function, object, structure member, enumerator, typedef, or tag declared with the `deprecated` attribute";
+    3039, "unavailable-declarations", [], Error, Hard,
+        [], Live,
+        "a use of a function, object, enumerator, typedef, or tag that the `unavailable` attribute, or `availability` for the target's platform at its deployment target, makes unavailable";
     4001, "unsupported", [], Error, Hard,
         [], Live,
         "a well-formed construct badc does not implement";
@@ -288,7 +303,7 @@ catalog! {
         "a function whose stack frame exceeds the `-Wframe-larger-than=` bound; saved registers and the frame record count, `alloca` and variable-length arrays do not";
     4006, "general-regs-only", [], Error, Hard,
         [], Live,
-        "a floating-point value in a function compiled under `-mno-sse` or `-mgeneral-regs-only`, which withhold the floating-point and SIMD registers it needs";
+        "a floating-point value, or an aggregate a call passes in a floating-point register, in a function compiled under `-mno-sse` or `-mgeneral-regs-only`, which withhold the floating-point and SIMD registers it needs";
     4007, "attribute-error", [], Error, Hard,
         [], Live,
         "a call left in the emitted code to a function declared with `__attribute__((error(\"message\")))`, which the diagnostic quotes";
@@ -327,7 +342,7 @@ catalog! {
         "a segment the image loads is readable, writable and executable, or its thread-local segment executable";
     6006, "local-import", [], Warning, Controllable,
         [DEFAULT], Live,
-        "a reference to the import-address slot `__imp_X` of a symbol `X` the link defines, which resolves to the definition";
+        "a reference to the import-address slot `__imp_X` of a symbol `X` the link defines, or to an export `X` a `#pragma binding` names under another name, which resolves to the definition";
     6007, "text-relocation", [], Warning, Controllable,
         [DEFAULT], Live,
         "a dynamic relocation writes into a read-only segment, which the loader makes writable to apply it (`DT_TEXTREL`)";
@@ -588,6 +603,10 @@ impl Code {
     pub const MODIFIABLE_LVALUE: Code = Code::new(3033);
     pub const VARARGS: Code = Code::new(3034);
     pub const MATCH_NOT_EXHAUSTIVE: Code = Code::new(3035);
+    pub const UNDECLARED_FEATURE: Code = Code::new(3036);
+    pub const UNKNOWN_FEATURE: Code = Code::new(3037);
+    pub const DEPRECATED_DECLARATIONS: Code = Code::new(3038);
+    pub const UNAVAILABLE_DECLARATIONS: Code = Code::new(3039);
     pub const UNSUPPORTED: Code = Code::new(4001);
     pub const LIMIT: Code = Code::new(4002);
     pub const INLINE: Code = Code::new(4003);

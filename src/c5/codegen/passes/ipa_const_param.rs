@@ -110,8 +110,8 @@ fn note_search(read: usize, rescan: usize) {
 fn note_search(_read: usize, _rescan: usize) {}
 
 /// The distinct maximal runs of identifier characters across `texts`.
-fn identifier_runs<'a>(texts: &[&'a [u8]]) -> hashbrown::HashSet<&'a [u8]> {
-    let mut seen: hashbrown::HashSet<&'a [u8]> = hashbrown::HashSet::new();
+fn identifier_runs<'a>(texts: &[&'a [u8]]) -> crate::hash::HashSet<&'a [u8]> {
+    let mut seen: crate::hash::HashSet<&'a [u8]> = crate::hash::HashSet::default();
     for t in texts {
         let mut i = 0;
         while i < t.len() {
@@ -477,6 +477,7 @@ mod tests {
                         call: CallOperands {
                             args: alloc::vec![1],
                             fixed_args: 1,
+                            callee_variadic: false,
                             fp_return: false,
                             fp_arg_mask: FpMask::EMPTY,
                             low_word_args,
@@ -485,7 +486,8 @@ mod tests {
                             arg_aggs: Vec::new(),
                             ret_agg: None,
                             ret_slot_local: 0,
-                            parts: Vec::new()
+                            parts: Vec::new(),
+                            pack: false,
                         }
                         .into()
                     },

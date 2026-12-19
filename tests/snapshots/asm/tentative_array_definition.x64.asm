@@ -38,21 +38,19 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	movq	%rsi, %rdx
                	orq	$0x4, %rdx
-               	movsbq	<rip>, %rdi # <addr>
-               	cmpl	$0x68, %edi
+               	cmpb	$0x68, <rip> # <addr>
                	cmovneq	%rdx, %rsi
                	leaq	<rip>, %rdx # <addr>
                	leaq	<rip>, %rdi # <addr>
                	cmpb	$0x0, (%rdx,%rax)
                	je	<addr>
-               	movsbq	(%rdi,%rax), %r8
+               	movsbq	%cs:(%rdi,%rax), %r8
                	movq	%rsi, %r9
                	orq	$0x8, %r9
                	movsbq	(%rcx,%rax), %r10
                	cmpl	%r8d, %r10d
                	cmovneq	%r9, %rsi
                	incq	%rax
-               	nop
                	cmpb	$0x0, (%rdx,%rax)
                	jne	<addr>
                	testq	%rsi, %rsi

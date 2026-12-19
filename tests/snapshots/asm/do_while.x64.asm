@@ -27,7 +27,7 @@ Disassembly of section .text:
 
 <main>:
                	xorl	%eax, %eax
-               	incq	%rax
+               	incl	%eax
                	cmpl	$0x5, %eax
                	jl	<addr>
                	retq

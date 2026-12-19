@@ -89,14 +89,16 @@ pub(crate) fn run_implied(func: &mut FunctionSsa) {
 
 /// The `-O` form: const-object loads, select consumers, and null
 /// comparisons of non-null symbol addresses fold inside the same fixed
-/// point, and a surviving deferred `__builtin_constant_p` resolves to 0
-/// on the way out, so no such node reaches an emitter.
+/// point. When `resolve_constant_p` is set, surviving deferred
+/// `__builtin_constant_p` / `__builtin_object_size` queries resolve to
+/// their fallback on the way out, so no such node reaches an emitter.
 pub(crate) fn run_with_const_data(
     funcs: &mut [FunctionSsa],
     program: &Program,
     param_ranges: &BTreeMap<usize, Vec<Range>>,
+    resolve_constant_p: bool,
 ) {
-    run_with_const_data_on(funcs, program, param_ranges, |_| true);
+    run_with_const_data_on(funcs, program, param_ranges, resolve_constant_p, |_| true);
 }
 
 /// [`run_with_const_data`] over the functions `pick` selects.
@@ -104,6 +106,7 @@ pub(crate) fn run_with_const_data_on(
     funcs: &mut [FunctionSsa],
     program: &Program,
     param_ranges: &BTreeMap<usize, Vec<Range>>,
+    resolve_constant_p: bool,
     pick: impl Fn(&FunctionSsa) -> bool,
 ) {
     let cd = super::const_global_fold::ConstData::build(program);
@@ -117,7 +120,7 @@ pub(crate) fn run_with_const_data_on(
             &Opts {
                 const_data: Some(&cd),
                 addr_facts: Some(&facts),
-                resolve_constant_p: true,
+                resolve_constant_p,
                 fold_selects: true,
                 implied_ranges: true,
                 const_stores: true,
@@ -192,18 +195,26 @@ fn run_one(func: &mut FunctionSsa, opts: &Opts<'_>) {
         settled(func, "constfold", super::constfold::run_one);
         let selected =
             opts.fold_selects && settled(func, "fold_selects", super::constfold::fold_selects);
-        let nulled = opts
-            .addr_facts
-            .is_some_and(|facts| super::constfold::fold_addr_compares(func, facts));
-        let loaded = opts
-            .const_data
-            .is_some_and(|cd| super::const_global_fold::fold_loads(func, cd));
-        let forwarded = opts
-            .const_data
-            .is_some_and(|cd| super::const_global_fold::fold_template_loads(func, cd));
-        let sized = opts
-            .const_data
-            .is_some_and(|cd| super::const_global_fold::fold_data_queries(func, cd));
+        let nulled = opts.addr_facts.is_some_and(|facts| {
+            settled(func, "fold_addr_compares", |f| {
+                super::constfold::fold_addr_compares(f, facts)
+            })
+        });
+        let loaded = opts.const_data.is_some_and(|cd| {
+            settled(func, "fold_loads", |f| {
+                super::const_global_fold::fold_loads(f, cd)
+            })
+        });
+        let forwarded = opts.const_data.is_some_and(|cd| {
+            settled(func, "fold_template_loads", |f| {
+                super::const_global_fold::fold_template_loads(f, cd)
+            })
+        });
+        let sized = opts.const_data.is_some_and(|cd| {
+            settled(func, "fold_data_queries", |f| {
+                super::const_global_fold::fold_data_queries(f, cd)
+            })
+        });
         let ranged = opts.implied_ranges && super::value_range::run_one(func, opts.param_ranges);
         let stored = opts.const_stores
             && settled(

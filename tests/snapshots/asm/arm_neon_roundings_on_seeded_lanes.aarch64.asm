@@ -30,9 +30,8 @@ Disassembly of section .text:
                	movk	x2, #0xc30c, lsl #32
                	movk	x2, #0xc30, lsl #48
                	umulh	x2, x0, x2
-               	mov	x17, #0x15              // =21
-               	mul	x2, x2, x17
-               	sub	x0, x0, x2
+               	mov	x3, #0x15               // =21
+               	msub	x0, x2, x3, x0
                	ldr	x0, [x1, x0, lsl #3]
                	ret
                	cmp	w2, #0x1
@@ -86,9 +85,8 @@ Disassembly of section .text:
                	movk	x3, #0xaaaa, lsl #32
                	movk	x3, #0xaaa, lsl #48
                	umulh	x3, x1, x3
-               	mov	x17, #0x18              // =24
-               	mul	x3, x3, x17
-               	sub	x1, x1, x3
+               	mov	x4, #0x18               // =24
+               	msub	x1, x3, x4, x1
                	ldr	w1, [x2, x1, lsl #2]
                	ldr	q0, [sp, #0x240]
                	mov	v0.s[0], w1
@@ -107,9 +105,8 @@ Disassembly of section .text:
                	movk	x3, #0xaaaa, lsl #32
                	movk	x3, #0xaaa, lsl #48
                	umulh	x3, x1, x3
-               	mov	x17, #0x18              // =24
-               	mul	x3, x3, x17
-               	sub	x1, x1, x3
+               	mov	x4, #0x18               // =24
+               	msub	x1, x3, x4, x1
                	ldr	w1, [x2, x1, lsl #2]
                	mov	v0.s[1], w1
                	ldr	x1, [x0, #0x10]
@@ -127,9 +124,8 @@ Disassembly of section .text:
                	movk	x3, #0xaaaa, lsl #32
                	movk	x3, #0xaaa, lsl #48
                	umulh	x3, x1, x3
-               	mov	x17, #0x18              // =24
-               	mul	x3, x3, x17
-               	sub	x1, x1, x3
+               	mov	x4, #0x18               // =24
+               	msub	x1, x3, x4, x1
                	ldr	w1, [x2, x1, lsl #2]
                	mov	v0.s[2], w1
                	ldr	x1, [x0, #0x10]
@@ -147,9 +143,8 @@ Disassembly of section .text:
                	movk	x1, #0xaaaa, lsl #32
                	movk	x1, #0xaaa, lsl #48
                	umulh	x1, x0, x1
-               	mov	x17, #0x18              // =24
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
+               	mov	x3, #0x18               // =24
+               	msub	x0, x1, x3, x0
                	ldr	w0, [x2, x0, lsl #2]
                	mov	v16.16b, v0.16b
                	mov	v16.s[3], w0
@@ -170,9 +165,8 @@ Disassembly of section .text:
                	movk	x3, #0xaaaa, lsl #32
                	movk	x3, #0xaaa, lsl #48
                	umulh	x3, x0, x3
-               	mov	x17, #0x18              // =24
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mov	x4, #0x18               // =24
+               	msub	x0, x3, x4, x0
                	ldr	w0, [x2, x0, lsl #2]
                	and	x2, x21, #0xffffffff00000000
                	orr	x2, x2, x0
@@ -191,9 +185,8 @@ Disassembly of section .text:
                	movk	x3, #0xaaaa, lsl #32
                	movk	x3, #0xaaa, lsl #48
                	umulh	x3, x0, x3
-               	mov	x17, #0x18              // =24
-               	mul	x3, x3, x17
-               	sub	x0, x0, x3
+               	mov	x4, #0x18               // =24
+               	msub	x0, x3, x4, x0
                	ldr	w0, [x1, x0, lsl #2]
                	mov	w1, w2
                	orr	x21, x1, x0, lsl #32
@@ -225,14 +218,14 @@ Disassembly of section .text:
                	ldr	q0, [sp, #0x220]
                	ldr	q1, [sp, #0x210]
                	frintz	v2.4s, v1.4s
-               	sub	x2, x29, #0x320
+               	add	x2, sp, #0x30
                	str	q2, [sp, #0x30]
                	frintz	v2.2s, v8.2s
-               	stur	d2, [x29, #-0x100]
+               	str	d2, [sp, #0x250]
                	frintz	v2.2d, v0.2d
                	str	q2, [sp, #0x40]
                	frintz	d2, d9
-               	stur	d2, [x29, #-0xf8]
+               	str	d2, [sp, #0x258]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -245,7 +238,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x100
+               	add	x2, sp, #0x250
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -258,7 +251,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x310
+               	add	x2, sp, #0x40
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -271,7 +264,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0xf8
+               	add	x2, sp, #0x258
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -285,14 +278,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frintn	v2.4s, v1.4s
-               	sub	x2, x29, #0x300
+               	add	x2, sp, #0x50
                	str	q2, [sp, #0x50]
                	frintn	v2.2s, v8.2s
-               	stur	d2, [x29, #-0xf0]
+               	str	d2, [sp, #0x260]
                	frintn	v2.2d, v0.2d
                	str	q2, [sp, #0x60]
                	frintn	d2, d9
-               	stur	d2, [x29, #-0xe8]
+               	str	d2, [sp, #0x268]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -305,7 +298,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0xf0
+               	add	x2, sp, #0x260
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -318,7 +311,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x2f0
+               	add	x2, sp, #0x60
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -331,7 +324,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0xe8
+               	add	x2, sp, #0x268
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -345,14 +338,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frintm	v2.4s, v1.4s
-               	sub	x2, x29, #0x2e0
+               	add	x2, sp, #0x70
                	str	q2, [sp, #0x70]
                	frintm	v2.2s, v8.2s
-               	stur	d2, [x29, #-0xe0]
+               	str	d2, [sp, #0x270]
                	frintm	v2.2d, v0.2d
                	str	q2, [sp, #0x80]
                	frintm	d2, d9
-               	stur	d2, [x29, #-0xd8]
+               	str	d2, [sp, #0x278]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -365,7 +358,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0xe0
+               	add	x2, sp, #0x270
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -378,7 +371,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x2d0
+               	add	x2, sp, #0x80
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -391,7 +384,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0xd8
+               	add	x2, sp, #0x278
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -405,14 +398,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frintp	v2.4s, v1.4s
-               	sub	x2, x29, #0x2c0
+               	add	x2, sp, #0x90
                	str	q2, [sp, #0x90]
                	frintp	v2.2s, v8.2s
-               	stur	d2, [x29, #-0xd0]
+               	str	d2, [sp, #0x280]
                	frintp	v2.2d, v0.2d
                	str	q2, [sp, #0xa0]
                	frintp	d2, d9
-               	stur	d2, [x29, #-0xc8]
+               	str	d2, [sp, #0x288]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -425,7 +418,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0xd0
+               	add	x2, sp, #0x280
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -438,7 +431,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x2b0
+               	add	x2, sp, #0xa0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -451,7 +444,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0xc8
+               	add	x2, sp, #0x288
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -465,14 +458,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frinta	v2.4s, v1.4s
-               	sub	x2, x29, #0x2a0
+               	add	x2, sp, #0xb0
                	str	q2, [sp, #0xb0]
                	frinta	v2.2s, v8.2s
-               	stur	d2, [x29, #-0xc0]
+               	str	d2, [sp, #0x290]
                	frinta	v2.2d, v0.2d
                	str	q2, [sp, #0xc0]
                	frinta	d2, d9
-               	stur	d2, [x29, #-0xb8]
+               	str	d2, [sp, #0x298]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -485,7 +478,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0xc0
+               	add	x2, sp, #0x290
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -498,7 +491,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x290
+               	add	x2, sp, #0xc0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -511,7 +504,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0xb8
+               	add	x2, sp, #0x298
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -525,14 +518,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frinti	v2.4s, v1.4s
-               	sub	x2, x29, #0x280
+               	add	x2, sp, #0xd0
                	str	q2, [sp, #0xd0]
                	frinti	v2.2s, v8.2s
-               	stur	d2, [x29, #-0xb0]
+               	str	d2, [sp, #0x2a0]
                	frinti	v2.2d, v0.2d
                	str	q2, [sp, #0xe0]
                	frinti	d2, d9
-               	stur	d2, [x29, #-0xa8]
+               	str	d2, [sp, #0x2a8]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -545,7 +538,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0xb0
+               	add	x2, sp, #0x2a0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -558,7 +551,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x270
+               	add	x2, sp, #0xe0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -571,7 +564,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0xa8
+               	add	x2, sp, #0x2a8
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -585,14 +578,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frintx	v2.4s, v1.4s
-               	sub	x2, x29, #0x260
+               	add	x2, sp, #0xf0
                	str	q2, [sp, #0xf0]
                	frintx	v2.2s, v8.2s
-               	stur	d2, [x29, #-0xa0]
+               	str	d2, [sp, #0x2b0]
                	frintx	v2.2d, v0.2d
                	str	q2, [sp, #0x100]
                	frintx	d2, d9
-               	stur	d2, [x29, #-0x98]
+               	str	d2, [sp, #0x2b8]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -605,7 +598,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0xa0
+               	add	x2, sp, #0x2b0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -618,7 +611,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x250
+               	add	x2, sp, #0x100
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -631,7 +624,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x98
+               	add	x2, sp, #0x2b8
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -645,14 +638,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frint32x	v2.4s, v1.4s
-               	sub	x2, x29, #0x240
+               	add	x2, sp, #0x110
                	str	q2, [sp, #0x110]
                	frint32x	v2.2s, v8.2s
-               	stur	d2, [x29, #-0x90]
+               	str	d2, [sp, #0x2c0]
                	frint32x	v2.2d, v0.2d
                	str	q2, [sp, #0x120]
                	frint32x	d2, d9
-               	stur	d2, [x29, #-0x88]
+               	str	d2, [sp, #0x2c8]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -665,7 +658,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x90
+               	add	x2, sp, #0x2c0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -678,7 +671,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x230
+               	add	x2, sp, #0x120
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -691,7 +684,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x88
+               	add	x2, sp, #0x2c8
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -705,14 +698,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frint32z	v2.4s, v1.4s
-               	sub	x2, x29, #0x220
+               	add	x2, sp, #0x130
                	str	q2, [sp, #0x130]
                	frint32z	v2.2s, v8.2s
-               	stur	d2, [x29, #-0x80]
+               	str	d2, [sp, #0x2d0]
                	frint32z	v2.2d, v0.2d
                	str	q2, [sp, #0x140]
                	frint32z	d2, d9
-               	stur	d2, [x29, #-0x78]
+               	str	d2, [sp, #0x2d8]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -725,7 +718,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x80
+               	add	x2, sp, #0x2d0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -738,7 +731,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x210
+               	add	x2, sp, #0x140
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -751,7 +744,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x78
+               	add	x2, sp, #0x2d8
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -765,14 +758,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frint64x	v2.4s, v1.4s
-               	sub	x2, x29, #0x200
+               	add	x2, sp, #0x150
                	str	q2, [sp, #0x150]
                	frint64x	v2.2s, v8.2s
-               	stur	d2, [x29, #-0x70]
+               	str	d2, [sp, #0x2e0]
                	frint64x	v2.2d, v0.2d
                	str	q2, [sp, #0x160]
                	frint64x	d2, d9
-               	stur	d2, [x29, #-0x68]
+               	str	d2, [sp, #0x2e8]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -785,7 +778,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x70
+               	add	x2, sp, #0x2e0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -798,7 +791,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x1f0
+               	add	x2, sp, #0x160
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -811,7 +804,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x68
+               	add	x2, sp, #0x2e8
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -825,14 +818,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frint64z	v2.4s, v1.4s
-               	sub	x2, x29, #0x1e0
+               	add	x2, sp, #0x170
                	str	q2, [sp, #0x170]
                	frint64z	v2.2s, v8.2s
-               	stur	d2, [x29, #-0x60]
+               	str	d2, [sp, #0x2f0]
                	frint64z	v2.2d, v0.2d
                	str	q2, [sp, #0x180]
                	frint64z	d2, d9
-               	stur	d2, [x29, #-0x58]
+               	str	d2, [sp, #0x2f8]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -845,7 +838,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x60
+               	add	x2, sp, #0x2f0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -858,7 +851,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x1d0
+               	add	x2, sp, #0x180
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -871,7 +864,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x58
+               	add	x2, sp, #0x2f8
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -888,8 +881,8 @@ Disassembly of section .text:
                	mov	x0, #0x0                // =0
                	fmov	s2, s2
                	frintn	v2.2s, v2.2s
-               	stur	s2, [x29, #-0x50]
-               	sub	x2, x29, #0x50
+               	str	s2, [sp, #0x300]
+               	add	x2, sp, #0x300
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
                	ldrb	w4, [x2, x0]
@@ -960,8 +953,8 @@ Disassembly of section .text:
                	cmp	w0, #0x0
                	cset	x0, eq
                	orr	x0, x22, x0, lsl #4
-               	stur	w0, [x29, #-0x8]
-               	sub	x2, x29, #0x8
+               	str	w0, [sp, #0x348]
+               	add	x2, sp, #0x348
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -988,14 +981,14 @@ Disassembly of section .text:
                	ldr	q0, [sp, #0x220]
                	ldr	q1, [sp, #0x210]
                	frinti	v2.4s, v1.4s
-               	sub	x2, x29, #0x1c0
+               	add	x2, sp, #0x190
                	str	q2, [sp, #0x190]
                	frinti	v2.2s, v8.2s
-               	stur	d2, [x29, #-0x48]
+               	str	d2, [sp, #0x308]
                	frinti	v2.2d, v0.2d
                	str	q2, [sp, #0x1a0]
                	frinti	d2, d9
-               	stur	d2, [x29, #-0x40]
+               	str	d2, [sp, #0x310]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1008,7 +1001,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x48
+               	add	x2, sp, #0x308
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1021,7 +1014,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x1b0
+               	add	x2, sp, #0x1a0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1034,7 +1027,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x40
+               	add	x2, sp, #0x310
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1048,14 +1041,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frintx	v2.4s, v1.4s
-               	sub	x2, x29, #0x1a0
+               	add	x2, sp, #0x1b0
                	str	q2, [sp, #0x1b0]
                	frintx	v2.2s, v8.2s
-               	stur	d2, [x29, #-0x38]
+               	str	d2, [sp, #0x318]
                	frintx	v2.2d, v0.2d
                	str	q2, [sp, #0x1c0]
                	frintx	d2, d9
-               	stur	d2, [x29, #-0x30]
+               	str	d2, [sp, #0x320]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1068,7 +1061,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x38
+               	add	x2, sp, #0x318
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1081,7 +1074,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x190
+               	add	x2, sp, #0x1c0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1094,7 +1087,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x30
+               	add	x2, sp, #0x320
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1108,14 +1101,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frint32x	v2.4s, v1.4s
-               	sub	x2, x29, #0x180
+               	add	x2, sp, #0x1d0
                	str	q2, [sp, #0x1d0]
                	frint32x	v2.2s, v8.2s
-               	stur	d2, [x29, #-0x28]
+               	str	d2, [sp, #0x328]
                	frint32x	v2.2d, v0.2d
                	str	q2, [sp, #0x1e0]
                	frint32x	d2, d9
-               	stur	d2, [x29, #-0x20]
+               	str	d2, [sp, #0x330]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1128,7 +1121,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x28
+               	add	x2, sp, #0x328
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1141,7 +1134,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x170
+               	add	x2, sp, #0x1e0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1154,7 +1147,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x20
+               	add	x2, sp, #0x330
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1168,14 +1161,14 @@ Disassembly of section .text:
                	cmp	w0, #0x8
                	b.lo	<addr>
                	frint64x	v1.4s, v1.4s
-               	sub	x2, x29, #0x160
+               	add	x2, sp, #0x1f0
                	str	q1, [sp, #0x1f0]
                	frint64x	v1.2s, v8.2s
-               	stur	d1, [x29, #-0x18]
+               	str	d1, [sp, #0x338]
                	frint64x	v0.2d, v0.2d
                	str	q0, [sp, #0x200]
                	frint64x	d0, d9
-               	stur	d0, [x29, #-0x10]
+               	str	d0, [sp, #0x340]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1188,7 +1181,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x18
+               	add	x2, sp, #0x338
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1201,7 +1194,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	sub	x2, x29, #0x150
+               	add	x2, sp, #0x200
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1214,7 +1207,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lo	<addr>
-               	sub	x2, x29, #0x10
+               	add	x2, sp, #0x340
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]

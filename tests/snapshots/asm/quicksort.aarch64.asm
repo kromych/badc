@@ -45,6 +45,8 @@ Disassembly of section .text:
                	ret
 
 <quicksort>:
+               	cmp	w1, w2
+               	b.ge	<addr>
                	stp	x20, x21, [sp, #-0x30]!
                	str	x22, [sp, #0x10]
                	stp	x29, x30, [sp, #0x20]
@@ -52,8 +54,6 @@ Disassembly of section .text:
                	mov	x20, x0
                	mov	x21, x2
                	sxtw	x0, w1
-               	cmp	w0, w21
-               	b.ge	<addr>
                	ldrsw	x4, [x20, w21, sxtw #2]
                	sub	x3, x0, #0x1
                	mov	x1, x0
@@ -81,10 +81,10 @@ Disassembly of section .text:
                	add	x1, x22, #0x1
                	mov	x0, x20
                	mov	x2, x21
-               	bl	<addr>
                	ldp	x29, x30, [sp, #0x20]
                	ldr	x22, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x30
+               	b	<addr>
                	ret
 
 <main>:

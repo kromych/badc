@@ -16,6 +16,15 @@ pub struct Loc {
     pub file: String,
     pub line: u32,
     pub offset: Option<u32>,
+    /// The columns the diagnostic covers, where the frontend knows them.
+    pub columns: Option<Columns>,
+}
+
+/// A run of a line: its 1-based byte column and its length in bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Columns {
+    pub start: u32,
+    pub width: u32,
 }
 
 impl Loc {
@@ -24,7 +33,14 @@ impl Loc {
             file: file.into(),
             line,
             offset: None,
+            columns: None,
         }
+    }
+
+    /// The same position, covering `width` bytes from column `start`.
+    pub fn with_columns(mut self, start: u32, width: u32) -> Self {
+        self.columns = Some(Columns { start, width });
+        self
     }
 
     /// A position inside a translation unit, so the pragmas in effect
@@ -34,6 +50,7 @@ impl Loc {
             file: file.into(),
             line,
             offset: Some(offset),
+            columns: None,
         }
     }
 }
@@ -53,7 +70,7 @@ pub struct Diagnostic {
     /// The text of the line `loc` points at, echoed beneath the
     /// message.
     pub source_line: Option<String>,
-    pub notes: Vec<(Option<Loc>, String)>,
+    pub notes: Vec<Note>,
     /// `source_line` is still to be read from the unit: an error is built
     /// on paths a trial parse discards, so the compiler reads the line only
     /// when the diagnostic leaves it.
@@ -84,8 +101,31 @@ impl Diagnostic {
         self
     }
 
-    pub fn with_note(mut self, loc: Option<Loc>, text: impl Into<String>) -> Self {
-        self.notes.push((loc, text.into()));
+    pub fn with_note(self, loc: Option<Loc>, text: impl Into<String>) -> Self {
+        self.with_echoed_note(loc, text, None)
+    }
+
+    /// A note that echoes `source_line`, the line `loc` points at.
+    pub fn with_echoed_note(
+        mut self,
+        loc: Option<Loc>,
+        text: impl Into<String>,
+        source_line: Option<String>,
+    ) -> Self {
+        let text = text.into();
+        self.notes.push(Note {
+            loc,
+            text,
+            source_line,
+        });
         self
     }
+}
+
+/// A note under a diagnostic, with the line it points at.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Note {
+    pub loc: Option<Loc>,
+    pub text: String,
+    pub source_line: Option<String>,
 }

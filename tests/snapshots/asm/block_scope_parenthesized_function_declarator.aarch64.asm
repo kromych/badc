@@ -20,9 +20,8 @@ Disassembly of section .text:
                	add	x0, x0, #0xc8
                	adrp	x1, <page>
                	ldr	x1, [x1, <lo12>]
-               	mov	x17, #0xa               // =10
-               	mul	x1, x1, x17
-               	add	x0, x0, x1
+               	mov	x2, #0xa                // =10
+               	madd	x0, x1, x2, x0
                	add	x0, x0, #0x1
                	mov	x17, #0xd40             // =3392
                	movk	x17, #0x3, lsl #16
@@ -49,8 +48,8 @@ Disassembly of section .text:
 <main>:
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
+               	add	x0, x0, x0, lsl #2
+               	lsl	x0, x0, #1
                	add	x0, x0, #0x898
                	add	x0, x0, #0x1
                	mov	x17, #0xd40             // =3392

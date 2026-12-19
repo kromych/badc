@@ -17,9 +17,10 @@
 #![cfg(feature = "std")]
 use crate::c5::object::elf_abi::{
     DT_SONAME, EM_386, EM_AARCH64, EM_X86_64, ET_REL, SHF_EXECINSTR, SHF_WRITE, SHN_ABS,
-    SHN_COMMON, SHN_UNDEF, SHT_DYNAMIC, SHT_DYNSYM, SHT_GROUP, SHT_LLVM_DEPENDENT_LIBRARIES,
-    SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, SHT_X86_64_UNWIND,
-    STT_FUNC, STT_GNU_IFUNC, STT_OBJECT, STT_SECTION, STT_TLS, STV_PROTECTED,
+    SHN_COMMON, SHN_UNDEF, SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERSYM, SHT_GROUP,
+    SHT_LLVM_DEPENDENT_LIBRARIES, SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_RELA, SHT_STRTAB,
+    SHT_SYMTAB, SHT_X86_64_UNWIND, STT_FUNC, STT_GNU_IFUNC, STT_OBJECT, STT_SECTION, STT_TLS,
+    STV_PROTECTED, VERSYM_HIDDEN,
 };
 
 // Reader-only until the native linker path lands -- every
@@ -307,7 +308,8 @@ impl SharedLibrary {
 /// ELF image. The SONAME comes from the `.dynamic` `DT_SONAME` entry
 /// (empty when absent -- the caller substitutes the file's base name);
 /// the exports are every `.dynsym` entry that is defined (not
-/// `SHN_UNDEF`) and externally bound (`STB_GLOBAL` / `STB_WEAK`).
+/// `SHN_UNDEF`), externally bound (`STB_GLOBAL` / `STB_WEAK`), and not
+/// at a non-default version.
 pub fn parse_shared_library(bytes: &[u8]) -> Result<SharedLibrary, C5Error> {
     let image = read_dynamic_image(bytes)?;
     Ok(SharedLibrary {
@@ -390,6 +392,19 @@ pub fn read_dynamic_image(bytes: &[u8]) -> Result<DynamicImage, C5Error> {
         machine: ehdr.e_machine,
         ..DynamicImage::default()
     };
+    // A definition at a non-default version, `name@VER`, satisfies only a
+    // reference naming that version (GNU ld); the links reading this
+    // resolve unversioned references.
+    let versym = (0..ehdr.e_shnum as usize)
+        .filter_map(|i| shdr(i).ok())
+        .find(|sh| sh.sh_type == SHT_GNU_VERSYM);
+    let hidden = |j: usize| {
+        let at = versym.map(|v| (v.sh_offset as usize + 2 * j, v.sh_size as usize / 2));
+        let entry = at
+            .filter(|&(_, n)| j < n)
+            .and_then(|(at, _)| bytes.get(at..at + 2));
+        entry.is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) & VERSYM_HIDDEN != 0)
+    };
     for i in 0..ehdr.e_shnum as usize {
         let sh = shdr(i)?;
         if sh.sh_type == SHT_DYNSYM {
@@ -413,6 +428,9 @@ pub fn read_dynamic_image(bytes: &[u8]) -> Result<DynamicImage, C5Error> {
                 }
                 if sym.st_shndx == 0 {
                     image.references.insert(name);
+                    continue;
+                }
+                if hidden(j) {
                     continue;
                 }
                 if sym.st_other & 3 == STV_PROTECTED {
@@ -1080,6 +1098,9 @@ pub struct InputSection {
     /// `sh_addralign`, needed where the linker re-places the section
     /// away from the offset its family blob gave it.
     pub align: u64,
+    /// The size of each mergeable constant (`SHF_MERGE`, a Mach-O literal
+    /// section type): 1 for NUL-terminated strings, else 4, 8, or 16.
+    pub literals: Option<u8>,
 }
 
 /// link.exe's `/EXPORT:name=target`: `name` exports `target`, a definition
@@ -1189,6 +1210,9 @@ pub struct NativeObject {
     /// table. The linker merges across units and remaps the
     /// dylib_index to the merged `dylibs` order.
     pub import_dylib_map: Vec<(String, u32)>,
+    /// `(import, local name)` per function import whose binding names it
+    /// otherwise (`NT_BADC_BINDING_LOCAL`).
+    pub import_locals: Vec<(String, String)>,
     /// Source-declared export names (`NT_BADC_EXPORTS`), one per
     /// `#pragma export(<name>)`. Each names a defined symbol in this
     /// object. The final-image writer promotes them to the export
@@ -1208,10 +1232,9 @@ pub struct NativeObject {
     /// `offset_in_block` per `_Thread_local` variable. The Mach-O
     /// writer materializes a `__thread_vars` descriptor for each.
     pub macho_tlv_descriptors: Vec<u64>,
-    /// Mach-O TLV fixups (`NT_BADC_MACHO_TLV_FIXUP`), each
-    /// `(adrp_offset, descriptor_index)`: a `.text` byte offset and
-    /// the index into `macho_tlv_descriptors` it resolves to.
-    pub macho_tlv_fixups: Vec<(usize, usize)>,
+    /// Mach-O TLV fixups (`NT_BADC_MACHO_TLV_FIXUP`, or a Mach-O
+    /// object's `ARM64_RELOC_TLVP_LOAD_*`), indexing `macho_tlv_descriptors`.
+    pub(crate) macho_tlv_fixups: Vec<crate::c5::codegen::MachoTlvFixup>,
     /// Defined `_Thread_local` symbols (`NT_BADC_TLS_SYM`), each
     /// `(name, offset, size)`: the variable's byte offset inside this
     /// unit's TLS block. The linker builds the merged TLS symbol table
@@ -1345,6 +1368,7 @@ impl NativeObject {
             init_funcs: Vec::new(),
             dylibs: Vec::new(),
             import_dylib_map: Vec::new(),
+            import_locals: Vec::new(),
             exports: Vec::new(),
             tls_index_fixups: Vec::new(),
             macho_tlv_descriptors: Vec::new(),
@@ -1610,6 +1634,7 @@ pub fn parse_native_elf(bytes: &[u8]) -> Result<NativeObject, C5Error> {
         init_funcs,
         dylibs: note.dylibs,
         import_dylib_map: note.import_dylib_map,
+        import_locals: note.import_locals,
         exports: note.exports.into_iter().chain(directives.exports).collect(),
         export_aliases: directives.export_aliases,
         includes: directives.includes,
@@ -2135,6 +2160,7 @@ fn input_section_records(
                 offset: base,
                 size: shdrs[sh_i].sh_size,
                 align: shdrs[sh_i].sh_addralign.max(1),
+                literals: elf_literals(&shdrs[sh_i]),
             });
         }
     }
@@ -2151,9 +2177,45 @@ fn input_section_records(
             offset: base,
             size: shdrs[sh_i].sh_size,
             align: shdrs[sh_i].sh_addralign.max(1),
+            literals: None,
         });
     }
     Ok((sections, record_of))
+}
+
+/// [`InputSection::literals`] of an ELF section.
+fn elf_literals(sh: &Elf64Shdr) -> Option<u8> {
+    use crate::c5::object::elf_abi::{SHF_MERGE, SHF_STRINGS};
+    let size = match (sh.sh_flags & SHF_MERGE != 0, sh.sh_flags & SHF_STRINGS != 0) {
+        (true, true) if sh.sh_entsize == 1 => 1,
+        (true, false) if matches!(sh.sh_entsize, 4 | 8 | 16) => sh.sh_entsize as u8,
+        _ => return None,
+    };
+    Some(size)
+}
+
+/// The stream the Mach-O section `seg,sect` joins by its segment, as ld64
+/// places it, whichever object format carries it; a relocated read-only
+/// section joins the relro stream. `None` for another segment.
+pub(crate) fn mach_o_family(
+    (seg, sect): (&str, &str),
+    code: bool,
+    zerofill: bool,
+    has_relocs: bool,
+) -> Option<SectionFamily> {
+    let read_only = match has_relocs {
+        true => SectionFamily::RelRo,
+        false => SectionFamily::RoData,
+    };
+    Some(match seg {
+        _ if code => SectionFamily::Text,
+        _ if zerofill => SectionFamily::Bss,
+        "__TEXT" => read_only,
+        "__DATA_CONST" => SectionFamily::RelRo,
+        "__DATA" if sect == "__const" => read_only,
+        "__DATA" => SectionFamily::Data,
+        _ => return None,
+    })
 }
 
 /// Decode the symbol table, each symbol's value rebased by its
@@ -2375,12 +2437,15 @@ fn decode_init_arrays(
 ///                                  name)+.
 ///   type=3 NT_BADC_EXPORTS      -- NUL-separated `#pragma export`
 ///                                  names.
+///   type=20 NT_BADC_BINDING_LOCAL -- (NUL import, NUL local name)+ for
+///                                   a binding naming another export.
 ///   type=4 NT_BADC_TLS_INDEX    -- u64 LE `.text` byte offsets of
 ///                                  Win64 `_tls_index` fixup sites.
 ///   type=5 NT_BADC_MACHO_TLV_DESC  -- u64 LE TLV `offset_in_block`
 ///                                     values, one per variable.
-///   type=6 NT_BADC_MACHO_TLV_FIXUP -- (u64 adrp_offset, u64
-///                                     descriptor_index) pairs.
+///   type=6 NT_BADC_MACHO_TLV_FIXUP -- (u64 offset, u64
+///                                     descriptor_index) pairs, the
+///                                     part patched in the top byte.
 ///   type=11 NT_BADC_PROLOGUE_END -- (u64 entry_offset, u64
 ///                                   post_prologue_offset) `.text` pairs.
 ///   type=12 NT_BADC_EXTERN_DATA  -- NUL-separated names this unit
@@ -2401,10 +2466,11 @@ fn decode_init_arrays(
 struct BadcNote {
     dylibs: Vec<String>,
     import_dylib_map: Vec<(String, u32)>,
+    import_locals: Vec<(String, String)>,
     exports: Vec<String>,
     tls_index_fixups: Vec<usize>,
     macho_tlv_descriptors: Vec<u64>,
-    macho_tlv_fixups: Vec<(usize, usize)>,
+    macho_tlv_fixups: Vec<crate::c5::codegen::MachoTlvFixup>,
     copy_relocs: Vec<(String, String)>,
     tls_symbols: Vec<(String, u64, u64)>,
     macho_tlv_descriptor_syms: Vec<(usize, String)>,
@@ -2502,7 +2568,7 @@ impl BadcNote {
                 break;
             }
             if name == b"badc\0" {
-                note.record(ntype, body, cur, desc_end);
+                note.record(ntype, body, cur, desc_end)?;
             }
             cur = cur.saturating_add((descsz + 3) & !3);
         }
@@ -2510,7 +2576,13 @@ impl BadcNote {
     }
 
     /// One record's descriptor, `body[cur..desc_end]`.
-    fn record(&mut self, ntype: u32, body: &[u8], cur: usize, desc_end: usize) {
+    fn record(
+        &mut self,
+        ntype: u32,
+        body: &[u8],
+        cur: usize,
+        desc_end: usize,
+    ) -> Result<(), C5Error> {
         let desc = &body[cur..desc_end];
         match ntype {
             1 => self.dylibs.extend(nul_separated(desc)),
@@ -2531,6 +2603,12 @@ impl BadcNote {
                 }
             }
             3 => self.exports.extend(nul_separated(desc)),
+            20 => {
+                let names = nul_separated(desc);
+                let pairs = names.as_chunks::<2>().0.iter();
+                self.import_locals
+                    .extend(pairs.map(|[n, l]| (n.clone(), l.clone())));
+            }
             4 => self
                 .tls_index_fixups
                 .extend(u64_words(desc).into_iter().map(|off| off as usize)),
@@ -2538,10 +2616,17 @@ impl BadcNote {
             6 => {
                 let mut tc = cur;
                 while tc + 16 <= desc_end {
-                    let adrp = u64::from_le_bytes(body[tc..tc + 8].try_into().unwrap()) as usize;
-                    let idx =
-                        u64::from_le_bytes(body[tc + 8..tc + 16].try_into().unwrap()) as usize;
-                    self.macho_tlv_fixups.push((adrp, idx));
+                    let word = |at: usize| u64::from_le_bytes(body[at..at + 8].try_into().unwrap());
+                    let words = [word(tc), word(tc + 8)];
+                    let fixup = crate::c5::codegen::MachoTlvFixup::from_note_words(words)
+                        .ok_or_else(|| {
+                            link_err(
+                                Code::MALFORMED_INPUT,
+                                MODULE,
+                                &format!("a TLV fixup note names part {}", words[1] >> 56),
+                            )
+                        })?;
+                    self.macho_tlv_fixups.push(fixup);
                     tc += 16;
                 }
             }
@@ -2687,6 +2772,7 @@ impl BadcNote {
             }
             _ => {}
         }
+        Ok(())
     }
 }
 
@@ -2994,15 +3080,32 @@ pub(crate) use crate::c5::object::eh_frame::EH_FRAME;
 
 /// Whether the merge gathers every unit's contribution to `name` into one
 /// output section: a C-identifier name, which `__start_` / `__stop_` bound,
-/// a COFF grouped section of one, and the unwind table.
+/// a COFF grouped section, a Mach-O `seg,sect` the image writer does not lay
+/// out itself, which `section$start$` / `section$end$` bound, and the unwind
+/// table. The rule is the same for every image format, as a PE link reads the
+/// units badc compiles as ELF objects.
 pub fn grouped_by_name(name: &str) -> bool {
-    is_c_identifier(name) || name == EH_FRAME || coff_group_base(name).is_some()
+    use crate::c5::mach_o_name::{section_pair, standard_section};
+    is_c_identifier(name)
+        || name == EH_FRAME
+        || coff_group_base(name).is_some()
+        || section_pair(name).is_some_and(|(seg, sect)| standard_section(seg, sect).is_none())
 }
 
-/// The C-identifier `base` of a COFF grouped section name `base$suffix`.
+/// The bases a PE link lays out itself: the standard sections, the C
+/// runtime's tables, the TLS template, the import, export, exception and
+/// resource data, the debug records, and the data it keeps in `.rdata`.
+const PE_OWN_BASES: [&str; 14] = [
+    ".text", ".rdata", ".data", ".bss", ".CRT", ".tls", ".idata", ".didat", ".edata", ".pdata",
+    ".xdata", ".rsrc", ".debug", ".00cfg",
+];
+
+/// The `base` of a COFF grouped section name `base$suffix` (PE/COFF
+/// specification 4.2), which a PE image gathers in a section of that name: a
+/// nonempty base the link does not lay out itself.
 pub fn coff_group_base(name: &str) -> Option<&str> {
     let (base, _) = name.split_once('$')?;
-    is_c_identifier(base).then_some(base)
+    (!base.is_empty() && !PE_OWN_BASES.contains(&base)).then_some(base)
 }
 
 /// `.init` / `.fini`: the gABI's process initialization and termination
@@ -3077,6 +3180,17 @@ fn classify_section(
     if sh_flags & SHF_ALLOC == 0 {
         return Ok(SectionFamily::Discard);
     }
+    if let Some(pair) = crate::c5::mach_o_name::section_pair(name)
+        && sh_flags & SHF_TLS == 0
+        && let Some(f) = mach_o_family(
+            pair,
+            sh_flags & SHF_EXECINSTR != 0,
+            sh_type == SHT_NOBITS,
+            has_relocs,
+        )
+    {
+        return Ok(f);
+    }
     if sh_flags & SHF_TLS != 0 {
         // `_Thread_local` storage under a non-standard name: the merged
         // TLS block is built from `.tdata` / `.tbss` only.
@@ -3110,7 +3224,7 @@ fn classify_section(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A malformed object is the user's input, not badc's invariant:
@@ -3784,6 +3898,18 @@ mod tests {
             (".my.code", SHT_PROGBITS, A | X, SectionFamily::Text),
             (".comment", SHT_PROGBITS, 0, SectionFamily::Discard),
             (".note.gnu.property", SHT_NOTE, A, SectionFamily::Discard),
+            // A Mach-O `seg,sect` joins its segment's stream.
+            ("__TEXT,__s", SHT_PROGBITS, A, SectionFamily::RoData),
+            ("__TEXT,__s", SHT_PROGBITS, A | W, SectionFamily::RoData),
+            ("__TEXT,__f", SHT_PROGBITS, A | X, SectionFamily::Text),
+            ("__DATA,__x", SHT_PROGBITS, A, SectionFamily::Data),
+            ("__DATA,__z", SHT_NOBITS, A | W, SectionFamily::Bss),
+            (
+                "__DATA_CONST,__c",
+                SHT_PROGBITS,
+                A | W,
+                SectionFamily::RelRo,
+            ),
         ];
         for &(name, ty, flags, want) in cases {
             let got =
@@ -4064,6 +4190,66 @@ mod tests {
         let s = &obj.symbols[1];
         assert!(matches!(s.section, NativeSymSection::RoData));
         assert_eq!(s.value, 0, "the subsection is the rodata stream's base");
+    }
+
+    /// An x86-64 shared object named `soname` whose functions carry the
+    /// given `.gnu.version` entries.
+    pub(crate) fn versioned_shared_object(soname: &str, functions: &[(&str, u16)]) -> Vec<u8> {
+        let mut dynstr: Vec<u8> = vec![0];
+        let (mut dynsym, mut versym) = (Vec::new(), vec![0u8; 2]);
+        push_test_sym(&mut dynsym, 0, 0, 0, 0, 0);
+        for &(name, version) in functions {
+            let at = dynstr.len() as u32;
+            dynstr.extend_from_slice(name.as_bytes());
+            dynstr.push(0);
+            push_test_sym(&mut dynsym, at, 0x12, 1, 0, 0);
+            versym.extend_from_slice(&version.to_le_bytes());
+        }
+        let soname_off = dynstr.len() as u64;
+        dynstr.extend_from_slice(soname.as_bytes());
+        dynstr.push(0);
+        let mut dynamic = Vec::new();
+        let dyn_entry = |d_tag: i64, d_val| Elf64Dyn { d_tag, d_val };
+        write_struct(&mut dynamic, &dyn_entry(DT_SONAME as i64, soname_off));
+        write_struct(&mut dynamic, &dyn_entry(0, 0));
+        let table = |name, sh_type, body, sh_link, sh_entsize| SecPlan {
+            name,
+            sh_type,
+            body,
+            sh_link,
+            sh_info: 0,
+            sh_entsize,
+            sh_size_override: None,
+            sh_addralign: 0,
+            sh_flags: 0,
+        };
+        let plans = [
+            SecPlan::strtab(".dynstr", dynstr),
+            table(".dynsym", SHT_DYNSYM, dynsym, 2, 24),
+            table(".gnu.version", SHT_GNU_VERSYM, versym, 3, 2),
+            table(".dynamic", SHT_DYNAMIC, dynamic, 2, 16),
+        ];
+        build_test_elf(EM_X86_64, &plans)
+    }
+
+    /// An unversioned reference binds to an unversioned definition or to
+    /// the default version, `name@@VER`, never to `name@VER` (GNU ld).
+    #[test]
+    fn a_definition_at_a_non_default_version_is_not_an_export() {
+        let functions = [
+            ("plain", 1),
+            ("current", 2),
+            ("old", 0x8002),
+            ("both", 0x8002),
+            ("both", 3),
+        ];
+        let lib = parse_shared_library(&versioned_shared_object("libv.so.1", &functions))
+            .expect("parse .so");
+        assert_eq!(lib.soname, "libv.so.1");
+        assert_eq!(
+            lib.exports.iter().collect::<Vec<_>>(),
+            ["both", "current", "plain"]
+        );
     }
 
     #[test]

@@ -2,9 +2,10 @@
 """Run gcc's gm2 testsuite and libraries and ACK's Modula-2 library and
 programs through badc's Modula-2 front end, and fail on a count below its floor.
 
-`setup.py` fetches the sources into `demos/modula2/src/`. The badc used is
-`$BADC`, else `target/release/badc`; it needs the `modula2` feature. Without
-the sources or the feature the smoke prints a skip and exits 0.
+The smoke first runs `setup.py`, which fetches the pinned sources into
+`demos/modula2/src/` once per tree. The badc used is `$BADC`, else
+`target/release/badc`; it needs the `modula2` feature. A failed fetch, or a
+missing badc or feature, fails the smoke.
 
 Each check counts the files that do what the suite expects of them:
 
@@ -18,7 +19,7 @@ Each check counts the files that do what the suite expects of them:
 Every count is printed as passed/total beside its floor, the count measured
 when the floor was set; a count below its floor fails the smoke.
 
-    python3 demos/modula2/setup.py && python3 demos/modula2/smoke.py [-j N] [-v]
+    python3 demos/modula2/smoke.py [-j N] [-v]
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+import setup as m2_setup  # noqa: E402  demos/modula2/setup.py, beside this script
+
 REPO = HERE.parents[1]
 SRC = HERE / "src"
 GM2 = SRC / "gm2" / "gcc"
@@ -94,9 +97,12 @@ def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path], t
         cmd += ["--jit", str(path)]
     else:
         cmd += ["-fsyntax-only", str(path)]
+    # A program runs in a directory of its own: several write a data file of
+    # the same name, and the pool runs them at once.
+    cwd = Path(tempfile.mkdtemp(dir=tmp)) if kind == "run" else tmp
     try:
         r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=TIMEOUT, cwd=tmp)
+                           timeout=TIMEOUT, cwd=cwd)
     except subprocess.TimeoutExpired:
         return False
     return (r.returncode != 0) if kind == "refuse" else (r.returncode == 0)
@@ -109,18 +115,16 @@ def main() -> int:
     ap.add_argument("-v", "--verbose", action="store_true", help="name each file that misses")
     args = ap.parse_args()
     badc = badc_path()
-    if not GM2.is_dir() or not ACK.is_dir():
-        print("modula2 smoke skipped: run demos/modula2/setup.py for the sources")
-        return 0
     if not badc.is_file():
-        print(f"modula2 smoke skipped: no badc at {badc}")
-        return 0
+        print(f"modula2 smoke FAILED: no badc at {badc}")
+        return 1
+    m2_setup.main([])
     start = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="badc-m2-smoke-") as t:
         tmp = Path(t)
         if not has_modula2(badc, tmp):
-            print("modula2 smoke skipped: badc has no `modula2` feature")
-            return 0
+            print(f"modula2 smoke FAILED: {badc} has no `modula2` feature")
+            return 1
         below = []
         with cf.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             for name, kind, dialect, rel, incs, floor in CHECKS:

@@ -18,22 +18,20 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	mov	x0, #0x1234             // =4660
-               	stur	w0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldr	w0, [sp, #0x8]
                	fmov	s16, w0
                	cnt	v16.8b, v16.8b
                	addv	b16, v16.8b
                	fmov	w0, s16
-               	and	x0, x0, #0x1
-               	cmp	w0, #0x1
-               	b.eq	<addr>
+               	tbnz	w0, #0x0, <addr>
                	mov	x0, #0xb                // =11
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0xf0f0             // =61680
-               	stur	x0, [x29, #-0x10]
-               	ldur	x0, [x29, #-0x10]
+               	str	x0, [sp]
+               	ldr	x0, [sp]
                	fmov	d16, x0
                	cnt	v16.8b, v16.8b
                	addv	b16, v16.8b

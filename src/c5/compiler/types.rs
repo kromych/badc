@@ -519,6 +519,54 @@ pub(crate) const ATOMIC_LIBCALLS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The runtime routines a `long double` wider than binary64 computes
+/// through: the libgcc name for binary128, the compiler-rt name for the x87
+/// format, and the prototype. The walker finds each by its binary128 name
+/// with `.libcall` appended, the slot no source name reaches.
+const LD_ARITH: &str = "long double(long double, long double)";
+const LD_COMPARE: &str = "int(long double, long double)";
+pub(crate) const LONG_DOUBLE_LIBCALLS: &[(&str, &str, &str)] = &[
+    ("__addtf3", "__addxf3", LD_ARITH),
+    ("__subtf3", "__subxf3", LD_ARITH),
+    ("__multf3", "__mulxf3", LD_ARITH),
+    ("__divtf3", "__divxf3", LD_ARITH),
+    ("__eqtf2", "__eqxf2", LD_COMPARE),
+    ("__netf2", "__nexf2", LD_COMPARE),
+    ("__lttf2", "__ltxf2", LD_COMPARE),
+    ("__letf2", "__lexf2", LD_COMPARE),
+    ("__gttf2", "__gtxf2", LD_COMPARE),
+    ("__getf2", "__gexf2", LD_COMPARE),
+    ("__unordtf2", "__unordxf2", LD_COMPARE),
+    ("__extendsftf2", "__extendsfxf2", "long double(float)"),
+    ("__extenddftf2", "__extenddfxf2", "long double(double)"),
+    ("__trunctfsf2", "__truncxfsf2", "float(long double)"),
+    ("__trunctfdf2", "__truncxfdf2", "double(long double)"),
+    ("__floatditf", "__floatdixf", "long double(long long)"),
+    (
+        "__floatunditf",
+        "__floatundixf",
+        "long double(unsigned long long)",
+    ),
+    ("__fixtfdi", "__fixxfdi", "long long(long double)"),
+    (
+        "__fixunstfdi",
+        "__fixunsxfdi",
+        "unsigned long long(long double)",
+    ),
+    ("__floattitf", "__floattixf", "long double(__int128)"),
+    (
+        "__floatuntitf",
+        "__floatuntixf",
+        "long double(unsigned __int128)",
+    ),
+    ("__fixtfti", "__fixxfti", "__int128(long double)"),
+    (
+        "__fixunstfti",
+        "__fixunsxfti",
+        "unsigned __int128(long double)",
+    ),
+];
+
 /// How an `_Atomic` object is reached: the instructions over this many
 /// bytes, a spin on the lock word at this offset, or [`ATOMIC_LIBCALLS`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -685,6 +733,18 @@ fn const_level_bit(level: i64) -> i64 {
     } else {
         0
     }
+}
+
+/// Whether `ty` records `const`, `volatile` and `_Atomic` at derivation
+/// `level`, 0 being the base type.
+#[cfg(feature = "zig")]
+pub(crate) fn level_qualifiers(ty: i64, level: i64) -> (bool, bool, bool) {
+    let has = |bit: i64| ty & bit != 0;
+    (
+        has(const_level_bit(level)),
+        has(volatile_level_bit(level)),
+        has(atomic_level_bit(level)),
+    )
 }
 
 /// The [`VOL_LVL_MASK`] bit for `level`, 0 past the field.
@@ -1288,11 +1348,14 @@ pub(super) fn format_fn_type(
             alloc::string::String::new()
         };
         let depth = depth as usize;
-        let stars = if decl.is_empty() && depth <= top {
+        let mut stars = if decl.is_empty() && depth <= top {
             qualified_stars(tag, top + 1 - depth..top + 1)
         } else {
             "*".repeat(depth)
         };
+        if f.block && stars.starts_with('*') {
+            stars.replace_range(..1, "^");
+        }
         let conv = match f.conv {
             crate::c5::codegen::CallConv::Target => "",
             crate::c5::codegen::CallConv::Ms => "__attribute__((ms_abi))",
@@ -2214,6 +2277,16 @@ mod ty_tag {
         let s = fn_type_spelling(add_ptr_level(Ty::Int as i64), &f, 2, &[]);
         assert_eq!(s, "int (**)()");
         assert!(format_type(-1, &[]).contains("ty@"));
+    }
+
+    #[test]
+    fn a_block_pointer_spells_its_caret() {
+        let f = crate::c5::symbol::FnType {
+            block: true,
+            ..Default::default()
+        };
+        let s = fn_type_spelling(add_ptr_level(Ty::Int as i64), &f, 1, &[]);
+        assert_eq!(s, "int (^)()");
     }
 
     #[test]

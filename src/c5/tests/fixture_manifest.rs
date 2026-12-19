@@ -88,6 +88,9 @@ impl Fixture {
 /// `.skip(RUNNERS, why)` for the runners it stays off, or
 /// `no_status(name, why)`.
 pub(crate) const FIXTURES: &[Fixture] = &[
+    row("read_modify_write_loop_returns_the_value_read.c", 0),
+    row("parameter_passed_on_by_a_floating_point_function.c", 0),
+    row("copy_out_of_an_object_in_a_reused_frame_cell.c", 0),
     row("assert_writes_to_stderr_and_aborts.c", 0),
     row("two_stored_doubles_read_as_a_vector.c", 0),
     row("frame_without_pointer_borrows.c", 0),
@@ -97,11 +100,18 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("fp_sign_bit_operations.c", 0),
     row("fp_compare_with_constants.c", 0),
     row("call_alignment_past_saved_registers.c", 0),
+    row("over_aligned_block_object_reuses_a_temporary_cell.c", 0),
     row("floating_returns_joined_when_inlined.c", 0),
     row("chacha20_block_on_a_local_array.c", 0),
     row("mm_malloc_name_macros.c", 42),
     row("builtin_library_functions_need_no_declaration.c", 0),
     row("c99_comparison_macros_raise_no_invalid.c", 0),
+    row("gcc_classification_builtins_read_the_encoding.c", 0),
+    row("gcc_nan_builtins_and_type_classes.c", 0),
+    row("gcc_object_size_checking_builtins.c", 0),
+    row("gcc_va_arg_pack_builtins.c", 0),
+    row("clang_sponentry_builtin.c", 0).skip(X64 | CLI_X64, "an AArch64 builtin"),
+    row("clang_os_log_format_builtins.c", 0),
     row("cpuid_h_reads_the_processor.c", 0),
     row("x86_system_builtins_read_the_processor.c", 0),
     row("x86_system_wrappers_execute.c", 0),
@@ -526,6 +536,8 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("spill_slot_reuse_disjoint_calls.c", 0),
     row("rotate_variable_count.c", 0),
     row("rotate_32bit_words.c", 0),
+    row("rotate_count_read_by_a_return.c", 0),
+    row("a_select_on_the_low_word_of_a_wide_mask.c", 0),
     row("bits_between_register_files.c", 0),
     row("vector_lane_runs_keep_what_they_do_not_write.c", 0),
     row("vector_parts_of_wider_vectors.c", 0),
@@ -538,6 +550,9 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("counted_loops_close_on_their_step.c", 0),
     row("a_step_read_by_a_later_branch.c", 0),
     row("a_step_tested_again_after_compares.c", 0),
+    row("an_and_assign_of_a_complement_clears_the_bits.c", 0),
+    row("main_takes_the_environment_as_its_third_parameter.c", 0),
+    row("a_pointer_member_of_a_struct_argument_reaches_the_callers_object.c", 0),
     row("memory_operands_updated_in_place.c", 0),
     row("local_address_through_phi.c", 0),
     row("stores_overwritten_before_a_read.c", 0),
@@ -573,6 +588,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_pointer_write_helper.c", 0),
     row("inline_local_array_callee.c", 0),
     row("hex_float_literal.c", 0),
+    row("float_constant_rounds_once.c", 42),
     row("bool_normalize_c99.c", 0),
     row("branch_fuse_cmp.c", 0),
     row("branch_fuse_fp_nan.c", 0),
@@ -838,6 +854,9 @@ pub(crate) const FIXTURES: &[Fixture] = &[
         
         .skip(X64 | CLI_X64, A64_ASM)
         .skip(PE_ARM64, "a COFF object has no relocation for its `:got:` operands; clang refuses them too"),
+    row("inline_asm_a64_tls_operators.c", 42)
+        .skip(JIT, JIT_TLS)
+        .skip(ELF, "a single-file image applies no relocation operator; the link does"),
     row("inline_asm_a64_ccmp.c", 42),
     row("inline_asm_a64_bitfield.c", 42),
     row("inline_asm_a64_prfm.c", 42),
@@ -928,6 +947,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_high_byte_clobber.c", 42),
     row("inline_asm_a64_fp_modifier.c", 42),
     row("inline_asm_a64_dp.c", 42).skip(X64 | CLI_X64, A64_ASM),
+    row("inline_asm_a64_flags_branches.c", 0).skip(X64 | CLI_X64, A64_ASM),
     row("inline_asm_a64_sp_operand.c", 42).skip(X64 | CLI_X64, A64_ASM),
     row("inline_asm_a64_labels.c", 42).skip(X64 | CLI_X64, A64_ASM),
     row("inline_asm_a64_label_directive.c", 42).skip(X64 | CLI_X64, A64_ASM),
@@ -1262,11 +1282,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("creat_creates_and_truncates.c", 0),
     row("object_size_of_a_dereferenced_pointer_variable.c", 0),
     row("object_size_of_an_array_completed_later.c", 0),
-    row("self_declared_string_and_ctype_extensions.c", 0).skip(
-        ELF | ELF_X64,
-        "its `strlcpy` comes from the on-demand join, which a single image has no link step for; \
-             `string_extensions_join_the_linux_link` runs it",
-    ),
+    row("self_declared_string_and_ctype_extensions.c", 0),
     row("semaphore_counts_and_waits.c", 0),
     row("temp_files_truncate_sleep.c", 0),
     row("basename_dirname_split.c", 0),
@@ -1283,13 +1299,14 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("quick_exit_runs_its_handlers.c", 5),
     row("popen_reads_command_output.c", 0),
     row("pthread_lifecycle.c", 0),
-    // pthread_lifecycle.c and pthread_once_keys.c run only as executables:
-    // the JIT unmaps a program once its main returns, while a detached
-    // thread may still run the program's code, and runs main on a thread
-    // whose exit runs the destructors main's keys leave set.
+    // pthread_lifecycle.c and pthread_once_keys.c run as executables and
+    // under `badc --jit`, not in process: an in-process run unmaps a
+    // program once its main returns, while a detached thread may still run
+    // the program's code, and calls main on a thread whose exit runs the
+    // destructors main's keys leave set.
     row("pthread_mutex_cond.c", 0),
     row("pthread_once_keys.c", 0)
-        .skip(JIT, "TODO(#2334): the JIT runs main on a thread whose exit runs the key destructors main left"),
+        .skip(JIT, "an in-process run calls main on a thread whose exit runs the key destructors main left"),
     row("setenv_then_get.c", 'Z' as i32),
     // POSIX setenv overwrite semantics, from the program's own setenv over
     // msvcrt's 2-parameter _putenv_s: the headers declare none.
@@ -1359,9 +1376,21 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     // memmem / getline / getdelim / dprintf, bound on every host this
     // module runs on.
     row("stdio_line_input.c", 0),
+    // open_memstream / fmemopen: msvcrt exports neither, so the PE lanes
+    // run `libc/lib/memstream.c` and `stdio_flush.c`.
+    row("stdio_memory_streams.c", 0),
     row("string_memmem.c", 0),
     row("stat_timespec.c", 0),
     row("malloc_size.c", 0),
+    row("self_declared_inline_library_functions_link.c", 0),
+    row("asctime_and_ctime_follow_the_c17_format.c", 0),
+    row("platform_extensions_reach_the_c_library.c", 0)
+        .skip(WINDOWS, "the C library declares none of these"),
+    row("windows_ftelli64_reports_the_stream_position.c", 0),
+    row("windows_getws_reads_the_c_library_stdin.c", 0),
+    row("windows_recalloc_zeroes_the_bytes_a_block_grows_by.c", 0),
+    row("windows_ucrt_64_bit_time_conversions_and_timezone.c", 0),
+    row("windows_wctype_family_follows_the_c_library_locale.c", 0),
     // On Native:
     // sprintf with two fixed args + four variadic. macOS arm64
     // variadic ABI puts variadic args on the stack while fixed
@@ -1848,10 +1877,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("pointer_to_array_struct_field.c", 0),
     row("predefined_macros_are_defined.c", 0),
     row("preinc_narrow_lvalue_wraps.c", 0),
-    row("setlocale_decimal_point.c", 0).skip(
-        JIT,
-        "it runs in the test process, where its `setlocale(LC_ALL, ..)` outlives the run",
-    ),
+    row("setlocale_decimal_point.c", 0),
     row("sizeof_deref_array_clears_decay.c", 0),
     row("sizeof_function_call_truncation.c", 0),
     row("sizeof_pointer_to_array_subscript.c", 0).skip(WINDOWS, SIZE_T_LONG),
@@ -1900,6 +1926,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("generic_function_types.c", 0),
     row("function_returning_pointer_to_array.c", 0),
     row("array_typedef_derivations.c", 0),
+    row("array_typedef_param_declarators.c", 0),
     row("struct_array_member_brace_elision.c", 0),
     row("pointer_constant_arithmetic.c", 0),
     row("static_initializer_address_casts.c", 0),
@@ -2041,6 +2068,8 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_x64_crc32.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_label_directive.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_sse.c", 42),
+    row("inline_asm_simd_named_register.c", 42),
+    row("inline_asm_symbol_operands.c", 42),
     row("inline_asm_x64_setcc.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_cmov.c", 42).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_x64_bound_operands.c", 42).skip(A64 | CLI_A64, X64_ASM).skip(PE_X64, WIN_ASM),
@@ -2126,6 +2155,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("isa_availability_follows_cpuid.c", 0),
     row("interlocked_functions_out_of_line.c", 0),
     row("ucrt_entry_point_without_its_header.c", 0),
+    row("windows_ucrt_stream_entry_points_use_the_msvcrt_streams.c", 0),
     row("winmain_command_line.c", 0),
     row("wwinmain_command_line.c", 0),
     row("spawn_nowait_handle_is_pointer_sized.c", 0),
@@ -2275,6 +2305,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("case_range_wide.c", 0),
     row("cast_fn_ptr_named_param_scope.c", 0),
     row("char_constant_int_type.c", 0),
+    no_status("classification_builtins_raise_no_exception.c", BADC_DEFINED),
     no_status("code_as_data.c", NO_ONE_STATUS),
     row("compound_literal_addr_init.c", 0),
     row("compound_literal_array_element.c", 0),
@@ -2391,12 +2422,15 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     no_status("kernel_model_stack_guard.c", NO_REFERENCE),
     row("large_aggregate_copy.c", 0),
     row("large_int_literal_auto_promotes.c", 0),
+    row("late_constant_arguments_reach_the_callee.c", 0),
     no_status("libc_address_in_static_init.c", NO_REFERENCE),
     row("local_array_designator.c", 0),
     row("local_multidim_struct_array_designator.c", 0),
     row("local_struct_array_brace_init.c", 0),
     row("local_struct_array_compound_literal_runtime.c", 0),
     row("local_template_byte_probe.c", 0).skip(CLI, NEEDS_O),
+    row("long_double_constant_image.c", 0),
+    row("long_double_computes_in_its_format.c", 0),
     row("macro_arg_blue_paint.c", 0),
     row("macro_argument_rescan.c", 0),
     row("macro_paste_empty_arg_placemarker.c", 0),
@@ -2461,6 +2495,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("scoped_state_loop_dead_arm.c", 0).skip(CLI, NEEDS_O),
     row("select_operand_guard_folds.c", 0).skip(CLI, NEEDS_O),
     row("shadowed_fn_signature_restored.c", 0),
+    no_status("signaling_nan_constants_convert_as_the_hardware_does.c", BADC_DEFINED),
     row("size_t_is_unsigned.c", 0),
     row("sizeof_array_compound_literal.c", 0),
     row("sizeof_builtin_result_shape.c", 0),
@@ -2472,6 +2507,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     no_status("stac_region_phi_branch.c", NO_REFERENCE),
     row("stack_protector_canary.c", 0),
     row("stack_protector_frame_order.c", 0),
+    row("stat_follows_the_target_library.c", 1),
     row("static_init_offsetof.c", 0),
     row("static_init_paren_cast_string.c", 0),
     row("static_inline_function.c", 0),
@@ -2560,11 +2596,16 @@ pub(crate) const FIXTURES: &[Fixture] = &[
 /// leave sp as it found it; badc's frames follow one that leaves it moved
 /// (`Frame::dynamic_sp`), a stack switch spanning statements or a statement
 /// that lists sp as clobbered. badc's `math_errhandling` is `MATH_ERREXCEPT`
-/// on every target, where glibc's adds `MATH_ERRNO`. Every backend runs
-/// these at -O0 and -O.
+/// on every target, where glibc's adds `MATH_ERRNO`. Its classification
+/// builtins raise no exception for a signaling NaN, where gcc's and clang's
+/// may, and its constant conversion of one keeps the payload, as clang's and
+/// the hardware's do, where gcc's folds a narrowing one to the default NaN.
+/// Every backend runs these at -O0 and -O.
 pub(crate) const BADC_FIXTURES: &[(&str, i32)] = &[
     ("inline_asm_stack_switch_spill.c", 0),
     ("inline_asm_declared_sp_clobber.c", 0),
     ("inline_asm_leaf_sp_clobber.c", 0),
     ("math_errhandling_is_floating_exceptions.c", 0),
+    ("classification_builtins_raise_no_exception.c", 0),
+    ("signaling_nan_constants_convert_as_the_hardware_does.c", 0),
 ];

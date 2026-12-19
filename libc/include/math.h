@@ -181,6 +181,8 @@
 #pragma binding(libc::nexttoward, "_nexttoward")
 #pragma binding(libc::nexttowardf, "_nexttowardf")
 #pragma binding(libc::nexttowardl, "_nexttoward")
+#pragma binding(libc::__sincos, "___sincos")
+#pragma binding(libc::__sincosf, "___sincosf")
 #endif
 
 #ifdef __linux__
@@ -353,6 +355,11 @@
 #pragma binding(libm::nexttoward, "nexttoward")
 #pragma binding(libm::nexttowardf, "nexttowardf")
 #pragma binding(libm::nexttowardl, "nexttowardl")
+#ifdef _GNU_SOURCE
+#pragma binding(libm::sincos, "sincos")
+#pragma binding(libm::sincosf, "sincosf")
+#pragma binding(libm::sincosl, "sincosl")
+#endif
 #endif
 
 #ifdef _WIN32
@@ -454,9 +461,8 @@
 // with a single FP instruction (sqrtf, fabsf, floorf, ceilf, truncf)
 // lower a direct call via `#pragma intrinsic` below; the binding exists
 // so taking the function's address resolves to a real callable symbol.
-// `fabsf` is an MSVC compiler intrinsic that neither msvcrt.dll nor
-// ucrtbase.dll exports, so its address has no library symbol to resolve
-// to on Windows; only its direct (instruction) call is available here.
+// `fabsf` is an MSVC compiler intrinsic that the x64 msvcrt.dll and
+// ucrtbase.dll do not export; libc/lib/math_defs.c defines it.
 #pragma binding(ucrtbase::sqrtf,  "sqrtf")
 #pragma binding(ucrtbase::floorf, "floorf")
 #pragma binding(ucrtbase::ceilf,  "ceilf")
@@ -612,93 +618,34 @@
 #endif
 
 // C99 7.12.3: the classification macros take any real floating type and
-// classify the value in its own type. Each dispatches on the argument's
-// size, as the macOS SDK does, to a form that inspects the IEEE-754
-// binary32 or binary64 fields directly, so none needs a library call. The
-// functions keep the macros' names so `(isnan)(x)` and `&isnan` still name
-// a callable, as the double form.
-static inline int __badc_fpclassifyf(float x) {
-    union {
-        float f;
-        unsigned int u;
-    } a;
-    a.f = x;
-    unsigned int exp = (a.u >> 23) & 0xff;
-    unsigned int man = a.u & 0x7fffff;
-    if (exp == 0) {
-        return man == 0 ? FP_ZERO : FP_SUBNORMAL;
-    }
-    if (exp == 0xff) {
-        return man == 0 ? FP_INFINITE : FP_NAN;
-    }
-    return FP_NORMAL;
-}
+// classify the value in its own type, from its encoding, as the builtins
+// do. The functions keep the macros' names so `(isnan)(x)` and `&isnan`
+// still name a callable, as the double form.
+#define __BADC_FP_CLASSES FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO
 static inline int fpclassify(double x) {
-    union {
-        double d;
-        unsigned long long u;
-    } a;
-    a.d = x;
-    unsigned long long exp = (a.u >> 52) & 0x7ff;
-    unsigned long long man = a.u & 0xfffffffffffffULL;
-    if (exp == 0) {
-        return man == 0 ? FP_ZERO : FP_SUBNORMAL;
-    }
-    if (exp == 0x7ff) {
-        return man == 0 ? FP_INFINITE : FP_NAN;
-    }
-    return FP_NORMAL;
-}
-// TODO: classify in the long double format once long double values are
-// held in it; until then a long double value is a binary64 one.
-static inline int __badc_fpclassifyl(long double x) {
-    return fpclassify((double)x);
-}
-static inline int __badc_signbitf(float x) {
-    union {
-        float f;
-        unsigned int u;
-    } a;
-    a.f = x;
-    return (int)(a.u >> 31);
+    return __builtin_fpclassify(__BADC_FP_CLASSES, x);
 }
 static inline int signbit(double x) {
-    union {
-        double d;
-        unsigned long long u;
-    } a;
-    a.d = x;
-    return (int)(a.u >> 63);
-}
-static inline int __badc_signbitl(long double x) {
-    return signbit((double)x);
+    return __builtin_signbit(x);
 }
 static inline int isnan(double x) {
-    return fpclassify(x) == FP_NAN;
+    return __builtin_isnan(x);
 }
 static inline int isinf(double x) {
-    return fpclassify(x) == FP_INFINITE;
-}
-// The category codes are unordered: msvcrt's are bit masks.
-static inline int __badc_finite_class(int c) {
-    return c != FP_NAN && c != FP_INFINITE;
+    return __builtin_isinf(x);
 }
 static inline int isfinite(double x) {
-    return __badc_finite_class(fpclassify(x));
+    return __builtin_isfinite(x);
 }
 static inline int isnormal(double x) {
-    return fpclassify(x) == FP_NORMAL;
+    return __builtin_isnormal(x);
 }
-#define fpclassify(x) \
-    (sizeof(x) == sizeof(float) ? __badc_fpclassifyf(x) \
-     : sizeof(x) == sizeof(double) ? fpclassify(x) : __badc_fpclassifyl(x))
-#define isnan(x) (fpclassify(x) == FP_NAN)
-#define isinf(x) (fpclassify(x) == FP_INFINITE)
-#define isfinite(x) __badc_finite_class(fpclassify(x))
-#define isnormal(x) (fpclassify(x) == FP_NORMAL)
-#define signbit(x) \
-    (sizeof(x) == sizeof(float) ? __badc_signbitf(x) \
-     : sizeof(x) == sizeof(double) ? signbit(x) : __badc_signbitl(x))
+#define fpclassify(x) __builtin_fpclassify(__BADC_FP_CLASSES, x)
+#define isnan(x) __builtin_isnan(x)
+#define isinf(x) __builtin_isinf(x)
+#define isfinite(x) __builtin_isfinite(x)
+#define isnormal(x) __builtin_isnormal(x)
+#define signbit(x) __builtin_signbit(x)
 // C99 7.12.14 relational macros over the builtins, as glibc's, the macOS
 // SDK's and mingw-w64's headers have them: each argument is evaluated
 // once, and a quiet NaN raises no invalid exception.
@@ -709,8 +656,20 @@ static inline int isnormal(double x) {
 #define islessgreater(x, y) __builtin_islessgreater(x, y)
 #define isunordered(x, y) __builtin_isunordered(x, y)
 // C99 7.12.11.1: copysign copies the sign bit; copysignf reuses the double
-// form, a float magnitude widening to double exactly.
-static inline double copysign(double x, double y) {
+// form, a float magnitude widening to double exactly. libc/lib/math_defs.c,
+// libc/lib/scalbn.c and libc/lib/frexpf.c define __BADC_MATH_FN,
+// __BADC_SCALBN_FN and __BADC_FREXPF_FN empty to take the bodies so marked
+// as external definitions (C17 7.1.4p2); each group imports the same names.
+#ifndef __BADC_MATH_FN
+#define __BADC_MATH_FN static inline
+#endif
+#ifndef __BADC_SCALBN_FN
+#define __BADC_SCALBN_FN static inline
+#endif
+#ifndef __BADC_FREXPF_FN
+#define __BADC_FREXPF_FN static inline
+#endif
+__BADC_MATH_FN double copysign(double x, double y) {
     union {
         double d;
         unsigned long long u;
@@ -720,16 +679,16 @@ static inline double copysign(double x, double y) {
     ax.u = (ax.u & 0x7fffffffffffffffULL) | (ay.u & 0x8000000000000000ULL);
     return ax.d;
 }
-static inline float copysignf(float x, float y) {
+__BADC_MATH_FN float copysignf(float x, float y) {
     return (float) copysign((double) x, (double) y);
 }
 
 // C99 7.12.12.1: fdim(x, y) is the positive difference x - y when
 // x > y, otherwise +0; a NaN argument propagates.
-static inline double fdim(double x, double y) {
+__BADC_MATH_FN double fdim(double x, double y) {
     return (x > y || x != x || y != y) ? x - y : 0.0;
 }
-static inline float fdimf(float x, float y) {
+__BADC_MATH_FN float fdimf(float x, float y) {
     return (float) fdim((double) x, (double) y);
 }
 
@@ -792,16 +751,16 @@ double erfc(double x);
 double ldexp(double x, int exp);
 // C99 7.12.6.13: scalbn / scalbln compute x * FLT_RADIX^n; with the
 // binary radix here that is ldexp, so they forward to it.
-static inline double scalbn(double x, int n) {
+__BADC_SCALBN_FN double scalbn(double x, int n) {
     return ldexp(x, n);
 }
-static inline double scalbln(double x, long n) {
+__BADC_SCALBN_FN double scalbln(double x, long n) {
     return ldexp(x, (int) n);
 }
-static inline float scalbnf(float x, int n) {
+__BADC_SCALBN_FN float scalbnf(float x, int n) {
     return (float) ldexp((double) x, n);
 }
-static inline float scalblnf(float x, long n) {
+__BADC_SCALBN_FN float scalblnf(float x, long n) {
     return (float) ldexp((double) x, (int) n);
 }
 // C99 7.12.6.4: frexp(x, *exp) splits x into a normalized
@@ -856,8 +815,8 @@ long long llroundf(float x);
 #ifdef _WIN32
 // The Universal CRT defines these in its header over the double forms
 // and exports neither.
-static inline float frexpf(float x, int *exp) { return (float)frexp(x, exp); }
-static inline float ldexpf(float x, int exp) { return (float)ldexp(x, exp); }
+__BADC_FREXPF_FN float frexpf(float x, int *exp) { return (float)frexp(x, exp); }
+__BADC_SCALBN_FN float ldexpf(float x, int exp) { return (float)ldexp(x, exp); }
 #else
 float frexpf(float x, int *exp);
 float ldexpf(float x, int exp);
@@ -961,19 +920,19 @@ long double fmal(long double x, long double y, long double z);
 #else
 // The double forms below are header definitions; `long double` is
 // `double` here.
-static inline long double scalbnl(long double x, int n) {
+__BADC_SCALBN_FN long double scalbnl(long double x, int n) {
     return scalbn(x, n);
 }
-static inline long double scalblnl(long double x, long n) {
+__BADC_SCALBN_FN long double scalblnl(long double x, long n) {
     return scalbln(x, n);
 }
-static inline long double copysignl(long double x, long double y) {
+__BADC_MATH_FN long double copysignl(long double x, long double y) {
     return copysign(x, y);
 }
-static inline long double fdiml(long double x, long double y) {
+__BADC_MATH_FN long double fdiml(long double x, long double y) {
     return fdim(x, y);
 }
-static inline long double fmal(long double x, long double y, long double z) {
+__BADC_MATH_FN long double fmal(long double x, long double y, long double z) {
     return fma(x, y, z);
 }
 #endif
@@ -1025,4 +984,16 @@ double jn(int n, double x);
 double y0(double x);
 double y1(double x);
 double yn(int n, double x);
+#endif
+
+// The sine and cosine of x in one call, stored through sinp and cosp: the
+// C libraries' extensions under their own names.
+#ifdef __APPLE__
+void __sincos(double x, double *sinp, double *cosp);
+void __sincosf(float x, float *sinp, float *cosp);
+#endif
+#if defined(__linux__) && defined(_GNU_SOURCE)
+void sincos(double x, double *sinp, double *cosp);
+void sincosf(float x, float *sinp, float *cosp);
+void sincosl(long double x, long double *sinp, long double *cosp);
 #endif

@@ -1264,9 +1264,26 @@ fn usz File.read(&self, char[] buf) {
 
 extern fn int __c3_file_fflush(void* f) @cname("fflush");
 extern fn int __c3_file_putchar(int c) @cname("putchar");
+extern void* __c3_file_stdoutp @cname("__stdoutp") @if(env::DARWIN);
+extern void* __c3_file_stdout @cname("stdout") @if(env::LINUX);
+extern fn char* __c3_file_iob() @cname("__iob_func") @if(env::WIN32);
+
+// The C library's `stdout`, which a `File` with no handle writes through:
+// msvcrt's is the second 48-byte FILE of `__iob_func()`.
+fn void* __c3_file_stdout_stream() {
+    $if env::DARWIN:
+        return __c3_file_stdoutp;
+    $endif
+    $if env::LINUX:
+        return __c3_file_stdout;
+    $endif
+    $if env::WIN32:
+        return __c3_file_iob() + 48;
+    $endif
+}
 
 fn void File.flush(&self) {
-    __c3_file_fflush(self.handle);
+    __c3_file_fflush(self.handle == null ? __c3_file_stdout_stream() : self.handle);
 }
 
 fn void File.write_byte(&self, char c) {

@@ -38,8 +38,7 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpq	$0x2a, %rax
                	jne	<addr>
-               	movq	0x8(%rsp), %rax
-               	cmpq	$0x2a, %rax
+               	cmpq	$0x2a, 0x8(%rsp)
                	jne	<addr>
                	xorl	%eax, %eax
                	addq	$0x18, %rsp

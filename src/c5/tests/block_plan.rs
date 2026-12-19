@@ -546,7 +546,7 @@ fn repeated_test_keeps_its_source_line() {
     let build =
         aarch64::lower(&program, target, opts, &imports, None, LowerMode::Full).expect("lower");
     let rows = &build.ssa_line_rows;
-    assert!(rows.windows(2).all(|w| w[0].0 <= w[1].0), "{rows:?}");
+    assert!(rows.windows(2).all(|w| w[0].at <= w[1].at), "{rows:?}");
     let ws: Vec<u32> = build
         .text
         .as_chunks::<4>()
@@ -564,8 +564,8 @@ fn repeated_test_keeps_its_source_line() {
     let line_at = |word: usize| {
         rows.iter()
             .rev()
-            .find(|r| r.0 <= word * 4)
-            .map(|r| r.1)
+            .find(|r| r.at <= word * 4)
+            .map(|r| r.line)
             .unwrap_or(0)
     };
     assert_ne!(line_at(bottom), 0, "{rows:?}");

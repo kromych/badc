@@ -605,9 +605,8 @@ fn val_unary(
                 *i += 1;
             }
             if *i == start {
-                let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
                 *i = pct + 1;
-                while *i < b.len() && ident(b[*i]) {
+                while *i < b.len() && is_symbol_byte(b[*i]) {
                     *i += 1;
                 }
                 if *i == pct + 1 {
@@ -665,9 +664,8 @@ fn val_leaf(
         *i += len;
         return leaf_of(&sym);
     }
-    let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
     let start = *i;
-    while *i < b.len() && ident(b[*i]) {
+    while *i < b.len() && is_symbol_byte(b[*i]) {
         *i += 1;
     }
     if *i == start {

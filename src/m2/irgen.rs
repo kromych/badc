@@ -2,8 +2,10 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{ArgPlacement, CallConv, Target, plan_param_regs_aggs};
+use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
+use crate::c5::codegen::{
+    ArgPlacement, CExport, CallConv, StdStream, Target, plan_param_regs_aggs,
+};
 use crate::c5::compiler::types::UNSIGNED_BIT;
 use crate::c5::ir::{
     ArgWidths, BinOp, BlockId, FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, StoreKind,
@@ -160,8 +162,9 @@ struct ModuleIrGen<'a> {
     variables: Vec<VariableInfo>,
     capture_layouts: Vec<CaptureLayout>,
     ssa_funcs: Vec<FunctionSsa>,
-    extern_bindings: BTreeMap<String, i64>,
-    bindings: Vec<Binding>,
+    extern_bindings: BTreeMap<String, CCallee>,
+    /// Each binding with the `#pragma dylib` name and the path of its library.
+    bindings: Vec<((&'static str, &'static str), Binding)>,
     foreign_syms: BTreeMap<String, usize>,
     extern_function_imports: Vec<(usize, String)>,
     exc_state: Option<ExcStateOffsets>,
@@ -267,7 +270,7 @@ impl<'a> ModuleIrGen<'a> {
         pc
     }
 
-    fn ensure_extern_binding(&mut self, prim: ExternPrim) -> i64 {
+    fn ensure_extern_binding(&mut self, prim: ExternPrim) -> CCallee {
         let ptr_ty = (Ty::Char as i64) + (Ty::Ptr as i64);
         let u64_ty = (Ty::LongLong as i64) | UNSIGNED_BIT;
         let i64_ty = Ty::LongLong as i64;
@@ -320,27 +323,94 @@ impl<'a> ModuleIrGen<'a> {
             ExternPrim::Time => ("time", Some(i64_ty), alloc::vec![ptr_ty]),
             _ => unreachable!("inline primitive has no libc binding"),
         };
-        if let Some(&idx) = self.extern_bindings.get(local_name) {
-            return idx;
+        self.c_binding(local_name, return_type_tag, param_types)
+    }
+
+    /// The C library's function `local_name`: its binding where the target's
+    /// headers bind it, else an external function the link takes from badc's
+    /// C library.
+    fn c_binding(
+        &mut self,
+        local_name: &str,
+        return_type_tag: Option<i64>,
+        param_types: Vec<i64>,
+    ) -> CCallee {
+        if let Some(&f) = self.extern_bindings.get(local_name) {
+            return f;
         }
-        let real_symbol = if self.target == Target::MacOSAarch64 {
-            alloc::format!("_{local_name}")
-        } else {
-            String::from(local_name)
+        let f = match self.target.c_library_binding(local_name) {
+            Some(export) => CCallee::Binding(self.push_binding(
+                local_name,
+                export,
+                return_type_tag,
+                param_types,
+            )),
+            None => {
+                let pc = self.ensure_foreign_symbol(local_name, false);
+                CCallee::external(pc, None, return_type_tag, self.target)
+            }
         };
-        let idx = self.bindings.len() as i64;
-        self.bindings.push(Binding {
+        self.extern_bindings.insert(String::from(local_name), f);
+        f
+    }
+
+    fn push_binding(
+        &mut self,
+        local_name: &str,
+        export: CExport,
+        return_type_tag: Option<i64>,
+        param_types: Vec<i64>,
+    ) -> i64 {
+        let binding = Binding {
             is_variadic: false,
             prototyped: true,
             fixed_args: param_types.len(),
             return_type_tag,
             param_types,
             local_name: String::from(local_name),
-            real_symbol,
-            is_data: false,
-        });
-        self.extern_bindings.insert(String::from(local_name), idx);
-        idx
+            real_symbol: String::from(export.symbol),
+            is_data: export.data,
+        };
+        self.bindings.push(((export.dylib, export.path), binding));
+        self.bindings.len() as i64 - 1
+    }
+
+    /// The C library's `stdout` stream, which the console's output reaches.
+    fn emit_c_stdout(&mut self, b: &mut SsaBuilder) -> ValueId {
+        match self.target.std_stream(1) {
+            StdStream::Data(name) => {
+                if !self.extern_bindings.contains_key(name)
+                    && let Some(export) = self.target.c_library_binding(name)
+                {
+                    let idx = self.push_binding(name, export, None, Vec::new());
+                    self.extern_bindings
+                        .insert(String::from(name), CCallee::Binding(idx));
+                }
+                let found = (self.symbols.iter()).position(|s| {
+                    !s.defined_here && s.class == Token::Glo as i64 && s.name == name
+                });
+                let sym = found.unwrap_or_else(|| {
+                    self.symbols.push(Symbol {
+                        name: String::from(name),
+                        class: Token::Glo as i64,
+                        type_: Ty::LongLong as i64,
+                        defined_here: false,
+                        is_extern_decl: true,
+                        linkage: Linkage::External,
+                        ..Default::default()
+                    });
+                    self.symbols.len() - 1
+                });
+                let addr = b.imm_data_extern(sym as u32);
+                b.load(addr, LoadKind::I64)
+            }
+            StdStream::Array { func, offset } => {
+                let ret = Some(Ty::LongLong as i64);
+                let bind = self.c_binding(func, ret, Vec::new());
+                let base = b.call_c(bind, Vec::new(), FpMask::EMPTY, false);
+                b.binop_imm(BinOp::Add, base, offset)
+            }
+        }
     }
 
     fn ent_pc_of(pid: ProcId) -> usize {
@@ -1045,27 +1115,25 @@ impl<'a> ModuleIrGen<'a> {
                 (0, None, ifs)
             }
         };
-        let dylibs = if self.bindings.is_empty() {
-            Vec::new()
-        } else {
-            let path = match self.target {
-                Target::MacOSAarch64 => "/usr/lib/libSystem.B.dylib",
-                Target::LinuxX64 | Target::LinuxAarch64 => "libc.so.6",
-                Target::WindowsX64 | Target::WindowsAarch64 => "msvcrt.dll",
-            };
-            alloc::vec![DylibSpec {
-                name: String::from("libc"),
-                path: String::from(path),
-                bindings: self.bindings,
-                own_header: true,
-            }]
-        };
+        let mut dylibs: Vec<DylibSpec> = Vec::new();
+        for ((name, path), binding) in self.bindings {
+            match dylibs.last_mut() {
+                Some(last) if last.path == path => last.bindings.push(binding),
+                _ => dylibs.push(DylibSpec {
+                    name: String::from(name),
+                    path: String::from(path),
+                    bindings: alloc::vec![binding],
+                    own_header: true,
+                }),
+            }
+        }
         let mut program = Program {
             target: self.target,
             data: self.data,
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),
             asm_global_names: Vec::new(),
+            asm_definitions: Default::default(),
             asm_visibility: Vec::new(),
             variant_pcs: Vec::new(),
             asm_unit: false,
@@ -1111,11 +1179,14 @@ impl<'a> ModuleIrGen<'a> {
             dylibs,
             dllmain_pc: None,
             source_files: self.files.table,
+            dwarf_language: crate::c5::program::DW_LANG_C99,
+            debug_names: alloc::collections::BTreeMap::new(),
             source_path: self.files.path,
             variables: self.variables,
             structs: self.dwarf.structs,
             typedefs: Vec::new(),
             prototypes: Vec::new(),
+            zig_translation: String::new(),
             enums: self.dwarf.enums,
             entry_name,
             entry_pragma: None,
@@ -1316,7 +1387,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             let fd = this.b.imm(2);
             let call = this
                 .b
-                .call_ext(write, alloc::vec![fd, at, len], FpMask::EMPTY, false);
+                .call_c(write, alloc::vec![fd, at, len], FpMask::EMPTY, false);
             let mut widths = ArgWidths::default();
             widths.set(0, 4);
             this.b.set_call_arg_widths(call, widths);
@@ -1327,7 +1398,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         put(self, p, p_len);
         let len = self
             .b
-            .call_ext(strlen, alloc::vec![text], FpMask::EMPTY, false);
+            .call_c(strlen, alloc::vec![text], FpMask::EMPTY, false);
         put(self, text, len);
         let nl_off = self.module.intern_string("\n");
         let nl = self.b.imm_data(nl_off);
@@ -1348,9 +1419,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             return self.emit_trap();
         }
         let idx = self.module.ensure_extern_binding(ExternPrim::Exit);
-        let call = self
-            .b
-            .call_ext(idx, alloc::vec![code], FpMask::EMPTY, false);
+        let call = self.b.call_c(idx, alloc::vec![code], FpMask::EMPTY, false);
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
         self.b.set_call_arg_widths(call, widths);
@@ -1437,6 +1506,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             .unwrap_or(0);
         self.b.set_src(InstSrc {
             line,
+            col: 0,
             file,
             offset: span.start,
         });
@@ -4735,10 +4805,16 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         }
 
         let idx = self.module.ensure_extern_binding(prim);
-        if (prim == ExternPrim::Fflush || prim == ExternPrim::Time) && arg_vals.is_empty() {
+        // `Flush` flushes the console's stream: a walk of every stream would
+        // contend with the other programs a JIT process runs.
+        if prim == ExternPrim::Fflush && arg_vals.is_empty() {
+            let out = self.module.emit_c_stdout(self.b);
+            arg_vals.push(out);
+        }
+        if prim == ExternPrim::Time && arg_vals.is_empty() {
             arg_vals.push(self.b.imm(0));
         }
-        let call = self.b.call_ext(idx, arg_vals, FpMask::EMPTY, false);
+        let call = self.b.call_c(idx, arg_vals, FpMask::EMPTY, false);
         let mut widths = ArgWidths::default();
         let mut low_mask = 0u64;
         match prim {

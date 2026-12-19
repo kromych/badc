@@ -24,6 +24,7 @@ __cmsg_nxthdr                            GLIBC_2.17
 __confstr_chk                            GLIBC_2.17
 __cxa_at_quick_exit                      GLIBC_2.17
 __cxa_atexit                             GLIBC_2.17
+__cxa_finalize                           GLIBC_2.17
 __dprintf_chk                            GLIBC_2.17
 __environ                                GLIBC_2.17
 __errno_location                         GLIBC_2.17
@@ -214,6 +215,7 @@ bzero                                    GLIBC_2.17
 c16rtomb                                 GLIBC_2.17
 c32rtomb                                 GLIBC_2.17
 calloc                                   GLIBC_2.17
+canonicalize_file_name                   GLIBC_2.17
 catclose                                 GLIBC_2.17
 catgets                                  GLIBC_2.17
 catopen                                  GLIBC_2.17
@@ -585,6 +587,7 @@ mkfifo                                   GLIBC_2.17
 mkfifoat                                 GLIBC_2.17
 mknod                                    GLIBC_2.33
 mknodat                                  GLIBC_2.33
+mkostemp                                 GLIBC_2.17
 mkstemp                                  GLIBC_2.17
 mkstemps                                 GLIBC_2.17
 mktemp                                   GLIBC_2.17
@@ -1010,6 +1013,7 @@ tempnam                                  GLIBC_2.17
 textdomain                               GLIBC_2.17
 tfind                                    GLIBC_2.17
 time                                     GLIBC_2.17
+timegm                                   GLIBC_2.17
 timer_create                             GLIBC_2.17
 timer_delete                             GLIBC_2.17
 timer_getoverrun                         GLIBC_2.17
@@ -1144,7 +1148,6 @@ dlsym   -
 
 [libgcc_s.so.1]
 __clear_cache GCC_3.0
-__trunctfdf2  GCC_3.0
 
 [libm.so.6]
 acos            GLIBC_2.17
@@ -1302,6 +1305,9 @@ roundl          GLIBC_2.17
 scalblnl        GLIBC_2.17
 scalbnl         GLIBC_2.17
 sin             GLIBC_2.17
+sincos          GLIBC_2.17
+sincosf         GLIBC_2.17
+sincosl         GLIBC_2.17
 sinf            GLIBC_2.17
 sinh            GLIBC_2.17
 sinhf           GLIBC_2.17

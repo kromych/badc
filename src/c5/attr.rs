@@ -49,6 +49,12 @@ pub(crate) enum Attr {
     /// `address_space(N)`: non-generic address space number for DWARF
     /// `DW_AT_address_class`.
     AddressSpace,
+    /// `deprecated`, with an optional message.
+    Deprecated,
+    /// `availability(platform, ...)`, clang's and Darwin GCC's.
+    Availability,
+    /// clang's `unavailable`, with an optional message: a use is an error.
+    Unavailable,
     /// Parsed with its operands and without effect on the code badc emits.
     Accepted,
 }
@@ -101,7 +107,7 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("alias", Alias, Gnu),
     ("visibility", Visibility, Gnu),
     ("patchable_function_entry", PatchableFunctionEntry, Gnu),
-    ("deprecated", Accepted, Gnu),
+    ("deprecated", Deprecated, Gnu),
     ("const", Accepted, Gnu),
     ("pure", Accepted, Gnu),
     ("malloc", Accepted, Gnu),
@@ -125,7 +131,8 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("noclone", Accepted, Gnu),
     ("error", CallDiagnostic, Gnu),
     ("warning", CallDiagnostic, Gnu),
-    ("unavailable", Accepted, Gnu),
+    ("unavailable", Unavailable, Gnu),
+    ("availability", Availability, Gnu),
     // Validated for its feature names; badc emits every instruction its
     // intrinsic surface carries on x86-64, so it selects nothing further.
     ("target", Accepted, Gnu),

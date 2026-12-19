@@ -36,9 +36,9 @@ Disassembly of section .text:
                	str	w1, [x0, #0x38]
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x10]
-               	sub	x0, x29, #0x18
+               	add	x0, sp, #0x8
                	blr	x1
-               	ldur	x0, [x29, #-0x10]
+               	ldr	x0, [sp, #0x10]
                	mov	x17, #0x7fffffffffffffff // =9223372036854775807
                	cmp	x0, x17
                	b.lo	<addr>
@@ -46,7 +46,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	w1, [x29, #-0x8]
+               	ldr	w1, [sp, #0x18]
                	mov	x2, #0x7fffffffffffffff // =9223372036854775807
                	sub	x0, x2, x0
                	cmp	x1, x0
@@ -61,9 +61,9 @@ Disassembly of section .text:
                	str	w1, [x0, #0x38]
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x10]
-               	sub	x0, x29, #0x18
+               	add	x0, sp, #0x8
                	blr	x1
-               	ldur	x0, [x29, #-0x10]
+               	ldr	x0, [sp, #0x10]
                	mov	x17, #0x7fffffffffffffff // =9223372036854775807
                	cmp	x0, x17
                	b.lo	<addr>
@@ -71,7 +71,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	w1, [x29, #-0x8]
+               	ldr	w1, [sp, #0x18]
                	mov	x2, #0x7fffffffffffffff // =9223372036854775807
                	sub	x0, x2, x0
                	cmp	x1, x0
@@ -84,9 +84,9 @@ Disassembly of section .text:
                	str	x1, [x0, #0x30]
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x10]
-               	sub	x0, x29, #0x18
+               	add	x0, sp, #0x8
                	blr	x1
-               	ldur	x0, [x29, #-0x10]
+               	ldr	x0, [sp, #0x10]
                	mov	x17, #0x7fffffffffffffff // =9223372036854775807
                	cmp	x0, x17
                	b.lo	<addr>
@@ -94,7 +94,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	w1, [x29, #-0x8]
+               	ldr	w1, [sp, #0x18]
                	mov	x2, #0x7fffffffffffffff // =9223372036854775807
                	sub	x0, x2, x0
                	cmp	x1, x0

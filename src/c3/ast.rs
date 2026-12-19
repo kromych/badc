@@ -85,6 +85,16 @@ pub enum TopDecl {
         span: Span,
     },
     AttrDef(AttrDefDecl),
+    FeatDef(FeatDefDecl),
+}
+
+/// `$featdef NAME;` declares a feature `-D` may set; `$featdef NAME = expr;`
+/// derives one from other features.
+#[derive(Debug, Clone)]
+pub struct FeatDefDecl {
+    pub name: String,
+    pub derived: Option<Expr>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

@@ -70,7 +70,6 @@ impl SsaDump {
 
 /// The text of SSA the allocator has not placed: every value's place
 /// prints as `-`.
-#[cfg(any(test, feature = "codegen_test"))]
 pub(crate) fn dump_ssa(func: &FunctionSsa, alloc: Option<&Allocation>) -> String {
     let mut out = SsaDump::default();
     write_ssa(&mut out, func, alloc);
@@ -179,10 +178,12 @@ fn fmt_inst(inst: &Inst) -> String {
             kind,
             volatile,
             seg,
+            pc_rel,
         } => format!(
-            "SegLoad {{ addr=v{addr}, kind={}, seg={seg:?}{} }}",
+            "SegLoad {{ addr=v{addr}, kind={}, seg={seg:?}{}{} }}",
             fmt_load_kind(*kind),
             fmt_volatile(*volatile),
+            fmt_pc_rel(*pc_rel),
         ),
         SegStore {
             addr,
@@ -190,10 +191,12 @@ fn fmt_inst(inst: &Inst) -> String {
             kind,
             volatile,
             seg,
+            pc_rel,
         } => format!(
-            "SegStore {{ addr=v{addr}, value=v{value}, kind={}, seg={seg:?}{} }}",
+            "SegStore {{ addr=v{addr}, value=v{value}, kind={}, seg={seg:?}{}{} }}",
             fmt_store_kind(*kind),
             fmt_volatile(*volatile),
+            fmt_pc_rel(*pc_rel),
         ),
         LoadLocal {
             off,

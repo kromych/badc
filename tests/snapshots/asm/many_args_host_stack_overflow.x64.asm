@@ -48,28 +48,23 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x6, %eax
                	retq
-               	movl	0x8(%rsp), %eax
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, 0x8(%rsp)
                	je	<addr>
                	movl	$0x7, %eax
                	retq
-               	movl	0x10(%rsp), %eax
-               	cmpl	$0x8, %eax
+               	cmpl	$0x8, 0x10(%rsp)
                	je	<addr>
                	movl	$0x8, %eax
                	retq
-               	movl	0x18(%rsp), %eax
-               	cmpl	$0x9, %eax
+               	cmpl	$0x9, 0x18(%rsp)
                	je	<addr>
                	movl	$0x9, %eax
                	retq
-               	movl	0x20(%rsp), %eax
-               	cmpl	$0xa, %eax
+               	cmpl	$0xa, 0x20(%rsp)
                	je	<addr>
                	movl	$0xa, %eax
                	retq
-               	movl	0x28(%rsp), %eax
-               	cmpl	$0xb, %eax
+               	cmpl	$0xb, 0x28(%rsp)
                	je	<addr>
                	movl	$0xb, %eax
                	retq

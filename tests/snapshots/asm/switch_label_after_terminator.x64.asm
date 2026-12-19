@@ -35,7 +35,7 @@ Disassembly of section .text:
                	movq	$-0x1, %rax
                	retq
                	movl	$0x3, %eax
-               	addq	$0x64, %rax
+               	addl	$0x64, %eax
                	retq
                	movl	$0x2, %eax
                	jmp	<addr>

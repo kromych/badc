@@ -26,9 +26,7 @@ Disassembly of section .text:
                	int3
 
 <bump>:
-               	movl	<rip>, %eax # <addr>
-               	incq	%rax
-               	movl	%eax, <rip> # <addr>
+               	addl	$0x1, <rip> # <addr>
                	retq
 
 <main>:
@@ -41,8 +39,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%rsp, %rax
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	leave

@@ -41,14 +41,6 @@ Disassembly of section .text:
                	leaq	-<rip>, %rax # <addr>
                	retq
 
-<pick>:
-               	testl	%edi, %edi
-               	je	<addr>
-               	leaq	-<rip>, %rax # <addr>
-               	retq
-               	leaq	-<rip>, %rax # <addr>
-               	jmp	<addr>
-
 <main>:
                	pushq	%rax
                	callq	<addr>
@@ -57,95 +49,10 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
-               	callq	<addr>
-               	movsd	<rip>, %xmm0
-               	callq	*%rax
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x3, %eax
-               	popq	%r11
-               	retq
-               	callq	<addr>
-               	movsd	<rip>, %xmm0
-               	callq	*%rax
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x4, %eax
-               	popq	%r11
-               	retq
-               	callq	<addr>
-               	movsd	<rip>, %xmm0
-               	callq	*%rax
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x5, %eax
-               	popq	%r11
-               	retq
-               	callq	<addr>
-               	movsd	<rip>, %xmm0
-               	callq	*%rax
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x6, %eax
-               	popq	%r11
-               	retq
-               	callq	<addr>
-               	movsd	<rip>, %xmm0
-               	callq	*%rax
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x7, %eax
-               	popq	%r11
-               	retq
-               	callq	<addr>
-               	movsd	<rip>, %xmm0
-               	callq	*%rax
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x8, %eax
-               	popq	%r11
-               	retq
-               	callq	<addr>
-               	movsd	<rip>, %xmm0
-               	callq	*%rax
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x9, %eax
-               	popq	%r11
-               	retq
-               	callq	<addr>
-               	movsd	<rip>, %xmm0
-               	callq	*%rax
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0xa, %eax
-               	popq	%r11
-               	retq
-               	xorl	%edi, %edi
-               	callq	<addr>
-               	callq	*%rax
-               	movsd	<rip>, %xmm0
-               	callq	*%rax
-               	ucomisd	<rip>, %xmm0
-               	jp	<addr>
-               	je	<addr>
                	movl	$0xb, %eax
                	popq	%r11
                	retq
-               	movl	$0x1, %edi
                	callq	<addr>
-               	callq	*%rax
                	movsd	<rip>, %xmm0
                	callq	*%rax
                	ucomisd	<rip>, %xmm0

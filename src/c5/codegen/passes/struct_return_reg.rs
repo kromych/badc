@@ -39,11 +39,14 @@
 //! built off a slot address. Between blocks the pieces every reachable
 //! predecessor agrees on -- same offset, width and value id -- carry
 //! forward, iterated to a fixed point, so a field read past an
-//! intervening call and branch still forwards. A compiler-allocated slot
+//! intervening call and branch still forwards. A block's entry state holds
+//! only the slots a read may reach from it, and a block is scanned again
+//! only when a predecessor's exit state changed. A compiler-allocated slot
 //! left with no unforwarded read has its writes dropped; the outer fixed
 //! point then drains the copy chain one link per round.
 
-use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId};
+use crate::c5::codegen::ssa::mem2reg::{Preds, SuccGraph};
+use crate::c5::ir::{BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -118,6 +121,9 @@ impl SlotUse {
 }
 
 fn run_one(func: &mut FunctionSsa, strict_align: bool) {
+    if !func.insts.iter().any(|i| matches!(i, Inst::LocalAddr(_))) {
+        return;
+    }
     // A copy out of one slot can leave a second slot in the single-store
     // shape (`S r = f();` copies the return slot into r's slot, then reads
     // r). Re-run until stable so a forwarding chain fully collapses; both
@@ -791,33 +797,168 @@ fn scan_block(
     }
 }
 
-/// Block-entry state: the pieces every reachable predecessor's exit
-/// agrees on, value id included. A predecessor with no state yet is
-/// skipped -- availability is a must-property, so the iteration starts
-/// optimistic and shrinks to its fixed point.
+/// Block-entry state of the slots in `live`: the pieces every reachable
+/// predecessor's exit agrees on, value id included. A predecessor with no
+/// state yet is skipped -- availability is a must-property, so the
+/// iteration starts optimistic and shrinks to its fixed point.
 ///
 /// A piece surviving the meet was stored on every path into the block,
 /// so its single defining instruction lies on every path from the entry
 /// and therefore dominates the block: the value is available at the
 /// reads this seeds.
-fn meet(preds: &[crate::c5::ir::BlockId], exit: &[Option<PieceMap>]) -> PieceMap {
-    let mut cur: Option<PieceMap> = None;
-    for &p in preds {
-        let Some(other) = exit[p as usize].as_ref() else {
-            continue;
-        };
-        let Some(cur) = cur.as_mut() else {
-            cur = Some(other.clone());
-            continue;
-        };
-        cur.retain(|s, _| other.contains_key(s));
-        for (s, m) in cur.iter_mut() {
-            let om = &other[s];
-            m.retain(|off, p| om.get(off).is_some_and(|q| q == p));
-        }
-        cur.retain(|_, m| !m.is_empty());
+fn meet(preds: &[BlockId], exit: &[Option<PieceMap>], live: &[i64]) -> PieceMap {
+    let mut known = preds.iter().filter_map(|&p| exit[p as usize].as_ref());
+    let Some(first) = known.next() else {
+        return PieceMap::new();
+    };
+    let mut cur: PieceMap = (first.iter())
+        .filter(|(s, m)| !m.is_empty() && live.binary_search(s).is_ok())
+        .map(|(&s, m)| (s, m.clone()))
+        .collect();
+    for other in known {
+        cur.retain(|s, m| {
+            let Some(om) = other.get(s) else {
+                return false;
+            };
+            m.retain(|off, p| om.get(off) == Some(p));
+            !m.is_empty()
+        });
     }
-    cur.unwrap_or_default()
+    cur
+}
+
+/// Adds `[lo, hi)` to the disjoint ranges `set`, keyed by start, and
+/// returns the bytes it adds.
+fn add_range(set: &mut BTreeMap<i64, i64>, mut lo: i64, mut hi: i64) -> i64 {
+    let mut had = 0;
+    if let Some((&a, &b)) = set.range(..=lo).next_back()
+        && b >= lo
+    {
+        (lo, hi) = (a, hi.max(b));
+        had += b - a;
+        set.remove(&a);
+    }
+    while let Some((&a, &b)) = set.range(lo..=hi).next() {
+        hi = hi.max(b);
+        had += b - a;
+        set.remove(&a);
+    }
+    set.insert(lo, hi);
+    hi - lo - had
+}
+
+/// Per block, the tracked slots whose entry pieces a read may see,
+/// ascending. A read -- a load, or the source of a copy -- is reachable
+/// from the block's entry on a path where no block first writes every
+/// byte the function writes the slot at, and a write of the slot precedes
+/// the block in reverse postorder: with none before it, the path from the
+/// entry in the depth-first tree passes no write, so the block holds none
+/// of the slot's pieces in any round. Each slot is followed back from its
+/// readers once, so the cost is the size of the sets.
+fn live_slots(
+    func: &FunctionSsa,
+    ctx: &SlotCtx,
+    escaped: &BTreeSet<i64>,
+    preds: &Preds,
+    rpo: &[BlockId],
+) -> Vec<Vec<i64>> {
+    let nb = func.blocks.len();
+    let mut order = alloc::vec![u32::MAX; nb];
+    for (i, &b) in rpo.iter().enumerate() {
+        order[b as usize] = i as u32;
+    }
+    let tracked = |v: &ValueId| {
+        (ctx.addrs.get(v).copied()).filter(|(s, _)| !escaped.contains(s) && !ctx.opaque.contains(s))
+    };
+    // (slot, first byte, end, whether it reads), a copy's read first.
+    let accesses = |inst: &Inst| -> [Option<(i64, i64, i64, bool)>; 2] {
+        let at = |(s, off): (i64, i64), disp: i64, w: i64, read| {
+            Some((s, off + disp, off + disp + w, read))
+        };
+        match inst {
+            Inst::Store {
+                addr, disp, kind, ..
+            } => [
+                tracked(addr)
+                    .and_then(|a| at(a, *disp as i64, i64::from(kind.object_bytes()), false)),
+                None,
+            ],
+            Inst::Load { addr, .. } => [tracked(addr).and_then(|a| at(a, 0, 0, true)), None],
+            Inst::Mzero { dst, size, .. } => {
+                [tracked(dst).and_then(|a| at(a, 0, *size, false)), None]
+            }
+            Inst::Mcpy { dst, src, size, .. } => [
+                tracked(src).and_then(|a| at(a, 0, 0, true)),
+                tracked(dst).and_then(|a| at(a, 0, *size, false)),
+            ],
+            _ => [None, None],
+        }
+    };
+    let in_blocks = || {
+        (func.blocks.iter().enumerate()).flat_map(|(b, block)| {
+            (block.inst_range.clone())
+                .filter_map(|i| func.insts.get(i as usize))
+                .flat_map(move |inst| accesses(inst).into_iter().flatten().map(move |a| (b, a)))
+        })
+    };
+    // Per slot, the bytes written anywhere, which hold every piece, and
+    // the earliest writing block in reverse postorder.
+    let mut extent: BTreeMap<i64, (BTreeMap<i64, i64>, i64, u32)> = BTreeMap::new();
+    for (b, (s, lo, hi, read)) in in_blocks() {
+        if !read {
+            let (set, bytes, first) = extent.entry(s).or_insert((BTreeMap::new(), 0, u32::MAX));
+            *bytes += add_range(set, lo, hi);
+            *first = (*first).min(order[b]);
+        }
+    }
+    // Per slot, the blocks that read it before writing all of it, and the
+    // blocks that write all of it first.
+    let mut ends: BTreeMap<i64, (Vec<BlockId>, Vec<BlockId>)> = BTreeMap::new();
+    let mut written: BTreeMap<i64, (BTreeMap<i64, i64>, i64)> = BTreeMap::new();
+    let mut decided: BTreeSet<i64> = BTreeSet::new();
+    let mut last = usize::MAX;
+    for (b, (s, lo, hi, read)) in in_blocks() {
+        if b != last {
+            (last, written, decided) = (b, BTreeMap::new(), BTreeSet::new());
+        }
+        let Some(&(_, all, _)) = extent.get(&s) else {
+            continue;
+        };
+        if !decided.insert(s) {
+            continue;
+        }
+        if read {
+            ends.entry(s).or_default().0.push(b as BlockId);
+            continue;
+        }
+        let (set, bytes) = written.entry(s).or_default();
+        *bytes += add_range(set, lo, hi);
+        if *bytes == all {
+            ends.entry(s).or_default().1.push(b as BlockId);
+        } else {
+            decided.remove(&s);
+        }
+    }
+    let mut live: Vec<Vec<i64>> = alloc::vec![Vec::new(); nb];
+    let (mut seen, mut kill) = (alloc::vec![usize::MAX; nb], alloc::vec![usize::MAX; nb]);
+    for (k, (s, (mut work, kills))) in ends.into_iter().enumerate() {
+        let first = extent[&s].2;
+        kills.iter().for_each(|&b| kill[b as usize] = k);
+        let open = |b: BlockId, seen: &mut [usize]| {
+            let b = b as usize;
+            order[b] != u32::MAX && order[b] > first && core::mem::replace(&mut seen[b], k) != k
+        };
+        work.retain(|&b| open(b, &mut seen));
+        while let Some(b) = work.pop() {
+            live[b as usize].push(s);
+            for &p in &preds[b as usize] {
+                if kill[p as usize] != k && open(p, &mut seen) {
+                    work.push(p);
+                }
+            }
+        }
+    }
+    live
 }
 
 /// Rounds the availability iteration may take before the pass gives up
@@ -837,21 +978,25 @@ fn promote_pieces_once(func: &mut FunctionSsa) -> bool {
     }
     let escaped = escaped_slots(func, &ctx.addrs);
     let nb = func.blocks.len();
-    let preds = crate::c5::codegen::ssa::mem2reg::predecessors(func);
-    let rpo: Vec<crate::c5::ir::BlockId> = crate::c5::codegen::ssa::mem2reg::postorder(func)
-        .into_iter()
-        .rev()
-        .collect();
+    let graph = SuccGraph::current(func);
+    let preds = graph.preds();
+    let rpo: Vec<BlockId> = graph.postorder().into_iter().rev().collect();
+    let live = live_slots(func, &ctx, &escaped, &preds, &rpo);
     // Per-block exit state, iterated to its fixed point. `None` is the
     // optimistic start (and the final state of an unreachable block,
     // which contributes nothing to a meet since control never comes
-    // from there).
+    // from there). A block whose predecessors' exits are as it last read
+    // them would compute the same exit, so only a `stale` one is scanned.
     let mut exit: Vec<Option<PieceMap>> = alloc::vec![None; nb];
+    let mut stale = alloc::vec![true; nb];
     let mut settled = false;
     for _ in 0..MAX_AVAIL_ROUNDS {
         let mut changed = false;
         for &b in &rpo {
-            let mut pieces = meet(&preds[b as usize], &exit);
+            if !core::mem::take(&mut stale[b as usize]) {
+                continue;
+            }
+            let mut pieces = meet(&preds[b as usize], &exit, &live[b as usize]);
             scan_block(
                 func,
                 &ctx,
@@ -863,6 +1008,9 @@ fn promote_pieces_once(func: &mut FunctionSsa) -> bool {
             if exit[b as usize].as_ref() != Some(&pieces) {
                 exit[b as usize] = Some(pieces);
                 changed = true;
+                for &s in graph.of(b) {
+                    stale[s as usize] = true;
+                }
             }
         }
         if !changed {
@@ -877,8 +1025,8 @@ fn promote_pieces_once(func: &mut FunctionSsa) -> bool {
     }
 
     let mut acc: BTreeMap<i64, PieceAcc> = BTreeMap::new();
-    for (block, bp) in func.blocks.iter().zip(preds.iter()) {
-        let mut pieces = meet(bp, &exit);
+    for (b, block) in func.blocks.iter().enumerate() {
+        let mut pieces = meet(&preds[b], &exit, &live[b]);
         scan_block(func, &ctx, &escaped, block, &mut pieces, Some(&mut acc));
     }
 
@@ -911,4 +1059,26 @@ fn promote_pieces_once(func: &mut FunctionSsa) -> bool {
     }
     any |= apply_redirect(func, &redirect);
     any
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_range_adds_the_bytes_no_earlier_range_holds() {
+        let mut set = BTreeMap::new();
+        assert_eq!(add_range(&mut set, 8, 16), 8);
+        assert_eq!(add_range(&mut set, 0, 4), 4);
+        assert_eq!(add_range(&mut set, 12, 20), 4);
+        assert_eq!(add_range(&mut set, 4, 8), 4);
+        assert_eq!(add_range(&mut set, 2, 18), 0);
+        assert_eq!(set.into_iter().collect::<Vec<_>>(), [(0, 20)]);
+        let mut set = BTreeMap::new();
+        for (lo, hi) in [(0, 8), (16, 24), (32, 40)] {
+            add_range(&mut set, lo, hi);
+        }
+        assert_eq!(add_range(&mut set, 4, 36), 16);
+        assert_eq!(set.into_iter().collect::<Vec<_>>(), [(0, 40)]);
+    }
 }

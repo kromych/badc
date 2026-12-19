@@ -285,7 +285,7 @@ impl Compiler {
         self.tls_data[at..at + width].copy_from_slice(&bits.to_le_bytes()[..width]);
         self.note_tls_init(off, width);
         match kept {
-            InitElemReloc::None | InitElemReloc::Float64Bits => {}
+            InitElemReloc::None | InitElemReloc::FloatBits => {}
             InitElemReloc::Data(src_sym) => match src_sym {
                 Some(sym_idx) => self.emit_addr_reloc(off, sym_idx, value as i64, true)?,
                 // A string literal owns no symbol; the target is its own
@@ -396,7 +396,7 @@ impl Compiler {
             match self.parse_constant_init_value() {
                 Ok(InitLeaf {
                     value, reloc, ty, ..
-                }) if !matches!(reloc, InitElemReloc::None | InitElemReloc::Float64Bits)
+                }) if !matches!(reloc, InitElemReloc::None | InitElemReloc::FloatBits)
                     && self.at_initializer_end() =>
                 {
                     if !fn_checked {
@@ -446,6 +446,7 @@ impl Compiler {
             && self.id_ends_initializer()?
         {
             let mut sym_idx = self.lex.curr_id_idx;
+            self.warn_deprecated_use(sym_idx);
             if self.symbols[sym_idx].class == Token::Sys as i64 {
                 sym_idx = self.ensure_sys_trampoline_sym(sym_idx);
             }
@@ -759,8 +760,8 @@ impl Compiler {
                 cv
             };
             self.to_storage_bits(
-                cv.as_float().to_bits() as i128,
-                InitElemReloc::Float64Bits,
+                cv.as_f128().to_bits() as i128,
+                InitElemReloc::FloatBits,
                 var_ty,
             )
         } else {

@@ -31,17 +31,15 @@ Disassembly of section .text:
 
 <main>:
                	pushq	%rax
-               	movq	<rip>, %rax # <addr>
                	xorl	%edi, %edi
                	xorl	%esi, %esi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x7, %eax
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x82, %eax
+               	cmpl	$0x82, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%r11
@@ -50,16 +48,14 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	cmpq	%rcx, %rax
                	jne	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x63, %eax
+               	cmpl	$0x63, (%rax)
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%r11
                	retq
-               	movq	<rip>, %rax # <addr>
                	xorl	%edi, %edi
                	xorl	%esi, %esi
-               	callq	*%rax
+               	callq	*<rip> # <addr>
                	cmpl	$0x7, %eax
                	je	<addr>
                	movl	$0x4, %eax

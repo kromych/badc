@@ -32,13 +32,13 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%rax, %rcx
                	shrq	$0x20, %rcx
-               	leaq	(%rax,%rcx), %rdx
+               	leal	(%rax,%rcx), %edx
                	cmpl	$0x5, %edx
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
                	retq
-               	imulq	%rcx, %rax
+               	imull	%ecx, %eax
                	cmpl	$0x6, %eax
                	je	<addr>
                	movl	$0x2, %eax
@@ -49,7 +49,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movq	%rax, %rcx
                	shrq	$0x20, %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x10, %eax
                	je	<addr>
                	movl	$0x3, %eax

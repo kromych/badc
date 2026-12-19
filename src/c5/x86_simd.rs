@@ -623,6 +623,8 @@ pub(crate) const OPS: &[SimdOp] = &[
     op64("__builtin_ia32_pmaxsw", "pmaxsw", Ret::V4hi, Sem::Max(2, true)),
     op64("__builtin_ia32_pminub", "pminub", Ret::V8qi, Sem::Min(1, false)),
     op64("__builtin_ia32_pmaxub", "pmaxub", Ret::V8qi, Sem::Max(1, false)),
+    op256("__builtin_ia32_cvtdq2pd256", "vcvtdq2pd", Form::V, Ret::V4df, Sem::Convert(Cvt::IntToDouble), 16),
+    op256("__builtin_ia32_cvtdq2ps256", "vcvtdq2ps", Form::V, Ret::V8sf, Sem::Convert(Cvt::IntToSingle), 0),
 ];
 
 /// The table index of `name`, or `None` when it is not a SIMD builtin.

@@ -19,7 +19,7 @@ Disassembly of section .text:
                	sub	sp, sp, #0x80
                	sxth	x4, w4
                	sxtb	x6, w6
-               	sturb	w6, [x29, #-0x20]
+               	strb	w6, [sp, #0x60]
                	sub	x1, x4, x1
                	sxth	x1, w1
                	and	x4, x5, #0xff
@@ -35,7 +35,7 @@ Disassembly of section .text:
                	ldr	x0, [x29, #0x18]
                	sub	x0, x0, x2
                	str	x0, [x29, #0x18]
-               	ldursb	x2, [x29, #-0x20]
+               	ldrsb	x2, [sp, #0x60]
                	add	x0, x0, x2
                	str	x0, [x29, #0x18]
                	ldr	w2, [x29, #0x20]
@@ -58,15 +58,15 @@ Disassembly of section .text:
                	ldrsw	x0, [x0, #0x18]
                	mov	x1, #0x5e00             // =24064
                	movk	x1, #0xb2d0, lsl #16
-               	stur	x1, [x29, #-0x8]
+               	str	x1, [sp, #0x38]
                	mov	x6, #-0x7               // =-7
-               	sturb	w6, [x29, #-0x10]
+               	strb	w6, [sp, #0x30]
                	add	x2, x0, #0x9
-               	ldursb	x3, [x29, #-0x10]
+               	ldrsb	x3, [sp, #0x30]
                	mov	x17, #0x8574            // =34164
                	movk	x17, #0x1, lsl #16
                	add	x3, x3, x17
-               	ldur	w4, [x29, #-0x8]
+               	ldr	w4, [sp, #0x38]
                	sxtw	x2, w2
                	add	x2, x2, #0x64b
                	add	x2, x2, x3

@@ -26,25 +26,19 @@ Disassembly of section .text:
                	int3
 
 <leaves_by_patched_branch>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%rbx
                	leaq	<rip>, %rax # <addr>
                	movq	$0x0, %rbx
                	jmpq	*%rax
                	xorl	%eax, %eax
                	popq	%rbx
-               	leave
                	retq
                	leaq	0x1(%rdi), %rax
                	popq	%rbx
-               	leave
                	retq
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
+               	pushq	%rax
                	pushq	%rbx
                	pushq	%r12
                	movl	$0x6, %edi
@@ -54,7 +48,7 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	popq	%r12
                	popq	%rbx
-               	popq	%rbp
+               	popq	%r11
                	retq
                	movq	$0x65, %rbx
                	movq	$0x6, %rdi
@@ -66,10 +60,10 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	popq	%r12
                	popq	%rbx
-               	popq	%rbp
+               	popq	%r11
                	retq
                	movl	$0x2a, %eax
                	popq	%r12
                	popq	%rbx
-               	popq	%rbp
+               	popq	%r11
                	retq

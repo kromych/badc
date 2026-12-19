@@ -2185,13 +2185,15 @@ impl Compiler {
         let val = self.lex.ival;
         let ty = self.num_token_type(val);
         self.emit_int_constant(val, ty);
+        self.zig_constant(self.ast_acc);
         self.next()
     }
 
     fn parse_float_literal(&mut self) -> Result<(), C5Error> {
         // C99 6.4.4.2p4: unsuffixed is `double`, `f` is `float`, `l` is
         // `long double`; the lexer stored the bits in `ival`, at binary64
-        // for a `long double`.
+        // for a `long double`, whose image in the target's format it keeps
+        // apart.
         let bits = self.lex.ival as u64;
         self.emit_imm(self.lex.ival);
         self.ty = if self.lex.float_suffix_f32 {
@@ -2201,7 +2203,13 @@ impl Compiler {
         } else {
             Ty::Double as i64
         };
-        self.ast_emit_float_lit(bits, self.ty);
+        let id = self.ast_emit_float_lit(bits, self.ty);
+        self.zig_constant(Some(id));
+        if self.lex.float_suffix_long && self.lex.long_double.computes_wide() {
+            let fmt = self.lex.long_double.format();
+            let v = crate::c5::softfloat::F128::from_image(self.lex.ld_image, fmt);
+            self.ast.long_double_lits.insert(id, v.to_bits());
+        }
         self.next()?;
         Ok(())
     }
@@ -2234,12 +2242,15 @@ impl Compiler {
         }
         self.ty = self.ptr_level(elem_ty);
         self.ast_emit_str_lit(start_offset, self.ty);
+        let bytes = self.pending.last_array_decay_bytes as u32;
+        self.zig_spelling(crate::c5::ast::Spelling::String { bytes });
         Ok(())
     }
 
     fn parse_sizeof_expr(&mut self) -> Result<(), C5Error> {
         self.next()?;
         let total_bytes = self.sizeof_operand_bytes()?;
+        let spelling = self.pending.sizeof_spelling.take();
         self.emit_imm(total_bytes);
         self.ty = self.size_t_ty();
         // C99 6.5.3.4p2: `sizeof` of a VLA is a runtime value, loaded from
@@ -2251,6 +2262,9 @@ impl Compiler {
             }
         } else {
             self.ast_emit_int_lit(total_bytes, self.ty);
+            if let Some(spelling) = spelling {
+                self.zig_spelling(spelling);
+            }
         }
         Ok(())
     }
@@ -2306,6 +2320,7 @@ impl Compiler {
 
     fn parse_identifier(&mut self) -> Result<(), C5Error> {
         let id_idx = self.lex.curr_id_idx;
+        self.warn_deprecated_use(id_idx);
         self.lvalue_at = self.lex.position();
         self.next()?;
         if self.lex.tk == '(' {
@@ -2371,7 +2386,22 @@ impl Compiler {
             Some(BuiltinCall::ShuffleVector) => self.parse_shufflevector_builtin(),
             Some(BuiltinCall::ConstantP) => self.parse_constant_p_builtin(),
             Some(BuiltinCall::HasAttribute) => self.parse_has_attribute_builtin(),
-            Some(BuiltinCall::ObjectSize) => self.parse_object_size_builtin(),
+            Some(BuiltinCall::OsLog(false)) => {
+                let name = self.symbols[id_idx].name.clone();
+                self.parse_os_log_format(&name)
+            }
+            Some(BuiltinCall::OsLog(true)) => {
+                let name = self.symbols[id_idx].name.clone();
+                let size = self.os_log_buffer_size(&name)?;
+                self.emit_imm(size);
+                self.ty = self.size_t_ty();
+                self.ast_emit_int_lit(size, self.ty);
+                Ok(())
+            }
+            Some(BuiltinCall::ObjectSize) => {
+                let name = self.symbols[id_idx].name.clone();
+                self.parse_object_size_builtin(&name)
+            }
             Some(BuiltinCall::Overflow) => {
                 let name = self.symbols[id_idx].name.clone();
                 self.parse_overflow_builtin(&name)
@@ -2499,7 +2529,13 @@ impl Compiler {
                 "__builtin_shufflevector" => return Some(BuiltinCall::ShuffleVector),
                 "__builtin_constant_p" => return Some(BuiltinCall::ConstantP),
                 "__builtin_has_attribute" => return Some(BuiltinCall::HasAttribute),
-                "__builtin_object_size" => return Some(BuiltinCall::ObjectSize),
+                "__builtin_os_log_format" => return Some(BuiltinCall::OsLog(false)),
+                "__builtin_os_log_format_buffer_size" => return Some(BuiltinCall::OsLog(true)),
+                // GCC lets the dynamic form's value vary at run time; the
+                // translation-time answer is one such value.
+                "__builtin_object_size" | "__builtin_dynamic_object_size" => {
+                    return Some(BuiltinCall::ObjectSize);
+                }
                 "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => {
                     return Some(BuiltinCall::Overflow);
                 }
@@ -2528,7 +2564,11 @@ impl Compiler {
         let call_at = self.lvalue_at;
         // `__builtin_trap()` and `__c5_establisher_frame()` are the
         // nullary intrinsics; every other one needs at least one argument.
-        let nullary = is(Intrinsic::Trap) || is(Intrinsic::EstablisherFrame);
+        let nullary = is(Intrinsic::Trap)
+            || is(Intrinsic::EstablisherFrame)
+            || is(Intrinsic::SpEntry)
+            || is(Intrinsic::VaArgPack)
+            || is(Intrinsic::VaArgPackLen);
         if self.lex.tk == ')' && !nullary {
             return Err(self.compile_err(
                 Code::INVALID_ARGUMENTS,
@@ -2572,6 +2612,12 @@ impl Compiler {
             pos,
         );
         self.ast_acc = Some(id);
+        if is(Intrinsic::VaArgPack) || is(Intrinsic::VaArgPackLen) {
+            self.require_variadic_function(&fn_name)?;
+        }
+        if is(Intrinsic::VaArgPack) {
+            self.pending_arg_pack = Some((id, self.lex.line));
+        }
         if is(Intrinsic::Trap) && fn_name == "__builtin_unreachable" {
             self.sanitize_unreachable(id, call_at);
         }
@@ -2648,7 +2694,12 @@ impl Compiler {
         let mut walked_return_slot = false;
         let mut ast_intrinsic_args: alloc::vec::Vec<super::super::ast::ExprId> =
             alloc::vec::Vec::new();
-        if is(Intrinsic::Trap) || is(Intrinsic::EstablisherFrame) {
+        if is(Intrinsic::Trap)
+            || is(Intrinsic::EstablisherFrame)
+            || is(Intrinsic::SpEntry)
+            || is(Intrinsic::VaArgPack)
+            || is(Intrinsic::VaArgPackLen)
+        {
             // No arguments.
         } else if is(Intrinsic::Fma) || is(Intrinsic::Fmaf) {
             // C99 7.12.13.1 `fma` / `fmaf`: three operands in the result
@@ -2739,7 +2790,7 @@ impl Compiler {
             va_arg_result_ty = Some(self.parse_va_arg_operands(fn_name, &mut ast_intrinsic_args)?);
         } else if is(Intrinsic::VaStart) || is(Intrinsic::VaCopy) {
             if is(Intrinsic::VaStart) {
-                self.require_variadic_function()?;
+                self.require_variadic_function("va_start")?;
             }
             // The `va_list`, then the rightmost fixed parameter (`va_start`, C99
             // 7.15.1.4) or the source `va_list` (`va_copy`), both as addresses.
@@ -2945,13 +2996,30 @@ impl Compiler {
     /// C99 7.15.1.4p1: `va_start` reaches the variable arguments of the
     /// function it appears in, so that function's parameter list ends in
     /// `...`. It is rejected anywhere else, in every spelling.
-    pub(super) fn require_variadic_function(&self) -> Result<(), C5Error> {
+    pub(super) fn require_variadic_function(&self, what: &str) -> Result<(), C5Error> {
         if self.current_func_variadic {
             return Ok(());
         }
         Err(self.compile_err(
             Code::INVALID_ARGUMENTS,
-            "`va_start` used in function with fixed arguments",
+            format!("`{what}` used in function with fixed arguments"),
+        ))
+    }
+
+    /// GCC: `__builtin_va_arg_pack()` is the last argument of a call, past a
+    /// variadic prototype's named parameters (`tail`), and is not converted.
+    fn take_arg_pack(&mut self, tail: bool) -> Result<bool, C5Error> {
+        let Some((pack, line)) = self.pending_arg_pack.take() else {
+            return Ok(false);
+        };
+        if self.ast_acc == Some(pack) && self.lex.tk == ')' && tail {
+            return Ok(true);
+        }
+        Err(self.compile_err_at(
+            Code::INVALID_ARGUMENTS,
+            line,
+            "`__builtin_va_arg_pack()` is valid only as the last argument of a call, \
+             past the named parameters of a variadic prototype",
         ))
     }
 
@@ -3177,6 +3245,8 @@ impl Compiler {
             || is(Intrinsic::VaStart)
             || is(Intrinsic::VaEnd)
             || is(Intrinsic::VaCopy)
+            || is(Intrinsic::VaArgPack)
+            || is(Intrinsic::VaArgPackLen)
         {
             Ty::Int as i64
         } else if is(Intrinsic::VaArg) {
@@ -3394,6 +3464,11 @@ impl Compiler {
             self.pending.object_size_operands -= 1;
         }
         parsed?;
+        if self.take_arg_pack(callee.is_variadic && nargs as usize >= callee.params.len())? {
+            let arg_ast = self.ast_acc;
+            self.ast_assign();
+            return Ok((temp_off, arg_ast));
+        }
         self.reject_unnamed_sve_argument(sve_param)?;
         let bound = (measured.then(|| self.pending.object_ref.take()).flatten())
             .filter(|r| r.addr)
@@ -3561,6 +3636,7 @@ impl Compiler {
                         ty: member_ty,
                         bitfield: None,
                     }],
+                    unions: Default::default(),
                 };
                 self.ast_emit_compound_literal(off, want, 0, init);
             }
@@ -3636,6 +3712,7 @@ impl Compiler {
         // of an enumeration with a value outside `int` (C23 6.7.2.2).
         let ty = self.symbols[id_idx].type_;
         self.emit_int_constant(val, ty);
+        self.zig_spelling(crate::c5::ast::Spelling::Enumerator(id_idx as u32));
         if let Some(e) = self.enumeration_of_constant(id_idx) {
             self.set_expr_enum(self.ast_acc, Some(e));
         }
@@ -3928,6 +4005,7 @@ impl Compiler {
             // `expr(Assign)` leaves `,` to its caller.
             self.parse_comma_operators()?;
             if self.lex.tk == ')' {
+                self.zig_grouped();
                 self.next()?;
             } else {
                 return Err(self.compile_err(Code::SYNTAX, "close paren expected"));
@@ -3973,6 +4051,11 @@ impl Compiler {
                 .filter(|f| f.ptr_depth >= 1 && !type_name.dims.is_empty())
                 .map(|f| (f.f.clone(), f.ptr_depth as i64));
             self.parse_block_compound_literal((type_name.ty, elem_fn), &type_name.dims)?;
+            let row = (type_name.dims.len() > 1).then(|| super::types::remove_ptr_level(self.ty));
+            if type_name.typedef.is_some() || row.is_some() {
+                let typedef = type_name.typedef;
+                self.zig_spelling(crate::c5::ast::Spelling::Literal { typedef, row });
+            }
             // `__builtin_object_size` answers unknown for a compound literal's object.
             self.pending.object_ref = None;
             if let Some(id) = self.ast_acc
@@ -4071,6 +4154,10 @@ impl Compiler {
         if let Some(child) = cast_child_ast {
             self.sanitize_cast(child, from_ty, t, open_at);
             self.ast_emit_cast(child, t);
+            self.zig_spelling(match type_name.typedef {
+                Some(td) => crate::c5::ast::Spelling::Typedef(td),
+                None => crate::c5::ast::Spelling::Cast,
+            });
         }
         // C99 6.7.5.2p5: the variable-length array the cast type derives
         // from takes its size when the cast is evaluated.
@@ -4120,8 +4207,10 @@ impl Compiler {
             // leaves the decay depth at 0, so this is tested first: `*p` reaches
             // the array, which decays to a pointer to its first element (C99
             // 6.3.2.1p3) with no load. A decayed array of arrays is one.
+            let pointer = self.ast_acc;
             self.decay_ptr_array_value(id);
             self.retag_expr_fn_depth(|d| if d >= 2 { d - 1 } else { d });
+            self.zig_pointee(pointer);
         } else if self.value_is_function_pointer() {
             // C99 6.5.3.2p4: `*` on a pointer to a function yields the
             // function designator, which 6.3.2.1p4 decays right back to the
@@ -4275,6 +4364,7 @@ impl Compiler {
             // The designator's value is already the function's address.
             self.ty = pre_addr_ty;
             self.retag_expr_fn_depth(|_| 1);
+            self.zig_spelling(crate::c5::ast::Spelling::FunctionAddress);
         } else if let Some(id) = vla {
             // A variable-length array: its address is the value.
             self.ty = self.ptr_level(super::types::struct_ty_for(id));
@@ -4288,6 +4378,7 @@ impl Compiler {
             // `p + 1`, `sizeof(&arr)` and `typeof(&arr)` see it.
             let agg = self.array_agg_type(elem_ty, &dims);
             self.ty = self.ptr_level(agg);
+            self.zig_array_address(self.ty);
             self.drop_operand_array_decay();
             self.retag_expr_fn_depth(|d| d + 1);
         } else if self.pop_trailing_scalar_load() {
@@ -4430,6 +4521,7 @@ impl Compiler {
             "operand of unary `!`",
         )?;
         self.emit_binop_with_imm(crate::c5::ir::BinOp::Eq, 0);
+        self.zig_spelling(crate::c5::ast::Spelling::LogicalNot);
         self.ty = Ty::Int as i64;
         // The result is an `int` value, not the array a pointer operand
         // decayed from.
@@ -4461,8 +4553,10 @@ impl Compiler {
             let promoted = integer_promote(self.ty);
             self.ty = promoted;
             self.emit_binop_with_imm(crate::c5::ir::BinOp::Xor, -1);
+            self.zig_spelling(crate::c5::ast::Spelling::BitNot);
             if is_unsigned_ty(promoted) && self.size_of_type(promoted) == 4 {
                 self.emit_binop_with_imm(crate::c5::ir::BinOp::And, 0xffff_ffff);
+                self.zig_spelling(crate::c5::ast::Spelling::Mask);
             }
         }
         Ok(())
@@ -4503,6 +4597,7 @@ impl Compiler {
             ) as i64;
             self.emit_imm(negated);
             self.ast_emit_int_lit(negated, self.ty);
+            self.zig_negated_constant(val);
             self.next()?;
         } else {
             self.expr(Token::Inc as i64)?;
@@ -4793,9 +4888,15 @@ impl Compiler {
                     }
                     None => self.expr(Token::Assign as i64)?,
                 }
-                self.reject_unnamed_sve_argument(sve_param)?;
+                let tail = callee
+                    .as_ref()
+                    .is_some_and(|c| c.is_variadic && arg_idx >= c.params.len());
+                let pack = self.take_arg_pack(tail)?;
+                if !pack {
+                    self.reject_unnamed_sve_argument(sve_param)?;
+                }
                 match &callee {
-                    _ if sve_param.is_some() => {}
+                    _ if sve_param.is_some() || pack => {}
                     Some(c) if arg_idx < c.params.len() => {
                         self.convert_declared_argument(c, arg_idx as i64, arg_at)?;
                     }
@@ -5680,8 +5781,8 @@ impl Compiler {
         }
         if is_floating_scalar(lhs_ty) || is_floating_scalar(self.ty) {
             self.require_both_float(lhs_ty, op.name)?;
-            self.ast_binop(fp);
             self.ty = fp_result_ty(lhs_ty, self.ty);
+            self.ast_binop(fp);
             return Ok(());
         }
         if op.tok == Token::AddOp {
@@ -5924,9 +6025,36 @@ impl Compiler {
                 self.emit_binop_with_vla_size(crate::c5::ir::BinOp::Div, slot);
             } else if !fn_ptr_arith && self.pointee_size(lhs_ty) > 1 {
                 // Zero-size elements share one address, so their byte
-                // distance, zero, is the result.
+                // distance, zero, is the result. C17 6.5.6p9 guarantees the
+                // byte difference is an exact multiple of `scale`, so exact
+                // division by `odd * 2^k` lowers to an arithmetic right shift
+                // and (on 64-bit `ptrdiff_t` without UB instrumentation) a
+                // modular-inverse multiply instead of rounding division.
                 let scale = self.pointee_size(lhs_ty);
-                self.emit_binop_with_imm(crate::c5::ir::BinOp::Div, scale);
+                if scale > 0 && (scale as u64).is_power_of_two() {
+                    self.emit_binop_with_imm(
+                        crate::c5::ir::BinOp::Shr,
+                        scale.trailing_zeros() as i64,
+                    );
+                } else if scale > 0 && self.sanitize.enabled == 0 && self.size_of_type(self.ty) == 8
+                {
+                    let k = scale.trailing_zeros() as i64;
+                    let odd = (scale as u64) >> k;
+                    if k > 0 {
+                        self.emit_binop_with_imm(crate::c5::ir::BinOp::Shr, k);
+                    }
+                    let mut inv = odd;
+                    for _ in 0..5 {
+                        inv = inv.wrapping_mul(2u64.wrapping_sub(odd.wrapping_mul(inv)));
+                    }
+                    let ptrdiff_ty = self.ty;
+                    self.ast_psh();
+                    self.emit_imm(inv as i64);
+                    self.ast_emit_int_lit(inv as i64, ptrdiff_ty);
+                    self.ast_binop(crate::c5::ir::BinOp::Mul);
+                } else {
+                    self.emit_binop_with_imm(crate::c5::ir::BinOp::Div, scale);
+                }
             }
         } else if let Some(slot) = self.vla_pointee_slot(lhs_ty) {
             self.emit_binop_with_vla_size(crate::c5::ir::BinOp::Mul, slot);
@@ -5988,8 +6116,8 @@ impl Compiler {
                 ));
             };
             self.require_both_float(lhs_ty, op.name)?;
-            self.ast_binop(fp);
             self.ty = fp_result_ty(lhs_ty, self.ty);
+            self.ast_binop(fp);
             return Ok(());
         }
         let rhs_ty = self.ty;
@@ -6215,6 +6343,7 @@ impl Compiler {
             self.sanitize_pointer_binary(begin);
             self.record_row_fn(array_ast);
             self.decay_ptr_array_value(id);
+            self.zig_spelling(crate::c5::ast::Spelling::Row { ty: self.ty });
             // The row's address is the value: no indirection level is
             // consumed, so the operand's decay depth stands.
             self.pending.fn_ptr_chain_depth = saved_fn_ptr_chain;
@@ -6355,6 +6484,7 @@ impl Compiler {
             return Err(self.compile_err(Code::SYNTAX, format!("field name expected after {op}")));
         }
         let member_at = self.lex.position();
+        let name_at = self.site();
         let field_name = self.symbols[self.lex.curr_id_idx].name.clone();
         self.next()?;
 
@@ -6372,6 +6502,7 @@ impl Compiler {
                     ),
                 )
             })?;
+        self.warn_deprecated_member(sid, &field_name, name_at);
         let field = self.structs[sid].fields[field_idx].clone();
         // `->` reaches its object through a pointer; `.` continues the
         // chain its operand designates, and designates nothing where the
@@ -6438,6 +6569,7 @@ impl Compiler {
             let mty = self.ty;
             self.lvalue_at = member_at;
             self.ast_emit_member(obj, field.offset as i64, None, mty, field.array_size);
+            self.zig_member(field_idx);
             if let Some(id) = self.ast_acc
                 && let Some((f, depth)) = self.field_fn_type(&field)
             {
@@ -7041,6 +7173,7 @@ impl Compiler {
             );
         }
         let name = self.symbols[self.lex.curr_id_idx].name.clone();
+        self.warn_deprecated_member(sid, &name, self.site());
         self.next()?;
         self.structs[sid]
             .fields
@@ -7064,6 +7197,7 @@ impl Compiler {
         // enclosing declaration's applies to it, and none of its leaves it.
         let outer = core::mem::take(&mut self.pending.attrs);
         let r = self.parse_type_name_inner();
+        self.settle_deprecated(None);
         self.pending.attrs = outer;
         let t = r?;
         self.check_ptr32_placement(t.ty)?;
@@ -7073,7 +7207,12 @@ impl Compiler {
     fn parse_type_name_inner(&mut self) -> Result<TypeName, C5Error> {
         self.pending.typeof_operand_was_array = false;
         self.pending.clear_base_array();
-        let base = self.parse_type_name_base()?;
+        // The typedef the specifiers name, kept apart from an enclosing
+        // declaration's.
+        let outer = self.pending.spell_base_typedef.take();
+        let base = self.parse_type_name_base();
+        let typedef = core::mem::replace(&mut self.pending.spell_base_typedef, outer);
+        let base = base?;
         let is_function = core::mem::take(&mut self.pending.base_is_function_type);
         let base_fn = self.pending.fn_ptr_type.take();
         self.pending.fn_ptr_ret_indirection = 0;
@@ -7107,6 +7246,8 @@ impl Compiler {
             f: base_fn.unwrap_or_default(),
         });
         let vla_value = dims.is_empty() && self.vla_value_slot(base).is_some();
+        let tk = self.lex.tk;
+        let declarator = tk == Token::MulOp || tk == Token::Brak || tk == '(';
         let mut t = DerivedType {
             ty: base,
             own_bounds: dims.len(),
@@ -7162,6 +7303,8 @@ impl Compiler {
         }
         Ok(TypeName {
             base,
+            typedef,
+            declarator,
             ty: t.ty,
             dims: t.dims,
             ptr_levels: t.ptr_levels,
@@ -7181,7 +7324,7 @@ impl Compiler {
         }
         self.next()?;
         let pp = self.parse_type_name_params()?;
-        let derivations = alloc::vec![Derivation::Function(Some(pp), None)];
+        let derivations = alloc::vec![Derivation::Function(Some(alloc::boxed::Box::new(pp)), None)];
         Ok(super::declarator::AbstractDecl { derivations })
     }
 
@@ -7199,7 +7342,7 @@ impl Compiler {
                 }
                 Derivation::Array(n) => self.derive_array(t, n)?,
                 Derivation::RuntimeArray(dim) => self.derive_runtime_array(t, dim)?,
-                Derivation::Function(pp, conv) => self.derive_function(t, pp, conv)?,
+                Derivation::Function(pp, conv) => self.derive_function(t, pp.map(|p| *p), conv)?,
             }
         }
         Ok(())
@@ -7476,6 +7619,7 @@ impl Compiler {
             conv: conv.unwrap_or_default(),
             conv_named: conv.is_some(),
             ret,
+            block: false,
         };
         t.fn_ty = Some(FnTypeName { ptr_depth: 0, f });
         t.ty = self.ptr_level(t.ty);
@@ -7786,6 +7930,8 @@ enum BuiltinCall {
     ShuffleVector,
     ConstantP,
     HasAttribute,
+    /// clang's os_log buffer builtins; `true` for the buffer size.
+    OsLog(bool),
     ObjectSize,
     Overflow,
     GccAtomic,
@@ -7871,6 +8017,10 @@ struct SubscriptIndex {
 pub(super) struct TypeName {
     /// The specifier-qualifier-list's type, before the declarator.
     pub base: i64,
+    /// The typedef name the specifiers spell the base type with.
+    pub typedef: Option<u32>,
+    /// Whether an abstract declarator follows the specifiers.
+    pub declarator: bool,
     /// The named type: an array type name carries its element type here
     /// and its bounds in `dims`; a pointer to an array carries the
     /// aggregate-backed pointee.

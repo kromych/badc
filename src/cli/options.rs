@@ -23,6 +23,10 @@ pub(crate) enum Mode {
     /// `--dump-bindings` -- print the target's library bindings, one
     /// `<soname> <symbol>` per line, and exit. Takes no source.
     DumpBindings,
+    /// `--dump-c-library` -- print the C library the bundled headers
+    /// describe for the target, as `libc/bindings/<target>.txt` records
+    /// it, and exit. Takes no source.
+    DumpCLibrary,
     /// `--install [<dir>]` -- write every embedded header and the
     /// runtime source under `<dir>` (default `$BADC_HOME`, else
     /// `~/.badc`), recreating the `include/` + `lib/` hierarchy, and
@@ -73,6 +77,7 @@ impl Mode {
             Mode::ListSymbols => "--list-symbols",
             Mode::DumpHeaders => "--dump-headers",
             Mode::DumpBindings => "--dump-bindings",
+            Mode::DumpCLibrary => "--dump-c-library",
             Mode::Install => "--install",
             Mode::DumpPp => "--dump-pp",
             Mode::BuildArchive => "--ar",
@@ -101,6 +106,13 @@ pub(crate) enum SourceKind {
     },
     #[cfg(feature = "c3")]
     C3,
+    #[cfg(feature = "zig")]
+    Zig,
+    #[cfg(feature = "fortran")]
+    Fortran {
+        form: badc::fortran::SourceForm,
+        cpp: bool,
+    },
 }
 
 impl SourceKind {
@@ -119,6 +131,12 @@ impl SourceKind {
             }
             #[cfg(feature = "c3")]
             "c3" | "c3i" => SourceKind::C3,
+            #[cfg(feature = "zig")]
+            "zig" => SourceKind::Zig,
+            #[cfg(feature = "fortran")]
+            ext if let Some((form, cpp)) = badc::fortran::SourceForm::for_extension(ext) => {
+                SourceKind::Fortran { form, cpp }
+            }
             _ => SourceKind::C {
                 preprocessed: false,
             },
@@ -146,9 +164,31 @@ impl SourceKind {
         }
     }
 
+    /// The C preprocessor runs over the source, so `-D` defines a macro there.
+    #[cfg(feature = "c3")]
+    pub(crate) fn takes_macros(self) -> bool {
+        match self {
+            SourceKind::C { preprocessed } => !preprocessed,
+            SourceKind::Asm { preprocess } => preprocess,
+            #[cfg(feature = "fortran")]
+            SourceKind::Fortran { cpp, .. } => cpp,
+            _ => false,
+        }
+    }
+
     #[cfg(feature = "c3")]
     pub(crate) fn is_c3(self) -> bool {
         matches!(self, SourceKind::C3)
+    }
+
+    #[cfg(feature = "zig")]
+    pub(crate) fn is_zig(self) -> bool {
+        matches!(self, SourceKind::Zig)
+    }
+
+    #[cfg(feature = "fortran")]
+    pub(crate) fn is_fortran(self) -> bool {
+        matches!(self, SourceKind::Fortran { .. })
     }
 }
 

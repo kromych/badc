@@ -220,6 +220,16 @@ pub(crate) fn parse_asm_constraint(
     if is_x86 && body == "A" {
         return Some((AsmConstraint::Fixed(0), is_rw));
     }
+    // `X` admits any operand; its class is settled once the function is
+    // built (`resolve_any_operands`).
+    if body == "X" {
+        return Some((AsmConstraint::Any, is_rw));
+    }
+    // AArch64 `S`: an absolute symbolic address, an input that prints as
+    // its symbol.
+    if !is_x86 && body == "S" {
+        return (!is_output).then_some((AsmConstraint::Imm, is_rw));
+    }
     // A matching constraint ties an input to an earlier output.
     if let Some(idx) = matching_index(body) {
         return (idx < n_outputs)
@@ -227,8 +237,11 @@ pub(crate) fn parse_asm_constraint(
             .flatten()
             .map(|idx| (AsmConstraint::Match(idx), is_rw));
     }
-    // Fixed-register class letters.
+    // The x86 fixed-register class letters; AArch64 has none.
     let fixed = |c: char| -> Option<u8> {
+        if !is_x86 {
+            return None;
+        }
         Some(match c {
             'a' => 0,
             'b' => 3,
@@ -284,10 +297,14 @@ pub(crate) fn parse_asm_constraint(
         return Some((AsmConstraint::Fixed(reg), is_rw));
     }
     // A SIMD/FP-register value: AArch64 `w`, `x` (v0-v15) or `y` (v0-v7), or
-    // x86 `x` (an XMM register). None collides with the register, immediate
-    // and memory classes handled above; the backend emitter reads the
-    // constraint to pick the v-register or xmm file.
-    if !has_general && (body.contains('w') || body.contains('x') || (!is_x86 && body.contains('y')))
+    // x86 `x` (an XMM register) or `Yz` (xmm0). None collides with the
+    // register, immediate and memory classes handled above; the backend
+    // emitter reads the constraint to pick the v-register or xmm file.
+    if !has_general
+        && (body.contains('w')
+            || body.contains('x')
+            || (!is_x86 && body.contains('y'))
+            || (is_x86 && body == "Yz"))
     {
         return Some((AsmConstraint::Fp, is_rw));
     }
@@ -451,15 +468,17 @@ pub(crate) fn asm_early_clobber(cstr: &str) -> bool {
         .any(|c| c == '&')
 }
 
-/// The SIMD registers an AArch64 `x` / `y` operand may take, v0-v15 /
-/// v0-v7; 0 for any, as `w` beside them takes.
-pub(crate) fn asm_fp_limit(target: Target, constraint: AsmConstraint, cstr: &str) -> u8 {
+/// The SIMD registers an `Fp` operand of constraint `cstr` may take, as
+/// [`AsmOperand::fp_regs`] holds them: AArch64 `x` / `y` v0-v15 / v0-v7, x86
+/// `Yz` xmm0; 0 for any, as `w` beside the AArch64 classes takes.
+pub(crate) fn asm_fp_regs(target: Target, constraint: AsmConstraint, cstr: &str) -> u32 {
     match constraint {
-        AsmConstraint::Fp if target.is_aarch64() && !cstr.contains('w') => {
+        AsmConstraint::Fp if !target.is_aarch64() => u32::from(cstr.contains("Yz")),
+        AsmConstraint::Fp if !cstr.contains('w') => {
             if cstr.contains('x') {
-                16
+                0xffff
             } else {
-                8
+                0xff
             }
         }
         _ => 0,
@@ -496,6 +515,43 @@ impl AsmClobbers {
         }
         Ok(())
     }
+}
+
+/// Give each `Fp` operand a SIMD register of `file` that its
+/// [`AsmOperand::fp_regs`] admits and `used` leaves free, the most restricted
+/// operands first; `file` is the registers the backend gives operands.
+pub(crate) fn assign_fp_operands(
+    operands: &[AsmOperand],
+    used: &mut [bool; 32],
+    file: u32,
+    assigned: &mut [Option<u8>],
+) -> Result<(), String> {
+    let allowed = |i: usize| match operands[i].fp_regs {
+        0 => file,
+        m => m,
+    };
+    let mut fp_ops: Vec<usize> = (0..operands.len())
+        .filter(|&i| matches!(operands[i].constraint, AsmConstraint::Fp))
+        .collect();
+    fp_ops.sort_by_key(|&i| allowed(i).count_ones());
+    for i in fp_ops {
+        let free = |r: &u8| allowed(i) & file & (1 << r) != 0 && !used[*r as usize];
+        let Some(r) = (0..32u8).find(free) else {
+            let named = operands[i].fp_regs.count_ones() == 1;
+            return Err(match operands[i].fp_regs.trailing_zeros() {
+                r if named && file & (1 << r) == 0 => {
+                    alloc::format!("inline asm: SIMD register {r} cannot hold an operand")
+                }
+                r if named => alloc::format!(
+                    "inline asm: SIMD register {r} is clobbered or holds another operand"
+                ),
+                _ => String::from("inline asm: out of SIMD registers for operands"),
+            });
+        };
+        used[r as usize] = true;
+        assigned[i] = Some(r);
+    }
+    Ok(())
 }
 
 /// Two outputs bound to one fixed register leave two values in it, which is

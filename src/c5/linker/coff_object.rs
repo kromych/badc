@@ -726,6 +726,7 @@ fn concat_families(bytes: &[u8], sects: &mut [Sect]) -> Result<Blobs, C5Error> {
             offset: base,
             size: s.size as u64,
             align: align as u64,
+            literals: None,
         });
     }
     Ok(b)
@@ -2158,6 +2159,7 @@ pub fn parse_native_coff(
         init_funcs: relocs.init_funcs,
         dylibs: Vec::new(),
         import_dylib_map: Vec::new(),
+        import_locals: Vec::new(),
         exports: directives.exports.clone(),
         export_aliases: directives.export_aliases.clone(),
         includes: directives.includes.clone(),

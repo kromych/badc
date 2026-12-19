@@ -88,7 +88,7 @@ fn has_no_effect(func: &FunctionSsa) -> bool {
 /// reads; a call naming its callee by symbol reaches that definition.
 fn drop_calls(func: &mut FunctionSsa, quiet: &BTreeSet<usize>, entry_of: &BTreeMap<u32, usize>) {
     let named: BTreeMap<u32, u32> = func.extern_call_refs.iter().copied().collect();
-    let reads = crate::c5::codegen::ssa::operands::live_reads(func);
+    let reads = crate::c5::codegen::ssa::operands::compute_use_counts(func);
     // A `RetPart` reads the result registers of the call before it.
     let mut parted = BTreeSet::new();
     for block in &func.blocks {
@@ -122,6 +122,63 @@ fn drop_calls(func: &mut FunctionSsa, quiet: &BTreeSet<usize>, entry_of: &BTreeM
         .map(|(i, _)| i)
         .collect();
     for i in dead {
-        func.insts[i] = Inst::Imm(0);
+        func.blank(i);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::c5::ir::{Block, LoadKind};
+    use alloc::vec;
+
+    #[test]
+    fn a_dead_recurrence_does_not_demand_a_call_result() {
+        let mut f = FunctionSsa {
+            insts: vec![
+                Inst::Call {
+                    target_pc: 17,
+                    call: Default::default(),
+                },
+                Inst::Phi {
+                    incoming: vec![(0, 0), (1, 2)],
+                    kind: LoadKind::I64,
+                },
+                Inst::Neg(1),
+            ]
+            .into(),
+            blocks: vec![
+                Block {
+                    start_pc: 0,
+                    inst_range: 0..1,
+                    term_src: Default::default(),
+                    terminator: Terminator::Jmp(1),
+                },
+                Block {
+                    start_pc: 1,
+                    inst_range: 1..3,
+                    term_src: Default::default(),
+                    terminator: Terminator::Bnz {
+                        cond: 2,
+                        target: 1,
+                        fall_through: 2,
+                    },
+                },
+                Block {
+                    start_pc: 3,
+                    inst_range: 3..3,
+                    term_src: Default::default(),
+                    terminator: Terminator::Return(None),
+                },
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let quiet = BTreeSet::from([17]);
+        drop_calls(&mut f, &quiet, &BTreeMap::new());
+        assert!(matches!(f.insts[0], Inst::Call { .. }));
+        f.blocks[1].terminator = Terminator::Jmp(1);
+        drop_calls(&mut f, &quiet, &BTreeMap::new());
+        assert!(matches!(f.insts[0], Inst::Imm(0)));
     }
 }

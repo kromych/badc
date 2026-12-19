@@ -245,11 +245,13 @@ const SECTION_ORDER: [Sec; 27] = [
 #[derive(Default)]
 struct SectionPlan {
     counts: [usize; 27],
+    /// The named code sections' headers, which precede `.text`'s.
+    text_lead: usize,
 }
 
 /// A named section placed in the image: the merge grouped its bytes
-/// contiguously at the end of `slot`'s region, so it takes a header of its
-/// own and the family header stops where the first one begins.
+/// contiguously, at the end of a data family's region or ahead of the
+/// code, so it takes a header of its own that the family header leaves out.
 struct NamedOut<'a> {
     name: &'a str,
     slot: Sec,
@@ -283,6 +285,7 @@ struct SectionsPresent {
     rela_text: bool,
     rela_data: bool,
     plt_symtab: bool,
+    named_text: usize,
     named_rodata: usize,
     named_relro: usize,
     named_data: usize,
@@ -309,6 +312,7 @@ impl SectionPlan {
         set(Sec::GnuVersionR, (p.dynamic && p.versions) as usize);
         set(Sec::BuildId, p.build_id as usize);
         set(Sec::RelrDyn, (p.dynamic && p.relr) as usize);
+        set(Sec::Text, 1 + p.named_text);
         set(Sec::RoData, p.rodata as usize + p.named_rodata);
         set(Sec::EhFrameHdr, p.eh_frame_hdr as usize);
         set(Sec::Tdata, p.tdata as usize);
@@ -321,7 +325,10 @@ impl SectionPlan {
         set(Sec::RelaData, p.rela_data as usize);
         set(Sec::Symtab, p.plt_symtab as usize);
         set(Sec::Strtab, p.plt_symtab as usize);
-        Self { counts }
+        Self {
+            counts,
+            text_lead: p.named_text,
+        }
     }
 
     /// Plan carrying only the sections that precede `.text`, for the early
@@ -363,6 +370,12 @@ impl SectionPlan {
     fn index_of(&self, s: Sec) -> u16 {
         let at = SECTION_ORDER.iter().position(|&x| x == s).unwrap();
         self.counts[..at].iter().sum::<usize>() as u16
+    }
+
+    /// Section-header index of the family header of `s`.
+    fn family_index(&self, s: Sec) -> u16 {
+        let lead = if s == Sec::Text { self.text_lead } else { 0 };
+        self.index_of(s) + lead as u16
     }
 
     /// Which slot the header at index `i` belongs to.
@@ -462,15 +475,16 @@ fn entry_adapter_len(machine: Machine) -> u64 {
     }
 }
 
-/// Emit the entry adapter at the head of the code blob.
+/// Emit the entry adapter at the end of `code`, the code blob so far;
+/// `entry_at` is the entry function's offset in the blob.
 fn emit_entry_adapter(
     machine: Machine,
     abi: Abi,
     code: &mut Vec<u8>,
-    entry_off: u64,
+    entry_at: u64,
     image_off: u64,
 ) {
-    let stub_len = entry_adapter_len(machine);
+    let start = code.len() as u64;
     match machine {
         Machine::X86_64 => {
             code.extend_from_slice(&[0x31, 0xed]);
@@ -478,8 +492,7 @@ fn emit_entry_adapter(
             code.push(0xbe);
             code.extend_from_slice(&(image_off as u32).to_le_bytes());
             let call_end = code.len() as u64 + 5;
-            let target = stub_len + entry_off;
-            let rel = target as i64 - call_end as i64;
+            let rel = entry_at as i64 - call_end as i64;
             code.push(0xe8);
             code.extend_from_slice(&(rel as i32).to_le_bytes());
             code.extend_from_slice(&[0x0f, 0x0b]);
@@ -502,13 +515,12 @@ fn emit_entry_adapter(
             // `b` doesn't disturb it; `__c5_entry` ends in `exit`, so no
             // return address is needed.
             let b_pc = code.len() as u64;
-            let target = stub_len + entry_off;
-            let rel_insns = ((target as i64 - b_pc as i64) / 4) as i32;
+            let rel_insns = ((entry_at as i64 - b_pc as i64) / 4) as i32;
             aarch64::put(code, aarch64::enc_b(rel_insns));
             aarch64::put(code, aarch64::enc_brk(1));
         }
     }
-    debug_assert_eq!(code.len() as u64, stub_len);
+    debug_assert_eq!(code.len() as u64 - start, entry_adapter_len(machine));
 }
 
 /// Byte length of the `_start` stub. The libc tail is one byte shorter
@@ -517,47 +529,43 @@ fn emit_entry_adapter(
 /// tail it takes.
 fn start_stub_len(machine: Machine, libc_exit: bool) -> u64 {
     match (machine, libc_exit) {
-        (Machine::Aarch64, true) => 6 * 4,
-        (Machine::Aarch64, false) => 5 * 4,
-        (Machine::X86_64, true) => 23,
-        (Machine::X86_64, false) => 24,
+        (Machine::Aarch64, true) => 8 * 4,
+        (Machine::Aarch64, false) => 7 * 4,
+        (Machine::X86_64, true) => 28,
+        (Machine::X86_64, false) => 29,
     }
 }
 
-/// Emit the `_start` stub at the head of the code blob: the kernel's
-/// process-entry state puts argc at the stack top and argv one slot
-/// above it (System V AMD64 3.4.1, AAPCS64), so the stub loads both
-/// into the first two argument registers, calls the entry function and
-/// exits with its return value. Returns the offset of the call site
+/// Emit the `_start` stub at the end of `out`, the code blob so far, which
+/// holds the entry function at `entry_at`: the kernel's
+/// process-entry state puts argc at the stack top, argv one slot above
+/// it and the environment vector past argv's null (System V AMD64 3.4.1,
+/// AAPCS64), so the stub loads the three into the first three argument
+/// registers, calls the entry function and exits with its return value. Returns the offset of the call site
 /// through the libc `exit` GOT slot, for the writer to patch once the
 /// GOT address is known.
 fn emit_start_stub(
     machine: Machine,
     abi: Abi,
     out: &mut Vec<u8>,
-    entry_off: u64,
+    entry_at: u64,
     libc_exit: bool,
 ) -> Option<usize> {
-    let stub_len = start_stub_len(machine, libc_exit);
+    let start = out.len() as u64;
     let fixup = match machine {
         Machine::X86_64 => {
             let mut buf = crate::c5::codegen::ssa::code_buf::CodeBuf::from(core::mem::take(out));
             let code = &mut buf;
-            let (argc, argv) = (
-                x86_64::Reg(abi.int_arg_regs[0]),
-                x86_64::Reg(abi.int_arg_regs[1]),
-            );
+            let [argc, argv, envp] = [0, 1, 2].map(|k| x86_64::Reg(abi.int_arg_regs[k]));
             // Read argc through memory rather than popping it: the
             // kernel hands `_start` a 16-byte-aligned rsp, and the call
             // below then lands the entry at the `(%rsp + 8) % 16 == 0`
             // state the ABI requires of a callee.
             x86_64::emit_mov_r_mem(code, argc, x86_64::Reg::RSP, 0);
             x86_64::emit_lea_r_mem(code, argv, x86_64::Reg::RSP, 8);
+            x86_64::emit_lea_sib_disp(code, envp, (argv, argc, 8, 8));
             let after_call = code.len() as i64 + 5;
-            x86_64::emit_call_rel32(
-                code,
-                (stub_len as i64 + entry_off as i64 - after_call) as i32,
-            );
+            x86_64::emit_call_rel32(code, (entry_at as i64 - after_call) as i32);
             x86_64::emit_mov_rr(code, argc, x86_64::Reg::RAX);
             let exit = if libc_exit {
                 let at = code.len();
@@ -574,12 +582,16 @@ fn emit_start_stub(
         Machine::Aarch64 => {
             use aarch64::Reg;
             let code = &mut *out;
-            let (argc, argv) = (Reg(abi.int_arg_regs[0]), Reg(abi.int_arg_regs[1]));
+            let [argc, argv, envp] = [0, 1, 2].map(|k| Reg(abi.int_arg_regs[k]));
             aarch64::put(code, aarch64::enc_ldr_imm(argc, Reg::SP, 0));
             aarch64::put(code, aarch64::enc_add_imm(argv, Reg::SP, 8));
+            aarch64::put(code, aarch64::enc_add_reg_lsl(envp, argv, argc, 3));
+            aarch64::put(code, aarch64::enc_add_imm(envp, envp, 8));
             let bl_pc = code.len() as i64;
-            let target = stub_len as i64 + entry_off as i64;
-            aarch64::put(code, aarch64::enc_bl(((target - bl_pc) / 4) as i32));
+            aarch64::put(
+                code,
+                aarch64::enc_bl(((entry_at as i64 - bl_pc) / 4) as i32),
+            );
             if libc_exit {
                 let at = code.len();
                 aarch64::put(code, aarch64::enc_adrp(Reg::X16, 0));
@@ -594,7 +606,7 @@ fn emit_start_stub(
             }
         }
     };
-    debug_assert_eq!(out.len() as u64, stub_len);
+    debug_assert_eq!(out.len() as u64 - start, start_stub_len(machine, libc_exit));
     fixup
 }
 
@@ -754,6 +766,7 @@ fn text_boundaries(build: &super::Build) -> Vec<u64> {
             .flatten()
             .map(|&o| o as u64),
     );
+    boundaries.extend((build.named_code_sections.iter()).map(|n| n.offset + n.size));
     boundaries.push(build.text.len() as u64);
     boundaries.sort_unstable();
     boundaries.dedup();
@@ -1551,8 +1564,12 @@ struct ElfImageWriter<'a> {
     n_rela_relative: usize,
     entry: Entry,
     text_align: u64,
+    /// The code blob's bytes ahead of `build.text`: the entry stub and its
+    /// padding, or none where the stub follows the code.
     stub_len: u64,
-    text_gap: u64,
+    /// The entry stub's offset in the code blob and its length.
+    stub_at: u64,
+    stub_body: u64,
     exports: Vec<ElfExport>,
     defined_imports: Vec<(usize, ElfExport)>,
     dynamic: DynTables,
@@ -1597,6 +1614,7 @@ pub(super) fn write(
     Ok(super::NativeImage {
         image: w.out,
         pdb: None,
+        dsym: None,
         placement,
     })
 }
@@ -1650,7 +1668,12 @@ impl<'a> ElfImageWriter<'a> {
             Entry::Stub { libc_exit } => start_stub_len(machine, libc_exit),
         };
         let text_align = build.text_align.max(16) as u64;
-        let stub_len = round_up(stub_body_len, text_align);
+        // The stub opens the code, or follows it where the named code
+        // sections open the text stream, as on PE.
+        let (stub_len, stub_at) = match build.named_code_sections.is_empty() {
+            true => (round_up(stub_body_len, text_align), 0),
+            false => (0, round_up(build.text.len() as u64, text_align)),
+        };
         let emit_dyn = is_shared || !build.exec_form.placed();
         Ok(ElfImageWriter {
             program,
@@ -1665,7 +1688,8 @@ impl<'a> ElfImageWriter<'a> {
             entry,
             text_align,
             stub_len,
-            text_gap: stub_len - stub_body_len,
+            stub_at,
+            stub_body: stub_body_len,
             exports: Vec::new(),
             defined_imports: Vec::new(),
             dynamic: DynTables::default(),
@@ -1702,6 +1726,31 @@ impl<'a> ElfImageWriter<'a> {
     /// Runtime address of `build.text[0]`.
     fn text_vmaddr(&self) -> u64 {
         self.va(self.seg.code_off) + self.stub_len
+    }
+
+    /// The entry stub's addresses, its padding ahead of the code included.
+    fn stub_range(&self) -> Option<(u64, u64)> {
+        let at = self.va(self.seg.code_off) + self.stub_at;
+        (self.stub_body > 0).then(|| (at, at + self.stub_len.max(self.stub_body)))
+    }
+
+    /// Where `.text` starts in the code blob: past the named code sections
+    /// that open it.
+    fn text_head(&self) -> u64 {
+        let named_end = (self.build.named_code_sections.iter())
+            .map(|n| n.offset + n.size)
+            .max();
+        named_end.map_or(0, |end| self.stub_len + round_up(end, self.text_align))
+    }
+
+    /// Header index for a text-stream offset: the named code section
+    /// holding it, else `.text`.
+    fn text_shndx_at(&self, o: u64) -> u16 {
+        let addr = self.text_vmaddr() + o;
+        match (self.named_in(Sec::Text)).position(|n| addr >= n.addr && addr < n.addr + n.size) {
+            Some(k) => self.tail.plan.index_of(Sec::Text) + k as u16,
+            None => self.dynamic.text_shndx,
+        }
     }
 
     /// `.got` slots: one per import, then one per canonical import's stub.
@@ -1987,7 +2036,8 @@ impl<'a> ElfImageWriter<'a> {
             build.elf.build_id != BuildId::None,
             self.relr,
         )
-        .index_of(Sec::Text);
+        .index_of(Sec::Text)
+            + build.named_code_sections.len() as u16;
         if has_versions {
             let total_dynsym = 1
                 + dynamic.name_offsets.len()
@@ -2236,28 +2286,38 @@ impl<'a> ElfImageWriter<'a> {
         seg.relr_off = seg.rela_off + seg.rela_size;
         seg.relr_size = relr_size;
         seg.code_off = round_up(seg.relr_off + seg.relr_size, self.text_align);
-        let mut code: Vec<u8> = Vec::with_capacity(self.stub_len as usize + build.text.len());
+        let blob_len = self.stub_len.max(self.stub_at + self.stub_body) as usize + build.text.len();
+        let mut code: Vec<u8> = Vec::with_capacity(blob_len);
+        let trailing = self.stub_len == 0;
+        if trailing {
+            code.extend_from_slice(&build.text);
+            if self.stub_body > 0 {
+                pad_with_traps(machine, &mut code, self.stub_at as usize);
+            }
+        }
         match self.entry {
             Entry::Exports | Entry::Program => {}
             Entry::Adapter(entry_off) => emit_entry_adapter(
                 machine,
                 build.abi,
                 &mut code,
-                entry_off + self.text_gap,
-                seg.code_off,
+                self.stub_len + entry_off,
+                seg.code_off + self.stub_at,
             ),
             Entry::Stub { libc_exit } => {
                 seg.exit_call_offset = emit_start_stub(
                     machine,
                     build.abi,
                     &mut code,
-                    build.entry_offset as u64 + self.text_gap,
+                    self.stub_len + build.entry_offset as u64,
                     libc_exit,
                 );
             }
         }
-        pad_with_traps(machine, &mut code, self.stub_len as usize);
-        code.extend_from_slice(&build.text);
+        if !trailing {
+            pad_with_traps(machine, &mut code, self.stub_len as usize);
+            code.extend_from_slice(&build.text);
+        }
         seg.segment1_filesize = seg.code_off + code.len() as u64;
         seg.code = code;
         seg.align = build.elf.max_page_size.unwrap_or(seg_align(machine));
@@ -2426,7 +2486,6 @@ impl<'a> ElfImageWriter<'a> {
     /// Where the streams landed, for the link map.
     fn placement(&self) -> super::StreamPlacement {
         let seg = &self.seg;
-        let code = self.va(seg.code_off);
         super::StreamPlacement {
             format: match (self.machine, self.build.elf_class) {
                 (Machine::X86_64, crate::c5::object::elf_class::ElfClass::Elf32) => "elf32-i386",
@@ -2434,7 +2493,7 @@ impl<'a> ElfImageWriter<'a> {
                 (Machine::Aarch64, _) => "elf64-littleaarch64",
             },
             text: self.text_vmaddr(),
-            stub: (self.stub_len > 0).then_some((code, code + self.stub_len)),
+            stub: self.stub_range(),
             data: self.data_regions().to_vec(),
             bss: Some(seg.bss_vmaddr),
             tls: seg.has_tls.then(|| self.va(seg.tdata_off)),
@@ -2464,14 +2523,7 @@ impl<'a> ElfImageWriter<'a> {
             Machine::X86_64 => super::Target::LinuxX64,
         };
         let emit_dwarf = build.debug_info;
-        let start_stub_range = if self.stub_len > 0 {
-            Some((
-                self.va(self.seg.code_off),
-                self.va(self.seg.code_off) + self.stub_len,
-            ))
-        } else {
-            None
-        };
+        let start_stub_range = self.stub_range();
         let dwarf = image::image_dwarf(
             program,
             build,
@@ -2534,12 +2586,25 @@ impl<'a> ElfImageWriter<'a> {
                 }
             })
             .collect();
+        let code_off = seg.code_off + self.stub_len;
+        named_out.extend((build.named_code_sections.iter()).map(|n| NamedOut {
+            name: &n.name,
+            slot: Sec::Text,
+            addr: segment_vaddr(seg, code_off + n.offset),
+            off: code_off + n.offset,
+            size: n.size,
+            align: n.align.max(1),
+            bss: false,
+            write: false,
+        }));
         named_out.sort_by_key(|n| n.addr);
         self.tail.named_out = named_out;
         let families = [Sec::RoData, Sec::RelRo, Sec::Data, Sec::Bss];
         let [rodata, relro, data, bss] = families.map(|slot| self.family_header(slot));
         let [named_rodata, named_relro, named_data, named_bss] =
             families.map(|slot| self.named_in(slot).count());
+        let named_text = self.named_in(Sec::Text).count();
+        let text_head = self.text_head();
         let seg = &self.seg;
         let tail = &mut self.tail;
         tail.er_text = build
@@ -2584,13 +2649,14 @@ impl<'a> ElfImageWriter<'a> {
             rela_text: has_rela_text,
             rela_data: has_rela_data,
             plt_symtab: tail.emit_symtab,
+            named_text,
             named_rodata,
             named_relro,
             named_data,
             named_bss,
         });
         tail.sec_syms = if has_rela_text || has_rela_data {
-            let mut v = alloc::vec![(Sec::Text, segment_vaddr(seg, seg.code_off))];
+            let mut v = alloc::vec![(Sec::Text, segment_vaddr(seg, seg.code_off + text_head))];
             if seg.rodata_len > 0 {
                 v.push((Sec::RoData, segment_vaddr(seg, seg.rodata_off)));
             }
@@ -2696,7 +2762,11 @@ impl<'a> ElfImageWriter<'a> {
             };
             let (sym, addend) = match r.target {
                 EmitTarget::Stream(EmitStream::Text) => {
-                    (self.sec_sym_idx(Sec::Text), self.stub_len as i64 + r.addend)
+                    let text_head = self.text_head() as i64;
+                    (
+                        self.sec_sym_idx(Sec::Text),
+                        self.stub_len as i64 + r.addend - text_head,
+                    )
                 }
                 EmitTarget::Stream(EmitStream::Data) => {
                     let (sec, off) = self.map_data_off(r.addend as u64);
@@ -2739,8 +2809,8 @@ impl<'a> ElfImageWriter<'a> {
         let text_vmaddr = self.text_vmaddr();
         let text_shndx = self.dynamic.text_shndx;
         let image_rows = self.image_symbol_rows();
-        let entry_stub = (self.stub_len > 0 && !image_rows.iter().any(|(n, _)| *n == "_start"))
-            .then(|| (self.va(self.seg.code_off), self.stub_len - self.text_gap));
+        let entry_stub = (self.stub_body > 0 && !image_rows.iter().any(|(n, _)| *n == "_start"))
+            .then(|| (self.va(self.seg.code_off) + self.stub_at, self.stub_body));
         let tail = &mut self.tail;
         let (mut symtab, mut strtab) = if !build.plt_trampoline_offsets.is_empty() {
             build_plt_symtab(build, text_vmaddr, trampoline_size, text_shndx)
@@ -2771,7 +2841,7 @@ impl<'a> ElfImageWriter<'a> {
                         st_name: 0,
                         st_info: STT_SECTION,
                         st_other: 0,
-                        st_shndx: tail.plan.index_of(sec),
+                        st_shndx: tail.plan.family_index(sec),
                         st_value: vaddr,
                         st_size: 0,
                     },
@@ -2845,7 +2915,7 @@ impl<'a> ElfImageWriter<'a> {
             .iter()
             .map(|s| {
                 let (st_value, st_shndx) = match s.place {
-                    SymbolPlace::Text(o) => (self.text_vmaddr() + o, self.dynamic.text_shndx),
+                    SymbolPlace::Text(o) => (self.text_vmaddr() + o, self.text_shndx_at(o)),
                     SymbolPlace::Data(o) => data_place(o),
                     SymbolPlace::Bss(o) => data_place(build.data.len() as u64 + o),
                     SymbolPlace::Tls(o) if (o as usize) < build.tls_init_size => {
@@ -3046,7 +3116,7 @@ impl<'a> ElfImageWriter<'a> {
                 e_version: u32::from(EV_CURRENT),
                 e_entry: match self.entry {
                     Entry::Exports => 0,
-                    Entry::Adapter(_) | Entry::Stub { .. } => self.va(seg.code_off),
+                    Entry::Adapter(_) | Entry::Stub { .. } => self.va(seg.code_off) + self.stub_at,
                     Entry::Program => self.text_vmaddr() + self.build.entry_offset as u64,
                 },
                 e_phoff: seg.phoff,
@@ -3221,7 +3291,7 @@ impl<'a> ElfImageWriter<'a> {
     fn dynsym_export(&self, e: &ElfExport, name_off: u32) -> DynsymExport {
         let (addr, shndx) = match e.section {
             super::DynamicExportSection::Text => {
-                (self.text_vmaddr() + e.offset, self.dynamic.text_shndx)
+                (self.text_vmaddr() + e.offset, self.text_shndx_at(e.offset))
             }
             super::DynamicExportSection::Data => {
                 let addr = self.data_off_to_vaddr(e.offset);
@@ -3670,8 +3740,7 @@ impl<'a> ElfImageWriter<'a> {
         write_struct(&mut self.out, &shdr);
     }
 
-    /// The headers of `slot`'s named sections, which follow its family
-    /// header.
+    /// The headers of `slot`'s named sections.
     fn named_shdrs(&mut self, slot: Sec) {
         // A relro region on a read-only load.
         let read_only = slot == Sec::RelRo && self.seg.relro_ro;
@@ -3680,7 +3749,9 @@ impl<'a> ElfImageWriter<'a> {
             .map(|n| Elf64Shdr {
                 sh_name: self.name_off(n.name),
                 sh_type: if n.bss { SHT_NOBITS } else { SHT_PROGBITS },
-                sh_flags: SHF_ALLOC | if n.write && !read_only { SHF_WRITE } else { 0 },
+                sh_flags: SHF_ALLOC
+                    | if n.write && !read_only { SHF_WRITE } else { 0 }
+                    | if slot == Sec::Text { SHF_EXECINSTR } else { 0 },
                 sh_addr: n.addr,
                 sh_offset: n.off,
                 sh_size: n.size,
@@ -3857,12 +3928,12 @@ impl<'a> ElfImageWriter<'a> {
         }
     }
 
-    /// The loaded sections in address order: `.text`, `.rodata`, `.tdata`,
-    /// `.dynamic`, `.got`, `.data.rel.ro` (`SHF_WRITE` like ld's: writable
-    /// until the loader re-protects it), `.data`, `.tbss` and `.bss`
-    /// (`SHT_NOBITS`; the rw load's `p_memsz` tail reserves the bytes, the
-    /// header lets `size` attribute them), each family followed by its
-    /// named sections.
+    /// The loaded sections in address order: the named code sections,
+    /// `.text`, `.rodata`, `.tdata`, `.dynamic`, `.got`, `.data.rel.ro`
+    /// (`SHF_WRITE` like ld's: writable until the loader re-protects it),
+    /// `.data`, `.tbss` and `.bss` (`SHT_NOBITS`; the rw load's `p_memsz`
+    /// tail reserves the bytes, the header lets `size` attribute them), each
+    /// data family followed by its named sections.
     fn emit_segment_headers(&mut self) {
         let build = self.build;
         let seg = &self.seg;
@@ -3887,14 +3958,15 @@ impl<'a> ElfImageWriter<'a> {
             let (full, base) = self.family_extent(slot);
             (self.family_header(slot)).then(|| self.family_size(slot, full, base))
         };
+        let text_head = self.text_head();
         let mut headers: Vec<(Sec, Option<Elf64Shdr>)> = alloc::vec![(
             Sec::Text,
             Some(alloc_shdr(
                 ".text",
                 SHT_PROGBITS,
                 SHF_ALLOC | SHF_EXECINSTR,
-                seg.code_off,
-                seg.code.len() as u64,
+                seg.code_off + text_head,
+                seg.code.len() as u64 - text_head,
                 self.text_align,
             )),
         )];
@@ -4025,6 +4097,9 @@ impl<'a> ElfImageWriter<'a> {
             }),
         ));
         for (kind, shdr) in headers {
+            if kind == Sec::Text {
+                self.named_shdrs(kind);
+            }
             if let Some(shdr) = shdr {
                 self.shdr(kind, shdr);
             }
@@ -4107,7 +4182,7 @@ impl<'a> ElfImageWriter<'a> {
                 kind,
                 Elf64Shdr {
                     sh_link: symtab_shdr_idx,
-                    sh_info: tail.plan.index_of(target) as u32,
+                    sh_info: tail.plan.family_index(target) as u32,
                     sh_entsize: ELF64_RELA_SIZE,
                     ..unloaded(
                         self.name_off(name),
@@ -4185,8 +4260,8 @@ impl<'a> ElfImageWriter<'a> {
         debug_assert_eq!(self.out.len() as u64, self.tail.total_filesize);
     }
 
-    /// The code blob is `[_start stub][build.text]`, so every fixup's
-    /// `instr_offset` shifts by the stub length.
+    /// The code blob holds `build.text` at `stub_len`, so every fixup's
+    /// `instr_offset` shifts by it.
     fn patch_fixups(&mut self) -> Result<(), C5Error> {
         let build = self.build;
         let machine = self.machine;
@@ -4626,6 +4701,7 @@ mod tests {
                 plt_symtab: bits & 1 != 0,
                 // Named sections ride in their family's slot, so the
                 // indices past it have to move by their count.
+                named_text: (bits & 8 != 0) as usize * 2,
                 named_rodata: (bits & 64 != 0) as usize * 2,
                 named_relro: (bits & 128 != 0) as usize,
                 named_data: (bits & 4 != 0) as usize * 3,
@@ -4638,6 +4714,7 @@ mod tests {
             expected += (bits & 128 != 0) as usize * 2; // .data.rel.ro + 1
             expected += (bits & 4 != 0) as usize * 4; // .data + 3 named
             expected += (bits & 8 != 0) as usize; // .tbss
+            expected += (bits & 8 != 0) as usize * 2; // 2 named code sections
             expected += (bits & 16 != 0) as usize * 2; // .bss + 1 named
             expected += if bits & 32 != 0 { 5 } else { 0 }; // .debug_*
             expected += (bits & 64 != 0) as usize; // .rela.text
@@ -4653,6 +4730,12 @@ mod tests {
                 assert_eq!(plan.at(plan.index_of(s) as usize), s, "bits={bits} {s:?}");
             }
             assert_eq!(plan.index_of(Sec::Shstrtab) as usize, plan.len() - 1);
+            let text = plan.family_index(Sec::Text) as usize;
+            let lead = (bits & 8 != 0) as usize * 2;
+            assert_eq!(
+                (plan.at(text), text - lead),
+                (Sec::Text, plan.index_of(Sec::Text) as usize)
+            );
         }
     }
 

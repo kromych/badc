@@ -40,9 +40,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x1, #0x1                // =1
-               	str	x1, [x0]
-               	mov	x1, #0x2                // =2
-               	str	x1, [x0, #0x8]
+               	mov	x2, #0x2                // =2
+               	stp	x1, x2, [x0]
                	mov	x1, #0x3                // =3
                	str	x1, [x0, #0x10]
                	mrs	x1, TPIDR_EL0

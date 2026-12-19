@@ -2,9 +2,10 @@
 // <stdio.h> and <wchar.h> both include, with its prototypes; mingw-w64
 // declares them in both headers too. Each binds to msvcrt.dll, which exports
 // it on both targets, but for these:
-// - The twelve C99 formatters and scanners are libc/lib/printf_ext.c's and
+// - The twelve C99 formatters and scanners are libc/lib/wprintf_ext.c's and
 //   libc/lib/scanf_ext.c's.
-// - _getws comes from ucrtbase.dll on arm64, whose msvcrt.dll lacks it.
+// - On arm64, whose msvcrt.dll lacks _getws, libc/lib/ucrt_stdio.c
+//   defines it.
 // _swprintf and _vswprintf are msvcrt.dll's forms without a count. The
 // UCRT's stdio entry points (__stdio_common_*) are <__badc_ucrt_stdio.h>'s;
 // its _nolock forms and _getws_s are ucrtbase.dll's alone and are not
@@ -43,10 +44,7 @@ wint_t _fputwchar(wchar_t _Character);
 wchar_t *fgetws(wchar_t *_Buffer, int _BufferCount, struct __c5_FILE *_Stream);
 #pragma binding(msvcrt::fputws, "fputws")
 int fputws(const wchar_t *_Buffer, struct __c5_FILE *_Stream);
-#if defined(__aarch64__)
-#pragma dylib(ucrtbase, "ucrtbase.dll")
-#pragma binding(ucrtbase::_getws, "_getws")
-#else
+#ifndef __aarch64__
 #pragma binding(msvcrt::_getws, "_getws")
 #endif
 wchar_t *_getws(wchar_t *_Buffer);

@@ -7,9 +7,9 @@ use crate::c5::object::elf_abi::{
     SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERSYM, SHT_HASH,
 };
 use crate::c5::object::elf_reloc_types::{self as rt, GOT_BASE_SYMBOL as GOT_SYMBOL};
+use crate::hash::{HashMap, HashSet};
 use alloc::format;
 use alloc::vec::Vec;
-use hashbrown::{HashMap, HashSet};
 
 use super::inputs::RawSection;
 use super::plt::{GOTPLT_RESERVED, PLT_ENTRY_SIZE};

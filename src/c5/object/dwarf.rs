@@ -28,6 +28,7 @@ const DW_LNS_COPY: u8 = 0x01;
 const DW_LNS_ADVANCE_PC: u8 = 0x02;
 const DW_LNS_ADVANCE_LINE: u8 = 0x03;
 const DW_LNS_SET_FILE: u8 = 0x04;
+const DW_LNS_SET_COLUMN: u8 = 0x05;
 const DW_LNS_SET_PROLOGUE_END: u8 = 0x0a;
 
 const DW_LNE_END_SEQUENCE: u8 = 0x01;
@@ -61,6 +62,39 @@ pub(crate) struct DwarfSections {
     /// A linked image's other `.debug_*` sections, by name. The ELF and
     /// PE writers emit them; no Mach-O input carries one.
     pub other: Vec<(String, Vec<u8>)>,
+}
+
+/// `.debug_aranges` (DWARF 5 6.1.2, version 2) of `units`, for 8-byte
+/// addresses; a unit with no range has no set.
+pub(crate) fn aranges(units: &[super::dwarf_read::UnitRanges]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for unit in units.iter().filter(|u| !u.ranges.is_empty()) {
+        let wide = unit.offset_size == 8;
+        let mut set = Vec::new();
+        set.extend_from_slice(&2u16.to_le_bytes());
+        match wide {
+            true => set.extend_from_slice(&(unit.offset as u64).to_le_bytes()),
+            false => set.extend_from_slice(&(unit.offset as u32).to_le_bytes()),
+        }
+        set.extend_from_slice(&[8, 0]);
+        // The tuples start at a multiple of twice the address size.
+        let length = if wide { 12 } else { 4 };
+        set.resize((length + set.len()).next_multiple_of(16) - length, 0);
+        for &(low, high) in &unit.ranges {
+            set.extend_from_slice(&low.to_le_bytes());
+            set.extend_from_slice(&(high - low).to_le_bytes());
+        }
+        set.extend_from_slice(&[0; 16]);
+        match wide {
+            true => {
+                out.extend_from_slice(&u32::MAX.to_le_bytes());
+                out.extend_from_slice(&(set.len() as u64).to_le_bytes());
+            }
+            false => out.extend_from_slice(&(set.len() as u32).to_le_bytes()),
+        }
+        out.extend_from_slice(&set);
+    }
+    out
 }
 
 /// The `.debug_frame` of an image's functions, its PLT pool and its
@@ -871,6 +905,7 @@ pub(super) fn push_file_entry(out: &mut Vec<u8>, name: &str) {
 pub(super) struct LineState {
     addr: u64,
     line: i64,
+    col: u64,
     file: u64,
     row_emitted: bool,
 }
@@ -880,18 +915,19 @@ impl LineState {
         LineState {
             addr,
             line: 1,
+            col: 0,
             file: 1,
             row_emitted: false,
         }
     }
 
-    /// Advance to `(addr, line, file)`, emitting a row when anything
+    /// Advance to `(addr, line, col, file)`, emitting a row when anything
     /// changed; `prologue_end` stamps `DW_LNS_set_prologue_end` on it.
     pub(super) fn emit_row(
         &mut self,
         buf: &mut Vec<u8>,
         addr: u64,
-        line: i64,
+        (line, col): (i64, u64),
         file: u64,
         prologue_end: bool,
     ) {
@@ -909,6 +945,12 @@ impl LineState {
         if line != self.line {
             advance_line(buf, line - self.line);
             self.line = line;
+            self.row_emitted = false;
+        }
+        if col != self.col {
+            buf.push(DW_LNS_SET_COLUMN);
+            write_uleb128(buf, col);
+            self.col = col;
             self.row_emitted = false;
         }
         if !self.row_emitted {
@@ -930,42 +972,47 @@ impl LineState {
     }
 }
 
-/// One row per source-position change the SSA emit recorded, at `base` plus
-/// the native offset.
+/// One row per source-position change the SSA emit recorded in the native
+/// offsets `span`, at `base` plus the native offset.
 pub(super) fn write_line_rows(
     buf: &mut Vec<u8>,
     build: &Build,
     files: &[u64],
     base: u64,
     state: &mut LineState,
+    span: core::ops::Range<u64>,
 ) {
+    let within = |n: usize| span.contains(&(n as u64));
     let mut func_starts: Vec<usize> = build
         .func_ent_pcs
         .iter()
         .filter_map(|&pc| build.pc_to_native.get(pc).copied())
-        .filter(|&n| n != usize::MAX)
+        .filter(|&n| n != usize::MAX && within(n))
         .collect();
     func_starts.sort_unstable();
     func_starts.dedup();
     let mut func_start_iter = func_starts.iter().copied().peekable();
     // `prologue_end` goes on a function's first row at or past its
     // post-prologue anchor; a test ahead of the frame has rows before it.
-    let mut anchors: Vec<usize> = build.func_prologue_native.values().copied().collect();
+    let mut anchors: Vec<usize> = (build.func_prologue_native.values().copied())
+        .filter(|&a| within(a))
+        .collect();
     anchors.sort_unstable();
     let mut anchor_iter = anchors.into_iter().peekable();
     let mut prologue_end_pending = false;
-    for &(native, line, file_idx) in &build.ssa_line_rows {
-        if line == 0 {
+    for row in &build.ssa_line_rows {
+        if row.line == 0 || !within(row.at) {
             continue;
         }
-        let file = files.get(file_idx as usize).copied().unwrap_or(1);
+        let (native, at) = (row.at, (i64::from(row.line), u64::from(row.col)));
+        let file = files.get(row.file as usize).copied().unwrap_or(1);
         let target_addr = base + native as u64;
         while let Some(&fn_start) = func_start_iter.peek() {
             let entry_addr = base + fn_start as u64;
             if entry_addr > target_addr {
                 break;
             }
-            state.emit_row(buf, entry_addr, line as i64, file, false);
+            state.emit_row(buf, entry_addr, at, file, false);
             func_start_iter.next();
             while anchor_iter.next_if(|&at| at < fn_start).is_some() {}
             prologue_end_pending = false;
@@ -973,7 +1020,7 @@ pub(super) fn write_line_rows(
         while anchor_iter.next_if(|&at| at <= native).is_some() {
             prologue_end_pending = true;
         }
-        state.emit_row(buf, target_addr, line as i64, file, prologue_end_pending);
+        state.emit_row(buf, target_addr, at, file, prologue_end_pending);
         prologue_end_pending = false;
     }
 }
@@ -998,6 +1045,34 @@ fn advance_line(buf: &mut Vec<u8>, delta: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A set's tuples start at a multiple of 16 from it, the set ends in a
+    /// zero tuple, a unit with no range has none, and a 64-bit unit's
+    /// starts with the DWARF64 escape.
+    #[test]
+    fn aranges_align_tuples_and_end_each_set_in_a_zero_tuple() {
+        use super::super::dwarf_read::UnitRanges;
+        let unit = |offset, offset_size, ranges| UnitRanges {
+            offset,
+            offset_size,
+            ranges,
+        };
+        let out = aranges(&[
+            unit(0, 4, alloc::vec![(0x1000, 0x1010)]),
+            unit(0x40, 4, Vec::new()),
+            unit(0x80, 8, alloc::vec![(0x2000, 0x2008)]),
+        ]);
+        let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        assert_eq!(&out[..12], &[44, 0, 0, 0, 2, 0, 0, 0, 0, 0, 8, 0]);
+        assert_eq!((u64_at(&out, 16), u64_at(&out, 24)), (0x1000, 0x10));
+        assert_eq!(&out[32..48], &[0; 16]);
+        let wide = &out[48..];
+        assert_eq!(wide.len(), 64);
+        assert_eq!(&wide[..4], &u32::MAX.to_le_bytes());
+        assert_eq!((u64_at(wide, 4), u64_at(wide, 14)), (52, 0x80));
+        assert_eq!((u64_at(wide, 32), u64_at(wide, 40)), (0x2000, 8));
+        assert_eq!(&wide[48..], &[0; 16]);
+    }
 
     #[test]
     fn uleb128_round_trips_small_and_large() {

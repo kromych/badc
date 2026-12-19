@@ -26,46 +26,36 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x3, %eax
+               	cmpl	$0x3, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x4, %eax
+               	cmpl	$0x4, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x6, %eax
+               	cmpl	$0x6, <rip> # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x5a5a5a, %eax         # imm = 0x5A5A5A
+               	cmpl	$0x5a5a5a, <rip> # imm = 0x5A5A5A
+                                                # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x7, %eax
+               	cmpl	$0x7, <rip> # <addr>
                	je	<addr>
                	movl	$0x9, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x28, %eax
+               	cmpl	$0x28, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x29, %eax
+               	cmpl	$0x29, <rip> # <addr>
                	je	<addr>
                	movl	$0xb, %eax
                	retq

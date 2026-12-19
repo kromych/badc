@@ -8,7 +8,9 @@ description: badc's pre-push gate -- scripts/validate_local_boxes.py over the lo
 CI may hang due to miscompiles and SIGSEGVs, and costs money. Be frugal: validate
 locally, push about every 25 commits, never a small fix on its own (the release PR
 runs CI on every push). Before any `git push`, the gate below must pass on all five
-lanes. Configure the Git hooks with `./scripts/install_hooks.py`.
+lanes. Configure the Git hooks with `./scripts/install_hooks.py`. The pre-push
+hook checks each commit it pushes, in a temporary worktree unless the commit is
+the checkout's unmodified HEAD.
 
 The script is the contract; this skill describes it and has to be updated with it.
 
@@ -18,17 +20,24 @@ There are local boxes available via ssh, plus the macOS host itself, which is a 
 (`--box NAME=macos`) rather than a driver only: macOS is the matrix's only Mach-O and
 only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
 
-  * on the Linux lanes, `cargo clippy` with `--features full`,
+  * on the Linux lanes, `cargo fmt --check` over the crate and
+    `playground/wasm`, `cargo clippy` with `--features full`,
     `cargo doc --document-private-items` with warnings denied (every
     documentation link names an item that exists), and
     `scripts/harness_self_tests.py`, the demo and script harnesses' own
-    checks, as CI's `fmt + clippy` job runs all three
+    checks, as CI's `fmt + clippy` job runs them; and the same
+    clippy and doc runs with the opt-in frontends' features, as CI's
+    `frontends` job runs them on Linux (a broken link in a frontend's
+    documentation passed every other local check and failed that job)
   * on the Linux lanes, `scripts/feature_combos.py`, as CI's `feature combos`
-    job runs it: the default build, no features, each feature of Cargo.toml
-    alone, the examples and all features, with warnings as errors, in
+    job runs it: the default build, no features, no default features with
+    every feature that turns on no `std` (the frontends, the targets, the
+    optimizer, the assembler), each feature of Cargo.toml alone, the
+    examples and all features, with warnings as errors, in
     `target/feature-combos`. The library-only rows are `cargo check`. Every
     other build of the gate is `full`, so an item only a slimmer
-    configuration leaves unused passed all five lanes and failed that job.
+    configuration leaves unused passed all five lanes and failed that job,
+    and a frontend that needed `std` passed both.
   * `cargo test`
   * `cargo test --release` over all test targets (release exercises the JIT + native
     fixture-parity paths that debug builds skip; the integration suites under
@@ -43,12 +52,15 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     `with_default_registers`, which neither setting reaches.
     Each of these suites runs through `scripts/cargo_test.py`, which fails a test
     binary that ends without reporting every test it announced: cargo judges a
-    binary by its exit status alone.
-  * the opt-in language frontends (`modula2`, `hare`, `c3`, outside `full`), as
-    CI's `frontends` job runs them: badc built with `full` and all three into
-    `target/frontends`, beside the `full` binary, and the frontends' unit tests
-    (`--lib -- m2:: hare:: c3::`) and CLI tests (`cli_modula2`,
-    `cli_hare_smoke`, `cli_c3`) against it, on every lane. The frontend demos
+    binary by its exit status alone. It builds with as many jobs as the host's
+    memory holds (`memory_jobs`): one on the 7 GB box, where 8 jobs ran the
+    debug build out of memory, and one per CPU on the others.
+  * the opt-in language frontends (`modula2`, `hare`, `c3`, `zig`, `fortran`,
+    outside `full`), as CI's `frontends` job runs them: badc built with `full`
+    and all five into `target/frontends`, beside the `full` binary, and the
+    frontends' unit tests (`--lib -- m2:: hare:: c3:: zig:: fortran::`) and
+    CLI tests (`cli_modula2`, `cli_hare_smoke`, `cli_c3`, `cli_zig`,
+    `cli_fortran`) against it, on every lane. The frontend demos
     below run that binary through `run_demos.FRONTENDS`.
   * on the Linux and macOS lanes, `scripts/shape_fuzz.py --count 20`: 20 generated
     programs each of ten constructs csmith does not emit (designated initializers
@@ -61,7 +73,7 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     compiler's `-S` output, which badc assembles and links. It needs a C
     compiler on the lane.
   * the gating demos, enumerated in `GATING_DEMOS` in the script -- the
-    frontends' demos (modula2 everywhere; hare on the Linux lanes; c3 and
+    frontends' demos (modula2, hare, zig and fortran everywhere; c3 and
     `c3/frontend_smoke` on the POSIX lanes, since a C3 program importing C3's
     standard library does not link on Windows yet), openssl
     (Linux lanes, one configuration per box per run, below), sqlite3, lua,
@@ -237,7 +249,7 @@ demo caches. Never `rsync --delete-excluded` from the Mac (its openrsync fails
 against the boxes' rsync).
 
 A lane that fails with OOM or `echo: write error` (the 7 GB box) is rerun alone with
-only its `--box`. When agent queues share the boxes, take their locks first: the
+only its `--box`, after the kernel log (`journalctl -k`) shows what held the memory. When agent queues share the boxes, take their locks first: the
 queue-coordinator skill's `scripts/run_gate.sh`.
 
 ## Traps that produced wrong conclusions

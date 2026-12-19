@@ -36,7 +36,7 @@ Disassembly of section .text:
                	movq	(%rax), %rax
                	cmpq	$0x0, (%rax)
                	je	<addr>
-               	incq	%rcx
+               	incl	%ecx
                	addq	$0x8, %rax
                	cmpq	$0x0, (%rax)
                	jne	<addr>

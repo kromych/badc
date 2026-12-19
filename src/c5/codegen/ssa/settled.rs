@@ -18,7 +18,7 @@ impl Settled {
         (self.0.borrow().iter()).any(|(p, k, r)| *p == pass && *k == key && r == params)
     }
 
-    fn note(&self, pass: &'static str, key: BodyKey, params: &[Range]) {
+    pub(crate) fn note(&self, pass: &'static str, key: BodyKey, params: &[Range]) {
         let mut held = self.0.borrow_mut();
         held.retain(|(p, ..)| *p != pass);
         held.push((pass, key, params.to_vec()));

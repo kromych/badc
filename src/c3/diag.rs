@@ -1,10 +1,10 @@
 //! Diagnostics for the C3 frontend.
 
-use alloc::format;
 use alloc::string::String;
 use core::fmt;
 
 use super::span::{LineMap, Span};
+use crate::c5::diag::{Code, Diagnostic, Level, Loc};
 
 /// Frontend phase that reported an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +13,17 @@ pub enum Phase {
     Parse,
     Sema,
     Lower,
+}
+
+impl Phase {
+    /// The catalog code an error of this phase reports under.
+    pub const fn diag_code(self) -> Code {
+        match self {
+            Phase::Lex => Code::INVALID_TOKEN,
+            Phase::Parse => Code::SYNTAX,
+            Phase::Sema | Phase::Lower => Code::INVALID_DECLARATION,
+        }
+    }
 }
 
 /// One diagnostic from lexing, parsing, semantic analysis, or lowering.
@@ -39,41 +50,24 @@ impl C3Error {
         self
     }
 
-    /// Render `<file>:<line>:<col>: error: <message>`.
-    pub fn render_plain(&self, file: &str, map: &LineMap) -> String {
-        let lc = map.line_col(self.span.start);
+    /// This error as the shared diagnostic record: in `file` with text
+    /// `source`, unless it names its own file.
+    pub fn to_diagnostic(&self, file: &str, source: &str, map: &LineMap) -> Diagnostic {
         let name = self.file.as_deref().unwrap_or(file);
-        format!("{name}:{}:{}: error: {}", lc.line, lc.col, self.message)
+        let (loc, line) = locate(self.span, name, source, map);
+        let text = self.message.clone();
+        Diagnostic::new(self.phase.diag_code(), Level::Error, Some(loc), text)
+            .with_source_line(line)
     }
+}
 
-    /// Render with the source line and a caret underline underneath.
-    pub fn render_rich(&self, file: &str, source: &str, map: &LineMap) -> String {
-        let lc = map.line_col(self.span.start);
-        let name = self.file.as_deref().unwrap_or(file);
-        let snippet = map.line_slice(source, lc.line);
-        let mut out = format!("{name}:{}:{}: error: {}", lc.line, lc.col, self.message);
-        if !snippet.is_empty() {
-            out.push('\n');
-            out.push_str("  ");
-            out.push_str(snippet);
-            out.push('\n');
-            out.push_str("  ");
-            let mut pad = (lc.col.saturating_sub(1) as usize).min(snippet.len());
-            while pad > 0 && !snippet.is_char_boundary(pad) {
-                pad -= 1;
-            }
-            for ch in snippet[..pad].chars() {
-                out.push(if ch == '\t' { '\t' } else { ' ' });
-            }
-            let width = (self.span.end.saturating_sub(self.span.start) as usize)
-                .clamp(1, snippet.len().saturating_sub(pad).max(1));
-            out.push('^');
-            for _ in 1..width {
-                out.push('~');
-            }
-        }
-        out
-    }
+/// The location of `span` in `file`, whose text is `source`, and the text of its line.
+pub(crate) fn locate(span: Span, file: &str, source: &str, map: &LineMap) -> (Loc, Option<String>) {
+    let lc = map.line_col(span.start);
+    let width = span.end.saturating_sub(span.start);
+    let loc = Loc::new(file, lc.line).with_columns(lc.col, width);
+    let line = map.line_slice(source, lc.line);
+    (loc, (!line.is_empty()).then(|| String::from(line)))
 }
 
 impl fmt::Display for C3Error {

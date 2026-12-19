@@ -30,8 +30,7 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2a, %eax
+               	cmpl	$0x2a, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	retq
@@ -57,19 +56,15 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2b, %eax
+               	cmpl	$0x2b, <rip> # <addr>
                	je	<addr>
                	movl	$0x3, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2, %eax
+               	cmpl	$0x2, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x9, %eax
+               	cmpl	$0x9, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	retq
@@ -77,8 +72,7 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2a, %eax
+               	cmpl	$0x2a, <rip> # <addr>
                	je	<addr>
                	movl	$0x5, %eax
                	retq
@@ -86,8 +80,7 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	jne	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x2b, %eax
+               	cmpl	$0x2b, <rip> # <addr>
                	je	<addr>
                	movl	$0x6, %eax
                	retq

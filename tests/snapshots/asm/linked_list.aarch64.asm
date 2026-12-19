@@ -20,31 +20,26 @@ Disassembly of section .text:
                	mov	x0, #0x10               // =16
                	bl	<addr>
                	mov	x20, x0
-               	str	xzr, [x20]
-               	str	xzr, [x20, #0x8]
+               	stp	xzr, xzr, [x20]
                	mov	x0, #0x10               // =16
                	bl	<addr>
                	mov	x21, x0
                	mov	x0, #0x1                // =1
-               	str	x0, [x21]
-               	str	x20, [x21, #0x8]
+               	stp	x0, x20, [x21]
                	mov	x0, #0x10               // =16
                	bl	<addr>
                	mov	x20, x0
                	mov	x0, #0x2                // =2
-               	str	x0, [x20]
-               	str	x21, [x20, #0x8]
+               	stp	x0, x21, [x20]
                	mov	x0, #0x10               // =16
                	bl	<addr>
                	mov	x21, x0
                	mov	x0, #0x3                // =3
-               	str	x0, [x21]
-               	str	x20, [x21, #0x8]
+               	stp	x0, x20, [x21]
                	mov	x0, #0x10               // =16
                	bl	<addr>
                	mov	x1, #0x4                // =4
-               	str	x1, [x0]
-               	str	x21, [x0, #0x8]
+               	stp	x1, x21, [x0]
                	mov	x1, #0x0                // =0
                	cbz	x0, <addr>
                	ldr	x2, [x0]

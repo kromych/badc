@@ -30,8 +30,7 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm1
                	jp	<addr>
                	jne	<addr>
-               	movq	0x8(%rsi), %rax
-               	cmpq	$0x7, %rax
+               	cmpq	$0x7, 0x8(%rsi)
                	je	<addr>
                	movl	$0x1, %eax
                	retq
@@ -39,8 +38,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x2, %eax
                	jmp	<addr>
-               	movq	(%rdx), %rax
-               	cmpq	$0xb, %rax
+               	cmpq	$0xb, (%rdx)
                	jne	<addr>
                	movsd	0x8(%rdx), %xmm1
                	ucomisd	<rip>, %xmm1

@@ -54,6 +54,8 @@ pub(super) struct ParsedParams {
     /// The last named parameter was declared `register`, which C99
     /// 7.15.1.4p4 makes `va_start` on it undefined.
     pub(super) last_register: bool,
+    /// Each parameter's name and the typedef it was spelled through.
+    pub(super) spelled: Vec<super::zig_record::ParamSpelling>,
 }
 
 /// A parameter's array size expression, which a definition evaluates on
@@ -137,6 +139,7 @@ impl ParsedParams {
             enumerators: Vec::new(),
             unprototyped: None,
             last_register: false,
+            spelled: Vec::new(),
         }
     }
 
@@ -273,6 +276,11 @@ impl Compiler {
         self.tag_scopes.push();
         self.open_param_list_scope();
         let mut r = self.parse_function_params_inner();
+        if let Ok(params) = &r
+            && self.zig.is_some()
+        {
+            self.zig_note_proto(params.fn_params(), &params.spelled);
+        }
         if let Ok(params) = &mut r
             && params.form != ParamForm::Prototype
             && self.in_user_source()
@@ -361,6 +369,7 @@ impl Compiler {
         let mut types = Vec::new();
         let mut enum_tags = Vec::new();
         let mut fn_types = Vec::new();
+        let mut spelled = Vec::new();
         let mut is_variadic = false;
         // Each parameter's `register` is its own; the declaration around
         // the list keeps the one it saw.
@@ -462,8 +471,9 @@ impl Compiler {
             // aggregate-backed form, mirroring `parse_declarator`'s
             // leading-`*` epilogue (this loop consumed the `*`s, so the
             // declarator below never sees them). The array is then the
-            // pointee, so the declarator's own derivations do not apply to it.
-            if leading_ptr_count > 0 && self.pending.typedef_base_array_size > 0 {
+            // pointee, so the declarator's own derivations do not apply to
+            // it. An unspecified bound points to the incomplete array.
+            if leading_ptr_count > 0 && self.pending.typedef_base_array_size != 0 {
                 ty = self.ptr_to_array_typedef_ty(base, ty, leading_ptr_count);
                 self.pending.clear_base_array();
             }
@@ -519,13 +529,14 @@ impl Compiler {
                     self.ty = ty;
                     enum_tags.extend(base_enum_tag.map(|t| (types.len(), t)));
                     types.push(ty);
+                    spelled.push(unnamed_param(base_spelling, leading_outer_restrict));
                     if !self.parameter_separator()? {
                         break;
                     }
                     continue;
                 }
                 self.require_complete_elements(ty, &dims)?;
-                if self.pending.typedef_base_array_size != 0 && leading_ptr_count == 0 {
+                if self.pending.typedef_base_array_size != 0 {
                     if !dims.is_empty() && self.typedef_base_incomplete() {
                         return Err(self.unknown_size_element_err());
                     }
@@ -547,6 +558,7 @@ impl Compiler {
                 self.ty = ty;
                 enum_tags.extend(base_enum_tag.map(|t| (types.len(), t)));
                 types.push(ty);
+                spelled.push(unnamed_param(base_spelling, leading_outer_restrict));
                 if !self.parameter_separator()? {
                     break;
                 }
@@ -574,20 +586,25 @@ impl Compiler {
             // (`T *op __attribute__((unused))`).
             self.skip_attribute_specifiers()?;
             let param_maybe_unused = self.pending.attrs.maybe_unused;
+            let param_deprecated = self.pending.attrs.deprecated.clone();
+            self.settle_deprecated(None);
+            spelled.push(super::zig_record::ParamSpelling {
+                sym: (param_idx != usize::MAX).then_some(param_idx as u32),
+                spelling: self.decl_spelling(base_spelling),
+            });
             if let Some(&(0, at)) = self.pending.attrs.nonnull.iter().find(|n| n.0 == 0) {
                 self.param_nonnull.push((types.len() as u32 + 1, at));
             }
             // Per C99 6.7.5.3p7, a named array parameter is adjusted to a
             // pointer to its element type, the row of the inner bounds for
             // more than one. The same rule applies when the base type is a
-            // typedef whose alias is an array; its carrier is consulted only
-            // when parse_declarator did not already absorb it into
-            // `array_size` (the declarator carried no brackets). A
-            // pointer-to-array parameter (`Node *p`, leading `*` consumed
-            // above) already has the aggregate-backed tag.
+            // typedef whose alias is an array and no derivation of the
+            // declarator took: bounds absorb it into `array_size`, and a
+            // pointer, leading (`A *p`, consumed above) or grouped
+            // (`A (*p)[2]`), makes the parameter a pointer to it.
             let typedef_array = array_size == 0
                 && self.pending.typedef_base_array_size != 0
-                && leading_ptr_count == 0;
+                && !self.pending.base_array_taken;
             let adjusted = array_size != 0 || typedef_array;
             if adjusted {
                 let dims = if typedef_array {
@@ -667,6 +684,7 @@ impl Compiler {
             self.symbols[param_idx].incomplete_enum_tag = base_enum_tag;
             self.symbols[param_idx].binding.decl_spelling = self.decl_spelling(base_spelling);
             self.symbols[param_idx].binding.maybe_unused = param_maybe_unused;
+            self.symbols[param_idx].binding.deprecated = param_deprecated;
             self.symbols[param_idx].binding.register_storage = register;
             self.symbols[param_idx].array_size = 0;
             self.symbols[param_idx].is_zero_len_array = false;
@@ -716,6 +734,7 @@ impl Compiler {
             form,
             enum_tags,
             fn_types,
+            spelled,
             sizes: Vec::new(),
             tags: Vec::new(),
             enumerators: Vec::new(),
@@ -779,5 +798,20 @@ impl Compiler {
                 super::super::token::describe(self.lex.tk)
             ),
         )
+    }
+}
+
+/// An unnamed parameter's spelling: its base type's, and the `restrict` of
+/// its outermost pointer.
+fn unnamed_param(
+    base: crate::c5::symbol::DeclSpelling,
+    outer_restrict: bool,
+) -> super::zig_record::ParamSpelling {
+    super::zig_record::ParamSpelling {
+        sym: None,
+        spelling: crate::c5::symbol::DeclSpelling {
+            outer_restrict,
+            ..base
+        },
     }
 }

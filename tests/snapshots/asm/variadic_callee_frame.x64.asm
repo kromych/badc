@@ -132,13 +132,12 @@ Disassembly of section .text:
                	leaq	(%rsp), %rax
                	movb	%cl, (%rsp)
                	movq	%rax, <rip> # <addr>
-               	andq	$0x3f, %rax
+               	andl	$0x3f, %eax
                	movsbq	(%rsp), %rdx
-               	addq	%rdx, %rax
-               	subq	%rcx, %rax
-               	movl	-0xd0(%rbp), %ecx
-               	addq	%rcx, %rax
-               	subq	$0x4, %rax
+               	addl	%edx, %eax
+               	subl	%ecx, %eax
+               	addl	-0xd0(%rbp), %eax
+               	subl	$0x4, %eax
                	leave
                	retq
 
@@ -164,7 +163,7 @@ Disassembly of section .text:
                	movups	%xmm7, -0x30(%rbp)
                	subq	$0x20, %rsp
                	andq	$-0x20, %rsp
-               	leaq	-0x18(%rbp), %rax
+               	leaq	%cs:-0x18(%rbp), %rax
                	leaq	-0xc8(%rbp), %rcx
                	movl	$0x10, (%rax)
                	movl	$0x30, 0x4(%rax)
@@ -193,11 +192,9 @@ Disassembly of section .text:
                	leaq	(%rsp), %rax
                	movq	%rax, <rip> # <addr>
                	movq	(%rsp), %rcx
-               	movq	0x8(%rsp), %rdx
-               	addq	%rdx, %rcx
+               	addq	0x8(%rsp), %rcx
                	movq	0x10(%rsp), %rdx
-               	movq	0x18(%rsp), %rsi
-               	addq	%rsi, %rdx
+               	addq	0x18(%rsp), %rdx
                	andq	$0x1f, %rax
                	movslq	-0xc8(%rbp), %rsi
                	addq	%rax, %rsi

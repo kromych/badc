@@ -128,7 +128,7 @@ fn stop<H: Host>(dbg: &VmDebugger<H>, stop: DebugStop) -> Stop {
         DebugStop::Paused {
             reason, location, ..
         } => Stop::Paused(reason, location.map_or(0, |l| l.line), stack()),
-        DebugStop::Yielded { .. } => Stop::Yielded,
+        DebugStop::Yielded { .. } | DebugStop::HostSuspended { .. } => Stop::Yielded,
         DebugStop::Exited { code, .. } => Stop::Exited(code),
         DebugStop::Faulted { error, .. } => Stop::Faulted(error, stack()),
     }
@@ -556,8 +556,11 @@ int main(void) {
     }
 }
 
+/// C17 7.22.4.4: `exit` calls the functions `atexit` registered, latest
+/// first, a function registered meanwhile next; then the destructors run.
+/// `abort` ends the program where it is (C17 7.22.4.1).
 #[test]
-fn an_exit_ends_the_run_where_it_is_called() {
+fn an_exit_runs_the_atexit_functions_then_the_destructors() {
     let in_init = "\
 #include <stdlib.h>
 __attribute__((constructor)) static void init(void) {
@@ -570,11 +573,35 @@ int main(void) {
     let in_main = "\
 #include <stdio.h>
 #include <stdlib.h>
+static void late(void) {
+    puts(\"late\");
+}
+static void bye(void) {
+    puts(\"bye\");
+    atexit(late);
+}
 __attribute__((destructor)) static void last(void) {
     puts(\"fini\");
 }
-int main(void) {
+static void deep(int n) {
+    if (n)
+        deep(n - 1);
     exit(4);
+}
+int main(void) {
+    atexit(bye);
+    deep(3);
+}
+";
+    let aborted = "\
+#include <stdio.h>
+#include <stdlib.h>
+static void bye(void) {
+    puts(\"bye\");
+}
+int main(void) {
+    atexit(bye);
+    abort();
 }
 ";
     for target in targets() {
@@ -583,11 +610,67 @@ int main(void) {
         breakpoints(&mut dbg, &[6]);
         assert_eq!(go(&mut dbg, Continue), Stop::Exited(7));
 
-        assert_eq!(run_c(in_main, target), (Ok(4), String::new()));
+        let output = "bye\nlate\nfini\n".to_string();
+        assert_eq!(run_c(in_main, target), (Ok(4), output.clone()));
         let mut dbg = debug_c(in_main, target);
-        breakpoints(&mut dbg, &[4]);
+        breakpoints(&mut dbg, &[4, 7, 11]);
+        assert_eq!(go(&mut dbg, Continue), paused(Breakpoint, 7, &["bye"]));
+        assert_eq!(go(&mut dbg, Continue), paused(Breakpoint, 4, &["late"]));
+        assert_eq!(go(&mut dbg, Continue), paused(Breakpoint, 11, &["last"]));
         assert_eq!(go(&mut dbg, Continue), Stop::Exited(4));
-        assert_eq!(dbg.host().stdout, "");
+        assert_eq!(dbg.host().stdout, output);
+
+        let status = if target.is_windows() { 3 } else { 134 };
+        assert_eq!(run_c(aborted, target), (Ok(status), String::new()));
+    }
+}
+
+/// [`super::ATEXIT_BY_ADDRESS`] on every target, `atexit` the interpreter's.
+#[test]
+fn atexit_is_a_function_on_every_target() {
+    for target in Target::ALL {
+        let run = run_c(super::ATEXIT_BY_ADDRESS, target);
+        assert_eq!(run, (Ok(0), String::new()), "{target:?}");
+    }
+}
+
+/// Constructors and destructors of three priorities, each constructor
+/// registering an `atexit` handler.
+const PRIORITIES: &str = "\
+#include <stdio.h>
+#include <stdlib.h>
+static void h1(void) { puts(\"h1\"); }
+static void h2(void) { puts(\"h2\"); }
+static void h3(void) { puts(\"h3\"); }
+__attribute__((constructor(101))) static void c1(void) { puts(\"c1\"); atexit(h1); }
+__attribute__((destructor(101))) static void d1(void) { puts(\"d1\"); }
+__attribute__((destructor(200))) static void d2(void) { puts(\"d2\"); }
+__attribute__((constructor(200))) static void c2(void) { puts(\"c2\"); atexit(h2); }
+__attribute__((destructor)) static void d3(void) { puts(\"d3\"); }
+__attribute__((destructor)) static void d4(void) { puts(\"d4\"); }
+__attribute__((constructor)) static void c3(void) { puts(\"c3\"); atexit(h3); }
+int main(void) { puts(\"main\"); return 0; }
+";
+
+/// [`PRIORITIES`] on every target. On Mach-O each destructor is registered
+/// after its priority's constructors, as Apple clang registers them, so it
+/// runs before the handlers those registered; elsewhere every destructor
+/// runs after the handlers, as the C library walks `.fini_array` last.
+#[test]
+fn destructors_run_where_the_targets_runtime_registers_them() {
+    for target in Target::ALL {
+        let order = if target.binary_format() == crate::c5::codegen::BinaryFormat::MachO {
+            "c1 c2 c3 main d4 d3 h3 d2 h2 d1 h1"
+        } else {
+            "c1 c2 c3 main h3 h2 h1 d4 d3 d2 d1"
+        };
+        let (status, out) = run_c(PRIORITIES, target);
+        assert_eq!(status, Ok(0), "{target:?}");
+        assert_eq!(
+            out.split_whitespace().collect::<Vec<_>>().join(" "),
+            order,
+            "{target:?}"
+        );
     }
 }
 

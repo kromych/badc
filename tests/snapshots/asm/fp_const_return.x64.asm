@@ -39,7 +39,6 @@ Disassembly of section .text:
                	movups	%xmm14, 0x30(%rax)
                	xorl	%eax, %eax
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x2, %eax
                	jl	<addr>
                	xorl	%eax, %eax
@@ -52,7 +51,6 @@ Disassembly of section .text:
                	jl	<addr>
                	xorl	%eax, %eax
                	incq	%rax
-               	nop
                	cmpl	$0x2, %eax
                	jl	<addr>
                	xorl	%eax, %eax
@@ -60,8 +58,6 @@ Disassembly of section .text:
                	cmpl	$0x2, %eax
                	jl	<addr>
                	movl	$0x8, %eax
-               	nopw	%cs:(%rax,%rax)
-               	nop
                	cmpq	$0x0, 0x8(%rsp,%rax,8)
                	jne	<addr>
                	decq	%rax

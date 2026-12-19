@@ -84,65 +84,39 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	addq	%r8, %rax
                	addq	%r9, %rax
-               	movq	(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x8(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x10(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x18(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x20(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x28(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x30(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x38(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x40(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x48(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x50(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x58(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x60(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x68(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x70(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x78(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x80(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x88(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x90(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x98(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0xa0(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0xa8(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0xb0(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0xb8(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0xc0(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0xc8(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	(%rsp), %rax
+               	addq	0x8(%rsp), %rax
+               	addq	0x10(%rsp), %rax
+               	addq	0x18(%rsp), %rax
+               	addq	0x20(%rsp), %rax
+               	addq	0x28(%rsp), %rax
+               	addq	0x30(%rsp), %rax
+               	addq	0x38(%rsp), %rax
+               	addq	0x40(%rsp), %rax
+               	addq	0x48(%rsp), %rax
+               	addq	0x50(%rsp), %rax
+               	addq	0x58(%rsp), %rax
+               	addq	0x60(%rsp), %rax
+               	addq	0x68(%rsp), %rax
+               	addq	0x70(%rsp), %rax
+               	addq	0x78(%rsp), %rax
+               	addq	0x80(%rsp), %rax
+               	addq	0x88(%rsp), %rax
+               	addq	0x90(%rsp), %rax
+               	addq	0x98(%rsp), %rax
+               	addq	0xa0(%rsp), %rax
+               	addq	0xa8(%rsp), %rax
+               	addq	0xb0(%rsp), %rax
+               	addq	0xb8(%rsp), %rax
+               	addq	0xc0(%rsp), %rax
+               	addq	0xc8(%rsp), %rax
                	addq	$0xd8, %rsp
                	retq
 
 <main>:
                	subq	$0x70, %rsp
-               	pushq	%r13
-               	pushq	%r12
+               	pushq	%r14
+               	pushq	%rbp
                	pushq	%rbx
                	subq	$0xd0, %rsp
                	movq	$0x0, <rip> # <addr>
@@ -208,12 +182,12 @@ Disassembly of section .text:
                	movq	<rip>, %r9 # <addr>
                	movq	<rip>, %rax # <addr>
                	movq	<rip>, %rbx # <addr>
-               	movq	<rip>, %r12 # <addr>
-               	movq	<rip>, %r13 # <addr>
+               	movq	<rip>, %rbp # <addr>
+               	movq	<rip>, %r14 # <addr>
                	movq	%rax, (%rsp)
                	movq	%rbx, 0x8(%rsp)
-               	movq	%r12, 0x10(%rsp)
-               	movq	%r13, 0x18(%rsp)
+               	movq	%rbp, 0x10(%rsp)
+               	movq	%r14, 0x18(%rsp)
                	movq	0x148(%rsp), %r10
                	movq	(%r10), %r11
                	movq	%r11, 0x20(%rsp)
@@ -275,14 +249,14 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	addq	$0xd0, %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	addq	$0x70, %rsp
                	retq
                	xorl	%eax, %eax
                	addq	$0xd0, %rsp
                	popq	%rbx
-               	popq	%r12
-               	popq	%r13
+               	popq	%rbp
+               	popq	%r14
                	addq	$0x70, %rsp
                	retq

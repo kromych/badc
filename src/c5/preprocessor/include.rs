@@ -1,4 +1,5 @@
 use super::Preprocessor;
+use super::directive::IncludeKind;
 use crate::c5::codegen::Target;
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
@@ -84,9 +85,10 @@ impl SearchStep {
 /// that every spelling of one file is that file.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(super) enum FileId {
-    /// A file on disk by device and inode.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    Inode(u64, u64),
+    /// A file on disk by device and file number: the inode, or the
+    /// volume serial number and 128-bit file id on Windows.
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+    Inode(u64, u128),
     /// A file by its canonical path, where the platform reports no inode,
     /// or by its name as spelled when it cannot be resolved.
     Path(String),
@@ -234,29 +236,19 @@ impl Preprocessor {
     pub(super) fn process_include(
         &mut self,
         name: &str,
+        kind: IncludeKind,
         line_no: usize,
         filename: &str,
         quoted: bool,
         out: &mut String,
     ) -> Result<(), C5Error> {
-        let resolved = self.resolve_include(name, IncludeForm::plain(quoted), filename);
-        self.finish_include(resolved, name, line_no, filename, out)
-    }
-
-    /// `#include_next <header>` (extension): resolve `name` from the search
-    /// step *after* the one that supplied the file holding the directive,
-    /// so a shim header that shadows a system header can pull in the
-    /// shadowed one. The step is recorded when the file is included.
-    pub(super) fn process_include_next(
-        &mut self,
-        name: &str,
-        line_no: usize,
-        filename: &str,
-        quoted: bool,
-        out: &mut String,
-    ) -> Result<(), C5Error> {
-        let resolved = self.resolve_include(name, IncludeForm::next(quoted), filename);
-        self.finish_include(resolved, name, line_no, filename, out)
+        let form = match kind {
+            IncludeKind::Next => IncludeForm::next(quoted),
+            IncludeKind::Include | IncludeKind::Import => IncludeForm::plain(quoted),
+        };
+        let resolved = self.resolve_include(name, form, filename);
+        let import = kind == IncludeKind::Import;
+        self.finish_include(resolved, name, import, line_no, filename, out)
     }
 
     /// Resolve `name` the way the matching directive would. Shared by
@@ -323,7 +315,8 @@ impl Preprocessor {
             };
             let read = |dir: &str| {
                 let path = join_include_path(dir, &name);
-                self.read_file(&path).map(|(bytes, _)| (path, bytes))
+                self.read_file(&path, |_| false)
+                    .map(|(bytes, _)| (path, bytes))
             };
             if std::path::Path::new(&name).is_absolute() {
                 return read("");
@@ -345,13 +338,14 @@ impl Preprocessor {
         self.embed_search_paths.order.is_empty()
     }
 
-    /// Shared tail of `process_include` / `process_include_next`: error on
-    /// a miss, honor `#pragma once`, bound the include depth, and process
+    /// Shared tail of the include directives: error on a miss, honor
+    /// `#pragma once` and `#import`, bound the include depth, and process
     /// the resolved body.
     pub(super) fn finish_include(
         &mut self,
         resolved: Option<Resolved>,
         name: &str,
+        import: bool,
         line_no: usize,
         filename: &str,
         out: &mut String,
@@ -380,10 +374,21 @@ impl Preprocessor {
         // controlling macro is defined, since that is what makes the body
         // inactive.
         let origin = found.step.origin();
-        if self.pragma_once_files.contains(&found.id) || self.include_is_guarded_out(&found.id) {
+        let mut dropped = self.include_dropped(&found.id);
+        if import {
+            // gcc and clang read an imported file once, as if it held
+            // `#pragma once`, and not at all where the unit read it before.
+            dropped |= self.entered_files.contains(&found.id);
+            self.pragma_once_files.insert(found.id.clone());
+            if let Some(r) = self.reuse.as_deref_mut() {
+                r.imported.insert(found.id.clone());
+            }
+        }
+        if dropped {
             self.record_include(name, found.path.clone(), origin, IncludeStatus::Cached);
             return Ok(());
         }
+        self.entered_files.insert(found.id.clone());
         self.record_include(name, found.path.clone(), origin, IncludeStatus::Opened);
         if origin != IncludeOrigin::User {
             self.system_headers.insert(found.key.clone());
@@ -452,6 +457,12 @@ impl Preprocessor {
         self.include_guards
             .get(id)
             .is_some_and(|m| self.is_defined_name(m))
+    }
+
+    /// Whether an `#include` of file `id` contributes nothing, by its
+    /// `#pragma once` or its guard.
+    fn include_dropped(&self, id: &FileId) -> bool {
+        self.pragma_once_files.contains(id) || self.include_is_guarded_out(id)
     }
 
     /// The identity of the file whose lines are being read, `filename`
@@ -525,7 +536,7 @@ impl Preprocessor {
             _ => None,
         };
         let runs = |step: SearchStep| after.is_none_or(|a| step.resumes_after(a));
-        let from_own = self.include_stack.last().is_some_and(IncludeFrame::own);
+        let from_own = (self.include_stack.last()).map_or(self.own_source, IncludeFrame::own);
         // A later directory naming the supplying one again (a duplicate
         // `-I` spelled differently, a symlink) would supply the same file.
         #[cfg(feature = "std")]
@@ -683,18 +694,20 @@ fn join_include_path(dir: &str, name: &str) -> String {
 
 #[cfg(feature = "std")]
 impl Preprocessor {
-    /// `name` in `dir`, as a resolved include supplied by `step`.
+    /// `name` in `dir`, as a resolved include supplied by `step`. A file
+    /// the include drops ([`Self::include_dropped`]) is left unread.
     fn probe_dir(&self, name: &str, dir: &str, step: SearchStep) -> Option<Resolved> {
         let candidate = join_include_path(dir, name);
-        let (bytes, id) = self.read_file(&candidate)?;
+        let (bytes, id) = self.read_file(&candidate, |id| self.include_dropped(id))?;
         let body = String::from_utf8(bytes).ok()?;
         Some(Resolved::file(body, candidate, id, step, dir))
     }
 
     /// The bytes and identity of the file at `path`: a supplied file (see
     /// `set_files`), matched without regard to case where the target's
-    /// filesystems are, else the file on disk.
-    fn read_file(&self, path: &str) -> Option<(Vec<u8>, FileId)> {
+    /// filesystems are, else the file on disk, whose bytes are not read
+    /// when `unread` holds for its identity.
+    fn read_file(&self, path: &str, unread: impl Fn(&FileId) -> bool) -> Option<(Vec<u8>, FileId)> {
         if !self.files.is_empty()
             && let Some(key) = normal_path(path)
         {
@@ -714,9 +727,13 @@ impl Preprocessor {
         use std::io::Read;
         let mut file = std::fs::File::open(path).ok()?;
         let meta = file.metadata().ok();
+        let id = file_id(&file, meta.as_ref(), path);
+        if unread(&id) {
+            return Some((Vec::new(), id));
+        }
         let mut bytes = Vec::with_capacity(meta.as_ref().map_or(0, |m| m.len() as usize));
         file.read_to_end(&mut bytes).ok()?;
-        Some((bytes, file_id(meta.as_ref(), path)))
+        Some((bytes, id))
     }
 }
 
@@ -742,26 +759,71 @@ pub(super) fn normal_path(path: &str) -> Option<String> {
     (!parts.is_empty()).then(|| format!("{root}{}", parts.join("/")))
 }
 
-/// The identity of the file at `path` whose metadata is `meta`: its
-/// device and inode where the platform reports them, else its canonical
-/// path, else `path` as spelled.
+/// The identity of `file`, open at `path` with metadata `meta`: its device
+/// and file number where the platform reports them, read off the open
+/// handle, else its canonical path, else `path` as spelled.
 #[cfg(feature = "std")]
-fn file_id(meta: Option<&std::fs::Metadata>, path: &str) -> FileId {
+fn file_id(file: &std::fs::File, meta: Option<&std::fs::Metadata>, path: &str) -> FileId {
     #[cfg(unix)]
     if let Some(m) = meta {
         use std::os::unix::fs::MetadataExt;
-        return FileId::Inode(m.dev(), m.ino());
+        return FileId::Inode(m.dev(), m.ino().into());
     }
-    #[cfg(not(unix))]
-    let _ = meta;
+    #[cfg(windows)]
+    if let Some(id) = windows_file_id(file) {
+        return id;
+    }
+    let _ = (file, meta);
     let canonical = std::fs::canonicalize(path).ok();
     FileId::Path(canonical.map_or_else(|| path.to_string(), |p| p.to_string_lossy().into_owned()))
+}
+
+/// The volume serial number and 128-bit file id of `file`
+/// (`GetFileInformationByHandleEx`, `FileIdInfo`): every path that reaches
+/// the file, a hard link included, reports the same pair. The 64-bit index
+/// of `GetFileInformationByHandle` is not unique on ReFS.
+#[cfg(all(feature = "std", windows))]
+fn windows_file_id(file: &std::fs::File) -> Option<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct FileIdInfo {
+        volume_serial_number: u64,
+        file_id: [u8; 16],
+    }
+    const FILE_ID_INFO_CLASS: i32 = 18;
+    unsafe extern "system" {
+        fn GetFileInformationByHandleEx(
+            file: *mut core::ffi::c_void,
+            class: i32,
+            info: *mut core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    let mut info = FileIdInfo {
+        volume_serial_number: 0,
+        file_id: [0; 16],
+    };
+    // SAFETY: the handle is open for the call, and `info` is a writable
+    // `FILE_ID_INFO` of the size passed.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_ID_INFO_CLASS,
+            (&raw mut info).cast(),
+            core::mem::size_of::<FileIdInfo>() as u32,
+        )
+    };
+    let id = u128::from_le_bytes(info.file_id);
+    (ok != 0).then_some(FileId::Inode(info.volume_serial_number, id))
 }
 
 /// The identity of the file `path` names, read from the filesystem.
 fn path_file_id(path: &str) -> FileId {
     #[cfg(feature = "std")]
-    return file_id(std::fs::metadata(path).ok().as_ref(), path);
+    return match std::fs::File::open(path) {
+        Ok(file) => file_id(&file, file.metadata().ok().as_ref(), path),
+        Err(_) => FileId::Path(path.to_string()),
+    };
     #[cfg(not(feature = "std"))]
     FileId::Path(path.to_string())
 }

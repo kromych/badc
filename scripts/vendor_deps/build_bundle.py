@@ -428,14 +428,13 @@ SOURCES = [
         sha_kind="tarball-sha256",
     ),
     Source(
-        # c3c -- the C3 language compiler (no-LLVM C-backend build). Pinned to
-        # master commit 119c67b0 (2026-11-30), which carries the C-backend
-        # Windows and cross-target support beyond 0.8.6.
+        # c3c -- the C3 language compiler (no-LLVM C-backend build), release
+        # 0.8.7 at its tagged commit.
         name="c3c",
-        version="20261130",
-        url="https://github.com/c3lang/c3c/archive/119c67b02e88439d42c081fea62d40c727ca8265.tar.gz",
+        version="0.8.7",
+        url="https://github.com/c3lang/c3c/archive/90de6bbabdd68f80fc3f558fdfae95faec69ca88.tar.gz",
         ext=".tar.gz",
-        upstream_sha="119c67b02e88439d42c081fea62d40c727ca8265",
+        upstream_sha="90de6bbabdd68f80fc3f558fdfae95faec69ca88",
         sha_kind="git",
     ),
     # Distribution kernel configurations, one per (distribution, architecture)
@@ -463,6 +462,32 @@ SOURCES = [
              "b07d3cb0d53236b021d73038e315018801fa6b843529d53129ad94a2a5233bf6"),
             ("ubuntu", "aarch64",
              "a61fbda882ae55d5321e55012f41d52e20c52f2a5de31808f89342eeb5d69cdc"),
+        )
+    ],
+    # demos/zig: the GitHub archives of the nine libraries' pinned commits,
+    # which demos/zig/setup.py fetches, and of Zig 0.15.2's release commit,
+    # which demos/zig/bootstrap_zig.py builds. The version is the commit's
+    # author date, or the release it tags.
+    *[
+        Source(
+            name=name,
+            version=version,
+            url=f"https://github.com/{repo}/archive/{sha}.tar.gz",
+            ext=".tar.gz",
+            upstream_sha=sha,
+            sha_kind="git",
+        )
+        for name, repo, sha, version in (
+            ("uuid-zig", "r4gus/uuid-zig", "e9baee2dfd30f6b73ceb501294ed406cd5ade40a", "20261020"),
+            ("zig-toml", "sam701/zig-toml", "9a208ed4793f7eed243194aa8e189265dd9e8f74", "20261203"),
+            ("zig-string", "JakubSzark/zig-string", "dd08a9de08da371831797b06d330e14d2338a416", "20260624"),
+            ("zmath", "zig-gamedev/zmath", "43250209495cfb8a1a8d56c2977c563139c6eafe", "20261021"),
+            ("mvzr", "mnemnion/mvzr", "7fa5930dc069b9294e686b1c96cca0aad3247f5a", "20261125"),
+            ("zig-args", "ikskuh/zig-args", "ad3c89ecdb2979b8b5d52b43b78e79bf51293235", "20260708"),
+            ("zig-clap", "Hejsil/zig-clap", "d7b9b5727f2ad156144a889141b14bbfc45de687", "20261110"),
+            ("zalgebra", "kooparse/zalgebra", "b5ebfef29a76fffdf1bc5424ac4c9f49fe323df2", "20261014"),
+            ("zig-datetime", "frmdstryr/zig-datetime", "f0533643245419b5b967679365ab8d56a472c40e", "20260309"),
+            ("zig", "ziglang/zig", "e4cbd752c8c05f131051f8c873cff7823177d7d3", "0.15.2"),
         )
     ],
 ]

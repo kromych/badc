@@ -58,8 +58,7 @@ Disassembly of section .text:
                	movzbq	%cl, %rcx
                	testq	%rcx, %rcx
                	je	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	cmpl	$0x3, %ecx
+               	cmpl	$0x3, <rip> # <addr>
                	sete	%cl
                	movzbq	%cl, %rcx
                	testq	%rcx, %rcx

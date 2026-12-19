@@ -340,6 +340,36 @@ pub(crate) fn mark_static_operands(func: &mut FunctionSsa) {
     }
 }
 
+/// Settle each `X` operand's class once the function is built, before any
+/// pass reads it: an input that is a constant or a link-time address is an
+/// immediate, any other operand a register.
+pub(crate) fn resolve_any_operands(func: &mut FunctionSsa) {
+    let mut settled = alloc::vec::Vec::new();
+    for (i, inst) in func.insts.iter().enumerate() {
+        let Inst::InlineAsm { asm, args } = inst else {
+            continue;
+        };
+        for (k, (op, &a)) in asm.operands.iter().zip(args).enumerate() {
+            if op.constraint == AsmConstraint::Any {
+                let fixed = matches!(
+                    asm_operand_static(func, a),
+                    Some(StaticOperand::Const(_) | StaticOperand::Addr { .. })
+                );
+                let class = match fixed && !op.is_output {
+                    true => AsmConstraint::Imm,
+                    false => AsmConstraint::Reg,
+                };
+                settled.push((i, k, class));
+            }
+        }
+    }
+    for (i, k, class) in settled {
+        if let Inst::InlineAsm { asm, .. } = &mut func.insts[i] {
+            asm.operands[k].constraint = class;
+        }
+    }
+}
+
 /// The value ids of the `StoreLocal`s a `LoadLocal` of slot `off` (`lw`
 /// bytes wide, at value id `load`) reads: on every path from the load, a
 /// store of that width to the slot precedes any write that may reach the
@@ -730,6 +760,7 @@ mod tests {
             call: CallOperands {
                 args: alloc::vec::Vec::new(),
                 fixed_args: 0,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
@@ -739,6 +770,7 @@ mod tests {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack: false,
             }
             .into(),
         }
@@ -759,12 +791,13 @@ mod tests {
                     value: false,
                     volatile_object: false,
                     early_clobber: false,
-                    fp_limit: 0,
+                    fp_regs: 0,
                 }],
                 clobber_regs: 0,
                 clobber_fp_regs: 0,
                 clobber_memory: false,
                 basic: false,
+                volatile: true,
             }),
             args: alloc::vec![arg],
         }
@@ -1006,7 +1039,7 @@ mod tests {
                     value: false,
                     volatile_object: false,
                     early_clobber: false,
-                    fp_limit: 0,
+                    fp_regs: 0,
                 })
                 .collect()
         };
@@ -1025,6 +1058,7 @@ mod tests {
                 clobber_fp_regs: 0,
                 clobber_memory: false,
                 basic: false,
+                volatile: true,
             }),
             args: alloc::vec![0, 1, 2, 3, 4, 3],
         };
@@ -1055,5 +1089,17 @@ mod tests {
         let mut walked = alloc::vec::Vec::new();
         f.insts[5].for_each_operand(|v| walked.push(v));
         assert_eq!(walked, [3, 3]);
+
+        // The address is inspected at emission despite having no runtime read.
+        f.insts[4] = Inst::BinopI {
+            op: crate::c5::ir::BinOp::Add,
+            lhs: 1,
+            rhs_imm: 8,
+        };
+        mark_static_operands(&mut f);
+        let before = asm_operand_static(&f, 4);
+        assert!(before.is_some());
+        assert_eq!(crate::c5::codegen::ssa::tape::compact_dead(&mut f, true), 0);
+        assert_eq!(asm_operand_static(&f, 4), before);
     }
 }

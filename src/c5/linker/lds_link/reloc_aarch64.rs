@@ -1,10 +1,10 @@
 //! Relocation application; the aarch64 arm.
 
 use crate::c5::object::elf_reloc_types as rt;
+use crate::hash::HashSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::HashSet;
 
 use super::inputs::RawReloc;
 use super::{LdsEmit, LdsLinker};

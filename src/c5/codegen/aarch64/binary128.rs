@@ -1,5 +1,9 @@
-//! AAPCS64 `long double` storage: IEEE binary128 in a 16-byte object.
-//! AArch64 has no quad-precision unit, so a declared object converts
+//! IEEE binary128 in a 16-byte object, read and written as binary64: Zig's
+//! `@floatCast` of an `f128` to `f64`, and its conversion of a narrower
+//! float to `f128`, reach it through `zig::irgen::float_image` where
+//! `long double` is binary128; C's `long double` computes in binary128
+//! through runtime routines.
+//! AArch64 has no quad-precision unit, so an object converts
 //! to and from the binary64 the compute path carries through the
 //! open-coded sequences here. Both mirror `crate::c5::softfp`'s
 //! `f128_to_f64` / `f64_to_f128` step for step -- widening is exact,
@@ -231,13 +235,13 @@ fn narrow(code: &mut CodeBuf, r: &[Reg; 7]) {
     // Top 64 significand bits as 1.63 fixed point; the rest is sticky.
     emit(code, enc_lsl_imm(hi, hi, 15));
     emit(code, enc_rrr_shifted(ORR_REG, hi, hi, lo, Lsr, 49));
-    emit(code, enc_subs_imm(Reg::SP, exp, 0));
+    emit(code, enc_subs_imm(Reg::XZR, exp, 0));
     emit(code, enc_cset(tmp, Cond::Ne));
     emit(code, enc_rrr_shifted(ORR_REG, hi, hi, tmp, Lsl, 63));
     mask_low(code, lo, lo, 49);
-    emit(code, enc_subs_imm(Reg::SP, lo, 0));
+    emit(code, enc_subs_imm(Reg::XZR, lo, 0));
     emit(code, enc_cset(lo, Cond::Ne));
-    emit(code, enc_subs_imm(Reg::SP, exp, 0));
+    emit(code, enc_subs_imm(Reg::XZR, exp, 0));
     emit(code, enc_cset(tmp, Cond::Eq));
     emit(code, enc_add_reg(exp, exp, tmp));
     let to_zero = branch(code, enc_cbz(hi, 0));
@@ -258,9 +262,9 @@ fn narrow(code: &mut CodeBuf, r: &[Reg; 7]) {
     emit(code, enc_lsr_imm(acc, hi, 1));
     emit(code, enc_lsrv(acc, acc, tmp));
     emit(code, enc_lsrv(aux, hi, tmp));
-    emit(code, enc_sub_reg(tmp, Reg::SP, tmp));
+    emit(code, enc_sub_reg(tmp, Reg::XZR, tmp));
     emit(code, enc_lslv(hi, hi, tmp));
-    emit(code, enc_subs_imm(Reg::SP, hi, 0));
+    emit(code, enc_subs_imm(Reg::XZR, hi, 0));
     emit(code, enc_cset(hi, Cond::Ne));
     emit(code, enc_orr_reg(lo, lo, hi));
     mask_low(code, hi, acc, 1);
@@ -358,7 +362,7 @@ fn widen(code: &mut CodeBuf, r: &[Reg; 5]) {
     let to_store3 = branch(code, enc_b(0));
     patch(code, to_small);
     let to_sub = branch(code, enc_cbnz(man, 0));
-    emit(code, enc_mov_reg(lo, Reg::SP));
+    emit(code, enc_mov_reg(lo, Reg::XZR));
     let to_store4 = branch(code, enc_b(0));
     patch(code, to_sub);
     // Subnormal: normalize so the leading bit becomes implicit.

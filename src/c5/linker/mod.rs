@@ -74,6 +74,8 @@ pub(crate) mod object;
 #[cfg(feature = "std")]
 pub(crate) mod on_demand;
 #[cfg(feature = "std")]
+mod pool_index;
+#[cfg(feature = "std")]
 pub(crate) mod relocatable;
 #[cfg(feature = "std")]
 mod section_groups;
@@ -83,6 +85,7 @@ mod synth_build;
 pub(crate) mod system_dlls;
 #[cfg(feature = "std")]
 pub(crate) mod target_libc;
+pub(crate) mod thunks;
 #[cfg(feature = "std")]
 mod tls_relax;
 pub(crate) mod zkeyword;
@@ -174,7 +177,9 @@ pub use object::{
     parse_native_object, parse_native_object_for, parse_shared_library,
 };
 #[cfg(feature = "std")]
-pub use on_demand::OnDemandSources;
+pub use on_demand::{OnDemandSources, map_concurrently};
+#[cfg(feature = "std")]
+pub use pool_index::source_definitions;
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
 pub use relocatable::{
@@ -190,5 +195,5 @@ pub use synth_build::{
 pub use system_dlls::system_dll;
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
-pub use target_libc::{TargetCLibrary, c_library_part, library_bindings};
+pub use target_libc::{TargetCLibrary, c_library_part, c_library_table, library_bindings};
 pub use zkeyword::{ZKeyword, ZKeywords, ZSupport, parse_z_keyword, resolve_exec_stack};

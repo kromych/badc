@@ -46,8 +46,8 @@ Disassembly of section .text:
 
 <count_down>:
                	xorl	%eax, %eax
-               	incq	%rax
-               	decq	%rdi
+               	incl	%eax
+               	decl	%edi
                	movslq	%edi, %rcx
                	testl	%ecx, %ecx
                	jne	<addr>
@@ -63,7 +63,7 @@ Disassembly of section .text:
                	retq
 
 <splice_then_goto>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	movslq	%eax, %rax
                	cmpl	$0x1, %eax
                	jg	<addr>
@@ -105,8 +105,8 @@ Disassembly of section .text:
                	retq
                	movl	$0x7, %eax
                	xorl	%ecx, %ecx
-               	incq	%rcx
-               	decq	%rax
+               	incl	%ecx
+               	decl	%eax
                	movslq	%eax, %rdx
                	testl	%edx, %edx
                	jne	<addr>

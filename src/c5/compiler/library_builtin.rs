@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use super::super::preprocessor::builtins::library_prototype;
 use super::super::token::{Token, Ty};
 use super::Compiler;
-use super::types::ATOMIC_LIBCALLS;
+use super::types::{ATOMIC_LIBCALLS, LONG_DOUBLE_LIBCALLS};
 use super::types::{
     is_struct_value_ty, long_double_ty, plain_char_ty, pointer_to_const, unsigned_ty, void_ty,
 };
@@ -69,6 +69,32 @@ impl Compiler {
             sym.type_ = ret;
             sym.set_fn_params(params);
             sym.asm_name = Some(name.into());
+            sym.linkage = crate::c5::symbol::Linkage::External;
+            sym.defined_here = false;
+        }
+    }
+
+    /// Declare the routines a `long double` wider than binary64 computes
+    /// through ([`LONG_DOUBLE_LIBCALLS`]), each in a slot no source name
+    /// reaches; those over `__int128` only when the unit formed that type.
+    pub(super) fn declare_long_double_libcalls(&mut self) {
+        let kind = self.target.long_double();
+        if !kind.computes_wide() {
+            return;
+        }
+        let x87 = kind == crate::c5::codegen::LongDoubleKind::X87;
+        let int128 = self.structs.iter().any(|s| s.name == "__int128");
+        for &(tf, xf, proto) in LONG_DOUBLE_LIBCALLS {
+            let slot = self.resolve_symbol_named(&alloc::format!("{tf}.libcall"));
+            if self.symbols[slot].class != 0 || (!int128 && proto.contains("__int128")) {
+                continue;
+            }
+            let (ret, params, _) = self.prototype_types(proto);
+            let sym = &mut self.symbols[slot];
+            sym.class = Token::Fun as i64;
+            sym.type_ = ret;
+            sym.set_fn_params(params);
+            sym.asm_name = Some(if x87 { xf } else { tf }.into());
             sym.linkage = crate::c5::symbol::Linkage::External;
             sym.defined_here = false;
         }
@@ -143,6 +169,9 @@ impl Compiler {
             "int" | "pid_t" => Ty::Int as i64,
             "long" => Ty::Long as i64,
             "long long" => Ty::LongLong as i64,
+            "unsigned long long" => unsigned_ty(Ty::LongLong as i64),
+            "__int128" => self.builtin_int128_tag(),
+            "unsigned __int128" => unsigned_ty(self.builtin_int128_tag()),
             "float" => Ty::Float as i64,
             "double" => Ty::Double as i64,
             "long double" => long_double_ty(),

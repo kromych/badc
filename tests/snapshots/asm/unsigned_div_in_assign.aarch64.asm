@@ -29,12 +29,10 @@ Disassembly of section .text:
                	sub	x3, x0, x1
                	add	x1, x1, x3, lsr #1
                	lsr	x1, x1, #2
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
-               	sub	x0, x0, x1
-               	mov	x17, #0x64              // =100
-               	mul	x1, x2, x17
-               	add	x0, x1, x0
+               	mov	x3, #0x7                // =7
+               	msub	x0, x1, x3, x0
+               	mov	x1, #0x64               // =100
+               	madd	x0, x2, x1, x0
                	ret
 
 <main>:

@@ -34,9 +34,9 @@ Disassembly of section .text:
                	jge	<addr>
                	imulq	$0x55555556, %rax, %rdx # imm = 0x55555556
                	shrq	$0x20, %rdx
-               	leaq	(%rdx,%rdx,2), %rsi
-               	movq	%rax, %rdx
-               	subq	%rsi, %rdx
+               	leal	(%rdx,%rdx,2), %esi
+               	movl	%eax, %edx
+               	subl	%esi, %edx
                	testl	%edx, %edx
                	jne	<addr>
                	addq	%rax, %rcx
@@ -45,7 +45,6 @@ Disassembly of section .text:
                	addq	$0x2, %rcx
                	cmpl	$0x1, %edx
                	cmoveq	%rsi, %rcx
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	movq	%rcx, %rax
                	retq
@@ -59,9 +58,9 @@ Disassembly of section .text:
                	jge	<addr>
                	imulq	$0x55555556, %rax, %rdx # imm = 0x55555556
                	shrq	$0x20, %rdx
-               	leaq	(%rdx,%rdx,2), %rsi
-               	movq	%rax, %rdx
-               	subq	%rsi, %rdx
+               	leal	(%rdx,%rdx,2), %esi
+               	movl	%eax, %edx
+               	subl	%esi, %edx
                	testl	%edx, %edx
                	jne	<addr>
                	addq	%rax, %rcx
@@ -70,7 +69,6 @@ Disassembly of section .text:
                	addq	$0x2, %rcx
                	cmpl	$0x1, %edx
                	cmoveq	%rsi, %rcx
-               	nopl	(%rax)
                	jmp	<addr>
                	movq	%rcx, %rax
                	retq

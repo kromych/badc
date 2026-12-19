@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use super::shadow::{Node, ReachGraph};
 use crate::c5::ast::{Expr, ExprId, FinishedFunction};
+use crate::c5::ir::{FunctionSsa, Inst};
 use crate::c5::irgen::{
     GloAddr, binding_defined_here, bound_later, glo_ident_addr, live_fun_addr_val, live_fun_val,
 };
@@ -20,13 +21,28 @@ pub(crate) fn reachable_functions(graph: &ReachGraph, all_data: bool) -> BTreeSe
         .iter()
         .map(|f| (f.ent_pc, f))
         .collect();
-    let defined = by_ent.keys().copied().collect();
+    let synthetic: BTreeMap<usize, &FunctionSsa> = (program.synthetic_ssa_funcs.iter())
+        .map(|f| (f.ent_pc, f))
+        .collect();
+    let defined = by_ent.keys().chain(synthetic.keys()).copied().collect();
     let (funcs, _) = graph.solve(&defined, None, all_data, |pc, work| {
         if let Some(f) = by_ent.get(&pc) {
             body_edges(graph, &program.symbols, f, work);
+        } else if let Some(f) = synthetic.get(&pc) {
+            synthetic_body_edges(f, work);
         }
     });
     funcs
+}
+
+/// The functions a body the compiler built in SSA calls or takes the
+/// address of.
+fn synthetic_body_edges(f: &FunctionSsa, work: &mut Vec<Node>) {
+    for inst in &f.insts {
+        if let Inst::Call { target_pc: pc, .. } | Inst::ImmCode(pc) = inst {
+            work.push(Node::Func(*pc));
+        }
+    }
 }
 
 /// Every node the body of `f` can reference. The arenas are read whole, so no

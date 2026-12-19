@@ -155,6 +155,7 @@ fn accum_add_long() -> FunctionSsa {
                 call: CallOperands {
                     args: vec![2],
                     fixed_args: 1,
+                    callee_variadic: false,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
@@ -164,6 +165,7 @@ fn accum_add_long() -> FunctionSsa {
                     ret_agg: None,
                     ret_slot_local: 0,
                     parts: Vec::new(),
+                    pack: false,
                 }
                 .into(),
             },
@@ -417,6 +419,7 @@ fn const_void_tail() -> FunctionSsa {
                 call: CallOperands {
                     args: vec![2],
                     fixed_args: 1,
+                    callee_variadic: false,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
@@ -426,6 +429,7 @@ fn const_void_tail() -> FunctionSsa {
                     ret_agg: None,
                     ret_slot_local: 0,
                     parts: Vec::new(),
+                    pack: false,
                 }
                 .into(),
             },
@@ -617,6 +621,7 @@ fn pure_value_tail_is_left_to_emit_conversion() {
                 call: CallOperands {
                     args: vec![2],
                     fixed_args: 1,
+                    callee_variadic: false,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
@@ -626,6 +631,7 @@ fn pure_value_tail_is_left_to_emit_conversion() {
                     ret_agg: None,
                     ret_slot_local: 0,
                     parts: Vec::new(),
+                    pack: false,
                 }
                 .into(),
             },

@@ -26,8 +26,8 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	subq	$0x28, %rsp
-               	leaq	0x10(%rsp), %rax
+               	subq	$0x18, %rsp
+               	leaq	(%rsp), %rax
                	leaq	<rip>, %rcx
                	movups	(%rcx), %xmm14
                	movups	%xmm14, (%rax)
@@ -36,7 +36,7 @@ Disassembly of section .text:
                	movq	%rdx, %r9
                	movq	%rdx, %r10
                	jmp	<addr>
-               	incq	%r8
+               	incl	%r8d
                	cmpl	$0x64, %edx
                	jae	<addr>
                	cmpl	$0xc8, %r8d
@@ -49,43 +49,38 @@ Disassembly of section .text:
                	jae	<addr>
                	movq	%rsi, %rcx
                	shrq	$0x6, %rcx
-               	movq	0x10(%rsp,%rcx,8), %rax
+               	movq	(%rsp,%rcx,8), %rax
                	movq	$-0x1, %r11
                	andq	$0x3f, %rsi
                	shlxq	%rsi, %r11, %rsi
                	andq	%rsi, %rax
                	testq	%rax, %rax
                	jne	<addr>
-               	leaq	0x1(%rcx), %rsi
+               	leaq	%cs:0x1(%rcx), %rsi
                	movq	%rsi, %rax
                	shlq	$0x6, %rax
                	cmpq	$0x64, %rax
                	jae	<addr>
-               	movq	0x18(%rsp,%rcx,8), %rax
+               	movq	0x8(%rsp,%rcx,8), %rax
                	movq	%rsi, %rcx
                	testq	%rax, %rax
                	je	<addr>
                	shlq	$0x6, %rcx
-               	movq	%r10, (%rsp)
-               	movl	$0x40, %r10d
                	bsfq	%rax, %rax
-               	cmovel	%r10d, %eax
                	addq	%rcx, %rax
                	cmpq	$0x64, %rax
                	cmovbeq	%rax, %rdx
-               	movq	(%rsp), %r10
-               	nopl	(%rax)
                	jmp	<addr>
                	cmpq	$0x5, %r9
                	je	<addr>
                	movl	$0x7, %eax
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	cmpq	$0xcb, %r10
                	je	<addr>
                	movl	$0x8, %eax
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq
                	xorl	%eax, %eax
-               	addq	$0x28, %rsp
+               	addq	$0x18, %rsp
                	retq

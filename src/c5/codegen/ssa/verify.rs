@@ -9,14 +9,17 @@
 //! predecessor, defined at the end of that predecessor; every other read
 //! is of a value defined earlier in the block or in a dominating block.
 //! That rule also keeps the instructions of an emptied block, which the
-//! passes leave in the tape, unread. An SVE value is read only by a reader
-//! of its register file.
+//! passes leave in the tape, unread. Once critical edges are split, no
+//! reachable block with more than one successor feeds a phi. An SVE value
+//! is read only by a reader of its register file, and the 32-bit marks stand
+//! only on the forms that read them (`narrow::check_marks`).
 
 use crate::c5::ir::CallOperands;
 use alloc::format;
 use alloc::string::String;
 
 use super::super::ir::{BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId};
+use super::super::passes::split_crit_edges::unsplit_edges;
 use super::mem2reg::{DomOrder, SuccGraph, dominators_of};
 
 const NO_BLOCK: BlockId = BlockId::MAX;
@@ -174,7 +177,15 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
             return Err(format!("block {b} ends reading {e}"));
         }
     }
-    sve_files(f)
+    if f.edges_split
+        && let Some((p, s)) = unsplit_edges(f).find(|&(p, _)| idom[p as usize] != NO_BLOCK)
+    {
+        return Err(format!(
+            "block {p} branches more than one way and feeds a phi of block {s}"
+        ));
+    }
+    sve_files(f)?;
+    crate::c5::codegen::passes::narrow::check_marks(f)
 }
 
 /// An SVE vector is read as the value an `SveStoreZ` stores, by a vector
@@ -286,7 +297,7 @@ fn sve_files(f: &FunctionSsa) -> Result<(), String> {
             return Err(format!("block {b} ends reading SVE value v{v}"));
         }
     }
-    crate::c5::codegen::passes::narrow::check_marks(f)
+    Ok(())
 }
 
 /// The SVE kind of each operand of SVE row `op`, by its shape.
@@ -431,6 +442,33 @@ mod tests {
     fn a_well_formed_diamond_passes() {
         let f = diamond(alloc::vec![phi(alloc::vec![(1, 1), (2, 2)]), add(3, 0)]);
         assert_eq!(check(&f), Ok(()));
+    }
+
+    /// Block 0 branches to block 1 or straight to block 2, whose phi names
+    /// it: the edge 0 -> 2 is critical, which only split edges rule out.
+    #[test]
+    fn a_branch_feeding_a_phi_fails_once_edges_are_split() {
+        let mut f = func(
+            alloc::vec![Inst::Imm(1), Inst::Imm(2), phi(alloc::vec![(0, 0), (1, 1)])],
+            alloc::vec![
+                block(
+                    0..1,
+                    Terminator::Bz {
+                        cond: 0,
+                        target: 2,
+                        fall_through: 1,
+                    }
+                ),
+                block(1..2, Terminator::Jmp(2)),
+                block(2..3, Terminator::Return(Some(2))),
+            ],
+        );
+        assert_eq!(check(&f), Ok(()));
+        f.edges_split = true;
+        fails(
+            &f,
+            "block 0 branches more than one way and feeds a phi of block 2",
+        );
     }
 
     #[test]

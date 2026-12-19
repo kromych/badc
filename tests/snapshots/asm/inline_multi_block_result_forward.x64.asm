@@ -26,13 +26,13 @@ Disassembly of section .text:
                	int3
 
 <test>:
-               	movq	%rdi, %rax
-               	shlq	%rax
-               	leaq	(%rdi,%rdi), %rdx
+               	movl	%edi, %eax
+               	shll	%eax
+               	leal	(%rdi,%rdi), %edx
                	cmpl	$0x3, %edi
                	jle	<addr>
                	retq
-               	addq	%rdx, %rax
+               	addl	%edx, %eax
                	retq
 
 <main>:

@@ -43,7 +43,6 @@ Disassembly of section .text:
                	jl	<addr>
                	cmpl	$0x12, %ecx
                	jl	<addr>
-               	nopw	(%rax,%rax)
                	cmpl	$0x13, %ecx
                	jl	<addr>
                	movl	$0x10, %eax
@@ -52,7 +51,6 @@ Disassembly of section .text:
                	jmp	<addr>
                	movl	$0xf, %eax
                	jmp	<addr>
-               	nopw	(%rax,%rax)
                	cmpl	$0x11, %ecx
                	jl	<addr>
                	movl	$0xe, %eax
@@ -61,7 +59,6 @@ Disassembly of section .text:
                	jmp	<addr>
                	cmpl	$0xd, %ecx
                	jl	<addr>
-               	nopl	(%rax,%rax)
                	cmpl	$0xe, %ecx
                	jl	<addr>
                	cmpl	$0xe, %ecx
@@ -77,7 +74,6 @@ Disassembly of section .text:
                	movl	$0xa, %eax
                	jmp	<addr>
                	movl	$0x9, %eax
-               	nopl	(%rax,%rax)
                	jmp	<addr>
                	cmpl	$0x7, %ecx
                	jl	<addr>
@@ -94,7 +90,6 @@ Disassembly of section .text:
                	movl	$0x6, %eax
                	jmp	<addr>
                	movl	$0x5, %eax
-               	nopl	(%rax)
                	jmp	<addr>
                	cmpl	$0x5, %ecx
                	jl	<addr>
@@ -103,14 +98,12 @@ Disassembly of section .text:
                	movl	$0x4, %eax
                	jmp	<addr>
                	movl	$0x3, %eax
-               	nop
                	jmp	<addr>
                	cmpl	$0x4, %ecx
                	jl	<addr>
                	movl	$0x2, %eax
                	jmp	<addr>
                	movl	$0x1, %eax
-               	nopl	(%rax)
                	cmpl	%edx, %eax
                	je	<addr>
                	movl	$0x1, %eax

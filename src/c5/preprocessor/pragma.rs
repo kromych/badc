@@ -920,6 +920,8 @@ impl Preprocessor {
         }
         self.macros.remove(&name);
         self.fn_macros.remove(&name);
+        let defined = !matches!(saved, SavedMacro::Undefined);
+        self.log_reinstated(&name, defined, site);
         match saved {
             SavedMacro::Undefined => {}
             SavedMacro::Object(body) => {

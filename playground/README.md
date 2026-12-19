@@ -1,24 +1,35 @@
 # badc playground
 
 badc compiled to WebAssembly (`wasm32-unknown-unknown`) and a static page that
-drives it: C, Modula-2, Hare and C3 sources are compiled, run and linked, and
-assembly sources assembled and linked, in the browser, with no server beyond
-the one that serves the files. The
-site is published at <https://badc.dev/playground/>.
+drives it: C, Modula-2, Hare, C3, Zig and Fortran sources are compiled, run
+and linked, and assembly sources assembled and linked, in the browser, with no
+server beyond the one that serves the files. The site is published at
+<https://badc.dev/playground/>.
 
 ## What it does
 
 * **Editor:** a project of several files (`#include "local.h"` and `#embed`
-  resolve among them), up to 32 KiB of source, kept in `localStorage`;
+  resolve among them), up to 256 KiB of source across all tabs, kept in `localStorage`;
   projects export and import as `.badc.json` or `.zip`, and a share link
   carries a project in the URL's fragment.
 * **Languages:** a file's extension picks its compiler: C (`.c`), assembly
   (`.s`, `.S`, `.asm`), and badc's frontends for Modula-2 (`.mod`, `.def`,
-  `.m2`, `.mi`), Hare (`.ha`) and C3 (`.c3`, `.c3i`). A language's files
-  compile together into one program, which links with the C units.
+  `.m2`, `.mi`), Hare (`.ha`), C3 (`.c3`, `.c3i`), Zig (`.zig`) and Fortran
+  (`.f90`, `.f95`, `.f03`, `.f08`, `.f`, `.for`, `.f77`, `.ftn`; uppercase
+  extensions run the preprocessor). A language's files compile together into
+  one program, which links with the C units.
 * **Run:** the program runs in badc's interpreter in a Web Worker, with
   `--track-pointers` and `--trace` available and stdout and stderr streamed
   as it runs.
+* **Graphics:** a C program that includes `<playground.h>` draws on a canvas
+  beside its output: pixel buffers and textures, 2D shapes, text and
+  transforms, lit 3D meshes, GLSL ES 3.00 shaders and render targets, with
+  keyboard and mouse input and sliders, checkboxes, buttons and menus on the
+  page. `pg_frame()` ends a frame: the run stops until the page has drawn it,
+  and continues with the input of the next. `pg_present()` also waits for the
+  page's next frame, as a native swap waits for vertical sync. The page draws
+  with WebGL2, or with Canvas2D (no 3D or shaders) where WebGL2 is
+  unavailable.
 * **Debug:** an interactive source-level debugger over the SSA interpreter
   with breakpoints -- set from the gutter, with F9, or with the
   *Breakpoint* button for the cursor's line -- Continue / Step Over / Step
@@ -38,7 +49,11 @@ site is published at <https://badc.dev/playground/>.
 * **Options:** the platform, output, binary kind and `-O` are menus; a
   command-line field takes badc's options and stays in step with them,
   including the frontends' `--m2-dialect=iso|pim|gm2-iso|gm2-pim`,
-  `--m2-no-checks` and `--c3-no-checks`.
+  `--m2-no-checks`, `--c3-no-checks`, `--zig-test`, `--zig-no-stdlib`,
+  `--zig-mode=debug|release-safe|release-fast|release-small`, `-ffree-form`,
+  `-ffixed-form`, `-fdefault-real-8`, `-fdefault-integer-8`,
+  `-fimplicit-none` and `-cpp`. `-I`, `-iquote` and `-isystem` name a
+  directory of the project, `.` for its root.
 * **Settings:** the color scheme -- dark, light, eleven named schemes and
   two high-contrast ones (WCAG AAA contrast), with *System* following the
   device's appearance and its increased-contrast preference -- the
@@ -47,6 +62,52 @@ site is published at <https://badc.dev/playground/>.
   forced colors, and on a narrow screen the panes stack and the page
   scrolls. `node playground/check_themes.mjs` checks that each scheme sets
   every color and meets the contrast floors.
+
+* **AI assistant:** **AI** opens a panel that sends prompts from the browser
+  to a model server on the same computer (Ollama, LM Studio, llama.cpp, or
+  another OpenAI-compatible server) or, with the user's key, to OpenRouter
+  (by key or by signing in), OpenAI, Anthropic or Gemini. Nothing is sent
+  until the user sends a prompt, fetches the models, tests the connection or
+  signs in; with *Send project context* each prompt carries the project's
+  files, up to 24,000 characters. A key is kept in the page's memory, or in `sessionStorage` for the
+  tab with *Keep for tab*, and goes only to the endpoint it was entered for;
+  presets, settings and share links hold no key. The page's
+  `Content-Security-Policy` lets it connect only to its own origin,
+  `127.0.0.1`, `localhost` and those four providers. With tools enabled the
+  assistant reads and edits the project's files, compiles and runs them,
+  drives the debugger, and **Undo AI Edits** restores the project.
+
+## MCP server
+
+`mcp_server.mjs` serves the playground's module to Model Context Protocol
+clients; it needs Node 22 or later and `site/badc_playground.wasm`, and no
+packages:
+
+```json
+{
+  "mcpServers": {
+    "badc-playground": {
+      "command": "node",
+      "args": ["/path/to/badc/playground/mcp_server.mjs"]
+    }
+  }
+}
+```
+
+Its tools manage the projects and their files, load examples and starters,
+set the flags and target, check flags and explain diagnostics, compile, run,
+and produce the listings, debug in the SSA interpreter, build, sign and
+inspect binaries, report a target's predefined macros, and make and open
+share links; the resources are the state, the projects, the signing
+identity, the examples, the limits and the project's files. The server reads
+only the module and the site's files and runs no other program; projects and
+signing keys stay in its memory.
+
+`--serve PORT` adds an HTTP server on `127.0.0.1` beside stdio, and
+`--http PORT` serves HTTP alone: MCP at `/mcp`, and the site, whose pages
+show and change the server's state. A request whose `Host` is not a loopback
+name or address, or a browser request from a page the server did not serve,
+is refused.
 
 ## Running it locally
 
@@ -71,14 +132,23 @@ clipboard need.
   compile, link and run paths (`lib.rs`, `link.rs`), the interactive debugger
   session (`debug.rs`), and the JSON replies (`json.rs`).
 * `site/` -- the page (`index.html`, `style.css`), the UI (`app.js`,
-  `debugger_ui.js`), the module worker that hosts the module (`worker.js`),
-  the requests it sends the module (`protocol.js`), the highlighter, the
-  project store, share links, import and export, the starter programs, and
-  the Mach-O and PE signers.
+  `debugger_ui.js`, `example_picker.js`), the module worker that hosts the
+  module (`worker.js`), the requests it sends the module (`protocol.js`), the
+  highlighter, the project store, share links, import and export, the
+  starter programs, the Mach-O and PE signers, and the assistant
+  (`ai_client.js`, `ai_ui.js`, `ai_bench.js`, and `text_edit.js`, which the
+  MCP server shares).
+* `mcp_server.mjs`, `mcp_core.mjs`, `mcp_wasm_worker.mjs` -- the MCP server,
+  its tools, and the worker thread that runs the module; `cli_flags.mjs`
+  edits a command line, and `binary_inspect.mjs` reads a built binary.
+* `worker_thread.mjs` -- `site/worker.js` in a Node worker thread, for the
+  checks and other Node hosts.
 * `examples/` -- one directory per example: `example.json` (its name, mode,
-  `flags`, and `flagsByLang`, the flags of a language's version in place of
-  `flags`) and a directory per language it comes in (`c`, `modula2`, `hare`,
-  `c3`, `asm`). `build.py` bundles them into `site/examples.js`.
+  `flags`, `flagsByLang`, the flags of a language's version in place of
+  `flags`, and `group`, the path of groups the example menu lists it under,
+  such as `["Windows", "Drivers"]`) and a directory per language it comes in
+  (`c`, `modula2`, `hare`, `c3`, `zig`, `fortran`, `asm`). `build.py` bundles
+  them into `site/examples.js`.
 
 The pages workflow builds the module, runs the checks, and publishes `site/`
 at `/playground/`.
@@ -89,19 +159,78 @@ at `/playground/`.
 * `node playground/check_themes.mjs` -- the color schemes and their contrast.
 * `node playground/check_debugger.mjs` -- debug sessions through the module's
   exports and through `worker.js` in a worker thread.
+* `node playground/check_host.mjs` -- what a host other than the page
+  uses (see *Hosts*).
+* `node playground/check_gfx.mjs` -- the frames the module encodes for
+  `<playground.h>`, runs that stop at each frame in the module and in
+  `worker.js`, the debugger across `pg_frame()`, the resource limits, and the
+  page's renderers over mock contexts.
 * `node playground/check_ui.mjs [--shots DIR]` -- the debugger's page in a
   headless Chromium-based browser (`$CHROME`, or one installed in the usual
   place): keyboard operation and focus, the live region, the stop fallback,
-  the editor lock, touch target sizes, forced colors, and the 150% scale.
+  the editor lock, touch target sizes, forced colors, the 150% scale, the
+  example menu, and the assistant's panel.
   Needs Node 22 or later.
+* `node playground/check_mcp.mjs` -- the MCP server over stdio and HTTP,
+  the `Host` and `Origin` checks, and the sync with a page in the headless
+  browser.
+
+## Hosts
+
+A program other than the page -- an editor extension, for one -- loads
+`site/worker.js` (in Node, through `worker_thread.mjs`) or the module
+itself, and uses what the page does and also:
+
+* `wasm_set_limits(max_source_bytes, max_project_files)`: the project caps
+  of the instance, up to 16 MiB and 512 files; `0` restores the page's.
+  `worker.js` calls it with the `limits` (`{ maxSourceBytes,
+  maxProjectFiles }`) of its `init` message, and again for an instance that
+  replaces a trapped one.
+* A project path is relative, up to 256 bytes, and its segments take
+  letters, digits, spaces and `._+-`.
+* A `check` request takes each unit through its front end, as
+  `-fsyntax-only` does: nothing is emitted or run, no entry point is needed,
+  and the reply carries every unit's diagnostics. `-fsyntax-only` in the
+  flags of a run or view request makes it a check; `-E` takes precedence.
+* The debug command `breakable_lines` answers the lines of each file a
+  breakpoint verifies on (`{ ok, lines: { file: [line, ...] } }`), from the
+  session's start; a host offers them as breakpoint locations.
+* The module imports `host_gfx_submit(ptr, len)` beside `host_write`: a
+  frame of `<playground.h>` commands, which a host without a canvas ignores.
+  `wasm_run_start(request)` runs as `wasm_run` does, but a run that reaches
+  `pg_frame()` or `pg_present()` replies with `suspended: true` and
+  `suspend_tag` 1 or 2 and stays in the instance;
+  `wasm_run_resume(input)` continues it with the input of the next frame
+  (`encodeInputSnapshot` in `site/protocol.js`: the canvas size, the time,
+  the keys, mouse and events, the controls' values, and a stop flag), and
+  `wasm_run_stop()` ends it. `worker.js` replies to a `run` that suspends
+  with `gfx_frame` and `run_suspended` messages, continues on `gfx_tick` and
+  ends on `run_stop`. A debug session stops at a frame with the status
+  `host_suspended`, its frames arrive as `debug_gfx_frame`, and the command
+  `resume_frame` continues it.
+* `tokenizeCode(src, lang)` in `site/highlight.js` returns the tokens
+  `highlightCode` renders, as `{ kind, start, end }` offsets into `src`, with
+  `kind` one of `TOKEN_KINDS`; an editor colors them as semantic tokens.
 
 ## Limits
 
-* A request holds at most 32 KiB of source. A program's static storage is
-  bounded at 64 MiB and a line's macro expansion at 2^20 tokens, both refused
-  past the bound, and the interpreter's memory at 512 MiB, past which an
-  allocation returns a null pointer: the module's memory is the tab's.
+* A request holds at most 256 KiB of source across all tabs, and a run is
+  stopped after 20 s unless Settings or the MCP server set another limit,
+  from 1 to 120 s. A program's static storage is bounded at 64 MiB and a
+  line's macro expansion at 2^20 tokens, both refused past the bound, and the
+  interpreter's memory at 512 MiB, past which an allocation returns a null
+  pointer: the module's memory is the tab's.
+* A `<playground.h>` canvas is at most 2048 by 2048 pixels, and a frame at
+  most 65,536 commands in 24 MiB. A program holds at most 128 textures in
+  64 MiB, 256 meshes in 64 MiB, 64 shaders, 16 render targets and 64
+  controls. A resource past its limit is not created (its handle is 0), a
+  control past it keeps its default value and is not shown, and a command
+  past the frame's limit is dropped, with one warning on stderr. A frame's
+  polygon fills may sum their squared vertex counts to 2^22 and its text to
+  64 KiB, past which the fill or text is dropped, with one warning; the page
+  rasterizes at most 512 new glyphs a frame, and the rest of a string
+  appears in the frames after it.
 * Hare's standard library is not bundled: a Hare program calls the C library
   through `@symbol` declarations, and an abort or a failed bounds check is
-  reported by the library's runtime fallback. Modula-2 and C3 use their
+  reported by the library's runtime fallback. Modula-2, C3 and Zig use their
   bundled libraries.

@@ -911,6 +911,13 @@ impl Analyzer {
         if matches!(self.types.get(to).kind, TypeKind::Enum(_)) && self.types.is_int(from) {
             return self.wrap_enum_cast_safety(inner, to, span);
         }
+        if let (Some((fe, _)), Some((te, _))) =
+            (self.types.vector_info(from), self.types.vector_info(to))
+            && matches!(self.types.get(te).kind, TypeKind::Enum(_))
+            && self.types.is_int(fe)
+        {
+            return self.wrap_enum_cast_safety(inner, to, span);
+        }
         TypedExpr {
             kind: TypedExprKind::Cast {
                 expr: Box::new(inner),
@@ -2560,7 +2567,8 @@ impl Analyzer {
             None
         };
         let has_custom_op = custom_op_rhs_ty.is_some();
-        let rhs_eff = self.resolve_macro_expr_kind(rhs);
+        let rhs_arg = self.vaarg_source(rhs);
+        let rhs_eff = self.resolve_macro_expr_kind(rhs_arg.as_ref().unwrap_or(rhs));
         let rhs_is_enum_ident = matches!(rhs_eff.kind, ExprKind::Ident(_))
             && matches!(
                 self.types.get(self.types.unwrap_distinct(l_unwrapped)).kind,
@@ -2617,6 +2625,18 @@ impl Analyzer {
             return mac_res;
         }
         self.check_binary_typed(op, l, r, span)
+    }
+
+    /// The caller's argument a `$vaarg[i]` names in the innermost variadic macro.
+    pub(crate) fn vaarg_source(&mut self, expr: &Expr) -> Option<Expr> {
+        let ExprKind::CtVaarg(idx_e) = &expr.kind else {
+            return None;
+        };
+        let err_mark = self.errors.len();
+        let idx = self.eval_const_int(idx_e);
+        self.errors.truncate(err_mark);
+        let idx = usize::try_from(idx?).ok()?;
+        self.macro_va_frames.last()?.args.get(idx).cloned()
     }
 
     pub(crate) fn resolve_macro_expr_kind<'a>(&'a self, mut expr: &'a Expr) -> &'a Expr {
@@ -4532,6 +4552,9 @@ impl Analyzer {
                 _ => (TypeId::INT, 0),
             };
             let idx = self.check_expr(&args[0].value, Some(backing));
+            if self.types.is_vector(idx.ty) {
+                return self.check_from_ordinal_vector(enum_ty, idx, args[0].span, span);
+            }
             if let Some(cnum) = self.eval_typed_const_num(&idx) {
                 let bad = match cnum {
                     super::validate_casts::EvalNum::Signed(v) => {
@@ -4893,6 +4916,83 @@ impl Analyzer {
         }
     }
 
+    /// `Enum::from_ordinal` of an integer vector: the enum vector of the
+    /// lanes' variants, each constant lane checked.
+    fn check_from_ordinal_vector(
+        &mut self,
+        enum_ty: TypeId,
+        idx: TypedExpr,
+        arg_span: Span,
+        span: Span,
+    ) -> TypedExpr {
+        let poisoned = |idx: TypedExpr| TypedExpr { span, ..idx };
+        let (elem, _) = self.types.vector_info(idx.ty).unwrap_or((TypeId::INT, 0));
+        if !self.types.is_int(self.types.underlying_repr(elem)) {
+            self.err(arg_span, "The ordinal should be an integer.");
+            return poisoned(idx);
+        }
+        let vcount = match self.types.get(enum_ty).kind {
+            TypeKind::Enum(ref el) if !el.is_constset => el.variants.len() as u128,
+            _ => {
+                self.err(
+                    arg_span,
+                    "'from_ordinal' on constsets does not take vectors.",
+                );
+                return poisoned(idx);
+            }
+        };
+        for lane in self.eval_typed_const_lanes(&idx).unwrap_or_default() {
+            let msg = match lane {
+                super::validate_casts::EvalNum::Signed(v) if v < 0 => {
+                    String::from("'from_ordinal' doesn't work on negative numbers.")
+                }
+                super::validate_casts::EvalNum::Signed(v) if v as u128 >= vcount => format!(
+                    "The ordinal '{v}' exceeds the max ordinal '{}'.",
+                    vcount.saturating_sub(1)
+                ),
+                super::validate_casts::EvalNum::Unsigned(u) if u >= vcount => format!(
+                    "The ordinal '{u}' exceeds the max ordinal '{}'.",
+                    vcount.saturating_sub(1)
+                ),
+                _ => continue,
+            };
+            self.err(arg_span, msg);
+            return poisoned(idx);
+        }
+        let Some(to) = self.types.vector_with_elem(idx.ty, enum_ty) else {
+            return poisoned(idx);
+        };
+        self.wrap_enum_cast_safety(idx, to, span)
+    }
+
+    /// Members of a generic group are instantiated together, so inside an
+    /// instance of `owner_mod`'s group a parameter the call leaves open takes
+    /// the instance's binding.
+    fn bind_group_params(
+        &self,
+        owner_mod: &str,
+        params: &[crate::c3::ast::GenericParam],
+        inferred: &mut BTreeMap<String, TypeId>,
+    ) {
+        if self
+            .generic_inst_origin
+            .get(&self.cur_mod)
+            .is_none_or(|(m, _)| m != owner_mod)
+        {
+            return;
+        }
+        let Some(scope) = self.modules.get(&self.cur_mod) else {
+            return;
+        };
+        for gp in params {
+            if !inferred.contains_key(&gp.name)
+                && let Some(&t) = scope.types.get(&gp.name)
+            {
+                inferred.insert(gp.name.clone(), t);
+            }
+        }
+    }
+
     fn try_infer_generic_fn_callee(
         &mut self,
         callee: &Expr,
@@ -4954,6 +5054,7 @@ impl Analyzer {
                 this.unify_generic_type_expr(&f.ret, exp_ty, &param_names, &mut inferred);
             }
         });
+        self.bind_group_params(&owner_mod, &f.generic_params, &mut inferred);
         if inferred.len() != f.generic_params.len() {
             return None;
         }
@@ -5035,6 +5136,7 @@ impl Analyzer {
                 }
             }
         });
+        self.bind_group_params(&owner_mod, &m.generic_params, &mut inferred);
         if inferred.len() != m.generic_params.len() {
             return None;
         }
@@ -9335,6 +9437,23 @@ impl Analyzer {
                 return res;
             }
         }
+        // `.ordinal` of an enum vector is the vector of the lanes' ordinals.
+        if name == "ordinal"
+            && let Some((elem, _)) = self.types.vector_info(oty)
+            && let TypeKind::Enum(ref el) = self.types.get(self.types.unwrap_distinct(elem)).kind
+            && !el.is_constset
+            && let Some(to) = self.types.vector_with_elem(oty, el.backing)
+        {
+            return TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(obj),
+                    from: oty,
+                    to,
+                },
+                ty: to,
+                span,
+            };
+        }
         // Enum associated value / `.ordinal` / `.description` / `.nameof` (including `inline` distinct)
         let inline_unw_oty = self.types.unwrap_inline_distinct(oty);
         if let TypeKind::Enum(ref el) = self.types.get(inline_unw_oty).kind.clone() {
@@ -13010,7 +13129,22 @@ impl Analyzer {
     }
 
     fn check_lengthof(&mut self, sub: &Expr, span: Span) -> TypedExpr {
+        if let ExprKind::InitList(elems) = &sub.kind
+            && elems.iter().all(|e| e.designator.is_none() && !e.is_splat)
+        {
+            for el in elems {
+                let _ = self.check_expr(&el.value, None);
+            }
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(elems.len() as i128)),
+                ty: TypeId::ISZ,
+                span,
+            };
+        }
         let e = self.check_expr(sub, None);
+        if let Some(fid) = self.find_operator(e.ty, OperatorKind::Len) {
+            return self.build_operator_call(fid, e, Vec::new(), span);
+        }
         if self.types.is_slice(e.ty) {
             return TypedExpr {
                 kind: TypedExprKind::SliceLen(Box::new(e)),
@@ -13029,16 +13163,10 @@ impl Analyzer {
                 span,
             };
         }
-        if let Some(fid) = self.find_operator(e.ty, OperatorKind::Len) {
-            return self.build_operator_call(fid, e, Vec::new(), span);
-        }
-        if let Some(res) = self.try_inline_len(&e, span) {
-            return res;
-        }
         self.err(
             span,
             format!(
-                "`lengthof` requires array or slice, got `{}`",
+                "'{}' does not support lengthof()",
                 self.types.type_name(e.ty)
             ),
         );

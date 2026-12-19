@@ -1,10 +1,8 @@
-use std::io::IsTerminal;
-
 use badc::{Compiler, OutputKind};
 
 use super::args::Cli;
 use super::compile::{CompileCfg, Recompile, compile_native_tu, compile_units, worker_count};
-use super::diag::{eprint_diagnostic, eprint_error, rendered};
+use super::diag::{color_diagnostics, eprint_diagnostic, eprint_error, rendered};
 
 use super::inputs::{
     Inputs, LinkInput, StdinSource, fat_slice_for_target, find_library, foreign_object_reason,
@@ -370,16 +368,7 @@ pub(crate) fn embedded_compile_options(cli: &Cli, label: &str) -> badc::CompileO
         .with_x86_features(cli.codegen.x86_features)
         .with_elf_class(cli.codegen.elf_class)
         .with_code_model(cli.codegen.code_model)
-}
-
-/// Whether `e` failed a compile only for computing with the FP registers
-/// `-mno-sse` / `-mgeneral-regs-only` withhold.
-fn needs_withheld_fp(e: &badc::C5Error) -> bool {
-    let badc::C5Error::Compile(diags) = e else {
-        return false;
-    };
-    let mut errors = diags.iter().filter(|d| d.level == badc::diag::Level::Error);
-    errors.clone().next().is_some() && errors.all(|d| d.code == badc::diag::Code::GENERAL_REGS_ONLY)
+        .with_own_source(true)
 }
 
 /// The sources the driver compiles itself: the startup runtime, and the
@@ -406,22 +395,27 @@ impl EmbeddedSources<'_> {
         extra: &[(&str, &str)],
         dump: bool,
     ) -> Result<(Vec<u8>, String), badc::C5Error> {
-        let cli = self.cli;
-        // The embedded runtime gates its sections on macros the
-        // driver sets per image: `__BADC_C5_START__`
-        // (an entry stub is emitted), `__BADC_WIN_WINMAIN__`
-        // (WinMain-shaped entry), `__BADC_WIN_WIDE__` (wide
-        // `wmain` / `wWinMain` entry), `__BADC_WIN_UCRT__` (the link
-        // supplies the UCRT), `__BADC_WIN_VCRT__` (the link names the
-        // static VC runtime).
-        let defines = (extra.iter()).map(|(k, v)| (k.to_string(), v.to_string()));
-        let copts = (embedded_compile_options(cli, label))
-            .with_defines(defines.collect())
-            .with_no_entry_point(true);
-        let program = Compiler::with_options(src, cli.target, copts).compile()?;
+        let copts = self.source_options(label, extra);
+        let program = Compiler::with_options(src, self.cli.target, copts).compile()?;
         let mut opts = self.reloc_opts.clone().for_embedded_sources();
         opts.dump_ssa &= dump;
-        badc::emit_native_reporting(program, cli.target, opts, None).map(|e| (e.image, e.ssa_dump))
+        badc::emit_native_reporting(program, self.cli.target, opts, None)
+            .map(|e| (e.image, e.ssa_dump))
+    }
+
+    /// What an embedded source compiles under. The embedded runtime gates
+    /// its sections on macros the driver sets per image in `extra`:
+    /// `__BADC_C5_START__` (an entry stub is emitted), `__BADC_SHARED__` (a
+    /// shared library that loads the user-mode CRT),
+    /// `__BADC_WIN_WINMAIN__` (WinMain-shaped entry), `__BADC_WIN_WIDE__`
+    /// (wide `wmain` / `wWinMain` entry), `__BADC_WIN_UCRT__` (the link
+    /// supplies the UCRT), `__BADC_WIN_VCRT__` (the link names the static
+    /// VC runtime).
+    fn source_options(&self, label: &str, extra: &[(&str, &str)]) -> badc::CompileOptions {
+        let defines = (extra.iter()).map(|(k, v)| (k.to_string(), v.to_string()));
+        (embedded_compile_options(self.cli, label))
+            .with_defines(defines.collect())
+            .with_no_entry_point(true)
     }
 
     /// Compile the startup runtime for this image and append its
@@ -465,6 +459,9 @@ impl EmbeddedSources<'_> {
                 Some("wmain") => runtime_defines.push(("__BADC_WIN_WIDE__", "1")),
                 _ => {}
             }
+        }
+        if self.cli.mode == Mode::SharedLibrary && links_crt {
+            runtime_defines.push(("__BADC_SHARED__", "1"));
         }
         if ucrt {
             runtime_defines.push(("__BADC_WIN_UCRT__", "1"));
@@ -522,66 +519,123 @@ impl EmbeddedSources<'_> {
 
     /// Compiler-runtime helpers (a libgcc / compiler-rt subset) and the
     /// bundled C-library sources join the pool on demand, after the
-    /// user's archives so a real libgcc on the link line wins.
-    /// Source-level target gating leaves the object empty for a target
-    /// that references none of them, so it is never pulled. Whether the
-    /// selection stalls turns on the link's inputs, the host's C library
-    /// among them, so this compile stays out of the `--dump-ssa` output.
-    /// The pool joins `slots` as its last archive.
+    /// user's archives so a real libgcc on the link line wins. Each source
+    /// is a member whose index lists the names it defines for this image, a
+    /// source gating itself off for the target none, and compiles once the
+    /// link wants one of them. Whether the selection stalls turns on the
+    /// link's inputs, the host's C library among them, so these compiles
+    /// stay out of the `--dump-ssa` output. The pool joins `slots` as its
+    /// last archive.
     fn push_pool(&mut self, slots: &mut Vec<Slot>, stats: &mut LinkStats) {
         self.pool_slot = Some(slots.len());
         let target = self.cli.target;
         let label = |dir, name| badc::embedded_source_label(dir, name, target);
-        let sources: Vec<(String, &str)> = (badc::embedded_compiler_rt().iter())
+        let sources: Vec<(String, &'static str)> = (badc::embedded_compiler_rt().iter())
             .map(|(name, body)| (label("compiler-rt", name), *body))
             .chain((badc::embedded_libc().iter()).map(|(name, body)| (label("libc", name), *body)))
             .collect();
-        // Each source compiles alone; the objects join in source order.
-        let this = &*self;
         let extra: &[(&str, &str)] = if self.efi {
             &[("__BADC_EFI__", "1")]
         } else {
             &[]
         };
-        let compiled: Vec<_> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = (sources.iter())
-                .map(|(label, body)| {
-                    scope.spawn(move || {
-                        this.compile(label, body.to_string(), extra, false)
-                            .map(|(bytes, _)| bytes)
-                    })
-                })
-                .collect();
-            (jobs.into_iter())
-                .map(|job| job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-                .collect()
+        let mut emit = self.reloc_opts.clone().for_embedded_sources();
+        emit.dump_ssa = false;
+        let emit = std::sync::Arc::new(emit);
+        let this = &*self;
+        // Hidden, as libgcc.a's and libc_nonshared.a's definitions are: a
+        // shared library exports none of them.
+        let hidden = Some(badc::SymVisibility::Hidden);
+        let indexed = badc::map_concurrently(&sources, |(label, body)| {
+            let options = this
+                .source_options(label, extra)
+                .with_default_visibility(hidden);
+            badc::source_definitions(body, target, &options).map(|names| (options, names))
         });
         let mut members = Vec::new();
-        for ((label, _), bytes) in sources.into_iter().zip(compiled) {
-            let bytes = match bytes {
-                Ok(bytes) => bytes,
-                // A source that needs the FP registers the image withholds
-                // is no member: an image needing one of its symbols finds
-                // that symbol undefined.
-                Err(e) if needs_withheld_fp(&e) => continue,
-                Err(e) => {
-                    eprint_error("", &e);
-                    std::process::exit(1);
-                }
-            };
-            match badc::parse_native_elf(&bytes) {
-                Ok(mut o) => {
-                    o.source = label;
-                    members.push(o);
-                }
-                Err(e) => {
-                    eprint_diagnostic(format!("badc: {label}: {e}"));
-                    std::process::exit(1);
-                }
+        for ((label, body), indexed) in sources.into_iter().zip(indexed) {
+            let (options, names) = indexed.unwrap_or_else(|e| {
+                eprint_error("", &e);
+                std::process::exit(1);
+            });
+            if !names.is_empty() {
+                let emit = emit.clone();
+                let source = PoolSource {
+                    label,
+                    body,
+                    options,
+                    emit,
+                    target,
+                    names,
+                };
+                members.push(Member::Source(Box::new(source)));
             }
         }
         stats.mark("rtlib");
-        slots.push(Slot::lazy(members));
+        slots.push(Slot::Lazy {
+            members,
+            pulled: Vec::new(),
+        });
+    }
+}
+
+/// An on-demand source of the pool and the names its index lists.
+struct PoolSource {
+    label: String,
+    body: &'static str,
+    options: badc::CompileOptions,
+    emit: std::sync::Arc<badc::NativeOptions>,
+    target: badc::Target,
+    names: std::collections::BTreeSet<String>,
+}
+
+impl PoolSource {
+    fn compile(&self) -> Result<Vec<u8>, badc::C5Error> {
+        let body = self.body.to_string();
+        let program = Compiler::with_options(body, self.target, self.options.clone()).compile()?;
+        let emit = (*self.emit).clone();
+        badc::emit_native_reporting(program, self.target, emit, None).map(|e| e.image)
+    }
+}
+
+/// Compile, together, the on-demand sources of `members` whose index lists
+/// a name `wanted` holds.
+fn read_sources(members: &mut [Member], wanted: impl Fn(&str) -> bool) {
+    let due: Vec<usize> = (0..members.len())
+        .filter(|&i| matches!(&members[i], Member::Source(s) if s.names.iter().any(|n| wanted(n))))
+        .collect();
+    let jobs: Vec<&PoolSource> = (due.iter())
+        .filter_map(|&i| match &members[i] {
+            Member::Source(s) => Some(&**s),
+            _ => None,
+        })
+        .collect();
+    let compiled = badc::map_concurrently(&jobs, |s| s.compile());
+    for (i, bytes) in due.into_iter().zip(compiled) {
+        let Member::Source(s) = core::mem::replace(&mut members[i], Member::Absent) else {
+            continue;
+        };
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            // A source that needs the FP registers the image withholds
+            // is no member: an image needing one of its symbols finds
+            // that symbol undefined.
+            Err(e) if e.needs_withheld_fp() => continue,
+            Err(e) => {
+                eprint_error("", &e);
+                std::process::exit(1);
+            }
+        };
+        match badc::parse_native_elf(&bytes) {
+            Ok(mut o) => {
+                o.source = s.label;
+                members[i] = Member::Read(Box::new(o));
+            }
+            Err(e) => {
+                eprint_diagnostic(format!("badc: {}: {e}", s.label));
+                std::process::exit(1);
+            }
+        }
     }
 }
 
@@ -803,11 +857,14 @@ struct Unread {
     names: Vec<String>,
 }
 
-/// An archive member: unread, read, or moved into the link.
+/// An archive member: unread, read, or moved into the link; an on-demand
+/// source before it compiles, or one that compiles to nothing.
 enum Member {
     Unread(Unread),
+    Source(Box<PoolSource>),
     Read(Box<badc::NativeObject>),
     Pulled,
+    Absent,
 }
 
 impl Member {
@@ -841,7 +898,7 @@ impl Member {
     fn object(&self) -> Option<&badc::NativeObject> {
         match self {
             Member::Read(o) => Some(o),
-            Member::Unread(_) | Member::Pulled => None,
+            _ => None,
         }
     }
 
@@ -850,7 +907,7 @@ impl Member {
         self.read_now(target);
         match self {
             Member::Read(o) => Some(*o),
-            Member::Unread(_) | Member::Pulled => None,
+            _ => None,
         }
     }
 }
@@ -872,16 +929,6 @@ enum Slot {
 }
 
 impl Slot {
-    fn lazy(members: Vec<badc::NativeObject>) -> Self {
-        Slot::Lazy {
-            members: members
-                .into_iter()
-                .map(|o| Member::Read(Box::new(o)))
-                .collect(),
-            pulled: Vec::new(),
-        }
-    }
-
     /// The objects the slot holds or may pull, of the members read.
     fn objects(&self) -> impl Iterator<Item = &badc::NativeObject> {
         let (fixed, members): (&[_], &[_]) = match self {
@@ -899,6 +946,7 @@ impl Slot {
 fn read_members_naming(slots: &mut [Slot], names: &[&str], target: badc::Target) {
     for slot in slots.iter_mut() {
         if let Slot::Lazy { members, .. } = slot {
+            read_sources(members, |n| names.contains(&n));
             for m in members.iter_mut() {
                 m.read_if(target, |n| names.contains(&n));
             }
@@ -956,7 +1004,7 @@ fn rebind_auto_includes(
         embedded.push_pool(slots, stats);
     }
     read_members_naming(slots, &bound, embedded.cli.target);
-    let mut defined_fns = std::collections::HashSet::<String>::new();
+    let mut defined_fns = badc::hash::HashSet::<String>::default();
     for slot in slots.iter() {
         for o in slot.objects() {
             for s in &o.symbols {
@@ -1017,11 +1065,11 @@ fn rebind_auto_includes(
 /// names a shared library earlier on the line exports.
 struct Selection {
     target: badc::Target,
-    defined: hashbrown::HashSet<String>,
-    undefined: hashbrown::HashMap<String, String>,
-    shared: hashbrown::HashSet<String>,
+    defined: badc::hash::HashSet<String>,
+    undefined: badc::hash::HashMap<String, String>,
+    shared: badc::hash::HashSet<String>,
     /// A COFF alternate name: what a name no member defines stands for.
-    alternates: hashbrown::HashMap<String, String>,
+    alternates: badc::hash::HashMap<String, String>,
     inclusions: Vec<badc::ArchiveInclusion>,
 }
 
@@ -1111,8 +1159,12 @@ impl Selection {
         let Slot::Lazy { members, pulled } = &mut slots[k] else {
             return false;
         };
+        let wanted = |n: &str| self.undefined.contains_key(n);
+        if matches!(&members[i], Member::Source(s) if s.names.iter().any(|n| wanted(n))) {
+            read_sources(members, wanted);
+        }
         let member = &mut members[i];
-        member.read_if(self.target, |n| self.undefined.contains_key(n));
+        member.read_if(self.target, wanted);
         let wanted = member.object().and_then(|o| {
             let defined = o.symbols.iter().find_map(|s| {
                 (s.binding != 0
@@ -1340,7 +1392,7 @@ fn bind_alternates(
     let resolved = |n: &str| {
         sel.defined.contains(n) || exported(n) || n.strip_prefix("__imp_").is_some_and(exported)
     };
-    let mut bound: hashbrown::HashMap<&str, &str> = hashbrown::HashMap::new();
+    let mut bound: badc::hash::HashMap<&str, &str> = badc::hash::HashMap::default();
     for name in sel.alternates.keys().filter(|n| !resolved(n)) {
         let mut alt = name.as_str();
         for _ in 0..sel.alternates.len() {
@@ -1374,7 +1426,7 @@ fn bind_alternates(
 fn yield_pool_definitions(objs: &mut [badc::NativeObject], pool: core::ops::Range<usize>) {
     let defines =
         |s: &badc::NativeSymbol| s.binding != 0 && s.section != badc::NativeSymSection::Undef;
-    let program: std::collections::HashSet<String> = (objs[..pool.start].iter())
+    let program: badc::hash::HashSet<String> = (objs[..pool.start].iter())
         .chain(&objs[pool.end..])
         .flat_map(|o| {
             o.symbols
@@ -1410,7 +1462,7 @@ fn pull_default_libraries(
         dirs.extend(super::paths::sysroot_library_paths(cli.target, root));
     }
     dirs.extend(super::paths::pe_lib_env_paths(cli.target));
-    let mut searched = std::collections::HashSet::<String>::new();
+    let mut searched = badc::hash::HashSet::<String>::default();
     loop {
         let named: Vec<String> = (slots.iter())
             .flat_map(|slot| match slot {
@@ -1611,6 +1663,41 @@ fn write_import_library(
     );
 }
 
+/// Write `dsym` as the bundle `<out>.dSYM` beside `out`, with the property
+/// list `dsymutil` gives one, where debuggers look for it.
+fn write_dsym(out: &std::path::Path, dsym: &[u8], cli: &Cli) {
+    let name = out.file_name().unwrap_or_default();
+    let mut bundle = out.as_os_str().to_owned();
+    bundle.push(".dSYM");
+    let contents = std::path::PathBuf::from(bundle).join("Contents");
+    let dwarf = contents.join("Resources").join("DWARF");
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple Computer//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\t<dict>\n\
+         \t\t<key>CFBundleDevelopmentRegion</key>\n\t\t<string>English</string>\n\
+         \t\t<key>CFBundleIdentifier</key>\n\t\t<string>com.apple.xcode.dsym.{}</string>\n\
+         \t\t<key>CFBundleInfoDictionaryVersion</key>\n\t\t<string>6.0</string>\n\
+         \t\t<key>CFBundlePackageType</key>\n\t\t<string>dSYM</string>\n\
+         \t\t<key>CFBundleSignature</key>\n\t\t<string>????</string>\n\
+         \t\t<key>CFBundleShortVersionString</key>\n\t\t<string>1.0</string>\n\
+         \t\t<key>CFBundleVersion</key>\n\t\t<string>1</string>\n\
+         \t</dict>\n</plist>\n",
+        name.to_string_lossy()
+    );
+    let made = std::fs::create_dir_all(&dwarf)
+        .and_then(|()| std::fs::write(contents.join("Info.plist"), plist));
+    if let Err(e) = made {
+        eprint_diagnostic(format!(
+            "badc: error: failed to write {}: {e}",
+            contents.display()
+        ));
+        std::process::exit(1);
+    }
+    write_output(&dwarf.join(name), dsym, cli.target, cli.quiet, false);
+}
+
 /// Report link warnings at the levels the command line set; under
 /// `--fatal-warnings` or `-Werror` one fails the link.
 fn emit_link_warnings(cli: &Cli, warnings: impl IntoIterator<Item = (badc::diag::Code, String)>) {
@@ -1622,7 +1709,7 @@ fn emit_link_warnings(cli: &Cli, warnings: impl IntoIterator<Item = (badc::diag:
     for (code, message) in warnings {
         sink.emit(code, None, message);
     }
-    let tty = std::io::stderr().is_terminal();
+    let tty = color_diagnostics();
     for d in sink.diagnostics() {
         eprintln!("{}", rendered(d, tty));
     }
@@ -1634,6 +1721,8 @@ fn emit_link_warnings(cli: &Cli, warnings: impl IntoIterator<Item = (badc::diag:
 
 /// Merge the selected objects, lower the PLT, and write the image.
 fn emit_image(cli: &Cli, image: ImageInputs, stats: &mut LinkStats) {
+    // TODO(#2824): `cli.link.gc_sections` asks for section GC, which the
+    // merge into per-object streams does not perform.
     // A shared library may reference symbols the host executable
     // supplies at load time, as the format's linker allows it.
     let opts = badc::LinkOptions {
@@ -1757,6 +1846,9 @@ fn emit_image(cli: &Cli, image: ImageInputs, stats: &mut LinkStats) {
     }
     if let (Some(path), Some(pdb)) = (&pdb_path, &linked.pdb) {
         write_output(path, pdb, cli.target, cli.quiet, false);
+    }
+    if let Some(dsym) = &linked.dsym {
+        write_dsym(out, dsym, cli);
     }
     post_write_native(out, cli.target, &cli.front.diag, cli.quiet);
     if cli.link.map_path.is_some() || cli.link.print_map {

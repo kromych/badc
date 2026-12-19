@@ -752,7 +752,7 @@ fn zero_high_lanes(func: &mut FunctionSsa) {
         })
         .collect();
     for (v, low, base) in sites {
-        func.insts[base as usize] = Inst::Imm(0);
+        func.blank(base as usize);
         func.insts[v] = Inst::Copy {
             value: low,
             is_fp: true,
@@ -1399,7 +1399,7 @@ fn rewrite(func: &mut FunctionSsa, slots: &BTreeSet<i64>, w: Whole) {
             }
             Edit::Addr { at } => {
                 let n = rw.remap[*at as usize];
-                func.insts[n as usize] = Inst::Imm(0);
+                func.blank(n as usize);
             }
             Edit::Load { at, off } => {
                 func.insts[rw.remap[*at as usize] as usize] = slot_load(*off, w)

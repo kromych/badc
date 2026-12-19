@@ -136,8 +136,7 @@ Disassembly of section .text:
                	popq	%rbx
                	addq	$0x1e0, %rsp            # imm = 0x1E0
                	retq
-               	movq	0x18(%rsp), %rax
-               	cmpq	$0x2, %rax
+               	cmpq	$0x2, 0x18(%rsp)
                	sete	%cl
                	movzbq	%cl, %rcx
                	xorl	%eax, %eax
@@ -201,8 +200,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x4, %ebx
                	jmp	<addr>
-               	movq	0x18(%rsp), %rax
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, 0x18(%rsp)
                	sete	%al
                	movzbq	%al, %rax
                	xorl	%ebx, %ebx
@@ -255,8 +253,7 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
-               	movq	0x18(%rsp), %rax
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, 0x18(%rsp)
                	jne	<addr>
                	movq	0x20(%rsp), %rax
                	movq	(%rax), %rdi
@@ -284,8 +281,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x8, %ebx
                	jmp	<addr>
-               	movq	0x18(%rsp), %rax
-               	cmpq	$0x2, %rax
+               	cmpq	$0x2, 0x18(%rsp)
                	sete	%al
                	movzbq	%al, %rax
                	xorl	%ebx, %ebx

@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::codegen::ssa::selection::aarch64::InsertStep;
 
 /// `brk #0xf004`, which Windows on ARM64 reports as
 /// STATUS_INTEGER_DIVIDE_BY_ZERO.
@@ -187,9 +188,9 @@ pub(super) fn emit_select(
                 return fail("Select: condition not int reg / spill");
             };
             if super::super::passes::narrow::is_cmp32(&func.cmp32, v) {
-                emit(code, super::encode::enc_subs_imm_w(Reg::SP, rc, 0));
+                emit(code, super::encode::enc_subs_imm_w(Reg::XZR, rc, 0));
             } else {
-                emit(code, enc_subs_imm(Reg::SP, rc, 0));
+                emit(code, enc_subs_imm(Reg::XZR, rc, 0));
             }
             Cond::Ne
         }
@@ -486,18 +487,25 @@ pub(super) fn emit_bit_field(
     Ok(())
 }
 
-/// The 64-bit ADD, SUB, AND, ORR or EOR (shifted register) base word for
-/// `op` and the LSL, LSR or ASR that applies `shift` (Arm ARM C6.2).
-pub(super) fn shifted_reg_form(op: BinOp, shift: BinOp) -> Option<(u32, super::encode::RegShift)> {
-    use super::encode::{ADD_REG, AND_REG, EOR_REG, ORR_REG, RegShift, SUB_REG};
-    let base = match op {
-        BinOp::Add => ADD_REG,
-        BinOp::Sub => SUB_REG,
-        BinOp::And => AND_REG,
-        BinOp::Or => ORR_REG,
-        BinOp::Xor => EOR_REG,
+/// The ADD, SUB, AND, ORR or EOR (shifted register) form for `op`
+/// and the LSL, LSR or ASR that applies `shift` (Arm ARM C6.2).
+pub(super) fn shifted_reg_form(
+    op: BinOp,
+    shift: BinOp,
+    word: bool,
+) -> Option<(&'static super::table::Form, super::encode::RegShift)> {
+    use super::encode::{
+        ADD_REG, ADD_W, AND_REG, AND_W, EOR_REG, EOR_W, ORR_REG, ORR_W, RegShift, SUB_REG, SUB_W,
+    };
+    let (w, x) = match op {
+        BinOp::Add => (ADD_W, ADD_REG),
+        BinOp::Sub => (SUB_W, SUB_REG),
+        BinOp::And => (AND_W, AND_REG),
+        BinOp::Or => (ORR_W, ORR_REG),
+        BinOp::Xor => (EOR_W, EOR_REG),
         _ => return None,
     };
+    let base = if word { w } else { x };
     let kind = match shift {
         BinOp::Shl => RegShift::Lsl,
         BinOp::Shru => RegShift::Lsr,
@@ -512,7 +520,7 @@ pub(super) fn shifted_reg_form(op: BinOp, shift: BinOp) -> Option<(u32, super::e
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_shift_op(
     code: &mut CodeBuf,
-    dst: Place,
+    v: super::super::ir::ValueId,
     op: BinOp,
     lhs: u32,
     rhs: u32,
@@ -522,7 +530,12 @@ pub(super) fn emit_shift_op(
     frame: Frame,
     scratch: &ScratchPool,
 ) -> Emit {
-    let Some((base, shift)) = shifted_reg_form(op, shift) else {
+    let dst = place_of(alloc, v);
+    let word = alloc
+        .arm_forms()
+        .and_then(|forms| forms.word_mask(v))
+        .is_some();
+    let Some((base, shift)) = shifted_reg_form(op, shift, word) else {
         return fail("ShiftOp: no shifted-register form");
     };
     let Some(rd) = int_or_spill_scratch(dst, scratch) else {
@@ -534,10 +547,14 @@ pub(super) fn emit_shift_op(
     ) else {
         return fail("ShiftOp: operand not int reg / spill");
     };
-    emit(
-        code,
-        super::encode::enc_rrr_shifted(base, rd, rn, rm, shift, u32::from(amount)),
-    );
+    let insn = match alloc.arm_forms().and_then(|f| f.insert_step(v)) {
+        Some(InsertStep::Insert(right)) => {
+            debug_assert_eq!(rd, rn);
+            super::encode::enc_bfxil_high_w(rd, rm, right)
+        }
+        _ => super::encode::enc_rrr_shifted(base, rd, rn, rm, shift, u32::from(amount)),
+    };
+    emit(code, insn);
     store_spilled_int(code, frame, dst, rd);
     Ok(())
 }
@@ -636,7 +653,7 @@ pub(super) fn emit_binop(
             None => {
                 // `Fone`: less (N), or greater, which `le` excludes.
                 emit(code, enc_cset(rd, Cond::Mi));
-                emit(code, super::encode::enc_csinc(rd, rd, Reg::SP, Cond::Le));
+                emit(code, super::encode::enc_csinc(rd, rd, Reg::XZR, Cond::Le));
             }
         }
         store_spilled_int(code, frame, dst, rd);
@@ -667,6 +684,23 @@ pub(super) fn emit_binop(
             48 => super::encode::enc_sxth(rd, rn),
             56 => super::encode::enc_sxtb(rd, rn),
             _ => return fail("Binop sxtw: unexpected K"),
+        };
+        emit(code, word);
+        store_spilled_int(code, frame, dst, rd);
+        return Ok(());
+    }
+    if let Some(&(x, y)) = alloc.selection.bit_not.get(&v) {
+        let Some(rn) = materialize_int(code, place_of(alloc, x), scratch.primary, frame) else {
+            return fail("Binop bit-not: lhs not int reg / spill");
+        };
+        let Some(rm) = materialize_int(code, place_of(alloc, y), scratch.secondary, frame) else {
+            return fail("Binop bit-not: rhs not int reg / spill");
+        };
+        let word = match op {
+            BinOp::And => super::encode::enc_bic_reg(rd, rn, rm),
+            BinOp::Or => super::encode::enc_orn_reg(rd, rn, rm),
+            BinOp::Xor => super::encode::enc_eon_reg(rd, rn, rm),
+            _ => return fail("Binop bit-not: unexpected op"),
         };
         emit(code, word);
         store_spilled_int(code, frame, dst, rd);
@@ -755,6 +789,19 @@ pub(super) fn emit_binop(
         };
         emit(code, word);
         store_spilled_int(code, frame, dst, rd);
+        return Ok(());
+    }
+    if alloc
+        .arm_forms()
+        .and_then(|forms| forms.word_mask(v))
+        .is_some()
+    {
+        let word = if op == BinOp::Mul {
+            super::encode::enc_mul32(rd, rn, rm)
+        } else {
+            super::encode::enc_addsub_w(op == BinOp::Sub, rd, rn, rm)
+        };
+        emit(code, word);
         return Ok(());
     }
     let Some(word) = int_binop_word(op, rd, rn, rm) else {
@@ -879,6 +926,12 @@ pub(super) fn compare_cond(op: BinOp) -> Option<Cond> {
     })
 }
 
+/// A W-register comparison reads the low word. Its signed representative
+/// lets CMN encode the same subtraction as CMP, including the carry flag.
+pub(crate) fn cmp_imm_value(imm: i64, word: bool) -> i64 {
+    if word { i64::from(imm as i32) } else { imm }
+}
+
 /// Unsigned 12-bit immediate field of `cmp Xn, #imm`, when `imm` fits.
 pub(crate) fn cmp_imm12(imm: i64) -> Option<u32> {
     u32::try_from(imm).ok().filter(|v| *v < (1u32 << 12))
@@ -900,7 +953,7 @@ pub(crate) fn cmn_imm12(imm: i64) -> Option<u32> {
 pub(super) fn binop_imm_peephole(
     op: BinOp,
     imm: i64,
-    high_dead: bool,
+    high_dead: impl FnOnce() -> bool,
     rd: Reg,
     rn: Reg,
 ) -> Option<Insn> {
@@ -935,13 +988,43 @@ pub(super) fn binop_imm_peephole(
         BinOp::Ror32 => shift_amount
             .filter(|&s| s < 32)
             .map(|s| super::encode::enc_ror_imm_w(rd, rn, s)),
-        // `x * (2^k + 1)` is `x + (x << k)`.
+        // `x * (2^k + 1)` is `x + (x << k)`, `x * (1 - 2^k)` is `x - (x << k)`,
+        // `x * -2^k` is `-(x << k)`, and `x * -1` is `-x`.
         BinOp::Mul => pow2_shift
             .map(|s| super::encode::enc_lsl_imm(rd, rn, s))
+            .or_else(|| (imm == -1).then(|| enc_neg(rd, rn)))
             .or_else(|| {
                 let k = (imm > 2 && (imm_u64 - 1).is_power_of_two())
                     .then(|| (imm_u64 - 1).trailing_zeros())?;
                 Some(super::encode::enc_add_reg_lsl(rd, rn, rn, k))
+            })
+            .or_else(|| {
+                let a = imm.unsigned_abs();
+                let k = (imm < -1 && a.is_power_of_two()).then(|| a.trailing_zeros())?;
+                (k < 64).then(|| {
+                    super::encode::enc_rrr_shifted(
+                        super::encode::SUB_REG,
+                        rd,
+                        Reg::XZR,
+                        rn,
+                        super::encode::RegShift::Lsl,
+                        k,
+                    )
+                })
+            })
+            .or_else(|| {
+                let d = 1u64.wrapping_sub(imm_u64);
+                let k = (imm < -1 && d.is_power_of_two()).then(|| d.trailing_zeros())?;
+                (k < 64).then(|| {
+                    super::encode::enc_rrr_shifted(
+                        super::encode::SUB_REG,
+                        rd,
+                        rn,
+                        rn,
+                        super::encode::RegShift::Lsl,
+                        k,
+                    )
+                })
             }),
         BinOp::Add => imm12
             .map(|v| enc_add_imm(rd, rn, v))
@@ -972,16 +1055,24 @@ fn page_imm(imm: i64) -> Option<u32> {
 /// `and` / `orr` / `eor` with a bitmask immediate; the 32-bit form clears the
 /// high word, so it serves an `and` mask with a clear high word or `high_dead`,
 /// which the caller also sets when the operand and immediate high words are clear.
-fn logical_imm_word(op: BinOp, imm: u64, high_dead: bool, rd: Reg, rn: Reg) -> Option<Insn> {
+fn logical_imm_word(
+    op: BinOp,
+    imm: u64,
+    high_dead: impl FnOnce() -> bool,
+    rd: Reg,
+    rn: Reg,
+) -> Option<Insn> {
     use super::encode::{LogicalOp, enc_logical_imm};
     let op = match op {
         BinOp::And => LogicalOp::And,
         BinOp::Or => LogicalOp::Orr,
         _ => LogicalOp::Eor,
     };
-    let narrow = high_dead || (op == LogicalOp::And && imm >> 32 == 0);
-    enc_logical_imm(op, true, rd, rn, imm)
-        .or_else(|| enc_logical_imm(op, false, rd, rn, imm & 0xffff_ffff).filter(|_| narrow))
+    // `high_dead` may build the function's ranges: ask it only for a W-only encoding.
+    enc_logical_imm(op, true, rd, rn, imm).or_else(|| {
+        enc_logical_imm(op, false, rd, rn, imm & 0xffff_ffff)
+            .filter(|_| (op == LogicalOp::And && imm >> 32 == 0) || high_dead())
+    })
 }
 
 /// Whether lowering `Inst::BinopI { op, rhs_imm: imm }` builds the
@@ -992,7 +1083,7 @@ pub(crate) fn binop_imm_materializes(op: BinOp, imm: i64, high_dead: bool) -> bo
     if matches!(op, BinOp::Mod | BinOp::Modu) {
         return false;
     }
-    if binop_imm_peephole(op, imm, high_dead, Reg(0), Reg(0)).is_some() {
+    if binop_imm_peephole(op, imm, || high_dead, Reg(0), Reg(0)).is_some() {
         return false;
     }
     !(compare_cond(op).is_some() && (cmp_imm12(imm).is_some() || cmn_imm12(imm).is_some()))
@@ -1023,6 +1114,44 @@ fn cmp_reg_word(
     }
 }
 
+/// Whether this arithmetic lowering can zero the high half by writing Wd.
+pub(crate) fn supports_word_output(inst: &Inst) -> bool {
+    match *inst {
+        // Right shifts may bring bits from the high half into the result.
+        Inst::ShiftOp {
+            shift: BinOp::Shl,
+            amount: 1..=31,
+            ..
+        }
+        | Inst::BinopI {
+            op: BinOp::Shl,
+            rhs_imm: 1..=31,
+            ..
+        }
+        | Inst::Binop {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul,
+            ..
+        } => true,
+        // Keep shifted immediates and strength-reduced multiplies
+        // on their existing paths. If a constant needs a register,
+        // the final register operation can write a word too.
+        Inst::BinopI {
+            op: BinOp::Add | BinOp::Sub,
+            rhs_imm,
+            ..
+        } => page_imm(rhs_imm).is_none() && page_imm(rhs_imm.wrapping_neg()).is_none(),
+        Inst::BinopI {
+            op: BinOp::Mul,
+            rhs_imm,
+            ..
+        } => {
+            binop_imm_materializes(BinOp::Mul, rhs_imm, true)
+                && mul_imm_pair(Reg(0), Reg(0), rhs_imm, Reg(1)).is_none()
+        }
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_binop_imm(
     code: &mut CodeBuf,
@@ -1036,6 +1165,10 @@ pub(super) fn emit_binop_imm(
     frame: Frame,
     scratch: &ScratchPool,
 ) -> Emit {
+    // A branch-fused bit test is emitted at the branch as `tbz` / `tbnz`.
+    if alloc.selection.a64_bit_test.contains_key(&v) {
+        return Ok(());
+    }
     // A one-bit mask the branch alone reads is the branch's `tbz` / `tbnz`;
     // one selects read sets the flags with `tst`.
     if op == BinOp::And
@@ -1095,27 +1228,92 @@ pub(super) fn emit_binop_imm(
         store_spilled_int(code, frame, dst, rd);
         return Ok(());
     }
+    if let Some(&(x, y)) = alloc.selection.bit_not.get(&v) {
+        let Some(rn) = materialize_int(code, place_of(alloc, x), scratch.primary, frame) else {
+            return fail("Binop bit-not: lhs not int reg / spill");
+        };
+        let Some(rm) = materialize_int(code, place_of(alloc, y), scratch.secondary, frame) else {
+            return fail("Binop bit-not: rhs not int reg / spill");
+        };
+        let word = match op {
+            BinOp::And => super::encode::enc_bic_reg(rd, rn, rm),
+            BinOp::Or => super::encode::enc_orn_reg(rd, rn, rm),
+            BinOp::Xor => super::encode::enc_eon_reg(rd, rn, rm),
+            _ => return fail("Binop bit-not: unexpected op"),
+        };
+        emit(code, word);
+        store_spilled_int(code, frame, dst, rd);
+        return Ok(());
+    }
     let rn = match materialize_int(code, lhs_place, scratch.primary, frame) {
         Some(r) => r,
         None => return fail("BinopI: lhs not int reg / spill"),
     };
-    let narrow = alloc.high_dead(v) || (alloc.high_clear(func, lhs) && (rhs_imm as u64) >> 32 == 0);
+    if matches!(op, BinOp::And | BinOp::Shl) {
+        match alloc.arm_forms().and_then(|f| f.insert_step(v)) {
+            Some(InsertStep::Shift(left)) => {
+                emit(code, super::encode::enc_lsl32_imm(rd, rn, left));
+                return Ok(());
+            }
+            Some(InsertStep::Skip) => return Ok(()),
+            _ => {}
+        }
+    }
+    if op == BinOp::And
+        && rhs_imm == 0xffff_ffff
+        && alloc.arm_forms().and_then(|forms| forms.word_mask(lhs)) == Some(v)
+    {
+        return Ok(());
+    }
+    if alloc
+        .arm_forms()
+        .and_then(|forms| forms.word_mask(v))
+        .is_some()
+    {
+        let word = if op == BinOp::Shl {
+            super::encode::enc_lsl32_imm(rd, rn, rhs_imm as u8)
+        } else if op != BinOp::Mul && rhs_imm.unsigned_abs() < 4096 {
+            let sub = (op == BinOp::Sub) ^ (rhs_imm < 0);
+            super::encode::enc_addsub_imm_w(sub, rd, rn, rhs_imm.unsigned_abs() as u32)
+        } else {
+            let rm = scratch.secondary;
+            load_imm64(code, rm, rhs_imm as u64);
+            if op == BinOp::Mul {
+                super::encode::enc_mul32(rd, rn, rm)
+            } else {
+                super::encode::enc_addsub_w(op == BinOp::Sub, rd, rn, rm)
+            }
+        };
+        emit(code, word);
+        return Ok(());
+    }
+    let narrow =
+        || alloc.high_dead(v) || ((rhs_imm as u64) >> 32 == 0 && alloc.high_clear(func, lhs));
     if let Some(word) = binop_imm_peephole(op, rhs_imm, narrow, rd, rn) {
         emit(code, word);
         store_spilled_int(code, frame, dst, rd);
         return Ok(());
     }
+    if op == BinOp::Mul
+        && let Some([first, second]) = mul_imm_pair(rd, rn, rhs_imm, scratch.secondary)
+    {
+        emit(code, first);
+        emit(code, second);
+        store_spilled_int(code, frame, dst, rd);
+        return Ok(());
+    }
     // `cmp Xn, #imm12` covers 0..4095, `cmn Xn, #imm12` -4095..-1.
     let narrow_compare = narrow_cmp(func, v);
-    let imm_compare = cmp_imm12(rhs_imm)
+    let cmp_imm = cmp_imm_value(rhs_imm, narrow_compare);
+    let imm_compare = cmp_imm12(cmp_imm)
         .map(|k| match narrow_compare {
-            true => super::encode::enc_subs_imm_w(Reg::SP, rn, k),
-            false => enc_subs_imm(Reg::SP, rn, k),
+            true => super::encode::enc_subs_imm_w(Reg::XZR, rn, k),
+            false => enc_subs_imm(Reg::XZR, rn, k),
         })
         .or_else(|| {
-            cmn_imm12(rhs_imm).map(|k| match narrow_compare {
-                true => super::encode::enc_adds_imm_w(Reg::SP, rn, k),
-                false => super::encode::enc_adds_imm(Reg::SP, rn, k),
+            cmn_imm12(cmp_imm).map(|k| match narrow_compare {
+                true => super::encode::enc_adds_imm_w(Reg::XZR, rn, k),
+                false => super::encode::enc_adds_imm(Reg::XZR, rn, k),
             })
         });
     if compare_cond(op).is_some()
@@ -1166,4 +1364,69 @@ pub(super) fn emit_binop_imm(
     emit(code, word);
     store_spilled_int(code, frame, dst, rd);
     Ok(())
+}
+
+/// Two-instruction shift-add/sub forms for constant multiplication where
+/// `binop_imm_peephole` had no one-instruction form; `tmp` must differ from `rn`.
+fn mul_imm_pair(rd: Reg, rn: Reg, imm: i64, tmp: Reg) -> Option<[Insn; 2]> {
+    use super::encode::{RegShift, SUB_REG, enc_add_reg_lsl, enc_lsl_imm, enc_rrr_shifted};
+    if imm > 0 {
+        let u = imm as u64;
+        let m = u.trailing_zeros();
+        let odd = u >> m;
+        // `(2^k + 1) * 2^m`: e.g. 6, 10, 12, 18, 20, 24, 36, 40, 48.
+        if m >= 1 && odd > 2 && (odd - 1).is_power_of_two() {
+            let k = (odd - 1).trailing_zeros();
+            return Some([enc_add_reg_lsl(rd, rn, rn, k), enc_lsl_imm(rd, rd, m as u8)]);
+        }
+        // `(2^k - 1) * 2^m`: e.g. 7, 14, 15, 28, 30, 31, 56, 60, 63, 120, 127, 255.
+        if odd >= 7 && (odd + 1).is_power_of_two() {
+            let k = (odd + 1).trailing_zeros();
+            let sub = if m == 0 {
+                enc_sub_reg(rd, tmp, rn)
+            } else {
+                enc_rrr_shifted(SUB_REG, rd, tmp, rn, RegShift::Lsl, m)
+            };
+            return Some([enc_lsl_imm(tmp, rn, (k + m) as u8), sub]);
+        }
+        // `(2^a + 1) * (2^b + 1)`: e.g. 25, 27, 45, 51, 81, 85, 99.
+        if m == 0 {
+            for a in 1u32..32 {
+                let f = (1u64 << a) + 1;
+                if f * f > u {
+                    break;
+                }
+                if u.is_multiple_of(f) {
+                    let q = u / f;
+                    if q > 2 && (q - 1).is_power_of_two() {
+                        let b = (q - 1).trailing_zeros();
+                        return Some([
+                            enc_add_reg_lsl(rd, rn, rn, a),
+                            enc_add_reg_lsl(rd, rd, rd, b),
+                        ]);
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    if imm < -1 {
+        let a = imm.unsigned_abs();
+        let m = a.trailing_zeros();
+        let odd = a >> m;
+        // `-(2^k + 1)`: e.g. -5, -9, -17, -33.
+        if m == 0 && odd > 2 && (odd - 1).is_power_of_two() {
+            let k = (odd - 1).trailing_zeros();
+            return Some([enc_add_reg_lsl(rd, rn, rn, k), enc_neg(rd, rd)]);
+        }
+        // `(1 - 2^k) * 2^m`: e.g. -6, -12, -14, -24, -28, -30.
+        if m >= 1 && odd >= 3 && (odd + 1).is_power_of_two() {
+            let k = (odd + 1).trailing_zeros();
+            return Some([
+                enc_rrr_shifted(SUB_REG, rd, rn, rn, RegShift::Lsl, k),
+                enc_lsl_imm(rd, rd, m as u8),
+            ]);
+        }
+    }
+    None
 }

@@ -91,6 +91,8 @@ pub(crate) const R_AARCH64_ABS32: u32 = 258;
 pub(crate) const R_AARCH64_ABS16: u32 = 259;
 pub(crate) const R_AARCH64_PREL64: u32 = 260;
 pub(crate) const R_AARCH64_PREL32: u32 = 261;
+/// `G(GDAT(S + A)) - P` in a 32-bit data field.
+pub(crate) const R_AARCH64_GOTPCREL32: u32 = 315;
 pub(crate) const R_AARCH64_PREL16: u32 = 262;
 pub(crate) const R_AARCH64_MOVW_UABS_G0: u32 = 263;
 pub(crate) const R_AARCH64_MOVW_UABS_G0_NC: u32 = 264;
@@ -650,6 +652,7 @@ pub(crate) static AARCH64_RELOC_NAMES: &[(u32, &str)] = &[
     (311, "R_AARCH64_ADR_GOT_PAGE"),
     (312, "R_AARCH64_LD64_GOT_LO12_NC"),
     (313, "R_AARCH64_LD64_GOTPAGE_LO15"),
+    (315, "R_AARCH64_GOTPCREL32"),
     (512, "R_AARCH64_TLSGD_ADR_PREL21"),
     (513, "R_AARCH64_TLSGD_ADR_PAGE21"),
     (514, "R_AARCH64_TLSGD_ADD_LO12_NC"),
@@ -815,6 +818,7 @@ mod tests {
         a(R_AARCH64_ABS32, "R_AARCH64_ABS32");
         a(R_AARCH64_PREL64, "R_AARCH64_PREL64");
         a(R_AARCH64_PREL32, "R_AARCH64_PREL32");
+        a(R_AARCH64_GOTPCREL32, "R_AARCH64_GOTPCREL32");
         a(R_AARCH64_ADR_PREL_PG_HI21, "R_AARCH64_ADR_PREL_PG_HI21");
         a(R_AARCH64_ADD_ABS_LO12_NC, "R_AARCH64_ADD_ABS_LO12_NC");
         a(R_AARCH64_LDST8_ABS_LO12_NC, "R_AARCH64_LDST8_ABS_LO12_NC");

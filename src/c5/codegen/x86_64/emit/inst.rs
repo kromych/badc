@@ -173,49 +173,28 @@ pub(super) fn fused_branch_cc(
     cond: super::super::ir::ValueId,
     negate: bool,
 ) -> Option<FusedBranch> {
-    if !alloc
-        .selection
-        .branch_fused
-        .get(cond as usize)
-        .copied()
-        .unwrap_or(false)
-    {
+    if alloc.selection.flags(func, cond, true) != super::ssa::selection::FlagEffect::Define(cond) {
         return None;
     }
-    let op = match func.insts.get(cond as usize)? {
-        // `emit_binop_imm` tested the mask: `bt` leaves the bit in CF,
-        // `test` the zero test in ZF.
-        Inst::BinopI {
-            op: BinOp::And,
-            rhs_imm,
-            ..
-        } => {
-            let cc = match (
-                crate::c5::codegen::ssa::reg_alloc::x86_mask_takes_bt(*rhs_imm),
-                negate,
-            ) {
-                (true, true) => Cc::Ae,
-                (true, false) => Cc::B,
-                (false, true) => Cc::E,
-                (false, false) => Cc::Ne,
-            };
-            return Some(FusedBranch::Jcc(cc));
+    use super::ssa::selection::x86_64::{Condition, condition};
+    // The plan has already checked the width of every reader.
+    let op = match condition(func, cond, false)? {
+        Condition::Compare(op) => op,
+        Condition::Mask { carry: true } => {
+            return Some(FusedBranch::Jcc(if negate { Cc::Ae } else { Cc::B }));
         }
-        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => *op,
-        // `emit_zero_test_of_load` compared the memory operand with zero.
-        Inst::Load { .. } | Inst::LoadLocal { .. } | Inst::LoadIndexed { .. } => {
+        Condition::Mask { carry: false } | Condition::Zero => {
             return Some(FusedBranch::Jcc(if negate { Cc::E } else { Cc::Ne }));
         }
-        _ => return None,
+        Condition::Asm(nibble) => {
+            let cc = Cc::from_nibble(nibble)?;
+            return Some(FusedBranch::Jcc(if negate { cc.flip() } else { cc }));
+        }
     };
     if let Some(positive) = int_cmp_cc(op) {
         // A `cmp`-set flag state is never "unordered": inverting the
         // cc is the exact negation.
-        let cc = if negate {
-            invert_cc(positive)?
-        } else {
-            positive
-        };
+        let cc = if negate { positive.flip() } else { positive };
         return Some(FusedBranch::Jcc(cc));
     }
     // FP compares: `ucomisd` leaves ZF=PF=CF=1 on NaN, so `A` / `Ae` and
@@ -240,23 +219,6 @@ pub(super) fn fused_branch_cc(
         }
         BinOp::Fone => FusedBranch::Jcc(if negate { Cc::E } else { Cc::Ne }),
         BinOp::Funo => FusedBranch::Jcc(if negate { Cc::Np } else { Cc::P }),
-        _ => return None,
-    })
-}
-
-/// Logical complement of an integer-compare condition code.
-pub(super) fn invert_cc(cc: Cc) -> Option<Cc> {
-    Some(match cc {
-        Cc::E => Cc::Ne,
-        Cc::Ne => Cc::E,
-        Cc::L => Cc::Ge,
-        Cc::G => Cc::Le,
-        Cc::Le => Cc::G,
-        Cc::Ge => Cc::L,
-        Cc::B => Cc::Ae,
-        Cc::A => Cc::Be,
-        Cc::Be => Cc::A,
-        Cc::Ae => Cc::B,
         _ => return None,
     })
 }
@@ -309,6 +271,9 @@ pub(super) fn emit_inst(
     let pending_func_fixups = &mut *cx.pending_func_fixups;
     let tls_index_fixups = &mut *cx.tls_index_fixups;
     let elf_tpoff_fixups = &mut *cx.elf_tpoff_fixups;
+    if let Some(mem) = alloc.selection.vector_memory.get(&v) {
+        return super::intrinsic::emit_vector_memory(code, inst, mem);
+    }
     match inst {
         Inst::AllocaInit(slot) => {
             // Slot 0: this function doesn't use alloca. Non-zero:
@@ -384,14 +349,26 @@ pub(super) fn emit_inst(
             spill_dst_to_slot(code, dst, rd, frame);
             Ok(())
         }
+        Inst::LoadIndexed { abs_base: true, .. } if alloc.int_mem_operand(v) => Ok(()),
         Inst::LoadIndexed { abs_base: true, .. } | Inst::StoreIndexed { abs_base: true, .. } => {
             emit_abs_indexed(code, &mut *out.abs_addr_refs, inst, v, dst, fcx)
         }
         // Read by the next instruction as its memory operand.
-        Inst::Load { pc_rel: true, .. } if alloc.fp_mem_operand(v) => Ok(()),
-        Inst::Load { pc_rel: true, .. } | Inst::Store { pc_rel: true, .. } => {
-            emit_pc_rel(code, data_fixups, inst, v, dst, fcx)
+        Inst::Load { pc_rel: true, .. } if alloc.fp_mem_operand(v) || alloc.int_mem_operand(v) => {
+            Ok(())
         }
+        Inst::Load { pc_rel: true, .. }
+        | Inst::Store { pc_rel: true, .. }
+        | Inst::SegLoad { pc_rel: true, .. }
+        | Inst::SegStore { pc_rel: true, .. } => emit_pc_rel(
+            code,
+            data_fixups,
+            &mut *out.abs_addr_refs,
+            inst,
+            v,
+            dst,
+            fcx,
+        ),
         Inst::Load { .. }
         | Inst::Store { .. }
         | Inst::SegLoad { .. }
@@ -433,14 +410,28 @@ pub(super) fn emit_inst(
             let held = place_of(alloc, held);
             let end =
                 super::arith::emit_fp_binop_mem(code, *op, func.is_f32(v), dst, held, mem, frame)?;
-            note_folded(out, end, func, folded, func.is_f32(v));
+            note_folded(out, end, fcx, folded, func.is_f32(v));
             Ok(())
+        }
+        Inst::Binop { op, lhs, rhs }
+            if alloc.int_mem_operand(*rhs) || alloc.int_mem_operand(*lhs) =>
+        {
+            super::arith::emit_int_binop_mem(out, *op, v, dst, *lhs, *rhs, fcx)
         }
         Inst::Binop { op, lhs, rhs } => {
             emit_binop(code, *op, v, dst, *lhs, *rhs, func, alloc, frame)
         }
         Inst::BinopI { op, lhs, rhs_imm } => {
-            emit_binop_imm(code, *op, v, dst, *lhs, *rhs_imm, func, alloc, frame)
+            let imm = alloc
+                .selection
+                .carry_inc
+                .get(&v)
+                .map_or(*rhs_imm, |x| x.threshold);
+            if alloc.int_mem_operand(*lhs) {
+                super::arith::emit_int_binop_imm_mem(out, *op, v, dst, *lhs, imm, fcx)
+            } else {
+                emit_binop_imm(code, *op, v, dst, *lhs, imm, func, alloc, frame)
+            }
         }
         Inst::Call { .. } | Inst::CallExt { .. } | Inst::CallIndirect { .. } => {
             emit_call_inst(out, inst, v, dst, fcx)
@@ -540,16 +531,6 @@ pub(super) fn emit_inst(
             out.fp_literals.push(literal);
             Ok(())
         }
-        // The object of a memory-operand form at a static address is
-        // `sym(%rip)`, as a template's `m` operand of a static object is.
-        Inst::Intrinsic { kind, args }
-            if args.len() == 1
-                && super::intrinsic::mem_operand_form(*kind).is_some()
-                && let Some(Inst::ImmData(off)) =
-                    super::mem::abs_base_data(func, args[0]).map(|d| &func.insts[d as usize]) =>
-        {
-            super::intrinsic::emit_mem_operand_insn_rip(code, data_fixups, *kind, *off)
-        }
         Inst::Intrinsic { kind, args } => {
             emit_intrinsic(code, *kind, args, dst, v, func, alloc, frame, abi)
         }
@@ -595,7 +576,7 @@ pub(super) fn emit_inst(
             Err(Unsupported::new(crate::c5::asm::NO_INLINE_ASM))
         }
         Inst::InlineAsm { asm, args } => emit_inline_asm(out, asm, args, v, fcx, None),
-        Inst::Neg(value) => emit_neg(code, dst, *value, alloc, frame),
+        Inst::Neg(value) => emit_neg(code, dst, v, *value, alloc, frame),
         Inst::Select { cond, a, b, kind } => {
             super::arith::emit_select(code, dst, (v, *cond, *a, *b, *kind), func, alloc, frame)
         }
@@ -623,7 +604,7 @@ pub(super) fn emit_inst(
             let negate = (*neg_product, *neg_addend);
             let end = emit_fma(code, dst, v, *a, *b, *c, negate, mem, func, alloc, frame)?;
             if let (Some(f), Some(end)) = (folded, end) {
-                note_folded(out, end, func, f, func.is_f32(v));
+                note_folded(out, end, fcx, f, func.is_f32(v));
             }
             Ok(())
         }
@@ -714,7 +695,11 @@ fn emit_mem_inst(
     }
     match inst {
         // Read by the next instruction as its memory operand.
-        Inst::Load { .. } | Inst::LoadIndexed { .. } if alloc.fp_mem_operand(v) => Ok(()),
+        Inst::Load { .. } | Inst::LoadLocal { .. } | Inst::LoadIndexed { .. }
+            if alloc.fp_mem_operand(v) || alloc.int_mem_operand(v) =>
+        {
+            Ok(())
+        }
         Inst::Load {
             addr,
             disp,
@@ -874,6 +859,150 @@ pub(super) fn frame_object_base(
     Some((reg, i32::try_from(bytes).ok()?))
 }
 
+/// The memory operand a folded integer load addresses (`Allocation::int_mem_operand`),
+/// materializing any spilled base or index into `s0` (and `s1` when both spill).
+pub(super) fn folded_int_operand(
+    code: &mut CodeBuf,
+    load: super::super::ir::ValueId,
+    fcx: &FnCtx,
+    s0: Scratch,
+    s1: Scratch,
+) -> Option<(super::super::encode::Mem, LoadKind)> {
+    let FnCtx {
+        func,
+        alloc,
+        frame,
+        abi,
+        ..
+    } = *fcx;
+    match func.insts[load as usize] {
+        Inst::Load {
+            pc_rel: true,
+            addr,
+            disp,
+            kind,
+            ..
+        } => super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))
+            .map(|_| (super::super::encode::Mem::Rip, kind)),
+        Inst::Load {
+            addr, disp, kind, ..
+        } => {
+            let base = materialize_int(code, place_of(alloc, addr), s0, frame)?;
+            Some((super::super::encode::Mem::at(base, disp), kind))
+        }
+        Inst::LoadLocal {
+            off, disp, kind, ..
+        } => {
+            let (base, bytes) = super::mem::local_slot_base_disp(off, func, frame, abi);
+            let total = i32::try_from(bytes + i64::from(disp)).ok()?;
+            Some((super::super::encode::Mem::at(base, total), kind))
+        }
+        Inst::LoadIndexed {
+            base,
+            index,
+            scale,
+            disp,
+            kind,
+            abs_base,
+            ..
+        } => {
+            if abs_base {
+                let ri = materialize_int(code, place_of(alloc, index), s0, frame)?;
+                return Some((super::super::encode::Mem::Index { index: ri, scale }, kind));
+            }
+            if let Some((fb, fdisp)) = frame_object_base(func, base, frame, abi) {
+                let total = fdisp.checked_add(disp)?;
+                let ri = materialize_int(code, place_of(alloc, index), s0, frame)?;
+                return Some((
+                    super::super::encode::Mem::Base {
+                        base: fb,
+                        index: Some((ri, scale)),
+                        disp: total,
+                    },
+                    kind,
+                ));
+            }
+            let bp = place_of(alloc, base);
+            let ip = place_of(alloc, index);
+            let (rb, ri) = match (bp, ip) {
+                (Place::IntReg(b), Place::IntReg(i)) => (Reg(b), Reg(i)),
+                (Place::IntReg(b), _) => (Reg(b), materialize_int(code, ip, s0, frame)?),
+                (_, Place::IntReg(i)) => (materialize_int(code, bp, s0, frame)?, Reg(i)),
+                _ => {
+                    let rb = materialize_int(code, bp, s0, frame)?;
+                    let ri = if bp == ip {
+                        rb
+                    } else {
+                        materialize_int(code, ip, s1, frame)?
+                    };
+                    (rb, ri)
+                }
+            };
+            Some((
+                super::super::encode::Mem::Base {
+                    base: rb,
+                    index: Some((ri, scale)),
+                    disp,
+                },
+                kind,
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Record the PC-relative or absolute-index fixup for a folded integer load
+/// whose `disp32` sits at `field`.
+pub(super) fn record_folded_pc_rel(
+    out: &mut Out,
+    field: Option<usize>,
+    load: super::super::ir::ValueId,
+    fcx: &FnCtx,
+) {
+    let Some(field) = field else {
+        return;
+    };
+    match fcx.func.insts[load as usize] {
+        Inst::Load {
+            pc_rel: true,
+            addr,
+            disp,
+            ..
+        } => {
+            if let Some((d, total_disp)) =
+                super::super::passes::index_fold::pc_rel_data(fcx.func, addr, i64::from(disp))
+            {
+                super::mem::record_pc_rel_fixup(
+                    out.cx.code,
+                    out.cx.data_fixups,
+                    out.abs_addr_refs,
+                    field,
+                    d,
+                    total_disp,
+                    fcx,
+                );
+            }
+        }
+        Inst::LoadIndexed {
+            abs_base: true,
+            base,
+            disp,
+            ..
+        } => {
+            if let Some(target) = super::mem::abs_base_target(fcx.func, base, fcx.extern_data_names)
+            {
+                out.abs_addr_refs.push(super::AbsAddrRef {
+                    field_offset: field,
+                    target,
+                    addend: i64::from(disp),
+                    pc_rel: false,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The memory operand a reader takes in place of a register
 /// (`Allocation::fp_mem_operand`): a load's address, a spilled base or index
 /// loaded into a scratch register, a `pc_rel` load's object, or a
@@ -892,12 +1021,12 @@ fn folded_operand(
     } = *fcx;
     match func.insts[load as usize] {
         Inst::Load {
-            pc_rel: true, addr, ..
-        } => {
-            let data = super::mem::abs_base_data(func, addr)?;
-            matches!(func.insts[data as usize], Inst::ImmData(_))
-                .then_some(super::super::encode::Mem::Rip)
-        }
+            pc_rel: true,
+            addr,
+            disp,
+            ..
+        } => super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))
+            .map(|_| super::super::encode::Mem::Rip),
         Inst::Load { addr, disp, .. } => {
             let base = materialize_int(code, place_of(alloc, addr), S0, frame)?;
             Some(super::super::encode::Mem::at(base, disp))
@@ -946,10 +1075,11 @@ fn note_literal(
 fn note_folded(
     out: &mut Out,
     end: usize,
-    func: &FunctionSsa,
+    fcx: &FnCtx,
     folded: super::super::ir::ValueId,
     single: bool,
 ) {
+    let func = fcx.func;
     let Inst::Load {
         pc_rel: true,
         addr,
@@ -959,12 +1089,23 @@ fn note_folded(
     else {
         return note_literal(&mut out.fp_literals, end, func, folded, single);
     };
-    let data = super::mem::abs_base_data(func, addr).map(|d| &func.insts[d as usize]);
-    if let Some(Inst::ImmData(off)) = data {
+    let Some((d, total_disp)) =
+        super::super::passes::index_fold::pc_rel_data(func, addr, i64::from(disp))
+    else {
+        return;
+    };
+    if let Some(name) = fcx.extern_data_names.get(&d) {
+        out.abs_addr_refs.push(super::AbsAddrRef {
+            field_offset: end - 4,
+            target: super::AbsAddrTarget::Extern(name.clone()),
+            addend: i64::from(total_disp) - 4,
+            pc_rel: true,
+        });
+    } else if let Some(Inst::ImmData(off)) = func.insts.get(d as usize) {
         out.cx.data_fixups.push(DataFixup {
             instr_offset: end - 4,
             data_offset: *off as u64,
-            addend: i64::from(disp),
+            addend: i64::from(total_disp),
             part: AddrPart::Disp32,
         });
     }
@@ -987,6 +1128,7 @@ fn emit_call_inst(
         imports,
         variadic_targets,
         ends_path,
+        x87_routines,
         ..
     } = *fcx;
     let ends_path = ends_path[v as usize];
@@ -994,7 +1136,6 @@ fn emit_call_inst(
     let fixups = &mut *out.fixups;
     let code = &mut *cx.code;
     let plt_call_fixups = &mut *cx.plt_call_fixups;
-    let asm_extern_call_sites = &mut *cx.asm_extern_call_sites;
     match inst {
         Inst::Call {
             target_pc, call, ..
@@ -1013,7 +1154,7 @@ fn emit_call_inst(
             emit_call(
                 code,
                 dst,
-                *target_pc,
+                (*target_pc, x87_routines.get(target_pc).copied()),
                 args,
                 *fixed_args,
                 alloc,
@@ -1082,13 +1223,11 @@ fn emit_call_inst(
                 ..
             } = &**call;
             emit_call_indirect(
-                code,
+                out,
                 dst,
                 *callee,
                 args,
                 *callee_variadic,
-                alloc,
-                frame,
                 callee_abi(abi, target, *callee_conv),
                 *fp_return,
                 fp_arg_mask,
@@ -1096,9 +1235,7 @@ fn emit_call_inst(
                 &func.agg_descs,
                 *ret_agg,
                 *ret_slot_local,
-                func,
-                asm_extern_call_sites,
-                &mut *cx.user_extern_data_refs,
+                fcx,
                 ends_path,
             )
         }

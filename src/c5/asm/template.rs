@@ -56,14 +56,14 @@ fn split_operand_ref(s: &str) -> Option<(Option<u8>, u8, &str)> {
 /// Whether each reference is substitutable is settled at emit time, once the
 /// operands' constants are known.
 pub(crate) fn is_asm_symbol_template(s: &str) -> bool {
-    // Symbol names take letters, digits, `_` and `.`; the first
+    // Symbol names take the symbol characters but `$`; the first
     // character must not be a digit. A name of dots alone is the
     // location counter (`.`), not a symbol.
-    let sym_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'.';
+    let sym_char = |c: u8| is_symbol_byte(c) && c != b'$';
     if !s
         .bytes()
         .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'.')
+        .is_some_and(|c| sym_char(c) && !c.is_ascii_digit())
         || s.bytes().all(|c| c == b'.')
     {
         return false;
@@ -92,7 +92,7 @@ pub(crate) fn is_asm_branch_expr(s: &str) -> bool {
     if !s
         .bytes()
         .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'.' | b'"'))
+        .is_some_and(|c| (is_symbol_byte(c) && !c.is_ascii_digit() && c != b'$') || c == b'"')
     {
         return false;
     }
@@ -213,6 +213,40 @@ pub(crate) fn expand_glued_const_refs(
                 rest = tail;
             }
             _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    printed.then_some(out)
+}
+
+/// Print each operand reference `%N` / `%<modifier>N` for which `print`,
+/// given the modifier and N, yields text; `%%` and every other reference
+/// stay. Returns `None` when nothing was printed.
+pub(crate) fn print_operand_refs(
+    text: &str,
+    print: &dyn Fn(Option<u8>, u8) -> Option<alloc::string::String>,
+) -> Option<alloc::string::String> {
+    let mut out = alloc::string::String::with_capacity(text.len());
+    let mut rest = text;
+    let mut printed = false;
+    while let Some(p) = rest.find('%') {
+        out.push_str(&rest[..p]);
+        let after = &rest[p + 1..];
+        if let Some(r) = after.strip_prefix('%') {
+            out.push_str("%%");
+            rest = r;
+            continue;
+        }
+        match split_operand_ref(after).and_then(|(m, idx, tail)| Some((print(m, idx)?, tail))) {
+            Some((s, tail)) => {
+                out.push_str(&s);
+                printed = true;
+                rest = tail;
+            }
+            None => {
                 out.push('%');
                 rest = after;
             }

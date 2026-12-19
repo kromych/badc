@@ -538,6 +538,12 @@ impl Inputs {
                 _ if super::m2::is_modula2_path(a) => InputKind::Source,
                 #[cfg(feature = "c3")]
                 "c3" | "c3i" => InputKind::Source,
+                #[cfg(feature = "zig")]
+                "zig" => InputKind::Source,
+                #[cfg(feature = "zig")]
+                "h" if cli.front.zig_translate_c => InputKind::Source,
+                #[cfg(feature = "fortran")]
+                ext if super::fortran::is_fortran_ext(ext) => InputKind::Source,
                 // link.exe takes rc.exe's compiled resources and module-definition
                 // files among the objects.
                 "o" | "obj" | "res" | "def" => InputKind::Object,
@@ -734,6 +740,24 @@ impl Inputs {
             Mode::SharedLibrary => cli.target.binary_format() != badc::BinaryFormat::Elf,
             _ => false,
         };
+        // clang's Darwin driver ends every hosted link with `-lSystem`. Under
+        // a declared sysroot its `usr/lib/libSystem.tbd` resolves the exports
+        // no bundled header declares; without one the link stays hermetic.
+        if hosted
+            && !cli.freestanding
+            && cli.target.binary_format() == badc::BinaryFormat::MachO
+            && let Some(root) = &cli.sysroot
+            && let Some(p) = find_library(
+                "System",
+                &sysroot_library_paths(cli.target, root),
+                cli.target,
+            )
+            && !self.shared_lib_paths.contains(&p)
+            && let Err(e) = ingest_linker_input(self, &p, &search_paths, cli.target, false, 0)
+        {
+            eprintln!("badc: error: {e}");
+            std::process::exit(1);
+        }
         self.target_libc =
             (hosted && !cli.freestanding).then(|| badc::TargetCLibrary::new(cli.target));
     }

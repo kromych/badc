@@ -250,6 +250,15 @@ fn return_address_reads_a_bare_pointer_and_keeps_the_return_path() {
 /// enters `__c5_entry` via `LC_MAIN`, which walks the linker's
 /// `.init_array`. Returns (exit code, stdout).
 fn link_run_capture(src: &str, stem: &str) -> (i32, String) {
+    let path = link_image(src, stem);
+    let output = super::output_when_not_busy(|| super::image_command(&path));
+    let _ = std::fs::remove_file(&path);
+    let code = output.status.code().unwrap_or(-1);
+    (code, String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The executable [`link_run_capture`] runs, written to a temporary file.
+fn link_image(src: &str, stem: &str) -> std::path::PathBuf {
     use crate::{Compiler, NativeOptions, Target};
     let program = Compiler::new(super::with_prelude(src))
         .compile()
@@ -266,10 +275,7 @@ fn link_run_capture(src: &str, stem: &str) -> (i32, String) {
         f.write_all(&bytes).expect("write temp file");
     }
     set_executable(&path);
-    let output = super::output_when_not_busy(|| super::image_command(&path));
-    let _ = std::fs::remove_file(&path);
-    let code = output.status.code().unwrap_or(-1);
-    (code, String::from_utf8_lossy(&output.stdout).into_owned())
+    path
 }
 
 #[test]
@@ -284,6 +290,30 @@ fn constructor_runs_before_main() {
         "mac-ctor",
     );
     assert_eq!(code, 42, "constructor must run before main");
+}
+
+/// ld64 names the image's Mach-O header `___dso_handle`, the address a C++
+/// unit passes `__cxa_atexit` for its static destructors, and
+/// `__mh_execute_header` in an executable; a pointer to it in data is
+/// rebased with the image.
+#[test]
+fn dso_handle_names_the_mach_o_header_a_destructor_registers_under() {
+    let (code, stdout) = link_run_capture(
+        "#include <stdio.h>\n\
+         extern void *__dso_handle;\n\
+         extern const char _mh_execute_header[];\n\
+         int __cxa_atexit(void (*)(void *), void *, void *);\n\
+         #pragma binding(libc::__cxa_atexit, \"___cxa_atexit\")\n\
+         static void bye(void *p) { puts(p); }\n\
+         void *slot = &__dso_handle;\n\
+         int main(void) {\n\
+             if ((const char *)slot != _mh_execute_header) return 1;\n\
+             if (*(const unsigned *)_mh_execute_header != 0xfeedfacf) return 2;\n\
+             return __cxa_atexit(bye, \"bye\", &__dso_handle);\n\
+         }\n",
+        "mac-dso-handle",
+    );
+    assert_eq!((code, stdout.as_str()), (0, "bye\n"));
 }
 
 #[test]
@@ -1082,10 +1112,9 @@ fn original_c4_compiles_and_runs_hello_natively() {
 }
 
 /// Stack arguments past the scaled offsets reach their slots, at -O0 and -O.
-// Release-only: the call is large and its cost is in the emit, which
-// debug builds do not exercise for parity (see CLAUDE.md).
+// Release-only: the call is large and its cost is in the emit.
 #[test]
-#[cfg(not(debug_assertions))]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn far_stack_arguments_reach_their_slots() {
     let src = super::far_stack_args_source();
     for (opts, stem) in [
@@ -1153,6 +1182,18 @@ fn asm_reaches_an_imported_object_through_its_slot() {
     }
 }
 
+/// A grouped section name past the 16 bytes of a Mach-O name field, cut
+/// there inside a character, names the image's section by its whole
+/// characters.
+#[test]
+fn a_long_section_name_is_cut_between_characters() {
+    let src = "__attribute__((section(\"ab$aaaaaaaaaaaa\u{e9}\"), used)) int x = 1;\n\
+               int main(void) { return x - 1; }\n";
+    let outcome =
+        build_and_run_outcome_with_options(src, "long-section-name", NativeOptions::default());
+    assert!(outcome.matches(0), "{outcome:?}");
+}
+
 /// Asm text names a symbol as Mach-O spells it, and only a symbol takes
 /// badc's name: `.pushsection __DATA,__badc_words` keeps its segment and
 /// section names while `_pushed_word` is the C object `pushed_word`.
@@ -1167,6 +1208,174 @@ int main(void) { return pushed_word[0] == 42 ? 0 : 1; }
     let outcome =
         build_and_run_outcome_with_options(src, "pushed-section", NativeOptions::default());
     assert!(outcome.matches(0), "{outcome:?}");
+}
+
+/// A section attribute's or an asm directive's `segname,sectname[,type]` is
+/// the image's section, which `getsectiondata` finds, in the segment named,
+/// with a `cstring_literals` type.
+#[test]
+fn a_section_specifier_names_the_images_segment_and_section() {
+    let src = r#"
+#include <mach-o/getsect.h>
+extern const struct mach_header_64 _mh_execute_header;
+extern const int pushed[];
+__asm__(".pushsection __DATA,__pushed,regular\n.globl _pushed\n.p2align 2\n"
+        "_pushed: .long 3\n.popsection\n");
+__attribute__((section("__DATA,__mine"), used)) int mine[2] = {7, 9};
+__attribute__((section("__DATA_CONST,__ro"), used)) const long ro = 5;
+__attribute__((section(" __TEXT , __strs , cstring_literals "), used))
+static const char s1[] = "abc";
+__attribute__((section("__TEXT,__strs,cstring_literals"), used)) static const char s2[] = "de";
+static int within(const void *p, const char *seg, const char *sect) {
+    unsigned long n = 0;
+    const char *at = (const char *)getsectiondata(&_mh_execute_header, seg, sect, &n);
+    return at && (const char *)p >= at && (const char *)p < at + n;
+}
+int main(void) {
+    if (!within(mine, "__DATA", "__mine") || !within(&mine[1], "__DATA", "__mine"))
+        return 1;
+    if (!within(&ro, "__DATA_CONST", "__ro") || !within(pushed, "__DATA", "__pushed"))
+        return 2;
+    if (!within(s1, "__TEXT", "__strs") || !within(s2, "__TEXT", "__strs"))
+        return 3;
+    const struct section_64 *strs = getsectbyname("__TEXT", "__strs");
+    if (!strs || (strs->flags & 0xff) != 2)
+        return 4;
+    return mine[1] + ro + pushed[0] == 17 ? 0 : 5;
+}
+"#;
+    assert_eq!(link_run_capture(src, "mach-o-section-specifier").0, 0);
+}
+
+/// A function's `__TEXT,sect` section attribute is a code section of the
+/// image, which `getsectiondata` finds and ld64's bounds delimit, as ld64
+/// lays it out; the other code stays in `__text`.
+#[test]
+fn a_named_code_section_is_a_section_of_the_image() {
+    let src = r#"
+#include <dlfcn.h>
+#include <mach-o/getsect.h>
+#include <string.h>
+extern const struct mach_header_64 _mh_execute_header;
+extern char start[] __asm("section$start$__TEXT$__mytext");
+extern char end[] __asm("section$end$__TEXT$__mytext");
+__attribute__((section("__TEXT,__mytext"))) int f(void) { return 42; }
+__attribute__((section("__TEXT,__mytext"))) int g(void) { return 7; }
+static int within(const void *p, const char *sect) {
+    unsigned long n = 0;
+    const char *at = (const char *)getsectiondata(&_mh_execute_header, "__TEXT", sect, &n);
+    return at && (const char *)p >= at && (const char *)p < at + n;
+}
+int main(void) {
+    unsigned long n = 0;
+    const char *at = (const char *)getsectiondata(&_mh_execute_header, "__TEXT", "__mytext", &n);
+    if (at != start || at + n != end)
+        return 1;
+    if (!within((void *)f, "__mytext") || !within((void *)g, "__mytext"))
+        return 2;
+    if (within((void *)main, "__mytext") || !within((void *)main, "__text"))
+        return 3;
+    Dl_info info;
+    if (!dladdr((void *)g, &info) || !info.dli_sname || strcmp(info.dli_sname, "g"))
+        return 4;
+    return f() + g() == 49 ? 0 : 5;
+}
+"#;
+    assert_eq!(link_run_capture(src, "named-code-section").0, 0);
+}
+
+/// `<os/log.h>` calls its entry point as the SDK's macros do: the format in
+/// `__TEXT,__oslogstring`, a `cstring_literals` section the log reader
+/// finds it in, the arguments laid out, and `__dso_handle`, the image's
+/// header, naming the caller.
+#[test]
+fn os_log_passes_the_image_header_and_an_oslogstring_format() {
+    let src = r#"#include <os/log.h>
+#include <mach-o/getsect.h>
+#include <string.h>
+extern const struct mach_header_64 _mh_execute_header;
+static int calls, fail;
+static void capture(void *dso, os_log_t log, os_log_type_t type, const char *fmt,
+                    uint8_t *buf, uint32_t size) {
+    static const os_log_type_t types[] = {OS_LOG_TYPE_DEFAULT, OS_LOG_TYPE_ERROR};
+    static const uint8_t args[] = {0x00, 0x01, 0x00, 0x04, 42, 0, 0, 0};
+    unsigned long n = 0;
+    const char *strs = (const char *)getsectiondata(&_mh_execute_header, "__TEXT",
+                                                    "__oslogstring", &n);
+    if (dso != (void *)&_mh_execute_header || log != OS_LOG_DEFAULT || calls > 1 ||
+        type != types[calls])
+        fail |= 1;
+    if (!strs || fmt < strs || fmt >= strs + n || strcmp(fmt, "value %d"))
+        fail |= 2;
+    if (size != sizeof args || memcmp(buf, args, size))
+        fail |= 4;
+    calls++;
+}
+#define _os_log_impl capture
+#define _os_log_error_impl capture
+int main(void) {
+    os_log(OS_LOG_DEFAULT, "value %d", 42);
+    os_log_error(OS_LOG_DEFAULT, "value %d", 42);
+    const struct section_64 *s = getsectbyname("__TEXT", "__oslogstring");
+    if (!s || (s->flags & 0xff) != 2)
+        fail |= 8;
+    return calls == 2 ? fail : 16;
+}
+"#;
+    assert_eq!(link_run_capture(src, "os-log-image").0, 0);
+}
+
+/// A message logged through `<os/log.h>` reaches the unified log composed.
+/// The image stays until the log is read: the reader takes the formats
+/// from it.
+#[test]
+#[ignore = "reads the unified log with `log show`, which needs the admin group, \
+            and waits on logd"]
+fn os_log_messages_reach_the_unified_log_composed() {
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let subsystem = format!("org.badc.test.os-log.{}.{nanos}", std::process::id());
+    let src = format!(
+        r#"#include <os/log.h>
+int main(void) {{
+    os_log_t log = os_log_create("{subsystem}", "test");
+    os_log(log, "plain");
+    os_log(log, "default %d %s", 42, "str");
+    os_log_with_type(log, OS_LOG_TYPE_DEFAULT, "public %{{public}}s", "pub");
+    os_log_info(log, "info %ld", 5L);
+    os_log_error(log, "error %c", 'x');
+    return 0;
+}}
+"#
+    );
+    let path = link_image(&src, "os-log");
+    let ran = super::output_when_not_busy(|| super::image_command(&path));
+    let want = ["plain", "default 42 str", "public pub", "info 5", "error x"];
+    let predicate = format!("subsystem == \"{subsystem}\"");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let logged = loop {
+        let out = std::process::Command::new("/usr/bin/log")
+            .args(["show", "--last", "5m", "--style", "compact", "--info"])
+            .args(["--predicate", &predicate])
+            .output()
+            .expect("run log show");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let seen = |m: &str| {
+            text.lines()
+                .any(|l| l.ends_with(&format!("[{subsystem}:test] {m}")))
+        };
+        if want.iter().all(|m| seen(m)) || !out.status.success() || Instant::now() >= deadline {
+            break (want.iter().all(|m| seen(m)), out.status, text);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(ran.status.code(), Some(0));
+    let (all, status, text) = logged;
+    assert!(all, "log show ({status}) lacks some of {want:?}:\n{text}");
 }
 
 /// A `#pragma binding(data ...)` object the unit does not define is the C

@@ -80,20 +80,17 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x18
+               	add	x0, sp, #0x8
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	stur	x1, [x29, #-0x18]
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
-               	stur	x2, [x29, #-0x10]
-               	stur	x1, [x29, #-0x8]
-               	add	x2, x0, #0x10
-               	sub	x1, x2, x0
-               	asr	x3, x1, #63
-               	add	x1, x1, x3, lsr #61
-               	asr	x1, x1, #3
-               	cmp	x1, #0x2
+               	stp	x1, x2, [sp, #0x8]
+               	str	x1, [sp, #0x18]
+               	add	x1, x0, #0x10
+               	sub	x2, x1, x0
+               	asr	x2, x2, #3
+               	cmp	x2, #0x2
                	b.eq	<addr>
                	mov	x0, #0x11               // =17
                	add	sp, sp, #0x20
@@ -101,7 +98,7 @@ Disassembly of section .text:
                	ret
                	add	x0, x0, #0x8
                	add	x0, x0, #0x8
-               	cmp	x0, x2
+               	cmp	x0, x1
                	b.eq	<addr>
                	mov	x0, #0x13               // =19
                	add	sp, sp, #0x20
@@ -119,25 +116,23 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x10
-               	add	x2, x0, #0xc
-               	sub	x1, x2, x0
-               	asr	x3, x1, #63
-               	add	x3, x1, x3, lsr #62
-               	asr	x3, x3, #2
+               	add	x0, sp, #0x10
+               	add	x1, x0, #0xc
+               	sub	x2, x1, x0
+               	asr	x3, x2, #2
                	cmp	x3, #0x3
                	b.eq	<addr>
                	mov	x0, #0x8                // =8
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	cmp	x1, #0xc
+               	cmp	x2, #0xc
                	b.eq	<addr>
                	mov	x0, #0x9                // =9
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x1, x2, #0x4
+               	sub	x1, x1, #0x4
                	add	x2, x0, #0x8
                	cmp	x1, x2
                	b.eq	<addr>

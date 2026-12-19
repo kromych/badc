@@ -25,8 +25,7 @@ Disassembly of section .text:
                	ldrsw	x1, [x0, #0x20]
                	add	x1, x1, #0x1
                	str	w1, [x0, #0x20]
-               	mov	x0, x1
-               	cmp	w0, #0x1
+               	cmp	w1, #0x1
                	b.ne	<addr>
                	mov	x0, #0x2a               // =42
                	ldp	x29, x30, [sp], #0x10

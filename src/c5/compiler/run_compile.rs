@@ -6,6 +6,7 @@
 //! specifiers through the shared `decl_base`, then binds each declarator
 //! as a typedef, a function or an object.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -57,6 +58,8 @@ struct DeclaratorBinding {
     array_size: i64,
     prior_array_size: i64,
     signature_at: Site,
+    /// Where the declarator's name is.
+    name_at: Site,
     declarator_is_bare_void: bool,
     fn_ptr_indirection: i64,
     fn_ptr_ret_indirection: i64,
@@ -205,7 +208,7 @@ impl Compiler {
     /// TODO: top-level instruction emission.
     fn parse_file_scope_asm(&mut self) -> Result<(), C5Error> {
         let line = self.lex.line;
-        let (template, tstart, is_goto) = self.parse_asm_head()?;
+        let (template, tstart, is_goto, _) = self.parse_asm_head()?;
         self.truncate_data(tstart);
         if is_goto {
             return Err(self.compile_err(
@@ -296,14 +299,15 @@ impl Compiler {
         // The probe runs the function-scope extractor, which rejects forms
         // only the file-scope one accepts (`.text` switches, `.subsection`),
         // so its error falls through to the file-scope parse.
-        let mut blocks = match crate::c5::asm::extract_asm_sections(text, aarch64) {
+        let dialect = crate::c5::asm::AsmDialect::of(aarch64, format);
+        let mut blocks = match crate::c5::asm::extract_asm_sections(text, dialect) {
             Ok(Some(ex)) if globl_shortcut && ex.is_linkage_only() => {
                 for name in ex.globl_names() {
                     self.pending_asm_globl.push(sym(name));
                 }
                 ex.blocks
             }
-            _ => crate::c5::asm::extract_file_scope_asm_sections_noting(text, aarch64, &mut later),
+            _ => crate::c5::asm::extract_file_scope_asm_sections_noting(text, dialect, &mut later),
         };
         for b in &blocks {
             for li in &b.items {
@@ -417,6 +421,26 @@ impl Compiler {
         let warnings = AsmErrors::split(errors.into_iter().map(|(_, e)| e).collect())?;
         self.file_asm.push(prepared);
         Ok(warnings)
+    }
+
+    /// [`Program::asm_definitions`](crate::c5::program::Program::asm_definitions)
+    /// from what the file-scope asm laid out. A symbol-valued `.set` is an
+    /// alias of [`Program::function_aliases`](crate::c5::program::Program::function_aliases).
+    pub(super) fn file_scope_asm_definitions(&self) -> BTreeMap<String, bool> {
+        use crate::c5::asm::AsmSymValue;
+        let format = self.target.binary_format();
+        let sym = |n: &str| crate::c5::asm::asm_symbol_name(format, n).into_owned();
+        let sink = &self.asm_validate_sink;
+        let labels = (sink.sections.all().iter()).flat_map(|s| &s.labels);
+        let mut defined: BTreeMap<String, bool> = labels.map(|l| (sym(&l.name), false)).collect();
+        for d in &sink.sym_decls {
+            if d.common.is_some() {
+                defined.entry(sym(&d.name)).or_insert(true);
+            } else if let Some(AsmSymValue::Abs(_)) = d.value {
+                defined.entry(sym(&d.name)).or_insert(false);
+            }
+        }
+        defined
     }
 
     /// Whether the declared object is itself `const` (C99 6.7.3): as spelled,
@@ -609,7 +633,9 @@ impl Compiler {
         };
         let single_declarator = core::mem::take(&mut self.pending.auto_type_single_declarator);
         let mut declarator_count = 0usize;
-        while self.lex.tk != ';' && self.lex.tk != '}' {
+        // C17 6.7p1 and 6.9.1p1: a declaration ends at `;`, a function
+        // definition at its body's `}`.
+        while self.lex.tk != ';' {
             if single_declarator && declarator_count > 0 {
                 return Err(self.compile_err(
                     Code::SYNTAX,
@@ -617,7 +643,9 @@ impl Compiler {
                 ));
             }
             declarator_count += 1;
-            self.parse_file_scope_declarator(&decl)?;
+            if self.parse_file_scope_declarator(&decl)? {
+                break;
+            }
             self.accept_declarator_separator()?;
         }
         self.next()?;
@@ -625,8 +653,9 @@ impl Compiler {
     }
 
     /// One declarator of a file-scope declaration: the declarator itself,
-    /// then the typedef, function or object binding it names.
-    fn parse_file_scope_declarator(&mut self, decl: &FileScopeDecl) -> Result<(), C5Error> {
+    /// then the typedef, function or object binding it names. True for a
+    /// function definition, which leaves its body's `}` current.
+    fn parse_file_scope_declarator(&mut self, decl: &FileScopeDecl) -> Result<bool, C5Error> {
         let &FileScopeDecl {
             bt,
             is_typedef,
@@ -647,6 +676,7 @@ impl Compiler {
         let signature_at = self.site();
         let (id_idx, mut ty, mut array_size, mut zero_len_array) =
             self.parse_named_declarator(bt)?;
+        let name_at = self.pending.declarator_name_at.unwrap_or(signature_at);
         // A list the declarator consumed (`T (*f(args))(...)`) may name a
         // parameter like `f`; the rest of the declarator describes `f`.
         if let Some(params) = self.pending.fn_params.take() {
@@ -677,7 +707,7 @@ impl Compiler {
         }
         if let Some(reg) = reg {
             self.bind_file_scope_register(id_idx, ty, reg)?;
-            return Ok(());
+            return Ok(false);
         }
         // `__declspec(dllexport)` on the declarator exports the name,
         // the equivalent of `#pragma export(name)`. resolve_exports
@@ -807,6 +837,7 @@ impl Compiler {
             array_size,
             prior_array_size,
             signature_at,
+            name_at,
             declarator_is_bare_void,
             fn_ptr_indirection,
             fn_ptr_ret_indirection,
@@ -816,7 +847,8 @@ impl Compiler {
         };
         if is_typedef {
             self.dllimport_on_type(false);
-            return self.bind_file_scope_typedef(decl, &b, preconsumed_params, decl_fn);
+            return (self.bind_file_scope_typedef(decl, &b, preconsumed_params, decl_fn))
+                .map(|()| false);
         }
 
         // C99 6.9.1: an identifier declared with a bare function type (a
@@ -837,7 +869,7 @@ impl Compiler {
         if self.lex.tk == '(' || preconsumed_params.is_some() {
             self.define_file_scope_function(decl, &b, preconsumed_params, prior)
         } else {
-            self.define_file_scope_object(decl, &b, prior.was_tentative_glo)
+            (self.define_file_scope_object(decl, &b, prior.was_tentative_glo)).map(|()| false)
         }
     }
 
@@ -931,6 +963,7 @@ impl Compiler {
         self.symbols[id_idx].class = Token::Typedef as i64;
         self.symbols[id_idx].type_ = typedef_ty;
         self.symbols[id_idx].val = 0;
+        self.settle_deprecated(Some(id_idx));
         // The alias's own qualifiers and the typedef it is spelled through
         // (`typedef const char *str_t`), for the debug-info type.
         self.symbols[id_idx].binding.decl_spelling = self.decl_spelling(base_spelling);
@@ -950,6 +983,7 @@ impl Compiler {
                 conv: self.pending.attrs.call_conv.unwrap_or_default(),
                 conv_named: self.pending.attrs.call_conv.is_some(),
                 ret: self.symbols[id_idx].fn_type.ret.take(),
+                block: false,
             },
             None => decl_fn.unwrap_or_default(),
         };
@@ -973,6 +1007,7 @@ impl Compiler {
             self.symbols[id_idx].fn_ptr_indirection = typedef_fpi;
             self.symbols[id_idx].fn_ptr_ret_indirection = fn_ptr_ret_indirection;
         }
+        self.zig_note_typedef(id_idx, b.name_at);
         Ok(())
     }
 
@@ -1065,7 +1100,7 @@ impl Compiler {
         b: &DeclaratorBinding,
         preconsumed_params: Option<super::function::ParsedParams>,
         prior: PriorDecl,
-    ) -> Result<(), C5Error> {
+    ) -> Result<bool, C5Error> {
         let &FileScopeDecl {
             static_seen,
             extern_seen,
@@ -1088,7 +1123,7 @@ impl Compiler {
             ..
         } = prior;
 
-        self.note_declaration_site(id_idx);
+        self.note_declaration_site(id_idx, b.name_at);
         if !was_sys {
             self.record_function_declaration(id_idx, static_seen, extern_seen);
         }
@@ -1218,8 +1253,10 @@ impl Compiler {
             self.update_libc_binding(id_idx, &params, ty);
         }
 
-        if self.lex.tk == ';' || self.lex.tk == ',' {
-            return self.finish_function_prototype(id_idx);
+        let definition = self.lex.tk != ';' && self.lex.tk != ',';
+        self.zig_note_function(id_idx, &params.spelled, definition, b.name_at);
+        if !definition {
+            return self.finish_function_prototype(id_idx).map(|()| false);
         }
         if was_sys {
             // A body for a name a bundled header binds to the C library:
@@ -1253,6 +1290,7 @@ impl Compiler {
             },
         };
         self.parse_function_definition(id_idx, params, def)
+            .map(|()| true)
     }
 
     /// Record one file-scope declaration of a function name: its class and
@@ -1261,9 +1299,8 @@ impl Compiler {
     /// Record where the first file-scope declaration of `id_idx` is, an
     /// object's or a function's, library-bound ones included: its line and
     /// file feed DW_AT_decl_file / decl_line and the reports about it.
-    fn note_declaration_site(&mut self, id_idx: usize) {
+    fn note_declaration_site(&mut self, id_idx: usize, at: Site) {
         if self.symbols[id_idx].binding.decl_line == 0 {
-            let at = self.site();
             let file = self.intern_source_file() as u32;
             let in_user = self.in_user_source();
             let b = &mut self.symbols[id_idx].binding;
@@ -2105,7 +2142,7 @@ impl Compiler {
         // Compound and pin it as `ast.body` so the
         // walker has a single tree root to descend
         // without double-walking inner-wrapped stmts.
-        let body_root = self.ast_wrap_block_items(&top_level_ids);
+        let body_root = self.ast_compound(&top_level_ids);
         self.ast.body = Some(body_root);
         Ok(())
     }
@@ -2191,6 +2228,13 @@ impl Compiler {
         self.current_func_returns_void = false;
         self.current_func_variadic = false;
         self.current_func_last_param = None;
+        if let Some((_, line)) = self.pending_arg_pack.take() {
+            return Err(self.compile_err_at(
+                Code::INVALID_ARGUMENTS,
+                line,
+                "`__builtin_va_arg_pack()` is valid only as the last argument of a call",
+            ));
+        }
 
         for name in &self.unresolved_gotos {
             if !self.label_is_defined(name) {
@@ -2434,6 +2478,8 @@ impl Compiler {
         let extern_seen = extern_seen
             || self.pending.attrs.dllimport
                 && self.target.binary_format() == crate::c5::codegen::BinaryFormat::Pe;
+        let definition = !extern_seen || self.lex.tk == Token::Assign;
+        self.zig_note_object(b.id_idx, definition, b.name_at);
         let &DeclaratorBinding {
             id_idx,
             ty,
@@ -2464,7 +2510,8 @@ impl Compiler {
             thread_local,
             claim,
         )?;
-        self.record_object_declaration(id_idx, static_seen, thread_local, was_tentative_glo)?;
+        let site = b.name_at;
+        self.record_object_declaration(id_idx, site, static_seen, thread_local, was_tentative_glo)?;
         let dll = super::dllimport::DllImportDecl {
             definition: self.lex.tk == Token::Assign,
             inline: false,
@@ -2597,12 +2644,13 @@ impl Compiler {
     fn record_object_declaration(
         &mut self,
         id_idx: usize,
+        name_at: Site,
         static_seen: bool,
         thread_local: bool,
         was_tentative_glo: bool,
     ) -> Result<(), C5Error> {
         self.symbols[id_idx].class = Token::Glo as i64;
-        self.note_declaration_site(id_idx);
+        self.note_declaration_site(id_idx, name_at);
         if !was_tentative_glo {
             self.symbols[id_idx].is_thread_local = thread_local;
         }
@@ -2825,6 +2873,7 @@ impl Compiler {
                 prior_array_size,
             );
         }
+        let zig_from = self.zig_init_from();
         self.next()?;
         // A thread-local array is laid out in `.data` as a static one is,
         // its initializer's staging area, and moved to thread-local storage
@@ -2834,6 +2883,10 @@ impl Compiler {
             self.define_deferred_struct_array(id_idx, ty, decl_align, reuse_tentative)?;
         } else {
             self.define_deferred_scalar_array(id_idx, ty, decl_align, reuse_tentative)?;
+        }
+        if let Some(from) = zig_from {
+            let base = self.symbols[id_idx].val;
+            self.zig_static_init(id_idx, ty, from, (base, false));
         }
         if thread_local {
             let obj_align = self.symbols[id_idx].data_align.max(1) as usize;
@@ -3208,6 +3261,7 @@ impl Compiler {
         } else {
             slot
         };
+        let zig_from = self.zig_init_from();
         self.next()?;
         // C99 6.5.2.5: `static T g = (T){ ... }` initializes the aggregate from a
         // compound literal of its own type; dropping the redundant cast leaves the
@@ -3284,6 +3338,9 @@ impl Compiler {
             for _ in 0..cl_parens {
                 self.accept(')')?;
             }
+        }
+        if let Some(from) = zig_from {
+            self.zig_static_init(id_idx, ty, from, (var_offset, thread_local && !staged));
         }
         if staged {
             self.move_staged_image(var_offset as usize, bytes, slot as usize)?;
@@ -3642,6 +3699,7 @@ impl Compiler {
     }
 
     pub(super) fn apply_symbol_attributes(&mut self, id_idx: usize) -> Result<(), C5Error> {
+        self.settle_deprecated(Some(id_idx));
         if self.pending.attrs.weak {
             // A weak name is one the link may bind elsewhere, so it has
             // external linkage: not a function declared `static`, nor an

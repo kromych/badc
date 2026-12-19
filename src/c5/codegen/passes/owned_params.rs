@@ -180,7 +180,7 @@ fn rewrite(func: &mut FunctionSsa, p: &OwnedParam, copy: ValueId, addr: ValueId)
         };
         func.insts[v] = new;
     }
-    func.insts[copy as usize] = Inst::Imm(0);
+    func.blank(copy as usize);
     let to_addr = |o: &mut ValueId| {
         if same.contains(o) {
             *o = addr;

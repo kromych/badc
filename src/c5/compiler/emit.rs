@@ -437,13 +437,19 @@ impl Compiler {
         // A translation unit with > 65k distinct headers is well past
         // anything we've seen; clamp rather than overflow so the codegen
         // still produces *some* attribution.
-        if let Some(&pos) = self.source_file_index.get(name.as_str()) {
-            return pos.min(u16::MAX as usize) as u16;
-        }
-        let idx = self.source_files.len();
-        self.source_files.push(name.clone());
-        self.source_file_index.insert(name.clone(), idx);
-        idx.min(u16::MAX as usize) as u16
+        let last = self.last_source_file;
+        let pos = if self.source_files.get(last) == Some(name) {
+            last
+        } else if let Some(&pos) = self.source_file_index.get(name.as_str()) {
+            pos
+        } else {
+            let idx = self.source_files.len();
+            self.source_files.push(name.clone());
+            self.source_file_index.insert(name.clone(), idx);
+            idx
+        };
+        self.last_source_file = pos;
+        pos.min(u16::MAX as usize) as u16
     }
 
     /// Tag a plain 64-bit integer-literal load into the
@@ -1120,6 +1126,7 @@ impl Compiler {
         self.next_ent_pc += core::mem::take(&mut self.seh_funclets) as usize;
         self.settle_access_checks();
         self.rewrite_loop_idioms();
+        self.zig_keep_fn_types();
         self.expr_fns.clear();
         self.expr_enums.clear();
         let finished = super::super::ast::FinishedFunction {
@@ -1576,17 +1583,21 @@ impl Compiler {
         self.ast_acc = Some(id);
     }
 
-    /// Push `Decl::StaticLocal { sym }` + `Stmt::Decl` wrapper.
-    /// Used at the block-scope `static T name = ...;` site; the
-    /// storage + init reach the data segment through the c5
-    /// global path, not the function body, so the walker has no
-    /// per-decl work. Pushing the AST node keeps the dual-emit
-    /// surface complete for the eventual flip.
-    pub(super) fn ast_emit_static_local_decl(&mut self, sym: u32) -> super::super::ast::StmtId {
+    /// Push `Decl::StaticLocal` + `Stmt::Decl` wrapper at the
+    /// block-scope `static T name = ...;` site of binding `sym`, with
+    /// initializer `init` as written. The storage and its initializer
+    /// reach the data segment through the global path, not the function
+    /// body, so the walker has no per-decl work.
+    pub(super) fn ast_emit_static_local_decl(
+        &mut self,
+        sym: u32,
+        init: super::super::ast::LocalInit,
+    ) -> super::super::ast::StmtId {
         let pos = self.ast_src_pos();
-        let decl_id = self
-            .ast
-            .push_decl(super::super::ast::Decl::StaticLocal { sym }, pos);
+        let record = self.symbols[sym as usize].entity_record.unwrap_or(sym);
+        let decl = super::super::ast::Decl::StaticLocal { sym, record, init };
+        let decl_id = self.ast.push_decl(decl, pos);
+        self.zig_local_fn_type(decl_id, sym as usize);
         self.ast
             .push_stmt(super::super::ast::Stmt::Decl(decl_id), pos)
     }
@@ -1632,6 +1643,7 @@ impl Compiler {
             },
             pos,
         );
+        self.zig_local_fn_type(decl_id, sym as usize);
         self.ast
             .push_stmt(super::super::ast::Stmt::Decl(decl_id), pos)
     }
@@ -1825,6 +1837,22 @@ impl Compiler {
         let pos = self.ast_src_pos();
         self.ast
             .push_stmt(super::super::ast::Stmt::Compound(items), pos)
+    }
+
+    /// The compound statement of `item_ids`. A translation keeps a block of one
+    /// statement, whose braces pick the `if` of an `else` (C17 6.8.4.1p3).
+    pub(super) fn ast_compound(
+        &mut self,
+        item_ids: &[super::super::ast::StmtId],
+    ) -> super::super::ast::StmtId {
+        match item_ids {
+            [_] if self.zig.is_some() => {
+                let pos = self.ast_src_pos();
+                self.ast
+                    .push_stmt(super::super::ast::Stmt::Compound(item_ids.to_vec()), pos)
+            }
+            _ => self.ast_wrap_block_items(item_ids),
+        }
     }
 
     /// Push `Stmt::If { cond, then_s, else_s }`. The caller passes

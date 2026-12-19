@@ -11,7 +11,7 @@
 #include <semaphore.h>
 #include <stdlib.h>
 #include <time.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
 #define NS_PER_SEC 1000000000LL
 

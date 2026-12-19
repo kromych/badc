@@ -233,27 +233,50 @@ pub(crate) fn is_div32(div32: &[bool], v: ValueId) -> bool {
     div32.get(v as usize).copied().unwrap_or(false)
 }
 
-/// The marks stand only on the forms that read them: a `cmp32` mark on a
-/// comparison, a `div32` mark on a division or remainder. The passes after
-/// the extends are dropped rewrite only unmarked slots; a mark left on a
-/// slot rewritten into another comparison would read its operands at 32
-/// bits on the strength of the old ones.
+/// Whether `inst` reads a `cmp32` mark: a comparison, or a select that
+/// tests its condition's low word.
+fn reads_cmp32(inst: &Inst) -> bool {
+    match inst {
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => compare_sign(*op).is_some(),
+        Inst::Select { .. } => true,
+        _ => false,
+    }
+}
+
+/// Whether `inst` reads a `div32` mark: a division or remainder.
+fn reads_div32(inst: &Inst) -> bool {
+    matches!(inst, Inst::Binop { op, .. } | Inst::BinopI { op, .. } if is_divmod_op(*op))
+}
+
+/// The marks stand only on the forms that read them. The passes after the
+/// extends are dropped rewrite only unmarked slots; a mark left on a slot
+/// rewritten into another comparison would read its operands at 32 bits on
+/// the strength of the old ones.
 pub(crate) fn check_marks(func: &FunctionSsa) -> Result<(), alloc::string::String> {
     for (v, inst) in func.insts.iter().enumerate() {
-        let op = match inst {
-            Inst::Binop { op, .. } | Inst::BinopI { op, .. } => Some(*op),
-            _ => None,
-        };
-        if is_cmp32(&func.cmp32, v as ValueId) && !op.is_some_and(|o| compare_sign(o).is_some()) {
+        if is_cmp32(&func.cmp32, v as ValueId) && !reads_cmp32(inst) {
             return Err(alloc::format!(
                 "v{v} is marked a 32-bit comparison: {inst:?}"
             ));
         }
-        if is_div32(&func.div32, v as ValueId) && !op.is_some_and(is_divmod_op) {
+        if is_div32(&func.div32, v as ValueId) && !reads_div32(inst) {
             return Err(alloc::format!("v{v} is marked a 32-bit division: {inst:?}"));
         }
     }
     Ok(())
+}
+
+/// Clear the marks of the slots a fold left in a form that does not read
+/// them, such as a comparison or division folded to its constant.
+pub(crate) fn drop_unread_marks(func: &mut FunctionSsa) {
+    for (v, inst) in func.insts.iter().enumerate() {
+        if is_cmp32(&func.cmp32, v as ValueId) && !reads_cmp32(inst) {
+            func.cmp32[v] = false;
+        }
+        if is_div32(&func.div32, v as ValueId) && !reads_div32(inst) {
+            func.div32[v] = false;
+        }
+    }
 }
 
 /// [`is_div32`] of a division or remainder, not of a slot rewritten since.
@@ -454,7 +477,8 @@ mod tests {
 
     /// A mark stands only on the form that reads it: a comparison mark on a
     /// slot since rewritten into a constant, or a division mark on an add,
-    /// is reported.
+    /// is reported; one on a select, which tests its condition's low word,
+    /// is not.
     #[test]
     fn a_mark_stands_only_on_the_form_that_reads_it() {
         let insts = alloc::vec![
@@ -471,10 +495,58 @@ mod tests {
         f.insts[2] = Inst::Imm(1);
         let e = check_marks(&f).unwrap_err();
         assert!(e.starts_with("v2 is marked a 32-bit comparison"), "{e}");
+        f.insts[2] = Inst::Select {
+            cond: 0,
+            a: 0,
+            b: 1,
+            kind: LoadKind::I64,
+        };
+        assert_eq!(check_marks(&f), Ok(()));
         f.insts[2] = binop(BinOp::Lt, 0, 1);
         f.div32.push(true);
         let e = check_marks(&f).unwrap_err();
         assert!(e.starts_with("v4 is marked a 32-bit division"), "{e}");
+    }
+
+    /// A comparison and a division folded to constants lose their marks; a
+    /// select keeps its own.
+    #[test]
+    fn a_fold_drops_the_marks_its_constants_do_not_read() {
+        let mut f = fresh(alloc::vec![
+            Inst::Imm(7),
+            Inst::Imm(1),
+            Inst::Select {
+                cond: 0,
+                a: 0,
+                b: 1,
+                kind: LoadKind::I64,
+            },
+            Inst::Imm(3),
+        ]);
+        f.cmp32 = alloc::vec![false, true, true].into();
+        f.div32 = alloc::vec![false, false, false, true].into();
+        drop_unread_marks(&mut f);
+        assert_eq!(check_marks(&f), Ok(()));
+        assert!(!is_cmp32(&f.cmp32, 1) && is_cmp32(&f.cmp32, 2));
+        assert!(!is_div32(&f.div32, 3));
+    }
+
+    /// A slot a pass empties keeps neither mark of the form it held.
+    #[test]
+    fn an_emptied_slot_keeps_no_mark() {
+        let mut f = fresh(alloc::vec![
+            Inst::Imm(7),
+            Inst::Imm(9),
+            binop(BinOp::Lt, 0, 1),
+            binop(BinOp::Div, 0, 1),
+        ]);
+        f.cmp32 = alloc::vec![false, false, true].into();
+        f.div32 = alloc::vec![false, false, false, true].into();
+        f.blank(2);
+        f.blank(3);
+        assert!(matches!(f.insts[2], Inst::Imm(0)));
+        assert!(!is_cmp32(&f.cmp32, 2) && !is_div32(&f.div32, 3));
+        assert_eq!(check_marks(&f), Ok(()));
     }
 
     /// `v3 = op(v1, v2)` over two `int` renormalizations, its result read

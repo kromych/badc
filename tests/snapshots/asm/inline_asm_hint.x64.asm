@@ -29,8 +29,8 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movq	%rax, %rcx
                	pause
-               	addq	%rax, %rcx
-               	incq	%rax
+               	addl	%eax, %ecx
+               	incl	%eax
                	cmpl	$0x5, %eax
                	jl	<addr>
                	cmpl	$0xa, %ecx
@@ -40,8 +40,8 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movq	%rax, %rcx
                	pause
-               	addq	%rax, %rcx
-               	incq	%rax
+               	addl	%eax, %ecx
+               	incl	%eax
                	cmpl	$0xa, %eax
                	jl	<addr>
                	cmpl	$0x2d, %ecx

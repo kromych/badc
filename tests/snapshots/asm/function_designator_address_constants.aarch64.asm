@@ -61,8 +61,7 @@ Disassembly of section .text:
                	add	x3, x3, <lo12>
                	adrp	x7, <page>
                	add	x7, x7, <lo12>
-               	mul	x0, x2, x4
-               	add	x0, x6, x0
+               	madd	x0, x2, x4, x6
                	ldr	x1, [x5, x2, lsl #3]
                	ldr	x8, [x0]
                	sub	x8, x8, x3

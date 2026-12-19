@@ -12,6 +12,10 @@
 // manually.
 #pragma once
 
+#ifdef _WIN32
+#include <corecrt.h>
+#endif
+
 // `struct timespec` for the nanosecond timestamp fields below.
 #include <time.h>
 
@@ -279,11 +283,13 @@ int wstat64(const wchar_t *path, struct stat64 *buf);
 #define _S_IWRITE 0x0080
 #define _S_IEXEC  0x0040
 #endif
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 int stat(const char *path, struct stat *buf);
+int fstat(int fd, struct stat *buf);
+#endif
 #ifndef _WIN32
 int lstat(const char *path, struct stat *buf);
 #endif
-int fstat(int fd, struct stat *buf);
 
 #ifdef __APPLE__
 // The SDK's st_flags bits: the owner's (UF_*) and the superuser's (SF_*),
@@ -315,27 +321,44 @@ int fstat(int fd, struct stat *buf);
 int chflags(const char *path, unsigned int flags);
 int lchflags(const char *path, unsigned int flags);
 int fchflags(int fd, unsigned int flags);
+
+// libSystem's large-file names, which the SDK declares only for i386 and x86_64,
+// where struct stat can have 32-bit inodes; they fill the struct stat above.
+#pragma binding(libc::stat64,  "_stat64")
+#pragma binding(libc::lstat64, "_lstat64")
+#pragma binding(libc::fstat64, "_fstat64")
+int stat64(const char *path, struct stat *buf);
+int lstat64(const char *path, struct stat *buf);
+int fstat64(int fd, struct stat *buf);
 #endif
 #endif
 
 // Mode bits
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 #define S_IFMT  0170000
 #define S_IFREG 0100000
 #define S_IFDIR 0040000
-#define S_IFBLK 0060000
 #define S_IFCHR 0020000
+#endif
+#define S_IFBLK 0060000
 #define S_IFIFO 0010000
 #ifndef _WIN32
 #define S_IFLNK 0120000
 #define S_IFSOCK 0140000
 #endif
 
+#ifdef _WIN32
+#define S_ISREG(m)  (((m) & _S_IFMT) == _S_IFREG)
+#define S_ISDIR(m)  (((m) & _S_IFMT) == _S_IFDIR)
+#define S_ISBLK(m)  (((m) & _S_IFMT) == _S_IFBLK)
+#define S_ISCHR(m)  (((m) & _S_IFMT) == _S_IFCHR)
+#define S_ISFIFO(m) (((m) & _S_IFMT) == _S_IFIFO)
+#else
 #define S_ISREG(m)  (((m) & S_IFMT) == S_IFREG)
 #define S_ISDIR(m)  (((m) & S_IFMT) == S_IFDIR)
 #define S_ISBLK(m)  (((m) & S_IFMT) == S_IFBLK)
 #define S_ISCHR(m)  (((m) & S_IFMT) == S_IFCHR)
 #define S_ISFIFO(m) (((m) & S_IFMT) == S_IFIFO)
-#ifndef _WIN32
 #define S_ISLNK(m)  (((m) & S_IFMT) == S_IFLNK)
 #define S_ISSOCK(m) (((m) & S_IFMT) == S_IFSOCK)
 #endif
@@ -359,9 +382,11 @@ int fchflags(int fd, unsigned int flags);
 #endif
 // The pre-POSIX spellings of the owner bits, still exported by both C
 // libraries.
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 #define S_IREAD  S_IRUSR
 #define S_IWRITE S_IWUSR
 #define S_IEXEC  S_IXUSR
+#endif
 
 // utimensat(2) special nanosecond values (POSIX.1-2008), the C library's.
 #ifdef __APPLE__

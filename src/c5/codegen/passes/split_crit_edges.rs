@@ -31,8 +31,32 @@ use crate::c5::ir::{Block, BlockId, FunctionSsa, Inst, Terminator};
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
     for func in funcs {
-        run_one(func);
+        split(func);
     }
+}
+
+/// The edges out of a block with more than one successor whose phi moves
+/// would run on every edge: the ones `split` removes. An indirect branch's
+/// are the emit's to refuse.
+pub(crate) fn unsplit_edges(func: &FunctionSsa) -> impl Iterator<Item = (BlockId, BlockId)> + '_ {
+    func.blocks
+        .iter()
+        .enumerate()
+        .flat_map(move |(idx, block)| {
+            let mut succs = match block.terminator {
+                Terminator::GotoIndirect { .. } => Vec::new(),
+                ref term => successors(term, &func.jump_tables),
+            };
+            if succs.len() < 2 {
+                succs.clear();
+            }
+            succs.dedup();
+            let pred = idx as BlockId;
+            succs
+                .into_iter()
+                .filter(move |&succ| edge_carries_phi_moves(func, pred, succ))
+                .map(move |succ| (pred, succ))
+        })
 }
 
 /// True when `succ` opens with a phi that names `pred`, i.e. the edge
@@ -111,9 +135,12 @@ std::thread_local! {
     pub(crate) static PHI_ENTRIES_READ: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
-fn run_one(func: &mut FunctionSsa) {
+/// Split `func`'s edges that carry phi moves out of a block with more than
+/// one successor; the `(predecessor, new block)` pairs.
+pub(crate) fn split(func: &mut FunctionSsa) -> Vec<(BlockId, BlockId)> {
+    func.edges_split = true;
     if func.blocks.is_empty() {
-        return;
+        return Vec::new();
     }
     split_label_addresses(func);
     let n_original = func.blocks.len();
@@ -157,7 +184,7 @@ fn run_one(func: &mut FunctionSsa) {
         );
     }
     if splits.is_empty() {
-        return;
+        return Vec::new();
     }
     // Each split appends one block whose inst_range is empty (a
     // zero-length window past `insts.len()`). The per-arch emit
@@ -230,6 +257,10 @@ fn run_one(func: &mut FunctionSsa) {
             }
         }
     }
+    on_edge
+        .into_iter()
+        .map(|((_, pred), new_id)| (pred, new_id))
+        .collect()
 }
 
 fn successors(term: &Terminator, jump_tables: &[Vec<BlockId>]) -> Vec<BlockId> {
@@ -252,7 +283,7 @@ fn successors(term: &Terminator, jump_tables: &[Vec<BlockId>]) -> Vec<BlockId> {
             table.copied().filter(|&t| seen.insert(t)).collect()
         }
         // An indirect branch's successors live on the function, not the
-        // terminator; `run_one` skips such a predecessor outright.
+        // terminator; `split` skips such a predecessor outright.
         Terminator::GotoIndirect { .. }
         | Terminator::Return(_)
         | Terminator::TailExt(_)
@@ -329,6 +360,7 @@ mod tests {
             did_unroll: false,
             did_inline: false,
             frees_rbp: false,
+            edges_split: false,
             fenv_access: false,
             ret_low_word: false,
             insts: insts.into(),
@@ -352,7 +384,7 @@ mod tests {
             }],
         );
         let n_before = f.blocks.len();
-        run_one(&mut f);
+        split(&mut f);
         assert_eq!(f.blocks.len(), n_before);
     }
 
@@ -389,7 +421,7 @@ mod tests {
             ],
         );
         let n_before = f.blocks.len();
-        run_one(&mut f);
+        split(&mut f);
         assert_eq!(f.blocks.len(), n_before);
     }
 
@@ -435,7 +467,7 @@ mod tests {
                 },
             ],
         );
-        run_one(&mut f);
+        split(&mut f);
         // One critical edge -> one synthetic block appended.
         assert_eq!(f.blocks.len(), 4);
         // b0's terminator points to the new block on the taken
@@ -505,7 +537,7 @@ mod tests {
             ],
         );
         f.computed_goto_targets = alloc::vec![1].into();
-        run_one(&mut f);
+        split(&mut f);
         assert_eq!(f.blocks.len(), 4);
         assert!(matches!(
             f.blocks[0].terminator,
@@ -565,7 +597,7 @@ mod tests {
                 },
             ],
         );
-        run_one(&mut f);
+        split(&mut f);
         assert_eq!(f.blocks.len(), 4);
         assert!(matches!(
             f.blocks[0].terminator,
@@ -612,7 +644,7 @@ mod tests {
                 },
             ],
         );
-        run_one(&mut f);
+        split(&mut f);
         assert_eq!(f.blocks.len(), 3);
         assert!(matches!(
             f.blocks[0].terminator,
@@ -691,7 +723,7 @@ mod tests {
     #[test]
     fn label_phi_named_by_the_indirect_branch_takes_an_address_block() {
         let mut f = label_phi(0);
-        run_one(&mut f);
+        split(&mut f);
         assert_eq!(f.blocks.len(), 5);
         assert_eq!(f.blocks[4].terminator, Terminator::Jmp(1));
         assert!(f.blocks[4].inst_range.is_empty());
@@ -712,7 +744,7 @@ mod tests {
     fn a_label_two_indirect_branches_reach_keeps_its_address() {
         let mut f = label_phi(1);
         let n_before = f.blocks.len();
-        run_one(&mut f);
+        split(&mut f);
         assert_eq!(f.blocks.len(), n_before);
         assert_eq!(*f.computed_goto_targets, alloc::vec![1, 2]);
         assert!(matches!(f.insts[0], Inst::BlockAddr(1)));
@@ -764,7 +796,7 @@ mod tests {
             ],
         );
         f.jump_tables = alloc::vec![alloc::vec![1, 2, 1]].into();
-        run_one(&mut f);
+        split(&mut f);
         assert_eq!(f.blocks.len(), 5);
         assert!(matches!(
             f.blocks[0].terminator,

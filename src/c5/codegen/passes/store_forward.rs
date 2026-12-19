@@ -64,10 +64,12 @@
 //! (`LocalAddr` taken, e.g. by an asm output) still forwards, under a
 //! stricter discipline: any instruction that can write memory through a
 //! pointer also kills its entries. A volatile access neither forwards
-//! nor seeds on either discipline.
+//! nor seeds on either discipline. An entry serves only an access through
+//! its own slot: slot coalescing gives a dead slot's cells to a later
+//! object, whose writes an address-free slot's entries survive.
 
 use super::value_range;
-use crate::c5::codegen::ssa::alias::{Access, Alias, Term};
+use crate::c5::codegen::ssa::alias::{Access, Alias, CallSummaries, Effect, Term};
 use crate::c5::codegen::ssa::mem2reg::{Preds, address_free_slots};
 use crate::c5::ir::CallOperands;
 use crate::c5::ir::{
@@ -105,6 +107,10 @@ fn store_origin(func: &FunctionSsa, kind: StoreKind, value: ValueId) -> Option<O
         StoreKind::I64 | StoreKind::I32 | StoreKind::I16 | StoreKind::I8 if !fp => {
             return Some(None);
         }
+        // A native single-precision FP register reads back the same 32 bits.
+        StoreKind::F32 if fp && single && !matches!(inst, Inst::Imm(_)) => {
+            return Some(Some(LoadKind::F32));
+        }
         StoreKind::V128 => LoadKind::V128,
         StoreKind::V256 => LoadKind::V256,
         StoreKind::V512 => LoadKind::V512,
@@ -125,7 +131,7 @@ fn lane_kind(kind: LoadKind, bytes: u8) -> bool {
     }
 }
 
-/// Maximum instruction distance between the store or first load and the
+/// Default instruction distance between the store or first load and the
 /// consuming load for forwarding to fire. Forwarding removes a reload
 /// but keeps the value live across this span; past a bound the extended
 /// live range costs more in spills than the reload it removes, so a
@@ -138,7 +144,7 @@ const MAX_FORWARD_DISTANCE: u32 = 16;
 /// Distance between two instruction indices in emitted instructions:
 /// the bound above is about the live range the forward extends, and
 /// neither a lifetime marker nor a pure value nothing reads adds any. The
-/// count runs along the extended block [`run_one`] walks, as `preds` gives
+/// count runs along the extended block [`run_one_with`] walks, as `preds` gives
 /// it: a block one earlier predecessor alone reaches continues that
 /// block's count, whatever lies between the two in the instruction arena
 /// (a spliced body is appended to it). Returns a closure over a position
@@ -214,7 +220,7 @@ type Held = (Entry, Option<(Terms, i64)>);
 /// its bytes can overlap and the entries of other forms, not every entry.
 #[derive(Clone, Default)]
 struct PtrTable {
-    by_addr: hashbrown::HashMap<ValueId, BTreeMap<(i32, u8), Held>>,
+    by_addr: crate::hash::HashMap<ValueId, BTreeMap<(i32, u8), Held>>,
     /// The places of the entries with an address form, by its terms and
     /// then its constant.
     by_form: BTreeMap<Terms, BTreeSet<(i64, Place)>>,
@@ -352,6 +358,20 @@ impl PtrTable {
         self.by_form.clear();
         self.formless.clear();
     }
+
+    fn retain(&mut self, mut keep: impl FnMut(&Entry) -> bool) {
+        let mut gone: Vec<Place> = Vec::new();
+        for (&a, held) in &self.by_addr {
+            for (&(d, w), (e, _)) in held {
+                if !keep(e) {
+                    gone.push((a, d, w));
+                }
+            }
+        }
+        for p in gone {
+            self.remove(p);
+        }
+    }
 }
 
 /// A known-available frame-slot value within the current extended block: the
@@ -374,6 +394,17 @@ struct IndexedEntry {
     index: ValueId,
     index_ext: IndexExt,
     scale: u8,
+    width: u8,
+    value: ValueId,
+    src_idx: u32,
+    load_kind: Option<LoadKind>,
+}
+
+/// As [`Entry`], for the segment-prefixed location `seg:addr`.
+#[derive(Clone, Copy)]
+struct SegEntry {
+    seg: crate::c5::ir::AsmSeg,
+    addr: ValueId,
     width: u8,
     value: ValueId,
     src_idx: u32,
@@ -415,6 +446,31 @@ fn reuse(origin: Option<LoadKind>, kind: LoadKind) -> Option<Reuse> {
         Some(k) if k == kind => Some(Reuse::Direct),
         Some(k) => narrow_reuse(k).and(narrow_reuse(kind)),
     }
+}
+
+/// [`reuse`] accounting for single-precision representation (`f32_values`):
+/// native `f32` loads forward directly from native `f32` sources, and widening
+/// `f32` loads convert via `F32ToF64` from native `f32` sources.
+fn reuse_for(
+    func: &FunctionSsa,
+    origin: Option<LoadKind>,
+    value: ValueId,
+    kind: LoadKind,
+    load_idx: usize,
+) -> Option<Reuse> {
+    if kind == LoadKind::F32 || origin == Some(LoadKind::F32) {
+        if origin != Some(LoadKind::F32) || kind != LoadKind::F32 {
+            return None;
+        }
+        let src_f32 = func.is_f32(value);
+        let dst_f32 = func.is_f32(load_idx as ValueId);
+        return match (src_f32, dst_f32) {
+            (true, true) | (false, false) => Some(Reuse::Direct),
+            (true, false) => Some(Reuse::Bits(FpCastKind::F32ToF64)),
+            (false, true) => None,
+        };
+    }
+    reuse(origin, kind)
 }
 
 /// Slots whose store -> load pairs may forward: reachable only through
@@ -471,6 +527,7 @@ fn overlaps(a: i32, aw: u8, b: i32, bw: u8) -> bool {
 /// Apply [`reuse`] to load `i`; true when it recorded a redirect. With
 /// `fits` the value already holds what the load's extension produces.
 fn take(
+    func: &FunctionSsa,
     redirect: &mut [Option<ValueId>],
     rewrites: &mut Vec<(usize, Inst)>,
     i: usize,
@@ -478,7 +535,7 @@ fn take(
     origin: Option<LoadKind>,
     (kind, fits): (LoadKind, bool),
 ) -> bool {
-    match reuse(origin, kind) {
+    match reuse_for(func, origin, value, kind, i) {
         Some(Reuse::Direct) => {
             redirect[i] = Some(value);
             true
@@ -607,14 +664,29 @@ impl Heirs {
     }
 }
 
-pub(crate) fn run(funcs: &mut [FunctionSsa], objects: &[(i64, i64)]) {
+pub(crate) fn run_with_summaries(
+    funcs: &mut [FunctionSsa],
+    objects: &[(i64, i64)],
+    summaries: &CallSummaries,
+    limits: crate::c5::codegen::ssa::pressure::Limits,
+) {
     // A `__try` region's stores are the handler's to read.
     for func in funcs.iter_mut().filter(|f| !f.has_seh()) {
-        run_one(func, objects);
+        run_one_with(func, objects, summaries, limits.of(func).total[0]);
     }
 }
 
+#[cfg(test)]
 fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
+    run_one_with(func, objects, &CallSummaries::empty(), u32::MAX);
+}
+
+fn run_one_with(
+    func: &mut FunctionSsa,
+    objects: &[(i64, i64)],
+    summaries: &CallSummaries,
+    gprs: u32,
+) {
     let n = func.insts.len();
     if n == 0 {
         return;
@@ -627,7 +699,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
     let mut any = false;
     let slots = forwardable_slots(func);
     let exposed = exposed_slots(func, &slots);
-    let mut alias = Alias::new(func, objects);
+    let mut alias = Alias::with_summaries(func, objects, summaries);
     // Per instruction, its access once asked for: an entry's source is
     // never rewritten after it seeds the entry.
     let mut accesses: Vec<Option<Option<Access>>> = alloc::vec![None; n];
@@ -641,6 +713,9 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
     // ended with: the predecessor dominates it, and no other path enters.
     let preds = crate::c5::codegen::ssa::mem2reg::predecessors(func);
     let span = emitted_span(func, &preds);
+    use crate::c5::codegen::ssa::pressure::{GPR, Leaf};
+    let mut pressure = None;
+    let limit = gprs.saturating_sub(2).min(8);
     // Whether `value` read where block `b` reads it already holds what an
     // extension to `kind` would produce: computed on the first narrow
     // forward.
@@ -654,14 +729,21 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 .fits(kind);
         (kind, fit)
     };
-    type Tables = (PtrTable, Vec<IndexedEntry>, Vec<SlotEntry>, Vec<Copied>);
+    type Tables = (
+        PtrTable,
+        Vec<IndexedEntry>,
+        Vec<SlotEntry>,
+        Vec<Copied>,
+        Vec<SegEntry>,
+    );
     let mut exits: Vec<Option<Tables>> = alloc::vec![None; func.blocks.len()];
     let mut heirs = Heirs::new(&preds);
     for b in 0..func.blocks.len() {
         let range = func.blocks[b].inst_range.clone();
-        let (mut table, mut indexed, mut slot_table, mut copies) =
+        let (mut table, mut indexed, mut slot_table, mut copies, mut seg_table) =
             heirs.start(&mut exits, &preds, b);
-        for idx in range {
+        let mut blk_last_use: Option<crate::hash::HashMap<ValueId, ValueId>> = None;
+        for idx in range.clone() {
             let i = idx as usize;
             if i >= func.insts.len() {
                 break;
@@ -700,13 +782,54 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     let disp = *disp;
                     let kind = *kind;
                     let w = kind.bytes();
-                    let hit = table.find(addr, disp, w);
-                    // Only forward when the source is within the
-                    // live-range-extension bound; a farther reuse reloads.
-                    let hit = hit.filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
+                    let mut charge = None;
+                    let hit = table.find(addr, disp, w).filter(|e| {
+                        let distance = span(e.src_idx, i);
+                        if distance <= MAX_FORWARD_DISTANCE {
+                            return true;
+                        }
+                        if e.load_kind.is_some()
+                            || distance > 3 * MAX_FORWARD_DISTANCE
+                            || limit == 0
+                            || reuse_for(func, e.load_kind, e.value, kind, i).is_none()
+                        {
+                            return false;
+                        }
+                        let Some(leaf) = pressure.get_or_insert_with(|| Leaf::new(func)) else {
+                            return false;
+                        };
+                        let value = resolve(&redirect, e.value);
+                        let change = leaf.extension(value, i, GPR, [0, 0]);
+                        #[cfg(feature = "codegen_test")]
+                        if crate::c5::codegen::ssa::pressure::profiling() {
+                            std::eprintln!(
+                                "pressure forward {} {value} {i} {} {} {limit}",
+                                func.name,
+                                change.limiting[GPR],
+                                change.peak[GPR]
+                            );
+                        }
+                        if change.peak[GPR] > limit {
+                            return false;
+                        }
+                        charge = Some(change);
+                        true
+                    });
                     if let Some(e) = hit {
                         let k = fits(func, b, e.value, e.load_kind, kind);
-                        any |= take(&mut redirect, &mut rewrites, i, e.value, e.load_kind, k);
+                        let direct = take(
+                            func,
+                            &mut redirect,
+                            &mut rewrites,
+                            i,
+                            e.value,
+                            e.load_kind,
+                            k,
+                        );
+                        if let (Some(Some(leaf)), Some(change)) = (&mut pressure, charge) {
+                            leaf.accept(change, direct);
+                        }
+                        any |= direct;
                     }
                     // Record this load so a later identical one forwards:
                     // one that did not forward stands in for an entry too
@@ -775,6 +898,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                         })
                     });
                     indexed.clear();
+                    seg_table.clear();
                     match slot_bytes(func, addr, disp) {
                         Some(at) => slot_table
                             .retain(|e| !overlaps64(e.off * 8 + i64::from(e.disp), e.width, at, w)),
@@ -810,97 +934,16 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     if !slots.contains(&off) && !exposed.contains(&off) {
                         continue;
                     }
-                    let w = kind.bytes();
-                    let same = |e: &SlotEntry| e.off == off && e.disp == disp && e.width == w;
-                    // A load no entry serves seeds one for the next load of its kind.
-                    let hit = slot_table
-                        .iter()
-                        .rev()
-                        .find(|e| {
-                            same(e)
-                                && reuse(e.load_kind, kind).is_some()
-                                && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
-                        })
-                        .copied();
-                    // A lane of a vector the slot holds whole is that lane
-                    // of the vector's register.
-                    let lane = |e: &SlotEntry| {
-                        let at = disp - e.disp;
-                        e.off == off
-                            && matches!(e.load_kind, Some(LoadKind::V128 | LoadKind::V256))
-                            && lane_kind(kind, e.width)
-                            && at >= 0
-                            && at + i32::from(w) <= i32::from(e.width)
-                            && at % i32::from(w) == 0
-                            && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
-                    };
-                    // Two doubles the slot holds side by side are a 16-byte
-                    // vector: the high one inserted over the low one's
-                    // register.
-                    let half = |at: i32| {
-                        slot_table
-                            .iter()
-                            .rev()
-                            .find(|e| {
-                                e.off == off
-                                    && e.disp == at
-                                    && e.width == 8
-                                    && e.load_kind == Some(LoadKind::F64)
-                                    && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
-                            })
-                            .copied()
-                    };
-                    let pair = (kind == LoadKind::V128)
-                        .then(|| half(disp).zip(half(disp + 8)))
-                        .flatten();
-                    if let Some(e) = hit {
-                        let k = fits(func, b, e.value, e.load_kind, kind);
-                        let direct = take(&mut redirect, &mut rewrites, i, e.value, e.load_kind, k);
-                        any |= direct;
-                        // A load rewritten to an extension or a cast serves the
-                        // next load of its kind.
-                        if !direct {
-                            slot_table.push(SlotEntry {
-                                off,
-                                disp,
-                                width: w,
-                                value: i as ValueId,
-                                src_idx: idx,
-                                load_kind: Some(kind),
-                            });
-                        }
-                    } else if let Some((lo, hi)) = pair {
-                        rewrites.push((
-                            i,
-                            Inst::VecInsert {
-                                vec: lo.value,
-                                value: hi.value,
-                                off: 8,
-                                kind: StoreKind::F64,
-                                bytes: 16,
-                            },
-                        ));
-                    } else if let Some(e) = slot_table.iter().rev().find(|e| lane(e)).copied() {
-                        rewrites.push((
-                            i,
-                            Inst::VecExtract {
-                                vec: e.value,
-                                off: (disp - e.disp) as u8,
-                                kind,
-                                bytes: e.width,
-                            },
-                        ));
-                    } else {
-                        slot_table.retain(|e| !(same(e) && e.load_kind == Some(kind)));
-                        slot_table.push(SlotEntry {
-                            off,
-                            disp,
-                            width: w,
-                            value: i as ValueId,
-                            src_idx: idx,
-                            load_kind: Some(kind),
-                        });
-                    }
+                    let out = (&mut redirect[..], &mut rewrites);
+                    any |= forward_slot_load(
+                        func,
+                        &mut slot_table,
+                        (off, disp, kind),
+                        (idx, b),
+                        &span,
+                        &mut fits,
+                        out,
+                    );
                 }
                 Inst::StoreLocal {
                     off,
@@ -939,14 +982,48 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                         });
                     }
                 }
+                // Non-volatile segment-prefixed loads forward from earlier
+                // accesses to the same `(seg, addr, width)` within the live
+                // range bound; any generic store, call, asm, or atomic clears
+                // `seg_table` conservatively.
+                Inst::SegLoad { volatile: true, .. } => {}
+                Inst::SegLoad {
+                    addr,
+                    kind,
+                    volatile: false,
+                    seg,
+                    ..
+                } => {
+                    let at = (*seg, *addr, *kind);
+                    let out = (&mut redirect[..], &mut rewrites);
+                    any |=
+                        forward_seg_load(func, &mut seg_table, at, (idx, b), &span, &mut fits, out);
+                }
+                Inst::SegStore {
+                    addr,
+                    value,
+                    kind,
+                    volatile,
+                    seg,
+                    ..
+                } => {
+                    let (addr, value, kind, volatile, seg) =
+                        (*addr, *value, *kind, *volatile, *seg);
+                    seg_table.retain(|e| e.seg != seg);
+                    if let Some(origin) = store_origin(func, kind, value).filter(|_| !volatile) {
+                        seg_table.push(SegEntry {
+                            seg,
+                            addr,
+                            width: kind.object_bytes(),
+                            value,
+                            src_idx: idx,
+                            load_kind: origin,
+                        });
+                    }
+                }
                 // Reads and pure computes the pass does not model: no
-                // clobber, no entry. A `__seg_gs` / `__seg_fs` access names a
-                // distinct address space that does not alias the generic-space
-                // pointer table or any tracked slot, so it neither forwards nor
-                // invalidates an entry here.
-                Inst::SegLoad { .. }
-                | Inst::SegStore { .. }
-                | Inst::Imm(_)
+                // clobber, no entry.
+                Inst::Imm(_)
                 | Inst::Undef
                 | Inst::ExceptionCode
                 | Inst::ParentLocalAddr { .. }
@@ -992,35 +1069,17 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     kind,
                     ..
                 } => {
-                    let (base, index, ext, scale, kind) =
-                        (*base, *index, *index_ext, *scale, *kind);
-                    let w = kind.bytes();
-                    let same = |e: &IndexedEntry| {
-                        (e.base, e.index, e.index_ext, e.scale, e.width)
-                            == (base, index, ext, scale, w)
-                    };
-                    let hit = indexed
-                        .iter()
-                        .find(|e| same(e))
-                        .copied()
-                        .filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
-                    if let Some(e) = hit {
-                        let k = fits(func, b, e.value, e.load_kind, kind);
-                        any |= take(&mut redirect, &mut rewrites, i, e.value, e.load_kind, k);
-                    }
-                    if redirect[i].is_none() {
-                        indexed.retain(|e| !same(e));
-                        indexed.push(IndexedEntry {
-                            base,
-                            index,
-                            index_ext: ext,
-                            scale,
-                            width: w,
-                            value: i as ValueId,
-                            src_idx: idx,
-                            load_kind: Some(kind),
-                        });
-                    }
+                    let at = (*base, *index, *index_ext, *scale, *kind);
+                    let out = (&mut redirect[..], &mut rewrites);
+                    any |= forward_indexed_load(
+                        func,
+                        &mut indexed,
+                        at,
+                        (idx, b),
+                        &span,
+                        &mut fits,
+                        out,
+                    );
                 }
                 // No other location is known distinct from the written
                 // one (see the module note).
@@ -1035,6 +1094,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 } => {
                     table.clear();
                     indexed.clear();
+                    seg_table.clear();
                     slot_table.retain(|e| !exposed.contains(&e.off));
                     if let Some(origin) = store_origin(func, *kind, *value) {
                         indexed.push(IndexedEntry {
@@ -1066,27 +1126,35 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 | Inst::AllocaInit(_) => {
                     table.clear();
                     indexed.clear();
+                    seg_table.clear();
                     slot_table.retain(|e| !exposed.contains(&e.off));
                 }
-                // A call cannot write a forwardable slot either, but
-                // forwarding across one would hold the value in a
-                // register (or a spill slot) over the call, which costs
-                // more than the frame reload it removes. Every table
-                // clears.
-                Inst::Call { .. }
-                | Inst::CallIndirect { .. }
-                | Inst::CallExt { .. }
+                // A pure asm touches no memory, so every entry survives it.
+                Inst::InlineAsm { asm, .. } if asm.is_pure_value() => {}
+                Inst::Call { .. } | Inst::CallExt { .. } => {
+                    let tables = (&mut table, &mut indexed, &mut slot_table, &mut seg_table);
+                    keep_across_call(
+                        func,
+                        &mut alias,
+                        (idx, b),
+                        &mut blk_last_use,
+                        &exposed,
+                        tables,
+                    );
+                }
+                Inst::CallIndirect { .. }
                 | Inst::Intrinsic { .. }
                 | Inst::Simd { .. }
                 | Inst::InlineAsm { .. } => {
                     table.clear();
                     indexed.clear();
                     slot_table.clear();
+                    seg_table.clear();
                 }
             }
         }
         if heirs.awaited(b) {
-            exits[b] = Some((table, indexed, slot_table, copies));
+            exits[b] = Some((table, indexed, slot_table, copies, seg_table));
         }
     }
     for (idx, inst) in rewrites {
@@ -1098,6 +1166,290 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
     }
 
     apply_redirects(func, &redirect);
+}
+
+/// Forwards slot load `idx` of `kind` at `disp` past slot `off`: from an entry
+/// of `slot_table` it can take, from two doubles that make up a 16-byte vector,
+/// or as a lane of a vector the slot holds whole; a load none serves seeds an
+/// entry. True when it recorded a redirect.
+fn forward_slot_load<F>(
+    func: &FunctionSsa,
+    slot_table: &mut Vec<SlotEntry>,
+    (off, disp, kind): (i64, i32, LoadKind),
+    (idx, b): (ValueId, usize),
+    span: &impl Fn(u32, usize) -> u32,
+    fits: &mut F,
+    (redirect, rewrites): (&mut [Option<ValueId>], &mut Vec<(usize, Inst)>),
+) -> bool
+where
+    F: FnMut(&FunctionSsa, usize, ValueId, Option<LoadKind>, LoadKind) -> (LoadKind, bool),
+{
+    let i = idx as usize;
+    let w = kind.bytes();
+    let same = |e: &SlotEntry| e.off == off && e.disp == disp && e.width == w;
+    // A load no entry serves seeds one for the next load of its kind.
+    let hit = slot_table
+        .iter()
+        .rev()
+        .find(|e| {
+            same(e)
+                && reuse_for(func, e.load_kind, e.value, kind, i).is_some()
+                && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
+        })
+        .copied();
+    // A lane of a vector the slot holds whole is that lane of the vector's register.
+    let lane = |e: &SlotEntry| {
+        let at = disp - e.disp;
+        e.off == off
+            && matches!(e.load_kind, Some(LoadKind::V128 | LoadKind::V256))
+            && lane_kind(kind, e.width)
+            && at >= 0
+            && at + i32::from(w) <= i32::from(e.width)
+            && at % i32::from(w) == 0
+            && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
+    };
+    // Two doubles the slot holds side by side are a 16-byte vector: the high one
+    // inserted over the low one's register.
+    let half = |at: i32| {
+        slot_table
+            .iter()
+            .rev()
+            .find(|e| {
+                e.off == off
+                    && e.disp == at
+                    && e.width == 8
+                    && e.load_kind == Some(LoadKind::F64)
+                    && span(e.src_idx, i) <= MAX_FORWARD_DISTANCE
+            })
+            .copied()
+    };
+    let pair = (kind == LoadKind::V128)
+        .then(|| half(disp).zip(half(disp + 8)))
+        .flatten();
+    if let Some(e) = hit {
+        let k = fits(func, b, e.value, e.load_kind, kind);
+        let direct = take(func, redirect, rewrites, i, e.value, e.load_kind, k);
+        // A load rewritten to an extension or a cast serves the next load of its kind.
+        if !direct {
+            slot_table.push(SlotEntry {
+                off,
+                disp,
+                width: w,
+                value: i as ValueId,
+                src_idx: idx,
+                load_kind: Some(kind),
+            });
+        }
+        return direct;
+    }
+    if let Some((lo, hi)) = pair {
+        rewrites.push((
+            i,
+            Inst::VecInsert {
+                vec: lo.value,
+                value: hi.value,
+                off: 8,
+                kind: StoreKind::F64,
+                bytes: 16,
+            },
+        ));
+    } else if let Some(e) = slot_table.iter().rev().find(|e| lane(e)).copied() {
+        rewrites.push((
+            i,
+            Inst::VecExtract {
+                vec: e.value,
+                off: (disp - e.disp) as u8,
+                kind,
+                bytes: e.width,
+            },
+        ));
+    } else {
+        slot_table.retain(|e| !(same(e) && e.load_kind == Some(kind)));
+        slot_table.push(SlotEntry {
+            off,
+            disp,
+            width: w,
+            value: i as ValueId,
+            src_idx: idx,
+            load_kind: Some(kind),
+        });
+    }
+    false
+}
+
+/// Forwards segment-prefixed load `idx` of `kind` at `seg:addr` from the entry
+/// of `seg_table` for the same bytes; a load not redirected replaces that
+/// entry. True when it recorded a redirect.
+fn forward_seg_load<F>(
+    func: &FunctionSsa,
+    seg_table: &mut Vec<SegEntry>,
+    (seg, addr, kind): (crate::c5::ir::AsmSeg, ValueId, LoadKind),
+    (idx, b): (ValueId, usize),
+    span: &impl Fn(u32, usize) -> u32,
+    fits: &mut F,
+    (redirect, rewrites): (&mut [Option<ValueId>], &mut Vec<(usize, Inst)>),
+) -> bool
+where
+    F: FnMut(&FunctionSsa, usize, ValueId, Option<LoadKind>, LoadKind) -> (LoadKind, bool),
+{
+    let i = idx as usize;
+    let w = kind.bytes();
+    let same = |e: &SegEntry| (e.seg, e.addr, e.width) == (seg, addr, w);
+    let hit = seg_table
+        .iter()
+        .find(|e| same(e))
+        .copied()
+        .filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
+    let mut direct = false;
+    if let Some(e) = hit {
+        let k = fits(func, b, e.value, e.load_kind, kind);
+        direct = take(func, redirect, rewrites, i, e.value, e.load_kind, k);
+    }
+    if redirect[i].is_none() {
+        seg_table.retain(|e| !same(e));
+        seg_table.push(SegEntry {
+            seg,
+            addr,
+            width: w,
+            value: i as ValueId,
+            src_idx: idx,
+            load_kind: Some(kind),
+        });
+    }
+    direct
+}
+
+/// As [`forward_seg_load`], for indexed load `idx` of `kind` at
+/// `base + index * scale`.
+fn forward_indexed_load<F>(
+    func: &FunctionSsa,
+    indexed: &mut Vec<IndexedEntry>,
+    (base, index, ext, scale, kind): (ValueId, ValueId, IndexExt, u8, LoadKind),
+    (idx, b): (ValueId, usize),
+    span: &impl Fn(u32, usize) -> u32,
+    fits: &mut F,
+    (redirect, rewrites): (&mut [Option<ValueId>], &mut Vec<(usize, Inst)>),
+) -> bool
+where
+    F: FnMut(&FunctionSsa, usize, ValueId, Option<LoadKind>, LoadKind) -> (LoadKind, bool),
+{
+    let i = idx as usize;
+    let w = kind.bytes();
+    let same = |e: &IndexedEntry| {
+        (e.base, e.index, e.index_ext, e.scale, e.width) == (base, index, ext, scale, w)
+    };
+    let hit = indexed
+        .iter()
+        .find(|e| same(e))
+        .copied()
+        .filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
+    let mut direct = false;
+    if let Some(e) = hit {
+        let k = fits(func, b, e.value, e.load_kind, kind);
+        direct = take(func, redirect, rewrites, i, e.value, e.load_kind, k);
+    }
+    if redirect[i].is_none() {
+        indexed.retain(|e| !same(e));
+        indexed.push(IndexedEntry {
+            base,
+            index,
+            index_ext: ext,
+            scale,
+            width: w,
+            value: i as ValueId,
+            src_idx: idx,
+            load_kind: Some(kind),
+        });
+    }
+    direct
+}
+
+/// Drops the entries call `idx` in block `b` may disturb. A call with a
+/// bounded write summary keeps the constant and already-live-across-call
+/// entries whose bytes it cannot write; the others go, so forwarding does not
+/// pin a new value in a callee-saved register across the call. `last_use`
+/// holds, once built, each value's last reader in `b`.
+fn keep_across_call(
+    func: &FunctionSsa,
+    alias: &mut Alias<'_>,
+    (idx, b): (ValueId, usize),
+    last_use: &mut Option<crate::hash::HashMap<ValueId, ValueId>>,
+    exposed: &BTreeSet<i64>,
+    (table, indexed, slot_table, seg_table): (
+        &mut PtrTable,
+        &mut Vec<IndexedEntry>,
+        &mut Vec<SlotEntry>,
+        &mut Vec<SegEntry>,
+    ),
+) {
+    let eff = alias.effect(func, idx, b as BlockId);
+    match eff {
+        Effect::None | Effect::Call(..) => {
+            let last_use = last_use.get_or_insert_with(|| {
+                let mut map = crate::hash::HashMap::default();
+                for u in func.blocks[b].inst_range.clone() {
+                    if let Some(inst) = func.insts.get(u as usize) {
+                        inst.for_each_operand(|op| {
+                            map.insert(op, u);
+                        });
+                    }
+                }
+                func.blocks[b].terminator.for_each_operand(|op| {
+                    map.insert(op, ValueId::MAX);
+                });
+                map
+            });
+            let free_across = |v: ValueId| {
+                matches!(func.insts.get(v as usize), Some(Inst::Imm(_)))
+                    || last_use.get(&v).copied().unwrap_or(0) > idx
+            };
+            if matches!(eff, Effect::None) {
+                table.retain(|e| free_across(e.value));
+                indexed.retain(|e| free_across(e.value));
+                slot_table.retain(|e| free_across(e.value));
+                seg_table.retain(|e| free_across(e.value));
+            } else {
+                table.retain(|e| {
+                    free_across(e.value)
+                        && alias.effect_disjoint(
+                            func,
+                            &alias.slice(
+                                func,
+                                e.addr,
+                                i64::from(e.disp),
+                                u64::from(e.width),
+                                b as BlockId,
+                                false,
+                            ),
+                            &eff,
+                        )
+                });
+                indexed.clear();
+                seg_table.clear();
+                slot_table.retain(|e| {
+                    if !free_across(e.value) {
+                        return false;
+                    }
+                    if !exposed.contains(&e.off) {
+                        return true;
+                    }
+                    let acc = alias.slot_slice(
+                        e.off,
+                        i64::from(e.disp),
+                        u64::from(e.width),
+                        b as BlockId,
+                    );
+                    alias.effect_disjoint(func, &acc, &eff)
+                });
+            }
+        }
+        Effect::Write(_) | Effect::Unknown => {
+            table.clear();
+            indexed.clear();
+            slot_table.clear();
+            seg_table.clear();
+        }
+    }
 }
 
 /// A copy at `i` whose source bytes one store wrote whole -- through the
@@ -1137,13 +1489,14 @@ fn copy_as_store(
                 .then_some((value, kind))
             })
             .or_else(|| {
-                let at = slot_bytes(func, src, 0)?;
+                let (off, at) = slot_access(func, src, 0)?;
                 slot_table.iter().find_map(|e| {
                     let Inst::StoreLocal { value, kind, .. } = func.insts[e.src_idx as usize]
                     else {
                         return None;
                     };
-                    (e.off * 8 + i64::from(e.disp) == at
+                    (e.off == off
+                        && e.off * 8 + i64::from(e.disp) == at
                         && value == e.value
                         && i64::from(kind.object_bytes()) == size
                         && whole(kind, e.src_idx))
@@ -1411,7 +1764,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
     // may be longer, and those few are searched.
     #[derive(Default)]
     struct Written {
-        near: hashbrown::HashMap<At, BTreeSet<(i64, i64)>>,
+        near: crate::hash::HashMap<At, BTreeSet<(i64, i64)>>,
         wide: Vec<(At, i64, i64)>,
     }
     const NEAR: i64 = u8::MAX as i64;
@@ -1544,7 +1897,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
         }
     }
     for i in dead {
-        func.insts[i as usize] = Inst::Imm(0);
+        func.blank(i as usize);
     }
 }
 
@@ -1575,9 +1928,9 @@ fn known_const(
     (addr, disp): (ValueId, i32),
     width: u8,
 ) -> Option<i64> {
-    if let Some((_, at)) = slot_access(func, addr, disp) {
+    if let Some((off, at)) = slot_access(func, addr, disp) {
         return (slot_table.iter())
-            .find(|e| e.at == at && e.width == width)
+            .find(|e| e.off == off && e.at == at && e.width == width)
             .map(|e| e.bits);
     }
     let (addr, disp) = super::byteload::resolve_base_offset(func, addr, disp);
@@ -1615,7 +1968,7 @@ fn stored_const(
 /// member the function just assigned decides its branch and the
 /// unreachable call goes away with the block.
 ///
-/// The aliasing and volatile discipline is the one [`run`] documents.
+/// The aliasing and volatile discipline is the one the module documents.
 /// Two differences follow from the value being a constant rather than a
 /// register: there is no live-range bound, since an immediate
 /// rematerializes wherever it is read; and the availability carries
@@ -1676,7 +2029,8 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     volatile: false,
                 } => {
                     let (at, w) = (off * 8 + i64::from(disp), kind.bytes());
-                    if let Some(e) = slot_table.iter().find(|e| e.at == at && e.width == w)
+                    let held = |e: &&ConstSlotEntry| e.off == off && e.at == at && e.width == w;
+                    if let Some(e) = slot_table.iter().find(held)
                         && let Some(c) = const_for_load(e.bits, kind)
                     {
                         folds.push((i, c));
@@ -1812,6 +2166,8 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     table.clear();
                     slot_table.retain(|e| !exposed.contains(&e.off));
                 }
+                // A pure asm touches no memory, so every entry survives it.
+                Inst::InlineAsm { ref asm, .. } if asm.is_pure_value() => {}
                 // A call can write any location a pointer reaches, so
                 // the pointer table dies. A forwardable slot has no
                 // address value for a callee to write through, and an
@@ -1915,6 +2271,7 @@ mod tests {
             did_unroll: false,
             did_inline: false,
             frees_rbp: false,
+            edges_split: false,
             fenv_access: false,
             ret_low_word: false,
             insts: insts.into(),
@@ -2559,6 +2916,49 @@ mod tests {
         ));
     }
 
+    /// Slot -1's store is dead and slot -2's object takes its cell, as slot
+    /// coalescing may: a copy out of the object reads the object's bytes, so
+    /// it does not forward slot -1's value.
+    #[test]
+    fn a_copy_out_of_an_object_forwards_no_other_slot_on_its_cell() {
+        let param = |idx| Inst::ParamRef {
+            idx,
+            kind: LoadKind::I64,
+        };
+        let mut f = fresh(
+            alloc::vec![
+                param(0),
+                Inst::StoreLocal {
+                    off: -1,
+                    disp: 0,
+                    value: 0,
+                    kind: StoreKind::I64,
+                    volatile: false,
+                    nsw: false,
+                },
+                Inst::LocalAddr(-2),
+                param(1),
+                Inst::Mcpy {
+                    dst: 2,
+                    src: 3,
+                    size: 16,
+                    align: 8,
+                },
+                param(2),
+                binop_imm(crate::c5::ir::BinOp::Add, 2, 8),
+                Inst::Mcpy {
+                    dst: 5,
+                    src: 6,
+                    size: 8,
+                    align: 4,
+                },
+            ],
+            Terminator::Return(None),
+        );
+        run_one(&mut f, &[]);
+        assert!(matches!(f.insts[7], Inst::Mcpy { .. }), "{:?}", f.insts[7]);
+    }
+
     /// A store to another field of a 56-byte row leaves a load of row `j`'s
     /// field to forward when the row indices are bounded; unbounded, the
     /// rows' difference wraps onto any multiple of 8 and the store may reach
@@ -2702,6 +3102,7 @@ mod tests {
             clobber_fp_regs: 0,
             clobber_memory: true,
             basic: false,
+            volatile: true,
         });
         let mut f = fresh(
             alloc::vec![
@@ -3108,6 +3509,7 @@ mod tests {
                     call: CallOperands {
                         args: Vec::new(),
                         fixed_args: 0,
+                        callee_variadic: false,
                         fp_return: false,
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,
@@ -3116,7 +3518,8 @@ mod tests {
                         arg_aggs: Vec::new(),
                         ret_agg: None,
                         ret_slot_local: 0,
-                        parts: Vec::new()
+                        parts: Vec::new(),
+                        pack: false,
                     }
                     .into()
                 },
@@ -3325,6 +3728,7 @@ mod tests {
                     call: CallOperands {
                         args: Vec::new(),
                         fixed_args: 0,
+                        callee_variadic: false,
                         fp_return: false,
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,
@@ -3333,7 +3737,8 @@ mod tests {
                         arg_aggs: Vec::new(),
                         ret_agg: Some(0),
                         ret_slot_local: -2,
-                        parts: Vec::new()
+                        parts: Vec::new(),
+                        pack: false,
                     }
                     .into()
                 },
@@ -3526,6 +3931,7 @@ mod tests {
             clobber_fp_regs: 0,
             clobber_memory: true,
             basic: false,
+            volatile: true,
         });
         let plain_store = |volatile| Inst::Store {
             addr: 2,
@@ -3859,6 +4265,37 @@ mod tests {
     }
 
     #[test]
+    fn a_long_store_forward_needs_register_headroom() {
+        for (params, gprs, forward) in [(2u8, 14, true), (2, 4, false), (10, 14, false)] {
+            let mut insts: Vec<_> = (0..params).map(param).collect();
+            insts.push(store_at(1, StoreKind::I64));
+            insts.extend(live_filler(insts.len() as ValueId));
+            let reload = insts.len() as ValueId;
+            insts.push(load_of(0));
+            insts.push(Inst::Binop {
+                op: BinOp::Xor,
+                lhs: reload - 1,
+                rhs: reload,
+            });
+            // The remaining parameters are live through the entire chain.
+            for rhs in 2..u32::from(params) {
+                insts.push(Inst::Binop {
+                    op: BinOp::Xor,
+                    lhs: insts.len() as ValueId - 1,
+                    rhs,
+                });
+            }
+            let ret = insts.len() as ValueId - 1;
+            let mut f = fresh(insts, Terminator::Return(Some(ret)));
+            super::run_one_with(&mut f, &[], &super::CallSummaries::empty(), gprs);
+            let Inst::Binop { rhs, .. } = f.insts[reload as usize + 1] else {
+                panic!()
+            };
+            assert_eq!(rhs, if forward { 1 } else { reload });
+        }
+    }
+
+    #[test]
     fn indexed_forward_is_bounded_by_distance() {
         let filler = live_filler(4);
         let (v, _) = indexed_reload(load_indexed(0, 1, 1, LoadKind::I8), filler, LoadKind::I8);
@@ -4031,5 +4468,68 @@ mod tests {
                 f.blocks[0].terminator
             );
         }
+    }
+
+    #[test]
+    fn non_volatile_seg_load_forwards_and_volatile_does_not() {
+        use crate::c5::ir::AsmSeg;
+        let make = |volatile: bool| {
+            let mut f = fresh(
+                alloc::vec![
+                    Inst::ParamRef {
+                        idx: 0,
+                        kind: LoadKind::I64,
+                    },
+                    Inst::SegLoad {
+                        addr: 0,
+                        kind: LoadKind::I64,
+                        volatile,
+                        seg: AsmSeg::Gs,
+                        pc_rel: false,
+                    },
+                    Inst::SegLoad {
+                        addr: 0,
+                        kind: LoadKind::I64,
+                        volatile,
+                        seg: AsmSeg::Gs,
+                        pc_rel: false,
+                    },
+                    Inst::Binop {
+                        op: BinOp::Add,
+                        lhs: 1,
+                        rhs: 2,
+                    },
+                ],
+                Terminator::Return(Some(3)),
+            );
+            run_one(&mut f, &[]);
+            f
+        };
+        let f_nv = make(false);
+        assert!(
+            matches!(
+                f_nv.insts[3],
+                Inst::Binop {
+                    op: BinOp::Add,
+                    lhs: 1,
+                    rhs: 1
+                }
+            ),
+            "non-volatile SegLoad should forward: {:?}",
+            f_nv.insts[3]
+        );
+        let f_vol = make(true);
+        assert!(
+            matches!(
+                f_vol.insts[3],
+                Inst::Binop {
+                    op: BinOp::Add,
+                    lhs: 1,
+                    rhs: 2
+                }
+            ),
+            "volatile SegLoad must not forward: {:?}",
+            f_vol.insts[3]
+        );
     }
 }

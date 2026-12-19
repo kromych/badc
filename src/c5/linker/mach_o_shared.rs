@@ -341,9 +341,8 @@ struct TbdDoc {
     install_name: String,
     targets: Vec<String>,
     reexported_libs: Vec<(Vec<String>, Vec<String>)>,
-    /// `(entry targets, symbol names)` from `exports:` and
-    /// `reexports:` sections. `objc-*` lists are dropped: their
-    /// entries name ObjC metadata, which C code cannot reference.
+    /// `(entry targets, symbol names)` from `exports:` and `reexports:`,
+    /// the `objc-*` lists' entries spelled as the symbols they name.
     symbols: Vec<(Vec<String>, Vec<String>)>,
 }
 
@@ -597,8 +596,22 @@ fn scan_tbd_document(lines: &[&str]) -> Result<TbdDoc, C5Error> {
         }
         match section {
             Section::Symbols => {
-                if matches!(key, "symbols" | "weak-symbols" | "thread-local-symbols") {
-                    doc.symbols.push((entry_targets.clone(), flow_list(value)?));
+                // TAPI lists an Objective-C class, ivar or exception type
+                // by name; the image exports it as the runtime's symbols.
+                let prefixes: &[&str] = match key {
+                    "symbols" | "weak-symbols" | "thread-local-symbols" => &[""],
+                    "objc-classes" => &["_OBJC_CLASS_$_", "_OBJC_METACLASS_$_"],
+                    "objc-ivars" => &["_OBJC_IVAR_$_"],
+                    "objc-eh-types" => &["_OBJC_EHTYPE_$_"],
+                    _ => &[],
+                };
+                if !prefixes.is_empty() {
+                    let names = flow_list(value)?;
+                    let syms = names
+                        .iter()
+                        .flat_map(|n| prefixes.iter().map(move |p| format!("{p}{n}")))
+                        .collect();
+                    doc.symbols.push((entry_targets.clone(), syms));
                 }
             }
             Section::ReexportedLibs => {
@@ -859,13 +872,15 @@ exports:
   - targets:         [ x86_64-macos, arm64-macos, arm64e-macos ]
     symbols:         [ _inner_fn ]
     thread-local-symbols: [ _inner_tls ]
-    objc-classes:    [ SkippedClass ]
+    objc-classes:    [ DemoClass ]
+    objc-ivars:      [ DemoClass.field ]
+    objc-eh-types:   [ DemoClass ]
 ...
 ";
 
     /// The umbrella folds its inlined reexported document, entries are
     /// filtered by target with the arm64 -> arm64e fallback, one
-    /// underscore is stripped, and objc lists are dropped.
+    /// underscore is stripped, and objc entries name the runtime's symbols.
     #[test]
     fn tbd_umbrella_resolves_for_arm64_via_arm64e() {
         let lib = parse_tbd(UMBRELLA, "arm64", "macos").expect("parse tbd");
@@ -874,6 +889,10 @@ exports:
         assert_eq!(
             names,
             [
+                "OBJC_CLASS_$_DemoClass",
+                "OBJC_EHTYPE_$_DemoClass",
+                "OBJC_IVAR_$_DemoClass.field",
+                "OBJC_METACLASS_$_DemoClass",
                 "__stack_chk_guard",
                 "inner_fn",
                 "inner_tls",

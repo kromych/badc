@@ -29,8 +29,8 @@ Disassembly of section .text:
                	movl	$0x1, %eax
                	cmpl	$0x2, %edi
                	jl	<addr>
-               	leaq	-0x1(%rdi), %rcx
-               	imulq	%rdi, %rax
+               	leal	-0x1(%rdi), %ecx
+               	imull	%edi, %eax
                	movq	%rcx, %rdi
                	cmpl	$0x2, %edi
                	jge	<addr>

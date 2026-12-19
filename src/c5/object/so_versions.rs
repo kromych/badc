@@ -24,7 +24,7 @@
 //! that is for every symbol in that position, and why.
 
 use crate::c5::object::elf_abi::{
-    SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERSYM, VER_NDX_GLOBAL, VER_NDX_LOCAL,
+    SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERSYM, VER_NDX_GLOBAL, VER_NDX_LOCAL, VERSYM_HIDDEN,
 };
 
 use alloc::collections::BTreeMap;
@@ -62,7 +62,6 @@ pub fn describes_library(machine: Machine, soname: &str) -> bool {
     table.get(at).is_some_and(|(s, ..)| *s == soname)
 }
 
-const VERSYM_HIDDEN: u16 = 0x8000;
 const VERSYM_VERSION: u16 = 0x7fff;
 const VERDEF_SIZE: usize = 20;
 const VERDAUX_SIZE: usize = 8;

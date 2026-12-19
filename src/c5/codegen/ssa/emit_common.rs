@@ -65,7 +65,7 @@ pub(crate) struct EmitCtx<'a> {
     pub(crate) pending_func_fixups: &'a mut alloc::vec::Vec<(usize, usize)>,
     pub(crate) tls_index_fixups: &'a mut alloc::vec::Vec<super::TlsIndexFixup>,
     pub(crate) elf_tpoff_fixups: &'a mut alloc::vec::Vec<super::ElfTpoffFixup>,
-    pub(crate) ssa_line_rows: &'a mut alloc::vec::Vec<(usize, u32, u32)>,
+    pub(crate) ssa_line_rows: &'a mut alloc::vec::Vec<crate::c5::codegen::LineRow>,
     pub(crate) pc_to_native: &'a mut [usize],
     pub(crate) prologue_native: &'a mut alloc::collections::BTreeMap<usize, usize>,
     /// Named sections accumulated from inline-asm `.pushsection` data
@@ -733,7 +733,18 @@ pub(crate) fn body_keeps_frame_record(
         Inst::Call { .. } | Inst::CallExt { .. } => !tail_calls.contains(&pc),
         Inst::CallIndirect { .. } => true,
         Inst::TlsAddr(_) => super::reg_alloc::tls_addr_is_call(target, func),
-        Inst::InlineAsm { asm, .. } => asm.clobbers_sp(target),
+        Inst::InlineAsm { asm, .. } => {
+            asm.clobbers_sp(target)
+                || (target.is_aarch64()
+                    && (asm.clobber_regs & (1 << 30) != 0
+                        || asm.operands.iter().any(|o| {
+                            matches!(
+                                o.constraint,
+                                super::super::ir::AsmConstraint::Fixed(30)
+                                    | super::super::ir::AsmConstraint::Bound(30)
+                            )
+                        })))
+        }
         // An unknown discriminant has no lowering; the emit refuses it.
         Inst::Intrinsic { kind, .. } => {
             crate::c5::op::Intrinsic::from_i64(*kind).is_none_or(&intrinsic_keeps_frame)
@@ -1115,6 +1126,33 @@ pub(crate) fn emit_parts_return<B: EmitBackend>(
         b.fp_reg_from_int_reg(code, d, s, true);
     }
     schedule_place_moves(b, code, &mut int_moves, frame, hold, stage)
+}
+
+/// Whether block 0 can be entered by any CFG edge, computed goto, or SEH handler.
+pub(crate) fn entry_has_predecessor(func: &FunctionSsa) -> bool {
+    use crate::c5::ir::Terminator;
+    if func.is_seh_target(0) || func.computed_goto_targets.contains(&0) {
+        return true;
+    }
+    for table in &func.jump_tables {
+        if table.contains(&0) {
+            return true;
+        }
+    }
+    func.blocks.iter().any(|b| match b.terminator {
+        Terminator::Jmp(t) => t == 0,
+        Terminator::Bz {
+            target,
+            fall_through,
+            ..
+        }
+        | Terminator::Bnz {
+            target,
+            fall_through,
+            ..
+        } => target == 0 || fall_through == 0,
+        _ => false,
+    })
 }
 
 /// Sequentialize parallel integer location-to-location moves with distinct
@@ -2008,7 +2046,7 @@ pub(crate) fn record_inst_src(
     func: &super::super::ir::FunctionSsa,
     v: super::super::ir::ValueId,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+    ssa_line_rows: &mut alloc::vec::Vec<crate::c5::codegen::LineRow>,
 ) {
     let src = func.inst_src.get(v as usize).copied().unwrap_or_default();
     record_src(src, code_len, ssa_line_rows);
@@ -2018,26 +2056,24 @@ pub(crate) fn record_inst_src(
 fn record_src(
     src: super::super::ir::InstSrc,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+    ssa_line_rows: &mut alloc::vec::Vec<crate::c5::codegen::LineRow>,
 ) {
-    let (line, file_idx) = (src.line, src.file);
-    if line == 0 {
+    if src.line == 0 {
         return;
     }
-    if let Some(&(last_pc, last_line, last_file)) = ssa_line_rows.last()
-        && last_line == line
-        && last_file == file_idx
-        && last_pc == code_len
+    let row = crate::c5::codegen::LineRow {
+        at: code_len,
+        line: src.line,
+        col: src.col,
+        file: src.file,
+    };
+    if ssa_line_rows
+        .last()
+        .is_some_and(|r| (r.line, r.col, r.file) == (row.line, row.col, row.file))
     {
         return;
     }
-    if let Some(&(_, last_line, last_file)) = ssa_line_rows.last()
-        && last_line == line
-        && last_file == file_idx
-    {
-        return;
-    }
-    ssa_line_rows.push((code_len, line, file_idx));
+    ssa_line_rows.push(row);
 }
 
 /// The row of `block`'s terminator at `code_len`: a `return`, a back edge
@@ -2046,7 +2082,7 @@ fn record_src(
 pub(crate) fn record_term_src(
     block: &super::super::ir::Block,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+    ssa_line_rows: &mut alloc::vec::Vec<crate::c5::codegen::LineRow>,
 ) {
     record_src(block.term_src, code_len, ssa_line_rows);
 }
@@ -2057,7 +2093,7 @@ pub(crate) fn record_test_src(
     func: &super::super::ir::FunctionSsa,
     block: super::super::ir::BlockId,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+    ssa_line_rows: &mut alloc::vec::Vec<crate::c5::codegen::LineRow>,
 ) {
     use super::super::ir::Terminator;
     let b = &func.blocks[block as usize];
@@ -2076,7 +2112,7 @@ pub(crate) fn record_block_src(
     func: &super::super::ir::FunctionSsa,
     block: super::super::ir::BlockId,
     code_len: usize,
-    ssa_line_rows: &mut alloc::vec::Vec<(usize, u32, u32)>,
+    ssa_line_rows: &mut alloc::vec::Vec<crate::c5::codegen::LineRow>,
 ) {
     let sourced = |&v: &u32| func.inst_src.get(v as usize).is_some_and(|s| s.line != 0);
     match func.blocks[block as usize].inst_range.clone().find(sourced) {
@@ -2484,7 +2520,7 @@ pub(crate) trait FlagStepTarget {
     const NE: Self::Cond;
     const BORROW: Self::Cond;
     const NO_BORROW: Self::Cond;
-    /// Whether the flags [`super::reg_alloc::flags_survive`] asks after are
+    /// Whether the flags [`super::selection::flags_survive`] asks after are
     /// x86-64's.
     const X86: bool;
     /// Whether a step's operand in `place` is a register the step takes.
@@ -2556,7 +2592,9 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
             )
         } else {
             let keeps = |u: ValueId| {
-                silent(u) || super::reg_alloc::flags_survive(&func.insts[u as usize], T::X86)
+                silent(u)
+                    || alloc.selection.flags(func, u, T::X86)
+                        == super::selection::FlagEffect::Preserve
             };
             if !(cond + 1..block.inst_range.end).all(keeps) {
                 continue;
@@ -2656,7 +2694,7 @@ pub(crate) struct LowerState {
     pub(crate) funclet_frames: alloc::collections::BTreeMap<usize, alloc::vec::Vec<i64>>,
     pub(crate) func_names: alloc::vec::Vec<alloc::string::String>,
     pub(crate) func_prologue_native: alloc::collections::BTreeMap<usize, usize>,
-    pub(crate) ssa_line_rows: alloc::vec::Vec<(usize, u32, u32)>,
+    pub(crate) ssa_line_rows: alloc::vec::Vec<crate::c5::codegen::LineRow>,
     pub(crate) asm_sections: crate::c5::asm::AsmSectionSink,
     pub(crate) got_fixups: alloc::vec::Vec<super::GotFixup>,
     pub(crate) plt_call_fixups: alloc::vec::Vec<super::PltCallFixup>,
@@ -2873,6 +2911,10 @@ pub(crate) trait LowerTarget {
     fn fixup_target_ent_pc(f: &Self::Fixup) -> usize;
     /// The placeholder is a tail branch rather than a call.
     fn fixup_is_tail(f: &Self::Fixup) -> bool;
+    /// Whether a placeholder branch at code offset `from` reaches `to`.
+    fn fixup_reaches(_from: usize, _to: usize) -> bool {
+        true
+    }
 
     /// Patch every placeholder branch with its resolved displacement.
     fn apply_fixups(
@@ -2968,6 +3010,49 @@ fn report_call_diagnostics(
     }
 }
 
+/// An argument pack in a body lowered out of line, which GCC requires
+/// inlined: an error. True when one is reported.
+fn report_arg_packs(
+    sink: &mut Sink,
+    program: &super::super::program::Program,
+    funcs: &[crate::c5::ir::FunctionSsa],
+) -> bool {
+    use crate::c5::ir::Inst;
+    use crate::c5::op::Intrinsic;
+    let mut found = false;
+    for func in funcs {
+        let held = func
+            .insts
+            .iter()
+            .enumerate()
+            .find_map(|(at, inst)| match inst {
+                Inst::Call { call, .. }
+                | Inst::CallIndirect { call, .. }
+                | Inst::CallExt { call, .. }
+                    if call.pack =>
+                {
+                    Some((at, "__builtin_va_arg_pack"))
+                }
+                Inst::Intrinsic { kind, .. } if *kind == Intrinsic::VaArgPackLen as i64 => {
+                    Some((at, "__builtin_va_arg_pack_len"))
+                }
+                _ => None,
+            });
+        let Some((at, builtin)) = held else { continue };
+        found = true;
+        sink.emit(
+            Code::INVALID_ARGUMENTS,
+            inst_loc(program, func, at).or_else(|| function_loc(program, func.ent_pc)),
+            alloc::format!(
+                "`{builtin}()` in `{}`, which is not inlined at every call: it stands \
+                 for the arguments of the call the function is inlined at",
+                func.name
+            ),
+        );
+    }
+    found
+}
+
 /// The source position of `func`'s instruction `at`, when it has one.
 fn inst_loc(
     program: &super::super::program::Program,
@@ -3017,14 +3102,24 @@ fn reported(sink: &mut Sink) -> Result<alloc::vec::Vec<Diagnostic>, crate::c5::e
 
 /// The branch fixups of a lowered unit: a call to a function another unit
 /// defines, or one the linker resolves by name, becomes a call site to
-/// relocate by name, and the rest are patched in place.
+/// relocate by name; one beyond the branch's reach becomes a far site in a
+/// relocatable unit and an error otherwise; the rest are patched in place.
+#[allow(clippy::type_complexity)]
 fn resolve_call_fixups<B: LowerTarget>(
     b: &mut B,
     st: &mut LowerState,
     extern_pc_lookup: &alloc::collections::BTreeMap<usize, &str>,
     reloc_ctx: &super::RelocCalleeCtx,
     pc_extent: usize,
-) -> Result<alloc::vec::Vec<super::UserExternCallSite>, crate::c5::error::C5Error> {
+    relocatable: bool,
+) -> Result<
+    (
+        alloc::vec::Vec<super::UserExternCallSite>,
+        alloc::vec::Vec<super::FarBranchSite>,
+    ),
+    crate::c5::error::C5Error,
+> {
+    let mut far_branch_sites = alloc::vec::Vec::new();
     // Seeded with the inline-asm branch sites whose target this unit does
     // not define; they take the same by-name relocation.
     let mut user_extern_call_sites = core::mem::take(&mut st.asm_extern_call_sites);
@@ -3047,6 +3142,17 @@ fn resolve_call_fixups<B: LowerTarget>(
                     symbol_name: name.into(),
                     is_tail,
                 });
+            } else if let Some(&target) = (st.pc_to_native.get(target_ent_pc))
+                .filter(|&&t| t != usize::MAX && !B::fixup_reaches(instr_offset, t))
+            {
+                if !relocatable {
+                    return Err(super::branch_beyond_reach(instr_offset, target));
+                }
+                far_branch_sites.push(super::FarBranchSite {
+                    instr_offset,
+                    target,
+                    is_tail,
+                });
             } else {
                 out.push(f);
             }
@@ -3054,7 +3160,7 @@ fn resolve_call_fixups<B: LowerTarget>(
         out
     };
     B::apply_fixups(&mut st.code, &resolved_fixups, &st.pc_to_native, pc_extent)?;
-    Ok(user_extern_call_sites)
+    Ok((user_extern_call_sites, far_branch_sites))
 }
 
 /// The fixups of the function addresses a unit takes: the callee's body,
@@ -3327,6 +3433,124 @@ fn report_function_diagnostics(
     }
 }
 
+/// The rewrites and marks `f` takes once every mid-end fold has run: the
+/// branch-condition forms, the static asm operands, the indexed, absolute and
+/// PC-relative addressing forms, and the general-registers-only and TLS-model
+/// settings.
+fn prepare_for_allocation(
+    f: &mut FunctionSsa,
+    target: super::Target,
+    native: &super::NativeOptions,
+    (abs32, extern_abs): (bool, bool),
+) -> Result<(), crate::c5::error::C5Error> {
+    super::super::passes::constfold_branch::strip_zero_test_conds(f);
+    super::super::passes::constfold_branch::low_word_xor_to_compare(f, target.is_x86_64());
+    if native.optimizes() {
+        super::super::passes::constfold_branch::test_decrements(f);
+    }
+    crate::c5::asm::mark_static_operands(f);
+    if target.is_x86_64() && native.optimizes() {
+        super::super::passes::index_fold::fold_indexed_disp(f);
+    }
+    if abs32 {
+        super::super::passes::index_fold::mark_abs_bases(f, extern_abs);
+    }
+    if target.is_x86_64() {
+        super::super::passes::index_fold::mark_pc_rel_accesses(f, native.strict_align, extern_abs);
+    }
+    f.general_regs_only = native.no_fp_regs;
+    if native.no_fp_regs && super::super::passes::general_regs::run(f, target).is_err() {
+        return Err(crate::c5::error::C5Error::hard(
+            Code::GENERAL_REGS_ONLY,
+            alloc::format!(
+                "function `{}` computes or passes a floating-point value, which needs the \
+                 floating-point registers -mno-sse / -mgeneral-regs-only withhold",
+                f.name
+            ),
+        ));
+    }
+    f.tls_dynamic = native.pic
+        && !native.pie
+        && matches!(
+            target,
+            super::Target::LinuxX64 | super::Target::LinuxAarch64
+        );
+    Ok(())
+}
+
+/// Allocates every function of the unit. At -O the operand-free values are
+/// set again past the calls they would otherwise cross, then each function is
+/// allocated and reallocated with its loop-invariant materializations hoisted
+/// and with the spilled values' call-free reuse runs split out; a retry is
+/// kept only when it lowers the function's loop-weighted cost.
+fn allocate_unit(
+    pipeline: super::pipeline::Pipeline,
+    ssa_funcs: &mut alloc::vec::Vec<FunctionSsa>,
+    program: &super::super::program::Program,
+    target: super::Target,
+    native: &super::NativeOptions,
+    objects: &[(i64, i64)],
+) -> alloc::vec::Vec<Allocation> {
+    let data_len = program.data.len() + program.zero_fill_len;
+    let call_summaries = if native.optimizes() {
+        super::alias::CallSummaries::compute(ssa_funcs, program, objects)
+    } else {
+        super::alias::CallSummaries::empty()
+    };
+    let cx = super::selection::Context::new(target, native);
+    let limits = native
+        .optimizes()
+        .then(|| super::pressure::Limits::new(target, native.fixed_regs));
+    pipeline.run("ssa::reg_alloc::allocate", ssa_funcs, |funcs| {
+        funcs
+            .iter_mut()
+            .map(|f| {
+                if target.is_x86_64() {
+                    super::vector_slots::fp_lane_loads(f);
+                    f.frees_rbp = super::super::x86_64::emit::frame_pointer_free(f, target, native);
+                } else if target == super::super::Target::LinuxAarch64 {
+                    f.frees_rbp =
+                        super::super::aarch64::emit::frame_pointer_free(f, target, native);
+                }
+                super::mem2reg::zero_read_undefs(f);
+                let allocation = if let Some(limits) = &limits
+                    && !f.has_seh()
+                {
+                    let capacity = limits.of(f);
+                    if native.vectorize_loops && capacity.total[1] >= 8 {
+                        super::super::passes::vectorize::rows::run(f, objects);
+                    }
+                    let crowded = super::pressure_order::lower_peaks(f, capacity);
+                    super::remat::split_ranges(f, target, &crowded);
+                    super::licm::allocate_hoisted_with_summaries(
+                        f,
+                        cx,
+                        data_len,
+                        objects,
+                        &call_summaries,
+                    )
+                } else {
+                    super::reg_alloc::allocate_in(f, cx)
+                };
+                #[cfg(feature = "codegen_test")]
+                if super::pressure::profiling() {
+                    std::eprintln!(
+                        "pressure allocation {} {} {}",
+                        f.name,
+                        allocation.spill_count,
+                        super::split_ranges::spill_traffic(f, &allocation)
+                    );
+                }
+                // Verification checks the held tables at the end of the pass.
+                if !pipeline.verify {
+                    f.use_counts = Default::default();
+                }
+                allocation
+            })
+            .collect()
+    })
+}
+
 /// Lower one translation unit: SSA production, the optimizer pipeline,
 /// register allocation, the per-function walk, and the post-walk fixup and
 /// trampoline passes.
@@ -3353,7 +3577,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     }
     crate::c5::asm::materialize_file_asm(
         &program.file_asm,
-        B::FILE_ASM_ALIGN_POW2,
+        crate::c5::asm::AsmDialect::of(B::FILE_ASM_ALIGN_POW2, target.binary_format()),
         B::FILE_ASM_COMMENTS,
         &|blocks| {
             super::super::encode_file_asm_section_code(blocks, target, native.elf_class).map(|_| ())
@@ -3470,6 +3694,9 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             ..Default::default()
         });
     }
+    if report_arg_packs(&mut sink, program, &ssa_funcs) {
+        return Err(crate::c5::error::C5Error::Compile(sink.take()));
+    }
     // Upper bound on ent_pcs the lowering will reference. The walker stamps
     // `ent_pc` / `end_pc` against the ent_pc space, and the dense
     // `pc_to_native` table holds every reachable PC.
@@ -3512,73 +3739,30 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     let abs32 = native.abs32_addrs(target);
     let extern_abs = abs32 && native.code_model == super::super::CodeModel::Kernel;
     for f in ssa_funcs.iter_mut() {
-        super::super::passes::constfold_branch::strip_zero_test_conds(f);
-        super::super::passes::constfold_branch::low_word_xor_to_compare(f, target.is_x86_64());
-        if native.optimizes() {
-            super::super::passes::constfold_branch::test_decrements(f);
-        }
-        crate::c5::asm::mark_static_operands(f);
-        if abs32 {
-            super::super::passes::index_fold::mark_abs_bases(f, extern_abs);
-        }
-        if target.is_x86_64() {
-            super::super::passes::index_fold::mark_pc_rel_accesses(f, native.strict_align);
-            if native.optimizes() {
-                super::super::passes::index_fold::fold_indexed_disp(f);
-            }
-        }
-        f.general_regs_only = native.no_fp_regs;
-        if native.no_fp_regs && super::super::passes::general_regs::run(f).is_err() {
-            return Err(C5Error::hard(
-                Code::GENERAL_REGS_ONLY,
-                alloc::format!(
-                    "function `{}` computes a floating-point value, which needs the \
-                     floating-point registers -mno-sse / -mgeneral-regs-only withhold",
-                    f.name
-                ),
-            ));
-        }
-        f.tls_dynamic = native.pic
-            && !native.pie
-            && matches!(
-                target,
-                super::Target::LinuxX64 | super::Target::LinuxAarch64
-            );
+        prepare_for_allocation(f, target, &native, (abs32, extern_abs))?;
     }
-    // At -O the operand-free values are set again past the calls they
-    // would otherwise cross, then each function is allocated and
-    // reallocated with its loop-invariant materializations hoisted and
-    // with the spilled values' call-free reuse runs split out; a retry
-    // is kept only when it lowers the function's loop-weighted cost.
-    let data_len = program.data.len() + program.zero_fill_len;
-    let ssa_allocs: alloc::vec::Vec<super::reg_alloc::Allocation> =
-        pipeline.run("ssa::reg_alloc::allocate", &mut ssa_funcs, |funcs| {
+    #[cfg(feature = "codegen_test")]
+    let compaction = std::env::var_os("BADC_COMPACT_DEAD").map(|s| s != "0");
+    #[cfg(not(feature = "codegen_test"))]
+    let compaction: Option<bool> = None;
+    if native.optimizes() && compaction != Some(false) {
+        let _removed: usize = pipeline.run("ssa::tape::compact_dead", &mut ssa_funcs, |funcs| {
             funcs
                 .iter_mut()
-                .map(|f| {
-                    if target.is_x86_64() {
-                        super::vector_slots::fp_lane_loads(f);
-                        f.frees_rbp =
-                            super::super::x86_64::emit::frame_pointer_free(f, target, &native);
-                    }
-                    super::mem2reg::zero_read_undefs(f);
-                    if native.optimizes() && !f.has_seh() {
-                        let capacity = super::reg_alloc::bank_capacity(target, native.fixed_regs);
-                        super::pressure_order::lower_peaks(f, capacity);
-                        super::remat::split_across_calls(f, target);
-                        super::licm::allocate_hoisted(
-                            f,
-                            target,
-                            native.fixed_regs,
-                            data_len,
-                            &objects,
-                        )
-                    } else {
-                        super::reg_alloc::allocate(f, target, native.fixed_regs)
-                    }
-                })
-                .collect()
+                .map(|f| super::tape::compact_dead(f, compaction == Some(true)))
+                .sum()
         });
+        #[cfg(feature = "codegen_test")]
+        if compaction == Some(true) {
+            std::eprintln!("badc: compacted {_removed} dead arithmetic and phi rows");
+        }
+    }
+    let ssa_allocs = allocate_unit(pipeline, &mut ssa_funcs, program, target, &native, &objects);
+    if pipeline.verify {
+        for f in &mut ssa_funcs {
+            f.use_counts = Default::default();
+        }
+    }
     #[cfg(feature = "std")]
     if super::dump::enabled(&native) {
         b.dump_unit(program, &ssa_funcs, &ssa_allocs, &mut ssa_dump);
@@ -3604,6 +3788,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         .collect();
     let marked = call_diagnostic_functions(program);
     for (func_ssa, alloc_for) in ssa_funcs.iter().zip(ssa_allocs.iter()) {
+        debug_assert_eq!(alloc_for.selection.strict_align, native.strict_align);
         let entry = super::FunctionEntry::of(func_ssa, &native);
         place_entry(b, &mut st, func_ssa, &entry, fn_align, &code_aligns);
         let (extern_data_names, extern_tls_names) = extern_symbol_names(program, func_ssa);
@@ -3628,6 +3813,8 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         if super::dump::enabled(&native) {
             b.dump_function(func_ssa, alloc_for, lowered.is_ok(), &mut ssa_dump);
         }
+        #[cfg(feature = "codegen_test")]
+        super::operands::report("emitted", core::slice::from_ref(func_ssa));
         if let Err(e) = lowered {
             return Err(unsupported_error(&e, B::ARCH, &func_ssa.name));
         }
@@ -3659,8 +3846,15 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // may override -- likewise becomes a by-name call relocation.
     let reloc_ctx =
         super::reloc_callee_ctx(program, &ssa_funcs, &st.pc_to_native, native.output_kind);
-    let user_extern_call_sites =
-        resolve_call_fixups(b, &mut st, &extern_pc_lookup, &reloc_ctx, pc_extent)?;
+    let relocatable = native.output_kind == super::OutputKind::Relocatable;
+    let (user_extern_call_sites, far_branch_sites) = resolve_call_fixups(
+        b,
+        &mut st,
+        &extern_pc_lookup,
+        &reloc_ctx,
+        pc_extent,
+        relocatable,
+    )?;
 
     // Capture the import call sites before the PLT pass rewrites their
     // displacement fields. The `OutputKind::Relocatable` writer reads these
@@ -3790,6 +3984,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         },
         reloc_call_sites,
         user_extern_call_sites,
+        far_branch_sites,
         user_extern_data_refs: st.user_extern_data_refs,
         ssa_line_rows: st.ssa_line_rows,
         // `imports` is set by `lower_for` after this returns; the

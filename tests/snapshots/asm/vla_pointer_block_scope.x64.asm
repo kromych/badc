@@ -44,13 +44,13 @@ Disassembly of section .text:
                	movzbq	%dl, %rdx
                	leaq	<rip>, %rsi # <addr>
                	movq	%rsi, <rip> # <addr>
-               	orq	%rdi, %rdx
+               	orl	%edi, %edx
                	leaq	0x2(%rcx), %rdi
                	subq	%rcx, %rdi
                	cmpq	$0x2, %rdi
                	setne	%cl
                	movzbq	%cl, %rcx
-               	orq	%rcx, %rdx
+               	orl	%ecx, %edx
                	testq	%rsi, %rsi
                	je	<addr>
                	leaq	0x2(%rsi), %rax
@@ -60,14 +60,14 @@ Disassembly of section .text:
                	movzbq	%al, %rax
                	leaq	<rip>, %rsi # <addr>
                	movq	%rsi, <rip> # <addr>
-               	orq	%rdx, %rax
+               	orl	%edx, %eax
                	leaq	(%rsp), %rcx
                	leaq	0x4(%rcx), %rdx
                	subq	%rcx, %rdx
                	cmpq	$0x4, %rdx
                	setne	%cl
                	movzbq	%cl, %rcx
-               	orq	%rcx, %rax
+               	orl	%ecx, %eax
                	xorl	%ecx, %ecx
                	testq	%rsi, %rsi
                	je	<addr>
@@ -78,14 +78,14 @@ Disassembly of section .text:
                	movzbq	%sil, %rsi
                	leaq	<rip>, %rdx # <addr>
                	movq	%rdx, <rip> # <addr>
-               	orq	%rax, %rsi
+               	orl	%eax, %esi
                	leaq	(%rsp), %rax
                	leaq	0x8(%rax), %rdi
                	subq	%rax, %rdi
                	cmpq	$0x8, %rdi
                	setne	%dil
                	movzbq	%dil, %rdi
-               	orq	%rdi, %rsi
+               	orl	%edi, %esi
                	movq	<rip>, %rdi # <addr>
                	testq	%rdi, %rdi
                	je	<addr>
@@ -95,7 +95,7 @@ Disassembly of section .text:
                	setne	%cl
                	movzbq	%cl, %rcx
                	movq	%rdx, <rip> # <addr>
-               	orq	%rsi, %rcx
+               	orl	%esi, %ecx
                	leaq	0x10(%rax), %rsi
                	movq	%rsi, %rdi
                	subq	%rax, %rdi
@@ -107,8 +107,8 @@ Disassembly of section .text:
                	cmpq	$0x10, %rsi
                	setne	%sil
                	movzbq	%sil, %rsi
-               	orq	%rsi, %rax
-               	orq	%rax, %rcx
+               	orl	%esi, %eax
+               	orl	%eax, %ecx
                	xorl	%eax, %eax
                	testq	%rdx, %rdx
                	je	<addr>
@@ -119,7 +119,7 @@ Disassembly of section .text:
                	movzbq	%al, %rax
                	leaq	<rip>, %rdx # <addr>
                	movq	%rdx, <rip> # <addr>
-               	orq	%rcx, %rax
+               	orl	%ecx, %eax
                	addq	$0x48, %rsp
                	retq
                	movq	%rcx, %rsi

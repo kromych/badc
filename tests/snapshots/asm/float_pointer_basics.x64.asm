@@ -40,15 +40,13 @@ Disassembly of section .text:
                	movq	%rax, (%rcx)
                	movabsq	$0x4000000000000000, %rax # imm = 0x4000000000000000
                	movq	%rax, 0x8(%rcx)
-               	movl	(%rbx), %eax
-               	cmpl	$0x3f800000, %eax       # imm = 0x3F800000
+               	cmpl	$0x3f800000, (%rbx)     # imm = 0x3F800000
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%rbx
                	addq	$0x20, %rsp
                	retq
-               	movl	0x4(%rbx), %eax
-               	cmpl	$0x40000000, %eax       # imm = 0x40000000
+               	cmpl	$0x40000000, 0x4(%rbx)  # imm = 0x40000000
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%rbx

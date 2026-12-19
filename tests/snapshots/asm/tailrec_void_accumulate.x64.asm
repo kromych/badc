@@ -27,16 +27,13 @@ Disassembly of section .text:
 
 <main>:
                	movl	$0x64, %eax
-               	movq	<rip>, %rcx # <addr>
-               	addq	%rax, %rcx
-               	movq	%rcx, <rip> # <addr>
+               	addq	%rax, <rip> # <addr>
                	decq	%rax
-               	nopl	(%rax)
                	testl	%eax, %eax
                	jne	<addr>
                	xorl	%eax, %eax
                	movl	$0x1, %ecx
-               	movq	<rip>, %rdx # <addr>
-               	cmpq	$0x13ba, %rdx           # imm = 0x13BA
+               	cmpq	$0x13ba, <rip> # imm = 0x13BA
+                                                # <addr>
                	cmovneq	%rcx, %rax
                	retq

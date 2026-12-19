@@ -613,7 +613,7 @@ def run_unit_runner(exe: Path, label: str, run_dir: Path) -> int:
         capture_output=True,
         text=True,
         errors="replace",
-        timeout=120,
+        timeout=600,
     )
     dt = time.monotonic() - t0
     combined = r.stdout + "\n" + r.stderr

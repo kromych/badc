@@ -2404,7 +2404,7 @@ fn the_interpreter_runs_the_fences_and_mxcsr_access() {
     let err = run(crate::Target::LinuxX64).expect_err("divergent rounding refused");
     assert!(
         err.to_string()
-            .contains("apart from the x87 control word's"),
+            .contains("MXCSR rounds apart from the x87 control word"),
         "{err}"
     );
     let unmasked = "#include <xmmintrin.h>\nint main(void) { _mm_setcsr(0x1f00); return 0; }\n";
@@ -2990,5 +2990,29 @@ fn the_intrinsics_are_inlined_at_every_level() {
                 "{target:?} optimize={optimize}"
             );
         }
+    }
+}
+
+#[test]
+fn packed_signed_conversions_read_exactly_the_source_lanes() {
+    let src = r#"
+#include <immintrin.h>
+int main(void) {
+    int a[8] = {(-2147483647-1),-1,0,2147483647,3,5,-9,17};
+    double d[4];
+    float x[8];
+    _mm256_storeu_pd(d, _mm256_cvtepi32_pd(_mm_loadu_si128((const __m128i *)a)));
+    _mm256_storeu_ps(x, _mm256_cvtepi32_ps(_mm256_loadu_si256((const __m256i *)a)));
+    for (int i=0;i<4;i++) if (d[i] != (double)a[i]) return i+1;
+    for (int i=0;i<8;i++) if (x[i] != (float)a[i]) return i+5;
+    return 0;
+}
+"#;
+    for target in [crate::Target::LinuxX64, crate::Target::WindowsX64] {
+        let program = crate::Compiler::with_options(src.to_string(), target, Default::default())
+            .compile()
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        let rc = super::Vm::new(program).run().expect("run");
+        assert_eq!(rc, 0, "{target:?}");
     }
 }

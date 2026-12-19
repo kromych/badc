@@ -210,9 +210,13 @@ A COFF weak external or `/alternatename:` resolves a name nothing defines to its
 alternate, a definition or a DLL import; an archive member holding a weak
 external of the alias kind is pulled for its name, as link.exe pulls the
 members of MSVC's oldnames.lib.
-In a PE link a section `base$suffix` of a C-identifier `base` joins the image
-section `base`, every unit's contributions together and ordered by suffix, as
-the PE/COFF grouped-section rule orders them. `/merge:from=to` in an object's
+In a PE link a section `base$suffix` joins the image section `base`, every
+unit's contributions together and ordered by suffix, as the PE/COFF
+grouped-section rule orders them, whatever the spelling of `base`. The bases the
+link lays out itself keep their own placement: `.text`, `.rdata`, `.data`,
+`.bss`, `.CRT`, `.tls`, `.idata`, `.didat`, `.edata`, `.pdata`, `.xdata`,
+`.rsrc`, `.debug`, and `.00cfg`. An ELF or Mach-O link gathers every unit's
+`base$suffix` sections under their full name. `/merge:from=to` in an object's
 directives moves `from` into `to`; one into `.text`, `.rdata`, or `.data` keeps
 that section's protection, so contents of another kind are refused.
 A compiled resource file (`.res`, as rc.exe writes it) among a PE link's inputs
@@ -336,6 +340,16 @@ linker-signed`): a SHA-256 hash of each 4 KiB page, with the install name or
 `a.out` as the identifier. An arm64 macOS image therefore runs as written,
 whichever host built it.
 
+As ld64 does, a Mach-O link gathers every input's `SEG,SECT` section, other
+than those the image writer lays out itself (`__TEXT,__text`,
+`__TEXT,__const`, `__DATA,__const`, `__DATA,__data`, `__DATA,__bss`), into one
+output section, and defines `section$start$SEG$SECT` and
+`section$end$SEG$SECT` at its bounds; for a section no input holds, both name
+one address. The segment places the section: `__TEXT` read-only,
+`__DATA_CONST` read-only after its fixups, and `__DATA` writable. A literal
+section type (`cstring_literals`, `4byte_literals`, `8byte_literals`,
+`16byte_literals`) is the output section's type.
+
 Invoked as `ld`, `ld.badc`, or `<prefix>-ld`, or as `badc --ld`, badc takes GNU
 ld's command line with its own flag table. That is how it serves as `LD=` in
 an existing build, including [the Linux kernel's](linux-kernel.md). Its
@@ -355,6 +369,14 @@ first of two weak definitions wins. An ELF link takes archives as GNU ld does:
 
 A Mach-O or PE link searches every archive until nothing changes, as ld64 and
 link.exe do.
+
+The compiler runtime and the C library sources badc supplies join the link
+last, as an archive whose definitions are hidden, as libgcc.a's and glibc's
+libc_nonshared.a's are: each image binds its own, and a shared library exports
+none of them. A Linux shared library's `.fini_array` calls `__cxa_finalize`
+with its `__dso_handle`, as gcc's crtbeginS.o does, so unloading it runs the
+`atexit` handlers it registered, after its destructors of no priority and
+before the prioritized ones.
 
 ### Undefined and weak references
 
@@ -414,7 +436,7 @@ Target macros:
 | `__aarch64__`, `__arm64__`                 | AArch64 targets                   |
 | `__x86_64__`, `__x86_64`, `__amd64__`, `__amd64` | x86-64 targets              |
 | `_WIN32`, `_WIN64`, `__BADC_WINDOWS__`     | Windows targets                   |
-| `__APPLE__`                                | macOS                             |
+| `__APPLE__`, `__MACH__`, `__APPLE_CC__` 1  | macOS                             |
 | `__linux__`, `__ELF__`                     | Linux                             |
 | `__USER_LABEL_PREFIX__`                    | every target: `_` on macOS, empty elsewhere, a C identifier's assembler prefix |
 | `__BADC_JIT__`, `__BADC_INTERP__`          | 1 for every unit `--jit` / `--interp` runs |
@@ -456,7 +478,9 @@ The prototype type-checks a call. The binding tells the linker to import
 from it. Another target's headers bind the same name elsewhere: `puts` from
 `libc.so.6` on Linux and from `msvcrt.dll` on Windows.
 `badc --dump-bindings --target=<t>` lists every binding the bundled headers
-state for a target.
+state for a target, and `badc --dump-c-library --target=<t>` the C library
+they describe, which `libc/bindings/<t>.txt` records for the other
+frontends.
 
 A binding declares nothing. From C99 on, a call to an undeclared function is
 an error (B2022); before C99 it declares `extern int f();` (C90 6.3.2.2),
@@ -465,6 +489,12 @@ a bundled header declares, badc instead includes that header and reports it
 with an `info:` line; `-fno-builtin` and `-nostdinc` turn this off. A function
 the program calls that no input defines and no binding names is an undefined
 reference at link.
+
+A binding names an export, and a definition of that name in the link
+satisfies the reference, as GNU ld and link.exe resolve it: a program that
+defines `puts` calls its own. A binding under another local name, such as
+`#pragma binding(msvcrt::my_fflush, "fflush")`, resolves to a definition of
+`fflush` in the same way, and the link warns of it (B6006).
 
 A library a bundled header names reaches the image only when an import binds
 through it. Including `<math.h>` without calling into it leaves no `DT_NEEDED`
@@ -493,9 +523,12 @@ loaded beside it.
 An object compiled against the UCRT's headers by another toolchain calls the
 UCRT's own entry points: the inline formatters and scanners call
 `__stdio_common_*`, and the standard streams are `__acrt_iob_func`'s. The
-bundled `<stdio.h>` binds these to `ucrtbase.dll`, and a reference without a
-binding resolves to the library its name is bound to, `msvcrt.dll` or
-`ucrtbase.dll`, so such an object links without `ucrt.lib`.
+bundled `<stdio.h>` binds those that format to or scan from memory to
+`ucrtbase.dll`, and a reference without a binding resolves to the library its
+name is bound to, `msvcrt.dll` or `ucrtbase.dll`, so such an object links
+without `ucrt.lib`. `libc/lib/` defines `__acrt_iob_func` and those that take
+a stream over `msvcrt.dll`'s streams, so that the image has one C runtime's
+streams.
 
 An object compiled against glibc's headers by another toolchain calls glibc's
 own entry points as well: under `_FORTIFY_SOURCE` its checking functions
@@ -709,7 +742,7 @@ implement is refused, so a configure-time probe gets a true answer.
 | `-mcmodel=small` | the default |
 | `-mcmodel=kernel` | `linux-x64` only; implies `-fno-pic` |
 | `-mcmodel=tiny` | `linux-aarch64` only |
-| `-mno-sse`, `-mgeneral-regs-only` | keep the code off the floating-point and vector registers: a `float` or `double` only copied moves through a general register, and any other floating-point value is an error (B4006) |
+| `-mno-sse`, `-mgeneral-regs-only` | keep the code off the floating-point and vector registers: a `float` or `double` only copied moves through a general register, and any other floating-point value, an aggregate passed or returned in a floating-point register included, is an error (B4006) |
 | `-mstrict-align` | each generated access at most as wide as its operand's alignment |
 | `-fPIC`, `-fpic`, `-fPIE`, `-fpie` | position-independent `-c` object |
 | `-mindirect-branch=keep\|thunk-extern\|thunk-inline` | retpoline thunks for indirect branches (x86-64) |

@@ -394,7 +394,7 @@ badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 | Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas`; evaluates conditional `<* IF / ELSIF / ELSE / END *>`, `<* +FLAG / -FLAG *>`, and `<* DEFINE / SET *>` | Evaluated as in ISO, as GNU Modula-2 evaluates them |
 | Alternative tokens `(: :)`, `(! !)`, `!`, `@` | Accepted (`[ ]`, `{ }`, `\|`, `^`) | Rejected (`&`, `~`, `<>` accepted in both) |
 | Multi-dimensional open arrays (`ARRAY OF ARRAY OF T`) | Accepted | Rejected |
-| Constructor repetition (`n BY expr`) | Accepted | Rejected |
+| Constructor repetition (`v BY n`) | Accepted | Rejected |
 | `EXPORT` list in `DEFINITION MODULE` | Rejected | Accepted (PIM2 compatibility) |
 | Untagged variant without `:` (`CASE T OF`) | Rejected (`CASE : T OF`) | Accepted |
 | `ADDRESS` operands of `+`, `-`, `*`, `DIV`, `MOD`, `<`, `<=`, `>`, `>=` | Rejected (`SYSTEM.ADDADR`, `SUBADR`, `DIFADR` instead) | `ADDRESS`, `INTEGER`, `CARDINAL` or whole-number constant operands; the result is an `ADDRESS`, and `DIV`, `MOD` and the relations are unsigned |
@@ -577,7 +577,7 @@ Composite and user-defined types:
   ordinals evaluate to `FALSE`), on both scalar and wide sets.
 - **Value constructors and `CONST` expressions**: set constructors (including
   runtime elements and `lo..hi` ranges), record constructors (including nested
-  anonymous `{...}` fields), and array constructors (including `n BY v`
+  anonymous `{...}` fields), and array constructors (including `v BY n`
   repetition, XDS open-array constructors `ARRAY OF T {...}`, and single- or
   multi-string `ARRAY OF CHAR` flattening and NUL padding). `CONST` declarations
   also support constant string `+` concatenation, `VAL`/`SYSTEM.CAST`/PIM

@@ -20,12 +20,13 @@ mod asm_scratch_tests {
                 value: false,
                 volatile_object: false,
                 early_clobber: false,
-                fp_limit: 0,
+                fp_regs: 0,
             }],
             clobber_regs: 0,
             clobber_fp_regs: 0,
             clobber_memory: true,
             basic: false,
+            volatile: true,
         };
         FunctionSsa {
             insts: alloc::vec![
@@ -53,6 +54,7 @@ mod asm_scratch_tests {
             clobber_fp_regs: (1 << 0) | (1 << 8),
             clobber_memory: true,
             basic: false,
+            volatile: true,
         };
         let fixed = crate::c5::codegen::FixedRegs::NONE;
         let free = asm_save_masks(&asm, &[], fixed, (0, 0)).unwrap();
@@ -86,6 +88,9 @@ mod asm_scratch_tests {
 use super::*;
 use crate::Compiler;
 use crate::c5::asm::AsmSectionSink;
+use crate::c5::asm::GNU_A64;
+
+const ELF: crate::c5::codegen::BinaryFormat = crate::c5::codegen::BinaryFormat::Elf;
 
 /// File-scope section instructions referencing symbols: same-section
 /// branches, `adr`, and the literal `ldr` fold with no relocation; `adrp` /
@@ -99,8 +104,8 @@ fn file_scope_a64_symbol_relocs_assemble() {
                 tbz x0, #3, 1b\nadr x1, 2b\nldr x2, 2b\nadrp x3, ext_obj\n\
                 add x3, x3, :lo12:ext_obj\nldr x4, [x3, :lo12:ext_obj]\n\
                 ldrb w5, [x3, :lo12:ext_obj]\nbl ext_func\nret\n.popsection\n";
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
-    encode_a64_file_asm_section_code(&mut blocks).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
+    encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -214,8 +219,8 @@ fn file_scope_a64_simd_assemble() {
                 mov x5, v3.d[1]\n\
                 mov w5, v3.s[2]\n\
                 .popsection\n";
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
-    encode_a64_file_asm_section_code(&mut blocks).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
+    encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -308,8 +313,8 @@ fn file_scope_a64_dup_rbit_uxtw_assemble() {
                 uxtw x5, w5\n\
                 uxtw x0, w1\n\
                 .popsection\n";
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
-    encode_a64_file_asm_section_code(&mut blocks).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
+    encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -357,8 +362,8 @@ fn file_scope_a64_hash_lo12_assembles() {
                 add x1, x2, :lo12:sym\n\
                 add sp, x0, #:lo12:sym2 + 4096\n\
                 ldr x4, [x3, #:lo12:sym]\n.popsection\n";
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
-    encode_a64_file_asm_section_code(&mut blocks).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
+    encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -401,10 +406,18 @@ fn file_scope_a64_hash_lo12_assembles() {
 /// Materialize one file-scope section and return the sink, for the
 /// `:abs_g` cases below.
 fn materialize_one_section(text: &str) -> Result<AsmSectionSink, alloc::string::String> {
+    materialize_one_section_for(text, ELF)
+}
+
+/// The same for an object of `format`.
+fn materialize_one_section_for(
+    text: &str,
+    format: crate::c5::codegen::BinaryFormat,
+) -> Result<AsmSectionSink, alloc::string::String> {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
-    encode_a64_file_asm_section_code(&mut blocks)?;
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
+    encode_a64_file_asm_section_code(&mut blocks, format)?;
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -666,6 +679,200 @@ fn file_scope_a64_abs_g_rejects_invalid_operands() {
     assert!(one("add x5, x5, :abs_g0:sym").contains("outside `movz` or `movk`"));
 }
 
+/// The AAELF64 thread-local operators, with and without `#`, take a zero
+/// immediate and the relocation the operator names at the instruction:
+/// words and relocations as GNU as writes them. A high-12 `add` carries its
+/// `lsl #12`, a `movz` / `movk` its group, and `.tlsdesccall` marks the
+/// call that follows.
+#[test]
+fn file_scope_a64_tls_operators_relocate() {
+    use crate::c5::asm::AsmRelocKind;
+    use crate::c5::object::elf_reloc_types as rt;
+    let text = ".pushsection .t,\"ax\"\n\
+                add x9, x8, :tprel_hi12:tv\n\
+                add x9, x9, :tprel_lo12_nc:tv\n\
+                add x9, x9, #:tprel_lo12:tv\n\
+                ldr w0, [x9, #:tprel_lo12_nc:tv]\n\
+                movz x0, #:tprel_g1:tv\n\
+                movk x0, #:tprel_g0_nc:tv\n\
+                adrp x0, :gottprel:tv\n\
+                ldr x0, [x0, :gottprel_lo12:tv]\n\
+                adrp x0, :tlsdesc:tv\n\
+                ldr x1, [x0, :tlsdesc_lo12:tv]\n\
+                add x0, x0, :tlsdesc_lo12:tv\n\
+                .tlsdesccall tv\n\
+                blr x1\n\
+                add x0, x0, :dtprel_hi12:tv\n\
+                movz w0, #:tprel_g0:tv\n\
+                adrp x0, :tlsgd:tv\n\
+                add x0, x0, :tlsgd_lo12:tv\n\
+                .popsection\n";
+    let sink = materialize_one_section(text).unwrap();
+    let want: [(u32, u32); 16] = [
+        (0x91400109, rt::R_AARCH64_TLSLE_ADD_TPREL_HI12),
+        (0x91000129, rt::R_AARCH64_TLSLE_ADD_TPREL_LO12_NC),
+        (0x91000129, rt::R_AARCH64_TLSLE_ADD_TPREL_LO12),
+        (0xb9400120, rt::R_AARCH64_TLSLE_LDST32_TPREL_LO12_NC),
+        (0xd2a00000, rt::R_AARCH64_TLSLE_MOVW_TPREL_G1),
+        (0xf2800000, rt::R_AARCH64_TLSLE_MOVW_TPREL_G0_NC),
+        (0x90000000, rt::R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21),
+        (0xf9400000, rt::R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC),
+        (0x90000000, rt::R_AARCH64_TLSDESC_ADR_PAGE21),
+        (0xf9400001, rt::R_AARCH64_TLSDESC_LD64_LO12),
+        (0x91000000, rt::R_AARCH64_TLSDESC_ADD_LO12),
+        (0xd63f0020, rt::R_AARCH64_TLSDESC_CALL),
+        (0x91400000, rt::R_AARCH64_TLSLD_ADD_DTPREL_HI12),
+        (0x52800000, rt::R_AARCH64_TLSLE_MOVW_TPREL_G0),
+        (0x90000000, rt::R_AARCH64_TLSGD_ADR_PAGE21),
+        (0x91000000, rt::R_AARCH64_TLSGD_ADD_LO12_NC),
+    ];
+    let sec = (sink.sections().iter())
+        .find(|s| s.name == ".t")
+        .expect("`.t` emitted");
+    let bytes: Vec<u8> = want.iter().flat_map(|w| w.0.to_le_bytes()).collect();
+    assert_eq!(sec.bytes, bytes);
+    let got: Vec<(u32, AsmRelocKind)> = sec.relocs.iter().map(|r| (r.offset, r.kind)).collect();
+    let want: Vec<(u32, AsmRelocKind)> = (want.iter().enumerate())
+        .map(|(i, w)| (4 * i as u32, AsmRelocKind::Explicit(w.1)))
+        .collect();
+    assert_eq!(got, want);
+}
+
+/// A relocated `add` takes the shift its operator implies written out, as
+/// gcc writes `#:tprel_hi12:v, lsl #12`, and X or W registers, SP among
+/// them; the words and relocations are clang's.
+#[test]
+fn file_scope_a64_relocated_add_forms() {
+    use crate::c5::asm::AsmRelocKind as K;
+    use crate::c5::object::elf_reloc_types as rt;
+    let text = ".pushsection .t,\"ax\"\n\
+                add x0, x0, #:tprel_hi12:v, lsl #12\n\
+                add x1, x1, #:tprel_lo12_nc:v\n\
+                add x2, x2, #:tprel_lo12_nc:v, lsl #0\n\
+                add x3, x3, :dtprel_hi12:v, lsl #12\n\
+                add w1, w1, #:tprel_hi12:v, lsl #12\n\
+                add w1, w1, #:tprel_lo12_nc:v\n\
+                add sp, x2, #:lo12:v\n\
+                add w3, wsp, #:lo12:v, lsl #0\n\
+                add x4, sp, #:dtprel_lo12:v\n\
+                .popsection\n";
+    let sink = materialize_one_section(text).unwrap();
+    let want: [(u32, K); 9] = [
+        (0x91400000, K::Explicit(rt::R_AARCH64_TLSLE_ADD_TPREL_HI12)),
+        (
+            0x91000021,
+            K::Explicit(rt::R_AARCH64_TLSLE_ADD_TPREL_LO12_NC),
+        ),
+        (
+            0x91000042,
+            K::Explicit(rt::R_AARCH64_TLSLE_ADD_TPREL_LO12_NC),
+        ),
+        (0x91400063, K::Explicit(rt::R_AARCH64_TLSLD_ADD_DTPREL_HI12)),
+        (0x11400021, K::Explicit(rt::R_AARCH64_TLSLE_ADD_TPREL_HI12)),
+        (
+            0x11000021,
+            K::Explicit(rt::R_AARCH64_TLSLE_ADD_TPREL_LO12_NC),
+        ),
+        (0x9100005f, K::A64AddLo12),
+        (0x110003e3, K::A64AddLo12),
+        (0x910003e4, K::Explicit(rt::R_AARCH64_TLSLD_ADD_DTPREL_LO12)),
+    ];
+    let sec = (sink.sections().iter())
+        .find(|s| s.name == ".t")
+        .expect("`.t` emitted");
+    let bytes: Vec<u8> = want.iter().flat_map(|w| w.0.to_le_bytes()).collect();
+    assert_eq!(sec.bytes, bytes);
+    let got: Vec<(u32, K)> = sec.relocs.iter().map(|r| (r.offset, r.kind)).collect();
+    let want: Vec<(u32, K)> = (want.iter().enumerate())
+        .map(|(i, w)| (4 * i as u32, w.1))
+        .collect();
+    assert_eq!(got, want);
+}
+
+/// A thread-local operator takes only the instructions AAELF64 gives it a
+/// relocation for, and none for a Mach-O or COFF object, which reach
+/// thread-local storage through sequences of their own.
+#[test]
+fn file_scope_a64_tls_operators_reject_other_sites() {
+    let one = |insn: &str, format| {
+        materialize_one_section_for(
+            &alloc::format!(".pushsection .t,\"ax\"\n{insn}\n.popsection\n"),
+            format,
+        )
+        .err()
+        .unwrap_or_default()
+    };
+    for bad in [
+        "ldr w0, [x9, :tprel_hi12:tv]",
+        "ldr w0, [x9, :tprel_lo12:tv]",
+        "movk x0, #:tprel_g1:tv",
+        "add x0, w0, :tprel_lo12_nc:tv",
+        "add x0, xzr, :tprel_lo12_nc:tv",
+        "adrp x0, :tprel_hi12:tv",
+        "ldr w1, [x0, :tlsdesc_lo12:tv]",
+        "sub x0, x0, :tprel_lo12_nc:tv",
+    ] {
+        let e = one(bad, ELF);
+        assert!(e.contains("thread-local operator"), "{bad}: {e}");
+    }
+    // clang and GNU as take the other shift too, ignoring it for a high-12
+    // operator and moving a low-12 one's bits out of place.
+    for bad in [
+        "add x0, x0, #:tprel_hi12:tv, lsl #0",
+        "add x0, x0, #:tprel_lo12_nc:tv, lsl #12",
+        "add x0, x0, #:lo12:s, lsl #12",
+    ] {
+        let e = one(bad, ELF);
+        assert!(
+            e.contains("takes `lsl #12` and a low-12 one no shift"),
+            "{bad}: {e}"
+        );
+    }
+    use crate::c5::codegen::BinaryFormat;
+    for format in [BinaryFormat::MachO, BinaryFormat::Pe] {
+        for insn in ["add x0, x0, :tprel_lo12_nc:tv", ".tlsdesccall tv\nblr x1"] {
+            let e = one(insn, format);
+            assert!(e.contains("needs an ELF target"), "{insn}: {e}");
+        }
+    }
+}
+
+/// The `#` on an immediate or a memory offset is optional for a label
+/// difference as for an integer, so `[sp, 1b - vs]` takes the offset
+/// `#(1b - vs)` names and `add x0, x0, 1b - vs` the immediate; a register
+/// in the offset's place is still an index.
+#[test]
+fn file_scope_a64_label_difference_needs_no_hash() {
+    let text = |hash: &str| {
+        alloc::format!(
+            ".pushsection .t,\"ax\"\nvs:\nnop\nnop\n1:\n\
+             prfm plil1strm, [sp, {hash}1b - vs]\n\
+             ldr x0, [x30, {hash}1b - vs]\n\
+             ldr x1, [x2, x3]\n\
+             add x0, x0, {hash}1b - vs\n\
+             sub x0, x0, {hash}vs - 1b\n.popsection\n"
+        )
+    };
+    // As clang and GNU as assemble them.
+    let words: [u32; 7] = [
+        0xd503201f, // nop
+        0xd503201f, // nop
+        0xf98007e9, // prfm plil1strm, [sp, #8]
+        0xf94007c0, // ldr  x0, [x30, #8]
+        0xf8636841, // ldr  x1, [x2, x3]
+        0x91002000, // add  x0, x0, #8
+        0x91002000, // add  x0, x0, #8
+    ];
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    for hash in ["", "#"] {
+        let sink = materialize_one_section(&text(hash)).unwrap();
+        let sec = (sink.sections().iter())
+            .find(|s| s.name == ".t")
+            .expect("`.t` emitted");
+        assert_eq!(sec.bytes, bytes, "`{hash}`");
+    }
+}
+
 /// An immediate or a memory offset written as a label difference is an
 /// absolute value the section layout supplies, and on A64 the value
 /// selects the encoding: `prfm` takes the scaled form only for a
@@ -852,8 +1059,8 @@ fn file_scope_a64_negative_addsub_imm_assembles() {
                 add d7, d7, d16\n\
                 sub d7, d7, d16\n\
                 .popsection\n";
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
-    encode_a64_file_asm_section_code(&mut blocks).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
+    encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -913,8 +1120,8 @@ fn file_scope_a64_mops_assemble() {
                 sete [x0]!, x1!, x2\n\
                 seten [x1]!, x2!, x3\n\
                 setpn [x0]!, x1!, xzr\n.popsection\n";
-    let mut blocks = extract_file_scope_asm_sections(text, true).unwrap();
-    encode_a64_file_asm_section_code(&mut blocks).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(text, GNU_A64).unwrap();
+    encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -972,8 +1179,8 @@ fn file_scope_a64_subsection_org_rept_assemble() {
     let text = prepare_file_asm_text(text, AsmComments::A64)
         .checked()
         .unwrap();
-    let mut blocks = extract_file_scope_asm_sections(&text, true).unwrap();
-    encode_a64_file_asm_section_code(&mut blocks).unwrap();
+    let mut blocks = extract_file_scope_asm_sections(&text, GNU_A64).unwrap();
+    encode_a64_file_asm_section_code(&mut blocks, ELF).unwrap();
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -1015,8 +1222,8 @@ fn a64_file_asm_sink_result(text: &str) -> Result<AsmSectionSink, alloc::string:
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::{materialize_asm_sections, prepare_file_asm_text};
     let text = prepare_file_asm_text(text, AsmComments::A64).checked()?;
-    let mut blocks = extract_file_scope_asm_sections(&text, true)?;
-    encode_a64_file_asm_section_code(&mut blocks)?;
+    let mut blocks = extract_file_scope_asm_sections(&text, GNU_A64)?;
+    encode_a64_file_asm_section_code(&mut blocks, ELF)?;
     let mut sink = AsmSectionSink::default();
     materialize_asm_sections(
         &blocks,
@@ -1367,7 +1574,7 @@ fn emit_return_42() {
     let mut tlv_fx = Vec::new();
     let mut tlv_desc = Vec::new();
     let mut pc_to_native = alloc::vec![usize::MAX; func.end_pc + 1];
-    let mut ssa_line_rows: Vec<(usize, u32, u32)> = Vec::new();
+    let mut ssa_line_rows: Vec<crate::c5::codegen::LineRow> = Vec::new();
     let mut prologue_native: alloc::collections::BTreeMap<usize, usize> =
         alloc::collections::BTreeMap::new();
     let mut elf_tpoff = Vec::new();
@@ -1420,7 +1627,7 @@ fn emit_return_42() {
             &mut tlv_fx,
             &mut tlv_desc,
             &alloc::collections::BTreeMap::new(),
-            &alloc::collections::BTreeMap::new(),
+            &Default::default(),
             &[],
             &mut Vec::new(),
             &mut Vec::new(),
@@ -2189,7 +2396,7 @@ fn try_emit_spilled_shift_op(dst: Place) -> Result<Vec<u32>, Unsupported> {
     let scratch = ScratchPool::new();
     let mut code = CodeBuf::default();
     emit_shift_op(
-        &mut code, dst, op, lhs, rhs, shift, amount, &alloc, frame, &scratch,
+        &mut code, v, op, lhs, rhs, shift, amount, &alloc, frame, &scratch,
     )?;
     Ok(code
         .as_chunks::<4>()
@@ -2607,7 +2814,7 @@ fn emit_return_one_plus_two() {
     let mut tlv_fx = Vec::new();
     let mut tlv_desc = Vec::new();
     let mut pc_to_native = alloc::vec![usize::MAX; func.end_pc + 1];
-    let mut ssa_line_rows: Vec<(usize, u32, u32)> = Vec::new();
+    let mut ssa_line_rows: Vec<crate::c5::codegen::LineRow> = Vec::new();
     let mut prologue_native: alloc::collections::BTreeMap<usize, usize> =
         alloc::collections::BTreeMap::new();
     let mut elf_tpoff = Vec::new();
@@ -2660,7 +2867,7 @@ fn emit_return_one_plus_two() {
             &mut tlv_fx,
             &mut tlv_desc,
             &alloc::collections::BTreeMap::new(),
-            &alloc::collections::BTreeMap::new(),
+            &Default::default(),
             &[],
             &mut Vec::new(),
             &mut Vec::new(),
@@ -2712,7 +2919,7 @@ fn emit_if_else_returns() {
     let mut tlv_fx = Vec::new();
     let mut tlv_desc = Vec::new();
     let mut pc_to_native = alloc::vec![usize::MAX; func.end_pc + 1];
-    let mut ssa_line_rows: Vec<(usize, u32, u32)> = Vec::new();
+    let mut ssa_line_rows: Vec<crate::c5::codegen::LineRow> = Vec::new();
     let mut prologue_native: alloc::collections::BTreeMap<usize, usize> =
         alloc::collections::BTreeMap::new();
     let mut elf_tpoff = Vec::new();
@@ -2765,7 +2972,7 @@ fn emit_if_else_returns() {
             &mut tlv_fx,
             &mut tlv_desc,
             &alloc::collections::BTreeMap::new(),
-            &alloc::collections::BTreeMap::new(),
+            &Default::default(),
             &[],
             &mut Vec::new(),
             &mut Vec::new(),

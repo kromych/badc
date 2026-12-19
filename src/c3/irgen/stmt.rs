@@ -73,6 +73,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             if lc.line > 0 {
                 self.b.set_src(InstSrc {
                     line: lc.line,
+                    col: 0,
                     file,
                     offset: span.start,
                 });
@@ -272,7 +273,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     );
                     let ptr = self.b.imm_data(msg_off);
                     self.b
-                        .call_ext(puts_bind, alloc::vec![ptr], FpMask::EMPTY, false);
+                        .call_c(puts_bind, alloc::vec![ptr], FpMask::EMPTY, false);
                     self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
                     self.b.unreachable();
                     self.b.switch_to(ok_bb);
@@ -308,7 +309,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                         value: false,
                         volatile_object: false,
                         early_clobber,
-                        fp_limit: 0,
+                        fp_regs: 0,
                     });
                     args.push(addr);
                 }
@@ -333,7 +334,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                         value: false,
                         volatile_object: false,
                         early_clobber: false,
-                        fp_limit: 0,
+                        fp_regs: 0,
                     });
                     args.push(val);
                 }
@@ -359,6 +360,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     clobber_fp_regs,
                     clobber_memory,
                     basic: false,
+                    volatile: true,
                 };
                 self.b.inline_asm(Box::new(block), args);
             }
@@ -807,7 +809,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                             );
                             let cmp =
                                 self.b
-                                    .call_ext(bidx, alloc::vec![sv, pv], FpMask::EMPTY, false);
+                                    .call_c(bidx, alloc::vec![sv, pv], FpMask::EMPTY, false);
                             self.b.binop_imm(BinOp::Eq, cmp, 0)
                         } else if self.m.typed.types.unwrap_distinct(sty) == TypeId::TYPEID {
                             self.emit_typeid_is_subtype_of(sv, pv)
@@ -870,7 +872,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.switch_to(next_check);
             }
         }
-        self.b.jmp(default_bb.unwrap_or(exit_bb));
+        if !self.terminated {
+            self.b.jmp(default_bb.unwrap_or(exit_bb));
+        }
 
         // Emit case bodies (C3 switches do not implicitly fall through unless empty or `nextcase`).
         for (ci, c) in cases.iter().enumerate() {

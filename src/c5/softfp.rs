@@ -38,13 +38,60 @@ fn round_to_f64(sign: u64, exp: i64, frac: u64, sticky: bool) -> u64 {
     sign + ((e_field << 52) + sig + u64::from(round_up))
 }
 
+/// The value of a hexadecimal floating literal with integer digits `int`,
+/// fraction digits `frac` (other bytes are skipped) and binary exponent
+/// `exp`, rounded once to nearest, ties to even: to binary64, or to
+/// binary32 held as binary64 when `single` (C17 6.4.4.2p3).
+pub(crate) fn hex_float(int: &[u8], frac: &[u8], exp: i64, single: bool) -> f64 {
+    // The first 32 significant hex digits; later non-zero ones are sticky.
+    let (mut mant, mut sticky, mut exp2) = (0u128, false, exp);
+    let int_digits = int.iter().map(|&b| (b, false));
+    for (b, in_frac) in int_digits.chain(frac.iter().map(|&b| (b, true))) {
+        let Some(d) = (b as char).to_digit(16) else {
+            continue;
+        };
+        if mant >> 124 == 0 {
+            mant = mant << 4 | u128::from(d);
+            exp2 -= i64::from(in_frac) * 4;
+        } else {
+            sticky |= d != 0;
+            exp2 += i64::from(!in_frac) * 4;
+        }
+    }
+    if mant == 0 {
+        return 0.0;
+    }
+    let lz = mant.leading_zeros();
+    let norm = mant << lz;
+    let top = (norm >> 64) as u64;
+    let sticky = sticky || norm as u64 != 0;
+    let e = exp2
+        .saturating_add(127 - i64::from(lz))
+        .clamp(-1 << 20, 1 << 20);
+    if !single {
+        return f64::from_bits(round_to_f64(0, e, top, sticky));
+    }
+    // Rounded to odd at binary64 precision, a value narrows to binary32
+    // correctly: binary64 carries more than twice binary32's bits.
+    let e64 = e + 1023;
+    if e64 >= 0x7ff {
+        return f64::INFINITY;
+    }
+    if e64 <= 0 {
+        return 0.0;
+    }
+    let odd = u64::from(top & 0x7ff != 0 || sticky);
+    let bits = (e64 as u64) << 52 | (top >> 11) & ((1 << 52) - 1) | odd;
+    f64::from(f64::from_bits(bits) as f32)
+}
+
 /// Narrow a binary64 bit pattern to binary32, rounding to nearest with
-/// ties to even. A NaN keeps the leading bits of its payload and is
-/// quieted, as the hardware narrowing conversion does.
+/// ties to even. A NaN keeps its quiet bit and its payload's leading bits,
+/// so a binary32 NaN carried in binary64 narrows back unchanged.
 pub(crate) fn f64_to_f32(bits: u64) -> u32 {
     if (bits >> 52) & 0x7ff == 0x7ff && bits & ((1 << 52) - 1) != 0 {
         let sign = ((bits >> 63) as u32) << 31;
-        return sign | 0x7fc0_0000 | ((bits >> 29) as u32 & 0x003f_ffff);
+        return sign | 0x7f80_0000 | ((bits >> 29) as u32 & 0x007f_ffff).max(1);
     }
     (f64::from_bits(bits) as f32).to_bits()
 }
@@ -158,29 +205,6 @@ pub(crate) fn f128_to_f64(lo: u64, hi: u64) -> u64 {
     // Bits shifted out the top never exist; bits revealed at the
     // bottom are zero, so the sticky classification is unchanged.
     round_to_f64(sign, eff - 16383 - sh, shifted, sticky)
-}
-
-/// 16-byte object image of a binary64 value in `kind`'s storage
-/// format, little-endian, padding zeroed. For `F64` the low 8 bytes
-/// carry the value and the high 8 are zero (callers size the copy).
-pub(crate) fn long_double_image(bits: u64, kind: crate::c5::codegen::LongDoubleKind) -> [u8; 16] {
-    let mut img = [0u8; 16];
-    match kind {
-        crate::c5::codegen::LongDoubleKind::F64 => {
-            img[..8].copy_from_slice(&bits.to_le_bytes());
-        }
-        crate::c5::codegen::LongDoubleKind::X87 => {
-            let (frac, se) = f64_to_f80(bits);
-            img[..8].copy_from_slice(&frac.to_le_bytes());
-            img[8..10].copy_from_slice(&se.to_le_bytes());
-        }
-        crate::c5::codegen::LongDoubleKind::Binary128 => {
-            let (lo, hi) = f64_to_f128(bits);
-            img[..8].copy_from_slice(&lo.to_le_bytes());
-            img[8..].copy_from_slice(&hi.to_le_bytes());
-        }
-    }
-    img
 }
 
 #[cfg(test)]
@@ -318,25 +342,19 @@ mod tests {
     /// after its payload truncates.
     #[test]
     fn specials_survive() {
-        for kind in [
-            crate::c5::codegen::LongDoubleKind::X87,
-            crate::c5::codegen::LongDoubleKind::Binary128,
-        ] {
-            let back = |img: &[u8; 16]| -> u64 {
-                let w = |a: usize| u64::from_le_bytes(img[a..a + 8].try_into().unwrap());
-                match kind {
-                    crate::c5::codegen::LongDoubleKind::X87 => {
-                        f80_to_f64(w(0), u16::from_le_bytes(img[8..10].try_into().unwrap()))
-                    }
-                    _ => f128_to_f64(w(0), w(8)),
-                }
-            };
+        let x87 = |v: f64| {
+            let (frac, se) = f64_to_f80(v.to_bits());
+            f80_to_f64(frac, se)
+        };
+        let q = |v: f64| {
+            let (lo, hi) = f64_to_f128(v.to_bits());
+            f128_to_f64(lo, hi)
+        };
+        for back in [x87, q] {
             for v in [f64::INFINITY, f64::NEG_INFINITY] {
-                let img = long_double_image(v.to_bits(), kind);
-                assert_eq!(back(&img), v.to_bits(), "{kind:?}");
+                assert_eq!(back(v), v.to_bits());
             }
-            let img = long_double_image(f64::NAN.to_bits(), kind);
-            assert!(f64::from_bits(back(&img)).is_nan());
+            assert!(f64::from_bits(back(f64::NAN)).is_nan());
         }
         // A binary128 NaN whose payload lives only in the discarded
         // low bits still narrows to a NaN.
@@ -357,21 +375,5 @@ mod tests {
             f80_to_f64(1 << 63, 0x0000),
             f64::from_bits(round_to_f64(0, 1 - 16383, 1 << 63, false)).to_bits()
         );
-    }
-
-    /// Image layout: x87 pads bytes 10..16 with zero; binary128 fills
-    /// all 16.
-    #[test]
-    fn image_layout_matches_the_abi() {
-        let img = long_double_image(1.0f64.to_bits(), crate::c5::codegen::LongDoubleKind::X87);
-        assert_eq!(&img[..10], &[0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]);
-        assert_eq!(&img[10..], &[0; 6]);
-        let img = long_double_image(
-            1.0f64.to_bits(),
-            crate::c5::codegen::LongDoubleKind::Binary128,
-        );
-        assert_eq!(img[15], 0x3f);
-        assert_eq!(img[14], 0xff);
-        assert_eq!(&img[..14], &[0; 14]);
     }
 }

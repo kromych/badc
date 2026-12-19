@@ -36,7 +36,7 @@ Disassembly of section .text:
                	movq	$-0x1, %rax
                	retq
                	shlq	%rax
-               	leaq	0x1(%rax), %rsi
+               	leal	0x1(%rax), %esi
                	movl	%esi, <rip> # <addr>
                	addq	%rcx, %rax
                	addq	%rdx, %rax

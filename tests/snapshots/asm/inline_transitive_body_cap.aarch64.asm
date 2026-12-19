@@ -35,8 +35,8 @@ Disassembly of section .text:
                	eor	x1, x1, x1, lsr #17
                	add	x2, x2, x1
                	add	x1, x0, #0x2
-               	mov	x17, #0x7               // =7
-               	mul	x1, x1, x17
+               	lsl	x17, x1, #3
+               	sub	x1, x17, x1
                	add	x1, x1, #0x1
                	eor	x1, x1, x1, lsr #2
                	add	x1, x1, x1, lsl #3

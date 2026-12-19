@@ -34,24 +34,24 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x18, %rsp
-               	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	movq	$-0x1, %rdi
                	callq	<addr>
-               	movq	%rax, %r12
+               	movq	%rax, %rbp
                	movl	$0x1, %edi
                	callq	<addr>
-               	leaq	(%r12,%rax), %rbx
-               	cmpq	%r12, %rbx
-               	setb	%r12b
-               	movzbq	%r12b, %r12
+               	leaq	(%rbp,%rax), %rbx
+               	cmpq	%rbp, %rbx
+               	setb	%bpl
+               	movzbq	%bpl, %rbp
                	testq	%rbx, %rbx
                	jne	<addr>
-               	cmpl	$0x1, %r12d
+               	cmpl	$0x1, %ebp
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq
                	xorl	%edi, %edi
@@ -76,24 +76,24 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq
                	movl	$0x1, %edi
                	callq	<addr>
-               	xorq	$-0x1, %rax
+               	notq	%rax
                	incq	%rax
                	testq	%rax, %rax
                	sete	%cl
                	movzbq	%cl, %rcx
-               	decq	%rcx
+               	decl	%ecx
                	cmpq	$-0x1, %rax
                	jne	<addr>
                	cmpl	$-0x1, %ecx
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq
                	movl	$0x1, %edi
@@ -102,7 +102,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq
                	movl	$0x1, %edi
@@ -113,7 +113,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq
                	xorl	%edi, %edi
@@ -126,7 +126,7 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq
                	xorl	%edi, %edi
@@ -136,7 +136,7 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpq	0x18(%rsp), %rbx
                	jne	<addr>
-               	cmpq	%rax, %r12
+               	cmpq	%rax, %rbp
                	jne	<addr>
                	movl	$0x5, %edi
                	callq	<addr>
@@ -154,11 +154,11 @@ Disassembly of section .text:
                	jae	<addr>
                	movl	$0x7, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq
                	xorl	%eax, %eax
                	popq	%rbx
-               	popq	%r12
+               	popq	%rbp
                	addq	$0x18, %rsp
                	retq

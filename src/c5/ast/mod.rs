@@ -58,6 +58,7 @@ impl SrcPos {
     pub(crate) fn inst_src(self) -> crate::c5::ir::InstSrc {
         crate::c5::ir::InstSrc {
             line: self.line,
+            col: 0,
             file: u32::from(self.file),
             offset: self.offset,
         }
@@ -805,8 +806,16 @@ pub(crate) enum LocalInit {
     Runtime {
         zero_init: Option<LocalInitPrelude>,
         elements: Vec<RuntimeInitElement>,
+        /// The members a translation spells of the unions it initializes.
+        #[cfg_attr(not(feature = "zig"), allow(dead_code))]
+        unions: UnionMembers,
     },
 }
+
+/// The member a brace list initializes of each union it reaches, by the
+/// union's offset in the object and its struct id: the first member or
+/// the one a designator names (C17 6.7.9p17, p18).
+pub(crate) type UnionMembers = alloc::collections::BTreeMap<(i64, u32), u32>;
 
 /// The zero prelude of a `Runtime` initializer: either a copy from a
 /// staged template or the inline stores that replace it.
@@ -857,14 +866,24 @@ pub(crate) enum Decl {
     /// 6.2.4p3 (lifetime is whole program) + 6.7.8p4 (init must
     /// be constant). The parser promotes the symbol to the `Glo`
     /// class with persistent storage in `.data`; the initializer
-    /// is staged at TU load time, not at the declaration site.
-    /// The AST records the binding for completeness; the walker
-    /// emits nothing because the storage + init live outside the
-    /// function body.
+    /// is staged at TU load time, not at the declaration site, so
+    /// the walker emits nothing.
     StaticLocal {
-        /// The object declared, which the `Debug` form shows.
-        #[allow(dead_code)]
+        /// The binding, which names the object.
+        #[cfg_attr(not(feature = "zig"), allow(dead_code))]
         sym: u32,
+        /// The object, which a reference resolves to.
+        #[cfg_attr(not(feature = "zig"), allow(dead_code))]
+        record: u32,
+        /// The initializer as written, for a Zig translation.
+        init: LocalInit,
+    },
+    /// A struct, union or enumeration defined at block scope (C17 6.7.2.3), recorded
+    /// for a Zig translation, which declares the type at this point. The
+    /// walker emits nothing.
+    Tag {
+        #[cfg_attr(not(feature = "zig"), allow(dead_code))]
+        id: usize,
     },
 }
 
@@ -1051,7 +1070,7 @@ pub(crate) struct Ast {
     /// The parser's integer folds of this tree's expressions, by expression
     /// and fold mode. A fold reads only the expression's own tree, and an
     /// operand of a chain is asked for again at each operator after it.
-    pub(crate) folds: core::cell::RefCell<hashbrown::HashMap<(ExprId, u8), Option<i64>>>,
+    pub(crate) folds: core::cell::RefCell<crate::hash::HashMap<(ExprId, u8), Option<i64>>>,
     pub stmts: Vec<Stmt>,
     pub decls: Vec<Decl>,
     /// Extended inline-asm descriptors, indexed by [`Expr::InlineAsm`].
@@ -1102,6 +1121,91 @@ pub(crate) struct Ast {
     /// The runtime check of the address a dereference, subscript or member
     /// node accesses, keyed by the node.
     pub access_checks: alloc::collections::BTreeMap<ExprId, ValueCheck>,
+    /// The value of a `long double` floating constant, as binary128
+    /// container bits, where the target's format is wider than the
+    /// binary64 its node's `bits` hold.
+    pub long_double_lits: alloc::collections::BTreeMap<ExprId, u128>,
+    /// The expression the source wrote where the parse built a lowering of
+    /// it, keyed by the lowering's node; recorded for a Zig translation.
+    pub source_forms: alloc::collections::BTreeMap<ExprId, Expr>,
+    /// How the source spelled a node, where the node does not show it,
+    /// keyed by the node; recorded for a Zig translation.
+    pub spellings: alloc::collections::BTreeMap<ExprId, Spelling>,
+    /// The function type a node leads to and the pointer levels above it,
+    /// for the nodes the parse recorded one for; kept for a Zig translation.
+    pub fn_types: alloc::collections::BTreeMap<ExprId, (crate::c5::symbol::FnType, i64)>,
+    /// The function type a block-scope function pointer's declaration
+    /// names and its pointer levels, keyed by the declaration; recorded for
+    /// a Zig translation.
+    pub decl_fn_types: alloc::collections::BTreeMap<DeclId, (crate::c5::symbol::FnType, i64)>,
+    /// The `case` labels as written, by statement; recorded for a Zig translation.
+    pub case_labels: alloc::collections::BTreeMap<StmtId, (CaseLabel, Option<CaseLabel>)>,
+    /// The macro whose replacement list gave a constant, by its node;
+    /// recorded for a Zig translation.
+    pub literal_macros: alloc::collections::BTreeMap<ExprId, alloc::string::String>,
+    /// The nodes the source wrote in parentheses (C17 6.5.1p5); recorded
+    /// for a Zig translation.
+    pub grouped: alloc::collections::BTreeSet<ExprId>,
+    /// The member a member node names, by its position in the fields of
+    /// its record, an anonymous member's promoted ones included; recorded
+    /// for a Zig translation.
+    pub members: alloc::collections::BTreeMap<ExprId, u32>,
+}
+
+/// A `case` label's expression, and its value before the conversion to the
+/// promoted type of the controlling expression (C17 6.8.4.2p5).
+pub(crate) type CaseLabel = (ExprId, i128);
+
+/// How the source spelled a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Spelling {
+    /// An enumeration constant, by its symbol.
+    Enumerator(u32),
+    /// A character constant: `wide` for an `L`, `u` or `U` prefix.
+    Char { wide: bool },
+    /// `!x`, which the parse builds as `x == 0`.
+    LogicalNot,
+    /// `&f` of a function designator, whose node is the designator's.
+    FunctionAddress,
+    /// `&a` of an array, whose node is the array's, of type `ty`; `row` where
+    /// the array is a row of an array of arrays.
+    ArrayAddress { ty: i64, row: bool },
+    /// `sizeof` of type name `ty`, of base or, where `alone`, name `typedef`.
+    SizeofType {
+        ty: i64,
+        typedef: Option<u32>,
+        alone: bool,
+    },
+    /// `sizeof` of an expression node.
+    SizeofExpr(ExprId),
+    /// A cast whose type name spells its base type with a typedef name,
+    /// by its symbol.
+    Typedef(u32),
+    /// A cast the source wrote whose type name names no typedef.
+    Cast,
+    /// A `~` (C17 6.5.3.3p4), built as an exclusive or with all ones.
+    BitNot,
+    /// A mask the parse adds to keep an unsigned value to its type's
+    /// width (C17 6.2.5p9).
+    Mask,
+    /// A string literal of `bytes` bytes, its terminator included.
+    String { bytes: u32 },
+    /// The first element of an array a string literal initializes, by the
+    /// literal's node.
+    StringInit(ExprId),
+    /// A compound literal whose type name spells its base type with
+    /// `typedef`, and of an array of arrays `row` the type of a row, which
+    /// its node, holding the element type and their count, does not give.
+    Literal {
+        typedef: Option<u32>,
+        row: Option<i64>,
+    },
+    /// `a[i]` selecting a row of an array of arrays, whose node is the step
+    /// to the row; the row decays to a pointer of type `ty`.
+    Row { ty: i64 },
+    /// `*p` of a pointer to an array, whose node casts `p` to the pointer
+    /// the array decays to.
+    Pointee,
 }
 
 /// A runtime check of a node's value: the check, and what the value is
@@ -1230,8 +1334,10 @@ macro_rules! visit_data_offsets {
         }
         for decl in $decls {
             match decl {
-                Decl::Local { init, .. } => visit_data_offsets!(@init init, $f),
-                Decl::Vla { .. } | Decl::StaticLocal { .. } => {}
+                Decl::Local { init, .. } | Decl::StaticLocal { init, .. } => {
+                    visit_data_offsets!(@init init, $f)
+                }
+                Decl::Vla { .. } | Decl::Tag { .. } => {}
             }
         }
     };
@@ -1584,9 +1690,11 @@ impl Ast {
                     | Stmt::Labeled { body, .. } => s(*body),
                     Stmt::AsmGoto(idx) => self.asm_children(*idx, &mut f),
                     Stmt::Decl(d) => match self.decl(*d) {
-                        Decl::Local { init, .. } => init_children(init, |x| f(Node::Expr(x))),
+                        Decl::Local { init, .. } | Decl::StaticLocal { init, .. } => {
+                            init_children(init, |x| f(Node::Expr(x)))
+                        }
                         Decl::Vla { dim, .. } => f(Node::Expr(*dim)),
-                        Decl::StaticLocal { .. } => {}
+                        Decl::Tag { .. } => {}
                     },
                     Stmt::CleanupJump { cleanups, jump } => {
                         cleanups.iter().copied().for_each(&mut s);

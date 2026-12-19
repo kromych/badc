@@ -1,7 +1,10 @@
 //! Mach-O 64-bit image writer for arm64: the header, the load-command
-//! stream, the `__TEXT` / `__DATA_CONST` / `__DATA` / `__DWARF`
-//! segments and the `__LINKEDIT` tables dyld binds from. The CLI shim
-//! signs the result; macOS refuses to exec an unsigned image.
+//! stream, the `__TEXT` / `__DATA_CONST` / `__DATA` segments and the
+//! `__LINKEDIT` tables dyld binds from. The CLI shim signs the result;
+//! macOS refuses to exec an unsigned image. The image's DWARF goes to its
+//! dSYM, as the platform's linker leaves it to `dsymutil`.
+
+mod dsym;
 
 use super::code_signature;
 use crate::c5::codegen::{EhFrameTarget, PointerSlot};
@@ -63,6 +66,8 @@ const PAGE_SIZE: u64 = crate::c5::layout::MACHO_PAGE_SIZE as u64;
 const PAGEZERO_VMSIZE: u64 = 0x1_0000_0000;
 
 const MIN_MACOS: u32 = 11 << 16;
+/// The first release whose dyld reads `S_INIT_FUNC_OFFSETS`.
+const MIN_MACOS_INIT_OFFSETS: u32 = 12 << 16;
 /// The SDK an image claims when the link declares none: libSystem gives
 /// an image the behaviors of the SDK it was built against (the allocator
 /// among them), and this is the current one.
@@ -100,18 +105,18 @@ const N_WEAK_DEF: u16 = 0x0080;
 const EXPORT_SYMBOL_FLAGS_WEAK_DEFINITION: u64 = 0x04;
 const DYNAMIC_LOOKUP_ORDINAL: u8 = 0xFE;
 const EXECUTABLE_ORDINAL: u8 = 0xFF;
-const SECT_INDEX_TEXT: u8 = 1;
-const SECT_INDEX_CONST: u8 = 2;
 /// `n_sect` is one byte and numbers an image's sections from 1
 /// (`<mach-o/nlist.h>`, `MAX_SECT`). The writer's own sections take up to
-/// 16 of the numbers: 11 of code and data, 5 of `__DWARF`.
+/// 17 of the numbers: 11 of code and data, and the 6 of `__DWARF` the
+/// dSYM numbers after them.
 const MAX_SECT: usize = 255;
-const MAX_NAMED_SECTIONS: usize = MAX_SECT - 16;
+const MAX_NAMED_SECTIONS: usize = MAX_SECT - 17;
 /// Family whose region held a named section's bytes, hence the segment it
-/// is declared in: `__TEXT` past `__const`, `__DATA_CONST` past its
-/// `__const`, `__DATA` past `__data` or past `__bss`.
+/// is declared in: `__TEXT` ahead of `__text` or past `__const`,
+/// `__DATA_CONST` past its `__const`, `__DATA` past `__data` or past `__bss`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NamedFamily {
+    Code,
     Const,
     DataConst,
     Data,
@@ -122,6 +127,8 @@ enum NamedFamily {
 struct NamedOut<'a> {
     name: &'a str,
     family: NamedFamily,
+    /// [`crate::c5::codegen::NamedSection::literals`].
+    literals: Option<u8>,
     start: u64,
     size: u64,
     addr: u64,
@@ -133,6 +140,7 @@ struct NamedOut<'a> {
 /// past the family they ride in.
 #[derive(Clone, Copy, Default)]
 struct NamedCounts {
+    code: u8,
     konst: u8,
     data_const: u8,
     data: u8,
@@ -141,17 +149,23 @@ struct NamedCounts {
 const SG_READ_ONLY: u32 = 0x10;
 
 const S_ATTR_DEBUG: u32 = 0x0200_0000;
+/// A section holding instructions, which debuggers resolve code in.
+const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
 /// ld64's `__eh_frame` type: `S_COALESCED` and three attributes.
 const S_EH_FRAME_FLAGS: u32 = 0x6800_000B;
+/// `S_INIT_FUNC_OFFSETS`: 32-bit offsets from `__TEXT` to initializer functions.
+const S_INIT_FUNC_OFFSETS: u32 = 0x16;
 
 /// Mach-O section type bits used by the TLV layout.
 #[allow(dead_code)]
 const S_ZEROFILL: u32 = 0x1; // __bss (zero-fill, no file backing)
-const S_THREAD_LOCAL_REGULAR: u32 = 0x11; // __thread_data (init data)
-const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12; // __thread_bss (zero-fill)
-const S_THREAD_LOCAL_VARIABLES: u32 = 0x13; // __thread_vars (descriptors)
+pub(crate) const S_THREAD_LOCAL_REGULAR: u32 = 0x11; // __thread_data (init data)
+pub(crate) const S_THREAD_LOCAL_ZEROFILL: u32 = 0x12; // __thread_bss (zero-fill)
+pub(crate) const S_THREAD_LOCAL_VARIABLES: u32 = 0x13; // __thread_vars (descriptors)
 
-const TLV_DESCRIPTOR_SIZE: u64 = 24;
+/// A `__thread_vars` entry: the bootstrap routine, a key, the variable's
+/// offset in the thread's block.
+pub(crate) const TLV_DESCRIPTOR_SIZE: u64 = 24;
 
 const TLV_BOOTSTRAP_SYMBOL: &str = "__tlv_bootstrap";
 
@@ -524,16 +538,34 @@ fn section64(
     }
 }
 
+/// The longest prefix of `name` whose characters a 16-byte name field holds
+/// whole.
+fn name_field(name: &str) -> &str {
+    let mut end = name.len().min(16);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
+}
+
 /// `Section64` for one named section, declared inside `segname`.
 fn named_section64(n: &NamedOut<'_>, segname: &str, zerofill: bool) -> Section64 {
+    use crate::c5::mach_o_name::{literal_type, section_pair};
+    let sectname = section_pair(n.name).map_or_else(|| name_field(n.name), |(_, s)| s);
+    let flags = match (zerofill, n.literals) {
+        (true, _) => S_ZEROFILL,
+        (false, Some(size)) => literal_type(size),
+        (false, None) if n.family == NamedFamily::Code => S_ATTR_SOME_INSTRUCTIONS,
+        (false, None) => 0,
+    };
     section64(
-        &n.name[..n.name.len().min(16)],
+        sectname,
         segname,
         n.addr,
         n.size,
         if zerofill { 0 } else { n.fileoff },
         n.align_log2,
-        if zerofill { S_ZEROFILL } else { 0 },
+        flags,
     )
 }
 
@@ -555,16 +587,30 @@ struct SectionPlacement {
 }
 
 /// The thread-local sections of `__DATA`: `__thread_vars` (a 24-byte
-/// descriptor per variable) and the per-thread storage, file-backed as
-/// `__thread_data` once any variable has an initializer, else the zero-fill
-/// `__thread_bss`.
+/// descriptor per variable) and the per-thread storage, its first
+/// `init_size` bytes file-backed as `__thread_data` and the rest the
+/// zero-fill `__thread_bss`, as ld64 lays them out. dyld takes the template
+/// from the first of these sections to the end of the last.
 #[derive(Clone, Copy)]
 struct TlvSections {
     vars: SectionPlacement,
     storage: SectionPlacement,
     /// log2 of the storage's alignment, the section header's `align`.
     storage_align: u32,
-    initialized: bool,
+    init_size: u64,
+}
+
+/// The sizes of `__thread_data` and `__thread_bss`: the template's
+/// initialized bytes and the zero fill past them.
+fn tlv_storage_sizes(build: &Build) -> (u64, u64) {
+    let init = build.tls_init_size.min(build.tls_data.len()) as u64;
+    (init, build.tls_len() as u64 - init)
+}
+
+/// The storage sections emitted for `sizes`: storage of no bytes keeps an
+/// empty `__thread_bss`.
+fn tlv_storage_present((init, zero): (u64, u64)) -> (bool, bool) {
+    (init > 0, zero > 0 || init == 0)
 }
 
 /// `LC_SEGMENT_64` for a segment with no sections (`__PAGEZERO`,
@@ -625,21 +671,24 @@ fn segment(
     out
 }
 
-/// `__TEXT`: `__text`, then `__const` (the read-only data prefix, the
+/// `__TEXT`: the named code sections, `__text`, then `__const` (the read-only data prefix, the
 /// producer fingerprint and the switch tables; no relocated slot, so the
 /// segment's R+X mapping serves it, and no instruction attribute so tools
-/// do not decode it), then the read-only named sections, then the unwind
-/// tables dyld finds by name, `__unwind_info` and `__eh_frame`.
+/// do not decode it), then the read-only named sections, then optional
+/// trailing metadata (`__unwind_info`, `__eh_frame`, `__init_offsets`).
 fn segment_text(
     place: SegmentPlacement,
+    code: &[&NamedOut<'_>],
     text: SectionPlacement,
     konst: SectionPlacement,
     const_align: u32,
     named: &[&NamedOut<'_>],
-    unwind: Option<SectionPlacement>,
-    eh_frame: Option<SectionPlacement>,
+    trailing: &[(&str, Option<SectionPlacement>, u32, u32)],
 ) -> Vec<u8> {
-    let mut sections = alloc::vec![
+    let mut sections: Vec<Section64> = (code.iter())
+        .map(|n| named_section64(n, "__TEXT", false))
+        .collect();
+    sections.extend([
         section64(
             "__text",
             "__TEXT",
@@ -647,7 +696,7 @@ fn segment_text(
             text.size,
             text.offset,
             2,
-            0x8000_0400
+            0x8000_0400,
         ),
         section64(
             "__const",
@@ -656,31 +705,16 @@ fn segment_text(
             konst.size,
             konst.offset,
             const_align,
-            0
-        ),
-    ];
-    sections.extend(named.iter().map(|n| named_section64(n, "__TEXT", false)));
-    if let Some(u) = unwind {
-        sections.push(section64(
-            "__unwind_info",
-            "__TEXT",
-            u.addr,
-            u.size,
-            u.offset,
-            2,
             0,
-        ));
-    }
-    if let Some(e) = eh_frame {
-        sections.push(section64(
-            "__eh_frame",
-            "__TEXT",
-            e.addr,
-            e.size,
-            e.offset,
-            3,
-            S_EH_FRAME_FLAGS,
-        ));
+        ),
+    ]);
+    sections.extend(named.iter().map(|n| named_section64(n, "__TEXT", false)));
+    for &(name, sect, align, flags) in trailing {
+        if let Some(s) = sect {
+            sections.push(section64(
+                name, "__TEXT", s.addr, s.size, s.offset, align, flags,
+            ));
+        }
     }
     segment(
         "__TEXT",
@@ -765,52 +799,42 @@ fn segment_data(
             3,
             S_THREAD_LOCAL_VARIABLES,
         ));
-        let (name, flags, offset) = if t.initialized {
-            ("__thread_data", S_THREAD_LOCAL_REGULAR, t.storage.offset)
-        } else {
-            ("__thread_bss", S_THREAD_LOCAL_ZEROFILL, 0)
-        };
-        sections.push(section64(
-            name,
-            "__DATA",
-            t.storage.addr,
-            t.storage.size,
-            offset,
-            t.storage_align,
-            flags,
-        ));
+        let sizes = (t.init_size, t.storage.size - t.init_size);
+        let (data, zero) = tlv_storage_present(sizes);
+        if data {
+            sections.push(section64(
+                "__thread_data",
+                "__DATA",
+                t.storage.addr,
+                sizes.0,
+                t.storage.offset,
+                t.storage_align,
+                S_THREAD_LOCAL_REGULAR,
+            ));
+        }
+        if zero {
+            // The zero fill keeps its template offsets, so it starts where
+            // the initialized bytes end, at the alignment that address has.
+            let align = match sizes.0 {
+                0 => t.storage_align,
+                n => t.storage_align.min(n.trailing_zeros()),
+            };
+            sections.push(section64(
+                "__thread_bss",
+                "__DATA",
+                t.storage.addr + sizes.0,
+                sizes.1,
+                0,
+                align,
+                S_THREAD_LOCAL_ZEROFILL,
+            ));
+        }
     }
     if let Some((addr, size)) = bss {
         sections.push(section64("__bss", "__DATA", addr, size, 0, 3, S_ZEROFILL));
     }
     sections.extend(named_bss.iter().map(|n| named_section64(n, "__DATA", true)));
     segment("__DATA", place, VM_PROT_READ | VM_PROT_WRITE, 0, &sections)
-}
-
-/// `__DWARF`: the five debug sections back to back.
-fn segment_dwarf(place: SegmentPlacement, sections: [(u32, u64); 5]) -> Vec<u8> {
-    const NAMES: [&str; 5] = [
-        "__debug_info",
-        "__debug_abbrev",
-        "__debug_line",
-        "__debug_str",
-        "__debug_frame",
-    ];
-    let mut addr = place.vmaddr;
-    let mut headers = Vec::with_capacity(5);
-    for (name, (offset, size)) in NAMES.iter().zip(sections) {
-        headers.push(section64(
-            name,
-            "__DWARF",
-            addr,
-            size,
-            offset,
-            0,
-            S_ATTR_DEBUG,
-        ));
-        addr += size;
-    }
-    segment("__DWARF", place, 0, 0, &headers)
 }
 
 /// Compute the cmdsize for a variable-length load command whose body is a
@@ -872,7 +896,6 @@ fn dylib_command(cmd: u32, path: &str) -> Vec<u8> {
     out
 }
 
-/// `LC_UUID` -- 16-byte module-identity blob.
 /// The identifier an image's code signature names: a library's install
 /// name, else the driver's default output name.
 fn signature_ident(build: &Build, is_dylib: bool) -> &str {
@@ -897,6 +920,7 @@ fn code_signature_command(off: u64, size: u64) -> Vec<u8> {
     lc
 }
 
+/// `LC_UUID` -- 16-byte module-identity blob.
 fn uuid_command(text: &[u8], data: &[u8], rodata: &crate::c5::codegen::RodataBuild) -> Vec<u8> {
     fn fnv1a128(bytes: &[u8]) -> [u8; 16] {
         let mut h0: u64 = 0xcbf2_9ce4_8422_2325;
@@ -982,6 +1006,55 @@ fn c5_entry_native_offset(build: &Build) -> Option<u64> {
         .copied()
         .filter(|&o| o != usize::MAX)
         .map(|o| o as u64)
+}
+
+/// The `.text` offsets of the `.init_array` functions, for
+/// `__TEXT,__init_offsets`, when dyld runs them: in a shared library and in
+/// an executable without `__c5_entry`, which otherwise walks the array.
+/// Each slot names a function of the image.
+fn collect_init_offsets(build: &Build, c5_entry: Option<u64>) -> Result<Vec<u64>, C5Error> {
+    let Some((start, len)) = build.init_fini_arrays.init.filter(|_| c5_entry.is_none()) else {
+        return Ok(Vec::new());
+    };
+    let slots = start..start + len;
+    let mut targets = alloc::collections::BTreeMap::new();
+    for r in build
+        .code_relocs
+        .iter()
+        .filter(|r| slots.contains(&r.data_offset))
+    {
+        let native = build
+            .native_entry(r.target_ent_pc as usize)
+            .ok_or_else(|| {
+                MachOWriter::internal(format!(
+                    "Mach-O writer: `.init_array` slot {:#x} names ent_pc {} with no code",
+                    r.data_offset, r.target_ent_pc
+                ))
+            })?;
+        targets.insert(r.data_offset, (native as u64).checked_add_signed(r.addend));
+    }
+    for r in build
+        .label_relocs
+        .iter()
+        .filter(|r| slots.contains(&r.data_offset))
+    {
+        targets.insert(r.data_offset, Some(r.text_offset));
+    }
+    let text_len = build.text.len() as u64;
+    slots
+        .step_by(8)
+        .map(|slot| match targets.get(&slot) {
+            Some(&Some(off)) if off < text_len => Ok(off),
+            _ => Err(C5Error::hard(
+                Code::UNSUPPORTED,
+                format!(
+                    "the `.init_array` slot at {:#x} names no function of the image: dyld \
+                     runs a Mach-O image's initializers from offsets into its `__TEXT`",
+                    slot - start
+                ),
+            )),
+        })
+        .collect()
 }
 
 /// `LC_DYLD_INFO_ONLY` -- pointers into __LINKEDIT for dyld's rebase / bind
@@ -1154,9 +1227,9 @@ fn apply_macho_tlv_fixups(
             out,
             code_base_in_file,
             code_vmaddr_base,
-            fx.adrp_offset,
+            fx.offset,
             descriptor_vmaddr,
-            AddrPart::Whole,
+            fx.part,
             "TLV descriptor",
         )?;
     }
@@ -1221,6 +1294,7 @@ fn build_rebase_opcodes(
     data_relocs: &[crate::c5::program::DataReloc],
     code_relocs: &[crate::c5::program::CodeReloc],
     label_relocs: &[crate::c5::codegen::LabelReloc],
+    header_slots: &[crate::c5::codegen::ImageBaseSlot],
     data_slot: &dyn Fn(u64) -> (u8, u64),
     tls_segment: u8,
     tls_sites: &[(usize, u64)],
@@ -1229,6 +1303,7 @@ fn build_rebase_opcodes(
     if data_relocs.is_empty()
         && code_relocs.is_empty()
         && label_relocs.is_empty()
+        && header_slots.is_empty()
         && tls_sites.is_empty()
     {
         return Vec::new();
@@ -1245,6 +1320,7 @@ fn build_rebase_opcodes(
     all.extend(data_relocs.iter().map(|r| data_slot(r.data_offset)));
     all.extend(code_relocs.iter().map(|r| data_slot(r.data_offset)));
     all.extend(label_relocs.iter().map(|r| data_slot(r.data_offset)));
+    all.extend(header_slots.iter().map(|r| data_slot(r.data_offset)));
     all.extend(
         tls_sites
             .iter()
@@ -1488,7 +1564,6 @@ struct Commands {
     text_seg_size: u64,
     data_const_seg_size: u64,
     data_seg_size: u64,
-    dwarf_seg_size: u64,
     sizeofcmds: u64,
     /// Free space after the load commands.
     header_pad: u64,
@@ -1520,11 +1595,13 @@ struct Layout {
     named_ro_shift: u64,
     named_ro_size: u64,
     const_region_size: u64,
-    /// The unwind tables past the read-only run; no table, no size.
+    /// The unwind tables and initializer offsets past the read-only run; no table, no size.
     unwind_fileoff: u64,
     unwind_size: u64,
     eh_frame_fileoff: u64,
     eh_frame_size: u64,
+    init_offsets_fileoff: u64,
+    init_offsets_size: u64,
     counts: NamedCounts,
     has_bss_section: bool,
     header_plus_lcs: u64,
@@ -1547,13 +1624,20 @@ struct Layout {
     thread_storage_size: u64,
     thread_storage_offset_in_segment: u64,
     thread_storage_align: u64,
-    thread_storage_initialized: bool,
+    /// The template's initialized bytes, `__thread_data`'s size.
+    thread_storage_init: u64,
     data_filesize: u64,
     data_vmsize: u64,
     bss_base_vmaddr: u64,
-    /// Section indices: the read-only named run follows `__const`, the
-    /// relro one `__DATA_CONST,__const`, the data one `__data`, the bss one
+    /// The text offset `__text` starts at, past the named code sections the
+    /// link placed ahead of the other code.
+    code_head: u64,
+    /// Section indices: the named code sections are first, then `__text`
+    /// and `__const`; the read-only named run follows `__const`, the relro
+    /// one `__DATA_CONST,__const`, the data one `__data`, the bss one
     /// `__bss`.
+    idx_text: u8,
+    idx_const: u8,
     idx_named_const: u8,
     idx_data_const: u8,
     idx_named_data_const: u8,
@@ -1580,9 +1664,11 @@ impl Layout {
         self.text_base() + self.const_fileoff
     }
 
-    /// The unwind tables' sections, shifting every section index past them.
-    fn unwind_sections(&self) -> u8 {
-        u8::from(self.unwind_size > 0) + u8::from(self.eh_frame_size > 0)
+    /// Trailing `__TEXT` metadata sections, shifting every subsequent section index.
+    fn trailing_text_sections(&self) -> u8 {
+        u8::from(self.unwind_size > 0)
+            + u8::from(self.eh_frame_size > 0)
+            + u8::from(self.init_offsets_size > 0)
     }
 
     fn data_const_vmaddr(&self) -> u64 {
@@ -1647,7 +1733,7 @@ impl Layout {
     }
 }
 
-/// The `__LINKEDIT` contents and the `__DWARF` segment.
+/// The `__LINKEDIT` contents, and the DWARF the image's dSYM carries.
 #[derive(Default)]
 struct LinkEdit {
     bind_ops: Vec<u8>,
@@ -1660,16 +1746,6 @@ struct LinkEdit {
     symtab: Vec<u8>,
     export_trie: Vec<u8>,
     dwarf: dwarf::DwarfSections,
-    dwarf_fileoff: u64,
-    dwarf_info_offset: u64,
-    dwarf_abbrev_offset: u64,
-    dwarf_line_offset: u64,
-    dwarf_str_offset: u64,
-    dwarf_frame_offset: u64,
-    dwarf_filesize: u64,
-    dwarf_tail_pad: usize,
-    dwarf_vmaddr: u64,
-    dwarf_vmsize: u64,
     linkedit_fileoff: u64,
     rebase_off: u64,
     bind_off: u64,
@@ -1929,9 +2005,8 @@ fn slot_vmaddr(l: &Layout, slot: PointerSlot) -> u64 {
 }
 
 /// One Mach-O image's writer. [`write`](fn@write) runs the phases in order: the
-/// load-command sizes, the segment layout, the `__LINKEDIT` tables, the
-/// `__DWARF` and `__LINKEDIT` placement, the load commands, then the
-/// emission of each segment.
+/// load-command sizes, the segment layout, the `__LINKEDIT` tables and
+/// placement, the load commands, then the emission of each segment.
 struct MachOWriter<'a> {
     program: &'a Program,
     build: &'a Build,
@@ -1942,6 +2017,8 @@ struct MachOWriter<'a> {
     named: Vec<&'a crate::c5::codegen::NamedSection>,
     named_out: Vec<NamedOut<'a>>,
     unwind: UnwindTables,
+    c5_entry: Option<u64>,
+    init_func_offsets: Vec<u64>,
     commands: Commands,
     layout: Layout,
     linkedit: LinkEdit,
@@ -1955,12 +2032,12 @@ pub(super) fn write(program: &Program, build: &Build) -> Result<super::NativeIma
     w.layout_segments()?;
     w.build_linkedit_streams()?;
     w.build_symbol_tables()?;
-    w.layout_dwarf_and_linkedit()?;
+    w.layout_linkedit()?;
     w.build_load_commands()?;
     w.emit_header_and_commands();
     w.emit_text_segment()?;
     w.emit_data_segments()?;
-    w.emit_dwarf_and_linkedit();
+    w.emit_linkedit();
     let l = &w.layout;
     let placement = super::StreamPlacement {
         format: "mach-o-arm64",
@@ -1970,8 +2047,12 @@ pub(super) fn write(program: &Program, build: &Build) -> Result<super::NativeIma
         bss: Some(l.bss_base_vmaddr),
         tls: w.tls_present.then(|| l.thread_storage_vmaddr()),
     };
+    let dwarf = core::mem::take(&mut w.linkedit.dwarf);
+    let dsym = !dwarf.debug_info.is_empty();
+    let image = w.finish()?;
     Ok(super::NativeImage {
-        image: w.finish()?,
+        dsym: dsym.then(|| dsym::dsym(&image, &dwarf)).flatten(),
+        image,
         pdb: None,
         placement,
     })
@@ -1979,13 +2060,13 @@ pub(super) fn write(program: &Program, build: &Build) -> Result<super::NativeIma
 
 impl<'a> MachOWriter<'a> {
     fn new(program: &'a Program, build: &'a Build) -> Result<Self, C5Error> {
-        if build.named_sections.len() > MAX_NAMED_SECTIONS {
+        let named = build.named_sections.len() + build.named_code_sections.len();
+        if named > MAX_NAMED_SECTIONS {
             return Err(C5Error::hard(
                 Code::LIMIT,
                 format!(
-                    "{} named sections: a Mach-O image numbers at most {MAX_SECT} sections, \
-                     {MAX_NAMED_SECTIONS} of them named",
-                    build.named_sections.len()
+                    "{named} named sections: a Mach-O image numbers at most {MAX_SECT} sections, \
+                     {MAX_NAMED_SECTIONS} of them named"
                 ),
             ));
         }
@@ -2001,16 +2082,34 @@ impl<'a> MachOWriter<'a> {
                 "Mach-O writer: absolute table slots reached an image build",
             )));
         }
+        let is_dylib = build.output_kind == super::OutputKind::SharedLibrary;
+        let c5_entry = (!is_dylib).then(|| c5_entry_native_offset(build)).flatten();
+        let init_func_offsets = collect_init_offsets(build, c5_entry)?;
+        if let Some(v) = build.mach_o.min_os.filter(|&v| v < MIN_MACOS_INIT_OFFSETS)
+            && !init_func_offsets.is_empty()
+        {
+            return Err(C5Error::hard(
+                Code::UNSUPPORTED,
+                format!(
+                    "the image's initializers run from `__init_offsets`, which dyld reads from \
+                     macOS 12 on; the deployment target is macOS {}.{}",
+                    v >> 16,
+                    (v >> 8) & 0xFF
+                ),
+            ));
+        }
         Ok(MachOWriter {
             program,
             build,
-            is_dylib: build.output_kind == super::OutputKind::SharedLibrary,
+            is_dylib,
             tls_present: !build.macho_tlv_descriptors.is_empty(),
             n_tlv: build.macho_tlv_descriptors.len(),
             emit_dwarf: cfg!(feature = "debuginfo") && build.debug_info,
             named: build.named_sections.iter().collect(),
             named_out: Vec::new(),
             unwind: UnwindTables::of(build)?,
+            c5_entry,
+            init_func_offsets,
             commands: Commands::default(),
             layout: Layout::default(),
             linkedit: LinkEdit::default(),
@@ -2021,6 +2120,13 @@ impl<'a> MachOWriter<'a> {
 
     fn internal(msg: String) -> C5Error {
         C5Error::internal(&msg)
+    }
+
+    /// Whether the image lays out a thread-local template: a descriptor
+    /// reads it and an initializer fills it. Without one, the template's
+    /// relocations name no slot.
+    fn thread_template_written(&self, l: &Layout) -> bool {
+        self.tls_present && l.thread_storage_init > 0
     }
 
     /// Family whose region holds a named section's bytes.
@@ -2076,6 +2182,7 @@ impl<'a> MachOWriter<'a> {
             .max()
             .unwrap_or(1);
         let counts = NamedCounts {
+            code: build.named_code_sections.len() as u8,
             konst: self.named_count(NamedFamily::Const) as u8,
             data_const: self.named_count(NamedFamily::DataConst) as u8,
             data: self.named_count(NamedFamily::Data) as u8,
@@ -2109,7 +2216,15 @@ impl<'a> MachOWriter<'a> {
         l.counts = counts;
         l.unwind_size = self.unwind.unwind_info_size();
         l.eh_frame_size = self.unwind.eh_frame.len() as u64;
-        let text_sections = 2 + l.counts.konst as usize + l.unwind_sections() as usize;
+        l.init_offsets_size = (self.init_func_offsets.len() * 4) as u64;
+        l.code_head = (build.named_code_sections.iter())
+            .map(|n| n.offset + n.size)
+            .max()
+            .unwrap_or(0);
+        let text_sections = 2
+            + l.counts.code as usize
+            + l.counts.konst as usize
+            + l.trailing_text_sections() as usize;
         let c = &mut self.commands;
         c.text_seg_size = (SEGMENT_COMMAND_64_SIZE + text_sections * SECTION_64_SIZE) as u64;
         c.data_const_seg_size = if l.data_const_present {
@@ -2118,17 +2233,15 @@ impl<'a> MachOWriter<'a> {
             0
         };
         l.has_bss_section = build.bss_size > 0;
-        let data_seg_section_count: u64 = (if self.tls_present { 4 } else { 2 })
+        let (tdata, tbss) = tlv_storage_present(tlv_storage_sizes(build));
+        let tlv_sections = 1 + u64::from(tdata) + u64::from(tbss);
+        let data_seg_section_count: u64 = 2
+            + if self.tls_present { tlv_sections } else { 0 }
             + if l.has_bss_section { 1 } else { 0 }
             + l.counts.data as u64
             + named_bss_count;
         c.data_seg_size =
             SEGMENT_COMMAND_64_SIZE as u64 + data_seg_section_count * SECTION_64_SIZE as u64;
-        c.dwarf_seg_size = if self.emit_dwarf {
-            (SEGMENT_COMMAND_64_SIZE + 5 * SECTION_64_SIZE) as u64
-        } else {
-            0
-        };
         // ld64 gives only an executable `__PAGEZERO` and a dynamic linker.
         self.layout.pagezero = !self.is_dylib;
         if !self.is_dylib {
@@ -2148,7 +2261,15 @@ impl<'a> MachOWriter<'a> {
                 crate::c5::codegen::ResolvedDylib::runtime_default(crate::c5::Target::MacOSAarch64);
             c.dylib_lcs.push(load_dylib(&runtime.path));
         }
-        let minos = build.mach_o.min_os.map_or(MIN_MACOS, |v| v.max(MIN_MACOS));
+        let default_minos = if self.init_func_offsets.is_empty() {
+            MIN_MACOS
+        } else {
+            MIN_MACOS_INIT_OFFSETS
+        };
+        let minos = build
+            .mach_o
+            .min_os
+            .map_or(default_minos, |v| v.max(MIN_MACOS));
         c.build_version = build_version(minos, build.mach_o.sdk.unwrap_or(SDK_MACOS));
         c.uuid = uuid_command(&build.text, &build.data, &build.rodata);
         // The install name is `@rpath/<name>`, so a consumer linking by
@@ -2178,7 +2299,6 @@ impl<'a> MachOWriter<'a> {
             + c.data_const_seg_size
             + c.data_seg_size
             + SEGMENT_COMMAND_64_SIZE as u64
-            + c.dwarf_seg_size
             + DYLD_INFO_COMMAND_SIZE as u64
             + SYMTAB_COMMAND_SIZE as u64
             + DYSYMTAB_COMMAND_SIZE as u64
@@ -2214,7 +2334,8 @@ impl<'a> MachOWriter<'a> {
         l.const_fileoff = round_up(l.entry_file_offset + code_size, l.ro_align);
         l.unwind_fileoff = round_up(l.const_fileoff + l.const_region_size, 4);
         l.eh_frame_fileoff = round_up(l.unwind_fileoff + l.unwind_size, 8);
-        l.text_filesize = round_up(l.eh_frame_fileoff + l.eh_frame_size, PAGE_SIZE);
+        l.init_offsets_fileoff = round_up(l.eh_frame_fileoff + l.eh_frame_size, 4);
+        l.text_filesize = round_up(l.init_offsets_fileoff + l.init_offsets_size, PAGE_SIZE);
         l.data_const_fileoff = l.text_filesize;
         l.data_const_size = if l.data_const_present {
             round_up(l.relro_size, PAGE_SIZE)
@@ -2249,10 +2370,10 @@ impl<'a> MachOWriter<'a> {
         } else {
             0
         };
-        l.thread_storage_initialized = build.tls_init_size > 0;
+        l.thread_storage_init = tlv_storage_sizes(build).0;
         let data_segment_file_used: u64 = if self.tls_present {
-            if l.thread_storage_initialized {
-                l.thread_storage_offset_in_segment + l.thread_storage_size
+            if l.thread_storage_init > 0 {
+                l.thread_storage_offset_in_segment + l.thread_storage_init
             } else {
                 l.thread_vars_offset_in_segment + l.thread_vars_size
             }
@@ -2299,6 +2420,7 @@ impl<'a> MachOWriter<'a> {
                 NamedOut {
                     name: &n.name,
                     family,
+                    literals: n.literals,
                     start: n.offset,
                     size: n.size,
                     addr,
@@ -2307,10 +2429,22 @@ impl<'a> MachOWriter<'a> {
                 }
             })
             .collect();
-        self.named_out = named_out;
+        let code = (build.named_code_sections.iter()).map(|n| NamedOut {
+            name: &n.name,
+            family: NamedFamily::Code,
+            literals: None,
+            start: n.offset,
+            size: n.size,
+            addr: self.layout.code_vmaddr_base() + n.offset,
+            fileoff: (self.layout.entry_file_offset + n.offset) as u32,
+            align_log2: n.align.max(1).trailing_zeros(),
+        });
+        self.named_out = code.chain(named_out).collect();
         let l = &mut self.layout;
-        l.idx_named_const = SECT_INDEX_CONST + 1;
-        l.idx_data_const = l.idx_named_const + l.counts.konst + l.unwind_sections();
+        l.idx_text = 1 + l.counts.code;
+        l.idx_const = l.idx_text + 1;
+        l.idx_named_const = l.idx_const + 1;
+        l.idx_data_const = l.idx_named_const + l.counts.konst + l.trailing_text_sections();
         l.idx_named_data_const = l.idx_data_const + 1;
         l.idx_got = if l.data_const_present {
             l.idx_named_data_const + l.counts.data_const
@@ -2357,7 +2491,7 @@ impl<'a> MachOWriter<'a> {
             }
         }
         if off < l.ro_len {
-            SECT_INDEX_CONST
+            l.idx_const
         } else if off < l.relro_total {
             l.idx_data_const
         } else if off < l.program_data_size {
@@ -2369,7 +2503,7 @@ impl<'a> MachOWriter<'a> {
             // that ends there, as an empty init / fini array does.
             self.data_off_sect_index(l.program_data_size - 1)
         } else {
-            SECT_INDEX_CONST
+            l.idx_const
         }
     }
 
@@ -2392,9 +2526,13 @@ impl<'a> MachOWriter<'a> {
             }
         };
         let tls_slot = |off: u64| (seg_data, l.thread_storage_offset_in_segment + off);
+        let tls_binds = match self.thread_template_written(l) {
+            true => &build.tls_data_import_binds[..],
+            false => &[],
+        };
         let data_binds: Vec<DataBind> = (build.data_import_binds.iter())
             .map(|b| (b, data_slot(b.data_offset)))
-            .chain((build.tls_data_import_binds.iter()).map(|b| (b, tls_slot(b.data_offset))))
+            .chain(tls_binds.iter().map(|b| (b, tls_slot(b.data_offset))))
             .map(|(b, slot)| DataBind {
                 import: b.import,
                 slot,
@@ -2416,13 +2554,18 @@ impl<'a> MachOWriter<'a> {
             },
             build.mach_o.flat_namespace,
         );
+        let tls_sites = match self.thread_template_written(l) {
+            true => self.tls_reloc_sites()?,
+            false => Vec::new(),
+        };
         self.linkedit.rebase_ops = build_rebase_opcodes(
             &build.data_relocs,
             &build.code_relocs,
             &build.label_relocs,
+            &build.image_base_slots,
             &data_slot,
             seg_data,
-            &self.tls_reloc_sites()?,
+            &tls_sites,
             l.thread_storage_offset_in_segment,
         );
         Ok(())
@@ -2434,7 +2577,7 @@ impl<'a> MachOWriter<'a> {
             self.build,
             &|off| self.data_off_to_vaddr(off),
             self.layout.code_vmaddr_base(),
-            None,
+            Some(self.layout.text_base()),
         )
     }
 
@@ -2496,11 +2639,19 @@ impl<'a> MachOWriter<'a> {
         }
         let (strtab, str_indices) = build_strtab(&symbol_names);
         let mut symtab = Vec::with_capacity(NLIST_64_SIZE * symbol_names.len());
+        let code_sections = self.named_in(NamedFamily::Code);
+        let idx_text = self.layout.idx_text;
+        let text_sect = |off: u64| match (code_sections.iter()).position(|n| off < n.start + n.size)
+        {
+            Some(k) if off >= code_sections[k].start => k as u8 + 1,
+            _ => idx_text,
+        };
         let local_offsets =
             (plt_locals.iter().map(|&(_, off)| off)).chain(fn_locals.iter().map(|&(_, off)| off));
         for (i, offset) in local_offsets.enumerate() {
             let n_value = code_vmaddr_base + offset as u64;
-            symtab.extend_from_slice(&nlist_local(str_indices[i], n_value, SECT_INDEX_TEXT));
+            let n_sect = text_sect(offset as u64);
+            symtab.extend_from_slice(&nlist_local(str_indices[i], n_value, n_sect));
         }
         let mut export_trie_entries: Vec<(String, u64, u64)> = Vec::new();
         for (i, exp) in build.exports.iter().enumerate() {
@@ -2518,7 +2669,8 @@ impl<'a> MachOWriter<'a> {
                 )));
             }
             let n_value = code_vmaddr_base + native_off as u64;
-            symtab.extend_from_slice(&nlist_defined(n_strx, n_value, SECT_INDEX_TEXT, false));
+            let n_sect = text_sect(native_off as u64);
+            symtab.extend_from_slice(&nlist_defined(n_strx, n_value, n_sect, false));
             let image_off = n_value - self.layout.text_base();
             export_trie_entries.push((export_disk_names[i].clone(), image_off, 0));
         }
@@ -2527,7 +2679,7 @@ impl<'a> MachOWriter<'a> {
             let n_strx = str_indices[dyn_export_str_base + i];
             let (n_value, n_sect) = match d.section {
                 crate::c5::codegen::DynamicExportSection::Text => {
-                    (code_vmaddr_base + d.offset, SECT_INDEX_TEXT)
+                    (code_vmaddr_base + d.offset, text_sect(d.offset))
                 }
                 crate::c5::codegen::DynamicExportSection::Data => (
                     self.data_off_to_vaddr(d.offset),
@@ -2578,36 +2730,24 @@ impl<'a> MachOWriter<'a> {
         Ok(())
     }
 
-    /// `__DWARF` sits between `__DATA` and `__LINKEDIT` in both LC order
-    /// and file order: `__LINKEDIT` has to remain the last file-resident
-    /// segment because `codesign` grows it over the signature blob.
-    fn layout_dwarf_and_linkedit(&mut self) -> Result<(), C5Error> {
+    /// `__LINKEDIT` follows `__DATA` and stays the last segment, which
+    /// `codesign` grows over the signature blob. The image's DWARF, at the
+    /// image's addresses, is kept for its dSYM.
+    fn layout_linkedit(&mut self) -> Result<(), C5Error> {
         let (program, build) = (self.program, self.build);
         let l = &self.layout;
-        let code_vmaddr_base = l.code_vmaddr_base();
         let le = &mut self.linkedit;
-        le.dwarf_fileoff = l.data_fileoff + l.data_filesize;
         if self.emit_dwarf {
-            let s = image::image_dwarf(
+            le.dwarf = image::image_dwarf(
                 program,
                 build,
                 super::Target::MacOSAarch64,
-                code_vmaddr_base,
+                l.code_vmaddr_base(),
                 None,
                 Some(&|off| l.data_off_to_vaddr(off)),
             )?;
-            le.dwarf_info_offset = le.dwarf_fileoff;
-            le.dwarf_abbrev_offset = le.dwarf_info_offset + s.debug_info.len() as u64;
-            le.dwarf_line_offset = le.dwarf_abbrev_offset + s.debug_abbrev.len() as u64;
-            le.dwarf_str_offset = le.dwarf_line_offset + s.debug_line.len() as u64;
-            le.dwarf_frame_offset = le.dwarf_str_offset + s.debug_str.len() as u64;
-            let sections_size =
-                le.dwarf_frame_offset + s.debug_frame.len() as u64 - le.dwarf_fileoff;
-            le.dwarf_filesize = round_up(sections_size, PAGE_SIZE);
-            le.dwarf_tail_pad = (le.dwarf_filesize - sections_size) as usize;
-            le.dwarf = s;
         }
-        le.linkedit_fileoff = le.dwarf_fileoff + le.dwarf_filesize;
+        le.linkedit_fileoff = l.data_fileoff + l.data_filesize;
         le.rebase_off = le.linkedit_fileoff;
         le.bind_off = le.rebase_off + le.rebase_ops.len() as u64;
         le.export_off = le.bind_off + le.bind_ops.len() as u64;
@@ -2623,13 +2763,7 @@ impl<'a> MachOWriter<'a> {
         let ident = signature_ident(self.build, self.is_dylib);
         le.signature_size = code_signature::size(le.signature_off, ident);
         le.linkedit_filesize = le.signature_off + le.signature_size - le.linkedit_fileoff;
-        le.dwarf_vmaddr = l.data_vmaddr() + l.data_vmsize;
-        le.dwarf_vmsize = if self.emit_dwarf {
-            round_up(le.dwarf_filesize, PAGE_SIZE)
-        } else {
-            0
-        };
-        le.linkedit_vmaddr = le.dwarf_vmaddr + le.dwarf_vmsize;
+        le.linkedit_vmaddr = l.data_vmaddr() + l.data_vmsize;
         le.linkedit_vmsize = round_up(le.linkedit_filesize.max(PAGE_SIZE), PAGE_SIZE);
         Ok(())
     }
@@ -2663,30 +2797,38 @@ impl<'a> MachOWriter<'a> {
                 0,
             ));
         }
+        let text_opt = |off, size| (size > 0).then(|| section(l.text_base() + off, size, off));
         let text_segment = segment_text(
             place(l.text_base(), l.text_filesize, 0, l.text_filesize),
+            &self.named_in(NamedFamily::Code),
             section(
-                l.code_vmaddr_base(),
-                build.text.len() as u64,
-                l.entry_file_offset,
+                l.code_vmaddr_base() + l.code_head,
+                build.text.len() as u64 - l.code_head,
+                l.entry_file_offset + l.code_head,
             ),
             section(l.const_vmaddr(), l.const_size, l.const_fileoff),
             l.ro_align.trailing_zeros(),
             &named_const_out,
-            (l.unwind_size > 0).then(|| {
-                section(
-                    l.text_base() + l.unwind_fileoff,
-                    l.unwind_size,
-                    l.unwind_fileoff,
-                )
-            }),
-            (l.eh_frame_size > 0).then(|| {
-                section(
-                    l.text_base() + l.eh_frame_fileoff,
-                    l.eh_frame_size,
-                    l.eh_frame_fileoff,
-                )
-            }),
+            &[
+                (
+                    "__unwind_info",
+                    text_opt(l.unwind_fileoff, l.unwind_size),
+                    2,
+                    0,
+                ),
+                (
+                    "__eh_frame",
+                    text_opt(l.eh_frame_fileoff, l.eh_frame_size),
+                    3,
+                    S_EH_FRAME_FLAGS,
+                ),
+                (
+                    "__init_offsets",
+                    text_opt(l.init_offsets_fileoff, l.init_offsets_size),
+                    2,
+                    S_INIT_FUNC_OFFSETS,
+                ),
+            ],
         );
         debug_assert_eq!(text_segment.len() as u64, c.text_seg_size);
         lcs.push(text_segment);
@@ -2717,7 +2859,7 @@ impl<'a> MachOWriter<'a> {
                 l.thread_storage_fileoff(),
             ),
             storage_align: l.thread_storage_align.trailing_zeros(),
-            initialized: l.thread_storage_initialized,
+            init_size: l.thread_storage_init,
         });
         let data_segment = segment_data(
             place(
@@ -2741,26 +2883,6 @@ impl<'a> MachOWriter<'a> {
         );
         debug_assert_eq!(data_segment.len() as u64, c.data_seg_size);
         lcs.push(data_segment);
-        if self.emit_dwarf {
-            let d = &le.dwarf;
-            let s = segment_dwarf(
-                place(
-                    le.dwarf_vmaddr,
-                    le.dwarf_vmsize,
-                    le.dwarf_fileoff,
-                    le.dwarf_filesize,
-                ),
-                [
-                    (le.dwarf_info_offset as u32, d.debug_info.len() as u64),
-                    (le.dwarf_abbrev_offset as u32, d.debug_abbrev.len() as u64),
-                    (le.dwarf_line_offset as u32, d.debug_line.len() as u64),
-                    (le.dwarf_str_offset as u32, d.debug_str.len() as u64),
-                    (le.dwarf_frame_offset as u32, d.debug_frame.len() as u64),
-                ],
-            );
-            debug_assert_eq!(s.len() as u64, c.dwarf_seg_size);
-            lcs.push(s);
-        }
         lcs.push(segment_no_sections(
             "__LINKEDIT",
             place(
@@ -2818,8 +2940,7 @@ impl<'a> MachOWriter<'a> {
             // A bundle names itself by its path and enters nowhere.
             None if self.is_dylib => {}
             None => {
-                let entry_native =
-                    c5_entry_native_offset(build).unwrap_or(build.entry_offset as u64);
+                let entry_native = self.c5_entry.unwrap_or(build.entry_offset as u64);
                 lcs.push(main_command(l.entry_file_offset + entry_native));
             }
         }
@@ -2905,11 +3026,28 @@ impl<'a> MachOWriter<'a> {
                  a Mach-O image does not place where a reference can name it",
             ));
         }
-        if !build.base_fixups.is_empty() || !build.image_rel_fields.is_empty() {
+        let got_base = |f: &crate::c5::codegen::BaseFixup| {
+            !matches!(f.base, crate::c5::codegen::ImageAddr::ImageBase)
+        };
+        if build.base_fixups.iter().any(got_base) || !build.image_rel_fields.is_empty() {
             return Err(C5Error::hard(
                 Code::OBJECT_FORMAT,
                 "`_GLOBAL_OFFSET_TABLE_` names an ELF construct; a Mach-O image has none",
             ));
+        }
+        // The image base is the Mach-O header, at the start of `__TEXT`.
+        for f in &build.base_fixups {
+            let header = l.text_base().wrapping_add_signed(f.offset);
+            let at = f.instr_offset;
+            patch_adrp_add(
+                out,
+                code_file_offset,
+                code_vmaddr_base,
+                at,
+                header,
+                f.part,
+                "header",
+            )?;
         }
         if !build.got_pcrel_fixups.is_empty() {
             return Err(C5Error::internal(String::from(
@@ -2990,6 +3128,25 @@ impl<'a> MachOWriter<'a> {
             out.resize(l.eh_frame_fileoff as usize, 0);
             out.extend_from_slice(&self.unwind.eh_frame_at(l, build)?);
         }
+        if l.init_offsets_size > 0 {
+            out.resize(l.init_offsets_fileoff as usize, 0);
+            for &func_off in &self.init_func_offsets {
+                let rel = l
+                    .entry_file_offset
+                    .checked_add(func_off)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| {
+                        C5Error::hard(
+                            Code::LIMIT,
+                            format!(
+                                "the initializer at {func_off:#x} lies past the 4 GiB an \
+                                 `__init_offsets` entry reaches"
+                            ),
+                        )
+                    })?;
+                out.extend_from_slice(&rel.to_le_bytes());
+            }
+        }
         out.resize(l.text_filesize as usize, 0);
         Ok(())
     }
@@ -3010,13 +3167,12 @@ impl<'a> MachOWriter<'a> {
             build,
             ro_len,
             code_vmaddr_base,
-            None,
+            Some(l.text_base()),
             &|off| self.data_off_to_vaddr(off),
         )?;
-        let tls_sites = if self.tls_present && l.thread_storage_initialized {
-            Some(self.tls_reloc_sites()?)
-        } else {
-            None
+        let tls_sites = match self.thread_template_written(l) {
+            true => Some(self.tls_reloc_sites()?),
+            false => None,
         };
         let out = &mut self.out;
         if l.data_const_present {
@@ -3034,8 +3190,8 @@ impl<'a> MachOWriter<'a> {
             }
             if let Some(sites) = tls_sites {
                 out.resize(l.thread_storage_fileoff() as usize, 0);
-                let tls =
-                    image::bake_tls_template("Mach-O", "__thread_data", &build.tls_data, &sites)?;
+                let init = &build.tls_data[..l.thread_storage_init as usize];
+                let tls = image::bake_tls_template("Mach-O", "__thread_data", init, &sites)?;
                 out.extend_from_slice(&tls);
             }
         }
@@ -3043,20 +3199,10 @@ impl<'a> MachOWriter<'a> {
         Ok(())
     }
 
-    /// The `__DWARF` contents in the order `segment_dwarf` pointed at, then
     /// `__LINKEDIT` in the order `LC_DYLD_INFO_ONLY` names.
-    fn emit_dwarf_and_linkedit(&mut self) {
+    fn emit_linkedit(&mut self) {
         let le = &self.linkedit;
         let out = &mut self.out;
-        if self.emit_dwarf {
-            debug_assert_eq!(out.len() as u64, le.dwarf_fileoff);
-            out.extend_from_slice(&le.dwarf.debug_info);
-            out.extend_from_slice(&le.dwarf.debug_abbrev);
-            out.extend_from_slice(&le.dwarf.debug_line);
-            out.extend_from_slice(&le.dwarf.debug_str);
-            out.extend_from_slice(&le.dwarf.debug_frame);
-            out.resize(out.len() + le.dwarf_tail_pad, 0);
-        }
         debug_assert_eq!(out.len() as u64, le.linkedit_fileoff);
         out.extend_from_slice(&le.rebase_ops);
         out.extend_from_slice(&le.bind_ops);
@@ -3465,9 +3611,9 @@ mod tests {
     }
 
     #[test]
-    fn ncmds_baseline_is_thirteen_plus_dylibs() {
+    fn ncmds_baseline_is_twelve_plus_dylibs() {
         let bytes = write(&tiny_program(), &tiny_build()).unwrap().image;
-        assert_eq!(read_u32(&bytes, 16), 14);
+        assert_eq!(read_u32(&bytes, 16), 13);
     }
 
     /// The last load command is `LC_CODE_SIGNATURE`, naming the end of the
@@ -3783,6 +3929,26 @@ mod tests {
         panic!("LC_DYLD_INFO_ONLY not found in load commands");
     }
 
+    /// A name the 16-byte field cannot hold whole is cut at a character
+    /// boundary; a specifier's section name is taken as it is.
+    #[test]
+    fn a_section_name_is_cut_at_a_character_boundary() {
+        let named = |name| NamedOut {
+            name,
+            family: NamedFamily::Data,
+            literals: None,
+            start: 0,
+            size: 4,
+            addr: 0,
+            fileoff: 0,
+            align_log2: 2,
+        };
+        let cut = named_section64(&named("ab$aaaaaaaaaaaa\u{e9}"), "__DATA", false);
+        assert_eq!(&cut.sectname, b"ab$aaaaaaaaaaaa\0");
+        let pair = named_section64(&named("__DATA,__abcdef\u{e9}"), "__DATA", false);
+        assert_eq!(&pair.sectname[..11], "__abcdef\u{e9}\0".as_bytes());
+    }
+
     /// The symbols of every section are found by index, so an address at
     /// the end of the data stream, with no `__bss` after it, names the
     /// section that ends there rather than the missing `__bss`.
@@ -3825,6 +3991,71 @@ mod tests {
             "n_sect {sect} of {nsects}"
         );
         assert_eq!(sect, 4, "the __data section it ends");
+    }
+
+    /// A named code section is a `__TEXT` section of its own ahead of
+    /// `__text`, flagged as holding instructions, and a function in it takes
+    /// its section index.
+    #[test]
+    fn a_named_code_section_is_a_section_ahead_of_text() {
+        let mut build = tiny_build();
+        build.text = [&build.text[..], &build.text[..]].concat();
+        build.named_code_sections = vec![crate::c5::codegen::NamedSection {
+            name: "__TEXT,__mytext".into(),
+            offset: 0,
+            size: 8,
+            align: 4,
+            bss: false,
+            write: false,
+            literals: None,
+        }];
+        let export = |name: &str, offset| crate::c5::codegen::DynamicExport {
+            name: name.into(),
+            section: super::super::DynamicExportSection::Text,
+            offset,
+            size: 0,
+            is_object: false,
+            weak: false,
+        };
+        build.dynamic_exports = vec![export("in_named", 0), export("in_text", 8)];
+        let bytes = write(&tiny_program(), &build).unwrap().image;
+        let (mut p, mut sects, mut syms) = (32usize, Vec::new(), Vec::new());
+        while p < 32 + read_u32(&bytes, 20) as usize {
+            let cmd = read_u32(&bytes, p);
+            if cmd == LC_SEGMENT_64 {
+                for k in 0..read_u32(&bytes, p + 64) as usize {
+                    let h = &bytes[p + SEGMENT_COMMAND_64_SIZE + k * SECTION_64_SIZE..];
+                    let name =
+                        |at: usize| String::from_utf8_lossy(&h[at..at + 16]).replace('\0', "");
+                    let addr = u64::from_le_bytes(h[32..40].try_into().unwrap());
+                    let size = u64::from_le_bytes(h[40..48].try_into().unwrap());
+                    sects.push((name(16), name(0), addr, size, read_u32(h, 64)));
+                }
+            } else if cmd == LC_SYMTAB {
+                let (symoff, nsyms) = (read_u32(&bytes, p + 8) as usize, read_u32(&bytes, p + 12));
+                let stroff = read_u32(&bytes, p + 16) as usize;
+                for k in 0..nsyms as usize {
+                    let e = symoff + k * NLIST_64_SIZE;
+                    let at = &bytes[stroff + read_u32(&bytes, e) as usize..];
+                    let name = &at[..at.iter().position(|&b| b == 0).unwrap()];
+                    syms.push((String::from_utf8_lossy(name).into_owned(), bytes[e + 5]));
+                }
+            }
+            p += read_u32(&bytes, p + 4) as usize;
+        }
+        let text: Vec<_> = sects.iter().filter(|s| s.0 == "__TEXT").collect();
+        let (named, code) = (text[0], text[1]);
+        assert_eq!(
+            (&named.1[..], &code.1[..]),
+            ("__mytext", "__text"),
+            "{text:?}"
+        );
+        assert_eq!((named.3, named.4), (8, 0x400), "__mytext's size and flags");
+        assert_eq!((named.2 + 8, code.3), (code.2, 8), "__text follows it");
+        assert_eq!(text[2].1, "__const");
+        let sect = |name: &str| syms.iter().find(|s| s.0 == name).map(|s| s.1);
+        assert_eq!(sect("_in_named"), Some(1), "{syms:?}");
+        assert_eq!(sect("_in_text"), Some(2), "{syms:?}");
     }
 
     #[test]
@@ -3897,7 +4128,7 @@ mod tests {
             .expect("_myfunc export");
         assert_eq!(func.1 & N_EXT, N_EXT, "text export must be external");
         assert_eq!(func.1 & N_SECT, N_SECT, "text export must be N_SECT");
-        assert_eq!(func.2, SECT_INDEX_TEXT, "text export n_sect");
+        assert_eq!(func.2, 1, "text export n_sect");
 
         let data = found
             .iter()
@@ -4086,6 +4317,82 @@ mod tests {
         }
     }
 
+    /// The thread-local storage is `__thread_data` for the initialized
+    /// bytes and `__thread_bss` for the zero fill right past them, which
+    /// the file does not hold; a template of one kind has one section.
+    #[test]
+    fn thread_storage_is_split_into_initialized_and_zero_fill_sections() {
+        use crate::Compiler;
+        let target = super::super::Target::MacOSAarch64;
+        let srcs = [
+            ("a[4096]; _Thread_local char b[16] = \"x\";", true, true),
+            ("b[16] = \"x\";", true, false),
+            ("a[4096];", false, true),
+        ];
+        for (decls, data, zero) in srcs {
+            let used = |v: &str| match decls.contains(&format!("{v}[")) {
+                true => format!("{v}[0]"),
+                false => "0".into(),
+            };
+            let ret = format!("{} + {}", used("a"), used("b"));
+            let src = format!("_Thread_local char {decls}\nint main(void) {{ return {ret}; }}");
+            let program =
+                Compiler::with_target(super::super::super::tests::with_prelude(&src), target)
+                    .compile()
+                    .expect("compile");
+            let opts = super::super::NativeOptions::default();
+            let build = super::super::lower_for(&program, target, opts).expect("lower");
+            let bytes = write(&tiny_program(), &build).expect("write Mach-O").image;
+            let u64_at = |o: usize| u64::from_le_bytes(bytes[o..o + 8].try_into().unwrap());
+            // (name, addr, size, file offset, type) of each `__DATA` section.
+            let mut sects = Vec::new();
+            let (mut p, end) = (32usize, 32 + read_u32(&bytes, 20) as usize);
+            while p < end {
+                if read_u32(&bytes, p) == LC_SEGMENT_64 && bytes[p + 8..].starts_with(b"__DATA\0") {
+                    for i in 0..read_u32(&bytes, p + 64) as usize {
+                        let q = p + 72 + i * SECTION_64_SIZE;
+                        let name = &bytes[q..q + 16];
+                        let name = String::from_utf8_lossy(name)
+                            .trim_end_matches('\0')
+                            .to_string();
+                        let ty = read_u32(&bytes, q + 64) & 0xFF;
+                        sects.push((
+                            name,
+                            u64_at(q + 32),
+                            u64_at(q + 40),
+                            read_u32(&bytes, q + 48),
+                            ty,
+                        ));
+                    }
+                }
+                p += read_u32(&bytes, p + 4) as usize;
+            }
+            let find = |n: &str| sects.iter().find(|s| s.0 == n);
+            let (tdata, tbss) = (find("__thread_data"), find("__thread_bss"));
+            assert_eq!(
+                (tdata.is_some(), tbss.is_some()),
+                (data, zero),
+                "{decls}: {sects:?}"
+            );
+            if let Some(t) = tdata {
+                assert_eq!((t.2, t.4), (16, S_THREAD_LOCAL_REGULAR), "{decls}");
+                assert_eq!(bytes[t.3 as usize], b'x', "{decls}");
+            }
+            if let Some(z) = tbss {
+                assert_eq!(
+                    (z.2, z.3, z.4),
+                    (4096, 0, S_THREAD_LOCAL_ZEROFILL),
+                    "{decls}"
+                );
+                let start = tdata.map_or(z.1, |t| t.1 + t.2);
+                assert_eq!(
+                    z.1, start,
+                    "{decls}: the zero fill follows the initialized bytes"
+                );
+            }
+        }
+    }
+
     /// Same `_Thread_local` source compiles cleanly *without* the TLV
     /// mach-header flag when there's no TLS.
     #[test]
@@ -4192,5 +4499,94 @@ mod tests {
             size, build.bss_size as u64,
             "__bss size must equal bss_size"
         );
+    }
+
+    /// A thread-local initializer no descriptor reads has no template in the
+    /// image, so its relocation and its import take no rebase or bind: they
+    /// landed at `__DATA` offset 0.
+    #[test]
+    fn a_thread_local_template_no_descriptor_reads_takes_no_fixups() {
+        let mut build = tiny_build();
+        build.tls_data = vec![0u8; 8];
+        build.tls_init_size = 8;
+        build.tls_data_relocs.push(crate::c5::program::DataReloc {
+            data_offset: 0,
+            target_offset: 0,
+            target_anchor: 0,
+            target_sym: None,
+        });
+        build
+            .tls_data_import_binds
+            .push(crate::c5::codegen::DataImportBind {
+                data_offset: 0,
+                import: 0,
+                addend: 0,
+            });
+        let bytes = write(&tiny_program(), &build).expect("write image").image;
+        let (binds, rebases) = dyld_info(&bytes);
+        assert!(rebases.is_empty(), "rebases: {rebases:?}");
+        assert_eq!(binds, [(String::from("_write"), 0, 0)]);
+    }
+
+    /// A shared library whose `.init_array` has `slots` entries, of which
+    /// those in `relocated` name the function at `.text` offset 0, linked
+    /// for the deployment target `min_os`: its `__init_offsets` and `minos`.
+    fn dylib_init_offsets(
+        slots: u64,
+        relocated: &[u64],
+        min_os: Option<u32>,
+    ) -> Result<(Vec<u32>, u32), String> {
+        let mut build = tiny_build();
+        build.output_kind = crate::c5::object::OutputKind::SharedLibrary;
+        build.shared_lib_name = Some("libinit_test.dylib".into());
+        build.mach_o.min_os = min_os;
+        build.pc_to_native = vec![0, 8].into();
+        let start = build.data.len() as u64;
+        build.data.resize(build.data.len() + 8 * slots as usize, 0);
+        build.init_fini_arrays.init = Some((start, 8 * slots));
+        for &k in relocated {
+            build.code_relocs.push(crate::c5::program::CodeReloc {
+                data_offset: start + 8 * k,
+                target_ent_pc: 0,
+                addend: 0,
+            });
+        }
+        let bytes = write(&tiny_program(), &build)
+            .map_err(|e| e.to_string())?
+            .image;
+        let (addr, off, size) = section_header(&bytes, "__TEXT", "__init_offsets");
+        assert_eq!(addr, off as u64);
+        let (_, text_off, _) = section_header(&bytes, "__TEXT", "__text");
+        let offsets = (0..size as usize / 4)
+            .map(|k| read_u32(&bytes, off + 4 * k) - text_off as u32)
+            .collect();
+        let mut lc = 32usize;
+        while read_u32(&bytes, lc) != LC_BUILD_VERSION {
+            lc += read_u32(&bytes, lc + 4) as usize;
+        }
+        Ok((offsets, read_u32(&bytes, lc + 12)))
+    }
+
+    /// dyld runs a shared library's initializers from `__TEXT,__init_offsets`,
+    /// which it reads from macOS 12 on: the deployment target defaults to 12,
+    /// an earlier one is refused, and every slot names a function.
+    #[test]
+    fn a_shared_library_names_its_initializers_in_init_offsets() {
+        let v = |major: u32| major << 16;
+        assert_eq!(
+            dylib_init_offsets(2, &[0, 1], None),
+            Ok((vec![0, 0], v(12)))
+        );
+        assert_eq!(
+            dylib_init_offsets(1, &[0], Some(v(13))),
+            Ok((vec![0], v(13)))
+        );
+        let early = dylib_init_offsets(1, &[0], Some(v(11))).unwrap_err();
+        assert!(
+            early.contains("macOS 12") && early.contains("11.0"),
+            "{early}"
+        );
+        let bare = dylib_init_offsets(2, &[0], None).unwrap_err();
+        assert!(bare.contains("slot at 0x8"), "{bare}");
     }
 }

@@ -1,7 +1,10 @@
 // The debugger's page in a headless Chromium-based browser, driven over the
 // DevTools protocol: keyboard operation and focus, the live region, the
 // breakpoints a session starts with, the stop fallback, the editor lock, the
-// coarse-pointer target sizes, forced colors, and the 150% interface scale.
+// coarse-pointer target sizes, forced colors, the 150% interface scale, the
+// example menu, a project saved in debug mode, the assistant's panel, the
+// page's installability, the WebGL2 renderer's glyph atlas, and the graphics
+// frame clock.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -28,6 +31,8 @@ const MIME = {
   ".js": "text/javascript",
   ".css": "text/css",
   ".wasm": "application/wasm",
+  ".webmanifest": "application/manifest+json",
+  ".svg": "image/svg+xml",
 };
 const shotsAt = process.argv.indexOf("--shots");
 const SHOTS = shotsAt > 0 ? process.argv[shotsAt + 1] : null;
@@ -50,20 +55,51 @@ int main(void) {
 // end
 `;
 const SPIN = "int main(void) {\n    volatile int k = 0;\n    while (1) {\n        k++;\n    }\n}\n";
+// A graphics program whose frames each take at least BUSY_MS milliseconds.
+const GFX_BUSY = `#include <playground.h>
+#include <time.h>
+
+int main(void) {
+    pg_init(64, 48, "ticks");
+    while (pg_frame()) {
+        clock_t end = clock() + CLOCKS_PER_SEC / 1000 * BUSY_MS;
+        while (clock() < end) {
+        }
+        pg_clear(PG_RGB(0, 0, 0));
+    }
+    return 0;
+}
+`;
 
 // Counts the workers the page makes, and drops its `stop` commands while
-// `__dropStop` is set, to stand for a worker that does not answer.
+// `__dropStop` is set, to stand for a worker that does not answer. Records
+// for each graphics tick whether a frame callback posted it, and whether a
+// frame callback ran between the previous tick and the run's suspension.
 const PAGE_HOOK = `
 window.__workers = 0;
 window.__dropStop = false;
+window.__ticks = [];
+let inFrame = false, framed = false, framedAtSuspend = false;
+const pageRaf = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = (cb) => pageRaf((t) => {
+  inFrame = framed = true;
+  try { cb(t); } finally { inFrame = false; }
+});
 const PageWorker = window.Worker;
 window.Worker = class extends PageWorker {
   constructor(...args) {
     super(...args);
     window.__workers++;
+    this.addEventListener("message", (e) => {
+      if (e.data && e.data.type === "run_suspended") framedAtSuspend = framed;
+    });
   }
   postMessage(msg, transfer) {
     if (window.__dropStop && msg && msg.op === "stop") return;
+    if (msg && msg.type === "gfx_tick") {
+      window.__ticks.push({ inFrame, framedAtSuspend });
+      framed = framedAtSuspend = false;
+    }
     return super.postMessage(msg, transfer);
   }
 };
@@ -463,6 +499,790 @@ async function run(cdp, origin) {
   await cdp.waitFor(`document.getElementById("status-pill").textContent === "paused (entry)"`, "the session on the replacement");
   assert.match(await announced(cdp), /^Paused, entry, in main\(\) at main\.c:2/);
   console.log(`11. stop fallback: answered stop keeps the worker; unanswered one replaces it after ${waited} ms: ok`);
+
+  // The example menu is tested outside a debug session.
+  await cdp.eval(`document.getElementById("dbg-stop-btn").click()`);
+  await cdp.waitFor(`!document.getElementById("code-editor").readOnly`, "the editor unlocked after stop");
+
+  // 12. The example menu: the groups (Cross-platform, Playground Graphics, the
+  // OS groups and UEFI) and Windows -> Drivers, keys, selection, the
+  // expansion of the selected example's groups on reopening, and touch sizes.
+  await cdp.eval(`document.getElementById("example-select").focus()`);
+  await cdp.enter();
+  await cdp.waitFor(`!document.getElementById("example-menu").classList.contains("hidden")`, "example menu open");
+  const treeInfo = await cdp.eval(`(() => {
+    const menu = document.getElementById("example-menu");
+    const rootItems = [...menu.querySelectorAll(":scope > .example-item-row")].map((e) => e.dataset.exampleId);
+    const rootGroups = [...menu.querySelectorAll(":scope > .example-group > .example-group-row")].map((e) => ({
+      path: e.dataset.groupPath,
+      expanded: e.getAttribute("aria-expanded"),
+    }));
+    return { rootItems, rootGroups };
+  })()`);
+  assert.deepEqual(treeInfo.rootItems, [], "every example is in a group");
+  assert.deepEqual(
+    treeInfo.rootGroups.map((g) => g.path),
+    ["Cross-platform", "Playground Graphics", "Linux", "macOS", "Windows", "UEFI"]
+  );
+  assert.ok(treeInfo.rootGroups.every((g) => g.expanded === "false"), "groups start collapsed");
+  const groupItems = await cdp.eval(`(() => {
+    const ids = (path) => [...document.querySelectorAll('.example-group[data-group-path="' + path + '"] .example-item-row')]
+      .map((e) => e.dataset.exampleId);
+    return { cross: ids("Cross-platform"), gfx: ids("Playground Graphics"), uefi: ids("UEFI") };
+  })()`);
+  for (const id of ["hello-fib", "zig-comptime-errors", "nqueens", "shared-lib"]) {
+    assert.ok(groupItems.cross.includes(id), `${id} in Cross-platform`);
+  }
+  assert.deepEqual(groupItems.gfx, ["gfx-wave-pde", "gfx-lorenz-3d", "gfx-2d-boids", "gfx-3d-shader"]);
+  assert.deepEqual(groupItems.uefi, ["uefi-app"]);
+
+  // Expand Linux and macOS to verify their OS-specific demos.
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Linux"]').click()`);
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="macOS"]').click()`);
+  const osItems = await cdp.eval(`(() => ({
+    linux: [...document.querySelectorAll('.example-group[data-group-path="Linux"] .example-item-row')].map((e) => e.dataset.exampleId),
+    macos: [...document.querySelectorAll('.example-group[data-group-path="macOS"] .example-item-row')].map((e) => e.dataset.exampleId),
+  }))()`);
+  assert.deepEqual(osItems.linux, ["linux-x11", "freestanding-elf"]);
+  assert.deepEqual(osItems.macos, ["macos-cocoa", "macos-bundle"]);
+
+  // Collapse Linux/macOS, then expand Windows and Windows/Drivers by keyboard ArrowRight.
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Linux"]').click()`);
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="macOS"]').click()`);
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows"]').focus()`);
+  await cdp.key("ArrowRight", "ArrowRight", 39);
+  assert.equal(await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows"]').getAttribute("aria-expanded")`), "true");
+  await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows/Drivers"]').focus()`);
+  await cdp.key("ArrowRight", "ArrowRight", 39);
+  assert.equal(await cdp.eval(`document.querySelector('.example-group-row[data-group-path="Windows/Drivers"]').getAttribute("aria-expanded")`), "true");
+  const winTree = await cdp.eval(`(() => ({
+    winDirect: [...document.querySelectorAll('.example-group[data-group-path="Windows"] > .example-group-children > .example-item-row')].map((e) => e.dataset.exampleId),
+    drivers: [...document.querySelectorAll('.example-group[data-group-path="Windows/Drivers"] .example-item-row')].map((e) => e.dataset.exampleId),
+  }))()`);
+  assert.deepEqual(winTree.winDirect, ["win-gui"]);
+  assert.deepEqual(winTree.drivers, [
+    "win-driver",
+    "win-driver-pnp",
+    "win-driver-minifilter",
+    "win-driver-ioctl",
+    "win-driver-ioctl-ctl",
+    "win-driver-registry",
+    "win-driver-process",
+    "win-driver-wfp",
+  ]);
+  await cdp.shot("example-hierarchy");
+
+  // Coarse pointer: trigger and rows inside the open menu meet 44px height.
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }] });
+  const pickerTouch = await cdp.eval(`(() => {
+    const t = document.getElementById("example-select").getBoundingClientRect();
+    const g = document.querySelector('.example-group-row[data-group-path="Windows/Drivers"]').getBoundingClientRect();
+    const i = document.querySelector('.example-item-row[data-example-id="win-driver-minifilter"]').getBoundingClientRect();
+    return { t: Math.round(t.height), g: Math.round(g.height), i: Math.round(i.height) };
+  })()`);
+  assert.ok(pickerTouch.t >= 44 && pickerTouch.g >= 44 && pickerTouch.i >= 44, `picker touch heights: ${JSON.stringify(pickerTouch)}`);
+  await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+
+  // Select a nested driver example via keyboard Enter; menu closes and loads it.
+  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="win-driver-ioctl"]').focus()`);
+  // ArrowLeft from a depth-2 leaf moves focus up to its parent group (Windows/Drivers).
+  await cdp.key("ArrowLeft", "ArrowLeft", 37);
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.groupPath`), "Windows/Drivers");
+  // Type-ahead: repeated letter cycles matching items ('p' -> PnP -> Process).
+  await cdp.key("p", "KeyP", 80, "p");
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.exampleId`), "win-driver-pnp");
+  await cdp.key("p", "KeyP", 80, "p");
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.exampleId`), "win-driver-process");
+  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="win-driver-ioctl"]').focus()`);
+  await cdp.enter();
+  await cdp.waitFor(`document.getElementById("example-menu").classList.contains("hidden")`, "example menu closed");
+  assert.equal(await cdp.eval(`document.getElementById("example-trigger-text").textContent`), "IOCTL Device Driver (.sys)");
+  assert.equal(await cdp.eval(`document.getElementById("target-select").value`), "windows-x64");
+  assert.equal(await cdp.eval(`document.getElementById("binary-select").value`), "win-driver");
+  await cdp.waitFor(`document.getElementById("status-pill").textContent.startsWith("built")`, "IOCTL driver built");
+  const sehTokens = await cdp.eval(`[...document.querySelectorAll("#code-highlight .tok-kw")].map((e) => e.textContent)`);
+  for (const kw of ["__try", "__except", "__finally", "__leave"]) {
+    assert.ok(sehTokens.includes(kw), `SEH keyword ${kw} highlighted as tok-kw`);
+  }
+
+  // Reopening auto-expands ancestors and focuses the selected example; forced-colors
+  // renders the selected row with distinct foreground/background; Escape closes even
+  // after focus leaves a row and returns focus to the trigger.
+  await cdp.eval(`document.getElementById("example-select").click()`);
+  await cdp.waitFor(`!document.getElementById("example-menu").classList.contains("hidden")`, "example menu reopened");
+  assert.equal(await cdp.eval(`document.activeElement?.dataset?.exampleId`), "win-driver-ioctl");
+  await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+  const forcedPicker = await cdp.eval(`(() => {
+    const row = document.querySelector('.example-item-row.is-selected');
+    const cs = getComputedStyle(row);
+    const lbl = getComputedStyle(row.querySelector('.example-row-label'));
+    return { bg: cs.backgroundColor, fg: lbl.color, fca: cs.forcedColorAdjust };
+  })()`);
+  assert.equal(forcedPicker.fca, "none");
+  assert.notEqual(forcedPicker.bg, forcedPicker.fg, "selected item remains legible in forced colors");
+  await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+  await cdp.eval(`document.activeElement.blur()`);
+  await cdp.key("Escape", "Escape", 27);
+  await cdp.waitFor(`document.getElementById("example-menu").classList.contains("hidden")`, "example menu closed by Escape");
+  assert.equal(await cdp.eval(`document.activeElement?.id`), "example-select");
+  console.log("12. example menu: groups, keys, selection, touch, forced colors: ok");
+
+  // 13. A project saved with mode "debug" opens outside a debug session.
+  await cdp.eval(`(() => {
+    const raw = JSON.parse(localStorage.getItem("badc_playground_projects_v4"));
+    for (const p of raw.projects) p.mode = "debug";
+    localStorage.setItem("badc_playground_projects_v4", JSON.stringify(raw));
+  })()`);
+  await cdp.send("Page.reload");
+  await cdp.waitFor(
+    `document.getElementById("status-pill") && document.getElementById("status-pill").textContent !== "loading" && !document.getElementById("run-btn").disabled`,
+    "playground booted after reload",
+    15000
+  );
+  const afterDebugReload = await cdp.eval(`({
+    mode: document.querySelector(".tab.active")?.dataset.mode,
+    readOnly: document.getElementById("code-editor").readOnly,
+    roHidden: document.getElementById("editor-readonly-bar").classList.contains("hidden"),
+  })`);
+  assert.notEqual(afterDebugReload.mode, "debug", "the reloaded page is not in a debug session");
+  assert.equal(afterDebugReload.readOnly, false, "the editor is writable after the reload");
+  assert.equal(afterDebugReload.roHidden, true, "the read-only bar is hidden after the reload");
+  console.log("13. a project saved in debug mode reopens outside a debug session: ok");
+
+  // 14. The assistant against a mock OpenAI-compatible server: setup, the
+  // model list, a streamed turn of tool calls (a file with an error, its
+  // diagnostic, the fix, a run that exits 0), Markdown without markup
+  // injection, touch sizes, Undo AI Edits, and Escape.
+  const aiObserved = { sawDiagnostic: false, sawRunSuccess: false, requests: 0, received: 0 };
+  const mockAi = createServer((req, res) => {
+    aiObserved.received++;
+    res.setHeader("access-control-allow-origin", "*");
+    res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+    res.setHeader("access-control-allow-headers", "content-type, authorization");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "mock-coder-7b" }, { id: "mock-coder-32b" }] }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/chat/completions") {
+      let bodyStr = "";
+      req.on("data", (chunk) => { bodyStr += chunk; });
+      req.on("end", () => {
+        aiObserved.requests++;
+        const body = JSON.parse(bodyStr || "{}");
+        const msgs = body.messages || [];
+        const toolMsgs = msgs.filter((m) => m.role === "tool");
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+        const sendChunk = (delta) => {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
+        };
+        const lastUserIdx = msgs.map((m) => m.role).lastIndexOf("user");
+        const lastUser = lastUserIdx >= 0 ? String(msgs[lastUserIdx]?.content || "") : "";
+        if (/debug/i.test(lastUser)) {
+          const turnTools = msgs.slice(lastUserIdx + 1).filter((m) => m.role === "tool");
+          if (turnTools.length === 0) {
+            sendChunk({
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "tc_se",
+                  type: "function",
+                  function: { name: "search_examples", arguments: JSON.stringify({ query: "fibonacci" }) },
+                },
+                {
+                  index: 1,
+                  id: "tc_le",
+                  type: "function",
+                  function: { name: "load_example", arguments: JSON.stringify({ query: "fibonacci", language: "modula2" }) },
+                },
+                {
+                  index: 2,
+                  id: "tc_ds",
+                  type: "function",
+                  function: {
+                    name: "debug_start",
+                    arguments: JSON.stringify({
+                      breakpoints: [{ file: "Fibonacci.mod", line_text: "t := a + b;" }],
+                      condition: "i == 9",
+                    }),
+                  },
+                },
+              ],
+            });
+          } else if (turnTools.length === 3) {
+            const searchRes = JSON.parse(turnTools[0].content || "{}");
+            const loadRes = JSON.parse(turnTools[1].content || "{}");
+            const startRes = JSON.parse(turnTools[2].content || "{}");
+            if (searchRes.ok && searchRes.examples?.[0]?.id === "hello-fib" && loadRes.ok && loadRes.id === "hello-fib" && loadRes.language === "modula2") {
+              aiObserved.sawExampleSearchAndLoad = true;
+            }
+            if (
+              startRes.ok &&
+              startRes.status === "paused" &&
+              startRes.condition_matched === true &&
+              startRes.hits === 45 &&
+              startRes.location?.line === 16 &&
+              /Fib/i.test(startRes.frames?.[0]?.function || "") &&
+              startRes.variables?.locals?.some((v) => v.name === "i" && v.value === "9") &&
+              startRes.variables?.params?.some((p) => p.name === "n" && p.value === "9") &&
+              startRes.variables?.globals?.some((g) => /k$/i.test(g.name))
+            ) {
+              aiObserved.sawDebugPausedInFib = true;
+            }
+            sendChunk({
+              tool_calls: [
+                { index: 0, id: "tc_so", type: "function", function: { name: "debug_step", arguments: JSON.stringify({ op: "step_over" }) } },
+                { index: 1, id: "tc_fv", type: "function", function: { name: "debug_step", arguments: JSON.stringify({ op: "frame_vars", frame_index: 1 }) } },
+                { index: 2, id: "tc_gs", type: "function", function: { name: "debug_get_state", arguments: "{}" } },
+                { index: 3, id: "tc_st", type: "function", function: { name: "debug_step", arguments: JSON.stringify({ op: "stop" }) } },
+              ],
+            });
+          } else {
+            const fvRes = JSON.parse(turnTools[4]?.content || "{}");
+            aiObserved.lastFrameVars = fvRes;
+            if (fvRes.ok && fvRes.selected_frame === 1) aiObserved.sawCallerFrame = true;
+            sendChunk({ content: "Paused in `fib(n=4)`, stepped over `g_calls++`, inspected caller frame `#1`, and stopped cleanly." });
+          }
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
+        if (toolMsgs.length === 0) {
+          sendChunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "tc_cfg",
+                type: "function",
+                function: { name: "set_config", arguments: JSON.stringify({ target: "linux-x64", binary_kind: "exe", mode: "run" }) },
+              },
+              {
+                index: 1,
+                id: "tc_w1",
+                type: "function",
+                function: {
+                  name: "write_file",
+                  arguments: JSON.stringify({
+                    name: "main.c",
+                    content: '#include <stdio.h>\nint main(void) {\n    int x = unknown_var;\n    printf("sum=%d\\n", x);\n    return 0;\n}\n',
+                  }),
+                },
+              },
+              {
+                index: 2,
+                id: "tc_d1",
+                type: "function",
+                function: { name: "delete_file", arguments: JSON.stringify({ name: "driver.c" }) },
+              },
+              {
+                index: 3,
+                id: "tc_r1",
+                type: "function",
+                function: { name: "compile_or_run", arguments: JSON.stringify({ mode: "run" }) },
+              },
+            ],
+          });
+        } else if (toolMsgs.length === 4) {
+          const runRes = JSON.parse(toolMsgs[3].content || "{}");
+          const diagText = JSON.stringify(runRes);
+          if (runRes.ok === false && /unknown_var/i.test(diagText)) {
+            aiObserved.sawDiagnostic = true;
+          }
+          sendChunk({
+            tool_calls: [
+              {
+                index: 0,
+                id: "tc_w2",
+                type: "function",
+                function: {
+                  name: "edit_file",
+                  arguments: JSON.stringify({
+                    name: "main.c",
+                    old_text: "int x = unknown_var;",
+                    new_text: "int x = 42;",
+                  }),
+                },
+              },
+              {
+                index: 1,
+                id: "tc_r2",
+                type: "function",
+                function: { name: "compile_or_run", arguments: JSON.stringify({ mode: "run" }) },
+              },
+            ],
+          });
+        } else {
+          const runRes = JSON.parse(toolMsgs[toolMsgs.length - 1].content || "{}");
+          if (runRes.ok === true && runRes.exit_code === 0 && /sum=42/.test(runRes.stdout || "")) {
+            aiObserved.sawRunSuccess = true;
+          }
+          sendChunk({ content: "Fixed **main.c** and verified with `badc` (`sum=42`).\n```c\nint x = 42;\n```\n<img src=x onerror=alert(1)>" });
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [],
+              usage: { prompt_tokens: 412, prompt_tokens_details: { cached_tokens: 256 }, completion_tokens: 28, total_tokens: 440 },
+              timings: { prompt_n: 412, prompt_ms: 120, prompt_per_second: 3433, predicted_n: 28, predicted_ms: 560, predicted_per_second: 50.0 },
+            })}\n\n`
+          );
+        }
+        res.write("data: [DONE]\n\n");
+        res.end();
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => mockAi.listen(0, "127.0.0.1", resolve));
+  const mockAiUrl = `http://127.0.0.1:${mockAi.address().port}/v1`;
+
+  try {
+    await cdp.eval(`document.getElementById("ai-toggle-btn").click()`);
+    await cdp.waitFor(`!document.getElementById("ai-panel").classList.contains("hidden")`, "AI panel opened");
+    assert.equal(await cdp.eval(`document.getElementById("ai-setup").classList.contains("hidden")`), false, "setup opens on first visit");
+
+    // OpenRouter shows the sign-in button and needs setup until a key is given.
+    await cdp.eval(`(() => {
+      const s = document.getElementById("ai-provider-select");
+      s.value = "openrouter";
+      s.dispatchEvent(new Event("change"));
+    })()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-pkce-btn").classList.contains("hidden")`), false, "OpenRouter PKCE shown");
+    assert.equal(await cdp.eval(`document.getElementById("ai-mode-badge").textContent`), "Setup needed");
+
+    // The Ollama provider, pointed at the mock server.
+    await cdp.eval(`(() => {
+      const s = document.getElementById("ai-provider-select");
+      s.value = "ollama";
+      s.dispatchEvent(new Event("change"));
+      const ep = document.getElementById("ai-endpoint-input");
+      ep.value = ${JSON.stringify(mockAiUrl)};
+      ep.dispatchEvent(new Event("input"));
+      const m = document.getElementById("ai-model-input");
+      m.value = "";
+      m.dispatchEvent(new Event("input"));
+    })()`);
+    // Opening the panel or choosing a provider sends nothing: only Test does.
+    await cdp.eval(`document.getElementById("ai-toggle-btn").click()`);
+    await cdp.eval(`document.getElementById("ai-toggle-btn").click()`);
+    await cdp.waitFor(`!document.getElementById("ai-panel").classList.contains("hidden")`, "AI panel reopened");
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(aiObserved.received, 0, "no request before Test connection");
+    await cdp.eval(`document.getElementById("ai-test-btn").click()`);
+    await cdp.waitFor(
+      `document.getElementById("ai-test-status").classList.contains("is-ok")`,
+      "AI test connection succeeded"
+    );
+    assert.equal(await cdp.eval(`document.getElementById("ai-model-input").value`), "mock-coder-32b");
+    assert.equal(await cdp.eval(`document.getElementById("ai-mode-badge").textContent`), "Local");
+    assert.equal(await cdp.eval(`document.getElementById("ai-model-list").options.length`), 2);
+
+    // The state before the turn (the IOCTL driver on windows-x64).
+    const preAi = await cdp.eval(`({
+      code: document.getElementById("code-editor").value,
+      target: document.getElementById("target-select").value,
+      kind: document.getElementById("binary-select").value,
+    })`);
+
+    // A prompt, and the turn's failed compile, fix and passing run.
+    await cdp.eval(`(() => {
+      const inp = document.getElementById("ai-input");
+      inp.value = "Write a sum demo and fix any errors";
+      inp.dispatchEvent(new Event("input"));
+      document.getElementById("ai-send-btn").click();
+    })()`);
+    await cdp.waitFor(`Boolean(document.querySelector(".ai-undo-btn"))`, "AI turn finished with Undo button", 15000);
+    await cdp.shot("ai-assistant");
+
+    assert.equal(aiObserved.requests, 3, "expected 3 model turns (bug -> diag -> fix -> pass)");
+    assert.ok(aiObserved.sawDiagnostic, "model received real badc WASM diagnostic for unknown_var");
+    assert.ok(aiObserved.sawRunSuccess, "model received real badc run exit 0 + sum=42");
+    assert.ok((await cdp.eval(`document.getElementById("code-editor").value`)).includes("int x = 42;"));
+    assert.ok((await cdp.eval(`document.getElementById("stdout-pre").textContent`)).includes("sum=42"));
+    assert.equal(await cdp.eval(`document.getElementById("status-pill").textContent`), "exit 0");
+    assert.equal(await cdp.eval(`document.querySelectorAll(".ai-tool-chip").length`), 6);
+    assert.equal(await cdp.eval(`document.querySelectorAll(".ai-tool-err").length`), 1, "one failed compile tool chip");
+    assert.equal(await cdp.eval(`document.getElementById("ai-setup").classList.contains("hidden")`), true, "setup auto-collapses on send");
+    assert.equal(await cdp.eval(`document.querySelectorAll(".ai-code-block").length`), 1, "markdown code block rendered");
+    assert.equal(await cdp.eval(`document.querySelectorAll("#ai-messages img").length`), 0, "raw HTML escaped (XSS-safe)");
+    const aiMetricsText = await cdp.eval(`document.querySelector(".ai-msg-metrics")?.textContent || ""`);
+    assert.ok(aiMetricsText.includes("tok/s") && aiMetricsText.includes("out") && aiMetricsText.includes("cached"), `AI metrics rendered: ${aiMetricsText}`);
+    assert.equal(await cdp.eval(`document.querySelectorAll("#ai-quick-model-menu .ai-model-option").length`), 2, "1-click model switcher populated");
+    // The model menu opens beneath its button, inside #ai-panel.
+    await cdp.eval(`document.getElementById("ai-quick-model").click()`);
+    const modelPop = await cdp.eval(`(() => {
+      const btn = document.getElementById("ai-quick-model").getBoundingClientRect();
+      const menu = document.getElementById("ai-quick-model-menu").getBoundingClientRect();
+      const panel = document.getElementById("ai-panel").getBoundingClientRect();
+      return {
+        btnLeft: Math.round(btn.left), btnBottom: Math.round(btn.bottom),
+        menuLeft: Math.round(menu.left), menuTop: Math.round(menu.top), menuRight: Math.round(menu.right),
+        panelLeft: Math.round(panel.left), panelRight: Math.round(panel.right),
+      };
+    })()`);
+    assert.ok(Math.abs(modelPop.menuLeft - modelPop.btnLeft) <= 2, `model menu left anchored to trigger: ${JSON.stringify(modelPop)}`);
+    assert.ok(modelPop.menuTop >= modelPop.btnBottom && modelPop.menuTop <= modelPop.btnBottom + 10, `model menu directly below trigger: ${JSON.stringify(modelPop)}`);
+    assert.ok(modelPop.menuRight <= modelPop.panelRight + 1, `model menu stays inside AI panel: ${JSON.stringify(modelPop)}`);
+    await cdp.eval(`document.querySelectorAll("#ai-quick-model-menu .ai-model-option")[1].click()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-model-input").value`), "mock-coder-7b", "custom model popover switched model");
+    assert.equal(await cdp.eval(`document.getElementById("ai-quick-model-menu").classList.contains("hidden")`), true, "model menu closed on select");
+    assert.equal(await cdp.eval(`document.getElementById("ai-hud-stats").classList.contains("hidden")`), false, "Live telemetry HUD visible");
+    assert.equal(await cdp.eval(`document.getElementById("ai-hud-verify").textContent`), "PASS \u00b7 exit 0", "HUD shows objective badc pass verdict");
+    assert.equal(await cdp.eval(`document.getElementById("ai-bench-toggle-btn").textContent`), "Bench (1)", "Bench counter incremented");
+    assert.equal(await cdp.eval(`document.getElementById("ai-replay-btn").classList.contains("hidden")`), false, "Replay button visible after turn");
+    await cdp.eval(`document.getElementById("ai-bench-toggle-btn").click()`);
+    assert.equal(await cdp.eval(`document.querySelectorAll("#ai-bench-body tbody tr").length`), 1, "Bench scoreboard row rendered");
+    await cdp.eval(`document.getElementById("ai-bench-toggle-btn").click()`);
+
+    // No horizontal overflow with the panel open; coarse pointer targets are 44 px.
+    const aiOverflow = await cdp.eval(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+    assert.ok(aiOverflow <= 1, `AI drawer horizontal overflow: ${aiOverflow}px`);
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }] });
+    const aiTouch = await cdp.eval(`(() => ({
+      input: Math.round(document.getElementById("ai-input").getBoundingClientRect().height),
+      send: Math.round(document.getElementById("ai-send-btn").getBoundingClientRect().height),
+      undo: Math.round(document.querySelector(".ai-undo-btn").getBoundingClientRect().height),
+    }))()`);
+    assert.ok(aiTouch.input >= 44 && aiTouch.send >= 44 && aiTouch.undo >= 44, `AI touch heights: ${JSON.stringify(aiTouch)}`);
+    await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+
+    // Undo AI Edits restores the files, the target and the binary kind.
+    await cdp.eval(`document.querySelector(".ai-undo-btn").click()`);
+    const postUndo = await cdp.eval(`({
+      code: document.getElementById("code-editor").value,
+      target: document.getElementById("target-select").value,
+      kind: document.getElementById("binary-select").value,
+      tabs: [...document.querySelectorAll(".file-tab-name")].map((e) => e.textContent),
+      disabled: document.querySelector(".ai-undo-btn").disabled,
+    })`);
+    assert.equal(postUndo.code, preAi.code);
+    assert.equal(postUndo.target, preAi.target);
+    assert.equal(postUndo.kind, preAi.kind);
+    assert.deepEqual(postUndo.tabs, ["driver.c", "ioctl_shared.h"]);
+    assert.equal(postUndo.disabled, true);
+
+    // 14b. A turn that debugs: a breakpoint by function name ("Fib"), step_over, frame_vars, stop.
+    await cdp.eval(`(() => {
+      document.getElementById("target-select").value = "linux-x64";
+      document.getElementById("target-select").dispatchEvent(new Event("change"));
+      const inp = document.getElementById("ai-input");
+      inp.value = "Set a breakpoint on Fib and debug it";
+      inp.dispatchEvent(new Event("input"));
+      document.getElementById("ai-send-btn").click();
+    })()`);
+    await cdp.waitFor(
+      `document.getElementById("ai-messages").textContent.includes("inspected caller frame")`,
+      "AI debugger turn finished",
+      15000
+    );
+    assert.equal(aiObserved.sawExampleSearchAndLoad, true, "AI searched and loaded Modula-2 Fibonacci example");
+    assert.equal(aiObserved.sawDebugPausedInFib, true, "AI paused in Fib with params & globals");
+    assert.equal(aiObserved.sawCallerFrame, true, "AI inspected caller frame_vars");
+    assert.equal(await cdp.eval(`document.getElementById("example-trigger-text").textContent`), "Hello & Fibonacci", "example picker reflects AI-loaded example");
+    assert.equal(await cdp.eval(`document.querySelector(".tab.active")?.dataset.mode`), "debug", "browser switched to Debug tab");
+    assert.ok(
+      await cdp.eval(`document.querySelectorAll(".ln.has-bp").length >= 1`),
+      "breakpoint visible in editor gutter"
+    );
+
+    // 14c. Presets, the model switcher, keys kept per provider in memory, and a reload.
+    const savedBeforeReload = await cdp.eval(`localStorage.getItem("badc_playground_projects_v4") || ""`);
+    assert.ok(!savedBeforeReload.includes('"mode":"debug"'), "active debug session must not persist mode=debug to localStorage");
+
+    await cdp.eval(`(() => {
+      if (document.getElementById("ai-setup").classList.contains("hidden")) {
+        document.getElementById("ai-setup-toggle-btn").click();
+      }
+      document.getElementById("ai-preset-new-btn").click();
+      const inp = document.getElementById("ai-preset-name-input");
+      inp.value = "Local Mock 7B";
+      inp.dispatchEvent(new Event("input"));
+      document.getElementById("ai-preset-confirm-btn").click();
+    })()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-quick-model-text").textContent`), "Local Mock 7B");
+    assert.equal(await cdp.eval(`document.getElementById("ai-preset-save-btn").disabled`), true, "clean preset Save button disabled");
+
+    // A second preset with an API key: the key is not written to localStorage.
+    const fakeSecret = "sk-or-secret-never-persist-999";
+    await cdp.eval(`(() => {
+      const s = document.getElementById("ai-provider-select");
+      s.value = "openrouter";
+      s.dispatchEvent(new Event("change"));
+      const m = document.getElementById("ai-model-input");
+      m.value = "anthropic/claude-sonnet-4";
+      m.dispatchEvent(new Event("input"));
+      const k = document.getElementById("ai-key-input");
+      k.value = ${JSON.stringify(fakeSecret)};
+      k.dispatchEvent(new Event("input"));
+      const t = document.getElementById("ai-tools-check");
+      t.checked = false;
+      t.dispatchEvent(new Event("change"));
+      document.getElementById("ai-preset-new-btn").click();
+      const inp = document.getElementById("ai-preset-name-input");
+      inp.value = "Cloud OpenRouter";
+      inp.dispatchEvent(new Event("input"));
+      document.getElementById("ai-preset-confirm-btn").click();
+    })()`);
+    const presetStorageRaw = await cdp.eval(`(localStorage.getItem("badc_playground_ai_presets_v1") || "") + (localStorage.getItem("badc_playground_ai_v1") || "")`);
+    assert.ok(presetStorageRaw.includes("Local Mock 7B") && presetStorageRaw.includes("Cloud OpenRouter"), "presets persisted in localStorage");
+    assert.ok(!presetStorageRaw.includes(fakeSecret), "API key must NEVER be stored in localStorage");
+
+    // Back to Local Mock 7B through the switcher: the key is not sent to Ollama.
+    await cdp.eval(`document.getElementById("ai-quick-model").click()`);
+    assert.equal(await cdp.eval(`document.querySelectorAll("#ai-quick-model-menu .ai-preset-option").length`), 2, "2 saved presets in 1-click menu");
+    await cdp.eval(`document.querySelectorAll("#ai-quick-model-menu .ai-preset-option")[1].click()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-provider-select").value`), "ollama");
+    assert.equal(await cdp.eval(`document.getElementById("ai-model-input").value`), "mock-coder-7b");
+    assert.equal(await cdp.eval(`document.getElementById("ai-tools-check").checked`), true);
+    assert.equal(await cdp.eval(`document.getElementById("ai-key-input").value`), "", "cloud API key cleared when switching to local preset");
+
+    // Back to Cloud OpenRouter through Setup: its key is restored from memory.
+    await cdp.eval(`(() => {
+      const sel = document.getElementById("ai-preset-select");
+      const opt = [...sel.options].find((o) => o.textContent.startsWith("Cloud OpenRouter"));
+      sel.value = opt.value;
+      sel.dispatchEvent(new Event("change"));
+    })()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-provider-select").value`), "openrouter");
+    assert.equal(await cdp.eval(`document.getElementById("ai-key-input").value`), fakeSecret, "RAM keyRing restored cloud key");
+    assert.equal(await cdp.eval(`document.getElementById("ai-tools-check").checked`), false);
+
+    // A changed model marks the preset (modified); Save updates it.
+    await cdp.eval(`(() => {
+      const m = document.getElementById("ai-model-input");
+      m.value = "anthropic/claude-opus-4";
+      m.dispatchEvent(new Event("input"));
+    })()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-preset-save-btn").disabled`), false, "Save enabled when preset modified");
+    assert.ok(await cdp.eval(`document.getElementById("ai-preset-select").selectedOptions[0].textContent.includes("(modified)")`));
+    await cdp.eval(`document.getElementById("ai-preset-save-btn").click()`);
+    assert.equal(await cdp.eval(`document.getElementById("ai-preset-save-btn").disabled`), true, "Save disabled after updating preset");
+
+    // After a reload the presets stay, without the key.
+    await cdp.send("Page.reload");
+    await cdp.waitFor(
+      `document.getElementById("status-pill") && document.getElementById("status-pill").textContent !== "loading" && !document.getElementById("run-btn").disabled`,
+      "playground booted after reload",
+      15000
+    );
+    const afterReload = await cdp.eval(`({
+      presetCount: JSON.parse(localStorage.getItem("badc_playground_ai_presets_v1") || "[]").length,
+      activeModel: document.getElementById("ai-model-input").value,
+      keyValue: document.getElementById("ai-key-input").value,
+    })`);
+    assert.equal(afterReload.presetCount, 2, "AI presets persisted across reload");
+    assert.equal(afterReload.activeModel, "anthropic/claude-opus-4", "updated preset model persisted across reload");
+    assert.equal(afterReload.keyValue, "", "API key did not persist across reload when Keep for tab is unchecked");
+
+    // Deleting the active preset updates the storage.
+    await cdp.eval(`(() => {
+      if (document.getElementById("ai-panel").classList.contains("hidden")) {
+        document.getElementById("ai-toggle-btn").click();
+      }
+      if (document.getElementById("ai-setup").classList.contains("hidden")) {
+        document.getElementById("ai-setup-toggle-btn").click();
+      }
+      document.getElementById("ai-preset-delete-btn").click();
+    })()`);
+    assert.equal(
+      await cdp.eval(`JSON.parse(localStorage.getItem("badc_playground_ai_presets_v1") || "[]").length`),
+      1,
+      "deleted preset removed from localStorage"
+    );
+
+    // Escape closes the setup and the panel and focuses the AI button.
+    await cdp.eval(`document.getElementById("ai-input").focus()`);
+    await cdp.key("Escape", "Escape", 27);
+    if (!await cdp.eval(`document.getElementById("ai-panel").classList.contains("hidden")`)) {
+      await cdp.key("Escape", "Escape", 27);
+    }
+    await cdp.waitFor(`document.getElementById("ai-panel").classList.contains("hidden")`, "AI panel closed by Escape");
+    assert.equal(await cdp.eval(`document.activeElement?.id`), "ai-toggle-btn");
+    console.log("14. assistant: setup, streamed tool calls, debugging, presets, keys, touch, undo: ok");
+  } finally {
+    mockAi.close();
+  }
+
+  // Fortran frontend UI: radio switch, syntax highlighting, run output, Asm
+  // line tracking, and no horizontal overflow of the language switcher.
+  await cdp.eval(`document.getElementById("dbg-stop-btn").click()`);
+  await cdp.waitFor(`!document.getElementById("code-editor").readOnly`, "the editor unlocked after stop");
+  await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
+  await cdp.eval(`document.getElementById("example-select").click()`);
+  await cdp.waitFor(`!document.getElementById("example-menu").classList.contains("hidden")`, "example menu open");
+  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="hello-fib"]').click()`);
+  await cdp.waitFor(`!document.getElementById("run-btn").disabled`, "hello-fib C run");
+  await cdp.eval(`(() => {
+    const r = document.querySelector('input[name="lang"][value="fortran"]');
+    r.click();
+  })()`);
+  await cdp.waitFor(`document.getElementById("editor-filename").textContent === "main.f90"`, "Fortran starter loaded");
+  await cdp.waitFor(`document.getElementById("stdout-pre").textContent.includes("fib(10) = 55")`, "Fortran stdout");
+  const f90Ui = await cdp.eval(`(() => {
+    const hl = document.getElementById("code-highlight");
+    const pane = document.getElementById("pane-left").getBoundingClientRect();
+    const sw = document.querySelector(".lang-switch").getBoundingClientRect();
+    const fn = document.getElementById("editor-filename").getBoundingClientRect();
+    const sm = document.getElementById("size-meter").getBoundingClientRect();
+    return {
+      kw: hl.querySelectorAll(".tok-kw").length,
+      ty: hl.querySelectorAll(".tok-type").length,
+      cmt: hl.querySelectorAll(".tok-cmt").length,
+      str: hl.querySelectorAll(".tok-str").length,
+      fits:
+        sw.right <= pane.right + 1 &&
+        sw.left >= pane.left - 1 &&
+        sm.right <= pane.right + 1 &&
+        fn.width >= 40,
+    };
+  })()`);
+  assert.ok(f90Ui.kw > 5 && f90Ui.ty > 2 && f90Ui.cmt > 0 && f90Ui.str > 0, `Fortran highlight: ${JSON.stringify(f90Ui)}`);
+  assert.equal(f90Ui.fits, true, "lang-switch, filename, and size-meter fit inside left pane at 100%");
+  await cdp.eval(`(() => {
+    const sel = document.getElementById("set-ui-scale");
+    sel.value = "1.5";
+    sel.dispatchEvent(new Event("change"));
+  })()`);
+  const fits150 = await cdp.eval(`(() => {
+    const pane = document.getElementById("pane-left").getBoundingClientRect();
+    const sw = document.querySelector(".lang-switch").getBoundingClientRect();
+    const fn = document.getElementById("editor-filename").getBoundingClientRect();
+    const sm = document.getElementById("size-meter").getBoundingClientRect();
+    return {
+      ok:
+        sw.right <= pane.right + 1 &&
+        sw.left >= pane.left - 1 &&
+        sm.right <= pane.right + 1 &&
+        fn.width >= 40,
+      paneRight: pane.right,
+      swRight: sw.right,
+      smRight: sm.right,
+      fnWidth: fn.width,
+    };
+  })()`);
+  assert.equal(fits150.ok, true, `header overflow at 150%: ${JSON.stringify(fits150)}`);
+  await cdp.eval(`(() => {
+    const sel = document.getElementById("set-ui-scale");
+    sel.value = "1";
+    sel.dispatchEvent(new Event("change"));
+  })()`);
+  await cdp.eval(`document.querySelector('.tab[data-mode="asm"]').click()`);
+  await cdp.waitFor(`document.querySelector("#asm-pre .asm-line.asm-mapped")`, "Fortran mapped assembly");
+  await cdp.shot("fortran-asm");
+  console.log("15. Fortran UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
+
+  // The browser offers to install the page as an app.
+  const { installabilityErrors } = await cdp.send("Page.getInstallabilityErrors");
+  assert.deepEqual(installabilityErrors, [], JSON.stringify(installabilityErrors));
+  const manifest = await cdp.send("Page.getAppManifest");
+  assert.deepEqual(manifest.errors, [], JSON.stringify(manifest.errors));
+  console.log("16. install: the manifest and its icon make the page installable: ok");
+
+  // 17. The WebGL2 renderer draws text from its glyph atlas: each glyph is
+  // rasterized once, and a string's glyphs are laid out left to right.
+  const glyphs = await cdp.eval(`(async () => {
+    const m = await import("./gfx.js");
+    const enc = new TextEncoder();
+    const cmds = [];
+    const push = (op, fill) => {
+      const payload = new Uint8Array(64);
+      const dv = new DataView(payload.buffer);
+      const len = fill(dv, payload);
+      cmds.push([op, payload.subarray(0, len)]);
+    };
+    push(m.OP.INIT, (dv, b) => {
+      dv.setInt32(0, 160, true);
+      dv.setInt32(4, 48, true);
+      b.set(enc.encode("T"), 16);
+      dv.setUint32(12, 1, true);
+      return 17;
+    });
+    push(m.OP.CLEAR, (dv) => (dv.setUint32(0, 0x000000ff, true), 4));
+    const text = enc.encode("Hello 123");
+    push(m.OP.TEXT, (dv, b) => {
+      dv.setFloat32(0, 8, true);
+      dv.setFloat32(4, 8, true);
+      dv.setFloat32(8, 16, true);
+      dv.setUint32(12, 0xffffffff, true);
+      dv.setUint32(16, text.length, true);
+      b.set(text, 20);
+      return 20 + text.length;
+    });
+    let total = 16;
+    for (const [, p] of cmds) total += 8 + ((p.length + 3) & ~3);
+    const frame = new Uint8Array(total);
+    const fv = new DataView(frame.buffer);
+    fv.setUint32(0, m.PGFX_MAGIC, true);
+    fv.setUint16(4, m.PGFX_VERSION, true);
+    fv.setUint32(8, cmds.length, true);
+    fv.setUint32(12, total, true);
+    let pos = 16;
+    for (const [op, p] of cmds) {
+      fv.setUint16(pos, op, true);
+      fv.setUint32(pos + 4, p.length, true);
+      frame.set(p, pos + 8);
+      pos += 8 + ((p.length + 3) & ~3);
+    }
+    const canvas = document.createElement("canvas");
+    const r = m.createRenderer(canvas);
+    r.executeFrame(frame);
+    r.executeFrame(frame);
+    const gl = r.gl;
+    const px = new Uint8Array(160 * 48 * 4);
+    gl.readPixels(0, 0, 160, 48, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    let lit = 0, minX = 160, maxX = -1;
+    for (let i = 0; i < 160 * 48; i++) {
+      if (px[i * 4] > 128) {
+        lit++;
+        minX = Math.min(minX, i % 160);
+        maxX = Math.max(maxX, i % 160);
+      }
+    }
+    const out = { kind: r.kind, cached: r.glyphAtlas.glyphs.size, lit, minX, maxX };
+    r.dispose();
+    return out;
+  })()`);
+  assert.equal(glyphs.kind, "webgl2");
+  assert.equal(glyphs.cached, 8, "one glyph per distinct character of 'Hello 123'");
+  assert.ok(glyphs.lit > 40, `text pixels: ${JSON.stringify(glyphs)}`);
+  assert.ok(glyphs.minX >= 6 && glyphs.maxX - glyphs.minX > 60, `text extent: ${JSON.stringify(glyphs)}`);
+  console.log("17. graphics: the WebGL2 renderer draws text from its glyph atlas: ok");
+
+  // 18. A graphics run continues at the page's first frame after it suspends,
+  // or at once when a page frame passed while it computed. Frames run only
+  // while the page is visible.
+  await cdp.send("Page.bringToFront");
+  await cdp.waitFor(`document.visibilityState === "visible"`, "the page visible");
+  await cdp.eval(`document.querySelector('input[name="lang"][value="c"]').click()`);
+  await cdp.waitFor(`document.getElementById("editor-filename").textContent === "main.c"`, "the C starter");
+  await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
+  await cdp.waitFor(`!document.getElementById("run-btn").disabled`, "the C starter's run");
+  const ticks = async (busyMs) => {
+    await loadProgram(cdp, GFX_BUSY.replace("BUSY_MS", String(busyMs)));
+    await cdp.eval(`(() => {
+      window.__ticks = [];
+      document.getElementById("run-btn").click();
+    })()`);
+    await cdp.waitFor("window.__ticks.length >= 12", `12 ticks of ${busyMs} ms frames`, 60000);
+    const got = await cdp.eval("window.__ticks.slice(2, 12)");
+    await cdp.eval(`document.getElementById("stop-btn").click()`);
+    await cdp.waitFor(`document.getElementById("stop-btn").classList.contains("hidden")`, "the run stopped", 30000);
+    return got;
+  };
+  const fast = await ticks(0);
+  assert.ok(fast.every((t) => t.inFrame || t.framedAtSuspend), `a tick waits for a page frame: ${JSON.stringify(fast)}`);
+  const slow = await ticks(40);
+  assert.ok(slow.every((t) => !t.inFrame), `a 40 ms frame continues at its suspension: ${JSON.stringify(slow)}`);
+  console.log("18. graphics: a run waits for no page frame beyond the one that passed while it computed: ok");
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

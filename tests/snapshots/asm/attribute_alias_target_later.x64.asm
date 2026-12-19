@@ -26,9 +26,7 @@ Disassembly of section .text:
                	int3
 
 <probe_generic>:
-               	movl	<rip>, %eax # <addr>
-               	addq	%rdi, %rax
-               	movl	%eax, <rip> # <addr>
+               	addl	%edi, <rip> # <addr>
                	retq
 
 <after_alias>:
@@ -39,8 +37,7 @@ Disassembly of section .text:
                	pushq	%rax
                	movl	$0x1, %edi
                	callq	<addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x1, %eax
+               	cmpl	$0x1, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%r11
@@ -53,7 +50,7 @@ Disassembly of section .text:
                	movl	$0x2, %eax
                	popq	%r11
                	retq
-               	addq	$0x4, %rax
+               	addl	$0x4, %eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x7, %eax
                	je	<addr>

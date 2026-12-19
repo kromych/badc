@@ -1,6 +1,7 @@
 //! Loop and straight-line (SLP) auto-vectorization over the shared SIMD rows.
 
 pub(crate) mod loop_vec;
+pub(crate) mod rows;
 pub(crate) mod slp;
 pub(crate) mod target_ops;
 

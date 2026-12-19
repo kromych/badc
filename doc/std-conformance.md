@@ -81,14 +81,22 @@ array stride, static initializers, `<float.h>`, and the `__LDBL_*` and
 
 An object has the platform's layout and encoding, so a struct, an array, or a
 `.data` object shared with code built by the platform toolchain agrees byte for
-byte. A load converts the stored value to binary64, and a store converts it
-back exactly. On linux-x64 the conversions are `fld` and `fstp`, which match
-the hardware bit for bit, noncanonical encodings included. linux-aarch64 has
-no quad-precision unit; there the conversions are integer sequences that
-match gcc's `__extenddftf2` and `__trunctfdf2` bit for bit. A function that
-keeps a frame record calls one copy per direction, placed after its body; a
-frameless leaf, and an access to under-aligned storage, run the sequence in
-place.
+byte. A floating constant with the `L` suffix rounds once from its digits to
+the format, in a static initializer and in code alike.
+
+A `long double` value is held in its format, and each operation rounds once
+in the dynamic rounding direction. On linux-aarch64 arithmetic, comparisons,
+and conversions call libgcc's binary128 (TF) routines (`__addtf3`, `__lttf2`,
+`__extenddftf2`, `__fixtfdi`, ...). On linux-x64 the arithmetic, the
+comparisons, and the conversions to and from `float`, `double`, and the
+64-bit integers are x87 instructions, as gcc emits them, under the precision
+control the psABI sets; the conversions to and from `__int128` call libgcc's
+x87 extended (XF) routines (`__floattixf`, `__fixxfti`, ...). A link that
+supplies none of these routines takes badc's own, offered on demand, which
+raise the IEEE flags as libgcc's do. badc's also include compiler-rt's XF
+routines (`__addxf3`, `__ltxf2`, ...), which compute as the x87 unit does;
+`--interp` runs them in place of the instructions. The quiet comparisons of
+C99 7.12.14 raise no flag on a NaN.
 
 Calls follow the platform convention, so the type crosses calls to code built
 by the platform toolchain, `printf("%Lf", x)` and `strtold` included:
@@ -100,16 +108,12 @@ by the platform toolchain, `printf("%Lf", x)` and `strtold` included:
   variadic. An aggregate of up to four is a homogeneous floating-point
   aggregate.
 
-**Precision.** badc computes `long double` arithmetic in binary64 on every
-target. A value that needs more than 53 significand bits does not round-trip:
-`(unsigned long long)(long double)((1ULL<<53)+1)` loses the low bit, which gcc
-and clang keep on linux-x64 and linux-aarch64. The stored object has the full
-significand of its format, but a value that went through arithmetic is already
-rounded to binary64. A `<float.h>` constant outside binary64's range, such as
-`LDBL_MAX` on linux-x64 and linux-aarch64, evaluates to infinity. On Linux,
-`<math.h>` binds C99 7.12's `l` functions to libm's `l` entry points: the
-library computes in the full format, and the caller rounds the result to
-binary64 when it reads it.
+**Precision.** `long double` arithmetic has the significand of the format,
+64 bits on linux-x64 and 113 on linux-aarch64, as with gcc and clang:
+`LDBL_MAX` is finite, and `(unsigned long long)(long double)((1ULL<<63)+1)`
+round-trips. On Linux, `<math.h>` binds C99 7.12's `l` functions to libm's
+`l` entry points, which compute in the full format. The classification
+macros read the fields of the format.
 
 ### Floating-point contraction
 
@@ -469,6 +473,8 @@ bundled header that declares it; `-Wall` reports both.
   code point in a wide one.
 - Binary integer constants `0b...` and `0B...` (C23), with the same suffixes as
   hexadecimal and decimal ones.
+- `<stdckdint.h>` (C23 7.20): `ckd_add`, `ckd_sub`, and `ckd_mul` over the
+  checked-arithmetic builtins, in every dialect, as gcc and clang define them.
 - C23 `[[...]]` attributes; [GCC](#gcc) lists which take effect.
 - `_Thread_local` and the GNU `__thread`, at file and block scope, on every
   target. `--jit` refuses them. A block-scope `static _Thread_local` has one
@@ -483,7 +489,9 @@ bundled header that declares it; `-Wall` reports both.
   - Mach-O: each variable has a `__DATA,__thread_vars` descriptor whose getter
     dyld binds to libSystem's `__tlv_bootstrap`. The per-thread image is
     `__thread_data`, or `__thread_bss` when no variable has an initializer.
-    libSystem is linked when nothing else pulls it in.
+    libSystem is linked when nothing else pulls it in. An arm64 object
+    another compiler writes links in with its thread-local variables, and
+    each unit reaches the other's by name.
 - C11 7.17 atomics through `<stdatomic.h>`. The generic functions are macros:
   the `_explicit` forms and the fences map to the `__atomic_*` builtins, and
   the other forms to the `_explicit` ones with seq_cst order, so they work
@@ -543,14 +551,17 @@ declares and msvcrt.dll does not, over kernel32, msvcrt, and ucrtbase:
 | `<semaphore.h>` | winpthreads': unnamed semaphores; `sem_open`, `sem_close` and `sem_unlink` fail with `ENOSYS` |
 | `<getopt.h>`, `<unistd.h>` | libmingwex's `getopt`, `getopt_long` and `getopt_long_only` with their state (`getopt` stops at the first operand, the long forms permute); `sleep`, `usleep`, `ftruncate`, `truncate` |
 | `<libgen.h>`, `<ftw.h>` | `basename` and `dirname`, which handle `\` and drive letters; `ftw` |
-| `<stdlib.h>`, `<stdio.h>`, `<string.h>` | `mkstemp`, `mkdtemp`; `getline`, `getdelim`, `dprintf`, `vdprintf`; `strndup`, `memmem` |
+| `<stdlib.h>`, `<stdio.h>`, `<string.h>` | `mkstemp`, `mkdtemp`; `getline`, `getdelim`, `dprintf`, `vdprintf`, `open_memstream`, `fmemopen`; `strndup`, `memmem` |
 | `<fnmatch.h>`, `<regex.h>`, `<search.h>` | `fnmatch`; `regcomp`, `regexec`, `regerror` and `regfree` (basic and extended syntax); `tsearch`, `tfind`, `tdelete`, `twalk`, `tdestroy` |
 | `<fenv.h>` | `feraiseexcept` |
 
 The CRT's `chmod`, `mktemp`, and exec family are bound under their POSIX names.
 `iswblank`, `wctype`, `wctrans`, and `towctrans`, which msvcrt.dll lacks, are
 bound to ucrtbase.dll. A POSIX name mingw-w64 does not declare is not
-declared.
+declared, except `open_memstream` and `fmemopen`. Each of their streams is
+an msvcrt.dll stream over a temporary file the system deletes at close, and
+`fflush` and `fclose` copy its bytes to the caller's buffer. An `fmemopen`
+stream accepts writes past its size and keeps only `size` bytes of them.
 
 ### GCC
 
@@ -600,9 +611,14 @@ declared.
   `__builtin_prefetch`, `__builtin_assume_aligned`;
 - frame: `__builtin_frame_address`, `__builtin_return_address` (any constant
   level, by walking the frame-pointer chain, which a caller built with no
-  frame pointer is not in; see `-fomit-frame-pointer`), `__builtin_alloca`;
+  frame pointer is not in; see `-fomit-frame-pointer`), `__builtin_alloca`,
+  and on AArch64 targets `__builtin_sponentry`;
 - variadic: `__builtin_va_list`, `__builtin_va_start`, `va_arg`, `va_end`, and
   `va_copy`;
+- logging: `__builtin_os_log_format` and the constant
+  `__builtin_os_log_format_buffer_size`, which lay out the buffer the Darwin
+  logging functions read as clang does, with the `{public}`, `{private}`,
+  `{sensitive}`, and `{mask.X}` annotations and the `*` and `n$` operands;
 - compile-time queries: `__builtin_constant_p`, `__builtin_choose_expr`,
   `__builtin_types_compatible_p`, `__builtin_offsetof`,
   `__builtin_object_size`;
@@ -611,6 +627,12 @@ declared.
 
 `__builtin_clz(0)` and `__builtin_ctz(0)` return the operand width on every
 target and in the interpreter; gcc leaves them undefined.
+
+The compiler's `<stdarg.h>` also defines `__gnuc_va_list` and `__va_copy`, and
+gives a header that defines `__need___va_list` only `__gnuc_va_list`, as gcc's
+and clang's do. On macOS, `<ptrcheck.h>` is clang's where bounds are not
+checked: each `-fbounds-safety` annotation expands to nothing. `<varargs.h>`
+is not provided; gcc's and clang's reject every use.
 `__builtin_unreachable` becomes a trap instruction, so reaching it aborts.
 `__builtin_has_attribute` is accepted and always yields 0.
 
@@ -640,7 +662,10 @@ seq_cst.
 
 **Inline assembly.** `asm` and `__asm__` (C99 J.5.10) on both architectures:
 the basic form, the extended form `asm(template : outputs : inputs : clobbers)`
-with register, memory, and immediate constraints, `asm goto`,
+with register, memory, and immediate constraints, `X` (any operand), an
+operand bound to one register by a block-scope register variable (a general
+register, or a SIMD one: `xmm0`-`xmm15`, AArch64 `vN`) or by x86 `Yz`
+(`xmm0`), `asm goto`,
 `__attribute__((naked))` function bodies, and file-scope `asm(...)`. The same
 assembler builds `.s` and `.S` files (`badc -c foo.S -o foo.o`). It implements
 a subset of GNU as; [linux-kernel.md](linux-kernel.md) has coverage figures.
@@ -650,7 +675,12 @@ the destination first, registers and immediates bare, memory as
 `size ptr seg:[base + index*scale + disp]` or `sym[index]`, `offset sym` for an
 address, a name `.set` or `.equ` gives a value as an immediate and any other
 bare name as memory but as a branch target, MASM's `0FFh`, and AVX-512
-decorations. The `ptr` width sizes an instruction no general register sizes.
+decorations. Both syntaxes take the AVX-512 rounding controls (`{rn-sae}` ..
+`{rz-sae}`, `{sae}`) and the gathers' and scatters' vector-indexed addresses.
+The `ptr` width sizes an instruction no general register sizes.
+An immediate operand holding a link-time address (`i`, `X`, AArch64 `S`)
+prints as its symbol and offset, which a branch, an `adrp` or a RIP-relative
+operand takes.
 On the Windows targets it takes GNU as's `.seh_*` unwind directives, which
 give the function its PE unwind row: x64's `.seh_pushreg`, `.seh_stackalloc`,
 `.seh_setframe` (rbp) and `.seh_savexmm`, and arm64's save, allocation,
@@ -687,24 +717,25 @@ symbols the same way. An `alias("target")` names the label without that
 underscore.
 
 **Attributes.** `__attribute__((...))`, `__declspec(...)`, and C23 `[[...]]`
-attributes are parsed. These take effect:
+attributes are parsed, after an enumeration constant too (C23 6.7.2.2p1).
+These take effect:
 
 | attribute | effect |
 |-----------|--------|
 | `packed` | Packs a structure or union. An anonymous union inside a packed structure keeps its members overlapping. |
 | `aligned(N)`, `aligned`, `_Alignas` | Sets the alignment; bare `aligned` takes `__BIGGEST_ALIGNMENT__`: 16, and on x86-64 32 under AVX and 64 under AVX-512F. |
-| `section("name")` | Places the object or function in that section. |
+| `section("name")` | Places the object or function in that section. On Mach-O a name with a comma is a section specifier, `segname,sectname[,type[,attributes[,stub size]]]`, read as clang reads it; the types other than `regular`, `zerofill`, `coalesced`, and the literal types are refused, as are segments other than `__TEXT`, `__DATA`, and `__DATA_CONST` and zero-fill outside `__DATA`. A name without a comma, which clang refuses, names a section of `__TEXT` for a function or read-only data and of `__DATA` for writable data. In an ELF or Mach-O image a function's section is a section of its own ahead of `.text` or `__text`, where GNU ld places it after `.text` and ld64 after `__stubs`. |
 | `alias("target")` | Defines the name as an alias of `target`. |
 | `visibility("kind")` | `default`, `hidden`, `protected` or `internal`, written to the ELF symbol. |
 | `weak` | A weak definition or reference. On Mach-O a reference binds as a weak import, and the link fails when no input defines the name, as under ld64. |
 | `weak_import` | Mach-O only: as `weak`. |
 | `selectany` | The link keeps one unit's definition. |
 | `used` | Keeps a definition nothing references. |
-| `naked` | The function has no prologue or epilogue. |
+| `naked` | The function has no prologue or epilogue. Its statements besides `asm` are those that need no frame: an object whose address is not taken lives in a register at every optimization level; a call, an object in memory, or a read of a parameter is refused. |
 | `always_inline`, `noinline`, `gnu_inline` | Inlining control. `always_inline` applies without `-O` too. |
 | `ms_abi`, `sysv_abi` | The x86-64 calling convention of a function or of a function pointer's pointee. Ignored on AArch64. |
 | `cleanup(fn)` | Calls `fn` on every exit from the scope, `goto` and `asm goto` included. A jump into the scope past the declaration is rejected. |
-| `constructor`, `destructor` | Runs the function before or after `main`, with an optional priority. |
+| `constructor`, `destructor` | Runs the function before or after `main`, with an optional priority. A destructor runs after the `atexit` handlers, as the C library walks `.fini_array`; on macOS each unit's destructors of a priority are registered with `atexit` after its constructors of that priority, as Apple clang does by default. |
 | `noreturn` | As `_Noreturn`. |
 | `unused`, `maybe_unused` | Silences the unused-entity warnings. |
 | `vector_size(N)` | Makes a vector type. |
@@ -717,14 +748,18 @@ attributes are parsed. These take effect:
 | `patchable_function_entry(N[,M])` | NOP padding at the function entry, as `-fpatchable-function-entry`. |
 | `error("msg")`, `warning("msg")` | A call of the function left in the emitted code is an error (B4007 `attribute-error`) or a warning (B4008 `attribute-warning`) quoting the message. |
 | `__declspec(thread)` | As `_Thread_local`. |
+| `deprecated`, `deprecated("msg")` | A use of the function, object, structure member, enumerator, typedef, or tag is diagnosed (B3038 `deprecated-declarations`), quoting the message; a declaration whose specifiers name a deprecated type is diagnosed for each declarator that is not deprecated itself, as gcc does. A designator is not a use. |
+| `availability(platform, ...)` | For the `macos` (or `macosx`) platform on a Darwin target, checked against the deployment target as clang checks it: a use of a declaration `deprecated=` at or before it is diagnosed as for `deprecated`, and one `obsoleted=` at or before it, `unavailable`, or `strict` and `introduced=` after it, is an error (B3039 `unavailable-declarations`); both quote clang's text and the `message=`. Other platforms' clauses, and all clauses on other targets, are parsed and ignored. A declaration introduced after the deployment target is neither weak-imported nor diagnosed. |
+| `unavailable`, `unavailable("msg")` | A use of the function, object, enumerator, typedef, or tag is an error (B3039), quoting the message, as in clang. |
 | `dllexport`, `dllimport` | PE targets: exports the definition; a dllimport reference reads the import-address slot `__imp_<name>`, as MSVC, mingw-w64 gcc and clang emit it. Elsewhere `dllimport` is ignored with a warning and `dllexport` without one. |
 
-Other attributes, such as `format`, `pure`, `const`, `deprecated`, and
-`fallthrough`, are parsed and discarded without a diagnostic.
+Other attributes, such as `format`, `pure`, `const`, and `fallthrough`,
+are parsed and discarded without a diagnostic.
 `__has_attribute` answers 1 for each GNU attribute badc applies or accepts,
-`dllexport` and `dllimport` on the PE targets only, and 0 otherwise. The `[[...]]` form honors
-the attributes without arguments plus `aligned`, `constructor`, and
-`destructor`. It drops any other attribute with arguments, so
+`dllexport` and `dllimport` on the PE targets only, `availability` on the
+Darwin targets only, and 0 otherwise. The `[[...]]` form honors
+the attributes without arguments plus `aligned`, `constructor`,
+`deprecated`, and `destructor`. It drops any other attribute with arguments, so
 `[[gnu::section("x")]]` has no effect while `__attribute__((section("x")))`
 does.
 
@@ -772,6 +807,9 @@ is absent, so a unit that needs one fails at the undeclared name.
 | `<immintrin.h>` | The above; AVX2's integer operations on `__m256i` and their 128-bit forms: loads, stores, the non-temporal transfers, the split 128-bit transfers, `_mm256_setzero_si256`, `_mm256_set*` and `_mm256_setr*`, the broadcasts, the 128-bit casts, extract and insert, the element extracts and inserts, logic, `_mm256_testz_si256` / `_testc` / `_testnzc`, add and subtract, saturating, averages, products, `_mm256_madd_epi16`, `_mm256_maddubs_epi16`, `_mm256_sad_epu8`, `_mm256_mpsadbw_epu8`, minimums and maximums, `abs`, `sign`, the horizontal sums and differences, the compares, `_mm256_movemask_epi8`, packs and interleaves, the shifts by an immediate, a vector count and a count per lane, the byte shifts and `alignr`, the shuffles and permutes, the blends, the sign and zero extensions, the masked loads and stores and the gathers; of AVX on `__m256` and `__m256d`, the arithmetic, minimum, maximum and square root, logic, `addsub` and the horizontal forms, `_mm256_cmp_ps` / `_pd` and `_mm_cmp_ps` / `_pd` / `_ss` / `_sd` by all 32 predicates, conversions, rounding, `_mm256_dp_ps`, `_mm256_set*`, loads, stores, the masked loads and stores, broadcasts, casts, 128-bit extract and insert, permutes, shuffles, interleaves, blends, `_mm*_test*_ps` / `_pd` and `_mm256_movemask_ps` / `_pd` -- the compares, `_mm256_dp_ps`, the roundings, the blends, and the permutes by a register one VEX instruction each, the rest built from the SSE operations on the two halves; the FMA3 forms, 128- and 256-bit; F16C's `_cvtsh_ss`, `_cvtss_sh`, `_mm_cvtph_ps`, `_mm_cvtps_ph`, and their 256-bit forms from the SDM's operation, on any processor; `_mm_clflushopt`, `_mm_clwb`, `_fxsave`, `_fxrstor`, `_xsave`, `_xrstor`, and their 64-bit forms; of AVX-512F with VL, `_mm_cvtps_epu32`, `_mm_cvttps_epu32`, `_mm_cvtepu32_ps` and their 256-bit forms; `_rdrand*_step`, `_rdseed*_step`, `_xgetbv`, `_mm_popcnt_u32` and `_mm_popcnt_u64`; BMI1, BMI2, LZCNT and ADX (`_tzcnt_*`, `_lzcnt_*`, `_andn_*`, `_bextr_*`, `_blsi_*`, `_blsmsk_*`, `_blsr_*`, `_bzhi_*`, `_pdep_*`, `_pext_*`, `_mulx_*`, `_addcarry_*`, `_addcarryx_*`, `_subborrow_*`, and MSVC's `_rorx_*`, `_sarx_*`, `_shlx_*` and `_shrx_*` on Windows), each the instruction's result on any processor; VAES and VPCLMULQDQ (`_mm256_aesenc_epi128`, `_aesenclast_`, `_aesdec_`, `_aesdeclast_` and `_mm256_clmulepi64_epi128`) as the AES-NI and PCLMULQDQ instruction on each lane; the SHA extensions (`_mm_sha1rnds4_epu32`, `_mm_sha1nexte_epu32`, `_mm_sha1msg1_epu32`, `_mm_sha1msg2_epu32`, `_mm_sha256rnds2_epu32`, `_mm_sha256msg1_epu32` and `_mm_sha256msg2_epu32`) from the SDM's operation, on any processor; MSVC's `_XCR_XFEATURE_ENABLED_MASK`. |
 | `<x86intrin.h>` | The above and the scalar set: byte swaps, bit scans, rotates, `rdtsc`, `rdtscp`, `rdpmc` and the RFLAGS access. |
 | `<{avx,avx2,fma,f16c,sha,vaes,vpclmulqdq,rdseed,bmi,bmi2,lzcnt,adx,xsave,clflushopt,clwb,prfchw}intrin.h>`, `<avx512{f,bw,dq,vl,cd,vnni,vlbw,vldq}intrin.h>`, `<x86gprintrin.h>`, `<ia32intrin.h>` | `<x86intrin.h>`, under the name gcc and clang give each extension's header. A unit may include one directly, where gcc and clang require `<immintrin.h>` or `<x86gprintrin.h>` ahead of it. |
+
+On windows-x64, `<windows.h>` includes `<x86intrin.h>`, as mingw-w64's
+winnt.h does; under `--msvc` it does not, as the SDK's winnt.h does not.
 
 Of AVX-512 (AVX512F, BW, DQ, CD, VL and VNNI, and VPCLMULQDQ; declared
 whatever the options, which define the `__AVX512*__` macros): the integer
@@ -936,9 +974,12 @@ partial, `__ARM_FEATURE_SVE` stays undefined and `-march=` / `-mcpu=` refuse
   `#pragma`, also when the `#x` stringize produces the operand
   (`_Pragma(#x)`).
 - `--interp` runs the program in the SSA interpreter with pointer tracking,
-  `--jit` lowers it in-process and calls `main`, and `--dump-ssa` prints the
-  SSA. The interpreter implements a subset of the library; a call it has no
-  implementation for is reported when the call is reached.
+  `--jit` lowers it in-process and runs it as an image runs: `main` on the
+  process's initial thread, `exit`, `atexit` and their family the C
+  library's, and `main`'s return ending the process through `exit` (C17
+  5.1.2.2.3). `--dump-ssa` prints the SSA. The interpreter implements a
+  subset of the library; a call it has no implementation for is reported
+  when the call is reached.
 - `-H` and `--show-includes` print the include trace on stderr: one line per
   include, with leading dots for depth and the path the include resolved to.
   A header from the compiler's own in-binary set has no path and prints its
@@ -951,11 +992,21 @@ partial, `__ARM_FEATURE_SVE` stays undefined and `-march=` / `-mcpu=` refuse
   `-I`, `-iquote`, or the including file's directory is a user header; the
   unused-binding warnings draw the same line. A header from the in-binary set
   has no file and is never a prerequisite.
-- The `__has_include`, `__has_include_next`, `__has_builtin`, and
-  `__has_attribute` operators. `__has_feature` is not implemented.
+- The `__has_include`, `__has_include_next`, `__has_builtin`,
+  `__has_attribute`, `__has_feature`, and `__has_extension` operators.
+  `__has_feature` reports the C11 features (`c_alignas`, `c_alignof`,
+  `c_atomic`, `c_generic_selections`, `c_static_assert`, `c_thread_local`)
+  from C11 on, and `enumerator_attributes` and
+  `attribute_deprecated_with_message` in every edition; `__has_extension`
+  reports all of them in every edition, as gcc does.
 - A directive name badc does not implement is an error in a group that is
   not skipped (`directive`, B1010); `#ident` and `#sccs`
-  are accepted without effect. A missing `#include` file is an error.
+  are accepted without effect. `#import`, a GNU extension, includes its
+  file unless the unit has read it already, the primary source included,
+  and later includes of the file are dropped as under `#pragma once`, as
+  gcc and clang do. Under `--gnu` it warns outside a system header, as
+  gcc's `-Wdeprecated` does (`import-preprocessor-directive-pedantic`,
+  B1017). A missing `#include` file is an error.
 - C23 6.10.4 `#embed` is accepted in every edition: the `limit`, `prefix`,
   `suffix`, and `if_empty` parameters, the `gnu::offset` / `clang::offset`
   parameter, the `__has_embed` operator, and the
@@ -983,9 +1034,8 @@ partial, `__ARM_FEATURE_SVE` stays undefined and `-march=` / `-mcpu=` refuse
 
 ## Roadmap
 
-1. `long double` arithmetic at the precision of the target's storage format.
-2. Structured exception handling under `--interp` and `--jit`.
-3. ELF import versions for a named library: a link that names a real shared
+1. Structured exception handling under `--interp` and `--jit`.
+2. ELF import versions for a named library: a link that names a real shared
    object (`-L <sysroot>/lib -lc`) takes that library's version data, so it can
    bind a definition whose interface differs from the one the bundled headers
    declare.

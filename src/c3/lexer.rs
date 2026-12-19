@@ -1057,7 +1057,7 @@ fn keyword_of(s: &str) -> Option<TokenKind> {
         "float16" => TokenKind::Float16,
         "bfloat" => TokenKind::BFloat,
         "float" => TokenKind::Float,
-        "double" | "float128" => TokenKind::Double,
+        "double" => TokenKind::Double,
         _ => return None,
     })
 }
@@ -1176,7 +1176,7 @@ fn parse_hex_float(mant: &str, exp2: i32) -> f64 {
             }
         }
     }
-    libm::ldexp(val, exp2)
+    crate::math::ldexp(val, exp2)
 }
 
 fn push_utf8(out: &mut Vec<u8>, cp: u32) {

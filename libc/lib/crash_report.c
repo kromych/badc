@@ -13,7 +13,7 @@
 
 #if __STDC_HOSTED__ && (defined(__linux__) || defined(__APPLE__) || defined(_WIN32))
 #if defined(_WIN32)
-#include <windows.h>
+#include <__badc_windows.h>
 #include <stdint.h>
 #else
 #define _GNU_SOURCE 1

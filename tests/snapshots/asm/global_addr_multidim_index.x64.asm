@@ -29,13 +29,11 @@ Disassembly of section .text:
                	movl	$0x15, <rip> # <addr>
                	movl	$0x63, <rip> # <addr>
                	movl	$0x7, <rip> # <addr>
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x15, %eax
+               	cmpl	$0x15, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x63, %eax
+               	cmpl	$0x63, <rip> # <addr>
                	je	<addr>
                	movl	$0x2, %eax
                	retq

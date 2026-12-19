@@ -5,9 +5,9 @@
 //! canonical PLT entries).
 
 use crate::c5::object::elf_reloc_types as rt;
+use crate::hash::HashMap;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
 
 use super::got::{reloc_needs_plt, reloc_uses_got};
 use super::inputs::RawReloc;

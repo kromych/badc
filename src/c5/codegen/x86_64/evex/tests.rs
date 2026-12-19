@@ -47,6 +47,17 @@ fn enc_in(text: &str, mode: Mode) -> Result<Vec<u8>, String> {
                     disp,
                     size: AsmRegSize::Quad,
                 },
+                AsmOpnd::Vsib {
+                    base,
+                    index,
+                    scale,
+                    disp,
+                } => Concrete::Vsib {
+                    base: reg_of(base),
+                    index,
+                    scale,
+                    disp,
+                },
                 ref other => panic!("unexpected operand {other:?}"),
             })
             .collect();
@@ -1493,9 +1504,11 @@ fn refusals() {
     refused("vpxor %zmm2,%zmm1,%zmm0", "no EVEX");
     refused("vmovdqu (%rsi),%zmm1", "no EVEX");
     refused("vperm2i128 $1,%ymm18,%ymm1,%ymm0", "no EVEX");
-    // Rounding and SAE controls.
-    refused("vaddps {rn-sae},%zmm2,%zmm1,%zmm0", "rounding / SAE");
-    refused("vmaxps {sae},%zmm2,%zmm1,%zmm0", "rounding / SAE");
+    // A rounding control on a form that does not take it: `{sae}` on an
+    // `{er}` operation, a rounding mode on `{sae}` one, or a memory source.
+    refused("vaddps {sae},%zmm2,%zmm1,%zmm0", "takes these operands");
+    refused("vmaxps {rn-sae},%zmm2,%zmm1,%zmm0", "takes these operands");
+    refused("vaddps {rn-sae},(%rax),%zmm1,%zmm0", "takes these operands");
     // Decorators that do not apply.
     refused("vpaddd %zmm2,%zmm1,%zmm0{%k0}", "not a write mask");
     refused("vpaddd %zmm2,%zmm1,%zmm0{z}", "no AVX-512 form of `vpaddd`");
@@ -1508,10 +1521,9 @@ fn refusals() {
         "no AVX-512 form of `vpaddd`",
     );
     refused("vpaddd %zmm2,%zmm1,%zmm0{%k9}", "no mask register");
-    // Gather / scatter addressing: a vector index never reaches the encoder,
-    // the address parse having refused it.
-    refused("vpaddd (%rsi,%zmm2,8),%zmm1,%zmm0", "unsupported operand");
-    refused("vpaddd (%rsi,%xmm2,8),%zmm1,%zmm0", "unsupported operand");
+    // A vector index addresses only a gather or scatter.
+    refused("vpaddd (%rsi,%zmm2,8),%zmm1,%zmm0", "takes these operands");
+    refused("vpaddd (%rsi,%xmm2,8),%zmm1,%zmm0", "takes these operands");
     // A sub-vector broadcast reads memory only.
     refused(
         "vbroadcasti32x4 %xmm1,%zmm0",

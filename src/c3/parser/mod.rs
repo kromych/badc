@@ -320,7 +320,13 @@ impl Parser {
                     self.err(self.peek().span, "An expression was expected.");
                 } else if matches!(name.as_str(), "operator" | "operator_s" | "operator_r") {
                     let op_start = self.peek().span;
-                    if let Some(op_str) = self.parse_operator_attr_arg() {
+                    let op = self.parse_operator_attr_arg();
+                    if op.is_some() && *self.peek_kind() != TokenKind::RParen {
+                        self.err(op_start, "'operator' requires an operator type argument.");
+                        while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+                            self.bump();
+                        }
+                    } else if let Some(op_str) = op {
                         args.push(crate::c3::ast::Expr {
                             kind: crate::c3::ast::ExprKind::StringLit(op_str.into_bytes()),
                             span: op_start.merge(self.prev_span()),
@@ -342,9 +348,47 @@ impl Parser {
                 let end = self.expect(&TokenKind::RParen, "`)`");
                 span = span.merge(end);
             }
+            if name == "feat" {
+                for arg in &args {
+                    self.check_feature_operands(arg);
+                }
+            }
             attrs.push(Attribute { name, args, span });
         }
         attrs
+    }
+
+    /// A feature expression is feature names joined by `!`, `&` and `|`.
+    pub(crate) fn check_feature_operands(&mut self, e: &crate::c3::ast::Expr) {
+        use crate::c3::ast::{BinaryOp, ExprKind, UnaryOp};
+        match &e.kind {
+            ExprKind::Ident(name) if decl::is_valid_const_name(name) => {}
+            ExprKind::Ident(_) => self.err(
+                e.span,
+                "A feature name was expected here, features are all uppercase, like 'FOO'.",
+            ),
+            ExprKind::Path { .. } => self.err(
+                e.span,
+                "A feature name cannot have a path, did you want to use `@if` instead?",
+            ),
+            ExprKind::Unary {
+                op: UnaryOp::LogNot,
+                expr,
+            } => self.check_feature_operands(expr),
+            ExprKind::Binary {
+                op: BinaryOp::BitAnd | BinaryOp::BitOr,
+                lhs,
+                rhs,
+            } => {
+                self.check_feature_operands(lhs);
+                self.check_feature_operands(rhs);
+            }
+            _ => self.err(
+                e.span,
+                "One or more feature names were expected here, like '@feat(MY_FEATURE)'. \
+                 Arbitrary expressions are only valid when using `@if`.",
+            ),
+        }
     }
 
     fn parse_operator_attr_arg(&mut self) -> Option<String> {
@@ -511,13 +555,26 @@ impl Parser {
     }
 
     fn parse_file(&mut self) -> ModuleFile {
-        let mut sections = Vec::new();
+        let mut sections: Vec<ModuleSection> = Vec::new();
         while !self.at_eof() {
             let before = self.pos;
             sections.push(self.parse_section());
             if self.pos == before {
                 self.bump();
             }
+        }
+        // A file whose first declarations precede any `module` is one module.
+        if let [first, second, ..] = sections.as_slice()
+            && first.name.is_empty()
+            && !second.name.is_empty()
+            && !(first.decls.is_empty() && first.imports.is_empty())
+        {
+            let at = first.span;
+            self.err(
+                at,
+                "This file begins with an auto-generated module, which isn't compatible with \
+                 having other module sections, please start the file with an explicit 'module'.",
+            );
         }
         ModuleFile { sections }
     }

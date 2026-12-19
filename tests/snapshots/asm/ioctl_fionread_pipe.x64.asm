@@ -56,8 +56,7 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	addq	$0x18, %rsp
                	retq
-               	movl	0x8(%rsp), %eax
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, 0x8(%rsp)
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x18, %rsp

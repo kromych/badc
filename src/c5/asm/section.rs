@@ -389,6 +389,9 @@ pub(crate) struct AsmSectionBlock {
     pub link: Option<alloc::string::String>,
     /// The section group the `G` flag names.
     pub group: Option<AsmSectionGroup>,
+    /// The `unique,N` ID, which makes a section apart from the others of
+    /// its name.
+    pub unique: Option<u32>,
     /// `.subsection` number. Subsections share the section's identity and
     /// space; layout orders a section's blocks by this number, so
     /// subsection 1 lands after every subsection-0 block.
@@ -463,6 +466,7 @@ impl AsmSectionBlock {
             entsize: self.entsize,
             link: self.link.clone(),
             group: self.group.clone(),
+            unique: self.unique,
             subsection: 0,
             items: alloc::vec::Vec::new(),
         }
@@ -883,6 +887,7 @@ pub(crate) struct AsmSection {
     pub entsize: u32,
     pub link: Option<alloc::string::String>,
     pub group: Option<AsmSectionGroup>,
+    pub unique: Option<u32>,
     pub bytes: alloc::vec::Vec<u8>,
     pub relocs: alloc::vec::Vec<AsmSectionReloc>,
     /// Labels defined in the section; each becomes a symbol whose section
@@ -1019,11 +1024,12 @@ pub(crate) struct AsmSectionsSnapshot {
 /// the key: they are ordered blocks of one section.
 pub(crate) fn section_key(b: &AsmSectionBlock) -> alloc::string::String {
     alloc::format!(
-        "{}\u{0}{}\u{0}{:?}\u{0}{:?}",
+        "{}\u{0}{}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
         b.name,
         b.flags,
         b.sh_type,
-        b.group
+        b.group,
+        b.unique
     )
 }
 
@@ -1037,11 +1043,12 @@ pub(crate) fn literal_pool_key(b: &AsmSectionBlock) -> alloc::string::String {
 /// The same identity key for a section already in the sink.
 pub(crate) fn section_key_of(s: &AsmSection) -> alloc::string::String {
     alloc::format!(
-        "{}\u{0}{}\u{0}{:?}\u{0}{:?}",
+        "{}\u{0}{}\u{0}{:?}\u{0}{:?}\u{0}{:?}",
         s.name,
         s.flags,
         s.sh_type,
-        s.group
+        s.group,
+        s.unique
     )
 }
 

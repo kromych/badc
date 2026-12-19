@@ -259,12 +259,12 @@ fn run_one(f: &mut FunctionSsa) {
             }
         });
     }
-    for (i, inst) in f.insts.iter_mut().enumerate() {
-        if let Inst::LocalAddr(off) = inst
-            && taken.contains(off)
+    for i in 0..f.insts.len() {
+        if let Inst::LocalAddr(off) = f.insts[i]
+            && taken.contains(&off)
             && !live[i]
         {
-            *inst = Inst::Imm(0);
+            f.blank(i);
         }
     }
 }

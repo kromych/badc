@@ -394,8 +394,8 @@ impl DataRemap for ZeroRegionPlacement {
             || (ZERO_REGION_BASE..=ZERO_REGION_BASE.saturating_add(self.len)).contains(&off)
     }
 
-    fn remap(&self, off: i64, _anchor: i64) -> Option<i64> {
-        Some(match in_zero_region(off) {
+    fn remap(&self, off: i64, anchor: i64) -> Option<i64> {
+        Some(match in_zero_region(anchor) {
             true => off - ZERO_REGION_BASE + self.base,
             false => off,
         })

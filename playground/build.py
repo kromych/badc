@@ -22,7 +22,7 @@ MODULE = HERE / "site" / "badc_playground.wasm"
 EXAMPLES = HERE / "examples"
 EXAMPLES_JS = HERE / "site" / "examples.js"
 # The languages an example may come in, in the order the page offers them.
-LANGS = ("c", "modula2", "hare", "c3", "asm")
+LANGS = ("c", "modula2", "hare", "c3", "zig", "fortran", "asm")
 TARGET = "wasm32-unknown-unknown"
 # The wasm features rustc enables for the target, by its names, and the
 # wasm-opt flags that allow them. wasm-opt is told each one, so the result
@@ -54,13 +54,19 @@ def wasm_opt_features() -> list[str]:
 
 def lead_first(lang: str, files: list[dict]) -> list[dict]:
     """The files with the one the editor opens first: the assembly source, or
-    `main.*`, or the Modula-2 program module."""
+    `main.*`, the Modula-2 program module, or the Fortran `PROGRAM` unit;
+    headers come after the sources."""
     def rank(f: dict) -> int:
         name = f["name"]
         if lang == "asm":
             return 0 if name.endswith((".S", ".s")) else 1
         program = re.match(r"\s*(\(\*.*?\*\)\s*)*MODULE\s", f["content"], re.S)
-        return 0 if name.startswith("main.") or (name.endswith(".mod") and program) else 1
+        f_prog = re.search(r"(?im)^\s*program\b", f["content"])
+        if (name.startswith("main.")
+                or (name.endswith(".mod") and program)
+                or (lang == "fortran" and f_prog)):
+            return 0
+        return 2 if name.endswith(".h") else 1
     return sorted(files, key=lambda f: (rank(f), f["name"]))
 
 
@@ -72,6 +78,11 @@ def bundle_examples() -> None:
     out = []
     for d in sorted(p for p in EXAMPLES.iterdir() if p.is_dir()):
         meta = json.loads((d / "example.json").read_text())
+        group = meta.get("group")
+        if group is not None:
+            if (not isinstance(group, list)
+                    or not all(isinstance(s, str) and s.strip() for s in group)):
+                sys.exit(f"{d.name}: group must be a list of non-empty strings")
         flags_by_lang = meta.pop("flagsByLang", {})
         unknown = set(flags_by_lang) - {lang for lang in LANGS if (d / lang).is_dir()}
         if unknown:

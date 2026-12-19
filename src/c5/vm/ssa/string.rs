@@ -47,6 +47,7 @@ pub(super) const NAMES: &[&str] = &[
     "strlcpy",
     "strlcat",
     "mempcpy",
+    "memccpy",
     "bzero",
     "explicit_bzero",
     "bcopy",
@@ -488,6 +489,20 @@ fn run(name: &str, args: &[i64], mem: &mut Memory) -> Result<i64, C5Error> {
                 mem.write_checked(d + used, &bytes)?;
             }
             (used + s.len()) as i64
+        }
+        // POSIX memccpy: the copy stops after the first byte equal to `c`.
+        "memccpy" => {
+            let (s, c, len) = (p(1)?, arg(name, args, 2)? as u8, n(3)?);
+            let mut k = 0;
+            while k < len && mem.read_checked(s + k, 1)?[0] != c {
+                k += 1;
+            }
+            let copied = (k + 1).min(len);
+            if copied > 0 {
+                let bytes = mem.read_checked(s, copied)?;
+                mem.write_checked(p(0)?, &bytes)?;
+            }
+            if k < len { (p(0)? + copied) as i64 } else { 0 }
         }
         "mempcpy" => {
             let (d, len) = (arg(name, args, 0)?, n(2)?);

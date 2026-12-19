@@ -7,13 +7,13 @@ Disassembly of section .text:
                	endbr64
                	pushq	%rbp
                	movq	%rsp, %rbp
-               	pushq	%r12
+               	pushq	%r14
                	pushq	%rbx
                	movq	%rdi, %rbx
                	movq	%rsp, %rax
                	callq	*(%rip)                 # <addr>
 		R_X86_64_PC32	ops_table-0x4
-               	movq	%rax, %r12
+               	movq	%rax, %r14
                	movq	%rsp, %rax
                	callq	*(%rip)                 # <addr>
 		R_X86_64_PC32	ops_table+0x4
@@ -25,9 +25,9 @@ Disassembly of section .text:
                	movq	%rbx, %rdi
                	callq	<addr>
 		R_X86_64_PLT32	lock_slowpath-0x4
-               	movq	%r12, %rax
+               	movq	%r14, %rax
                	popq	%rbx
-               	popq	%r12
+               	popq	%r14
                	popq	%rbp
                	retq
 

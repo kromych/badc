@@ -927,6 +927,25 @@ impl TypeStore {
         fty == t || self.struct_subtype_rec(t, fty, depth + 1)
     }
 
+    /// The members of `case` when it is a tagged union not a member of `tagged`.
+    pub fn union_case_members(&self, tagged: TypeId, case: TypeId) -> Option<Vec<TypeId>> {
+        if self.tagged_direct_member(tagged, case).is_some() {
+            return None;
+        }
+        match &self.get(self.dealias(case)).kind {
+            TyKind::Tagged(members) => Some(members.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether `ty` is a tagged union holding one of `wanted` at any depth.
+    pub fn tagged_holds_any(&self, ty: TypeId, wanted: &[TypeId]) -> bool {
+        let TyKind::Tagged(members) = &self.get(self.dealias(ty)).kind else {
+            return false;
+        };
+        (members.iter()).any(|&m| wanted.contains(&m) || self.tagged_holds_any(m, wanted))
+    }
+
     pub fn tagged_payload_offset(&self, member: TypeId) -> u64 {
         let al = self.align_of(member).max(1);
         align_up(4, al)

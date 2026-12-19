@@ -14,11 +14,11 @@ use alloc::vec::Vec;
 use super::sort::{self, Sort};
 use super::{
     CODE_POSITION_FIELD, CallLink, Flow, Frame, IMPORT_ADDR_TAG, Memory, Program, branch,
-    collect_call_args, ctfe_track_addr, dispatch_callext, enter_frame, eval_phis,
-    finish_agg_return, function_at, pass_sve_args, run_inst, slot_addr, stage_argv,
+    collect_call_args, ctfe_track_addr, dispatch_callext, dispatch_host_or_lib, enter_frame,
+    eval_phis, finish_agg_return, function_at, pass_sve_args, run_inst, slot_addr, stage_main_args,
 };
 use crate::c5::error::C5Error;
-use crate::c5::host::Host;
+use crate::c5::host::{Host, HostCall};
 use crate::c5::ir::{CallOperands, FunctionSsa, Inst, NO_VALUE, ValueId};
 use crate::c5::op::Intrinsic;
 use crate::c5::vm::{Launch, RunOptions, host_index};
@@ -107,6 +107,7 @@ pub(in crate::c5::vm) struct StackFrame<D> {
     vregs: BTreeMap<ValueId, [u8; 64]>,
     sregs: BTreeMap<ValueId, Vec<u8>>,
     sve_args: Vec<Option<Vec<u8>>>,
+    pack_len: usize,
     pub(in crate::c5::vm) cursor: Cursor,
     wait: Wait,
     pub(in crate::c5::vm) data: D,
@@ -134,6 +135,7 @@ impl<D> StackFrame<D> {
             vregs: frame.vregs,
             sregs: frame.sregs,
             sve_args: frame.sve_args,
+            pack_len: frame.pack_len,
             cursor,
             wait,
             data,
@@ -156,6 +158,7 @@ impl<D> StackFrame<D> {
             vregs: self.vregs,
             sregs: self.sregs,
             sve_args: self.sve_args,
+            pack_len: self.pack_len,
         };
         Live {
             frame,
@@ -185,6 +188,10 @@ impl<D> StackFrame<D> {
         let block = func.blocks.get(self.block_idx)?;
         Some(block.inst_range.start + self.cursor.pos as u32 - 1)
     }
+
+    pub(in crate::c5::vm) fn is_host_suspended(&self) -> bool {
+        matches!(self.wait, Wait::HostSuspend { .. })
+    }
 }
 
 /// Where a frame resumes in its block.
@@ -213,6 +220,12 @@ enum Wait {
     },
     /// The comparison the library function at its instruction asked for.
     Library(Box<Library>),
+    /// A host-supplied external call that cooperatively suspended the VM.
+    HostSuspend {
+        v: ValueId,
+        ret_agg: Option<u32>,
+        ret_slot: i64,
+    },
 }
 
 /// A library call at instruction `v` running the program's function.
@@ -444,6 +457,8 @@ pub(in crate::c5::vm) enum Outcome {
     Returned(i64),
     /// The monitor stopped the run.
     Stopped,
+    /// A host-supplied external call suspended the run with `tag`.
+    Suspended(u64),
 }
 
 /// Where the top frame's run left off.
@@ -480,6 +495,21 @@ struct Cx<'c, 'a, H, M: Monitor> {
 const POOL: usize = 64;
 
 impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
+    /// Drop the frames of every stack, as `exit` leaves them, and run on
+    /// the root stack, empty, over the memory's stack region.
+    pub(in crate::c5::vm) fn abandon_frames(&mut self) {
+        if !self.active.is_root {
+            let root = (self.coros.iter()).find_map(|(&ctx, s)| s.is_root.then_some(ctx));
+            if let Some(root) = root.and_then(|ctx| self.coros.remove(&ctx)) {
+                *self.active = root;
+                let mem = &mut *self.mem;
+                (mem.stack_base, mem.stack_top, mem.stack_limit) = self.active.region;
+            }
+        }
+        self.active.frames.clear();
+        self.mem.stack_top = self.mem.stack_base;
+    }
+
     /// Enter function `func_idx` with `args` as the bottom frame of the
     /// active stack.
     pub(in crate::c5::vm) fn push_root<M: Monitor<Data = D>>(
@@ -517,6 +547,46 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
         Ok(())
     }
 
+    /// Complete a suspended [`Wait::HostSuspend`] on the top frame by supplying
+    /// the call's return value `ret`.
+    pub(in crate::c5::vm) fn complete_host_suspend<M: Monitor<Data = D>>(
+        &mut self,
+        monitor: &mut M,
+        ret: i64,
+    ) -> Result<(), C5Error> {
+        let active = &mut *self.active;
+        let mut cx = Cx {
+            prog: self.prog,
+            mem: &mut *self.mem,
+            host: &mut *self.host,
+            coros: &mut *self.coros,
+            monitor,
+            pool: Vec::new(),
+        };
+        let Some(top) = active.frames.last_mut() else {
+            return Err(C5Error::Runtime(
+                "vm_ssa: complete_host_suspend with no active frame".to_string(),
+            ));
+        };
+        match core::mem::take(&mut top.wait) {
+            Wait::HostSuspend {
+                v,
+                ret_agg,
+                ret_slot,
+            } => {
+                let frame = &mut top.frame;
+                frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, ret)?;
+                completed(&mut cx, active, v)
+            }
+            other => {
+                top.wait = other;
+                Err(C5Error::Runtime(
+                    "vm_ssa: top frame is not suspended on a host call".to_string(),
+                ))
+            }
+        }
+    }
+
     /// Run until the bottom frame of the root stack returns or the monitor
     /// stops the run. An error leaves the frames as they were at the fault.
     pub(in crate::c5::vm) fn run<M: Monitor<Data = D>>(
@@ -539,7 +609,11 @@ impl<'a, H: Host, D> Machine<'_, 'a, H, D> {
                 return Err(C5Error::Runtime("vm_ssa: no frame to run".to_string()));
             };
             match run_frame(&mut cx, top, &mut phis) {
-                Exit::Call(v) => call(&mut cx, active, v)?,
+                Exit::Call(v) => {
+                    if let Some(tag) = call(&mut cx, active, v)? {
+                        return Ok(Outcome::Suspended(tag));
+                    }
+                }
                 Exit::Return(r) => {
                     let (done, callers) = active.frames.split_last_mut().expect("the top");
                     cx.mem.release_frame(done.frame.stack_base);
@@ -617,7 +691,7 @@ fn run_frame<'a, H: Host, M: Monitor>(
             }
             let engine_runs = match &func.insts[v as usize] {
                 Inst::Call { .. } | Inst::CallIndirect { .. } => true,
-                Inst::CallExt { binding_idx, .. } => cx.prog.calls_back(*binding_idx),
+                Inst::CallExt { binding_idx, .. } => cx.prog.runs_in_engine(*binding_idx),
                 Inst::Intrinsic { kind, .. } => is_coroutine(cx.prog, *kind),
                 _ => false,
             };
@@ -679,21 +753,34 @@ fn completed<H: Host, M: Monitor>(
     Ok(())
 }
 
+/// A compile-time evaluation reaching a function with no body here: one of
+/// another unit or of the C library, whose effects are not the evaluation's,
+/// or one this unit defines later.
+fn ctfe_external() -> C5Error {
+    C5Error::Runtime("CTFE: cannot call external function".to_string())
+}
+
 /// The call, library call or coroutine operation at instruction `v` of the
 /// top frame of `active`, which resumes after it once it completes.
+/// Returns `Ok(Some(tag))` when a host call requested cooperative suspension.
 fn call<'a, H: Host, M: Monitor>(
     cx: &mut Cx<'_, 'a, H, M>,
     active: &mut Stack<'a, M::Data>,
     v: ValueId,
-) -> Result<(), C5Error> {
+) -> Result<Option<u64>, C5Error> {
     let prog = cx.prog;
     let top = active.frames.last_mut().expect("the calling frame");
     match &top.frame.func.insts[v as usize] {
+        Inst::Call { .. } if prog.ctfe && prog.ctfe_foreign[top.frame.func_idx].contains(&v) => {
+            Err(ctfe_external())
+        }
+        Inst::CallExt { .. } if prog.ctfe => Err(ctfe_external()),
         Inst::Call { target_pc, call } => {
             let callee = prog.lookup(*target_pc).ok_or_else(|| {
                 C5Error::Runtime(format!("vm_ssa: Call: no function at ent_pc {target_pc}"))
             })?;
-            enter(cx, active, v, callee, call)
+            enter(cx, active, v, callee, call)?;
+            Ok(None)
         }
         Inst::CallIndirect { target, call, .. } => {
             let raw = top.frame.regs[*target as usize];
@@ -701,11 +788,15 @@ fn call<'a, H: Host, M: Monitor>(
             // (`Inst::ImmExtCode`, `fp = strcmp; fp(...)`) carries the
             // binding index under `IMPORT_ADDR_TAG`.
             if raw & IMPORT_ADDR_TAG != 0 {
+                if prog.ctfe {
+                    return Err(ctfe_external());
+                }
                 let name = prog.binding_name(raw & !IMPORT_ADDR_TAG)?;
                 return library(cx, active, v, name, call);
             }
             let callee = function_at(prog, raw)?;
-            enter(cx, active, v, callee, call)
+            enter(cx, active, v, callee, call)?;
+            Ok(None)
         }
         Inst::CallExt {
             binding_idx, call, ..
@@ -716,7 +807,8 @@ fn call<'a, H: Host, M: Monitor>(
         Inst::Intrinsic { kind, args } if *kind == Intrinsic::CoroInit as i64 => {
             coro_init(cx, &top.frame, args)?;
             top.cursor.pos += 1;
-            completed(cx, active, v)
+            completed(cx, active, v)?;
+            Ok(None)
         }
         Inst::Intrinsic { args, .. } => {
             let [from, to] = args[..] else {
@@ -746,7 +838,7 @@ fn call<'a, H: Host, M: Monitor>(
                 cx.coros.insert(from, prev);
                 (mem.stack_base, mem.stack_top, mem.stack_limit) = active.region;
             }
-            Ok(())
+            Ok(None)
         }
         _ => unreachable!("the engine runs calls and coroutine operations"),
     }
@@ -772,7 +864,7 @@ fn returned<'a, H: Host, M: Monitor>(
             completed(cx, active, v)
         }
         Wait::Library(lib) => compare(cx, active, lib, Some(r)),
-        Wait::Nothing => Err(C5Error::Runtime(
+        Wait::HostSuspend { .. } | Wait::Nothing => Err(C5Error::Runtime(
             "vm_ssa: a frame not waiting for a call was returned to".to_string(),
         )),
     }
@@ -798,6 +890,11 @@ fn enter<'a, H: Host, M: Monitor>(
     let top = active.frames.last_mut().expect("the calling frame");
     let frame = &mut top.frame;
     let mut arg_vals = collect_call_args(frame, cx.mem, args, arg_aggs, *fixed_args)?;
+    let mut pack_len = args.len().saturating_sub(*fixed_args);
+    if call.pack {
+        arg_vals.extend(frame.pack_cells(cx.mem)?);
+        pack_len += frame.pack_len;
+    }
     let copies = pass_sve_args(frame, cx.mem, args, &mut arg_vals)?;
     let arg_is_addr: Vec<bool> = if cx.mem.ctfe_readonly_data {
         (args.iter())
@@ -840,7 +937,7 @@ fn enter<'a, H: Host, M: Monitor>(
         arg_is_addr,
         regs,
     ) {
-        Ok(frame) => frame,
+        Ok(frame) => Frame { pack_len, ..frame },
         Err(e) => {
             cx.mem.release_frame(copies);
             return Err(e);
@@ -862,26 +959,43 @@ fn enter<'a, H: Host, M: Monitor>(
     Ok(())
 }
 
-/// A call of the interpreter's C library function `name` at instruction `v`:
-/// run in place, or the first frame of the program's function it calls back.
+/// A call of the interpreter's C library or host-supplied function `name` at
+/// instruction `v`: run in place, suspend on the host, or push the first
+/// callback frame.
 fn library<'a, H: Host, M: Monitor>(
     cx: &mut Cx<'_, 'a, H, M>,
     active: &mut Stack<'a, M::Data>,
     v: ValueId,
     name: &str,
     call: &CallOperands,
-) -> Result<(), C5Error> {
+) -> Result<Option<u64>, C5Error> {
     let top = active.frames.last_mut().expect("the calling frame");
     let frame = &mut top.frame;
-    let args: Vec<i64> = (call.args.iter())
+    let mut args: Vec<i64> = (call.args.iter())
         .map(|&a| frame.regs[a as usize])
         .collect();
+    if call.pack {
+        args.extend(frame.pack_cells(cx.mem)?);
+    }
     let (ret_agg, ret_slot) = (call.ret_agg, call.ret_slot_local);
     let Some(sort) = Sort::start(name, &args, cx.mem) else {
-        let ret = dispatch_callext(name, &args, cx.mem, cx.host)?;
-        frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, ret)?;
-        top.cursor.pos += 1;
-        return completed(cx, active, v);
+        return match dispatch_host_or_lib(name, &args, cx.mem, cx.host)? {
+            HostCall::Return(ret) => {
+                frame.regs[v as usize] = finish_agg_return(frame, cx.mem, ret_agg, ret_slot, ret)?;
+                top.cursor.pos += 1;
+                completed(cx, active, v)?;
+                Ok(None)
+            }
+            HostCall::Suspend(tag) => {
+                top.cursor.pos += 1;
+                top.wait = Wait::HostSuspend {
+                    v,
+                    ret_agg,
+                    ret_slot,
+                };
+                Ok(Some(tag))
+            }
+        };
     };
     let lib = Library {
         sort: sort?,
@@ -890,7 +1004,8 @@ fn library<'a, H: Host, M: Monitor>(
         ret_slot,
         callee: None,
     };
-    compare(cx, active, Box::new(lib), None)
+    compare(cx, active, Box::new(lib), None)?;
+    Ok(None)
 }
 
 /// The position of the instruction after `v` in `frame`'s block.
@@ -1022,14 +1137,16 @@ fn coro_init<'a, H: Host, M: Monitor>(
     Ok(())
 }
 
-/// The parts of a run: the constructors in order, the entry, then the
-/// destructors in reverse. An `exit()` ends the run where it is called; the
-/// interpreter has no atexit chain for the destructors.
+/// The parts of a run: the constructors in order, the entry, the functions
+/// `atexit` registered, latest first, then the destructors in reverse. An
+/// `exit()` leaves the constructors or the entry for the at-exit functions,
+/// and a destructor for the next one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::c5::vm) enum Phase {
     NotStarted,
     Init(usize),
     Entry,
+    AtExit,
     Fini(usize),
     Exited(i64),
     Faulted(String),
@@ -1038,29 +1155,47 @@ pub(in crate::c5::vm) enum Phase {
 impl Phase {
     /// The phase after this one ends; `status` is the entry's result.
     pub(in crate::c5::vm) fn next(&self, launch: &Launch, status: i64) -> Phase {
-        let fini = || match launch.fini_pcs.len() {
-            0 => Phase::Exited(status),
-            n => Phase::Fini(n - 1),
-        };
         match self {
             Phase::NotStarted if !launch.init_pcs.is_empty() => Phase::Init(0),
             Phase::Init(i) if i + 1 < launch.init_pcs.len() => Phase::Init(i + 1),
             Phase::NotStarted | Phase::Init(_) => Phase::Entry,
-            Phase::Entry => fini(),
+            Phase::Entry | Phase::AtExit => Phase::AtExit,
             Phase::Fini(0) => Phase::Exited(status),
             Phase::Fini(i) => Phase::Fini(i - 1),
             done => done.clone(),
         }
     }
 
+    /// The phase an `exit(status)` made in this phase goes on with.
+    pub(in crate::c5::vm) fn on_exit(&self, launch: &Launch, status: i64) -> Phase {
+        match self {
+            Phase::Fini(_) => self.next(launch, status),
+            _ => Phase::AtExit,
+        }
+    }
+
     /// The function this phase runs and its arguments; `None` once the run
-    /// is over.
+    /// is over. The at-exit phase takes the latest of `at_exit` and passes
+    /// on to the destructors once none is left.
     pub(in crate::c5::vm) fn root<'r>(
-        &self,
+        &mut self,
         prog: &Program<'_>,
         launch: &Launch,
-        argv: &'r [i64; 2],
+        argv: &'r [i64; 3],
+        status: i64,
+        at_exit: &mut Vec<i64>,
     ) -> Option<Result<(usize, &'r [i64]), C5Error>> {
+        if *self == Phase::AtExit {
+            match at_exit.pop() {
+                Some(f) => return Some(super::function_at(prog, f).map(|idx| (idx, &[][..]))),
+                None => {
+                    *self = match launch.fini_pcs.len() {
+                        0 => Phase::Exited(status),
+                        n => Phase::Fini(n - 1),
+                    }
+                }
+            }
+        }
         let (pc, what) = match self {
             Phase::Init(i) => (launch.init_pcs[*i], "constructor"),
             Phase::Entry => (launch.entry_pc, "entry function"),
@@ -1072,23 +1207,24 @@ impl Phase {
                 "vm_ssa: no {what} at ent_pc {pc}"
             ))));
         };
-        let args: &[i64] = if *self == Phase::Entry && prog.funcs[idx].n_params != 0 {
-            argv
-        } else {
-            &[]
+        let args: &[i64] = match self {
+            Phase::Entry => &argv[..prog.funcs[idx].n_params.min(argv.len())],
+            _ => &[],
         };
         Some(Ok((idx, args)))
     }
 }
 
-/// The memory a run of `prog` starts with and `main`'s `argc` and `argv`:
-/// the data image with the arguments staged past it, the stack and the heap.
+/// The memory a run of `prog` starts with and `main`'s `argc`, `argv` and
+/// `envp`: the data image with the arguments staged past it, the stack and
+/// the heap.
 pub(in crate::c5::vm) fn load(
     prog: &Program<'_>,
     launch: &Launch,
     options: &RunOptions,
+    env: &[String],
     target: crate::c5::codegen::Target,
-) -> Result<(Memory, [i64; 2]), C5Error> {
+) -> Result<(Memory, [i64; 3]), C5Error> {
     let too_large = prog.funcs.len() >= CODE_POSITION_FIELD
         || prog.funcs.iter().any(|f| {
             f.blocks.len() >= CODE_POSITION_FIELD
@@ -1101,7 +1237,7 @@ pub(in crate::c5::vm) fn load(
                 .to_string(),
         ));
     }
-    let (data, argc, argv) = stage_argv(&launch.data, &options.args);
+    let (data, main_args) = stage_main_args(&launch.data, &options.args, env);
     let mut mem = Memory::try_new(
         &data,
         data.len(),
@@ -1111,7 +1247,7 @@ pub(in crate::c5::vm) fn load(
     )?
     .with_track_pointers(options.track_pointers);
     mem.sve_vl_bytes = options.sve_vl_bytes;
-    Ok((mem, [argc, argv]))
+    Ok((mem, main_args))
 }
 
 /// Run every phase of the program to its exit status.
@@ -1120,7 +1256,7 @@ pub(in crate::c5::vm) fn run_to_exit<H: Host>(
     mem: &mut Memory,
     host: &mut H,
     launch: &Launch,
-    argv: [i64; 2],
+    argv: [i64; 3],
     trace: bool,
 ) -> Result<i64, C5Error> {
     if trace {
@@ -1135,7 +1271,7 @@ fn run_phases<H: Host, M: Monitor>(
     mem: &mut Memory,
     host: &mut H,
     launch: &Launch,
-    argv: [i64; 2],
+    argv: [i64; 3],
     monitor: &mut M,
 ) -> Result<i64, C5Error> {
     let mut active = Stack::root();
@@ -1147,23 +1283,86 @@ fn run_phases<H: Host, M: Monitor>(
         active: &mut active,
         coros: &mut coros,
     };
-    let (mut phase, mut status) = (Phase::NotStarted.next(launch, 0), 0);
-    let exit = |e: C5Error| super::exit_status_of(&e).ok_or(e);
-    loop {
-        let (func_idx, args) = match phase.root(prog, launch, &argv) {
-            Some(root) => root?,
-            None => return Ok(status),
+    match Phases::new(launch).drive(&mut machine, monitor, launch, &argv, None)? {
+        Driven::Exited(status) => Ok(status),
+        Driven::Suspended(tag) => Err(C5Error::Runtime(format!(
+            "vm_ssa: a host call suspended the run (tag {tag}); a suspendable run is a `VmSession`"
+        ))),
+    }
+}
+
+/// The phase a run is in and the entry function's result, carried across
+/// the host suspensions of a [`super::super::VmSession`].
+pub(in crate::c5::vm) struct Phases {
+    phase: Phase,
+    status: i64,
+}
+
+/// How [`Phases::drive`] ended.
+pub(in crate::c5::vm) enum Driven {
+    Exited(i64),
+    Suspended(u64),
+}
+
+impl Phases {
+    pub(in crate::c5::vm) fn new(launch: &Launch) -> Self {
+        Self {
+            phase: Phase::NotStarted.next(launch, 0),
+            status: 0,
+        }
+    }
+
+    /// Run each phase's root in turn until the program exits or a host call
+    /// suspends it. `resume` is the suspended call's result, which the top
+    /// frame takes before it runs on.
+    pub(in crate::c5::vm) fn drive<H: Host, D, M: Monitor<Data = D>>(
+        &mut self,
+        machine: &mut Machine<'_, '_, H, D>,
+        monitor: &mut M,
+        launch: &Launch,
+        argv: &[i64; 3],
+        resume: Option<i64>,
+    ) -> Result<Driven, C5Error> {
+        let mut resumed = match resume {
+            Some(ret) => machine.complete_host_suspend(monitor, ret).map(|()| true),
+            None => Ok(false),
         };
-        machine.push_root(monitor, func_idx, args, Vec::new())?;
-        match machine.run(monitor) {
-            Ok(Outcome::Returned(r)) => {
-                if phase == Phase::Entry {
-                    status = r;
+        loop {
+            let outcome = resumed.and_then(|resumed| {
+                if !resumed {
+                    let at_exit = &mut machine.mem.at_exit;
+                    let root = self
+                        .phase
+                        .root(machine.prog, launch, argv, self.status, at_exit);
+                    let Some(root) = root else {
+                        return Ok(None);
+                    };
+                    let (func_idx, args) = root?;
+                    machine.push_root(monitor, func_idx, args, Vec::new())?;
                 }
-                phase = phase.next(launch, status);
+                machine.run(monitor).map(Some)
+            });
+            resumed = Ok(false);
+            match outcome {
+                Ok(None) => return Ok(Driven::Exited(self.status)),
+                Ok(Some(Outcome::Returned(r))) => {
+                    if self.phase == Phase::Entry {
+                        self.status = r;
+                    }
+                    self.phase = self.phase.next(launch, self.status);
+                }
+                Ok(Some(Outcome::Suspended(tag))) => return Ok(Driven::Suspended(tag)),
+                Ok(Some(Outcome::Stopped)) => unreachable!("a run without stops"),
+                Err(e) => match super::exit_status_of(&e) {
+                    Some((status, true)) => {
+                        machine.abandon_frames();
+                        self.status = status;
+                        self.phase = self.phase.on_exit(launch, status);
+                    }
+                    Some((status, false)) => return Ok(Driven::Exited(status)),
+                    None => return Err(e),
+                },
             }
-            Ok(Outcome::Stopped) => unreachable!("a run without stops"),
-            Err(e) => return exit(e),
         }
     }
 }

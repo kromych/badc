@@ -79,7 +79,7 @@ size_t strlcat(char *restrict dst, const char *restrict src, size_t size) {
 #endif
 
 #ifdef _WIN32
-#include <windows.h>
+#include <__badc_windows.h>
 
 // BSD: split `*stringp` at the first byte of `delim`, which is
 // overwritten with NUL; `*stringp` moves past it, or to null at the end.

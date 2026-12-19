@@ -45,12 +45,12 @@ Disassembly of section .text:
 
 <load_be24>:
                	movzbq	(%rdi), %rax
-               	shlq	$0x10, %rax
+               	shll	$0x10, %eax
                	movzbq	0x1(%rdi), %rcx
-               	shlq	$0x8, %rcx
-               	orq	%rcx, %rax
+               	shll	$0x8, %ecx
+               	orl	%ecx, %eax
                	movzbq	0x2(%rdi), %rcx
-               	orq	%rcx, %rax
+               	orl	%ecx, %eax
                	retq
 
 <main>:
@@ -83,8 +83,7 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	addq	$0x18, %rsp
                	retq
-               	movl	0x3(%rsp), %eax
-               	cmpl	$0x77665544, %eax       # imm = 0x77665544
+               	cmpl	$0x77665544, 0x3(%rsp)  # imm = 0x77665544
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x18, %rsp
@@ -105,8 +104,7 @@ Disassembly of section .text:
                	movl	$0x6, %eax
                	addq	$0x18, %rsp
                	retq
-               	movzwq	0x5(%rsp), %rax
-               	cmpl	$0x7766, %eax           # imm = 0x7766
+               	cmpw	$0x7766, 0x5(%rsp)      # imm = 0x7766
                	je	<addr>
                	movl	$0x7, %eax
                	addq	$0x18, %rsp

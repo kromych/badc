@@ -16,11 +16,10 @@ Disassembly of section .text:
 <main>:
                	adrp	x0, <page>
                	ldr	w0, [x0, #0x10]
-               	mov	x17, #0xa               // =10
-               	mul	x0, x0, x17
-               	adrp	x1, <page>
-               	ldr	w1, [x1, #0x18]
-               	add	x3, x0, x1
+               	mov	x1, #0xa                // =10
+               	adrp	x2, <page>
+               	ldr	w2, [x2, #0x18]
+               	madd	x3, x0, x1, x2
                	adrp	x0, <page>
                	ldr	x1, [x0, #0x20]
                	ldrsw	x2, [x1]

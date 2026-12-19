@@ -81,6 +81,14 @@ jobs:
       # variables, and malformed requests.
       - name: check the playground's debugger
         run: node playground/check_debugger.mjs
+      # What a host other than the page uses: the project caps it sets, and
+      # the worker's init message.
+      - name: check the playground's host interface
+        run: node playground/check_host.mjs
+      # The graphics of <playground.h>: the frames the module encodes, runs
+      # that stop at each frame, and the page's renderers over mock contexts.
+      - name: check the playground's graphics
+        run: node playground/check_gfx.mjs
       # The debugger's page in the runner's Chrome: keyboard and focus, the
       # live region, the stop fallback, touch targets, forced colors.
       - name: check the playground's debugger page
@@ -88,14 +96,25 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
         run: node playground/check_ui.mjs
+      # The MCP server over stdio and HTTP, its Host and Origin checks, and
+      # the sync of its state with a page in the runner's Chrome.
+      - name: check the playground's MCP server
+        timeout-minutes: 5
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: node playground/check_mcp.mjs
       - name: stage the documentation
         run: |
           mkdir -p _src
           # The legacy build took these from the repository's metadata; an
-          # artifact build has no such injection, so the theme, the title and
-          # the tagline the site carries are named here.
+          # artifact build has no such injection, so the theme, the title, the
+          # tagline the landing page's title carries, the description of the
+          # pages that give none, and the URL of the canonical links are
+          # named here.
           printf '%s\n' 'theme: jekyll-theme-primer' 'title: badc' \
-              'description: Former bad C compiler' > _src/_config.yml
+              'tagline: Compiler for C, C3, Hare, Modula-2, Fortran, and Zig' \
+              'description: An optimizing compiler for C, C3, Hare, Modula-2, Fortran, and Zig, with its own assembler and linker, for Linux, macOS, and Windows on x86-64 and ARM64.' \
+              'url: https://badc.dev' > _src/_config.yml
           # The theme's own layout ends every page with an edit link built
           # from the staged path, which exists in no branch of this
           # repository; this one carries the theme's styling and says
@@ -104,7 +123,7 @@ jobs:
           cp .github/pages/layout.html _src/_layouts/default.html
           # The landing page's title is the site's own, so the theme adds no
           # heading of its own above it and the browser title stays
-          # `<title> | <description>`; the page's first heading is the
+          # `<title> | <tagline>`; the page's first heading is the
           # README's, with its links.
           printf '%s\n' '---' 'title: badc' '---' > _src/index.md
           cat README.md >> _src/index.md

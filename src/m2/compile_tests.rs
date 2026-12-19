@@ -4947,6 +4947,27 @@ fn a_failed_check_traps_in_an_image_without_a_c_library() {
     }
 }
 
+/// The runtime's C library calls bind as the target's headers bind each name, and a
+/// name they bind to no library, `fflush` on Windows, is an external function the
+/// link takes from badc's C library.
+#[test]
+fn a_c_library_call_binds_as_the_headers_bind_it() {
+    use crate::c5::Target;
+    let src = "MODULE Fl;\nIMPORT FIO;\nBEGIN\n  FIO.FlushBuffer(FIO.StdOut)\nEND Fl.\n";
+    for target in Target::ALL {
+        let prog =
+            compile_modules(&[], &[], src, CompileOptions::for_target(target)).expect("compiles");
+        let bound = (prog.dylibs.iter())
+            .flat_map(|d| d.bindings.iter().map(move |b| (d, b)))
+            .find(|(_, b)| b.local_name == "fflush")
+            .map(|(d, b)| (d.path.as_str(), b.real_symbol.as_str()));
+        let export = target.c_library_binding("fflush");
+        assert_eq!(bound, export.map(|e| (e.path, e.symbol)), "{target:?}");
+        let external = (prog.extern_function_imports.iter()).any(|(_, n)| n == "fflush");
+        assert_eq!(external, export.is_none(), "{target:?}");
+    }
+}
+
 /// `-g` describes a Modula-2 program's variables: a global under its
 /// qualified name and its record type's name, each procedure's parameters
 /// and locals, and the variables a nested procedure captures at their
@@ -5134,4 +5155,36 @@ fn gm2_asm_statement_emits_its_instruction_with_bound_operands() {
                 && o[1].starts_with("[x")));
         }
     }
+}
+
+/// `Flush`, which the FINALLY part of `InOut` runs, flushes `stdout`, not
+/// every stream of the process: the JIT runs a program in a process that
+/// holds the lock of a stream the program does not own.
+#[test]
+#[cfg(all(unix, feature = "std"))]
+fn console_flush_leaves_other_streams() {
+    use core::ffi::c_void;
+    unsafe extern "C" {
+        fn tmpfile() -> *mut c_void;
+        fn flockfile(f: *mut c_void);
+        fn funlockfile(f: *mut c_void);
+        fn fclose(f: *mut c_void) -> i32;
+    }
+    let src = "MODULE T;\nFROM InOut IMPORT WriteLn;\nBEGIN\n  WriteLn\nEND T.\n";
+    let prog = compile(src).unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    assert_eq!(Vm::new(prog.clone()).run().expect("VM failed"), 0);
+    let held = unsafe { tmpfile() };
+    assert!(!held.is_null(), "tmpfile");
+    unsafe { flockfile(held) };
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(jit_run(&prog, &[]).map_err(|e| alloc::format!("{e}")));
+    });
+    let status = ended.recv_timeout(std::time::Duration::from_secs(20));
+    unsafe {
+        funlockfile(held);
+        fclose(held);
+    }
+    let status = status.expect("the program's end waited on a stream it does not own");
+    assert_eq!(status, Ok(0));
 }

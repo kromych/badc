@@ -13,19 +13,6 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<adder>:
-               	add	x0, x0, #0x64
-               	ret
-
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	mov	x0, #0x3                // =3
-               	bl	<addr>
-               	add	x0, x0, #0xcb
-               	add	x0, x0, #0x68
-               	cmp	w0, #0x19a
-               	mov	x17, #0x2               // =2
-               	csel	x0, xzr, x17, eq
-               	ldp	x29, x30, [sp], #0x10
+               	mov	x0, #0x0                // =0
                	ret

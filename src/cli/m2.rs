@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::io::{IsTerminal, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use badc::m2::{
@@ -9,11 +9,13 @@ use badc::m2::{
 };
 use badc::{
     BinaryFormat, Compiler, NativeOptions, OnDemandSources, Vm, emit_native_with_options,
-    jit_run_with_sources, parse_native_elf,
+    parse_native_elf,
 };
 
 use super::args::Cli;
-use super::diag::{colorize_diagnostic, eprint_diagnostic, eprint_error, rendered};
+use super::diag::{
+    color_diagnostics, colorize_diagnostic, eprint_diagnostic, eprint_error, rendered,
+};
 use super::inputs::{Inputs, LinkInput, StdinSource};
 use super::options::Mode;
 use super::output::write_output;
@@ -159,7 +161,7 @@ struct LoadedUnit {
 /// Each error against the loaded unit its span names; the bundled
 /// library's and unknown units' against `fallback`.
 fn print_m2_unit_errors(errors: &[ParseError], units: &[&LoadedUnit], fallback: &str) {
-    let tty = std::io::stderr().is_terminal();
+    let tty = color_diagnostics();
     let empty = LineMap::new("");
     for err in errors {
         let diag = match units.iter().find(|u| u.unit.span.unit == err.span.unit) {
@@ -179,7 +181,7 @@ fn next_unit_number() -> u32 {
 }
 
 fn print_m2_errors(errors: &[ParseError], file: &str, source: &str, line_map: &LineMap) {
-    let tty = std::io::stderr().is_terminal();
+    let tty = color_diagnostics();
     for err in errors {
         let diag = err.to_diagnostic(file, source, line_map);
         eprintln!("{}", rendered(&diag, tty));
@@ -597,7 +599,8 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     }
     let main_path = loaded.main.as_ref().map(|m| m.path.as_str());
     if matches!(cli.mode, Mode::Interp | Mode::Jit) {
-        run_in_process(cli, inputs, stdin, program, part, &primary_path, main_path);
+        let exec = run_in_process(cli, inputs, stdin, program, part, &primary_path, main_path);
+        return super::hand_off(exec);
     }
     if cli.compile_only {
         return write_relocatable(&cli, inputs, stdin, program, part, &primary_path);
@@ -637,7 +640,7 @@ fn run_in_process(
     part: Partition,
     primary_path: &str,
     main_path: Option<&str>,
-) -> ! {
+) -> super::Exec {
     let argv0 = main_path
         .map(String::from)
         .or_else(|| part.other.first().cloned())
@@ -647,7 +650,7 @@ fn run_in_process(
         prog_args.extend(cli.positional[inputs.prog_args_start..].iter().cloned());
     }
     if cli.mode == Mode::Jit && (part.has_objects_or_archives || part.has_asm) {
-        run_jit_linked(
+        return run_jit_linked(
             cli,
             inputs,
             stdin,
@@ -697,7 +700,7 @@ fn run_macro(cli: &Cli) -> &'static str {
 
 /// Each C source of an in-process run, compiled to a program of its own.
 fn compile_c_for_run(cli: &Cli, stdin: &StdinSource, paths: &[String]) -> Vec<badc::Program> {
-    let stderr_is_tty = std::io::stderr().is_terminal();
+    let stderr_is_tty = color_diagnostics();
     let mut progs = Vec::with_capacity(paths.len());
     for c_path in paths {
         let contents = if c_path == "-" {
@@ -789,6 +792,9 @@ fn run_vm(cli: &Cli, primary: badc::Program, sources: &OnDemandSources, args: Ve
     if cli.trace {
         vm = vm.with_trace();
     }
+    if cli.codegen.dump_ssa {
+        eprint!("{}", vm.ssa_dump());
+    }
     match vm.run() {
         Ok(res) => {
             use std::io::Write;
@@ -800,7 +806,12 @@ fn run_vm(cli: &Cli, primary: badc::Program, sources: &OnDemandSources, args: Ve
     }
 }
 
-fn run_jit(cli: &Cli, primary: &badc::Program, sources: &OnDemandSources, args: &[String]) -> ! {
+fn run_jit(
+    cli: &Cli,
+    primary: &badc::Program,
+    sources: &OnDemandSources,
+    args: &[String],
+) -> super::Exec {
     let mut jit_opts = NativeOptions::new()
         .with_inline_cap(cli.codegen.inline_cap)
         .with_diag(cli.front.diag.clone());
@@ -813,14 +824,11 @@ fn run_jit(cli: &Cli, primary: &badc::Program, sources: &OnDemandSources, args: 
     if cli.front.optimize {
         jit_opts = jit_opts.with_optimize();
     }
-    let tty = std::io::stderr().is_terminal();
+    let tty = color_diagnostics();
     let mut report = |d: &badc::diag::Diagnostic| {
         eprintln!("{}", rendered(d, tty));
     };
-    match jit_run_with_sources(primary, args, jit_opts, sources, &mut report) {
-        Ok(code) => std::process::exit(code),
-        Err(e) => fail(e),
-    }
+    super::jit_exec(primary, args, jit_opts, sources, &mut report)
 }
 
 /// `-c` / `-S`: the program's relocatable object or listing, then each C
@@ -976,7 +984,7 @@ fn run_jit_linked(
     non_m2_sources: Vec<String>,
     old_to_new: &[Option<usize>],
     prog_args: &[String],
-) -> ! {
+) -> super::Exec {
     let m2_obj = emit_m2_object(&cli, &program, primary_path, true, true);
     let default_stem = remap_inputs_for_link(
         &mut inputs,

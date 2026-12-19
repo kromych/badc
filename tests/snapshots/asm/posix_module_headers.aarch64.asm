@@ -67,12 +67,12 @@ Disassembly of section .text:
                	add	sp, sp, #0x1e0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x1d0
+               	add	x0, sp, #0x10
                	bl	<addr>
-               	sub	x0, x29, #0x1d0
+               	add	x0, sp, #0x10
                	mov	x1, #0x2                // =2
                	bl	<addr>
-               	sub	x0, x29, #0x1d0
+               	add	x0, sp, #0x10
                	mov	x1, #0x2                // =2
                	bl	<addr>
                	sxtw	x0, w0
@@ -82,7 +82,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x1e0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x1d0
+               	add	x0, sp, #0x10
                	mov	x1, #0xf                // =15
                	bl	<addr>
                	sxtw	x0, w0
@@ -91,10 +91,10 @@ Disassembly of section .text:
                	add	sp, sp, #0x1e0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x1d0
+               	add	x0, sp, #0x10
                	mov	x1, #0x2                // =2
                	bl	<addr>
-               	sub	x0, x29, #0x1d0
+               	add	x0, sp, #0x10
                	mov	x1, #0x2                // =2
                	bl	<addr>
                	sxtw	x0, w0
@@ -104,7 +104,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x4                // =4
-               	sub	x1, x29, #0x1e0
+               	mov	x1, sp
                	bl	<addr>
                	sxtw	x0, w0
                	cbz	x0, <addr>

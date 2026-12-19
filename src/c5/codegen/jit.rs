@@ -56,6 +56,72 @@ thread_local! {
     /// placed.
     pub(crate) static FAIL_ONCE_PLACED: core::cell::Cell<bool> =
         const { core::cell::Cell::new(false) };
+    /// Set by a test: the address a load on this thread asks the system to
+    /// map a unit's data at.
+    pub(crate) static DATA_AT: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// Read by a test: the times a release has waited for a handler's call.
+#[cfg(all(test, windows))]
+pub(crate) static RELEASE_WAITS: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+/// The calling process's environment vector, which `main` takes as its
+/// third parameter (C17 J.5.1) and a C library passes to constructors:
+/// `environ` on Linux, `_NSGetEnviron` on macOS, and on Windows the vector
+/// msvcrt's `__getmainargs` fills, as an image's startup passes it. Null
+/// on a host the JIT does not run on.
+pub fn host_environment() -> *const *const core::ffi::c_char {
+    #[cfg(all(feature = "std", target_os = "linux"))]
+    {
+        unsafe extern "C" {
+            static environ: *const *const core::ffi::c_char;
+        }
+        unsafe { environ }
+    }
+    #[cfg(all(feature = "std", target_os = "macos"))]
+    {
+        unsafe extern "C" {
+            fn _NSGetEnviron() -> *mut *const *const core::ffi::c_char;
+        }
+        unsafe { *_NSGetEnviron() }
+    }
+    #[cfg(all(feature = "std", target_os = "windows"))]
+    {
+        use core::ffi::{c_char, c_int, c_void};
+        unsafe extern "system" {
+            fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+            fn GetProcAddress(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+        }
+        type GetMainArgs = unsafe extern "C" fn(
+            *mut c_int,
+            *mut *mut *mut c_char,
+            *mut *mut *mut c_char,
+            c_int,
+            *mut c_int,
+        ) -> c_int;
+        let crt = unsafe { LoadLibraryA(c"msvcrt.dll".as_ptr()) };
+        let f = if crt.is_null() {
+            core::ptr::null_mut()
+        } else {
+            unsafe { GetProcAddress(crt, c"__getmainargs".as_ptr()) }
+        };
+        if f.is_null() {
+            return core::ptr::null();
+        }
+        let f: GetMainArgs = unsafe { core::mem::transmute(f) };
+        let (mut argc, mut argv, mut envp, mut startup) =
+            (0, core::ptr::null_mut(), core::ptr::null_mut(), 0);
+        unsafe { f(&mut argc, &mut argv, &mut envp, 0, &mut startup) };
+        envp as *const *const c_char
+    }
+    #[cfg(not(all(
+        feature = "std",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    )))]
+    {
+        core::ptr::null()
+    }
 }
 
 /// Compile, lower, and run `program` in-process. Returns the exit
@@ -276,7 +342,7 @@ pub fn jit_load(
         let sources = Some(&sources);
         #[cfg(not(feature = "linker"))]
         let sources = None;
-        let loaded = jit_impl::load(program, options, sources, report)?;
+        let loaded = jit_impl::load(program, options, sources, report, false)?;
         loaded.start();
         Ok(JitModule { loaded })
     }
@@ -290,6 +356,106 @@ pub fn jit_load(
     )))]
     {
         let _ = (program, options, report);
+        Err(C5Error::internal(
+            "JIT: requires the `std` feature on Linux (any arch), \
+             macOS/aarch64, or Windows (x86_64 / aarch64)",
+        ))
+    }
+}
+
+/// A program the JIT mapped to own the process, as an image does: its exit
+/// calls and `atexit` registrations are the C library's, and
+/// [`JitProcess::exec`] runs it and ends the process.
+pub struct JitProcess {
+    process: Process,
+}
+
+// SAFETY: the mappings and library handles are the process's; nothing of
+// the loaded program belongs to the thread that loaded it.
+unsafe impl Send for JitProcess {}
+
+#[cfg(all(
+    feature = "std",
+    any(
+        target_os = "linux",
+        all(target_os = "macos", target_arch = "aarch64"),
+        target_os = "windows",
+    ),
+))]
+type Process = jit_impl::Process;
+#[cfg(not(all(
+    feature = "std",
+    any(
+        target_os = "linux",
+        all(target_os = "macos", target_arch = "aarch64"),
+        target_os = "windows",
+    ),
+)))]
+type Process = core::convert::Infallible;
+
+impl JitProcess {
+    /// Run the constructors and `main` with `args` as its argument vector
+    /// on this thread, then the C library's `exit` with `main`'s value
+    /// (C17 5.1.2.2.3). An image runs `main` on the process's initial
+    /// thread, which a caller after the same signals, thread-specific
+    /// data and thread identity calls this on.
+    pub fn exec(self, args: &[String]) -> ! {
+        #[cfg(all(
+            feature = "std",
+            any(
+                target_os = "linux",
+                all(target_os = "macos", target_arch = "aarch64"),
+                target_os = "windows",
+            ),
+        ))]
+        self.process.exec(args);
+        #[cfg(not(all(
+            feature = "std",
+            any(
+                target_os = "linux",
+                all(target_os = "macos", target_arch = "aarch64"),
+                target_os = "windows",
+            ),
+        )))]
+        {
+            let _ = args;
+            match self.process {}
+        }
+    }
+}
+
+/// Map `program` into this process for the host to own it, joining
+/// `sources` as a native link joins them; `report` takes each diagnostic
+/// the lowering produced.
+#[cfg(feature = "linker")]
+pub fn jit_load_process(
+    program: &Program,
+    options: NativeOptions,
+    sources: &crate::c5::linker::OnDemandSources,
+    report: &mut dyn FnMut(&Diagnostic),
+) -> Result<JitProcess, C5Error> {
+    #[cfg(all(
+        feature = "std",
+        any(
+            target_os = "linux",
+            all(target_os = "macos", target_arch = "aarch64"),
+            target_os = "windows",
+        ),
+    ))]
+    {
+        let process = jit_impl::load_process(program, options, Some(sources), report)?;
+        Ok(JitProcess { process })
+    }
+    #[cfg(not(all(
+        feature = "std",
+        any(
+            target_os = "linux",
+            all(target_os = "macos", target_arch = "aarch64"),
+            target_os = "windows",
+        ),
+    )))]
+    {
+        let _ = (program, options, sources, report);
         Err(C5Error::internal(
             "JIT: requires the `std` feature on Linux (any arch), \
              macOS/aarch64, or Windows (x86_64 / aarch64)",
@@ -504,23 +670,25 @@ mod jit_impl {
         argv: *const *const c_char,
     ) -> c_int {
         register_dtors(fini_addrs);
+        let envp = super::host_environment();
         let mut saved = 0usize;
         let saved = &raw mut saved;
         JIT_EXIT_CONTEXT.with(|c| c.set(saved as usize));
         let exited = || JIT_EXITED.with(|e| e.replace(false));
         let status = 'run: {
             for &ctor in init_addrs {
-                let status = unsafe { enter_main(saved, ctor, argc, argv) };
+                let status = unsafe { enter_main(saved, ctor, argc, argv, envp) };
                 if exited() {
                     break 'run status;
                 }
             }
-            let status = unsafe { enter_main(saved, entry, argc, argv) };
+            let status = unsafe { enter_main(saved, entry, argc, argv, envp) };
             if exited() {
                 break 'run status;
             }
             let exit = jit_exit_thunk as *const () as usize;
-            unsafe { enter_main(saved, exit, status, core::ptr::null()) }
+            let null = core::ptr::null();
+            unsafe { enter_main(saved, exit, status, null, null) }
         };
         JIT_EXIT_CONTEXT.with(|c| c.set(0));
         status
@@ -542,9 +710,9 @@ mod jit_impl {
             let ctor: extern "C" fn() = unsafe { core::mem::transmute(addr as *const ()) };
             ctor();
         }
-        let main_fn: extern "C" fn(c_int, *const *const c_char) -> c_int =
+        let main_fn: extern "C" fn(c_int, *const *const c_char, *const *const c_char) -> c_int =
             unsafe { core::mem::transmute(entry as *const ()) };
-        jit_exit_thunk(main_fn(argc, argv))
+        jit_exit_thunk(main_fn(argc, argv, super::host_environment()))
     }
 
     #[cfg(target_os = "windows")]
@@ -570,6 +738,7 @@ mod jit_impl {
         f: usize,
         argc: c_int,
         argv: *const *const c_char,
+        envp: *const *const c_char,
     ) -> c_int {
         core::arch::naked_asm!(
             "push rbp",
@@ -584,6 +753,7 @@ mod jit_impl {
             "mov rax, rsi",
             "mov edi, edx",
             "mov rsi, rcx",
+            "mov rdx, r8",
             "call rax",
             "add rsp, 8",
             "pop r15",
@@ -620,6 +790,7 @@ mod jit_impl {
         f: usize,
         argc: c_int,
         argv: *const *const c_char,
+        envp: *const *const c_char,
     ) -> c_int {
         core::arch::naked_asm!(
             "stp x29, x30, [sp, #-160]!",
@@ -638,6 +809,7 @@ mod jit_impl {
             "mov x9, x1",
             "mov w0, w2",
             "mov x1, x3",
+            "mov x2, x4",
             "blr x9",
             "ldp d14, d15, [sp, #144]",
             "ldp d12, d13, [sp, #128]",
@@ -685,10 +857,11 @@ mod jit_impl {
         f: usize,
         argc: c_int,
         argv: *const *const c_char,
+        envp: *const *const c_char,
     ) -> c_int {
-        let f: extern "C" fn(c_int, *const *const c_char) -> c_int =
+        let f: extern "C" fn(c_int, *const *const c_char, *const *const c_char) -> c_int =
             unsafe { core::mem::transmute(f as *const ()) };
-        f(argc, argv)
+        f(argc, argv, envp)
     }
 
     #[cfg(all(
@@ -709,8 +882,14 @@ mod jit_impl {
     /// process teardown, and the host's exit functions would end
     /// the host process. Intercepting the binding at JIT
     /// bind_imports time means every JIT'd `atexit` /
-    /// `__cxa_atexit` / exit call lands on our thunks instead.
-    fn atexit_thunk_addr(name: &str) -> u64 {
+    /// `__cxa_atexit` / exit call lands on our thunks instead. A program
+    /// that owns the process ([`JitProcess::exec`](super::JitProcess::exec))
+    /// binds the C library's own, [`process_registration_addr`] for those
+    /// it keeps in a static archive.
+    fn atexit_thunk_addr(name: &str, owned: bool) -> u64 {
+        if owned {
+            return process_registration_addr(name);
+        }
         #[cfg(target_os = "windows")]
         if let Some(addr) = handlers::thunk(name) {
             return addr;
@@ -729,6 +908,53 @@ mod jit_impl {
             }
             _ => 0,
         }
+    }
+
+    /// glibc's libc_nonshared.a members `atexit` and `at_quick_exit`, which
+    /// libc.so.6 does not export, over the functions it does, for a program
+    /// that owns the process; 0 for another name or C library.
+    fn process_registration_addr(name: &str) -> u64 {
+        #[cfg(target_os = "linux")]
+        {
+            unsafe extern "C" {
+                fn __cxa_atexit(
+                    f: extern "C" fn(*mut c_void),
+                    arg: *mut c_void,
+                    dso: *mut c_void,
+                ) -> c_int;
+                fn __cxa_at_quick_exit(f: extern "C" fn(*mut c_void), dso: *mut c_void) -> c_int;
+            }
+            extern "C" fn atexit(f: extern "C" fn(*mut c_void)) -> c_int {
+                unsafe { __cxa_atexit(f, core::ptr::null_mut(), core::ptr::null_mut()) }
+            }
+            extern "C" fn at_quick_exit(f: extern "C" fn(*mut c_void)) -> c_int {
+                unsafe { __cxa_at_quick_exit(f, core::ptr::null_mut()) }
+            }
+            match name {
+                "atexit" => return atexit as *const () as usize as u64,
+                "at_quick_exit" => return at_quick_exit as *const () as usize as u64,
+                _ => {}
+            }
+        }
+        let _ = name;
+        0
+    }
+
+    /// `__dso_handle`, the Itanium C++ ABI's handle of the image a unit runs
+    /// in, which a Mach-O link defines as the image's header: the host
+    /// executable's header, where the JIT's code runs. Elsewhere the
+    /// runtime's object defines it, as in a native link. 0 for another name.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn image_handle_addr(name: &str) -> u64 {
+        #[cfg(target_os = "macos")]
+        if name == "__dso_handle" {
+            unsafe extern "C" {
+                fn _dyld_get_image_header(image_index: u32) -> *const c_void;
+            }
+            return unsafe { _dyld_get_image_header(0) } as u64;
+        }
+        let _ = name;
+        0
     }
 
     /// Run every atexit handler registered during the current program,
@@ -775,19 +1001,7 @@ mod jit_impl {
         sources: Sources<'_>,
         report: &mut dyn FnMut(&Diagnostic),
     ) -> Result<i32, C5Error> {
-        // The run calls its entry as `main(argc, argv)`; the Windows C
-        // runtime's other entries take other arguments.
-        if let Some(name) = (program.entry_name.as_deref())
-            .filter(|n| matches!(*n, "wmain" | "WinMain" | "wWinMain"))
-        {
-            return Err(C5Error::hard(
-                crate::c5::diag::Code::UNSUPPORTED,
-                alloc::format!(
-                    "JIT: the run calls its entry as `main(argc, argv)`, and `{name}` takes \
-                     other arguments; build an image to run it"
-                ),
-            ));
-        }
+        entry_takes_argv(program)?;
         // Reset the per-thread atexit chain so this invocation's
         // drain only processes its own entries. Any pre-existing
         // entries (from a nested `jit_run` further up the stack on
@@ -796,6 +1010,107 @@ mod jit_impl {
         let result = jit_run_inner(program, args, options, sources, report);
         restore_jit_atexit_chain(prior_atexit);
         result
+    }
+
+    /// The run calls its entry as `main(argc, argv)`; the Windows C
+    /// runtime's other entries take other arguments.
+    fn entry_takes_argv(program: &Program) -> Result<(), C5Error> {
+        match (program.entry_name.as_deref())
+            .filter(|n| matches!(*n, "wmain" | "WinMain" | "wWinMain"))
+        {
+            None => Ok(()),
+            Some(name) => Err(C5Error::hard(
+                crate::c5::diag::Code::UNSUPPORTED,
+                alloc::format!(
+                    "JIT: the run calls its entry as `main(argc, argv)`, and `{name}` takes \
+                     other arguments; build an image to run it"
+                ),
+            )),
+        }
+    }
+
+    /// Load `program` to run as the process's own ([`Process::exec`]).
+    pub(super) fn load_process(
+        program: &Program,
+        options: NativeOptions,
+        sources: Sources<'_>,
+        report: &mut dyn FnMut(&Diagnostic),
+    ) -> Result<Process, C5Error> {
+        entry_takes_argv(program)?;
+        let loaded = load(program, options, sources, report, true)?;
+        let got = &loaded.bound[0].got;
+        let on_exit = if cfg!(target_os = "linux") {
+            "__cxa_atexit"
+        } else {
+            "atexit"
+        };
+        match (got.resolve_symbol("exit"), got.resolve_symbol(on_exit)) {
+            (0, _) | (_, 0) => Err(C5Error::internal(format!(
+                "JIT: the C library exports no `exit` or `{on_exit}`"
+            ))),
+            (exit, on_exit) => Ok(Process {
+                loaded,
+                exit,
+                on_exit,
+            }),
+        }
+    }
+
+    /// A program loaded to own the process: its exit calls and handler
+    /// registrations bind to the C library, whose `exit` and registration
+    /// function these are.
+    pub(super) struct Process {
+        loaded: Loaded,
+        exit: u64,
+        on_exit: u64,
+    }
+
+    /// The destructors of the program that owns the process.
+    static PROCESS_FINI: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+
+    /// Run [`PROCESS_FINI`] in reverse of their `.init_array` layout, as the
+    /// C library's `.fini_array` walk does. Registered as an `atexit` and a
+    /// `__cxa_atexit` handler, which shapes are ABI-compatible.
+    extern "C" fn run_process_fini(_: *mut c_void) {
+        for &f in PROCESS_FINI.get().into_iter().flatten().rev() {
+            let f: extern "C" fn() = unsafe { core::mem::transmute(f as *const ()) };
+            f();
+        }
+    }
+
+    impl Process {
+        /// Run the program on this thread as an image's entry does: the
+        /// destructors registered on the C library's exit chain ahead of
+        /// any handler, the constructors, `main`, and `exit` with `main`'s
+        /// value (C17 5.1.2.2.3), which runs no thread-exit processing.
+        /// The mapping lives until the process ends.
+        pub(super) fn exec(self, args: &[String]) -> ! {
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            let loaded = alloc::boxed::Box::leak(alloc::boxed::Box::new(self.loaded));
+            if PROCESS_FINI.set(loaded.fini.clone()).is_ok() && !loaded.fini.is_empty() {
+                let on_exit: extern "C" fn(extern "C" fn(*mut c_void), usize, usize) -> c_int =
+                    unsafe { core::mem::transmute(self.on_exit as usize as *const ()) };
+                on_exit(run_process_fini, 0, 0);
+            }
+            let argv: Vec<*const c_char> = (args.iter())
+                .map(|a| CString::new(a.as_str()).unwrap_or_default().into_raw() as *const c_char)
+                .chain(core::iter::once(core::ptr::null()))
+                .collect();
+            let argv = argv.leak().as_ptr();
+            type Entry = extern "C" fn(c_int, *const *const c_char, *const *const c_char) -> c_int;
+            let argc = args.len() as c_int;
+            let envp = super::host_environment();
+            for &ctor in &loaded.init {
+                let ctor: Entry = unsafe { core::mem::transmute(ctor as *const ()) };
+                ctor(argc, argv, envp);
+            }
+            let main: Entry = unsafe { core::mem::transmute(loaded.entry as *const ()) };
+            let status = main(argc, argv, envp);
+            let exit: extern "C" fn(c_int) -> ! =
+                unsafe { core::mem::transmute(self.exit as usize as *const ()) };
+            exit(status)
+        }
     }
 
     /// A unit of the run, lowered and bound to its own definitions.
@@ -891,6 +1206,7 @@ mod jit_impl {
                 &found.sets.func_pcs,
                 shadow::ZeroFill::Off,
                 true,
+                page_size() as i64,
                 Some((&mut found.ssa.funcs, &identity)),
             );
             (packed, Some(found.ssa), probe.diagnostics)
@@ -922,7 +1238,7 @@ mod jit_impl {
             defs.entry(name).or_insert(def);
         }
         let labels = fold_asm_sections(&program, &mut build, target, &defs, "the JIT")?;
-        bind_label_calls(&mut build, &labels, &defs, target.is_aarch64());
+        bind_label_calls(&mut build, &labels, &defs, target.is_aarch64())?;
         defs.extend(labels.iter().map(|(name, at)| (name.clone(), at.as_def())));
         bind_jit_unit_refs(&defs, &mut build);
         resolve_jit_asm_sym_targets(&defs, &mut build);
@@ -996,16 +1312,19 @@ mod jit_impl {
     }
 
     /// The program, then the members a native link would pull for it: the
-    /// pool is offered once a name stays undefined that the C library lacks.
-    /// With them, the C library's symbol for each name it exports as another.
+    /// pool is offered once a name stays undefined that the C library lacks
+    /// and the JIT does not serve ([`atexit_thunk_addr`]). With them, the C
+    /// library's symbol for each name it exports as another.
     #[cfg(feature = "linker")]
     fn join_on_demand(
         user: JitUnit,
         sources: Sources<'_>,
         target: Target,
         options: &NativeOptions,
+        owned: bool,
     ) -> Result<(Vec<JitUnit>, Spellings), C5Error> {
         let mut undefined = user.undefined();
+        undefined.retain(|n| atexit_thunk_addr(n, owned) == 0);
         // A name `-u` lists is one the run references; only a member can
         // define it.
         let (strong, weak) = user.program.external_definitions();
@@ -1026,6 +1345,7 @@ mod jit_impl {
             .collect();
         let mut units = alloc::vec![user];
         let Some(sources) = sources.filter(|_| stalled) else {
+            open_c_library_parts(&libc, &mut units);
             return Ok((units, spellings));
         };
         let (strong, weak) = units[0].program.external_definitions();
@@ -1033,14 +1353,12 @@ mod jit_impl {
         let members = sources.members()?;
         let mut embedded_opts = options.clone().for_embedded_sources();
         embedded_opts.dump_ssa = false;
-        crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |i| {
-            let unit_opts = if members[i].eager {
-                options
-            } else {
-                &embedded_opts
-            };
-            let unit = prepare_unit(&members[i].program, target, unit_opts, &mut |_| {})?;
-            let refs = unit.undefined().into_iter().collect();
+        crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |m| {
+            let unit_opts = if m.eager { options } else { &embedded_opts };
+            let unit = prepare_unit(&m.program, target, unit_opts, &mut |_| {})?;
+            let refs = (unit.undefined().into_iter())
+                .filter(|n| atexit_thunk_addr(n, owned) == 0)
+                .collect();
             units.push(unit);
             Ok(refs)
         })?;
@@ -1049,7 +1367,30 @@ mod jit_impl {
                 spellings.insert(n.clone(), String::from(sym));
             }
         }
+        open_c_library_parts(&libc, &mut units);
         Ok((units, spellings))
+    }
+
+    /// Open the libraries of the C library that admitted a name beside each
+    /// unit's own: a function a program declares itself (C99 7.1.4p2) names
+    /// no library, and glibc's libm and the rest are not all loaded in the
+    /// host process, as a native link records each in DT_NEEDED.
+    #[cfg(feature = "linker")]
+    fn open_c_library_parts(libc: &crate::c5::linker::TargetCLibrary, units: &mut [JitUnit]) {
+        let admitted = (libc.libraries()).filter(|l| !l.soname.is_empty() && !l.exports.is_empty());
+        let paths: Vec<&str> = admitted.map(|l| l.soname.as_str()).collect();
+        for unit in units {
+            let dylibs = &mut unit.build.imports.dylibs;
+            for &path in &paths {
+                if !dylibs.iter().any(|d| d.path == path) {
+                    dylibs.push(super::super::ResolvedDylib {
+                        name: String::from(path),
+                        path: String::from(path),
+                        main_executable: false,
+                    });
+                }
+            }
+        }
     }
 
     fn link_table(units: &[JitUnit]) -> LinkTable {
@@ -1077,7 +1418,7 @@ mod jit_impl {
     struct BoundUnit {
         program: Program,
         build: Build,
-        got: GotRegion,
+        got: Got,
         /// GOT slots past the imports, veneer address fields, data slots.
         remote_slots: Vec<(usize, Remote)>,
         remote_veneers: Vec<(usize, Remote)>,
@@ -1091,6 +1432,7 @@ mod jit_impl {
         table: &LinkTable,
         spellings: &Spellings,
         machine: super::super::Machine,
+        owned: bool,
     ) -> Result<BoundUnit, C5Error> {
         let JitUnit {
             program,
@@ -1114,8 +1456,8 @@ mod jit_impl {
 
         // One slot per import, then one per data reference to another unit.
         let n_imports = build.imports.imports.len();
-        let mut got = GotRegion::new(n_imports + remote_refs.len())?;
-        got.bind_imports(&build.imports)?;
+        let mut got = Got::new(n_imports + remote_refs.len());
+        got.bind_imports(&build.imports, owned)?;
         // A call to a function the unit declares and neither defines nor
         // binds takes another unit's definition, else the loaded C library's
         // export of that name, as a dynamic linker's lookup would. A weak
@@ -1124,7 +1466,7 @@ mod jit_impl {
         for site in core::mem::take(&mut build.user_extern_call_sites) {
             let name = site.symbol_name.as_str();
             let to = remote(name);
-            let addr = match (to, atexit_thunk_addr(name)) {
+            let addr = match (to, atexit_thunk_addr(name, owned)) {
                 (Some(_), _) => 0,
                 (None, 0) => got.resolve_symbol(spelled(spellings, name)),
                 (None, a) => a,
@@ -1172,7 +1514,16 @@ mod jit_impl {
                 return Ok(true);
             }
             let host = bound.map_or(spelled(spellings, &r.symbol_name), |(_, h, _)| h);
-            let addr = got.resolve_symbol(host);
+            let c_name = if cfg!(target_os = "macos") {
+                host.strip_prefix('_').unwrap_or(host)
+            } else {
+                host
+            };
+            // A slot naming a function the JIT serves holds it, as a call binds it.
+            let addr = match atexit_thunk_addr(c_name, owned) {
+                0 => got.resolve_symbol(host),
+                served => served,
+            };
             let at = r.data_offset as usize;
             match build.data.get_mut(at..at + 8) {
                 _ if addr == 0 => Ok(false),
@@ -1185,6 +1536,7 @@ mod jit_impl {
                 ))),
             }
         })?;
+        got.append_to(&mut build.data);
         Ok(BoundUnit {
             program,
             build,
@@ -1247,7 +1599,11 @@ mod jit_impl {
         // The data page is RW (no exec permission); an attempt to execute
         // through it faults with the expected SIGSEGV / EXCEPTION.
         let data = if !build.data.is_empty() {
-            Some(DataRegion::new(&build.data, build.data_align)?)
+            #[cfg(test)]
+            let hint = super::DATA_AT.with(|a| a.get());
+            #[cfg(not(test))]
+            let hint = 0;
+            Some(DataRegion::new(&build.data, build.data_align, hint)?)
         } else {
             None
         };
@@ -1268,15 +1624,7 @@ mod jit_impl {
             span: build.data.len() as u64,
             reach,
         });
-        let code = if build.rodata.bytes.is_empty() {
-            JitRegion::new(&build.text, near)?
-        } else {
-            let mut blob = Vec::with_capacity(rodata_offset(build) + build.rodata.bytes.len());
-            blob.extend_from_slice(&build.text);
-            blob.resize(rodata_offset(build), 0);
-            blob.extend_from_slice(&build.rodata.bytes);
-            JitRegion::new(&blob, near)?
-        };
+        let code = JitRegion::new(&build.text, &build.rodata.bytes, near)?;
         let code_vmaddr = code.as_ptr() as u64;
         Ok(PlacedUnit {
             data,
@@ -1286,8 +1634,10 @@ mod jit_impl {
         })
     }
 
+    /// Where the read-only blob starts in a unit's code region: the page
+    /// after the code, so it takes a protection of its own.
     fn rodata_offset(build: &Build) -> usize {
-        (build.text.len() + 7) & !7
+        round_up_to_page(build.text.len().max(1))
     }
 
     /// A program mapped into this process: its units' code and data, the
@@ -1333,7 +1683,7 @@ mod jit_impl {
         sources: Sources<'_>,
         report: &mut dyn FnMut(&Diagnostic),
     ) -> Result<i32, C5Error> {
-        let loaded = load(program, options, sources, report)?;
+        let loaded = load(program, options, sources, report, false)?;
         // Build a System V argv: a NULL-terminated array of `char *`
         // pointers. The CStrings live for the duration of the call;
         // the function pointer table only needs to outlive the
@@ -1380,6 +1730,7 @@ mod jit_impl {
         options: NativeOptions,
         sources: Sources<'_>,
         report: &mut dyn FnMut(&Diagnostic),
+        owned: bool,
     ) -> Result<Loaded, C5Error> {
         let target = host_target()?;
         let machine = if target.is_aarch64() {
@@ -1389,7 +1740,7 @@ mod jit_impl {
         };
         let user = prepare_unit(program, target, &options, report)?;
         #[cfg(feature = "linker")]
-        let (units, spellings) = join_on_demand(user, sources, target, &options)?;
+        let (units, spellings) = join_on_demand(user, sources, target, &options, owned)?;
         #[cfg(not(feature = "linker"))]
         let (units, spellings) = {
             let _ = sources;
@@ -1397,7 +1748,7 @@ mod jit_impl {
         };
         let links = link_table(&units);
         let bound = (units.into_iter().enumerate())
-            .map(|(i, u)| bind_unit(i, u, &links, &spellings, machine))
+            .map(|(i, u)| bind_unit(i, u, &links, &spellings, machine, owned))
             .collect::<Result<Vec<_>, _>>()?;
         let mut placed = bound
             .iter()
@@ -1423,20 +1774,24 @@ mod jit_impl {
             for &(field, to) in &unit.remote_veneers {
                 code[field..field + 8].copy_from_slice(&address(to).to_le_bytes());
             }
-            for &(slot, to) in &unit.remote_slots {
-                unit.got.set_slot(slot, address(to));
-            }
             if let Some(region) = &mut at.data {
                 let bytes = region.as_mut_slice(unit.build.data.len());
+                for &(slot, to) in &unit.remote_slots {
+                    let at = unit.got.offset + slot * 8;
+                    bytes[at..at + 8].copy_from_slice(&address(to).to_le_bytes());
+                }
                 for &(slot, to, addend) in &unit.remote_data {
                     let value = address(to).wrapping_add_signed(addend);
                     bytes[slot..slot + 8].copy_from_slice(&value.to_le_bytes());
                 }
             }
         }
-        for at in &placed {
+        for (unit, at) in bound.iter().zip(&placed) {
             at.code.make_executable()?;
             flush_icache(at.code.as_ptr(), at.code.len());
+            if let Some(region) = &at.data {
+                region.protect_prefix(unit.build.data_relro_len)?;
+            }
         }
 
         // Constructor / destructor addresses in `.init_array` layout
@@ -1526,7 +1881,7 @@ mod jit_impl {
     fn patch_unit(target: Target, unit: &BoundUnit, at: &mut PlacedUnit) -> Result<(), C5Error> {
         let build = &unit.build;
         let (code_vmaddr, data_vmaddr) = (at.code_vmaddr, at.data_vmaddr);
-        let got_vmaddr = unit.got.as_ptr() as u64;
+        let got_vmaddr = data_vmaddr + unit.got.offset as u64;
         // Apply pointer-to-global initializers (`int *p = &x;`)
         // against the runtime data_vmaddr. The Build's
         // `data_relocs` lists each 8-byte slot whose contents
@@ -2090,6 +2445,8 @@ mod jit_impl {
     const PROT_EXEC: c_int = 4;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     const MAP_PRIVATE: c_int = 0x02;
+    #[cfg(target_os = "macos")]
+    const MAP_FIXED: c_int = 0x10;
 
     // Linux's MAP_ANONYMOUS = 0x20; Darwin's MAP_ANON = 0x1000. The
     // headers spell them differently but the runtime semantics --
@@ -2118,6 +2475,8 @@ mod jit_impl {
     const PAGE_READWRITE: u32 = 0x04;
     #[cfg(target_os = "windows")]
     const PAGE_EXECUTE_READ: u32 = 0x20;
+    #[cfg(target_os = "windows")]
+    const PAGE_READONLY: u32 = 0x02;
 
     /// `(void *) -1` -- the sentinel mmap returns on failure.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2140,10 +2499,13 @@ mod jit_impl {
     const MAX_PLACEMENTS: u64 = 2048;
 
     /// RAII wrapper around an executable mmap region. Drop calls
-    /// `munmap` so even early-return paths don't leak the mapping.
+    /// `munmap` so even early-return paths don't leak the mapping. The pages
+    /// from `ro` on hold the unit's read-only data, which is never writable
+    /// or executable once relocated.
     struct JitRegion {
         ptr: *mut u8,
         len: usize,
+        ro: usize,
         /// macOS: the thread is in write mode for this region, from its
         /// mapping until `make_executable`. A region dropped in between,
         /// on a load that failed, puts the thread back in execute mode:
@@ -2189,14 +2551,40 @@ mod jit_impl {
         }
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        fn new(code: &[u8], near: Option<Near>) -> Result<Self, C5Error> {
-            let len = round_up_to_page(code.len().max(1));
+        fn new(code: &[u8], rodata: &[u8], near: Option<Near>) -> Result<Self, C5Error> {
+            let ro = round_up_to_page(code.len().max(1));
+            let len = ro + round_up_to_page(rodata.len());
             let Some(ptr) = Self::map_near(len, near) else {
                 return Err(C5Error::internal(format!(
                     "JIT: mmap failed: {}",
                     std::io::Error::last_os_error()
                 )));
             };
+            // macOS: the read-only pages leave the MAP_JIT mapping, which a
+            // thread in write mode can write whatever its protection.
+            #[cfg(target_os = "macos")]
+            if len > ro {
+                unsafe extern "C" {
+                    fn mmap(
+                        addr: *mut c_void,
+                        len: usize,
+                        prot: c_int,
+                        flags: c_int,
+                        fd: c_int,
+                        offset: i64,
+                    ) -> *mut c_void;
+                }
+                let at = unsafe { (ptr as *mut u8).add(ro) } as *mut c_void;
+                let flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
+                let p = unsafe { mmap(at, len - ro, PROT_READ | PROT_WRITE, flags, -1, 0) };
+                if p != at {
+                    Self::unmap(ptr, len);
+                    return Err(C5Error::internal(format!(
+                        "JIT: mmap of the read-only data failed: {}",
+                        std::io::Error::last_os_error()
+                    )));
+                }
+            }
 
             // macOS: a freshly mmap'd MAP_JIT region defaults to RX
             // for the executing thread. Flip the per-thread toggle to
@@ -2212,10 +2600,13 @@ mod jit_impl {
             // disjoint by construction (fresh mmap).
             unsafe {
                 std::ptr::copy_nonoverlapping(code.as_ptr(), ptr as *mut u8, code.len());
+                let tail = (ptr as *mut u8).add(ro);
+                std::ptr::copy_nonoverlapping(rodata.as_ptr(), tail, rodata.len());
             }
             Ok(JitRegion {
                 ptr: ptr as *mut u8,
                 len,
+                ro,
                 #[cfg(target_os = "macos")]
                 writing: core::cell::Cell::new(true),
             })
@@ -2243,8 +2634,9 @@ mod jit_impl {
         }
 
         #[cfg(target_os = "windows")]
-        fn new(code: &[u8], near: Option<Near>) -> Result<Self, C5Error> {
-            let len = round_up_to_page(code.len().max(1));
+        fn new(code: &[u8], rodata: &[u8], near: Option<Near>) -> Result<Self, C5Error> {
+            let ro = round_up_to_page(code.len().max(1));
+            let len = ro + round_up_to_page(rodata.len());
             let Some(ptr) = Self::map_near(len, near) else {
                 return Err(C5Error::internal(format!(
                     "JIT: VirtualAlloc failed: {}",
@@ -2253,10 +2645,13 @@ mod jit_impl {
             };
             unsafe {
                 std::ptr::copy_nonoverlapping(code.as_ptr(), ptr as *mut u8, code.len());
+                let tail = (ptr as *mut u8).add(ro);
+                std::ptr::copy_nonoverlapping(rodata.as_ptr(), tail, rodata.len());
             }
             Ok(JitRegion {
                 ptr: ptr as *mut u8,
                 len,
+                ro,
             })
         }
 
@@ -2292,19 +2687,24 @@ mod jit_impl {
         }
 
         fn make_executable(&self) -> Result<(), C5Error> {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
                 unsafe extern "C" {
                     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
                 }
-                let r =
-                    unsafe { mprotect(self.ptr as *mut c_void, self.len, PROT_READ | PROT_EXEC) };
-                if r != 0 {
-                    return Err(C5Error::internal(format!(
+                let protect = |at: usize, len: usize, prot: c_int| {
+                    let addr = unsafe { self.ptr.add(at) } as *mut c_void;
+                    if len == 0 || unsafe { mprotect(addr, len, prot) } == 0 {
+                        return Ok(());
+                    }
+                    Err(C5Error::internal(format!(
                         "JIT: mprotect failed: {}",
                         std::io::Error::last_os_error()
-                    )));
-                }
+                    )))
+                };
+                #[cfg(target_os = "linux")]
+                protect(0, self.ro, PROT_READ | PROT_EXEC)?;
+                protect(self.ro, self.len - self.ro, PROT_READ)?;
             }
             #[cfg(target_os = "macos")]
             unsafe {
@@ -2317,17 +2717,14 @@ mod jit_impl {
                 self.writing.set(false);
             }
             #[cfg(target_os = "windows")]
-            {
+            for (at, len, prot) in [
+                (0, self.ro, PAGE_EXECUTE_READ),
+                (self.ro, self.len - self.ro, PAGE_READONLY),
+            ] {
                 let mut old: u32 = 0;
-                let r = unsafe {
-                    VirtualProtect(
-                        self.ptr as *mut c_void,
-                        self.len,
-                        PAGE_EXECUTE_READ,
-                        &mut old as *mut u32,
-                    )
-                };
-                if r == 0 {
+                let addr = unsafe { self.ptr.add(at) } as *mut c_void;
+                if len != 0 && unsafe { VirtualProtect(addr, len, prot, &mut old as *mut u32) } == 0
+                {
                     return Err(C5Error::internal(format!(
                         "JIT: VirtualProtect failed: {}",
                         std::io::Error::last_os_error()
@@ -2432,7 +2829,7 @@ mod jit_impl {
 
     impl DataRegion {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        fn new(data: &[u8], data_align: usize) -> Result<Self, C5Error> {
+        fn new(data: &[u8], data_align: usize, hint: u64) -> Result<Self, C5Error> {
             unsafe extern "C" {
                 fn mmap(
                     addr: *mut c_void,
@@ -2452,7 +2849,7 @@ mod jit_impl {
             let len = round_up_to_page(data.len()) + (align - page);
             let ptr = unsafe {
                 mmap(
-                    std::ptr::null_mut(),
+                    hint as *mut c_void,
                     len,
                     PROT_READ | PROT_WRITE,
                     MAP_PRIVATE | MAP_ANONYMOUS,
@@ -2478,19 +2875,23 @@ mod jit_impl {
         }
 
         #[cfg(target_os = "windows")]
-        fn new(data: &[u8], _data_align: usize) -> Result<Self, C5Error> {
+        fn new(data: &[u8], _data_align: usize, hint: u64) -> Result<Self, C5Error> {
             // VirtualAlloc returns memory aligned to the allocation
             // granularity (64 KiB), which already meets the static-object
             // alignment ceiling, so no extra rounding is needed here.
             let len = round_up_to_page(data.len());
-            let ptr = unsafe {
+            let alloc = |at: u64| unsafe {
                 VirtualAlloc(
-                    std::ptr::null_mut(),
+                    at as *mut c_void,
                     len,
                     MEM_COMMIT | MEM_RESERVE,
                     PAGE_READWRITE,
                 )
             };
+            // A hint the system cannot honor falls back to its own placement.
+            let ptr = Some(alloc(hint))
+                .filter(|p| !p.is_null())
+                .unwrap_or_else(|| alloc(0));
             if ptr.is_null() {
                 return Err(C5Error::internal(format!(
                     "JIT: data VirtualAlloc failed: {}",
@@ -2509,6 +2910,35 @@ mod jit_impl {
 
         fn as_ptr(&self) -> *const u8 {
             self.ptr
+        }
+
+        /// C11 6.4.5p7, 6.7.3p6: the read-only and relro regions, relocated,
+        /// are no longer writable: the whole pages of `data[..len]`.
+        fn protect_prefix(&self, len: usize) -> Result<(), C5Error> {
+            let len = len / page_size() * page_size();
+            if len == 0 {
+                return Ok(());
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let ok = {
+                unsafe extern "C" {
+                    fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+                }
+                unsafe { mprotect(self.ptr as *mut c_void, len, PROT_READ) == 0 }
+            };
+            #[cfg(target_os = "windows")]
+            let ok = {
+                let mut old: u32 = 0;
+                let p = self.ptr as *mut c_void;
+                unsafe { VirtualProtect(p, len, PAGE_READONLY, &mut old as *mut u32) != 0 }
+            };
+            match ok {
+                true => Ok(()),
+                false => Err(C5Error::internal(format!(
+                    "JIT: protecting the read-only data failed: {}",
+                    std::io::Error::last_os_error()
+                ))),
+            }
         }
 
         /// Mutable view into the JIT data region. Used by the
@@ -2542,7 +2972,7 @@ mod jit_impl {
     }
 
     // ----------------------------------------------------------------
-    // "Fake GOT": a writable page of u64 slots, one per IMPORTS row.
+    // "Fake GOT": u64 slots in the unit's data, one per IMPORTS row.
     // The JIT'd code accesses libc symbols by loading through these
     // slots, exactly the way the ELF loader-resolved .got would be
     // accessed in the AOT path. Resolving is done at JIT time via
@@ -2561,15 +2991,13 @@ mod jit_impl {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     const RTLD_NOW: c_int = 2;
 
-    /// Writable region holding one libc-symbol address per resolved
-    /// import. RAII: `Drop` releases the backing pages and the loader
-    /// handles (one dlclose on POSIX, one FreeLibrary per LoadLibraryA
-    /// on Windows).
-    struct GotRegion {
-        ptr: *mut u8,
-        // POSIX munmap takes the length back; Windows VirtualFree
-        // with MEM_RELEASE requires size = 0.
-        len: usize,
+    /// A unit's GOT: one slot per import, then one per data reference to
+    /// another unit, which the unit's data image carries from `offset` so the
+    /// code reaches them as it reaches the data; and the loader handles the
+    /// imports bind through, held until `Drop`.
+    struct Got {
+        slots: Vec<u64>,
+        offset: usize,
         /// Loader handles for both import binding and extern-data
         /// resolution, each holding a reference Drop releases: `dlopen`,
         /// `LoadLibraryA`. A program's modules stay loaded while it runs,
@@ -2578,70 +3006,23 @@ mod jit_impl {
         lib_handles: Vec<*mut c_void>,
     }
 
-    impl GotRegion {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        fn new(n_imports: usize) -> Result<Self, C5Error> {
-            unsafe extern "C" {
-                fn mmap(
-                    addr: *mut c_void,
-                    len: usize,
-                    prot: c_int,
-                    flags: c_int,
-                    fd: c_int,
-                    offset: i64,
-                ) -> *mut c_void;
-            }
-            // mmap a full page even if we have only a handful of
-            // imports. Keeps the address-load patching's 4 KiB-
-            // alignment check trivially satisfied; an empty import
-            // set still gets a single page rather than zero bytes
-            // so the slot pointer is well-defined.
-            let len = round_up_to_page(n_imports.max(1) * 8);
-            let ptr = unsafe {
-                mmap(
-                    std::ptr::null_mut(),
-                    len,
-                    PROT_READ | PROT_WRITE,
-                    MAP_PRIVATE | MAP_ANONYMOUS,
-                    -1,
-                    0,
-                )
-            };
-            if ptr == map_failed() {
-                return Err(C5Error::internal(format!(
-                    "JIT: GOT mmap failed: {}",
-                    std::io::Error::last_os_error()
-                )));
-            }
-            Ok(GotRegion {
-                ptr: ptr as *mut u8,
-                len,
+    impl Got {
+        fn new(n_slots: usize) -> Self {
+            Got {
+                slots: alloc::vec![0; n_slots],
+                offset: 0,
                 lib_handles: Vec::new(),
-            })
+            }
         }
 
-        #[cfg(target_os = "windows")]
-        fn new(n_imports: usize) -> Result<Self, C5Error> {
-            let len = round_up_to_page(n_imports.max(1) * 8);
-            let ptr = unsafe {
-                VirtualAlloc(
-                    std::ptr::null_mut(),
-                    len,
-                    MEM_COMMIT | MEM_RESERVE,
-                    PAGE_READWRITE,
-                )
-            };
-            if ptr.is_null() {
-                return Err(C5Error::internal(format!(
-                    "JIT: GOT VirtualAlloc failed: {}",
-                    std::io::Error::last_os_error()
-                )));
+        /// Append the slots to `data`, 8-byte aligned.
+        fn append_to(&mut self, data: &mut Vec<u8>) {
+            if self.slots.is_empty() {
+                return;
             }
-            Ok(GotRegion {
-                ptr: ptr as *mut u8,
-                len,
-                lib_handles: Vec::new(),
-            })
+            self.offset = data.len().next_multiple_of(8);
+            data.resize(self.offset, 0);
+            data.extend(self.slots.iter().flat_map(|v| v.to_le_bytes()));
         }
 
         /// Resolve every binding in `imports` and write each resulting
@@ -2653,7 +3034,7 @@ mod jit_impl {
         /// will SIGSEGV when used, which is the right "this isn't
         /// in libc" failure mode for a JIT.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        fn bind_imports(&mut self, imports: &ResolvedImports) -> Result<(), C5Error> {
+        fn bind_imports(&mut self, imports: &ResolvedImports, owned: bool) -> Result<(), C5Error> {
             unsafe extern "C" {
                 fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
                 fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
@@ -2701,7 +3082,10 @@ mod jit_impl {
                 } else {
                     imp.real_symbol.as_str()
                 };
-                let mut addr: u64 = atexit_thunk_addr(lookup_name);
+                let mut addr: u64 = atexit_thunk_addr(lookup_name, owned);
+                if addr == 0 {
+                    addr = image_handle_addr(&imp.real_symbol);
+                }
                 if addr == 0 {
                     let cs = match CString::new(lookup_name) {
                         Ok(cs) => cs,
@@ -2715,11 +3099,7 @@ mod jit_impl {
                         }
                     }
                 }
-                let slot_off = i * 8;
-                unsafe {
-                    let dst = self.ptr.add(slot_off) as *mut u64;
-                    std::ptr::write_unaligned(dst, addr);
-                }
+                self.slots[i] = addr;
             }
             Ok(())
         }
@@ -2732,7 +3112,7 @@ mod jit_impl {
         /// import then resolves through `GetProcAddress` against its
         /// dylib's handle.
         #[cfg(target_os = "windows")]
-        fn bind_imports(&mut self, imports: &ResolvedImports) -> Result<(), C5Error> {
+        fn bind_imports(&mut self, imports: &ResolvedImports, owned: bool) -> Result<(), C5Error> {
             // Load each dylib once and stash the handle keyed by
             // dylib_index so we don't pay per-import overhead.
             let mut handles: Vec<*mut c_void> = Vec::with_capacity(imports.dylibs.len());
@@ -2766,7 +3146,7 @@ mod jit_impl {
                 self.lib_handles.push(h);
             }
             for (i, imp) in imports.imports.iter().enumerate() {
-                let mut addr = atexit_thunk_addr(imp.real_symbol.as_str());
+                let mut addr = atexit_thunk_addr(imp.real_symbol.as_str(), owned);
                 if addr == 0 {
                     let cs = match CString::new(imp.real_symbol.as_str()) {
                         Ok(cs) => cs,
@@ -2780,31 +3160,15 @@ mod jit_impl {
                         addr = self.resolve_symbol(imp.real_symbol.as_str());
                     }
                 }
-                let slot_off = i * 8;
-                unsafe {
-                    let dst = self.ptr.add(slot_off) as *mut u64;
-                    std::ptr::write_unaligned(dst, addr);
-                }
+                self.slots[i] = addr;
             }
             Ok(())
         }
 
-        fn as_ptr(&self) -> *const u8 {
-            self.ptr
-        }
-
-        fn set_slot(&self, idx: usize, addr: u64) {
-            assert!(idx * 8 < self.len, "JIT: GOT slot {idx} past the region");
-            // SAFETY: the slot lies within the writable region.
-            unsafe { std::ptr::write_unaligned(self.ptr.add(idx * 8) as *mut u64, addr) }
-        }
-
-        /// Read back the resolved address in slot `idx`; 0 means
-        /// `bind_imports` could not resolve the symbol.
+        /// The address `bind_imports` resolved slot `idx` to; 0 means
+        /// it could not resolve the symbol.
         fn slot_value(&self, idx: usize) -> u64 {
-            // SAFETY: `bind_imports` wrote slot `idx` within the
-            // region sized from the import count.
-            unsafe { std::ptr::read_unaligned(self.ptr.add(idx * 8) as *const u64) }
+            self.slots[idx]
         }
 
         /// Resolve a symbol name to its runtime address through the
@@ -2823,6 +3187,10 @@ mod jit_impl {
             } else {
                 name
             };
+            let addr = image_handle_addr(name);
+            if addr != 0 {
+                return addr;
+            }
             let cs = match CString::new(lookup) {
                 Ok(cs) => cs,
                 Err(_) => return 0,
@@ -2856,12 +3224,11 @@ mod jit_impl {
         }
     }
 
-    impl Drop for GotRegion {
+    impl Drop for Got {
         fn drop(&mut self) {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             unsafe {
                 unsafe extern "C" {
-                    fn munmap(addr: *mut c_void, len: usize) -> c_int;
                     fn dlclose(handle: *mut c_void) -> c_int;
                 }
                 for &h in &self.lib_handles {
@@ -2869,14 +3236,12 @@ mod jit_impl {
                         dlclose(h);
                     }
                 }
-                munmap(self.ptr as *mut c_void, self.len);
             }
             #[cfg(target_os = "windows")]
             unsafe {
                 for &h in &self.lib_handles {
                     FreeLibrary(h);
                 }
-                VirtualFree(self.ptr as *mut c_void, 0, MEM_RELEASE);
             }
         }
     }
@@ -3248,13 +3613,15 @@ mod jit_impl {
     }
 
     /// The exception handlers a program registers point into its code, which
-    /// its region frees when the run ends; the process keeps them past it.
-    /// The program's registrations bind to these thunks, which record them,
-    /// and freeing the region removes its vectored handlers and restores the
-    /// top-level filter its own replaced.
+    /// its region frees when the run ends; the system removes a vectored
+    /// handler without waiting for the calls to it. The host calls the
+    /// program's vectored handlers from dispatchers of its own, and freeing
+    /// the region waits until each call has returned or its thread has ended
+    /// and restores the top-level filter the program replaced.
     #[cfg(target_os = "windows")]
     mod handlers {
-        use std::sync::Mutex;
+        use std::os::raw::c_void;
+        use std::sync::{Mutex, MutexGuard};
 
         unsafe extern "system" {
             fn AddVectoredExceptionHandler(first: u32, handler: usize) -> usize;
@@ -3262,52 +3629,172 @@ mod jit_impl {
             fn RemoveVectoredExceptionHandler(handle: usize) -> u32;
             fn RemoveVectoredContinueHandler(handle: usize) -> u32;
             fn SetUnhandledExceptionFilter(filter: usize) -> usize;
+            fn GetCurrentThreadId() -> u32;
+            fn OpenThread(access: u32, inherit: i32, thread_id: u32) -> *mut c_void;
+            fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
         }
 
-        /// Each vectored handler: its handle, its address, and whether it is
-        /// a continue handler.
-        static VECTORED: Mutex<Vec<(usize, usize, bool)>> = Mutex::new(Vec::new());
+        type Handler = unsafe extern "system" fn(*mut c_void) -> i32;
+
+        const EXCEPTION: usize = 0;
+        const CONTINUE: usize = 1;
+        const CONTINUE_EXECUTION: i32 = -1;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+
+        /// A vectored handler and a handle to the thread of each call to it.
+        struct Entry {
+            handler: usize,
+            key: i64,
+            calls: Vec<usize>,
+        }
+
+        /// The vectored handlers of one kind in call order: those to be called
+        /// first have negative keys, the latest the lowest. A removed handler
+        /// is kept until its calls end.
+        struct List {
+            live: Vec<Entry>,
+            removed: Vec<Entry>,
+            first: i64,
+            last: i64,
+            dispatchers: [usize; 2],
+        }
+
+        impl List {
+            fn entry(&mut self, key: i64) -> Option<&mut Entry> {
+                (self.live.iter_mut().chain(&mut self.removed)).find(|e| e.key == key)
+            }
+
+            /// Drop the calls whose thread has ended and the handlers left with none.
+            fn sweep(&mut self) {
+                for e in &mut self.removed {
+                    e.calls.retain(|&thread| {
+                        let ended = unsafe { WaitForSingleObject(thread as *mut c_void, 0) } == 0;
+                        if ended {
+                            unsafe { CloseHandle(thread as *mut c_void) };
+                        }
+                        !ended
+                    });
+                }
+                self.removed.retain(|e| !e.calls.is_empty());
+            }
+        }
+
+        static LISTS: [Mutex<List>; 2] = [const {
+            Mutex::new(List {
+                live: Vec::new(),
+                removed: Vec::new(),
+                first: 0,
+                last: 0,
+                dispatchers: [0; 2],
+            })
+        }; 2];
+
+        fn list(kind: usize) -> MutexGuard<'static, List> {
+            LISTS[kind].lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// Call the handlers on one side of the system's list in turn, as it does.
+        unsafe extern "system" fn dispatch<const KIND: usize, const FIRST: bool>(
+            pointers: *mut c_void,
+        ) -> i32 {
+            let (mut thread, mut after, mut result) = (0, i64::MIN, 0);
+            while result != CONTINUE_EXECUTION {
+                let mut l = list(KIND);
+                let Some(e) = (l.live.iter_mut()).find(|e| e.key > after && (e.key < 0) == FIRST)
+                else {
+                    break;
+                };
+                if thread == 0 {
+                    thread = unsafe { OpenThread(SYNCHRONIZE, 0, GetCurrentThreadId()) } as usize;
+                }
+                e.calls.push(thread);
+                after = e.key;
+                let handler: Handler = unsafe { core::mem::transmute(e.handler as *const ()) };
+                drop(l);
+                result = unsafe { handler(pointers) };
+                if let Some(e) = list(KIND).entry(after)
+                    && let Some(at) = e.calls.iter().position(|&t| t == thread)
+                {
+                    e.calls.swap_remove(at);
+                }
+            }
+            if thread != 0 {
+                unsafe { CloseHandle(thread as *mut c_void) };
+            }
+            result
+        }
+
+        const DISPATCH: [[Handler; 2]; 2] = [
+            [dispatch::<EXCEPTION, true>, dispatch::<EXCEPTION, false>],
+            [dispatch::<CONTINUE, true>, dispatch::<CONTINUE, false>],
+        ];
+
+        fn add(kind: usize, first: u32, handler: usize) -> usize {
+            let mut l = list(kind);
+            let side = usize::from(first == 0);
+            if l.dispatchers[side] == 0 {
+                let dispatcher = DISPATCH[kind][side] as *const () as usize;
+                l.dispatchers[side] = unsafe {
+                    match kind {
+                        EXCEPTION => AddVectoredExceptionHandler(first, dispatcher),
+                        _ => AddVectoredContinueHandler(first, dispatcher),
+                    }
+                };
+                if l.dispatchers[side] == 0 {
+                    return 0;
+                }
+            }
+            let entry = |key| Entry {
+                handler,
+                key,
+                calls: Vec::new(),
+            };
+            if side == 0 {
+                l.first -= 1;
+                let key = l.first;
+                l.live.insert(0, entry(key));
+                key as usize
+            } else {
+                l.last += 1;
+                let key = l.last;
+                l.live.push(entry(key));
+                key as usize
+            }
+        }
+
+        fn remove(kind: usize, handle: usize) -> u32 {
+            let mut l = list(kind);
+            let Some(at) = l.live.iter().position(|e| e.key as usize == handle) else {
+                return unsafe {
+                    match kind {
+                        EXCEPTION => RemoveVectoredExceptionHandler(handle),
+                        _ => RemoveVectoredContinueHandler(handle),
+                    }
+                };
+            };
+            let entry = l.live.remove(at);
+            l.removed.push(entry);
+            l.sweep();
+            1
+        }
+
         /// Each top-level filter installed, the one it replaced, and the one
         /// the system holds after: a filter in code allocated at run time
         /// reads back null (measured on Windows 11 x64).
         static FILTERS: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
 
-        fn add(first: u32, handler: usize, continues: bool) -> usize {
-            let handle = unsafe {
-                match continues {
-                    true => AddVectoredContinueHandler(first, handler),
-                    false => AddVectoredExceptionHandler(first, handler),
-                }
-            };
-            if handle != 0 {
-                let mut v = VECTORED.lock().unwrap_or_else(|e| e.into_inner());
-                v.push((handle, handler, continues));
-            }
-            handle
-        }
-
-        fn remove(handle: usize, continues: bool) -> u32 {
-            let mut v = VECTORED.lock().unwrap_or_else(|e| e.into_inner());
-            v.retain(|e| e.0 != handle);
-            unsafe {
-                match continues {
-                    true => RemoveVectoredContinueHandler(handle),
-                    false => RemoveVectoredExceptionHandler(handle),
-                }
-            }
-        }
-
         extern "system" fn add_exception(first: u32, handler: usize) -> usize {
-            add(first, handler, false)
+            add(EXCEPTION, first, handler)
         }
         extern "system" fn add_continue(first: u32, handler: usize) -> usize {
-            add(first, handler, true)
+            add(CONTINUE, first, handler)
         }
         extern "system" fn remove_exception(handle: usize) -> u32 {
-            remove(handle, false)
+            remove(EXCEPTION, handle)
         }
         extern "system" fn remove_continue(handle: usize) -> u32 {
-            remove(handle, true)
+            remove(CONTINUE, handle)
         }
         extern "system" fn set_filter(filter: usize) -> usize {
             let mut f = FILTERS.lock().unwrap_or_else(|e| e.into_inner());
@@ -3330,21 +3817,25 @@ mod jit_impl {
             Some(addr as u64)
         }
 
-        /// Undo the registrations whose handler lies in `[lo, hi)`.
+        /// Undo the registrations whose handler lies in `[lo, hi)` after their calls.
         pub(super) fn release(lo: usize, hi: usize) {
             let inside = |a: usize| (lo..hi).contains(&a);
-            let mut v = VECTORED.lock().unwrap_or_else(|e| e.into_inner());
-            v.retain(|&(handle, handler, continues)| {
-                if inside(handler) {
-                    unsafe {
-                        match continues {
-                            true => RemoveVectoredContinueHandler(handle),
-                            false => RemoveVectoredExceptionHandler(handle),
-                        };
+            for kind in [EXCEPTION, CONTINUE] {
+                let mut l = list(kind);
+                let gone: Vec<Entry> = l.live.extract_if(.., |e| inside(e.handler)).collect();
+                l.removed.extend(gone);
+                loop {
+                    l.sweep();
+                    if !l.removed.iter().any(|e| inside(e.handler)) {
+                        break;
                     }
+                    drop(l);
+                    #[cfg(test)]
+                    super::super::RELEASE_WAITS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(core::time::Duration::from_millis(1));
+                    l = list(kind);
                 }
-                !inside(handler)
-            });
+            }
             // Reading the filter swaps it out and back, so a region that set
             // none leaves it alone. Else walk back from the filter in place
             // past each of the region's to the one the earliest replaced.
@@ -3496,7 +3987,7 @@ mod jit_impl {
 
     #[cfg(test)]
     mod placement {
-        use super::{JitRegion, Near, code_data_reach, page_size};
+        use super::{CODE_REACH, JitRegion, Near, code_data_reach, load, page_size};
 
         /// The code addresses its data pc-relatively, so a data image with
         /// no word into the code still bounds the distance: the signed
@@ -3534,6 +4025,46 @@ mod jit_impl {
                 "code at {p:#x}, data at {:#x}",
                 near.data
             );
+        }
+
+        /// The code reaches the GOT pc-relatively, as it reaches the data:
+        /// the GOT and the code lie within that reach of each other
+        /// wherever the data is placed, here far from where the system maps
+        /// by itself.
+        #[test]
+        fn the_got_is_within_reach_of_the_code_wherever_the_data_lies() {
+            const SRC: &str = "#include <stdlib.h>\nint g = 35;\n\
+                int f(void) { return g + atoi(\"7\"); }\n";
+            let front = crate::CompileOptions::default().with_no_entry_point(true);
+            let program = crate::Compiler::with_options(SRC.into(), crate::Target::host(), front);
+            let program = program.compile().expect("compiles");
+            let far: u64 = 0x3000_0000_0000;
+            crate::c5::codegen::DATA_AT.with(|a| a.set(far));
+            let options = crate::NativeOptions::default();
+            let loaded = load(&program, options, None, &mut |_| {}, false);
+            crate::c5::codegen::DATA_AT.with(|a| a.set(0));
+            let loaded = loaded.expect("loads");
+            let (unit, at) = (&loaded.bound[0], &loaded.placed[0]);
+            assert!(
+                at.data_vmaddr.abs_diff(far) < 1 << 20,
+                "data at {:#x}",
+                at.data_vmaddr
+            );
+            assert!(
+                !unit.build.got_fixups.is_empty(),
+                "`atoi` is called through the GOT"
+            );
+            let got = at.data_vmaddr + unit.got.offset as u64;
+            let got_end = got + 8 * unit.got.slots.len() as u64;
+            let code_end = at.code_vmaddr + at.code.len() as u64;
+            let (lo, hi) = (got.min(at.code_vmaddr), got_end.max(code_end));
+            assert!(
+                hi - lo <= CODE_REACH,
+                "GOT at {got:#x}, code at {:#x}",
+                at.code_vmaddr
+            );
+            let f: extern "C" fn() -> i32 = unsafe { core::mem::transmute(loaded.symbols["f"]) };
+            assert_eq!(f(), 42);
         }
     }
 }

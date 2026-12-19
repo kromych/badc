@@ -4,9 +4,16 @@ mod aarch64_sve;
 pub(crate) mod asm;
 mod ast;
 mod attr;
+pub mod bigint;
 pub(crate) mod codegen;
 pub(crate) mod compiler;
-#[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
+#[cfg(any(
+    feature = "modula2",
+    feature = "hare",
+    feature = "c3",
+    feature = "zig",
+    feature = "fortran"
+))]
 pub(crate) mod debug_info;
 mod depfile;
 pub mod diag;
@@ -27,12 +34,15 @@ pub(crate) mod op;
 #[cfg(feature = "std")]
 mod output_file;
 pub(crate) mod preprocessor;
+#[cfg(feature = "zig")]
+pub use preprocessor::aro;
 pub(crate) mod program;
 #[cfg(feature = "linker")]
 mod runtime;
 mod segment_pragma;
 mod simd;
-mod softfp;
+pub mod softfloat;
+pub(crate) mod softfp;
 pub(crate) mod symbol;
 pub(crate) mod token;
 mod vm;
@@ -69,11 +79,12 @@ pub use object::{
 pub use {
     aarch64_isa::{Aarch64ExtError, Aarch64Features},
     codegen::{
-        BinaryFormat, BuildId, CodeModel, DEFAULT_SSP_BUFFER_SIZE, ElfImageOptions, ExecForm,
-        FixedReg, FixedRegs, GuardSeg, GuardSymbol, Hardening, IndirectBranch, JitModule,
-        MachOImageOptions, NativeOptions, OutputKind, PatchableEntry, PeImageOptions, Profiling,
-        SYSV_TLS_GUARD_OFFSET, StackGuard, StackProtect, StackProtector, Target, fixed_register,
-        jit_load, jit_run, jit_run_with_options, stack_guard_sysreg,
+        BinaryFormat, BuildId, CExport, CodeModel, DEFAULT_SSP_BUFFER_SIZE, ElfImageOptions,
+        ExecForm, FixedReg, FixedRegs, GuardSeg, GuardSymbol, Hardening, IndirectBranch, JitModule,
+        JitProcess, MachOImageOptions, NativeOptions, OutputKind, PatchableEntry, PeImageOptions,
+        Profiling, SYSV_TLS_GUARD_OFFSET, StackGuard, StackProtect, StackProtector, Target,
+        fixed_register, host_environment, jit_load, jit_run, jit_run_with_options,
+        stack_guard_sysreg,
     },
     compiler::{
         AUTO_VAR_INIT_PATTERN_BYTE, AutoVarInit, CStd, CompileOptions, Compiler, FpContract,
@@ -83,14 +94,15 @@ pub use {
     depfile::{escape as dep_escape, prerequisites as dep_prerequisites, render as dep_render},
     error::C5Error,
     headers::{TargetSet, embedded_headers},
-    host::{Host, Overwrite},
+    host::{FileStat, Host, HostCall, OpenHow, Overwrite, StatOf},
     lexer::{PredefinedKind, PredefinedSymbol, predefined_symbols},
     mach_o_name::name as mach_o_symbol_name,
     preprocessor::{IncludeOrigin, IncludeRecord, IncludeStatus},
     program::{AutoInclude, Program, SymVisibility, VariableInfo},
     vm::{
         DebugStop, DebugVar, ExpandRef, FrameVariables, ResolvedBreakpoint, SourceLoc,
-        StackFrameInfo, StepMode, StopReason, Trace, Vm, VmDebugger,
+        StackFrameInfo, StepMode, StopReason, Trace, Vm, VmDebugger, VmMemory, VmSession, VmStep,
+        vm_arg_f32, vm_arg_f64, vm_ret_f32, vm_ret_f64,
     },
     x86_isa::{X86ExtOption, X86Features},
 };
@@ -100,9 +112,9 @@ pub use host::StdHost;
 #[cfg(feature = "std")]
 pub use output_file::write_output_file;
 
-#[cfg(feature = "linker")]
-pub use codegen::jit_run_with_sources;
 pub use codegen::{AllocationStats, allocation_stats};
+#[cfg(feature = "linker")]
+pub use codegen::{jit_load_process, jit_run_with_sources};
 #[cfg(all(feature = "linker", feature = "std"))]
 #[allow(unused_imports)]
 pub use linker::{
@@ -111,19 +123,19 @@ pub use linker::{
     NativeObject, NativeReloc, NativeSymSection, NativeSymbol, OnDemandSources, OrphanHandling,
     PendingImportReloc, PltTrampoline, Preemption, RelinkOptions, SectionContribution, SectionMap,
     SharedInput, SharedLibrary, TargetCLibrary, ZKeyword, ZKeywords, ZSupport, c_library_part,
-    copy_candidates, delay_load_root, detect_binary_format, emit_aarch64_plt, emit_plt_for,
-    emit_x86_64_plt, import_libraries, is_arm64x_native_member, is_coff_import_member,
-    is_coff_object, is_elf_object, is_mach_o_dylib, is_mach_o_fat, is_mach_o_object,
-    is_native_object, is_pe_dll, is_tbd, library_bindings, link_native_objects,
+    c_library_table, copy_candidates, delay_load_root, detect_binary_format, emit_aarch64_plt,
+    emit_plt_for, emit_x86_64_plt, import_libraries, is_arm64x_native_member,
+    is_coff_import_member, is_coff_object, is_elf_object, is_mach_o_dylib, is_mach_o_fat,
+    is_mach_o_object, is_native_object, is_pe_dll, is_tbd, library_bindings, link_native_objects,
     link_native_objects_with, link_native_objects_with_options,
     link_native_objects_with_shared_libs, link_relocatable, link_resolves_symbol, link_with_script,
-    mach_o_archive_symbols, mach_o_fat_slice, module_definition, parse_et_rel, parse_import_member,
-    parse_lds_object, parse_linker_script, parse_mach_o_dylib, parse_mach_o_loader,
-    parse_native_elf, parse_native_mach_o, parse_native_object, parse_native_object_for,
-    parse_pe_dll, parse_shared_library, parse_tbd, parse_z_keyword, pe_link_supplies_tls_support,
-    render_link_map, resolve_exec_stack, system_dll, traditional_imports, write_executable_elf64,
-    write_import_library, write_native_image_and_pdb, write_native_image_from_merged,
-    write_native_image_from_merged_ex,
+    mach_o_archive_symbols, mach_o_fat_slice, map_concurrently, module_definition, parse_et_rel,
+    parse_import_member, parse_lds_object, parse_linker_script, parse_mach_o_dylib,
+    parse_mach_o_loader, parse_native_elf, parse_native_mach_o, parse_native_object,
+    parse_native_object_for, parse_pe_dll, parse_shared_library, parse_tbd, parse_z_keyword,
+    pe_link_supplies_tls_support, render_link_map, resolve_exec_stack, source_definitions,
+    system_dll, traditional_imports, write_executable_elf64, write_import_library,
+    write_native_image_and_pdb, write_native_image_from_merged, write_native_image_from_merged_ex,
 };
 #[cfg(feature = "linker")]
 #[allow(unused_imports)]

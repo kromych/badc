@@ -75,10 +75,37 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
         super::narrow::mark_narrow_divs(func);
         let mut assumed = super::value_range::iv::assumptions(func);
         run_one(func);
+        let after_one = func.body_key();
         let ranges = normalize_loop_entries(func, &mut assumed);
         drop_fitting(func, &assumed, ranges);
+        if func.body_key() == after_one {
+            func.settled
+                .note("drop_redundant_extend_late", after_one, &[]);
+        }
     }
     drop_call_arg_reextends(funcs);
+}
+
+/// Lightweight late cleanup of redundant extends and 32-bit masks introduced
+/// by post-extend passes (store forwarding, constant divmod, CSE, if-convert).
+pub(crate) fn run_late_one(func: &mut FunctionSsa) {
+    let has_cand = func.insts.iter().any(|i| {
+        matches!(
+            i,
+            Inst::Extend { .. }
+                | Inst::BinopI {
+                    op: BinOp::And,
+                    rhs_imm: 0xffff_ffff,
+                    ..
+                }
+        )
+    });
+    if !has_cand {
+        return;
+    }
+    super::narrow::mark_compares(func, true);
+    super::narrow::mark_narrow_divs(func);
+    run_one(func);
 }
 
 /// Mark `v`'s upper bits as observed and enqueue it for propagation.
@@ -170,7 +197,8 @@ fn compute_high_observed_through(
             Inst::AggParts { parts, .. } => {
                 parts.iter().for_each(|&p| observe(&mut hi, &mut work, p))
             }
-            Inst::Copy { value, .. } => observe(&mut hi, &mut work, *value),
+            // A split live range observes exactly the bits its readers need.
+            Inst::Copy { .. } => {}
             Inst::ParentLocalAddr { establisher, .. } => {
                 observe_addr(&mut hi, &mut work, *establisher)
             }
@@ -254,6 +282,8 @@ fn compute_high_observed_through(
             }
             Inst::Binop { op, lhs, rhs } => match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor => {}
+                // Ror32 reads the low word and the low five count bits.
+                BinOp::Ror32 => {}
                 BinOp::Shl => observe(&mut hi, &mut work, *rhs),
                 _ if cmp32 => {}
                 BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu
@@ -270,7 +300,8 @@ fn compute_high_observed_through(
                 | BinOp::And
                 | BinOp::Or
                 | BinOp::Xor
-                | BinOp::Shl => {}
+                | BinOp::Shl
+                | BinOp::Ror32 => {}
                 _ if cmp32 => {}
                 BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu
                     if super::narrow::is_div32(&func.div32, i as ValueId) => {}
@@ -441,7 +472,7 @@ fn compute_high_observed_through(
                 observe(&mut hi, &mut work, *lhs);
                 observe(&mut hi, &mut work, *rhs);
             }
-            Inst::Neg(v) => observe(&mut hi, &mut work, *v),
+            Inst::Neg(v) | Inst::Copy { value: v, .. } => observe(&mut hi, &mut work, *v),
             Inst::Binop {
                 op: BinOp::Shl,
                 lhs,
@@ -466,8 +497,7 @@ fn compute_high_observed_through(
                 ..
             } => observe(&mut hi, &mut work, *lhs),
             Inst::Phi { incoming, .. } => {
-                let ops: Vec<ValueId> = incoming.iter().map(|(_, v)| *v).collect();
-                for v in ops {
+                for &(_, v) in incoming {
                     observe(&mut hi, &mut work, v);
                 }
             }
@@ -552,7 +582,7 @@ fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
 /// the call, costing save/restore traffic that outweighs the one
 /// recomputed extend.
 fn dedup_dominated_extends(func: &FunctionSsa, redirect: &mut [Option<ValueId>]) {
-    use hashbrown::HashMap;
+    use crate::hash::HashMap;
     let mut inst_block = alloc::vec![u32::MAX; func.insts.len()];
     for (bid, block) in func.blocks.iter().enumerate() {
         for idx in block.inst_range.clone() {
@@ -612,7 +642,7 @@ fn dedup_dominated_extends(func: &FunctionSsa, redirect: &mut [Option<ValueId>])
             depth[idom[b as usize] as usize].saturating_add(1)
         };
     }
-    let mut groups: HashMap<(ValueId, LoadKind), Vec<ValueId>> = HashMap::new();
+    let mut groups: HashMap<(ValueId, LoadKind), Vec<ValueId>> = HashMap::default();
     for (idx, inst) in func.insts.iter().enumerate() {
         let Inst::Extend { value, kind, .. } = inst else {
             continue;
@@ -824,8 +854,8 @@ fn param_reextend_kinds(func: &FunctionSsa) -> Vec<Option<LoadKind>> {
 /// callee's entry behavior is unknown, so those keep the argument's low
 /// word as C99 6.5.2.2p4 converts it.
 fn drop_call_arg_reextends(funcs: &mut [FunctionSsa]) {
-    use hashbrown::HashMap;
-    let mut by_ent: HashMap<usize, Vec<Option<LoadKind>>> = HashMap::new();
+    use crate::hash::HashMap;
+    let mut by_ent: HashMap<usize, Vec<Option<LoadKind>>> = HashMap::default();
     for func in funcs.iter() {
         if func
             .insts
@@ -973,6 +1003,8 @@ fn run_one(func: &mut FunctionSsa) {
             .is_some_and(|(ibits, ebits)| ibits <= ebits);
     }
     let high = compute_high_observed_through(func, &collapsing, false);
+    let mut reads = None;
+    let mut unsigned = Vec::new();
     let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; n];
     for (idx, inst) in func.insts.iter().enumerate() {
         // (2) for the unsigned renormalization: the mask changes bits
@@ -981,6 +1013,36 @@ fn run_one(func: &mut FunctionSsa) {
             && !high[idx]
         {
             redirect[idx] = Some(operand);
+            continue;
+        }
+        // A signed word load whose only reader masks it to 32 bits becomes
+        // an unsigned load of the same access, volatility included.
+        if let Inst::BinopI {
+            op: BinOp::And,
+            lhs,
+            rhs_imm: 0xffff_ffff,
+        } = *inst
+            && matches!(
+                func.insts.get(lhs as usize),
+                Some(
+                    Inst::Load {
+                        kind: LoadKind::I32,
+                        ..
+                    } | Inst::LoadLocal {
+                        kind: LoadKind::I32,
+                        ..
+                    } | Inst::LoadIndexed {
+                        kind: LoadKind::I32,
+                        ..
+                    }
+                )
+            )
+            && reads.get_or_insert_with(|| crate::c5::codegen::ssa::operands::operand_reads(func))
+                [lhs as usize]
+                == 1
+        {
+            unsigned.push(lhs);
+            redirect[idx] = Some(lhs);
             continue;
         }
         let Inst::Extend { value, kind, .. } = inst else {
@@ -1007,6 +1069,14 @@ fn run_one(func: &mut FunctionSsa) {
             );
         if load_covers || converted || collapsing[idx] || (*kind == LoadKind::I32 && !high[idx]) {
             redirect[idx] = Some(*value);
+        }
+    }
+    for v in unsigned {
+        match &mut func.insts[v as usize] {
+            Inst::Load { kind, .. }
+            | Inst::LoadLocal { kind, .. }
+            | Inst::LoadIndexed { kind, .. } => *kind = LoadKind::U32,
+            _ => unreachable!(),
         }
     }
     dedup_dominated_extends(func, &mut redirect);
@@ -1404,6 +1474,7 @@ mod tests {
             did_unroll: false,
             did_inline: false,
             frees_rbp: false,
+            edges_split: false,
             fenv_access: false,
             ret_low_word: false,
             insts: insts.into(),
@@ -1777,6 +1848,24 @@ mod tests {
             terminator: Terminator::Return(None),
         };
         fresh(insts, vec![block])
+    }
+
+    #[test]
+    fn a_split_live_range_propagates_only_the_bits_its_readers_need() {
+        for (op, wide) in [(BinOp::And, false), (BinOp::Or, true)] {
+            let mut f = masked(op, 0xffff_ffff, true, false);
+            f.insts[2] = Inst::Copy {
+                value: 1,
+                is_fp: false,
+            };
+            f.insts[3] = Inst::BinopI {
+                op,
+                lhs: 2,
+                rhs_imm: 0xffff_ffff,
+            };
+            let high = compute_high_observed(&f);
+            assert_eq!((high[1], high[2]), (wide, wide), "{op:?}");
+        }
     }
 
     #[test]
@@ -2290,6 +2379,7 @@ mod tests {
                     call: CallOperands {
                         args: alloc::vec![3],
                         fixed_args: 1,
+                        callee_variadic: false,
                         fp_return: false,
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,
@@ -2299,6 +2389,7 @@ mod tests {
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
+                        pack: false,
                     }
                     .into(),
                 },
@@ -2362,6 +2453,7 @@ mod tests {
                         call: CallOperands {
                             args: Vec::new(),
                             fixed_args: 0,
+                            callee_variadic: false,
                             fp_return: false,
                             fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                             low_word_args: 0,
@@ -2371,6 +2463,7 @@ mod tests {
                             ret_agg: None,
                             ret_slot_local: 0,
                             parts: Vec::new(),
+                            pack: false,
                         }
                         .into(),
                     },
@@ -2487,6 +2580,7 @@ mod tests {
                     call: CallOperands {
                         args: alloc::vec![2],
                         fixed_args: 1,
+                        callee_variadic: false,
                         fp_return: false,
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,
@@ -2496,6 +2590,7 @@ mod tests {
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
+                        pack: false,
                     }
                     .into(),
                 },

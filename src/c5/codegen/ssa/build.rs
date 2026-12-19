@@ -35,6 +35,48 @@ use super::super::ir::{
     LoadKind, MemOrder, NO_VALUE, StoreKind, Terminator, ValueId, quotient_op,
 };
 
+/// A C library function a front end calls: through its binding, or, where
+/// the target's headers bind none ([`crate::c5::Target::c_library_binding`]),
+/// as the external function at entry `pc`, which the link takes from badc's
+/// C library, with `fixed` named arguments when variadic. Either call widens a
+/// narrow integer result as a binding's return type states.
+#[cfg(any(
+    feature = "modula2",
+    feature = "c3",
+    feature = "zig",
+    feature = "fortran"
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CCallee {
+    Binding(i64),
+    External {
+        pc: usize,
+        fixed: Option<usize>,
+        ret: crate::c5::codegen::ReturnExt,
+    },
+}
+
+#[cfg(any(
+    feature = "modula2",
+    feature = "c3",
+    feature = "zig",
+    feature = "fortran"
+))]
+impl CCallee {
+    /// The external function at `pc` returning a value of type `ret_tag`.
+    pub(crate) fn external(
+        pc: usize,
+        fixed: Option<usize>,
+        ret_tag: Option<i64>,
+        target: crate::c5::codegen::Target,
+    ) -> Self {
+        let ret = ret_tag.map_or(crate::c5::codegen::ReturnExt::None, |tag| {
+            crate::c5::codegen::return_extension(tag, target)
+        });
+        CCallee::External { pc, fixed, ret }
+    }
+}
+
 /// The `Inst::LoadLocal` values a block holds, by slot offset: a
 /// `load_local` of a slot and kind it holds returns that value without a
 /// new instruction, the in-block common-subexpression elimination for
@@ -42,7 +84,7 @@ use super::super::ir::{
 /// on a call, a store through a pointer, an address-of-local or a block
 /// transition -- anything that could write a slot through aliasing. A
 /// slot is read at a kind or two, so its list is scanned.
-type LocalCache = hashbrown::HashMap<i64, alloc::vec::Vec<(LoadKind, ValueId)>>;
+type LocalCache = crate::hash::HashMap<i64, alloc::vec::Vec<(LoadKind, ValueId)>>;
 
 /// A funclet's view of the frames enclosing it: the function a filter or
 /// `__finally` block belongs to and, for a funclet inside a `__finally`
@@ -174,7 +216,7 @@ pub(crate) struct SsaBuilder {
     /// by the value's identity so a repeat lands in O(1); resets on
     /// `switch_to`. Every insert is guarded by a prior `lookup_pure`,
     /// so each key maps to exactly one ValueId.
-    pure_cache: hashbrown::HashMap<PureKey, ValueId>,
+    pure_cache: crate::hash::HashMap<PureKey, ValueId>,
     /// The operand-free keys of `pure_cache`, which a call drops.
     operand_free: Vec<PureKey>,
     /// Per-block start indices in `func.insts`. Index is `BlockId`
@@ -206,6 +248,8 @@ pub(crate) struct SsaBuilder {
     /// SSA. `(0, 0)` means "no source information"; the DWARF
     /// builder skips those rows.
     cur_src: crate::c5::ir::InstSrc,
+    /// The next call pushed ends in `__builtin_va_arg_pack()`.
+    pack_next_call: bool,
 }
 
 impl SsaBuilder {
@@ -281,6 +325,7 @@ impl SsaBuilder {
             did_unroll: false,
             did_inline: false,
             frees_rbp: false,
+            edges_split: false,
             fenv_access: false,
             ret_low_word: false,
         };
@@ -290,8 +335,8 @@ impl SsaBuilder {
             seh_current: None,
             expected: None,
             parent_frame: None,
-            local_cache: LocalCache::new(),
-            pure_cache: hashbrown::HashMap::new(),
+            local_cache: LocalCache::default(),
+            pure_cache: crate::hash::HashMap::default(),
             operand_free: Vec::new(),
             block_starts: Vec::new(),
             block_ends: Vec::new(),
@@ -299,6 +344,7 @@ impl SsaBuilder {
             cur_src: Default::default(),
             split_modulo: false,
             defer_divmod: false,
+            pack_next_call: false,
         };
         let entry = b.new_block();
         b.switch_to(entry);
@@ -824,6 +870,34 @@ impl SsaBuilder {
         }
     }
 
+    pub(crate) fn set_call_variadic(&mut self, v: ValueId, fixed: usize) {
+        match &mut self.func.insts[v as usize] {
+            Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
+                call.callee_variadic = true;
+                call.fixed_args = fixed;
+            }
+            Inst::CallIndirect {
+                callee_variadic,
+                call,
+                ..
+            } => {
+                *callee_variadic = true;
+                call.callee_variadic = true;
+                call.fixed_args = fixed;
+            }
+            _ => {}
+        }
+    }
+
+    /// The next call pushed ends in `__builtin_va_arg_pack()`.
+    pub(crate) fn pack_next_call(&mut self) {
+        self.pack_next_call = true;
+    }
+
+    pub(crate) fn pack_pending(&self) -> bool {
+        self.pack_next_call
+    }
+
     /// True when value `v` was previously marked single-precision.
     pub(crate) fn is_f32(&self, v: ValueId) -> bool {
         self.func.is_f32(v)
@@ -1172,6 +1246,7 @@ impl SsaBuilder {
             kind,
             volatile,
             seg,
+            pc_rel: false,
         });
         if matches!(kind, LoadKind::F32) {
             self.mark_f32(v);
@@ -1197,6 +1272,7 @@ impl SsaBuilder {
             kind,
             volatile,
             seg,
+            pc_rel: false,
         })
     }
 
@@ -1440,6 +1516,16 @@ impl SsaBuilder {
             && let Some(folded) = fold_int_binop_imm(op, k1, rhs_imm)
         {
             return self.imm(folded);
+        }
+        // The emitters take a division or remainder in the register form
+        // only: a constant divisor is strength-reduced here, unless
+        // `passes::divmod_const` expands it later (`set_defer_divmod`).
+        if matches!(op, BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu) && !self.defer_divmod {
+            if let Some(v) = super::super::magic::lower_divmod(self, op, lhs, rhs_imm, 64) {
+                return v;
+            }
+            let rhs = self.imm(rhs_imm);
+            return self.binop(op, lhs, rhs);
         }
         let identity = match op {
             BinOp::Add | BinOp::Sub | BinOp::Or | BinOp::Xor => rhs_imm == 0,
@@ -1767,11 +1853,13 @@ impl SsaBuilder {
         callee_conv: crate::c5::codegen::CallConv,
     ) -> ValueId {
         self.cross_call();
+        let pack = core::mem::take(&mut self.pack_next_call);
         self.push(Inst::Call {
             target_pc,
             call: CallOperands {
                 args,
                 fixed_args,
+                callee_variadic: false,
                 fp_return,
                 fp_arg_mask,
                 low_word_args: 0,
@@ -1781,6 +1869,7 @@ impl SsaBuilder {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack,
             }
             .into(),
         })
@@ -1800,11 +1889,13 @@ impl SsaBuilder {
         callee_conv: crate::c5::codegen::CallConv,
     ) -> ValueId {
         self.cross_call();
+        let pack = core::mem::take(&mut self.pack_next_call);
         let v = self.push(Inst::Call {
             target_pc: 0,
             call: CallOperands {
                 args,
                 fixed_args,
+                callee_variadic: false,
                 fp_return,
                 fp_arg_mask,
                 low_word_args: 0,
@@ -1814,6 +1905,7 @@ impl SsaBuilder {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack,
             }
             .into(),
         });
@@ -1834,12 +1926,14 @@ impl SsaBuilder {
         callee_conv: crate::c5::codegen::CallConv,
     ) -> ValueId {
         self.cross_call();
+        let pack = core::mem::take(&mut self.pack_next_call);
         self.push(Inst::CallIndirect {
             target,
             callee_variadic,
             call: CallOperands {
                 args,
                 fixed_args,
+                callee_variadic,
                 fp_return,
                 fp_arg_mask,
                 low_word_args: 0,
@@ -1849,6 +1943,7 @@ impl SsaBuilder {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack,
             }
             .into(),
         })
@@ -2096,6 +2191,42 @@ impl SsaBuilder {
         base
     }
 
+    /// A call of `callee`, with the operands [`Self::call_ext`] takes.
+    #[cfg(any(
+        feature = "modula2",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
+    pub(crate) fn call_c(
+        &mut self,
+        callee: CCallee,
+        args: Vec<ValueId>,
+        fp_arg_mask: crate::c5::ir::FpMask,
+        fp_return: bool,
+    ) -> ValueId {
+        use crate::c5::codegen::ReturnExt;
+        let (pc, fixed, ret) = match callee {
+            CCallee::Binding(idx) => return self.call_ext(idx, args, fp_arg_mask, fp_return),
+            CCallee::External { pc, fixed, ret } => (pc, fixed, ret),
+        };
+        let n = args.len();
+        let conv = crate::c5::codegen::CallConv::Target;
+        let v = self.call(pc, args, n, fp_return, fp_arg_mask, conv);
+        if let Some(fixed) = fixed {
+            self.set_call_variadic(v, fixed);
+        }
+        match ret {
+            ReturnExt::None => v,
+            ReturnExt::Sign8 => self.extend(v, LoadKind::I8),
+            ReturnExt::Sign16 => self.extend(v, LoadKind::I16),
+            ReturnExt::Sign32 => self.extend(v, LoadKind::I32),
+            ReturnExt::Zero8 => self.binop_imm(BinOp::And, v, 0xff),
+            ReturnExt::Zero16 => self.binop_imm(BinOp::And, v, 0xffff),
+            ReturnExt::Zero32 => self.binop_imm(BinOp::And, v, 0xffff_ffff),
+        }
+    }
+
     /// `Inst::CallExt` -- libc / external call (see `cross_call`).
     pub(crate) fn call_ext(
         &mut self,
@@ -2105,6 +2236,7 @@ impl SsaBuilder {
         fp_return: bool,
     ) -> ValueId {
         self.cross_call();
+        let pack = core::mem::take(&mut self.pack_next_call);
         self.push(Inst::CallExt {
             binding_idx,
             call: CallOperands {
@@ -2116,6 +2248,7 @@ impl SsaBuilder {
                 arg_aggs: alloc::vec::Vec::new(),
                 ret_agg: None,
                 ret_slot_local: 0,
+                pack,
                 ..Default::default()
             }
             .into(),
@@ -2184,6 +2317,10 @@ impl SsaBuilder {
     /// terminator at function-end.
     pub(crate) fn is_block_open(&self) -> bool {
         self.current.is_some()
+    }
+
+    pub(crate) fn current_block(&self) -> Option<BlockId> {
+        self.current
     }
 
     /// Close every block that's still open with a synthetic
@@ -2265,6 +2402,7 @@ impl SsaBuilder {
             });
         }
         self.func.blocks = blocks.into();
+        crate::c5::asm::resolve_any_operands(&mut self.func);
         if self.func.seh_scopes.is_empty() {
             self.func.block_seh.clear();
         } else {
@@ -2325,6 +2463,42 @@ impl super::super::magic::DivSink for SsaBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `BinopI` divisions and remainders of `func`.
+    fn divmod_imms(func: &FunctionSsa) -> usize {
+        let divmod = |op| matches!(op, BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu);
+        (func.insts.iter())
+            .filter(|i| matches!(i, Inst::BinopI { op, .. } if divmod(*op)))
+            .count()
+    }
+
+    /// A division or remainder by a constant is strength-reduced, or by
+    /// zero left to the hardware divide: the emitters lower neither in the
+    /// `BinopI` form, which only `passes::divmod_const` expands.
+    #[test]
+    fn binop_imm_divisions_take_a_form_the_emitters_lower() {
+        let ops = [
+            (BinOp::Divu, 2),
+            (BinOp::Divu, 3),
+            (BinOp::Div, -7),
+            (BinOp::Mod, 8),
+            (BinOp::Modu, 10),
+            (BinOp::Divu, 0),
+        ];
+        for defer in [false, true] {
+            let mut b = SsaBuilder::new(0, 1, false);
+            b.set_defer_divmod(defer);
+            let n = b.load_local(2, LoadKind::I64);
+            let mut acc = n;
+            for (op, d) in ops {
+                let v = b.binop_imm(op, n, d);
+                acc = b.binop(BinOp::Add, acc, v);
+            }
+            b.return_(acc);
+            let deferred = if defer { ops.len() } else { 0 };
+            assert_eq!(divmod_imms(&b.finish()), deferred, "defer {defer}");
+        }
+    }
 
     /// Hand-build the SSA shape for:
     ///

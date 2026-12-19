@@ -8,13 +8,15 @@
 # o  found in a package outside the C library, SDK and compiler
 # -  not found
 #
-# macos-aarch64: Apple clang version 21.0.0 (clang-2100.3.34.2), SDK MacOSX 27.0
-# linux-aarch64: gcc (GCC) 16.2.1 20260819 (Red Hat 16.2.1-2), ldd (GNU libc) 2.43
-# linux-x64: gcc (GCC) 16.2.1 20260819 (Red Hat 16.2.1-2), ldd (GNU libc) 2.43
+# macos-aarch64: Apple clang version 21.0.0 (clang-2100.4.1.1), SDK MacOSX 27.2
+# linux-aarch64: gcc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3), ldd (GNU libc) 2.44
+# linux-x64: gcc (GCC) 16.2.1 20261029 (Red Hat 16.2.1-3), ldd (GNU libc) 2.44
 # windows-x64: gcc (Rev5, Built by MSYS2 project) 16.1.0, mingw-w64-x86_64-headers 14.0.0.r59.g93753750c-1 mingw-w64-x86_64-crt 14.0.0.r59.g93753750c-1
 # windows-arm64: the windows-x64 cell (mingw-w64 installs one header tree for
 #   every architecture), or the cell of Homebrew clang version 21.1.8's resource headers for
-#   aarch64-w64-mingw32 where it differs from x86_64-w64-mingw32's
+#   aarch64-w64-mingw32 where it differs from x86_64-w64-mingw32's or the
+#   windows-x64 cell is gcc's own header, unless it fails only for want
+#   of the C library
 #
 # name	macos-aarch64	linux-aarch64	linux-x64	windows-x64	windows-arm64
 arm_acle.h	y	y	-	-	y
@@ -31,30 +33,30 @@ tmmintrin.h	f	-	y	y	f
 smmintrin.h	f	-	y	y	f
 nmmintrin.h	f	-	y	y	f
 wmmintrin.h	f	-	y	y	f
-avxintrin.h	f	-	f	f	f
-avx2intrin.h	f	-	f	f	f
-fmaintrin.h	f	-	f	f	f
-f16cintrin.h	f	-	f	f	f
-shaintrin.h	f	-	f	f	f
-vaesintrin.h	f	-	f	f	f
-vpclmulqdqintrin.h	f	-	f	f	f
-rdseedintrin.h	f	-	f	f	f
-bmiintrin.h	f	-	f	f	f
-bmi2intrin.h	f	-	f	f	f
-lzcntintrin.h	f	-	f	f	f
-adxintrin.h	f	-	f	f	f
-xsaveintrin.h	f	-	f	f	f
-clflushoptintrin.h	f	-	f	f	f
-clwbintrin.h	f	-	f	f	f
-prfchwintrin.h	f	-	f	f	f
-avx512fintrin.h	f	-	f	f	f
-avx512bwintrin.h	f	-	f	f	f
-avx512dqintrin.h	f	-	f	f	f
-avx512vlintrin.h	f	-	f	f	f
-avx512cdintrin.h	f	-	f	f	f
-avx512vnniintrin.h	f	-	f	f	f
-avx512vlbwintrin.h	f	-	f	f	f
-avx512vldqintrin.h	f	-	f	f	f
+avxintrin.h	f	-	f	p	f
+avx2intrin.h	f	-	f	p	f
+fmaintrin.h	f	-	f	p	f
+f16cintrin.h	f	-	f	p	f
+shaintrin.h	f	-	f	p	f
+vaesintrin.h	f	-	f	p	f
+vpclmulqdqintrin.h	f	-	f	p	f
+rdseedintrin.h	f	-	f	p	f
+bmiintrin.h	f	-	f	p	f
+bmi2intrin.h	f	-	f	p	f
+lzcntintrin.h	f	-	f	p	f
+adxintrin.h	f	-	f	p	f
+xsaveintrin.h	f	-	f	p	f
+clflushoptintrin.h	f	-	f	p	f
+clwbintrin.h	f	-	f	p	f
+prfchwintrin.h	f	-	f	p	f
+avx512fintrin.h	f	-	f	p	f
+avx512bwintrin.h	f	-	f	p	f
+avx512dqintrin.h	f	-	f	p	f
+avx512vlintrin.h	f	-	f	p	f
+avx512cdintrin.h	f	-	f	p	f
+avx512vnniintrin.h	f	-	f	p	f
+avx512vlbwintrin.h	f	-	f	p	f
+avx512vldqintrin.h	f	-	f	p	f
 x86gprintrin.h	f	-	y	y	f
 ia32intrin.h	f	-	f	f	f
 mm_malloc.h	y	-	y	y	y
@@ -76,6 +78,8 @@ stdbool.h	y	y	y	y	y
 iso646.h	y	y	y	y	y
 stdnoreturn.h	y	y	y	y	y
 stdatomic.h	y	y	y	y	y
+stdckdint.h	y	y	y	y	y
+ptrcheck.h	y	-	-	-	-
 ctype.h	y	y	y	y	y
 math.h	y	y	y	y	y
 tgmath.h	y	y	y	y	y
@@ -160,7 +164,9 @@ sys/proc.h	y	-	-	-	-
 sysexits.h	y	y	y	-	-
 sys/sys_domain.h	y	-	-	-	-
 sys/sysctl.h	y	-	-	-	-
+sys/event.h	y	-	-	-	-
 mach-o/dyld.h	y	-	-	-	-
+mach-o/getsect.h	y	-	-	-	-
 mach-o/loader.h	y	-	-	-	-
 mach-o/fat.h	y	-	-	-	-
 mach-o/nlist.h	y	-	-	-	-
@@ -256,6 +262,7 @@ __badc_wstdio.h	-	-	-	-	-
 __badc_ucrt_stdio.h	-	-	-	-	-
 __badc_wio.h	-	-	-	-	-
 __badc_wdirect.h	-	-	-	-	-
+__badc_windows.h	-	-	-	-	-
 __badc_wprocess.h	-	-	-	-	-
 __badc_wtime.h	-	-	-	-	-
 __badc_wconio.h	-	-	-	-	-
@@ -288,7 +295,7 @@ ws2tcpip.h	-	-	-	y	y
 mstcpip.h	-	-	-	p	p
 mswsock.h	-	-	-	y	y
 iphlpapi.h	-	-	-	y	y
-winhttp.h	-	-	-	y	y
+winhttp.h	-	-	-	p	p
 ws2bth.h	-	-	-	p	p
 Rpc.h	-	-	-	y	y
 rpc.h	-	-	-	y	y

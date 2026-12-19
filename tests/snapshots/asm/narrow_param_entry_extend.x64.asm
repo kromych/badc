@@ -33,16 +33,16 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movl	%eax, (%rsp)
                	movl	(%rsp), %ecx
-               	addq	%rax, %rcx
+               	addl	%eax, %ecx
                	movl	%ecx, (%rsp)
-               	incq	%rax
+               	incl	%eax
                	cmpl	$0x3, %eax
                	jl	<addr>
                	movl	(%rsp), %eax
-               	imulq	$0x186a0, %rsi, %rax    # imm = 0x186A0
-               	imulq	$0xa, %rdi, %rcx
-               	addq	%rcx, %rax
-               	addq	%rdx, %rax
+               	imull	$0x186a0, %esi, %eax    # imm = 0x186A0
+               	imull	$0xa, %edi, %ecx
+               	addl	%ecx, %eax
+               	addl	%edx, %eax
                	cmpl	$0x6bcd17, %eax         # imm = 0x6BCD17
                	je	<addr>
                	movl	$0x1, %eax
@@ -51,17 +51,17 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movl	%eax, 0x8(%rsp)
                	movl	0x8(%rsp), %ecx
-               	addq	%rax, %rcx
+               	addl	%eax, %ecx
                	movl	%ecx, 0x8(%rsp)
-               	incq	%rax
+               	incl	%eax
                	cmpl	$0x3, %eax
                	jl	<addr>
                	movl	0x8(%rsp), %eax
-               	movq	%rdx, %rax
-               	andq	$0xff, %rax
-               	imulq	$0x186a0, %rax, %rax    # imm = 0x186A0
-               	andq	$0xffff, %rdx           # imm = 0xFFFF
-               	addq	%rdx, %rax
+               	movl	%edx, %eax
+               	andl	$0xff, %eax
+               	imull	$0x186a0, %eax, %eax    # imm = 0x186A0
+               	andl	$0xffff, %edx           # imm = 0xFFFF
+               	addl	%edx, %eax
                	cmpl	$0x696c65, %eax         # imm = 0x696C65
                	je	<addr>
                	movl	$0x2, %eax

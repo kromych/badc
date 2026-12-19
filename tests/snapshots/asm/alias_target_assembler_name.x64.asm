@@ -60,7 +60,7 @@ Disassembly of section .text:
                	addq	$0x18, %rsp
                	retq
                	callq	<addr>
-               	addq	$0xb, %rax
+               	addl	$0xb, %eax
                	cmpl	$0x14, %eax
                	je	<addr>
                	movl	$0x4, %eax

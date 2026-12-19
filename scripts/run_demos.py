@@ -110,6 +110,8 @@ DEMO_ENV = {
     "demos/modula2/smoke.py": FRONTENDS,
     "demos/hare/smoke.py": FRONTENDS,
     "demos/c3/frontend_smoke.py": FRONTENDS,
+    "demos/fortran/smoke.py": FRONTENDS,
+    "demos/zig/smoke.py": FRONTENDS,
     "demos/qemu/smoke.py": {**QEMU_BOOT, "BADC_QEMU_OPT": "0", "BADC_QEMU_VERIFY_SSA": "0"},
     "demos/qemu/smoke.py@O": {**QEMU_BOOT, "BADC_QEMU_OPT": "1", "BADC_QEMU_VERIFY_SSA": "1"},
     "demos/tcl/smoke.py@untimed": {"BADC_TCL_TESTS": "untimed"},
@@ -226,7 +228,19 @@ def self_test() -> int:
             [sys.executable, "-c", other_lane], stdout=subprocess.PIPE, text=True, env=env
         )
         assert child.stdout is not None and child.stdout.readline().strip() == "held"
-        failures, _ = run_roster(roster, 4, fake, pathlib.Path(tmp))
+        sep = os.pathsep
+        assert host_load.held_directories("shared", "/h") == ["/h"]
+        assert host_load.held_directories(f"/a{sep}exclusive", "/h") == ["/a", "/h"]
+        # A caller's hold of the home lock leaves the lock in `tmp` to be taken.
+        outer = os.environ.get(host_load.HELD)
+        os.environ[host_load.HELD] = str(pathlib.Path.home())
+        try:
+            failures, _ = run_roster(roster, 4, fake, pathlib.Path(tmp))
+        finally:
+            if outer is None:
+                del os.environ[host_load.HELD]
+            else:
+                os.environ[host_load.HELD] = outer
         child.wait()
         let_go = float(released.read_text())
     assert not failures, failures

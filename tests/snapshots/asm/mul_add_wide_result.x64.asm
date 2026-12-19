@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <macc>:
-               	leaq	(%rdi,%rsi), %rax
+               	leal	(%rdi,%rsi), %eax
                	movslq	%eax, %rax
                	imulq	%rdx, %rax
                	addq	%rcx, %rax

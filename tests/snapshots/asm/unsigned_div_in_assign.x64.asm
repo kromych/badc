@@ -40,10 +40,10 @@ Disassembly of section .text:
                	shrq	%rax
                	addq	%rdx, %rax
                	shrq	$0x2, %rax
-               	imulq	$0x7, %rax, %rax
-               	subq	%rax, %rcx
-               	imulq	$0x64, %rsi, %rax
-               	addq	%rcx, %rax
+               	imull	$0x7, %eax, %eax
+               	subl	%eax, %ecx
+               	imull	$0x64, %esi, %eax
+               	addl	%ecx, %eax
                	retq
 
 <main>:

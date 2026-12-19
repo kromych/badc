@@ -24,10 +24,11 @@ fn codes_are_unique() {
 /// `-Wunused`.
 #[test]
 fn names_and_aliases_are_unique() {
-    const SHARED: [&str; 3] = [
+    const SHARED: [&str; 4] = [
         "incompatible-pointer-types-discards-qualifiers",
         "incompatible-pointer-types",
         "unused",
+        "deprecated",
     ];
     let mut names = BTreeSet::new();
     for row in rows() {
@@ -110,6 +111,12 @@ fn a_shared_spelling_selects_every_row_that_carries_it() {
     assert_eq!(
         Selector::parse("incompatible-pointer-types").map(Selector::codes),
         Some(alloc::vec![nested, code("B3029")])
+    );
+    // gcc's `deprecated` selects each row for a construct its language
+    // or gcc itself deprecates.
+    assert_eq!(
+        Selector::parse("deprecated").map(Selector::codes),
+        Some(alloc::vec![code("B1017"), code("B2012"), code("B3036")])
     );
 }
 
@@ -529,6 +536,9 @@ fn the_named_codes_match_their_rows() {
         (Code::ATTRIBUTE_ERROR, "attribute-error"),
         (Code::ATTRIBUTE_WARNING, "attribute-warning"),
         (Code::MATCH_NOT_EXHAUSTIVE, "match-not-exhaustive"),
+        (Code::UNDECLARED_FEATURE, "undeclared-feature"),
+        (Code::UNKNOWN_FEATURE, "unknown-feature"),
+        (Code::DEPRECATED_DECLARATIONS, "deprecated-declarations"),
         (Code::ASM_SYNTAX, "asm-syntax"),
         (Code::ASSEMBLER, "assembler"),
         (
@@ -552,6 +562,30 @@ fn the_echoed_source_line_follows_the_brackets() {
     assert_eq!(
         render(&diagnostic, false),
         "a.c:3: warning: unused variable `x` [B2001] [-Wunused-variable]\n    int x;"
+    );
+}
+
+/// A location with columns prints the column after the line, and a caret
+/// with tildes under the span; a tab before it stays a tab, and a note
+/// echoes its own line.
+#[test]
+fn columns_mark_the_span_under_the_echoed_line() {
+    let diagnostic = Diagnostic::new(
+        code("syntax"),
+        Level::Error,
+        Some(Loc::new("a.zig", 2).with_columns(6, 4)),
+        "expected expression",
+    )
+    .with_source_line(Some("\tx = nope;".into()))
+    .with_echoed_note(
+        Some(Loc::new("a.zig", 5).with_columns(5, 99)),
+        "called from here",
+        Some("    f();".into()),
+    );
+    assert_eq!(
+        render(&diagnostic, false),
+        "a.zig:2:6: error: expected expression [B2020] [syntax]\n\tx = nope;\n\t    ^~~~\n\
+         a.zig:5:5: note: called from here\n    f();\n    ^~~~"
     );
 }
 

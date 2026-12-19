@@ -6,6 +6,7 @@
 #ifdef _WIN32
 
 #include <stddef.h>
+#include <corecrt.h>
 #include <__badc_wio.h>
 
 #pragma dylib(msvcrt, "msvcrt.dll")
@@ -54,7 +55,7 @@ int       _setmode(int fd, int mode);
 int       _access(const char *path, int mode);
 int       _commit(int fd);
 int       _findclose(__INTPTR_TYPE__ _FindHandle);
-// The POSIX spellings, which <unistd.h> reaches through this header.
+#if _CRT_INTERNAL_NONSTDC_NAMES
 int       open(const char *path, int oflag, ...);
 long      lseek(int fd, long offset, int origin);
 #ifndef _MSC_VER
@@ -66,8 +67,8 @@ int       chdir(const char *path);
 #endif
 int       chmod(const char *path, int mode);
 char     *mktemp(char *templ);
+#endif
 
-#include <corecrt.h>
 // The bounds-checked forms <tchar.h>'s _s mappings reach, with mingw-w64's
 // prototypes (sec_api/*_s.h); msvcrt.dll exports each on both targets.
 #pragma binding(msvcrt::_access_s, "_access_s")

@@ -27,7 +27,7 @@ Disassembly of section .text:
                	fmov	d5, #1.00000000
                	fmov	d3, d1
                	fmov	d4, d0
-               	sub	x0, x29, #0x180
+               	mov	x0, sp
                	mov	x1, #0x80               // =128
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
@@ -36,7 +36,7 @@ Disassembly of section .text:
                	adrp	x5, <page>
                	add	x5, x5, <lo12>
                	bl	<addr>
-               	sub	x0, x29, #0x180
+               	mov	x0, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	bl	<addr>
@@ -51,12 +51,12 @@ Disassembly of section .text:
                	mov	x16, #0x7ff0000000000000 // =9218868437227405312
                	fmov	d1, x16
                	fmov	d2, #1.50000000
-               	sub	x0, x29, #0x100
+               	add	x0, sp, #0x80
                	mov	x1, #0x40               // =64
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
                	bl	<addr>
-               	sub	x0, x29, #0x100
+               	add	x0, sp, #0x80
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	bl	<addr>

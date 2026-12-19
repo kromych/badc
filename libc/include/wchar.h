@@ -286,32 +286,37 @@ wchar_t *_wsetlocale(int _Category, const wchar_t *_Locale);
 // functions (7.24.4.4 / 7.24.4.5); the Microsoft SDK defines them inline
 // over the exported primitives. mingw-w64 defines fwide as a request granted, msvcrt streams having no
 // orientation, and mbsinit over msvcrt's int-sized conversion state.
+// libc/lib/wchar_defs.c defines __BADC_WCHAR_FN empty to take these bodies,
+// and <__badc_wstring.h>'s wcsnlen_s, as external definitions (C17 7.1.4p2).
 #include <stdarg.h>
-static inline int fwide(struct __c5_FILE *stream, int mode) {
+#ifndef __BADC_WCHAR_FN
+#define __BADC_WCHAR_FN static inline
+#endif
+__BADC_WCHAR_FN int fwide(struct __c5_FILE *stream, int mode) {
     (void)stream;
     return mode;
 }
-static inline int mbsinit(const mbstate_t *ps) {
+__BADC_WCHAR_FN int mbsinit(const mbstate_t *ps) {
     return !ps || !(ps->__opaque[0] | ps->__opaque[1] | ps->__opaque[2] | ps->__opaque[3]);
 }
-static inline wchar_t *wmemchr(const wchar_t *s, wchar_t c, size_t n) {
+__BADC_WCHAR_FN wchar_t *wmemchr(const wchar_t *s, wchar_t c, size_t n) {
     for (; n; --n, ++s)
         if (*s == c)
             return (wchar_t *)s;
     return (wchar_t *)0;
 }
-static inline int wmemcmp(const wchar_t *a, const wchar_t *b, size_t n) {
+__BADC_WCHAR_FN int wmemcmp(const wchar_t *a, const wchar_t *b, size_t n) {
     for (; n; --n, ++a, ++b)
         if (*a != *b)
             return *a < *b ? -1 : 1;
     return 0;
 }
-static inline wchar_t *wmemcpy(wchar_t *d, const wchar_t *s, size_t n) {
+__BADC_WCHAR_FN wchar_t *wmemcpy(wchar_t *d, const wchar_t *s, size_t n) {
     for (size_t i = 0; i < n; ++i)
         d[i] = s[i];
     return d;
 }
-static inline wchar_t *wmemmove(wchar_t *d, const wchar_t *s, size_t n) {
+__BADC_WCHAR_FN wchar_t *wmemmove(wchar_t *d, const wchar_t *s, size_t n) {
     if (d < s)
         for (size_t i = 0; i < n; ++i)
             d[i] = s[i];
@@ -320,7 +325,7 @@ static inline wchar_t *wmemmove(wchar_t *d, const wchar_t *s, size_t n) {
             d[i - 1] = s[i - 1];
     return d;
 }
-static inline wchar_t *wmemset(wchar_t *d, wchar_t c, size_t n) {
+__BADC_WCHAR_FN wchar_t *wmemset(wchar_t *d, wchar_t c, size_t n) {
     for (size_t i = 0; i < n; ++i)
         d[i] = c;
     return d;
@@ -328,7 +333,7 @@ static inline wchar_t *wmemset(wchar_t *d, wchar_t c, size_t n) {
 #endif
 
 // Formatted wide-character input/output (C99 7.24.2). On Windows
-// libc/lib/printf_ext.c defines the six formatters and libc/lib/scanf_ext.c
+// libc/lib/wprintf_ext.c defines the six formatters and libc/lib/scanf_ext.c
 // the six scanners.
 int fwprintf(struct __c5_FILE *restrict stream, const wchar_t *restrict format, ...);
 int fwscanf(struct __c5_FILE *restrict stream, const wchar_t *restrict format, ...);

@@ -17,12 +17,10 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	add	x1, x0, #0x14
                	add	x0, x0, #0x4
                	sub	x0, x1, x0
-               	asr	x1, x0, #63
-               	add	x0, x0, x1, lsr #62
                	asr	x0, x0, #2
                	cmp	x0, #0x4
                	b.eq	<addr>

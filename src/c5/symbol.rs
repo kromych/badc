@@ -6,9 +6,8 @@ use alloc::vec::Vec;
 /// `restrict` qualifiers. DWARF describes each with its own DIE
 /// (DWARF 4 5.2, 5.3), so the debug-info writers read this to name a
 /// type the way the source did instead of naming the type it resolves
-/// to. `volatile` is absent because the tag already records it
-/// (`types::VOL_LVL_MASK`), and nothing outside debug info reads any
-/// of it.
+/// to, as the Zig translation of a header does. `volatile` is absent
+/// because the tag already records it (`types::VOL_LVL_MASK`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeclSpelling {
     /// Index in the unit's symbol table of the typedef the base type
@@ -656,10 +655,20 @@ scoped_binding! {
     is_void_typedef: bool,
 }
 
+/// Why a use is diagnosed: `deprecated` warns, unavailable is an error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Disuse {
+    pub unavailable: bool,
+    pub message: alloc::boxed::Box<str>,
+}
+
 /// One binding of a name: its declaration site and its uses. Each binding
 /// starts with a fresh one and gives it up at its scope's exit.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BindingInfo {
+    /// `deprecated` or unavailable on the target.
+    pub deprecated: Option<Disuse>,
+
     /// How the declaration spelled the type; see [`DeclSpelling`].
     /// Debug info only.
     pub decl_spelling: DeclSpelling,
@@ -813,6 +822,9 @@ pub(crate) struct FnType {
     /// The function type the returned value points to, and the pointer
     /// levels from the value down to it (1 for a pointer to function).
     pub ret: Option<(alloc::boxed::Box<FnType>, i64)>,
+    /// The level above the function is a block pointer (`^`, clang's
+    /// blocks), which only a Zig translation parses, as an unsupported type.
+    pub block: bool,
 }
 
 impl FnType {
@@ -823,12 +835,12 @@ impl FnType {
 }
 
 /// Recorded initializer value of a block-scope `const` scalar arithmetic
-/// object (see `Symbol::const_object_value`). Floats carry the f64 bit
-/// pattern so the type stays `Copy + Eq` for the scope save.
+/// object (see `Symbol::const_object_value`). Floats carry their storage
+/// image so the type stays `Copy + Eq` for the scope save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConstObjectValue {
     Int(i64),
-    FloatBits(u64),
+    FloatBits(u128),
 }
 
 /// The machine register a `register T name asm("reg")` declaration
@@ -845,6 +857,9 @@ pub enum AsmRegister {
     /// Any other bindable general-purpose register, by architectural
     /// number.
     Gp(u8),
+    /// A SIMD register (`xmmN`, `vN`) by number. The local variable keeps
+    /// its storage and pins the SIMD operands it is passed to.
+    Simd(u8),
 }
 
 /// C99 6.2.2 linkage class. `None` is the default for block-scope

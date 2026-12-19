@@ -35,7 +35,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	sub	x1, x29, #0x8
+               	add	x1, sp, #0x8
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	w16, [x0]

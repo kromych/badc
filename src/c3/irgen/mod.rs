@@ -15,8 +15,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::codegen::{ArgAgg, ArgPlacement, CallConv, Target, plan_param_regs_aggs};
+use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
+use crate::c5::codegen::{ArgAgg, ArgPlacement, CExport, CallConv, Target, plan_param_regs_aggs};
 use crate::c5::compiler::types::UNSIGNED_BIT;
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
 use crate::c5::op::Intrinsic;
@@ -49,6 +49,14 @@ impl Default for LowerOptions {
         }
     }
 }
+
+/// The system DLLs c3c links a Windows program with besides its `@link`
+/// libraries; the C3 standard library declares functions of several with no
+/// `@link`, such as dbghelp's `SymInitialize`. c3c's list also names
+/// legacy_stdio_definitions, whose functions msvcrt.dll exports.
+const WINDOWS_DEFAULT_LIBS: &[&str] = &[
+    "kernel32", "ntdll", "user32", "shell32", "shlwapi", "ws2_32", "dbghelp",
+];
 
 /// Lower a semantically analyzed C3 program into a `badc::Program`.
 pub fn lower_to_program(typed: &TypedProgram, target: Target, opts: LowerOptions) -> Program {
@@ -122,7 +130,8 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) ssa_funcs: Vec<FunctionSsa>,
     /// The C library functions the program calls, in flat binding order,
     /// each with the library that exports it on the target.
-    pub(crate) bindings: Vec<(CLibrary, Binding)>,
+    /// Each binding with the `#pragma dylib` name and the path of its library.
+    pub(crate) bindings: Vec<((&'static str, &'static str), Binding)>,
     pub(crate) binding_map: BTreeMap<String, i64>,
     pub(crate) extern_fn_pcs: BTreeMap<FnId, usize>,
     pub(crate) extern_function_imports: Vec<(usize, String)>,
@@ -456,6 +465,10 @@ impl<'a> ModuleIrGen<'a> {
                 self.symbols.push(sym);
                 self.global_sym_indices[i] = Some(sym_idx);
                 self.global_is_tls[i] = g.is_tlocal;
+                if self.target.names_std_stream(&g.link_name) {
+                    let name = g.link_name.clone();
+                    self.ensure_libc_data_binding(&name);
+                }
                 continue;
             }
             if g.is_tlocal {
@@ -676,8 +689,8 @@ impl<'a> ModuleIrGen<'a> {
             }
             let abi = compute_abi_sig(&self.typed.types, self.target, &ef.params, ef.ret);
             self.fn_abis.insert(ef.id, abi);
-            if is_known_libc_fn(self.target, &ef.link_name) || is_known_libm_fn(&ef.link_name) {
-                self.ensure_libc_binding(ef);
+            if let Some(export) = self.target.c_library_binding(&ef.link_name) {
+                self.ensure_libc_binding(ef, export);
             } else {
                 let placeholder_pc = self.alloc_ent_pc();
                 let mut sym = make_symbol(ef.link_name.clone(), Token::Id as i64);
@@ -733,16 +746,35 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
+    /// The C library function `name`: its binding where the target's headers
+    /// bind it, else an external function the link takes from badc's C library.
     pub(crate) fn ensure_named_libc_binding(
         &mut self,
         name: &str,
         params: &[TypeId],
         ret: TypeId,
         is_variadic: bool,
-    ) -> i64 {
+    ) -> CCallee {
         if let Some(&idx) = self.binding_map.get(name) {
-            return idx;
+            return CCallee::Binding(idx);
         }
+        let Some(export) = self.target.c_library_binding(name) else {
+            let ret_tag = c5_type_tag(&self.typed.types, ret);
+            let fixed = is_variadic.then_some(params.len());
+            if let Some(&(pc, _)) = self.extern_function_imports.iter().find(|(_, n)| n == name) {
+                return CCallee::external(pc, fixed, ret_tag, self.target);
+            }
+            let pc = self.alloc_ent_pc();
+            let mut sym = make_symbol(String::from(name), Token::Id as i64);
+            sym.class = Token::Fun as i64;
+            sym.val = pc as i64;
+            sym.defined_here = false;
+            sym.linkage = Linkage::External;
+            sym.type_ = ret_tag.unwrap_or(Ty::Int as i64);
+            self.symbols.push(sym);
+            self.extern_function_imports.push((pc, String::from(name)));
+            return CCallee::external(pc, fixed, ret_tag, self.target);
+        };
         let info = ExternFnInfo {
             id: FnId(u32::MAX),
             name: String::from(name),
@@ -752,19 +784,37 @@ impl<'a> ModuleIrGen<'a> {
             is_variadic,
             is_noreturn: matches!(name, "exit" | "abort"),
         };
-        self.ensure_libc_binding(&info)
+        CCallee::Binding(self.ensure_libc_binding(&info, export))
     }
 
-    pub(crate) fn ensure_libc_binding(&mut self, ef: &ExternFnInfo) -> i64 {
+    /// A binding of the C library's data object `name`: the VM resolves a
+    /// reference to it as the program's link does.
+    fn ensure_libc_data_binding(&mut self, name: &str) {
+        if self.binding_map.contains_key(name) {
+            return;
+        }
+        let Some(export) = self.target.c_library_binding(name) else {
+            return;
+        };
+        let binding = Binding {
+            is_variadic: false,
+            prototyped: false,
+            fixed_args: 0,
+            return_type_tag: None,
+            param_types: Vec::new(),
+            local_name: String::from(name),
+            real_symbol: String::from(export.symbol),
+            is_data: true,
+        };
+        self.binding_map
+            .insert(String::from(name), self.bindings.len() as i64);
+        self.bindings.push(((export.dylib, export.path), binding));
+    }
+
+    pub(crate) fn ensure_libc_binding(&mut self, ef: &ExternFnInfo, export: CExport) -> i64 {
         if let Some(&idx) = self.binding_map.get(&ef.link_name) {
             return idx;
         }
-        let (library, symbol) = c_library_binding(self.target, &ef.link_name);
-        let real_symbol = if self.target == Target::MacOSAarch64 {
-            format!("_{symbol}")
-        } else {
-            String::from(symbol)
-        };
         let param_types: Vec<i64> = ef
             .params
             .iter()
@@ -782,11 +832,11 @@ impl<'a> ModuleIrGen<'a> {
             return_type_tag,
             param_types,
             local_name: ef.link_name.clone(),
-            real_symbol,
+            real_symbol: String::from(export.symbol),
             is_data: false,
         };
         let idx = self.bindings.len() as i64;
-        self.bindings.push((library, binding));
+        self.bindings.push(((export.dylib, export.path), binding));
         self.binding_map.insert(ef.link_name.clone(), idx);
         idx
     }
@@ -1379,7 +1429,7 @@ impl<'a> ModuleIrGen<'a> {
                 let argv_off = b.binop_imm(BinOp::Mul, iv2, 8);
                 let p_cstr = b.binop(BinOp::Add, argv, argv_off);
                 let cstr = b.load(p_cstr, LoadKind::I64);
-                let slen = b.call_ext(strlen_bind, alloc::vec![cstr], FpMask::EMPTY, false);
+                let slen = b.call_c(strlen_bind, alloc::vec![cstr], FpMask::EMPTY, false);
                 let elem_off = b.binop_imm(BinOp::Mul, iv2, 16);
                 let elem_ptr = b.binop(BinOp::Add, arr_ptr, elem_off);
                 b.store(elem_ptr, cstr, StoreKind::I64);
@@ -1621,7 +1671,7 @@ impl<'a> ModuleIrGen<'a> {
                 let p1 = b.binop_imm(BinOp::Add, p, 1);
                 b.store_local(passed_slot, p1, StoreKind::I64);
                 let pstr = b.imm_data(pass_off);
-                b.call_ext(printf_bind, alloc::vec![pstr], FpMask::EMPTY, false);
+                b.call_c(printf_bind, alloc::vec![pstr], FpMask::EMPTY, false);
                 b.jmp(next_bb);
 
                 b.switch_to(fail_bb);
@@ -1629,7 +1679,7 @@ impl<'a> ModuleIrGen<'a> {
                 let fl1 = b.binop_imm(BinOp::Add, fl, 1);
                 b.store_local(failed_slot, fl1, StoreKind::I64);
                 let fstr = b.imm_data(fail_off);
-                b.call_ext(printf_bind, alloc::vec![fstr], FpMask::EMPTY, false);
+                b.call_c(printf_bind, alloc::vec![fstr], FpMask::EMPTY, false);
                 b.jmp(next_bb);
 
                 b.switch_to(next_bb);
@@ -1638,7 +1688,7 @@ impl<'a> ModuleIrGen<'a> {
                 let p1 = b.binop_imm(BinOp::Add, p, 1);
                 b.store_local(passed_slot, p1, StoreKind::I64);
                 let pstr = b.imm_data(pass_off);
-                b.call_ext(printf_bind, alloc::vec![pstr], FpMask::EMPTY, false);
+                b.call_c(printf_bind, alloc::vec![pstr], FpMask::EMPTY, false);
             }
         }
 
@@ -1646,7 +1696,7 @@ impl<'a> ModuleIrGen<'a> {
         let sfmt = b.imm_data(summary_off);
         let p_tot = b.load_local(passed_slot, LoadKind::I64);
         let f_tot = b.load_local(failed_slot, LoadKind::I64);
-        let sum_call = b.call_ext(
+        let sum_call = b.call_c(
             printf_bind,
             alloc::vec![sfmt, p_tot, f_tot],
             FpMask::EMPTY,
@@ -1675,16 +1725,24 @@ impl<'a> ModuleIrGen<'a> {
         self.symbols.push(sym);
     }
 
-    /// The libraries the emitted functions and globals name by `@link`.
+    /// The libraries the emitted functions and globals name by `@link`, and
+    /// on Windows those c3c links every program with.
     fn default_libs(&self) -> Vec<String> {
         let r = &self.reachable;
         let fns = (self.typed.fn_links.iter())
             .filter(|(id, _)| r.fns.contains(id) || r.extern_fns.contains(id));
         let globals = (self.typed.global_links.iter()).filter(|(id, _)| r.globals.contains(id));
+        let windows = matches!(self.target, Target::WindowsX64 | Target::WindowsAarch64);
+        let implied = WINDOWS_DEFAULT_LIBS.iter().filter(|_| windows);
         let mut out: Vec<String> = Vec::new();
         for name in fns.map(|(_, l)| l).chain(globals.map(|(_, l)| l)).flatten() {
             if !out.contains(name) {
                 out.push(name.clone());
+            }
+        }
+        for name in implied {
+            if !out.iter().any(|l| l.eq_ignore_ascii_case(name)) {
+                out.push(String::from(*name));
             }
         }
         out
@@ -1695,8 +1753,7 @@ impl<'a> ModuleIrGen<'a> {
         // A binding's flat index is its position across the DylibSpecs, so
         // each run of bindings into one library is a spec of its own.
         let mut dylibs: Vec<DylibSpec> = Vec::new();
-        for (library, binding) in self.bindings {
-            let (name, path) = library.name_and_path(self.target);
+        for ((name, path), binding) in self.bindings {
             match dylibs.last_mut() {
                 Some(last) if last.path == path => last.bindings.push(binding),
                 _ => dylibs.push(DylibSpec {
@@ -1730,6 +1787,7 @@ impl<'a> ModuleIrGen<'a> {
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),
             asm_global_names: Vec::new(),
+            asm_definitions: Default::default(),
             asm_visibility: Vec::new(),
             variant_pcs: Vec::new(),
             asm_unit: false,
@@ -1769,11 +1827,14 @@ impl<'a> ModuleIrGen<'a> {
             dylibs,
             dllmain_pc: None,
             source_files,
+            dwarf_language: crate::c5::program::DW_LANG_C99,
+            debug_names: alloc::collections::BTreeMap::new(),
             source_path,
             variables: self.variables,
             structs: self.dwarf.structs,
             typedefs: self.dwarf.typedefs,
             prototypes: Vec::new(),
+            zig_translation: String::new(),
             enums: self.dwarf.enums,
             entry_name,
             entry_pragma: None,
@@ -1973,530 +2034,15 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
     }
 }
 
-pub(crate) fn is_known_libc_fn(target: Target, name: &str) -> bool {
-    // The GNU C library exports no `atexit`: libc_nonshared.a defines it over
-    // `__cxa_atexit`, and so does the runtime badc links, as for C.
-    if name == "atexit" && matches!(target, Target::LinuxX64 | Target::LinuxAarch64) {
-        return false;
+/// `(FE_TOWARDZERO, FE_TONEAREST, FE_UPWARD, FE_DOWNWARD)` as the bundled
+/// <fenv.h> defines them for `target`: the UCRT's values on Windows, the
+/// FPCR's encoding on other AArch64 targets, the x87 control word's else.
+pub(crate) fn fe_rounding_modes(target: Target) -> (i64, i64, i64, i64) {
+    if target.is_windows() {
+        (0x0300, 0x0000, 0x0200, 0x0100)
+    } else if target.is_aarch64() {
+        (0x00c0_0000, 0x0000_0000, 0x0040_0000, 0x0080_0000)
+    } else {
+        (0x0c00, 0x0000, 0x0800, 0x0400)
     }
-    let is_c_std = matches!(
-        name,
-        "printf"
-            | "fprintf"
-            | "snprintf"
-            | "sprintf"
-            | "vprintf"
-            | "vfprintf"
-            | "vsnprintf"
-            | "sscanf"
-            | "fscanf"
-            | "scanf"
-            | "puts"
-            | "putchar"
-            | "getchar"
-            | "fgetc"
-            | "fputc"
-            | "fgets"
-            | "fputs"
-            | "ungetc"
-            | "fflush"
-            | "fopen"
-            | "freopen"
-            | "fclose"
-            | "fread"
-            | "fwrite"
-            | "fseek"
-            | "ftell"
-            | "rewind"
-            | "feof"
-            | "ferror"
-            | "clearerr"
-            | "remove"
-            | "rename"
-            | "tmpfile"
-            | "perror"
-            | "setvbuf"
-            | "malloc"
-            | "calloc"
-            | "realloc"
-            | "free"
-            | "exit"
-            | "_exit"
-            | "abort"
-            | "atexit"
-            | "system"
-            | "getenv"
-            | "memcpy"
-            | "memmove"
-            | "memset"
-            | "memcmp"
-            | "memchr"
-            | "strlen"
-            | "strnlen"
-            | "strcmp"
-            | "strncmp"
-            | "strcpy"
-            | "strncpy"
-            | "strcat"
-            | "strncat"
-            | "strchr"
-            | "strrchr"
-            | "strstr"
-            | "strspn"
-            | "strcspn"
-            | "strpbrk"
-            | "strtok"
-            | "strdup"
-            | "strerror"
-            | "atoi"
-            | "atol"
-            | "atoll"
-            | "atof"
-            | "strtol"
-            | "strtoul"
-            | "strtoll"
-            | "strtoull"
-            | "strtod"
-            | "strtof"
-            | "qsort"
-            | "bsearch"
-            | "abs"
-            | "labs"
-            | "llabs"
-            | "div"
-            | "ldiv"
-            | "lldiv"
-            | "imaxdiv"
-            | "rand"
-            | "srand"
-            | "time"
-            | "clock"
-            | "difftime"
-            | "mktime"
-            | "gmtime"
-            | "localtime"
-            | "strftime"
-            | "isalpha"
-            | "isdigit"
-            | "isalnum"
-            | "isspace"
-            | "isupper"
-            | "islower"
-            | "isxdigit"
-            | "isprint"
-            | "ispunct"
-            | "iscntrl"
-            | "toupper"
-            | "tolower"
-            | "signal"
-            | "raise"
-            | "setlocale"
-    );
-    if is_c_std {
-        return true;
-    }
-    // POSIX / Unix system functions live in `libSystem` (macOS) and `libc.so.6` (Linux).
-    if !matches!(target, Target::WindowsX64 | Target::WindowsAarch64) {
-        return matches!(
-            name,
-            "open"
-                | "close"
-                | "read"
-                | "write"
-                | "pread"
-                | "pwrite"
-                | "lseek"
-                | "fsync"
-                | "ftruncate"
-                | "truncate"
-                | "stat"
-                | "fstat"
-                | "lstat"
-                | "access"
-                | "chmod"
-                | "mkdir"
-                | "rmdir"
-                | "unlink"
-                | "getcwd"
-                | "chdir"
-                | "isatty"
-                | "dup"
-                | "dup2"
-                | "pipe"
-                | "fork"
-                | "execv"
-                | "execvp"
-                | "waitpid"
-                | "kill"
-                | "getpid"
-                | "getppid"
-                | "getuid"
-                | "geteuid"
-                | "sleep"
-                | "usleep"
-                | "nanosleep"
-                | "clock_gettime"
-                | "gettimeofday"
-                | "mmap"
-                | "munmap"
-                | "mprotect"
-                | "sysconf"
-                | "dlopen"
-                | "dlsym"
-                | "dlclose"
-                | "dlerror"
-                | "socket"
-                | "bind"
-                | "listen"
-                | "accept"
-                | "connect"
-                | "send"
-                | "recv"
-                | "sendto"
-                | "recvfrom"
-                | "setsockopt"
-                | "getsockopt"
-                | "shutdown"
-                | "poll"
-                | "select"
-                | "fcntl"
-                | "ioctl"
-                | "setenv"
-                | "unsetenv"
-                | "posix_memalign"
-                | "aligned_alloc"
-                | "pthread_create"
-                | "pthread_join"
-                | "pthread_detach"
-                | "pthread_self"
-                | "pthread_mutex_init"
-                | "pthread_mutex_destroy"
-                | "pthread_mutex_lock"
-                | "pthread_mutex_trylock"
-                | "pthread_mutex_unlock"
-                | "pthread_cond_init"
-                | "pthread_cond_destroy"
-                | "pthread_cond_wait"
-                | "pthread_cond_signal"
-                | "pthread_cond_broadcast"
-                | "opendir"
-                | "readdir"
-                | "closedir"
-                | "realpath"
-                | "fileno"
-                | "fdopen"
-                | "stat64"
-                | "fstat64"
-                | "lstat64"
-                | "timegm"
-                | "gmtime_r"
-                | "localtime_r"
-                | "tzset"
-                | "arc4random"
-                | "arc4random_buf"
-                | "getentropy"
-                | "__error"
-                | "__errno_location"
-                | "posix_spawn"
-                | "posix_spawnp"
-                | "posix_spawn_file_actions_init"
-                | "posix_spawn_file_actions_destroy"
-                | "posix_spawn_file_actions_addclose"
-                | "posix_spawn_file_actions_adddup2"
-                | "posix_spawn_file_actions_addopen"
-                | "posix_spawnattr_init"
-                | "posix_spawnattr_destroy"
-                | "posix_spawnattr_setflags"
-                | "sched_yield"
-                | "getaddrinfo"
-                | "freeaddrinfo"
-                | "gai_strerror"
-                | "getnameinfo"
-                | "getsockname"
-                | "getpeername"
-                | "inet_ntop"
-                | "inet_pton"
-                | "htons"
-                | "htonl"
-                | "ntohs"
-                | "ntohl"
-                | "backtrace"
-                | "backtrace_symbols"
-                | "backtrace_symbols_fd"
-                | "sysctl"
-                | "sysctlbyname"
-                | "_dyld_image_count"
-                | "_dyld_get_image_name"
-                | "_dyld_get_image_header"
-                | "_dyld_get_image_vmaddr_slide"
-                | "getsegbyname"
-                | "getsectiondata"
-                | "pthread_attr_init"
-                | "pthread_attr_destroy"
-                | "pthread_attr_setstacksize"
-                | "pthread_attr_setdetachstate"
-                | "pthread_mutexattr_init"
-                | "pthread_mutexattr_destroy"
-                | "pthread_mutexattr_settype"
-                | "pthread_condattr_init"
-                | "pthread_condattr_destroy"
-                | "pthread_cond_timedwait"
-                | "pthread_equal"
-                | "pthread_exit"
-                | "pthread_once"
-                | "pthread_key_create"
-                | "pthread_key_delete"
-                | "pthread_getspecific"
-                | "pthread_setspecific"
-                | "pthread_rwlock_init"
-                | "pthread_rwlock_destroy"
-                | "pthread_rwlock_rdlock"
-                | "pthread_rwlock_tryrdlock"
-                | "pthread_rwlock_wrlock"
-                | "pthread_rwlock_trywrlock"
-                | "pthread_rwlock_unlock"
-                | "sem_open"
-                | "sem_close"
-                | "sem_unlink"
-                | "sem_wait"
-                | "sem_trywait"
-                | "sem_post"
-                | "mach_absolute_time"
-                | "mach_timebase_info"
-                | "kevent"
-                | "kqueue"
-                | "sigaction"
-                | "sigemptyset"
-                | "sigaddset"
-                | "sigprocmask"
-                | "popen"
-                | "pclose"
-                | "symlink"
-                | "readlink"
-                | "mkstemp"
-                | "mkdtemp"
-                | "strndup"
-                | "strcasecmp"
-                | "strncasecmp"
-                | "tcgetattr"
-                | "tcsetattr"
-                | "cfmakeraw"
-                | "uname"
-                | "gethostname"
-                | "fseeko"
-                | "ftello"
-                | "getline"
-                | "getdelim"
-                | "flock"
-                | "fchmod"
-                | "chown"
-                | "fchown"
-                | "umask"
-                | "utime"
-                | "utimes"
-                | "futimens"
-                | "utimensat"
-                | "openat"
-                | "unlinkat"
-                | "renameat"
-                | "mkdirat"
-                | "fstatat"
-                | "statvfs"
-                | "fstatvfs"
-                | "getrlimit"
-                | "setrlimit"
-                | "getrusage"
-                | "getpagesize"
-                | "madvise"
-                | "msync"
-                | "shm_open"
-                | "shm_unlink"
-                | "killpg"
-                | "getpgid"
-                | "setpgid"
-                | "setsid"
-                | "getgid"
-                | "getegid"
-                | "getpwuid"
-                | "getpwuid_r"
-                | "getpwnam"
-                | "getpwnam_r"
-                | "dladdr"
-                | "_NSGetExecutablePath"
-                | "proc_pidpath"
-        );
-    }
-    false
-}
-
-/// The library a C library function binds to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CLibrary {
-    /// The C library: libSystem, libc.so.6, msvcrt.dll.
-    C,
-    /// The math library the bundled `<math.h>` binds beside it: libm.so.6
-    /// on Linux, ucrtbase.dll on Windows for what msvcrt.dll does not
-    /// export.
-    Math,
-}
-
-impl CLibrary {
-    pub(crate) fn name_and_path(self, target: Target) -> (&'static str, &'static str) {
-        match (self, target) {
-            (_, Target::MacOSAarch64) => ("libc", "/usr/lib/libSystem.B.dylib"),
-            (CLibrary::C, Target::LinuxX64 | Target::LinuxAarch64) => ("libc", "libc.so.6"),
-            (CLibrary::Math, Target::LinuxX64 | Target::LinuxAarch64) => ("libm", "libm.so.6"),
-            (CLibrary::C, Target::WindowsX64 | Target::WindowsAarch64) => ("libc", "msvcrt.dll"),
-            (CLibrary::Math, Target::WindowsX64 | Target::WindowsAarch64) => {
-                ("ucrtbase", "ucrtbase.dll")
-            }
-        }
-    }
-}
-
-/// The library and the exported symbol of C library function `name` on
-/// `target`, as the bundled headers bind it. msvcrt.dll exports the C89
-/// math functions; the C99 ones are the Universal CRT's (ucrtbase.dll),
-/// which also takes `pow` and `frexp` for their IEEE 754 edge cases, and
-/// `hypot`, `hypotf` and `nextafter` are exported under their legacy
-/// underscored names.
-pub(crate) fn c_library_binding(target: Target, name: &str) -> (CLibrary, &str) {
-    if !is_known_libm_fn(name) {
-        return (CLibrary::C, name);
-    }
-    match target {
-        Target::MacOSAarch64 => (CLibrary::C, name),
-        Target::LinuxX64 | Target::LinuxAarch64 => (CLibrary::Math, name),
-        Target::WindowsX64 | Target::WindowsAarch64 => match name {
-            "hypot" => (CLibrary::C, "_hypot"),
-            "nextafter" => (CLibrary::C, "_nextafter"),
-            "hypotf" => (CLibrary::Math, "_hypotf"),
-            "acos" | "asin" | "atan" | "atan2" | "ceil" | "cos" | "cosh" | "exp" | "fabs"
-            | "floor" | "fmod" | "ldexp" | "log" | "log10" | "modf" | "sin" | "sinh" | "sqrt"
-            | "tan" | "tanh" => (CLibrary::C, name),
-            _ => (CLibrary::Math, name),
-        },
-    }
-}
-
-pub(crate) fn is_known_libm_fn(name: &str) -> bool {
-    matches!(
-        name,
-        "sin"
-            | "cos"
-            | "tan"
-            | "asin"
-            | "acos"
-            | "atan"
-            | "atan2"
-            | "sinh"
-            | "cosh"
-            | "tanh"
-            | "asinh"
-            | "acosh"
-            | "atanh"
-            | "exp"
-            | "exp2"
-            | "expm1"
-            | "log"
-            | "log2"
-            | "log10"
-            | "log1p"
-            | "pow"
-            | "sqrt"
-            | "cbrt"
-            | "fabs"
-            | "floor"
-            | "ceil"
-            | "round"
-            | "trunc"
-            | "fmod"
-            | "remainder"
-            | "remquo"
-            | "hypot"
-            | "erf"
-            | "erfc"
-            | "tgamma"
-            | "lgamma"
-            | "scalbn"
-            | "ldexp"
-            | "frexp"
-            | "modf"
-            | "nextafter"
-            | "fdim"
-            | "fmax"
-            | "fmin"
-            | "ilogb"
-            | "logb"
-            | "lrint"
-            | "llrint"
-            | "lround"
-            | "llround"
-            | "sincos"
-            | "__sincos"
-            | "sinf"
-            | "cosf"
-            | "tanf"
-            | "expf"
-            | "expm1f"
-            | "logf"
-            | "log2f"
-            | "log1pf"
-            | "powf"
-            | "sqrtf"
-            | "fabsf"
-            | "floorf"
-            | "ceilf"
-            | "roundf"
-            | "truncf"
-            | "fmodf"
-            | "remainderf"
-            | "remquof"
-            | "asinf"
-            | "acosf"
-            | "atanf"
-            | "atan2f"
-            | "sinhf"
-            | "coshf"
-            | "tanhf"
-            | "asinhf"
-            | "acoshf"
-            | "atanhf"
-            | "exp2f"
-            | "log10f"
-            | "cbrtf"
-            | "hypotf"
-            | "erff"
-            | "erfcf"
-            | "tgammaf"
-            | "lgammaf"
-            | "scalbnf"
-            | "ldexpf"
-            | "frexpf"
-            | "modff"
-            | "nextafterf"
-            | "fdimf"
-            | "fmaxf"
-            | "fminf"
-            | "ilogbf"
-            | "logbf"
-            | "lrintf"
-            | "llrintf"
-            | "lroundf"
-            | "llroundf"
-            | "sincosf"
-            | "__sincosf"
-            | "rint"
-            | "rintf"
-            | "nearbyint"
-            | "nearbyintf"
-            | "roundeven"
-            | "roundevenf"
-            | "copysign"
-            | "copysignf"
-            | "fma"
-            | "fmaf"
-            | "fegetround"
-            | "fesetround"
-    )
 }

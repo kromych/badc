@@ -5,6 +5,7 @@
 //! outranks every route, so a name some unit defines keeps its spelling.
 
 use super::object::{NativeObject, NativeSymSection};
+use crate::c5::diag::Code;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
@@ -17,6 +18,38 @@ const SEP: char = '\u{1f}';
 /// The name a key this pass made imports.
 pub(crate) fn routed_name(key: &str) -> Option<&str> {
     key.split_once(SEP).map(|(name, _)| name)
+}
+
+/// B6006 for each function a unit binds under another name to a library's
+/// export that a unit of the link defines: the reference takes the
+/// definition. A binding under the export's own name is interposed silently,
+/// as GNU ld and link.exe resolve it.
+pub(crate) fn bound_definitions(objs: &[NativeObject]) -> Vec<(Code, String)> {
+    let definer: BTreeMap<&str, &str> = (objs.iter())
+        .flat_map(|o| o.symbols.iter().map(move |s| (s, o.source.as_str())))
+        .filter(|(s, _)| s.binding != 0 && s.section != NativeSymSection::Undef)
+        .map(|(s, src)| (s.name.as_str(), src))
+        .collect();
+    let mut warned = BTreeSet::new();
+    let mut out = Vec::new();
+    for o in objs {
+        for (name, local) in &o.import_locals {
+            let route = (o.import_dylib_map.iter()).find(|(n, _)| n == name);
+            let lib = route.and_then(|(_, idx)| o.dylibs.get(*idx as usize));
+            let (Some(def), Some(lib)) = (definer.get(name.as_str()), lib) else {
+                continue;
+            };
+            if warned.insert((o.source.as_str(), name.as_str(), local.as_str())) {
+                let text = format!(
+                    "`{local}` in {} binds `{name}` of {lib}, which {def} defines; \
+                     the reference takes the definition",
+                    o.source
+                );
+                out.push((Code::LOCAL_IMPORT, text));
+            }
+        }
+    }
+    out
 }
 
 /// The inputs with each second route keyed by its DLL; `None` when every

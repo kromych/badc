@@ -34,17 +34,17 @@ Disassembly of section .text:
                	leaq	<rip>, %rdi
                	movb	$0x1, %al
                	callq	<addr>
+               	movq	%rax, %rcx
                	movsd	0x8(%rsp), %xmm0
-               	xorl	%ecx, %ecx
+               	xorl	%eax, %eax
                	movl	$0x1, %edx
                	ucomisd	<rip>, %xmm0
-               	cmovneq	%rdx, %rcx
-               	cmovpq	%rdx, %rcx
+               	cmovneq	%rdx, %rax
+               	cmovpq	%rdx, %rax
                	xorl	%edx, %edx
                	movl	$0x2, %esi
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, %ecx
                	cmovneq	%rsi, %rdx
-               	orq	%rdx, %rcx
-               	movq	%rcx, %rax
+               	orl	%edx, %eax
                	addq	$0x18, %rsp
                	retq

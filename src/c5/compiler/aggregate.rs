@@ -136,7 +136,9 @@ impl Compiler {
         // `const` in a member's parameter list leaves `s` unqualified.
         let decl_attrs = core::mem::take(&mut self.pending.attrs);
         let carriers = self.pending.take_decl_type_carriers();
+        self.zig_body(true);
         let r = self.parse_aggregate_body_inner(name, is_union, packed);
+        self.zig_body(false);
         self.pending.restore_decl_type_carriers(carriers);
         self.pending.attrs = decl_attrs;
         r
@@ -414,6 +416,10 @@ impl Compiler {
             self.pending.attrs.transparent_union = false;
             // An attribute after the bit-field width types the member too.
             field_ty = self.apply_pending_type_attributes(field_ty)?;
+            let deprecated = self.pending.attrs.deprecated.clone();
+            let name = self.symbols[id_idx].name.clone();
+            self.deprecate_tag(struct_id, &name, deprecated);
+            self.settle_deprecated(None);
             let field_packed = core::mem::take(&mut self.pending.attrs.packed);
             let m_align = self.take_member_align()?;
             // Alignment for this declarator only (a comma-list peer
@@ -528,6 +534,7 @@ impl Compiler {
             let enum_tag = incomplete_enum_tag.filter(|&t| {
                 super::types::is_pointer_ty(field_ty) || self.is_ms_forward_enum(t as usize)
             });
+            self.zig_note_field(struct_id);
             self.structs[struct_id].fields.push(StructField {
                 name: field_name,
                 offset: field_offset,
@@ -1026,13 +1033,16 @@ impl Compiler {
             // GNU C `__int128` / `__uint128_t` field: a 16-byte type.
             // Needed for kernel-UAPI structs (`asm/sigcontext.h`).
             let tag = self.lex_int128_tag(mods.saw_unsigned);
+            self.zig_spell_implicit_typedef(tag);
             self.next()?;
             tag
         } else if self.is_lex_va_list_spelling() {
             // `__builtin_va_list` field: the target's `va_list`
             // representation.
+            let tag = self.builtin_va_list_tag();
+            self.zig_spell_implicit_typedef(tag);
             self.next()?;
-            self.builtin_va_list_tag()
+            tag
         } else if let Some(sve) = self.lex_sve_type() {
             let tag = self.sve_type_tag(sve);
             self.next()?;
@@ -1116,7 +1126,8 @@ impl Compiler {
     fn parse_nested_aggregate_member(&mut self, name: &str) -> Result<(i64, usize), C5Error> {
         let nested_is_union = self.lex.tk == Token::Union;
         self.next()?;
-        let nested_packed = self.skip_attribute_specifiers()?;
+        let (nested_packed, head) = self.own_deprecated(Self::skip_attribute_specifiers)?;
+        let name_at = self.site();
         // Three shapes: `struct Foo { ... }` (named definition),
         // `struct Foo` (type use), and `struct { ... }` (no tag,
         // registered under a synthesized unique tag). Any of them
@@ -1145,10 +1156,18 @@ impl Compiler {
             let (id, prior) =
                 self.parse_aggregate_body(&inner_name, nested_is_union, nested_packed)?;
             self.structs[id].is_anonymous = inner_anonymous;
-            self.apply_post_body_attributes(id)?;
-            self.settle_tag_redefinition(id, prior)?
+            let ((), post) = self.own_deprecated(|c| c.apply_post_body_attributes(id))?;
+            let id = self.settle_tag_redefinition(id, prior)?;
+            self.deprecate_tag(id, "", head.or(post));
+            self.zig_block_tag(id);
+            id
         } else {
-            self.find_or_forward_declare_struct(&inner_name, nested_is_union, false)?
+            let id = self.find_or_forward_declare_struct(&inner_name, nested_is_union, false)?;
+            match head {
+                Some(_) => self.deprecate_tag(id, "", head),
+                None => self.note_tag_use(id, name_at),
+            }
+            id
         };
         Ok((struct_ty_for(inner_id), inner_id))
     }

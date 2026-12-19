@@ -65,16 +65,22 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
         return Ok(-1);
     };
     let len = out.len() as i64;
+    // An output error is a negative result (C17 7.21.6.1p14).
     match name {
-        "printf" | "vprintf" => {
-            host.write(super::std_stream_fd(name, 1, mem)?, &out);
-        }
-        "fprintf" | "vfprintf" => {
-            let fd = super::stream_fd(name, args, 0, mem)?;
-            host.write(fd, &out);
+        "printf" | "vprintf" | "fprintf" | "vfprintf" => {
+            let file = match name.ends_with("fprintf") {
+                true => arg(name, args, 0)?,
+                false => mem.std_stream(1),
+            };
+            if super::stream::put(mem, host, name, file, &out)? < out.len() {
+                return Ok(-1);
+            }
         }
         "dprintf" | "vdprintf" => {
-            host.write(arg(name, args, 0)?, &out);
+            if let (_, Some(e)) = super::stream::write_all(host, arg(name, args, 0)?, &out) {
+                mem.set_errno(e);
+                return Ok(-1);
+            }
         }
         "sprintf" | "vsprintf" => {
             let mut text = out;

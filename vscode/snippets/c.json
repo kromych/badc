@@ -1,0 +1,24 @@
+{
+  "badc Dylib Binding": {
+    "prefix": "badc-dylib",
+    "body": [
+      "#pragma dylib(${1:lib}, \"${2:user32.dll}\")",
+      "#pragma binding(${1:lib}::${3:Symbol}, \"${3:Symbol}\")"
+    ],
+    "description": "badc dynamic library pragma binding"
+  },
+  "badc Entrypoint Pragma": {
+    "prefix": "badc-entry",
+    "body": [
+      "#pragma entrypoint(${1:_start})"
+    ],
+    "description": "badc custom entry point pragma"
+  },
+  "badc Subsystem Pragma": {
+    "prefix": "badc-subsystem",
+    "body": [
+      "#pragma subsystem(${1|console,windows,native,driver,efi_application,efi_boot_service_driver,efi_runtime_driver,efi_rom|})"
+    ],
+    "description": "badc PE subsystem pragma"
+  }
+}

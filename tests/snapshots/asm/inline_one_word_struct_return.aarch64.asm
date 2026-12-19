@@ -18,8 +18,7 @@ Disassembly of section .text:
                	mov	x2, #0xa                // =10
                	mov	x1, x0
                	add	x0, x0, #0x1
-               	mul	x3, x0, x2
-               	add	x1, x1, x3
+               	madd	x1, x0, x2, x1
                	cmp	w0, #0x5
                	b.lt	<addr>
                	cmp	x1, #0x96

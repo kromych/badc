@@ -22,6 +22,7 @@
 #ifdef _WIN32
 // The UCRT and mingw-w64 <stdlib.h> include <limits.h>.
 #include <limits.h>
+#include <corecrt.h>
 #endif
 
 #ifndef NULL
@@ -80,6 +81,7 @@
 #pragma binding(libc::strtoul, "_strtoul")
 #pragma binding(libc::strtoull, "_strtoull")
 #pragma binding(libc::mkstemp, "_mkstemp")
+#pragma binding(libc::mkostemp, "_mkostemp")
 #pragma binding(libc::mkstemps, "_mkstemps")
 #pragma binding(libc::mkdtemp, "_mkdtemp")
 #pragma binding(libc::mktemp,  "_mktemp")
@@ -173,19 +175,12 @@ unsigned long long __isoc23_strtoull_l(const char *, char **, int, struct __loca
 #pragma binding(libc::rand,    "rand")
 #pragma binding(libc::srand,   "srand")
 #pragma binding(libc::rand_r,  "rand_r")
-// The Linux C library doesn't export `atexit` as a regular dynamic symbol --
-// it's an inline that calls per-DSO `__cxa_atexit(handler, NULL,
-// dso_handle)`, so `dlsym(libc.so.6, "atexit")` returns NULL and
-// any c5 binary that calls atexit fails at exec with
-// "undefined symbol: atexit". Bind the underlying entrypoint
-// directly and route atexit() through a header-side macro
-// (declared further down), filling in NULL for both the closure
-// arg and the dso handle. NULL as dso_handle is the Linux C library's spelling
-// for "register on the main program's exit chain."
 #pragma binding(libc::__cxa_atexit, "__cxa_atexit")
+#pragma binding(libc::__cxa_finalize, "__cxa_finalize")
 #pragma binding(libc::strtoul, "strtoul")
 #pragma binding(libc::strtoull, "strtoull")
 #pragma binding(libc::mkstemp, "mkstemp")
+#pragma binding(libc::mkostemp, "mkostemp")
 #pragma binding(libc::mkstemps, "mkstemps")
 #pragma binding(libc::mkdtemp, "mkdtemp")
 #pragma binding(libc::mktemp,  "mktemp")
@@ -240,12 +235,6 @@ unsigned long long __isoc23_strtoull_l(const char *, char **, int, struct __loca
 #pragma binding(msvcrt::rand,      "rand")
 #pragma binding(msvcrt::srand,     "srand")
 #pragma binding(msvcrt::exit,      "exit")
-// msvcrt's atexit() takes a `void (*)(void)` and registers it on
-// the CRT's exit chain. On Linux the C library doesn't export atexit as
-// a regular dynamic symbol so the `#ifdef __linux__` branch
-// below routes through `__cxa_atexit(handler, NULL, NULL)`;
-// msvcrt exports the bare `atexit` directly so we bind it as
-// itself.
 #pragma binding(msvcrt::atexit,    "atexit")
 #pragma binding(msvcrt::_exit,     "_exit")
 // msvcrt.dll exports no `_Exit` (a UCRT addition); its `_exit` ends the
@@ -272,9 +261,11 @@ char *_ltoa(long value, char *dst, int radix);
 char *_ultoa(unsigned long value, char *dst, int radix);
 char *_i64toa(long long value, char *dst, int radix);
 char *_ui64toa(unsigned long long value, char *dst, int radix);
+#if _CRT_INTERNAL_NONSTDC_NAMES
 char *itoa(int value, char *dst, int radix);
 char *ltoa(long value, char *dst, int radix);
 char *ultoa(unsigned long value, char *dst, int radix);
+#endif
 char *_ecvt(double value, int ndigits, int *decpt, int *sign);
 char *_fcvt(double value, int ndigits, int *decpt, int *sign);
 char *_gcvt(double value, int ndigits, char *dst);
@@ -351,8 +342,14 @@ int _atodbl_l(_CRT_DOUBLE *_Result, char *_String, _locale_t _Locale);
 int _atoflt_l(_CRT_FLOAT *_Result, const char *_String, _locale_t _Locale);
 #pragma binding(msvcrt::_atoldbl_l, "_atoldbl_l")
 int _atoldbl_l(_LDOUBLE *_Result, char *_String, _locale_t _Locale);
-// msvcrt.dll has no _atoflt: _atoflt_l in the current locale.
-static inline int _atoflt(_CRT_FLOAT *_Result, const char *_String) {
+// msvcrt.dll has no _atoflt: _atoflt_l in the current locale. ucrtbase.dll's
+// reads its own locale, not the one msvcrt.dll's setlocale sets.
+// libc/lib/atoflt.c defines __BADC_ATOFLT_FN empty to take this body as the
+// external definition.
+#ifndef __BADC_ATOFLT_FN
+#define __BADC_ATOFLT_FN static inline
+#endif
+__BADC_ATOFLT_FN int _atoflt(_CRT_FLOAT *_Result, const char *_String) {
     return _atoflt_l(_Result, _String, 0);
 }
 #pragma binding(msvcrt::_ui64toa_s, "_ui64toa_s")
@@ -370,11 +367,13 @@ errno_t _splitpath_s(const char *_FullPath, char *_Drive, size_t _DriveSize, cha
 #define __min(a, b) (((a) < (b)) ? (a) : (b))
 // The UCRT defines these for C with its other non-standard names; NOMINMAX
 // gates only the <windows.h> copies.
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #ifndef max
 #define max(a, b) (((a) > (b)) ? (a) : (b))
 #endif
 #ifndef min
 #define min(a, b) (((a) < (b)) ? (a) : (b))
+#endif
 #endif
 #ifndef _countof
 #define _countof(_Array) (sizeof(_Array) / sizeof(_Array[0]))
@@ -410,7 +409,9 @@ static inline unsigned short **__badc_wenviron(void) {
     _get_wenviron(&v);
     return v;
 }
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #define environ (__badc_environ())
+#endif
 #define _environ (__badc_environ())
 #define _wenviron (__badc_wenviron())
 #else
@@ -424,7 +425,9 @@ static inline unsigned short **__badc_wenviron(void) {
 #pragma binding(data msvcrt::environ,   "_environ")
 extern unsigned short **_wenviron;
 extern char **_environ;
+#if _CRT_INTERNAL_NONSTDC_NAMES
 extern char **environ;
+#endif
 #endif
 // The UCRT's <stdlib.h> defines `errno` itself, as <errno.h> does.
 #pragma binding(msvcrt::errno_location, "_errno")
@@ -447,8 +450,10 @@ unsigned long *__doserrno(void);
 extern int _sys_nerr;
 extern char *_sys_errlist[];
 // Deprecated non-underscore aliases the msvcrt headers still expose.
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #define sys_nerr _sys_nerr
 #define sys_errlist _sys_errlist
+#endif
 // MSVC CRT size limits (_makepath / _splitpath / environment).
 #define _MAX_PATH   260
 #define _MAX_DRIVE  3
@@ -502,11 +507,17 @@ int abs(int x);
 // C99 7.20.6.1: absolute value of a long / long long. Provided inline
 // rather than through a libc binding because the result reduces to a
 // sign test. Undefined when the value is not representable (LONG_MIN /
-// LLONG_MIN), as the standard specifies.
-static inline long labs(long x) {
+// LLONG_MIN), as the standard specifies. libc/lib/stdlib_defs.c defines
+// __BADC_STDLIB_FN empty to take these bodies, and div's, as the external
+// definitions a reference that never saw this header resolves to (C17
+// 7.1.4p2).
+#ifndef __BADC_STDLIB_FN
+#define __BADC_STDLIB_FN static inline
+#endif
+__BADC_STDLIB_FN long labs(long x) {
     return x < 0 ? -x : x;
 }
-static inline long long llabs(long long x) {
+__BADC_STDLIB_FN long long llabs(long long x) {
     return x < 0 ? -x : x;
 }
 // C99 7.20.6.2: integer division yielding quotient and remainder
@@ -527,19 +538,19 @@ typedef struct {
     long long quot;
     long long rem;
 } lldiv_t;
-static inline div_t div(int n, int d) {
+__BADC_STDLIB_FN div_t div(int n, int d) {
     div_t r;
     r.quot = n / d;
     r.rem = n % d;
     return r;
 }
-static inline ldiv_t ldiv(long n, long d) {
+__BADC_STDLIB_FN ldiv_t ldiv(long n, long d) {
     ldiv_t r;
     r.quot = n / d;
     r.rem = n % d;
     return r;
 }
-static inline lldiv_t lldiv(long long n, long long d) {
+__BADC_STDLIB_FN lldiv_t lldiv(long long n, long long d) {
     lldiv_t r;
     r.quot = n / d;
     r.rem = n % d;
@@ -552,15 +563,16 @@ _Noreturn void abort(void);
 _Noreturn void exit(int status);
 _Noreturn void _Exit(int status);
 // C17 7.22.4.7 and 7.22.4.3; msvcrt.dll exports neither, and
-// libc/lib/stdlib_ext.c defines both on Windows. The Linux C library's
-// `at_quick_exit` is a static wrapper over `__cxa_at_quick_exit`, reached as
-// `atexit` is.
+// libc/lib/stdlib_ext.c defines both on Windows. The Linux C library keeps
+// `atexit` and `at_quick_exit` in its static libc_nonshared.a, and
+// libc/lib/compiler_rt.c defines them over the Itanium C++ ABI's
+// registration functions, as that archive does.
 _Noreturn void quick_exit(int status);
-#ifdef __linux__
-int __cxa_at_quick_exit(void (*handler)(void), void *dso);
-#define at_quick_exit(handler) __cxa_at_quick_exit((handler), 0)
-#else
 int at_quick_exit(void (*handler)(void));
+#ifdef __linux__
+int __cxa_atexit(void (*func)(void *), void *arg, void *dso);
+void __cxa_finalize(void *dso);
+int __cxa_at_quick_exit(void (*func)(void *), void *dso);
 #endif
 int system(const char *cmd);
 char *getenv(const char *name);
@@ -578,7 +590,9 @@ int setenv(const char *name, const char *value, int overwrite);
 int clearenv(void);
 #endif
 #ifdef _WIN32
+#if _CRT_INTERNAL_NONSTDC_NAMES
 int putenv(const char *string);
+#endif
 #else
 int putenv(char *string);
 #endif
@@ -600,16 +614,7 @@ void srand(unsigned int seed);
 // POSIX: rand's sequence over a caller-held state.
 int rand_r(unsigned int *seed);
 #endif
-#ifdef __linux__
-// See the binding-block comment above. `__cxa_atexit` takes a
-// 1-arg handler signature `void (*)(void *)`; c5 callees with
-// 0 declared params silently ignore the host's first arg
-// register.
-int __cxa_atexit(int *handler, char *arg, char *dso);
-#define atexit(handler) __cxa_atexit((handler), 0, 0)
-#else
 int atexit(void (*handler)(void));
-#endif
 // C99 7.20.1.4: strtoul returns unsigned long, strtoull returns
 // unsigned long long. The declared width must match the libc return
 // type; an `int` declaration truncates the result to its low 32 bits.
@@ -635,6 +640,7 @@ char *mkdtemp(char *templ);
 // mingw-w64 declares mktemp in <io.h>.
 char *mktemp(char *templ);
 int mkstemps(char *templ, int suffixlen);
+int mkostemp(char *templ, int flags);
 long random(void);
 void srandom(unsigned int seed);
 // SVID 48-bit linear-congruential PRNG family. drand48 returns a double
@@ -684,34 +690,14 @@ static inline void __clear_cache(void *__begin, void *__end) {
 #pragma dylib(libgcc_s, "libgcc_s.so.1")
 #pragma binding(libgcc_s::__clear_cache, "__clear_cache")
 void __clear_cache(void *__begin, void *__end);
-/* AAPCS64 returns `long double` (IEEE binary128) in v0 as a
-** single 128-bit Q register. The c5 compute path carries the value as
-** binary64, so callers of Linux C library functions that return
-** `long double` (strtold, ldexpl, ...) need an explicit
-** truncation pass after the call -- otherwise the c5 accumulator
-** reads the low 64 bits of v0, which are zero for every power-
-** of-two value. The libgcc helper `__trunctfdf2(long double) ->
-** double` performs the IEEE-correct round-to-nearest-even
-** narrowing; the aarch64 codegen emits a `bl __trunctfdf2` after
-** any libc call whose binding carries `returns_long_double`. The
-** declaration stays target-agnostic so that the binding is in
-** scope when the codegen lowers for `LinuxAarch64`, even if the
-** preprocessor ran for a different host target. On x86_64 the
-** call is never emitted; the symbol stays unreferenced and
-** libgcc_s.so.1 is not pulled in as a `DT_NEEDED`. */
-#pragma binding(libgcc_s::__trunctfdf2, "__trunctfdf2")
-double __trunctfdf2(long double a);
 #endif
 
-// glibc `canonicalize_file_name(path)` is `realpath(path, NULL)` (the
-// allocating form). It is glibc-only, so it is gated to Linux; portable
-// code guards its use on `HAVE_CANONICALIZE_FILE_NAME`, which configure
-// sets only where glibc provides it.
+// glibc's `canonicalize_file_name(path)`, `realpath(path, NULL)` (the
+// allocating form). It is glibc-only, so it is gated to Linux.
 #ifdef __linux__
-char *realpath(const char *path, char *resolved);
-static inline char *canonicalize_file_name(const char *path) {
-    return realpath(path, (char *)0);
-}
+#pragma dylib(libc, "libc.so.6")
+#pragma binding(libc::canonicalize_file_name, "canonicalize_file_name")
+char *canonicalize_file_name(const char *path);
 #endif
 
 #ifdef _WIN32
@@ -743,6 +729,11 @@ static inline void __clear_cache(void *__begin, void *__end) {
 // a null buffer and allocates the result.
 #pragma binding(libc::realpath, "_realpath$DARWIN_EXTSN")
 #pragma binding(libc::setkey, "_setkey")
+#if !defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)
+#pragma binding(libc::arc4random, "_arc4random")
+#pragma binding(libc::arc4random_buf, "_arc4random_buf")
+#pragma binding(libc::arc4random_uniform, "_arc4random_uniform")
+#endif
 #endif
 #ifdef __linux__
 #pragma dylib(libc, "libc.so.6")
@@ -771,8 +762,15 @@ char *initstate(unsigned int seed, char *state, size_t size);
 #ifdef __APPLE__
 char *setstate(const char *state);
 void setkey(const char *key);
-char *realpath(const char *restrict path, char *restrict resolved);
+#if !defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)
+// libSystem's kernel-seeded generator: a 32-bit value, `nbytes` random
+// bytes, or a value uniform below `upper_bound`.
+unsigned int arc4random(void);
+void arc4random_buf(void *buf, size_t nbytes);
+unsigned int arc4random_uniform(unsigned int upper_bound);
+#endif
 #else
 char *setstate(char *state);
 #endif
+char *realpath(const char *restrict path, char *restrict resolved);
 #endif

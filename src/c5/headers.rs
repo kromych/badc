@@ -132,7 +132,8 @@ pub(super) const BEYOND_REFERENCE: &[(&str, TargetSet, &str)] = &[
 
 /// Extension headers the references ship only for inclusion behind
 /// `<immintrin.h>` (an `#error` alone, the table's `f`); badc's include
-/// `<x86intrin.h>`, so each also compiles alone.
+/// `<x86intrin.h>`, so each also compiles alone. The reason covers the
+/// x86-64 targets whose cell is `f`.
 #[cfg(test)]
 const UMBRELLA_ONLY: &[&str] = &[
     "avxintrin.h",
@@ -215,8 +216,8 @@ pub(super) const INTRINSIC_HEADERS: &[&str] = &[
 
 /// The rest of the headers that live in the compiler's own include
 /// directory rather than with the C library: C99 4p6's freestanding set,
-/// C11's `<stdalign.h>`, `<stdnoreturn.h>` and `<stdatomic.h>`,
-/// `<mm_malloc.h>` and `<cpuid.h>`. badc's `<tgmath.h>` and `<inttypes.h>`
+/// C11's `<stdalign.h>`, `<stdnoreturn.h>` and `<stdatomic.h>`, C23's
+/// `<stdckdint.h>`, `<mm_malloc.h>`, `<cpuid.h>`, and clang's `<ptrcheck.h>`. badc's `<tgmath.h>` and `<inttypes.h>`
 /// are built on its `<math.h>` and `<stdlib.h>` and stay with the library.
 const COMPILER_HEADERS: &[&str] = &[
     "float.h",
@@ -229,6 +230,8 @@ const COMPILER_HEADERS: &[&str] = &[
     "stddef.h",
     "stdint.h",
     "stdnoreturn.h",
+    "stdckdint.h",
+    "ptrcheck.h",
     "mm_malloc.h",
     "cpuid.h",
 ];
@@ -373,6 +376,8 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("iso646.h", ALL, compiler),
     header!("stdnoreturn.h", ALL, compiler),
     header!("stdatomic.h", ALL, compiler),
+    header!("stdckdint.h", ALL, compiler),
+    header!("ptrcheck.h", MACOS, compiler),
     header!("ctype.h", ALL),
     header!("math.h", ALL),
     header!("tgmath.h", ALL),
@@ -457,7 +462,9 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("sysexits.h", POSIX),
     header!("sys/sys_domain.h", MACOS),
     header!("sys/sysctl.h", MACOS),
+    header!("sys/event.h", MACOS),
     header!("mach-o/dyld.h", MACOS),
+    header!("mach-o/getsect.h", MACOS),
     header!("mach-o/loader.h", MACOS),
     header!("mach-o/fat.h", MACOS),
     header!("mach-o/nlist.h", MACOS),
@@ -553,6 +560,7 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("__badc_ucrt_stdio.h", INTERNAL),
     header!("__badc_wio.h", INTERNAL),
     header!("__badc_wdirect.h", INTERNAL),
+    header!("__badc_windows.h", INTERNAL),
     header!("__badc_wprocess.h", INTERNAL),
     header!("__badc_wtime.h", INTERNAL),
     header!("__badc_wconio.h", INTERNAL),
@@ -661,6 +669,15 @@ fn first_declaring(
         .copied()
         .find(|&h| serves(h))
         .or_else(|| (own.iter().flat_map(|&h| header_includers(h)).copied()).find(|&h| serves(h)))
+}
+
+/// The macros spelling the specifiers of a definition `<header>` or a header
+/// it includes holds; an includer defines one to take the definition.
+pub(crate) fn definition_macros(header: &str) -> &'static [&'static str] {
+    DEFINITION_MACROS
+        .binary_search_by_key(&header, |&(n, _)| n)
+        .ok()
+        .map_or(&[], |i| DEFINITION_MACROS[i].1)
 }
 
 /// The bundled headers that `#include <header>`.
@@ -775,6 +792,15 @@ pub(super) fn headers_declaring(name: &str) -> &'static [&'static str] {
         .map_or(&[], |i| BINDING_TO_HEADER[i].1)
 }
 
+/// Every header with a `#pragma binding` whose library symbol is `name`, or
+/// whose Mach-O symbol `name` names, where that is not the local name.
+pub(super) fn headers_binding_symbol(name: &str) -> &'static [&'static str] {
+    SYMBOL_TO_HEADER
+        .binary_search_by_key(&name, |&(n, _)| n)
+        .ok()
+        .map_or(&[], |i| SYMBOL_TO_HEADER[i].1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -789,7 +815,7 @@ mod tests {
     /// macro's expansion declares has no declarator in the text.
     /// Release-only: it parses each header up to fifteen times.
     #[test]
-    #[cfg(not(debug_assertions))]
+    #[cfg_attr(debug_assertions, ignore = "release builds run it")]
     fn the_header_index_lists_the_declarations_each_header_parses_to() {
         use crate::c5::token::Token;
         use alloc::collections::{BTreeMap, BTreeSet};
@@ -866,7 +892,6 @@ mod tests {
     }
 
     /// The `__badc_*` blocks `body` includes.
-    #[cfg(not(debug_assertions))]
     fn included_blocks(body: &str) -> impl Iterator<Item = &str> {
         body.lines().filter_map(|line| {
             let rest = line.trim_start().strip_prefix('#')?.trim_start();
@@ -882,7 +907,6 @@ mod tests {
 
     /// The identifiers a `(` follows in `body` at file scope, outside
     /// comments and directives.
-    #[cfg(not(debug_assertions))]
     fn declarator_words(body: &str) -> alloc::vec::Vec<String> {
         let (mut code, mut in_comment, mut directive) = (String::new(), false, false);
         for line in body.lines() {
@@ -1177,25 +1201,27 @@ mod tests {
             .split('\t')
             .map(|id| Target::parse(Some(id)).expect("a target id"))
             .collect();
+        // Each header's targets with a cell among `cells`.
+        let targets = |line: &str, cells: &[&str]| {
+            (columns.iter().zip(line.split('\t').skip(1)))
+                .filter(|(_, cell)| cells.contains(cell))
+                .fold(TargetSet(0), |set, (t, _)| set.or(TargetSet::of(*t)))
+        };
         let mut rows = alloc::collections::BTreeMap::new();
         for line in TABLE.lines().filter(|l| !l.starts_with('#')) {
-            let mut cells = line.split('\t');
-            let name = cells.next().expect("a name");
-            let measured = (columns.iter().zip(cells))
-                .filter(|(_, cell)| matches!(*cell, "y" | "p"))
-                .fold(TargetSet(0), |set, (t, _)| set.or(TargetSet::of(*t)));
-            rows.insert(name, measured);
+            let name = line.split('\t').next().expect("a name");
+            rows.insert(name, (targets(line, &["y", "p"]), targets(line, &["f"])));
         }
         let mut failures = alloc::vec::Vec::new();
         for &(name, targets, _) in embedded_headers() {
-            let Some(measured) = rows.remove(name) else {
+            let Some((measured, refused)) = rows.remove(name) else {
                 failures.push(alloc::format!("{name}: no measurement"));
                 continue;
             };
             let beyond = (BEYOND_REFERENCE.iter().filter(|e| e.0 == name))
                 .fold(TargetSet(0), |set, e| set.or(e.1))
                 .or(if UMBRELLA_ONLY.contains(&name) {
-                    X86_64
+                    TargetSet(X86_64.0 & refused.0)
                 } else {
                     TargetSet(0)
                 });
@@ -1465,11 +1491,34 @@ mod tests {
         }
     }
 
+    /// mingw-w64's `<windows.h>` brings the x86 intrinsics on x86-64, through
+    /// winnt.h's `<x86intrin.h>`; the SDK's, which `--msvc` follows, does not.
+    #[test]
+    fn windows_h_brings_the_x86_intrinsics_as_mingw_does() {
+        use crate::{CompileOptions, Compiler, Target};
+        let src = "#include <windows.h>\n\
+                   __attribute__((target(\"avx\"))) __m256 add8(__m256 a, __m256 b)\n\
+                   { return _mm256_add_ps(a, b); }\n\
+                   __m128i add4(__m128i a, __m128i b) { return _mm_add_epi32(a, b); }\n\
+                   unsigned long long tsc(void) { return __rdtsc(); }\n";
+        let compile = |msvc: bool| {
+            let opts = CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_msvc(msvc);
+            Compiler::with_options(src.to_string(), Target::WindowsX64, opts).compile()
+        };
+        if let Err(e) = compile(false) {
+            panic!("mingw-w64: {e}");
+        }
+        assert!(compile(true).is_err(), "the SDK's windows.h has no __m256");
+    }
+
     /// `<windows.h>` alone declares what the SDK's and mingw-w64's bring:
     /// <ctype.h> and <string.h> always, <stdlib.h> unless
-    /// WIN32_LEAN_AND_MEAN. A unit calling them needs no auto-included
-    /// header, and none of the orders with those headers and
-    /// msvc_compat.h collides.
+    /// WIN32_LEAN_AND_MEAN -- except through mingw-w64's x86-64
+    /// `<x86intrin.h>`, whose <mm_malloc.h> includes it. A unit calling
+    /// them needs no auto-included header, and none of the orders with
+    /// those headers and msvc_compat.h collides.
     #[test]
     fn windows_h_brings_the_c_runtime_headers_the_sdk_does() {
         use crate::{CompileOptions, Compiler, Target};
@@ -1477,12 +1526,14 @@ mod tests {
                      memcpy(d, s, 4); memset(d, 0, 2);\n\
                      return strlen(s) + wcslen(w) + (unsigned)isalpha(*s); }\n";
         let stdlib = "void *g(void) { return malloc(8); }\n";
-        let compile = |src: &str, t: Target, force: &[&str]| {
+        let compile_as = |src: &str, t: Target, force: &[&str], msvc: bool| {
             let opts = CompileOptions::default()
                 .with_no_entry_point(true)
+                .with_msvc(msvc)
                 .with_force_includes(force.iter().map(|s| (*s).into()).collect());
             Compiler::with_options(src.to_string(), t, opts).compile()
         };
+        let compile = |src: &str, t: Target, force: &[&str]| compile_as(src, t, force, false);
         for t in [Target::WindowsX64, Target::WindowsAarch64] {
             let src = alloc::format!("#include <windows.h>\n{calls}{stdlib}");
             for force in [&[][..], &["msvc_compat.h"]] {
@@ -1498,12 +1549,12 @@ mod tests {
             let p = compile(&lean, t, &[]).unwrap_or_else(|e| panic!("{t:?}: {e}"));
             assert!(p.notes.is_empty(), "{t:?}: {:?}", p.notes);
             let lean = alloc::format!("{lean}{stdlib}");
-            let p = compile(&lean, t, &[]).unwrap_or_else(|e| panic!("{t:?}: {e}"));
-            assert!(
-                p.notes.iter().any(|n| n.contains("<stdlib.h>")),
-                "{t:?}: {:?}",
-                p.notes
-            );
+            for msvc in [false, true] {
+                let p = compile_as(&lean, t, &[], msvc).unwrap_or_else(|e| panic!("{t:?}: {e}"));
+                let sdk = msvc || t == Target::WindowsAarch64;
+                let noted = p.notes.iter().any(|n| n.contains("<stdlib.h>"));
+                assert_eq!(noted, sdk, "{t:?} msvc {msvc}: {:?}", p.notes);
+            }
             let headers = [
                 "<string.h>",
                 "<stdlib.h>",

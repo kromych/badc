@@ -31,7 +31,7 @@ Disassembly of section .text:
 
 <twice>:
                	movl	(%rdi), %eax
-               	shlq	%rax
+               	shll	%eax
                	retq
 
 <main>:

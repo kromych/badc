@@ -144,10 +144,12 @@ impl Compiler {
         self.emit_imm(0);
         self.ast_binop(crate::c5::ir::BinOp::Or);
         self.emit_binop_with_imm(crate::c5::ir::BinOp::And, mask);
+        self.zig_spelling(crate::c5::ast::Spelling::Mask);
         self.ast_psh();
         self.emit_lea(temp);
         self.mark_emit_other();
         self.emit_binop_with_imm(crate::c5::ir::BinOp::And, mask);
+        self.zig_spelling(crate::c5::ast::Spelling::Mask);
     }
 
     /// After an Add / Sub / Mul, renormalize the 64-bit accumulator to
@@ -213,6 +215,7 @@ impl Compiler {
                 _ => 0xffff_ffff,
             };
             self.emit_binop_with_imm(crate::c5::ir::BinOp::And, mask);
+            self.zig_spelling(crate::c5::ast::Spelling::Mask);
         } else {
             self.mark_emit_other();
             let result_ty = core::mem::replace(&mut self.ty, ty);
@@ -290,11 +293,18 @@ impl Compiler {
         // `acc = acc XOR top, sp += 8` -- after this, acc holds
         // `LHS XOR RHS` (XOR is commutative) and the stack is
         // restored to its pre-comparison state.
+        let operands = (self.ast_vstack.last().copied().flatten(), self.ast_acc);
         self.ast_binop(crate::c5::ir::BinOp::Xor);
         // Mask the XOR to the common-type width: the comparison
         // only cares about the low N bytes.
         self.emit_binop_with_imm(crate::c5::ir::BinOp::And, mask);
         // Compare against 0.
         self.emit_binop_with_imm(plain_op, 0);
+        if let ((Some(lhs), Some(rhs)), Some(id), Some(_)) = (operands, self.ast_acc, &self.zig) {
+            let ty = super::super::token::Ty::Int as i64;
+            let op = plain_op;
+            (self.ast.source_forms)
+                .insert(id, super::super::ast::Expr::Binary { op, lhs, rhs, ty });
+        }
     }
 }

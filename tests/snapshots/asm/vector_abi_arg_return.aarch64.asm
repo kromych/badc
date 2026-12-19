@@ -33,7 +33,7 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	sub	x16, x29, #0x10
+               	mov	x16, sp
                	ldr	x17, [x29, #0x10]
                	str	x17, [x16]
                	ldr	x17, [x29, #0x18]
@@ -45,7 +45,7 @@ Disassembly of section .text:
                	add	v0.16b, v0.16b, v5.16b
                	add	v0.16b, v0.16b, v6.16b
                	add	v0.16b, v0.16b, v7.16b
-               	ldur	q1, [x29, #-0x10]
+               	ldr	q1, [sp]
                	add	v0.16b, v0.16b, v1.16b
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
@@ -64,18 +64,18 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x30
-               	stur	x8, [x29, #-0x8]
+               	str	x8, [sp, #0x28]
                	ldr	q0, [x1]
                	ldr	q1, [x0]
                	sub	v0.16b, v0.16b, v1.16b
                	ldr	q1, [x1, #0x10]
                	ldr	q2, [x0, #0x10]
                	sub	v1.16b, v1.16b, v2.16b
-               	sub	x0, x29, #0x30
-               	stur	q0, [x29, #-0x30]
-               	stur	q1, [x29, #-0x20]
+               	mov	x0, sp
+               	str	q0, [sp]
+               	str	q1, [sp, #0x10]
                	mov	x16, x0
-               	ldur	x17, [x29, #-0x8]
+               	ldr	x17, [sp, #0x28]
                	ldp	x0, x1, [x16]
                	stp	x0, x1, [x17]
                	ldp	x0, x1, [x16, #0x10]
@@ -331,8 +331,8 @@ Disassembly of section .text:
                	add	v1.16b, v1.16b, v0.16b
                	add	v1.16b, v1.16b, v0.16b
                	add	v0.16b, v1.16b, v0.16b
-               	sub	x1, x29, #0xe0
-               	stur	q0, [x29, #-0xe0]
+               	mov	x1, sp
+               	str	q0, [sp]
                	mov	x0, #0x0                // =0
                	ldrb	w2, [x1, x0]
                	add	x3, x0, #0x1
@@ -364,8 +364,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x1, #0x20               // =32
-               	sub	x2, x29, #0xe0
-               	sub	x3, x29, #0xc0
+               	mov	x2, sp
+               	add	x3, sp, #0x20
                	mov	x0, #0x0                // =0
                	movi	v0.2d, #0000000000000000
                	mov	x4, #0x1                // =1
@@ -411,26 +411,26 @@ Disassembly of section .text:
                	add	x0, x0, #0x10
                	cmp	x0, x1
                	b.ne	<addr>
-               	sub	x0, x29, #0xe0
-               	sub	x1, x29, #0xc0
-               	sub	x2, x29, #0xa0
+               	mov	x0, sp
+               	add	x1, sp, #0x20
+               	add	x2, sp, #0x40
                	ldp	x16, x17, [x0]
                	stp	x16, x17, [x2]
                	ldp	x16, x17, [x0, #0x10]
                	stp	x16, x17, [x2, #0x10]
-               	sub	x0, x29, #0xe0
+               	mov	x0, sp
                	ldp	x16, x17, [x1]
                	stp	x16, x17, [x0]
                	ldp	x16, x17, [x1, #0x10]
                	stp	x16, x17, [x0, #0x10]
-               	ldur	q0, [x29, #-0xc0]
-               	ldur	q1, [x29, #-0xa0]
+               	ldr	q0, [sp, #0x20]
+               	ldr	q1, [sp, #0x40]
                	sub	v0.16b, v0.16b, v1.16b
-               	ldur	q1, [x29, #-0xb0]
-               	ldur	q2, [x29, #-0x90]
+               	ldr	q1, [sp, #0x30]
+               	ldr	q2, [sp, #0x50]
                	sub	v1.16b, v1.16b, v2.16b
-               	stur	q0, [x29, #-0xe0]
-               	stur	q1, [x29, #-0xd0]
+               	str	q0, [sp]
+               	str	q1, [sp, #0x10]
                	umov	w0, v0.b[0]
                	umov	w1, v0.b[1]
                	umov	w2, v0.b[2]
@@ -446,89 +446,89 @@ Disassembly of section .text:
                	umov	w12, v0.b[12]
                	umov	w13, v0.b[13]
                	umov	w14, v0.b[14]
-               	ldurb	w15, [x29, #-0xd1]
-               	ldurb	w17, [x29, #-0xd0]
+               	ldrb	w15, [sp, #0xf]
+               	ldrb	w17, [sp, #0x10]
                	str	x17, [sp, #0xd8]
-               	ldurb	w17, [x29, #-0xcf]
+               	ldrb	w17, [sp, #0x11]
                	str	x17, [sp, #0xd0]
-               	ldurb	w17, [x29, #-0xce]
+               	ldrb	w17, [sp, #0x12]
                	str	x17, [sp, #0xc8]
-               	ldurb	w17, [x29, #-0xcd]
+               	ldrb	w17, [sp, #0x13]
                	str	x17, [sp, #0xc0]
-               	ldurb	w17, [x29, #-0xcc]
+               	ldrb	w17, [sp, #0x14]
                	str	x17, [sp, #0xb8]
-               	ldurb	w17, [x29, #-0xcb]
+               	ldrb	w17, [sp, #0x15]
                	str	x17, [sp, #0xb0]
-               	ldurb	w17, [x29, #-0xca]
+               	ldrb	w17, [sp, #0x16]
                	str	x17, [sp, #0xa8]
-               	ldurb	w17, [x29, #-0xc9]
+               	ldrb	w17, [sp, #0x17]
                	str	x17, [sp, #0xa0]
-               	ldurb	w17, [x29, #-0xc8]
+               	ldrb	w17, [sp, #0x18]
                	str	x17, [sp, #0x98]
-               	ldurb	w17, [x29, #-0xc7]
+               	ldrb	w17, [sp, #0x19]
                	str	x17, [sp, #0x90]
-               	ldurb	w17, [x29, #-0xc6]
+               	ldrb	w17, [sp, #0x1a]
                	str	x17, [sp, #0x88]
-               	ldurb	w17, [x29, #-0xc5]
+               	ldrb	w17, [sp, #0x1b]
                	str	x17, [sp, #0x80]
-               	ldurb	w17, [x29, #-0xc4]
+               	ldrb	w17, [sp, #0x1c]
                	str	x17, [sp, #0x78]
-               	ldurb	w17, [x29, #-0xc3]
+               	ldrb	w17, [sp, #0x1d]
                	str	x17, [sp, #0x70]
-               	ldurb	w17, [x29, #-0xc2]
+               	ldrb	w17, [sp, #0x1e]
                	str	x17, [sp, #0x68]
-               	ldurb	w17, [x29, #-0xc1]
+               	ldrb	w17, [sp, #0x1f]
                	str	x17, [sp, #0x60]
-               	sturb	w0, [x29, #-0xa0]
-               	sturb	w1, [x29, #-0x9f]
-               	sturb	w2, [x29, #-0x9e]
-               	sturb	w3, [x29, #-0x9d]
-               	sturb	w4, [x29, #-0x9c]
-               	sturb	w5, [x29, #-0x9b]
-               	sturb	w6, [x29, #-0x9a]
-               	sturb	w7, [x29, #-0x99]
-               	sturb	w8, [x29, #-0x98]
-               	sturb	w9, [x29, #-0x97]
-               	sturb	w10, [x29, #-0x96]
-               	sturb	w11, [x29, #-0x95]
-               	sturb	w12, [x29, #-0x94]
-               	sturb	w13, [x29, #-0x93]
-               	sturb	w14, [x29, #-0x92]
-               	sturb	w15, [x29, #-0x91]
+               	strb	w0, [sp, #0x40]
+               	strb	w1, [sp, #0x41]
+               	strb	w2, [sp, #0x42]
+               	strb	w3, [sp, #0x43]
+               	strb	w4, [sp, #0x44]
+               	strb	w5, [sp, #0x45]
+               	strb	w6, [sp, #0x46]
+               	strb	w7, [sp, #0x47]
+               	strb	w8, [sp, #0x48]
+               	strb	w9, [sp, #0x49]
+               	strb	w10, [sp, #0x4a]
+               	strb	w11, [sp, #0x4b]
+               	strb	w12, [sp, #0x4c]
+               	strb	w13, [sp, #0x4d]
+               	strb	w14, [sp, #0x4e]
+               	strb	w15, [sp, #0x4f]
                	ldr	x16, [sp, #0xd8]
-               	sturb	w16, [x29, #-0x90]
+               	strb	w16, [sp, #0x50]
                	ldr	x16, [sp, #0xd0]
-               	sturb	w16, [x29, #-0x8f]
+               	strb	w16, [sp, #0x51]
                	ldr	x16, [sp, #0xc8]
-               	sturb	w16, [x29, #-0x8e]
+               	strb	w16, [sp, #0x52]
                	ldr	x16, [sp, #0xc0]
-               	sturb	w16, [x29, #-0x8d]
+               	strb	w16, [sp, #0x53]
                	ldr	x16, [sp, #0xb8]
-               	sturb	w16, [x29, #-0x8c]
+               	strb	w16, [sp, #0x54]
                	ldr	x16, [sp, #0xb0]
-               	sturb	w16, [x29, #-0x8b]
+               	strb	w16, [sp, #0x55]
                	ldr	x16, [sp, #0xa8]
-               	sturb	w16, [x29, #-0x8a]
+               	strb	w16, [sp, #0x56]
                	ldr	x16, [sp, #0xa0]
-               	sturb	w16, [x29, #-0x89]
+               	strb	w16, [sp, #0x57]
                	ldr	x16, [sp, #0x98]
-               	sturb	w16, [x29, #-0x88]
+               	strb	w16, [sp, #0x58]
                	ldr	x16, [sp, #0x90]
-               	sturb	w16, [x29, #-0x87]
+               	strb	w16, [sp, #0x59]
                	ldr	x16, [sp, #0x88]
-               	sturb	w16, [x29, #-0x86]
+               	strb	w16, [sp, #0x5a]
                	ldr	x16, [sp, #0x80]
-               	sturb	w16, [x29, #-0x85]
+               	strb	w16, [sp, #0x5b]
                	ldr	x16, [sp, #0x78]
-               	sturb	w16, [x29, #-0x84]
+               	strb	w16, [sp, #0x5c]
                	ldr	x16, [sp, #0x70]
-               	sturb	w16, [x29, #-0x83]
+               	strb	w16, [sp, #0x5d]
                	ldr	x16, [sp, #0x68]
-               	sturb	w16, [x29, #-0x82]
+               	strb	w16, [sp, #0x5e]
                	ldr	x16, [sp, #0x60]
-               	sturb	w16, [x29, #-0x81]
+               	strb	w16, [sp, #0x5f]
                	mov	x0, #0x0                // =0
-               	sub	x1, x29, #0xa0
+               	add	x1, sp, #0x40
                	ldrb	w2, [x1, x0]
                	cmp	w2, #0x45
                	b.ne	<addr>

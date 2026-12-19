@@ -26,63 +26,57 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x20, %rsp
-               	movl	$0xa, -0x18(%rbp)
-               	leaq	-0x18(%rbp), %rcx
+               	subq	$0x28, %rsp
+               	movl	$0xa, 0x8(%rsp)
+               	leaq	0x8(%rsp), %rcx
                	movl	$0x14, %edx
                	movl	$0xa, %eax
                	lock
                	cmpxchgl	%edx, (%rcx)
                	cmpl	$0xa, %eax
                	jne	<addr>
-               	movl	-0x18(%rbp), %eax
-               	cmpl	$0x14, %eax
+               	cmpl	$0x14, 0x8(%rsp)
                	je	<addr>
                	movl	$0x1, %eax
-               	leave
+               	addq	$0x28, %rsp
                	retq
-               	leaq	-0x18(%rbp), %rcx
+               	leaq	0x8(%rsp), %rcx
                	movl	$0x1e, %edx
                	movl	$0x63, %eax
                	lock
                	cmpxchgl	%edx, (%rcx)
                	cmpl	$0x14, %eax
                	jne	<addr>
-               	movl	-0x18(%rbp), %eax
-               	cmpl	$0x14, %eax
+               	cmpl	$0x14, 0x8(%rsp)
                	je	<addr>
                	movl	$0x2, %eax
-               	leave
+               	addq	$0x28, %rsp
                	retq
-               	movl	$0x5, -0x10(%rbp)
+               	movl	$0x5, 0x10(%rsp)
                	movl	$0x3, %eax
-               	leaq	-0x10(%rbp), %rcx
+               	leaq	0x10(%rsp), %rcx
                	lock
                	xaddl	%eax, (%rcx)
                	cmpl	$0x5, %eax
                	jne	<addr>
-               	movl	-0x10(%rbp), %eax
-               	cmpl	$0x8, %eax
+               	cmpl	$0x8, 0x10(%rsp)
                	je	<addr>
                	movl	$0x3, %eax
-               	leave
+               	addq	$0x28, %rsp
                	retq
-               	movq	$0x64, -0x8(%rbp)
-               	leaq	-0x8(%rbp), %rcx
+               	movq	$0x64, 0x18(%rsp)
+               	leaq	0x18(%rsp), %rcx
                	movl	$0xc8, %edx
                	movl	$0x64, %eax
                	lock
                	cmpxchgq	%rdx, (%rcx)
                	cmpq	$0x64, %rax
                	jne	<addr>
-               	movq	-0x8(%rbp), %rax
-               	cmpq	$0xc8, %rax
+               	cmpq	$0xc8, 0x18(%rsp)
                	je	<addr>
                	movl	$0x4, %eax
-               	leave
+               	addq	$0x28, %rsp
                	retq
                	xorl	%eax, %eax
-               	leave
+               	addq	$0x28, %rsp
                	retq

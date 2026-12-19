@@ -296,7 +296,7 @@ impl ExpandState {
 fn forward_set_names(
     stmts: &[alloc::string::String],
 ) -> alloc::collections::BTreeSet<alloc::string::String> {
-    let ident = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$');
+    let ident = is_symbol_char;
     let mut used: alloc::collections::BTreeSet<alloc::string::String> =
         alloc::collections::BTreeSet::new();
     let mut assigned: alloc::collections::BTreeSet<alloc::string::String> =
@@ -913,7 +913,7 @@ fn cond_reads_symbols(
     equ: &alloc::collections::BTreeMap<alloc::string::String, i64>,
 ) -> bool {
     let b = rest.as_bytes();
-    let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
+    let ident = is_symbol_byte;
     let mut i = 0usize;
     while i < b.len() {
         if !ident(b[i]) {

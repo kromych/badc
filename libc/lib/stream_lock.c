@@ -1,13 +1,14 @@
 // A msvcrt.dll stream's lock on Windows, which exports no _lock_file: as its
 // stdio and mingw-w64's do, _lock(16 + n) and _IOLOCKED for the n-th of the
-// twenty static streams, else the CRITICAL_SECTION after the FILE. Elsewhere
-// the file is empty; the link offers it like an archive member.
+// twenty static streams, else the CRITICAL_SECTION after the FILE. And the
+// UCRT's standard-stream accessor, over the same streams. Elsewhere the file
+// is empty; the link offers it like an archive member.
 
 #ifdef _WIN32
 
 #include <stddef.h>
 #include <stdio.h>
-#include <windows.h>
+#include <__badc_windows.h>
 
 #pragma dylib(msvcrt, "msvcrt.dll")
 #pragma binding(msvcrt::__c5_msvcrt_lock, "_lock")
@@ -31,6 +32,10 @@ static int static_stream(FILE *f) {
     if (d < 0 || d >= 20 * (ptrdiff_t)sizeof(struct iobuf) || d % sizeof(struct iobuf))
         return -1;
     return (int)(d / (ptrdiff_t)sizeof(struct iobuf));
+}
+
+FILE *__acrt_iob_func(unsigned index) {
+    return &__iob_func()[index];
 }
 
 void __c5_lock_stream(FILE *f) {

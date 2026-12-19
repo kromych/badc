@@ -30,7 +30,7 @@ Disassembly of section .text:
                	retq
 
 <weak_scale>:
-               	shlq	%rdi
+               	shll	%edi
                	movq	%rdi, %rax
                	retq
 
@@ -40,7 +40,7 @@ Disassembly of section .text:
                	movq	%rax, %rbx
                	movl	$0x14, %edi
                	callq	<addr>
-               	addq	%rbx, %rax
-               	incq	%rax
+               	addl	%ebx, %eax
+               	incl	%eax
                	popq	%rbx
                	retq

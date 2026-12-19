@@ -26,7 +26,7 @@ Disassembly of section .text:
                	mov	x2, #0x11               // =17
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
-               	cmp	x2, #0x4
+               	cmp	w2, #0x4
                	b.lt	<addr>
                	and	x0, x2, #0xfffffffffffffffe
                	lsl	x2, x0, #3

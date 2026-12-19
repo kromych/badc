@@ -395,8 +395,9 @@ impl Compiler {
     pub(super) fn builtin_va_list_tag(&mut self) -> i64 {
         let ptr = self.ptr_level(super::types::void_ty());
         let uint = unsigned_ty(Ty::Int as i64);
-        let (fields, size): (&[(&str, usize, i64)], usize) = match self.target {
+        let (tag, fields, size): (&str, &[(&str, usize, i64)], usize) = match self.target {
             Target::LinuxX64 => (
+                "__va_list_tag",
                 &[
                     ("gp_offset", 0, uint),
                     ("fp_offset", 4, uint),
@@ -406,6 +407,7 @@ impl Compiler {
                 24,
             ),
             Target::LinuxAarch64 => (
+                "__va_list",
                 &[
                     ("__stack", 0, ptr),
                     ("__gr_top", 8, ptr),
@@ -418,15 +420,17 @@ impl Compiler {
             _ => return self.ptr_level(super::types::plain_char_ty(self.lex.char_signed)),
         };
         self.pending.set_base_array(1, Vec::new(), false);
-        if let Some(id) = self
-            .structs
-            .iter()
-            .position(|s| s.name == "__builtin_va_list")
-        {
+        if let Some(id) = self.va_list_record {
             return struct_ty_for(id);
         }
+        // Aro declares the record's members unnamed.
+        let named = self.zig.is_none();
         let field = |(name, offset, ty): &(&str, usize, i64)| StructField {
-            name: name.to_string(),
+            name: if named {
+                name.to_string()
+            } else {
+                Default::default()
+            },
             offset: *offset,
             ty: *ty,
             array_size: 0,
@@ -447,8 +451,9 @@ impl Compiler {
             align: 0,
             decl_spelling: Default::default(),
         };
+        self.va_list_record = Some(self.structs.len());
         self.structs.push(StructDef {
-            name: "__builtin_va_list".to_string(),
+            name: tag.to_string(),
             size,
             align: 8,
             explicit_align: 0,
@@ -1736,14 +1741,14 @@ pub(crate) fn struct_return_abi_conv(
 /// The tag bindings of the open scopes, by name: each name's bindings,
 /// innermost last, and the names each scope bound, which its exit unbinds.
 pub(crate) struct TagScopes {
-    by_name: hashbrown::HashMap<alloc::string::String, Vec<(u32, usize)>>,
+    by_name: crate::hash::HashMap<alloc::string::String, Vec<(u32, usize)>>,
     scopes: Vec<Vec<alloc::string::String>>,
 }
 
 impl TagScopes {
     pub(super) fn file_scope() -> Self {
         TagScopes {
-            by_name: hashbrown::HashMap::new(),
+            by_name: crate::hash::HashMap::default(),
             scopes: alloc::vec![Vec::new()],
         }
     }

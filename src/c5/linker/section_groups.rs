@@ -214,4 +214,29 @@ mod tests {
         let elf = SectionGroups::new(&[], false).unwrap();
         assert_eq!(elf.output("memcpy_$fo_bdd$"), "memcpy_$fo_bdd$");
     }
+
+    /// `base$suffix` joins `base` in a PE image whatever the spelling of
+    /// `base`, unless the image lays `base` out itself; elsewhere it groups
+    /// under its full name.
+    #[test]
+    fn a_grouped_section_of_any_base_joins_it() {
+        let pe = SectionGroups::new(&[], true).unwrap();
+        assert_eq!(pe.output(".lk$b"), ".lk");
+        let elf = SectionGroups::new(&[], false).unwrap();
+        assert_eq!(elf.output(".lk$b"), ".lk$b");
+        for name in [".lk$a", "lk$b", "lk"] {
+            assert!(grouped_by_name(name), "{name}");
+        }
+        for name in [
+            ".text$mn",
+            ".rdata$zz",
+            ".CRT$XCU",
+            ".tls$",
+            ".idata$5",
+            "$x",
+            ".lk",
+        ] {
+            assert!(!grouped_by_name(name), "{name}");
+        }
+    }
 }

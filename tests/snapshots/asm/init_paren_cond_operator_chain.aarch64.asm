@@ -29,9 +29,7 @@ Disassembly of section .text:
                	cmp	w1, #0x8
                	b.ne	<addr>
                	ldrb	w1, [x0, #0x2]
-               	and	x1, x1, #0x1
-               	cmp	w1, #0x1
-               	b.eq	<addr>
+               	tbnz	w1, #0x0, <addr>
                	mov	x0, #0x3                // =3
                	ret
                	ldr	w1, [x0, #0x24]

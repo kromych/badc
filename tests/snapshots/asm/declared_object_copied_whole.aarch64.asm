@@ -32,18 +32,16 @@ Disassembly of section .text:
                	str	xzr, [x1, #0x50]
                	str	w0, [x1, #0x54]
                	add	x2, x0, #0x1
-               	str	w2, [x1, #0x34]
-               	add	x2, x0, #0x2
-               	str	w2, [x1, #0x38]
+               	add	x3, x0, #0x2
+               	stp	w2, w3, [x1, #0x34]
                	add	x0, x0, #0x3
                	str	w0, [x1, #0x44]
                	ret
 
 <to_local>:
                	add	x1, x0, #0x1
-               	mov	x17, #0x64              // =100
-               	mul	x0, x0, x17
-               	add	x0, x0, x1
+               	mov	x2, #0x64               // =100
+               	madd	x0, x0, x2, x1
                	ret
 
 <through_member>:
@@ -75,14 +73,10 @@ Disassembly of section .text:
                	bl	<addr>
                	adrp	x0, <page>
                	ldrb	w0, [x0, #0x30]
-               	and	x0, x0, #0x1
-               	cmp	w0, #0x1
-               	b.ne	<addr>
+               	tbz	w0, #0x0, <addr>
                	adrp	x0, <page>
                	ldrb	w0, [x0, #0x31]
-               	and	x0, x0, #0x1
-               	cmp	w0, #0x1
-               	b.eq	<addr>
+               	tbnz	w0, #0x0, <addr>
                	mov	x0, #0x1                // =1
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
@@ -131,25 +125,25 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x63               // =99
-               	stur	x0, [x29, #-0x48]
-               	stur	w0, [x29, #-0x4]
+               	str	x0, [sp, #0x18]
+               	str	w0, [sp, #0x5c]
                	adrp	x0, <page>
                	ldrsw	x1, [x0, #0x18]
-               	sub	x0, x29, #0x58
+               	add	x0, sp, #0x8
                	bl	<addr>
-               	ldur	x0, [x29, #-0x48]
+               	ldr	x0, [sp, #0x18]
                	cbz	x0, <addr>
                	mov	x0, #0x5                // =5
                	add	sp, sp, #0x60
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldursw	x0, [x29, #-0x4]
+               	ldrsw	x0, [sp, #0x5c]
                	cmp	w0, #0x7
                	b.ne	<addr>
-               	ldursw	x0, [x29, #-0x14]
+               	ldrsw	x0, [sp, #0x4c]
                	cmp	w0, #0x8
                	b.ne	<addr>
-               	ldursw	x0, [x29, #-0x28]
+               	ldrsw	x0, [sp, #0x38]
                	cbz	w0, <addr>
                	mov	x0, #0x6                // =6
                	add	sp, sp, #0x60

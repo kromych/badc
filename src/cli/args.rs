@@ -6,7 +6,7 @@ use badc::Target;
 
 use super::compile::tu_defines;
 use super::deps::{DepKind, DepOptions};
-use super::diag::eprint_diagnostic;
+use super::diag::{colorize_diagnostic, resolve_color};
 use super::options::{AssemblerOption, Mode, SourceKind, accept_assembler_option, parse_c_integer};
 use super::usage::USAGE;
 
@@ -16,6 +16,8 @@ use super::usage::USAGE;
 pub(crate) struct ParseError {
     pub(crate) message: String,
     pub(crate) styled: bool,
+    /// The line's `-fdiagnostics-color` choice as far as it was read.
+    pub(crate) color: Option<bool>,
 }
 
 impl ParseError {
@@ -26,6 +28,7 @@ impl ParseError {
         Self {
             message: message.to_string(),
             styled: true,
+            color: None,
         }
     }
 
@@ -33,13 +36,17 @@ impl ParseError {
         Self {
             message: message.to_string(),
             styled: false,
+            color: None,
         }
     }
 
     /// Print the diagnostic and exit.
     pub(crate) fn report(self) -> ! {
         if self.styled {
-            eprint_diagnostic(self.message);
+            eprintln!(
+                "{}",
+                colorize_diagnostic(&self.message, resolve_color(self.color))
+            );
         } else {
             eprintln!("{}", self.message);
         }
@@ -109,6 +116,11 @@ pub(crate) struct FrontEnd {
     /// The AArch64 extensions `-march=` / `-mcpu=` select, `None` for the
     /// target's default.
     pub(crate) aarch64_features: Option<badc::Aarch64Features>,
+    /// The CPU `-march=` names on x86-64 and `-mcpu=` on AArch64, unless it
+    /// is `native`.
+    pub(crate) cpu_name: Option<String>,
+    /// An x86 extension option chose the extensions in place of the default.
+    pub(crate) x86_isa_chosen: bool,
     /// `--dump-prototypes`: record each unit's function declarations.
     pub(crate) prototypes: bool,
     pub(crate) char_signed: Option<bool>,
@@ -192,6 +204,59 @@ pub(crate) struct FrontEnd {
     /// `--compiler-rt-module=<name>`: override the module prefix subject to `compiler-rt` restrictions.
     #[cfg(feature = "c3")]
     pub(crate) c3_compiler_rt_module: Option<String>,
+    /// The `-D` options also define macros in sources of the build the C
+    /// preprocessor runs over; the C3 driver fills it.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_defines_reach_c: bool,
+    /// `--zig-no-stdlib`: disable bundled Zig `std` library.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_no_stdlib: bool,
+    /// `--zig-std=<dir>`: load Zig `std` from `<dir>` instead of bundled `std`.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_std: Option<String>,
+    /// `--zig-module` and `--zig-dep`, in command-line order.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_modules: Vec<ZigModuleArg>,
+    /// `--zig-test`: synthesize a test runner `main` executing `test` declarations.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_test: bool,
+    /// `--zig-translate-c`: print each C source's declarations and macros
+    /// as a Zig module.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_translate_c: bool,
+    /// `--zig-test-filter=<substr>`: run only tests whose name contains `<substr>`.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_test_filter: Option<String>,
+    /// `--zig-test-runner=<path>`: the root module of a `--zig-test` build.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_test_runner: Option<String>,
+    /// `--zig-mode=<debug|release-safe|release-fast|release-small>`: build mode exposed via `@import("builtin").mode`.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_mode: Option<String>,
+    /// `-lc`, which has a Zig translation take the C library's macros.
+    #[cfg(feature = "zig")]
+    pub(crate) zig_link_libc: bool,
+    /// Override Fortran source form (`-ffree-form`, `-ffixed-form`, `--fortran-form=...`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_form: Option<badc::fortran::SourceForm>,
+    /// Fixed-form line-length override (`-ffixed-line-length-none` / `-ffixed-line-length-<N>`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_fixed_line_length: Option<usize>,
+    /// Override Fortran C preprocessing (`-cpp` / `-nocpp`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_cpp: Option<bool>,
+    /// Default REAL kind override (`-fdefault-real-8` / `-fdefault-double-8`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_default_real_kind: Option<u8>,
+    /// Default INTEGER kind override (`-fdefault-integer-8`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_default_int_kind: Option<u8>,
+    /// Force `IMPLICIT NONE` in all Fortran program units (`-fimplicit-none`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_implicit_none: bool,
+    /// Directory for emitted and searched `.mod` files (`-J <dir>`).
+    #[cfg(feature = "fortran")]
+    pub(crate) fortran_mod_dir: Option<String>,
 }
 
 /// Code-generation options for the native emitters.
@@ -346,6 +411,10 @@ pub(crate) struct Link {
     pub(crate) symbolic_functions: bool,
     /// `--emit-relocs`: keep the resolved relocations in the image.
     pub(crate) emit_relocs: bool,
+    /// The last of GNU ld's `--gc-sections` / `--no-gc-sections` and
+    /// ld64's `-dead_strip`: drop the input sections the image does not
+    /// reach.
+    pub(crate) gc_sections: bool,
     /// `--export-all`: every non-static function joins the dynamic
     /// symbol table of native output.
     pub(crate) export_all: bool,
@@ -453,6 +522,7 @@ impl Default for Link {
             symbolic: false,
             symbolic_functions: false,
             emit_relocs: false,
+            gc_sections: false,
             export_all: false,
             export_data: false,
             delay_load: Vec::new(),
@@ -517,6 +587,8 @@ pub(crate) struct Cli {
     /// whole line was read. The driver prints them before any input is
     /// opened.
     pub(crate) diagnostics: Vec<String>,
+    /// `-fdiagnostics-color`'s choice, `None` for auto.
+    pub(crate) color: Option<bool>,
     /// `--max-gpr=` / `--max-fpr=` as (variable, value): the allocator
     /// reads them from the environment, which the driver sets before
     /// any compile starts.
@@ -756,6 +828,7 @@ struct Parser {
     program_args_from: Option<usize>,
     /// `-h` / `-v` stop the loop with text for stdout.
     print: Option<&'static str>,
+    color: Option<bool>,
     /// The `--explain` selector, resolved once the whole line is read.
     explain: Option<String>,
     /// The `-print-file-name=` operand.
@@ -823,6 +896,41 @@ fn operand(iter: &mut Args<'_>, missing: &str) -> Result<String, ParseError> {
     iter.next().ok_or_else(|| ParseError::diag(missing))
 }
 
+/// A Zig module option. A module is named by its root file; the `Dep`s that
+/// follow a `Module` are its dependencies, and those before any `Module`
+/// are the root module's.
+#[cfg(feature = "zig")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ZigModuleArg {
+    /// `--zig-module=<name>=<path>`: the module `<name>` rooted at `<path>`.
+    Module(String, String),
+    /// `--zig-dep=<name>=<path>`: `@import("<name>")` is the module rooted
+    /// at `<path>`.
+    Dep(String, String),
+}
+
+#[cfg(feature = "zig")]
+impl ZigModuleArg {
+    fn parse(flag: &str, spec: &str) -> Result<Self, ParseError> {
+        let Some((name, path)) = spec
+            .split_once('=')
+            .filter(|(n, p)| !n.is_empty() && !p.is_empty())
+        else {
+            let msg = format!("badc: error: {flag} expects <name>=<path>, got `{spec}`");
+            return Err(ParseError::diag(msg));
+        };
+        if badc::zig::is_global_module(name) {
+            let msg = format!("badc: error: {flag}: every Zig file imports `{name}` already");
+            return Err(ParseError::diag(msg));
+        }
+        let (name, path) = (name.to_string(), path.to_string());
+        Ok(match flag {
+            "--zig-module" => Self::Module(name, path),
+            _ => Self::Dep(name, path),
+        })
+    }
+}
+
 /// A byte count: a decimal integer with an optional unit, decimal (`kB`,
 /// `MB`, `GB`, `TB`, `PB`, `EB`) or binary (`KiB`, `MiB`, `GiB`, `TiB`,
 /// `PiB`, `EiB`).
@@ -866,6 +974,18 @@ fn names_link_input(arg: &str) -> bool {
 
 pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
     let mut p = Parser::default();
+    let read = read_args(&mut p, argv);
+    let color = p.color;
+    match read {
+        Ok(Some(parsed)) => Ok(parsed),
+        Ok(None) => p.finish(),
+        Err(e) => Err(e),
+    }
+    .map_err(|e| ParseError { color, ..e })
+}
+
+/// Read `argv` into `p`; `Some` for a line answered before it is checked.
+fn read_args(p: &mut Parser, argv: Vec<String>) -> Result<Option<Parsed>, ParseError> {
     #[cfg(feature = "modula2")]
     let is_m2_arg = |a: &str| !a.starts_with('-') && super::m2::is_modula2_path(a);
     #[cfg(feature = "modula2")]
@@ -962,6 +1082,7 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
                         | "--target"
                         | "--sysroot"
                         | "-Xlinker"
+                        | "-J"
                 ) {
                     idx += 2;
                 } else {
@@ -1040,7 +1161,7 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
         }
         if p.option(&arg, &mut iter)? {
             if let Some(text) = p.print {
-                return Ok(Parsed::Print(text));
+                return Ok(Some(Parsed::Print(text)));
             }
             continue;
         }
@@ -1058,7 +1179,7 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
         }
         p.positional.push(arg);
     }
-    p.finish()
+    Ok(None)
 }
 
 /// `-march=<cpu>`'s extensions; `native` reads the host's.
@@ -1195,6 +1316,29 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         },
         #[cfg(feature = "c3")]
         "c3" | "c3i" => SourceKind::C3,
+        #[cfg(feature = "zig")]
+        "zig" => SourceKind::Zig,
+        #[cfg(feature = "fortran")]
+        "fortran" | "f90" | "f95" | "f03" | "f08" | "fortran-free" => SourceKind::Fortran {
+            form: badc::fortran::SourceForm::Free,
+            cpp: false,
+        },
+        #[cfg(feature = "fortran")]
+        "f90-cpp-input" | "f95-cpp-input" | "f03-cpp-input" | "f08-cpp-input"
+        | "fortran-cpp-input" => SourceKind::Fortran {
+            form: badc::fortran::SourceForm::Free,
+            cpp: true,
+        },
+        #[cfg(feature = "fortran")]
+        "f77" | "fortran-fixed" => SourceKind::Fortran {
+            form: badc::fortran::SourceForm::Fixed { line_length: 72 },
+            cpp: false,
+        },
+        #[cfg(feature = "fortran")]
+        "f77-cpp-input" | "fortran-fixed-cpp-input" => SourceKind::Fortran {
+            form: badc::fortran::SourceForm::Fixed { line_length: 72 },
+            cpp: true,
+        },
         _ => {
             return Err(ParseError::diag(format!(
                 "badc: error: language `{name}` not recognized"
@@ -1211,6 +1355,7 @@ impl Parser {
     fn option(&mut self, arg: &str, iter: &mut Args<'_>) -> Result<bool, ParseError> {
         Ok(self.gcc_option(arg)?
             || self.mode_option(arg, iter)?
+            || self.fortran_option(arg, iter)?
             || self.preprocess_option(arg, iter)?
             || self.assembler_option(arg, iter)?
             || self.codegen_option(arg)?
@@ -1504,7 +1649,7 @@ impl Parser {
             // option, and its layout and annotations, of which badc has
             // one form, in text.
             "-fdiagnostics-color" | "-fno-diagnostics-color" => {
-                super::diag::set_color(match (name, value) {
+                self.color = match (name, value) {
                     ("-fno-diagnostics-color", "") | (_, "never") => Some(false),
                     ("-fdiagnostics-color", "" | "always") => Some(true),
                     (_, "auto") => None,
@@ -1513,7 +1658,7 @@ impl Parser {
                             "badc: error: `{arg}` takes `always`, `never` or `auto`"
                         )));
                     }
-                });
+                };
                 None
             }
             "-fdiagnostics-format" if value != "text" => not_applied(
@@ -1540,6 +1685,7 @@ impl Parser {
             "--list-symbols" => self.claim(Mode::ListSymbols)?,
             "--dump-headers" => self.claim(Mode::DumpHeaders)?,
             "--dump-bindings" => self.claim(Mode::DumpBindings)?,
+            "--dump-c-library" => self.claim(Mode::DumpCLibrary)?,
             // `--install [<dir>]`: the optional destination is the first
             // positional token; a bare `--install` defaults to $BADC_HOME,
             // else ~/.badc.
@@ -1900,6 +2046,60 @@ impl Parser {
             s if s.starts_with("--compiler-rt-module=") => {
                 front.c3_compiler_rt_module = Some(s["--compiler-rt-module=".len()..].to_string());
             }
+            #[cfg(feature = "zig")]
+            "--zig-no-stdlib" => front.zig_no_stdlib = true,
+            #[cfg(feature = "zig")]
+            "--zig-std" => {
+                front.zig_std = Some(operand(
+                    iter,
+                    "badc: error: --zig-std requires a directory path",
+                )?);
+            }
+            #[cfg(feature = "zig")]
+            s if s.starts_with("--zig-std=") => {
+                front.zig_std = Some(s["--zig-std=".len()..].to_string());
+            }
+            #[cfg(feature = "zig")]
+            "--zig-dep" | "--zig-module" => {
+                let missing = format!("badc: error: {arg} requires <name>=<path>");
+                let spec = operand(iter, &missing)?;
+                front.zig_modules.push(ZigModuleArg::parse(arg, &spec)?);
+            }
+            #[cfg(feature = "zig")]
+            s if s.starts_with("--zig-dep=") || s.starts_with("--zig-module=") => {
+                let (flag, spec) = s.split_once('=').unwrap_or((s, ""));
+                front.zig_modules.push(ZigModuleArg::parse(flag, spec)?);
+            }
+            #[cfg(feature = "zig")]
+            "--zig-test" => front.zig_test = true,
+            #[cfg(feature = "zig")]
+            "--zig-translate-c" => front.zig_translate_c = true,
+            #[cfg(feature = "zig")]
+            "--zig-test-filter" => {
+                front.zig_test_filter = Some(operand(
+                    iter,
+                    "badc: error: --zig-test-filter requires a pattern",
+                )?);
+            }
+            #[cfg(feature = "zig")]
+            s if s.starts_with("--zig-test-filter=") => {
+                front.zig_test_filter = Some(s["--zig-test-filter=".len()..].to_string());
+            }
+            #[cfg(feature = "zig")]
+            s if s.starts_with("--zig-test-runner=") => {
+                front.zig_test_runner = Some(s["--zig-test-runner=".len()..].to_string());
+            }
+            #[cfg(feature = "zig")]
+            "--zig-mode" => {
+                front.zig_mode = Some(operand(
+                    iter,
+                    "badc: error: --zig-mode requires debug|release-safe|release-fast|release-small",
+                )?);
+            }
+            #[cfg(feature = "zig")]
+            s if s.starts_with("--zig-mode=") => {
+                front.zig_mode = Some(s["--zig-mode=".len()..].to_string());
+            }
             // `-fgnu89-inline`: make the GNU89 inline linkage model the
             // unit default in place of C99's.
             "-fgnu89-inline" => front.gnu89_inline = Some(true),
@@ -2112,6 +2312,63 @@ impl Parser {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// The Fortran frontend's options: source form and fixed-form line
+    /// length, default kinds, implicit typing, preprocessing, and the
+    /// `.mod` directory.
+    #[cfg(feature = "fortran")]
+    fn fortran_option(&mut self, arg: &str, iter: &mut Args<'_>) -> Result<bool, ParseError> {
+        let front = &mut self.front;
+        match arg {
+            "-ffree-form" | "--fortran-form=free" => {
+                front.fortran_form = Some(badc::fortran::SourceForm::Free);
+            }
+            "-ffixed-form" | "--fortran-form=fixed" => {
+                let ll = front.fortran_fixed_line_length.unwrap_or(72);
+                front.fortran_form = Some(badc::fortran::SourceForm::Fixed { line_length: ll });
+            }
+            "-ffixed-line-length-none" | "-ffixed-line-length-0" => {
+                front.fortran_fixed_line_length = Some(0);
+            }
+            s if s.starts_with("-ffixed-line-length-") => {
+                let nstr = &s["-ffixed-line-length-".len()..];
+                let n: usize = nstr.parse().map_err(|_| {
+                    ParseError::diag(format!("badc: error: invalid line length in `{s}`"))
+                })?;
+                front.fortran_fixed_line_length = Some(n);
+            }
+            "-fdefault-real-8" => {
+                front.fortran_default_real_kind = Some(8);
+            }
+            // DOUBLE PRECISION stays 8 bytes; badc does not widen it with -fdefault-real-8.
+            "-fdefault-double-8" => {}
+            "-fdefault-integer-8" => {
+                front.fortran_default_int_kind = Some(8);
+            }
+            "-fimplicit-none" => front.fortran_implicit_none = true,
+            "-cpp" => front.fortran_cpp = Some(true),
+            "-nocpp" => front.fortran_cpp = Some(false),
+            "-J" => {
+                let dir = operand(iter, "badc: error: -J requires a directory path")?;
+                if dir.is_empty() {
+                    return Err(ParseError::diag(
+                        "badc: error: -J requires a non-empty directory path",
+                    ));
+                }
+                front.fortran_mod_dir = Some(dir);
+            }
+            s if s.starts_with("-J") && s.len() > 2 => {
+                front.fortran_mod_dir = Some(s[2..].to_string());
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    #[cfg(not(feature = "fortran"))]
+    fn fortran_option(&mut self, _: &str, _: &mut Args<'_>) -> Result<bool, ParseError> {
+        Ok(false)
     }
 
     /// `-Wa,<opt>[,<opt>...]` and `-Xassembler <opt>`: the two
@@ -2823,6 +3080,8 @@ impl Parser {
                 );
             }
             "--emit-relocs" => link.emit_relocs = true,
+            "--gc-sections" | "-dead_strip" => link.gc_sections = true,
+            "--no-gc-sections" => link.gc_sections = false,
             // GNU ld's `--out-implib`: a PE DLL's import library, as link.exe
             // writes beside the DLL.
             "--out-implib" => {
@@ -3011,7 +3270,7 @@ impl Parser {
                 ),
             );
         }
-        let tty = super::diag::color_diagnostics();
+        let tty = resolve_color(self.color);
         let mut lines: Vec<String> = sink
             .diagnostics()
             .iter()
@@ -3080,6 +3339,10 @@ impl Parser {
             )));
         }
         self.front.diag.msvc_levels(self.front.msvc);
+        #[cfg(feature = "zig")]
+        {
+            self.front.zig_link_libc = self.link.lib_names().any(|name| name == "c");
+        }
         self.check_jit_target(mode, target)?;
         if self.program_args_from.is_some() && !matches!(mode, Mode::Jit | Mode::Interp) {
             return Err(ParseError::diag(
@@ -3124,6 +3387,7 @@ impl Parser {
                     | Mode::ListSymbols
                     | Mode::DumpHeaders
                     | Mode::DumpBindings
+                    | Mode::DumpCLibrary
                     | Mode::Jit
                     | Mode::DumpNativeLink
             )
@@ -3169,6 +3433,7 @@ impl Parser {
         Ok(Parsed::Run(Box::new(Cli {
             mode,
             target,
+            color: self.color,
             output_path: self.output_path,
             compile_only: self.compile_only,
             assembly: self.assembly,
@@ -3545,6 +3810,9 @@ impl Parser {
             })?;
         }
         self.front.aarch64_features = Some(features);
+        if option == "-mcpu" && base != "native" {
+            self.front.cpu_name = Some(base.to_string());
+        }
         Ok(())
     }
 
@@ -3576,6 +3844,7 @@ impl Parser {
                 let named = march(cpu)?;
                 if named.covers_baseline() {
                     features = named;
+                    self.front.cpu_name = (cpu != "native").then(|| cpu.to_string());
                 } else {
                     let text = format!(
                         "`{arg}` is not applied: x86-64 code assumes x86-64-v3, which the CPU lacks"
@@ -3655,6 +3924,7 @@ impl Parser {
         }
         self.codegen.x86_features = features;
         self.codegen.no_fp_regs = no_fp;
+        self.front.x86_isa_chosen = true;
         Ok(())
     }
 
@@ -3794,7 +4064,7 @@ impl FrontEnd {
     /// what it decides on top: include tracking, the assembler flag,
     /// and the ELF class and code model a relocatable emit carries.
     pub(crate) fn compile_options(&self, label: &str) -> badc::CompileOptions {
-        badc::CompileOptions::default()
+        let opts = badc::CompileOptions::default()
             .with_gnu(self.gnu)
             .with_gnuc_version(self.gnuc_version)
             .with_msvc(self.msvc)
@@ -3803,6 +4073,7 @@ impl FrontEnd {
             .with_short_wchar(self.short_wchar)
             .with_macos_min(self.macos_min)
             .with_aarch64_features(self.aarch64_features)
+            .with_cpu_choice(self.cpu_name.clone(), self.x86_isa_chosen)
             .with_prototypes(self.prototypes)
             .with_char_signed(self.char_signed)
             .with_wrapv(self.wrapv)
@@ -3838,7 +4109,31 @@ impl FrontEnd {
             .with_translation_time(self.translation_time)
             .with_source_label(label.to_string())
             .with_diag(self.diag.clone())
-            .with_preprocessed(self.source_kind(label).is_preprocessed())
+            .with_preprocessed(self.source_kind(label).is_preprocessed());
+        #[cfg(feature = "zig")]
+        let opts =
+            opts.with_zig_translate(self.zig_translate_c)
+                .with_aro_args(badc::c5::aro::Args {
+                    mode: self.zig_translate_mode(),
+                    link_libc: self.zig_link_libc,
+                    iso: self.iso_dialect,
+                });
+        opts
+    }
+
+    /// The mode a Zig translation takes: `--zig-mode`'s, else release-fast
+    /// under `-O`, else debug.
+    #[cfg(feature = "zig")]
+    fn zig_translate_mode(&self) -> badc::c5::aro::Mode {
+        use badc::c5::aro::Mode;
+        match self.zig_mode.as_deref() {
+            Some("release-safe" | "ReleaseSafe") => Mode::ReleaseSafe,
+            Some("release-fast" | "ReleaseFast") => Mode::ReleaseFast,
+            Some("release-small" | "ReleaseSmall") => Mode::ReleaseSmall,
+            Some(_) => Mode::Debug,
+            None if self.optimize => Mode::ReleaseFast,
+            None => Mode::Debug,
+        }
     }
 
     /// The language `path` is translated as: its `-x` language, or the one
@@ -4385,11 +4680,22 @@ mod tests {
             message.contains("takes `always`, `never` or `auto`"),
             "{message}"
         );
-        parse(&["-fdiagnostics-color", "-c", "a.c"]);
-        assert!(super::super::diag::color_diagnostics());
-        parse(&["-fno-diagnostics-color", "-c", "a.c"]);
-        assert!(!super::super::diag::color_diagnostics());
-        parse(&["-fdiagnostics-color=auto", "-c", "a.c"]);
+        assert_eq!(
+            parse(&["-fdiagnostics-color", "-c", "a.c"]).color,
+            Some(true)
+        );
+        assert_eq!(
+            parse(&["-fno-diagnostics-color", "-c", "a.c"]).color,
+            Some(false)
+        );
+        assert_eq!(
+            parse(&["-fdiagnostics-color=auto", "-c", "a.c"]).color,
+            None
+        );
+        // The line's own warnings follow its choice, wherever it stands.
+        let warning = |choice| parse(&["-fno-reorder-blocks", choice, "-c", "a.c"]).diagnostics;
+        assert!(warning("-fdiagnostics-color=always")[0].contains("\u{1b}["));
+        assert!(!warning("-fdiagnostics-color=never")[0].contains("\u{1b}["));
     }
 
     #[test]
@@ -5805,6 +6111,36 @@ mod tests {
             ),
         ] {
             assert_eq!(reject(args).0, want, "{args:?}");
+        }
+    }
+
+    /// GNU ld's `--gc-sections` / `--no-gc-sections` and ld64's
+    /// `-dead_strip` are taken on each format, plainly and through `-Wl,`
+    /// and `-Xlinker`; the last one holds.
+    #[test]
+    fn gc_sections_and_dead_strip_are_taken_on_each_format() {
+        for target in [
+            "--target=linux-x64",
+            "--target=linux-aarch64",
+            "--target=macos-aarch64",
+            "--target=windows-x64",
+            "--target=windows-arm64",
+        ] {
+            for spelling in ["--gc-sections", "-dead_strip"] {
+                let wl = format!("-Wl,{spelling}");
+                for args in [
+                    &[target, spelling, "a.c"][..],
+                    &[target, wl.as_str(), "a.c"],
+                    &[target, "-Xlinker", spelling, "a.c"],
+                ] {
+                    let cli = parse(args);
+                    assert!(cli.link.gc_sections, "{args:?}");
+                    assert_eq!(cli.link_refusal(false), None, "{args:?}");
+                }
+            }
+            let off = parse(&[target, "-Wl,-dead_strip,--no-gc-sections", "a.c"]);
+            assert!(!off.link.gc_sections, "{target}");
+            assert!(!parse(&[target, "a.c"]).link.gc_sections, "{target}");
         }
     }
 

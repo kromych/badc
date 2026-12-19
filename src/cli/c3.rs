@@ -3,18 +3,19 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+use badc::c3::ast::{FeatDefDecl, TopDecl};
 use badc::c3::{
     C3Error, CompileOptions, LineMap, SourceUnit, collect_unit_embeds, collect_unit_imports,
-    compile_units, is_stdlib_module, parse,
+    compile_units_with_warnings, is_stdlib_module, parse,
 };
-use badc::{NativeOptions, OnDemandSources, OutputKind, Vm, jit_run_with_sources};
+use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
 use super::args::Cli;
 use super::c3_project::{
     C3ManifestBundle, C3TargetType, collect_files_in_dir, load_c3_library, load_c3_project,
     path_stays_within_root,
 };
-use super::diag::{eprint_diagnostic, rendered};
+use super::diag::{eprint_diagnostic, eprint_diagnostics, rendered};
 use super::inputs::{
     Inputs, LinkInput, StdinSource, native_defined_globals, unreadable_object_reason,
 };
@@ -84,6 +85,8 @@ pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         }
     }
     apply_manifest_bundle(&mut cli, &mut c3_sources, &mut inputs, &bundle);
+    cli.front.c3_defines_reach_c =
+        (inputs.sources.iter()).any(|s| cli.front.source_kind(s).takes_macros());
 
     if c3_sources.is_empty() {
         eprint_diagnostic("badc: error: no C3 source files specified");
@@ -96,7 +99,8 @@ pub(crate) fn run_c3(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     }
 
     if matches!(cli.mode, Mode::Jit | Mode::Interp) {
-        run_c3_in_process(&cli, &c3_sources, &bundle.search_dirs, &inputs, stdin);
+        let exec = run_c3_in_process(&cli, &c3_sources, &bundle.search_dirs, &inputs, stdin);
+        return super::hand_off(exec);
     }
 
     if cli.compile_only {
@@ -421,15 +425,22 @@ fn scan_file_module_headers(src: &str) -> Vec<String> {
     mods
 }
 
-fn build_stdlib_index(std_dir: &Path, freestanding: bool) -> BTreeMap<String, Vec<PathBuf>> {
+/// The library's modules and their files, and the files that use
+/// `$featdef`: c3c parses every library file, so the features they
+/// declare are declared for any program.
+fn build_stdlib_index(std_dir: &Path, freestanding: bool) -> StdlibIndex {
     let mut index: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    let mut featdef_files = Vec::new();
     for f in collect_files_in_dir(std_dir, true, &["c3", "c3i"]) {
-        if !freestanding && is_nolibc_stdlib_path(&f) {
-            continue;
-        }
         let Ok(src) = std::fs::read_to_string(&f) else {
             continue;
         };
+        if src.contains("$featdef") {
+            featdef_files.push(f.clone());
+        }
+        if !freestanding && is_nolibc_stdlib_path(&f) {
+            continue;
+        }
         let mods = scan_file_module_headers(&src);
         if mods.is_empty() {
             let def = default_module_name(&f.to_string_lossy());
@@ -440,7 +451,30 @@ fn build_stdlib_index(std_dir: &Path, freestanding: bool) -> BTreeMap<String, Ve
             }
         }
     }
-    index
+    (index, featdef_files)
+}
+
+type StdlibIndex = (BTreeMap<String, Vec<PathBuf>>, Vec<PathBuf>);
+
+/// The `$featdef` declarations of the library files a program does not load.
+fn library_feature_defs(files: &[PathBuf], loaded: &BTreeSet<PathBuf>) -> Vec<FeatDefDecl> {
+    let mut out = Vec::new();
+    for f in files {
+        let canon = std::fs::canonicalize(f).unwrap_or_else(|_| f.clone());
+        if loaded.contains(&canon) {
+            continue;
+        }
+        let Ok(Ok(file)) = std::fs::read_to_string(f).map(|src| parse(&src)) else {
+            continue;
+        };
+        for sec in file.sections {
+            out.extend(sec.decls.into_iter().filter_map(|d| match d {
+                TopDecl::FeatDef(fd) => Some(fd),
+                _ => None,
+            }));
+        }
+    }
+    out
 }
 
 fn lookup_stdlib_index(index: &BTreeMap<String, Vec<PathBuf>>, mod_path: &str) -> Vec<PathBuf> {
@@ -640,7 +674,7 @@ fn compile_c3_sources_with_siblings(
     }
     while let Some(mod_path) = queue.pop_front() {
         let mut found_files = Vec::new();
-        if let Some(ref idx) = stdlib_index {
+        if let Some((ref idx, _)) = stdlib_index {
             found_files = lookup_stdlib_index(idx, &mod_path);
         }
         if found_files.is_empty() && !defined_mods.contains(&mod_path) {
@@ -693,14 +727,44 @@ fn compile_c3_sources_with_siblings(
         .with_stdlib(use_bundled_stdlib)
         .with_test_mode(cli.front.c3_test)
         .with_debug_sources(debug_sources)
-        .with_debug_texts(debug_texts);
+        .with_debug_texts(debug_texts)
+        .with_diag(cli.front.diag.clone())
+        .with_defines_reach_c(cli.front.c3_defines_reach_c);
+    if let Some((_, ref files)) = stdlib_index {
+        opts = opts.with_library_feature_defs(library_feature_defs(files, &loaded_paths));
+    }
     if let Some(ref rt_mod) = cli.front.c3_compiler_rt_module {
         opts = opts.with_compiler_rt_module(rt_mod.clone());
     }
+    // In a build with sources the C preprocessor runs over, a `-D` or `-U`
+    // naming a built-in feature is for C.
+    let for_c = cli.front.c3_defines_reach_c;
     for (name, _) in &cli.front.defines {
+        if badc::c3::is_builtin_feature(name) {
+            if for_c {
+                continue;
+            }
+            eprint_diagnostic(format!(
+                "badc: error: '{name}' is a built-in feature and cannot be set with '-D' \
+                 or added as a project 'feature'."
+            ));
+            std::process::exit(1);
+        }
         if !cli.front.undefines.iter().any(|u| u == name) {
             opts = opts.with_feature(name.clone());
         }
+    }
+    for name in &cli.front.undefines {
+        if badc::c3::is_builtin_feature(name) {
+            if for_c {
+                continue;
+            }
+            eprint_diagnostic(format!(
+                "badc: error: '{name}' is a built-in feature and cannot be removed with '-U'."
+            ));
+            std::process::exit(1);
+        }
+        opts = opts.with_removed_feature(name.clone());
     }
     for lu in &loaded {
         let base_dir = Path::new(&lu.path)
@@ -718,7 +782,10 @@ fn compile_c3_sources_with_siblings(
         }
     }
 
-    match compile_units(&units, &opts) {
+    let (program, warnings) = compile_units_with_warnings(&units, &opts);
+    let promoted = eprint_diagnostics(&warnings).is_err();
+    match program {
+        Ok(_) if promoted => std::process::exit(1),
         Ok(program) => program,
         Err(errs) => {
             let mut by_file: BTreeMap<String, (&str, &LineMap)> = BTreeMap::new();
@@ -739,6 +806,7 @@ fn report_c3_errors(
     default_map: &LineMap,
     by_file: &BTreeMap<String, (&str, &LineMap)>,
 ) {
+    let mut diags = Vec::with_capacity(errs.len());
     for err in errs {
         let (file, src, map) = if let Some(f) = &err.file
             && let Some(&(s, m)) = by_file.get(f)
@@ -747,8 +815,9 @@ fn report_c3_errors(
         } else {
             (default_file, default_src, default_map)
         };
-        eprint_diagnostic(err.render_rich(file, src, map));
+        diags.push(err.to_diagnostic(file, src, map));
     }
+    let _ = eprint_diagnostics(&diags);
 }
 
 fn run_c3_in_process(
@@ -757,7 +826,7 @@ fn run_c3_in_process(
     extra_search_dirs: &[PathBuf],
     inputs: &Inputs,
     stdin: &StdinSource,
-) -> ! {
+) -> super::Exec {
     if !inputs.sources.is_empty() || !inputs.objects.is_empty() || !inputs.archives.is_empty() {
         eprint_diagnostic(format!(
             "badc: error: {} runs C3 sources directly and does not mix C/object/archive inputs",
@@ -788,13 +857,7 @@ fn run_c3_in_process(
         };
         let sources = OnDemandSources::new(badc::Target::host(), front)
             .with_required(cli.link.required.clone());
-        match jit_run_with_sources(&program, &prog_args, jit_opts, &sources, &mut report) {
-            Ok(code) => std::process::exit(code),
-            Err(e) => {
-                eprint_diagnostic(e);
-                std::process::exit(1);
-            }
-        }
+        return super::jit_exec(&program, &prog_args, jit_opts, &sources, &mut report);
     }
     let sources =
         OnDemandSources::new(program.target, front).with_required(cli.link.required.clone());
@@ -804,6 +867,9 @@ fn run_c3_in_process(
     }
     if cli.trace {
         vm = vm.with_trace();
+    }
+    if cli.codegen.dump_ssa {
+        eprint!("{}", vm.ssa_dump());
     }
     match vm.run() {
         Ok(res) => {
@@ -844,7 +910,7 @@ fn emit_c3_reloc_bytes(
             (bytes, emitted.ssa_dump)
         }
         Err(e) => {
-            eprint_diagnostic(format!("badc: error: {e}"));
+            super::diag::eprint_error("badc: ", &e);
             std::process::exit(1);
         }
     }

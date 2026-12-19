@@ -39,6 +39,7 @@ use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
+use arg_pack::ArgPack;
 
 use crate::c5::codegen::Abi;
 use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate};
@@ -51,6 +52,13 @@ use crate::c5::ir::{
     Terminator, ValueId,
 };
 use crate::c5::simd;
+
+mod arg_pack;
+
+/// Whether `func` holds an argument pack, which only an inlined copy resolves.
+pub(crate) fn holds_arg_pack(func: &FunctionSsa) -> bool {
+    arg_pack::reads(func).is_some()
+}
 
 /// Outer candidacy fixpoint cap: re-evaluating candidacy after each
 /// substitution pass lets a helper that became a leaf inline on the
@@ -1742,6 +1750,7 @@ struct CalleeFacts {
     live: Vec<bool>,
     /// [`emitted_inst_count`] of the body.
     emitted: usize,
+    pack: Option<bool>,
 }
 
 /// Facts keyed by callee entry pc.
@@ -1872,6 +1881,7 @@ fn callee_facts(callee: &FunctionSsa) -> CalleeFacts {
         needs_reloc,
         emitted: emitted_over(callee, &live),
         live,
+        pack: arg_pack::reads(callee),
     }
 }
 
@@ -1908,6 +1918,7 @@ fn result_read_without_value(reads: &[bool], call_pc: u32, callee: &FunctionSsa)
 fn lasting_cells(callee: &FunctionSsa, live: &[bool], param_copy: bool, relocated: usize) -> i64 {
     let vectors = crate::c5::codegen::ssa::vector_slots::spliced_slots(callee);
     let params = param_agg_slots(callee);
+    let objects = crate::c5::ir::ObjectCells::new(&callee.multi_cell_slots);
     let mut kept: BTreeMap<i64, i64> = BTreeMap::new();
     for (v, inst) in callee.insts.iter().enumerate() {
         let off = match *inst {
@@ -1922,12 +1933,7 @@ fn lasting_cells(callee: &FunctionSsa, live: &[bool], param_copy: bool, relocate
         if !live[v] || off >= 0 {
             continue;
         }
-        let (base, cells) = callee
-            .multi_cell_slots
-            .iter()
-            .copied()
-            .find(|&(b, c)| b <= off && off < b + c)
-            .unwrap_or((off, 1));
+        let (base, cells) = objects.of(off);
         if !vectors.contains(&base) && (param_copy || !params.contains(&base)) {
             kept.insert(base, cells);
         }
@@ -2016,8 +2022,55 @@ fn live_inst_mask(func: &FunctionSsa) -> Vec<bool> {
 /// Code the emit issues for `func`: the values of [`live_inst_mask`]
 /// plus one control transfer per block. The arena holds no branches, so
 /// counting values alone under-measures a branchy body by its blocks.
-fn emitted_inst_count(func: &FunctionSsa) -> usize {
+pub(crate) fn emitted_inst_count(func: &FunctionSsa) -> usize {
     emitted_over(func, &live_inst_mask(func))
+}
+
+/// Whether folding shrank a direct callee into its [`body_cap`] or brought an
+/// over-budget direct caller back inside [`CALLER_INST_BUDGET`].
+pub(crate) fn direct_call_participant_shrank(
+    funcs: &[FunctionSsa],
+    prev_sizes: &BTreeMap<usize, usize>,
+    baseline: &BTreeMap<usize, usize>,
+    cap: u32,
+) -> bool {
+    let mut callees: BTreeSet<usize> = BTreeSet::new();
+    let mut callers: BTreeSet<usize> = BTreeSet::new();
+    for f in funcs {
+        let mut calls = false;
+        for b in &f.blocks {
+            for pc in b.inst_range.clone() {
+                if let Inst::Call { target_pc, .. } = f.insts[pc as usize] {
+                    callees.insert(target_pc);
+                    calls = true;
+                }
+            }
+        }
+        if calls {
+            callers.insert(f.ent_pc);
+        }
+    }
+    if callees.is_empty() {
+        return false;
+    }
+    funcs.iter().any(|f| {
+        let Some(&prev) = prev_sizes.get(&f.ent_pc) else {
+            return false;
+        };
+        let callee_crossed = callees.contains(&f.ent_pc) && {
+            let bound = body_cap(f, cap);
+            prev > bound && emitted_inst_count(f) <= bound
+        };
+        let caller_crossed = callers.contains(&f.ent_pc) && {
+            let limit = baseline
+                .get(&f.ent_pc)
+                .copied()
+                .unwrap_or(prev)
+                .saturating_add(CALLER_INST_BUDGET);
+            prev > limit && emitted_inst_count(f) <= limit
+        };
+        callee_crossed || caller_crossed
+    })
 }
 
 /// [`emitted_inst_count`] over `func`'s [`live_inst_mask`].
@@ -2160,6 +2213,7 @@ fn rewrite_callee_inst(
     args: &[ValueId],
     callee_remap: &[ValueId],
     agg_map: &[u32],
+    pack: &ArgPack,
 ) -> Option<Inst> {
     match inst {
         Inst::ParamRef { idx, .. } => {
@@ -2186,6 +2240,7 @@ fn rewrite_callee_inst(
             let mut copy = inst.clone();
             remap_inst_operands(&mut copy, callee_remap);
             remap_inst_agg_descs(&mut copy, agg_map);
+            pack.expand(&mut copy, args);
             Some(copy)
         }
     }
@@ -2616,6 +2671,7 @@ struct Site<'a> {
     call_pc: u32,
     callee: Callee<'a>,
     args: Vec<ValueId>,
+    pack: ArgPack,
     ret_slot: i64,
     region_base: i64,
 }
@@ -2627,6 +2683,7 @@ struct SitePlan<'a> {
     facts: &'a CalleeFacts,
     call_pc: u32,
     args: &'a [ValueId],
+    pack: &'a ArgPack,
     ret_slot: i64,
     region_base: i64,
     needed: i64,
@@ -2772,6 +2829,7 @@ impl<'a> SitePlan<'a> {
             facts,
             call_pc: site.call_pc,
             args: &site.args,
+            pack: &site.pack,
             ret_slot: site.ret_slot,
             region_base,
             needed: callee.locals + facts.relocated.len() as i64,
@@ -2955,12 +3013,14 @@ struct Emitted {
     insts: Vec<Inst>,
     src: Vec<crate::c5::ir::InstSrc>,
     f32: Vec<bool>,
+    /// The position [`Self::push`] gives: the call site of the body spliced.
+    at: crate::c5::ir::InstSrc,
 }
 
 impl Emitted {
     fn push(&mut self, inst: Inst, f32: bool) -> ValueId {
         self.insts.push(inst);
-        self.src.push(crate::c5::ir::InstSrc::default());
+        self.src.push(self.at);
         self.f32.push(f32);
         self.len() - 1
     }
@@ -3025,7 +3085,7 @@ fn emit_callee_body(
                     splice_param_ref(
                         *kind,
                         arg,
-                        crate::c5::ir::InstSrc::default(),
+                        out.at,
                         &mut out.insts,
                         &mut out.src,
                         &mut out.f32,
@@ -3041,7 +3101,7 @@ fn emit_callee_body(
                     splice_param_ref(
                         *kind,
                         arg,
-                        crate::c5::ir::InstSrc::default(),
+                        out.at,
                         &mut out.insts,
                         &mut out.src,
                         &mut out.f32,
@@ -3101,7 +3161,13 @@ fn emit_callee_body(
                 | Inst::AllocaInit(_)
                 | Inst::LifetimeEnd(_) => NO_VALUE,
                 _ => {
-                    match rewrite_callee_inst(cinst, &remapped_args, &p.callee_remap, &p.agg_map) {
+                    match rewrite_callee_inst(
+                        cinst,
+                        &remapped_args,
+                        &p.callee_remap,
+                        &p.agg_map,
+                        p.pack,
+                    ) {
                         // A nested call's aggregate-return slot is a callee
                         // own local; it takes the region shift its `LocalAddr`
                         // readers take just above.
@@ -3173,7 +3239,7 @@ fn emit_callee_body(
         };
         new_blocks.push(Block {
             start_pc: 0,
-            term_src: cblock.term_src,
+            term_src: out.at,
             inst_range: block_start..out.len(),
             terminator,
         });
@@ -3343,6 +3409,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         insts: Vec::with_capacity(at as usize),
         src: Vec::with_capacity(at as usize),
         f32: Vec::with_capacity(at as usize),
+        at: Default::default(),
     };
     let mut new_blocks: Vec<Block> = Vec::with_capacity(callee_base as usize);
     let emit_caller_inst = |pc: u32, out: &mut Emitted, original: &mut FunctionSsa| {
@@ -3372,6 +3439,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
             for q in pc..p.call_pc {
                 emit_caller_inst(q, &mut out, &mut original);
             }
+            out.at = (original.inst_src.get(p.call_pc as usize).copied()).unwrap_or_default();
             // The prologue's copy of each by-value aggregate argument into
             // the parameter's cell, reproduced here because the splice
             // removes the prologue. C99 6.5.2.2p4: the parameter holds the
@@ -3487,6 +3555,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
     // emitted after its body.
     let callee_insts_start = out.len();
     for p in plans.iter_mut() {
+        out.at = (original.inst_src.get(p.call_pc as usize).copied()).unwrap_or_default();
         emit_callee_body(p, &mut out, &remap, &mut new_blocks);
     }
     debug_assert_eq!(out.len(), at);
@@ -3654,6 +3723,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         did_unroll: original.did_unroll,
         did_inline: original.did_inline,
         frees_rbp: original.frees_rbp,
+        edges_split: original.edges_split,
         fenv_access: frame.fenv_access,
     };
 }
@@ -3695,21 +3765,23 @@ fn merge_frames(original: &mut FunctionSsa, plans: &[SitePlan<'_>]) -> MergedFra
         ssp: original.ssp,
         fenv_access: original.fenv_access,
     };
+    let mut objects: BTreeSet<(i64, i64)> = m.multi_cell_slots.iter().copied().collect();
+    let mut arrays: BTreeSet<i64> = m.array_slots.iter().copied().collect();
+    let mut vectors: BTreeSet<i64> = m.vector_objects.iter().copied().collect();
     for p in plans {
         let (callee, base) = (p.callee, p.region_base);
         m.locals = m.locals.max(base + p.needed);
         for &(slot, size) in &callee.multi_cell_slots {
-            let rec = (slot - base, size);
-            if !m.multi_cell_slots.contains(&rec) {
-                m.multi_cell_slots.push(rec);
+            if objects.insert((slot - base, size)) {
+                m.multi_cell_slots.push((slot - base, size));
             }
         }
-        for (from, to) in [
-            (&callee.array_slots, &mut m.array_slots),
-            (&callee.vector_objects, &mut m.vector_objects),
+        for (from, to, seen) in [
+            (&callee.array_slots, &mut m.array_slots, &mut arrays),
+            (&callee.vector_objects, &mut m.vector_objects, &mut vectors),
         ] {
             for &slot in from {
-                if !to.contains(&(slot - base)) {
+                if seen.insert(slot - base) {
                     to.push(slot - base);
                 }
             }
@@ -4029,6 +4101,7 @@ fn inline_caller(
         } = &**call;
         callees
             .get(target_pc)
+            .filter(|c| ArgPack::admits(facts[&c.ent_pc].pack, call))
             // A call passing fewer arguments than the callee has
             // parameters (an argument-count mismatch, e.g. via a
             // macro) would leave a callee `ParamRef` with no
@@ -4085,6 +4158,10 @@ fn inline_caller(
                         any_change = true;
                         let remapped_args: Vec<ValueId> =
                             call_args.iter().map(|&a| map_v(a, &remap)).collect();
+                        let Inst::Call { call, .. } = inst else {
+                            unreachable!("a flat site is a direct call")
+                        };
+                        let pack = ArgPack::at(call);
                         let callee_block = &callee.blocks[0];
                         let mut callee_remap: Vec<ValueId> = vec![NO_VALUE; callee.insts.len()];
                         // The result slot of an aggregate-return callee (the
@@ -4212,9 +4289,13 @@ fn inline_caller(
                                 }
                                 _ => {}
                             }
-                            if let Some(translated) =
-                                rewrite_callee_inst(cinst, &remapped_args, &callee_remap, agg_map)
-                            {
+                            if let Some(translated) = rewrite_callee_inst(
+                                cinst,
+                                &remapped_args,
+                                &callee_remap,
+                                agg_map,
+                                &pack,
+                            ) {
                                 let f32 = callee.f32_values.get(ce_pc as usize).copied();
                                 callee_remap[ce_pc as usize] =
                                     tape.add(translated, src_pos, f32.unwrap_or(false));
@@ -4393,6 +4474,7 @@ fn splice_multi_block(
                     && call.args.len() >= c.n_params
                     && !result_read_without_value(&reads, pc, c)
                     && (c.ret_agg.is_none() || call.ret_slot_local != 0)
+                    && ArgPack::admits(facts[target_pc].pack, call)
                 {
                     let CallOperands {
                         arg_aggs,
@@ -4480,6 +4562,7 @@ fn splice_multi_block(
                         call_pc: pc,
                         callee: Callee { body: c, facts: f },
                         args: bound,
+                        pack: ArgPack::at(call),
                         ret_slot: *ret_slot_local,
                         region_base,
                     });
@@ -5093,9 +5176,10 @@ pub(crate) fn devirtualize(
     funcs: &mut [FunctionSsa],
     code_syms: &BTreeMap<u32, usize>,
     extern_fns: &BTreeMap<usize, ExternFnTarget>,
-) {
+) -> bool {
     let sp_tainted = crate::c5::ir::sp_asm_reachers(funcs);
-    devirtualize_indirect_calls(funcs, &sp_tainted, &BTreeMap::new(), code_syms, extern_fns);
+    !devirtualize_indirect_calls(funcs, &sp_tainted, &BTreeMap::new(), code_syms, extern_fns)
+        .is_empty()
 }
 
 /// Which inline request a report covers: `always_inline` /
@@ -5189,6 +5273,7 @@ mod tests {
             call: CallOperands {
                 args: Vec::new(),
                 fixed_args: 0,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
@@ -5198,6 +5283,7 @@ mod tests {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack: false,
             }
             .into(),
         }
@@ -5226,12 +5312,13 @@ mod tests {
                         value: false,
                         volatile_object: false,
                         early_clobber: false,
-                        fp_limit: 0,
+                        fp_regs: 0,
                     }],
                     clobber_regs: 0,
                     clobber_fp_regs: 0,
                     clobber_memory: false,
                     basic: false,
+                    volatile: true,
                 }),
                 args: alloc::vec![0],
             },
@@ -5518,6 +5605,7 @@ mod tests {
                     args: alloc::vec![],
                     callee_conv: crate::c5::codegen::CallConv::Target,
                     fixed_args: 0,
+                    callee_variadic: false,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
@@ -5525,7 +5613,8 @@ mod tests {
                     arg_aggs: alloc::vec![],
                     ret_agg: None,
                     ret_slot_local: 0,
-                    parts: Vec::new()
+                    parts: Vec::new(),
+                    pack: false,
                 }
                 .into()
             },
@@ -6038,6 +6127,7 @@ mod tests {
             clobber_fp_regs: 0,
             clobber_memory: false,
             basic: false,
+            volatile: true,
         };
         for t in [
             b"mov %%rsp, 24(%%rdx)".as_slice(),
@@ -6087,6 +6177,7 @@ mod tests {
             call: CallOperands {
                 args: Vec::new(),
                 fixed_args: 0,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
@@ -6096,6 +6187,7 @@ mod tests {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack: false,
             }
             .into(),
         };
@@ -6799,12 +6891,13 @@ mod tests {
                 value: false,
                 volatile_object: false,
                 early_clobber: false,
-                fp_limit: 0,
+                fp_regs: 0,
             }],
             clobber_regs: 0,
             clobber_fp_regs: 0,
             clobber_memory: false,
             basic: false,
+            volatile: true,
         };
         // Spill (params only): v0 ParamRef, v1 StoreLocal; then v2
         // LocalAddr(slot); v3 asm writes the output through v2; v4 reads
@@ -6888,12 +6981,13 @@ mod tests {
                             value: false,
                             volatile_object: false,
                             early_clobber: false,
-                            fp_limit: 0,
+                            fp_regs: 0,
                         }],
                         clobber_regs: 0,
                         clobber_fp_regs: 0,
                         clobber_memory: true,
                         basic: false,
+                        volatile: true,
                     }),
                     args: alloc::vec![0],
                 },
@@ -6949,6 +7043,7 @@ mod tests {
                     kind: LoadKind::I64,
                     volatile: false,
                     seg: AsmSeg::Gs,
+                    pc_rel: false,
                 },
             ]
             .into(),
@@ -6995,6 +7090,7 @@ mod tests {
                     kind: StoreKind::I64,
                     volatile: false,
                     seg: AsmSeg::Fs,
+                    pc_rel: false,
                 },
             ]
             .into(),
@@ -7045,6 +7141,7 @@ mod tests {
             clobber_fp_regs: 0,
             clobber_memory: false,
             basic: false,
+            volatile: true,
         };
         let f = FunctionSsa {
             is_naked: true,
@@ -7137,6 +7234,7 @@ mod tests {
                 call: CallOperands {
                     args: Vec::new(),
                     fixed_args: 0,
+                    callee_variadic: false,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
@@ -7146,6 +7244,7 @@ mod tests {
                     ret_agg: None,
                     ret_slot_local: 0,
                     parts: Vec::new(),
+                    pack: false,
                 }
                 .into(),
             }]
@@ -7232,6 +7331,7 @@ mod tests {
             call: CallOperands {
                 args: Vec::new(),
                 fixed_args: 0,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
@@ -7241,6 +7341,7 @@ mod tests {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack: false,
             }
             .into(),
         };
@@ -7529,6 +7630,7 @@ mod tests {
             call: CallOperands {
                 args: alloc::vec![arg],
                 fixed_args: 1,
+                callee_variadic: false,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                 low_word_args: 0,
@@ -7538,6 +7640,7 @@ mod tests {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack: false,
             }
             .into(),
         };
@@ -7768,6 +7871,7 @@ mod tests {
                 call: CallOperands {
                     args: alloc::vec![],
                     fixed_args: 0,
+                    callee_variadic: false,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
@@ -7776,7 +7880,8 @@ mod tests {
                     arg_aggs: alloc::vec![],
                     ret_agg: None,
                     ret_slot_local: 0,
-                    parts: Vec::new()
+                    parts: Vec::new(),
+                    pack: false,
                 }
                 .into()
             },

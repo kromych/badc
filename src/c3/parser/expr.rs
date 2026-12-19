@@ -1228,6 +1228,7 @@ impl Parser {
                     };
                 }
                 let end = self.expect(&TokenKind::RParen, "`)`");
+                self.check_feature_operands(&feat_e);
                 Expr {
                     kind: ExprKind::CtFeature(Box::new(feat_e)),
                     span: tok.span.merge(end),

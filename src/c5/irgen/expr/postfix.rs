@@ -67,6 +67,26 @@ impl<'a> Walker<'a> {
         args: &'a [ExprId],
         ty: i64,
     ) -> Result<ValueId, WalkError> {
+        // `__builtin_va_arg_pack()` is no value; the inliner supplies it.
+        let pack = args.last().is_some_and(|&a| {
+            matches!(self.ast.expr(a), Expr::Intrinsic { kind, .. }
+                if *kind == crate::c5::op::Intrinsic::VaArgPack as i64)
+        });
+        let args = if pack { &args[..args.len() - 1] } else { args };
+        let result = self.walk_call_args(b, callee, args, ty, pack);
+        debug_assert!(!b.pack_pending(), "a packed call built no call");
+        result
+    }
+
+    /// [`Self::walk_call`] less the argument pack, when `pack`.
+    fn walk_call_args(
+        &mut self,
+        b: &mut SsaBuilder,
+        callee: ExprId,
+        args: &'a [ExprId],
+        ty: i64,
+        pack: bool,
+    ) -> Result<ValueId, WalkError> {
         let callee_conv = self.callee_conv(callee);
         // A dllimport function is called through the address its import
         // slot holds, and under `-fno-plt` one the link resolves through
@@ -84,6 +104,12 @@ impl<'a> Walker<'a> {
             && (*class == Token::Fun as i64 || binding_defined_here(self.symbols, *sym, *class))
             && bound_later(self.symbols, *sym, *class).is_none()
         {
+            // TODO: a packed call to a function returning through the out-pointer.
+            if pack {
+                return Err(WalkError::Unsupported(
+                    "`__builtin_va_arg_pack` passed to a function returning a structure in memory",
+                ));
+            }
             return self.call_direct_out_ptr(b, *sym, *val, args, callee_conv, ty);
         }
         // The callee's evaluation order relative to the arguments
@@ -120,6 +146,9 @@ impl<'a> Walker<'a> {
             conv: callee_conv,
             ty,
         };
+        if pack {
+            b.pack_next_call();
+        }
         if let Expr::Ident {
             sym, class, val, ..
         } = self.ast.expr(callee)
@@ -291,6 +320,7 @@ impl<'a> Walker<'a> {
             let call = emit_direct_call(
                 b, target_pc, sym, args.vals, fixed_args, fp_return, fp_mask, conv,
             );
+            b.set_call_variadic(call, fixed_args);
             let params = Some(self.symbols[sym as usize].params());
             self.set_arg_widths(b, call, params, fixed_args, args.exprs, 0);
             if !arg_aggs.is_empty() {
@@ -325,6 +355,9 @@ impl<'a> Walker<'a> {
             call_fp_mask,
             conv,
         );
+        if callee_variadic {
+            b.set_call_variadic(call, fixed_args);
+        }
         let params = Some(self.symbols[sym as usize].params());
         self.set_arg_widths(b, call, params, fixed_args, args.exprs, 0);
         if !arg_aggs.is_empty() {
@@ -499,9 +532,6 @@ impl<'a> Walker<'a> {
         if aggs.is_empty() {
             *aggs = alloc::vec![None; args.vals.len()];
         }
-        if is_long_double_scalar(ty_tag) {
-            args.vals[i] = self.long_double_image(b, args.vals[i], ty_tag);
-        }
         aggs[i] = Some(b.intern_agg_desc(desc));
     }
 
@@ -509,7 +539,7 @@ impl<'a> Walker<'a> {
     /// interned descriptor. `None` unless the host ABI hands the return
     /// back in the result registers or through the indirect-result
     /// register.
-    fn call_ret_temp(
+    pub(super) fn call_ret_temp(
         &self,
         b: &mut SsaBuilder,
         conv: crate::c5::codegen::CallConv,
@@ -531,7 +561,7 @@ impl<'a> Walker<'a> {
     /// through the indirect-result pointer; a `float` result is tagged
     /// single-precision (C99 6.2.5p10). `extend` widens a narrow scalar
     /// return whose high bits the callee may leave undefined.
-    fn call_result(
+    pub(super) fn call_result(
         &mut self,
         b: &mut SsaBuilder,
         call: ValueId,
@@ -547,8 +577,8 @@ impl<'a> Walker<'a> {
             b.set_call_ret_agg(call, ridx, slot);
             self.call_temps.push(slot);
             let addr = b.local_addr(slot);
-            // A `long double` returns its image.
-            if is_long_double_scalar(ty) {
+            // A binary64-held `long double` loads its image.
+            if is_long_double_scalar(ty) && !self.wide_ld(ty) {
                 return b.load(addr, load_kind_for(ty, self.target));
             }
             return addr;
@@ -657,16 +687,14 @@ impl<'a> Walker<'a> {
                 if arg_aggs.is_empty() {
                     arg_aggs = alloc::vec![None; args.vals.len()];
                 }
-                if is_long_double_scalar(arg_ty) {
-                    args.vals[i] = self.long_double_image(b, args.vals[i], arg_ty);
-                }
                 arg_aggs[i] = Some(b.intern_agg_desc(desc));
             }
         }
         let ty = args.ty;
         let callee = &self.symbols[sym as usize];
         let abi = self.target.abi_for(args.conv);
-        let fp_mask = call_fp_mask(abi, callee.is_variadic(), args.fp_mask.clone());
+        let callee_variadic = callee.is_variadic();
+        let fp_mask = call_fp_mask(abi, callee_variadic, args.fp_mask.clone());
         let params = callee.params();
         // System V AMD64 MEMORY class / Win64 oversize: the caller
         // allocates the result buffer and passes its address as the
@@ -684,6 +712,9 @@ impl<'a> Walker<'a> {
             shifted.push(out_arg);
             shifted.extend_from_slice(&args.vals);
             let call = b.call_ext(val, shifted, fp_mask.shifted(1), false);
+            if callee_variadic {
+                b.set_call_variadic(call, nparams.min(args.exprs.len()) + 1);
+            }
             self.set_arg_widths(b, call, Some(params), nparams, args.exprs, 1);
             b.set_call_out_slot(call, result_slot);
             if !arg_aggs.is_empty() {
@@ -696,6 +727,9 @@ impl<'a> Walker<'a> {
         let ret_temp = self.call_ret_temp(b, args.conv, ty);
         let fp_return = self.crosses_in_fp_reg(args.conv, ty);
         let call = b.call_ext(val, args.vals, fp_mask, fp_return);
+        if callee_variadic {
+            b.set_call_variadic(call, nparams.min(args.exprs.len()));
+        }
         self.set_arg_widths(b, call, Some(params), nparams, args.exprs, 0);
         if !arg_aggs.is_empty() {
             b.set_call_arg_aggs(call, arg_aggs);
@@ -926,7 +960,7 @@ impl<'a> Walker<'a> {
         // C99 6.3.2.1p3: an array-typed field decays to a pointer to
         // its first element, so the field's address is the rvalue, as
         // it is for a struct-value field.
-        if array_size != 0 || (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) {
+        if array_size != 0 || (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) || self.wide_ld(ty) {
             return Ok(addr);
         }
         let kind = load_kind_for(ty, self.target);
@@ -950,7 +984,7 @@ impl<'a> Walker<'a> {
         // C99 6.5.2.1p2 with the address-as-value rule: for a
         // struct-value element `arr[i]` yields the element's address
         // and the enclosing site handles the bytes.
-        if is_struct_ty(ty) && struct_ptr_depth(ty) == 0 {
+        if (is_struct_ty(ty) && struct_ptr_depth(ty) == 0) || self.wide_ld(ty) {
             return Ok(addr);
         }
         let kind = load_kind_for(ty, self.target);
@@ -1005,6 +1039,16 @@ impl<'a> Walker<'a> {
         }
         if self.is_int128_value_ty(ty) {
             return self.walk_int128_inc(b, lvalue, by, yields);
+        }
+        if self.wide_ld(ty) {
+            let dst = self.walk_expr_lvalue(b, lvalue)?;
+            let old = self.ld_snapshot(b, dst);
+            let new = self.ld_step(b, old, by);
+            self.ld_copy(b, dst, new);
+            return Ok(match yields {
+                crate::c5::irgen::Yields::Old => old,
+                crate::c5::irgen::Yields::New => dst,
+            });
         }
         let RmwOpen {
             place,
@@ -1084,7 +1128,7 @@ impl<'a> Walker<'a> {
         // C99 6.5.2.5p4: a compound literal is an lvalue, so an array
         // decays to (and a struct is passed by) the object's address; a
         // scalar literal yields the loaded value.
-        if array_size != 0 || is_struct_value_ty(ty) {
+        if array_size != 0 || is_struct_value_ty(ty) || self.wide_ld(ty) {
             Ok(b.local_addr(slot_off))
         } else {
             let kind = load_kind_for(ty, self.target);
@@ -1097,7 +1141,7 @@ impl<'a> Walker<'a> {
 /// on its `ent_pc`; one the linker resolves goes through `b.call_extern`
 /// on its symbol.
 #[allow(clippy::too_many_arguments)]
-fn emit_direct_call(
+pub(super) fn emit_direct_call(
     b: &mut SsaBuilder,
     target_pc: i64,
     sym: u32,

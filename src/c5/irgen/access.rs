@@ -147,16 +147,6 @@ impl<'a> Walker<'a> {
         Ok(dst)
     }
 
-    /// The 16-byte object a `long double` value `v` of `ty` crosses a call
-    /// as where the ABI moves it that way (`long_double_agg_desc`): the
-    /// value in the storage format. Yields its address.
-    pub(super) fn long_double_image(&self, b: &mut SsaBuilder, v: ValueId, ty: i64) -> ValueId {
-        let slot = b.alloc_synthetic_struct(16, 16);
-        let addr = b.local_addr(slot);
-        b.store(addr, v, store_kind_for(ty, self.target));
-        addr
-    }
-
     /// Whether a value of type `ty` crosses a call on `conv`, as an argument
     /// or the result, in the FP register bank rather than as a `long double`
     /// image.

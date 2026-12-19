@@ -25,47 +25,13 @@ Disassembly of section .text:
                	int3
                	int3
 
-<fa>:
-               	movq	%rdi, %rax
-               	retq
-
-<ga>:
-               	leaq	0x1(%rdi), %rax
-               	retq
-
 <main>:
-               	pushq	%rbx
-               	movabsq	$0x123456789, %rdi      # imm = 0x123456789
-               	callq	<addr>
-               	movq	%rax, %rbx
-               	movabsq	$0x1234567890, %rdi     # imm = 0x1234567890
-               	callq	<addr>
-               	movq	%rax, %rdx
-               	movabsq	$0x123456789, %rax      # imm = 0x123456789
-               	cmpq	%rax, %rbx
-               	je	<addr>
-               	movq	%rbx, %rsi
+               	pushq	%rax
                	leaq	<rip>, %rdi
-               	movb	$0x0, %al
-               	callq	<addr>
-               	movl	$0x1, %eax
-               	popq	%rbx
-               	retq
-               	movabsq	$0x1234567891, %r11     # imm = 0x1234567891
-               	movq	%rdx, %rax
-               	cmpq	%r11, %rdx
-               	je	<addr>
-               	movq	%rdx, %rsi
-               	leaq	<rip>, %rdi
-               	movb	$0x0, %al
-               	callq	<addr>
-               	movl	$0x2, %eax
-               	popq	%rbx
-               	retq
-               	movq	%rbx, %rsi
-               	leaq	<rip>, %rdi
+               	movabsq	$0x123456789, %rsi      # imm = 0x123456789
+               	movabsq	$0x1234567891, %rdx     # imm = 0x1234567891
                	movb	$0x0, %al
                	callq	<addr>
                	xorl	%eax, %eax
-               	popq	%rbx
+               	popq	%r11
                	retq

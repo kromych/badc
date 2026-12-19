@@ -219,7 +219,7 @@ pub(crate) fn run(func: &mut FunctionSsa) {
         }
         for o in &e.outs {
             let addr = rw.remap[o.addr as usize];
-            func.insts[addr as usize] = Inst::Imm(0);
+            func.blank(addr as usize);
         }
         let at = rw.remap[e.at as usize];
         let last = e.outs.len() - 1;
@@ -274,7 +274,7 @@ mod tests {
             value: false,
             volatile_object: false,
             early_clobber: false,
-            fp_limit: 0,
+            fp_regs: 0,
         }
     }
 
@@ -287,6 +287,7 @@ mod tests {
                 clobber_fp_regs: 0,
                 clobber_memory: false,
                 basic: false,
+                volatile: true,
             }),
             args,
         }

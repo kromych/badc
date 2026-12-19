@@ -40,12 +40,9 @@ Disassembly of section .text:
                	cmpl	$0x4, %eax
                	jl	<addr>
                	movq	(%rsp), %rax
-               	movq	0x8(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x10(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x18(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x8(%rsp), %rax
+               	addq	0x10(%rsp), %rax
+               	addq	0x18(%rsp), %rax
                	addq	$0x55, %rax
                	xorl	%ecx, %ecx
                	movl	$0x1, %edx

@@ -398,7 +398,8 @@ pub(super) fn call<H: Host>(
             }
             line.extend_from_slice(message(Libc::of(mem.target), errno).as_bytes());
             line.push(b'\n');
-            host.write(super::std_stream_fd(name, 2, mem)?, &line);
+            let stderr = mem.std_stream(2);
+            super::stream::put(mem, host, name, stderr, &line)?;
             Ok(0)
         }
     })())

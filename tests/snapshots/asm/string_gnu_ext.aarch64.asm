@@ -132,13 +132,13 @@ Disassembly of section .text:
                	mov	x1, #0x61               // =97
                	mov	x0, #0x61               // =97
                	movk	x0, #0x62, lsl #16
-               	stur	w0, [x29, #-0x8]
-               	sturb	w1, [x29, #-0x4]
-               	sub	x0, x29, #0x8
+               	str	w0, [sp, #0x18]
+               	strb	w1, [sp, #0x1c]
+               	add	x0, sp, #0x18
                	mov	x2, #0x5                // =5
                	bl	<addr>
                	mov	x1, x0
-               	sub	x0, x29, #0x8
+               	add	x0, sp, #0x18
                	add	x2, x0, #0x4
                	cmp	x1, x2
                	b.eq	<addr>
@@ -150,7 +150,7 @@ Disassembly of section .text:
                	mov	x2, #0x5                // =5
                	bl	<addr>
                	mov	x1, x0
-               	sub	x0, x29, #0x8
+               	add	x0, sp, #0x18
                	add	x2, x0, #0x3
                	cmp	x1, x2
                	b.eq	<addr>
@@ -166,7 +166,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x8
+               	add	x0, sp, #0x18
                	mov	x1, #0x61               // =97
                	mov	x2, #0x0                // =0
                	bl	<addr>
@@ -175,11 +175,11 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x8
+               	add	x0, sp, #0x18
                	mov	x1, #0x61               // =97
                	mov	x2, #0x3                // =3
                	bl	<addr>
-               	sub	x1, x29, #0x8
+               	add	x1, sp, #0x18
                	cmp	x0, x1
                	b.eq	<addr>
                	mov	x0, #0xc                // =12
@@ -199,38 +199,38 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x10
+               	add	x0, sp, #0x10
                	mov	x1, #0x7878787878787878 // =8680820740569200760
-               	stur	x1, [x29, #-0x10]
+               	str	x1, [sp, #0x10]
                	add	x0, x0, #0x2
                	mov	x1, #0x4                // =4
                	bl	<addr>
-               	ldurb	w0, [x29, #-0x10]
+               	ldrb	w0, [sp, #0x10]
                	cmp	w0, #0x78
                	b.ne	<addr>
-               	ldurb	w0, [x29, #-0xf]
+               	ldrb	w0, [sp, #0x11]
                	cmp	w0, #0x78
                	b.eq	<addr>
                	mov	x0, #0xd                // =13
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldurb	w0, [x29, #-0xe]
+               	ldrb	w0, [sp, #0x12]
                	cbz	w0, <addr>
                	mov	x0, #0xe                // =14
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldurb	w0, [x29, #-0xd]
+               	ldrb	w0, [sp, #0x13]
                	cbnz	w0, <addr>
-               	ldurb	w0, [x29, #-0xc]
+               	ldrb	w0, [sp, #0x14]
                	cbnz	w0, <addr>
-               	ldurb	w0, [x29, #-0xb]
+               	ldrb	w0, [sp, #0x15]
                	cbnz	w0, <addr>
-               	ldurb	w0, [x29, #-0xa]
+               	ldrb	w0, [sp, #0x16]
                	cmp	w0, #0x78
                	b.ne	<addr>
-               	ldurb	w0, [x29, #-0x9]
+               	ldrb	w0, [sp, #0x17]
                	cmp	w0, #0x78
                	b.eq	<addr>
                	mov	x0, #0xf                // =15
@@ -238,11 +238,11 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x79               // =121
-               	sturb	w0, [x29, #-0x10]
-               	sub	x0, x29, #0x10
+               	strb	w0, [sp, #0x10]
+               	add	x0, sp, #0x10
                	mov	x1, #0x0                // =0
                	bl	<addr>
-               	ldurb	w0, [x29, #-0x10]
+               	ldrb	w0, [sp, #0x10]
                	cmp	w0, #0x79
                	b.eq	<addr>
                	mov	x0, #0x10               // =16

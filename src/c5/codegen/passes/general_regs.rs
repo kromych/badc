@@ -1,37 +1,22 @@
 //! `-mno-sse` / `-mgeneral-regs-only` withhold the floating-point and
 //! SIMD registers. A `float` or `double` loaded only to be stored moves
 //! through a general register as an integer of its width; any other
-//! floating-point value a function computes is refused.
+//! floating-point value a function computes or passes, a `long double` in
+//! memory included, is refused, as gcc's `-mgeneral-regs-only` refuses it.
 
+use crate::c5::codegen::abi_classify::{
+    AggClass, FlatField, RegClass, ScalarKind, classify_aggregate,
+};
 use crate::c5::codegen::ssa::operands::compute_use_counts;
 use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
 use crate::c5::ir::{FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId};
 use alloc::vec::Vec;
 
-/// The store kind that copies a floating-point load, and the integer
-/// kinds of the load and the store.
+/// The store kind copying a floating-point load, and the integer kinds.
 fn copy_kinds(kind: LoadKind) -> Option<(StoreKind, LoadKind, StoreKind)> {
     match kind {
         LoadKind::F64 => Some((StoreKind::F64, LoadKind::I64, StoreKind::I64)),
         LoadKind::F32 => Some((StoreKind::F32, LoadKind::U32, StoreKind::I32)),
-        _ => None,
-    }
-}
-
-fn load_kind(inst: &mut Inst) -> Option<&mut LoadKind> {
-    match inst {
-        Inst::Load { kind, .. } | Inst::LoadLocal { kind, .. } | Inst::LoadIndexed { kind, .. } => {
-            Some(kind)
-        }
-        _ => None,
-    }
-}
-
-fn store_kind(inst: &mut Inst) -> Option<&mut StoreKind> {
-    match inst {
-        Inst::Store { kind, .. }
-        | Inst::StoreLocal { kind, .. }
-        | Inst::StoreIndexed { kind, .. } => Some(kind),
         _ => None,
     }
 }
@@ -54,18 +39,58 @@ fn stored(inst: &Inst, v: ValueId) -> Option<(ValueId, StoreKind, bool)> {
     }
 }
 
+/// Whether `func` or a call in it passes a `long double` or a register FP part.
+fn fp_register_aggregate(func: &FunctionSsa, target: crate::c5::codegen::Target) -> bool {
+    let in_fp = |agg: Option<u32>, abi, is_return| {
+        agg.is_some_and(|i| {
+            let desc = &func.agg_descs[i as usize];
+            let wide = |f: &FlatField| matches!(f.kind, ScalarKind::F80 | ScalarKind::F128);
+            desc.fields.iter().any(wide)
+                || match classify_aggregate(desc, abi, is_return) {
+                    AggClass::Regs(classes) => (classes.iter())
+                        .any(|c| !matches!(c, RegClass::Integer | RegClass::NoClass)),
+                    AggClass::Scalable { .. } => true,
+                    AggClass::ByRef | AggClass::ByStack | AggClass::ReturnIndirect => false,
+                }
+        })
+    };
+    let own = target.abi_for(func.conv);
+    in_fp(func.ret_agg, own, true)
+        || func.param_aggs.iter().any(|&a| in_fp(a, own, false))
+        || func.insts.iter().any(|inst| match inst {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let abi = target.abi_for(inst.call_conv().unwrap_or_default());
+                in_fp(call.ret_agg, abi, true)
+                    || call.arg_aggs.iter().any(|&a| in_fp(a, abi, false))
+            }
+            _ => false,
+        })
+}
+
 /// Move `func`'s floating-point copies through general registers; an
 /// error when a floating-point value is left that the function computes.
-pub(crate) fn run(func: &mut FunctionSsa) -> Result<(), ()> {
+pub(crate) fn run(func: &mut FunctionSsa, target: crate::c5::codegen::Target) -> Result<(), ()> {
+    if fp_register_aggregate(func, target) {
+        return Err(());
+    }
     let uses = compute_use_counts(func);
     // Per load: the store kind copying it, while every read is such a store.
-    let mut copy: Vec<Option<StoreKind>> = (func.insts.iter_mut())
-        .map(|inst| load_kind(inst).and_then(|k| copy_kinds(*k)).map(|c| c.0))
+    let mut copy: Vec<_> = func
+        .insts
+        .iter()
+        .map(|inst| match inst {
+            Inst::Load { kind, .. }
+            | Inst::LoadLocal { kind, .. }
+            | Inst::LoadIndexed { kind, .. } => copy_kinds(*kind),
+            _ => None,
+        })
         .collect();
     for (j, inst) in func.insts.iter().enumerate() {
         inst.for_each_operand(|v| {
             if let Some(slot) = copy.get_mut(v as usize)
-                && let Some(want) = *slot
+                && let Some((want, _, _)) = *slot
                 && !matches!(stored(inst, v), Some((value, kind, false))
                     if value == v && kind == want && uses[j] == 0)
             {
@@ -81,21 +106,20 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Result<(), ()> {
         });
     }
     for j in 0..func.insts.len() {
-        let src = stored(&func.insts[j], NO_VALUE).map(|(value, ..)| value as usize);
-        let inst = &mut func.insts[j];
-        if copy[j].is_some()
-            && let Some(k) = load_kind(inst)
-            && let Some((_, int, _)) = copy_kinds(*k)
+        if let Some((_, load, _)) = copy[j] {
+            if let Inst::Load { kind, .. }
+            | Inst::LoadLocal { kind, .. }
+            | Inst::LoadIndexed { kind, .. } = &mut func.insts[j]
+            {
+                *kind = load;
+            }
+        } else if let Some((src, _, _)) = stored(&func.insts[j], NO_VALUE)
+            && let Some(Some((_, _, store))) = copy.get(src as usize)
+            && let Inst::Store { kind, .. }
+            | Inst::StoreLocal { kind, .. }
+            | Inst::StoreIndexed { kind, .. } = &mut func.insts[j]
         {
-            *k = int;
-        } else if let Some(k) = store_kind(inst)
-            && src.is_some_and(|v| copy.get(v).is_some_and(Option::is_some))
-        {
-            *k = if *k == StoreKind::F64 {
-                StoreKind::I64
-            } else {
-                StoreKind::I32
-            };
+            *kind = *store;
         }
     }
     let live = |i: usize| uses[i] > 0 || !func.is_pure(&func.insts[i]);
@@ -103,4 +127,20 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Result<(), ()> {
         return Err(());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integer_code_keeps_its_body_revision() {
+        let mut f = FunctionSsa {
+            insts: alloc::vec![Inst::Imm(7)].into(),
+            ..Default::default()
+        };
+        let key = f.body_key();
+        run(&mut f, crate::c5::Target::LinuxAarch64).unwrap();
+        assert!(key == f.body_key());
+    }
 }

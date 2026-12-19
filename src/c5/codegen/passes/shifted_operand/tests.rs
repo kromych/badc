@@ -182,3 +182,51 @@ fn a_materialized_immediate_takes_the_shifts_slot() {
     });
     assert_eq!(fused(&sub), None);
 }
+
+#[test]
+fn only_a_single_use_mask_and_zero_extended_input_can_move() {
+    for op in [BinOp::Or, BinOp::Xor, BinOp::And] {
+        for left in [true, false] {
+            let func = build(|b, x, _| {
+                let w = b.load(x, LoadKind::U32);
+                let s = b.binop_imm(BinOp::Shl, w, 7);
+                let m = b.binop_imm(BinOp::And, s, 0xffff_ffff);
+                if left {
+                    b.binop(op, m, w)
+                } else {
+                    b.binop(op, w, m)
+                }
+            });
+            assert!(
+                matches!(func.insts[4], Inst::ShiftOp {op: inner, lhs: 2, rhs: 2, shift: BinOp::Shl, amount: 7} if inner == op)
+            );
+            assert!(matches!(
+                func.insts[5],
+                Inst::BinopI {
+                    op: BinOp::And,
+                    lhs: 4,
+                    rhs_imm: 0xffff_ffff
+                }
+            ));
+        }
+    }
+    for (kind, k, shared) in [
+        (LoadKind::I32, 7, false),
+        (LoadKind::U32, 32, false),
+        (LoadKind::U32, 7, true),
+    ] {
+        let func = build(|b, x, _| {
+            let w = b.load(x, kind);
+            let s = b.binop_imm(BinOp::Shl, w, k);
+            let m = b.binop_imm(BinOp::And, s, 0xffff_ffff);
+            let mix = b.binop(BinOp::Xor, m, w);
+            if shared {
+                b.binop(BinOp::Add, mix, m)
+            } else {
+                mix
+            }
+        });
+        assert!(matches!(func.insts[4], Inst::BinopI { op: BinOp::And, .. }));
+        assert!(matches!(func.insts[5], Inst::Binop { op: BinOp::Xor, .. }));
+    }
+}

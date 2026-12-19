@@ -37,9 +37,8 @@ Disassembly of section .text:
                	mov	x0, #0x1                // =1
                	ret
                	mov	x0, #0x1                // =1
-               	str	x0, [x1]
                	mov	x5, #0x2                // =2
-               	str	x5, [x1, #0x8]
+               	stp	x0, x5, [x1]
                	mov	x6, #0x3                // =3
                	str	x6, [x1, #0x10]
                	adrp	x7, <page>

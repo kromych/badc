@@ -29,17 +29,15 @@ Disassembly of section .text:
                	movslq	<rip>, %rax # <addr>
                	movl	$0x5, %ecx
                	xorl	%edx, %edx
-               	movl	<rip>, %esi # <addr>
-               	testl	%esi, %esi
+               	cmpl	$0x0, <rip> # <addr>
                	cmovlq	%rdx, %rcx
-               	xorq	%rcx, %rax
+               	xorl	%ecx, %eax
                	movl	%eax, <rip> # <addr>
                	cmpl	$0x5, %eax
                	je	<addr>
                	movl	$0x1, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	testl	%eax, %eax
+               	cmpl	$0x0, <rip> # <addr>
                	jl	<addr>
                	xorl	%eax, %eax
                	retq

@@ -1150,6 +1150,61 @@ fn cli_hare_test_build_selects_every_modules_test_sources() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// On macOS Hare's runtime starts from the C library's `main`, as the
+/// `hare` driver's platform table has it: the `libc` tag selects its
+/// sources, the root's `main` is `.main`, and the runtime runs the `@init`
+/// table and, in a test build without the `test` module, badc's runner the
+/// `@test` table, both bounded by ld64's section symbols.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn cli_hare_macos_runtime_starts_from_the_c_main() {
+    let dir = temp_dir("macos_libc_rt");
+    let rt = dir.join("lib").join("rt");
+    std::fs::create_dir_all(&rt).unwrap();
+    std::fs::write(
+        rt.join("start+libc.ha"),
+        r#"@symbol(".main") fn hare_main() void;
+@symbol("section$start$__DATA$__hare_init") const init_start: [*]*fn() void;
+@symbol("section$end$__DATA$__hare_init") const init_end: [*]*fn() void;
+export @symbol("main") fn start(argc: int, argv: nullable *opaque) int = {
+	const n = (&init_end: uintptr - &init_start: uintptr): size / size(*fn() void);
+	for (let i = 0z; i < n; i += 1) init_start[i]();
+	hare_main();
+	return 0;
+};
+"#,
+    )
+    .unwrap();
+    std::fs::write(rt.join("start-libc.ha"), "this is not Hare\n").unwrap();
+    let app = dir.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("m.ha"),
+        r#"@symbol("exit") fn c_exit(status: int) never;
+let x: int = 0;
+@init fn setup() void = { x += 5; };
+@test fn t() void = c_exit(x + 2);
+export fn main() void = c_exit(x);
+"#,
+    )
+    .unwrap();
+    for (subcmd, want) in [("run", 5), ("test", 7)] {
+        let out = Command::new(badc_bin())
+            .args(["--hare", subcmd, "--target=macos-aarch64", "-L"])
+            .arg(dir.join("lib"))
+            .arg(&app)
+            .output()
+            .expect("badc --hare");
+        assert_eq!(
+            out.status.code(),
+            Some(want),
+            "{subcmd}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Hare code keeps the x86-64 frame pointer at `-O` too, since the
 /// runtime's backtraces walk the chain of frame records.
 #[test]
@@ -1302,4 +1357,220 @@ fn cli_hare_reports_the_warnings_of_a_module_that_fails() {
             "{mode:?}: {err}"
         );
     }
+}
+
+/// The Hare drivers take the C driver's target spellings, link the libraries
+/// `-l` names, and print the interpreted SSA for `--dump-ssa` under
+/// `--interp`.
+#[test]
+fn cli_hare_takes_target_spellings_libraries_and_interp_dump() {
+    let dir = temp_dir("spellings");
+    let ha = dir.join("root.ha");
+    std::fs::write(
+        &ha,
+        "@symbol(\"sqrt\") fn c_sqrt(x: f64) f64;\n\
+         export fn main() void = {\n\tif (c_sqrt(49.0) != 7.0) abort(\"sqrt\");\n};\n",
+    )
+    .unwrap();
+    let pe = dir.join("root_arm64.exe");
+    let out = Command::new(badc_bin())
+        .args(["--hare", "--target=windows-arm64", "-o"])
+        .arg(&pe)
+        .arg(&ha)
+        .output()
+        .expect("link");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_pe_machine(&std::fs::read(&pe).unwrap(), 0xAA64, "windows-arm64");
+
+    for (i, args) in [["build", "-lm"], ["build", "-l"]].iter().enumerate() {
+        let exe = dir.join(format!("root{i}.exe"));
+        let mut cmd = Command::new(badc_bin());
+        cmd.arg("--hare").args(args);
+        if args[1] == "-l" {
+            cmd.arg("m");
+        }
+        let out = cmd.arg("-o").arg(&exe).arg(&ha).output().expect("build");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&exe).output().expect("run");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let exe = dir.join("single.exe");
+    let out = Command::new(badc_bin())
+        .args(["--hare", "-lm", "-o"])
+        .arg(&exe)
+        .arg(&ha)
+        .output()
+        .expect("link");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(Command::new(&exe).status().expect("run").success());
+
+    // The Linux runtime bounds its tables by an INSERT script, which a link
+    // with the C library does not take.
+    let rt = dir.join("lib").join("rt");
+    std::fs::create_dir_all(&rt).unwrap();
+    std::fs::write(rt.join("rt.ha"), "export fn init() void = void;\n").unwrap();
+    std::fs::write(
+        rt.join("hare.sc"),
+        "SECTIONS { .x : { *(.x) } } INSERT AFTER .data;\n",
+    )
+    .unwrap();
+    let out = Command::new(badc_bin())
+        .args(["--hare", "build", "--target=linux-x64", "-lm", "-L"])
+        .arg(dir.join("lib"))
+        .arg("-o")
+        .arg(dir.join("linux.out"))
+        .arg(&ha)
+        .output()
+        .expect("build");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("INSERT linker script"),
+        "{err}"
+    );
+
+    let vm = Command::new(badc_bin())
+        .args(["--hare", "--interp", "--dump-ssa"])
+        .arg(dir.join("root.ha"))
+        .output()
+        .expect("interp");
+    assert!(String::from_utf8_lossy(&vm.stderr).contains("; name=main\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `harec` puts `@init` and `@fini` only in the tables Hare's runtime runs,
+/// on every target, so a Hare object linked into a C program without that
+/// runtime runs no `@init`.
+#[test]
+fn cli_hare_object_in_a_c_program_runs_no_init() {
+    let dir = temp_dir("init-in-c");
+    let ha = dir.join("lib.ha");
+    std::fs::write(
+        &ha,
+        "let x: int = 0;\n@init fn setup() void = { x = 1; };\nexport fn get() int = x;\n",
+    )
+    .unwrap();
+    let obj = dir.join("lib.o");
+    let out = Command::new(badc_bin())
+        .args(["--hare", "-c", "-o"])
+        .arg(&obj)
+        .arg(&ha)
+        .output()
+        .expect("compile");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let c = dir.join("main.c");
+    std::fs::write(&c, "int get(void);\nint main(void) { return get(); }\n").unwrap();
+    let exe = dir.join("main.exe");
+    let out = Command::new(badc_bin())
+        .arg("-o")
+        .arg(&exe)
+        .arg(&c)
+        .arg(&obj)
+        .output()
+        .expect("link");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&exe).status().expect("run");
+    assert_eq!(run.code(), Some(0), "@init ran outside Hare's runtime");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A module's `hare.ini` `libs` reaches the link and, with the runtime, adds
+/// the C library, as `hare build` does; a `hare.ini` without `sources` keeps
+/// the directory's files.
+#[test]
+fn cli_hare_module_ini_libs_link_the_c_library() {
+    let dir = temp_dir("ini-libs");
+    let lib = dir.join("lib");
+    let mathy = lib.join("mathy");
+    std::fs::create_dir_all(&mathy).unwrap();
+    std::fs::write(
+        mathy.join("mathy.ha"),
+        "@symbol(\"sqrt\") fn c_sqrt(x: f64) f64;\n\
+         export fn root(x: f64) f64 = c_sqrt(x);\n",
+    )
+    .unwrap();
+    let ini = mathy.join("hare.ini");
+    std::fs::write(
+        &ini,
+        "[+windows]\nlibs = -lbcrypt\n[-windows]\nlibs = -l m\n",
+    )
+    .unwrap();
+    let ha = dir.join("main.ha");
+    std::fs::write(
+        &ha,
+        "use mathy;\nexport fn main() void = {\n\tif (mathy::root(49.0) != 7.0) abort(\"sqrt\");\n};\n",
+    )
+    .unwrap();
+    let build = |args: &[&str], out: &str| {
+        Command::new(badc_bin())
+            .args(["--hare", "build", "-L"])
+            .arg(&lib)
+            .args(args)
+            .arg("-o")
+            .arg(dir.join(out))
+            .arg(&ha)
+            .output()
+            .expect("build")
+    };
+    let out = build(&[], "main.exe");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        Command::new(dir.join("main.exe"))
+            .status()
+            .expect("run")
+            .success()
+    );
+
+    // With the Linux runtime the library selects the C library, whose link
+    // does not take the runtime's INSERT script.
+    let rt = lib.join("rt");
+    std::fs::create_dir_all(&rt).unwrap();
+    std::fs::write(rt.join("rt.ha"), "export fn init() void = void;\n").unwrap();
+    std::fs::write(
+        rt.join("hare.sc"),
+        "SECTIONS { .x : { *(.x) } } INSERT AFTER .data;\n",
+    )
+    .unwrap();
+    let out = build(&["--target=linux-x64"], "linux.out");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("INSERT linker script"),
+        "{err}"
+    );
+
+    std::fs::write(&ini, "libs = -Wl,-z\n").unwrap();
+    let out = build(&[], "bad.exe");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("invalid link flag"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

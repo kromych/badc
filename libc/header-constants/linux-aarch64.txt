@@ -2,7 +2,7 @@
 # `<header> y|p` (p: the unit includes the base headers first), then
 # `<name> <value>` or `<macro>(<arguments>) <value>`, the value as a long long.
 
-stdint.h y
+arm_acle.h y
 INT16_C(-1) -1
 INT16_C(0) 0
 INT16_C(0x12345678) 305419896
@@ -105,6 +105,27 @@ WCHAR_MIN 0
 WINT_MAX 4294967295
 WINT_MIN 0
 
+arm_sve.h y
+SV_ALL 31
+SV_MUL3 30
+SV_MUL4 29
+SV_POW2 0
+SV_VL1 1
+SV_VL128 12
+SV_VL16 9
+SV_VL2 2
+SV_VL256 13
+SV_VL3 3
+SV_VL32 10
+SV_VL4 4
+SV_VL5 5
+SV_VL6 6
+SV_VL64 11
+SV_VL7 7
+SV_VL8 8
+false 0
+true 1
+
 limits.h y
 CHAR_BIT 8
 CHAR_MAX 255
@@ -189,10 +210,6 @@ EXIT_FAILURE 1
 EXIT_SUCCESS 0
 RAND_MAX 2147483647
 
-stdbool.h y
-false 0
-true 1
-
 stdatomic.h y
 ATOMIC_BOOL_LOCK_FREE 2
 ATOMIC_CHAR16_T_LOCK_FREE 2
@@ -229,6 +246,9 @@ FP_NAN 0
 FP_NORMAL 4
 FP_SUBNORMAL 3
 FP_ZERO 2
+MATH_ERREXCEPT 2
+MATH_ERRNO 1
+math_errhandling 3
 
 float.h y
 DBL_DECIMAL_DIG 17
@@ -1761,6 +1781,7 @@ SYS_lgetxattr 9
 SYS_linkat 37
 SYS_listen 201
 SYS_listmount 458
+SYS_listns 470
 SYS_listxattr 11
 SYS_listxattrat 465
 SYS_llistxattr 12
@@ -1858,6 +1879,7 @@ SYS_renameat2 276
 SYS_request_key 218
 SYS_restart_syscall 128
 SYS_rseq 293
+SYS_rseq_slice_yield 471
 SYS_rt_sigaction 134
 SYS_rt_sigpending 136
 SYS_rt_sigprocmask 135

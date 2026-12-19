@@ -13,6 +13,7 @@ use super::symbol::Symbol;
 use super::token::Token;
 
 mod aggregate;
+mod availability;
 mod call_fixups;
 mod const_expr;
 mod constexpr_eval;
@@ -29,6 +30,7 @@ mod expr;
 mod fallthrough;
 mod fn_types;
 mod function;
+mod global_dtors;
 mod global_init;
 mod initializer;
 mod jumps;
@@ -36,6 +38,7 @@ mod library_builtin;
 mod locals;
 mod loop_idiom;
 mod ms_intrinsic;
+mod os_log;
 mod redeclaration;
 mod run_compile;
 pub(crate) mod sanitize;
@@ -48,12 +51,15 @@ mod stmt;
 mod type_layout;
 mod value_builtin;
 mod vla_bound;
+mod zig_record;
+#[cfg(feature = "zig")]
+mod zig_translate;
 pub(crate) use diag::Site;
 #[cfg(test)]
 pub(crate) use emit::SCOPE_UNWIND;
 #[cfg(test)]
 pub(crate) use emit::TOKENS_ADVANCED;
-#[cfg(all(test, not(debug_assertions)))]
+#[cfg(test)]
 pub(crate) use initializer::INIT_BOOKKEEPING;
 pub(crate) use initializer::PendingLabelReloc;
 pub(crate) use type_layout::{
@@ -315,7 +321,13 @@ impl StructDef {
     }
 
     /// A complete aggregate (`struct` or `union`) with no members yet.
-    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
+    #[cfg(any(
+        feature = "modula2",
+        feature = "hare",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
     pub(crate) fn empty(name: String, size: usize, align: usize, is_union: bool) -> Self {
         StructDef {
             size,
@@ -328,7 +340,7 @@ impl StructDef {
     }
 
     /// An enum tag placeholder carrying `underlying` for DWARF / debugger lookup.
-    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
+    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3", feature = "zig"))]
     pub(crate) fn enum_tag(name: String, underlying: i64) -> Self {
         let mut sd = Self::incomplete_tag(&name, false, true);
         sd.enum_underlying = Some(underlying);
@@ -630,7 +642,13 @@ pub struct StructField {
 
 impl StructField {
     /// A regular, non-bitfield, non-array member at byte offset `offset`.
-    #[cfg(any(feature = "modula2", feature = "hare", feature = "c3"))]
+    #[cfg(any(
+        feature = "modula2",
+        feature = "hare",
+        feature = "c3",
+        feature = "zig",
+        feature = "fortran"
+    ))]
     pub(crate) fn plain(name: String, offset: usize, ty: i64) -> Self {
         StructField {
             name,
@@ -824,9 +842,15 @@ pub struct CompileOptions {
     /// requirement -- the linker picks the entry once it
     /// merges every TU).
     pub no_entry_point: bool,
+    /// The unit is one of the compiler's own C library sources: its
+    /// `#include`s reach the bundled headers as a bundled header's do.
+    pub own_source: bool,
     /// Record each file-scope function declaration's type in
     /// `Program::prototypes`.
     pub prototypes: bool,
+    /// Translate the unit's declarations and macros into a Zig source,
+    /// `Program::zig_translation`.
+    pub zig_translate: bool,
     /// When true, every non-static function defined in this unit is
     /// exported in addition to any named by `#pragma export`. Set for
     /// `--shared` builds so a runtime `dlopen` consumer can `dlsym` the
@@ -902,6 +926,13 @@ pub struct CompileOptions {
     /// The AArch64 extensions `-march=` and `-mcpu=` select, `None` for the
     /// target's default: their feature macros.
     pub aarch64_features: Option<crate::c5::Aarch64Features>,
+    /// The CPU `-march=` / `-mcpu=` names.
+    pub cpu_name: Option<String>,
+    /// See [`crate::c5::preprocessor::aro::Args`].
+    #[cfg(feature = "zig")]
+    pub aro_args: crate::c5::preprocessor::aro::Args,
+    /// An option chose the x86 extensions in [`Self::x86_features`].
+    pub x86_isa_chosen: bool,
     /// `-fsigned-char` / `-funsigned-char`, which C99 6.2.5p15 leaves to
     /// the implementation. `None` keeps the target ABI's own choice; see
     /// [`Self::plain_char_signed`], the sole resolution of the pair.
@@ -1099,6 +1130,12 @@ impl CompileOptions {
 
     pub fn with_aarch64_features(mut self, features: Option<crate::c5::Aarch64Features>) -> Self {
         self.aarch64_features = features;
+        self
+    }
+
+    /// See [`Self::cpu_name`] and [`Self::x86_isa_chosen`].
+    pub fn with_cpu_choice(mut self, cpu_name: Option<String>, x86_isa_chosen: bool) -> Self {
+        (self.cpu_name, self.x86_isa_chosen) = (cpu_name, x86_isa_chosen);
         self
     }
     /// Initialize the automatic objects the program leaves
@@ -1369,9 +1406,26 @@ impl CompileOptions {
         self.no_entry_point = on;
         self
     }
+    /// See [`Self::own_source`].
+    pub fn with_own_source(mut self, on: bool) -> Self {
+        self.own_source = on;
+        self
+    }
     /// See [`Self::prototypes`].
     pub fn with_prototypes(mut self, on: bool) -> Self {
         self.prototypes = on;
+        self
+    }
+    /// See [`Self::aro_args`].
+    #[cfg(feature = "zig")]
+    pub fn with_aro_args(mut self, args: crate::c5::preprocessor::aro::Args) -> Self {
+        self.aro_args = args;
+        self
+    }
+
+    /// See [`Self::zig_translate`].
+    pub fn with_zig_translate(mut self, on: bool) -> Self {
+        self.zig_translate = on;
         self
     }
     /// See [`Self::link_defined_fns`].
@@ -1613,6 +1667,10 @@ pub(in crate::c5::compiler) struct Pending {
     /// is parsed; `parse_declarator` scopes it to that declarator and
     /// returns it.
     pub declarator_zero_len_array: bool,
+    /// Where the name of the declarator `parse_named_declarator` last read
+    /// is: its first identifier, which precedes any parameter list in it
+    /// (C17 6.7.6).
+    pub declarator_name_at: Option<Site>,
     /// Set by `sizeof_operand_bytes` to the VLA's runtime-byte-count
     /// slot when the operand is a variable-length array (C99
     /// 6.5.3.4p2); the `sizeof` site then emits a runtime load instead
@@ -1621,6 +1679,8 @@ pub(in crate::c5::compiler) struct Pending {
     /// The expression storing a variable-length array type name's size in
     /// that slot, which the `sizeof` evaluates first.
     pub sizeof_vla_store: Option<super::ast::ExprId>,
+    /// The `sizeof` operand as a Zig translation spells it.
+    pub sizeof_spelling: Option<super::ast::Spelling>,
     /// Set by the constant-expression evaluator when it fails because it
     /// reached a non-constant operand (a runtime identifier, call, ...),
     /// as opposed to a malformed constant (division by zero, ...). Lets
@@ -1640,6 +1700,8 @@ pub(in crate::c5::compiler) struct Pending {
     /// The convention the attributes of the declarator group being parsed
     /// name for the signature after it (GNU attribute syntax).
     pub group_conv: Option<crate::c5::codegen::CallConv>,
+    /// The declarator group being parsed opens with a block pointer.
+    pub group_block: bool,
     /// Fn-pointer lineage of the return value of the function pointer an
     /// in-progress postfix call will call (`tbl[i](args)`, `(*fp)(args)`),
     /// in `Symbol::fn_ptr_ret_indirection`'s plus-1 convention. Set at the
@@ -1916,6 +1978,9 @@ pub(super) struct DeclAttrs {
     /// choice.
     pub visibility: Option<Option<crate::c5::program::SymVisibility>>,
     pub section: Option<alloc::string::String>,
+    /// `deprecated`, or unavailable on the target.
+    pub deprecated: Option<crate::c5::symbol::Disuse>,
+    pub deprecated_type: Option<alloc::boxed::Box<diag::DeprecatedUse>>,
     /// `error("message")` (`true`) or `warning("message")`.
     pub call_diagnostic: Option<(bool, alloc::string::String)>,
     pub patchable_entry: Option<(u32, u32)>,
@@ -2105,12 +2170,15 @@ impl Default for Pending {
             vm_bound_stores: alloc::vec::Vec::new(),
             vm_param_bounds: alloc::vec::Vec::new(),
             declarator_zero_len_array: false,
+            declarator_name_at: None,
             sizeof_vla_size_slot: None,
             sizeof_vla_store: None,
+            sizeof_spelling: None,
             const_expr_nonconst: false,
             const_expr_compound_literal: false,
             fn_ptr_type: None,
             group_conv: None,
+            group_block: false,
             indirect_callee_ret_fn_ptr: 0,
             parsing_fn_ptr_proto: false,
             member_decl_save: None,
@@ -2176,7 +2244,7 @@ pub(super) struct LocalLabelScopes {
     /// declaration pushes, its block's exit pops. `last()` is the
     /// binding a reference resolves to, so an inner declaration
     /// shadows an outer one.
-    active: hashbrown::HashMap<usize, Vec<LocalLabelBinding>>,
+    active: crate::hash::HashMap<usize, Vec<LocalLabelBinding>>,
     /// Per open block, the names it declared, so its exit pops exactly
     /// its own bindings.
     declared: Vec<Vec<usize>>,
@@ -2199,7 +2267,7 @@ impl LocalLabelScopes {
 
     fn close(&mut self) {
         for idx in self.declared.pop().unwrap_or_default() {
-            if let hashbrown::hash_map::Entry::Occupied(mut e) = self.active.entry(idx) {
+            if let crate::hash::Entry::Occupied(mut e) = self.active.entry(idx) {
                 e.get_mut().pop();
                 if e.get().is_empty() {
                     e.remove();
@@ -2412,7 +2480,7 @@ pub struct Compiler {
     /// the slot the count is stored in: the `-Wvla-larger-than=` bound of
     /// an object declared through the type.
     @[keep Tree]
-    vla_type_sizes: hashbrown::HashMap<i64, super::ast::ExprId>,
+    vla_type_sizes: crate::hash::HashMap<i64, super::ast::ExprId>,
 
     /// Half-open `self.ast.stmts` ranges owned by statement
     /// expressions `({ ... })` parsed in the current function. A
@@ -2440,7 +2508,7 @@ pub struct Compiler {
     folded_builtin_lits: Vec<super::ast::ExprId>,
     /// The `fallthrough` attribute statements of the function being parsed.
     @[keep Tree]
-    fallthrough_marks: hashbrown::HashSet<super::ast::StmtId>,
+    fallthrough_marks: crate::hash::HashSet<super::ast::StmtId>,
     /// The parameter lists declaring no prototype that `-Wstrict-prototypes`
     /// reports: `(id, file, line)`.
     @[keep Completion]
@@ -2448,7 +2516,7 @@ pub struct Compiler {
     /// The functions a file-scope declaration that is no definition named,
     /// and whether one of those declarations had a prototype.
     @[keep Keyed]
-    file_scope_fn_decls: hashbrown::HashMap<String, bool>,
+    file_scope_fn_decls: crate::hash::HashMap<String, bool>,
 
     /// Nesting depth of unevaluated constant-expression operands
     /// (short-circuited `&&` / `||` right sides and not-taken `?:`
@@ -2651,7 +2719,10 @@ pub struct Compiler {
     /// again after a rewind -- a type probe, a pre-scan -- reads the entry
     /// the first reading made, so the type both readings name is one.
     @[keep Keyed]
-    tag_bodies: hashbrown::HashMap<usize, (usize, crate::c5::lexer::LexerSnapshot)>,
+    tag_bodies: crate::hash::HashMap<usize, (usize, crate::c5::lexer::LexerSnapshot)>,
+    /// The `va_list` record `__builtin_va_list` names, once registered.
+    @[keep Keyed]
+    va_list_record: Option<usize>,
     /// Struct, union and enum tags share one name space (C99 6.2.3) and
     /// have block scope (6.2.1): the file scope first, a scope per open
     /// block. `self.structs` keeps a popped scope's tags reachable by id.
@@ -2666,6 +2737,10 @@ pub struct Compiler {
     /// the types built on the tag's entry.
     @[keep Keyed]
     pub(super) enum_placeholder_tags: Vec<u32>,
+    /// The `deprecated` struct, union and enum tags and members: the entry,
+    /// the member's name or an empty one for the tag, and the message.
+    @[keep Keyed]
+    pub(super) deprecated_tags: Vec<(u32, alloc::boxed::Box<str>, crate::c5::symbol::Disuse)>,
 
     /// Where every controllable diagnostic the front end reports goes.
     /// The sink resolves each one's level and drops the ignored ones.
@@ -2695,7 +2770,7 @@ pub struct Compiler {
     pub(super) asm_global_names: Vec<String>,
     /// The names the two lists above hold.
     @[keep Completion]
-    pub(super) asm_bound_names: [hashbrown::HashSet<String>; 2],
+    pub(super) asm_bound_names: [crate::hash::HashSet<String>; 2],
     /// Symbol visibility named by `.hidden` / `.internal` / `.protected` in
     /// file-scope asm.
     @[keep Completion]
@@ -2911,6 +2986,9 @@ pub struct Compiler {
     /// 7.15.1.4p1). Set at function-body entry, cleared at exit.
     @[keep Completion]
     current_func_variadic: bool,
+    /// A `__builtin_va_arg_pack()` no call has taken yet, and its line.
+    @[copy]
+    pending_arg_pack: Option<(super::ast::ExprId, usize)>,
     /// The last named parameter of the function being defined, which
     /// `va_start` names (C99 7.15.1.4p4): its symbol, its slot, and whether
     /// it was declared `register`.
@@ -2989,7 +3067,7 @@ pub struct Compiler {
     /// linkage, by its spelling: every declaration of it denotes the one
     /// entity whatever slot binds it (C99 6.2.2p2).
     @[keep Keyed]
-    linked_entities: hashbrown::HashMap<alloc::string::String, redeclaration::LinkedEntity>,
+    linked_entities: crate::hash::HashMap<alloc::string::String, redeclaration::LinkedEntity>,
 
     /// The native target this compilation is producing for.
     /// Drives data-model picks: `long` is 8 bytes on LP64
@@ -3003,6 +3081,9 @@ pub struct Compiler {
     /// `__BIGGEST_ALIGNMENT__`, 32 under AVX.
     @[keep Unit]
     biggest_align: i64,
+    /// The macOS deployment target, `major << 16 | minor << 8 | patch`.
+    @[keep Unit]
+    macos_min: u32,
 
     /// Side-channel state shared between parser layers -- the
     /// transient flags / decay records / chain-depth counters
@@ -3040,6 +3121,11 @@ pub struct Compiler {
     /// Mirror of [`CompileOptions::prototypes`].
     @[keep Unit]
     prototypes: bool,
+    /// The declarations and macros [`CompileOptions::zig_translate`]
+    /// translates; entries are keyed by tag or added as a file-scope
+    /// declaration completes.
+    @[keep Completion]
+    zig: Option<alloc::boxed::Box<zig_record::ZigRecord>>,
 
     /// Base alignment the `.data` image requires, at least 8. Raised
     /// to 16 when a file-scope object requests `_Alignas(16)`.
@@ -3185,7 +3271,10 @@ pub struct Compiler {
     /// this is a pure index over it; without it every declaration site
     /// re-scans the whole table comparing full paths.
     @[keep Keyed]
-    source_file_index: hashbrown::HashMap<String, usize>,
+    source_file_index: crate::hash::HashMap<String, usize>,
+    /// The index the last lookup found: a run of declarations is in one file.
+    @[keep Keyed]
+    last_source_file: usize,
     /// Label of the primary translation-unit source as supplied
     /// through [`CompileOptions::source_label`]. Compared against
     /// [`lexer::Lexer::file`] at declaration sites so unused-symbol
@@ -3448,6 +3537,22 @@ impl Compiler {
         Ok((text, pp.include_records))
     }
 
+    /// [`Self::preprocess`], with the names the `#pragma weak name = target`
+    /// lines the pass consumed define.
+    pub(crate) fn preprocess_weak_aliases(
+        source: String,
+        target: Target,
+        opts: CompileOptions,
+    ) -> Result<(String, Vec<String>), C5Error> {
+        let mut pp = Self::configure_preprocessor(target, &opts);
+        let text = pp.process(&source)?;
+        let aliases = pp
+            .weak_pragmas
+            .into_iter()
+            .filter(|(_, target)| target.is_some());
+        Ok((text, aliases.map(|(name, _)| name).collect()))
+    }
+
     /// The `#define` lines of the macros `source` ends with (`-dM -E`).
     pub fn preprocess_macros(
         source: String,
@@ -3579,6 +3684,7 @@ impl Compiler {
             pp.enable_msvc(target);
         }
         pp.set_source_label(&opts.source_label);
+        pp.set_own_source(opts.own_source);
         pp.set_std(opts.std);
         pp.set_trigraphs(opts.trigraphs);
         pp.set_track_includes(opts.track_includes);
@@ -3623,6 +3729,11 @@ impl Compiler {
         for name in &opts.force_includes {
             pp.add_force_include(name);
         }
+        #[cfg(feature = "zig")]
+        if opts.zig_translate {
+            Self::configure_aro(&mut pp, target, opts);
+            return pp;
+        }
         // `-O` predefines `__OPTIMIZE__` before the CLI lists so `-D` and
         // `-U` override it. `NDEBUG` is the user's.
         if opts.optimize {
@@ -3635,6 +3746,48 @@ impl Compiler {
             pp.undef(name);
         }
         pp
+    }
+
+    /// The predefines and operators of the Aro configuration `zig
+    /// translate-c` runs for the unit, then the `-D` and `-U` options and
+    /// those `translate-c` adds after them, each on a line of Aro's
+    /// `<command line>` source.
+    #[cfg(feature = "zig")]
+    fn configure_aro(pp: &mut Preprocessor, target: Target, opts: &CompileOptions) {
+        use crate::c5::preprocessor::aro::{self, Mode};
+        use crate::zig::cpu::{CpuChoice, feature_names};
+        let args = opts.aro_args;
+        let ilp32 = opts.elf_class == crate::c5::ElfClass::Elf32;
+        let x86 = opts.x86_isa_chosen.then_some(opts.x86_features);
+        let cpu = CpuChoice::of_options(target, opts.cpu_name.clone(), opts.aarch64_features, x86);
+        pp.adopt_aro(aro::Unit {
+            target,
+            ilp32,
+            std_version: opts.std.0,
+            gnu: !args.iso,
+            hosted: !opts.freestanding,
+            optimize: args.mode != Mode::Debug,
+            optimize_size: args.mode == Mode::ReleaseSmall,
+            macos_min: opts.macos_min,
+            short_wchar: opts.short_wchar,
+            char_signed: opts.plain_char_signed(target),
+            code_model: opts.code_model,
+            cpu: feature_names(target, &cpu),
+        });
+        let mut line = 0;
+        for (name, body) in &opts.defines {
+            line += 1;
+            pp.define_logged(name, body, ("<command line>", line, 9));
+        }
+        for name in &opts.undefines {
+            line += 1;
+            pp.undef(name);
+        }
+        let added = aro::command_line_defines(target, ilp32, args.mode, args.link_libc);
+        for (name, body) in added {
+            line += 1;
+            pp.define_logged(name, body, ("<command line>", line, 9));
+        }
     }
 
     /// Reserve `n_slots` eight-byte frame cells and return the
@@ -3666,7 +3819,8 @@ impl Compiler {
         let record = !(opts.library_headers_withdrawn()
             || opts.freestanding
             || opts.no_builtin
-            || opts.preprocessed);
+            || opts.preprocessed
+            || opts.zig_translate);
         let source = alloc::sync::Arc::new(source);
         let mut this = Self::build_recording(&source, target, opts, record);
         this.unit_text = Some(source.clone());
@@ -3757,6 +3911,9 @@ impl Compiler {
         if std::env::var("BADC_DUMP_PP").is_ok() {
             let _ = std::fs::write("/tmp/badc-pp.c", &preprocessed);
         }
+        let zig = opts
+            .zig_translate
+            .then(|| zig_record::ZigRecord::new(pp.logged_macros()));
         let mut dylibs = pp.dylibs;
         for spec in &mut dylibs {
             (spec.bindings).retain(|b| !opts.link_defined_fns.contains(&b.local_name));
@@ -3817,6 +3974,7 @@ impl Compiler {
         let lex = {
             let mut l = Lexer::new(preprocessed);
             l.column_places = core::mem::take(&mut pp.column_places);
+            l.literal_macros = core::mem::take(&mut pp.literal_macros);
             // Wide literals take their element width, and `L'...'` its
             // type, from the target's `wchar_t`.
             let wchar = target.wchar_type(opts.short_wchar);
@@ -3824,6 +3982,7 @@ impl Compiler {
             l.wchar_signed = wchar.signed;
             l.char_signed = opts.plain_char_signed(target);
             l.ms_int_suffixes = target.ms_extensions();
+            l.long_double = target.long_double();
             l.fp_contract_default = opts.fp_contract == FpContract::On;
             l.fp_contract = l.fp_contract_default;
             l
@@ -3843,13 +4002,14 @@ impl Compiler {
             stmt_start: None,
             array_elem_fn: None,
             measuring_init: false,
-            linked_entities: hashbrown::HashMap::new(),
+            linked_entities: crate::hash::HashMap::default(),
             target,
             biggest_align: if target.is_x86_64() {
                 i64::from(opts.x86_features.biggest_alignment())
             } else {
                 16
             },
+            macos_min: opts.macos_min.unwrap_or(11 << 16),
             next_ent_pc: 0,
             data,
             data_object_starts: Vec::new(),
@@ -3869,14 +4029,14 @@ impl Compiler {
             func_local_addr_taken: false,
             uses_alloca_in_current_fn: false,
             func_vla_decls: 0,
-            vla_type_sizes: hashbrown::HashMap::new(),
+            vla_type_sizes: crate::hash::HashMap::default(),
             stmt_expr_arena_ranges: Vec::new(),
             const_unevaluated: 0,
             unevaluated: 0,
             folded_builtin_lits: Vec::new(),
-            fallthrough_marks: hashbrown::HashSet::new(),
+            fallthrough_marks: crate::hash::HashSet::default(),
             unprototyped_lists: Vec::new(),
-            file_scope_fn_decls: hashbrown::HashMap::new(),
+            file_scope_fn_decls: crate::hash::HashMap::default(),
             const_object_fold: 0,
             address_probe_miss: None,
             static_duration_init: 0,
@@ -3908,10 +4068,12 @@ impl Compiler {
             param_nonnull: Vec::new(),
             switch_defaults: Vec::new(),
             structs: Vec::new(),
-            tag_bodies: hashbrown::HashMap::new(),
+            va_list_record: None,
+            tag_bodies: crate::hash::HashMap::default(),
             tag_scopes: type_layout::TagScopes::file_scope(),
             enums: Vec::new(),
             enum_placeholder_tags: Vec::new(),
+            deprecated_tags: Vec::new(),
             sink,
             notes: Vec::new(),
             file_asm: Vec::new(),
@@ -3958,6 +4120,7 @@ impl Compiler {
             object_size_scope: None,
             current_func_returns_void: false,
             current_func_variadic: false,
+            pending_arg_pack: None,
             current_func_last_param: None,
             register_decays: Vec::new(),
             current_func_conv: crate::c5::codegen::CallConv::Target,
@@ -3970,6 +4133,7 @@ impl Compiler {
             warn_dead_store,
             no_entry_point: opts.no_entry_point,
             prototypes: opts.prototypes,
+            zig,
             msvc: opts.msvc && target.is_windows(),
             data_align: 8,
             zero_region: Default::default(),
@@ -4018,7 +4182,8 @@ impl Compiler {
             },
             strict_flex_arrays: opts.strict_flex_arrays,
             source_files: Vec::new(),
-            source_file_index: hashbrown::HashMap::new(),
+            source_file_index: crate::hash::HashMap::default(),
+            last_source_file: 0,
             source_label: opts.source_label.clone(),
             asm_unit: opts.asm_source,
             variables: Vec::new(),
@@ -4177,6 +4342,12 @@ impl Compiler {
         // A copy of the registry whose entries to rename carry a placeholder
         // tag, replaced in the spelling by the typedef name.
         let mut structs = self.structs.clone();
+        let va_list =
+            (self.va_list_record).map(|id| alloc::format!("struct {}*", structs[id].name));
+        let name_va_list = |text: String| match &va_list {
+            Some(record) => replace_word(&text, record, "va_list"),
+            None => text,
+        };
         let mut names: Vec<(String, &str)> = Vec::new();
         let rename = |structs: &mut Vec<StructDef>, id: usize| -> Option<String> {
             let d = &mut structs[id];
@@ -4224,7 +4395,7 @@ impl Compiler {
             for (spelled, name) in &names {
                 text = replace_word(&text, spelled, name);
             }
-            text = replace_word(&text, "struct __builtin_va_list*", "va_list");
+            text = name_va_list(text);
             out.push((s.name.clone(), text));
         }
         // An object declared and not defined, as the type of its address:
@@ -4277,7 +4448,7 @@ impl Compiler {
             for (spelled, name) in &names {
                 text = replace_word(&text, spelled, name);
             }
-            text = replace_word(&text, "struct __builtin_va_list*", "va_list");
+            text = name_va_list(text);
             out.push((alloc::format!("typedef {}", s.name), text));
         }
         // Each member of a named record, as `member <record>.<member>`, with
@@ -4310,7 +4481,7 @@ impl Compiler {
                 for (spelled, name) in &names {
                     text = replace_word(&text, spelled, name);
                 }
-                text = replace_word(&text, "struct __builtin_va_list*", "va_list");
+                text = name_va_list(text);
                 // A member of an unnamed record type has no spelling.
                 if text.contains("__anon_") {
                     continue;
@@ -4552,6 +4723,7 @@ impl Compiler {
         let parse_start = std::time::Instant::now();
         self.run_compile().map_err(|e| self.failed(e))?;
         self.declare_atomic_libcalls();
+        self.declare_long_double_libcalls();
         self.declare_ubsan_handlers();
         #[cfg(feature = "codegen_test")]
         if std::env::var("BADC_TIME_PASSES").is_ok() {
@@ -4570,6 +4742,7 @@ impl Compiler {
         // `emit_sys_trampolines`) to backfill each CodeReloc's
         // `target_ent_pc`.
         self.emit_sys_trampolines();
+        let registrations = self.reserve_destructor_registrations();
         self.resolve_code_relocs().map_err(|e| self.failed(e))?;
         // Cross-TU / undefined extern linkage. One model for every
         // consumer: the linker resolves the references, the VM and
@@ -4767,6 +4940,7 @@ impl Compiler {
             }
             imports
         };
+        self.emit_destructor_registrations(registrations);
         let (entry_pc, dllmain_pc, resolved_entry_name) = self
             .resolve_entry_and_dllmain_pcs()
             .map_err(|e| self.failed(e))?;
@@ -4779,6 +4953,10 @@ impl Compiler {
         } else {
             Vec::new()
         };
+        #[cfg(feature = "zig")]
+        let zig_translation = self.zig_translation();
+        #[cfg(not(feature = "zig"))]
+        let zig_translation = String::new();
         #[cfg(feature = "codegen_test")]
         if std::env::var("BADC_TIME_PASSES").is_ok() {
             eprintln!(
@@ -4791,6 +4969,7 @@ impl Compiler {
         // either statement, so the object writer settles it.
         let strlen_folds = !self.library_name_is_opaque("strlen");
         let variant_pcs = self.variant_pcs_names();
+        let asm_definitions = self.file_scope_asm_definitions();
         let mut function_aliases = self.function_aliases;
         for (name, target, addend) in self.asm_sym_sets {
             function_aliases.push(crate::c5::program::FunctionAlias {
@@ -4807,6 +4986,7 @@ impl Compiler {
             file_asm: self.file_asm,
             asm_weak_names: self.asm_weak_names,
             asm_global_names: self.asm_global_names,
+            asm_definitions,
             asm_visibility: self.asm_visibility,
             variant_pcs,
             asm_unit: self.asm_unit,
@@ -4846,6 +5026,8 @@ impl Compiler {
             dylibs: self.dylibs,
             dllmain_pc,
             source_files: self.source_files,
+            dwarf_language: crate::c5::program::DW_LANG_C99,
+            debug_names: alloc::collections::BTreeMap::new(),
             // `source_label` carries the path the CLI passed at
             // `with_source_label`; mirror it onto the returned
             // `Program` so DWARF emitters that consume the path
@@ -4861,6 +5043,7 @@ impl Compiler {
             // JIT / interpreter ignore this field.
             typedefs,
             prototypes,
+            zig_translation,
             structs: self.structs,
             enums: self.enums,
             // Resolved entry name. Includes the value from a
@@ -4934,17 +5117,44 @@ impl crate::c5::layout::DataRemap for RelocatedGlobals {
     }
 }
 
-/// `text` with each occurrence of `word` that no identifier character
-/// continues replaced by `with`.
+/// `text` with each occurrence of `word` that is a whole word replaced by
+/// `with`: where an edge of `word` is an identifier character, no identifier
+/// character continues it on that side. An empty `word` occurs nowhere.
 fn replace_word(text: &str, word: &str, with: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(i) = rest.find(word) {
-        let end = i + word.len();
-        let bounded = !rest[end..].starts_with(|c: char| c == '_' || c.is_ascii_alphanumeric());
-        out += &rest[..i];
-        out += if bounded { with } else { word };
-        rest = &rest[end..];
+    if word.is_empty() {
+        return text.to_string();
     }
-    out + rest
+    let ident = |c: char| c == '_' || c.is_ascii_alphanumeric();
+    let (open, close) = (word.starts_with(ident), word.ends_with(ident));
+    let mut out = String::new();
+    let mut from = 0;
+    for (i, _) in text.match_indices(word) {
+        let end = i + word.len();
+        if (open && text[..i].ends_with(ident)) || (close && text[end..].starts_with(ident)) {
+            continue;
+        }
+        out += &text[from..i];
+        out += with;
+        from = end;
+    }
+    out + &text[from..]
+}
+
+#[cfg(test)]
+mod replace_word_tests {
+    use super::replace_word;
+
+    #[test]
+    fn an_empty_word_occurs_nowhere() {
+        assert_eq!(replace_word("int (*)(void)", "", "x"), "int (*)(void)");
+    }
+
+    #[test]
+    fn a_word_neither_continues_nor_ends_an_identifier() {
+        let text = "void (*)(va_list, __builtin_va_list, va_list_t, va_list)";
+        let want = "void (*)(V, __builtin_va_list, va_list_t, V)";
+        assert_eq!(replace_word(text, "va_list", "V"), want);
+        // An edge that is no identifier character bounds nothing.
+        assert_eq!(replace_word("struct S**", "struct S*", "T"), "T*");
+    }
 }

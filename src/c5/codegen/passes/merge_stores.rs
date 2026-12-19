@@ -402,7 +402,7 @@ fn rewrite(
         }
     };
     for (p, _) in &parts[1..] {
-        func.insts[p.id] = Inst::Imm(0);
+        func.blank(p.id);
     }
     func.insts[slot] = match value {
         Merged::Const(k) => Inst::Imm(k),

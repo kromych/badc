@@ -27,8 +27,8 @@ Disassembly of section .text:
 
 <make>:
                	movslq	%edi, %rax
-               	movq	%rax, %rcx
-               	shlq	%rcx
+               	movl	%eax, %ecx
+               	shll	%ecx
                	movslq	%ecx, %rdx
                	retq
 

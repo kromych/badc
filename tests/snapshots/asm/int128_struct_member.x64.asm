@@ -30,11 +30,9 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movq	<rip>, %rcx # <addr>
                	orq	%rax, %rcx
-               	movl	<rip>, %edx # <addr>
-               	cmpl	$0x1, %edx
+               	cmpl	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movl	<rip>, %edx # <addr>
-               	cmpl	$0x2, %edx
+               	cmpl	$0x2, <rip> # <addr>
                	jne	<addr>
                	movq	<rip>, %rdx # <addr>
                	movq	<rip>, %rdi # <addr>

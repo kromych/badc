@@ -33,12 +33,11 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movb	$0x3, (%rsp,%rax)
                	incq	%rax
-               	nop
                	cmpl	$0x10, %eax
                	jl	<addr>
                	movsbq	(%rsp), %rax
                	movsbq	0xf(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x6, %eax
                	je	<addr>
                	movl	$0x1, %eax
@@ -49,17 +48,15 @@ Disassembly of section .text:
                	xorl	%r11d, %r11d
                	addq	$0x28, %rsp
                	retq
-               	leaq	(%rsp), %rax
                	movl	$0x9, (%rsp)
-               	leaq	0x4(%rax), %rcx
                	xorl	%eax, %eax
-               	movb	$0x4, (%rcx,%rax)
+               	movb	$0x4, 0x4(%rsp,%rax)
                	incq	%rax
                	cmpl	$0x8, %eax
                	jl	<addr>
                	movl	(%rsp), %eax
                	movsbq	0xb(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0xd, %eax
                	je	<addr>
                	movl	$0x2, %eax

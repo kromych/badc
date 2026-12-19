@@ -28,9 +28,8 @@ Disassembly of section .text:
                	sxtw	x0, w0
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	mov	x17, #0x19              // =25
-               	mul	x2, x0, x17
-               	add	x2, x1, x2
+               	mov	x2, #0x19               // =25
+               	madd	x2, x0, x2, x1
                	add	x0, x0, #0xa
                	stur	w0, [x2, #0x1]
                	mov	x2, #0x14               // =20

@@ -37,8 +37,7 @@ Disassembly of section .text:
                	movq	%r10, 0x20(%rsp)
                	movq	0x60(%rsp), %r10
                	movq	%r10, 0x28(%rsp)
-               	movq	0x10(%rsp), %rax
-               	imulq	$0x7, %rax, %rax
+               	imulq	$0x7, 0x10(%rsp), %rax
                	addq	$0x38, %rsp
                	retq
 
@@ -119,18 +118,15 @@ Disassembly of section .text:
                	jmp	<addr>
 
 <use_find>:
-               	movq	(%rdi), %rax
-               	cmpq	%rsi, %rax
+               	cmpq	%rsi, (%rdi)
                	jne	<addr>
                	movl	$0x1, %eax
                	retq
-               	movq	0x10(%rdi), %rax
-               	cmpq	%rsi, %rax
+               	cmpq	%rsi, 0x10(%rdi)
                	jne	<addr>
                	movl	$0x3, %eax
                	jmp	<addr>
-               	movq	0x20(%rdi), %rax
-               	cmpq	%rsi, %rax
+               	cmpq	%rsi, 0x20(%rdi)
                	jne	<addr>
                	movl	$0x5, %eax
                	jmp	<addr>
@@ -154,11 +150,9 @@ Disassembly of section .text:
                	addq	$0x58, %rsp
                	retq
                	leaq	(%rsp), %rcx
-               	movq	(%rsp), %rax
-               	cmpq	$0x1, %rax
+               	cmpq	$0x1, (%rsp)
                	jne	<addr>
-               	movq	0x20(%rsp), %rax
-               	cmpq	$0x5, %rax
+               	cmpq	$0x5, 0x20(%rsp)
                	je	<addr>
                	movl	$0x2, %eax
                	addq	$0x58, %rsp
@@ -176,14 +170,11 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	addq	$0x58, %rsp
                	retq
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x63, %rax
+               	cmpq	$0x63, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x4d, %rax
+               	cmpq	$0x4d, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rax # <addr>
-               	cmpq	$0x2, %rax
+               	cmpq	$0x2, <rip> # <addr>
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x58, %rsp

@@ -57,20 +57,18 @@ Disassembly of section .text:
                	leaq	0x388(%rsp), %rcx
                	imulq	$0xc, %rax, %rdx
                	addq	%rdx, %rcx
-               	imulq	$0x64, %rax, %rdx
+               	imull	$0x64, %eax, %edx
                	movl	%edx, (%rcx)
-               	leaq	0x1(%rdx), %rsi
+               	leal	0x1(%rdx), %esi
                	movl	%esi, 0x4(%rcx)
-               	addq	$0x2, %rdx
+               	addl	$0x2, %edx
                	movl	%edx, 0x8(%rcx)
                	incq	%rax
                	cmpl	$0xa, %eax
                	jl	<addr>
                	movl	0x3dc(%rsp), %eax
-               	movl	0x3e0(%rsp), %ecx
-               	addq	%rcx, %rax
-               	movl	0x3e4(%rsp), %ecx
-               	addq	%rcx, %rax
+               	addl	0x3e0(%rsp), %eax
+               	addl	0x3e4(%rsp), %eax
                	cmpl	$0x837, %eax            # imm = 0x837
                	je	<addr>
                	movl	$0x2, %eax
@@ -80,25 +78,25 @@ Disassembly of section .text:
                	leaq	0x3e0(%rsp), %rcx
                	movq	%rax, %rdx
                	shlq	$0x2, %rdx
-               	leaq	0x41(%rax), %rsi
+               	leal	0x41(%rax), %esi
                	movb	%sil, 0x3e0(%rsp,%rdx)
                	addq	%rdx, %rcx
-               	leaq	0x42(%rax), %rdx
+               	leal	0x42(%rax), %edx
                	movb	%dl, 0x1(%rcx)
-               	leaq	0x43(%rax), %rdx
+               	leal	0x43(%rax), %edx
                	movb	%dl, 0x2(%rcx)
-               	leaq	0x44(%rax), %rdx
+               	leal	0x44(%rax), %edx
                	movb	%dl, 0x3(%rcx)
                	incq	%rax
                	cmpl	$0x8, %eax
                	jl	<addr>
                	movsbq	0x3ec(%rsp), %rax
                	movsbq	0x3ed(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movsbq	0x3ee(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	movsbq	0x3ef(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	cmpl	$0x116, %eax            # imm = 0x116
                	je	<addr>
                	movl	$0x3, %eax

@@ -72,9 +72,6 @@ Disassembly of section .text:
                	leaq	0x2(%rcx), %rdx
                	addq	$0x18, %rcx
                	subq	%rdx, %rcx
-               	movq	%rcx, %rdx
-               	shrq	$0x3f, %rdx
-               	addq	%rdx, %rcx
                	sarq	%rcx
                	cmpq	$0xb, %rcx
                	je	<addr>

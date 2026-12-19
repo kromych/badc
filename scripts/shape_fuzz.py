@@ -30,6 +30,16 @@ The generators:
                 types
   vla           variable-length arrays, over-aligned locals, `alloca`
   permute       loops that permute many live variables, with calls between
+  regions       loops, `if`s and `switch`es in sequence and nested, with many
+                variables live across all of them and calls between: the
+                regions the register allocator saves values around
+  returns       structures returned by inline functions into frame slots,
+                kept on one arm, copied, partly rewritten and read back
+  masks         selects and branches on the low word, or a narrower part, of
+                `x & m` for 64-bit masks with bits on both sides of bit 31,
+                some of them sign-extended 32-bit immediates
+  rotates       32- and 64-bit rotates whose count `w - c` a return, a switch
+                or another operation also reads
   mutated       another generator's program cut short or with tokens dropped,
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
@@ -929,6 +939,186 @@ def gen_permute(rnd):
     return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"])
 
 
+def gen_regions(rnd):
+    n = rnd.choice([12, 20, 24, 28, 32, 40])
+    v = [f"a{i}" for i in range(n)]
+
+    def stmt(ind, depth, top=False):
+        c = rnd.randrange(10 if not top else 6)
+        i, j = rnd.sample(range(n), 2)
+        if c <= 1 and depth < 3:
+            body = "".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(1, 3)))
+            out = f"({v[i]} & 15) == {rnd.randrange(16)}"
+            exit = f"{ind}    if ({out}) break;\n" if rnd.random() < 0.5 else ""
+            k = f"i{depth}"
+            return f"{ind}for (unsigned {k} = 0; {k} < {rnd.randint(1, 5)}; {k}++) {{\n{body}{exit}{ind}}}\n"
+        if c == 2 and depth < 3:
+            arms = ["".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(lo, 2))) for lo in (1, 0)]
+            return f"{ind}if ({v[i]} & {1 << rnd.randrange(5)}) {{\n{arms[0]}{ind}}} else {{\n{arms[1]}{ind}}}\n"
+        if c == 3 and depth < 3:
+            text = f"{ind}switch ({v[i]} & 7) {{\n"
+            for case in rnd.sample(range(8), rnd.randint(2, 5)):
+                text += f"{ind}case {case}:\n" + stmt(ind + "    ", depth + 1)
+                text += f"{ind}    break;\n" if rnd.random() < 0.8 else ""
+            return text + f"{ind}default:\n{ind}    {v[j]} ^= {rnd.randrange(1, 255)};\n{ind}}}\n"
+        if c == 4:
+            return f"{ind}{v[i]} += ext({v[j]});\n"
+        if c == 5:
+            return f"{ind}{v[i]} = {v[i]} * 31 + ({v[j]} >> {rnd.randrange(1, 9)});\n"
+        return f"{ind}{v[i]} ^= {v[j]} + {rnd.randrange(1000)};\n"
+
+    src = "#include <stdio.h>\n__attribute__((noinline)) unsigned long ext(unsigned long x) { return x * 3 + 1; }\n"
+    src += "__attribute__((noinline)) unsigned long f(unsigned long s) {\n"
+    src += "".join(f"    unsigned long {x} = s * {rnd.randrange(3, 99)} + {rnd.randrange(1000)};\n" for x in v)
+    src += "".join(stmt("    ", 0, True) for _ in range(rnd.randint(20, 90)))
+    src += "    unsigned long long h = 0;\n" + "".join(f"    h = h * 1099511628211ULL + {x};\n" for x in v)
+    src += "    return (unsigned long)h;\n}\nint main(void) {\n"
+    src += "".join(f'    printf("f({k}) = %lx\\n", f({k}UL));\n' for k in (0, 1, 2, 7, 100))
+    return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"])
+
+
+def gen_returns(rnd):
+    widths = ["unsigned char", "unsigned short", "unsigned int", "unsigned long", "double"]
+    fields = [rnd.choice(widths) for _ in range(rnd.randint(1, 4))]
+    m = rnd.randint(2, 5)
+
+    def value(t, x):
+        return f"(double)(({x}) & 1023) / 4" if t == "double" else f"({t})({x})"
+
+    def read(e, t):
+        return f"(unsigned long)(long)({e} * 4)" if t == "double" else f"(unsigned long){e}"
+
+    def args():
+        i, j = rnd.randrange(m), rnd.randrange(m)
+        k, l = rnd.randrange(len(fields)), rnd.randrange(len(fields))
+        return f"{read(f'r{i}.f{k}', fields[k])} + u", f"{read(f'r{j}.f{l}', fields[l])} ^ {rnd.randrange(999)}"
+
+    def stmt(ind, depth):
+        c = rnd.randrange(10)
+        i, j = rnd.sample(range(m), 2)
+        k = rnd.randrange(len(fields))
+        mk = rnd.choice(["mk", "mk", "mk_call"])
+        if c <= 2:
+            keep = f"r{i} = t;" if rnd.random() < 0.7 else f"r{i}.f{k} = t.f{k};"
+            other = f"r{j}.f{k} = {value(fields[k], read(f't.f{k}', fields[k]) + ' + 3')};"
+            return f"{ind}{{ struct S t = {mk}({', '.join(args())}); if (u & {1 << rnd.randrange(4)}) {{ {keep} }} else {{ {other} }} }}\n"
+        if c == 3:
+            return f"{ind}r{i} = r{j};\n"
+        if c == 4:
+            return f"{ind}r{i}.f{k} = {value(fields[k], 'u * 7 + ' + str(rnd.randrange(99)))};\n"
+        if c == 5:
+            return f"{ind}u = u * 31 + {read(f'r{i}.f{k}', fields[k])};\n"
+        if c == 6:
+            return f"{ind}r{i} = pick(r{i}, r{j}, u);\n"
+        if c == 7 and rnd.random() < 0.3:
+            return f"{ind}u += sink(&r{i});\n"
+        if c == 8 and depth < 2:
+            body = "".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(1, 3)))
+            return f"{ind}for (unsigned j = 0; j < (u & 3); j++) {{\n{body}{ind}}}\n"
+        if c == 9 and depth < 2:
+            arms = ["".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(lo, 2))) for lo in (1, 0)]
+            return f"{ind}if (u & {1 << rnd.randrange(5)}) {{\n{arms[0]}{ind}}} else {{\n{arms[1]}{ind}}}\n"
+        return f"{ind}r{i} = {mk}({', '.join(args())});\n"
+
+    src = "#include <stdio.h>\nstruct S { " + " ".join(f"{t} f{k};" for k, t in enumerate(fields)) + " };\n"
+    body = "".join(f"    s.f{k} = {value(t, f'x * {rnd.randrange(3, 99)} + y + {k}')};\n" for k, t in enumerate(fields))
+    for name, attr in (("mk", "static inline __attribute__((always_inline))"), ("mk_call", "__attribute__((noinline))")):
+        src += f"{attr} struct S {name}(unsigned long x, unsigned long y) {{\n    struct S s;\n{body}    return s;\n}}\n"
+    src += "static inline struct S pick(struct S a, struct S b, unsigned long u) { return u & 8 ? a : b; }\n"
+    src += "__attribute__((noinline)) unsigned long sink(struct S *p) {\n    unsigned long h = 0;\n"
+    src += "".join(f"    h = h * 31 + {read(f'p->f{k}', t)};\n" for k, t in enumerate(fields))
+    src += f"    p->f0 = {value(fields[0], 'h')};\n    return h;\n}}\n"
+    src += "__attribute__((noinline)) unsigned long f(unsigned long s) {\n    unsigned long u = s;\n"
+    src += "".join(f"    struct S r{i} = mk(s + {i}, s ^ {rnd.randrange(99)});\n" for i in range(m))
+    src += "".join(stmt("    ", 0) for _ in range(rnd.randint(8, 40)))
+    src += "".join(f"    u = u * 1099511628211UL + {read(f'r{i}.f{k}', t)};\n" for i in range(m) for k, t in enumerate(fields))
+    src += "    return u;\n}\nint main(void) {\n"
+    src += "".join(f'    printf("f({k}) = %lx\\n", f({k}UL));\n' for k in (0, 1, 2, 7, 100))
+    return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"] + SANITIZE)
+
+
+
+def mask_constant(rnd):
+    """A 64-bit mask: random bits, one bit, a run, one word, bits in both words,
+    or what a sign-extended 32-bit immediate holds."""
+    kind = rnd.randrange(7)
+    if kind == 0:
+        return rnd.getrandbits(64)
+    if kind == 1:
+        return 1 << rnd.randrange(64)
+    if kind == 2:
+        lo = rnd.randrange(64)
+        return (2 << rnd.randrange(lo, 64)) - (1 << lo)
+    if kind == 3:
+        return rnd.getrandbits(32) << rnd.choice([0, 32])
+    if kind == 4:
+        return rnd.getrandbits(32) << 32 | 1 << rnd.randrange(32)
+    if kind == 5:
+        return 0xFFFFFFFF80000000 | rnd.getrandbits(31)
+    bit = 1 << rnd.randrange(32)
+    return bit | bit << 32
+
+
+def gen_masks(rnd):
+    def function(k):
+        m = f"0x{mask_constant(rnd):x}ULL"
+        cast = rnd.choice(["int", "unsigned", "short", "unsigned char", "long long"])
+        test = rnd.choice(["", " != 0", " == 0"])
+        part = f"({cast})(x & {m})"
+        shape = rnd.randrange(4)
+        if shape == 0:
+            body = f"return {part}{test} ? a : b;"
+        elif shape == 1:
+            body = f"{cast} t = {part}; long r = t{test} ? a : b; return r ^ (long)(t & 1);"
+        elif shape == 2:
+            body = f"if ({part}{test}) return a; return b;"
+        else:
+            body = f"long p = {part}{test} ? a : b; long q = {part}{test} ? b : a; return p * 3 + q;"
+        return f"__attribute__((noinline)) long f{k}(unsigned long long x, long a, long b) {{ {body} }}\n"
+
+    edges = [0, 1, 0x80000000, 0xFFFFFFFF, 0x100000000, 0x8000000000000000, (1 << 64) - 1, 0x7FFFFFFF80000001]
+    xs = edges + [rnd.getrandbits(64) for _ in range(8)]
+    src = "#include <stdio.h>\n" + "".join(function(k) for k in range(8))
+    src += "static volatile unsigned long long xs[] = {" + ", ".join(f"0x{x:x}ULL" for x in xs) + "};\n"
+    src += "int main(void) {\n    for (unsigned i = 0; i < sizeof xs / sizeof xs[0]; i++) {\n"
+    src += "".join(f'        printf("f{k}(%llx) = %ld\\n", xs[i], f{k}(xs[i], 3, -5));\n' for k in range(8))
+    return Case({"main.c": src + "    }\n    return 0;\n}\n"}, ["-O1"] + SANITIZE)
+
+
+def gen_rotates(rnd):
+    def function(k):
+        w = rnd.choice([32, 64])
+        t = "unsigned" if w == 32 else "unsigned long long"
+        # The count is in 1..w-1, so neither shift reaches the width.
+        out = f"__attribute__((noinline)) unsigned long long f{k}(unsigned long long x, unsigned long long n) {{\n"
+        out += f"    unsigned long long c = n % {w - 1} + 1, s = {w} - c;\n    {t} v = ({t})x;\n"
+        left, right = f"({t})(v << c)", f"({t})(v >> s)"
+        if rnd.random() < 0.3:
+            left, right = f"({t})(v >> c)", f"({t})(v << s)"
+        terms = [left, right]
+        rnd.shuffle(terms)
+        out += f"    sink ^= {terms[0]} {rnd.choice(['|', '^'])} {terms[1]};\n"
+        r = rnd.randrange(1, w - 1)
+        reader = rnd.randrange(4)
+        if reader == 0:
+            out += "    return s;\n"
+        elif reader == 1:
+            out += f"    if (s == {r}) return 7;\n    return s;\n"
+        elif reader == 2:
+            out += f"    switch (s) {{\n    case {r}: return 1;\n    case {w - 1}: return 2;\n    default: return s;\n    }}\n"
+        else:
+            out += f"    return s * {rnd.randrange(2, 9)} + c;\n"
+        return out + "}\n"
+
+    xs = [0, 1, 0x80000000, 0x12345678, 0x8000000000000001] + [rnd.getrandbits(64) for _ in range(3)]
+    src = "#include <stdio.h>\nunsigned long long sink;\n" + "".join(function(k) for k in range(8))
+    src += "static volatile unsigned long long xs[] = {" + ", ".join(f"0x{x:x}ULL" for x in xs) + "};\n"
+    src += "int main(void) {\n    for (unsigned i = 0; i < sizeof xs / sizeof xs[0]; i++)\n"
+    src += "        for (unsigned long long n = 0; n < 70; n += 3) {\n"
+    src += "".join(f'            printf("f{k}(%llx, %llu) = %llu\\n", xs[i], n, f{k}(xs[i], n));\n' for k in range(8))
+    src += '        }\n    printf("sink = %llx\\n", sink);\n'
+    return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"] + SANITIZE)
+
 # --- mutated -----------------------------------------------------------------
 
 TOKEN = re.compile(
@@ -995,6 +1185,10 @@ GENERATORS = {
     "switch": gen_switch,
     "vla": gen_vla,
     "permute": gen_permute,
+    "regions": gen_regions,
+    "returns": gen_returns,
+    "masks": gen_masks,
+    "rotates": gen_rotates,
     "mutated": gen_mutated,
     "assembly": gen_assembly,
 }

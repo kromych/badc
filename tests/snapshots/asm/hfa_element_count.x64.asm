@@ -113,37 +113,15 @@ Disassembly of section .text:
                	movq	0x10(%rcx), %r10
                	movq	%r10, 0x10(%rax)
                	movsd	<rip>, %xmm0
-               	movsd	<rip>, %xmm2
-               	movsd	<rip>, %xmm3
                	movsd	<rip>, %xmm1
-               	mulsd	%xmm1, %xmm3
-               	vfmadd132sd	<rip>, %xmm3, %xmm2 # xmm2 = (xmm2 * mem) + xmm3
-               	vaddsd	<rip>, %xmm2, %xmm2
-               	addsd	%xmm0, %xmm2
-               	ucomisd	<rip>, %xmm2
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x10, %eax
-               	addq	$0x28, %rsp
-               	retq
-               	movss	<rip>, %xmm2
-               	movss	<rip>, %xmm3
-               	movss	<rip>, %xmm4
-               	vfmadd213ss	%xmm3, %xmm4, %xmm2 # xmm2 = (xmm4 * xmm2) + xmm3
-               	cvtss2sd	%xmm2, %xmm2
-               	addsd	%xmm0, %xmm2
-               	ucomisd	<rip>, %xmm2
-               	jp	<addr>
-               	je	<addr>
-               	movl	$0x11, %eax
-               	addq	$0x28, %rsp
-               	retq
-               	movsd	<rip>, %xmm2
-               	vfmadd213sd	%xmm2, %xmm1, %xmm0 # xmm0 = (xmm1 * xmm0) + xmm2
+               	vmulsd	<rip>, %xmm1, %xmm1
+               	vfmadd132sd	<rip>, %xmm1, %xmm0 # xmm0 = (xmm0 * mem) + xmm1
+               	vaddsd	<rip>, %xmm0, %xmm0
+               	vaddsd	<rip>, %xmm0, %xmm0
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
-               	movl	$0x12, %eax
+               	movl	$0x10, %eax
                	addq	$0x28, %rsp
                	retq
                	xorl	%eax, %eax

@@ -1,0 +1,113 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Hare",
+  "scopeName": "source.badc-hare",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#attributes" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#calls" },
+    { "include": "#allcaps" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.double-slash.hare",
+      "match": "//.*$"
+    },
+    "attributes": {
+      "name": "entity.other.attribute-name.hare",
+      "match": "@[A-Za-z_][A-Za-z0-9_]*"
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.other.raw.hare",
+          "begin": "`",
+          "end": "`"
+        },
+        {
+          "name": "string.quoted.double.hare",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [
+            { "include": "#escape" }
+          ]
+        },
+        {
+          "name": "string.quoted.single.hare",
+          "begin": "'",
+          "end": "'|$",
+          "patterns": [
+            { "include": "#escape" }
+          ]
+        }
+      ]
+    },
+    "escape": {
+      "name": "constant.character.escape.hare",
+      "match": "\\\\(?:x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0-7]{1,3}|.)"
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.hare",
+          "match": "\\b0[xX][0-9A-Fa-f_]+(?:\\.(?!\\.)[0-9A-Fa-f_]*)?(?:[pP][+-]?[0-9_]+)?[A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.binary.hare",
+          "match": "\\b0[bB][01_]+[A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.octal.hare",
+          "match": "\\b0[oO][0-7_]+[A-Za-z0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.decimal.hare",
+          "match": "\\b[0-9][0-9_]*(?:\\.(?!\\.)[0-9_]*)?(?:[eE][+-]?[0-9_]+)?[A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.operator.size.hare",
+          "match": "\\bsize(?=\\s*\\()"
+        },
+        {
+          "name": "constant.language.hare",
+          "match": "\\b(?:true|false|null)\\b"
+        },
+        {
+          "name": "keyword.control.hare",
+          "match": "\\b(?:break|case|continue|defer|else|for|if|match|return|switch|yield)\\b"
+        },
+        {
+          "name": "keyword.other.hare",
+          "match": "\\b(?:abort|alloc|append|as|assert|const|def|delete|enum|export|fn|free|insert|is|len|let|nullable|offset|static|struct|type|union|use|vaarg|vaend|vastart)\\b"
+        }
+      ]
+    },
+    "types": {
+      "name": "storage.type.hare",
+      "match": "\\b(?:bool|done|f32|f64|i8|i16|i32|i64|int|never|nomem|opaque|rune|size|str|u8|u16|u32|u64|uint|uintptr|valist|void)\\b"
+    },
+    "calls": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()",
+      "captures": {
+        "1": { "name": "entity.name.function.hare" }
+      }
+    },
+    "allcaps": {
+      "name": "constant.other.caps.hare",
+      "match": "\\b(?=[A-Z0-9_]*[A-Z])[A-Z0-9_]{2,}\\b"
+    },
+    "operators": {
+      "name": "keyword.operator.hare",
+      "match": "\\.{2,3}|=>|::|[+\\-*/%&|^~!=<>?:]+"
+    }
+  }
+}

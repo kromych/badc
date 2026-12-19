@@ -131,7 +131,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
     // remap surface.
     for (v, dead) in dead_value.iter().enumerate() {
         if *dead {
-            func.insts[v] = Inst::Imm(0);
+            func.blank(v);
         }
     }
 
@@ -224,6 +224,7 @@ mod tests {
                     call: CallOperands {
                         args: Vec::new(),
                         fixed_args: 0,
+                        callee_variadic: false,
                         fp_return: false,
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,
@@ -233,6 +234,7 @@ mod tests {
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
+                        pack: false,
                     }
                     .into(),
                 }, // v2 (b2, dead)
@@ -348,6 +350,7 @@ mod tests {
                     call: CallOperands {
                         args: Vec::new(),
                         fixed_args: 0,
+                        callee_variadic: false,
                         fp_return: false,
                         fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                         low_word_args: 0,
@@ -357,6 +360,7 @@ mod tests {
                         ret_agg: None,
                         ret_slot_local: 0,
                         parts: Vec::new(),
+                        pack: false,
                     }
                     .into(),
                 }, // v2 (b2, dead)

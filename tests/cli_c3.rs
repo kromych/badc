@@ -143,6 +143,87 @@ fn c3_jit_interp_and_stdin() {
     );
 }
 
+/// A `-D` naming no declared feature warns in a C3-only build; in a build
+/// that also preprocesses C sources it defines a C macro there, and does not.
+#[test]
+fn c3_unknown_feature_define_warns_only_without_c_sources() {
+    let dir = TempDir::new("badc-cli-c3-unknown-feature");
+    let c3_file = dir.join("main.c3");
+    let c_file = dir.join("helper.c");
+    std::fs::write(
+        &c3_file,
+        "extern fn int helper();\nfn int main() => helper();\n",
+    )
+    .unwrap();
+    std::fs::write(&c_file, "int helper(void) { return NOPE; }\n").unwrap();
+    let alone = badc()
+        .args(["-DNOPE=3", "-fsyntax-only"])
+        .arg(&c3_file)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&alone.stderr);
+    assert!(alone.status.success(), "{err}");
+    assert!(
+        err.contains("an unknown feature 'NOPE' was defined"),
+        "{err}"
+    );
+    let bin = exe_path(&dir, "mixed");
+    let mixed = badc()
+        .arg("-DNOPE=3")
+        .arg(&c3_file)
+        .arg(&c_file)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&mixed.stderr);
+    assert!(mixed.status.success(), "{err}");
+    assert!(!err.contains("unknown feature"), "{err}");
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(3));
+}
+
+/// A `-D` or `-U` naming a C3 built-in feature is a fatal error in a
+/// C3-only build; in a build that also preprocesses C sources it is for C,
+/// and C3 neither applies nor diagnoses it.
+#[test]
+fn c3_builtin_feature_define_is_for_c_in_a_mixed_build() {
+    let dir = TempDir::new("badc-cli-c3-builtin-feature");
+    let c3_file = dir.join("main.c3");
+    let c_file = dir.join("helper.c");
+    std::fs::write(
+        &c3_file,
+        "extern fn int helper();\nfn int main() => helper() + ($feat(ARCH_64_BIT) ? 10 : 0);\n",
+    )
+    .unwrap();
+    std::fs::write(&c_file, "int helper(void) { return LINUX; }\n").unwrap();
+    for (flag, want) in [
+        ("-DLINUX", "cannot be set with '-D'"),
+        ("-UARCH_64_BIT", "cannot be removed with '-U'"),
+    ] {
+        let alone = badc()
+            .args([flag, "-fsyntax-only"])
+            .arg(&c3_file)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&alone.stderr);
+        assert_eq!(alone.status.code(), Some(1), "{flag}: {err}");
+        assert!(err.contains(want), "{flag}: {err}");
+    }
+    let bin = exe_path(&dir, "mixed");
+    let mixed = badc()
+        .args(["-DLINUX=3", "-UARCH_64_BIT"])
+        .arg(&c3_file)
+        .arg(&c_file)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&mixed.stderr);
+    assert!(mixed.status.success(), "{err}");
+    assert!(!err.contains("built-in feature"), "{err}");
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(13));
+}
+
 #[test]
 fn c3_mixed_with_c_single_command_link() {
     let dir = TempDir::new("badc-cli-c3-mixed");
@@ -321,6 +402,35 @@ fn c3_cross_target_object_emit_and_error_reporting() {
     assert!(!err.status.success());
     let stderr = String::from_utf8_lossy(&err.stderr);
     assert!(stderr.contains("error:"), "expected diagnostic: {stderr}");
+}
+
+/// A Windows image links dbghelp's functions with no `@link`, as c3c links
+/// every program with that DLL, and the UCRT's `_aligned_recalloc`, which
+/// msvcrt.dll does not export, from badc's C library.
+#[test]
+fn c3_windows_link_takes_dbghelp_and_aligned_recalloc() {
+    let dir = TempDir::new("badc-cli-c3-win-defaults");
+    let src = dir.join("main.c3");
+    std::fs::write(
+        &src,
+        "extern fn int symCleanup(void* process) @cname(\"SymCleanup\");\n\
+         extern fn void* _aligned_recalloc(void* p, usz n, usz size, usz align);\n\
+         fn int main() => symCleanup(_aligned_recalloc(null, 1, 8, 16));\n",
+    )
+    .unwrap();
+    for target in ["windows-x64", "windows-arm64"] {
+        let out = badc()
+            .arg(format!("--target={target}"))
+            .arg(&src)
+            .arg("-o")
+            .arg(dir.join(format!("{target}.exe")))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{target}: {err}");
+        let image = std::fs::read(dir.join(format!("{target}.exe"))).unwrap();
+        assert!(image.windows(11).any(|w| w == b"dbghelp.dll"), "{target}");
+    }
 }
 
 #[test]

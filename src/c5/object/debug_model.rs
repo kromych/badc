@@ -165,6 +165,8 @@ pub(crate) struct LineRow {
     pub address: u64,
     pub file: u32,
     pub line: u32,
+    /// 1-based; 0 where the row gives none.
+    pub column: u32,
     pub prologue_end: bool,
 }
 
@@ -179,6 +181,8 @@ pub(crate) struct LineSequence {
 pub(crate) struct Unit {
     pub name: String,
     pub producer: String,
+    /// `DW_AT_language`, 0 where the unit gives none.
+    pub language: u16,
     pub files: Vec<String>,
     pub functions: Vec<Function>,
     pub globals: Vec<Global>,

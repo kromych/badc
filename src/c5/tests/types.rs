@@ -3372,24 +3372,33 @@ fn long_double_call_shapes_keep_their_values() {
     }
 }
 
-/// `long double` keeps `double`'s 53-bit significand through the compute
-/// path, so a value needing more than 53 bits does not round-trip even
-/// where the stored object could hold it (x87 80-bit has 64 significand
-/// bits, binary128 has 113). doc/std-conformance.md records the limit.
+/// `long double` arithmetic carries the significand of its format: 64 bits
+/// for the x87 format, 113 for binary128, 53 where the type is binary64. An
+/// integer of up to 64 bits that fits round-trips; next to 1/3, a quarter
+/// of its unit in the last place rounds away and two units do not.
 #[test]
-fn long_double_carries_only_the_binary64_significand() {
-    let probe = "int main(void){ unsigned long long u = (1ULL<<53)+1ULL;\n\
-                 long double l = (long double)u;\n\
-                 return ((unsigned long long)l == u) ? 1 : 7; }";
-    assert_eq!(super::run_str(probe), 7, "2^53+1 must not round-trip");
-    let fits = "int main(void){ unsigned long long u = (1ULL<<53);\n\
-                long double l = (long double)u;\n\
-                return ((unsigned long long)l == u) ? 7 : 0; }";
-    assert_eq!(
-        super::run_str(fits),
-        7,
-        "2^53 is representable and must round-trip"
-    );
+fn long_double_carries_the_significand_of_its_format() {
+    use crate::Target;
+    for (target, bits) in [
+        (Target::LinuxX64, 64),
+        (Target::LinuxAarch64, 113),
+        (Target::MacOSAarch64, 53),
+        (Target::WindowsX64, 53),
+    ] {
+        let n = core::cmp::min(bits, 64) - 1;
+        let src = format!(
+            "int main(void) {{ unsigned long long u = (1ULL << {n}) + 1;\n\
+             long double l = (long double)u * 2;\n\
+             return ((unsigned long long)(l / 2) == u) + 2 * (l - u - u == 0); }}"
+        );
+        assert_eq!(super::run_str_for(&src, target), 3, "{target:?} 2^{n}+1");
+        let src = format!(
+            "int main(void) {{ long double l = 1.0L / 3;\n\
+             return (l + 0x1p-{}L == l) + 2 * (l + 0x1p-{bits}L != l); }}",
+            bits + 3
+        );
+        assert_eq!(super::run_str_for(&src, target), 3, "{target:?} 1/3");
+    }
 }
 
 /// A failed unit's error carries the diagnostics reported before the

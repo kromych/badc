@@ -19,16 +19,16 @@ Disassembly of section .text:
                	sub	sp, sp, #0x40
                	mov	x0, #0x0                // =0
                	bl	<addr>
-               	stur	x0, [x29, #-0x40]
-               	sub	x0, x29, #0x40
-               	sub	x1, x29, #0x38
+               	str	x0, [sp]
+               	mov	x0, sp
+               	add	x1, sp, #0x8
                	bl	<addr>
                	cbnz	x0, <addr>
                	mov	x0, #0x4                // =4
                	add	sp, sp, #0x40
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	x0, [x29, #-0x8]
+               	ldr	x0, [sp, #0x38]
                	cbnz	x0, <addr>
                	mov	x0, #0x5                // =5
                	add	sp, sp, #0x40

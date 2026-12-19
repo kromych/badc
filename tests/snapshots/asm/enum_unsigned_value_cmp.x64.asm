@@ -66,8 +66,7 @@ Disassembly of section .text:
                	addq	$0x18, %rsp
                	retq
                	movl	(%rsp), %eax
-               	movl	$0x80000000, %r11d      # imm = 0x80000000
-               	addq	%r11, %rax
+               	addl	$0x80000000, %eax       # imm = 0x80000000
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0xd, %eax

@@ -55,8 +55,7 @@ Disassembly of section .text:
                	cmpq	%rsi, %rax
                	je	<addr>
                	movq	<rip>, %rcx # <addr>
-               	movq	(%rcx), %rcx
-               	cmpq	%rax, %rcx
+               	cmpq	%rax, (%rcx)
                	jne	<addr>
                	movl	$0x2, %eax
                	popq	%r11
@@ -168,8 +167,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movl	$0x22, (%rax)
                	callq	<addr>
-               	movl	(%rax), %eax
-               	cmpl	$0x22, %eax
+               	cmpl	$0x22, (%rax)
                	je	<addr>
                	movl	$0xb, %eax
                	popq	%r11

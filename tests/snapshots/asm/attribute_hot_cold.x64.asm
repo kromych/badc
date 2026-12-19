@@ -26,7 +26,7 @@ Disassembly of section .text:
                	int3
 
 <fast_path>:
-               	leaq	0x1(%rdi), %rax
+               	leal	0x1(%rdi), %eax
                	retq
 
 <error_path>:
@@ -34,7 +34,7 @@ Disassembly of section .text:
                	retq
 
 <hot_decl>:
-               	shlq	%rdi
+               	shll	%edi
                	movq	%rdi, %rax
                	retq
 

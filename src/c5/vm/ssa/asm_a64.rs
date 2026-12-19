@@ -1,14 +1,18 @@
 //! AArch64 inline asm under the interpreter: the integer instructions on the
 //! general registers, over the operand registers the native lowering assigns,
-//! the loads and stores of one general register, and `fmov` on the scalar
+//! the condition flags, branches within the template, the loads and stores of
+//! one general register or a pair, and `fmov` on the scalar
 //! SIMD / FP registers. Each instruction is first encoded as the native
 //! lowering encodes it, so the interpreter refuses what that refuses, with
-//! its diagnostic. Branches, condition flags, the vector instructions and
-//! system registers are refused rather than mis-modeled.
+//! its diagnostic. Other branches, the vector instructions and the system
+//! registers but CTR_EL0 are refused rather than mis-modeled.
 
 use alloc::format;
 
-use crate::c5::codegen::aarch64::asm::{AsmOpndA64, MemBase, assign_operand_regs, parse_template};
+use crate::c5::asm::bind_label;
+use crate::c5::codegen::aarch64::asm::{
+    AsmOpndA64, MemBase, assign_operand_regs, branch_cond, parse_template, sysop_base, sysreg_field,
+};
 use crate::c5::codegen::aarch64::emit::AsmOperands;
 use crate::c5::codegen::aarch64::encode::vfp_expand_imm;
 use crate::c5::codegen::aarch64::table;
@@ -23,16 +27,13 @@ fn refused(what: &str) -> C5Error {
     ))
 }
 
-/// Mnemonics that read or write the condition flags.
-const FLAG_OPS: &[&str] = &[
-    "cmp", "cmn", "tst", "adds", "subs", "ands", "bics", "negs", "adc", "adcs", "sbc", "sbcs",
-    "ngc", "ngcs", "ccmp", "ccmn", "csel", "csinc", "csinv", "csneg", "cset", "csetm", "cinc",
-    "cinv", "cneg",
-];
+/// CTR_EL0 as `mrs` reads it: 64-byte cache lines (DminLine = IminLine = 4).
+const CTR_EL0: u64 = 0x8444_C004;
 
-/// Hints and barriers: no effect on the register model.
+/// Hints, barriers and prefetches: no effect on the registers or memory.
 const NO_OPS: &[&str] = &[
-    "nop", "yield", "isb", "dmb", "dsb", "sev", "sevl", "wfe", "wfi", "csdb", "sb", "ssbb", "pssbb",
+    "nop", "yield", "isb", "dmb", "dsb", "sev", "sevl", "wfe", "wfi", "csdb", "sb", "ssbb",
+    "pssbb", "prfm", "prfum",
 ];
 
 /// Whether an encoded instruction is a hint (`nop`, `yield`, `wfe`, `wfi`,
@@ -65,10 +66,11 @@ fn check_words(bytes: &mut alloc::vec::Vec<u8>) -> Result<(), C5Error> {
 }
 
 /// The register files: `x[31]` is the zero register, `v` the 128-bit SIMD /
-/// FP registers.
+/// FP registers, `nzcv` the condition flags in their NZCV bit order.
 struct Regs {
     x: [u64; 32],
     v: [u128; 32],
+    nzcv: u8,
 }
 
 impl Regs {
@@ -333,6 +335,7 @@ pub(super) fn run(
     let mut g = Regs {
         x: [0; 32],
         v: [0; 32],
+        nzcv: 0,
     };
     // A memory operand's register holds the object's address, an output's
     // as well: the template reads and writes the object through it.
@@ -362,7 +365,12 @@ pub(super) fn run(
     // collected up to the next mnemonic: only hints and barriers, which
     // change no register, run.
     let mut words: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
-    for insn in &insns {
+    let labels: alloc::vec::Vec<(u32, usize)> = (insns.iter().enumerate())
+        .filter_map(|(i, insn)| Some((insn.label_def?, i)))
+        .collect();
+    let mut pc = 0;
+    while let Some(insn) = insns.get(pc) {
+        pc += 1;
         let m = insn.mnemonic.as_str();
         let data = match m {
             ".inst" => Some(4),
@@ -381,8 +389,14 @@ pub(super) fn run(
             continue;
         }
         check_words(&mut words)?;
+        if insn.sym_target.is_some() {
+            return Err(refused(&format!("`{m}` to a target outside the template")));
+        }
         encodes(&native, m, &insn.operands)?;
-        step(&model, mem, &mut g, m, &insn.operands)?;
+        match branch(&model, &g, m, &insn.operands, &labels, pc - 1)? {
+            Some(next) => pc = next,
+            None => step(&model, mem, &mut g, m, &insn.operands)?,
+        }
     }
     check_words(&mut words)?;
     let values = frame.func.asm_output_values(site);
@@ -437,54 +451,343 @@ fn encodes(native: &AsmOperands<'_>, m: &str, ops: &[AsmOpndA64]) -> Result<(), 
         .map_err(C5Error::Runtime)
 }
 
-/// A load or store of one general register: whether it stores, the bytes
-/// it moves (0 for the register's width), and whether a load sign-extends.
-fn access(m: &str) -> Option<(bool, usize, bool)> {
+/// A load or store of general registers.
+#[derive(Clone, Copy)]
+struct Access {
+    store: bool,
+    /// The bytes each register moves; 0 for the register's width.
+    bytes: usize,
+    signed: bool,
+    pair: bool,
+    /// A store-exclusive, which writes its status to a leading register.
+    status: bool,
+}
+
+const LOAD: Access = Access {
+    store: false,
+    bytes: 0,
+    signed: false,
+    pair: false,
+    status: false,
+};
+const STORE: Access = Access {
+    store: true,
+    ..LOAD
+};
+
+fn access(m: &str) -> Option<Access> {
     Some(match m {
-        "ldr" | "ldur" | "ldar" => (false, 0, false),
-        "ldrb" | "ldurb" | "ldarb" => (false, 1, false),
-        "ldrh" | "ldurh" | "ldarh" => (false, 2, false),
-        "ldrsb" | "ldursb" => (false, 1, true),
-        "ldrsh" | "ldursh" => (false, 2, true),
-        "ldrsw" | "ldursw" => (false, 4, true),
-        "str" | "stur" | "stlr" => (true, 0, false),
-        "strb" | "sturb" | "stlrb" => (true, 1, false),
-        "strh" | "sturh" | "stlrh" => (true, 2, false),
+        "ldr" | "ldur" | "ldar" | "ldxr" | "ldaxr" => LOAD,
+        "ldrb" | "ldurb" | "ldarb" | "ldxrb" | "ldaxrb" => Access { bytes: 1, ..LOAD },
+        "ldrh" | "ldurh" | "ldarh" | "ldxrh" | "ldaxrh" => Access { bytes: 2, ..LOAD },
+        "ldrsb" | "ldursb" => Access {
+            bytes: 1,
+            signed: true,
+            ..LOAD
+        },
+        "ldrsh" | "ldursh" => Access {
+            bytes: 2,
+            signed: true,
+            ..LOAD
+        },
+        "ldrsw" | "ldursw" => Access {
+            bytes: 4,
+            signed: true,
+            ..LOAD
+        },
+        "ldp" | "ldnp" | "ldxp" | "ldaxp" => Access { pair: true, ..LOAD },
+        "ldpsw" => Access {
+            bytes: 4,
+            signed: true,
+            pair: true,
+            ..LOAD
+        },
+        "str" | "stur" | "stlr" => STORE,
+        "strb" | "sturb" | "stlrb" => Access { bytes: 1, ..STORE },
+        "strh" | "sturh" | "stlrh" => Access { bytes: 2, ..STORE },
+        "stxr" | "stlxr" => Access {
+            status: true,
+            ..STORE
+        },
+        "stxrb" | "stlxrb" => Access {
+            bytes: 1,
+            status: true,
+            ..STORE
+        },
+        "stxrh" | "stlxrh" => Access {
+            bytes: 2,
+            status: true,
+            ..STORE
+        },
+        "stp" | "stnp" => Access {
+            pair: true,
+            ..STORE
+        },
+        "stxp" | "stlxp" => Access {
+            pair: true,
+            status: true,
+            ..STORE
+        },
         _ => return None,
     })
 }
 
-/// A load or store of register `ops[0]` through the memory operand after it.
+/// A load or store of the registers after a store-exclusive's status; with
+/// no other thread running, an exclusive store always succeeds.
 fn load_store(
     model: &Model<'_, '_>,
     mem: &mut Memory,
     g: &mut Regs,
-    (store, bytes, signed): (bool, usize, bool),
+    a: Access,
     ops: &[AsmOpndA64],
 ) -> Result<(), C5Error> {
-    let (t, is64) = model.gpr(ops.first())?;
-    let (at, writeback) = model.address(g, &ops[1..])?;
-    let at = super::host_index_u64(at);
-    let bytes = if bytes != 0 {
-        bytes
-    } else if is64 {
-        8
-    } else {
-        4
-    };
-    if store {
-        mem.write_checked(at, &g.read(t, is64).to_le_bytes()[..bytes])?;
-    } else {
-        let mut raw = [0u8; 8];
-        raw[..bytes].copy_from_slice(&mem.read_checked(at, bytes)?);
-        let v = u64::from_le_bytes(raw);
-        let v = if signed { sext(v, bytes as u32 * 8) } else { v };
-        g.write(t, is64, truncate(v, is64));
+    let (first, regs) = (usize::from(a.status), 1 + usize::from(a.pair));
+    let (at, writeback) = model.address(g, ops.get(first + regs..).unwrap_or_default())?;
+    let mut values = [0u64; 2];
+    for (k, value) in values.iter_mut().enumerate().take(regs) {
+        let (t, is64) = model.gpr(ops.get(first + k))?;
+        let bytes = match a.bytes {
+            0 if is64 => 8,
+            0 => 4,
+            n => n,
+        };
+        let at = super::host_index_u64(at.wrapping_add((k * bytes) as u64));
+        if a.store {
+            mem.write_checked(at, &g.read(t, is64).to_le_bytes()[..bytes])?;
+        } else {
+            let mut raw = [0u8; 8];
+            raw[..bytes].copy_from_slice(&mem.read_checked(at, bytes)?);
+            let v = u64::from_le_bytes(raw);
+            *value = truncate(
+                if a.signed {
+                    sext(v, bytes as u32 * 8)
+                } else {
+                    v
+                },
+                is64,
+            );
+        }
+    }
+    if !a.store {
+        for (k, &v) in values.iter().enumerate().take(regs) {
+            let (t, is64) = model.gpr(ops.get(first + k))?;
+            g.write(t, is64, v);
+        }
+    }
+    if a.status {
+        g.write(model.gpr(ops.first())?.0, false, 0);
     }
     if let Some((r, v)) = writeback {
         g.write(r, true, v);
     }
     Ok(())
+}
+
+/// `AddWithCarry` (Arm ARM): the sum within `bits` and its NZCV.
+fn add_with_carry(x: u64, y: u64, carry: bool, bits: u32) -> (u64, u8) {
+    let mask = field_mask(bits);
+    let wide = u128::from(x & mask) + u128::from(y & mask) + u128::from(carry);
+    let r = wide as u64 & mask;
+    let sign = |v: u64| (v >> (bits - 1)) & 1 != 0;
+    let overflow = sign(x) == sign(y) && sign(r) != sign(x);
+    (r, nzcv(sign(r), r == 0, wide >> bits != 0, overflow))
+}
+
+/// The flags of a logical operation's result: N and Z, C and V clear.
+fn logic_flags(r: u64, bits: u32) -> u8 {
+    let r = r & field_mask(bits);
+    nzcv((r >> (bits - 1)) & 1 != 0, r == 0, false, false)
+}
+
+fn nzcv(n: bool, z: bool, c: bool, v: bool) -> u8 {
+    (u8::from(n) << 3) | (u8::from(z) << 2) | (u8::from(c) << 1) | u8::from(v)
+}
+
+/// `ConditionHolds` (Arm ARM) for the 4-bit condition `cond`.
+fn holds(flags: u8, cond: u8) -> bool {
+    let (n, z, c, v) = (
+        flags & 8 != 0,
+        flags & 4 != 0,
+        flags & 2 != 0,
+        flags & 1 != 0,
+    );
+    let r = match cond >> 1 {
+        0 => z,
+        1 => c,
+        2 => n,
+        3 => v,
+        4 => c && !z,
+        5 => n == v,
+        6 => n == v && !z,
+        _ => true,
+    };
+    if cond & 1 == 1 && cond != 15 { !r } else { r }
+}
+
+/// Run `m` if it reads or writes the condition flags; false if it does not.
+fn flags(
+    model: &Model<'_, '_>,
+    g: &mut Regs,
+    m: &str,
+    ops: &[AsmOpndA64],
+) -> Result<bool, C5Error> {
+    const OPS: &[&str] = &[
+        "cmp", "cmn", "tst", "adds", "subs", "ands", "bics", "negs", "adc", "adcs", "sbc", "sbcs",
+        "ngc", "ngcs", "ccmp", "ccmn", "csel", "csinc", "csinv", "csneg", "cset", "csetm",
+    ];
+    if !OPS.contains(&m) {
+        return Ok(false);
+    }
+    let (first, is64) = model.gpr(ops.first())?;
+    let bits = if is64 { 64 } else { 32 };
+    let reg = |i: usize| -> Result<u64, C5Error> {
+        let (r, x) = model.gpr(ops.get(i))?;
+        Ok(g.read(r, x))
+    };
+    let op2 = |i: usize| model.operand2(g, ops, i, is64);
+    let cond = |i: usize| match ops.get(i) {
+        Some(&AsmOpndA64::Cond(c)) => Ok(holds(g.nzcv, c)),
+        _ => Err(refused(&format!("`{m}` without a condition"))),
+    };
+    let carry = g.nzcv & 2 != 0;
+    let sum = |x: u64, y: u64, c: bool| add_with_carry(x, y, c, bits);
+    let both = |(r, f): (u64, u8)| (Some(r), Some(f));
+    let (value, nzcv) = match m {
+        "cmp" => (None, Some(sum(reg(0)?, !op2(1)?, true).1)),
+        "cmn" => (None, Some(sum(reg(0)?, op2(1)?, false).1)),
+        "tst" => (None, Some(logic_flags(reg(0)? & op2(1)?, bits))),
+        "adds" => both(sum(reg(1)?, op2(2)?, false)),
+        "subs" => both(sum(reg(1)?, !op2(2)?, true)),
+        "negs" => both(sum(0, !op2(1)?, true)),
+        "ands" | "bics" => {
+            let y = op2(2)?;
+            let r = reg(1)? & if m == "ands" { y } else { !y };
+            (Some(r), Some(logic_flags(r, bits)))
+        }
+        "adc" | "adcs" => both(sum(reg(1)?, reg(2)?, carry)),
+        "sbc" | "sbcs" => both(sum(reg(1)?, !reg(2)?, carry)),
+        "ngc" | "ngcs" => both(sum(0, !reg(1)?, carry)),
+        "ccmp" | "ccmn" => {
+            let f = if !cond(3)? {
+                model.imm(ops.get(2))? as u8 & 15
+            } else {
+                // The register or `#imm5` takes no shift: `#nzcv` follows it.
+                let y = model.operand2(g, &ops[..2], 1, is64)?;
+                if m == "ccmp" {
+                    sum(reg(0)?, !y, true).1
+                } else {
+                    sum(reg(0)?, y, false).1
+                }
+            };
+            (None, Some(f))
+        }
+        "cset" | "csetm" => {
+            let on = cond(1)?;
+            (
+                Some(if !on {
+                    0
+                } else if m == "cset" {
+                    1
+                } else {
+                    u64::MAX
+                }),
+                None,
+            )
+        }
+        _ => {
+            let r = if cond(3)? {
+                reg(1)?
+            } else {
+                let y = reg(2)?;
+                match m {
+                    "csel" => y,
+                    "csinc" => y.wrapping_add(1),
+                    "csinv" => !y,
+                    _ => y.wrapping_neg(),
+                }
+            };
+            (Some(r), None)
+        }
+    };
+    // The flag-setting forms but the compares write their first operand.
+    let writes = !matches!(m, "cmp" | "cmn" | "tst" | "ccmp" | "ccmn");
+    if let Some(v) = value.filter(|_| writes) {
+        g.write(first, is64, truncate(v, is64));
+    }
+    if let Some(f) = nzcv.filter(|_| !matches!(m, "adc" | "sbc" | "ngc")) {
+        g.nzcv = f;
+    }
+    Ok(true)
+}
+
+/// Where a branch at instruction `at` continues: its target's index when it
+/// is taken, the next one's when not, and `None` when `m` is no branch.
+fn branch(
+    model: &Model<'_, '_>,
+    g: &Regs,
+    m: &str,
+    ops: &[AsmOpndA64],
+    labels: &[(u32, usize)],
+    at: usize,
+) -> Result<Option<usize>, C5Error> {
+    let (taken, target) = match (m, ops) {
+        ("b", [t]) => (true, t),
+        ("cbz" | "cbnz", [r, t]) => {
+            let (r, is64) = model.gpr(Some(r))?;
+            ((g.read(r, is64) == 0) == (m == "cbz"), t)
+        }
+        ("tbz" | "tbnz", [r, bit, t]) => {
+            let (r, _) = model.gpr(Some(r))?;
+            let set = (g.x[r] >> (model.imm(Some(bit))? % 64)) & 1 != 0;
+            (set == (m == "tbnz"), t)
+        }
+        (_, [t]) => match branch_cond(m) {
+            Some(c) => (holds(g.nzcv, c), t),
+            None => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    if !taken {
+        return Ok(Some(at + 1));
+    }
+    match *target {
+        AsmOpndA64::Label { num, forward } => bind_label(labels, num, forward, at)
+            .map(Some)
+            .ok_or_else(|| refused("a branch to an undefined label")),
+        AsmOpndA64::Here(0) => Ok(Some(at)),
+        _ => Err(refused(&format!("`{m}` to a target outside the template"))),
+    }
+}
+
+/// `mrs` of CTR_EL0 and the cache maintenance by address, which the cacheless
+/// memory does not see; `dc zva` and the other system forms are refused.
+fn system(
+    model: &Model<'_, '_>,
+    g: &mut Regs,
+    m: &str,
+    ops: &[AsmOpndA64],
+) -> Result<bool, C5Error> {
+    let maintenance: &[&str] = match m {
+        "dc" => &["cvau", "cvac", "cvap", "cvadp", "civac"],
+        "ic" => &["ivau"],
+        _ => &[],
+    };
+    match ops {
+        [dst, AsmOpndA64::SysReg(r)] if m == "mrs" && Some(*r) == sysreg_field("ctr_el0") => {
+            let (d, _) = model.gpr(Some(dst))?;
+            g.write(d, true, CTR_EL0);
+            Ok(true)
+        }
+        [AsmOpndA64::SysOp(op), ..] => {
+            let known = maintenance
+                .iter()
+                .any(|name| sysop_base(m, name) == Some(*op));
+            known
+                .then_some(true)
+                .ok_or_else(|| refused(&format!("this `{m}` operation")))
+        }
+        _ => Ok(false),
+    }
 }
 
 /// `fmov` from an immediate, within the FP file and between the files, on
@@ -569,11 +872,11 @@ fn step(
     if m == "fmov" {
         return fmov(model, g, ops);
     }
-    if let Some(kind) = access(m) {
-        return load_store(model, mem, g, kind, ops);
+    if let Some(a) = access(m) {
+        return load_store(model, mem, g, a, ops);
     }
-    if FLAG_OPS.contains(&m) {
-        return Err(refused(&format!("`{m}`, which uses the condition flags,")));
+    if flags(model, g, m, ops)? || system(model, g, m, ops)? {
+        return Ok(());
     }
     let (d, is64) = model
         .gpr(ops.first())

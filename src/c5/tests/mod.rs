@@ -96,9 +96,41 @@ mod vla;
 mod vm_debugger;
 mod vm_debugger_stepping;
 mod vm_debugger_values;
+mod vm_host_ext;
 #[cfg(feature = "linker")]
 mod x64_frame;
 mod x86_simd;
+
+/// Records that the running test leaves checks out, and `reason`, a missing
+/// external tool or an unmet condition: the test and the reason go to stderr
+/// and to the file `$BADC_SKIP_LOG` names, which scripts/cargo_test.py lists
+/// in its summary.
+#[track_caller]
+pub(crate) fn skip(reason: &str) {
+    let at = std::panic::Location::caller();
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("main");
+    let line = alloc::format!("{test} ({}:{}): {reason}\n", at.file(), at.line());
+    std::eprint!("skipped: {line}");
+    if let Some(log) = std::env::var_os("BADC_SKIP_LOG") {
+        use std::io::Write;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log);
+        let _ = file.and_then(|mut f| f.write_all(line.as_bytes()));
+    }
+}
+
+/// `present`, the presence of the external tool `tool`; its absence is
+/// recorded by [`skip`].
+#[track_caller]
+pub(crate) fn requires(tool: &str, present: bool) -> bool {
+    if !present {
+        skip(&alloc::format!("no {tool}"));
+    }
+    present
+}
 
 /// Absolute path of `tests/fixtures/c/<name>` relative to the crate root.
 fn fixture_path(name: &str) -> PathBuf {
@@ -1366,7 +1398,7 @@ int main(void) {{
 }
 
 /// The cycles the calling thread has run for.
-#[cfg(all(windows, not(debug_assertions)))]
+#[cfg(windows)]
 fn thread_cycles() -> u64 {
     unsafe extern "system" {
         fn GetCurrentThread() -> *mut core::ffi::c_void;
@@ -1385,7 +1417,7 @@ fn thread_cycles() -> u64 {
 
 /// The rate of [`thread_cycles`]: the most cycles per second of wall time
 /// over a few short spins, as one the scheduler interrupts shows fewer.
-#[cfg(all(windows, not(debug_assertions)))]
+#[cfg(windows)]
 fn cycles_per_second() -> f64 {
     static RATE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *RATE.get_or_init(|| {
@@ -1401,7 +1433,6 @@ fn cycles_per_second() -> f64 {
 }
 
 /// CPU time the calling thread has consumed, which waiting for a core does not advance.
-#[cfg(not(debug_assertions))]
 pub(crate) fn thread_cpu_time() -> core::time::Duration {
     #[cfg(unix)]
     {
@@ -1437,7 +1468,6 @@ pub(crate) fn thread_cpu_time() -> core::time::Duration {
 /// `batch` runs `small` makes. What runs beside a sample only adds to it,
 /// so the least of `rounds` interleaved samples of each side is taken;
 /// the two are printed for a bound that fails.
-#[cfg(not(debug_assertions))]
 pub(crate) fn cpu_growth(
     (rounds, batch): (u32, u32),
     mut small: impl FnMut() -> core::time::Duration,
@@ -1457,7 +1487,6 @@ pub(crate) fn cpu_growth(
 /// does not move the result. The samples are given: a loop timed here
 /// costs a step what the host's frequency scaling makes it cost.
 #[test]
-#[cfg(not(debug_assertions))]
 fn cpu_growth_takes_the_least_sample_of_each_side() {
     let ms = core::time::Duration::from_millis;
     let (mut small, mut large) = ([9, 3, 5, 4].into_iter(), [40, 24, 900, 25].into_iter());
@@ -1693,6 +1722,22 @@ pub fn zero_filled_storage_source() -> &'static str {
      }\n"
 }
 
+/// C17 7.1.4p1: `atexit` is a function, whose address a program may take and
+/// a static initializer may hold. The handlers run latest first; the first
+/// registered ends the program with 0 when the others ran in that order.
+pub const ATEXIT_BY_ADDRESS: &str = "#include <stdlib.h>\n\
+     static int trail;\n\
+     static void a(void) { trail = trail * 10 + 1; }\n\
+     static void b(void) { trail = trail * 10 + 2; }\n\
+     static void last(void) { _Exit(trail == 121 ? 0 : 1 + trail % 100); }\n\
+     static int (*const held)(void (*)(void)) = atexit;\n\
+     int main(void) {\n\
+         int (*p)(void (*)(void)) = atexit;\n\
+         if (atexit(last) || p(a) || (atexit)(b) || held(a))\n\
+             return 102;\n\
+         return 103;\n\
+     }\n";
+
 /// A unit whose thread-local's initializer sets only its first byte.
 pub const PARTIAL_TLS_PAD: &str = "_Thread_local char pad[5000] = {1};\n\
      char *pa(void) { return pad; }\n";
@@ -1764,6 +1809,29 @@ pub fn compile_str_bare_for(src: &str, target: crate::Target) -> Program {
 /// bundled headers under the wrong OS macros: on a Windows host the
 /// `<stdlib.h>` `_WIN32` branch then contributes an `environ` symbol
 /// that collides with the runtime's when the image is emitted as ELF.
+/// `program` as a single image for `target`, else, when the image leaves a
+/// name undefined, linked as the driver links it: the on-demand compiler
+/// runtime and C library sources a single image has no link step for
+/// define what a fixture's library calls need.
+// TODO(#2774): a single image takes the compiler-runtime routines itself.
+#[cfg(all(feature = "linker", target_os = "linux"))]
+pub fn single_image_or_linked(
+    program: &Program,
+    target: crate::Target,
+    opts: crate::NativeOptions,
+) -> Result<Vec<u8>, String> {
+    match crate::emit_native_with_options(program, target, opts.clone()) {
+        Ok(bytes) => Ok(bytes),
+        Err(e)
+            if (e.diagnostics().iter())
+                .any(|d| d.code == crate::c5::diag::Code::UNDEFINED_SYMBOL) =>
+        {
+            link_executable_with_runtime(program, target, opts).map_err(|e| format!("link: {e}"))
+        }
+        Err(e) => Err(format!("emit_native: {e}")),
+    }
+}
+
 #[cfg(feature = "linker")]
 pub fn link_executable_with_runtime(
     program: &Program,
@@ -1837,6 +1905,9 @@ pub fn link_executable_with_runtime_as(
     };
     let mut reloc = opts;
     reloc.output_kind = OutputKind::Relocatable;
+    // As the driver compiles them, the objects of an image the loader
+    // relocates carry no link-time absolute address.
+    reloc.pic_link |= !form.placed();
 
     let mut objs = Vec::new();
     let prog_bytes = emit_native_with_options(program, target, reloc.clone())
@@ -1887,6 +1958,7 @@ pub fn link_executable_with_runtime_as(
         target,
         &rt_defines,
         &reloc,
+        false,
     )?);
 
     append_on_demand_objects(&mut objs, target, reloc)?;
@@ -1932,7 +2004,7 @@ fn append_on_demand_objects(
         .copied()
         .collect();
     let mut pool: Vec<Option<crate::NativeObject>> =
-        compiled_sources(&sources, target, &[], &reloc)?
+        compiled_sources(&sources, target, &[], &reloc, true)?
             .into_iter()
             .map(Some)
             .collect();
@@ -1961,13 +2033,15 @@ fn append_on_demand_objects(
 /// The relocatable objects `sources` compile to for `target` with the
 /// predefined macros `defines` and the emit options `reloc`. Every link of
 /// one configuration gets the same objects, so each test process compiles
-/// them once and every caller takes a copy.
+/// them once and every caller takes a copy. As in the driver's pool, one of
+/// the `members` that needs the FP registers `reloc` withholds is no member.
 #[cfg(feature = "linker")]
 fn compiled_sources(
     sources: &[(&str, &str)],
     target: crate::Target,
     defines: &[(String, String)],
     reloc: &crate::NativeOptions,
+    members: bool,
 ) -> Result<Vec<crate::NativeObject>, String> {
     use crate::{CompileOptions, emit_native_with_options, parse_native_elf};
     use std::collections::HashMap;
@@ -1976,7 +2050,7 @@ fn compiled_sources(
     static COMPILED: OnceLock<Mutex<HashMap<String, Objects>>> = OnceLock::new();
     // `Debug` prints every field of the options, so equal keys compile alike.
     let names: Vec<&str> = sources.iter().map(|(name, _)| *name).collect();
-    let key = format!("{names:?} {target:?} {defines:?} {reloc:?}");
+    let key = format!("{names:?} {target:?} {defines:?} {reloc:?} {members}");
     let cell = COMPILED
         .get_or_init(Default::default)
         .lock()
@@ -1987,18 +2061,21 @@ fn compiled_sources(
     cell.get_or_init(|| {
         sources
             .iter()
-            .map(|(name, body)| {
+            .filter_map(|(name, body)| {
                 SOURCES_COMPILED.with(|n| n.set(n.get() + 1));
                 let copts = CompileOptions::default()
                     .with_no_entry_point(true)
+                    .with_own_source(true)
                     .with_no_fp_regs(reloc.no_fp_regs)
                     .with_defines(defines.to_vec());
-                let p = Compiler::with_options(body.to_string(), target, copts)
+                let bytes = Compiler::with_options(body.to_string(), target, copts)
                     .compile()
-                    .map_err(|e| format!("compile {name}: {e}"))?;
-                let bytes = emit_native_with_options(&p, target, reloc.clone())
-                    .map_err(|e| format!("emit {name}: {e}"))?;
-                parse_native_elf(&bytes).map_err(|e| format!("parse {name}: {e}"))
+                    .and_then(|p| emit_native_with_options(&p, target, reloc.clone()));
+                match bytes {
+                    Err(e) if members && e.needs_withheld_fp() => None,
+                    Err(e) => Some(Err(format!("{name}: {e}"))),
+                    Ok(b) => Some(parse_native_elf(&b).map_err(|e| format!("parse {name}: {e}"))),
+                }
             })
             .collect()
     })
@@ -2030,9 +2107,11 @@ fn link_sources_compile_once_per_configuration() {
     };
     let compiled = || SOURCES_COMPILED.with(core::cell::Cell::get);
     let before = compiled();
-    let first = compiled_sources(sources, crate::Target::LinuxX64, &defines, &reloc).unwrap();
+    let first =
+        compiled_sources(sources, crate::Target::LinuxX64, &defines, &reloc, false).unwrap();
     let between = compiled();
-    let second = compiled_sources(sources, crate::Target::LinuxX64, &defines, &reloc).unwrap();
+    let second =
+        compiled_sources(sources, crate::Target::LinuxX64, &defines, &reloc, false).unwrap();
     assert_eq!(between - before, sources.len());
     assert_eq!(compiled(), between, "the second link compiled again");
     assert_eq!(format!("{first:?}"), format!("{second:?}"));
@@ -2115,6 +2194,7 @@ pub fn link_executable_with_runtime_multi(
         target,
         &rt_defines,
         &reloc,
+        false,
     )?);
 
     for (i, program) in programs.iter().enumerate() {

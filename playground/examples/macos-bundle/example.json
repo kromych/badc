@@ -1,1 +1,1 @@
-{"name": "macOS Loadable Bundle (.bundle)", "mode": "build", "binaryKind": "macos-bundle", "target": "macos-aarch64", "flags": "-O -Wall", "order": 39}
+{"name": "macOS Loadable Bundle (.bundle)", "group": ["macOS"], "mode": "build", "binaryKind": "macos-bundle", "target": "macos-aarch64", "flags": "-O -Wall", "order": 21}

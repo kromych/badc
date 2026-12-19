@@ -31,9 +31,9 @@ Disassembly of section .text:
                	movl	$0x3344, 0x10(%rsp)     # imm = 0x3344
                	movb	$0x44, 0x18(%rsp)
                	movl	0x10(%rsp), %eax
-               	xorq	$0x3344, %rax           # imm = 0x3344
+               	xorl	$0x3344, %eax           # imm = 0x3344
                	movl	0x18(%rsp), %ecx
-               	xorq	$0x44, %rcx
-               	orq	%rcx, %rax
+               	xorl	$0x44, %ecx
+               	orl	%ecx, %eax
                	addq	$0x28, %rsp
                	retq

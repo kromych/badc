@@ -25,7 +25,7 @@ fn asm_operand(constraint: AsmConstraint, is_output: bool, width: u8) -> AsmOper
         value: false,
         volatile_object: false,
         early_clobber: false,
-        fp_limit: 0,
+        fp_regs: 0,
     }
 }
 
@@ -53,6 +53,7 @@ fn emit_asm(
         clobber_fp_regs: 0,
         clobber_memory: memory,
         basic: false,
+        volatile: true,
     };
     b.inline_asm(Box::new(block), args);
 }

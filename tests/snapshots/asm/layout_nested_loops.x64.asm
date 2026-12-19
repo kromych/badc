@@ -30,27 +30,26 @@ Disassembly of section .text:
                	movq	%rdi, %rax
                	xorl	%ecx, %ecx
                	jmp	<addr>
-               	incq	%rcx
+               	incl	%ecx
                	cmpl	%edi, %ecx
                	jge	<addr>
-               	leaq	(%rdi,%rcx), %rdx
+               	leal	(%rdi,%rcx), %edx
                	movslq	%edx, %rsi
                	imulq	$0x55555556, %rsi, %rdx # imm = 0x55555556
                	sarq	$0x20, %rdx
                	movq	%rdx, %r8
                	shrq	$0x3f, %r8
-               	addq	%r8, %rdx
-               	leaq	(%rdx,%rdx,2), %rdx
-               	subq	%rdx, %rsi
+               	addl	%r8d, %edx
+               	leal	(%rdx,%rdx,2), %edx
+               	subl	%edx, %esi
                	testl	%esi, %esi
                	je	<addr>
-               	nopw	(%rax,%rax)
                	cmpl	$0x4, %ecx
                	je	<addr>
-               	addq	%rcx, %rax
+               	addl	%ecx, %eax
                	jmp	<addr>
-               	addq	%rdi, %rax
-               	incq	%rdi
+               	addl	%edi, %eax
+               	incl	%edi
                	cmpl	$0x6, %edi
                	jl	<addr>
                	retq

@@ -17,8 +17,8 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x10
-               	stur	d0, [x29, #-0x8]
-               	ldur	d0, [x29, #-0x8]
+               	str	d0, [sp, #0x8]
+               	ldr	d0, [sp, #0x8]
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret
@@ -57,53 +57,53 @@ Disassembly of section .text:
                	stp	d14, d15, [sp, #0x30]
                	stp	x29, x30, [sp, #0x70]
                	add	x29, sp, #0x70
-               	stur	d0, [x29, #-0x10]
-               	stur	d1, [x29, #-0x8]
-               	ldur	d0, [x29, #-0x10]
+               	str	d0, [sp, #0x60]
+               	str	d1, [sp, #0x68]
+               	ldr	d0, [sp, #0x60]
                	fmov	d1, #1.00000000
                	fadd	d0, d0, d1
-               	ldur	d1, [x29, #-0x8]
+               	ldr	d1, [sp, #0x68]
                	fmov	d2, #2.00000000
                	fadd	d1, d1, d2
-               	ldur	d2, [x29, #-0x10]
-               	ldur	d3, [x29, #-0x8]
+               	ldr	d2, [sp, #0x60]
+               	ldr	d3, [sp, #0x68]
                	fmov	d4, #3.00000000
                	fmadd	d15, d2, d3, d4
-               	ldur	d2, [x29, #-0x10]
-               	ldur	d3, [x29, #-0x8]
+               	ldr	d2, [sp, #0x60]
+               	ldr	d3, [sp, #0x68]
                	fsub	d2, d2, d3
                	fmov	d3, #4.00000000
                	fadd	d16, d2, d3
                	str	d16, [sp, #0x58]
-               	ldur	d2, [x29, #-0x10]
-               	ldur	d3, [x29, #-0x8]
+               	ldr	d2, [sp, #0x60]
+               	ldr	d3, [sp, #0x68]
                	fmov	d4, #5.00000000
                	fmadd	d18, d3, d4, d2
                	str	d18, [sp, #0x50]
-               	ldur	d2, [x29, #-0x10]
+               	ldr	d2, [sp, #0x60]
                	fmov	d3, #6.00000000
-               	ldur	d4, [x29, #-0x8]
+               	ldr	d4, [sp, #0x68]
                	fmadd	d8, d2, d3, d4
-               	ldur	d2, [x29, #-0x10]
+               	ldr	d2, [sp, #0x60]
                	fmov	d3, #7.00000000
                	fdiv	d2, d2, d3
-               	ldur	d3, [x29, #-0x8]
+               	ldr	d3, [sp, #0x68]
                	fadd	d9, d2, d3
-               	ldur	d2, [x29, #-0x10]
-               	ldur	d3, [x29, #-0x8]
+               	ldr	d2, [sp, #0x60]
+               	ldr	d3, [sp, #0x68]
                	fmov	d4, #8.00000000
                	fdiv	d3, d3, d4
                	fadd	d10, d2, d3
-               	ldur	d2, [x29, #-0x10]
-               	ldur	d3, [x29, #-0x8]
+               	ldr	d2, [sp, #0x60]
+               	ldr	d3, [sp, #0x68]
                	fmov	d4, #9.00000000
                	fmadd	d11, d2, d3, d4
-               	ldur	d2, [x29, #-0x10]
+               	ldr	d2, [sp, #0x60]
                	fmov	d3, #10.00000000
-               	ldur	d4, [x29, #-0x8]
+               	ldr	d4, [sp, #0x68]
                	fmadd	d12, d2, d3, d4
-               	ldur	d2, [x29, #-0x10]
-               	ldur	d3, [x29, #-0x8]
+               	ldr	d2, [sp, #0x60]
+               	ldr	d3, [sp, #0x68]
                	fmov	d4, #11.00000000
                	fmadd	d13, d3, d4, d2
                	str	d1, [sp, #0x40]

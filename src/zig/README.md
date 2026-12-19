@@ -1,0 +1,127 @@
+# Zig frontend (`badc::zig`)
+
+The Zig frontend lowers Zig sources onto `badc`'s SSA IR (`Program` and
+`FunctionSsa`), so a Zig program takes the path a C program takes: the SSA
+optimizer (`-O --verify-ssa`), the interpreter (`--interp`), the JIT (`--jit`),
+DWARF (`-g`), archives (`--ar`), shared libraries (`--shared`), and the five
+native targets (`macos-aarch64`, `linux-x64`, `linux-aarch64`, `windows-x64`,
+`windows-arm64`), with no C intermediate.
+
+It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
+(`cargo build --release --features "full zig"`). The library builds under
+`--no-default-features --features zig` (`no_std + alloc`).
+
+## Architecture
+
+1. **Lexer (`token.rs`, `lexer.rs`)**: multiline string literals (`\\...`),
+   `@"..."` identifiers, `@builtin` tokens, integer and float literals with `_`
+   separators in binary, octal, decimal and hexadecimal, and the wrapping
+   (`+%`, `-%`, `*%`) and saturating (`+|`, `-|`, `*|`, `<<|`) operators.
+2. **Parser (`ast.rs`, `parser.rs`)**: file-level structs; `struct`, `packed
+   struct`, `extern struct`, `enum`, `union(enum)` and `union(Tag)`
+   containers; pointers and slices with sentinel, `align`, `const`,
+   `volatile` and `allowzero`; optionals, error sets and error unions;
+   labeled blocks, loops and switches with captures; `inline for` and
+   `inline while`; `comptime` blocks, variables and parameters; `defer` and
+   `errdefer`; destructuring assignment; anonymous struct and tuple literals;
+   and `test` declarations. A container that names a
+   member twice is an error. `locals.rs` makes AstGen's checks on names,
+   locals and labels in every declaration of a file analysis reaches: a name
+   that names no local, declaration or primitive, a local, parameter or
+   capture neither used nor discarded, a
+   discard of one that is used, a `var` never evaluated by reference, a name
+   that shadows a local or a declaration, an unused or redefined label, and
+   a discarded switch or error capture.
+3. **Semantic analysis and comptime evaluation (`types.rs`, `hir.rs`,
+   `sema/`)**: lazy declaration resolution, container layout including
+   packed fields and explicitly tagged unions, with a layout that needs
+   itself reported as a dependency loop and field defaults evaluated once
+   the layout is final, a mutable comptime heap,
+   generic containers and functions instantiated per argument set, result
+   locations, peer type resolution, the reflection builtins (`@typeInfo`,
+   `@Type`, `@Struct`, `@Tuple`, `@FieldType`, `@field`, `@hasDecl`,
+   `@hasField`, `@fieldParentPtr`), `inline for` and `inline while`
+   unrolling, the body of an inline call analyzed in the caller, `comptime`
+   branch elimination, and `defer` and `errdefer` on every exit.
+4. **Lowering (`irgen/`)**: HIR onto `Program` through `SsaBuilder`, with the
+   target's C calling convention for `export` and `extern` functions
+   (`abi.rs`), the other x86-64 one (`x86_64_win` on Linux, `x86_64_sysv`
+   on Windows), and `naked` functions with no frame; another convention is
+   an error, as for a backend without it. Integer arithmetic past 64 bits
+   (`wide_int.rs`), `@Vector` operations (`@splat`, `@shuffle`, `@select`,
+   `@reduce`, lane arithmetic),
+   saturating and `*WithOverflow` arithmetic, packed field access, optionals
+   and error unions, inline `asm`, the `--zig-test` runner, and DWARF line
+   and variable information: a unit of `DW_LANG_Zig`, each function under
+   its declaration's name, and a call's row at its `(`, as in Zig. Debug
+   and ReleaseSafe make Zig's run-time safety checks, a bare union's tag
+   and a slice's sentinel among them, and store `undefined` as 0xaa bytes.
+5. **Bundled modules (`stdlib.rs`)**: `builtin`, generated for the target,
+   the build mode and whether tests are built, and a `std` written in Zig:
+   `builtin`, `lang`, `Target`, `c`, `debug`, `log`, `process`, `os`, `fs`,
+   `mem`, `heap`, `array_list`, `ArrayList`, `ArrayListUnmanaged`,
+   `StringHashMap`, `math`, `ascii`, `unicode`, `meta`, `fmt`, `testing`,
+   `time`, `Random`, `crypto`, `Io`, `io` and `zig`.
+
+## CLI usage
+
+A `.zig` input, or an input after `-x zig`, is the root source of a Zig
+build; the build reaches its other sources through `@import`:
+
+```sh
+badc hello.zig -o hello && ./hello
+badc -O --verify-ssa app.zig helper.c -o app
+badc --zig-test -O --verify-ssa lib.zig -o runner && ./runner
+badc --zig-test --zig-test-filter=parse lib.zig -o runner && ./runner
+badc --jit hello.zig
+badc --interp hello.zig
+badc -g -c module.zig -o module.o
+badc --ar module.zig -o libmodule.a
+badc --shared module.zig -o libmodule.so
+badc -fsyntax-only module.zig
+```
+
+A second `.zig` input is an error, except under `-c` without `-o`, which
+builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
+
+- `--zig-test`: build a runner for the reachable `test` declarations;
+  `--zig-test-filter=<text>` keeps those whose name contains it.
+- `--zig-test-runner=<path>`: the root module of a `--zig-test` build, which
+  runs the tests through `builtin.test_functions`; with `--zig-std`, Zig's
+  `compiler/test_runner.zig` is the default.
+- `--zig-module=<name>=<path>`: the module `<name>` rooted at `<path>`.
+- `--zig-dep=<name>=<path>`: `@import("<name>")` in the files of the module
+  the last `--zig-module` names, or of the root module before any, is the
+  module rooted at `<path>`; a `.h` path is the C header's translation, made
+  under the C options. It imports the modules `c_builtins` and `helpers`
+  when its module depends on both, as a build's translation step writes it,
+  else `std.zig.c_translation`.
+- `--zig-translate-c`: print each C input's declarations and macros as the
+  Zig module `zig translate-c` writes.
+- `--zig-std=<dir>`: `@import("std")` is `<dir>/std.zig`, or `<dir>` when it
+  is a file, instead of the bundled `std`.
+- `--zig-no-stdlib`: leave the bundled `std` out.
+- `--zig-mode=debug|release-safe|release-fast|release-small`: the mode
+  `@import("builtin").mode` reports; Debug by default, ReleaseFast with `-O`.
+
+`@embedFile` reads a file relative to the source that embeds it.
+
+## Limitations
+
+- `f80` and `f128` objects hold their storage formats, and `c_longdouble`
+  is the target's C `long double`. Run-time arithmetic, comparisons,
+  conversions and the rounding builtins round once to the type's format,
+  x87 extended or binary128, through compiler-rt's routines, which the
+  runtime supplies where the platform does not. Comptime arithmetic
+  rounds once to the operation's type, `comptime_float` being binary128.
+  `@sin`, `@cos`, `@tan`, `@exp`, `@exp2`, `@log`, `@log2` and `@log10`
+  run Zig 0.17.1 compiler-rt's routines of the operand's format, bundled
+  as `compiler_rt.zig`, at run time and at comptime.
+- Comptime calls nest as deep as the compile thread's stack holds: 12483
+  levels in a release build of the driver, which reserves 1 GiB, and
+  1000 where a library caller's stack is not known.
+- The bundled `std` is a subset of Zig's; its `std.math` calls the C
+  library, so results follow the platform's libm.
+- The VM debugger names a function by its link name
+  (`__zig_f<N>_<name>` for a function that is neither `export` nor
+  `extern`).

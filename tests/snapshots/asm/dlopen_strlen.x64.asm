@@ -34,6 +34,5 @@ Disassembly of section .text:
                	leaq	<rip>, %rsi
                	callq	<addr>
                	leaq	<rip>, %rdi
-               	callq	*%rax
                	popq	%r11
-               	retq
+               	jmpq	*%rax

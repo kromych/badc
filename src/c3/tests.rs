@@ -230,7 +230,7 @@ fn run_vm(src: &str) -> i64 {
         let map = LineMap::new(src);
         let msg: Vec<String> = errs
             .iter()
-            .map(|e| e.render_rich("<test>", src, &map))
+            .map(|e| e.to_diagnostic("<test>", src, &map).to_string())
             .collect();
         panic!("C3 compile failed:\n{}", msg.join("\n"));
     });
@@ -245,7 +245,7 @@ fn run_all(src: &str) -> i64 {
         let map = LineMap::new(src);
         let msg: Vec<String> = errs
             .iter()
-            .map(|e| e.render_rich("<test>", src, &map))
+            .map(|e| e.to_diagnostic("<test>", src, &map).to_string())
             .collect();
         panic!("C3 compile failed:\n{}", msg.join("\n"));
     });
@@ -1190,7 +1190,7 @@ fn diagnostics_report_line_and_column() {
     let bad = "fn int main() {\n    int x = ;\n}\n";
     let errs = compile_source(bad).expect_err("must fail");
     let map = LineMap::new(bad);
-    let rendered = errs[0].render_rich("bad.c3", bad, &map);
+    let rendered = errs[0].to_diagnostic("bad.c3", bad, &map).to_string();
     assert!(rendered.contains("bad.c3:2:"), "got:\n{rendered}");
     assert!(rendered.contains("error:"), "got:\n{rendered}");
 }
@@ -1561,9 +1561,9 @@ fn types_optionals_operators_inline_methods_and_errors() {
     );
 }
 
-/// `$$syscall` makes the call through the C library's variadic `syscall`,
-/// as c3c's C backend does, and a Windows target, whose C library has no
-/// `syscall`, refuses it.
+/// `$$syscall` makes the call through the C library's variadic `syscall`
+/// with every argument, as c3c's C backend does, and a Windows target,
+/// whose C library has no `syscall`, refuses it.
 #[test]
 fn syscall_builtin_calls_the_c_library_syscall() {
     use crate::c5::codegen::Target;
@@ -1592,9 +1592,23 @@ fn syscall_builtin_calls_the_c_library_syscall() {
         } else {
             172
         };
+        // getrandom(buf, 16, 0) returns 16; macOS's getentropy(buf, 16), 0.
+        let (random, filled) = if cfg!(target_os = "macos") {
+            (500, 0)
+        } else if cfg!(target_arch = "x86_64") {
+            (318, 16)
+        } else {
+            (278, 16)
+        };
         let src = alloc::format!(
             "extern fn int getpid();\n\
-             fn int main() => $$syscall({getpid}) == (uptr)getpid() ? 100 : 1;"
+             fn int main()\n\
+             {{\n\
+                 if ($$syscall({getpid}) != (uptr)getpid()) return 1;\n\
+                 ulong[2] buf;\n\
+                 if ($$syscall({random}, (uptr)&buf, 16, 0) != {filled}) return 2;\n\
+                 return buf[0] | buf[1] ? 100 : 3;\n\
+             }}"
         );
         let prog = compile_source(&src).expect("compiles");
         let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
@@ -1632,6 +1646,38 @@ fn atexit_is_a_c_library_import_except_on_linux() {
             (prog.dylibs.iter()).any(|d| d.bindings.iter().any(|b| b.local_name == "atexit"));
         let linux = matches!(target, Target::LinuxX64 | Target::LinuxAarch64);
         assert_eq!(imported, !linux, "{target:?}");
+    }
+}
+
+/// An `extern` function binds as the target's headers bind its name, and a name
+/// they bind to no library, `labs` on Linux and `fflush` on Windows, is an
+/// external function the link takes from badc's C library.
+#[test]
+fn an_extern_function_binds_as_the_headers_bind_it() {
+    use crate::c5::codegen::Target;
+    let names = ["fflush", "labs", "pow", "strdup"];
+    let src = "extern fn int fflush(void* f);\nextern fn long labs(long x);\n\
+               extern fn double pow(double x, double y);\nextern fn char* strdup(char* s);\n\
+               fn int main() { fflush(null); strdup(\"a\"); return (int)labs(-1) + (int)pow(2, 2); }";
+    for target in Target::ALL {
+        let opts = CompileOptions::default()
+            .with_target(target)
+            .with_stdlib(false);
+        let prog = compile_source_with_options(src, &opts).expect("compiles");
+        for name in names {
+            let bound = (prog.dylibs.iter())
+                .flat_map(|d| d.bindings.iter().map(move |b| (d, b)))
+                .find(|(_, b)| b.local_name == name)
+                .map(|(d, b)| (d.path.as_str(), b.real_symbol.as_str()));
+            let export = target.c_library_binding(name);
+            assert_eq!(
+                bound,
+                export.map(|e| (e.path, e.symbol)),
+                "{target:?} {name}"
+            );
+            let external = (prog.extern_function_imports.iter()).any(|(_, n)| n == name);
+            assert_eq!(external, export.is_none(), "{target:?} {name}");
+        }
     }
 }
 
@@ -1681,36 +1727,32 @@ fn narrow_call_results_are_extended() {
     assert_eq!(run_all(src), 100);
 }
 
-/// On Windows a math function binds to the DLL, and under the symbol, the
-/// bundled `<math.h>` binds it to: msvcrt.dll exports the C89 functions,
-/// and the C99 ones only the Universal CRT (ucrtbase.dll) exports. A
-/// binding to a DLL that lacks the symbol leaves the JIT a null slot and
-/// stops a native image at load.
+/// `$$get_rounding_mode` and `$$set_rounding_mode` pass the C library's
+/// fegetround and fesetround the FE_* values the bundled <fenv.h> defines
+/// for the target.
 #[test]
-#[cfg(feature = "linker")]
-fn windows_math_bindings_follow_the_bundled_headers() {
-    use crate::c3::irgen::{c_library_binding, is_known_libm_fn};
+fn rounding_modes_are_the_bundled_fenv_values() {
     use crate::c5::codegen::Target;
-    for target in [Target::WindowsX64, Target::WindowsAarch64] {
-        let headers = crate::library_bindings(target);
-        let mut checked = 0;
-        for (dll, symbol) in &headers {
-            let name = symbol.strip_prefix('_').unwrap_or(symbol);
-            if !is_known_libm_fn(name) || !matches!(dll.as_str(), "msvcrt.dll" | "ucrtbase.dll") {
-                continue;
-            }
-            let (library, ours) = c_library_binding(target, name);
-            let ours = (
-                String::from(library.name_and_path(target).1),
-                String::from(ours),
-            );
-            assert!(
-                headers.contains(&ours),
-                "{name}: {ours:?} is not a header binding"
-            );
-            checked += 1;
-        }
-        assert!(checked > 60, "{checked} math bindings checked");
+    let src = "#include <fenv.h>\nFE_TOWARDZERO FE_TONEAREST FE_UPWARD FE_DOWNWARD\n";
+    for target in [
+        Target::MacOSAarch64,
+        Target::LinuxAarch64,
+        Target::LinuxX64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let text = crate::Compiler::preprocess(src.into(), target, Default::default())
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        let line = text
+            .lines()
+            .rfind(|l| l.contains("0x"))
+            .expect("the values");
+        let values: Vec<i64> = line
+            .split_whitespace()
+            .map(|v| i64::from_str_radix(v.trim_start_matches("0x"), 16).expect(v))
+            .collect();
+        let (zero, near, up, down) = crate::c3::irgen::fe_rounding_modes(target);
+        assert_eq!(values, [zero, near, up, down], "{target:?}");
     }
 }
 
@@ -1922,7 +1964,7 @@ fn ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
         let map = LineMap::new(src);
         let msg: Vec<String> = errs
             .iter()
-            .map(|e| e.render_rich("<ct_ops>", src, &map))
+            .map(|e| e.to_diagnostic("<ct_ops>", src, &map).to_string())
             .collect();
         panic!("compile failed:\n{}", msg.join("\n"));
     });
@@ -4211,7 +4253,8 @@ fn malformed_literals_and_declarations_are_refused() {
 
 /// `@link` on a function, a global or the module section requests its
 /// libraries once the declaration is emitted, as c3c links them: an uncalled
-/// function's and a `false` condition's are left out.
+/// function's and a `false` condition's are left out. The target is one with
+/// no libraries of its own.
 #[test]
 fn link_attributes_request_the_libraries_of_emitted_declarations() {
     let src = "module m @link(\"lib_section\");\n\
@@ -4220,11 +4263,33 @@ fn link_attributes_request_the_libraries_of_emitted_declarations() {
                extern fn int off(int x) @link(false, \"lib_off\");\n\
                extern int counter @link(true, \"lib_data\");\n\
                fn int main() { return used(1) + off(2) + counter; }\n";
-    let prog = compile_source(src).expect("compiles");
+    let opts = CompileOptions::default().with_target(Target::LinuxX64);
+    let prog = compile_source_with_options(src, &opts).expect("compiles");
     assert_eq!(
         prog.default_libs,
         ["lib_a", "lib_b", "lib_section", "lib_data"]
     );
+}
+
+/// On Windows a program also requests the system DLLs c3c links every
+/// program with, once each whatever the case of an `@link` naming one.
+#[test]
+fn a_windows_program_requests_the_libraries_c3c_links_by_default() {
+    let src = "extern fn int f() @link(\"Kernel32\", \"lib_a\");\nfn int main() => f();\n";
+    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compiles");
+        assert_eq!(
+            prog.default_libs,
+            [
+                "Kernel32", "lib_a", "ntdll", "user32", "shell32", "shlwapi", "ws2_32", "dbghelp"
+            ],
+            "{target:?}"
+        );
+    }
+    let opts = CompileOptions::default().with_target(Target::LinuxX64);
+    let linux = compile_source_with_options(src, &opts).expect("compiles");
+    assert_eq!(linux.default_libs, ["Kernel32", "lib_a"]);
 }
 
 /// The `(gpr, fpr)` masks an `asm { }` block's template takes as clobbers.
@@ -4357,4 +4422,417 @@ fn env_constants_follow_the_target_and_ct_if_diagnoses_an_unresolved_path() {
     };
     let run = "fn int main()\n{\n$if env::LINUX:\n    return 1;\n$else\n    return 2;\n$endif\n}\n";
     assert_eq!(run_all(run), host);
+}
+
+/// The C99 printf family is badc's libc's on Windows, as for C: msvcrt.dll
+/// exports no `snprintf`, so a Windows program takes it from the link, and
+/// the other targets import it from their C library.
+#[test]
+fn snprintf_is_a_c_library_import_except_on_windows() {
+    use crate::c5::codegen::Target;
+    let src = "extern fn int snprintf(char* buf, usz size, char* fmt, ...);\n\
+               fn int main() { char[8] buf; return snprintf(&buf, 8, \"%d\", 7); }";
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default()
+            .with_target(target)
+            .with_stdlib(false);
+        let prog = compile_source_with_options(src, &opts).expect("compiles");
+        let imported =
+            (prog.dylibs.iter()).any(|d| d.bindings.iter().any(|b| b.local_name == "snprintf"));
+        assert_eq!(imported, !target.is_windows(), "{target:?}");
+    }
+}
+
+/// Flushing the `File` with no handle, `io::stdout()`, flushes the C
+/// library's `stdout`, not every stream of the process: the JIT runs a
+/// program in a process that holds the lock of a stream the program does
+/// not own.
+#[test]
+#[cfg(all(unix, feature = "std"))]
+fn flushing_stdout_leaves_other_streams() {
+    use core::ffi::c_void;
+    unsafe extern "C" {
+        fn tmpfile() -> *mut c_void;
+        fn flockfile(f: *mut c_void);
+        fn funlockfile(f: *mut c_void);
+        fn fclose(f: *mut c_void) -> i32;
+    }
+    let src = "module t;\nimport std::io;\nfn int main() {\n    io::stdout().flush();\n    return 3;\n}\n";
+    let prog = compile_source(src).expect("compile");
+    assert_eq!(crate::Vm::new(prog.clone()).run().expect("VM failed"), 3);
+    let held = unsafe { tmpfile() };
+    assert!(!held.is_null(), "tmpfile");
+    unsafe { flockfile(held) };
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let status = crate::jit_run(&prog, &[String::from("t")]);
+        let _ = done.send(status.map_err(|e| alloc::format!("{e}")));
+    });
+    let status = ended.recv_timeout(std::time::Duration::from_secs(20));
+    unsafe {
+        funlockfile(held);
+        fclose(held);
+    }
+    let status = status.expect("the flush waited on a stream the program does not own");
+    assert_eq!(status, Ok(3));
+}
+
+/// A bare enum constant passed through `$vaarg` takes the enum type of the
+/// value it is compared with, in folding and in `$defined`; a `$if` whose
+/// condition does not fold is an error, not the `$else` branch.
+#[test]
+fn ct_if_folds_enum_constants_through_vaarg_and_refuses_a_non_constant() {
+    let in_macro = "module t;\nenum Arch { ARM, AARCH64, X86 }\n\
+        macro bool @in($needle, ...) @const\n{\n\
+        $for var $x = 0; $x < $vaarg.len; $x++:\n\
+        $assert $defined($needle == $vaarg[$x]) : \"not equatable\";\n\
+        $if $needle == $vaarg[$x]: return true; $endif\n\
+        $endfor\nreturn false;\n}\n";
+    let run = alloc::format!(
+        "{in_macro}fn int main()\n{{\n\
+         $if @in(Arch.AARCH64, ARM, AARCH64):\n    return 1;\n$else\n    return 2;\n$endif\n}}\n"
+    );
+    assert_eq!(run_all(&run), 1);
+    let mixed = alloc::format!(
+        "{in_macro}fn int main()\n{{\n\
+         $if @in(Arch.AARCH64, 1, 2):\n    return 1;\n$endif\n    return 2;\n}}\n"
+    );
+    let errs = compile_source(&mixed).expect_err("an enum compared with an int");
+    assert!(
+        errs.iter().any(|e| e.message.contains("not equatable")),
+        "{errs:?}"
+    );
+    let runtime = "module t;\nfn int main()\n{\nint x = 1;\n$if x > 0:\n    return 1;\n\
+                   $endif\n    return 2;\n}\n";
+    let errs = compile_source(runtime).expect_err("a run-time `$if` condition");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("requires a compile time constant value")),
+        "{errs:?}"
+    );
+}
+
+/// Analyze `src` as module `main` for linux-x64 under `cfg`, with the warnings.
+fn analyze_with(
+    src: &str,
+    cfg: &SemaConfig,
+) -> (
+    Result<hir::TypedProgram, Vec<C3Error>>,
+    Vec<crate::diag::Diagnostic>,
+) {
+    let unit = SourceUnit {
+        default_module: String::from("main"),
+        file_name: String::from("main.c3"),
+        external_only: false,
+        file: parse(src).expect("parses"),
+    };
+    analyze_units_with_warnings(&[unit], crate::c5::codegen::Target::LinuxX64, cfg)
+}
+
+fn feature_config(set: &[&str], removed: &[&str]) -> SemaConfig {
+    SemaConfig {
+        features: set.iter().map(|s| String::from(*s)).collect(),
+        removed_features: removed.iter().map(|s| String::from(*s)).collect(),
+        ..SemaConfig::default()
+    }
+}
+
+/// `$featdef NAME;` declares a feature `-D` sets; `$featdef NAME = expr;`
+/// derives one from features joined by `!`, `&` and `|`, whatever the
+/// order of the declarations.
+#[test]
+fn featdef_declares_features_and_derives_them_from_others() {
+    let src = "$featdef D = A & B;\n$featdef A;\n$featdef B = !A | LINUX;\n\
+               $featdef C = A & !LINUX;\n\
+               fn void t() { $assert $feat(B); $assert !$feat(C); $assert $feat(A) == $feat(D); }\n";
+    for set in [&[][..], &["A"][..]] {
+        let (r, w) = analyze_with(src, &feature_config(set, &[]));
+        r.unwrap_or_else(|e| panic!("{set:?}: {e:?}"));
+        assert!(w.is_empty(), "{w:?}");
+    }
+    let (r, _) = analyze_with(
+        "$featdef A;\nfn void t() { $assert !$feat(A); }\n",
+        &feature_config(&[], &["A"]),
+    );
+    r.expect("-U of a declared feature");
+}
+
+#[test]
+fn featdef_refuses_redeclarations_cycles_and_non_feature_terms() {
+    for (src, set, removed, want) in [
+        ("$featdef LINUX;", &[][..], &[][..], "is a built-in feature"),
+        (
+            "$featdef A;\n$featdef A = LINUX;",
+            &[],
+            &[],
+            "may only be declared once",
+        ),
+        (
+            "$featdef A = B;\n$featdef B = A;",
+            &[],
+            &[],
+            "depends on itself",
+        ),
+        (
+            "$featdef A = NOPE;",
+            &[],
+            &[],
+            "'NOPE' is not a defined feature",
+        ),
+        (
+            "$featdef A = true;",
+            &[],
+            &[],
+            "may only refer to other features",
+        ),
+        (
+            "$featdef A = LINUX && WIN32;",
+            &[],
+            &[],
+            "Only feature names",
+        ),
+        (
+            "$featdef A = LINUX;",
+            &["A"],
+            &[],
+            "cannot be set with '-D'",
+        ),
+        (
+            "$featdef A = LINUX;",
+            &[],
+            &["A"],
+            "cannot be removed with '-U'",
+        ),
+        (
+            "$if true:\n$featdef A;\n$endif",
+            &[],
+            &[],
+            "only valid at the top level",
+        ),
+    ] {
+        let (r, _) = analyze_with(src, &feature_config(set, removed));
+        let errs = r.expect_err(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+    for (src, want) in [
+        ("fn void f() { $featdef A; }", "only valid at the top level"),
+        ("$featdef a;", "Expected a feature name"),
+        (
+            "<* @require true *>\n$featdef A;",
+            "Contracts are only used for",
+        ),
+        ("$featdef A;\nmodule m;", "auto-generated module"),
+        (
+            "fn bool f() => $feat(-LINUX);",
+            "One or more feature names were expected",
+        ),
+        ("fn void f() @feat(env::LINUX) {}", "cannot have a path"),
+        ("fn void f() @feat(linux) {}", "features are all uppercase"),
+    ] {
+        let errs = parse(src).expect_err(src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
+/// Testing a feature nothing declares warns once per name, at the level
+/// `-W` gives it; a `-D` naming no declared feature warns too, and a
+/// library file's `$featdef` declares its feature for every program.
+#[test]
+fn undeclared_and_unknown_features_warn() {
+    let src = "fn void t()\n{\n  $assert !$feat(UNDECLARED);\n  $assert !$feat(UNDECLARED);\n}\n";
+    let located = SemaConfig {
+        unit_line_maps: alloc::vec![LineMap::new(src)],
+        unit_sources: alloc::vec![String::from(src)],
+        ..SemaConfig::default()
+    };
+    let (r, w) = analyze_with(src, &located);
+    r.expect("a warning only");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0].code, crate::diag::Code::UNDECLARED_FEATURE);
+    assert_eq!(w[0].loc.as_ref().map(|l| l.line), Some(3));
+    let mut quiet = SemaConfig::default();
+    quiet
+        .diag
+        .apply_option("-Wno-deprecated")
+        .expect("an alias");
+    assert!(analyze_with(src, &quiet).1.is_empty());
+    let lib = SemaConfig {
+        library_feature_defs: match &parse("$featdef UNDECLARED;").expect("parses").sections[0]
+            .decls[0]
+        {
+            ast::TopDecl::FeatDef(fd) => alloc::vec![fd.clone()],
+            d => panic!("{d:?}"),
+        },
+        ..SemaConfig::default()
+    };
+    assert!(analyze_with(src, &lib).1.is_empty());
+    let (_, w) = analyze_with("fn void t() {}", &feature_config(&["NEVER_DECLARED"], &[]));
+    assert!(
+        w.len() == 1 && w[0].code == crate::diag::Code::UNKNOWN_FEATURE && w[0].loc.is_none(),
+        "{w:?}"
+    );
+}
+
+/// `lengthof` counts an untyped list's elements and does not look through
+/// an `inline` member; `assert(...)` takes a trailing comma.
+#[test]
+#[cfg(feature = "std")]
+fn lengthof_counts_untyped_lists_and_not_inline_members() {
+    let src = "fn int main()\n{\n  $assert lengthof({ 1, 2, 3 }) == 3;\n  $assert lengthof({}) == 0;\n\
+               assert(lengthof({ 4, 5 }) == 2, \"two\", );\n  return (int)lengthof({ 7, 8, 9, 10 });\n}\n";
+    assert_eq!(run_all(src), 4);
+    let errs = analyze("struct Foo { inline int[4] a; }\nfn usz f(Foo x) => lengthof(x);")
+        .expect_err("an inline member");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("does not support lengthof")),
+        "{errs:?}"
+    );
+}
+
+/// `.ordinal` of an enum vector and `Enum::from_ordinal` of an integer
+/// vector convert lane by lane; a constant lane out of range is refused.
+#[test]
+#[cfg(feature = "std")]
+fn enum_vectors_convert_to_and_from_ordinals() {
+    let src = "enum Foo { ABC, DEF, GHI, JKL }\nint[<3>] ords = { 1, 3, 2 };\n\
+               fn int main()\n{\n  Foo[<3>] f = Foo::from_ordinal(ords);\n\
+               int[<3>] o = f.ordinal;\n  const Foo[<2>] C = { DEF, GHI };\n\
+               $assert C.ordinal == { 1, 2 };\n\
+               $assert Foo::from_ordinal((int[<2>]){ 0, 3 }) == { ABC, JKL };\n\
+               Foo[<3>] g = (Foo[<3>])ords;\n  int[<3>] p = (int[<3>])g;\n\
+               return o[0] * 100 + o[1] * 10 + p[2];\n}\n";
+    assert_eq!(run_all(src), 132);
+    for (bad, want) in [
+        (
+            "Foo[<2>] f = Foo::from_ordinal((int[<2>]){ 1, 4 });",
+            "exceeds the max ordinal",
+        ),
+        (
+            "Foo[<2>] f = Foo::from_ordinal((int[<2>]){ -1, 0 });",
+            "negative numbers",
+        ),
+        (
+            "Foo[<2>] f = Foo::from_ordinal((float[<2>]){ 1, 0 });",
+            "should be an integer",
+        ),
+        (
+            "Foo[<2>] f = (Foo[<2>])(int[<2>]){ 1, 99 };",
+            "The value '99' exceeds",
+        ),
+        (
+            "Foo[<2>] f = (Foo[<2>])(char[<2>]){ [1] = 9 };",
+            "The value '9' exceeds",
+        ),
+        (
+            "Foo[<2>] f = (Foo[<2>])(int[<2>]){ -1, 0 };",
+            "cannot yield a valid enum",
+        ),
+    ] {
+        let src = alloc::format!("enum Foo {{ ABC, DEF, GHI, JKL }}\nfn void t() {{ {bad} }}\n");
+        let errs = analyze(&src).expect_err(bad);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{bad}: {errs:?}"
+        );
+    }
+}
+
+/// The members of a generic group are instantiated together: inside an
+/// instance, a call to a member whose parameters its arguments do not
+/// determine takes the instance's.
+#[test]
+#[cfg(feature = "std")]
+fn a_grouped_generic_call_takes_the_instance_parameters() {
+    let src = "struct Box <Type> { Type v; }\nfn int width(int x) <Type> => x + (int)Type.sizeof;\n\
+               fn int Box.get(&self) => width(1);\n\
+               fn int main() { Box{long} b; Box{short} s; return b.get() * 10 + s.get(); }\n";
+    assert_eq!(run_all(src), 93);
+}
+
+/// An `@operator` argument is one operator; `float128` is an identifier.
+#[test]
+#[cfg(feature = "std")]
+fn operator_arguments_are_one_operator_and_float128_is_a_name() {
+    let errs = parse("struct Foo { int x; }\nfn int Foo.a(&self) @operator(&x) => 0;")
+        .expect_err("an operand after the operator");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("requires an operator type argument")),
+        "{errs:?}"
+    );
+    assert_eq!(
+        run_all("fn int main() { int float128 = 3; return float128; }"),
+        3
+    );
+}
+
+/// `$defined` of a macro, by name or by module path, holds when the module
+/// may call it, as for a function.
+#[test]
+#[cfg(feature = "std")]
+fn defined_holds_for_a_macro_the_module_may_call() {
+    let src = "module m;\nmacro int twice(x) => x * 2;\nmacro int hidden() @private => 1;\n\
+               fn int f() => 1;\nmodule main;\nimport m;\nmacro int local_mac() => 7;\n\
+               fn int main() => ($defined(m::twice) ? 1 : 0) + ($defined(local_mac) ? 2 : 0)\n\
+               + ($defined(m::hidden) ? 4 : 0) + ($defined(m::absent) ? 8 : 0)\n\
+               + ($defined(m::f) ? 16 : 0) + ($defined(m::twice, m::f) ? 32 : 0);\n";
+    assert_eq!(run_all(src), 51);
+}
+
+/// A case condition that diverges ends the dispatch: no jump to the default
+/// or the exit follows `case $$trap():`, and the cases before it still match.
+#[test]
+#[cfg(feature = "std")]
+fn a_case_condition_that_diverges_ends_the_dispatch() {
+    let src = r#"
+        fn int pick(int x) {
+            switch {
+                case x == 1: return 5;
+                case $$trap(): return 1;
+                default: return 0;
+            }
+        }
+        fn int main() { return pick(1); }
+    "#;
+    assert_eq!(run_all(src), 5);
+}
+
+/// `F~!!` unwraps an optional that holds the fault `F`, so it always panics:
+/// it diverges and takes the type its context expects, also where a safe-mode
+/// panic handler reports the fault.
+#[test]
+#[cfg(feature = "std")]
+fn a_fault_made_an_optional_and_force_unwrapped_takes_the_expected_type() {
+    let src = r#"
+        module std::core::builtin;
+        alias PanicFn = fn void(String msg, String file, String fun, uint line, String fmt, any[] args);
+        fn void on_panic(String msg, String file, String fun, uint line, String fmt, any[] args) {}
+        PanicFn panic = &on_panic;
+        module test;
+        faultdef BAD, WORST;
+        fn int[3] never() { int[3] x = BAD~!!; return x; }
+        fn bool differs(int a) { return a != BAD~!!; }
+        fn int classify(fault f) {
+            switch {
+                case f == BAD: return 1;
+                case WORST~!!: return 2;
+                default: return 3;
+            }
+        }
+        fn int main() { return classify(BAD); }
+    "#;
+    assert_eq!(run_all(src), 1);
 }

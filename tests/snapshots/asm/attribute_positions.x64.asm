@@ -38,8 +38,7 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x5, %eax
+               	cmpl	$0x5, <rip> # <addr>
                	je	<addr>
                	movl	$0x1, %eax
                	retq

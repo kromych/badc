@@ -83,7 +83,7 @@ fn forward_phis(func: &mut FunctionSsa, preds: &Preds) -> bool {
     };
     func.map_operands(resolve);
     for &(phi, _) in &to {
-        func.insts[phi as usize] = Inst::Imm(0);
+        func.blank(phi as usize);
         if let Some(f) = func.f32_values.get_mut(phi as usize) {
             *f = false;
         }

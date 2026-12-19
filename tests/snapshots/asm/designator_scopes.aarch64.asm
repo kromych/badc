@@ -30,8 +30,7 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldrsw	x1, [x0, #0x28]
-               	ldrsw	x2, [x0, #0x2c]
+               	ldpsw	x1, x2, [x0, #0x28]
                	add	x1, x1, x2
                	ldrsw	x2, [x0, #0x8]
                	add	x1, x1, x2
@@ -44,8 +43,7 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldrsw	x1, [x0]
-               	ldrsw	x2, [x0, #0x4]
+               	ldpsw	x1, x2, [x0]
                	add	x1, x1, x2
                	ldrsw	x2, [x0, #0x8]
                	add	x1, x1, x2
@@ -57,8 +55,7 @@ Disassembly of section .text:
                	ret
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldrsw	x2, [x1]
-               	ldrsw	x3, [x1, #0x4]
+               	ldpsw	x2, x3, [x1]
                	add	x3, x2, x3
                	ldrsw	x4, [x1, #0x8]
                	add	x3, x3, x4
@@ -82,8 +79,7 @@ Disassembly of section .text:
                	b	<addr>
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	ldrsw	x2, [x1, #0x28]
-               	ldrsw	x3, [x1, #0x2c]
+               	ldpsw	x2, x3, [x1, #0x28]
                	add	x2, x2, x3
                	ldrsw	x3, [x1, #0x8]
                	add	x2, x2, x3

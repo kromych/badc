@@ -40,6 +40,9 @@ built-in dependency-resolving driver comparable to `hare build` / `run` /
 badc --hare build -O --target=linux-aarch64 -L /path/to/hare -o app ./cmd/app
 badc --hare build -O --target=linux-x64 -L /path/to/hare -o app ./cmd/app
 
+# macOS and Windows take the standard library with demos/hare/patches applied
+badc --hare build -O --target=windows-x64 -L /path/to/patched/hare -o app.exe ./cmd/app
+
 # Build and run a single file or module directory on the host
 badc --hare run -O hello.ha -- arg1 arg2
 
@@ -56,6 +59,15 @@ Driver options (`build` / `run` / `test`):
 - `-T <^|+tag|-tag>`: modify Hare build tags (`^` clears defaults, e.g.
   `-T +debug-libc`).
 - `-D <ident=expr>`: override a `def` constant declaration in the root module.
+- `-l <name>`: link the named library. With Hare's runtime it links the C
+  library and adds the `libc` tag, as `hare build` does; on Linux that link
+  is refused, as the runtime's linker script is an `INSERT` script, which a
+  link with the C library does not take (TODO(#3018)).
+
+A module's `hare.ini` is read as `hare build` reads it: per build-tag section,
+`sources` lists the module's files in place of the directory's, `def NAME =
+expr` defines a constant, and `libs` gives `-l` and `-L` flags, which link
+the libraries as `-l` does.
 - `-N <ns>`: namespace of the root module (default: none).
 - `-t`, `--target=<t>`: select target (`linux-x64`, `linux-aarch64`,
   `macos-aarch64`, `windows-x64`, `windows-aarch64`).
@@ -66,7 +78,8 @@ Driver options (`build` / `run` / `test`):
 - `--strict-const`: reject mutations to `const` bindings and `const` slices.
 - `-W<name>`, `-Wno-<name>`, `-Werror=<name>`, `-Werror`, `-w`: set the level
   of a cataloged diagnostic, as for C ([`doc/diagnostics.md`](../../doc/diagnostics.md)).
-- `-v`: print resolved modules, build tags, and link steps.
+- `-v`: print each module as it is compiled, with its count of `.ha` and `.s`
+  files.
 
 ### Single-Module (`harec`-Compatible) Mode
 
@@ -100,8 +113,11 @@ Single-module options:
 - `-M <path>`: module path prefix stripped from abort strings and diagnostics.
 - `-c`, `-S`, `-fsyntax-only`, `--jit`, `--interp` / `--vm`: select output or
   execution mode; without one, the module is linked into an executable.
+- `-l <name>`: link the named library into the executable.
 - `-a <arch>`, `--target=<t>`, `-o <path>`, `-O`/`-O0`, `-g`/`-g0`,
-  `--verify-ssa`, `--dump-ssa`, `--strict-const`, and the `-W` options above.
+  `--verify-ssa`, `--dump-ssa` (under `--jit` and `--interp` too),
+  `--strict-const`, and the `-W` options above. `--target` takes badc's
+  target names, a triple, or an architecture.
 - Uses `harec`-compatible diagnostic exit codes (`2` lex, `3` parse, `4`
   type-check).
 
@@ -173,16 +189,18 @@ assert!(!obj.is_empty());
 
 ## The Hare Toolchain
 
-The results below are from `demos/hare/smoke.py` on macOS arm64 and from
-`demos/hare/frontend.py` on macOS arm64 and Linux x86_64.
+The results below are from `demos/hare/smoke.py` on Linux x86_64 and aarch64,
+macOS arm64, and Windows x64 and arm64, as the gate runs it on each lane.
 
 | What | Result |
 |---|---|
 | `harec` 0.26.3 (20 C units) and QBE 1.3 (32 C units) built by badc at `-O0` and `-O` | output identical to the host compiler's build over QBE's 76 tests for 4 targets and harec's 39 tests for 2 architectures |
 | harec's 39 tests and the `hare` 0.26.3 driver, from harec's output | assembled and linked by badc for `x86_64` and `aarch64` |
-| harec's 39 tests, compiled by `badc --hare --verify-ssa -O` | 39 built for each Linux target; 39 pass on macOS arm64 and on Linux x86_64 |
+| harec's 39 tests for `aarch64-darwin`, compiled by harec and QBE built by badc at `-O0` and at `-O`, with `demos/hare/patches` applied | assembled and linked by badc; 39 pass on macOS arm64 |
+| harec's 39 tests, compiled by `badc --hare --verify-ssa -O` | 39 built for each Linux target; 39 pass on each of the five |
 | `cmd/hare` (48 modules), compiled by `badc --hare` | built module by module and by `badc --hare build`, for `x86_64` and `aarch64` |
-| the 90 standard library modules with `@test` functions, through `badc --hare test` | on Linux x86_64 all 90 pass, 631 tests; on macOS arm64 all 90 test binaries build for `linux-x64` and `linux-aarch64` |
+| the standard library modules with `@test` functions, through `badc --hare test` | all 91 pass on Linux, 631 tests on x86_64 and 622 on aarch64; all 89 on macOS arm64, 620 tests, where their test binaries also build for `linux-x64` and `linux-aarch64`; 84 on Windows, 621 tests on x64 and 612 on arm64, with `unix::passwd`, `unix::signal`, `wordexp` and `net::unix` skipped by name |
+| a program over TCP and UDP on the loopback interface and a socket pair, through `badc --hare build` | passes on each of the five |
 
 ## Limitations and Notes
 
@@ -194,6 +212,19 @@ The results below are from `demos/hare/smoke.py` on macOS arm64 and from
   `-Werror=match-not-exhaustive` makes it an error. The 0.26.3 standard
   library and `cmd/` tools leave a type to the abort in 37 matches; build them
   with `-Wno-match-not-exhaustive` to silence those.
+- **Tagged-union case types**: a `match` case, `is` test or `as` assertion
+  whose type is a tagged union that is not a member of the matching
+  expression's type selects the values that type can be assigned from
+  (specification 6.7.46.4): those whose type is one of its members, held
+  directly or in a member that is itself a tagged union. `harec` 0.26.3
+  instead selects through the one member the case type is assignable to: with
+  `type fe = (a | b | c)` and a match on `(a | b | fe | str)`, its
+  `case (a | b)` takes a `c` held in `fe` (TODO(#3013)) and leaves an `a`
+  held directly to no case, which aborts (TODO(#3014)).
+- **`null` and a non-nullable pointer**: `p == null` with `p` of type `*T`
+  is refused (`incompatible pointer comparison`), as the null type promotes
+  to nullable pointer types only (specification 6.7.41.6, 6.8.8); `harec`
+  0.26.3 accepts it (TODO(#3015)).
 - **Language target**: `badc::hare` tracks Hare 0.26.3 (`harec` 0.26.3). Older
   codebases written for Hare 0.24/0.25 that use removed syntax (`@offset`,
   `let @symbol(...)`) or omit `nomem` error handling require upstream updates to
@@ -201,8 +232,9 @@ The results below are from `demos/hare/smoke.py` on macOS arm64 and from
 - **Host/target runtime**: `badc --hare` emits objects, listings, and binaries
   for all five `badc` targets (`linux-x64`, `linux-aarch64`, `macos-aarch64`,
   `windows-x64`, `windows-aarch64`) and executes standalone Hare via `--jit` /
-  `--interp`. Upstream Hare's own standard library (`rt`, `sys`, `os`) targets
-  POSIX/Linux, so full stdlib programs target Linux (native or cross-compiled).
+  `--interp`. Upstream Hare's standard library targets Linux and the BSDs;
+  with `demos/hare/patches` applied it targets macOS and Windows as well, on
+  the C library there (`demos/hare/README.md`).
 - **Without Hare's runtime**: a single module run under `--interp` or `--jit`,
   or built as an executable, links the library's fallback for the runtime
   functions the lowering calls and the module does not define

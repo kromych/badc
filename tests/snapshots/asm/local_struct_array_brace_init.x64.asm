@@ -40,8 +40,7 @@ Disassembly of section .text:
                	movq	%rax, %rsi
                	shlq	$0x4, %rsi
                	addq	%rdx, %rsi
-               	movq	0x8(%rsi), %rsi
-               	addq	%rsi, %rcx
+               	addq	0x8(%rsi), %rcx
                	incq	%rax
                	cmpl	$0x3, %eax
                	jl	<addr>
@@ -65,8 +64,7 @@ Disassembly of section .text:
                	movq	%rax, %rsi
                	shlq	$0x4, %rsi
                	addq	%rdx, %rsi
-               	movq	0x8(%rsi), %rsi
-               	addq	%rsi, %rcx
+               	addq	0x8(%rsi), %rcx
                	incq	%rax
                	cmpl	$0x3, %eax
                	jl	<addr>
@@ -96,8 +94,7 @@ Disassembly of section .text:
                	movl	$0x7, %eax
                	addq	$0x78, %rsp
                	retq
-               	movq	0x68(%rsp), %rax
-               	cmpq	$0x8, %rax
+               	cmpq	$0x8, 0x68(%rsp)
                	je	<addr>
                	movl	$0x8, %eax
                	addq	$0x78, %rsp

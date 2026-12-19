@@ -31,14 +31,10 @@ Disassembly of section .text:
                	addq	%rcx, %rax
                	addq	%r8, %rax
                	addq	%r9, %rax
-               	movq	0x8(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x10(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x18(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x20(%rsp), %rcx
-               	addq	%rcx, %rax
+               	addq	0x8(%rsp), %rax
+               	addq	0x10(%rsp), %rax
+               	addq	0x18(%rsp), %rax
+               	addq	0x20(%rsp), %rax
                	retq
 
 <main>:
@@ -67,11 +63,10 @@ Disassembly of section .text:
                	addq	$0x4000, %rax           # imm = 0x4000
                	cmpl	$0x100000, %eax         # imm = 0x100000
                	jl	<addr>
-               	leaq	0xfffff(%rcx), %rdx
                	movl	$0x8, %eax
-               	movb	%al, (%rdx)
+               	movb	%al, 0xfffff(%rcx)
                	movsbq	(%rcx), %rcx
-               	leaq	0x8(%rcx), %r10
+               	leal	0x8(%rcx), %r10d
                	movq	%r10, -0x18(%rbp)
                	movq	<rip>, %r10 # <addr>
                	movq	%r10, -0x20(%rbp)

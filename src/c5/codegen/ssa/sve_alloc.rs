@@ -189,7 +189,7 @@ pub(crate) struct Colored<'a> {
 /// its code is emitted.
 pub(crate) struct Facts<'a> {
     pub interference: &'a super::liveness::Interference,
-    pub classes: &'a mut super::phi_class::PhiClasses,
+    pub node_of: &'a [ValueId],
     pub crosses_call: &'a [bool],
     pub width: &'a dyn Fn(ValueId) -> VecWidth,
     pub emitted: &'a dyn Fn(ValueId) -> bool,
@@ -209,7 +209,10 @@ pub(crate) fn place(func: &FunctionSsa, colored: Colored<'_>, facts: Facts<'_>) 
     }
     let mut members: BTreeMap<ValueId, Vec<ValueId>> = BTreeMap::new();
     for &v in &preds {
-        members.entry(facts.classes.find(v)).or_default().push(v);
+        members
+            .entry(facts.node_of[v as usize])
+            .or_default()
+            .push(v);
     }
     let governs = governing_operands(func);
     let root_of: BTreeMap<ValueId, ValueId> = members

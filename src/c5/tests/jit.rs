@@ -98,21 +98,12 @@ const PROCESS_WIDE: &str = "a vectored handler is the process's, so it sees the 
 const THREADS: &str = "the JIT unmaps a program once its main returns, while a detached \
     thread may still run its code, and runs main on a thread whose exit runs the \
     destructors main's keys leave set";
-/// TODO(#2334): the JIT runs `main` on a thread of its own.
+/// `badc --jit` runs these as the process's own (`cli_fixture_smoke`).
 #[cfg(not(windows))]
-const MAIN_THREAD: &str = "the JIT runs main on a thread of its own in a process with others";
+const MAIN_THREAD: &str =
+    "an in-process run calls main on a thread of its own in a process with others";
 #[cfg(target_os = "macos")]
-const HOST_GAPS: &[(&str, &str)] = &[
-    (
-        "printf_family_formats_c99_conversions.c",
-        "TODO(#2333): its `%n` format sits in the writable MAP_JIT region, which printf refuses",
-    ),
-    (
-        "printf_sharp_flag_on_infinity_and_nan_keeps_width_sign_and_counts.c",
-        "TODO(#2333): its `%n` format sits in the writable MAP_JIT region, which printf refuses",
-    ),
-    ("pthread_lifecycle.c", MAIN_THREAD),
-];
+const HOST_GAPS: &[(&str, &str)] = &[("pthread_lifecycle.c", MAIN_THREAD)];
 #[cfg(target_os = "linux")]
 const HOST_GAPS: &[(&str, &str)] = &[
     ("pthread_rwlock_spin_barrier_and_attributes.c", MAIN_THREAD),
@@ -190,7 +181,9 @@ impl Drop for Turn {
 }
 
 /// Run the program `src` under [`C_LIBRARY_STATE`] and its own turn: alone
-/// when it sets the process's C library state, else beside the others.
+/// when it sets the process's C library state, else beside the others. A
+/// program that ran alone leaves the C locale, in which each program starts
+/// (C17 7.11.1.1p4).
 pub(super) fn beside_others<R>(src: &str, run: impl FnOnce() -> R) -> R {
     let _turn = Turn::take(src);
     if [
@@ -215,12 +208,53 @@ pub(super) fn beside_others<R>(src: &str, run: impl FnOnce() -> R) -> R {
     .any(|call| src.contains(call))
     {
         let _alone = C_LIBRARY_STATE.write().unwrap_or_else(|e| e.into_inner());
+        let _locale = CLocale;
         #[cfg(unix)]
         super::signals::set_process_mask(&super::signals::Set::empty());
         run()
     } else {
         let _shared = C_LIBRARY_STATE.read().unwrap_or_else(|e| e.into_inner());
         run()
+    }
+}
+
+/// Sets the locale of each C library the programs bind to "C" when dropped.
+struct CLocale;
+
+impl Drop for CLocale {
+    fn drop(&mut self) {
+        use core::ffi::{c_char, c_int};
+        type SetLocale = unsafe extern "C" fn(c_int, *const c_char) -> *mut c_char;
+        #[cfg(unix)]
+        let libraries: [SetLocale; 1] = {
+            unsafe extern "C" {
+                fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
+            }
+            [setlocale]
+        };
+        #[cfg(windows)]
+        let libraries = [c"msvcrt.dll", c"ucrtbase.dll"]
+            .into_iter()
+            .filter_map(|dll| {
+                use core::ffi::c_void;
+                unsafe extern "system" {
+                    fn GetModuleHandleA(name: *const c_char) -> *mut c_void;
+                    fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+                }
+                let module = unsafe { GetModuleHandleA(dll.as_ptr()) };
+                let f = (!module.is_null())
+                    .then(|| unsafe { GetProcAddress(module, c"setlocale".as_ptr()) });
+                // SAFETY: the C library's `setlocale` has this signature.
+                f.filter(|f| !f.is_null())
+                    .map(|f| unsafe { core::mem::transmute::<*mut c_void, SetLocale>(f) })
+            });
+        #[cfg(target_os = "linux")]
+        const LC_ALL: c_int = 6;
+        #[cfg(not(target_os = "linux"))]
+        const LC_ALL: c_int = 0;
+        for setlocale in libraries {
+            unsafe { setlocale(LC_ALL, c"C".as_ptr()) };
+        }
     }
 }
 
@@ -519,10 +553,10 @@ fn the_jit_builds_a_units_ssa_once() {
 // ---- Smoke tests, same shapes as src/c5/tests/native_elf.rs but
 //      driven through the JIT loader. ----
 
-// Release-only (see CLAUDE.md): the call is large and its cost is in the
-// emit, which debug builds do not exercise for parity.
-#[cfg(all(not(debug_assertions), target_arch = "aarch64"))]
+// Release-only: the call is large and its cost is in the emit.
+#[cfg(target_arch = "aarch64")]
 #[test]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn far_stack_arguments_reach_their_slots() {
     let src = super::far_stack_args_source();
     assert_eq!(jit_exit(&src, &["jit-far-stack-args"]), 42);
@@ -535,7 +569,7 @@ fn far_stack_arguments_reach_their_slots() {
 /// Values past the allocator's graph bound share slots only with values
 /// not live beside them, at -O0 and -O. Release-only: the function is
 /// large and its cost is in the allocation.
-#[cfg(not(debug_assertions))]
+#[cfg_attr(debug_assertions, ignore = "release builds run it")]
 #[test]
 fn crowded_values_keep_their_slots() {
     let src = super::crowded_values_source();
@@ -716,6 +750,19 @@ int main(void) {
     );
 }
 
+/// A program starts in the C locale (C17 7.11.1.1p4) when one run before it
+/// in the test process set another.
+#[test]
+fn a_program_starts_in_the_c_locale_another_left() {
+    let set = "#include <locale.h>\nint main(void) {\n\
+        return !setlocale(LC_ALL, \"C.UTF-8\") && !setlocale(LC_ALL, \"en_US.UTF-8\")\n\
+            && !setlocale(LC_ALL, \".1252\");\n}\n";
+    assert_eq!(jit_exit(set, &[]), 0, "no locale besides C to set");
+    let read = "#include <locale.h>\n#include <string.h>\n\
+        int main(void) { return strcmp(setlocale(LC_ALL, 0), \"C\") != 0; }\n";
+    assert_eq!(jit_exit(read, &[]), 0);
+}
+
 /// A program's exception handlers end with its run: the vectored handlers it
 /// leaves registered are removed and the top-level filter it replaced is
 /// restored as its code is freed, so an exception the process raises later
@@ -751,6 +798,98 @@ fn a_programs_exception_handlers_end_with_its_run() {
     // A panic raises an exception, which the process's vectored handlers see.
     let caught = std::panic::catch_unwind(|| panic!("after the run"));
     assert!(caught.is_err());
+}
+
+/// The system removes a vectored handler without waiting for the calls to
+/// it, and another thread can be in one when the program's run ends: the
+/// program's code is freed once the call has returned.
+#[cfg(windows)]
+#[test]
+fn a_programs_code_outlasts_a_call_to_its_handler() {
+    use crate::c5::codegen::RELEASE_WAITS;
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering::SeqCst;
+    unsafe extern "system" {
+        fn CreateEventA(attributes: usize, manual: i32, set: i32, name: usize) -> *mut c_void;
+        fn SetEvent(event: *mut c_void) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn RaiseException(code: u32, flags: u32, count: u32, arguments: usize);
+    }
+    let [added, entered, go] = [(); 3].map(|_| unsafe { CreateEventA(0, 1, 0, 0) });
+    let src = format!(
+        "#include <windows.h>\n\
+        static LONG WINAPI hold(EXCEPTION_POINTERS *e) {{\n\
+            if (e->ExceptionRecord->ExceptionCode != 0xE0002977)\n\
+                return EXCEPTION_CONTINUE_SEARCH;\n\
+            SetEvent((HANDLE){entered:p});\n\
+            WaitForSingleObject((HANDLE){go:p}, INFINITE);\n\
+            return EXCEPTION_CONTINUE_EXECUTION;\n\
+        }}\n\
+        int main(void) {{\n\
+            if (!AddVectoredExceptionHandler(1, hold)) return 1;\n\
+            SetEvent((HANDLE){added:p});\n\
+            WaitForSingleObject((HANDLE){entered:p}, INFINITE);\n\
+            return 0;\n\
+        }}\n"
+    );
+    let alone = C_LIBRARY_STATE.write().unwrap_or_else(|e| e.into_inner());
+    let waits = RELEASE_WAITS.load(SeqCst);
+    let run = std::thread::spawn(move || jit_exit_held(&src, &["jit-handler-call"]));
+    while unsafe { WaitForSingleObject(added, 10) } != 0 {
+        assert!(
+            !run.is_finished(),
+            "the program ended before adding its handler"
+        );
+    }
+    let raise = std::thread::spawn(|| unsafe { RaiseException(0xE000_2977, 0, 0, 0) });
+    while RELEASE_WAITS.load(SeqCst) == waits {
+        assert!(
+            !run.is_finished(),
+            "the run ended with a call to its handler in progress"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    unsafe { SetEvent(go) };
+    raise.join().expect("the raising thread");
+    assert_eq!(run.join().expect("the run"), 0);
+    drop(alone);
+    for event in [added, entered, go] {
+        unsafe { CloseHandle(event) };
+    }
+}
+
+/// A call to a program's vectored handler that ends its thread, as `exit` in
+/// one does, holds back no run's end.
+#[cfg(windows)]
+#[test]
+fn a_handler_call_that_ends_its_thread_holds_back_no_run() {
+    let src = "#include <windows.h>\n#include <stdlib.h>\n\
+        static DWORD owner;\n\
+        static LONG WINAPI leave(EXCEPTION_POINTERS *e) {\n\
+            if (GetCurrentThreadId() != owner) return EXCEPTION_CONTINUE_SEARCH;\n\
+            exit(3);\n\
+        }\n\
+        int main(void) {\n\
+            owner = GetCurrentThreadId();\n\
+            if (!AddVectoredExceptionHandler(1, leave)) return 1;\n\
+            RaiseException(0xE0002978, 0, 0, NULL);\n\
+            return 2;\n\
+        }\n";
+    let run = std::thread::spawn(|| {
+        let _shared = C_LIBRARY_STATE.read().unwrap_or_else(|e| e.into_inner());
+        jit_exit_held(src, &["jit-handler-exit"])
+    });
+    let start = std::time::Instant::now();
+    while !run.is_finished() {
+        let waited = start.elapsed();
+        assert!(
+            waited.as_secs() < 60,
+            "the run has waited {waited:?} for its handler's call"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(run.join().expect("the run"), 3);
 }
 
 /// Inline asm reaches an imported object through its GOT slot, which stands
@@ -1239,6 +1378,27 @@ fn const_scalar_load_folds_to_its_initializer() {
         }
     ";
     assert_eq!(jit_exit_native_optimized(src, &["jit-const-scalar"]), 8);
+}
+
+/// A vector built lane by lane from loads and read back lane by lane leaves
+/// its inserts unread: each load is still performed for the scalar reader,
+/// not left to a lane insert that emits nothing.
+#[test]
+fn a_lane_load_whose_insert_is_unread_is_performed() {
+    let src = "typedef float f4 __attribute__((vector_size(16)));\n\
+        static const float in[4] = {1.5f, -2.25f, 3.125f, 0.5f};\n\
+        __attribute__((noinline)) static int lanes(const float *p) {\n\
+            f4 v;\n\
+            v[0] = p[0]; v[1] = p[1]; v[2] = p[2]; v[3] = p[3];\n\
+            return (v[0] == 1.5f) | (v[1] == -2.25f) << 1 | (v[2] == 3.125f) << 2\n\
+                | (v[3] == 0.5f) << 3;\n\
+        }\n\
+        int main(void) { return lanes(in); }\n";
+    assert_eq!(jit_exit(src, &["jit-unread-lane-insert"]), 15);
+    assert_eq!(
+        jit_exit_native_optimized(src, &["jit-unread-lane-insert-O"]),
+        15
+    );
 }
 
 #[test]
@@ -2889,6 +3049,31 @@ fn jit_resolves_pointer_to_extern_data() {
     assert_eq!(jit_exit(src, &[]), 0);
 }
 
+/// `__dso_handle`, the Itanium C++ ABI's image handle, resolves under the JIT
+/// as a native link defines it: the host executable's Mach-O header on
+/// macOS, where `__cxa_atexit` takes it, the runtime's self-pointing object
+/// on Linux.
+#[cfg(unix)]
+#[test]
+fn jit_defines_dso_handle_as_a_native_link_does() {
+    let src = "extern char __dso_handle;\n\
+               void *slot = &__dso_handle;\n\
+               #ifdef __APPLE__\n\
+               int __cxa_atexit(void (*)(void *), void *, void *);\n\
+               static void bye(void *p) { (void)p; }\n\
+               #endif\n\
+               int main(void) {\n\
+                   if (slot != (void *)&__dso_handle) return 1;\n\
+               #ifdef __APPLE__\n\
+                   if (*(const unsigned *)slot != 0xfeedfacf) return 2;\n\
+                   return __cxa_atexit(bye, 0, &__dso_handle);\n\
+               #else\n\
+                   return *(void **)slot != slot;\n\
+               #endif\n\
+               }\n";
+    assert_eq!(jit_exit(src, &[]), 0);
+}
+
 // A `#pragma binding(data ...)` global read from code (not just a
 // static initializer) must patch like the AOT path: the site loads
 // the host cell's address from the fake GOT. Previously the
@@ -3013,6 +3198,12 @@ fn undefined_extern_object_is_a_link_error() {
         msg.contains("undefined reference to `missing_obj`"),
         "{msg}"
     );
+}
+
+/// [`super::ATEXIT_BY_ADDRESS`]: the JIT serves `atexit` by name.
+#[test]
+fn atexit_is_a_function_under_the_jit() {
+    assert_eq!(jit_exit(super::ATEXIT_BY_ADDRESS, &[]), 0);
 }
 
 /// C99 7.20.4.3p2: `exit` runs the registered atexit handlers, and the

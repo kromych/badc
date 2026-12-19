@@ -100,7 +100,7 @@ Disassembly of section .text:
                	setp	%r10b
                	movzbq	%r10b, %r10
                	orq	%r10, %rax
-               	andq	$0xff, %rax
+               	andl	$0xff, %eax
                	cmpl	$0x1, %eax
                	je	<addr>
                	movl	$0x8, %eax

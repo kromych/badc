@@ -1049,7 +1049,7 @@ jobs:
     if: needs.verified.outputs.run == ''
     name: feature combos
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -1072,18 +1072,21 @@ jobs:
       # The playground links the library for wasm32-unknown-unknown, whose
       # std starts no thread and has no clock or dynamic loader; a change
       # that needs one there fails here rather than in the pages build.
+      # The pre-push hook runs this step on the host.
       - name: the playground for wasm32
         working-directory: playground/wasm
         run: |
           cargo fmt --check
           cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
 
-  # badc's Modula-2, Hare and C3 frontends, each an opt-in feature outside
-  # `full`: their lints and documentation links, their unit and CLI tests,
-  # and each frontend over its language's vendored suites. One runner per
-  # object format. Hare targets Linux; a C3 program importing C3's standard
-  # library does not link on Windows yet (the C3 driver adds no Windows
-  # system library), so C3's suites run on Linux and macOS.
+  # badc's Modula-2, Hare, C3, Zig and Fortran frontends, each an opt-in
+  # feature outside `full`: their lints and documentation links, their unit
+  # and CLI tests, and the Modula-2, Hare and C3 frontends over their
+  # languages' vendored suites. One runner per object format. The Hare smoke
+  # runs on Linux here; the local gate runs it on macOS and Windows as well.
+  # A C3 program importing C3's standard library does not link on Windows yet
+  # (the C3 driver adds no Windows system library), so C3's suites run on
+  # Linux and macOS.
   frontends:
     needs: verified
     if: needs.verified.outputs.run == ''
@@ -1096,9 +1099,9 @@ jobs:
           - windows-latest
           - macos-latest
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 80
     env:
-      FRONTENDS: full modula2 hare c3
+      FRONTENDS: full modula2 hare c3 zig fortran
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -1121,9 +1124,9 @@ jobs:
       - name: badc with the frontends
         run: cargo build --release --locked --features "${{ env.FRONTENDS }}"
       - name: frontend unit tests
-        run: 'python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --lib -- m2:: hare:: c3::'
+        run: 'python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --lib -- m2:: hare:: c3:: zig:: fortran::'
       - name: frontend CLI tests
-        run: python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3
+        run: python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran
       - name: Modula-2 suites (gm2, ACK)
         run: python demos/modula2/smoke.py
       - name: Hare toolchain built with badc, and badc --hare over its tests
@@ -2191,6 +2194,10 @@ jobs:
         run: chmod +x target/release/badc*
       - name: qemu setup (fetch source + build config)
         run: python demos/qemu/setup.py
+      # A stalled boot's capture attaches gdb to the emulator, which Yama's
+      # ptrace_scope 1 on the runner allows only to the emulator's parent.
+      - name: let the stall capture attach
+        run: sudo sysctl -w kernel.yama.ptrace_scope=0
       - name: qemu smoke (badc build + self-link + boot)
         # The step cap bounds a hang in the compile/link/boot chain well below
         # the job cap; each boot is separately bounded by BADC_QEMU_BOOT_TIMEOUT.

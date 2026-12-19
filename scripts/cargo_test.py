@@ -27,6 +27,15 @@ libtest names a test still running after 60 seconds. One still running
 stopped and the test named, so a compiler that loops fails the suite
 instead of holding the host, and the load lock with it, until someone
 looks.
+
+The build runs one job on a host whose memory does not hold two compiles of
+the crate at once, and one per CPU elsewhere; `CARGO_BUILD_JOBS` or `-j`
+from the caller takes precedence.
+
+A test that leaves checks out, for want of an external tool (a WebAssembly
+engine, a cross compiler) or another condition, names itself and the reason
+in the file `BADC_SKIP_LOG` names; the run lists those tests after it ends,
+so a lane reports what it did not cover.
 """
 
 from __future__ import annotations
@@ -37,6 +46,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import BinaryIO
@@ -55,6 +65,38 @@ SLOW = re.compile(r"^test (\S+) has been running for over \d+ seconds$")
 DONE = re.compile(r"^test (\S+) \.\.\. ")
 # Past libtest's own 60-second notice.
 HUNG_SECONDS = 1800
+
+# Two jobs let cargo test compile the library and its test harness at once: a
+# clean debug build held 11.3 GiB at its peak with 2 jobs and 11.7 GiB with 4,
+# resident and swapped, against 6.9 GiB with one (aarch64 Linux).
+TWO_COMPILES_GIB = 12.0
+
+
+def memory_jobs(total_gib: float, cpus: int) -> int:
+    """The build jobs `total_gib` of memory holds."""
+    return cpus if total_gib >= TWO_COMPILES_GIB else 1
+
+
+def total_memory_gib() -> float | None:
+    if os.name == "nt":
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [
+                ("length", ctypes.c_ulong),
+                ("load", ctypes.c_ulong),
+                ("total", ctypes.c_ulonglong),
+                ("rest", ctypes.c_ulonglong * 6),
+            ]
+
+        status = Status(length=ctypes.sizeof(Status))
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return None
+        return status.total / 2**30
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    except (ValueError, OSError):
+        return None
 
 
 def tests(n: int) -> str:
@@ -223,6 +265,29 @@ def self_test() -> int:
     assert phases(["--lib", "--", "--nocapture", "table"]) == [
         (["cargo", "test", "--lib", "--", "--nocapture", "table"], False)
     ]
+    assert [memory_jobs(g, c) for g, c in ((7.39, 8), (15.99, 8), (31.17, 12), (4.0, 4))] == [
+        1,
+        8,
+        12,
+        1,
+    ]
+    assert (total_memory_gib() or 1.0) > 0
+    with tempfile.TemporaryDirectory() as tmp:
+        log = os.path.join(tmp, "skipped.txt")
+        assert skipped(log) == []
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(
+                "b::t (x.rs:1): no node\na::t (x.rs:2): no clang\n"
+                "b::t (x.rs:1): no node\nb::t (x.rs:3): -O: no node\n"
+            )
+        sink = io.BytesIO()
+        report_skips(log, sink)
+        assert sink.getvalue() == (
+            b"cargo_test.py: checks skipped in 2 tests:\n"
+            b"cargo_test.py:   a::t (x.rs:2): no clang\n"
+            b"cargo_test.py:   b::t (x.rs:1): no node\n"
+            b"cargo_test.py:   b::t (x.rs:3): -O: no node\n"
+        ), sink.getvalue()
     print("[cargo_test] self-test OK")
     return 0
 
@@ -245,9 +310,42 @@ def phases(args: list[str]) -> list[tuple[list[str], bool]]:
     ]
 
 
+def skipped(log: str) -> list[str]:
+    """The distinct lines of the skip log `log`."""
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            return sorted({line.rstrip("\n") for line in f if line.strip()})
+    except FileNotFoundError:
+        return []
+
+
+def report_skips(log: str, out: BinaryIO) -> None:
+    lines = skipped(log)
+    if lines:
+        count = len({line.split(" (", 1)[0] for line in lines})
+        out.write(f"cargo_test.py: checks skipped in {tests(count)}:\n".encode())
+        for line in lines:
+            out.write(f"cargo_test.py:   {line}\n".encode())
+        out.flush()
+
+
 def main() -> int:
     if sys.argv[1:] == ["--self-test"]:
         return self_test()
+    with tempfile.TemporaryDirectory(prefix="cargo-test-") as tmp:
+        log = os.environ.setdefault("BADC_SKIP_LOG", os.path.join(tmp, "skipped.txt"))
+        status = run_phases()
+        report_skips(log, sys.stdout.buffer)
+        return status
+
+
+def run_phases() -> int:
+    total, cpus = total_memory_gib(), os.cpu_count() or 1
+    if total is not None and "CARGO_BUILD_JOBS" not in os.environ:
+        jobs = memory_jobs(total, cpus)
+        os.environ["CARGO_BUILD_JOBS"] = str(jobs)
+        if jobs < cpus:
+            print(f"cargo_test.py: {jobs} build jobs for {total:.1f} GiB of memory", flush=True)
     for argv, exclusive in phases(sys.argv[1:]):
         # A suite loads the host; a timer-bound phase waits for it.
         with host_load.held(exclusive=exclusive):

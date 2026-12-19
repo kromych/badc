@@ -1,31 +1,41 @@
+mod bindings;
 mod debug;
 mod flags;
+mod gfx;
 mod json;
 mod link;
 
 use std::alloc::{Layout, alloc, dealloc};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use badc::diag::{Diagnostic, Level, Selector, Severity};
 use badc::{
-    BinaryFormat, Compiler, Host, OutputKind, Overwrite, Program, Target, Vm,
-    emit_native_reporting, fit_expr_depth_to_stack,
+    BinaryFormat, C5Error, Compiler, Host, HostCall, OutputKind, Overwrite, Program, Target, Vm,
+    VmMemory, VmSession, VmStep, emit_native_reporting, fit_expr_depth_to_stack,
 };
 
 use flags::{BinaryKind, RequestMode, parse_cli_flags};
 use json::{JsonObj, push_json_str};
 use link::{ProjectFile, UnitKind, build_multi_unit, compile_unit};
 
-/// Hard source-size cap (total across all files in a project) enforced on UI and WASM.
-const MAX_SOURCE_BYTES: usize = 32 * 1024;
+/// A project's total source bytes and its file count: the page's cap, then
+/// the hard cap up to which a host other than the page raises it with
+/// `wasm_set_limits`.
+const SOURCE_BYTES_CAPS: (usize, usize) = (256 * 1024, 16 << 20);
+const PROJECT_FILES_CAPS: (usize, usize) = (32, 512);
 /// The module's memory is the tab's: a program's static storage, a line's
 /// macro expansion and the interpreter's memory are bounded, so a program
 /// past them is refused, or its allocation fails, rather than exhausting it.
 pub(crate) const STATIC_STORAGE_LIMIT: usize = 64 << 20;
 pub(crate) const MACRO_EXPANSION_LIMIT: usize = 1 << 20;
 pub(crate) const VM_MEMORY_LIMIT: u64 = 512 << 20;
-/// Maximum number of files in a single playground project.
-const MAX_PROJECT_FILES: usize = 32;
+
+thread_local! {
+    /// The instance's caps: source bytes, then files.
+    static PROJECT_LIMITS: Cell<(usize, usize)> =
+        const { Cell::new((SOURCE_BYTES_CAPS.0, PROJECT_FILES_CAPS.0)) };
+}
 /// Maximum captured stdout/stderr bytes per run so runaway prints cannot OOM the tab.
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 /// Maximum simultaneously open in-memory `tmpfile()` descriptors per run.
@@ -43,6 +53,7 @@ unsafe extern "C" {
     fn host_now_ms() -> f64;
     fn host_epoch_secs() -> i64;
     fn host_write(fd: i32, ptr: *const u8, len: usize);
+    fn host_gfx_submit(ptr: *const u8, len: usize);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -58,12 +69,31 @@ unsafe fn host_epoch_secs() -> i64 {
 #[cfg(not(target_arch = "wasm32"))]
 unsafe fn host_write(_fd: i32, _ptr: *const u8, _len: usize) {}
 
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn host_gfx_submit(_ptr: *const u8, _len: usize) {}
+
 pub(crate) fn now_ms() -> f64 {
     unsafe { host_now_ms() }
 }
 
 pub(crate) fn epoch_secs() -> i64 {
     unsafe { host_epoch_secs() }
+}
+
+pub(crate) fn submit_gfx_buffer(buf: &[u8]) {
+    if !buf.is_empty() {
+        unsafe {
+            host_gfx_submit(buf.as_ptr(), buf.len());
+        }
+    }
+}
+
+pub(crate) fn write_stderr_notice(msg: &str) {
+    if !msg.is_empty() {
+        unsafe {
+            host_write(2, msg.as_ptr(), msg.len());
+        }
+    }
 }
 
 struct MemFile {
@@ -80,10 +110,11 @@ pub(crate) struct BrowserHost {
     env: BTreeMap<String, String>,
     files: BTreeMap<i64, MemFile>,
     next_fd: i64,
+    pub(crate) gfx: gfx::PlaygroundGfx,
 }
 
 impl BrowserHost {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(suspendable: bool) -> Self {
         Self {
             stdout_len: 0,
             stderr_len: 0,
@@ -93,6 +124,7 @@ impl BrowserHost {
             env: BTreeMap::new(),
             files: BTreeMap::new(),
             next_fd: 3,
+            gfx: gfx::PlaygroundGfx::new(suspendable),
         }
     }
 
@@ -157,15 +189,16 @@ impl Host for BrowserHost {
                     .filter(|(k, _)| **k != fd)
                     .map(|(_, f)| f.data.len())
                     .sum();
+                // Minus EBADF, EFBIG, and ENOSPC.
                 let Some(file) = self.files.get_mut(&fd) else {
-                    return -1;
+                    return -9;
                 };
                 let Some(end) = file.pos.checked_add(buf.len()) else {
-                    return -1;
+                    return -27;
                 };
                 let next_len = file.data.len().max(end);
                 if other_bytes.saturating_add(next_len) > MAX_TMPFILE_BYTES {
-                    return -1;
+                    return -28;
                 }
                 if end > file.data.len() {
                     file.data.resize(end, 0);
@@ -251,6 +284,43 @@ impl Host for BrowserHost {
         let dt_ms = (now_ms() - self.start_ms).max(0.0);
         (dt_ms * 1000.0) as i64
     }
+
+    fn supplies_ext(&self, name: &str) -> bool {
+        gfx::PlaygroundGfx::supplies(name)
+    }
+
+    fn call_ext(
+        &mut self,
+        name: &str,
+        args: &[i64],
+        mem: &mut VmMemory<'_>,
+    ) -> Option<Result<HostCall, C5Error>> {
+        if gfx::PlaygroundGfx::supplies(name) {
+            Some(self.gfx.call(name, args, mem))
+        } else {
+            None
+        }
+    }
+}
+
+/// Attach the virtual `<playground.h>` header and `__BADC_PLAYGROUND__` macro
+/// to a compilation's options without touching user files or native stdlib headers.
+pub(crate) fn attach_playground_headers(
+    mut copts: badc::CompileOptions,
+    mut vfiles: BTreeMap<String, Vec<u8>>,
+) -> badc::CompileOptions {
+    vfiles
+        .entry("__pg_sys__/playground.h".to_string())
+        .or_insert_with(|| gfx::PLAYGROUND_HEADER_H.as_bytes().to_vec());
+    let mut isys = copts.isystem_paths.clone();
+    isys.push("__pg_sys__".to_string());
+    let mut defines = vec![("__BADC_PLAYGROUND__".to_string(), "1".to_string())];
+    defines.extend(copts.defines.iter().cloned());
+    copts = copts
+        .with_isystem_paths(isys)
+        .with_defines(defines)
+        .with_files(vfiles);
+    copts
 }
 
 pub(crate) fn render_diagnostics_json(diags: &[Diagnostic]) -> String {
@@ -272,10 +342,12 @@ pub(crate) fn render_diagnostics_json(diags: &[Diagnostic]) -> String {
             Some(loc) => {
                 obj.str("file", &loc.file);
                 obj.opt_i64("line", Some(i64::from(loc.line)));
+                obj.opt_i64("column", loc.columns.map(|c| i64::from(c.start)));
             }
             None => {
                 obj.str("file", "");
                 obj.opt_i64("line", None);
+                obj.opt_i64("column", None);
             }
         }
         out.push_str(&obj.finish());
@@ -293,6 +365,7 @@ pub(crate) fn render_error_diag_json(message: &str) -> String {
     obj.str("rendered", message);
     obj.str("file", "");
     obj.opt_i64("line", None);
+    obj.opt_i64("column", None);
     let mut arr = String::from("[");
     arr.push_str(&obj.finish());
     arr.push(']');
@@ -403,9 +476,11 @@ pub(crate) fn read_u32_le(input: &[u8], pos: &mut usize) -> Option<u32> {
     Some(v)
 }
 
+/// `raw` as a project path: relative, `/`-separated, at most 256 bytes,
+/// each segment of letters, digits, spaces and `._+-`.
 pub(crate) fn sanitize_project_path(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
+    if trimmed.is_empty() || trimmed.len() > 256 {
         return Err(format!("invalid filename `{raw}`"));
     }
     if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
@@ -425,10 +500,9 @@ pub(crate) fn sanitize_project_path(raw: &str) -> Result<String, String> {
             "" | "." => continue,
             ".." => return Err(format!("filename `{raw}` cannot contain `..`")),
             s => {
-                if !s
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
-                {
+                if !s.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-' | b' ')
+                }) {
                     return Err(format!("filename `{raw}` contains invalid characters"));
                 }
                 parts.push(s);
@@ -460,6 +534,10 @@ fn classify_file(name: &str, single_file_asm_override: Option<bool>) -> UnitKind
         UnitKind::Hare
     } else if matches!(ext, "c3" | "c3i") {
         UnitKind::C3
+    } else if ext == "zig" {
+        UnitKind::Zig
+    } else if badc::fortran::SourceForm::for_extension(ext).is_some() {
+        UnitKind::Fortran
     } else if lower.ends_with(".c") {
         UnitKind::C
     } else if lower.ends_with(".s") || lower.ends_with(".asm") {
@@ -552,6 +630,9 @@ struct ResponseMeta<'a> {
     ssa_line_map_json: String,
     linked_units_json: String,
     diagnostics_json: String,
+    suspended: bool,
+    suspend_tag: u64,
+    gfx_used: bool,
 }
 
 impl<'a> ResponseMeta<'a> {
@@ -576,6 +657,9 @@ impl<'a> ResponseMeta<'a> {
             ssa_line_map_json: "null".into(),
             linked_units_json: "[]".into(),
             diagnostics_json: "[]".into(),
+            suspended: false,
+            suspend_tag: 0,
+            gfx_used: false,
         }
     }
 
@@ -602,7 +686,57 @@ impl<'a> ResponseMeta<'a> {
         obj.raw("ssa_line_map", &self.ssa_line_map_json);
         obj.raw("linked_units", &self.linked_units_json);
         obj.raw("diagnostics", &self.diagnostics_json);
+        obj.bool("suspended", self.suspended);
+        obj.u64("suspend_tag", self.suspend_tag);
+        obj.bool("gfx_used", self.gfx_used);
         pack_response(&obj.finish(), binary)
+    }
+}
+
+struct ActiveRun {
+    session: VmSession<BrowserHost>,
+    target: &'static str,
+    binary_kind: &'static str,
+    compile_ms: f64,
+    total_run_ms: f64,
+    linked_units_json: String,
+    diagnostics_json: String,
+}
+
+thread_local! {
+    static ACTIVE_RUN: RefCell<Option<ActiveRun>> = const { RefCell::new(None) };
+}
+
+fn finish_run_step(mut active: ActiveRun, step: Result<VmStep, C5Error>, slice_ms: f64) -> u64 {
+    active.total_run_ms += slice_ms;
+    let mut res = ResponseMeta::ok("run", active.target);
+    res.compile_ms = active.compile_ms;
+    res.run_ms = active.total_run_ms;
+    res.binary_kind = active.binary_kind;
+    res.linked_units_json = active.linked_units_json.clone();
+    res.diagnostics_json = active.diagnostics_json.clone();
+    res.gfx_used = active.session.host().gfx.was_used();
+    match step {
+        Ok(VmStep::Suspended(tag)) => {
+            res.suspended = true;
+            res.suspend_tag = tag;
+            ACTIVE_RUN.with(|slot| *slot.borrow_mut() = Some(active));
+            res.finish(&[])
+        }
+        Ok(VmStep::Exited(code)) => {
+            active.session.host_mut().gfx.flush_on_exit();
+            res.gfx_used = active.session.host().gfx.was_used();
+            res.exit_code = Some(code);
+            res.finish(&[])
+        }
+        Err(e) => {
+            active.session.host_mut().gfx.flush_on_exit();
+            res.gfx_used = active.session.host().gfx.was_used();
+            let msg = e.to_string();
+            res.ok = false;
+            res.error = &msg;
+            res.finish(&[])
+        }
     }
 }
 
@@ -648,9 +782,11 @@ pub(crate) fn prepare_project_files(
         });
     }
 
-    if total_bytes > MAX_SOURCE_BYTES {
+    let (max_bytes, _) = PROJECT_LIMITS.get();
+    if total_bytes > max_bytes {
         return Err(format!(
-            "source exceeds the {MAX_SOURCE_BYTES}-byte (32 KiB) playground limit ({total_bytes} bytes)"
+            "source exceeds the {max_bytes}-byte ({} KiB) limit ({total_bytes} bytes)",
+            max_bytes / 1024
         ));
     }
     Ok(PreparedProject {
@@ -663,10 +799,9 @@ pub(crate) fn read_raw_files(req: &[u8], pos: &mut usize) -> Result<Vec<(String,
     let Some(file_count) = read_u32_le(req, pos) else {
         return Err("malformed multi-file playground request".into());
     };
-    if file_count as usize > MAX_PROJECT_FILES {
-        return Err(format!(
-            "project exceeds maximum of {MAX_PROJECT_FILES} files"
-        ));
+    let (_, max_files) = PROJECT_LIMITS.get();
+    if file_count as usize > max_files {
+        return Err(format!("project exceeds maximum of {max_files} files"));
     }
     let mut raw_files = Vec::with_capacity(file_count as usize);
     for _ in 0..file_count {
@@ -696,7 +831,8 @@ pub(crate) fn compile_interp_project(
 ) -> Result<CompiledInterp, (String, Vec<Diagnostic>)> {
     if units.is_empty() {
         return Err((
-            "badc: error: no compilable source files (.c, .mod, .ha, .c3) in project".into(),
+            "badc: error: no compilable source files (.c, .mod, .ha, .c3, .zig, .f90, .f) in project"
+                .into(),
             Vec::new(),
         ));
     }
@@ -778,8 +914,11 @@ pub(crate) fn compile_interp_project(
     })
 }
 
-fn handle_request(req: &[u8]) -> u64 {
+fn handle_request(req: &[u8], resumable: bool) -> u64 {
     fit_expr_depth_to_stack(WASM_STACK_BYTES);
+    if resumable {
+        ACTIVE_RUN.with(|slot| *slot.borrow_mut() = None);
+    }
 
     let mut pos = 0;
     let (Some(mode_s), Some(target_s), Some(flags_s), Some(source)) = (
@@ -842,7 +981,7 @@ fn handle_request(req: &[u8]) -> u64 {
 
     // Passive modes (Asm/SSA/-E) must never silently execute guest code via `--interp`.
     let mode = match req_mode {
-        RequestMode::Build => RequestMode::Build,
+        RequestMode::Build | RequestMode::Check => req_mode,
         RequestMode::Run => parsed.mode_override.unwrap_or(req_mode),
         _ => match parsed.mode_override {
             Some(RequestMode::Run) => req_mode,
@@ -893,7 +1032,7 @@ fn handle_request(req: &[u8]) -> u64 {
         Err(msg) => return error_response(mode.as_str(), target.id_str(), &msg, None),
     };
     let project_files = prepared.files;
-    copts = copts.with_files(prepared.virtual_files);
+    copts = attach_playground_headers(copts, prepared.virtual_files);
 
     let active_file_name = active_file_raw
         .and_then(|raw| sanitize_project_path(raw).ok())
@@ -911,9 +1050,25 @@ fn handle_request(req: &[u8]) -> u64 {
             })
             .or_else(|| project_files.first())
             .unwrap();
+        if target_file.kind == UnitKind::Fortran {
+            let t0 = now_ms();
+            match link::preprocess_fortran(target_file, &copts, parsed.frontend) {
+                Ok(pp) => {
+                    let mut res = ResponseMeta::ok("pp", target.id_str());
+                    res.pp = &pp;
+                    res.compile_ms = (now_ms() - t0).max(0.0);
+                    res.binary_kind = binary_kind.as_str();
+                    return res.finish(&[]);
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    return error_response("pp", target.id_str(), &msg, Some(e.diagnostics()));
+                }
+            }
+        }
         if target_file.kind.is_frontend() {
             let msg = format!(
-                "badc: error: `-E` preprocesses C and assembly; `{}` is a {} source",
+                "badc: error: `-E` preprocesses C, Fortran, and assembly; `{}` is a {} source",
                 target_file.name,
                 target_file.kind.language()
             );
@@ -953,7 +1108,7 @@ fn handle_request(req: &[u8]) -> u64 {
         return error_response(
             mode.as_str(),
             target.id_str(),
-            "badc: error: no compilable source files (.c, .s, .S, .mod, .ha, .c3) in project",
+            "badc: error: no compilable source files (.c, .s, .S, .mod, .ha, .c3, .zig, .f90, .f) in project",
             None,
         );
     }
@@ -981,7 +1136,7 @@ fn handle_request(req: &[u8]) -> u64 {
                     return error_response("run", target.id_str(), &msg, Some(&diags));
                 }
             };
-            let host = BrowserHost::new();
+            let host = BrowserHost::new(resumable);
             let sources = badc::OnDemandSources::new(target, compiled.run_copts)
                 .with_programs(compiled.extra);
             let mut vm = Vm::with_sources(compiled.primary, host, &sources)
@@ -994,21 +1149,48 @@ fn handle_request(req: &[u8]) -> u64 {
                 vm = vm.with_trace();
             }
             let t_run_start = now_ms();
-            let run_res = vm.run();
-            let run_ms = (now_ms() - t_run_start).max(0.0);
+            let mut session = vm.into_session();
+            let step = session.start();
+            let slice_ms = (now_ms() - t_run_start).max(0.0);
+
+            if resumable {
+                let active = ActiveRun {
+                    session,
+                    target: target.id_str(),
+                    binary_kind: binary_kind.as_str(),
+                    compile_ms: compiled.compile_ms,
+                    total_run_ms: 0.0,
+                    linked_units_json,
+                    diagnostics_json: render_diagnostics_json(&compiled.diagnostics),
+                };
+                return finish_run_step(active, step, slice_ms);
+            }
 
             let mut res = ResponseMeta::ok("run", target.id_str());
             res.compile_ms = compiled.compile_ms;
-            res.run_ms = run_ms;
+            res.run_ms = slice_ms;
             res.binary_kind = binary_kind.as_str();
             res.linked_units_json = linked_units_json;
             res.diagnostics_json = render_diagnostics_json(&compiled.diagnostics);
-            match run_res {
-                Ok(code) => {
+            match step {
+                Ok(VmStep::Exited(code)) => {
+                    session.host_mut().gfx.flush_on_exit();
+                    res.gfx_used = session.host().gfx.was_used();
                     res.exit_code = Some(code);
                     res.finish(&[])
                 }
+                Ok(VmStep::Suspended(tag)) => {
+                    res.gfx_used = session.host().gfx.was_used();
+                    let msg = format!(
+                        "badc: error: pg_frame() suspended (tag {tag}) in non-resumable wasm_run; use wasm_run_start / wasm_run_resume"
+                    );
+                    res.ok = false;
+                    res.error = &msg;
+                    res.finish(&[])
+                }
                 Err(e) => {
+                    session.host_mut().gfx.flush_on_exit();
+                    res.gfx_used = session.host().gfx.was_used();
                     let msg = e.to_string();
                     res.ok = false;
                     res.error = &msg;
@@ -1140,6 +1322,37 @@ fn handle_request(req: &[u8]) -> u64 {
             res.finish(&[])
         }
 
+        RequestMode::Check => {
+            let unit_copts = copts.with_no_entry_point(true);
+            let mut diags: Vec<Diagnostic> = Vec::new();
+            for unit in &units {
+                match compile_unit(unit, target, &unit_copts, binary_kind.hosted()) {
+                    Ok(program) => diags.extend(program.warnings),
+                    Err(e) if !e.diagnostics().is_empty() => {
+                        diags.extend(e.diagnostics().iter().cloned());
+                    }
+                    Err(e) => {
+                        return error_response(
+                            "check",
+                            target.id_str(),
+                            &e.to_string(),
+                            Some(&diags),
+                        );
+                    }
+                }
+            }
+            let errors = diags.iter().filter(|d| d.level == Level::Error).count();
+            let summary = format!("badc: {errors} error{}", if errors == 1 { "" } else { "s" });
+            let mut res = ResponseMeta::ok("check", target.id_str());
+            res.ok = errors == 0;
+            if errors > 0 {
+                res.error = &summary;
+            }
+            res.compile_ms = (now_ms() - t_compile_start).max(0.0);
+            res.diagnostics_json = render_diagnostics_json(&diags);
+            res.finish(&[])
+        }
+
         RequestMode::Build => {
             let name = binary_filename(target, binary_kind);
             let shared_name = binary_kind.is_shared().then_some(name.as_str());
@@ -1212,6 +1425,15 @@ pub unsafe extern "C" fn wasm_dealloc(ptr: *mut u8, len: usize) {
     }
 }
 
+/// Set the instance's caps on a project's total source bytes and file
+/// count, each clamped to its hard cap; `0` restores the page's.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_set_limits(max_source_bytes: usize, max_project_files: usize) {
+    let cap = |v: usize, (page, hard): (usize, usize)| if v == 0 { page } else { v.min(hard) };
+    let bytes = cap(max_source_bytes, SOURCE_BYTES_CAPS);
+    PROJECT_LIMITS.set((bytes, cap(max_project_files, PROJECT_FILES_CAPS)));
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_version() -> u64 {
     let mut s = String::new();
@@ -1229,7 +1451,59 @@ pub unsafe extern "C" fn wasm_run(req_ptr: *const u8, req_len: usize) -> u64 {
         return error_response("run", "linux-x64", "null request pointer", None);
     }
     let req = unsafe { core::slice::from_raw_parts(req_ptr, req_len) };
-    handle_request(req)
+    handle_request(req, false)
+}
+
+/// Start a resumable playground request (supporting cooperative `pg_frame()`
+/// suspension) and return the same packed response format as `wasm_run`.
+///
+/// # Safety
+/// If `req_ptr` is non-null, it must be valid for reads of `req_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_run_start(req_ptr: *const u8, req_len: usize) -> u64 {
+    if req_ptr.is_null() {
+        return error_response("run", "linux-x64", "null request pointer", None);
+    }
+    let req = unsafe { core::slice::from_raw_parts(req_ptr, req_len) };
+    handle_request(req, true)
+}
+
+/// Resume a suspended `wasm_run_start` session after applying an encoded
+/// input/control snapshot, returning a packed response.
+///
+/// # Safety
+/// If `input_ptr` is non-null, it must be valid for reads of `input_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_run_resume(input_ptr: *const u8, input_len: usize) -> u64 {
+    fit_expr_depth_to_stack(WASM_STACK_BYTES);
+    let input = if input_ptr.is_null() || input_len == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(input_ptr, input_len) }
+    };
+    let Some(mut active) = ACTIVE_RUN.with(|slot| slot.borrow_mut().take()) else {
+        return error_response("run", "linux-x64", "no active suspended run session", None);
+    };
+    active.session.host_mut().gfx.apply_input(input);
+    let ret = if active.session.host().gfx.stop_requested() {
+        0
+    } else {
+        1
+    };
+    let t0 = now_ms();
+    let step = active.session.resume_with(ret);
+    let slice_ms = (now_ms() - t0).max(0.0);
+    finish_run_step(active, step, slice_ms)
+}
+
+/// Drop any active suspended run session.
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_run_stop() -> u64 {
+    ACTIVE_RUN.with(|slot| *slot.borrow_mut() = None);
+    let mut obj = JsonObj::new();
+    obj.bool("ok", true);
+    obj.str("status", "stopped");
+    pack_bytes(obj.finish().into_bytes())
 }
 
 /// Start a playground debug session and return a packed `(ptr | (len << 32))` JSON response.

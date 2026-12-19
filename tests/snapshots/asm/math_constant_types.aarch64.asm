@@ -19,8 +19,8 @@ Disassembly of section .text:
                	sub	sp, sp, #0x10
                	mov	x16, #0x7fc00000        // =2143289344
                	fmov	s0, w16
-               	stur	s0, [x29, #-0x10]
-               	ldur	w0, [x29, #-0x10]
+               	str	s0, [sp]
+               	ldr	w0, [sp]
                	and	x0, x0, #0xffc00000
                	mov	x17, #0x7fc00000        // =2143289344
                	cmp	w0, w17
@@ -39,14 +39,14 @@ Disassembly of section .text:
                	ldr	s2, [x16, #0x8]
                	fcmpe	s1, s2
                	b.le	<addr>
-               	stur	s0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	s0, [sp, #0x8]
+               	ldr	w0, [sp, #0x8]
                	lsr	x0, x0, #31
                	cbnz	x0, <addr>
                	mov	x16, #0xffc00000        // =4290772992
                	fmov	s0, w16
-               	stur	s0, [x29, #-0x8]
-               	ldur	w0, [x29, #-0x8]
+               	str	s0, [sp, #0x8]
+               	ldr	w0, [sp, #0x8]
                	lsr	x0, x0, #31
                	cbnz	w0, <addr>
                	mov	x0, #0x9                // =9

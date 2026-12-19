@@ -333,7 +333,7 @@ fn rename(
         blk.terminator.for_each_operand_mut(resolve);
     }
     for pc in dead.into_iter().chain(base.into_keys()) {
-        func.insts[pc as usize] = Inst::Imm(0);
+        func.blank(pc as usize);
     }
 }
 
@@ -352,8 +352,8 @@ fn release_storage(func: &mut FunctionSsa, objects: &BTreeMap<i64, LoadKind>) {
         if let Inst::Intrinsic { args, .. } = &func.insts[value as usize] {
             sizes.extend(args.first().copied());
         }
-        func.insts[value as usize] = Inst::Imm(0);
-        func.insts[pc] = Inst::Imm(0);
+        func.blank(value as usize);
+        func.blank(pc);
     }
     let (by, term) = readers(func);
     let read_slots: BTreeSet<i64> = (func.insts.iter())
@@ -369,25 +369,25 @@ fn release_storage(func: &mut FunctionSsa, objects: &BTreeMap<i64, LoadKind>) {
             });
         if unread {
             for &r in &by[n as usize] {
-                func.insts[r as usize] = Inst::Imm(0);
+                func.blank(r as usize);
             }
-            func.insts[n as usize] = Inst::Imm(0);
+            func.blank(n as usize);
         }
     }
     let arena = |i: &Inst| matches!(i, Inst::Intrinsic { kind, .. } if *kind == I::Alloca as i64);
     if func.insts.iter().any(arena) {
         return;
     }
-    for inst in func.insts.iter_mut() {
-        let bookkeeping = match inst {
+    for v in 0..func.insts.len() {
+        let bookkeeping = match func.insts[v] {
             Inst::Intrinsic { kind, .. } => {
-                *kind == I::AllocaSave as i64 || *kind == I::AllocaRestore as i64
+                kind == I::AllocaSave as i64 || kind == I::AllocaRestore as i64
             }
             Inst::AllocaInit(_) => true,
             _ => false,
         };
         if bookkeeping {
-            *inst = Inst::Imm(0);
+            func.blank(v);
         }
     }
 }

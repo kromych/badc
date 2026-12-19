@@ -1,5 +1,6 @@
 #pragma once
 #ifdef _WIN32
+#include <corecrt.h>
 #include <__badc_wprocess.h>
 // Thread creation through the C runtime. _beginthreadex initializes
 // per-thread CRT state, unlike the raw kernel32 CreateThread.
@@ -26,11 +27,13 @@ void _endthread(void);
 #define _P_OVERLAY       2
 #define _P_NOWAITO       3
 #define _P_DETACH        4
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #define P_WAIT           0
 #define P_NOWAIT         1
 #define P_OVERLAY        2
 #define P_NOWAITO        3
 #define P_DETACH         4
+#endif
 // A `_P_NOWAIT` spawn returns the child's process handle, which `_cwait`
 // takes; both are pointer-sized, as the UCRT declares them.
 #pragma binding(msvcrt::_spawnl, "_spawnl")
@@ -70,8 +73,10 @@ __INTPTR_TYPE__ _execvpe(const char *cmdname, const char *const *argv, const cha
 // `_cwait` action flag: wait for the supplied child handle.
 #define _WAIT_CHILD       0
 #define _WAIT_GRANDCHILD  1
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #define WAIT_CHILD        0
 #define WAIT_GRANDCHILD   1
+#endif
 #pragma binding(msvcrt::_cwait, "_cwait")
 __INTPTR_TYPE__ _cwait(int *termstat, __INTPTR_TYPE__ handle, int action);
 // The exec family under its POSIX names, as mingw-w64 declares it here for
@@ -82,10 +87,12 @@ __INTPTR_TYPE__ _cwait(int *termstat, __INTPTR_TYPE__ handle, int action);
 #pragma binding(msvcrt::execv,  "_execv")
 #pragma binding(msvcrt::execve, "_execve")
 #pragma binding(msvcrt::execvp, "_execvp")
+#if _CRT_INTERNAL_NONSTDC_NAMES
 int execl(const char *path, const char *arg, ...);
 int execle(const char *path, const char *arg, ...);
 int execlp(const char *file, const char *arg, ...);
 int execv(const char *path, char *const argv[]);
 int execve(const char *path, char *const argv[], char *const envp[]);
 int execvp(const char *file, char *const argv[]);
+#endif
 #endif

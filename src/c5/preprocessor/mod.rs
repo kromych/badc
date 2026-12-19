@@ -48,9 +48,9 @@ use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::{String, ToString};
 
+use crate::hash::HashMap;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
-use hashbrown::HashMap;
 
 use super::codegen::{BinaryFormat, CodeModel, ElfClass, Target};
 use super::diag::{Code, Diagnostic, Loc, Sink};
@@ -167,6 +167,8 @@ pub(crate) struct Preprocessor {
     macros: HashMap<String, String>,
     /// `-fgnuc-version=`: the GNU C version the identity claims.
     gnuc_version: Option<[u32; 3]>,
+    /// The GNU C identity macros are defined (`--gnu`).
+    gnu: bool,
     /// Compilation target; Windows include resolution is
     /// case-insensitive, matching its filesystems.
     target: Target,
@@ -206,6 +208,8 @@ pub(crate) struct Preprocessor {
     /// later `#include` that resolves to one of them, by any spelling, is
     /// dropped.
     pragma_once_files: BTreeSet<include::FileId>,
+    /// Files the unit has read, which an `#import` skips.
+    entered_files: BTreeSet<include::FileId>,
     /// Controlling macro of each processed file whose whole content sits
     /// inside one `#ifndef X` / `#endif` pair. While `X` is defined such
     /// a file contributes nothing, so a repeat `#include` of that file is
@@ -279,6 +283,9 @@ pub(crate) struct Preprocessor {
     /// the argv path. The DWARF emitter reads `Program::source_path`
     /// instead.
     source_label: String,
+    /// The unit is one of the compiler's own C library sources
+    /// ([`crate::CompileOptions::own_source`]).
+    own_source: bool,
     /// Diagnostics from this pass and the state that resolves their
     /// level: what the command line asked for, and the diagnostic
     /// pragmas as the pass reaches them. Drained into
@@ -293,6 +300,10 @@ pub(crate) struct Preprocessor {
     /// Where text the output does not copy verbatim from its source stands
     /// there, in output order: [`crate::c5::lexer::ColumnPlace`].
     pub column_places: Vec<crate::c5::lexer::ColumnPlace>,
+    /// Where a number or character constant a macro's replacement list gave
+    /// stands in the output, with the macro's name, in output order; kept
+    /// with [`Self::macro_log`].
+    pub literal_macros: Vec<(u32, String)>,
     /// The headers the bundled set or a system directory supplied, named
     /// as their line markers name them.
     pub system_headers: BTreeSet<String>,
@@ -345,9 +356,9 @@ pub(crate) struct Preprocessor {
     /// Lexed-body cache for the expansion engine, keyed by macro
     /// name and validated against the current body text, so a
     /// redefinition never serves stale tokens.
-    body_toks: RefCell<hashbrown::HashMap<String, expand::CachedBody>>,
+    body_toks: RefCell<crate::hash::HashMap<String, expand::CachedBody>>,
     /// A small id per macro name, for the hidesets' sorted id runs.
-    hs_names: RefCell<hashbrown::HashMap<alloc::boxed::Box<str>, u32>>,
+    hs_names: RefCell<crate::hash::HashMap<alloc::boxed::Box<str>, u32>>,
     /// Expansion-arena storage reused across lines.
     exp_scratch: RefCell<expand::ExpScratch>,
     /// Borland / Watcom `#pragma warn -<code>` codes the source asked to
@@ -374,6 +385,13 @@ pub(crate) struct Preprocessor {
     /// with an extended force-include list; see [`Self::process_recording`].
     /// `None` outside that pass.
     reuse: Option<Box<ReuseRecorder>>,
+    /// Definition order for [`Self::logged_macros`]; `None` unless
+    /// `adopt_aro`, under the `zig` feature, asked for it.
+    macro_log: Option<macro_log::MacroLog>,
+    /// The Aro configuration `zig translate-c` runs, whose predefines and
+    /// feature-check operators the unit takes.
+    #[cfg(feature = "zig")]
+    aro: Option<alloc::boxed::Box<aro::Unit>>,
 }
 
 /// Insertion-ordered set of directories. `#include` probes them in
@@ -474,6 +492,8 @@ struct ReuseRecorder {
     /// Files the pass checked against the `#pragma once` / include-guard
     /// registries.
     consulted_includes: BTreeSet<include::FileId>,
+    /// Files the pass imported.
+    imported: BTreeSet<include::FileId>,
     /// `#pragma` directives feeding the side outputs the compile
     /// consumes, in source order: (args, line, filename).
     pragma_events: Vec<(String, usize, String)>,
@@ -490,6 +510,7 @@ pub(crate) struct PpReuse {
     fn_macros: HashMap<String, FnMacro>,
     pushed_macros: HashMap<String, Vec<SavedMacro>>,
     once_files: BTreeSet<include::FileId>,
+    entered_files: BTreeSet<include::FileId>,
     include_guards: HashMap<include::FileId, String>,
     counter: i64,
     warn_disabled: BTreeSet<String>,
@@ -498,6 +519,7 @@ pub(crate) struct PpReuse {
     filter: ObsFilter,
     counter_used: bool,
     consulted_includes: BTreeSet<include::FileId>,
+    imported: BTreeSet<include::FileId>,
     pragma_events: Vec<(String, usize, String)>,
     warnings: Vec<Diagnostic>,
     unresolved_intrinsics: Vec<(String, Loc)>,
@@ -1118,6 +1140,7 @@ static PREDEFINES: &[(PredefOn, &[(&str, &str)])] = &[
         PredefOn::MacOS,
         &[
             ("__APPLE__", "1"),
+            apple_cc(false),
             ("__MACH__", "1"),
             // The default deployment target, 11.0, which
             // `Preprocessor::set_macos_min` moves.
@@ -1161,6 +1184,12 @@ static PREDEFINES: &[(PredefOn, &[(&str, &str)])] = &[
 /// One predefine whose replacement list depends on the target or on the
 /// build driver's arguments.
 type DerivedPredef = (&'static str, fn(&PredefEnv<'_>) -> String);
+
+/// `__APPLE_CC__`, which Darwin compilers define and TargetConditionals.h
+/// requires beside `__GNUC__`: gcc's 1, or clang's 6000 where `clang`.
+pub(super) const fn apple_cc(clang: bool) -> (&'static str, &'static str) {
+    ("__APPLE_CC__", if clang { "6000" } else { "1" })
+}
 
 /// Comparing the string-literal rows below with `#if X == "..."` is a c5
 /// extension over C99 6.10.1p4, which restricts a `#if` controlling
@@ -1287,7 +1316,7 @@ impl Preprocessor {
             target_spec,
             crate_version,
         };
-        let mut macros: HashMap<String, String> = HashMap::new();
+        let mut macros: HashMap<String, String> = HashMap::default();
         for (on, rows) in PREDEFINES {
             if on.covers(target) {
                 for (name, body) in *rows {
@@ -1326,19 +1355,21 @@ impl Preprocessor {
             .collect();
         Self {
             gnuc_version: None,
+            gnu: false,
             macros,
             target,
             wchar: target.wchar_type(false),
             char_signed: target.plain_char_signed(),
             fn_macros,
-            pushed_macros: HashMap::new(),
+            pushed_macros: HashMap::default(),
             dylibs: Vec::new(),
-            dylib_index: HashMap::new(),
+            dylib_index: HashMap::default(),
             exports: Vec::new(),
             weak_pragmas: Vec::new(),
             export_names: BTreeSet::new(),
             pragma_once_files: BTreeSet::new(),
-            include_guards: HashMap::new(),
+            entered_files: BTreeSet::new(),
+            include_guards: HashMap::default(),
             include_stack: Vec::new(),
             open_files: Vec::new(),
             msvc_include_search: false,
@@ -1357,9 +1388,11 @@ impl Preprocessor {
             expansion_limit: expand::MAX_EXPANSION_TOKENS,
             force_includes: Vec::new(),
             source_label: "<source>".to_string(),
+            own_source: false,
             sink: Sink::default(),
             include_records: Vec::new(),
             column_places: Vec::new(),
+            literal_macros: Vec::new(),
             system_headers: BTreeSet::new(),
             track_includes: false,
             keep_pragmas: false,
@@ -1374,8 +1407,8 @@ impl Preprocessor {
             counter: Cell::new(0),
             pending_error: RefCell::new(None),
             pending_warnings: RefCell::new(Vec::new()),
-            body_toks: RefCell::new(hashbrown::HashMap::new()),
-            hs_names: RefCell::new(hashbrown::HashMap::new()),
+            body_toks: RefCell::new(crate::hash::HashMap::default()),
+            hs_names: RefCell::new(crate::hash::HashMap::default()),
             exp_scratch: RefCell::new(expand::ExpScratch::default()),
             warn_disabled: BTreeSet::new(),
             diag_pragmas: 0,
@@ -1383,6 +1416,9 @@ impl Preprocessor {
             functions: alloc::collections::BTreeSet::new(),
             unresolved_intrinsics: Vec::new(),
             reuse: None,
+            macro_log: None,
+            #[cfg(feature = "zig")]
+            aro: None,
         }
     }
 
@@ -1525,6 +1561,7 @@ impl Preprocessor {
         // TODO: raise the claim. That needs a forced-claim measurement
         // over a corpus at each rung above 4.4, not only at the
         // intrinsic surface.
+        self.gnu = true;
         let claim = match self.gnuc_version {
             Some([major, minor, patch]) => alloc::format!("{major}.{minor}.{patch}"),
             None => crate::GNU_COMPAT_VERSION.to_string(),
@@ -1678,6 +1715,11 @@ impl Preprocessor {
         }
     }
 
+    /// Resolve the unit's own `#include`s as a bundled header's.
+    pub fn set_own_source(&mut self, on: bool) {
+        self.own_source = on;
+    }
+
     /// Append a filesystem search path probed before the bundled
     /// headers on `#include`. Paths are tried in insertion order;
     /// the first matching `<path>/<name>` wins. Plumb in from
@@ -1792,6 +1834,11 @@ impl Preprocessor {
     /// an operand the directive rejects is an error of the pass. Late
     /// definitions in source still win.
     pub fn define(&mut self, name: &str, body: &str) {
+        self.define_logged(name, body, ("<command line>", 1, 1));
+    }
+
+    /// [`Self::define`], logged at `site`: file, line and column.
+    pub(super) fn define_logged(&mut self, name: &str, body: &str, site: (&str, u32, u32)) {
         let operand = format!("{name} {body}");
         let dollar = self.dollar();
         let error = match directive::define_operand(&operand, dollar) {
@@ -1818,6 +1865,7 @@ impl Preprocessor {
             self.sink
                 .emit(Code::MACRO, loc, format!("`-D {name}`: {text}"));
         }
+        self.log_define(name.split('(').next().unwrap_or(name), site);
     }
 
     /// Drop a predefine -- the CLI's `-U NAME` plumbs here. Removes
@@ -1830,6 +1878,7 @@ impl Preprocessor {
         let name = ident::key(name);
         self.macros.remove(&*name);
         self.fn_macros.remove(&*name);
+        self.log_undef(&name);
     }
 
     /// A `#define` line per macro defined now, sorted, as `-dM` prints
@@ -1950,6 +1999,7 @@ impl Preprocessor {
         #[cfg(any(test, feature = "codegen_test"))]
         FULL_SOURCE_PASSES.with(|c| c.set(c.get() + 1));
         let label = self.source_label.clone();
+        self.entered_files.insert(self.current_file_id(&label));
         self.process_named(source, &label, out)
     }
 
@@ -1970,6 +2020,7 @@ impl Preprocessor {
         let entry_fn_macros = self.fn_macros.clone();
         let entry_pushed = self.pushed_macros.clone();
         let entry_once = self.pragma_once_files.clone();
+        let entry_entered = self.entered_files.clone();
         let entry_guards = self.include_guards.clone();
         let entry_counter = self.counter.get();
         let entry_warn_disabled = self.warn_disabled.clone();
@@ -1978,6 +2029,7 @@ impl Preprocessor {
             filter: ObsFilter::sized_for(source.len()),
             counter_used: Cell::new(false),
             consulted_includes: BTreeSet::new(),
+            imported: BTreeSet::new(),
             pragma_events: Vec::new(),
         }));
         let result = self.process_source(source, &mut out);
@@ -1990,6 +2042,7 @@ impl Preprocessor {
             fn_macros: entry_fn_macros,
             pushed_macros: entry_pushed,
             once_files: entry_once,
+            entered_files: entry_entered,
             include_guards: entry_guards,
             counter: entry_counter,
             warn_disabled: entry_warn_disabled,
@@ -1997,6 +2050,7 @@ impl Preprocessor {
             filter: rec.filter,
             counter_used: rec.counter_used.get(),
             consulted_includes: rec.consulted_includes,
+            imported: rec.imported,
             pragma_events: rec.pragma_events,
             warnings: self.sink.diagnostics()[n_warnings..].to_vec(),
             unresolved_intrinsics: self.unresolved_intrinsics[n_unresolved..].to_vec(),
@@ -2048,6 +2102,12 @@ impl Preprocessor {
             .symmetric_difference(&prior.once_files)
             .any(|f| prior.consulted_includes.contains(f))
         {
+            return None;
+        }
+        let mut entered = self
+            .entered_files
+            .symmetric_difference(&prior.entered_files);
+        if entered.any(|f| prior.imported.contains(f)) {
             return None;
         }
         let guards_changed = self
@@ -2377,6 +2437,7 @@ impl Preprocessor {
         self.macros.contains_key(&*name)
             || self.fn_macros.contains_key(&*name)
             || is_operator_name(&name)
+            || self.check_operator(&name).is_some()
             || super::preprocessor::expand::is_dynamic_predefine(&name)
     }
 
@@ -2515,6 +2576,7 @@ pub(crate) const DATE_TIME: Code = Code::new(1008);
 pub(crate) const UNDEF: Code = Code::new(1009);
 pub(crate) const MACRO_REDEFINED: Code = Code::new(1015);
 pub(crate) const EXPANSION_TO_DEFINED: Code = Code::new(1016);
+pub(crate) const IMPORT_DIRECTIVE: Code = Code::new(1017);
 pub(crate) const UNKNOWN_WARNING_OPTION: Code = Code::new(7002);
 
 /// Where a diagnostic from this pass points: the buffer's name and the
@@ -2683,7 +2745,11 @@ impl<'p, 's> LinePass<'p, 's> {
                 Some((spelling, parsed)) if !asm_text => {
                     self.guard
                         .line(line, Some(&parsed), depth, self.pp.dollar());
+                    let active = self.active;
                     self.directive(&parsed, spelling, line_no)?;
+                    if active && self.pp.macro_log.is_some() {
+                        self.log_directive(&parsed, line, line_no);
+                    }
                 }
                 _ => {
                     self.guard.line(line, None, depth, self.pp.dollar());
@@ -2812,14 +2878,11 @@ impl<'p, 's> LinePass<'p, 's> {
             }
             None => match parsed {
                 Directive::Pragma(args) => self.pragma(args, spelling, site)?,
-                Directive::IncludeMacro { args, next } => {
-                    self.include_macro(args, *next, line_no)?
+                Directive::IncludeMacro { args, kind } => {
+                    self.include_macro(args, *kind, line_no)?
                 }
-                Directive::Include { name, quoted } => {
-                    self.include(name, *quoted, false, line_no)?
-                }
-                Directive::IncludeNext { name, quoted } => {
-                    self.include(name, *quoted, true, line_no)?
+                Directive::Include { name, quoted, kind } => {
+                    self.include(name, *quoted, *kind, line_no)?
                 }
                 Directive::Line { line, file } => self.line_directive(*line, *file),
                 Directive::LineMacro(args) => self.line_macro(args, line_no),
@@ -2901,7 +2964,7 @@ impl<'p, 's> LinePass<'p, 's> {
         self.presumed += 1;
     }
 
-    /// `#include` / `#include_next` with a literal header name. The
+    /// An include directive with a literal header name. The
     /// closing marker restores the *presumed* location: `source_line`
     /// tracks what the lexer's counter reflects after the last marker
     /// emitted, which a `#line` in this buffer may have retargeted.
@@ -2909,19 +2972,17 @@ impl<'p, 's> LinePass<'p, 's> {
         &mut self,
         name: &str,
         quoted: bool,
-        next: bool,
+        kind: IncludeKind,
         line_no: usize,
     ) -> Result<Emitted, C5Error> {
         if !self.active {
             return Ok(Emitted::No);
         }
-        if next {
-            self.pp
-                .process_include_next(name, line_no, self.filename, quoted, self.out)?;
-        } else {
-            self.pp
-                .process_include(name, line_no, self.filename, quoted, self.out)?;
+        if kind == IncludeKind::Import && self.pp.gnu {
+            let text = "`#import` is a deprecated GCC extension".to_string();
+            self.pp.warn(IMPORT_DIRECTIVE, self.site(line_no), text);
         }
+        (self.pp).process_include(name, kind, line_no, self.filename, quoted, self.out)?;
         self.presumed += 1;
         self.marker(self.presumed);
         Ok(Emitted::Yes)
@@ -2935,7 +2996,7 @@ impl<'p, 's> LinePass<'p, 's> {
     fn include_macro(
         &mut self,
         args: &str,
-        next: bool,
+        kind: IncludeKind,
         line_no: usize,
     ) -> Result<Emitted, C5Error> {
         if !self.active {
@@ -2945,7 +3006,7 @@ impl<'p, 's> LinePass<'p, 's> {
         let trimmed = expanded.trim();
         let Some((name, quoted)) = header_name(trimmed) else {
             let site = self.site(line_no);
-            let directive = if next { "include_next" } else { "include" };
+            let directive = kind.name();
             self.pp.warn(
                 Code::DIRECTIVE,
                 site,
@@ -2956,7 +3017,7 @@ impl<'p, 's> LinePass<'p, 's> {
             );
             return Ok(Emitted::No);
         };
-        self.include(name, quoted, next, line_no)
+        self.include(name, quoted, kind, line_no)
     }
 
     /// C23 6.10.4: the directive line becomes the resource's byte list.
@@ -3154,6 +3215,7 @@ impl<'p, 's> LinePass<'p, 's> {
             // `#line` can retarget (C99 6.10.4, 6.10.8); absent one it is the
             // physical one.
             let mut places = core::mem::take(&mut self.places);
+            let mut literals = Vec::new();
             let stands = self.line_stands(&buffer);
             let runs = stands.is_some_and(|s| s.simple);
             let (substituted, tail) = self.pp.substitute_line(
@@ -3163,6 +3225,7 @@ impl<'p, 's> LinePass<'p, 's> {
                 expand::Placing {
                     places: &mut places,
                     runs,
+                    literals: self.pp.macro_log.is_some().then_some(&mut literals),
                 },
             );
             let more = match tail {
@@ -3194,6 +3257,10 @@ impl<'p, 's> LinePass<'p, 's> {
             }
             let at = self.out.len();
             self.out.push_str(&processed);
+            if matches!(processed, alloc::borrow::Cow::Borrowed(_)) {
+                let placed = literals.into_iter().map(|(rel, m)| (at as u32 + rel, m));
+                self.pp.literal_macros.extend(placed);
+            }
             // `_Pragma` resolved leaves text the places do not describe.
             if let Some(stands) = stands
                 && matches!(processed, alloc::borrow::Cow::Borrowed(_))
@@ -3320,12 +3387,15 @@ impl<'p, 's> LinePass<'p, 's> {
     }
 }
 
+#[cfg(feature = "zig")]
+pub mod aro;
 pub(super) mod builtins;
 mod cond;
 mod directive;
 mod embed;
 mod expand;
 mod include;
+mod macro_log;
 mod pragma;
 mod text;
 
@@ -3335,10 +3405,11 @@ mod tests;
 use crate::c5::ident::{self, Dollar};
 use builtins::is_operator_name;
 use directive::{
-    CondFrame, Directive, IncludeGuardScan, apply_elif, apply_else, apply_endif, elif_eligible,
-    format_line_marker, header_name, parse_directive,
+    CondFrame, Directive, IncludeGuardScan, IncludeKind, apply_elif, apply_else, apply_endif,
+    elif_eligible, format_line_marker, header_name, parse_directive,
 };
 use expand::{JoinScan, Tail};
 pub use include::{IncludeOrigin, IncludeRecord, IncludeStatus};
+pub use macro_log::MacroDef;
 use pragma::{PragmaDirective, parse_pragma_directive};
 use text::{Stripped, replace_trigraphs, unfold_and_strip_placed};

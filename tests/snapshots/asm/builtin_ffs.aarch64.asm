@@ -18,8 +18,8 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x10
                	mov	x0, #0xff0000           // =16711680
-               	stur	w0, [x29, #-0x10]
-               	ldursw	x0, [x29, #-0x10]
+               	str	w0, [sp]
+               	ldrsw	x0, [sp]
                	rbit	w0, w0
                	clz	w0, w0
                	add	x1, x0, #0x1
@@ -33,8 +33,8 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x0                // =0
-               	stur	w0, [x29, #-0x8]
-               	ldursw	x1, [x29, #-0x8]
+               	str	w0, [sp, #0x8]
+               	ldrsw	x1, [sp, #0x8]
                	rbit	w1, w1
                	clz	w1, w1
                	add	x2, x1, #0x1

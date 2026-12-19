@@ -15,10 +15,10 @@ Disassembly of section .text:
 
 <onExit>:
                	adrp	x0, <page>
-               	ldrsw	x1, [x0, #0x20]
+               	ldrsw	x1, [x0, #0x40]
                	cbz	x1, <addr>
                	mov	x1, #0x2                // =2
-               	str	w1, [x0, #0x20]
+               	str	w1, [x0, #0x40]
                	ret
 
 <main>:
@@ -26,8 +26,6 @@ Disassembly of section .text:
                	mov	x29, sp
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	mov	x1, #0x0                // =0
-               	mov	x2, #0x0                // =0
                	bl	<addr>
                	mov	x0, #0x0                // =0
                	ldp	x29, x30, [sp], #0x10

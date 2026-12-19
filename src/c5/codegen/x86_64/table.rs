@@ -125,6 +125,18 @@ pub(crate) enum Map {
     Op0F3A,
 }
 
+impl Map {
+    /// The escape bytes that select the map ahead of the opcode.
+    fn escape(self) -> &'static [u8] {
+        match self {
+            Map::Legacy => &[],
+            Map::Op0F => &[0x0F],
+            Map::Op0F38 => &[0x0F, 0x38],
+            Map::Op0F3A => &[0x0F, 0x3A],
+        }
+    }
+}
+
 /// REX.W policy for a form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RexW {
@@ -366,6 +378,18 @@ fn eff_w(w: W, rexw: RexW, mode: Mode) -> W {
 /// The operand width of a [`RexW::ModeWidth`] form in `mode`.
 fn mode_width(mode: Mode) -> u8 {
     if mode == Mode::Bits64 { 8 } else { 4 }
+}
+
+/// The map escape and opcode of `m`'s direct-branch form (`jmp`, `jcc`,
+/// `call`, `xbegin`) with an 8-bit displacement when `short`, else the
+/// mode-width one; a size prefix is the caller's. `None` when `m` has no
+/// such form.
+pub(crate) fn rel_opcode(m: Mnem, short: bool) -> Option<InsnBuf> {
+    let f = forms_of(m).find(|f| matches!(f.ops, [OpPat::Rel(sz)] if (*sz == 1) == short))?;
+    let mut b = InsnBuf::new();
+    b.extend_from_slice(f.map.escape());
+    b.extend_from_slice(f.opcode);
+    Some(b)
 }
 
 /// The catalog's and the supplement's forms of `mnem`.
@@ -978,12 +1002,22 @@ pub(crate) fn encode_into(
     ops: &[Opnd],
 ) {
     let mode = Mode::Bits64;
+    let Some((b, _)) = encode_best(mnem, width_override, ops, mode, mode.addrsize()).0 else {
+        panic!("native emit: no encoding for `{mnem:?}` with these operands");
+    };
+    code.prefixed(b.as_slice());
     let at = code.len();
+    code.extend_from_slice(b.as_slice());
+    code.describe(at, || super::text::catalog(mnem, width_override, ops, None));
+}
+
+/// Byte length of the shortest encoding [`encode_into`] emits for `mnem` and `ops`.
+pub(crate) fn encoded_len(mnem: Mnem, width_override: Option<u8>, ops: &[Opnd]) -> usize {
+    let mode = Mode::Bits64;
     match encode_best(mnem, width_override, ops, mode, mode.addrsize()).0 {
-        Some((b, _)) => code.extend_from_slice(b.as_slice()),
+        Some((b, _)) => usize::from(b.len),
         None => panic!("native emit: no encoding for `{mnem:?}` with these operands"),
     }
-    code.describe(at, || super::text::catalog(mnem, width_override, ops, None));
 }
 
 /// [`encode_into`] for a form whose memory operand ends in a 32-bit
@@ -996,17 +1030,85 @@ pub(crate) fn encode_into_disp32(
     ops: &[Opnd],
 ) -> usize {
     let mode = Mode::Bits64;
-    let at = code.len();
-    let field = match encode_best(mnem, width_override, ops, mode, mode.addrsize()).0 {
-        Some((b, imm)) => {
-            code.extend_from_slice(b.as_slice());
-            code.len() - imm as usize - 4
-        }
-        None => panic!("native emit: no encoding for `{mnem:?}` with these operands"),
+    let Some((b, imm)) = encode_best(mnem, width_override, ops, mode, mode.addrsize()).0 else {
+        panic!("native emit: no encoding for `{mnem:?}` with these operands");
     };
+    code.prefixed(b.as_slice());
+    let at = code.len();
+    code.extend_from_slice(b.as_slice());
+    let field = code.len() - imm as usize - 4;
     let rel = (field - at) as u8;
     code.describe(at, || {
-        super::text::catalog(mnem, width_override, ops, Some(rel))
+        super::text::catalog(
+            mnem,
+            width_override,
+            ops,
+            Some(super::text::Slot::Disp(rel)),
+        )
+    });
+    field
+}
+
+/// [`encode_into`] under a LOCK prefix, placed after the operand-size prefix
+/// as GNU as and the assembler order them.
+pub(crate) fn encode_into_locked(
+    code: &mut CodeBuf,
+    mnem: Mnem,
+    width_override: Option<u8>,
+    ops: &[Opnd],
+) {
+    let mode = Mode::Bits64;
+    let Some((b, _)) = encode_best(mnem, width_override, ops, mode, mode.addrsize()).0 else {
+        panic!("native emit: no encoding for `{mnem:?}` with these operands");
+    };
+    let body = b.as_slice();
+    let sizes = body
+        .iter()
+        .take_while(|&&b| matches!(b, 0x66 | 0x67))
+        .count();
+    let mut locked = [0u8; 16];
+    locked[..sizes].copy_from_slice(&body[..sizes]);
+    locked[sizes] = 0xF0;
+    locked[sizes + 1..=body.len()].copy_from_slice(&body[sizes..]);
+    code.prefixed(&locked[..=body.len()]);
+    let at = code.len();
+    code.extend_from_slice(&locked[..=body.len()]);
+    code.describe(at, || {
+        let mut text = super::text::catalog(mnem, width_override, ops, None);
+        text.insert(0, "lock ");
+        text
+    });
+}
+
+/// [`encode_into`] for a form whose immediate a relocation fills: the
+/// immediate takes its 32-bit field even where its value fits a byte, and the
+/// field's offset in `code` is returned.
+pub(crate) fn encode_into_imm32(
+    code: &mut CodeBuf,
+    mnem: Mnem,
+    width_override: Option<u8>,
+    ops: &[Opnd],
+) -> usize {
+    let mode = Mode::Bits64;
+    let mut probe = ops.to_vec();
+    let mut value = 0;
+    for o in &mut probe {
+        if let Opnd::Imm(v) = *o {
+            value = v;
+            *o = Opnd::Imm(i32::MIN.into());
+        }
+    }
+    let Some((b, 4)) = encode_best(mnem, width_override, &probe, mode, mode.addrsize()).0 else {
+        panic!("native emit: no 32-bit immediate form of `{mnem:?}` for these operands");
+    };
+    code.prefixed(b.as_slice());
+    let at = code.len();
+    code.extend_from_slice(b.as_slice());
+    let field = code.len() - 4;
+    code[field..].copy_from_slice(&(value as i32).to_le_bytes());
+    let rel = (field - at) as u8;
+    code.describe(at, || {
+        super::text::catalog(mnem, width_override, ops, Some(super::text::Slot::Imm(rel)))
     });
     field
 }
@@ -1814,13 +1916,7 @@ fn encode_form(
         code.push(rex(w, reg_hi, index_hi, rm_hi));
     }
 
-    // Opcode map + opcode bytes.
-    match f.map {
-        Map::Legacy => {}
-        Map::Op0F => code.push(0x0F),
-        Map::Op0F38 => code.extend_from_slice(&[0x0F, 0x38]),
-        Map::Op0F3A => code.extend_from_slice(&[0x0F, 0x3A]),
-    }
+    code.extend_from_slice(f.map.escape());
     let (last, head) = f.opcode.split_last().expect("form opcode non-empty");
     code.extend_from_slice(head);
     if f.plus_r {

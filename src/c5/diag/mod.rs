@@ -27,6 +27,8 @@ pub use catalog::{Row, rows};
 pub use code::{Class, Code, Groups, Level, Status};
 pub use control::{Config, Control, Selector, WarningOption};
 pub use foreign::defined_elsewhere;
-pub use message::{Diagnostic, Loc};
+#[cfg(feature = "zig")]
+pub(crate) use foreign::{foreign_warning_slot, foreign_warning_slot_of};
+pub use message::{Columns, Diagnostic, Loc, Note};
 pub use print::{RESET, Severity, explain, list_catalog};
 pub use sink::Sink;

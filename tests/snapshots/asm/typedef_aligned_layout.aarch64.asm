@@ -95,17 +95,17 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x20
                	mov	x0, #0x1                // =1
-               	stur	w0, [x29, #-0x8]
+               	str	w0, [sp, #0x18]
                	fmov	d0, #3.00000000
-               	stur	d0, [x29, #-0x20]
-               	sub	x0, x29, #0x20
+               	str	d0, [sp]
+               	mov	x0, sp
                	and	x0, x0, #0xf
                	cbz	w0, <addr>
                	mov	x0, #0x35               // =53
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldur	d1, [x29, #-0x20]
+               	ldr	d1, [sp]
                	fadd	d0, d0, d1
                	fcvtzs	x0, d0
                	sub	x0, x0, #0x6

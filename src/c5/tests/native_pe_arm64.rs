@@ -381,7 +381,7 @@ fn asm_offsets_below_the_image_base_resolve() {
     for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
         let outcome = build_and_run_with_options(src, "below-base", &[], opts);
         if matches!(outcome, RunOutcome::HostCannotRun) {
-            eprintln!("skip below-base: no PE runner on this host");
+            super::skip("below-base: no PE runner on this host");
             return;
         }
         assert!(outcome.matches(0), "wrong addresses: {outcome:?}");
@@ -735,7 +735,7 @@ fn build_and_run_fixture_with_options(name: &str, opts: NativeOptions, suffix: &
 #[test]
 fn fixture_parity() {
     if !host_can_run_pe() {
-        eprintln!("skip fixture_parity: no PE runner on this host");
+        super::skip("no PE runner on this host");
         return;
     }
     let failures = super::parity_failures(
@@ -771,7 +771,9 @@ fn fixture_parity_with_values_crowded_out() {
 /// of `crowd` when it gives them.
 fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize)>) {
     if !host_can_run_pe() {
-        eprintln!("skip fixture parity ({label}): no PE runner on this host");
+        super::skip(&format!(
+            "fixture parity ({label}): no PE runner on this host"
+        ));
         return;
     }
     let failures = failures_under(NATIVE_PE_ARM64_FIXTURES, label, optimize, crowd);
@@ -815,7 +817,7 @@ fn failures_under(
 #[test]
 fn unwind_walks_branch_protected_frames() {
     if !host_can_run_pe() {
-        eprintln!("skip unwind_walks_branch_protected_frames: no PE runner on this host");
+        super::skip("no PE runner on this host");
         return;
     }
     let bti = crate::Hardening {
@@ -854,7 +856,7 @@ fn unwind_walks_branch_protected_frames() {
 #[test]
 fn badc_fixtures() {
     if !host_can_run_pe() {
-        eprintln!("skip badc_fixtures: no PE runner on this host");
+        super::skip("no PE runner on this host");
         return;
     }
     for (opts, suffix) in [
@@ -879,7 +881,7 @@ fn badc_fixtures() {
 #[test]
 fn atoi_negative_sign_extends() {
     if !host_can_run_pe() {
-        eprintln!("skip atoi_negative_sign_extends: no PE runner on this host");
+        super::skip("no PE runner on this host");
         return;
     }
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -900,7 +902,7 @@ fn atoi_negative_sign_extends() {
 #[test]
 fn original_c4_compiles_and_runs_hello_pe() {
     if !host_can_run_pe() {
-        eprintln!("skip c4 self-host: no PE runner on this host");
+        super::skip("c4 self-host: no PE runner on this host");
         return;
     }
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

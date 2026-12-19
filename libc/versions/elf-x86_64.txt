@@ -24,6 +24,7 @@ __cmsg_nxthdr                            GLIBC_2.2.5
 __confstr_chk                            GLIBC_2.4
 __cxa_at_quick_exit                      GLIBC_2.10
 __cxa_atexit                             GLIBC_2.2.5
+__cxa_finalize                           GLIBC_2.2.5
 __dprintf_chk                            GLIBC_2.8
 __environ                                GLIBC_2.2.5
 __errno_location                         GLIBC_2.2.5
@@ -214,6 +215,7 @@ bzero                                    GLIBC_2.2.5
 c16rtomb                                 GLIBC_2.16
 c32rtomb                                 GLIBC_2.16
 calloc                                   GLIBC_2.2.5
+canonicalize_file_name                   GLIBC_2.2.5
 catclose                                 GLIBC_2.2.5
 catgets                                  GLIBC_2.2.5
 catopen                                  GLIBC_2.2.5
@@ -585,6 +587,7 @@ mkfifo                                   GLIBC_2.2.5
 mkfifoat                                 GLIBC_2.4
 mknod                                    GLIBC_2.33
 mknodat                                  GLIBC_2.33
+mkostemp                                 GLIBC_2.7
 mkstemp                                  GLIBC_2.2.5
 mkstemps                                 GLIBC_2.11
 mktemp                                   GLIBC_2.2.5
@@ -1010,6 +1013,7 @@ tempnam                                  GLIBC_2.2.5
 textdomain                               GLIBC_2.2.5
 tfind                                    GLIBC_2.2.5
 time                                     GLIBC_2.2.5
+timegm                                   GLIBC_2.2.5
 timer_create                             GLIBC_2.3.3
 timer_delete                             GLIBC_2.3.3
 timer_getoverrun                         GLIBC_2.3.3
@@ -1144,7 +1148,6 @@ dlsym   -
 
 [libgcc_s.so.1]
 __clear_cache GCC_3.0
-__trunctfdf2  GCC_4.3.0
 
 [libm.so.6]
 acos            GLIBC_2.2.5
@@ -1302,6 +1305,9 @@ roundl          GLIBC_2.2.5
 scalblnl        GLIBC_2.2.5
 scalbnl         GLIBC_2.2.5
 sin             GLIBC_2.2.5
+sincos          GLIBC_2.2.5
+sincosf         GLIBC_2.2.5
+sincosl         GLIBC_2.2.5
 sinf            GLIBC_2.2.5
 sinh            GLIBC_2.2.5
 sinhf           GLIBC_2.2.5

@@ -75,11 +75,7 @@ typedef const int *wctrans_t;
 #ifdef _WIN32
 #include <__badc_wctype.h>
 // msvcrt.dll exports none of the property and mapping lookups;
-// ucrtbase.dll does, with msvcrt's class bits.
-#pragma dylib(ucrtbase, "ucrtbase.dll")
-#pragma binding(ucrtbase::wctype,    "wctype")
-#pragma binding(ucrtbase::wctrans,   "wctrans")
-#pragma binding(ucrtbase::towctrans, "towctrans")
+// libc/lib/wctype_ext.c defines them over its classification and mapping.
 #endif
 
 // Classification (C99 7.25.2.1). Each returns nonzero when `wc` belongs

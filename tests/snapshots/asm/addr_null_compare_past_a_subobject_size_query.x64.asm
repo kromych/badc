@@ -29,11 +29,11 @@ Disassembly of section .text:
                	subq	$0x28, %rsp
                	xorl	%eax, %eax
                	movb	%al, 0x8(%rsp,%rax)
-               	leaq	0x1(%rax), %rdx
+               	leal	0x1(%rax), %edx
                	movb	%dl, 0x9(%rsp,%rax)
-               	leaq	0x2(%rax), %rdx
+               	leal	0x2(%rax), %edx
                	movb	%dl, 0xa(%rsp,%rax)
-               	leaq	0x3(%rax), %rdx
+               	leal	0x3(%rax), %edx
                	movb	%dl, 0xb(%rsp,%rax)
                	addq	$0x4, %rax
                	cmpl	$0x18, %eax

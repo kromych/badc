@@ -1,7 +1,7 @@
 # c3 demo
 
-Builds the [C3](https://c3-lang.org/) compiler (`c3c`, pinned master commit
-`119c67b0`, 0.8.7 pre-release) in its no-LLVM C-backend configuration with
+Builds the [C3](https://c3-lang.org/) compiler (`c3c` 0.8.7, commit
+`90de6bba`) in its no-LLVM C-backend configuration with
 badc and runs its compiler self-tests and C3 standard-library/language unit
 suite through a full `badc -> c3c -> badc` pipeline.
 

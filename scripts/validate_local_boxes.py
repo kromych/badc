@@ -122,18 +122,24 @@ GATING_DEMOS = (
     ("demos/openssl/smoke.py@asm-untimed", LINUX),
     ("demos/openssl/smoke.py@timed", LINUX),
     ("demos/openssl/smoke.py@asm-timed", LINUX),
-    # badc's own Modula-2, Hare and C3 frontends, through the binary the
-    # lane builds with them (run_demos.FRONTENDS): gcc's gm2 testsuite and
-    # ACK's Modula-2 sources everywhere; the Hare toolchain built with badc
-    # and `badc --hare` over harec's tests and the standard library's on
-    # Linux, Hare's target; C3's compiler built from C, and the C3 frontend
-    # over C3's test suite, unit tests and standard library, where a program
-    # importing that library links (the C3 driver adds no Windows system
-    # library yet).
+    # badc's own Modula-2, Hare, C3, Zig and Fortran frontends, through the binary
+    # the lane builds with them (run_demos.FRONTENDS): gcc's gm2 testsuite
+    # and ACK's Modula-2 sources everywhere; `badc --hare` over harec's tests
+    # and the Hare standard library's everywhere, and the Hare toolchain built
+    # with badc on the POSIX lanes, as QBE has no Windows target, 111 to 482 s
+    # a lane; C3's compiler built from C, and the C3
+    # frontend over C3's test suite, unit tests and standard library, where
+    # a program importing that library links (the C3 driver adds no Windows
+    # system library yet); the unit tests of eight Zig libraries everywhere,
+    # 6 to 12 s a lane; Reference BLAS and LAPACK, MINPACK, FFTPACK and
+    # QUADPACK built at -O with --verify-ssa, with their own tests, everywhere,
+    # 21 to 50 s a lane.
     ("demos/modula2/smoke.py", ALL),
-    ("demos/hare/smoke.py", LINUX),
+    ("demos/hare/smoke.py", ALL),
     ("demos/c3/smoke.py", POSIX),
     ("demos/c3/frontend_smoke.py", POSIX),
+    ("demos/zig/smoke.py", ALL),
+    ("demos/fortran/smoke.py", ALL),
     # The only demo that drives ./configure + make and replays the
     # Makefile's own compile lines through badc, and the only one
     # running an upstream suite (tests/all.tcl) against a zero-failure
@@ -551,7 +557,7 @@ STEP_FN = (
 )
 
 
-FRONTEND_FEATURES = "full modula2 hare c3"
+FRONTEND_FEATURES = "full modula2 hare c3 zig fortran"
 
 
 def frontend_commands(python: str) -> list[str]:
@@ -563,8 +569,8 @@ def frontend_commands(python: str) -> list[str]:
     cargo = f'--release --locked --target-dir {run_demos.FRONTENDS_TARGET} --features "{FRONTEND_FEATURES}"'
     return [
         f"cargo build {cargo}",
-        f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3::",
-        f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3",
+        f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3:: zig:: fortran::",
+        f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran",
     ]
 
 
@@ -660,14 +666,21 @@ def posix_steps(
         # `cfg(target_os = "linux")` is not compiled on the macOS host the
         # hook runs on, so clippy cannot see it there at all -- a lint in a
         # Linux-gated path passes every local check and fails in CI. Debug
-        # profile, matching the `fmt + clippy` job.
-        steps.append("step cargo clippy --all-targets --features full -- -D warnings")
-        # The same job's documentation links: Linux-gated items are
-        # documented only here.
-        steps.append(
-            'step env "RUSTDOCFLAGS=-D warnings -A rustdoc::private_intra_doc_links" '
-            "cargo doc --no-deps --features full --document-private-items"
-        )
+        # profile, matching the `fmt + clippy` job. The same job's
+        # documentation links: Linux-gated items are documented only here.
+        # CI's `frontends` job lints and documents the opt-in frontends,
+        # which `full` leaves out, on Linux as well.
+        # The formatting of the commit under test, as CI's `fmt + clippy`
+        # and `feature combos` jobs check it; the pre-push hook checks only
+        # the commits it pushes.
+        steps.append("step cargo fmt --all -- --check")
+        steps.append("step cargo fmt --check --manifest-path playground/wasm/Cargo.toml")
+        for features in ("full", FRONTEND_FEATURES):
+            steps.append(f'step cargo clippy --all-targets --features "{features}" -- -D warnings')
+            steps.append(
+                'step env "RUSTDOCFLAGS=-D warnings -A rustdoc::private_intra_doc_links" '
+                f'cargo doc --no-deps --features "{features}" --document-private-items'
+            )
         # The harness self-checks of the same CI job.
         steps.append("step python3 scripts/harness_self_tests.py")
         # CI's `feature combos` job: every other build here is `full`, where
@@ -910,7 +923,8 @@ def self_test() -> int:
     for box in boxes[1:]:
         assert openssl not in demo_command(box, DEMO_JOBS, "python3"), box.kind
     # A frontend demo runs the badc the lane builds with the frontends.
-    for d in ("demos/modula2/smoke.py", "demos/hare/smoke.py", "demos/c3/frontend_smoke.py"):
+    for d in ("demos/modula2/smoke.py", "demos/hare/smoke.py", "demos/c3/frontend_smoke.py",
+              "demos/zig/smoke.py", "demos/fortran/smoke.py"):
         assert run_demos.DEMO_ENV[d] == run_demos.FRONTENDS, d
     assert any("--target-dir target/frontends" in s for s in posix_steps(boxes[0], False, False, False, 1))
     assert "--target-dir target/frontends" in windows_inner(boxes[1], True, DEMO_JOBS)

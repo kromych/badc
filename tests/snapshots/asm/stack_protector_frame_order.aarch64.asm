@@ -20,17 +20,17 @@ Disassembly of section .text:
                	adrp	x16, <page>
                	ldr	x16, [x16, <lo12>]
                	ldr	x16, [x16]
-               	stur	x16, [x29, #-0x8]
+               	str	x16, [sp, #0x18]
                	mov	x16, #0x0               // =0
-               	sub	x1, x29, #0x20
+               	mov	x1, sp
                	mov	x0, #0x0                // =0
                	mov	x2, #0x3                // =3
                	strb	w2, [x1, x0]
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lt	<addr>
-               	ldurb	w0, [x29, #-0x20]
-               	ldurb	w1, [x29, #-0x11]
+               	ldrb	w0, [sp]
+               	ldrb	w1, [sp, #0xf]
                	add	x0, x0, x1
                	cmp	w0, #0x6
                	b.eq	<addr>
@@ -38,7 +38,7 @@ Disassembly of section .text:
                	adrp	x16, <page>
                	ldr	x16, [x16, <lo12>]
                	ldr	x16, [x16]
-               	ldur	x17, [x29, #-0x8]
+               	ldr	x17, [sp, #0x18]
                	cmp	x16, x17
                	b.eq	<addr>
                	bl	<addr>
@@ -47,9 +47,9 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x20
+               	mov	x0, sp
                	mov	x1, #0x9                // =9
-               	stur	w1, [x29, #-0x20]
+               	str	w1, [sp]
                	add	x1, x0, #0x4
                	mov	x0, #0x0                // =0
                	mov	x2, #0x4                // =4
@@ -57,8 +57,8 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lt	<addr>
-               	ldursw	x0, [x29, #-0x20]
-               	ldurb	w1, [x29, #-0x15]
+               	ldrsw	x0, [sp]
+               	ldrb	w1, [sp, #0xb]
                	add	x0, x0, x1
                	cmp	w0, #0xd
                	b.eq	<addr>
@@ -66,7 +66,7 @@ Disassembly of section .text:
                	adrp	x16, <page>
                	ldr	x16, [x16, <lo12>]
                	ldr	x16, [x16]
-               	ldur	x17, [x29, #-0x8]
+               	ldr	x17, [sp, #0x18]
                	cmp	x16, x17
                	b.eq	<addr>
                	bl	<addr>
@@ -79,7 +79,7 @@ Disassembly of section .text:
                	adrp	x16, <page>
                	ldr	x16, [x16, <lo12>]
                	ldr	x16, [x16]
-               	ldur	x17, [x29, #-0x8]
+               	ldr	x17, [sp, #0x18]
                	cmp	x16, x17
                	b.eq	<addr>
                	bl	<addr>

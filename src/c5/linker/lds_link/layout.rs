@@ -8,10 +8,10 @@ use crate::c5::linker::object::is_c_identifier;
 use crate::c5::object::elf_abi::{
     SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERSYM, SHT_HASH,
 };
+use crate::hash::HashSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use hashbrown::HashSet;
 
 use super::{
     Att, ChunkSrc, EM_386, EM_AARCH64, EM_X86_64, LdsLinker, Piece, Placement, SHF_ALLOC,

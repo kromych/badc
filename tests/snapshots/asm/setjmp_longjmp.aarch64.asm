@@ -26,13 +26,13 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x150
                	str	wzr, [sp, #0x8]
-               	sub	x0, x29, #0x140
+               	add	x0, sp, #0x10
                	bl	<addr>
                	cbnz	w0, <addr>
                	ldrsw	x0, [sp, #0x8]
                	add	x0, x0, #0x1
                	str	w0, [sp, #0x8]
-               	sub	x0, x29, #0x140
+               	add	x0, sp, #0x10
                	mov	x1, #0x7                // =7
                	bl	<addr>
                	mov	x0, #0xc                // =12
@@ -52,7 +52,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x150
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldursw	x0, [x29, #-0x8]
+               	ldrsw	x0, [sp, #0x148]
                	cmp	w0, #0x7
                	b.eq	<addr>
                	mov	x0, #0xf                // =15

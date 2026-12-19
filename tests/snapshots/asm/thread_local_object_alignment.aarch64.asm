@@ -43,13 +43,11 @@ Disassembly of section .text:
                	fmov	d0, #2.50000000
                	str	d0, [x2]
                	mov	x3, #0x1                // =1
-               	str	x3, [x1]
                	mov	x4, #0x2                // =2
-               	str	x4, [x1, #0x8]
+               	stp	x3, x4, [x1]
                	mov	x5, #0x3                // =3
-               	str	x5, [x0, #0x10]
                	mov	x6, #0x4                // =4
-               	str	x6, [x0, #0x18]
+               	stp	x5, x6, [x0, #0x10]
                	mrs	x6, TPIDR_EL0
                	add	x6, x6, #0x0, lsl #12   // =0x0
                	add	x6, x6, #0x10
@@ -67,8 +65,7 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0xf                // =15
                	ret
-               	ldr	x2, [x1]
-               	ldr	x1, [x1, #0x8]
+               	ldp	x2, x1, [x1]
                	add	x1, x2, x1
                	ldr	x2, [x0, #0x10]
                	add	x1, x1, x2
@@ -121,15 +118,13 @@ Disassembly of section .text:
                	fmov	d0, #1.50000000
                	str	d0, [x2]
                	mov	x5, #0x3                // =3
-               	str	x5, [x1]
                	mov	x6, #0x4                // =4
-               	str	x6, [x1, #0x8]
+               	stp	x5, x6, [x1]
                	mov	x0, #0x5                // =5
                	str	x0, [x4]
                	mov	x7, #0x6                // =6
-               	str	x7, [x3]
                	mov	x11, #0x7               // =7
-               	str	x11, [x3, #0x8]
+               	stp	x7, x11, [x3]
                	mrs	x8, TPIDR_EL0
                	add	x8, x8, #0x0, lsl #12   // =0x0
                	add	x8, x8, #0x70
@@ -155,8 +150,7 @@ Disassembly of section .text:
                	cmp	x2, #0x5
                	b.eq	<addr>
                	ret
-               	ldr	x0, [x1]
-               	ldr	x1, [x1, #0x8]
+               	ldp	x0, x1, [x1]
                	add	x0, x0, x1
                	ldr	x1, [x3]
                	add	x0, x0, x1

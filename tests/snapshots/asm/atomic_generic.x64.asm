@@ -62,8 +62,7 @@ Disassembly of section .text:
                	leaq	0x18(%rsp), %rcx
                	movl	$0xfffffff9, %edx       # imm = 0xFFFFFFF9
                	movl	%edx, (%rcx)
-               	movl	0x18(%rsp), %ecx
-               	cmpl	$-0x7, %ecx
+               	cmpl	$-0x7, 0x18(%rsp)
                	je	<addr>
                	movl	$0x4, %eax
                	addq	$0x38, %rsp

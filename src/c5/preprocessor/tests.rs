@@ -4454,6 +4454,8 @@ fn builtin_table_answers_all_three_roles() {
         ("__builtin_wcslen", "wcslen"),
         ("__builtin__exit", "_exit"),
         ("__builtin___clear_cache", "__clear_cache"),
+        ("__builtin___memcpy_chk", "__memcpy_chk"),
+        ("__builtin___vsnprintf_chk", "__vsnprintf_chk"),
     ] {
         assert!(
             builtins::has_builtin(name, Target::MacOSAarch64),
@@ -4488,6 +4490,10 @@ fn builtin_table_answers_all_three_roles() {
     // The classifications that fold from the operand and the absolute
     // values are no calls, so a freestanding unit can take them.
     for name in [
+        "__builtin_isnan",
+        "__builtin_isinf_sign",
+        "__builtin_fpclassify",
+        "__builtin_signbitl",
         "__builtin_isdigit",
         "__builtin_isascii",
         "__builtin_toascii",
@@ -4631,9 +4637,10 @@ fn builtin_calls_take_the_prototype_they_spell() {
 }
 
 /// `__has_builtin` answers 1 for every builtin badc accepts, however it is
-/// supplied: each row of the table, each library alias, and on the x86
-/// targets each vector builtin, which the other targets refuse. No
-/// `__builtin_` name is a predefined macro.
+/// supplied: each row of the table, each library alias, on the x86 targets
+/// each vector builtin, and on the AArch64 targets each AArch64 builtin,
+/// which the other targets refuse. No `__builtin_` name is a predefined
+/// macro.
 #[test]
 fn has_builtin_reports_every_accepted_builtin() {
     use super::builtins;
@@ -4645,9 +4652,19 @@ fn has_builtin_reports_every_accepted_builtin() {
     );
     let mut names: Vec<String> = builtins::BUILTINS
         .iter()
-        .filter(|b| !matches!(b.supply, builtins::Supply::Library(_)))
+        .filter(|b| {
+            !matches!(
+                b.supply,
+                builtins::Supply::Library(_) | builtins::Supply::Aarch64(_)
+            )
+        })
         .map(|b| b.name.to_string())
         .collect();
+    let a64: Vec<&str> = (builtins::BUILTINS.iter())
+        .filter(|b| matches!(b.supply, builtins::Supply::Aarch64(_)))
+        .map(|b| b.name)
+        .collect();
+    assert!(a64.contains(&"__builtin_sponentry"));
     names.extend(
         builtins::LIBRARY_BUILTINS
             .iter()
@@ -4655,7 +4672,10 @@ fn has_builtin_reports_every_accepted_builtin() {
     );
     let simd: Vec<&str> = crate::c5::x86_simd::OPS.iter().map(|o| o.name).collect();
     let mut src = String::new();
-    for n in names.iter().map(String::as_str).chain(simd.iter().copied()) {
+    for n in (names.iter().map(String::as_str))
+        .chain(simd.iter().copied())
+        .chain(a64.iter().copied())
+    {
         src.push_str(&format!(
             "#if __has_builtin({n})\nY {n}\n#else\nN {n}\n#endif\n"
         ));
@@ -4678,6 +4698,13 @@ fn has_builtin_reports_every_accepted_builtin() {
         }
         let want = if target.is_x86_64() { 'Y' } else { 'N' };
         for n in &simd {
+            assert!(
+                out.contains(&format!("{want} {n}\n")),
+                "{target:?}: __has_builtin({n})"
+            );
+        }
+        let want = if target.is_aarch64() { 'Y' } else { 'N' };
+        for n in &a64 {
             assert!(
                 out.contains(&format!("{want} {n}\n")),
                 "{target:?}: __has_builtin({n})"
@@ -5198,10 +5225,51 @@ fn a_pragma_once_operator_from_an_expansion_marks_its_header() {
 }
 
 /// `#pragma once` and the include-guard drop identify a file by device
-/// and inode, so another spelling of the same file
-/// (`./`, `//`, an absolute path, a symbolic link, another case where the
-/// file system folds it) is the same file, and a file of the same name
-/// in another directory is another.
+/// and file number, so another spelling of the same file
+/// (`./`, `//`, an absolute path, a symbolic or a hard link, another case
+/// where the file system folds it) is the same file, and a file of the
+/// same name in another directory is another.
+#[test]
+fn import_reads_a_file_once_and_not_after_the_unit_read_it() {
+    // gcc and clang: an imported file is read once, whatever guards it,
+    // and never where the unit read it before, the primary source among
+    // them; a later `#include` of it is dropped as under `#pragma once`.
+    // Under --gnu outside a system header the directive warns, as gcc's
+    // -Wdeprecated does.
+    let (mut pp, base) = pp_with_headers(
+        "import-once",
+        &[
+            ("a.h", "int a_def;\n"),
+            ("b.h", "int b_def;\n"),
+            ("self.c", "int self_def;\n#import \"self.c\"\n"),
+        ],
+    );
+    pp.set_source_label(base.join("self.c").to_str().unwrap());
+    let src = "int self_def;\n#import \"self.c\"\n\
+               #import \"a.h\"\n#import <a.h>\n#include \"a.h\"\n\
+               #include \"b.h\"\n#define B <b.h>\n#import B\n";
+    let out = pp.process(src).expect("preprocessor failed");
+    for decl in ["int self_def;", "int a_def;", "int b_def;"] {
+        assert_eq!(out.matches(decl).count(), 1, "{decl}: {out}");
+    }
+    assert_eq!(codes(&pp), vec![]);
+    let mut pp = Preprocessor::new("macos-aarch64", Target::MacOSAarch64, "0.1.0");
+    pp.add_search_path(base.to_str().unwrap());
+    pp.enable_gnu(false, true);
+    pp.process("#import \"a.h\"\n")
+        .expect("preprocessor failed");
+    assert_eq!(codes(&pp), vec![super::IMPORT_DIRECTIVE]);
+    let mut pp = Preprocessor::new("macos-aarch64", Target::MacOSAarch64, "0.1.0");
+    std::fs::write(base.join("sys.h"), "#import \"a.h\"\n").unwrap();
+    pp.add_isystem_path(base.to_str().unwrap());
+    pp.enable_gnu(false, true);
+    let out = pp
+        .process("#include <sys.h>\n")
+        .expect("preprocessor failed");
+    std::fs::remove_dir_all(&base).ok();
+    assert_eq!((out.matches("int a_def;").count(), codes(&pp)), (1, vec![]));
+}
+
 #[test]
 fn pragma_once_and_the_guard_drop_identify_a_file_by_its_identity() {
     let (mut pp, base) = pp_with_headers(
@@ -5228,6 +5296,8 @@ fn pragma_once_and_the_guard_drop_identify_a_file_by_its_identity() {
         std::os::unix::fs::symlink(base.join("b.h"), base.join("link.h")).unwrap();
         spellings.push("<link.h>".to_string());
     }
+    std::fs::hard_link(base.join("b.h"), base.join("hard.h")).unwrap();
+    spellings.push("<hard.h>".to_string());
     if base.join("B.H").exists() {
         spellings.push("<B.H>".to_string());
     }
@@ -5609,6 +5679,20 @@ fn retry_reuse_declines_when_the_extension_defines_an_observed_name() {
 }
 
 #[test]
+fn retry_reuse_declines_when_the_extension_reads_a_file_the_source_imports() {
+    // An unguarded header the extension reads turns the source's
+    // `#import` of it from open to skip, with no macro or registry change.
+    let (mut pp, base) = pp_with_headers("reuse-import", &[("x.h", "int x_def;\n")]);
+    let src = "#import \"x.h\"\n";
+    let (_, cache) = pp.process_recording(src).expect("recording run succeeds");
+    let (mut reused, _) = pp_with_headers("reuse-import", &[]);
+    reused.add_force_include("x.h");
+    let declined = reused.process_reusing(&cache).is_none();
+    std::fs::remove_dir_all(&base).ok();
+    assert!(declined, "an import the extension pre-empts must fall back");
+}
+
+#[test]
 fn retry_reuse_declines_when_the_extension_covers_a_source_include() {
     // The extension once-registers (and pre-defines) what the source's
     // own `#include` supplied, flipping that include from open to skip.
@@ -5757,8 +5841,7 @@ fn directive_kind(line: &str) -> &'static str {
         Directive::Else => "else",
         Directive::Endif => "endif",
         Directive::Pragma(_) => "pragma",
-        Directive::Include { .. } => "include",
-        Directive::IncludeNext { .. } => "include_next",
+        Directive::Include { kind, .. } => kind.name(),
         Directive::IncludeMacro { .. } => "include-macro",
         Directive::Line { .. } => "line",
         Directive::LineMacro(_) => "line-macro",
@@ -5806,6 +5889,8 @@ fn directives_are_recognized_by_their_whole_name() {
         ("include HEADER", "include-macro"),
         ("include_next <stdio.h>", "include_next"),
         ("include_nextx <stdio.h>", "other"),
+        ("import \"a.h\"", "import"),
+        ("importx \"a.h\"", "other"),
         ("includex <stdio.h>", "other"),
         ("line 5", "line"),
         ("line 5 \"a.c\"", "line"),
@@ -5929,6 +6014,7 @@ fn target_predefines_are_locked() {
     const X86_64: &[(&str, &str)] = &[("__SEG_FS", "1"), ("__SEG_GS", "1")];
     const MACOS: &[(&str, &str)] = &[
         ("__APPLE__", "1"),
+        ("__APPLE_CC__", "1"),
         ("__MACH__", "1"),
         ("__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__", "110000"),
         ("__ENVIRONMENT_OS_VERSION_MIN_REQUIRED__", "110000"),
@@ -6025,6 +6111,7 @@ fn preprocessor_codes_are_live_catalog_rows() {
         UNDEF,
         super::MACRO_REDEFINED,
         super::EXPANSION_TO_DEFINED,
+        super::IMPORT_DIRECTIVE,
         UNKNOWN_WARNING_OPTION,
         crate::c5::diag::Code::UNIMPLEMENTED_WARNING_OPTION,
     ] {
@@ -7044,6 +7131,49 @@ fn include_operand_expanding_to_no_header_name_is_an_error() {
 /// only, and neither the C23 `maybe_unused` nor the `__declspec`-only
 /// `thread` and `align`.
 #[test]
+fn has_feature_reports_what_gcc_reports_for_what_badc_implements() {
+    // gcc 16 and clang: `__has_feature` reports a C11 feature from C11 on
+    // and `__has_extension` in every mode; both are operators `defined`
+    // sees. Clang's nullability and C23 `c_attributes` are not badc's.
+    let probe = "#if defined(__has_feature) && defined(__has_extension)\n\
+                 ops\n#endif\n\
+                 f __has_feature(c_alignas) __has_feature(__c_thread_local__) \
+                 __has_feature(enumerator_attributes) \
+                 __has_feature(attribute_deprecated_with_message)\n\
+                 e __has_extension(c_alignas) __has_extension(c_static_assert)\n\
+                 no __has_feature(nullability) __has_feature(c_attributes) \
+                 __has_extension(gnu_asm) __has_feature(attribute_availability)\n";
+    let lines = |std: &str| {
+        let mut pp = Preprocessor::new("t.c", Target::LinuxX64, "0");
+        pp.set_std(crate::c5::CStd::from_dialect(std).unwrap());
+        let out = pp.process(probe).unwrap();
+        out.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines("c17"), ["ops", "f 1 1 1 1", "e 1 1", "no 0 0 0 0"]);
+    assert_eq!(lines("c23"), ["ops", "f 1 1 1 1", "e 1 1", "no 0 0 0 0"]);
+    assert_eq!(lines("gnu89"), ["ops", "f 0 0 1 1", "e 1 1", "no 0 0 0 0"]);
+    // gcc 16 on Darwin: the `availability` features badc implements.
+    let probe = "__has_feature(attribute_unavailable_with_message) \
+                 __has_feature(attribute_availability) \
+                 __has_feature(attribute_availability_with_message) \
+                 __has_feature(attribute_availability_with_replacement) \
+                 __has_extension(attribute_availability_with_version_underscores) \
+                 __has_feature(attribute_availability_with_strict)\n";
+    let on = |target: Target| {
+        let out = Preprocessor::new("t.c", target, "0")
+            .process(probe)
+            .unwrap();
+        String::from(out.lines().last().unwrap_or_default().trim())
+    };
+    assert_eq!(on(Target::MacOSAarch64), "1 1 1 1 1 0");
+    assert_eq!(on(Target::LinuxAarch64), "1 0 0 0 0 0");
+}
+
+#[test]
 fn has_attribute_reports_what_the_parser_applies() {
     let names = [
         "vector_size",
@@ -7054,6 +7184,8 @@ fn has_attribute_reports_what_the_parser_applies() {
         "weak_import",
         "__packed__",
         "dllimport",
+        "availability",
+        "unavailable",
         "maybe_unused",
         "thread",
         "align",
@@ -7085,6 +7217,9 @@ fn has_attribute_reports_what_the_parser_applies() {
             assert!(has(n), "{target:?}: {n}");
         }
         assert_eq!(has("dllimport"), target.is_windows(), "{target:?}");
+        let mach_o = target.binary_format() == crate::c5::codegen::BinaryFormat::MachO;
+        assert_eq!(has("availability"), mach_o, "{target:?}");
+        assert!(has("unavailable"), "{target:?}");
         for n in ["maybe_unused", "thread", "align", "no_such_attribute"] {
             assert!(!has(n), "{target:?}: {n}");
         }

@@ -13,7 +13,7 @@
 ** width-sensitive ones live in `<sys/types.h>` already. */
 #include <sys/types.h>
 // `stat` / `lstat` / `fstat` are declared by <sys/stat.h> (POSIX), and on
-// Windows `open`, `lseek` and `chmod` by <io.h>, as the CRT does.
+// Windows `chmod` by <io.h>, as the CRT does, which binds `open` and `lseek`.
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <io.h>
@@ -309,6 +309,9 @@
 #pragma binding(data libc::optopt, "_optopt")
 #pragma binding(libc::sync,      "_sync")
 #pragma binding(libc::confstr,   "_confstr")
+#if !defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE)
+#pragma binding(libc::syscall,   "_syscall")
+#endif
 // macOS does not expose the SysV-style `environ` global through
 // libSystem; the supported accessor is `_NSGetEnviron`, which
 // returns a `char ***` pointing at the per-process environ
@@ -517,8 +520,9 @@ extern char **environ;
 #pragma binding(msvcrt::execvp, "_execvp")
 #endif
 
-#ifndef _WIN32
 int open(const char *path, int flags, ...);
+#ifdef _WIN32
+long lseek(int fd, long offset, int origin);
 #endif
 #ifdef _WIN32
 // The CRT's `_read` / `_write` count and result are `int`-sized.
@@ -770,6 +774,10 @@ extern int optopt;
 #ifndef _WIN32
 void sync(void);
 size_t confstr(int name, char *buf, size_t len);
+#endif
+// The SDK's declaration; <sys/syscall.h> declares glibc's.
+#if defined(__APPLE__) && (!defined(_POSIX_C_SOURCE) || defined(_DARWIN_C_SOURCE))
+int syscall(int number, ...);
 #endif
 
 #define LOCK_SH 1

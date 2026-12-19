@@ -1,21 +1,30 @@
 //! Streams (C99 7.19.2, 7.19.3): each a `FILE` object in the program's
 //! memory, keyed by its address, whose descriptor, buffered input and
-//! indicators the interpreter keeps.
+//! indicators the interpreter keeps. Output writes through to the descriptor.
 
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::vec::Vec;
 
 use crate::c5::error::C5Error;
-use crate::c5::host::Host;
+use crate::c5::host::{Host, OpenHow};
 
 use super::scan::{self, Input};
 use super::{AccessKind, Libc, LoadKind, Memory, Varargs, load_from_memory};
 
 pub(super) const NAMES: &[&str] = &[
     "fopen",
+    "fdopen",
     "tmpfile",
     "fclose",
+    "fflush",
+    "fputs",
+    "puts",
+    "fputc",
+    "putc",
+    "putchar",
+    "fwrite",
+    "remove",
     "fgetc",
     "getc",
     "getc_unlocked",
@@ -40,8 +49,12 @@ pub(super) const NAMES: &[&str] = &[
     "setbuf",
 ];
 
-/// `errno` for a stream that cannot seek, as every target numbers it.
+/// `errno` values, as every target numbers them: a stream that cannot seek,
+/// a bad descriptor, a bad argument, and an output error.
 const ESPIPE: i32 = 29;
+const EBADF: i32 = 9;
+const EINVAL: i32 = 22;
+const EIO: i32 = 5;
 
 pub(super) struct Stream {
     pub(super) fd: i64,
@@ -49,15 +62,21 @@ pub(super) struct Stream {
     pending: VecDeque<u8>,
     pub(super) eof: bool,
     pub(super) error: bool,
+    /// Whether the stream was opened for output.
+    writable: bool,
+    /// The `errno` value of a write that failed since the stream was last flushed.
+    unflushed: Option<i32>,
 }
 
 impl Stream {
-    pub(super) fn new(fd: i64) -> Self {
+    pub(super) fn new(fd: i64, writable: bool) -> Self {
         Self {
             fd,
             pending: VecDeque::new(),
             eof: false,
             error: false,
+            writable,
+            unflushed: None,
         }
     }
 
@@ -134,6 +153,57 @@ pub(super) fn scan_stream<H: Host>(
     n
 }
 
+/// Write all of `bytes` to `fd`: the count written, and the `errno` value of a failure.
+pub(super) fn write_all<H: Host>(host: &mut H, fd: i64, bytes: &[u8]) -> (usize, Option<i32>) {
+    let mut done = 0;
+    while done < bytes.len() {
+        match host.write(fd, &bytes[done..]) {
+            n if n > 0 => done += super::host_index(n),
+            n => return (done, Some(if n < 0 { -n as i32 } else { EIO })),
+        }
+    }
+    (done, None)
+}
+
+/// Write `bytes` to the stream `file`: the count written. A failure sets the error indicator
+/// and `errno` (C17 7.21.7.3). One of the descriptor, which a buffered stream meets when it
+/// writes its buffer, is reported again by the next fflush, fclose, fseek, or rewind; a
+/// stream not open for output fails at once, as the C libraries' do.
+pub(super) fn put<H: Host>(
+    mem: &mut Memory,
+    host: &mut H,
+    name: &str,
+    file: i64,
+    bytes: &[u8],
+) -> Result<usize, C5Error> {
+    let s = stream(mem, name, file)?;
+    if !s.writable {
+        s.error = true;
+        mem.set_errno(EBADF);
+        return Ok(0);
+    }
+    let (done, failed) = write_all(host, s.fd, bytes);
+    if let Some(e) = failed {
+        s.error = true;
+        s.unflushed = Some(e);
+        mem.set_errno(e);
+    }
+    Ok(done)
+}
+
+/// fflush of `file` (C17 7.21.5.2): EOF for a failure of the host or of an unflushed write.
+fn flush<H: Host>(mem: &mut Memory, host: &mut H, name: &str, file: i64) -> Result<i64, C5Error> {
+    let s = stream(mem, name, file)?;
+    let rc = host.flush(s.fd);
+    let failed = s.unflushed.take().or((rc < 0).then(|| -rc as i32));
+    let Some(e) = failed else {
+        return Ok(0);
+    };
+    s.error = true;
+    mem.set_errno(e);
+    Ok(-1)
+}
+
 fn arg(name: &str, args: &[i64], i: usize) -> Result<i64, C5Error> {
     (args.get(i).copied())
         .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: {name}: missing argument {}", i + 1)))
@@ -180,10 +250,11 @@ pub(super) fn call<H: Host>(
 }
 
 /// A `FILE` object in the program's memory for the open descriptor `fd`.
-fn open_stream(mem: &mut Memory, fd: i64) -> i64 {
+fn open_stream(mem: &mut Memory, fd: i64, writable: bool) -> i64 {
     let file = super::guest_alloc(mem, Some(super::STDIO_FILE_BYTES as u64));
     if file != 0 {
-        mem.streams.insert(super::host_index(file), Stream::new(fd));
+        mem.streams
+            .insert(super::host_index(file), Stream::new(fd, writable));
     }
     file
 }
@@ -195,15 +266,29 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
         "fopen" => {
             let path = mem.c_string(super::host_index(arg(name, args, 0)?))?;
             let mode = mem.c_string(super::host_index(arg(name, args, 1)?))?;
-            let fd = host.open_mode(
-                &alloc::string::String::from_utf8_lossy(&path),
-                &alloc::string::String::from_utf8_lossy(&mode),
-            );
+            let Some(how) = OpenHow::of_fopen_mode(&alloc::string::String::from_utf8_lossy(&mode))
+            else {
+                mem.set_errno(EINVAL);
+                return Ok(0);
+            };
+            let fd = host.open_how(&alloc::string::String::from_utf8_lossy(&path), how);
             if fd < 0 {
                 mem.set_errno(-fd as i32);
                 return Ok(0);
             }
-            Ok(open_stream(mem, fd))
+            Ok(open_stream(mem, fd, how.write))
+        }
+        // POSIX `fdopen`: the descriptor keeps the access it was opened with, and the
+        // stream takes output only as its mode says.
+        "fdopen" => {
+            let fd = arg(name, args, 0)?;
+            if fd < 0 {
+                mem.set_errno(EBADF);
+                return Ok(0);
+            }
+            let mode = mem.c_string(super::host_index(arg(name, args, 1)?))?;
+            let how = OpenHow::of_fopen_mode(&alloc::string::String::from_utf8_lossy(&mode));
+            Ok(open_stream(mem, fd, how.is_none_or(|h| h.write)))
         }
         "tmpfile" => {
             let fd = host.tmpfile();
@@ -211,13 +296,72 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
                 mem.set_errno(-fd as i32);
                 return Ok(0);
             }
-            Ok(open_stream(mem, fd))
+            Ok(open_stream(mem, fd, true))
         }
         "fclose" => {
             let file = arg(name, args, 0)?;
+            let rc = flush(mem, host, name, file)?;
             let s = take(mem, file)?;
             if s.fd > 2 {
                 host.close(s.fd);
+            }
+            Ok(rc)
+        }
+        // C17 7.21.5.2p2: a null pointer flushes every stream.
+        "fflush" => {
+            let file = arg(name, args, 0)?;
+            if file != 0 {
+                return flush(mem, host, name, file);
+            }
+            let files: Vec<usize> = mem.streams.keys().copied().collect();
+            let mut rc = 0;
+            for f in files {
+                rc = rc.min(flush(mem, host, name, f as i64)?);
+            }
+            Ok(rc)
+        }
+        // A string or character the stream does not take all of is EOF (C17 7.21.7.3,
+        // 7.21.7.4, 7.21.7.9); fwrite counts the elements written whole (7.21.8.2).
+        "fputs" | "puts" => {
+            let mut text = super::cstring_arg(name, args, 0, mem)?;
+            let file = if name == "puts" {
+                text.push(b'\n');
+                mem.std_stream(1)
+            } else {
+                arg(name, args, 1)?
+            };
+            Ok(if put(mem, host, name, file, &text)? == text.len() {
+                0
+            } else {
+                -1
+            })
+        }
+        "fputc" | "putc" | "putchar" => {
+            let c = arg(name, args, 0)? as u8;
+            let file = if name == "putchar" {
+                mem.std_stream(1)
+            } else {
+                arg(name, args, 1)?
+            };
+            Ok(if put(mem, host, name, file, &[c])? == 1 {
+                i64::from(c)
+            } else {
+                -1
+            })
+        }
+        "fwrite" => {
+            let (buf, size, n) = super::libc_three_arg(name, args)?;
+            let file = arg(name, args, 3)?;
+            let bytes = mem.read_bytes(buf, size.saturating_mul(n))?.to_vec();
+            let done = put(mem, host, name, file, &bytes)?;
+            Ok(done.checked_div(size).unwrap_or(0) as i64)
+        }
+        "remove" => {
+            let path = mem.c_string(super::host_index(arg(name, args, 0)?))?;
+            let rc = host.remove(&alloc::string::String::from_utf8_lossy(&path));
+            if rc < 0 {
+                mem.set_errno(-rc as i32);
+                return Ok(-1);
             }
             Ok(0)
         }
@@ -339,6 +483,7 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
             } else {
                 (long_offset(arg(name, args, 1)?), arg(name, args, 2)? as i32)
             };
+            let windows = Libc::of(mem.target) == Libc::Ucrt;
             let s = stream(mem, name, file)?;
             let ahead = if whence == 1 {
                 s.pending.len() as i64
@@ -351,6 +496,14 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
                 s.error = false;
             }
             let fd = s.fd;
+            // The flush before the seek sets errno; glibc and Apple's libc then do not
+            // seek, and fseek fails, while msvcrt seeks.
+            if let Some(e) = s.unflushed.take() {
+                mem.set_errno(e);
+                if !windows {
+                    return Ok(if name == "rewind" { 0 } else { -1 });
+                }
+            }
             if host.seek(fd, offset - ahead, whence) < 0 {
                 mem.set_errno(ESPIPE);
                 return Ok(-1);
@@ -369,7 +522,7 @@ fn run<H: Host>(name: &str, args: &[i64], mem: &mut Memory, host: &mut H) -> Res
                 p => Ok(p - ahead),
             }
         }
-        // The interpreter's streams write through unbuffered.
+        // setvbuf and setbuf: the interpreter's streams write through.
         _ => Ok(0),
     }
 }

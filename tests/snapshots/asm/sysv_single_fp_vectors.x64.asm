@@ -66,14 +66,11 @@ Disassembly of section .text:
                	retq
 
 <make_f1>:
-               	subq	$0x28, %rsp
+               	subq	$0x18, %rsp
                	movq	%rdi, (%rsp)
-               	leaq	0x18(%rsp), %rcx
-               	movss	%xmm0, 0x18(%rsp)
                	movq	(%rsp), %rax
-               	movl	(%rcx), %r10d
-               	movl	%r10d, (%rax)
-               	addq	$0x28, %rsp
+               	movss	%xmm0, (%rax)
+               	addq	$0x18, %rsp
                	retq
 
 <make_d1>:

@@ -79,23 +79,18 @@ Disassembly of section .text:
                	movl	$0x7, %eax
                	leave
                	retq
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	$0x1, %rsi
+               	cmpq	$0x1, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	$0x2, %rsi
+               	cmpq	$0x2, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	$0x3, %rsi
+               	cmpq	$0x3, <rip> # <addr>
                	je	<addr>
                	movl	$0x8, %eax
                	leave
                	retq
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	$0x4, %rsi
+               	cmpq	$0x4, <rip> # <addr>
                	jne	<addr>
-               	movq	<rip>, %rsi # <addr>
-               	cmpq	$0x6, %rsi
+               	cmpq	$0x6, <rip> # <addr>
                	je	<addr>
                	leave
                	retq
@@ -105,20 +100,15 @@ Disassembly of section .text:
                	addq	$-0x10, %rsi
                	movb	$0xe, (%rsi)
                	movq	$0xf, (%rdx)
-               	movq	(%rcx), %rcx
-               	cmpq	$0xd, %rcx
+               	cmpq	$0xd, (%rcx)
                	jne	<addr>
-               	movsbq	(%rsi), %rcx
-               	cmpl	$0xe, %ecx
+               	cmpb	$0xe, (%rsi)
                	jne	<addr>
-               	movsbq	<rip>, %rcx # <addr>
-               	cmpl	$0x61, %ecx
+               	cmpb	$0x61, <rip> # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rcx # <addr>
-               	cmpl	$0x63, %ecx
+               	cmpb	$0x63, <rip> # <addr>
                	jne	<addr>
-               	movsbq	<rip>, %rcx # <addr>
-               	cmpl	$0x65, %ecx
+               	cmpb	$0x65, <rip> # <addr>
                	je	<addr>
                	leave
                	retq

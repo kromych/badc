@@ -53,13 +53,11 @@ Disassembly of section .text:
                	callq	*%rax
                	leaq	0x10(%rsp), %rax
                	movq	0x10(%rsp), %rcx
-               	movq	0x18(%rsp), %rdx
-               	addq	%rdx, %rcx
-               	movq	0x20(%rsp), %rdx
-               	addq	%rdx, %rcx
-               	movq	0x28(%rsp), %rdx
-               	leaq	(%rcx,%rdx), %r10
-               	movq	%r10, 0x8(%rsp)
+               	addq	0x18(%rsp), %rcx
+               	addq	0x20(%rsp), %rcx
+               	movq	%rcx, %r11
+               	addq	0x28(%rsp), %r11
+               	movq	%r11, 0x8(%rsp)
                	leaq	-<rip>, %rcx # <addr>
                	movq	%rcx, <rip> # <addr>
                	movq	$0xa, 0x10(%rsp)
@@ -74,12 +72,10 @@ Disassembly of section .text:
                	movq	<rip>, %rax # <addr>
                	callq	*%rax
                	movq	0x10(%rsp), %rax
-               	movq	0x18(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x20(%rsp), %rcx
-               	addq	%rcx, %rax
-               	movq	0x28(%rsp), %rcx
-               	addq	%rax, %rcx
+               	addq	0x18(%rsp), %rax
+               	addq	0x20(%rsp), %rax
+               	movq	%rax, %rcx
+               	addq	0x28(%rsp), %rcx
                	movq	0x8(%rsp), %rax
                	cmpq	$0x1c, %rax
                	je	<addr>

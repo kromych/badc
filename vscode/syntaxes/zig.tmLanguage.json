@@ -1,0 +1,235 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Zig",
+  "scopeName": "source.badc-zig",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#multilineString"
+    },
+    {
+      "include": "#builtins"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#labels"
+    },
+    {
+      "include": "#fnName"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#calls"
+    },
+    {
+      "include": "#allcaps"
+    },
+    {
+      "include": "#pascalType"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.documentation.toplevel.zig",
+          "match": "//!.*$"
+        },
+        {
+          "name": "comment.line.documentation.zig",
+          "match": "///(?!/).*$"
+        },
+        {
+          "name": "comment.line.double-slash.zig",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "multilineString": {
+      "name": "string.quoted.other.multiline.zig",
+      "match": "\\\\\\\\.*$"
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.identifier.zig",
+          "begin": "@\"",
+          "end": "\"|$",
+          "patterns": [
+            {
+              "include": "#escape"
+            }
+          ]
+        },
+        {
+          "name": "support.function.builtin.zig",
+          "match": "@[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.zig",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [
+            {
+              "include": "#escape"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.zig",
+          "begin": "'",
+          "end": "'|$",
+          "patterns": [
+            {
+              "include": "#escape"
+            }
+          ]
+        }
+      ]
+    },
+    "escape": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.zig",
+          "match": "\\\\(?:[nrt\\\\'\"]|x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\})"
+        },
+        {
+          "name": "invalid.illegal.escape.zig",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.zig",
+          "match": "\\b0[xX][0-9A-Fa-f_]+(?:\\.[0-9A-Fa-f][0-9A-Fa-f_]*)?(?:[pP][+-]?[0-9_]+)?\\b"
+        },
+        {
+          "name": "constant.numeric.binary.zig",
+          "match": "\\b0[bB][01_]+\\b"
+        },
+        {
+          "name": "constant.numeric.octal.zig",
+          "match": "\\b0[oO][0-7_]+\\b"
+        },
+        {
+          "name": "constant.numeric.decimal.zig",
+          "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9_]+)?\\b"
+        }
+      ]
+    },
+    "labels": {
+      "patterns": [
+        {
+          "match": "\\b(break|continue)\\s*(:[A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.zig"
+            },
+            "2": {
+              "name": "entity.name.label.zig"
+            }
+          }
+        },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(:)(?=\\s*(?:\\{|while\\b|for\\b|inline\\b))",
+          "captures": {
+            "1": {
+              "name": "entity.name.label.zig"
+            }
+          }
+        }
+      ]
+    },
+    "fnName": {
+      "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": {
+          "name": "keyword.other.zig"
+        },
+        "2": {
+          "name": "entity.name.function.zig"
+        }
+      }
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.zig",
+          "match": "\\b(?:break|catch|continue|defer|else|errdefer|for|if|nosuspend|orelse|resume|return|suspend|switch|try|unreachable|while)\\b"
+        },
+        {
+          "name": "keyword.operator.word.zig",
+          "match": "\\b(?:and|or)\\b"
+        },
+        {
+          "name": "keyword.type.zig",
+          "match": "\\b(?:anyframe|anytype)\\b"
+        },
+        {
+          "name": "keyword.other.zig",
+          "match": "\\b(?:addrspace|align|allowzero|asm|callconv|comptime|const|enum|error|export|extern|fn|inline|linksection|noalias|noinline|opaque|packed|pub|struct|test|threadlocal|union|usingnamespace|var|volatile)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "name": "constant.language.zig",
+      "match": "\\b(?:true|false|null|undefined)\\b"
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.zig",
+          "match": "\\b(?:anyerror|anyopaque|bool|c_char|c_int|c_long|c_longdouble|c_longlong|c_short|c_uint|c_ulong|c_ulonglong|c_ushort|comptime_float|comptime_int|f128|f16|f32|f64|f80|isize|noreturn|type|usize|void)\\b"
+        },
+        {
+          "name": "storage.type.integer.zig",
+          "match": "\\b[iu](?:0|[1-9][0-9]{0,4})\\b"
+        }
+      ]
+    },
+    "calls": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()",
+      "captures": {
+        "1": {
+          "name": "entity.name.function.zig"
+        }
+      }
+    },
+    "allcaps": {
+      "name": "constant.other.caps.zig",
+      "match": "\\b(?=[A-Z0-9_]*[A-Z])[A-Z0-9_]{2,}\\b"
+    },
+    "pascalType": {
+      "name": "entity.name.type.zig",
+      "match": "\\b[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*\\b"
+    },
+    "operators": {
+      "name": "keyword.operator.zig",
+      "match": "\\.\\.\\.|\\.\\.|\\.\\*|\\.\\?|=>|->|\\+\\+|\\*\\*|\\|\\||<<\\|=?|[-+*][%|]=?|<<=?|>>=?|[-+*/%&|^=!<>]=|[-+*/%&|^~!=<>?:]"
+    }
+  }
+}

@@ -633,8 +633,17 @@ lexer! {
         pub float_suffix_f32: bool,
 
         /// `true` when it carried an `l`/`L` suffix: the constant has type
-        /// `long double`, its value in `ival` at binary64.
+        /// `long double`, its value in `ival` at binary64 and in
+        /// `ld_image` in the target's format.
         pub float_suffix_long: bool,
+
+        /// The image of the most recent `long double` constant, rounded
+        /// once from its digits to `long_double` (C99 6.4.4.2p3, F.5).
+        pub ld_image: u128,
+
+        /// The target's `long double` format. Set from the target after
+        /// construction, like `wchar_bytes`.
+        pub long_double: crate::c5::codegen::LongDoubleKind,
 
         /// `true` when the most recent `'"'` string-literal token came from
         /// a wide (`L"..."`, `u"..."`, `U"..."`) literal. The element width is
@@ -753,6 +762,9 @@ lexer! {
         pub(crate) fp_contract_default: bool,
         /// The preprocessor's [`ColumnPlace`]s for the text, by offset.
         pub(crate) column_places: Vec<ColumnPlace>,
+        /// The preprocessor's `literal_macros`: constants by offset, with
+        /// the macro whose replacement list gave them.
+        pub(crate) literal_macros: Vec<(u32, String)>,
     }
 }
 
@@ -935,6 +947,8 @@ impl Lexer {
             int_is_decimal: true,
             float_suffix_f32: false,
             float_suffix_long: false,
+            ld_image: 0,
+            long_double: crate::c5::codegen::LongDoubleKind::F64,
             str_is_wide: false,
             str_elem_bytes: 4,
             str_prefix: StrPrefix::None,
@@ -956,6 +970,7 @@ impl Lexer {
             fenv_access_seen: false,
             segments: Default::default(),
             column_places: Vec::new(),
+            literal_macros: Vec::new(),
         }
     }
 
@@ -1020,30 +1035,16 @@ impl Lexer {
     /// digits, the mandatory `p`/`P`, optionally signed, decimal exponent, and an
     /// optional `f`/`F`/`l`/`L` suffix, returning the value as f64.
     fn lex_hex_float(&mut self, mant_start: usize) -> Result<f64, C5Error> {
-        let hex_val = |b: u8| -> Option<u32> {
-            match b {
-                b'0'..=b'9' => Some((b - b'0') as u32),
-                b'a'..=b'f' => Some((b - b'a' + 10) as u32),
-                b'A'..=b'F' => Some((b - b'A' + 10) as u32),
-                _ => None,
-            }
-        };
-        let mut mant: f64 = 0.0;
-        for &b in &self.src[mant_start..self.pos] {
-            mant = mant * 16.0 + hex_val(b).unwrap_or(0) as f64;
-        }
+        let int_end = self.pos;
+        let mut frac_start = self.pos;
         if self.pos < self.src.len() && self.src[self.pos] == b'.' {
             self.pos += 1;
-            let mut scale = 1.0_f64 / 16.0;
-            while self.pos < self.src.len() {
-                let Some(d) = hex_val(self.src[self.pos]) else {
-                    break;
-                };
-                mant += d as f64 * scale;
-                scale /= 16.0;
+            frac_start = self.pos;
+            while self.pos < self.src.len() && self.src[self.pos].is_ascii_hexdigit() {
                 self.pos += 1;
             }
         }
+        let frac_end = self.pos;
         if self.pos >= self.src.len() || (self.src[self.pos] != b'p' && self.src[self.pos] != b'P')
         {
             return Err(C5Error::at(
@@ -1064,11 +1065,11 @@ impl Lexer {
             false
         };
         let exp_start = self.pos;
-        let mut exp: i32 = 0;
+        let mut exp: i64 = 0;
         while self.pos < self.src.len() && self.src[self.pos].is_ascii_digit() {
             exp = exp
                 .saturating_mul(10)
-                .saturating_add((self.src[self.pos] - b'0') as i32);
+                .saturating_add(i64::from(self.src[self.pos] - b'0'));
             self.pos += 1;
         }
         if self.pos == exp_start {
@@ -1079,7 +1080,7 @@ impl Lexer {
                 "binary exponent has no digits",
             ));
         }
-        let mut exp = if exp_neg { -exp } else { exp };
+        let exp = if exp_neg { -exp } else { exp };
         // C99 6.4.4.2p4: `f`/`F` types the constant `float`, `l`/`L`
         // `long double`. A float value is rounded to single precision
         // below.
@@ -1088,22 +1089,20 @@ impl Lexer {
             self.float_suffix_long = !self.float_suffix_f32;
             self.pos += 1;
         }
-        // Scale by 2^exp through exact doubling / halving so the
-        // result needs no std-only float intrinsics.
-        while exp > 0 {
-            mant *= 2.0;
-            exp -= 1;
-        }
-        while exp < 0 {
-            mant *= 0.5;
-            exp += 1;
-        }
         // An `f`-suffixed constant is a value of type float (C99
-        // 6.4.4.2p4-5): round to single precision, kept as f64 bits.
-        if self.float_suffix_f32 {
-            mant = mant as f32 as f64;
+        // 6.4.4.2p4-5), rounded to single precision once.
+        let int = &self.src[mant_start..int_end];
+        let frac = &self.src[frac_start..frac_end];
+        if self.float_suffix_long {
+            let fmt = self.long_double.format();
+            self.ld_image = crate::c5::softfloat::F128::from_hex(int, frac, exp, fmt).image(fmt);
         }
-        Ok(mant)
+        Ok(super::softfp::hex_float(
+            int,
+            frac,
+            exp,
+            self.float_suffix_f32,
+        ))
     }
 
     /// Element width in bytes of a literal carrying `prefix`
@@ -1657,12 +1656,39 @@ impl Lexer {
         }
     }
 
+    /// The macro whose replacement list gave the current token, where the
+    /// preprocessor noted one.
+    pub fn literal_macro(&self) -> Option<&str> {
+        let k = (self.literal_macros).partition_point(|p| (p.0 as usize) < self.tok_start);
+        let m = self.literal_macros.get(k)?;
+        (m.0 as usize == self.tok_start).then_some(m.1.as_str())
+    }
+
     /// The source text from offset `start` up to the current token,
     /// without the white space before that token.
     pub fn text_from(&self, start: usize) -> &str {
         let end = self.tok_start.max(start).min(self.src.len());
         let text = core::str::from_utf8(&self.src[start.min(end)..end]).unwrap_or("");
         text.trim_end()
+    }
+
+    /// The version after the current token (`10.15.4`, `10_15`), consumed as
+    /// written rather than lexed as a number; `None` when no digit follows.
+    pub fn take_version(&mut self) -> Option<String> {
+        let mut p = self.pos;
+        while p < self.src.len() && matches!(self.src[p], b' ' | b'\t') {
+            p += 1;
+        }
+        let start = p;
+        let part = |c: u8| c.is_ascii_digit() || c == b'.' || c == b'_';
+        while p < self.src.len() && part(self.src[p]) {
+            p += 1;
+        }
+        if !self.src.get(start).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        self.pos = p;
+        Some(String::from_utf8_lossy(&self.src[start..p]).into_owned())
     }
 
     /// Return true if the next non-whitespace byte (after the current position) equals `b`.
@@ -1939,6 +1965,35 @@ impl Lexer {
     /// and require a diagnostic rather than splitting into a number plus
     /// a stray identifier (which the parser would silently misread as a
     /// new declarator, compiling to a truncated value).
+    /// The binary64 bits of the decimal floating constant `lit` (digits,
+    /// point and exponent, no suffix). An `f`-suffixed constant has type
+    /// `float` (C99 6.4.4.2p4) and is rounded once, from its digits, to
+    /// binary32, as `strtof` rounds it (F.5); binary64 holds that value
+    /// exactly.
+    /// The second value is the `long double` image when the constant is
+    /// `l`-suffixed, else 0.
+    fn decimal_float_bits(&self, lit: &str) -> Result<(i64, u128), C5Error> {
+        let bad = |e: core::num::ParseFloatError| {
+            C5Error::at(
+                Code::INVALID_TOKEN,
+                &self.file,
+                self.line,
+                format!("malformed float literal `{lit}`: {e}"),
+            )
+        };
+        let f = match self.float_suffix_f32 {
+            true => f64::from(lit.parse::<f32>().map_err(bad)?),
+            false => lit.parse::<f64>().map_err(bad)?,
+        };
+        let mut image = 0;
+        if self.float_suffix_long {
+            let fmt = self.long_double.format();
+            let v = crate::c5::softfloat::F128::from_decimal(lit, fmt);
+            image = v.unwrap_or(crate::c5::softfloat::F128::NAN).image(fmt);
+        }
+        Ok((f.to_bits() as i64, image))
+    }
+
     fn end_number(&self) -> Result<(), C5Error> {
         if self.pos < self.src.len() {
             let c = self.src[self.pos];
@@ -2481,21 +2536,7 @@ impl Lexer {
                                         format!("float literal not valid utf-8: {e}"),
                                     )
                                 })?;
-                            let mut f: f64 = lit.parse().map_err(|e| {
-                                C5Error::at(
-                                    Code::INVALID_TOKEN,
-                                    &self.file,
-                                    self.line,
-                                    format!("malformed float literal `{lit}`: {e}"),
-                                )
-                            })?;
-                            // An `f`-suffixed constant is a value of
-                            // type float (C99 6.4.4.2p5): round to
-                            // single precision, kept as f64 bits.
-                            if self.float_suffix_f32 {
-                                f = f as f32 as f64;
-                            }
-                            self.ival = f.to_bits() as i64;
+                            (self.ival, self.ld_image) = self.decimal_float_bits(lit)?;
                             self.tk = Tok(Token::FloatNum as i64);
                         } else {
                             self.tk = Tok(Token::Dot as i64);
@@ -2753,21 +2794,7 @@ impl Lexer {
                     format!("float literal not valid utf-8: {e}"),
                 )
             })?;
-            let mut f: f64 = lit.parse().map_err(|e| {
-                C5Error::at(
-                    Code::INVALID_TOKEN,
-                    &self.file,
-                    self.line,
-                    format!("malformed float literal `{lit}`: {e}"),
-                )
-            })?;
-            // An `f`-suffixed constant is a value of type float
-            // (C99 6.4.4.2p5): round to single precision, kept
-            // as f64 bits.
-            if self.float_suffix_f32 {
-                f = f as f32 as f64;
-            }
-            self.ival = f.to_bits() as i64;
+            (self.ival, self.ld_image) = self.decimal_float_bits(lit)?;
             self.tk = Tok(Token::FloatNum as i64);
             return self.end_number();
         }
@@ -2957,6 +2984,12 @@ const KEYWORDS: &[(&str, Token)] = &[
     // rides a `%gs:` / `%fs:` segment override (GNU C named address spaces).
     ("__seg_gs", Token::TypeQual),
     ("__seg_fs", Token::TypeQual),
+    // clang's nullability qualifiers, reserved names (C17 7.1.3) whose
+    // claim a declaration's meaning does not depend on.
+    ("_Nonnull", Token::TypeQual),
+    ("_Nullable", Token::TypeQual),
+    ("_Nullable_result", Token::TypeQual),
+    ("_Null_unspecified", Token::TypeQual),
     // MSVC calling-convention decorations. Each badc target has a
     // single calling convention, so these carry no information and are
     // consumed as no-op qualifiers wherever a declarator decoration may

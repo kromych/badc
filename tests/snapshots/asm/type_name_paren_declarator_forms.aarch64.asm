@@ -146,23 +146,6 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp, #0x10]
                	ldr	x20, [sp], #0x20
                	ret
-               	bl	<addr>
-               	cmp	w0, #0x2
-               	b.eq	<addr>
-               	mov	x0, #0x9                // =9
-               	ldp	x29, x30, [sp, #0x10]
-               	ldr	x20, [sp], #0x20
-               	ret
-               	bl	<addr>
-               	mov	x20, x0
-               	bl	<addr>
-               	add	x0, x20, x0
-               	cmp	w0, #0x3
-               	b.eq	<addr>
-               	mov	x0, #0xb                // =11
-               	ldp	x29, x30, [sp, #0x10]
-               	ldr	x20, [sp], #0x20
-               	ret
                	adrp	x0, <page>
                	ldr	x0, [x0, <lo12>]
                	blr	x0

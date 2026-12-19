@@ -110,10 +110,11 @@ const FOOTPRINT_ROUNDS: usize = 32;
 /// at a constant offset -- the address expressions [`resolve_base`]
 /// tracks -- or a fixed argument of another same-unit call, whose
 /// footprint it inherits. Any other use, a variadic body, a naked body
-/// (whose asm reads the arguments where the convention left them), and
-/// a body that keeps a parameter in a frame cell (where the value
-/// reaches its uses through memory this walk does not follow) leave the
-/// parameter out of the map.
+/// (whose asm reads the arguments where the convention left them), a
+/// body that keeps a parameter in a frame cell (where the value reaches
+/// its uses through memory this walk does not follow), and an aggregate
+/// parameter, read through its frame object or as register parts, leave
+/// the parameter out of the map.
 /// A caller parameter inheriting a callee parameter's footprint,
 /// shifted by the offset the argument carries.
 type InheritEdge = ((usize, usize), (usize, usize), i64);
@@ -141,6 +142,11 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
         }
         let np = func.n_params;
         let mut fps: Vec<Option<ParamFootprint>> = alloc::vec![Some(ParamFootprint::default()); np];
+        for (fp, agg) in fps.iter_mut().zip(&func.param_aggs) {
+            if agg.is_some() {
+                *fp = None;
+            }
+        }
         // A parameter whose value reaches a use through its frame cell
         // (slot 2 + index) rather than the `ParamRef` this walk follows
         // is not tracked. The walker emits a dead cell read beside every
@@ -565,7 +571,7 @@ fn uncopy_arguments(func: &mut FunctionSsa, temps: &BTreeSet<i64>) {
         {
             back.insert(dst, src);
             unused.insert(t);
-            func.insts[i] = Inst::Imm(0);
+            func.blank(i);
         }
     }
     func.multi_cell_slots.retain(|(t, _)| !unused.contains(t));
@@ -586,7 +592,7 @@ fn uncopy_arguments(func: &mut FunctionSsa, temps: &BTreeSet<i64>) {
         }
     }
     for &dst in back.keys() {
-        func.insts[dst as usize] = Inst::Imm(0);
+        func.blank(dst as usize);
     }
 }
 
@@ -1554,12 +1560,12 @@ fn split_objects(
             && slots_of.contains_key(base)
             && !address_live.contains(base)
         {
-            func.insts[v] = Inst::Imm(0);
+            func.blank(v);
         }
     }
     for &(id, base) in &dead_reads {
         if slots_of.contains_key(&base) && !address_live.contains(&base) {
-            func.insts[id as usize] = Inst::Imm(0);
+            func.blank(id as usize);
         }
     }
     // A fully split over-aligned object (C11 6.7.5) has no storage left to
@@ -3893,6 +3899,7 @@ mod tests {
                 call: CallOperands {
                     args: Vec::new(),
                     fixed_args: 0,
+                    callee_variadic: false,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,
@@ -3901,7 +3908,8 @@ mod tests {
                     arg_aggs: Vec::new(),
                     ret_agg: Some(0),
                     ret_slot_local: -2,
-                    parts: Vec::new()
+                    parts: Vec::new(),
+                    pack: false,
                 }
                 .into()
             }, // v0
@@ -4051,6 +4059,7 @@ mod tests {
             target_pc,
             call: CallOperands {
                 fixed_args: args.len(),
+                callee_variadic: false,
                 args,
                 fp_return: false,
                 fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
@@ -4061,6 +4070,7 @@ mod tests {
                 ret_agg: None,
                 ret_slot_local: 0,
                 parts: Vec::new(),
+                pack: false,
             }
             .into(),
         }

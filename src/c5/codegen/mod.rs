@@ -7,7 +7,7 @@
 //!
 //! [`Program`] -> [`ssa::shadow::produce_ssa_funcs`] (per-function
 //! SSA + CFG, sourced from the walker / cached `user_ssa_funcs`) ->
-//! [`ssa::reg_alloc::allocate`] (graph-coloring register allocation) ->
+//! [`ssa::reg_alloc::allocate_in`] (graph-coloring register allocation) ->
 //! per-arch SSA emit (`ssa_emit_aarch64` / `ssa_emit_x86_64`) ->
 //! raw machine code -> per-OS image writer -> bytes on disk.
 //!
@@ -45,8 +45,10 @@ pub(crate) mod abi_classify;
 pub(crate) mod asm_fold;
 #[cfg(feature = "c3")]
 mod asm_writes;
+mod c_library;
 #[cfg(feature = "c3")]
 pub(crate) use asm_writes::asm_template_writes;
+pub use c_library::CExport;
 mod jit;
 pub(crate) mod listing;
 pub(crate) mod magic;
@@ -92,11 +94,13 @@ pub(crate) fn require_whole_addr(part: AddrPart, label: &str) -> Result<(), erro
     )))
 }
 
+#[cfg(all(test, windows))]
+pub(crate) use jit::RELEASE_WAITS;
 #[cfg(test)]
-pub(crate) use jit::FAIL_ONCE_PLACED;
+pub(crate) use jit::{DATA_AT, FAIL_ONCE_PLACED};
+pub use jit::{JitModule, JitProcess, host_environment, jit_load, jit_run, jit_run_with_options};
 #[cfg(feature = "linker")]
-pub use jit::jit_run_with_sources;
-pub use jit::{JitModule, jit_load, jit_run, jit_run_with_options};
+pub use jit::{jit_load_process, jit_run_with_sources};
 
 pub use crate::c5::object::elf_class::ElfClass;
 
@@ -193,7 +197,22 @@ pub enum LongDoubleKind {
     Binary128,
 }
 
+/// Where the C library keeps a standard stream's `FILE *`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdStream {
+    /// In the data symbol of this name.
+    Data(&'static str),
+    /// `offset` bytes into the array the function `func` returns.
+    Array { func: &'static str, offset: i64 },
+}
+
 impl LongDoubleKind {
+    /// Whether a `long double` computes in its own format through runtime
+    /// routines rather than as binary64.
+    pub fn computes_wide(self) -> bool {
+        self != LongDoubleKind::F64
+    }
+
     /// Object size in bytes.
     pub fn size(self) -> usize {
         match self {
@@ -205,6 +224,15 @@ impl LongDoubleKind {
     /// Object alignment in bytes.
     pub fn align(self) -> usize {
         self.size()
+    }
+
+    /// The format's precision and exponent range.
+    pub fn format(self) -> crate::c5::softfloat::Format {
+        match self {
+            LongDoubleKind::F64 => crate::c5::softfloat::Format::F64,
+            LongDoubleKind::X87 => crate::c5::softfloat::Format::F80,
+            LongDoubleKind::Binary128 => crate::c5::softfloat::Format::F128,
+        }
     }
 }
 
@@ -428,6 +456,33 @@ impl Target {
                 LongDoubleKind::F64
             }
         }
+    }
+
+    /// The C library's standard stream `n` (0 `stdin`, 1 `stdout`, 2
+    /// `stderr`) as the bundled `<stdio.h>` reaches it: libSystem's
+    /// `__stdoutp`, glibc's `stdout`, msvcrt's `__iob_func()[n]`.
+    pub fn std_stream(self, n: usize) -> StdStream {
+        /// The size of msvcrt's 64-bit `_iobuf`.
+        const MSVCRT_FILE_BYTES: i64 = 48;
+        let n = n.min(2);
+        match self {
+            Target::MacOSAarch64 => StdStream::Data(["__stdinp", "__stdoutp", "__stderrp"][n]),
+            Target::LinuxX64 | Target::LinuxAarch64 => {
+                StdStream::Data(["stdin", "stdout", "stderr"][n])
+            }
+            Target::WindowsX64 | Target::WindowsAarch64 => StdStream::Array {
+                func: "__iob_func",
+                offset: MSVCRT_FILE_BYTES * n as i64,
+            },
+        }
+    }
+
+    /// Whether the C library reaches a standard stream through `name`, its
+    /// data symbol or the function returning the stream array.
+    pub fn names_std_stream(self, name: &str) -> bool {
+        (0..3).any(|n| match self.std_stream(n) {
+            StdStream::Data(s) | StdStream::Array { func: s, .. } => s == name,
+        })
     }
 
     /// Default target -- used when callers (mostly tests) construct a
@@ -2207,6 +2262,8 @@ pub struct NamedSection {
     pub bss: bool,
     /// Loader-writable, as the data and relro families are.
     pub write: bool,
+    /// A literal section's constant size: 1 for strings, else 4, 8, or 16.
+    pub literals: Option<u8>,
 }
 
 /// The `/EXPORT:` options past a plain export: `@ordinal`, the name's slot
@@ -2230,7 +2287,7 @@ pub(crate) enum PcMap {
     Table(Vec<usize>),
     Sparse {
         len: usize,
-        at: hashbrown::HashMap<usize, usize>,
+        at: crate::hash::HashMap<usize, usize>,
     },
 }
 
@@ -2257,7 +2314,7 @@ impl PcMap {
     pub(crate) fn sparse() -> Self {
         PcMap::Sparse {
             len: 0,
-            at: hashbrown::HashMap::new(),
+            at: crate::hash::HashMap::default(),
         }
     }
 
@@ -2323,6 +2380,18 @@ impl core::ops::Index<usize> for PcMap {
     }
 }
 
+/// A `.debug_line` row: the instruction whose first byte is at `at` in
+/// `Build::text` belongs to `line` and `col` of file `file`, an index into
+/// `Program::source_files`. `col` is 1-based, 0 where the frontend records
+/// none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LineRow {
+    pub at: usize,
+    pub line: u32,
+    pub col: u32,
+    pub file: u32,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Build {
     /// What the lowering's sink reported, at the level each row
@@ -2343,8 +2412,9 @@ pub(crate) struct Build {
     /// keyed by its name.
     pub asm_unwind: Vec<(String, UnwindSteps)>,
     /// Named code sections, as offsets in `text`. Only the merged link path
-    /// fills this, and only the PE writer gives each a header; for it each
-    /// one starts on a multiple of the image's section alignment.
+    /// fills this. Each image writer gives each a header, and the link
+    /// places them ahead of the other code; for PE each one starts on a
+    /// multiple of the image's section alignment.
     pub named_code_sections: Vec<NamedSection>,
     /// The linked Mach-O inputs' unwind tables; only the merged link path
     /// fills them.
@@ -2506,6 +2576,12 @@ pub(crate) struct Build {
     /// field untouched.
     #[allow(dead_code)] // consumed only by the std-only elf_reloc writer
     pub user_extern_call_sites: Vec<UserExternCallSite>,
+    /// Calls and tail branches to code of the unit beyond the branch's
+    /// reach. The `OutputKind::Relocatable` writer leaves each one a
+    /// relocation against the unit's text, which the link routes
+    /// through a range-extension thunk.
+    #[allow(dead_code)] // consumed only by the std-only elf_reloc writer
+    pub far_branch_sites: Vec<FarBranchSite>,
     /// Cross-TU data references. Populated by the SSA emitters
     /// for every `Inst::ImmData(0)` whose value-id appears in
     /// `FunctionSsa::extern_imm_data_refs`. The
@@ -2516,15 +2592,10 @@ pub(crate) struct Build {
     /// resolve them through the linker's merged symbol table.
     #[allow(dead_code)] // consumed only by the std-only elf_reloc writer
     pub user_extern_data_refs: Vec<UserExternDataRef>,
-    /// SSA-side `.debug_line` rows: each `(native_pc, line,
-    /// file_idx)` entry says "the instruction whose first byte
-    /// lives at `native_pc` in `Build::text` corresponds to source
-    /// line `line` of file `file_idx`". Populated by the per-arch
-    /// SSA emit each time the walker-recorded source position
-    /// changes between consecutive `Inst`s. `file_idx` is an index
-    /// into `Program::source_files`. Empty for builds whose SSA
-    /// has no source info attached.
-    pub ssa_line_rows: Vec<(usize, u32, u32)>,
+    /// SSA-side `.debug_line` rows, one each time the source position
+    /// recorded for consecutive instructions changes. Empty for builds
+    /// whose SSA has no source info attached.
+    pub ssa_line_rows: Vec<LineRow>,
     /// Per-Build resolved import set. Built by lowering once it knows
     /// which libc ops the program uses; consumed by the wire-format
     /// writer to populate the IAT / dynsym / __got tables.
@@ -2850,8 +2921,8 @@ pub(crate) struct Build {
 
 /// `list` by the text offset each record's function begins at. The first
 /// record of an offset stands, as a search in list order finds it.
-pub(crate) fn by_begin<T>(list: &[T], begin: impl Fn(&T) -> u32) -> hashbrown::HashMap<u32, &T> {
-    let mut index = hashbrown::HashMap::with_capacity(list.len());
+pub(crate) fn by_begin<T>(list: &[T], begin: impl Fn(&T) -> u32) -> crate::hash::HashMap<u32, &T> {
+    let mut index = crate::hash::HashMap::with_capacity_and_hasher(list.len(), Default::default());
     for record in list {
         index.entry(begin(record)).or_insert(record);
     }
@@ -2861,12 +2932,13 @@ pub(crate) fn by_begin<T>(list: &[T], begin: impl Fn(&T) -> u32) -> hashbrown::H
 /// A [`by_begin`] index of one of a [`Build`]'s lists, as positions, built
 /// by the first lookup: the list is complete by then.
 #[derive(Debug, Default)]
-pub(crate) struct ByBegin(core::cell::OnceCell<(usize, hashbrown::HashMap<u32, u32>)>);
+pub(crate) struct ByBegin(core::cell::OnceCell<(usize, crate::hash::HashMap<u32, u32>)>);
 
 impl ByBegin {
     fn find<'a, T>(&self, list: &'a [T], at: usize, begin: impl Fn(&T) -> u32) -> Option<&'a T> {
         let (len, index) = self.0.get_or_init(|| {
-            let mut index = hashbrown::HashMap::with_capacity(list.len());
+            let mut index =
+                crate::hash::HashMap::with_capacity_and_hasher(list.len(), Default::default());
             for (i, record) in list.iter().enumerate() {
                 index.entry(begin(record)).or_insert(i as u32);
             }
@@ -3057,6 +3129,28 @@ pub(crate) struct A64Unwind {
     /// Empty for a frameless function, which states no prologue.
     pub exits: Vec<A64Exit>,
     pub saves: Vec<A64Save>,
+}
+
+impl A64Unwind {
+    /// SP-relative byte offset of the virtual frame base in a pointerless
+    /// AArch64 frame (`sp + moved`); `None` when the prologue sets `x29`.
+    pub(crate) fn sp_frame_base(&self) -> Option<i64> {
+        let mut moved = 0i64;
+        for &step in &self.steps {
+            match step {
+                A64Step::Alloc(n) => moved += i64::from(n),
+                A64Step::SaveReg {
+                    pre: true, bytes, ..
+                } => moved += i64::from(bytes),
+                A64Step::SetFp | A64Step::AddFp(_) | A64Step::SaveFpLrX(_) => return None,
+                A64Step::Nop
+                | A64Step::PacSignLr
+                | A64Step::SaveReg { pre: false, .. }
+                | A64Step::SaveFpLr(_) => {}
+            }
+        }
+        Some(moved)
+    }
 }
 
 /// A callee save the prologue makes at the frame bottom, after the steps
@@ -3671,6 +3765,11 @@ pub(crate) struct AbsAddrRef {
     /// Byte offset within `Build::text` of the 4-byte field.
     pub field_offset: usize,
     pub target: AbsAddrTarget,
+    /// Signed addend applied to the resolved target (for `pc_rel`, includes
+    /// `disp - 4 - trailing`).
+    pub addend: i64,
+    /// Emit `R_X86_64_PC32` when true, `R_X86_64_32S` when false.
+    pub pc_rel: bool,
 }
 
 /// What an [`AbsAddrRef`] addresses.
@@ -3976,21 +4075,55 @@ pub(crate) struct TlsOffsetFixup {
 /// address of the variable's `__thread_vars` descriptor (a
 /// 24-byte triple of pointers); the Mach-O writer patches both
 /// halves with the descriptor's vmaddr once the
-/// `__DATA,__thread_vars` section is laid out.
+/// `__DATA,__thread_vars` section is laid out. An object another
+/// assembler wrote relocates each half on its own.
 ///
 /// The descriptor is shared across every access to the same TLS
 /// variable -- the walker dedups TlsLea offsets up front so each
 /// variable gets a single descriptor with a stable
 /// `descriptor_index` ordering.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MachoTlvFixup {
-    /// Byte offset within `Build::text` of the adrp instruction
-    /// that opens the descriptor-address materialization. The
-    /// matching `add` lives at `adrp_offset + 4`.
-    pub adrp_offset: usize,
+    /// Byte offset within `Build::text` of the instruction `part` names:
+    /// the `adrp` of a whole pair, whose `add` follows it.
+    pub offset: usize,
     /// Index into [`Build::macho_tlv_descriptors`]. The writer
     /// resolves this to the descriptor's vmaddr at patch time.
     pub descriptor_index: usize,
+    pub part: aarch64::patch::AddrPart,
+}
+
+impl MachoTlvFixup {
+    /// The `NT_BADC_MACHO_TLV_FIXUP` record: the offset, then the index
+    /// with the part in its top byte (0 whole, 1 page, 2 in-page).
+    pub(crate) fn note_words(&self) -> [u64; 2] {
+        use aarch64::patch::AddrPart;
+        let part: u64 = match self.part {
+            AddrPart::Page => 1,
+            AddrPart::InPage => 2,
+            AddrPart::Whole | AddrPart::Disp32 => 0,
+        };
+        [
+            self.offset as u64,
+            self.descriptor_index as u64 | part << 56,
+        ]
+    }
+
+    /// The fixup a note record states; `None` for a part no record names.
+    pub(crate) fn from_note_words([offset, word]: [u64; 2]) -> Option<Self> {
+        use aarch64::patch::AddrPart;
+        let part = match word >> 56 {
+            0 => AddrPart::Whole,
+            1 => AddrPart::Page,
+            2 => AddrPart::InPage,
+            _ => return None,
+        };
+        Some(MachoTlvFixup {
+            offset: usize::try_from(offset).ok()?,
+            descriptor_index: (word & ((1 << 56) - 1)) as usize,
+            part,
+        })
+    }
 }
 
 /// A thread-local access whose operand the link supplies. The local-exec
@@ -4085,6 +4218,27 @@ pub(crate) struct RelocCallSite {
     /// against the import symbol rather than the call relocation.
     #[allow(dead_code)]
     pub is_addr: bool,
+}
+
+/// A call or tail branch to code of the unit that its displacement field
+/// cannot reach: the AArch64 `b` / `bl` field reaches 128 MiB either way.
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)] // consumed only by the std-only elf_reloc writer
+pub(crate) struct FarBranchSite {
+    /// Byte offset within `Build::text` of the branch instruction.
+    pub instr_offset: usize,
+    /// Byte offset within `Build::text` of its target.
+    pub target: usize,
+    /// `true` for `b`, `false` for `bl`.
+    pub is_tail: bool,
+}
+
+/// The error for a branch at `from` whose target at `to` lies beyond its
+/// reach in an image the lowering lays out itself.
+pub(crate) fn branch_beyond_reach(from: usize, to: usize) -> crate::c5::error::C5Error {
+    crate::c5::error::C5Error::internal(alloc::format!(
+        "a branch at .text+{from:#x} cannot reach its target at .text+{to:#x}"
+    ))
 }
 
 /// Cross-TU user-function call site. Same shape as
@@ -5037,9 +5191,11 @@ pub struct NativeOptions {
     /// walking the call chain relies on.
     pub sibling_calls: bool,
     /// `-fomit-frame-pointer` (`Some(true)`) or `-fno-omit-frame-pointer`
-    /// (`Some(false)`); `None` omits it under `-O`. An x86-64 System V or
-    /// Win64 function whose body keeps rsp fixed then addresses its frame
-    /// from rsp and keeps no rbp record (`x86_64::emit::frame`).
+    /// (`Some(false)`); `None` omits it under `-O`. An x86-64 System V,
+    /// Win64, or Linux AArch64 function whose body keeps the stack pointer
+    /// fixed then addresses its frame from sp and keeps no frame record
+    /// (`x86_64::emit::frame`, `aarch64::emit::frame`); macOS and Windows
+    /// ARM64 keep the x29 frame record as those ABIs require.
     pub omit_frame_pointer: Option<bool>,
     /// `-mno-red-zone` (false): x86-64 code stores nothing below rsp, as
     /// code that runs where an interrupt or exception pushes onto the
@@ -5978,7 +6134,8 @@ pub(crate) fn encode_file_asm_section_code(
             x86_64::emit::encode_x86_file_asm_section_code(blocks, class)
         }
         Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => {
-            aarch64::emit::encode_a64_file_asm_section_code(blocks).map(|()| Vec::new())
+            aarch64::emit::encode_a64_file_asm_section_code(blocks, target.binary_format())
+                .map(|()| Vec::new())
         }
     }
 }

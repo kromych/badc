@@ -38,7 +38,8 @@ pub(crate) mod elf_abi;
 pub(crate) mod elf_class;
 #[cfg(feature = "native-emit")]
 pub(crate) mod elf_reloc;
-#[cfg(feature = "native-emit")]
+// The assembler names relocation types in every configuration.
+#[cfg_attr(not(feature = "native-emit"), allow(dead_code))]
 pub(crate) mod elf_reloc_types;
 #[cfg(feature = "native-emit")]
 pub(crate) mod image;
@@ -179,6 +180,8 @@ fn reloc_slot_in_data(
 #[cfg(feature = "native-emit")]
 pub struct NativeEmit {
     pub image: Vec<u8>,
+    /// The `MH_DSYM` file of a Mach-O image that carries DWARF.
+    pub dsym: Option<Vec<u8>>,
     pub diagnostics: Vec<crate::c5::diag::Diagnostic>,
     /// The `--dump-ssa` text, for the caller to print once it knows the
     /// object is the one its link keeps.
@@ -203,6 +206,8 @@ pub struct NativeEmit {
 pub struct NativeImage {
     pub image: Vec<u8>,
     pub pdb: Option<Vec<u8>>,
+    /// The `MH_DSYM` file of a Mach-O image that carries DWARF.
+    pub dsym: Option<Vec<u8>>,
     /// Where the writer placed the program's streams; the link map reads it.
     pub(crate) placement: StreamPlacement,
 }
@@ -288,6 +293,19 @@ fn resolve_single_image_asm_sym_fixups(
                     Loc::Import(name.clone())
                 }
                 None if weak_names.contains(name.as_str()) => Loc::WeakUndef,
+                // A relocation operator (`:tprel_hi12:`, `:tlsdesc:`, ...)
+                // names its own symbol, which may be thread-local, and only
+                // the link applies it.
+                None if matches!(r.kind, AsmRelocKind::Explicit(_)) => {
+                    return Err(err(
+                        Code::OBJECT_FORMAT,
+                        alloc::format!(
+                            "inline asm: the relocation operator on `{name}` is applied by \
+                             the link and cannot be resolved in a single-file image; compile \
+                             with `-c` and link"
+                        ),
+                    ));
+                }
                 None => {
                     return Err(err(
                         Code::UNDEFINED_SYMBOL,
@@ -461,7 +479,7 @@ fn resolve_single_tu_extern_refs(
     }
     build.user_extern_data_refs = kept_data;
 
-    bind_label_calls(build, asm_labels, defs, machine == Machine::Aarch64);
+    bind_label_calls(build, asm_labels, defs, machine == Machine::Aarch64)?;
     for site in core::mem::take(&mut build.user_extern_call_sites) {
         if !weak_names.contains(site.symbol_name.as_str()) {
             return Err(undefined(&site.symbol_name));
@@ -570,7 +588,7 @@ pub fn emit_native_reporting(
     }
     let diagnostics = core::mem::take(&mut build.diagnostics);
     #[cfg(feature = "listing")]
-    let (image, listing, listing_lines) = match build.listing.take() {
+    let ((image, dsym), listing, listing_lines) = match build.listing.take() {
         Some(mut l) if output_kind == OutputKind::Relocatable => {
             let machine = match target {
                 Target::LinuxX64 | Target::WindowsX64 => Machine::X86_64,
@@ -584,17 +602,17 @@ pub fn emit_native_reporting(
                 Some(&mut l),
             )?;
             let rendered = crate::c5::codegen::listing::render(&l, program, &build);
-            (image, rendered.text, rendered.sources)
+            ((image, None), rendered.text, rendered.sources)
         }
         _ => (
-            write_for(program, &build, target)?,
+            write_image_for(program, &build, target).map(|w| (w.image, w.dsym))?,
             Default::default(),
             Vec::new(),
         ),
     };
     #[cfg(not(feature = "listing"))]
-    let (image, listing, listing_lines) = (
-        write_for(program, &build, target)?,
+    let ((image, dsym), listing, listing_lines) = (
+        write_image_for(program, &build, target).map(|w| (w.image, w.dsym))?,
         Default::default(),
         Vec::new(),
     );
@@ -610,6 +628,7 @@ pub fn emit_native_reporting(
     }
     Ok(NativeEmit {
         image,
+        dsym,
         diagnostics,
         ssa_dump,
         ssa_lines,
@@ -705,7 +724,7 @@ fn compact_and_lower(
     if program.finished_functions.is_empty() || shadow::data_dce_disabled() {
         let sets = shadow::LiveSets::everything(&program);
         let (laid, bss_size, _map) =
-            shadow::apply_data_liveness(program, &sets, &sets.func_pcs, segregate, image, None);
+            shadow::apply_data_liveness(program, &sets, &sets.func_pcs, segregate, image, 1, None);
         let build = crate::c5::codegen::lower_for_with_prebuilt(
             &laid,
             target,
@@ -745,6 +764,7 @@ fn compact_and_lower(
         &report.sets.func_pcs,
         segregate,
         image,
+        1,
         Some((&mut report.ssa.funcs, &identity)),
     );
     let mut build = crate::c5::codegen::lower_for_with_prebuilt(
@@ -769,10 +789,10 @@ pub(crate) fn emit_native_single_tu_for_test(
     target: Target,
     options: NativeOptions,
 ) -> Result<alloc::vec::Vec<u8>, C5Error> {
-    Ok(single_tu_image_for_test(program, target, options)?.0)
+    Ok(single_tu_image_for_test(program, target, options)?.0.image)
 }
 
-/// The single-TU image plus the data-region boundaries it was written from
+/// The single-TU image, with its dSYM, plus the data-region boundaries it was written from
 /// and the compacted `.data` offset of every named global: `data[..ro_len]`
 /// is the pure read-only prefix, `data[ro_len.. relro_len]` the relro
 /// region, the rest writable.
@@ -788,7 +808,7 @@ pub(crate) fn single_tu_image_for_test(
     program: &Program,
     target: Target,
     options: NativeOptions,
-) -> Result<(alloc::vec::Vec<u8>, SingleTuRegions), C5Error> {
+) -> Result<(NativeImage, SingleTuRegions), C5Error> {
     use crate::c5::token::Token;
     let (compacted, bss_size, mut build) = compact_and_lower(program.clone(), target, options)?;
     crate::c5::codegen::emit_ssa_dump(&mut build);
@@ -810,7 +830,7 @@ pub(crate) fn single_tu_image_for_test(
             .map(|s| (s.name.clone(), s.val as u64))
             .collect(),
     };
-    Ok((write_for(program, &build, target)?, regions))
+    Ok((write_image_for(program, &build, target)?, regions))
 }
 
 #[cfg(all(feature = "linker", feature = "std"))]
@@ -846,6 +866,7 @@ fn write_image_for(
     let image = |image: Vec<u8>| NativeImage {
         image,
         pdb: None,
+        dsym: None,
         placement: StreamPlacement::default(),
     };
     #[cfg(feature = "std")]
@@ -906,6 +927,7 @@ pub(crate) mod test_support {
             file_asm: Vec::new(),
             asm_weak_names: Vec::new(),
             asm_global_names: Vec::new(),
+            asm_definitions: Default::default(),
             asm_visibility: Vec::new(),
             variant_pcs: Vec::new(),
             asm_unit: false,
@@ -943,11 +965,14 @@ pub(crate) mod test_support {
             dylibs: Vec::new(),
             dllmain_pc: None,
             source_files: Vec::new(),
+            dwarf_language: crate::c5::program::DW_LANG_C99,
+            debug_names: alloc::collections::BTreeMap::new(),
             source_path: String::new(),
             variables: Vec::new(),
             structs: Vec::new(),
             typedefs: Vec::new(),
             prototypes: Vec::new(),
+            zig_translation: String::new(),
             enums: Vec::new(),
             entry_name: None,
             entry_pragma: None,
@@ -1047,6 +1072,7 @@ pub(crate) mod test_support {
             a64_unwind: Vec::new(),
             reloc_call_sites: Vec::new(),
             user_extern_call_sites: Vec::new(),
+            far_branch_sites: Vec::new(),
             user_extern_data_refs: Vec::new(),
             ssa_line_rows: Vec::new(),
             imports: ResolvedImports::default(),

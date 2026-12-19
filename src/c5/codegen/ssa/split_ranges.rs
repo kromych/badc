@@ -1,6 +1,6 @@
 //! Live-range splitting for values the allocator spilled.
 //!
-//! [`super::reg_alloc::allocate`] gives every SSA value one `Place` for
+//! [`super::reg_alloc::allocate_in`] gives every SSA value one `Place` for
 //! its whole live range, so a value that spills reloads at each of its
 //! use sites -- including sites in a region where nothing forces it to
 //! memory. A range that crosses one cold call is spilled everywhere,
@@ -41,6 +41,7 @@ use alloc::vec::Vec;
 use super::super::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 use super::reg_alloc::{Allocation, Place};
 use super::tape::{At, Insertion, Undo};
+#[cfg(test)]
 use super::{FixedRegs, Target};
 
 /// A run of uses of one value over a contiguous stretch of the
@@ -478,11 +479,10 @@ pub(super) fn spill_traffic_by_block(func: &FunctionSsa, alloc: &Allocation) -> 
 /// spill traffic, leaving `func` matching the returned allocation.
 pub(crate) fn allocate_split(
     func: &mut FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
+    cx: super::selection::Context<'_>,
 ) -> Allocation {
-    let base = super::reg_alloc::allocate(func, target, fixed);
-    allocate_split_with(func, target, fixed, base)
+    let base = super::reg_alloc::allocate_in(func, cx);
+    allocate_split_with(func, cx, base)
 }
 
 /// [`allocate_split`] over an allocation of `func` the caller already
@@ -490,18 +490,17 @@ pub(crate) fn allocate_split(
 /// pay for a repeat.
 pub(super) fn allocate_split_with(
     func: &mut FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
+    cx: super::selection::Context<'_>,
     base: Allocation,
 ) -> Allocation {
-    let base = split_heads(func, target, fixed, base);
+    let base = split_heads(func, cx, base);
     let runs = plan(func, &base);
     if runs.is_empty() {
         return base;
     }
     let base_traffic = spill_traffic(func, &base);
     let undo = apply(func, &runs);
-    let alt = super::reg_alloc::allocate(func, target, fixed);
+    let alt = super::reg_alloc::allocate_in(func, cx);
     if spill_traffic(func, &alt) < base_traffic {
         return alt;
     }
@@ -512,8 +511,7 @@ pub(super) fn allocate_split_with(
 /// Split the heads of [`plan_heads`] when the spill traffic drops.
 fn split_heads(
     func: &mut FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
+    cx: super::selection::Context<'_>,
     base: Allocation,
 ) -> Allocation {
     let heads = plan_heads(func, &base);
@@ -522,7 +520,7 @@ fn split_heads(
     }
     let base_traffic = spill_traffic(func, &base);
     let undo = apply_heads(func, &heads);
-    let alt = super::reg_alloc::allocate(func, target, fixed);
+    let alt = super::reg_alloc::allocate_in(func, cx);
     if spill_traffic(func, &alt) < base_traffic {
         return alt;
     }
@@ -609,7 +607,7 @@ mod tests {
             use_counts: vec![1; n],
             block_weights: Vec::new(),
             last_use: vec![0; n],
-            selection: crate::c5::codegen::ssa::reg_alloc::SelectionPlan::unfolded(n),
+            selection: crate::c5::codegen::ssa::selection::SelectionPlan::unfolded(n),
             folded: crate::c5::codegen::ssa::reg_alloc::FoldedOperands {
                 imm_store: vec![false; n],
                 ..Default::default()
@@ -710,6 +708,7 @@ mod tests {
                 clobber_fp_regs: 0,
                 clobber_memory: false,
                 basic: false,
+                volatile: true,
             }),
             args: alloc::vec![0],
         };
@@ -996,7 +995,10 @@ mod tests {
     fn split_once(cap: usize) -> (FunctionSsa, Allocation) {
         with_pool_size_override(cap, cap, || {
             let mut f = crossing_call_then_reuse();
-            let a = allocate_split(&mut f, Target::host(), FixedRegs::NONE);
+            let a = allocate_split(
+                &mut f,
+                super::super::selection::Context::conservative(Target::host(), FixedRegs::NONE),
+            );
             (f, a)
         })
     }

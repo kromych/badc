@@ -12,6 +12,9 @@ pub enum RequestMode {
     Ssa,
     Preprocess,
     Build,
+    /// Each unit through its front end, nothing emitted or run, as
+    /// `-fsyntax-only` does.
+    Check,
 }
 
 impl RequestMode {
@@ -21,6 +24,7 @@ impl RequestMode {
             "ssa" => Self::Ssa,
             "pp" | "preprocess" => Self::Preprocess,
             "build" | "binary" => Self::Build,
+            "check" => Self::Check,
             _ => Self::Run,
         }
     }
@@ -32,6 +36,7 @@ impl RequestMode {
             Self::Ssa => "ssa",
             Self::Preprocess => "pp",
             Self::Build => "build",
+            Self::Check => "check",
         }
     }
 }
@@ -185,14 +190,25 @@ impl BinaryKind {
     }
 }
 
-/// How the frontends compile a project's Modula-2 and C3 files: the CLI's
-/// `--m2-dialect=`, `--m2-checks` / `--m2-no-checks` and `--c3-checks` /
-/// `--c3-no-checks`.
+/// How the frontends compile a project's Modula-2, C3, Zig and Fortran files:
+/// the CLI's `--m2-dialect=`, `--m2-checks` / `--m2-no-checks`, `--c3-checks` /
+/// `--c3-no-checks`, `--zig-no-stdlib`, `--zig-test` and `--zig-mode=`, and
+/// the Fortran source form, line length, default kinds, `-fimplicit-none` and
+/// `-cpp` / `-nocpp`.
 #[derive(Clone, Copy, Debug)]
 pub struct FrontendOptions {
     pub m2_dialect: badc::m2::Dialect,
     pub m2_checks: bool,
     pub c3_checks: bool,
+    pub zig_stdlib: bool,
+    pub zig_test: bool,
+    pub zig_mode: Option<badc::zig::BuildMode>,
+    pub fortran_form: Option<badc::fortran::SourceForm>,
+    pub fortran_fixed_line_length: Option<usize>,
+    pub fortran_default_real_kind: Option<u8>,
+    pub fortran_default_int_kind: Option<u8>,
+    pub fortran_implicit_none: bool,
+    pub fortran_cpp: Option<bool>,
 }
 
 impl Default for FrontendOptions {
@@ -201,6 +217,15 @@ impl Default for FrontendOptions {
             m2_dialect: badc::m2::Dialect::Iso,
             m2_checks: true,
             c3_checks: true,
+            zig_stdlib: true,
+            zig_test: false,
+            zig_mode: None,
+            fortran_form: None,
+            fortran_fixed_line_length: None,
+            fortran_default_real_kind: None,
+            fortran_default_int_kind: None,
+            fortran_implicit_none: false,
+            fortran_cpp: None,
         }
     }
 }
@@ -349,6 +374,16 @@ fn apply_sanitize(san: &mut Sanitize, spec: &str, enable: bool, trap: bool) -> R
     Ok(())
 }
 
+/// The directory of a `-I`, `-iquote` or `-isystem` option: a directory of
+/// the project, `.` for its root, as the module has no host filesystem.
+fn project_include_dir(opt: &str, dir: &str) -> Result<String, String> {
+    if dir.trim() == "." {
+        return Ok(String::from("."));
+    }
+    crate::sanitize_project_path(dir)
+        .map_err(|_| format!("`{opt} {dir}`: an include directory is a directory of the project"))
+}
+
 pub fn parse_cli_flags(
     flags_str: &str,
     default_target: Target,
@@ -368,6 +403,7 @@ pub fn parse_cli_flags(
     let mut trace = false;
     let mut dump_ssa = false;
     let mut explain: Option<String> = None;
+    let mut syntax_only = false;
 
     let mut defines: Vec<(String, String)> = Vec::new();
     let mut undefines: Vec<String> = Vec::new();
@@ -407,6 +443,9 @@ pub fn parse_cli_flags(
     let mut aarch64_cpu: Option<String> = None;
     let mut prog_args: Vec<String> = Vec::new();
     let mut libs: Vec<String> = Vec::new();
+    let mut include_paths: Vec<String> = Vec::new();
+    let mut quote_include_paths: Vec<String> = Vec::new();
+    let mut isystem_paths: Vec<String> = Vec::new();
 
     let mut i = 0;
     while i < tokens.len() {
@@ -418,12 +457,31 @@ pub fn parse_cli_flags(
             break;
         }
 
+        if let Some(opt) = ["-I", "-iquote", "-isystem"]
+            .into_iter()
+            .find(|o| arg.starts_with(o))
+        {
+            let dir = if arg.len() > opt.len() {
+                &arg[opt.len()..]
+            } else {
+                i += 1;
+                tokens
+                    .get(i - 1)
+                    .ok_or_else(|| format!("`{opt}` requires a directory"))?
+            };
+            let dir = project_include_dir(opt, dir)?;
+            match opt {
+                "-I" => include_paths.push(dir),
+                "-iquote" => quote_include_paths.push(dir),
+                _ => isystem_paths.push(dir),
+            }
+            continue;
+        }
+
         // Reject host / filesystem / linker flags cleanly.
         if matches!(
             arg,
-            "-I" | "-isystem"
-                | "-iquote"
-                | "-include"
+            "-include"
                 | "-o"
                 | "-L"
                 | "--jit"
@@ -436,7 +494,8 @@ pub fn parse_cli_flags(
                 | "-MQ"
                 | "-M"
                 | "-MM"
-        ) || arg.starts_with("-I")
+                | "-J"
+        ) || arg.starts_with("-J")
             || arg.starts_with("-L")
             || arg.starts_with("-o")
             || arg.starts_with("-Wl,")
@@ -452,6 +511,7 @@ pub fn parse_cli_flags(
             "-O" | "-O1" | "-O2" | "-O3" | "-Os" | "-Oz" => optimize = true,
             "-O0" => optimize = false,
             "-S" => mode_override = Some(RequestMode::Asm),
+            "-fsyntax-only" => syntax_only = true,
             "-E" | "--dump-pp" => mode_override = Some(RequestMode::Preprocess),
             "-c" => binary_kind_override = Some(BinaryKind::Obj),
             "--shared" | "-shared" | "-dynamiclib" => {
@@ -471,6 +531,31 @@ pub fn parse_cli_flags(
             "--m2-no-checks" => frontend.m2_checks = false,
             "--c3-checks" => frontend.c3_checks = true,
             "--c3-no-checks" => frontend.c3_checks = false,
+            "--zig-no-stdlib" => frontend.zig_stdlib = false,
+            "--zig-test" => frontend.zig_test = true,
+            "-ffree-form" | "--fortran-form=free" => {
+                frontend.fortran_form = Some(badc::fortran::SourceForm::Free);
+            }
+            "-ffixed-form" | "--fortran-form=fixed" => {
+                let ll = frontend.fortran_fixed_line_length.unwrap_or(72);
+                frontend.fortran_form = Some(badc::fortran::SourceForm::Fixed { line_length: ll });
+            }
+            "-ffixed-line-length-none" | "-ffixed-line-length-0" => {
+                frontend.fortran_fixed_line_length = Some(0);
+            }
+            _ if arg.starts_with("-ffixed-line-length-") => {
+                let nstr = &arg["-ffixed-line-length-".len()..];
+                let n: usize = nstr
+                    .parse()
+                    .map_err(|_| format!("invalid line length in `{arg}`"))?;
+                frontend.fortran_fixed_line_length = Some(n);
+            }
+            "-fdefault-real-8" => frontend.fortran_default_real_kind = Some(8),
+            "-fdefault-double-8" => {}
+            "-fdefault-integer-8" => frontend.fortran_default_int_kind = Some(8),
+            "-fimplicit-none" => frontend.fortran_implicit_none = true,
+            "-cpp" => frontend.fortran_cpp = Some(true),
+            "-nocpp" => frontend.fortran_cpp = Some(false),
             "--trace" => trace = true,
             "--dump-ssa" => dump_ssa = true,
             "--explain" => {
@@ -632,6 +717,20 @@ pub fn parse_cli_flags(
                         ));
                     }
                 };
+            }
+            _ if arg.starts_with("--zig-mode=") => {
+                use badc::zig::BuildMode;
+                frontend.zig_mode = Some(match &arg["--zig-mode=".len()..] {
+                    "debug" | "Debug" => BuildMode::Debug,
+                    "release-safe" | "ReleaseSafe" => BuildMode::ReleaseSafe,
+                    "release-fast" | "ReleaseFast" => BuildMode::ReleaseFast,
+                    "release-small" | "ReleaseSmall" => BuildMode::ReleaseSmall,
+                    other => {
+                        return Err(format!(
+                            "unknown Zig mode `{other}` (debug, release-safe, release-fast, release-small)"
+                        ));
+                    }
+                });
             }
             _ if arg.starts_with("--subsystem=") => {
                 let kind = &arg["--subsystem=".len()..];
@@ -826,6 +925,9 @@ pub fn parse_cli_flags(
         .with_x86_features(x86_features)
         .with_aarch64_features(aarch64_features)
         .with_translation_time(Some(epoch_secs))
+        .with_include_paths(include_paths)
+        .with_quote_include_paths(quote_include_paths)
+        .with_isystem_paths(isystem_paths)
         .with_diag(diag.clone());
 
     if gnu_compat {
@@ -858,6 +960,10 @@ pub fn parse_cli_flags(
     nopts.stack_protect.mode = stack_protector;
     if no_pie {
         nopts.exec_form = ExecForm::Placed;
+    }
+    // `-E` takes precedence over `-fsyntax-only`, as on the command line.
+    if syntax_only && mode_override != Some(RequestMode::Preprocess) {
+        mode_override = Some(RequestMode::Check);
     }
 
     Ok(ParsedFlags {

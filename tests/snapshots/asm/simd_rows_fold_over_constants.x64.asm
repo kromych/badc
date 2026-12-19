@@ -40,7 +40,7 @@ Disassembly of section .text:
                	movq	$-0x1, %rax
                	vpinsrd	$0x3, %eax, %xmm2, %xmm2
                	movl	<rip>, %eax # <addr>
-               	subq	$0x12345677, %rax       # imm = 0x12345677
+               	subl	$0x12345677, %eax       # imm = 0x12345677
                	movswq	%ax, %rax
                	vpinsrw	$0x0, %eax, %xmm3, %xmm3
                	movq	$-0x2, %rax

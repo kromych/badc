@@ -17,6 +17,8 @@ use alloc::vec::Vec;
 
 #[cfg(feature = "native-emit")]
 use crate::c5::layout::write_struct;
+#[cfg(feature = "native-emit")]
+use crate::c5::object::elf_abi::{SHN_ABS, SHN_COMMON, SHN_LORESERVE, SHN_UNDEF, SHN_XINDEX};
 
 /// ELF class of an object or image. Fixes the width of every on-disk
 /// record the readers decode and the writers emit.
@@ -143,6 +145,54 @@ pub(crate) struct Elf64Shdr {
     pub(crate) sh_info: u32,
     pub(crate) sh_addralign: u64,
     pub(crate) sh_entsize: u64,
+}
+
+/// The section a symbol of an object being written is defined against. A
+/// section index from `SHN_LORESERVE` up fits `st_shndx` only as
+/// `SHN_XINDEX`, the index in the `SHT_SYMTAB_SHNDX` table (ELF gABI,
+/// "Symbol Table").
+#[cfg(feature = "native-emit")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum SymSection {
+    #[default]
+    Undef,
+    Abs,
+    Common,
+    Sec(u32),
+}
+
+#[cfg(feature = "native-emit")]
+impl SymSection {
+    /// `(st_shndx, the SHT_SYMTAB_SHNDX word)`.
+    pub(crate) fn encode(self) -> (u16, u32) {
+        match self {
+            SymSection::Undef => (SHN_UNDEF, 0),
+            SymSection::Abs => (SHN_ABS, 0),
+            SymSection::Common => (SHN_COMMON, 0),
+            SymSection::Sec(n) if n < u32::from(SHN_LORESERVE) => (n as u16, 0),
+            SymSection::Sec(n) => (SHN_XINDEX, n),
+        }
+    }
+}
+
+/// `e_shnum` for an object of `count` sections: from `SHN_LORESERVE` up it
+/// is 0 and section 0's `sh_size` holds the count (ELF gABI, "ELF Header").
+#[cfg(feature = "native-emit")]
+pub(crate) fn e_shnum_field(count: usize) -> u16 {
+    match u16::try_from(count) {
+        Ok(n) if n < SHN_LORESERVE => n,
+        _ => 0,
+    }
+}
+
+/// `e_shstrndx` for a `.shstrtab` at `index`: from `SHN_LORESERVE` up it is
+/// `SHN_XINDEX` and section 0's `sh_link` holds the index.
+#[cfg(feature = "native-emit")]
+pub(crate) fn e_shstrndx_field(index: u32) -> u16 {
+    match u16::try_from(index) {
+        Ok(n) if n < SHN_LORESERVE => n,
+        _ => SHN_XINDEX,
+    }
 }
 
 #[repr(C)]

@@ -25,6 +25,8 @@ pub(super) enum Supply {
     /// A function `#pragma intrinsic` binds, as a bundled header does; it
     /// is not a builtin until a pragma names it.
     Library(Intrinsic),
+    /// A registry entry of the AArch64 targets only, as clang has it.
+    Aarch64(Intrinsic),
 }
 
 pub(super) struct Builtin {
@@ -91,6 +93,13 @@ pub(super) const BUILTINS: &[Builtin] = &[
     registry("__builtin_va_arg", Intrinsic::VaArg),
     registry("__builtin_va_end", Intrinsic::VaEnd),
     registry("__builtin_va_copy", Intrinsic::VaCopy),
+    // Resolved where an `always_inline` variadic function is inlined.
+    registry("__builtin_va_arg_pack", Intrinsic::VaArgPack),
+    registry("__builtin_va_arg_pack_len", Intrinsic::VaArgPackLen),
+    Builtin {
+        name: "__builtin_sponentry",
+        supply: Supply::Aarch64(Intrinsic::SpEntry),
+    },
     // `unsigned long` is 8 bytes on LP64 (matching the `ll` forms) and 4
     // on LLP64 (matching the plain forms).
     by_long("__builtin_clzl", Intrinsic::Clzll, Intrinsic::Clz),
@@ -110,8 +119,11 @@ pub(super) const BUILTINS: &[Builtin] = &[
     direct("__builtin_shufflevector"),
     direct("__builtin_types_compatible_p"),
     direct("__builtin_object_size"),
+    direct("__builtin_dynamic_object_size"),
     direct("__builtin_offsetof"),
     direct("__builtin_has_attribute"),
+    direct("__builtin_os_log_format"),
+    direct("__builtin_os_log_format_buffer_size"),
     direct("__builtin_add_overflow"),
     direct("__builtin_sub_overflow"),
     direct("__builtin_mul_overflow"),
@@ -167,6 +179,15 @@ pub(super) const BUILTINS: &[Builtin] = &[
     direct("__builtin_islessequal"),
     direct("__builtin_islessgreater"),
     direct("__builtin_isunordered"),
+    direct("__builtin_isnan"),
+    direct("__builtin_isinf"),
+    direct("__builtin_isinf_sign"),
+    direct("__builtin_isfinite"),
+    direct("__builtin_isnormal"),
+    direct("__builtin_signbit"),
+    direct("__builtin_signbitf"),
+    direct("__builtin_signbitl"),
+    direct("__builtin_fpclassify"),
     direct("__builtin_inf"),
     direct("__builtin_inff"),
     direct("__builtin_infl"),
@@ -175,6 +196,13 @@ pub(super) const BUILTINS: &[Builtin] = &[
     direct("__builtin_huge_vall"),
     direct("__builtin_nan"),
     direct("__builtin_nanf"),
+    direct("__builtin_nanl"),
+    direct("__builtin_nans"),
+    direct("__builtin_nansf"),
+    direct("__builtin_nansl"),
+    direct("__builtin_classify_type"),
+    direct("__builtin_assume"),
+    direct("__builtin_flt_rounds"),
     direct("__builtin_extract_return_addr"),
     direct("__builtin_frob_return_addr"),
     // GCC's `__atomic` and `__sync` builtins, lowered at the call site onto
@@ -263,7 +291,29 @@ pub(super) const BUILTINS: &[Builtin] = &[
 /// Sorted for the binary search.
 #[rustfmt::skip]
 pub(super) const LIBRARY_BUILTINS: &[(&str, &str)] = &[
-    ("__clear_cache", "void(void *, void *)"), ("_exit", "_Noreturn void(int)"),
+    ("__clear_cache", "void(void *, void *)"),
+    ("__fprintf_chk", "int(FILE *, int, const char *, ...)"),
+    ("__memccpy_chk", "void *(void *, const void *, int, size_t, size_t)"),
+    ("__memcpy_chk", "void *(void *, const void *, size_t, size_t)"),
+    ("__memmove_chk", "void *(void *, const void *, size_t, size_t)"),
+    ("__mempcpy_chk", "void *(void *, const void *, size_t, size_t)"),
+    ("__memset_chk", "void *(void *, int, size_t, size_t)"),
+    ("__printf_chk", "int(int, const char *, ...)"),
+    ("__snprintf_chk", "int(char *, size_t, int, size_t, const char *, ...)"),
+    ("__sprintf_chk", "int(char *, int, size_t, const char *, ...)"),
+    ("__stpcpy_chk", "char *(char *, const char *, size_t)"),
+    ("__stpncpy_chk", "char *(char *, const char *, size_t, size_t)"),
+    ("__strcat_chk", "char *(char *, const char *, size_t)"),
+    ("__strcpy_chk", "char *(char *, const char *, size_t)"),
+    ("__strlcat_chk", "size_t(char *, const char *, size_t, size_t)"),
+    ("__strlcpy_chk", "size_t(char *, const char *, size_t, size_t)"),
+    ("__strncat_chk", "char *(char *, const char *, size_t, size_t)"),
+    ("__strncpy_chk", "char *(char *, const char *, size_t, size_t)"),
+    ("__vfprintf_chk", "int(FILE *, int, const char *, va_list)"),
+    ("__vprintf_chk", "int(int, const char *, va_list)"),
+    ("__vsnprintf_chk", "int(char *, size_t, int, size_t, const char *, va_list)"),
+    ("__vsprintf_chk", "int(char *, int, size_t, const char *, va_list)"),
+    ("_exit", "_Noreturn void(int)"),
     ("abort", "_Noreturn void(void)"),
     ("acos", "double(double)"), ("acosf", "float(float)"),
     ("acosh", "double(double)"), ("acoshf", "float(float)"),
@@ -426,6 +476,10 @@ pub(super) const FALLBACK_FUNCTIONS: &[(&str, &str)] = &[
     ("memset", "void *(void *, int, size_t)"),
     ("nan", "double(const char *)"),
     ("nanf", "float(const char *)"),
+    ("nanl", "long double(const char *)"),
+    ("nans", "double(const char *)"),
+    ("nansf", "float(const char *)"),
+    ("nansl", "long double(const char *)"),
 ];
 
 /// Whether `name` is an MSVC intrinsic `target` lowers at the call site.
@@ -440,6 +494,7 @@ fn lookup(name: &str) -> Option<&'static Builtin> {
 fn registry_id(supply: Supply, target: Target) -> Option<i64> {
     match supply {
         Supply::Registry(kind) | Supply::Library(kind) => Some(kind as i64),
+        Supply::Aarch64(kind) => target.is_aarch64().then_some(kind as i64),
         Supply::RegistryByLong { lp64, llp64 } => Some(if target.long_width_bytes() == 8 {
             lp64 as i64
         } else {
@@ -453,7 +508,7 @@ fn registry_id(supply: Supply, target: Target) -> Option<i64> {
 /// builtin usable with no header that lowers through the registry.
 pub(super) fn preseeded(target: Target) -> impl Iterator<Item = (&'static str, i64)> {
     BUILTINS.iter().filter_map(move |b| match b.supply {
-        Supply::Registry(_) | Supply::RegistryByLong { .. } => {
+        Supply::Registry(_) | Supply::RegistryByLong { .. } | Supply::Aarch64(_) => {
             registry_id(b.supply, target).map(|id| (b.name, id))
         }
         Supply::Direct | Supply::Library(_) => None,
@@ -513,13 +568,90 @@ pub(super) fn has_builtin(name: &str, target: Target) -> bool {
         return true;
     }
     match lookup(name) {
-        Some(b) => !matches!(b.supply, Supply::Library(_)),
+        Some(b) => match b.supply {
+            Supply::Library(_) => false,
+            Supply::Aarch64(_) => target.is_aarch64(),
+            _ => true,
+        },
         None => {
             library_alias(name).is_some()
                 || crate::c5::simd::lookup(name)
                     .is_some_and(|op| crate::c5::simd::on_target(op, target))
         }
     }
+}
+
+/// Who reports a `FEATURES` row: badc's C, the Aro emulation, badc's C on Darwin.
+pub(super) const BADC: u8 = 1;
+pub(super) const ARO: u8 = 2;
+pub(super) const BADC_DARWIN: u8 = 4;
+const BOTH: u8 = BADC | ARO;
+/// The version of a feature only `__has_extension` reports.
+const EXTENSION: u32 = u32::MAX;
+
+/// The `__has_feature` names (clang's Features.def), with the edition from
+/// which `__has_feature` reports them and who does; `__has_extension`
+/// reports them in every edition. badc's are gcc 16's that badc implements.
+const FEATURES: &[(&str, u32, u8)] = &[
+    (
+        "c_alignas c_alignof c_atomic c_generic_selections c_static_assert c_thread_local",
+        201112,
+        BOTH,
+    ),
+    ("c_attributes c_fixed_enum", 202311, ARO),
+    (
+        "enumerator_attributes attribute_deprecated_with_message \
+         attribute_unavailable_with_message",
+        0,
+        BOTH,
+    ),
+    (
+        "attribute_availability attribute_availability_with_message \
+         attribute_availability_with_replacement attribute_availability_with_version_underscores",
+        0,
+        BADC_DARWIN,
+    ),
+    (
+        "assume_nonnull c_thread_safety_attributes nullability nullability_on_arrays \
+         nullability_nullable_result",
+        0,
+        ARO,
+    ),
+    (
+        "statement_attributes_with_gnu_syntax gnu_asm gnu_asm_goto_with_outputs \
+         define_target_os_macros",
+        EXTENSION,
+        ARO,
+    ),
+    (
+        "attribute_analyzer_noreturn attribute_availability attribute_availability_with_message \
+         attribute_availability_app_extension attribute_availability_with_version_underscores \
+         attribute_availability_tvos attribute_availability_watchos \
+         attribute_availability_with_strict attribute_availability_with_replacement \
+         attribute_availability_in_templates attribute_availability_swift \
+         attribute_cf_returns_not_retained attribute_cf_returns_retained \
+         attribute_cf_returns_on_parameters attribute_deprecated_with_replacement \
+         attribute_ext_vector_type attribute_ns_returns_not_retained \
+         attribute_ns_returns_retained attribute_ns_consumes_self attribute_ns_consumed \
+         attribute_cf_consumed attribute_overloadable attribute_unused_on_fields \
+         attribute_diagnose_if_objc",
+        0,
+        ARO,
+    ),
+];
+
+/// Whether `who` reports the feature `name` (`__name__` as `name`) under
+/// `__STDC_VERSION__` `std`, to `__has_extension` when `extension`.
+pub(super) fn has_feature(name: &str, std: Option<u32>, who: u8, extension: bool) -> bool {
+    let name = match name.strip_prefix("__").and_then(|n| n.strip_suffix("__")) {
+        Some(inner) if name.len() >= 4 => inner,
+        _ => name,
+    };
+    let reported = |&&(_, since, w): &&(&str, u32, u8)| {
+        w & who != 0 && (extension || std.unwrap_or(0) >= since)
+    };
+    (FEATURES.iter().filter(reported))
+        .any(|(names, ..)| names.split_whitespace().any(|n| n == name))
 }
 
 /// The feature-test operators badc provides. They are not macros, but

@@ -18,21 +18,9 @@ Disassembly of section .text:
                	ret
 
 <main>:
-               	str	x20, [sp, #-0x20]!
-               	stp	x29, x30, [sp, #0x10]
-               	add	x29, sp, #0x10
-               	mov	x20, #0x0               // =0
-               	mov	x0, x20
-               	bl	<addr>
-               	cbnz	w0, <addr>
-               	add	x20, x20, #0x1
-               	cmp	w20, #0x14
+               	mov	x0, #0x0                // =0
+               	add	x0, x0, #0x1
+               	cmp	w0, #0x14
                	b.lt	<addr>
                	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp, #0x10]
-               	ldr	x20, [sp], #0x20
-               	ret
-               	add	x0, x20, #0x1
-               	ldp	x29, x30, [sp, #0x10]
-               	ldr	x20, [sp], #0x20
                	ret

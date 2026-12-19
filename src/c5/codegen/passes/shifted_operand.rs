@@ -5,7 +5,8 @@
 //! and a commutative `op` takes `s` on either side. Both forms compute in
 //! 64 bits, so no value changes. The rewrite is in place at the reader and
 //! leaves the shift to the emit's skip of unread values, except that a
-//! materialized immediate of a commutative `BinopI` takes over its slot.
+//! materialized immediate can take over its slot, and a word mask may
+//! move across a logical operation whose other input is a word.
 
 use alloc::vec::Vec;
 
@@ -88,6 +89,63 @@ fn match_shift_imm(func: &FunctionSsa, counts: &[u32], idx: usize) -> Option<[(u
     ])
 }
 
+/// Distribute a truncation over a bitwise self-mix in reverse:
+/// `((x << k) & U32_MAX) ^ x` becomes `(x ^ (x << k)) & U32_MAX`
+/// for a zero-extended x. The second spelling can use a single W write.
+/// Reusing the same input means it is already available at the mask.
+fn word_mix(func: &FunctionSsa, counts: &[u32], idx: usize) -> Option<[(usize, Inst); 2]> {
+    use crate::c5::codegen::ssa::selection::aarch64::unsigned_word;
+
+    let Inst::Binop {
+        op: op @ (BinOp::Or | BinOp::Xor | BinOp::And),
+        lhs,
+        rhs,
+    } = func.insts[idx]
+    else {
+        return None;
+    };
+    let pair = |mask: ValueId, x: ValueId| {
+        let Inst::BinopI {
+            op: BinOp::And,
+            lhs: shifted,
+            rhs_imm: 0xffff_ffff,
+        } = func.insts[mask as usize]
+        else {
+            return None;
+        };
+        if counts[mask as usize] != 1 {
+            return None;
+        }
+        let (source, BinOp::Shl, amount @ 1..=31) = single_use_shift(func, counts, shifted)? else {
+            return None;
+        };
+        if source != x || !unsigned_word(&func.insts[x as usize]) {
+            return None;
+        }
+        Some([
+            (
+                mask as usize,
+                Inst::ShiftOp {
+                    op,
+                    lhs: x,
+                    rhs: x,
+                    shift: BinOp::Shl,
+                    amount,
+                },
+            ),
+            (
+                idx,
+                Inst::BinopI {
+                    op: BinOp::And,
+                    lhs: mask,
+                    rhs_imm: 0xffff_ffff,
+                },
+            ),
+        ])
+    };
+    pair(lhs, rhs).or_else(|| pair(rhs, lhs))
+}
+
 /// Walk every function, folding recognized shifts into their readers.
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
     for func in funcs.iter_mut() {
@@ -99,7 +157,9 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
             }
             if let Some(fused) = match_shift_op(func, &counts, idx) {
                 rewrites.push((idx, fused));
-            } else if let Some(pair) = match_shift_imm(func, &counts, idx) {
+            } else if let Some(pair) =
+                match_shift_imm(func, &counts, idx).or_else(|| word_mix(func, &counts, idx))
+            {
                 rewrites.extend(pair);
             }
         }

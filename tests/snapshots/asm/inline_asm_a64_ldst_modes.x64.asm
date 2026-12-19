@@ -29,11 +29,11 @@ Disassembly of section .text:
                	movq	<rip>, %rcx # <addr>
                	movq	<rip>, %rax # <addr>
                	movq	<rip>, %rdx # <addr>
-               	leaq	(%rcx,%rax), %rsi
-               	addq	%rax, %rsi
-               	addq	%rcx, %rsi
-               	subq	%rdx, %rax
-               	addq	%rsi, %rax
-               	addq	%rdx, %rax
-               	addq	%rcx, %rax
+               	leal	(%rcx,%rax), %esi
+               	addl	%eax, %esi
+               	addl	%ecx, %esi
+               	subl	%edx, %eax
+               	addl	%esi, %eax
+               	addl	%edx, %eax
+               	addl	%ecx, %eax
                	retq

@@ -491,6 +491,7 @@ fn synth_program_and_build(
         guard_cf: merged.guard_cf.clone(),
         reloc_call_sites: Vec::new(),
         user_extern_call_sites: Vec::new(),
+        far_branch_sites: Vec::new(),
         user_extern_data_refs: Vec::new(),
         ssa_line_rows: Vec::new(),
         imports,
@@ -513,16 +514,7 @@ fn synth_program_and_build(
             .iter()
             .map(|&instr_offset| crate::c5::codegen::TlsIndexFixup { instr_offset })
             .collect(),
-        macho_tlv_fixups: merged
-            .macho_tlv_fixups
-            .iter()
-            .map(
-                |&(adrp_offset, descriptor_index)| crate::c5::codegen::MachoTlvFixup {
-                    adrp_offset,
-                    descriptor_index,
-                },
-            )
-            .collect(),
+        macho_tlv_fixups: merged.macho_tlv_fixups.clone(),
         macho_tlv_descriptors: merged
             .macho_tlv_descriptors
             .iter()
@@ -596,6 +588,7 @@ fn synth_program(
         file_asm: Vec::new(),
         asm_weak_names: Vec::new(),
         asm_global_names: Vec::new(),
+        asm_definitions: Default::default(),
         asm_visibility: Vec::new(),
         variant_pcs: Vec::new(),
         asm_unit: false,
@@ -635,11 +628,14 @@ fn synth_program(
         dylibs: Vec::new(),
         dllmain_pc: None,
         source_files: Vec::new(),
+        dwarf_language: crate::c5::program::DW_LANG_C99,
+        debug_names: alloc::collections::BTreeMap::new(),
         source_path: String::new(),
         variables: Vec::new(),
         structs: Vec::new(),
         typedefs: Vec::new(),
         prototypes: Vec::new(),
+        zig_translation: String::new(),
         enums: Vec::new(),
         entry_name: Some(entry_name.to_string()),
         entry_pragma: None,
@@ -695,13 +691,17 @@ fn function_table(merged: &MergedNative, pc_to_native: PcMap) -> FunctionTable {
         prologue_native: alloc::collections::BTreeMap::new(),
         pc_to_native,
     };
-    // The `__start_` / `__stop_` bounds the link gives a code section mark
-    // no function.
+    // The `__start_` / `__stop_` or `section$start$` / `section$end$`
+    // bounds the link gives a code section mark no function.
     let bound = |name: &str, sym: &super::link::MergedSymbol| {
+        use crate::c5::mach_o_name::{section_bound, section_pair};
         let bare = (name.strip_prefix("__start_")).or_else(|| name.strip_prefix("__stop_"));
+        let pair = section_bound(name).map(|(seg, sect, _)| (seg, sect));
         sym.kind == STT_NOTYPE
             && sym.size == 0
-            && bare.is_some_and(|b| merged.named_code_sections.iter().any(|n| n.name == b))
+            && (merged.named_code_sections.iter()).any(|n| {
+                bare == Some(&n.name) || pair.is_some_and(|p| section_pair(&n.name) == Some(p))
+            })
     };
     for (name, sym) in &merged.defined {
         if !matches!(sym.section, NativeSymSection::Text) || name.is_empty() || bound(name, sym) {
@@ -2094,6 +2094,7 @@ mod tests {
         );
         MergedNative {
             applied_text_relocs: Vec::new(),
+            thunk_islands: Default::default(),
             named_sections: Vec::new(),
             named_code_sections: Vec::new(),
             export_forms: Vec::new(),
@@ -2158,9 +2159,9 @@ mod tests {
             debug_info_text_relocs: alloc::vec![],
             debug_info_data_relocs: alloc::vec![],
             debug_line_text_relocs: alloc::vec![],
-            prologue_ends: hashbrown::HashMap::new(),
-            early_returns: hashbrown::HashMap::new(),
-            unwind: hashbrown::HashMap::new(),
+            prologue_ends: crate::hash::HashMap::default(),
+            early_returns: crate::hash::HashMap::default(),
+            unwind: crate::hash::HashMap::default(),
             seh_rows: alloc::vec::Vec::new(),
             local_funcs: alloc::vec::Vec::new(),
             symbols: alloc::vec::Vec::new(),

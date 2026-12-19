@@ -30,10 +30,10 @@ Disassembly of section .text:
                	cmp	w3, #0x1
                	b.ne	<addr>
                	mov	x1, #0x1                // =1
-               	stur	w1, [x29, #-0x8]
+               	str	w1, [sp, #0x8]
                	adrp	x1, <addr>
                	add	x1, x1, <lo12>
-               	ldursw	x2, [x29, #-0x8]
+               	ldrsw	x2, [sp, #0x8]
                	add	x1, x1, x2, lsl #2
                	ldrb	w2, [x1]
                	ldrb	w3, [x1, #0x2]

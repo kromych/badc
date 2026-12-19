@@ -153,11 +153,10 @@ Disassembly of section .text:
                	ret
 
 <counter>:
-               	adrp	x0, <page>
-               	ldrsw	x1, [x0, #0x84]
-               	add	x1, x1, #0x1
-               	str	w1, [x0, #0x84]
-               	mov	x0, x1
+               	adrp	x1, <page>
+               	ldrsw	x0, [x1, #0x84]
+               	add	x0, x0, #0x1
+               	str	w0, [x1, #0x84]
                	ret
 
 <vol>:

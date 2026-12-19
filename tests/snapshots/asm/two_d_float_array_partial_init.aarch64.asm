@@ -50,74 +50,62 @@ Disassembly of section .text:
                	movi	d0, #0000000000000000
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	s1, [x0]
-               	ldr	s2, [x0, #0x4]
+               	ldp	s1, s2, [x0]
                	fadd	s1, s1, s2
                	ldr	s2, [x0, #0x8]
                	fadd	s1, s1, s2
                	fadd	s0, s0, s1
-               	ldr	s1, [x0, #0x10]
-               	ldr	s2, [x0, #0x14]
+               	ldp	s1, s2, [x0, #0x10]
                	fadd	s1, s1, s2
                	ldr	s2, [x0, #0x18]
                	fadd	s1, s1, s2
                	fadd	s0, s0, s1
-               	ldr	s1, [x0, #0x20]
-               	ldr	s2, [x0, #0x24]
+               	ldp	s1, s2, [x0, #0x20]
                	fadd	s1, s1, s2
                	ldr	s2, [x0, #0x28]
                	fadd	s1, s1, s2
                	fadd	s0, s0, s1
-               	ldr	s1, [x0, #0x30]
-               	ldr	s2, [x0, #0x34]
+               	ldp	s1, s2, [x0, #0x30]
                	fadd	s1, s1, s2
                	ldr	s2, [x0, #0x38]
                	fadd	s1, s1, s2
                	fadd	s0, s0, s1
-               	ldr	s1, [x0, #0x40]
-               	ldr	s2, [x0, #0x44]
+               	ldp	s1, s2, [x0, #0x40]
                	fadd	s1, s1, s2
                	ldr	s2, [x0, #0x48]
                	fadd	s1, s1, s2
                	fadd	s0, s0, s1
-               	ldr	s1, [x0, #0x50]
-               	ldr	s2, [x0, #0x54]
+               	ldp	s1, s2, [x0, #0x50]
                	fadd	s1, s1, s2
                	ldr	s2, [x0, #0x58]
                	fadd	s1, s1, s2
                	fadd	s0, s0, s1
-               	ldr	s1, [x0, #0x60]
-               	ldr	s2, [x0, #0x64]
+               	ldp	s1, s2, [x0, #0x60]
                	fadd	s1, s1, s2
                	ldr	s2, [x0, #0x68]
                	fadd	s1, s1, s2
                	fadd	s0, s0, s1
-               	ldr	s1, [x0, #0x70]
-               	ldr	s2, [x0, #0x74]
+               	ldp	s1, s2, [x0, #0x70]
                	fadd	s1, s1, s2
                	ldr	s2, [x0, #0x78]
                	fadd	s1, s1, s2
                	fadd	s0, s0, s1
-               	ldr	s1, [x0, #0x80]
-               	ldr	s2, [x0, #0x84]
+               	ldp	s1, s2, [x0, #0x80]
                	fadd	s1, s1, s2
                	ldr	s2, [x0, #0x88]
                	fadd	s1, s1, s2
                	fadd	s0, s0, s1
-               	ldr	s1, [x0, #0x90]
-               	ldr	s2, [x0, #0x94]
+               	ldp	s1, s2, [x0, #0x90]
                	fadd	s1, s1, s2
                	ldr	s2, [x0, #0x98]
                	fadd	s1, s1, s2
                	fadd	s0, s0, s1
-               	ldr	s1, [x0, #0xa0]
-               	ldr	s2, [x0, #0xa4]
+               	ldp	s1, s2, [x0, #0xa0]
                	fadd	s1, s1, s2
                	ldr	s2, [x0, #0xa8]
                	fadd	s1, s1, s2
                	fadd	s0, s0, s1
-               	ldr	s1, [x0, #0xb0]
-               	ldr	s2, [x0, #0xb4]
+               	ldp	s1, s2, [x0, #0xb0]
                	fadd	s1, s1, s2
                	ldr	s2, [x0, #0xb8]
                	fadd	s1, s1, s2

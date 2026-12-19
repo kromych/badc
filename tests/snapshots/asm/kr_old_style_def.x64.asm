@@ -27,8 +27,8 @@ Disassembly of section .text:
 
 <mix>:
                	movsbq	%sil, %rsi
-               	subq	%rdx, %rdi
-               	leaq	(%rdi,%rsi), %rax
+               	subl	%edx, %edi
+               	leal	(%rdi,%rsi), %eax
                	retq
 
 <first>:

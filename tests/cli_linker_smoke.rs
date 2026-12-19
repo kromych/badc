@@ -22,6 +22,22 @@ fn badc() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_badc"))
 }
 
+/// The file holding the DWARF of the image `exe`: on macOS its dSYM's, as
+/// `dsymutil` places it.
+fn debug_file(exe: &Path) -> PathBuf {
+    let mut bundle = exe.as_os_str().to_owned();
+    bundle.push(".dSYM");
+    let name = exe.file_name().expect("image file name");
+    let dwarf = Path::new(&bundle)
+        .join("Contents/Resources/DWARF")
+        .join(name);
+    if dwarf.exists() {
+        dwarf
+    } else {
+        exe.to_path_buf()
+    }
+}
+
 fn tempdir(name: &str) -> TempDir {
     TempDir::new(&format!("badc-linker-test-{name}"))
 }
@@ -148,7 +164,7 @@ fn two_sources_compile_separately_then_link() {
 #[test]
 fn a_comdat_group_in_two_objects_links_once() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping a_comdat_group_in_two_objects_links_once: no cc");
+        common::skip("no cc");
         return;
     };
     let dir = tempdir("elf-comdat-groups");
@@ -257,6 +273,60 @@ fn a_shared_library_operand_takes_part_in_a_script_link() {
     assert_eq!(needed, ["libu.so"]);
 }
 
+/// GNU ld's `--gc-sections` drops the input sections the entry does not
+/// reach. A `-T` link through the driver takes it plainly and through
+/// `-Wl,`, and a later `--no-gc-sections` keeps every section.
+#[test]
+fn a_script_link_collects_unreferenced_sections_under_gc_sections() {
+    let dir = tempdir("script-link-gc");
+    let unit_src = write_source(
+        &dir,
+        "g.s",
+        "\t.section .text.start,\"ax\"\n\t.globl _start\n_start:\tcall used\n\tret\n\
+         \t.section .text.used,\"ax\"\n\t.globl used\nused:\tret\n\
+         \t.section .text.unused,\"ax\"\n\t.globl unused\nunused:\tret\n\
+         \t.quad 0x1122334455667788\n",
+    );
+    let script = write_source(
+        &dir,
+        "s.lds",
+        "ENTRY(_start)\nSECTIONS { . = 0x400000; .text : { *(.text*) } }\n",
+    );
+    let (unit, image) = (dir.join("g.o"), dir.join("t.elf"));
+    let target = ["-q", "-w", "--target=linux-x64"];
+    run(
+        Command::new(badc())
+            .args(target)
+            .arg("-c")
+            .arg(&unit_src)
+            .arg("-o")
+            .arg(&unit),
+        "assemble the unit",
+    );
+    let marker = 0x1122_3344_5566_7788u64.to_le_bytes();
+    for (flags, kept) in [
+        (&[][..], true),
+        (&["--gc-sections"][..], false),
+        (&["-Wl,--gc-sections"][..], false),
+        (&["-Wl,--gc-sections,--no-gc-sections"][..], true),
+    ] {
+        run(
+            Command::new(badc())
+                .args(target)
+                .arg("-T")
+                .arg(&script)
+                .args(flags)
+                .arg(&unit)
+                .arg("-o")
+                .arg(&image),
+            "link under the script",
+        );
+        let bytes = std::fs::read(&image).expect("read the image");
+        let found = bytes.windows(marker.len()).any(|w| w == marker);
+        assert_eq!(found, kept, "{flags:?}");
+    }
+}
+
 /// `n_sect` numbers a Mach-O image's sections in one byte
 /// (`<mach-o/nlist.h>`, `MAX_SECT`). An image of more sections was written
 /// with wrapped counts and indices, which the loader killed; it is refused,
@@ -282,20 +352,106 @@ fn a_mach_o_image_of_more_sections_than_n_sect_numbers_is_refused() {
             .output()
             .expect("badc")
     };
-    let most = link(239);
+    let most = link(238);
     assert!(
         most.status.success(),
         "{}",
         String::from_utf8_lossy(&most.stderr)
     );
-    let past = link(240);
+    let past = link(239);
     let stderr = String::from_utf8_lossy(&past.stderr);
     assert!(
         !past.status.success()
-            && stderr.contains("240 named sections")
+            && stderr.contains("239 named sections")
             && stderr.contains("[B4002]"),
         "{stderr}"
     );
+}
+
+/// The load commands of a 64-bit Mach-O file: `(cmd, bytes)`.
+fn mach_o_commands(file: &[u8]) -> Vec<(u32, &[u8])> {
+    let u32_at = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+    let mut at = 32;
+    (0..u32_at(16))
+        .map(|_| {
+            let (cmd, size) = (u32_at(at), u32_at(at + 4) as usize);
+            at += size;
+            (cmd, &file[at - size..at])
+        })
+        .collect()
+}
+
+/// `-g` on macOS leaves the DWARF to the image's dSYM, as `ld` leaves it to
+/// `dsymutil`: an `MH_DSYM` file of the image's UUID at
+/// `<image>.dSYM/Contents/Resources/DWARF/<image>`, whose `__DWARF` segment
+/// holds a `.debug_aranges` covering the code, which a debugger takes a
+/// dSYM's to be complete. The image carries no `__DWARF`.
+#[test]
+fn a_mach_o_debug_build_writes_its_dwarf_to_a_dsym() {
+    const LC_SEGMENT_64: u32 = 0x19;
+    const LC_SYMTAB: u32 = 0x2;
+    const LC_UUID: u32 = 0x1b;
+    let dir = tempdir("macho-dsym");
+    let src = write_source(&dir, "prog.c", "int main(void) { return 0; }\n");
+    let exe = dir.join("prog");
+    run(
+        Command::new(badc())
+            .args(["-q", "-g", "--target=macos-aarch64", "-o"])
+            .arg(&exe)
+            .arg(&src),
+        "build with -g",
+    );
+    let image = std::fs::read(&exe).expect("read image");
+    let dsym = std::fs::read(debug_file(&exe)).expect("read dSYM");
+    let le32 = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let le64 = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let uuid = |file| -> Vec<u8> {
+        let lcs = mach_o_commands(file);
+        let (_, lc) = lcs.iter().find(|(c, _)| *c == LC_UUID).expect("LC_UUID");
+        lc[8..24].to_vec()
+    };
+    let segment = |file, name: &[u8]| {
+        let lcs = mach_o_commands(file);
+        lcs.into_iter()
+            .find(|(c, lc)| *c == LC_SEGMENT_64 && lc[8..24].starts_with(name))
+            .map(|(_, lc)| lc)
+    };
+    assert_eq!(le32(&dsym, 12), 0xa, "MH_DSYM");
+    assert_eq!(uuid(&image), uuid(&dsym));
+    assert!(segment(&image, b"__DWARF\0").is_none());
+    let plist = dir.join("prog.dSYM/Contents/Info.plist");
+    let plist = std::fs::read_to_string(plist).expect("Info.plist");
+    assert!(plist.contains("com.apple.xcode.dsym.prog"), "{plist}");
+
+    let dwarf = segment(&dsym, b"__DWARF\0").expect("__DWARF");
+    let aranges = (0..le32(dwarf, 64) as usize)
+        .map(|i| &dwarf[72 + 80 * i..72 + 80 * (i + 1)])
+        .find(|sect| sect.starts_with(b"__debug_aranges\0"))
+        .map(|sect| &dsym[le32(sect, 48) as usize..][..le64(sect, 40) as usize])
+        .expect("__debug_aranges");
+    let lcs = mach_o_commands(&image);
+    let (_, symtab) = lcs
+        .iter()
+        .find(|(c, _)| *c == LC_SYMTAB)
+        .expect("LC_SYMTAB");
+    let (symoff, nsyms, stroff) = (le32(symtab, 8), le32(symtab, 12), le32(symtab, 16));
+    let main = (0..nsyms as usize)
+        .map(|i| &image[symoff as usize + 16 * i..][..16])
+        .find(|n| image[(stroff + le32(n, 0)) as usize..].starts_with(b"_main\0"))
+        .map(|n| le64(n, 8))
+        .expect("_main");
+    let (mut at, mut covered) = (0, false);
+    while at < aranges.len() {
+        // A DWARF32 set: its 16-byte header, then the tuples.
+        let set = &aranges[at..at + 4 + le32(aranges, at) as usize];
+        assert_eq!(&set[4..6], &[2, 0], "version 2");
+        covered |= (set[16..].chunks(16))
+            .map(|t| (le64(t, 0), le64(t, 8)))
+            .take_while(|&t| t != (0, 0))
+            .any(|(start, len)| (start..start + len).contains(&main));
+        at += set.len();
+    }
+    assert!(covered, "_main at {main:#x} is outside .debug_aranges");
 }
 
 /// `ar x` writes a member to a file of the current directory named by the
@@ -429,6 +585,92 @@ fn a_displaced_comdat_group_takes_its_relocations_and_constructor_with_it() {
     const DT_INIT_ARRAYSZ: u64 = 27;
     let size = tags.iter().find(|t| t.0 == DT_INIT_ARRAYSZ).map(|t| t.1);
     assert_eq!(size, Some(8), "one constructor entry");
+}
+
+/// A displaced group's sections take no bytes in the image: its code, its
+/// read-only, writable and thread-local data, and its zero fill, while the
+/// sections the unit holds past them keep their contents and alignment.
+#[test]
+fn a_displaced_comdat_groups_bytes_stay_out_of_the_image() {
+    let dir = tempdir("displaced-bytes");
+    let group = |b: u8, zero_fill: usize| {
+        format!(
+            "\t.section .text.f,\"axG\",@progbits,f,comdat\n\
+             \t.globl f\nf:\tmovl ${:#x}, %eax\n\tret\n\
+             \t.section .rodata.f,\"aG\",@progbits,f,comdat\n\t.quad {:#x}\n\
+             \t.section .data.f,\"awG\",@progbits,f,comdat\n\t.quad {:#x}\n\
+             \t.section .tdata.f,\"awTG\",@progbits,f,comdat\n\t.long {:#x}\n\
+             \t.section .tbss.f,\"awTG\",@nobits,f,comdat\n\t.zero {zero_fill}\n",
+            u32::from_ne_bytes([b; 4]),
+            u64::from_ne_bytes([b + 1; 8]),
+            u64::from_ne_bytes([b + 2; 8]),
+            u32::from_ne_bytes([b + 3; 4]),
+        )
+    };
+    let kept = group(0x11, 8)
+        + "\t.text\n\t.globl main\nmain:\tcall f\n\tcmpl $0x11111111, %eax\n\tjne 1f\n\
+           \tcall h\n\tcmpl $0x66666666, %eax\n\tjne 1f\n\
+           \tmovabsq $0x7777777777777777, %rcx\n\tcmpq k(%rip), %rcx\n\tjne 1f\n\
+           \tmovabsq $0x7878787878787878, %rcx\n\tcmpq m(%rip), %rcx\n\tjne 1f\n\
+           \tcmpl $5, %fs:w@tpoff\n\tjne 1f\n\
+           \tmovl $3, %fs:z@tpoff\n\tcmpl $3, %fs:z@tpoff\n\tjne 1f\n\
+           \txorl %eax, %eax\n\tret\n1:\tmovl $1, %eax\n\tret\n";
+    let lost = "\t.text\n\t.globl g\ng:\tret\n".to_string()
+        + &group(0x22, 64)
+        + "\t.section .text.h,\"ax\",@progbits\n\t.p2align 4\n\t.globl h\n\
+           h:\tmovl $0x66666666, %eax\n\tret\n\
+           \t.section .rodata.k,\"a\",@progbits\n\t.p2align 3\n\t.globl k\n\
+           k:\t.quad 0x7777777777777777\n\
+           \t.section .data.m,\"aw\",@progbits\n\t.p2align 3\n\t.globl m\n\
+           m:\t.quad 0x7878787878787878\n\
+           \t.section .tdata.w,\"awT\",@progbits\n\t.p2align 2\n\t.globl w\nw:\t.long 5\n\
+           \t.section .tbss.z,\"awT\",@nobits\n\t.p2align 2\n\t.globl z\nz:\t.zero 4\n";
+    let mut objects = Vec::new();
+    for (name, text) in [("kept.s", kept), ("lost.s", lost)] {
+        let src = write_source(&dir, name, &text);
+        let obj = src.with_extension("o");
+        run(
+            Command::new(badc())
+                .args(["-q", "--target=linux-x64", "-c"])
+                .arg(&src)
+                .arg("-o")
+                .arg(&obj),
+            "assemble a unit",
+        );
+        objects.push(obj);
+    }
+    let image = dir.join("prog");
+    run(
+        Command::new(badc())
+            .args(["-q", "--target=linux-x64"])
+            .args(&objects)
+            .arg("-o")
+            .arg(&image),
+        "link the kept and the displaced group",
+    );
+    let bytes = std::fs::read(&image).expect("read the image");
+    let holds = |b: u8, n: usize| bytes.windows(n).any(|w| w.iter().all(|&x| x == b));
+    for b in [0x11, 0x12, 0x13, 0x14] {
+        assert!(holds(b, 4), "the kept group's {b:#x} bytes");
+    }
+    for b in [0x22, 0x23, 0x24, 0x25] {
+        assert!(!holds(b, 4), "the displaced group's {b:#x} bytes");
+    }
+    let rd = |o: usize, n: usize| {
+        (bytes[o..o + n].iter().rev()).fold(0u64, |v, &b| v << 8 | u64::from(b)) as usize
+    };
+    let tls = (0..rd(0x38, 2))
+        .map(|i| rd(0x20, 8) + i * rd(0x36, 2))
+        .find(|&ph| rd(ph, 4) == 7)
+        .expect("a PT_TLS segment");
+    assert!(
+        rd(tls + 0x28, 8) < 64,
+        "the displaced zero fill takes no room"
+    );
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let out = Command::new(&image).output().expect("run the image");
+        assert_eq!(out.status.code(), Some(0));
+    }
 }
 
 /// A header's `selectany` object and, on Windows, its inline function with a
@@ -622,7 +864,7 @@ fn windows_sdk_includes() -> Vec<PathBuf> {
 fn two_units_including_the_sdk_windows_h_link_and_run() {
     let sdks = windows_sdk_includes();
     if sdks.is_empty() {
-        eprintln!("skip: no Windows SDK");
+        common::skip("no Windows SDK");
     }
     let dir = tempdir("sdk-windows-h");
     write_source(
@@ -857,6 +1099,66 @@ fn link_units_and_run(dir: &Path, opt: &str, sources: &[&Path]) -> Option<i32> {
     Command::new(&exe).output().expect("run prog").status.code()
 }
 
+/// Threads that each check, then set, an initialized thread-local and the
+/// zero-filled ones past it. Exits with the number of threads that saw
+/// another value.
+const ZERO_FILL_TLS_THREADS: &str = "#ifdef _WIN32\n\
+     #include <windows.h>\n\
+     #else\n\
+     #include <pthread.h>\n\
+     #endif\n\
+     #include <stdint.h>\n\
+     _Thread_local long z[512];\n\
+     _Thread_local int seed = 41;\n\
+     _Thread_local char tail[3000];\n\
+     static long sum(void) {\n\
+         long s = 0;\n\
+         for (int i = 0; i < 512; i++) s += z[i];\n\
+         for (int i = 0; i < 3000; i++) s += tail[i];\n\
+         return s;\n\
+     }\n\
+     static int check(intptr_t k) {\n\
+         int bad = sum() != 0 || seed != 41;\n\
+         z[7] = (long)k; tail[2999] = 9; seed = (int)k;\n\
+         return bad | (sum() != k + 9 || seed != k);\n\
+     }\n\
+     #ifdef _WIN32\n\
+     static DWORD WINAPI run(LPVOID p) { return (DWORD)check((intptr_t)p); }\n\
+     #else\n\
+     static void *run(void *p) { return (void *)(intptr_t)check((intptr_t)p); }\n\
+     #endif\n\
+     int main(void) {\n\
+         int bad = check(100);\n\
+         for (intptr_t i = 1; i <= 8; i++) {\n\
+     #ifdef _WIN32\n\
+             DWORD rc = 1;\n\
+             HANDLE t = CreateThread(0, 0, run, (LPVOID)i, 0, 0);\n\
+             WaitForSingleObject(t, INFINITE);\n\
+             GetExitCodeThread(t, &rc);\n\
+             bad += (int)rc;\n\
+     #else\n\
+             pthread_t t;\n\
+             void *rc = (void *)1;\n\
+             pthread_create(&t, 0, run, (void *)i);\n\
+             pthread_join(t, &rc);\n\
+             bad += (int)(intptr_t)rc;\n\
+     #endif\n\
+         }\n\
+         return bad + (sum() != 109 || seed != 100);\n\
+     }\n";
+
+/// Every thread's block holds the zero-filled thread-locals past an
+/// initialized one: an ELF `.tbss`, a Mach-O `__thread_bss`, and on Windows
+/// the template itself, since the loader sizes a block from it alone.
+#[test]
+fn each_thread_sees_its_zero_filled_thread_locals() {
+    let dir = tempdir("tls-zero-fill-threads");
+    let src = write_source(&dir, "threads.c", ZERO_FILL_TLS_THREADS);
+    for opt in ["-O0", "-O"] {
+        assert_eq!(link_units_and_run(&dir, opt, &[&src]), Some(0), "{opt}");
+    }
+}
+
 /// A unit whose thread-local's initializer sets only its first byte.
 const PARTIAL_TLS_PAD: &str = "_Thread_local char pad[5000] = {1};\n\
      char *pa(void) { return pad; }\n";
@@ -1005,6 +1307,100 @@ fn an_asm_use_of_a_library_object_in_place_reaches_its_bytes() {
     }
 }
 
+// clang spells Darwin's errno as a call to `__error`, the C library's own
+// symbol for the function badc's headers bind as `errno_location`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_clang_object_reading_errno_links_against_libsystem() {
+    let Some(cc) = host_cc().filter(|cc| cc_is_clang(cc)) else {
+        return;
+    };
+    let dir = tempdir("clang-errno");
+    let src = write_source(
+        &dir,
+        "errno.c",
+        "#include <errno.h>\nint main(void) { errno = 7; return errno == 7 ? 0 : 1; }\n",
+    );
+    let obj = dir.join("errno.o");
+    run(
+        Command::new(&cc).arg("-c").arg("-o").arg(&obj).arg(&src),
+        "cc -c",
+    );
+    let exe = dir.join("errno");
+    run(
+        Command::new(badc()).arg("-o").arg(&exe).arg(&obj),
+        "badc link",
+    );
+    let status = Command::new(&exe).status().expect("run the image");
+    assert_eq!(status.code(), Some(0));
+}
+
+// kqueue and kevent link against libSystem: a pipe's written bytes arrive
+// as one EVFILT_READ event carrying the change's ident and udata.
+#[cfg(target_os = "macos")]
+#[test]
+fn kevent_reports_a_pipes_readable_bytes() {
+    let dir = tempdir("kevent");
+    let src = write_source(
+        &dir,
+        "kq.c",
+        r#"#include <sys/event.h>
+#include <unistd.h>
+int main(void) {
+    int fds[2];
+    struct kevent change, event;
+    int kq = kqueue();
+    if (kq < 0 || pipe(fds) != 0)
+        return 1;
+    EV_SET(&change, fds[0], EVFILT_READ, EV_ADD, 0, 0, (void *)&change);
+    if (kevent(kq, &change, 1, NULL, 0, NULL) != 0 || write(fds[1], "xyz", 3) != 3)
+        return 2;
+    if (kevent(kq, NULL, 0, &event, 1, NULL) != 1)
+        return 3;
+    return event.ident == (uintptr_t)fds[0] && event.filter == EVFILT_READ
+        && event.data == 3 && event.udata == (void *)&change ? 0 : 4;
+}
+"#,
+    );
+    for opt in ["-O0", "-O"] {
+        let exe = dir.join(format!("kq{opt}"));
+        run(
+            Command::new(badc()).arg(opt).arg("-o").arg(&exe).arg(&src),
+            "badc",
+        );
+        let status = Command::new(&exe).status().expect("run the image");
+        assert_eq!(status.code(), Some(0), "{opt}");
+    }
+}
+
+// glibc's errno is a call to `__errno_location`, which a program may call too.
+#[test]
+fn a_call_to_glibcs_errno_location_links_for_linux() {
+    let dir = tempdir("errno-location");
+    let src = write_source(
+        &dir,
+        "errno.c",
+        "int *__errno_location(void);\n\
+         int main(void) { *__errno_location() = 3; return *__errno_location(); }\n",
+    );
+    for (target, arch) in [("linux-x64", "x86_64"), ("linux-aarch64", "aarch64")] {
+        let exe = dir.join(format!("errno-{target}"));
+        let what = format!("badc --target={target}");
+        let mut cmd = Command::new(badc());
+        run(
+            cmd.arg(format!("--target={target}"))
+                .arg("-o")
+                .arg(&exe)
+                .arg(&src),
+            &what,
+        );
+        if cfg!(target_os = "linux") && std::env::consts::ARCH == arch {
+            let status = Command::new(&exe).status().expect("run the image");
+            assert_eq!(status.code(), Some(3), "{target}");
+        }
+    }
+}
+
 #[test]
 fn a_weak_alias_spelling_a_renamed_static_reaches_it_from_another_unit() {
     // `alias` names its target by assembler name, so the alias of a static
@@ -1127,6 +1523,74 @@ fn a_mach_o_image_names_a_static_function_locally() {
     }
 }
 
+/// Two units' `__DATA,bounded` sections, an ordinary global between them.
+const SECTION_BOUND_UNITS: [(&str, &str); 2] = [
+    (
+        "main.c",
+        "__attribute__((used, section(\"__DATA,bounded\"))) int x1 = 1;\n\
+         int other = 7;\n\
+         __attribute__((used, section(\"__DATA,bounded\"))) int x2 = 2;\n\
+         extern int start __asm(\"section$start$__DATA$bounded\");\n\
+         extern int end __asm(\"section$end$__DATA$bounded\");\n\
+         extern char none_start __asm(\"section$start$__DATA$none\");\n\
+         extern char none_end __asm(\"section$end$__DATA$none\");\n\
+         int main(void) {\n\
+             int sum = 0;\n\
+             for (int *p = &start; p < &end; p++)\n\
+                 sum += *p;\n\
+             return sum * 10 + (int)(&none_end - &none_start);\n\
+         }\n",
+    ),
+    (
+        "b.c",
+        "int plain = 5;\n\
+         __attribute__((used, section(\"__DATA,bounded\"))) int x3 = 4;\n",
+    ),
+];
+
+// ld64 defines `section$start$SEG$SECT` and `section$end$SEG$SECT` at the
+// bounds of the output section every input's `SEG,SECT` joins, and at one
+// address for a section no input holds. The program sums the section's ints
+// and adds the empty section's size.
+#[test]
+fn a_mach_o_link_bounds_a_section_by_section_start_and_end() {
+    let dir = tempdir("mach-o-section-bounds");
+    for (name, body) in SECTION_BOUND_UNITS {
+        write_source(&dir, name, body);
+    }
+    let runs = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    for opt in ["-O0", "-O"] {
+        let out = dir.join(format!("bounds{opt}"));
+        let mut cmd = Command::new(badc());
+        cmd.args(["-q", "--target=macos-aarch64", opt, "-o"])
+            .arg(&out)
+            .args(["main.c", "b.c"]);
+        run(cmd.current_dir(&dir), "build");
+        if runs {
+            let status = Command::new(&out).status().expect("run");
+            assert_eq!(status.code(), Some(70), "{opt}");
+        }
+    }
+    // The other unit as a Mach-O object from clang.
+    #[cfg(target_os = "macos")]
+    if let Some(cc) = host_cc().filter(|cc| runs && cc_is_clang(cc)) {
+        run(
+            Command::new(&cc)
+                .args(["-c", "b.c", "-o", "b.o"])
+                .current_dir(&dir),
+            "clang -c b.c",
+        );
+        run(
+            Command::new(badc())
+                .args(["-q", "-o", "mixed", "main.c", "b.o"])
+                .current_dir(&dir),
+            "link with b.o",
+        );
+        let status = Command::new(dir.join("mixed")).status().expect("run");
+        assert_eq!(status.code(), Some(70));
+    }
+}
+
 /// A unit defining `other_name` in file-scope asm, which branches to the
 /// function C defines under the asm label `raw_f`, and a unit calling
 /// `other_name` through an asm label.
@@ -1177,6 +1641,57 @@ fn a_mach_o_asm_label_names_the_symbol_as_written() {
             assert_eq!(status.code(), Some(0), "{image}");
         }
     }
+}
+
+// clang's Darwin driver links `-lSystem` into every hosted image: under a
+// declared sysroot, a libSystem export no bundled header binds resolves
+// from the sysroot's `usr/lib/libSystem.tbd`, given by `-isysroot`,
+// `--sysroot` or `$SDKROOT`. With no sysroot it stays undefined.
+#[test]
+fn a_mach_o_link_under_a_sysroot_takes_its_libsystem() {
+    let dir = tempdir("mach-o-sysroot-libsystem");
+    write_source(
+        &dir,
+        "main.c",
+        "extern int csops(int, unsigned, void *, unsigned long);\n\
+         int main(void) { return csops(0, 0, 0, 0); }\n",
+    );
+    let lib = dir.join("sdk").join("usr").join("lib");
+    std::fs::create_dir_all(&lib).expect("create the sysroot");
+    let stub = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64-macos ]\n\
+                install-name:    '/usr/lib/libSystem.B.dylib'\nexports:\n\
+                \x20 - targets:         [ arm64-macos ]\n\
+                \x20   symbols:         [ _csops ]\n...\n";
+    std::fs::write(lib.join("libSystem.tbd"), stub).expect("write the stub");
+    let link = |root: &[&str], env: Option<&str>| {
+        let mut cmd = Command::new(badc());
+        cmd.args(["-q", "--target=macos-aarch64", "main.c", "-o", "prog"])
+            .args(root)
+            .env_remove("SDKROOT")
+            .current_dir(&dir);
+        if let Some(sdk) = env {
+            cmd.env("SDKROOT", sdk);
+        }
+        cmd.output().expect("run badc")
+    };
+    for (root, env) in [
+        (&["-isysroot", "sdk"][..], None),
+        (&["--sysroot=sdk"][..], None),
+        (&[][..], Some("sdk")),
+    ] {
+        let out = link(root, env);
+        assert!(
+            out.status.success(),
+            "{root:?} {env:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let names = mach_o_symbol_names(&std::fs::read(dir.join("prog")).expect("read the image"));
+        assert!(names.iter().any(|n| n == "_csops"), "{names:?}");
+    }
+    let out = link(&[], None);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("undefined reference to `csops`"), "{err}");
 }
 
 // A library's export without the C underscore binds the asm label that
@@ -1791,6 +2306,88 @@ fn on_demand_runtime_sources_compile_only_when_a_symbol_needs_them() {
         matched.contains(" rtlib="),
         "the stalled link did not compile the on-demand sources: {matched}"
     );
+}
+
+// A library function the bundled headers define inline links from the C
+// library source that defines it externally when a unit declares it itself
+// (C17 7.1.4p2). A unit that includes the header inlines it, and its link
+// pulls none of those sources.
+#[test]
+fn inline_library_functions_link_from_their_sources_only_when_referenced() {
+    const SOURCES: [&str; 8] = [
+        "atoflt.c",
+        "stdlib_defs.c",
+        "inttypes_defs.c",
+        "strtoimax.c",
+        "math_defs.c",
+        "scalbn.c",
+        "frexpf.c",
+        "wchar_defs.c",
+    ];
+    let dir = tempdir("inline-defs");
+    write_source(
+        &dir,
+        "own.c",
+        "long labs(long);\nlong long llabs(long long);\ndouble copysign(double, double);\n\
+         double fma(double, double, double);\n\
+         int main(void) { return (int)(labs(-3) + llabs(-4) + copysign(7.0, -1.0) + fma(1, 2, 3)); }\n",
+    );
+    write_source(
+        &dir,
+        "hdr.c",
+        "#include <inttypes.h>\n#include <math.h>\n#include <stdlib.h>\n#include <wchar.h>\n\
+         int main(void) {\n\
+             wchar_t w[2];\n\
+             div_t d = div(7, 2);\n\
+             wmemset(w, L'a', 2);\n\
+             return (int)(labs(-3) + llabs(-4) + copysign(7.0, -1.0) + scalbn(1.0, 2) + fma(1, 2, 3)\n\
+                 + imaxabs(-1) + strtoimax(\"5\", 0, 10) + d.rem + wmemcmp(w, w, 2));\n\
+         }\n",
+    );
+    write_source(
+        &dir,
+        "crt.c",
+        "typedef struct { float f; } _CRT_FLOAT;\nint _atoflt(_CRT_FLOAT *, const char *);\n\
+         float fabsf(float);\n\
+         int main(void) { _CRT_FLOAT r; _atoflt(&r, \"-1.5\"); return (int)fabsf(r.f); }\n",
+    );
+    let windows_only = [("crt.c", &["atoflt.c", "math_defs.c"][..])];
+    for target in [
+        "macos-aarch64",
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-arm64",
+    ] {
+        let units = [
+            ("own.c", &["stdlib_defs.c", "math_defs.c"][..]),
+            ("hdr.c", &[]),
+        ];
+        let windows = if target.starts_with("windows") {
+            &windows_only[..]
+        } else {
+            &[]
+        };
+        for &(src, pulled) in units.iter().chain(windows) {
+            let map = dir.join(format!("{src}.{target}.map"));
+            run(
+                Command::new(badc())
+                    .arg("-q")
+                    .arg(format!("--target={target}"))
+                    .arg(src)
+                    .arg("-o")
+                    .arg(format!("{src}.{target}.out"))
+                    .arg(format!("-Wl,-Map={}", map.display()))
+                    .current_dir(&dir),
+                &format!("link {src} for {target}"),
+            );
+            let map = std::fs::read_to_string(&map).expect("link map");
+            for source in SOURCES {
+                let want = pulled.contains(&source);
+                assert_eq!(map.contains(source), want, "{target} {src}: {source}");
+            }
+        }
+    }
 }
 
 // A link replaces its output rather than rewriting it, so a program that is
@@ -3080,8 +3677,8 @@ fn a_weak_import_from_a_dylib_reads_zero_when_the_dylib_lacks_it() {
             .current_dir(d)
             .output()
             .is_ok_and(|o| o.status.success());
-        if !ok {
-            return; // no platform toolchain on this host
+        if !common::requires("cc", ok) {
+            return;
         }
     }
     run(
@@ -4495,7 +5092,7 @@ fn debug_line_covers_each_function_entry_pc() {
     // still guards the underlying behavior.
     let dd = Command::new("dwarfdump")
         .arg("--debug-line")
-        .arg(&out)
+        .arg(debug_file(&out))
         .output();
     // posix_spawnp on glibc returns Ok with exit 127 when the
     // binary is missing, so a missing-tool image lands here with
@@ -4589,14 +5186,14 @@ fn debug_line_flags_prologue_end_per_function() {
         "compile",
     );
     let mut dd = Command::new("llvm-dwarfdump");
-    dd.arg("--debug-line").arg(&out);
+    dd.arg("--debug-line").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("dwarfdump")
                 .arg("--debug-line")
                 .arg("--verbose")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -4661,13 +5258,13 @@ fn multi_tu_link_preserves_per_unit_dwarf_cu() {
     // --dwarf=info` all walk `.debug_info` by the CU header's
     // `unit_length`; pick whichever is on PATH first.
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -4804,13 +5401,13 @@ fn multi_tu_link_emits_struct_dies() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -4900,13 +5497,13 @@ fn multi_tu_link_emits_nested_struct_dies() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -4965,13 +5562,13 @@ fn amalg_compile_emits_enumeration_type_for_tagged_enum() {
         "compile",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5043,13 +5640,13 @@ fn multi_tu_link_emits_enumeration_type_for_tagged_enum() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5119,13 +5716,13 @@ fn multi_tu_link_emits_decl_file_on_locals() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5180,13 +5777,13 @@ fn multi_tu_link_emits_calling_convention_on_subprograms() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5230,13 +5827,13 @@ fn amalg_compile_emits_array_type_for_struct_field_arrays() {
         "compile",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5303,13 +5900,13 @@ fn multi_tu_link_emits_array_type_for_struct_field_arrays() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5352,13 +5949,13 @@ fn amalg_compile_emits_array_type_for_local_arrays() {
         "compile",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5422,13 +6019,13 @@ fn multi_tu_link_emits_array_type_for_local_arrays() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5494,13 +6091,13 @@ fn multi_tu_link_emits_prototyped_flag_on_subprograms() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5569,13 +6166,13 @@ fn multi_tu_link_emits_decl_line_on_locals() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5631,13 +6228,13 @@ fn multi_tu_link_emits_external_flag_on_subprograms() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5694,13 +6291,13 @@ fn multi_tu_link_emits_unspecified_parameters_for_variadic() {
         "link main.o helper.o",
     );
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-info").arg(&out);
+    dd.arg("--debug-info").arg(debug_file(&out));
     let out_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-info")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5765,13 +6362,13 @@ fn multi_tu_link_populates_debug_frame() {
     // header. Skip when neither tool is available so the suite
     // still runs on bare Linux images.
     let mut dd = Command::new("dwarfdump");
-    dd.arg("--debug-frame").arg(&out);
+    dd.arg("--debug-frame").arg(debug_file(&out));
     let frame_text = match dd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => {
             let alt = Command::new("llvm-dwarfdump")
                 .arg("--debug-frame")
-                .arg(&out)
+                .arg(debug_file(&out))
                 .output();
             match alt {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -5874,13 +6471,14 @@ fn debug_info_is_off_by_default_and_enabled_by_g() {
             .current_dir(&dir),
         "build with -g",
     );
-    let dbg_bytes = std::fs::read(&dbg).expect("read dbg");
+    let dwarf = debug_file(&dbg);
+    let dbg_bytes = std::fs::read(&dwarf).expect("read dbg");
     assert!(
         dbg_bytes.windows(12).any(|w| w == b"debug_abbrev"),
-        "`-g` must carry DWARF (.debug_abbrev) into the executable",
+        "`-g` must carry DWARF (.debug_abbrev) into the executable or its dSYM",
     );
     assert!(
-        dbg_bytes.len() > plain_bytes.len(),
+        dbg_bytes.len() > plain_bytes.len() || dwarf != dbg,
         "the `-g` executable ({}) should be larger than the default ({})",
         dbg_bytes.len(),
         plain_bytes.len(),
@@ -6102,8 +6700,8 @@ fn macos_universal_archive_and_fat_member_link() {
             .current_dir(&dir)
             .output()
             .is_ok_and(|o| o.status.success());
-        if !ok {
-            return; // no multi-arch platform toolchain on this host
+        if !common::requires("cc -arch", ok) {
+            return;
         }
     }
     // A fat archive: one thin archive per arch, joined by lipo.
@@ -6180,7 +6778,7 @@ fn windows_aarch64_native_link_two_sources_with_libc() {
     if cfg!(target_os = "linux")
         && !matches!(std::env::var("BADC_RUN_WINE"), Ok(v) if !v.is_empty() && v != "0")
     {
-        eprintln!("skipping: BADC_RUN_WINE not set");
+        common::skip("BADC_RUN_WINE not set");
         return;
     }
     let dir = tempdir("windows-arm64-native-link");
@@ -6258,7 +6856,7 @@ fn windows_x64_native_link_two_sources_with_libc() {
     if cfg!(target_os = "linux")
         && !matches!(std::env::var("BADC_RUN_WINE"), Ok(v) if !v.is_empty() && v != "0")
     {
-        eprintln!("skipping: BADC_RUN_WINE not set");
+        common::skip("BADC_RUN_WINE not set");
         return;
     }
     let dir = tempdir("windows-x64-native-link");
@@ -7156,6 +7754,8 @@ fn a_pe_link_that_supplies_the_ucrt_starts_through_it() {
         "__p___argc",
         "__p___argv",
         "__p___wargv",
+        "__p__environ",
+        "__p__wenviron",
     ];
     for (target, machine) in [("windows-x64", 0x8664), ("windows-arm64", 0xaa64)] {
         let dir = tempdir(&format!("pe-ucrt-startup-{target}"));
@@ -7173,9 +7773,9 @@ fn a_pe_link_that_supplies_the_ucrt_starts_through_it() {
         let members: Vec<(u16, &str, Option<u16>)> =
             names.iter().map(|&n| (machine, n, None)).collect();
         std::fs::write(dir.join("ucrt.lib"), short_import_library(UCRT, &members)).unwrap();
-        for (src, width, wanted) in [
-            ("narrow.c", "narrow", "_crt_atexit"),
-            ("wide.c", "wide", "_configure_wide_argv"),
+        for (src, width, wanted, environ) in [
+            ("narrow.c", "narrow", "_crt_atexit", "__p__environ"),
+            ("wide.c", "wide", "_configure_wide_argv", "__p__wenviron"),
         ] {
             run(
                 Command::new(badc())
@@ -7185,7 +7785,7 @@ fn a_pe_link_that_supplies_the_ucrt_starts_through_it() {
                 &format!("{target} {src}"),
             );
             let imports = pe_imports(&std::fs::read(dir.join("a.exe")).expect("read image"));
-            for name in ["exit", "_set_app_type", wanted] {
+            for name in ["exit", "_set_app_type", wanted, environ] {
                 assert!(
                     imports.contains(&(UCRT.into(), name.into())),
                     "{target} {src}: {imports:?}"
@@ -11843,6 +12443,303 @@ int main(void) {\n\
     return 0;\n\
 }\n";
 
+// A program calling the half-precision conversions of libgcc and
+// compiler-rt through prototypes that carry a `_Float16` in the low bits of
+// a `float`, the register gcc and clang pass it in on x86-64.
+const HALF_CONVERSION_SRC: &str = "\
+typedef unsigned int u32;\n\
+extern float __extendhfsf2(float);\n\
+extern double __extendhfdf2(float);\n\
+extern float __truncsfhf2(float);\n\
+extern float __truncdfhf2(double);\n\
+static float half(u32 bits) { union { u32 u; float f; } v = {bits}; return v.f; }\n\
+static u32 bits(float f) { union { float f; u32 u; } v = {f}; return v.u & 0xffff; }\n\
+int main(void) {\n\
+    if (__extendhfsf2(half(0x3e00)) != 1.5f) return 1;\n\
+    if (__extendhfsf2(half(0x0001)) != 0x1p-24f) return 2;\n\
+    if (__extendhfdf2(half(0xfbff)) != -65504.0) return 3;\n\
+    if (bits(__truncsfhf2(1.5f)) != 0x3e00) return 4;\n\
+    if (bits(__truncsfhf2(65520.0f)) != 0x7c00) return 5;\n\
+    if (bits(__truncsfhf2(0x1p-25f)) != 0) return 6;\n\
+    if (bits(__truncsfhf2(0x1.8p-25f)) != 1) return 7;\n\
+    if (bits(__truncdfhf2(1.0 + 0x1p-11 + 0x1p-40)) != 0x3c01) return 8;\n\
+    if (bits(__truncdfhf2(-0.0)) != 0x8000) return 9;\n\
+    if ((bits(__truncsfhf2(__extendhfsf2(half(0x7d01)))) & 0x7e00) != 0x7e00) return 10;\n\
+    return 0;\n\
+}\n";
+
+/// The embedded compiler runtime supplies them for x86-64 on demand: under
+/// the VM for both x86-64 targets on every host, natively on an x86-64 one.
+#[test]
+fn half_precision_conversions_resolve_on_demand() {
+    let dir = tempdir("half-conversions");
+    let src = write_source(&dir, "m.c", HALF_CONVERSION_SRC);
+    for target in ["linux-x64", "windows-x64"] {
+        let mut cmd = Command::new(badc());
+        cmd.arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src);
+        run(cmd.current_dir(&dir), "run the half-precision conversions");
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = Command::new(badc());
+        cmd.arg("-o").arg(&exe).arg(&src);
+        run(cmd.current_dir(&dir), "link the half-precision conversions");
+        run(
+            &mut Command::new(&exe),
+            "run the half-precision conversions",
+        );
+    }
+}
+
+// A program calling the binary128 routines of libgcc and compiler-rt through
+// prototypes that carry the value in a 16-byte vector, the register gcc and
+// clang pass `_Float128` in. The expected images are libgcc's.
+const BINARY128_ROUTINES_SRC: &str = "\
+typedef unsigned long long u64;\n\
+typedef u64 tf __attribute__((vector_size(16)));\n\
+extern tf __addtf3(tf, tf);\n\
+extern tf __subtf3(tf, tf);\n\
+extern tf __multf3(tf, tf);\n\
+extern tf __divtf3(tf, tf);\n\
+extern int __lttf2(tf, tf);\n\
+extern int __gttf2(tf, tf);\n\
+extern int __unordtf2(tf, tf);\n\
+extern tf __floatditf(long long);\n\
+extern long long __fixtfdi(tf);\n\
+extern double __trunctfdf2(tf);\n\
+extern tf __extenddftf2(double);\n\
+extern tf sqrtq(tf);\n\
+extern tf floorq(tf);\n\
+extern tf fmaq(tf, tf, tf);\n\
+extern tf fmodq(tf, tf);\n\
+static tf q(u64 hi, u64 lo) { tf v = {lo, hi}; return v; }\n\
+static int is(tf v, u64 hi, u64 lo) { return v[1] == hi && v[0] == lo; }\n\
+int main(void) {\n\
+    tf one = q(0x3fff000000000000ULL, 0), three = q(0x4000800000000000ULL, 0);\n\
+    tf tiny = q(0x3f8f000000000000ULL, 0), nan = q(0x7fff800000000000ULL, 0);\n\
+    if (!is(__addtf3(one, tiny), 0x3fff000000000000ULL, 1)) return 1;\n\
+    if (!is(__subtf3(__addtf3(one, tiny), one), 0x3f8f000000000000ULL, 0)) return 2;\n\
+    tf third = __divtf3(one, three);\n\
+    if (!is(third, 0x3ffd555555555555ULL, 0x5555555555555555ULL)) return 3;\n\
+    if (!is(__multf3(third, three), 0x3fff000000000000ULL, 0)) return 4;\n\
+    if (!is(sqrtq(q(0x4000000000000000ULL, 0)), 0x3fff6a09e667f3bcULL, 0xc908b2fb1366ea95ULL)) return 5;\n\
+    if (__lttf2(one, three) >= 0 || __gttf2(one, nan) > 0 || !__unordtf2(nan, one)) return 6;\n\
+    if (!is(__floatditf(-3), 0xc000800000000000ULL, 0) || __fixtfdi(q(0xc000400000000000ULL, 0)) != -2) return 7;\n\
+    if (__trunctfdf2(third) != 1.0 / 3) return 8;\n\
+    if (!is(__extenddftf2(0.1), 0x3ffb999999999999ULL, 0xa000000000000000ULL)) return 9;\n\
+    if (!is(floorq(q(0xc000400000000000ULL, 0)), 0xc000800000000000ULL, 0)) return 10;\n\
+    if (!is(fmaq(third, three, q(0xbfff000000000000ULL, 0)), 0xbf8d000000000000ULL, 0)) return 11;\n\
+    if (!is(fmodq(q(0x4002400000000000ULL, 0), three), 0x3fff000000000000ULL, 0)) return 12;\n\
+    return 0;\n\
+}\n\
+";
+
+/// The embedded compiler runtime supplies the binary128 arithmetic,
+/// comparisons, conversions and rounding functions on demand, with libgcc's
+/// results: under the VM for every target, natively on the host.
+#[test]
+fn binary128_routines_resolve_on_demand() {
+    let dir = tempdir("binary128-routines");
+    let src = write_source(&dir, "m.c", BINARY128_ROUTINES_SRC);
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-aarch64",
+        "macos-aarch64",
+    ] {
+        let mut cmd = Command::new(badc());
+        cmd.arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src);
+        run(cmd.current_dir(&dir), "run the binary128 routines");
+    }
+    let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
+    let mut cmd = Command::new(badc());
+    cmd.arg("-o").arg(&exe).arg(&src);
+    run(cmd.current_dir(&dir), "link the binary128 routines");
+    run(&mut Command::new(&exe), "run the binary128 routines");
+}
+
+// The binary128 routines in each rounding direction and with the IEEE
+// flags, the values and flags libgcc's soft-fp gives on linux-aarch64 and
+// linux-x64: 0.1 + 1 is exact, its narrowing to double is not, 1/3 rounds
+// up only upward, an exact zero sum is -0 only downward, a signaling NaN
+// operand signals, and a conversion out of range saturates and raises
+// invalid alone.
+const BINARY128_FENV_SRC: &str = "\
+#include <fenv.h>\n\
+typedef unsigned long long tf __attribute__((vector_size(16)));\n\
+tf __addtf3(tf, tf), __divtf3(tf, tf), __extenddftf2(double);\n\
+double __trunctfdf2(tf);\n\
+int __lttf2(tf, tf), __eqtf2(tf, tf);\n\
+long long __fixtfdi(tf);\n\
+unsigned long long __fixunstfdi(tf);\n\
+int main(void) {\n\
+    tf one = __extenddftf2(1.0), tenth = __extenddftf2(0.1), three = __extenddftf2(3.0);\n\
+    tf zero = __extenddftf2(0.0), m_one = __extenddftf2(-1.0);\n\
+    int modes[4] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};\n\
+    for (int i = 0; i < 4; i++) {\n\
+        fesetround(modes[i]);\n\
+        feclearexcept(FE_ALL_EXCEPT);\n\
+        tf s = __addtf3(tenth, one);\n\
+        if (fetestexcept(FE_ALL_EXCEPT)) return 10 + i;\n\
+        double d = __trunctfdf2(s);\n\
+        if (!fetestexcept(FE_INEXACT)) return 20 + i;\n\
+        if (d != (i < 2 ? 0x1.199999999999ap+0 : 0x1.1999999999999p+0)) return 30 + i;\n\
+        tf q = __divtf3(one, three);\n\
+        if (q[0] != (i == 1 ? 0x5555555555555556ull : 0x5555555555555555ull)) return 40 + i;\n\
+        tf z = __addtf3(one, m_one);\n\
+        if (z[1] != (i == 2 ? 1ull << 63 : 0) || z[0]) return 50 + i;\n\
+    }\n\
+    fesetround(FE_TONEAREST);\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    tf inf = __divtf3(one, zero);\n\
+    if (!fetestexcept(FE_DIVBYZERO)) return 60;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    tf nan = __addtf3(inf, __divtf3(m_one, zero));\n\
+    if (!fetestexcept(FE_INVALID)) return 61;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    if (__eqtf2(nan, one) == 0 || fetestexcept(FE_INVALID)) return 62;\n\
+    if (__lttf2(nan, one) <= 0 || !fetestexcept(FE_INVALID)) return 63;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    if (__fixtfdi(__extenddftf2(2.5)) != 2 || !fetestexcept(FE_INEXACT)) return 64;\n\
+    tf snan = {1, 0x7fff000000000000ull};\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    __addtf3(nan, snan);\n\
+    if (!fetestexcept(FE_INVALID)) return 65;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    tf qnan = {0, 0x7fff800000000000ull};\n\
+    if (__fixtfdi(qnan) != 0x7fffffffffffffffll || fetestexcept(FE_ALL_EXCEPT) != FE_INVALID) return 66;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    tf big = __extenddftf2(0x1.8p70);\n\
+    if (__fixunstfdi(big) != ~0ull || fetestexcept(FE_ALL_EXCEPT) != FE_INVALID) return 67;\n\
+    return 0;\n\
+}\n\
+";
+
+/// The binary128 routines round in the dynamic direction and raise the
+/// flags libgcc's raise: under the interpreter through its own
+/// environment, natively through the FPCR and FPSR or the MXCSR.
+#[test]
+fn binary128_routines_round_and_raise_as_libgcc() {
+    let dir = tempdir("binary128-fenv");
+    let src = write_source(&dir, "m.c", BINARY128_FENV_SRC);
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-aarch64",
+        "macos-aarch64",
+    ] {
+        let mut cmd = Command::new(badc());
+        cmd.arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src);
+        run(cmd.current_dir(&dir), "run the binary128 routines");
+    }
+    let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
+    let mut cmd = Command::new(badc());
+    cmd.arg("-o").arg(&exe).arg(&src);
+    run(cmd.current_dir(&dir), "link the binary128 routines");
+    run(&mut Command::new(&exe), "run the binary128 routines");
+}
+
+// The x87 extended routines in each rounding direction and with the IEEE
+// flags, as the 387 computes them: 0.1 + 1 is exact, its narrowing to
+// double is not, 1/3 rounds up only upward, an exact zero sum is -0 only
+// downward, an invalid operation gives the 387's default NaN on x86 and
+// compiler-rt's elsewhere, an unordered relation signals, and a signaling
+// NaN operand signals.
+const XF_FENV_SRC: &str = "\
+#include <fenv.h>\n\
+#if defined(__x86_64__) && defined(__linux__)\n\
+typedef long double xf;\n\
+#else\n\
+typedef struct { unsigned long long m; unsigned short e; } xf;\n\
+#endif\n\
+typedef union { xf v; struct { unsigned long long m; unsigned short e; } p; } xu;\n\
+#if defined(__x86_64__)\n\
+#define NAN_SE 0xffff\n\
+#else\n\
+#define NAN_SE 0x7fff\n\
+#endif\n\
+xf __addxf3(xf, xf), __divxf3(xf, xf), __extenddfxf2(double);\n\
+double __truncxfdf2(xf);\n\
+int __ltxf2(xf, xf), __eqxf2(xf, xf);\n\
+long long __fixxfdi(xf);\n\
+static xf mk(unsigned long long m, unsigned short e) { xu u; u.p.m = m; u.p.e = e; return u.v; }\n\
+static unsigned long long man(xf v) { xu u; u.v = v; return u.p.m; }\n\
+static unsigned short se(xf v) { xu u; u.v = v; return u.p.e; }\n\
+int main(void) {\n\
+    xf one = __extenddfxf2(1.0), tenth = __extenddfxf2(0.1), three = __extenddfxf2(3.0);\n\
+    xf zero = __extenddfxf2(0.0), m_one = __extenddfxf2(-1.0);\n\
+    if (man(one) != 1ull << 63 || se(one) != 0x3fff) return 1;\n\
+    int modes[4] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};\n\
+    for (int i = 0; i < 4; i++) {\n\
+        fesetround(modes[i]);\n\
+        feclearexcept(FE_ALL_EXCEPT);\n\
+        xf s = __addxf3(tenth, one);\n\
+        if (fetestexcept(FE_ALL_EXCEPT)) return 10 + i;\n\
+        double d = __truncxfdf2(s);\n\
+        if (!fetestexcept(FE_INEXACT)) return 20 + i;\n\
+        if (d != (i < 2 ? 0x1.199999999999ap+0 : 0x1.1999999999999p+0)) return 30 + i;\n\
+        xf q = __divxf3(one, three);\n\
+        if (man(q) != (i < 2 ? 0xaaaaaaaaaaaaaaabull : 0xaaaaaaaaaaaaaaaaull) || se(q) != 0x3ffd) return 40 + i;\n\
+        xf z = __addxf3(one, m_one);\n\
+        if (se(z) != (i == 2 ? 0x8000 : 0) || man(z)) return 50 + i;\n\
+    }\n\
+    fesetround(FE_TONEAREST);\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    xf inf = __divxf3(one, zero);\n\
+    if (!fetestexcept(FE_DIVBYZERO) || se(inf) != 0x7fff || man(inf) != 1ull << 63) return 60;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    xf nan = __addxf3(inf, __divxf3(m_one, zero));\n\
+    if (!fetestexcept(FE_INVALID) || se(nan) != NAN_SE || man(nan) != 0xc000000000000000ull) return 61;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    if (__eqxf2(nan, one) == 0 || fetestexcept(FE_INVALID)) return 62;\n\
+    if (__ltxf2(nan, one) <= 0 || !fetestexcept(FE_INVALID)) return 63;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    if (__fixxfdi(__extenddfxf2(-2.5)) != -2 || !fetestexcept(FE_INEXACT)) return 64;\n\
+    feclearexcept(FE_ALL_EXCEPT);\n\
+    xf n = __addxf3(nan, mk(0x8000000000000001ull, 0x7fff));\n\
+    if (!fetestexcept(FE_INVALID) || se(n) != NAN_SE || man(n) != 0xc000000000000000ull) return 65;\n\
+    return 0;\n\
+}\n\
+";
+
+/// The XF routines round and raise as the 387 does: under the interpreter
+/// and off x86-64 Linux in software, there as the instructions a call of
+/// one expands to.
+#[test]
+fn x87_extended_routines_round_and_raise_as_the_387() {
+    let dir = tempdir("xf-fenv");
+    let src = write_source(&dir, "m.c", XF_FENV_SRC);
+    for target in [
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-aarch64",
+        "macos-aarch64",
+    ] {
+        let mut cmd = Command::new(badc());
+        cmd.arg(format!("--target={target}"))
+            .arg("--interp")
+            .arg(&src);
+        run(cmd.current_dir(&dir), "run the XF routines");
+    }
+    for opt in [None, Some("-O")] {
+        let exe = dir.join(format!("m{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = Command::new(badc());
+        cmd.args(opt).arg("-o").arg(&exe).arg(&src);
+        run(cmd.current_dir(&dir), "link the XF routines");
+        run(&mut Command::new(&exe), "run the XF routines");
+    }
+}
+
 // A program calling libgcc's __int128 shift, multiply, negate, compare and
 // bit-count helpers through their prototypes, as a gcc object does. The
 // expected values are computed apart from badc's own arithmetic.
@@ -14278,7 +15175,7 @@ fn data_pcrel_target_below_its_anchor_symbol() {
 fn dlopened_module_binds_host_data_and_bss_globals() {
     let cc = host_cc();
     let Some(cc) = cc else {
-        eprintln!("skipping dlopened_module_binds_host_data_and_bss_globals: no system C driver");
+        common::skip("no system C driver");
         return;
     };
     let dir = tempdir("dlopen-host-globals");
@@ -14358,9 +15255,7 @@ fn dlopened_module_binds_host_data_and_bss_globals() {
 fn align16_arguments_cross_the_system_compiler_boundary() {
     let cc = host_cc();
     let Some(cc) = cc else {
-        eprintln!(
-            "skipping align16_arguments_cross_the_system_compiler_boundary: no system C driver"
-        );
+        common::skip("no system C driver");
         return;
     };
     let dir = tempdir("align16-interop");
@@ -14475,7 +15370,7 @@ fn align16_arguments_cross_the_system_compiler_boundary() {
 #[test]
 fn a_library_function_address_is_one_pointer_under_the_system_linker() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping a_library_function_address_is_one_pointer: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("lib-fn-address");
@@ -14527,9 +15422,7 @@ fn a_library_function_address_is_one_pointer_under_the_system_linker() {
 #[test]
 fn empty_records_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping empty_records_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("empty-record-interop");
@@ -14640,16 +15533,11 @@ fn empty_records_cross_the_system_compiler_boundary() {
 #[test]
 fn unnamed_bit_fields_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping unnamed_bit_fields_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     if cc_is_clang(&cc) {
-        eprintln!(
-            "skipping unnamed_bit_fields_cross_the_system_compiler_boundary: the system compiler \
-             is clang"
-        );
+        common::skip("the system compiler is clang");
         return;
     }
     let common = "#include <stdarg.h>\n\
@@ -14698,16 +15586,11 @@ fn unnamed_bit_fields_cross_the_system_compiler_boundary() {
 #[test]
 fn union_bit_field_modes_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping union_bit_field_modes_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     if cc_is_clang(&cc) {
-        eprintln!(
-            "skipping union_bit_field_modes_cross_the_system_compiler_boundary: the system \
-             compiler is clang"
-        );
+        common::skip("the system compiler is clang");
         return;
     }
     let common = "#include <stdarg.h>\n\
@@ -14771,9 +15654,7 @@ fn union_bit_field_modes_cross_the_system_compiler_boundary() {
 #[test]
 fn argument_classes_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping argument_classes_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("arg-class-interop");
@@ -14946,9 +15827,7 @@ fn drive_across_the_system_compiler(cc: &std::ffi::OsStr, test: &str, common: &s
 #[test]
 fn variadic_aggregates_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping variadic_aggregates_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -15008,10 +15887,7 @@ fn variadic_aggregates_cross_the_system_compiler_boundary() {
 #[test]
 fn variadic_packed_aggregates_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping variadic_packed_aggregates_cross_the_system_compiler_boundary: \
-             no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -15051,9 +15927,7 @@ fn variadic_packed_aggregates_cross_the_system_compiler_boundary() {
 #[test]
 fn variadic_fp_aggregates_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping variadic_fp_aggregates_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -15150,9 +16024,7 @@ const PACKED_MEMBERS_COMMON: &str = "typedef long long ll;\n\
 #[test]
 fn packed_members_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping packed_members_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     drive_across_the_system_compiler(
@@ -15168,7 +16040,7 @@ fn packed_members_cross_the_system_compiler_boundary() {
 fn packed_members_cross_the_windows_compiler_boundary() {
     // MSVC has no GNU attributes, so only a clang build is a peer here.
     let Some(cc @ WindowsCc::Clang(_)) = windows_cc() else {
-        eprintln!("skipping packed_members_cross_the_windows_compiler_boundary: no clang");
+        common::skip("no clang");
         return;
     };
     drive_across_the_windows_compiler(
@@ -15209,9 +16081,7 @@ const BITFIELD_ATTRS_COMMON: &str = "typedef long long ll;\n\
 #[test]
 fn bitfield_attributes_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping bitfield_attributes_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     drive_across_the_system_compiler(
@@ -15231,10 +16101,7 @@ fn bitfield_attributes_cross_the_system_compiler_boundary() {
 #[test]
 fn zero_width_bitfields_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping zero_width_bitfields_cross_the_system_compiler_boundary: no system C \
-             compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stddef.h>\n\
@@ -15338,10 +16205,7 @@ const PACKED_SPANS_COMMON: &str = "typedef long long ll;\n\
 #[test]
 fn packed_spanning_bitfields_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping packed_spanning_bitfields_cross_the_system_compiler_boundary: no system C \
-             compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     drive_across_the_system_compiler(
@@ -15357,9 +16221,7 @@ fn packed_spanning_bitfields_cross_the_system_compiler_boundary() {
 fn packed_spanning_bitfields_cross_the_windows_compiler_boundary() {
     // MSVC has no GNU attributes.
     let Some(cc @ WindowsCc::Clang(_)) = windows_cc() else {
-        eprintln!(
-            "skipping packed_spanning_bitfields_cross_the_windows_compiler_boundary: no clang"
-        );
+        common::skip("no clang");
         return;
     };
     drive_across_the_windows_compiler(
@@ -15375,7 +16237,7 @@ fn packed_spanning_bitfields_cross_the_windows_compiler_boundary() {
 fn bitfield_attributes_cross_the_windows_compiler_boundary() {
     // MSVC has no GNU attributes.
     let Some(cc @ WindowsCc::Clang(_)) = windows_cc() else {
-        eprintln!("skipping bitfield_attributes_cross_the_windows_compiler_boundary: no clang");
+        common::skip("no clang");
         return;
     };
     drive_across_the_windows_compiler(
@@ -15412,9 +16274,7 @@ const TYPEDEF_BITFIELDS_BODY: &str = "struct ta { char c; a8 b : 30; char d; };\
 #[test]
 fn typedef_aligned_bitfields_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping typedef_aligned_bitfields_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = format!(
@@ -15434,7 +16294,7 @@ fn typedef_aligned_bitfields_cross_the_system_compiler_boundary() {
 #[test]
 fn typedef_aligned_bitfields_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!("skipping typedef_aligned_bitfields_cross_the_windows_compiler_boundary: no cc");
+        common::skip("no cc");
         return;
     };
     let common = format!(
@@ -15482,7 +16342,7 @@ const PACK_PADDED_COMMON: &str = "#include <stddef.h>\n\
 #[test]
 fn pack_padded_typedef_bitfields_cross_the_msvc_boundary() {
     let Some(cc) = msvc_cl() else {
-        eprintln!("skipping pack_padded_typedef_bitfields_cross_the_msvc_boundary: no cl.exe");
+        common::skip("no cl.exe");
         return;
     };
     drive_across_the_windows_compiler(
@@ -15751,9 +16611,7 @@ fn drive_across_the_windows_compiler(cc: &WindowsCc, test: &str, common: &str, f
 #[test]
 fn variadic_aggregates_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping variadic_aggregates_cross_the_windows_compiler_boundary: no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -15803,9 +16661,7 @@ fn variadic_aggregates_cross_the_windows_compiler_boundary() {
 #[test]
 fn bitfield_structs_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping bitfield_structs_cross_the_windows_compiler_boundary: no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let common = "typedef long long ll;\n\
@@ -15922,9 +16778,7 @@ const BY_REFERENCE_COMMON: &str = "#include <stdarg.h>\n\
 #[test]
 fn by_reference_arguments_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping by_reference_arguments_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     drive_across_the_system_compiler(
@@ -15939,9 +16793,7 @@ fn by_reference_arguments_cross_the_system_compiler_boundary() {
 #[test]
 fn by_reference_arguments_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping by_reference_arguments_cross_the_windows_compiler_boundary: no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     drive_across_the_windows_compiler(
@@ -15959,9 +16811,7 @@ fn by_reference_arguments_cross_the_windows_compiler_boundary() {
 #[test]
 fn small_fp_aggregates_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping small_fp_aggregates_cross_the_windows_compiler_boundary: no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let common = "typedef long long ll;\n\
@@ -16004,9 +16854,7 @@ fn small_fp_aggregates_cross_the_windows_compiler_boundary() {
 #[test]
 fn aligned_members_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping aligned_members_cross_the_windows_compiler_boundary: no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let common = "typedef long long ll;\n\
@@ -16051,7 +16899,7 @@ fn aligned_members_cross_the_windows_compiler_boundary() {
 #[test]
 fn enum_bitfields_cross_the_windows_gnu_compiler_boundary() {
     let Some(WindowsCc::Clang(clang)) = windows_cc() else {
-        eprintln!("skipping enum_bitfields_cross_the_windows_gnu_compiler_boundary: no clang");
+        common::skip("no clang");
         return;
     };
     let common = "typedef long long ll;\n\
@@ -16087,10 +16935,7 @@ fn enum_bitfields_cross_the_windows_gnu_compiler_boundary() {
 #[test]
 fn variadic_hidden_result_pointer_calls_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping variadic_hidden_result_pointer_calls_cross_the_system_compiler_boundary: \
-             no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -16130,10 +16975,7 @@ fn variadic_hidden_result_pointer_calls_cross_the_system_compiler_boundary() {
 #[test]
 fn variadic_hidden_result_pointer_calls_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping variadic_hidden_result_pointer_calls_cross_the_windows_compiler_boundary: \
-             no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -16187,10 +17029,7 @@ fn variadic_hidden_result_pointer_calls_cross_the_windows_compiler_boundary() {
 #[test]
 fn variadic_fp_arguments_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping variadic_fp_arguments_cross_the_windows_compiler_boundary: \
-             no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -16284,7 +17123,7 @@ fn an_import_slot_reference_pulls_the_archive_member_defining_its_name() {
 #[test]
 fn gnu_ld_links_a_badc_pic_object_into_a_shared_library() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping gnu_ld_links_a_badc_pic_object_into_a_shared_library: no host cc");
+        common::skip("no host cc");
         return;
     };
     let dir = tempdir("aarch64-pic-gnu-ld");
@@ -16327,7 +17166,7 @@ fn gnu_ld_links_a_badc_pic_object_into_a_shared_library() {
 #[test]
 fn gnu_ld_links_a_badc_pie_object_with_executable_tls_models() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping gnu_ld_links_a_badc_pie_object_with_executable_tls_models: no host cc");
+        common::skip("no host cc");
         return;
     };
     let dir = tempdir("pie-gnu-ld");
@@ -16754,10 +17593,10 @@ fn coff_objects_from_the_windows_compilers_link_with_a_badc_main() {
             Vec::new()
         };
         if emulated {
-            eprintln!(
+            common::skip(&format!(
                 "coff interop: {} emulates thread-locals; no thread-local check",
                 gcc.display()
-            );
+            ));
         }
         for opt in ["-O0", "-O2"] {
             let compile = |src: &PathBuf, obj: &PathBuf| {
@@ -16959,7 +17798,7 @@ fn coff_directives_and_import_libraries_reach_their_targets() {
         objects.push(("gcc".to_string(), obj, false));
     }
     let Some(mut implib) = implib else {
-        eprintln!("skipping coff_directives_and_import_libraries_reach_their_targets: no lib.exe");
+        common::skip("no lib.exe");
         return;
     };
     run(
@@ -17199,10 +18038,7 @@ fn a_foreign_object_is_refused_by_what_it_is() {
 #[test]
 fn variadic_imports_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping variadic_imports_cross_the_windows_compiler_boundary: \
-             no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     let dir = tempdir("win-va-import-interop");
@@ -17273,9 +18109,7 @@ fn variadic_imports_cross_the_windows_compiler_boundary() {
 #[test]
 fn hidden_result_pointer_calls_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping hidden_result_pointer_calls_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "typedef long long ll;\n\
@@ -17315,9 +18149,7 @@ fn hidden_result_pointer_calls_cross_the_system_compiler_boundary() {
 #[test]
 fn thread_locals_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping thread_locals_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <pthread.h>\n\
@@ -17351,9 +18183,7 @@ fn thread_locals_cross_the_system_compiler_boundary() {
 #[test]
 fn a_system_compiled_object_reads_library_data_directly() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping a_system_compiled_object_reads_library_data_directly: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("sys-copy");
@@ -17537,7 +18367,7 @@ fn a_data_initializer_holds_a_library_objects_address() {
 #[test]
 fn a_data_initializer_holds_a_library_functions_address() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping a_data_initializer_holds_a_library_functions_address: no cc");
+        common::skip("no cc");
         return;
     };
     let dir = tempdir("data-init-fn");
@@ -17606,6 +18436,91 @@ fn a_data_initializer_holds_a_library_functions_address() {
             .output()
             .expect("run");
         assert_eq!(out.status.code(), Some(31), "{what}: {out:?}");
+    }
+}
+
+// Itanium C++ ABI 3.3.5: unloading a Linux shared library runs the
+// handlers it registered with `atexit`. As with gcc's crtbeginS.o, its
+// `.fini_array` calls `__cxa_finalize`, after the destructors of no
+// priority. The runtime's definitions are hidden, as libc_nonshared.a's
+// and libgcc.a's are, so the library exports only its own.
+#[test]
+fn a_shared_library_runs_its_exit_handlers_when_it_unloads() {
+    let dir = tempdir("dso-finalize");
+    write_source(
+        &dir,
+        "lib.c",
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
+         static void handler(void) { puts(\"handler\"); }\n\
+         __attribute__((constructor)) static void init(void) { atexit(handler); }\n\
+         __attribute__((destructor)) static void fini(void) { puts(\"destructor\"); }\n\
+         __attribute__((destructor(200))) static void fini200(void) { puts(\"destructor 200\"); }\n\
+         int lib_value(const char *s) { char b[16]; strncpy(b, s, 15); b[15] = 0; return b[0]; }\n",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <dlfcn.h>\n#include <stdio.h>\n\
+         int main(int argc, char **argv) {\n\
+           void *h = argc > 1 ? dlopen(argv[1], RTLD_NOW) : 0;\n\
+           if (!h || dlclose(h)) return 1;\n\
+           puts(\"closed\");\n\
+           return 0; }\n",
+    );
+    let versions = [
+        ("linux-x64", "GLIBC_2.2.5"),
+        ("linux-aarch64", "GLIBC_2.17"),
+    ];
+    for (target, version) in versions {
+        let target_arg = format!("--target={target}");
+        run(
+            Command::new(badc())
+                .args([
+                    "-q",
+                    &target_arg,
+                    "-shared",
+                    "-fPIC",
+                    "-fstack-protector-all",
+                ])
+                .args(["lib.c", "-o", "lib.so"])
+                .current_dir(&dir),
+            "build the shared library",
+        );
+        let bytes = std::fs::read(dir.join("lib.so")).unwrap();
+        let dynsym = elf_symbol_table(&bytes, 11).0;
+        let exported: Vec<&str> = (dynsym.iter())
+            .filter(|r| r.4 != 0)
+            .map(|r| r.0.as_str())
+            .collect();
+        assert_eq!(exported, ["lib_value"], "{target}");
+        let versions = elf_import_versions(&bytes);
+        let finalize = versions.get("__cxa_finalize").map(String::as_str);
+        assert_eq!(finalize, Some(version), "{target}");
+    }
+    if cfg!(target_os = "linux") {
+        let lib = dir.join("libhost.so");
+        run(
+            Command::new(badc())
+                .args(["-q", "-shared", "-fPIC", "lib.c", "-o"])
+                .arg(&lib)
+                .current_dir(&dir),
+            "build the host's shared library",
+        );
+        run(
+            Command::new(badc())
+                .args(["-q", "main.c", "-o", "main"])
+                .current_dir(&dir),
+            "build the loader",
+        );
+        let out = Command::new(dir.join("main"))
+            .arg(&lib)
+            .output()
+            .expect("run");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "destructor\nhandler\ndestructor 200\nclosed\n"
+        );
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
     }
 }
 
@@ -17843,7 +18758,7 @@ fn an_exported_object_is_interposed_by_the_executables_definition() {
 #[test]
 fn a_librarys_reference_binds_to_the_executables_definition() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping a_librarys_reference_binds_to_the_executables_definition: no cc");
+        common::skip("no cc");
         return;
     };
     let dir = tempdir("ref-dynamic");
@@ -18376,7 +19291,7 @@ fn elf32_dynamic_relocs(path: &Path) -> Vec<(u32, String)> {
 #[test]
 fn an_i386_shared_library_and_its_executables_bind_as_gnu_ld_binds_them() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("i386-shared");
@@ -18421,7 +19336,7 @@ fn an_i386_shared_library_and_its_executables_bind_as_gnu_ld_binds_them() {
             .is_ok_and(|s| s.success())
     };
     if !compile(&lib, "-fPIC", "lib.o") {
-        eprintln!("skipping: the system C compiler does not compile for i386");
+        common::skip("the system C compiler does not compile for i386");
         return;
     }
     assert!(compile(&main, "-fPIE", "pie.o") && compile(&main, "-fno-pie", "pdep.o"));
@@ -18439,7 +19354,7 @@ fn an_i386_shared_library_and_its_executables_bind_as_gnu_ld_binds_them() {
         .into_iter()
         .find(|p| Path::new(p).exists());
     if loader.is_none() {
-        eprintln!("no i386 loader: the executables are linked, not run");
+        common::skip("no i386 loader: the executables are linked, not run");
     }
     let relocs = |set: &[(u32, &str)]| -> Vec<(u32, String)> {
         set.iter().map(|&(t, n)| (t, n.to_string())).collect()
@@ -18544,7 +19459,7 @@ fn an_i386_shared_library_and_its_executables_bind_as_gnu_ld_binds_them() {
 #[test]
 fn a_pc_relative_word_naming_a_library_function_equals_the_librarys_address() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("pc-word");
@@ -18601,7 +19516,9 @@ fn a_pc_relative_word_naming_a_library_function_equals_the_librarys_address() {
                 .is_ok_and(|s| s.success())
         };
         if !compile(&lib, "-fPIC", "lib.o") {
-            eprintln!("skipping {emulation}: the system C compiler does not build for it");
+            common::skip(&format!(
+                "{emulation}: the system C compiler does not build for it"
+            ));
             continue;
         }
         assert!(compile(&user, "-fPIC", "use.o"));
@@ -18645,7 +19562,9 @@ fn a_pc_relative_word_naming_a_library_function_equals_the_librarys_address() {
                 "link the executable",
             );
             let Some(loader) = loader else {
-                eprintln!("no {emulation} loader: the executables are linked, not run");
+                common::skip(&format!(
+                    "no {emulation} loader: the executables are linked, not run"
+                ));
                 continue;
             };
             let out = run(
@@ -18673,7 +19592,7 @@ fn a_pc_relative_word_naming_a_library_function_equals_the_librarys_address() {
 #[test]
 fn a_shared_objects_init_function_runs_before_its_init_array() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("dt-init");
@@ -18766,7 +19685,7 @@ fn a_shared_objects_init_function_runs_before_its_init_array() {
         "link the executable",
     );
     if !Path::new(loader).exists() {
-        eprintln!("no {loader}: the executable is linked, not run");
+        common::skip(&format!("no {loader}: the executable is linked, not run"));
         return;
     }
     let out = run(
@@ -18930,7 +19849,7 @@ fn a_missing_library_input_or_script_is_reported_in_gnu_lds_words() {
 #[test]
 fn a_weak_function_an_executable_calls_binds_to_the_library_found_at_run_time() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("weak-call");
@@ -19029,7 +19948,7 @@ fn a_weak_function_an_executable_calls_binds_to_the_library_found_at_run_time() 
         );
     }
     if !Path::new(loader).exists() {
-        eprintln!("no {loader}: the executables are linked, not run");
+        common::skip(&format!("no {loader}: the executables are linked, not run"));
         return;
     }
     for (exe, libs, want) in [
@@ -19301,7 +20220,7 @@ fn the_ld_persona_names_gnu_lds_default_interpreter_in_a_dynamic_executable() {
 #[test]
 fn an_i386_pies_pc_relative_word_reaches_the_weak_function_found_at_run_time() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("i386-weak-pc");
@@ -19337,7 +20256,7 @@ fn an_i386_pies_pc_relative_word_reaches_the_weak_function_found_at_run_time() {
             .status()
             .is_ok_and(|s| s.success());
         if !built {
-            eprintln!("skipping: the system C compiler does not build for i386");
+            common::skip("the system C compiler does not build for i386");
             return;
         }
     }
@@ -19375,7 +20294,7 @@ fn an_i386_pies_pc_relative_word_reaches_the_weak_function_found_at_run_time() {
         .into_iter()
         .find(|p| Path::new(p).exists())
     else {
-        eprintln!("no i386 loader: the executable is linked, not run");
+        common::skip("no i386 loader: the executable is linked, not run");
         return;
     };
     let out = run(
@@ -19397,9 +20316,7 @@ fn an_i386_pies_pc_relative_word_reaches_the_weak_function_found_at_run_time() {
 #[test]
 fn a_system_compiled_object_reaches_its_thread_locals() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping a_system_compiled_object_reaches_its_thread_locals: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("sys-tls");
@@ -19476,9 +20393,7 @@ fn a_system_compiled_object_reaches_its_thread_locals() {
 #[test]
 fn a_system_compiled_object_reaches_thread_locals_in_every_model() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping a_system_compiled_object_reaches_thread_locals_in_every_model: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("sys-tls-models");
@@ -19558,10 +20473,10 @@ fn a_system_compiled_object_reaches_thread_locals_in_every_model() {
             .output()
             .expect("run the system compiler");
         if !built.status.success() {
-            eprintln!(
-                "skipping {model:?}: {}",
+            common::skip(&format!(
+                "{model:?}: {}",
                 String::from_utf8_lossy(&built.stderr)
-            );
+            ));
             continue;
         }
         for form in [&[][..], &["-no-pie"][..]] {
@@ -19601,9 +20516,7 @@ fn a_system_compiled_object_reaches_thread_locals_in_every_model() {
 #[test]
 fn a_shared_library_thread_local_is_read_through_the_got() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping a_shared_library_thread_local_is_read_through_the_got: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("lib-tls");
@@ -19685,10 +20598,10 @@ fn a_shared_library_thread_local_is_read_through_the_got() {
             .output()
             .expect("run the system compiler");
         if !built.status.success() {
-            eprintln!(
-                "skipping {model:?}: {}",
+            common::skip(&format!(
+                "{model:?}: {}",
                 String::from_utf8_lossy(&built.stderr)
-            );
+            ));
             continue;
         }
         for form in [&[][..], &["-no-pie"][..]] {
@@ -19727,7 +20640,7 @@ fn a_shared_library_thread_local_is_read_through_the_got() {
 #[test]
 fn fno_plt_objects_reach_functions_through_the_got() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping fno_plt_objects_reach_functions_through_the_got: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("fno-plt");
@@ -19801,9 +20714,7 @@ fn fno_plt_objects_reach_functions_through_the_got() {
 #[test]
 fn medium_and_large_pic_objects_address_from_the_got_base() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping medium_and_large_pic_objects_address_from_the_got_base: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("pic-code-models");
@@ -20042,7 +20953,8 @@ fn a_linked_image_lists_every_definition_in_its_symbol_table() {
 /// and from objects. Only the initialized `one` reaches
 /// `.tdata`, the file leaves the megabyte out, and every access, a
 /// cross-unit one included, finds its object. Both Linux targets link on
-/// every host; the image runs on a matching one.
+/// every host; the image runs on a matching one. On a macOS host its own
+/// target, whose zero fill is `__thread_bss`, links and runs too.
 #[test]
 fn all_zero_thread_locals_take_the_zero_fill() {
     let dir = tempdir("tls-zero-fill");
@@ -20077,7 +20989,11 @@ fn all_zero_thread_locals_take_the_zero_fill() {
         "extern _Thread_local char big[];\n_Thread_local int one = 1;\n\
          int get(void) { return one + big[(1 << 20) - 1]; }\n",
     );
-    for target in ["linux-x64", "linux-aarch64"] {
+    let mut targets = vec!["linux-x64", "linux-aarch64"];
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        targets.push("macos-aarch64");
+    }
+    for target in targets {
         let flag = format!("--target={target}");
         let mut objs = Vec::new();
         for src in [&a, &b] {
@@ -20108,7 +21024,8 @@ fn all_zero_thread_locals_take_the_zero_fill() {
                     .arg(&exe),
                 "link",
             );
-            if target == host_linux_target() {
+            let macos = target.starts_with("macos");
+            if macos || target == host_linux_target() {
                 assert_eq!(
                     Command::new(&exe).status().expect("run").code(),
                     Some(0),
@@ -20121,6 +21038,9 @@ fn all_zero_thread_locals_take_the_zero_fill() {
                 "{target} {name}: a {}-byte image",
                 image.len()
             );
+            if macos {
+                continue;
+            }
             let sections = elf_section_spans(&image);
             let size_of = |want: &str| sections.iter().find(|h| h.0 == want).map_or(0, |h| h.4);
             assert!(
@@ -20155,12 +21075,12 @@ fn all_zero_thread_locals_take_the_zero_fill() {
 #[cfg(target_os = "macos")]
 fn system_unwinder_fixture(test: &str) -> Option<(TempDir, std::ffi::OsString, String)> {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping {test}: no system C compiler");
+        common::skip(&format!("{test}: no system C compiler"));
         return None;
     };
     let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
     let Some(sdk) = sdk.ok().filter(|o| o.status.success()) else {
-        eprintln!("skipping {test}: no SDK");
+        common::skip(&format!("{test}: no SDK"));
         return None;
     };
     let sdk = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
@@ -20281,7 +21201,7 @@ fn libunwind_restores_the_callee_saved_registers_of_badc_frames() {
     let test = "libunwind_restores_the_callee_saved_registers_of_badc_frames";
     let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
     let Some(sdk) = sdk.ok().filter(|o| o.status.success()) else {
-        eprintln!("skipping {test}: no SDK");
+        common::skip(&format!("{test}: no SDK"));
         return;
     };
     let sdk = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
@@ -20379,6 +21299,47 @@ int main(void) {
     }
 }
 
+/// A C reference to an Objective-C class through an asm label links
+/// against the SDK's libobjc: TAPI lists the class under `objc-classes`,
+/// and the image exports `_OBJC_CLASS_$_` and `_OBJC_METACLASS_$_` names.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn an_objc_class_named_in_a_tbd_resolves_a_c_reference() {
+    let test = "an_objc_class_named_in_a_tbd_resolves_a_c_reference";
+    let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
+    let Some(sdk) = sdk.ok().filter(|o| o.status.success()) else {
+        common::skip(&format!("{test}: no SDK"));
+        return;
+    };
+    let sdk = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
+    let dir = tempdir(test);
+    write_source(
+        &dir,
+        "cls.c",
+        r#"extern char cls __asm__("_OBJC_CLASS_$_NSObject");
+extern char meta __asm__("_OBJC_METACLASS_$_NSObject");
+void *objc_getClass(const char *);
+void *object_getClass(void *);
+int main(void) {
+    void *c = objc_getClass("NSObject");
+    return c == (void *)&cls && object_getClass(c) == (void *)&meta ? 0 : 1;
+}
+"#,
+    );
+    run(
+        Command::new(badc())
+            .args(["-q", "cls.c"])
+            .arg(format!("-L{sdk}/usr/lib"))
+            .args(["-lobjc", "-o", "cls"])
+            .current_dir(&dir),
+        "link the image",
+    );
+    let out = Command::new(dir.join("cls"))
+        .output()
+        .expect("run the image");
+    assert!(out.status.success(), "{out:?}");
+}
+
 /// A C++ exception thrown in clang++-built code runs a cleanup and lands
 /// in a catch-all of a badc-linked image: the personality routine and
 /// the LSDA reach `__unwind_info`, the routine through its import's slot.
@@ -20392,7 +21353,7 @@ fn a_cxx_exception_lands_in_a_badc_linked_image() {
         .output()
         .is_ok_and(|o| o.status.success())
     {
-        eprintln!("skipping {test}: no system C++ compiler");
+        common::skip(&format!("{test}: no system C++ compiler"));
         return;
     }
     let Some((dir, _, sdk)) = system_unwinder_fixture(test) else {
@@ -20480,12 +21441,12 @@ fn a_static_pointer_to_an_import_is_the_address_code_takes() {
 fn a_static_pointer_to_an_import_holds_the_symbol() {
     let test = "a_static_pointer_to_an_import_holds_the_symbol";
     let Some(cc) = host_cc() else {
-        eprintln!("skipping {test}: no system C compiler");
+        common::skip(&format!("{test}: no system C compiler"));
         return;
     };
     let sdk = Command::new("xcrun").arg("--show-sdk-path").output();
     let Some(sdk) = sdk.ok().filter(|o| o.status.success()) else {
-        eprintln!("skipping {test}: no SDK");
+        common::skip(&format!("{test}: no SDK"));
         return;
     };
     let sdk = String::from_utf8_lossy(&sdk.stdout).trim().to_string();
@@ -20569,13 +21530,13 @@ fn gdb_finds_the_c_library_and_the_thread_locals() {
         .arg(&exe)
         .output()
     else {
-        eprintln!("skipping gdb_finds_the_c_library_and_the_thread_locals: no gdb");
+        common::skip("no gdb");
         return;
     };
     let text = String::from_utf8_lossy(&out.stdout);
     let err = String::from_utf8_lossy(&out.stderr);
     if err.contains("ptrace:") {
-        eprintln!("skipping gdb_finds_the_c_library_and_the_thread_locals: {err}");
+        common::skip(&err);
         return;
     }
     assert!(
@@ -20595,7 +21556,7 @@ fn gdb_finds_the_c_library_and_the_thread_locals() {
 #[test]
 fn dwarf5_sections_survive_the_link() {
     let Some(cc) = host_cc() else {
-        eprintln!("skipping dwarf5_sections_survive_the_link: no system C compiler");
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("dwarf5-sections");
@@ -20629,7 +21590,7 @@ fn dwarf5_sections_survive_the_link() {
             .output()
             .expect("run the system compiler");
         if !built.status.success() {
-            eprintln!("skipping dwarf5_sections_survive_the_link: no -gdwarf-5");
+            common::skip("no -gdwarf-5");
             return;
         }
         objs.push(obj);
@@ -20784,10 +21745,7 @@ fn dwarf5_line_file_names(image: &[u8]) -> Vec<String> {
 #[test]
 fn the_system_linker_gives_a_badc_object_a_non_executable_stack() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping the_system_linker_gives_a_badc_object_a_non_executable_stack: \
-             no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let dir = tempdir("gnu-stack");
@@ -20932,9 +21890,7 @@ fn elf_section_spans(bytes: &[u8]) -> Vec<(String, u32, u64, usize, usize, u32)>
 #[test]
 fn long_double_calls_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping long_double_calls_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -21043,9 +21999,7 @@ fn long_double_calls_cross_the_system_compiler_boundary() {
 #[test]
 fn homogeneous_aggregates_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping homogeneous_aggregates_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "typedef float v4f __attribute__((vector_size(16)));\n\
@@ -21196,10 +22150,7 @@ const UNNAMED_BIT_FIELD_COMMON: &str = "typedef long long ll;\n\
 #[test]
 fn unnamed_bit_field_eightbytes_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping unnamed_bit_field_eightbytes_cross_the_system_compiler_boundary: \
-             no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     drive_across_the_system_compiler(
@@ -21214,10 +22165,7 @@ fn unnamed_bit_field_eightbytes_cross_the_system_compiler_boundary() {
 #[test]
 fn unnamed_bit_field_eightbytes_cross_the_windows_compiler_boundary() {
     let Some(cc) = windows_cc() else {
-        eprintln!(
-            "skipping unnamed_bit_field_eightbytes_cross_the_windows_compiler_boundary: \
-             no platform C compiler"
-        );
+        common::skip("no platform C compiler");
         return;
     };
     drive_across_the_windows_compiler(
@@ -21243,9 +22191,7 @@ fn unnamed_bit_field_eightbytes_cross_the_windows_compiler_boundary() {
 fn single_fp_vectors_cross_the_system_compiler_boundary() {
     let ccs = host_cc_and_clang();
     if ccs.is_empty() {
-        eprintln!(
-            "skipping single_fp_vectors_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     }
     let common = "#include <stdarg.h>\n\
@@ -21353,10 +22299,7 @@ fn single_fp_vectors_cross_the_system_compiler_boundary() {
 fn narrow_integer_vectors_cross_the_system_compiler_boundary() {
     let ccs = host_cc_and_clang();
     if ccs.is_empty() {
-        eprintln!(
-            "skipping narrow_integer_vectors_cross_the_system_compiler_boundary: no system C \
-             compiler"
-        );
+        common::skip("no system C compiler");
         return;
     }
     let common = "typedef int v1i __attribute__((vector_size(4)));\n\
@@ -21420,9 +22363,7 @@ fn narrow_integer_vectors_cross_the_system_compiler_boundary() {
 #[test]
 fn eightbyte_classes_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping eightbyte_classes_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "typedef float v4f __attribute__((vector_size(16)));\n\
@@ -21516,9 +22457,7 @@ fn eightbyte_classes_cross_the_system_compiler_boundary() {
 #[test]
 fn stack_arguments_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping stack_arguments_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -21637,9 +22576,7 @@ fn stack_arguments_cross_the_system_compiler_boundary() {
 #[test]
 fn low_word_arguments_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping low_word_arguments_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "#include <stdarg.h>\n\
@@ -21707,9 +22644,7 @@ fn low_word_arguments_cross_the_system_compiler_boundary() {
 #[test]
 fn old_style_definitions_cross_the_system_compiler_boundary() {
     let Some(cc) = host_cc() else {
-        eprintln!(
-            "skipping old_style_definitions_cross_the_system_compiler_boundary: no system C compiler"
-        );
+        common::skip("no system C compiler");
         return;
     };
     let common = "typedef double D;\n\
@@ -22131,8 +23066,8 @@ fn macos_dylib_resolves_an_undefined_reference() {
         .current_dir(&dir)
         .output()
         .is_ok_and(|o| o.status.success());
-    if !ok {
-        return; // no platform toolchain on this host
+    if !common::requires("cc", ok) {
+        return;
     }
     let exe = dir.join("prog");
     run(
@@ -22177,8 +23112,8 @@ fn macos_tbd_stub_resolves_via_the_real_dylib_install_name() {
         .current_dir(&impl_dir)
         .output()
         .is_ok_and(|o| o.status.success());
-    if !ok {
-        return; // no platform toolchain on this host
+    if !common::requires("cc", ok) {
+        return;
     }
     // The link directory holds only the stub; the dylib stays in
     // `impl/`, reachable through the stub's install-name.
@@ -22230,8 +23165,8 @@ fn macos_foreign_member_libc_references_resolve_implicitly() {
         .current_dir(&dir)
         .output()
         .is_ok_and(|o| o.status.success());
-    if !ok {
-        return; // no platform toolchain on this host
+    if !common::requires("cc", ok) {
+        return;
     }
     run(
         Command::new("ar")
@@ -22271,8 +23206,8 @@ fn macos_archive_index_finds_a_mach_o_member_in_either_spelling() {
         .current_dir(&dir)
         .output()
         .is_ok_and(|o| o.status.success());
-    if !ok {
-        return; // no platform toolchain on this host
+    if !common::requires("cc", ok) {
+        return;
     }
     run(
         Command::new("ar")
@@ -22632,6 +23567,88 @@ fn named_sections_get_their_own_elf_section_header() {
     assert!(empty.is_empty(), "empty sections {empty:?}");
 }
 
+/// A named code section takes an ELF section header of its own,
+/// `SHF_ALLOC | SHF_EXECINSTR`, as GNU ld gives an orphan code section: its
+/// function's symbols name that header, and `.text`, which holds the rest
+/// of the code and the entry, does not overlap it. An executable and a
+/// shared library alike, on each ELF target.
+#[test]
+fn a_named_code_section_gets_its_own_elf_section_header() {
+    let dir = tempdir("named-code-header");
+    write_source(
+        &dir,
+        "a.c",
+        "__attribute__((section(\"mytext\"))) int f(void) { return 42; }\n\
+         extern char __start_mytext[], __stop_mytext[];\n\
+         int span(void) { return (int)(__stop_mytext - __start_mytext); }\n",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\nint f(void);\nint span(void);\n\
+         int main(void) { printf(\"%d %d\\n\", f(), span() > 0); return 0; }\n",
+    );
+    for target in ["linux-x64", "linux-aarch64"] {
+        for shared in [false, true] {
+            let target_arg = format!("--target={target}");
+            let mut cmd = Command::new(badc());
+            cmd.args(["-q", &target_arg, "a.c"]).current_dir(&dir);
+            match shared {
+                true => cmd.args(["-shared", "-fPIC", "-o", "lib.so"]),
+                false => cmd.args(["main.c", "-o", "prog"]),
+            };
+            run(&mut cmd, "link a named code section");
+            let what = format!("{target} shared={shared}");
+            let bytes = std::fs::read(dir.join(if shared { "lib.so" } else { "prog" })).unwrap();
+            let sections = elf_sections(&bytes);
+            let spans = elf_section_spans(&bytes);
+            let idx = |n: &str| {
+                (sections.iter().position(|s| s.0 == n))
+                    .unwrap_or_else(|| panic!("{what}: no `{n}` in {sections:?}"))
+            };
+            let (mytext, text) = (idx("mytext"), idx(".text"));
+            // SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR.
+            assert_eq!((sections[mytext].1, sections[mytext].2), (1, 6), "{what}");
+            let range = |i: usize| spans[i].2..spans[i].2 + spans[i].4 as u64;
+            let (named, code) = (range(mytext), range(text));
+            assert!(
+                named.end <= code.start || code.end <= named.start,
+                "{what}: overlap"
+            );
+            let symbols = elf_symbols(&bytes);
+            let sym = |n: &str| {
+                (symbols.iter().find(|s| s.0 == n))
+                    .unwrap_or_else(|| panic!("{what}: no `{n}` in .symtab"))
+            };
+            let f = sym("f");
+            assert_eq!(
+                (f.3 as usize, named.contains(&f.1)),
+                (mytext, true),
+                "{what}"
+            );
+            assert_eq!(sym("span").3 as usize, text, "{what}");
+            if shared {
+                let dynsym = elf_symbol_table(&bytes, 11).0;
+                let f = dynsym.iter().find(|r| r.0 == "f").expect("`f` exported");
+                assert_eq!(f.4 as usize, mytext, "{what}: `f` in .dynsym");
+            } else {
+                let entry = u64::from_le_bytes(bytes[24..32].try_into().unwrap());
+                assert!(code.contains(&entry), "{what}: entry {entry:#x} past .text");
+            }
+        }
+    }
+    if cfg!(target_os = "linux") {
+        run(
+            Command::new(badc())
+                .args(["-q", "a.c", "main.c", "-o", "host"])
+                .current_dir(&dir),
+            "link for the host",
+        );
+        let out = Command::new(dir.join("host")).output().expect("run");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "42 1\n", "{out:?}");
+    }
+}
+
 /// Allocated sections an ELF64 image heads with a zero size.
 fn empty_alloc_sections(bytes: &[u8]) -> Vec<String> {
     (elf_sections(bytes)
@@ -22823,7 +23840,7 @@ fn glibcs_checking_and_c23_entry_points_bind() {
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
     else {
-        eprintln!("skipping {test}: no getconf");
+        common::skip(&format!("{test}: no getconf"));
         return;
     };
     let minor: u32 = (version.trim().rsplit('.').next())
@@ -22861,7 +23878,7 @@ fn glibcs_checking_and_c23_entry_points_bind() {
         .current_dir(&dir)
         .status();
     if !compiled.is_ok_and(|s| s.success()) {
-        eprintln!("skipping {test}: no system C compiler");
+        common::skip(&format!("{test}: no system C compiler"));
         return;
     }
     let nm = Command::new("nm")
@@ -22919,7 +23936,7 @@ fn a_cxx_exception_crosses_a_badc_function() {
         probe(&["-print-file-name=libstdc++.so"]),
         probe(&["-print-file-name=libgcc_s.so.1"]),
     ) else {
-        eprintln!("skipping {test}: no system C++ compiler");
+        common::skip(&format!("{test}: no system C++ compiler"));
         return;
     };
     let dir = tempdir(test);
@@ -25475,7 +26492,7 @@ fn a_pe_link_searches_lib_for_a_named_library() {
 #[test]
 fn a_cpp_throw_crosses_badc_frames_without_a_frame_pointer() {
     let Some(WindowsCc::Msvc { cl, env }) = msvc_cl() else {
-        eprintln!("skipping a_cpp_throw_crosses_badc_frames_without_a_frame_pointer: no cl.exe");
+        common::skip("no cl.exe");
         return;
     };
     let dir = tempdir("cpp-throw-no-fp");
@@ -25540,7 +26557,7 @@ fn a_cpp_throw_crosses_badc_frames_without_a_frame_pointer() {
 #[test]
 fn a_cpp_throw_through_the_static_vc_runtime_is_caught() {
     let Some(WindowsCc::Msvc { cl, env }) = msvc_cl() else {
-        eprintln!("skipping a_cpp_throw_through_the_static_vc_runtime_is_caught: no cl.exe");
+        common::skip("no cl.exe");
         return;
     };
     let dir = tempdir("vcrt-throw");
@@ -25648,4 +26665,234 @@ fn a_script_link_pulls_members_for_strong_and_command_line_references_only() {
             "{kind}: -u u"
         );
     }
+}
+
+/// A shared library's constructors run when the loader maps it, before
+/// `dlopen` returns: the ELF loader runs its `DT_INIT_ARRAY`, and dyld the
+/// functions a Mach-O image names in `__init_offsets`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_shared_library_runs_its_constructors_when_it_is_loaded() {
+    let dir = tempdir("shared-library-constructors");
+    write_source(
+        &dir,
+        "lib.c",
+        "static int value;\n\
+         __attribute__((constructor)) static void init(void) { value += 40; }\n\
+         __attribute__((constructor)) static void more(void) { value += 2; }\n\
+         int lib_value(void) { return value; }\n",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <dlfcn.h>\n\
+         int main(int argc, char **argv) {\n\
+         \x20   void *h = argc > 1 ? dlopen(argv[1], RTLD_NOW) : 0;\n\
+         \x20   int (*f)(void) = h ? (int (*)(void))dlsym(h, \"lib_value\") : 0;\n\
+         \x20   return f ? f() : 1;\n\
+         }\n",
+    );
+    let lib = dir.join(if cfg!(target_os = "macos") {
+        "libctor.dylib"
+    } else {
+        "libctor.so"
+    });
+    run(
+        Command::new(badc())
+            .args(["-shared", "-fPIC", "lib.c", "-o"])
+            .arg(&lib)
+            .current_dir(&dir),
+        "link the library",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "-o", "main"])
+            .current_dir(&dir),
+        "link the program",
+    );
+    let out = Command::new(dir.join("main"))
+        .arg(&lib)
+        .output()
+        .expect("run the program");
+    assert_eq!(out.status.code(), Some(42), "{out:?}");
+}
+
+/// A Mach-O shared library's destructor runs when the program exits: a
+/// constructor of the library registers it with the exit chain, as Apple
+/// clang lowers it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_shared_librarys_destructor_runs_at_exit() {
+    let dir = tempdir("shared-library-destructors");
+    write_source(
+        &dir,
+        "lib.c",
+        "#include <stdio.h>\n\
+         __attribute__((destructor)) static void fini(void) { puts(\"fini\"); }\n\
+         int lib_value(void) { return 42; }\n",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <dlfcn.h>\n#include <stdio.h>\n\
+         int main(int argc, char **argv) {\n\
+         \x20   void *h = argc > 1 ? dlopen(argv[1], RTLD_NOW) : 0;\n\
+         \x20   int (*f)(void) = h ? (int (*)(void))dlsym(h, \"lib_value\") : 0;\n\
+         \x20   puts(\"main\");\n\
+         \x20   return f ? f() : 1;\n\
+         }\n",
+    );
+    let lib = dir.join("libdtor.dylib");
+    run(
+        Command::new(badc())
+            .args(["-shared", "-fPIC", "lib.c", "-o"])
+            .arg(&lib)
+            .current_dir(&dir),
+        "link the library",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "-o", "main"])
+            .current_dir(&dir),
+        "link the program",
+    );
+    let out = Command::new(dir.join("main"))
+        .arg(&lib)
+        .output()
+        .expect("run the program");
+    assert_eq!(out.status.code(), Some(42), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "main\nfini\n");
+}
+
+/// A 32-bit data field holding the distance to a symbol's GOT slot
+/// (`.long x@GOTPCREL`) reads the slot the link gives the symbol.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn a_gotpcrel_data_field_reads_the_symbols_slot() {
+    let dir = tempdir("gotpcrel-data");
+    write_source(&dir, "ref.s", ".data\n.globl ref\nref: .long x@GOTPCREL\n");
+    write_source(
+        &dir,
+        "main.c",
+        "int x = 42;\n\
+         extern int ref;\n\
+         int main(void) {\n\
+         \x20   int **slot = (int **)((char *)&ref + ref);\n\
+         \x20   return *slot == &x ? **slot : 1;\n\
+         }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "ref.s", "-o", "main"])
+            .current_dir(&dir),
+        "link",
+    );
+    let out = Command::new(dir.join("main")).output().expect("run");
+    assert_eq!(out.status.code(), Some(42), "{out:?}");
+}
+
+/// `sym@GOT - .` in a data section of a host-assembled object reads the
+/// slot the link gives the symbol, for a symbol the link defines and for
+/// an import.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_pointer_to_got_field_reads_the_symbols_slot() {
+    let Some(cc) = host_cc() else {
+        common::skip("no host C compiler");
+        return;
+    };
+    let dir = tempdir("pointer-to-got");
+    write_source(
+        &dir,
+        "ref.s",
+        ".section __DATA,__const\n.p2align 2\n.globl _ref, _ref_import\n\
+         _ref: .long _x@GOT - .\n_ref_import: .long _puts@GOT - .\n",
+    );
+    run(
+        Command::new(&cc)
+            .args(["-c", "ref.s", "-o", "ref.o"])
+            .current_dir(&dir),
+        "assemble",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\n\
+         int x = 42;\n\
+         extern int ref, ref_import;\n\
+         static void *slot(int *f) { return *(void **)((char *)f + *f); }\n\
+         int main(void) {\n\
+         \x20   return slot(&ref) == &x && slot(&ref_import) == (void *)puts ? x : 1;\n\
+         }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "ref.o", "-o", "main"])
+            .current_dir(&dir),
+        "link",
+    );
+    let out = Command::new(dir.join("main")).output().expect("run");
+    assert_eq!(out.status.code(), Some(42), "{out:?}");
+}
+
+/// A host-compiled object's thread-local variables -- initialized,
+/// zero-filled, static, and one another unit defines -- link with a badc
+/// unit that reads one of them, and each thread sees its own copies.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_host_objects_thread_local_variables_link_per_thread() {
+    let Some(cc) = host_cc() else {
+        common::skip("no host C compiler");
+        return;
+    };
+    let dir = tempdir("mach-o-tlv");
+    write_source(
+        &dir,
+        "tls.c",
+        "_Thread_local int counter = 5;\n\
+         _Thread_local int zeroed;\n\
+         extern _Thread_local int from_main;\n\
+         static _Thread_local long hidden[4] = {1, 2, 3, 4};\n\
+         int bump(void) {\n\
+         \x20   zeroed += 2;\n\
+         \x20   hidden[3] += 1;\n\
+         \x20   return ++counter + zeroed + from_main + (int)hidden[3];\n\
+         }\n",
+    );
+    run(
+        Command::new(&cc)
+            .args(["-c", "tls.c", "-o", "tls.o"])
+            .current_dir(&dir),
+        "compile",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <pthread.h>\n\
+         #include <stdio.h>\n\
+         extern _Thread_local int counter;\n\
+         _Thread_local int from_main = 100;\n\
+         int bump(void);\n\
+         static void *worker(void *p) { *(int *)p = bump(); return 0; }\n\
+         int main(void) {\n\
+         \x20   int a = bump(), b = bump(), t = 0;\n\
+         \x20   pthread_t th;\n\
+         \x20   pthread_create(&th, 0, worker, &t);\n\
+         \x20   pthread_join(th, 0);\n\
+         \x20   printf(\"%d %d %d %d\\n\", a, b, t, counter);\n\
+         \x20   return 0;\n\
+         }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["main.c", "tls.o", "-o", "main"])
+            .current_dir(&dir),
+        "link",
+    );
+    let out = Command::new(dir.join("main")).output().expect("run");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "113 117 113 7\n",
+        "{out:?}"
+    );
 }

@@ -104,7 +104,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x40
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x0, x29, #0x40
+               	mov	x0, sp
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]
@@ -117,7 +117,7 @@ Disassembly of section .text:
                	add	x2, x2, <lo12>
                	bl	<addr>
                	cbnz	w0, <addr>
-               	sub	x0, x29, #0x20
+               	add	x0, sp, #0x20
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	ldp	x16, x17, [x1]

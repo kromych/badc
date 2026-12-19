@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 
 use super::super::super::ssa::alias::{Alias, SweepRel};
 use super::super::super::ssa::mem2reg::{DomOrder, Preds, SuccGraph, dominators};
+use super::super::super::ssa::operands;
 use super::super::layout::{natural_loops, rpo_numbers};
 use super::super::narrow::is_cmp32;
 use super::Options;
@@ -228,11 +229,15 @@ struct LoopPlan {
     accesses: Vec<MemAccess>,
     runtime_checks: Vec<(usize, usize)>,
     reductions: Vec<PlannedReduction>,
+    // Dead recurrences need no vector state. Their scalar phis still
+    // need an input on every new edge into the original header.
+    dead_phis: Vec<(ValueId, ValueId)>,
     ops: Vec<ScheduledOp>,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum BoundVal {
+    LowU32(ValueId),
     Value(ValueId),
     Const(i64),
 }
@@ -311,14 +316,18 @@ fn planned_loops(
     let use_blocks = build_use_blocks(func);
     let mut alias = Alias::new(func, objects);
 
-    for (li, lp) in loops.iter().enumerate() {
+    let mut header = vec![false; func.blocks.len()];
+    for lp in &loops {
+        header[lp.header as usize] = true;
+    }
+    for lp in &loops {
         if skip_headers.contains(&lp.header) {
             continue;
         }
-        let is_innermost = loops
+        let is_innermost = lp
+            .body
             .iter()
-            .enumerate()
-            .all(|(oj, other)| oj == li || lp.body.binary_search(&other.header).is_err());
+            .all(|&b| b == lp.header || !header[b as usize]);
         if !is_innermost {
             continue;
         }
@@ -357,11 +366,16 @@ fn build_inst_holders(func: &FunctionSsa) -> Vec<BlockId> {
 }
 
 fn build_use_blocks(func: &FunctionSsa) -> Vec<Vec<BlockId>> {
+    let counts = operands::compute_use_counts(func);
     let mut uses: Vec<Vec<BlockId>> = vec![Vec::new(); func.insts.len()];
     for (b, blk) in func.blocks.iter().enumerate() {
         let bid = b as BlockId;
         for pc in blk.inst_range.clone() {
-            func.insts[pc as usize].for_each_operand(|op| {
+            let inst = &func.insts[pc as usize];
+            if !operands::reads_operands(func, &counts, pc as usize) {
+                continue;
+            }
+            inst.for_each_operand(|op| {
                 if op != NO_VALUE && (op as usize) < uses.len() {
                     let list = &mut uses[op as usize];
                     if list.last() != Some(&bid) {
@@ -660,6 +674,7 @@ fn bound_fits_i32(func: &FunctionSsa, bound: BoundVal) -> bool {
     match bound {
         BoundVal::Const(c) => i32::try_from(c).is_ok(),
         BoundVal::Value(bv) => fits_i32(func, bv),
+        BoundVal::LowU32(_) => false,
     }
 }
 
@@ -678,6 +693,7 @@ fn bound_fits_u32(func: &FunctionSsa, bound: BoundVal) -> bool {
     match bound {
         BoundVal::Const(c) => (0..=i64::from(u32::MAX)).contains(&c),
         BoundVal::Value(bv) => fits_u32(func, bv),
+        BoundVal::LowU32(_) => true,
     }
 }
 
@@ -794,13 +810,14 @@ fn match_header_bound(
     };
 
     if cmp_is_32 {
-        if let BoundVal::Const(c) = bound {
-            bound = BoundVal::Const(if is_unsigned {
-                i64::from(c as u32)
-            } else {
-                i64::from(c as i32)
-            });
-        }
+        // The guard and byte count must read the same low word as the
+        // scalar comparison. A strict upper bound excludes a wrapping step.
+        bound = match bound {
+            BoundVal::Const(c) if is_unsigned => BoundVal::Const(i64::from(c as u32)),
+            BoundVal::Const(c) => BoundVal::Const(i64::from(c as i32)),
+            BoundVal::Value(v) if eff_op == BinOp::Ult && !fits_u32(func, v) => BoundVal::LowU32(v),
+            other => other,
+        };
         let ok_32 = if is_unsigned {
             (step_width != StepWidth::I64 || eff_op != BinOp::Ne)
                 && fits_u32(func, init)
@@ -1782,7 +1799,12 @@ fn plan_loop(
     let mut parsed_reds: Vec<(HeaderReduction, VecLane, ReductionKind)> =
         Vec::with_capacity(cand.header_reds.len());
     let mut red_lane_opt = mem_lane_opt;
+    let mut dead_phis = Vec::new();
     for hr in &cand.header_reds {
+        if use_blocks[hr.phi as usize].is_empty() {
+            dead_phis.push((hr.phi, hr.init));
+            continue;
+        }
         let (rlane, rkind) =
             analyze_reduction(func, hr, cand, &body_insts, use_blocks, red_lane_opt)?;
         if let Some(existing) = red_lane_opt {
@@ -1952,6 +1974,7 @@ fn plan_loop(
                 accesses,
                 runtime_checks,
                 reductions: planned_reds,
+                dead_phis,
                 ops,
             });
         }
@@ -2586,10 +2609,12 @@ fn build_vec_ops(
                             31,
                         )
                     } else if l == VecLane::I32
-                        && op == BinOp::Shr
+                        && matches!(op, BinOp::Shr | BinOp::Shru)
                         && (1..=31).contains(&rhs_imm)
                         && is_proven_i32(func, lhs, cand)
                     {
+                        // Either shift of a sign-extended i32 has the low word
+                        // of a 32-bit arithmetic shift.
                         lower_proven_narrow_shift(
                             opts.target,
                             opts.x86_features,
@@ -3116,8 +3141,13 @@ fn vector_loop_pays(
         return false;
     }
 
-    let fp_cap = super::super::super::ssa::reg_alloc::bank_capacity(opts.target, opts.fixed_regs)
-        .total[1] as usize;
+    let fixed = super::super::super::ssa::emit_common::fixed_for_function(
+        func,
+        opts.target,
+        opts.fixed_regs,
+    );
+    let fp_cap =
+        super::super::super::ssa::reg_alloc::bank_capacity(opts.target, fixed).total[1] as usize;
     let fp_loop_live = pre_splats.len()
         + pre_consts.len()
         + pre_fp_scalars.len()
@@ -3791,6 +3821,14 @@ fn emit_vec_preheader(
     let n_iters = if let Some((guard_trip, scalar_pre_tramp)) = guard_scalar {
         let guard_start = ec.b.func.insts.len() as u32;
         let bound_val = match plan.bound {
+            BoundVal::LowU32(value) => ec.b.push_inst(
+                Inst::BinopI {
+                    op: BinOp::And,
+                    lhs: value,
+                    rhs_imm: 0xffff_ffff,
+                },
+                false,
+            ),
             BoundVal::Value(bv) => bv,
             BoundVal::Const(c) => ec.b.push_inst(Inst::Imm(c), false),
         };
@@ -4389,108 +4427,6 @@ fn emit_vec_body_ops(
                             false,
                         )
                     }
-                    Int32ToFpPlan::X86Widen4I32ToF64 {
-                        cvtdq2pd,
-                        pshufd,
-                        zext256,
-                        insert128,
-                    } => {
-                        let lo = ec.b.push_inst(
-                            Inst::SimdVal {
-                                op: cvtdq2pd,
-                                imm: None,
-                                args: vec![sv],
-                            },
-                            false,
-                        );
-                        let hi_i32 = ec.b.push_inst(
-                            Inst::SimdVal {
-                                op: pshufd,
-                                imm: Some(0x4E),
-                                args: vec![sv],
-                            },
-                            false,
-                        );
-                        let hi = ec.b.push_inst(
-                            Inst::SimdVal {
-                                op: cvtdq2pd,
-                                imm: None,
-                                args: vec![hi_i32],
-                            },
-                            false,
-                        );
-                        let lo256 = ec.b.push_inst(
-                            Inst::SimdVal {
-                                op: zext256,
-                                imm: None,
-                                args: vec![lo],
-                            },
-                            false,
-                        );
-                        ec.b.push_inst(
-                            Inst::SimdVal {
-                                op: insert128,
-                                imm: Some(1),
-                                args: vec![lo256, hi],
-                            },
-                            false,
-                        )
-                    }
-                    Int32ToFpPlan::X86Join8I32ToF32 {
-                        cvtdq2ps,
-                        extract128,
-                        zext256,
-                        insert128,
-                    } => {
-                        let lo_i = ec.b.push_inst(
-                            Inst::SimdVal {
-                                op: extract128,
-                                imm: Some(0),
-                                args: vec![sv],
-                            },
-                            false,
-                        );
-                        let hi_i = ec.b.push_inst(
-                            Inst::SimdVal {
-                                op: extract128,
-                                imm: Some(1),
-                                args: vec![sv],
-                            },
-                            false,
-                        );
-                        let lo_f = ec.b.push_inst(
-                            Inst::SimdVal {
-                                op: cvtdq2ps,
-                                imm: None,
-                                args: vec![lo_i],
-                            },
-                            false,
-                        );
-                        let hi_f = ec.b.push_inst(
-                            Inst::SimdVal {
-                                op: cvtdq2ps,
-                                imm: None,
-                                args: vec![hi_i],
-                            },
-                            false,
-                        );
-                        let lo256 = ec.b.push_inst(
-                            Inst::SimdVal {
-                                op: zext256,
-                                imm: None,
-                                args: vec![lo_f],
-                            },
-                            false,
-                        );
-                        ec.b.push_inst(
-                            Inst::SimdVal {
-                                op: insert128,
-                                imm: Some(1),
-                                args: vec![lo256, hi_f],
-                            },
-                            false,
-                        )
-                    }
                 };
                 vec_val.insert(pc, res);
             }
@@ -5010,27 +4946,29 @@ fn finish_vec_loop(
         }
     }
 
+    // The initial value dominates both new entries. Reuse it on the
+    // vector edge for a phi with no live users.
+    let results = core::iter::once((plan.iv_phi, vec_end))
+        .chain(
+            plan.reductions
+                .iter()
+                .zip(&red_exit_scalars)
+                .map(|(red, &v)| (red.phi, v)),
+        )
+        .chain(plan.dead_phis.iter().copied());
     if let Some((guard_trip, scalar_pre_tramp)) = guard_scalar {
         func.blocks[plan.pre as usize].terminator = Terminator::Jmp(guard_trip);
         if let Some(p) = func.predicted.get_mut(plan.pre as usize) {
             *p = None;
         }
-        if let Inst::Phi { incoming, .. } = &mut func.insts[plan.iv_phi as usize] {
-            for (pb, _) in incoming.iter_mut() {
-                if *pb == plan.pre {
-                    *pb = scalar_pre_tramp;
-                }
-            }
-            incoming.push((vec_exit_tramp, vec_end));
-        }
-        for (ri, red) in plan.reductions.iter().enumerate() {
-            if let Inst::Phi { incoming, .. } = &mut func.insts[red.phi as usize] {
+        for (phi, value) in results {
+            if let Inst::Phi { incoming, .. } = &mut func.insts[phi as usize] {
                 for (pb, _) in incoming.iter_mut() {
                     if *pb == plan.pre {
                         *pb = scalar_pre_tramp;
                     }
                 }
-                incoming.push((vec_exit_tramp, red_exit_scalars[ri]));
+                incoming.push((vec_exit_tramp, value));
             }
         }
         (vec_body, false)
@@ -5044,12 +4982,9 @@ fn finish_vec_loop(
         if let Some(p) = func.predicted.get_mut(plan.header as usize) {
             *p = None;
         }
-        if let Inst::Phi { incoming, .. } = &mut func.insts[plan.iv_phi as usize] {
-            *incoming = vec![(vec_exit_tramp, vec_end)];
-        }
-        for (ri, red) in plan.reductions.iter().enumerate() {
-            if let Inst::Phi { incoming, .. } = &mut func.insts[red.phi as usize] {
-                *incoming = vec![(vec_exit_tramp, red_exit_scalars[ri])];
+        for (phi, value) in results {
+            if let Inst::Phi { incoming, .. } = &mut func.insts[phi as usize] {
+                *incoming = vec![(vec_exit_tramp, value)];
             }
         }
         for &bb in &plan.body_blocks {

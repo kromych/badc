@@ -10,6 +10,10 @@
 
 #pragma once
 
+#ifdef _WIN32
+#include <corecrt.h>
+#endif
+
 // C99 7.19: `<stdio.h>` exposes `size_t`. Pull `<stddef.h>`
 // so callers don't have to learn that `<stddef.h>` is the
 // underlying definition site.
@@ -184,6 +188,16 @@ typedef struct __c5_FILE FILE;
 #pragma binding(libc::getdelim,  "_getdelim")
 #pragma binding(libc::dprintf,   "_dprintf")
 #pragma binding(libc::vdprintf,  "_vdprintf")
+// libSystem's checking entry points, which an object built with
+// _FORTIFY_SOURCE calls in place of the functions.
+#pragma binding(libc::__sprintf_chk,   "___sprintf_chk")
+#pragma binding(libc::__snprintf_chk,  "___snprintf_chk")
+#pragma binding(libc::__vsprintf_chk,  "___vsprintf_chk")
+#pragma binding(libc::__vsnprintf_chk, "___vsnprintf_chk")
+int __sprintf_chk(char *, int, size_t, const char *, ...);
+int __snprintf_chk(char *, size_t, int, size_t, const char *, ...);
+int __vsprintf_chk(char *, int, size_t, const char *, __builtin_va_list);
+int __vsnprintf_chk(char *, size_t, int, size_t, const char *, __builtin_va_list);
 #endif
 
 #ifdef __linux__
@@ -338,11 +352,12 @@ int __isoc23_vsscanf(const char *, const char *, __builtin_va_list);
 // infinity or NaN, ignoring %hh and returning -1 from _vsnprintf for a
 // truncated output. The underscored spellings keep the msvcrt entry points
 // for source written against msvcrt semantics.
+// `fclose` and `fflush` carry none either: libc/lib/stdio_flush.c defines
+// them, to update the memory streams of libc/lib/memstream.c.
 #pragma binding(msvcrt::_snprintf, "_snprintf")
 #pragma binding(msvcrt::_vsnprintf,"_vsnprintf")
 #pragma binding(msvcrt::fopen,     "fopen")
 #pragma binding(msvcrt::freopen,   "freopen")
-#pragma binding(msvcrt::fclose,    "fclose")
 #pragma binding(msvcrt::fread,     "fread")
 #pragma binding(msvcrt::fwrite,    "fwrite")
 #pragma binding(msvcrt::fputs,     "fputs")
@@ -362,13 +377,10 @@ int __isoc23_vsscanf(const char *, const char *, __builtin_va_list);
 #pragma binding(msvcrt::fseek,     "fseek")
 #pragma binding(msvcrt::ftell,     "ftell")
 #pragma binding(msvcrt::_fseeki64, "_fseeki64")
-// The legacy msvcrt.dll exports no _ftelli64 (unlike _fseeki64); UCRT does.
-#pragma dylib(ucrtbase, "ucrtbase.dll")
-#pragma binding(ucrtbase::_ftelli64, "_ftelli64")
+// msvcrt.dll exports no _ftelli64; libc/lib/ucrt_stdio.c defines it.
 #pragma binding(msvcrt::fgetpos,   "fgetpos")
 #pragma binding(msvcrt::fsetpos,   "fsetpos")
 #pragma binding(msvcrt::rewind,    "rewind")
-#pragma binding(msvcrt::fflush,    "fflush")
 #pragma binding(msvcrt::feof,      "feof")
 #pragma binding(msvcrt::ferror,    "ferror")
 #pragma binding(msvcrt::clearerr,  "clearerr")
@@ -506,7 +518,9 @@ int fclose(FILE *stream);
 size_t fread(void *buf, size_t size, size_t n, FILE *stream);
 size_t fwrite(const void *buf, size_t size, size_t n, FILE *stream);
 // POSIX.1: the integer file descriptor underlying a stream.
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 int fileno(FILE *stream);
+#endif
 // POSIX stdio stream locking (not part of msvcrt's stdio surface).
 #ifndef __BADC_WINDOWS__
 void flockfile(FILE *stream);
@@ -535,7 +549,9 @@ char *tmpnam(char *s);
 // POSIX pipe / fd streams (bound above).
 FILE *popen(const char *command, const char *type);
 int pclose(FILE *stream);
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 FILE *fdopen(int fd, const char *mode);
+#endif
 // C99 7.19.5.5: convenience wrapper around setvbuf.
 void setbuf(FILE *stream, char *buf);
 // BSD extension (glibc / macOS, not msvcrt): setvbuf with a caller-sized
@@ -585,12 +601,11 @@ int rename(const char *old_path, const char *new_path);
 // POSIX: rename relative to the directory descriptors `oldfd` and `newfd`.
 int renameat(int oldfd, const char *old_path, int newfd, const char *new_path);
 #endif
-#ifndef _WIN32
 // POSIX open_memstream(3). Caller passes addresses of (char *,
-// size_t) slots the libc updates as bytes are written.
+// size_t) slots the libc updates as bytes are written. On Windows
+// libc/lib/memstream.c defines both.
 FILE *open_memstream(char **bufp, size_t *sizep);
 FILE *fmemopen(void *restrict buf, size_t size, const char *restrict mode);
-#endif
 // POSIX.1-2008 delimited line input: read through the next `delim`
 // (newline for `getline`) into a heap buffer `*lineptr` of capacity
 // `*n`, growing it as needed, and return the byte count or -1. The
@@ -664,7 +679,9 @@ FILE *_fdopen(int fd, const char *mode);
 // Portable POSIX-style spelling for the same operation -- routed
 // through `_fdopen` on Windows because msvcrt does not export the
 // non-underscored name.
+#if _CRT_INTERNAL_NONSTDC_NAMES
 FILE *fdopen(int fd, const char *mode);
+#endif
 unsigned long      _byteswap_ulong(unsigned long v);
 unsigned long long _byteswap_uint64(unsigned long long v);
 unsigned short     _byteswap_ushort(unsigned short v);
@@ -707,9 +724,10 @@ struct _finddata64_t {
 #define _O_WTEXT      0x10000
 #define _O_U16TEXT    0x20000
 #define _O_U8TEXT     0x40000
+#if _CRT_INTERNAL_NONSTDC_NAMES
 #define O_TEXT        _O_TEXT
 #define O_BINARY      _O_BINARY
-#include <corecrt.h>
+#endif
 // The bounds-checked forms <tchar.h>'s _s mappings reach, with mingw-w64's
 // prototypes (sec_api/*_s.h); msvcrt.dll exports each on both targets.
 #pragma binding(msvcrt::printf_s, "printf_s")

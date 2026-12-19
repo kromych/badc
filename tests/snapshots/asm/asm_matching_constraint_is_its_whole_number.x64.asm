@@ -26,11 +26,10 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x8, %rsp
                	pushq	%r13
+               	pushq	%r14
                	pushq	%r12
+               	pushq	%rbp
                	pushq	%rbx
                	xorl	%eax, %eax
                	movl	$0x1, %ecx
@@ -40,11 +39,11 @@ Disassembly of section .text:
                	movl	$0x5, %r8d
                	movl	$0x6, %r9d
                	movl	$0x7, %ebx
-               	movl	$0x8, %r12d
-               	movl	$0x9, %r13d
+               	movl	$0x8, %ebp
+               	movl	$0x9, %r14d
                	movq	%rbx, %r10
-               	movq	%r12, %r11
-               	movq	%r13, %rbx
+               	movq	%rbp, %r11
+               	movq	%r14, %rbx
                	movl	$0x2a, %r12d
                	cmpq	$0x2a, %r12
                	jne	<addr>
@@ -54,9 +53,10 @@ Disassembly of section .text:
                	jne	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
+               	popq	%rbp
                	popq	%r12
+               	popq	%r14
                	popq	%r13
-               	leave
                	retq
                	movl	$0x1, %eax
                	jmp	<addr>

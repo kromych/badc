@@ -32,8 +32,7 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	$0x8, %eax
                	retq
-               	movl	<rip>, %eax # <addr>
-               	cmpl	$0x5a, %eax
+               	cmpl	$0x5a, <rip> # <addr>
                	je	<addr>
                	movl	$0xa, %eax
                	retq

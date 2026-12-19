@@ -76,8 +76,7 @@ Disassembly of section .text:
                	movzbq	%sil, %rsi
                	leaq	0x8(%rsp), %rdi
                	callq	<addr>
-               	movq	0x18(%rsp), %rax
-               	cmpq	$0x3, %rax
+               	cmpq	$0x3, 0x18(%rsp)
                	jne	<addr>
                	movl	<rip>, %eax # <addr>
                	testl	%eax, %eax

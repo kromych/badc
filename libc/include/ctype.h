@@ -9,6 +9,10 @@
 
 #pragma once
 
+#ifdef _WIN32
+#include <corecrt.h>
+#endif
+
 #ifdef __APPLE__
 #pragma dylib(libc, "/usr/lib/libSystem.B.dylib")
 #pragma binding(libc::isspace,  "_isspace")
@@ -103,10 +107,12 @@ int toupper(int c);
 int isblank(int c);
 // XSI: whether `c` is a 7-bit value, and `c` reduced to one. Each macro
 // evaluates its argument once, as C17 7.1.4 requires of a macro form.
+#if !defined(_WIN32) || _CRT_INTERNAL_NONSTDC_NAMES
 int isascii(int c);
 int toascii(int c);
 #define isascii(c) (((unsigned)(c)) < 128)
 #define toascii(c) ((int)((unsigned)(c) & 0x7f))
+#endif
 
 #if defined(__APPLE__) || defined(__linux__)
 // POSIX.1-2008 classification and case mapping in a given locale.

@@ -1274,6 +1274,7 @@ impl SimdOp {
         }
         match (self.form, self.base_sem()) {
             (Form::Widen, _) if i == 1 => self.int_width,
+            (Form::V, Sem::Convert(Cvt::IntToDouble)) if self.bytes == 32 => 16,
             (Form::Zext, _) => self.int_width,
             (_, Sem::Wide(..) | Sem::LongAcc(..)) if i == 0 => 16,
             // The table is a full register whatever the index width.

@@ -113,7 +113,7 @@ jobs:
           # named here.
           printf '%s\n' 'theme: jekyll-theme-primer' 'title: badc' \
               'tagline: Compiler for C, C3, Hare, Modula-2, Fortran, and Zig' \
-              'description: An optimizing compiler for C, C3, Hare, Modula-2, Fortran, and Zig, with its own assembler and linker, for Linux, macOS, and Windows on x86-64 and ARM64.' \
+              'description: Compilers for C, C3, Fortran, Hare, Modula-2, and Zig over one optimizing backend, with their own assembler and linker, for Linux, macOS, and Windows on x86-64 and ARM64.' \
               'url: https://badc.dev' > _src/_config.yml
           # The theme's own layout ends every page with an edit link built
           # from the staged path, which exists in no branch of this

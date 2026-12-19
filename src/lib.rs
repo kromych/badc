@@ -1,11 +1,11 @@
-//! badc -- a Rust compiler for the c5 dialect of C.
-//! The default pipeline parses, compiles, and lowers to a
-//! Mach-O / ELF / PE32+ binary you can run on the matching
-//! target. Cross-compile from anywhere to anywhere; an
-//! in-process JIT and a `Vm`-based interpreter sit alongside for
-//! programmatic use.
+//! badc -- compilers for C, C3, Fortran, Hare, Modula-2, and Zig that
+//! share one backend: an SSA optimizer, x86-64 and ARM64 code generators,
+//! an assembler, a linker, an in-process JIT, and an SSA interpreter. The
+//! native path writes an ELF, PE32+, or Mach-O image for any supported
+//! target from any host. C is always built; the other front ends are the
+//! `c3`, `fortran`, `hare`, `modula2`, and `zig` features.
 //!
-//! `Compiler::new(source).compile()` returns a [`Program`].
+//! For C, `Compiler::new(source).compile()` returns a [`Program`].
 //! [`emit_native`] / [`emit_native_with_options`] lower it to bytes
 //! you can write to disk; [`jit_run`] / [`jit_run_with_options`]
 //! load and execute it in-process; `Vm::new(program).run()` ([`Vm`])

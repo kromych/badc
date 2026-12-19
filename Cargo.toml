@@ -3,10 +3,10 @@ name = "badc"
 version = "0.6.0"
 edition = "2024"
 license = "MIT"
-description = "A quick, slim cross-platform compiler for C (C17, also older and newer versions), C3, Hare, Modula-2, Fortran, and Zig, with its own assembler and linker, a JIT, and native ELF / PE / Mach-O backends; also a compiler-as-library."
+description = "Quick, slim compilers for C, C3, Fortran, Hare, Modula-2, and Zig that share one backend: an SSA optimizer, x86-64 and ARM64 code generators, an assembler, a linker, a JIT, and an interpreter, writing ELF, PE, and Mach-O from any host; also a library."
 repository = "https://github.com/kromych/badc"
 readme = "README.md"
-keywords = ["compiler", "c", "zig", "fortran", "modula-2"]
+keywords = ["compiler", "cross-compiler", "linker", "jit", "c"]
 categories = ["compilers", "development-tools"]
 # The bundled C headers, runtime and the data files next to the
 # sources are `include_str!`'d into the library at build time, so they

@@ -13374,6 +13374,17 @@ extern float __truncsfhf2(float);\n\
 extern float __truncdfhf2(double);\n\
 static float half(u32 bits) { union { u32 u; float f; } v = {bits}; return v.f; }\n\
 static u32 bits(float f) { union { float f; u32 u; } v = {f}; return v.u & 0xffff; }\n\
+static u32 word(float f) { union { float f; u32 u; } v = {f}; return v.u; }\n\
+static double dbl(unsigned long long b) { union { unsigned long long u; double d; } v = {b}; return v.d; }\n\
+/* Ties in the subnormal range go to even, a double rounds once, and a NaN keeps its sign and leading payload, quieted. */\n\
+static const u32 S[][2] = {\n\
+    {0x7fc00000, 0x7e00}, {0x7f800001, 0x7e00}, {0xffc12345, 0xfe09}, {0x7f800000, 0x7c00},\n\
+    {0x33000000, 0x0000}, {0x33400000, 0x0001}, {0x33c00000, 0x0002}, {0x3f801000, 0x3c00},\n\
+    {0x3f803000, 0x3c02}, {0x477ff000, 0x7c00}, {0x477fefff, 0x7bff}, {0x80000001, 0x8000}};\n\
+static const unsigned long long D[][2] = {\n\
+    {0x3ff0020000010000, 0x3c01}, {0x3ff0020000000000, 0x3c00}, {0x7ff8000000000000, 0x7e00},\n\
+    {0xfff0000000000001, 0xfe00}, {0x3e60000000000000, 0x0000}, {0x3e60000000000001, 0x0001},\n\
+    {0x40effdffffffffff, 0x7bff}};\n\
 int main(void) {\n\
     if (__extendhfsf2(half(0x3e00)) != 1.5f) return 1;\n\
     if (__extendhfsf2(half(0x0001)) != 0x1p-24f) return 2;\n\
@@ -13385,6 +13396,11 @@ int main(void) {\n\
     if (bits(__truncdfhf2(1.0 + 0x1p-11 + 0x1p-40)) != 0x3c01) return 8;\n\
     if (bits(__truncdfhf2(-0.0)) != 0x8000) return 9;\n\
     if ((bits(__truncsfhf2(__extendhfsf2(half(0x7d01)))) & 0x7e00) != 0x7e00) return 10;\n\
+    if (word(__extendhfsf2(half(0x7c01))) != 0x7fc02000 || word(__extendhfsf2(half(0xfd55))) != 0xffeaa000) return 11;\n\
+    for (unsigned i = 0; i < sizeof S / sizeof *S; i++)\n\
+        if (bits(__truncsfhf2(half(S[i][0]))) != S[i][1]) return 20 + i;\n\
+    for (unsigned i = 0; i < sizeof D / sizeof *D; i++)\n\
+        if (bits(__truncdfhf2(dbl(D[i][0]))) != D[i][1]) return 40 + i;\n\
     return 0;\n\
 }\n";
 
@@ -13435,7 +13451,9 @@ extern tf sqrtq(tf);\n\
 extern tf floorq(tf);\n\
 extern tf fmaq(tf, tf, tf);\n\
 extern tf fmodq(tf, tf);\n\
+extern float __trunctfhf2(tf);\n\
 static tf q(u64 hi, u64 lo) { tf v = {lo, hi}; return v; }\n\
+static unsigned half(float f) { union { float f; unsigned u; } v = {f}; return v.u & 0xffff; }\n\
 static int is(tf v, u64 hi, u64 lo) { return v[1] == hi && v[0] == lo; }\n\
 int main(void) {\n\
     tf one = q(0x3fff000000000000ULL, 0), three = q(0x4000800000000000ULL, 0);\n\
@@ -13453,6 +13471,11 @@ int main(void) {\n\
     if (!is(floorq(q(0xc000400000000000ULL, 0)), 0xc000800000000000ULL, 0)) return 10;\n\
     if (!is(fmaq(third, three, q(0xbfff000000000000ULL, 0)), 0xbf8d000000000000ULL, 0)) return 11;\n\
     if (!is(fmodq(q(0x4002400000000000ULL, 0), three), 0x3fff000000000000ULL, 0)) return 12;\n\
+    if (half(__trunctfhf2(q(0x3fff002000000000ULL, 1))) != 0x3c01) return 13;\n\
+    if (half(__trunctfhf2(q(0x7fff000000000000ULL, 1))) != 0x7e00) return 14;\n\
+    if (half(__trunctfhf2(q(0xffff812345678000ULL, 0))) != 0xfe04) return 15;\n\
+    if (half(__trunctfhf2(q(0x3fe6000000000000ULL, 0))) != 0 || half(__trunctfhf2(q(0x3fe6800000000000ULL, 0))) != 1) return 16;\n\
+    if (half(__trunctfhf2(q(0x400effe000000000ULL, 0))) != 0x7c00) return 17;\n\
     return 0;\n\
 }\n\
 ";

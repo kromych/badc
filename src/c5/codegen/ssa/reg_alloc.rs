@@ -10213,7 +10213,7 @@ long f(long a, long b, long c, long d, int n) {
             select(0, 1),
             select(1, 0),
         ];
-        let a64 = allocate(&store_func(insts, 1), Target::LinuxAarch64);
+        let a64 = with_default_registers(|| allocate(&store_func(insts, 1), Target::LinuxAarch64));
         assert!(!a64.folded.select_set.contains(&1));
         assert!(!a64.folded.imm_store[2]);
         let place = a64.places[1];

@@ -281,7 +281,9 @@ impl Forms {
 mod tests {
     use super::*;
     use crate::c5::codegen::ssa::{
-        FixedRegs, Target, operands::compute_use_counts, reg_alloc::allocate,
+        FixedRegs, Target,
+        operands::compute_use_counts,
+        reg_alloc::{allocate, with_default_registers},
     };
     use crate::c5::ir::{Block, Terminator};
     use alloc::vec;
@@ -317,7 +319,7 @@ mod tests {
                 rhs: 2,
             },
         );
-        let mut a = allocate(&f, Target::LinuxAarch64, FixedRegs::NONE);
+        let mut a = with_default_registers(|| allocate(&f, Target::LinuxAarch64, FixedRegs::NONE));
         let mut high = vec![true; 11];
         let candidates = Candidates::collect(&f, &compute_use_counts(&f));
         a.places[1] = Place::IntReg(1);
@@ -371,7 +373,7 @@ mod tests {
             lhs: 1,
             rhs_imm: 0xffff_ffff,
         };
-        let mut a = allocate(&f, Target::LinuxAarch64, FixedRegs::NONE);
+        let mut a = with_default_registers(|| allocate(&f, Target::LinuxAarch64, FixedRegs::NONE));
         let mut high = vec![false; 11];
         let candidates = Candidates::collect(&f, &compute_use_counts(&f));
         for v in [2, 3, 10] {
@@ -432,7 +434,7 @@ mod tests {
                 rhs_imm: 0xffff_ffff,
             },
         );
-        let mut a = allocate(&f, Target::LinuxAarch64, FixedRegs::NONE);
+        let mut a = with_default_registers(|| allocate(&f, Target::LinuxAarch64, FixedRegs::NONE));
         let mut high = vec![false; 11];
         let candidates = Candidates::collect(&f, &compute_use_counts(&f));
         a.places[2] = Place::IntReg(3);

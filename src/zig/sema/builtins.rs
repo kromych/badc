@@ -994,6 +994,9 @@ impl Sema {
                 let mut ops = [F128::ZERO; 3];
                 for (op, &arg) in ops.iter_mut().zip(args.get(1..4)?) {
                     let v = self.arg_val(file, cid, frame, arg, Some(ty))?;
+                    if v.val.holds_runtime() {
+                        return Some(TypedComptime::new(ty, ComptimeVal::RuntimeValue));
+                    }
                     *op = self.float_value(&v, ty)?;
                 }
                 let r = ops[0].mul_add(ops[1], ops[2], float_format(&self.types, ty));
@@ -1037,6 +1040,10 @@ impl Sema {
                     let r = bit_builtin(name, &int_value(&t.types, x, elem_ty)?, bits);
                     int_of_type(&t.types, &r, elem_rty, true)
                 };
+                if v.val.holds_runtime() {
+                    let rty = len.map_or(elem_rty, |n| self.types.intern_vector(n, elem_rty));
+                    return Some(TypedComptime::new(rty, ComptimeVal::RuntimeValue));
+                }
                 match (len, &v.val) {
                     (Some(n), ComptimeVal::Vector(es)) => {
                         let out = es
@@ -1114,6 +1121,14 @@ impl Sema {
                 let pred = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
                 let a = self.arg_val(file, cid, frame, *args.get(2)?, None)?;
                 let b = self.arg_val(file, cid, frame, *args.get(3)?, None)?;
+                if [&pred, &a, &b].iter().any(|v| v.val.holds_runtime()) {
+                    let len = match self.types.get(pred.ty) {
+                        TypeKind::Vector(v) => v.len,
+                        _ => return None,
+                    };
+                    let rty = self.types.intern_vector(len, elem_ty);
+                    return Some(TypedComptime::new(rty, ComptimeVal::RuntimeValue));
+                }
                 let pv = self.extract_val_list(&pred.val).unwrap_or_default();
                 let av = self.extract_val_list(&a.val).unwrap_or_default();
                 let bv = self.extract_val_list(&b.val).unwrap_or_default();
@@ -1129,11 +1144,14 @@ impl Sema {
             "reduce" => {
                 let op_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let vec_cv = self.arg_val(file, cid, frame, *args.get(1)?, None)?;
-                let elems = self.extract_val_list(&vec_cv.val)?;
                 let elem_ty = match self.types.get(vec_cv.ty) {
                     TypeKind::Vector(v) => v.child,
                     _ => TypeId::F32,
                 };
+                if vec_cv.val.holds_runtime() {
+                    return Some(TypedComptime::new(elem_ty, ComptimeVal::RuntimeValue));
+                }
+                let elems = self.extract_val_list(&vec_cv.val)?;
                 let op = match &op_cv.val {
                     ComptimeVal::EnumLiteral(s) => s.as_str(),
                     _ => "Add",
@@ -1965,6 +1983,10 @@ impl Sema {
             TypeKind::Vector(v) => (true, self.types.intern_vector(v.len, TypeId::U1)),
             _ => (false, TypeId::U1),
         };
+        let res_ty = self.tuple_of(&[ty, ov_ty]);
+        if a.holds_runtime() || b.val.holds_runtime() {
+            return Some(TypedComptime::new(res_ty, ComptimeVal::RuntimeValue));
+        }
         let lanes = |v: &ComptimeVal| match v {
             ComptimeVal::Vector(e) => e.clone(),
             v => vec![v.clone()],
@@ -1988,7 +2010,7 @@ impl Sema {
             false => v.pop(),
         };
         let val = ComptimeVal::Struct(vec![pack(vals)?, pack(ovs)?]);
-        Some(TypedComptime::new(self.tuple_of(&[ty, ov_ty]), val))
+        Some(TypedComptime::new(res_ty, val))
     }
 
     fn pick_min_max(

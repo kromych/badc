@@ -13432,6 +13432,36 @@ pub fn main() u8 {
 }
 
 #[test]
+fn the_type_of_a_builtin_with_run_time_operands_is_its_result_type() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var v: u8 = 1;
+    var w: u16 = 2;
+    var f: f32 = 1.5;
+    var b: bool = true;
+    var x: @Vector(4, u8) = @splat(1);
+    _ = .{ &v, &w, &f, &b, &x };
+    if (@TypeOf(@addWithOverflow(v, v)) == @TypeOf(@addWithOverflow(w, w))) return 1;
+    if (@TypeOf(@subWithOverflow(w, w)) != struct { u16, u1 }) return 2;
+    if (@TypeOf(@shlWithOverflow(v, 1)) != struct { u8, u1 }) return 3;
+    if (@TypeOf(@popCount(w)) != u5) return 4;
+    if (@TypeOf(@clz(v)) != u4) return 5;
+    if (@TypeOf(@byteSwap(w)) != u16) return 6;
+    if (@TypeOf(@clz(x)) != @Vector(4, u4)) return 7;
+    if (@TypeOf(@reduce(.Add, x)) != u8) return 8;
+    if (@TypeOf(@select(u8, @as(@Vector(4, bool), @splat(b)), x, x)) != @Vector(4, u8)) return 9;
+    if (@TypeOf(@mulAdd(f32, f, f, f)) != f32) return 10;
+    var y: @TypeOf(@ctz(v)) = 3;
+    _ = &y;
+    return @as(u8, y) + 39;
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(
         r#"

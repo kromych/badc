@@ -9511,6 +9511,55 @@ fn a_ucrt_program_starts_with_the_legacy_wide_specifiers() {
     assert_eq!(status.code(), Some(0));
 }
 
+/// A program using the UCRT's classification and comparison functions and
+/// MSVC's `/GS` range-check report links for both Windows targets: the
+/// functions import from ucrtbase.dll and the runtime defines the report.
+/// On a Windows host the program runs and gets the UCRT's class codes
+/// (`_FINITE` -1, `_DENORM` -2, `_INFCODE` 1, `_NANCODE` 2) and comparison
+/// masks (`_FP_LT` 1, `_FP_EQ` 2, `_FP_GT` 4).
+#[test]
+fn ucrt_classification_and_the_range_check_report_link() {
+    let dir = tempdir("pe-ucrt-classify");
+    write_source(
+        &dir,
+        "c.c",
+        "#include <math.h>\n\
+         void __report_rangecheckfailure(void);\n\
+         int main(int argc, char **argv) {\n\
+         (void)argv;\n\
+         if (argc > 8) __report_rangecheckfailure();\n\
+         double z = 0.0, one = 1.0, inf = INFINITY; float sub = 1e-40f;\n\
+         long double l = -0.0L;\n\
+         int ok = _dclass(z) == 0 && _dclass(inf) == 1 && _fdclass(NAN) == 2\n\
+         && _ldclass(l) == 0 && _fdclass(sub) == -2 && _dtest(&one) == -1 && _fdtest(&sub) == -2\n\
+         && _ldtest(&l) == 0 && _dsign(-one) != 0 && _fdsign(1.0f) == 0 && _ldsign(l) != 0\n\
+         && _dpcomp(one, inf) == 1 && _fdpcomp(2.0f, 1.0f) == 4 && _ldpcomp(l, l) == 2\n\
+         && _dpcomp(one, NAN) == 0;\n\
+         return ok ? 0 : 1; }\n",
+    );
+    for target in ["windows-x64", "windows-arm64"] {
+        let exe = format!("c-{target}.exe");
+        run(
+            Command::new(badc())
+                .arg(format!("--target={target}"))
+                .args(["c.c", "-o", &exe])
+                .current_dir(&dir),
+            "build the program",
+        );
+        let host = if cfg!(target_arch = "aarch64") {
+            "windows-arm64"
+        } else {
+            "windows-x64"
+        };
+        if cfg!(windows) && target == host {
+            let status = Command::new(dir.join(&exe))
+                .status()
+                .expect("run the image");
+            assert_eq!(status.code(), Some(0), "{target}");
+        }
+    }
+}
+
 /// On a Windows host `__security_cookie` is set before `main`, as the C
 /// runtime's `__security_init_cookie` sets it from its entry point: a
 /// `/GS` frame of a linked object compares its canary with a value that

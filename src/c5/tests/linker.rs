@@ -6840,6 +6840,46 @@ fn windows_hypotf_imports_underscored_ucrtbase_export() {
     }
 }
 
+/// The UCRT's classification and comparison functions, which its
+/// `<math.h>` macros call, are imports of `ucrtbase.dll` under their own
+/// names on both Windows targets.
+#[test]
+fn windows_ucrt_classification_functions_import_from_ucrtbase() {
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let names = [
+        "_dclass", "_fdclass", "_ldclass", "_dsign", "_fdsign", "_ldsign", "_dpcomp", "_fdpcomp",
+        "_ldpcomp", "_dtest", "_fdtest", "_ldtest",
+    ];
+    let src = "#include <math.h>\n\
+               #pragma export(use)\n\
+               int use(double d, float f, long double l) {\n\
+                   return _dclass(d) + _fdclass(f) + _ldclass(l) + _dsign(d) + _fdsign(f)\n\
+                       + _ldsign(l) + _dpcomp(d, d) + _fdpcomp(f, f) + _ldpcomp(l, l)\n\
+                       + _dtest(&d) + _fdtest(&f) + _ldtest(&l);\n\
+               }\n";
+    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+        let program = Compiler::with_target(src.to_string(), target)
+            .compile()
+            .expect("compile");
+        let options = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        let obj = emit_native_with_options(&program, target, options).expect("emit object");
+        let obj = crate::c5::linker::parse_native_elf(&obj).expect("parse");
+        for name in names {
+            let dylib = (obj.import_dylib_map.iter())
+                .find(|(n, _)| n == name)
+                .and_then(|&(_, i)| obj.dylibs.get(i as usize));
+            assert_eq!(
+                dylib.map(String::as_str),
+                Some("ucrtbase.dll"),
+                "{target:?}: {name}"
+            );
+        }
+    }
+}
+
 /// `<math.h>` binds C99 7.12's `long double` functions to libm's `l` entry
 /// points on Linux, where the type is wider than `double`, and to the
 /// `double` entry points on macOS and Windows, where it is `double`. The

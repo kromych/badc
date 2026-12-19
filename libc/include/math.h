@@ -558,6 +558,32 @@
 #pragma binding(ucrtbase::nexttoward, "nexttoward")
 #pragma binding(ucrtbase::nexttowardf, "nexttowardf")
 #pragma binding(ucrtbase::nexttowardl, "nexttoward")
+// The UCRT's classification and comparison functions its <math.h> macros
+// call, as code built against that header references them.
+#pragma binding(ucrtbase::_dclass, "_dclass")
+#pragma binding(ucrtbase::_fdclass, "_fdclass")
+#pragma binding(ucrtbase::_ldclass, "_ldclass")
+#pragma binding(ucrtbase::_dsign, "_dsign")
+#pragma binding(ucrtbase::_fdsign, "_fdsign")
+#pragma binding(ucrtbase::_ldsign, "_ldsign")
+#pragma binding(ucrtbase::_dpcomp, "_dpcomp")
+#pragma binding(ucrtbase::_fdpcomp, "_fdpcomp")
+#pragma binding(ucrtbase::_ldpcomp, "_ldpcomp")
+#pragma binding(ucrtbase::_dtest, "_dtest")
+#pragma binding(ucrtbase::_fdtest, "_fdtest")
+#pragma binding(ucrtbase::_ldtest, "_ldtest")
+short _dclass(double x);
+short _fdclass(float x);
+short _ldclass(long double x);
+int _dsign(double x);
+int _fdsign(float x);
+int _ldsign(long double x);
+int _dpcomp(double x, double y);
+int _fdpcomp(float x, float y);
+int _ldpcomp(long double x, long double y);
+short _dtest(double *px);
+short _fdtest(float *px);
+short _ldtest(long double *px);
 #endif
 
 // C99 7.12p3-5: HUGE_VAL, HUGE_VALF and HUGE_VALL have the type their name

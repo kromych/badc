@@ -1731,6 +1731,12 @@ impl<'a> FnAnalyzer<'a> {
                 *place = Some(self.hold_place(lhs, out));
             }
         }
+        // A value that does not complete ends the block, as a declaration's
+        // initializer does.
+        if rhs_ty == TypeId::NORETURN {
+            out.push(HirStmt::Expr(rhs));
+            return;
+        }
         let tmp = self.alloc_local(String::from("__destr"), rhs_ty, false, None, span);
         out.push(HirStmt::InitLocal {
             local: tmp,

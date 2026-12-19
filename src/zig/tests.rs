@@ -13005,6 +13005,37 @@ pub fn main() u8 {
     );
 }
 
+/// A destructuring whose value does not complete ends its block: what
+/// follows is not analyzed, as after a declaration whose initializer
+/// returns.
+#[test]
+fn a_destructuring_whose_value_returns_ends_the_block() {
+    run_zig_both(
+        r#"
+const have = false;
+const bindings = if (have) struct {
+    const x: u8 = 1;
+} else @compileError("unavailable");
+fn emit(c: bool) error{Unavailable}!u8 {
+    const a, const b = blk: {
+        if (!have or !c) return error.Unavailable;
+        const x = bindings.x;
+        break :blk .{ x, x };
+    };
+    defer _ = a;
+    const y: u8 = bindings.x;
+    return y + b;
+}
+pub fn main() u8 {
+    var c = true;
+    _ = &c;
+    return if (emit(c)) |_| 1 else |_| 42;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

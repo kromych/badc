@@ -14,6 +14,7 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
+use super::enum_union::EnumToUnion;
 use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
 use super::layout::LayoutReason;
 use super::{CALL_ARGS, CallPos, DeclBinding, EvalSite, Peer, Sema};
@@ -7980,13 +7981,12 @@ impl<'a> FnAnalyzer<'a> {
                     true => self.unreachable_expr(span),
                     false => self.check_expr(then_expr, target_ty),
                 };
-                self.check_branch(then_expr, &then_body, else_expr.and(target_ty));
+                let then_body = self.check_branch(then_expr, then_body, else_expr.and(target_ty));
                 self.scopes.pop();
 
                 let else_body = else_expr.map(|ee| {
                     let eb = self.check_expr(ee, target_ty);
-                    self.check_branch(ee, &eb, target_ty);
-                    eb
+                    self.check_branch(ee, eb, target_ty)
                 });
                 let res_ty = match &else_body {
                     Some(eb) => {
@@ -8138,7 +8138,7 @@ impl<'a> FnAnalyzer<'a> {
                     true => self.unreachable_expr(span),
                     false => self.check_expr(then_expr, target_ty),
                 };
-                self.check_branch(then_expr, &then_body, else_expr.and(target_ty));
+                let then_body = self.check_branch(then_expr, then_body, else_expr.and(target_ty));
                 self.scopes.pop();
 
                 let else_body = else_expr.map(|ee| {
@@ -8166,7 +8166,7 @@ impl<'a> FnAnalyzer<'a> {
                         });
                     }
                     let eb = self.check_expr(ee, target_ty);
-                    self.check_branch(ee, &eb, target_ty);
+                    let eb = self.check_branch(ee, eb, target_ty);
                     self.scopes.pop();
                     (estmts, eb)
                 });
@@ -8250,11 +8250,10 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 }
                 let then_b = self.check_expr(then_expr, target_ty);
-                self.check_branch(then_expr, &then_b, else_expr.and(target_ty));
+                let then_b = self.check_branch(then_expr, then_b, else_expr.and(target_ty));
                 let else_b = else_expr.map(|ee| {
                     let eb = self.check_expr(ee, target_ty);
-                    self.check_branch(ee, &eb, target_ty);
-                    eb
+                    self.check_branch(ee, eb, target_ty)
                 });
                 let res_ty = match &else_b {
                     Some(eb) => {
@@ -10575,7 +10574,7 @@ impl<'a> FnAnalyzer<'a> {
         }
         let val = val_expr.map(|ve| {
             let raw = self.check_expr(ve, Some(self.ret_ty));
-            self.check_coercion(ve, &raw, self.ret_ty);
+            let raw = self.checked_value(ve, raw, self.ret_ty);
             // As Zig's `ret_is_non_err`, an operand that cannot be an error
             // runs no errdefer, which is then never analyzed.
             let may_err = !self.never_an_error(ve)
@@ -12708,6 +12707,15 @@ impl<'a> FnAnalyzer<'a> {
                 return None;
             }
             HirExprKind::Int(_) | HirExprKind::Float(_) => return None,
+            _ if matches!(self.sema.types.get(value.ty), TypeKind::Enum(_))
+                && matches!(self.sema.types.get(target), TypeKind::Union(_)) =>
+            {
+                self.known_enum(value).is_none().then_some(())?;
+                let cv = self.try_eval_comptime(src, None)?;
+                let known = !matches!(cv.val, ComptimeVal::RuntimeValue);
+                return known
+                    .then(|| (self.sema).coerce_comptime(self.file, value.span, cv, target));
+            }
             _ if self.sema.runtime_coerces(num_src, num_dst) => return None,
             _ => {}
         }
@@ -12727,22 +12735,51 @@ impl<'a> FnAnalyzer<'a> {
 
     /// A branch of an `if` with the result type `result`: its value is
     /// coerced to it, in the scope of the branch's capture.
-    fn check_branch(&mut self, src: ExprId, value: &HirExpr, result: Option<TypeId>) {
-        if let Some(t) = result {
-            self.check_coercion(src, value, t);
+    fn check_branch(&mut self, src: ExprId, value: HirExpr, result: Option<TypeId>) -> HirExpr {
+        match result {
+            Some(t) => self.checked_value(src, value, t),
+            None => value,
         }
     }
 
     /// `value` coerced to `dst`, the coercion checked as `check_coercion`.
     fn coerce_value(&mut self, src: ExprId, value: HirExpr, dst: TypeId) -> HirExpr {
+        let v = self.checked_value(src, value, dst);
+        self.coerce_hir(v, dst)
+    }
+
+    /// `value` with the coercion to `dst` checked as `check_coercion`, and
+    /// the comptime value that decided it in place of a run-time form that
+    /// has no such coercion: a float's to an integer, an enum's to a union.
+    /// A `value` with effects is still evaluated, for them.
+    fn checked_value(&mut self, src: ExprId, value: HirExpr, dst: TypeId) -> HirExpr {
         let known = self.check_coercion(src, &value, dst);
-        // A float has no run-time coercion to an integer type: its value does.
         let t = &self.sema.types;
-        if let Some(c) = known.filter(|c| t.is_float(value.ty) && t.is_int(c.ty)) {
-            let v = self.comptime_to_hir(c, None, value.span);
-            return self.coerce_hir(v, dst);
+        let enum_union = |c: &TypedComptime| {
+            matches!(t.get(value.ty), TypeKind::Enum(_))
+                && matches!(t.get(c.ty), TypeKind::Union(_))
+        };
+        let Some(c) = known.filter(|c| (t.is_float(value.ty) && t.is_int(c.ty)) || enum_union(c))
+        else {
+            return value;
+        };
+        let (span, ty) = (value.span, c.ty);
+        let v = self.comptime_to_hir(c, None, span);
+        if matches!(value.kind, HirExprKind::Local(_) | HirExprKind::Global(_)) {
+            return v;
         }
-        self.coerce_hir(value, dst)
+        let block = HirBlock {
+            label: None,
+            stmts: vec![HirStmt::Expr(value)],
+            result: Some(Box::new(v)),
+            ty,
+            span,
+        };
+        HirExpr {
+            kind: HirExprKind::Block(block),
+            ty,
+            span,
+        }
     }
 
     /// Coerces what `expr` yields to `dst_ty`, its result and the operands
@@ -12777,6 +12814,51 @@ impl<'a> FnAnalyzer<'a> {
     /// An enum literal under `tt`: a field of an enum, a void field of a
     /// union, a declaration of a container (a decl literal), or one of
     /// these wrapped in an optional or error union. Any other `tt` keeps it.
+    /// The comptime-known value of the enum `e`: a constant, or a `const`
+    /// local initialized with one.
+    fn known_enum(&self, e: &HirExpr) -> Option<ComptimeVal> {
+        match &e.kind {
+            HirExprKind::Int(v) => Some(ComptimeVal::Int(*v)),
+            HirExprKind::Comptime(v) => Some(v.clone()),
+            HirExprKind::Local(id) if !self.locals[id.0 as usize].is_var => {
+                match self.lookup_local(&self.locals[id.0 as usize].name)? {
+                    LocalEntry::Runtime {
+                        id: bound,
+                        comptime_val: Some(cv),
+                        ..
+                    } if bound == *id && !matches!(cv.val, ComptimeVal::RuntimeValue) => {
+                        Some(cv.val)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The enum value `expr` as the union `dst_ty`, by [`Sema::enum_to_union`].
+    fn coerce_enum_to_union(&mut self, expr: HirExpr, dst_ty: TypeId) -> HirExpr {
+        let span = expr.span;
+        let val = self.known_enum(&expr);
+        let kind = match (self.sema).enum_to_union(self.file, span, (expr.ty, val.as_ref()), dst_ty)
+        {
+            EnumToUnion::Field(field_idx) => HirExprKind::UnionInit {
+                field_idx,
+                payload: None,
+            },
+            EnumToUnion::Runtime => HirExprKind::Cast {
+                kind: HirCastKind::BitCast,
+                operand: Box::new(expr),
+            },
+            EnumToUnion::Invalid => HirExprKind::Undef,
+        };
+        HirExpr {
+            kind,
+            ty: dst_ty,
+            span,
+        }
+    }
+
     fn coerce_enum_literal(&mut self, lit: HirExpr, tt: TypeId) -> HirExpr {
         let (HirExprKind::EnumLiteral(name), span) = (&lit.kind, lit.span) else {
             return lit;
@@ -12800,16 +12882,20 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 None => ("enum", None),
             },
-            TypeKind::Union(u) => match u.fields.iter().position(|f| f.name == name) {
-                Some(field_idx) => {
-                    let kind = HirExprKind::UnionInit {
-                        field_idx,
-                        payload: None,
-                    };
-                    return HirExpr { kind, ty: tt, span };
+            TypeKind::Union(u) => {
+                match u.tag_ty.filter(|_| u.fields.iter().any(|f| f.name == name)) {
+                    Some(tag_ty) => {
+                        let lit = HirExpr {
+                            kind: lit.kind,
+                            ty: tag_ty,
+                            span,
+                        };
+                        let lit = self.coerce_enum_literal(lit, tag_ty);
+                        return self.coerce_enum_to_union(lit, tt);
+                    }
+                    None => ("union", None),
                 }
-                None => ("union", None),
-            },
+            }
             TypeKind::Struct(_) => ("struct", None),
             TypeKind::Optional(inner) => ("", Some((inner, true))),
             TypeKind::ErrorUnion { payload, .. } => ("", Some((payload, false))),
@@ -12825,7 +12911,8 @@ impl<'a> FnAnalyzer<'a> {
         }
         let tn = self.sema.types.type_name(tt);
         let msg = format!("{kind} `{tn}` has no member named `{name}`");
-        self.sema.err(self.file, span, msg);
+        let note = (tt, None, format!("{kind} declared here"));
+        (self.sema).err_with_decl_notes(self.file, span, &msg, [note]);
         HirExpr {
             kind: HirExprKind::Undef,
             ty: tt,
@@ -12979,6 +13066,12 @@ impl<'a> FnAnalyzer<'a> {
                 ty: dst_ty,
                 span,
             };
+        }
+
+        if matches!(self.sema.types.get(expr.ty), TypeKind::Enum(_))
+            && matches!(self.sema.types.get(dst_ty), TypeKind::Union(_))
+        {
+            return self.coerce_enum_to_union(expr, dst_ty);
         }
 
         // `*[N]T` -> `[]T` or `[*]T` or `[*c]T`

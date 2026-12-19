@@ -12896,6 +12896,186 @@ pub fn main() u8 {{
     }
 }
 
+/// An enum value coerces to the union it tags, as Zig's `coerceEnumToUnion`:
+/// a comptime-known value to the field it names when that field's type
+/// has one value, and a run-time value when every field's type does.
+#[test]
+fn an_enum_coerces_to_the_union_it_tags() {
+    run_zig_both(
+        r#"
+const E = enum { a, b };
+const N = enum(u8) { a, b, _ };
+const U = union(E) { a: void, b: u8 };
+const V = union(E) { a: void, b: u0 };
+const NU = union(N) { a: void, b: void };
+const S = struct { u: U };
+fn f(u: U) u8 {
+    return switch (u) {
+        .a => 1,
+        .b => |v| v,
+    };
+}
+fn pick(b: bool) U {
+    const k = E.a;
+    return if (b) k else .{ .b = 3 };
+}
+fn known() U {
+    const k = E.a;
+    return k;
+}
+pub fn main() u8 {
+    const k = E.a;
+    const x = .a;
+    var e: E = .b;
+    _ = &e;
+    const c: U = k;
+    const d: ?U = @as(E, @enumFromInt(0));
+    const s = S{ .u = k };
+    const arr = [_]U{ k, .{ .b = 2 } };
+    const v: V = e;
+    const n: NU = N.b;
+    var t = true;
+    _ = &t;
+    var sum: u8 = f(c) + f(d.?) + f(s.u) + f(x) + f(arr[0]) + f(arr[1]);
+    sum += f(pick(t)) + f(pick(!t)) + f(known()) + f(@as(E, @enumFromInt(0)));
+    if (v == .b) sum += 10;
+    if (n == .b) sum += 20;
+    if (c == k and comptime c == .a) sum += 40;
+    return sum;
+}
+"#,
+        83,
+    );
+}
+
+/// The enum-to-union coercions Zig's `coerceEnumToUnion` rejects, with its
+/// messages and notes: a field that holds a value or none, a tag the union
+/// lacks, an untagged union, another enum, and a run-time value of an enum
+/// that is non-exhaustive or tags a field with a value.
+#[test]
+fn an_enum_coerces_to_a_union_only_where_its_field_has_one_value() {
+    let decls = "const E = enum { a, b };\nconst F = enum { a, b };\nconst N = enum(u8) { a, b, _ };\nconst U = union(E) { a: void, b: u8 };\nconst W = union(E) { a: void, b: noreturn };\nconst B = union { a: void, b: u8 };\nconst NU = union(N) { a: void, b: void };\n";
+    let field = ["field `b` declared here", "union declared here"];
+    let untagged = [
+        "cannot coerce enum to untagged union",
+        "union declared here",
+    ];
+    let must = "coercion from enum `root.E` to union `root.U` must initialize `u8` field `b`";
+    let runtime_u =
+        "runtime coercion from enum `root.E` to union `root.U` which has non-void fields";
+    let runtime_w =
+        "runtime coercion from enum `root.E` to union `root.W` which has non-void fields";
+    let cases: [(&str, &str, &str, &str, &[&str]); 16] = [
+        ("U", "", "E.b", must, &field),
+        ("U", "", ".b", must, &field),
+        (
+            "U",
+            "const x = .b;",
+            "x",
+            "coercion from enum `@EnumLiteral()` to union `root.U` must initialize `u8` field `b`",
+            &field,
+        ),
+        (
+            "W",
+            "",
+            "E.b",
+            "cannot initialize union field with uninstantiable type `noreturn`",
+            &field,
+        ),
+        (
+            "NU",
+            "",
+            "@as(N, @enumFromInt(5))",
+            "union `root.NU` has no tag with value `@fromBackingInt(5)`",
+            &["union declared here"],
+        ),
+        (
+            "B",
+            "",
+            "E.a",
+            "expected type `root.B`, found `root.E`",
+            &untagged,
+        ),
+        (
+            "B",
+            "const x = .a;",
+            "x",
+            "expected type `root.B`, found `@EnumLiteral()`",
+            &untagged,
+        ),
+        (
+            "B",
+            "",
+            ".a",
+            "union `root.B` has no member named `a`",
+            &["union declared here"],
+        ),
+        (
+            "U",
+            "",
+            "F.a",
+            "expected type `root.E`, found `root.F`",
+            &[],
+        ),
+        (
+            "U",
+            "const x = .z;",
+            "x",
+            "no field named `z` in enum `root.E`",
+            &["enum declared here"],
+        ),
+        (
+            "U",
+            "",
+            ".z",
+            "union `root.U` has no member named `z`",
+            &["union declared here"],
+        ),
+        (
+            "U",
+            "",
+            "e",
+            runtime_u,
+            &["field `b` has type `u8`", "union declared here"],
+        ),
+        (
+            "W",
+            "",
+            "e",
+            runtime_w,
+            &[
+                "field `b` has uninstantiable type `noreturn`",
+                "union declared here",
+            ],
+        ),
+        (
+            "NU",
+            "",
+            "n",
+            "runtime coercion to union `root.NU` from non-exhaustive enum",
+            &["enum declared here"],
+        ),
+        (
+            "B",
+            "",
+            "e",
+            "expected type `root.B`, found `root.E`",
+            &untagged,
+        ),
+        ("U", "", "f", "expected type `root.E`, found `root.F`", &[]),
+    ];
+    for (ty, pre, init, msg, notes) in cases {
+        let src = format!(
+            "{decls}pub fn main() u8 {{\n    var e: E = .a;\n    var f: F = .a;\n    var n: N = .a;\n    _ = .{{ &e, &f, &n }};\n    {pre}\n    const c: {ty} = {init};\n    _ = c;\n    return 0;\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        let e = errs.iter().find(|e| e.message == msg);
+        let e = e.unwrap_or_else(|| panic!("{ty} = {init}: {errs:?}"));
+        let got: alloc::vec::Vec<&str> = e.notes.iter().map(|n| n.message.as_str()).collect();
+        assert!(got.starts_with(notes), "{ty} = {init}: {got:?}");
+    }
+}
+
 /// The payload of a `?noreturn` or `E!noreturn` is never present: the
 /// then branch of an `if`, and the body and continue expression of a
 /// `while`, that capture it are not analyzed.

@@ -4,6 +4,7 @@
 pub mod body;
 pub mod builtins;
 pub mod comptime_val;
+pub mod enum_union;
 pub mod eval;
 mod extern_types;
 mod float_routines;
@@ -966,20 +967,65 @@ impl Sema {
         note_file: FileId,
         note: (Span, &str),
     ) {
+        let note = (note_file, note.0, String::from(note.1));
+        self.err_with_notes_in(file, span, msg, vec![note]);
+    }
+
+    /// [`Self::err`] with `notes`, each in its own file.
+    pub fn err_with_notes_in(
+        &mut self,
+        file: FileId,
+        span: Span,
+        msg: &str,
+        notes: Vec<(FileId, Span, String)>,
+    ) {
         let n = self.diagnostics.len();
         self.err(file, span, msg);
-        let path = self.files.get(note_file.0 as usize).map(|f| f.path.clone());
+        let paths: Vec<_> = (notes.iter())
+            .map(|(f, ..)| self.files.get(f.0 as usize).map(|f| f.path.clone()))
+            .collect();
         if let Some(e) = self.diagnostics.get_mut(n) {
-            let (span, message) = (note.0, String::from(note.1));
-            e.notes.insert(
-                0,
-                ZigNote {
-                    span,
-                    file: path,
-                    message,
-                },
-            );
+            for (i, ((_, span, message), file)) in notes.into_iter().zip(paths).enumerate() {
+                e.notes.insert(
+                    i,
+                    ZigNote {
+                        span,
+                        file,
+                        message,
+                    },
+                );
+            }
         }
+    }
+
+    /// Reports `msg` with notes at the declaration of a container type, or
+    /// of its named field; an empty name puts the note at `span`.
+    pub fn err_with_decl_notes<'a>(
+        &mut self,
+        file: FileId,
+        span: Span,
+        msg: &str,
+        notes: impl IntoIterator<Item = (TypeId, Option<&'a str>, String)>,
+    ) {
+        let notes = (notes.into_iter())
+            .filter_map(|(ty, field, text)| {
+                if field == Some("") {
+                    return Some((file, span, text));
+                }
+                let c = &self.containers[self.types.container_id_of(ty)?.0 as usize];
+                let at = match field {
+                    None => c.span,
+                    Some(name) => c.members.iter().find_map(|m| match m {
+                        ContainerMember::Field(f) if f.name.as_deref() == Some(name) => {
+                            Some(f.span)
+                        }
+                        _ => None,
+                    })?,
+                };
+                Some((c.file, at, text))
+            })
+            .collect();
+        self.err_with_notes_in(file, span, msg, notes);
     }
 
     /// Reports `msg` for a comptime evaluation that failed with no
@@ -4037,26 +4083,22 @@ impl Sema {
                     return TypedComptime::new(dst_ty, ComptimeVal::Int(tag_val));
                 }
             }
-            TypeKind::Union(u) => {
-                let field = match src.val {
-                    ComptimeVal::EnumLiteral(ref lit) => {
-                        u.fields.iter().enumerate().find(|(_, f)| &f.name == lit)
-                    }
-                    ComptimeVal::Int(v) if u.tag_ty == Some(src.ty) => {
-                        u.fields.iter().enumerate().find(|(_, f)| f.tag_val == v)
-                    }
-                    _ => None,
+            TypeKind::Union(u)
+                if matches!(
+                    self.types.get(src.ty),
+                    TypeKind::Enum(_) | TypeKind::EnumLiteral
+                ) =>
+            {
+                let val = match self.enum_to_union(file, span, (src.ty, Some(&src.val)), dst_ty) {
+                    enum_union::EnumToUnion::Field(idx) => ComptimeVal::Union {
+                        field_idx: idx,
+                        tag_val: u.fields[idx].tag_val,
+                        payload: Box::new(ComptimeVal::Void),
+                    },
+                    enum_union::EnumToUnion::Runtime => src.val,
+                    enum_union::EnumToUnion::Invalid => ComptimeVal::Undef,
                 };
-                if let Some((idx, f)) = field {
-                    return TypedComptime::new(
-                        dst_ty,
-                        ComptimeVal::Union {
-                            field_idx: idx,
-                            tag_val: f.tag_val,
-                            payload: alloc::boxed::Box::new(ComptimeVal::Void),
-                        },
-                    );
-                }
+                return TypedComptime::new(dst_ty, val);
             }
             TypeKind::Pointer(dp) => {
                 if dp.size == PtrSize::Slice {

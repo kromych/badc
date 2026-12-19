@@ -8,7 +8,6 @@ use alloc::vec::Vec;
 
 use super::Sema;
 use crate::zig::ast::{ExprId, ExprKind};
-use crate::zig::diag::ZigNote;
 use crate::zig::span::Span;
 use crate::zig::types::{ContainerId, FileId, TypeId, TypeKind};
 
@@ -143,29 +142,6 @@ impl Sema {
         notes.push((dep.file, dep.span, String::from(hint)));
         let msg = format!("dependency loop with length {}", chain.len());
         self.err_with_notes_in(dep.file, dep.span, &msg, notes);
-    }
-
-    /// [`Self::err`] with notes in the files they name.
-    fn err_with_notes_in(
-        &mut self,
-        file: FileId,
-        span: Span,
-        msg: &str,
-        notes: Vec<(FileId, Span, String)>,
-    ) {
-        let n = self.diagnostics.len();
-        self.err(file, span, msg);
-        let path = |s: &Self, f: FileId| s.files.get(f.0 as usize).map(|f| f.path.clone());
-        let notes: Vec<ZigNote> = (notes.into_iter())
-            .map(|(f, span, message)| ZigNote {
-                span,
-                file: path(self, f),
-                message,
-            })
-            .collect();
-        if let Some(e) = self.diagnostics.get_mut(n) {
-            e.notes.splice(0..0, notes);
-        }
     }
 
     /// Evaluates the defaults of the runtime fields of the struct `ty` once

@@ -982,6 +982,23 @@ pub fn one_possible_value(types: &TypeTable, ty: TypeId) -> Option<ComptimeVal> 
     }
 }
 
+/// Whether `ty` has no values, as Zig's `Type.classify` gives
+/// `no_possible_value`: `noreturn`, opaque types, and aggregates holding one.
+pub fn no_possible_value(types: &TypeTable, ty: TypeId) -> bool {
+    match types.get(ty) {
+        TypeKind::NoReturn | TypeKind::AnyOpaque | TypeKind::Opaque { .. } => true,
+        TypeKind::Array(a) => a.len > 0 && no_possible_value(types, a.child),
+        TypeKind::Vector(v) => v.len > 0 && no_possible_value(types, v.child),
+        TypeKind::Struct(s) if !types.is_packed(ty) => {
+            (s.fields.iter()).any(|f| !f.is_comptime && no_possible_value(types, f.ty))
+        }
+        TypeKind::Union(u) if !types.is_packed(ty) => {
+            u.fields.iter().all(|f| no_possible_value(types, f.ty))
+        }
+        _ => false,
+    }
+}
+
 /// The narrowest `(signed, bits)` holding every integer in `from..=to`, as
 /// `std.math.IntFittingRange` gives it.
 pub fn int_fitting_range(from: i128, to: i128) -> (bool, u16) {

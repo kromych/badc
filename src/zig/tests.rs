@@ -13101,6 +13101,47 @@ pub fn main() u8 {
     );
 }
 
+/// `p[lo..]` of a many-item pointer at comptime is the pointer `lo`
+/// elements on.
+#[test]
+fn a_comptime_many_pointer_sliced_from_an_index_is_offset() {
+    run_zig_both(
+        r#"
+const Tok = struct {
+    source: [*:0]const u8,
+    fn next(t: *Tok) []const u8 {
+        while (true) c: switch (t.source[0]) {
+            0 => return t.source[0..0],
+            ' ' => t.source = t.source[1..],
+            '<' => continue :c 'A',
+            else => {
+                defer t.source = t.source[1..];
+                return t.source[0..1];
+            },
+        };
+    }
+};
+fn count(comptime s: [*:0]const u8) usize {
+    comptime var t: Tok = .{ .source = s };
+    comptime var n: usize = 0;
+    inline while (true) {
+        const tok = comptime t.next();
+        if (tok.len == 0) return n;
+        n += 1;
+    }
+}
+fn second(s: [*]const u8) u8 {
+    const p = s[1..];
+    return p[0];
+}
+pub fn main() u8 {
+    return @intCast(count("A <B C") + comptime second("a&"));
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

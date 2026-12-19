@@ -3684,6 +3684,17 @@ impl Sema {
             true => ComptimeVal::Ptr(ptr),
             false => ComptimeVal::Slice { ptr, len: new_len },
         };
+        // `p[lo..]` of a many-item or C pointer is `p + lo`.
+        let many = matches!(self.types.get(base.ty), TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C));
+        if many
+            && matches!(hi, SliceEnd::Len)
+            && let Some(lo) = lo_known.filter(|_| !matches!(base.val, ComptimeVal::RuntimeValue))
+        {
+            return match self.offset_comptime_ptr(&base.val, elem_ty, lo as i128) {
+                Some(v) => EvalFlow::Value(TypedComptime::new(result_ty, v)),
+                None => EvalFlow::Err,
+            };
+        }
         if matches!(base.val, ComptimeVal::RuntimeValue) || lo_known.is_none() || end.is_none() {
             return EvalFlow::Value(TypedComptime::new(result_ty, ComptimeVal::RuntimeValue));
         }

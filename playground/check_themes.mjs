@@ -1,14 +1,11 @@
-// Check the page's color schemes: every `html[data-theme=...]` block in
-// site/style.css defines each color variable `:root` defines and nothing
-// else, the theme picker in site/index.html offers exactly those schemes, and
-// the WCAG 2.x contrast ratios hold: `--text` at least 4.5:1 on every surface
-// in every scheme; in a high-contrast scheme, text, syntax, assembly and
-// status colors at least 7:1 on every surface and on the line bands,
-// `--text-muted` and `--text-faint` at least 4.5:1, and borders and the
-// active-line marker at least 3:1. In every scheme the header's icon buttons
-// (`--text-muted` on `--bg-elev`) and the color-scheme menu's focus ring
-// (`--accent` on `--bg-elev` and `--bg-input`) are at least 3:1, the WCAG
-// 1.4.11 floor for graphics. Prints the minimum ratios per scheme.
+// Check the color schemes: each `html[data-theme=...]` block in style.css
+// defines exactly the color variables `:root` does, the picker in index.html
+// offers exactly those schemes, and the WCAG 2.x ratios hold. Text -- `--text`,
+// muted, faint, syntax and status colors on the surfaces, the line bands, a
+// highlighted row and the status tints, and `--on-accent` and `--on-err` on
+// their fills -- is at least 4.5:1, and 7:1 except muted and faint text in a
+// high-contrast scheme; icons and the focus ring are at least 3:1, and in a
+// high-contrast scheme borders and the active-line marker too.
 //   node playground/check_themes.mjs
 import { readFile } from "node:fs/promises";
 
@@ -114,60 +111,46 @@ for (const [id, vars] of schemes) {
   const hc = id.startsWith(HC_PREFIX);
   const surfaces = SURFACES.map((k) => [k, color(k)]);
   const input = color("--bg-input");
-  const banded = BANDS.map((k) => [`${k} on --bg-input`, over(color(k), input)]);
+  const code = surfaces.concat(BANDS.map((k) => [`${k} on --bg-input`, over(color(k), input)]));
+  const tinted = (soft) => surfaces.map(([k, c]) => [`${soft} over ${k}`, over(color(soft), c)]);
   const syntax = colorVars.filter((k) => k.startsWith("--syn-") || k.startsWith("--asm-"));
   const dim = ["--syn-cmt", "--asm-comment", "--asm-hex"];
-  const codeBgs = hc ? surfaces.concat(banded) : surfaces;
-
-  const text = minOver(vars, ["--text"], surfaces);
-  const muted = minOver(vars, ["--text-muted"], surfaces);
-  const faint = minOver(vars, ["--text-faint"], surfaces);
-  const tokens = minOver(vars, syntax.filter((k) => !dim.includes(k)), codeBgs);
-  const comments = minOver(vars, dim, codeBgs);
-  const syn = tokens.r < comments.r ? tokens : comments;
-  const status = minOver(vars, STATUS.map(([k]) => k), surfaces);
-  const border = minOver(vars, ["--border"], surfaces);
-  const onAccent = ratio(color("--on-accent"), color("--accent"));
-  const onErr = ratio(color("--on-err"), color("--err"));
+  const onTint = STATUS.map(([fg, soft]) => minOver(vars, [fg], tinted(soft))).reduce((x, y) => (y.r < x.r ? y : x));
+  // [name, weakest pair, floor in a high-contrast scheme]
+  const text = [
+    ["text", minOver(vars, ["--text"], code), 7],
+    ["highlighted row", minOver(vars, ["--text"], tinted("--accent-soft")), 7],
+    ["muted text", minOver(vars, ["--text-muted"], surfaces), 4.5],
+    ["faint text", minOver(vars, ["--text-faint"], surfaces), 4.5],
+    ["syntax", minOver(vars, syntax.filter((k) => !dim.includes(k)), code), 7],
+    ["comments and hex", minOver(vars, dim, code), 7],
+    ["status", minOver(vars, STATUS.map(([k]) => k), surfaces), 7],
+    ["status on its tint", onTint, 7],
+    ["on-accent", minOver(vars, ["--on-accent"], [["--accent", color("--accent")]]), 7],
+    ["on-err", minOver(vars, ["--on-err"], [["--err", color("--err")]]), 7],
+  ];
   const header = [["--bg-elev", color("--bg-elev")]];
-  const icons = minOver(vars, ["--text-muted"], header);
-  const ring = minOver(vars, ["--accent"], header.concat([["--bg-input", input]]));
-  rows.push({ id, text, muted, faint, tokens, comments, status, border, icons, ring, onAccent, onErr });
-
+  const graphics = [
+    ["header icon", minOver(vars, ["--text-muted"], header), true],
+    ["focus ring", minOver(vars, ["--accent"], header.concat([["--bg-input", input]])), true],
+    ["border", minOver(vars, ["--border"], surfaces), hc],
+    ["active-line marker", minOver(vars, ["--band-active-border"], [["--bg-input", input]]), hc],
+  ];
+  rows.push({ id, text, graphics });
   const need = (what, got, min) => {
     if (got.r < min) fail(`${id}: ${what} ${got.fg} on ${got.bg} is ${got.r.toFixed(2)}:1, under ${min}:1`);
   };
-  need("text", text, 4.5);
-  need("header icon", icons, 3);
-  need("menu focus ring", ring, 3);
-  if (!hc) continue;
-  need("text", text, 7);
-  need("syntax", syn, 7);
-  need("status", status, 7);
-  need("muted text", muted, 4.5);
-  need("faint text", faint, 4.5);
-  need("border", border, 3);
-  need("text", minOver(vars, ["--text"], banded), 7);
-  need("active-line marker", minOver(vars, ["--band-active-border"], [["--bg-input", input]]), 3);
-  for (const [fgName, softName] of STATUS) {
-    for (const [bgName, bg] of surfaces) {
-      const tint = over(color(softName), bg);
-      need("status on its tint", { r: ratio(color(fgName), tint), fg: fgName, bg: `${softName} over ${bgName}` }, 7);
-    }
-  }
-  if (onAccent < 7) fail(`${id}: --on-accent on --accent is ${onAccent.toFixed(2)}:1, under 7:1`);
-  if (onErr < 7) fail(`${id}: --on-err on --err is ${onErr.toFixed(2)}:1, under 7:1`);
+  for (const [what, got, hcMin] of text) need(what, got, hc ? hcMin : 4.5);
+  for (const [what, got, checked] of graphics) if (checked) need(what, got, 3);
 }
 
 const fmt = (x) => x.r.toFixed(2);
-const weakest = (x) => `${fmt(x)} ${x.fg}`;
-console.log("| scheme | text | muted | faint | syntax and asm tokens | comments and hex | status | border | icons | focus ring | on-accent | on-err |");
-console.log("|---|---|---|---|---|---|---|---|---|---|---|---|");
+const cols = rows[0].text.concat(rows[0].graphics).map(([what]) => what);
+console.log(`| scheme | ${cols.join(" | ")} |`);
+console.log(`|---|${cols.map(() => "---|").join("")}`);
 for (const r of rows) {
-  console.log(
-    `| ${r.id} | ${fmt(r.text)} | ${fmt(r.muted)} | ${fmt(r.faint)} | ${weakest(r.tokens)} | ${weakest(r.comments)} | ` +
-      `${fmt(r.status)} | ${fmt(r.border)} | ${fmt(r.icons)} | ${fmt(r.ring)} | ${r.onAccent.toFixed(2)} | ${r.onErr.toFixed(2)} |`
-  );
+  const cells = r.text.concat(r.graphics).map(([, got]) => (got.fg.startsWith("--syn-") || got.fg.startsWith("--asm-") ? `${fmt(got)} ${got.fg}` : fmt(got)));
+  console.log(`| ${r.id} | ${cells.join(" | ")} |`);
 }
 if (failures.length) {
   console.error(failures.join("\n"));

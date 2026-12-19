@@ -55,7 +55,8 @@ server beyond the one that serves the files. The site is published at
   `-fimplicit-none` and `-cpp`. `-I`, `-iquote` and `-isystem` name a
   directory of the project, `.` for its root.
 * **Settings:** the color scheme -- dark, light, eleven named schemes and
-  two high-contrast ones (WCAG AAA contrast), with *System* following the
+  two high-contrast ones, with text at WCAG AA contrast (4.5:1) in every
+  scheme and AAA (7:1) in the high-contrast ones, and *System* following the
   device's appearance and its increased-contrast preference -- the
   interface scale, the editor's font and size, and the time limit after
   which the worker is stopped, kept in `localStorage`. The page follows

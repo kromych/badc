@@ -100,17 +100,17 @@ fn run_round(func: &mut FunctionSsa) -> bool {
 }
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         let indexed = |i: &Inst| matches!(i, Inst::LoadIndexed { .. } | Inst::StoreIndexed { .. });
         if !func.insts.iter().any(indexed) {
-            continue;
+            return;
         }
         for _ in 0..func.insts.len() {
             if !run_round(func) {
                 break;
             }
         }
-    }
+    });
 }
 
 #[cfg(test)]

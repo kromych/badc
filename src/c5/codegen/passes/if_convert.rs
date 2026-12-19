@@ -28,11 +28,11 @@ const JOIN_PHIS: usize = 2;
 type Pick = (ValueId, ValueId, ValueId, LoadKind);
 
 pub(crate) fn run(funcs: &mut [FunctionSsa], target: Target) {
-    for func in funcs {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         if convert_all(func, target) {
             prune_unreachable::run_one(func);
         }
-    }
+    });
 }
 
 /// An integer value from its operands alone, which cannot trap.

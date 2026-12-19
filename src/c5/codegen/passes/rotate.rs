@@ -337,7 +337,7 @@ fn negate_count(func: &mut FunctionSsa, uses: &[u32], count: ValueId) -> ValueId
 /// Walk every function, rewrite recognized rotates to `Ror` and the
 /// 32-bit ones to `Ror32`.
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         let n = func.insts.len();
         let mut rewrites: Vec<(usize, ValueId, RotateBy, BinOp)> = Vec::new();
         let high_clear = core::cell::OnceCell::new();
@@ -376,5 +376,5 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
                 },
             };
         }
-    }
+    });
 }

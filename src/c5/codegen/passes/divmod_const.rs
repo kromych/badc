@@ -38,7 +38,7 @@ use crate::hash::HashMap;
 use alloc::vec::Vec;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa], param_ranges: &ParamRanges) {
-    for func in funcs {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         let params = param_ranges
             .get(&func.ent_pc)
             .map_or(&[][..], Vec::as_slice);
@@ -47,7 +47,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], param_ranges: &ParamRanges) {
         if run_one(func, params) {
             super::narrow::mark_compares(func, true);
         }
-    }
+    });
 }
 
 /// Tag of an index into [`Steps::insts`] in an operand; an untagged

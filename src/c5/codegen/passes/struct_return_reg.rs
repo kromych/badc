@@ -87,9 +87,12 @@ fn forward_kind(sk: StoreKind, lk: LoadKind) -> LoadForward {
 /// forbids.
 pub(crate) fn run(funcs: &mut [FunctionSsa], strict_align: bool) {
     // A funclet reads and writes the frame while a call runs.
-    for func in funcs.iter_mut().filter(|f| !f.has_seh()) {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
+        if func.has_seh() {
+            return;
+        }
         run_one(func, strict_align);
-    }
+    });
 }
 
 /// Per-slot accumulation while scanning a block.

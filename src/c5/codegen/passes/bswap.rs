@@ -143,9 +143,9 @@ fn describe(func: &FunctionSsa, v: ValueId, known: &[Bytes]) -> Option<Bytes> {
 }
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         run_one(func);
-    }
+    });
 }
 
 fn run_one(func: &mut FunctionSsa) {

@@ -217,7 +217,7 @@ fn match_mul_add(
 
 /// Walk every function, contracting recognized multiply-accumulates.
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         let counts = compute_use_counts(func);
         let eff = effective_loop_depths(func);
         let mut rewrites: Vec<(usize, Inst, Option<ImmRewrite>)> = Vec::new();
@@ -238,7 +238,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
             }
             func.insts[idx] = fused;
         }
-    }
+    });
 }
 
 #[cfg(test)]

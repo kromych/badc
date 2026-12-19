@@ -40,10 +40,9 @@ use crate::c5::ir::{Arm, BlockId, FunctionSsa, Inst, Terminator};
 const NO_BLOCK: BlockId = BlockId::MAX;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    let mut chains = JumpChains::default();
-    for func in funcs.iter_mut() {
-        run_one(func, &mut chains);
-    }
+    crate::c5::codegen::ssa::pool::for_each_mut_with(funcs, JumpChains::default, |chains, func| {
+        run_one(func, chains);
+    });
 }
 
 fn run_one(func: &mut FunctionSsa, chains: &mut JumpChains) {

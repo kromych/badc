@@ -48,9 +48,9 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for f in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |f| {
         run_one(f);
-    }
+    });
 }
 
 /// The frame slot and byte offset an address value names: a

@@ -15424,3 +15424,65 @@ fn adjacent_gpr_round_trip_copies_elided() {
     }
     m.finish();
 }
+
+/// `n` functions of the shapes the per-function passes rewrite: loops over
+/// arrays, switches, structs in frame slots, floating point, and calls
+/// between them.
+fn unit_of_many_functions(n: usize) -> String {
+    let mut src = String::from(
+        "struct pt { int x, y; double w; };\nstatic int tab[64];\n\
+         extern int ext(int);\n",
+    );
+    for i in 0..n {
+        let callee = if i > 0 {
+            format!("f{}(a - 1, b)", i - 1)
+        } else {
+            "ext(a)".into()
+        };
+        src += &match i % 4 {
+            0 => format!(
+                "int f{i}(int a, int b) {{ int s = 0; for (int k = 0; k < a; k++) \
+                 s += tab[(k * {i}) & 63] * b; return s + {callee}; }}\n"
+            ),
+            1 => format!(
+                "int f{i}(int a, int b) {{ switch (a & 7) {{ case 0: return b; \
+                 case 1: return b << {}; case 3: return {callee}; case 5: return b / 3; \
+                 default: return a ^ {i}; }} }}\n",
+                i % 13
+            ),
+            2 => format!(
+                "int f{i}(int a, int b) {{ struct pt p = {{ a, b, a * 0.5 }}; \
+                 if (p.x > p.y) {{ p.w += {i}.25; p.x = {callee}; }} \
+                 return p.x + p.y + (int)p.w; }}\n"
+            ),
+            _ => format!(
+                "int f{i}(int a, int b) {{ unsigned u = (unsigned)a; \
+                 u = (u >> {}) | (u << {}); while (b-- > 0) u = u * 33 + {i}; \
+                 return (int)u + (a > 0 ? {callee} : 0); }}\n",
+                i % 31 + 1,
+                31 - i % 31
+            ),
+        };
+    }
+    src
+}
+
+/// A unit's object is the same whatever the threads its lowering runs on.
+#[test]
+fn a_unit_lowers_to_the_same_object_on_one_thread_and_on_four() {
+    use crate::c5::codegen::ssa::pool::with_threads;
+    let src = unit_of_many_functions(80);
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        for optimize in [false, true] {
+            let one = with_threads(1, || object_at(&src, target, optimize));
+            let four = with_threads(4, || object_at(&src, target, optimize));
+            assert!(one == four, "{target:?} optimize={optimize}");
+        }
+    }
+}

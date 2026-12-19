@@ -70,9 +70,9 @@ const CLEANUP: Opts<'static> = Opts {
 
 /// The post-walk correctness cleanup, run at every optimization level.
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for func in funcs {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         run_one(func, &CLEANUP);
-    }
+    });
 }
 
 /// The cleanup with the comparisons a dominating branch answers folded
@@ -137,7 +137,7 @@ pub(crate) fn run_with_const_data_on(
 /// decides. Blocks are only pruned, never merged or threaded, so the
 /// critical edges split before stay split.
 pub(crate) fn run_late(funcs: &mut [FunctionSsa]) {
-    for func in funcs {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         for _ in 0..=func.blocks.len() {
             super::constfold::run_one(func);
             if !super::constfold_branch::run_one(func) {
@@ -145,7 +145,7 @@ pub(crate) fn run_late(funcs: &mut [FunctionSsa]) {
             }
             super::prune_unreachable::run_one(func);
         }
-    }
+    });
 }
 
 /// Thread phi-decided branches and prune what they orphan until neither

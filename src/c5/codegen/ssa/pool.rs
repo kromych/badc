@@ -20,18 +20,41 @@ const CHUNKS_A_THREAD: usize = 8;
 
 /// `f` over `items`, its results in the order of `items`.
 pub(crate) fn map_mut<T: Send, R: Send>(items: &mut [T], f: impl Fn(&mut T) -> R + Sync) -> Vec<R> {
-    #[cfg(feature = "std")]
-    if let Some(lent) = lend(items.len()) {
-        let chunk = items.len().div_ceil((lent.count() + 1) * CHUNKS_A_THREAD);
-        let chunks = items.chunks_mut(chunk).collect();
-        return run(chunks, &lent, |c: &mut [T]| c.iter_mut().map(&f).collect());
-    }
-    items.iter_mut().map(f).collect()
+    map_mut_with(items, || (), |_, item| f(item))
 }
 
 /// `f` over `items`.
 pub(crate) fn for_each_mut<T: Send>(items: &mut [T], f: impl Fn(&mut T) + Sync) {
     map_mut(items, f);
+}
+
+/// `f` over `items` with scratch state `make` gives each chunk.
+pub(crate) fn for_each_mut_with<T: Send, S>(
+    items: &mut [T],
+    make: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, &mut T) + Sync,
+) {
+    map_mut_with(items, make, f);
+}
+
+/// `f` over `items` with scratch state `make` gives each chunk, its
+/// results in the order of `items`.
+fn map_mut_with<T: Send, S, R: Send>(
+    items: &mut [T],
+    make: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, &mut T) -> R + Sync,
+) -> Vec<R> {
+    #[cfg(feature = "std")]
+    if let Some(lent) = lend(items.len()) {
+        let chunk = items.len().div_ceil((lent.count() + 1) * CHUNKS_A_THREAD);
+        let chunks = items.chunks_mut(chunk).collect();
+        return run(chunks, &lent, |c: &mut [T]| {
+            let mut scratch = make();
+            c.iter_mut().map(|item| f(&mut scratch, item)).collect()
+        });
+    }
+    let mut scratch = make();
+    items.iter_mut().map(|item| f(&mut scratch, item)).collect()
 }
 
 /// The threads lent for `n` items, or `None` to run them here. A test's

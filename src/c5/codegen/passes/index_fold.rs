@@ -622,7 +622,7 @@ fn displacement_reaches(off: i64, w: u8, bounded: bool, wide_disp: bool) -> bool
 /// them out of its own cache -- are already merged. The address itself
 /// is left in place for its other uses; the emit skips it once dead.
 pub(crate) fn fold_slot_addresses(funcs: &mut [FunctionSsa], strict_align: bool) {
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         let mut rewrites: Vec<(usize, Inst)> = Vec::new();
         for (idx, inst) in func.insts.iter().enumerate() {
             let addr = match inst {
@@ -638,7 +638,7 @@ pub(crate) fn fold_slot_addresses(funcs: &mut [FunctionSsa], strict_align: bool)
         for (idx, inst) in rewrites {
             func.insts[idx] = inst;
         }
-    }
+    });
 }
 
 /// The `LoadLocal` / `StoreLocal` a `Load` / `Store` through `LocalAddr(off)`
@@ -757,7 +757,7 @@ pub(crate) fn run_for_target(funcs: &mut [FunctionSsa], target: crate::c5::codeg
 }
 
 fn run_with_wide_disp(funcs: &mut [FunctionSsa], wide_disp: bool) {
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         narrow_store_values(func);
         // An offset folded into its accesses leaves the address it was
         // added to read by accesses alone, which the next round folds.
@@ -766,7 +766,7 @@ fn run_with_wide_disp(funcs: &mut [FunctionSsa], wide_disp: bool) {
                 break;
             }
         }
-    }
+    });
 }
 
 /// Rebase an access through `p` that follows `q = p + k` in its block onto

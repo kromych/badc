@@ -96,7 +96,7 @@ fn field_of(func: &FunctionSsa, counts: &[u32], idx: usize) -> Option<Field> {
 
 /// Walk every function, folding each recognized extract into one node.
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         let counts = compute_use_counts(func);
         let mut rewrites: Vec<(usize, Inst)> = Vec::new();
         for idx in 0..func.insts.len() {
@@ -116,7 +116,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
         for (idx, field) in rewrites {
             func.insts[idx] = field;
         }
-    }
+    });
 }
 
 #[cfg(test)]

@@ -22,9 +22,9 @@ use crate::c5::codegen::ssa::operands::compute_use_counts;
 use crate::c5::ir::{BinOp, FunctionSsa, Inst, ValueId, remainder_op};
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for func in funcs {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         run_one(func);
-    }
+    });
 }
 
 /// `(lhs, rhs)` when `idx` names `Binop(op, lhs, rhs)`.

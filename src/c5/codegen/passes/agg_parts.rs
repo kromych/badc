@@ -67,11 +67,11 @@ use crate::c5::ir::{
 };
 
 pub(crate) fn run(funcs: &mut [FunctionSsa], target: Target) {
-    for f in funcs {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |f| {
         if !f.is_naked && !f.blocks.is_empty() {
             run_one(f, target);
         }
-    }
+    });
 }
 
 /// Whether an integer part's fields tile it at their own widths: integer

@@ -36,9 +36,9 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], target_little_endian: bool, strict_
     if strict_align {
         return;
     }
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         run_one(func, target_little_endian);
-    }
+    });
 }
 
 fn wide_kinds(n: usize) -> Option<(LoadKind, StoreKind)> {

@@ -50,9 +50,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for func in funcs {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         run_one(func);
-    }
+    });
 }
 
 /// Bound on fold rounds. A round resolves every chain whose defs

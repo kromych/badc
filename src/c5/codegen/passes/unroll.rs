@@ -108,9 +108,9 @@ const MAX_LOOPS_PER_FUNC: usize = 16;
 const MAX_FUNC_INSTS: usize = 4096;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         run_one(func);
-    }
+    });
 }
 
 /// 4x partial unrolling pass for post-inline / post-IPSCCP counted loops whose

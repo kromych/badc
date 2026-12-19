@@ -34,9 +34,9 @@ use crate::c5::ir::{BinOp, FunctionSsa, Inst, StoreKind, ValueId};
 const WINDOW: usize = 32;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa], little_endian: bool, strict_align: bool) {
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         run_one(func, little_endian, strict_align);
-    }
+    });
 }
 
 /// What a store writes through: a value's address, or a frame object.

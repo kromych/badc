@@ -177,9 +177,12 @@ impl KeyInputs {
 pub(crate) fn run(funcs: &mut [FunctionSsa], limits: crate::c5::codegen::ssa::pressure::Limits) {
     // A value extended across a `__try` region boundary would be read where
     // an exception left it unset.
-    for func in funcs.iter_mut().filter(|f| !f.has_seh()) {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
+        if func.has_seh() {
+            return;
+        }
         run_one(func, limits.of(func));
-    }
+    });
 }
 
 /// `a op b == b op a` for integer arithmetic and equality (C99 6.5.5,

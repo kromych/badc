@@ -20,9 +20,9 @@ use crate::c5::simd;
 use crate::c5::simd::Form;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for f in funcs {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |f| {
         run_one(f);
-    }
+    });
 }
 
 /// A source operand of the value form: an old value id, or the index of

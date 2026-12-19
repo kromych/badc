@@ -30,9 +30,9 @@ use alloc::vec::Vec;
 use crate::c5::ir::{Block, BlockId, FunctionSsa, Inst, Terminator};
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for func in funcs {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         split(func);
-    }
+    });
 }
 
 /// The edges out of a block with more than one successor whose phi moves

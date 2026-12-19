@@ -57,11 +57,11 @@ use crate::c5::ir::{
 };
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for f in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |f| {
         if let Some(plan) = analyze(f) {
             rewrite(f, &plan);
         }
-    }
+    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

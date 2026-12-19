@@ -146,7 +146,7 @@ fn match_fma(
 /// Walk every function, contracting recognized multiply-add chains;
 /// `fast` is `-ffp-contract=fast`.
 pub(crate) fn run(funcs: &mut [FunctionSsa], fast: bool) {
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         let counts = crate::c5::codegen::ssa::operands::operand_reads(func);
         let n = func.insts.len();
         let mut rewrites: Vec<(usize, Inst, ValueId)> = Vec::new();
@@ -159,7 +159,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], fast: bool) {
             func.insts[idx] = fma;
             func.insts[product as usize] = Inst::Undef;
         }
-    }
+    });
 }
 
 #[cfg(test)]

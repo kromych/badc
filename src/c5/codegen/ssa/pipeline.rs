@@ -423,10 +423,12 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::vector_slots::run",
         when: walked,
         run: |_, funcs| {
-            for f in funcs.iter_mut().filter(|f| !f.has_seh()) {
-                super::vector_slots::run(f);
-                super::asm_outputs::run(f);
-            }
+            super::pool::for_each_mut(funcs, |f| {
+                if !f.has_seh() {
+                    super::vector_slots::run(f);
+                    super::asm_outputs::run(f);
+                }
+            });
         },
     },
     Pass {
@@ -613,10 +615,10 @@ pub(crate) static O: &[Pass] = &[
         when: walked,
         run: |cx, funcs| {
             let max = if cx.target.is_x86_64() { 32 } else { 16 };
-            for f in funcs.iter_mut() {
+            super::pool::for_each_mut(funcs, |f| {
                 super::vector_slots::form_splats(f, max);
                 super::vector_slots::form_parts(f);
-            }
+            });
         },
     },
     // Lane accesses of ymm / zmm values become part accesses once the
@@ -624,11 +626,7 @@ pub(crate) static O: &[Pass] = &[
     Pass {
         name: "ssa::vector_slots::split_wide_lanes",
         when: walked,
-        run: |_, funcs| {
-            funcs
-                .iter_mut()
-                .for_each(super::vector_slots::split_wide_lanes)
-        },
+        run: |_, funcs| super::pool::for_each_mut(funcs, super::vector_slots::split_wide_lanes),
     },
     // Split address-taken local aggregates into per-field slots and
     // re-run mem2reg to promote them to SSA values, in every function
@@ -672,9 +670,9 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::constfold::post_sroa",
         when: walked,
         run: |_, funcs| {
-            for f in funcs.iter_mut() {
+            super::pool::for_each_mut(funcs, |f| {
                 super::settled::unless_settled(f, "constfold", &[], passes::constfold::run_one);
-            }
+            });
         },
     },
     // Rotate idiom recognition: collapses `(x >> c) | (x << (W -
@@ -899,9 +897,9 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::store_forward::drop_overwritten_stores slots",
         when: always,
         run: |_, funcs| {
-            for f in funcs.iter_mut() {
+            super::pool::for_each_mut(funcs, |f| {
                 passes::store_forward::drop_overwritten_stores(f, true);
-            }
+            });
         },
     },
     // The merges above can leave an operation reading one value twice,
@@ -928,25 +926,25 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::mem2reg::zero_read_undefs",
         when: always,
         run: |_, funcs| {
-            for f in funcs.iter_mut() {
+            super::pool::for_each_mut(funcs, |f| {
                 if super::mem2reg::zero_read_undefs(f) {
                     passes::simplify_branches::run_late(core::slice::from_mut(f));
                 }
-            }
+            });
         },
     },
     Pass {
         name: "passes::drop_redundant_extend::run_late",
         when: always,
         run: |_, funcs| {
-            for f in funcs.iter_mut() {
+            super::pool::for_each_mut(funcs, |f| {
                 super::settled::unless_settled(
                     f,
                     "drop_redundant_extend_late",
                     &[],
                     passes::drop_redundant_extend::run_late_one,
                 );
-            }
+            });
         },
     },
 ];
@@ -981,9 +979,10 @@ pub(crate) static O_LAST: &[Pass] = &[
         name: "passes::index_fold::rebase_on_steps",
         when: always,
         run: |cx, funcs| {
-            funcs
-                .iter_mut()
-                .for_each(|f| passes::index_fold::rebase_on_steps_for_target(f, cx.target))
+            let target = cx.target;
+            super::pool::for_each_mut(funcs, |f| {
+                passes::index_fold::rebase_on_steps_for_target(f, target);
+            });
         },
     },
     // Block layout: fallthrough chains, loop rotation to

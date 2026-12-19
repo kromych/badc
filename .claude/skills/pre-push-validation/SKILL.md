@@ -47,8 +47,10 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     pressure matrix does -- on the Linux lanes, the only ones CI's matrix covers --
     and once more as CI's scratch-first row runs it: caps of 4 with the x86-64
     scratch pair first in the bank (`BADC_X86_SCRATCH_FIRST=1`) and every
-    allocation checked (`BADC_VERIFY_ALLOC=1`). A test that asserts on the
-    registers or bytes of the default allocation runs inside
+    allocation checked (`BADC_VERIFY_ALLOC=1`). Both runs hand each unit's
+    per-function work to four threads (`BADC_POOL_THREADS=4`), as CI's
+    pressure matrix and the csmith workflow's pressure leg do. A test that
+    asserts on the registers or bytes of the default allocation runs inside
     `with_default_registers`, which neither setting reaches.
     Each of these suites runs through `scripts/cargo_test.py`, which fails a test
     binary that ends without reporting every test it announced: cargo judges a
@@ -108,6 +110,11 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     count beside them, the same on every box. The others are ratios
     taken within the run, so the lane's own speed cancels and one set of
     ceilings covers every box; CI's perf job runs the same check.
+  * on every lane, `scripts/thread_parity.py`: the QuickJS corpus compiled
+    for every target at `-O0` and `-O` with `--backend-threads=1` and `=4`,
+    failing on the first unit whose two objects differ; CI's perf job runs
+    it on each of its hosts. It takes 36 s on the macOS host alone and 48 s
+    beside a lane.
   * the snapshot-drift check on every Linux lane: regenerate
     `tests/snapshots/` and fail on drift, as CI's `snapshots clean` job does.
     It needs `llvm-objdump` -- the committed snapshots were disassembled with

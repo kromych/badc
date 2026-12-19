@@ -23,7 +23,9 @@ Each lane:
      it announced.
   4. On Linux lanes, rerun the lib suite under the register-pressure caps
      (`BADC_MAX_GPR=2 BADC_MAX_FPR=2`, `--lib --features "codegen_test full"`),
-     the same scope as CI's pressure matrix, which runs on Linux only.
+     the same scope as CI's pressure matrix, which runs on Linux only. The
+     reruns hand every unit's per-function work to four threads
+     (`BADC_POOL_THREADS=4`).
   5. Run the gating demos (`GATING_DEMOS` below) through
      `scripts/run_demos.py`, which runs them concurrently; every demo the
      lane's kind selects runs, `--demo-jobs` bounds only how many at once.
@@ -31,7 +33,9 @@ Each lane:
      `OPENSSL_ASSIGNMENTS` entry gives its architecture; consecutive runs
      alternate the entries (`--openssl-plan`, `--openssl-assignment`).
   6. Check the compile-throughput counters over the QuickJS corpus the
-     demos just fetched, as CI's perf job does.
+     demos just fetched, as CI's perf job does, and that the corpus lowers
+     to the same objects on one backend thread and on four
+     (`scripts/thread_parity.py`); the Windows lanes run the latter only.
   7. On Linux lanes, regenerate `tests/snapshots/` and fail on drift, as
      CI's `snapshots clean` job does. Skip with `--no-snapshots`.
   8. On Linux lanes, compile, link and boot the pinned `defconfig` kernel
@@ -708,7 +712,7 @@ def posix_steps(
         # optimization-strength property does not hold under a 2-register
         # bank. CI's pressure matrix is Linux-only, so this lane is too.
         steps.append(
-            "step env BADC_MAX_GPR=2 BADC_MAX_FPR=2 python3 scripts/cargo_test.py "
+            "step env BADC_MAX_GPR=2 BADC_MAX_FPR=2 BADC_POOL_THREADS=4 python3 scripts/cargo_test.py "
             '--release --lib --features "codegen_test full"'
         )
         # CI's scratch-first row: the x86-64 scratch pair first in a bank of
@@ -716,6 +720,7 @@ def posix_steps(
         # either architecture's lane.
         steps.append(
             "step env BADC_MAX_GPR=4 BADC_MAX_FPR=4 BADC_X86_SCRATCH_FIRST=1 BADC_VERIFY_ALLOC=1 "
+            "BADC_POOL_THREADS=4 "
             'python3 scripts/cargo_test.py --release --lib --features "codegen_test full"'
         )
     if demos:
@@ -727,6 +732,7 @@ def posix_steps(
         # own speed cancels and one set of ceilings covers every box;
         # CI's perf job runs the same check.
         steps.append("step python3 scripts/compile_throughput.py --check")
+        steps.append("step python3 scripts/thread_parity.py")
     # The macOS host regenerates snapshots after every commit through the
     # post-commit hook, so the drift check adds cover on the Linux lanes
     # only. The kernel corpus is Linux-only.
@@ -779,6 +785,10 @@ def windows_inner(box: Box, demos: bool, jobs: int) -> str:
     ]
     if demos:
         named.append(("demo phase", demo_command(box, jobs, "python")))
+        # The Windows demo set skips the QuickJS smoke before it fetches the
+        # corpus, so the step fetches it, as CI's perf job does.
+        named.append(("thread parity",
+                      r"python demos\quickjs\setup.py && python scripts\thread_parity.py"))
     # cmd has no `step()` equivalent, so each step announces itself as the
     # chain reaches it, and the last announcement names the step that failed.
     parts = [f"cd /d {remote_path}", r"python scripts\lane_guard.py hold"]

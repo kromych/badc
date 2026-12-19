@@ -162,10 +162,16 @@ LEGS = {
     "inline-cap-4096": Leg("inline-cap-4096", badc_flags=("--inline-cap=4096",)),
     # Two registers per bank spill nearly every value, and the allocation
     # check stops a compile whose placement breaks an invariant, which a
-    # checksum shows only when the clobbered value is read.
+    # checksum shows only when the clobbered value is read. The per-function
+    # work runs on four threads.
     "pressure": Leg(
         "pressure",
-        badc_env=(("BADC_MAX_GPR", "2"), ("BADC_MAX_FPR", "2"), ("BADC_VERIFY_ALLOC", "1")),
+        badc_env=(
+            ("BADC_MAX_GPR", "2"),
+            ("BADC_MAX_FPR", "2"),
+            ("BADC_VERIFY_ALLOC", "1"),
+            ("BADC_POOL_THREADS", "4"),
+        ),
         build='cargo build --release --features "codegen_test full" --bin badc',
     ),
     # csmith 2.4.0's GNU C extensions, which 2.3.0 does not generate.
@@ -2116,7 +2122,8 @@ def self_test() -> int:
     check("a leg's reproduction names its build", LEGS["pressure"].build in repro, True)
     check(
         "a leg's reproduction runs badc with its environment and flags",
-        "BADC_MAX_GPR=2 BADC_MAX_FPR=2 BADC_VERIFY_ALLOC=1 badc -O --verify-ssa -w" in repro,
+        "BADC_MAX_GPR=2 BADC_MAX_FPR=2 BADC_VERIFY_ALLOC=1 BADC_POOL_THREADS=4 badc -O --verify-ssa -w"
+        in repro,
         True,
     )
     check(

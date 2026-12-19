@@ -66,13 +66,32 @@ fn lend(n: usize) -> Option<crate::c5::threads::LentThreads> {
     if s.in_pool || n < 2 {
         return None;
     }
-    let lent = match (s.threads, backend_threads()) {
+    let lent = match (s.threads.or_else(test_threads), backend_threads()) {
         (Some(t), _) => LentThreads::unmetered(t.min(n) - 1),
         (None, Some(t)) => LentThreads::take(t.min(n) - 1),
         (None, None) if n < SMALL_UNIT => return None,
         (None, None) => LentThreads::take(n - 1),
     };
     (lent.count() > 0).then_some(lent)
+}
+
+/// The thread count `BADC_POOL_THREADS` sets for every pool call a test
+/// build makes, when the caller's settings set none.
+#[cfg(feature = "std")]
+fn test_threads() -> Option<usize> {
+    #[cfg(feature = "codegen_test")]
+    {
+        static N: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        *N.get_or_init(|| {
+            let n = std::env::var("BADC_POOL_THREADS")
+                .ok()?
+                .parse::<usize>()
+                .ok()?;
+            (n >= 1).then_some(n)
+        })
+    }
+    #[cfg(not(feature = "codegen_test"))]
+    None
 }
 
 /// `work` over `chunks`, each chunk under the caller's settings with the

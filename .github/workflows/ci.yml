@@ -993,7 +993,8 @@ jobs:
     # (BADC_MAX_GPR / BADC_MAX_FPR). Value-checking tests and the
     # demos must produce the same result at any pressure; exact-shape
     # tests pin their own pressure through with_pool_size_override, so
-    # the global cap does not affect them. N=1 is excluded: it leaves
+    # the global cap does not affect them. Every unit's per-function
+    # work runs on four threads (BADC_POOL_THREADS). N=1 is excluded: it leaves
     # a single register per bank, which the lua VM call path cannot
     # yet satisfy (tracked with a TODO in the allocator).
     name: pressure N=${{ matrix.pressure }} (${{ matrix.os }})
@@ -1016,6 +1017,7 @@ jobs:
     env:
       BADC_MAX_GPR: ${{ matrix.pressure }}
       BADC_MAX_FPR: ${{ matrix.pressure }}
+      BADC_POOL_THREADS: 4
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -1280,6 +1282,11 @@ jobs:
           # The table reaches the summary either way; the step's status
           # is the check's, which a pipe into `tee` would discard.
           exit $rc
+      - name: thread parity
+        # The QuickJS units lower to the same objects for every target on
+        # one backend thread and on four.
+        shell: bash
+        run: python scripts/thread_parity.py
       - name: build tcc for the host
         if: runner.os == 'Linux'
         run: bash tests/perf/build_tcc.sh

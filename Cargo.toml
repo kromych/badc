@@ -126,9 +126,9 @@ native-emit = ["std"]
 # The DWARF and PDB writers `NativeOptions::debug_info` (`-g`) runs.
 # Without it a lowering that asks for them is refused.
 debuginfo = ["native-emit"]
-# The cross-translation-unit linker: writing and reading c5 bytecode
-# object files (ELF wrapper, `.o`) and ar(5) archives (`.a`), the native
-# object readers, and the `link_units` driver that merges objects into a
+# The cross-translation-unit linker: writing and reading relocatable ELF
+# objects (`.o`, the format `-c` writes for every target) and ar(5)
+# archives (`.a`), the native object readers, and the `link_units` driver that merges objects into a
 # single Program ready for the native code emitters. Adds storage-class
 # linkage tracking (external vs internal) and the corresponding
 # undefined-symbol relocation machinery. The runtime it compiles on demand

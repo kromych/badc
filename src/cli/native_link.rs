@@ -1358,7 +1358,8 @@ fn select_archive_members(
     yield_pool_definitions(&mut native_objs, pool, shared_libs);
     bind_alternates(&mut native_objs, &sel, shared_libs);
     // Whatever the selection left undefined is what the target's C
-    // library has to cover for the link to resolve it as an import.
+    // library has to cover for the link to resolve it as an import, and
+    // on Mach-O then libSystem, which ld64 takes after the named libraries.
     // Weak references count: a system linker binds one the implicit
     // C library defines rather than resolving it to zero.
     if let Some(lib) = target_libc.as_mut() {
@@ -1372,8 +1373,10 @@ fn select_archive_members(
                     && s.section == badc::NativeSymSection::Undef
                     && !sel.defined.contains(&s.name)
                     && (slot.is_some() || !sel.defined.contains(name))
+                    && !lib.admit(name)
+                    && !shared_libs.iter().any(|l| l.exports.contains(name))
                 {
-                    lib.admit(name);
+                    lib.admit_system(name);
                 }
             }
         }

@@ -1361,26 +1361,24 @@ mod jit_impl {
             .filter_map(|n| Some((n.clone(), String::from(libc.export_symbol(n)?))))
             .collect();
         let mut units = alloc::vec![user];
-        let Some(sources) = sources.filter(|_| stalled) else {
-            let supplied = supplied_imports(&mut libc, &units, &mut spellings);
-            open_c_library_parts(&libc, &mut units);
-            return Ok((units, spellings, supplied));
-        };
-        let (strong, weak) = units[0].program.link_definitions();
-        let mut defined: BTreeSet<String> = strong.into_iter().chain(weak).collect();
-        let members = sources.members()?;
-        let mut embedded_opts = options.clone().for_embedded_sources();
-        embedded_opts.dump_ssa = false;
-        crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |m| {
-            let unit_opts = if m.eager { options } else { &embedded_opts };
-            let unit = prepare_unit(&m.program, target, unit_opts, &mut |_| {})?;
-            let refs = (unit.undefined().into_iter())
-                .filter(|n| atexit_thunk_addr(n, owned) == 0)
-                .collect();
-            units.push(unit);
-            Ok(refs)
-        })?;
+        if let Some(sources) = sources.filter(|_| stalled) {
+            let (strong, weak) = units[0].program.link_definitions();
+            let mut defined: BTreeSet<String> = strong.into_iter().chain(weak).collect();
+            let members = sources.members()?;
+            let mut embedded_opts = options.clone().for_embedded_sources();
+            embedded_opts.dump_ssa = false;
+            crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |m| {
+                let unit_opts = if m.eager { options } else { &embedded_opts };
+                let unit = prepare_unit(&m.program, target, unit_opts, &mut |_| {})?;
+                let refs = (unit.undefined().into_iter())
+                    .filter(|n| atexit_thunk_addr(n, owned) == 0)
+                    .collect();
+                units.push(unit);
+                Ok(refs)
+            })?;
+        }
         for n in &undefined {
+            libc.admit_system(n);
             if let Some(sym) = libc.export_symbol(n) {
                 spellings.insert(n.clone(), String::from(sym));
             }

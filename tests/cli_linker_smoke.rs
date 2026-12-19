@@ -1644,24 +1644,25 @@ fn a_mach_o_asm_label_names_the_symbol_as_written() {
 }
 
 // clang's Darwin driver links `-lSystem` into every hosted image: under a
-// declared sysroot, a libSystem export no bundled header binds resolves
-// from the sysroot's `usr/lib/libSystem.tbd`, given by `-isysroot`,
-// `--sysroot` or `$SDKROOT`. With no sysroot it stays undefined.
+// declared sysroot, a libSystem export resolves from the sysroot's
+// `usr/lib/libSystem.tbd`, given by `-isysroot`, `--sysroot` or `$SDKROOT`,
+// as one a newer SDK adds does. With no sysroot badc's list of the exports,
+// which lacks it, leaves it undefined.
 #[test]
 fn a_mach_o_link_under_a_sysroot_takes_its_libsystem() {
     let dir = tempdir("mach-o-sysroot-libsystem");
     write_source(
         &dir,
         "main.c",
-        "extern int csops(int, unsigned, void *, unsigned long);\n\
-         int main(void) { return csops(0, 0, 0, 0); }\n",
+        "extern int newer_entry(int, unsigned, void *, unsigned long);\n\
+         int main(void) { return newer_entry(0, 0, 0, 0); }\n",
     );
     let lib = dir.join("sdk").join("usr").join("lib");
     std::fs::create_dir_all(&lib).expect("create the sysroot");
     let stub = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64-macos ]\n\
                 install-name:    '/usr/lib/libSystem.B.dylib'\nexports:\n\
                 \x20 - targets:         [ arm64-macos ]\n\
-                \x20   symbols:         [ _csops ]\n...\n";
+                \x20   symbols:         [ _newer_entry ]\n...\n";
     std::fs::write(lib.join("libSystem.tbd"), stub).expect("write the stub");
     let link = |root: &[&str], env: Option<&str>| {
         let mut cmd = Command::new(badc());
@@ -1686,12 +1687,15 @@ fn a_mach_o_link_under_a_sysroot_takes_its_libsystem() {
             String::from_utf8_lossy(&out.stderr)
         );
         let names = mach_o_symbol_names(&std::fs::read(dir.join("prog")).expect("read the image"));
-        assert!(names.iter().any(|n| n == "_csops"), "{names:?}");
+        assert!(names.iter().any(|n| n == "_newer_entry"), "{names:?}");
     }
     let out = link(&[], None);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("undefined reference to `csops`"), "{err}");
+    assert!(
+        err.contains("undefined reference to `newer_entry`"),
+        "{err}"
+    );
 }
 
 // A library's export without the C underscore binds the asm label that
@@ -27679,6 +27683,116 @@ fn a_shared_librarys_destructor_runs_at_exit() {
         .expect("run the program");
     assert_eq!(out.status.code(), Some(42), "{out:?}");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "main\nfini\n");
+}
+
+/// A Mach-O link, and the JIT, import from libSystem a name that the inputs,
+/// the archives and the bundled runtime leave undefined, as ld64 does through
+/// `-lSystem`: the entry points clang lowers a sine and a cosine of one value
+/// to, and functions no bundled header declares.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn a_name_only_libsystem_exports_is_imported_from_it() {
+    let dir = tempdir("libsystem-exports");
+    write_source(
+        &dir,
+        "main.c",
+        "#include <stddef.h>\n#include <stdio.h>\n\
+         struct f2 { float s, c; };\nstruct d2 { double s, c; };\n\
+         struct f2 __sincosf_stret(float);\nstruct d2 __sincos_stret(double);\n\
+         double __exp10(double);\n\
+         void memset_pattern16(void *, const void *, size_t);\n\
+         int main(void) {\n\
+         \x20   volatile float x = 0.5f;\n\
+         \x20   volatile double y = 0.5;\n\
+         \x20   struct f2 a = __sincosf_stret(x);\n\
+         \x20   struct d2 b = __sincos_stret(y);\n\
+         \x20   char p[20];\n\
+         \x20   memset_pattern16(p, \"0123456789abcdef\", sizeof p);\n\
+         \x20   printf(\"%.6f %.6f %.6f %.6f %g %.20s\\n\", a.s, a.c, b.s, b.c, __exp10(2.0), p);\n\
+         \x20   return 0;\n\
+         }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["-q", "main.c", "-lSystem", "-o", "main"])
+            .current_dir(&dir),
+        "link the program",
+    );
+    let expected = "0.479426 0.877583 0.479426 0.877583 100 0123456789abcdef0123\n";
+    let out = run(&mut Command::new(dir.join("main")), "run the program");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    let out = run(
+        Command::new(badc())
+            .args(["-q", "--jit", "main.c", "-lSystem"])
+            .current_dir(&dir),
+        "run under the JIT",
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    let Some(cc) = host_cc() else {
+        common::skip("no host C compiler");
+        return;
+    };
+    write_source(
+        &dir,
+        "trig.c",
+        "#include <complex.h>\n#include <math.h>\n\
+         float f(float x) { return sinf(x) + cosf(x); }\n\
+         double g(double x) { return sin(x) * cos(x); }\n\
+         void h(double re, double im, double *out) {\n\
+         \x20   double complex z = cexp(CMPLX(re, im));\n\
+         \x20   out[0] = creal(z);\n\
+         \x20   out[1] = cimag(z);\n\
+         }\n",
+    );
+    run(
+        Command::new(&cc)
+            .args(["-O2", "-c", "trig.c", "-o", "trig.o"])
+            .current_dir(&dir),
+        "compile with the host compiler",
+    );
+    let object = std::fs::read(dir.join("trig.o")).unwrap();
+    let names = mach_o_symbol_names(&object);
+    if !["___sincosf_stret", "___sincos_stret"]
+        .iter()
+        .all(|n| names.iter().any(|s| s == n))
+    {
+        common::skip("the host compiler calls sinf and cosf apart");
+        return;
+    }
+    // Each clang result is the one the same libSystem entry point gives here.
+    write_source(
+        &dir,
+        "check.c",
+        "#include <stdio.h>\n\
+         struct f2 { float s, c; };\nstruct d2 { double s, c; };\n\
+         struct f2 __sincosf_stret(float);\nstruct d2 __sincos_stret(double);\n\
+         float f(float);\ndouble g(double);\nvoid h(double, double, double *);\n\
+         int main(void) {\n\
+         \x20   int same = 0;\n\
+         \x20   for (int i = -500; i <= 500; i++) {\n\
+         \x20       volatile float x = i * 0.0137f;\n\
+         \x20       volatile double y = i * 0.0213;\n\
+         \x20       struct f2 a = __sincosf_stret(x);\n\
+         \x20       struct d2 b = __sincos_stret(y);\n\
+         \x20       same += f(x) == a.s + a.c && g(y) == b.s * b.c;\n\
+         \x20   }\n\
+         \x20   double e[2];\n\
+         \x20   h(1.0, 2.0, e);\n\
+         \x20   printf(\"%d %.6f %.6f\\n\", same, e[0], e[1]);\n\
+         \x20   return 0;\n\
+         }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["-q", "check.c", "trig.o", "-o", "check"])
+            .current_dir(&dir),
+        "link the host compiler's object",
+    );
+    let out = run(&mut Command::new(dir.join("check")), "run the check");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "1001 -1.131204 2.471727\n"
+    );
 }
 
 /// A 32-bit data field holding the distance to a symbol's GOT slot

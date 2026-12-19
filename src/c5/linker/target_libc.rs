@@ -25,7 +25,8 @@
 //! by default, as link.exe does through the C runtime library's
 //! `/DEFAULTLIB:kernel32.lib`; a name no other input resolves is looked up
 //! in its description ([`super::system_dlls`]), which no bundled header's
-//! bindings cover in full.
+//! bindings cover in full. On Mach-O such a name is looked up, after the
+//! on-demand sources, in libSystem's exports (`dylibs/libSystem.txt`).
 
 #![cfg(feature = "std")]
 
@@ -59,6 +60,9 @@ const UCRT_DYLIB: &str = "ucrtbase";
 /// The DLL a PE image loading the user-mode C runtime links by default.
 const DEFAULT_DLL: &str = "kernel32.dll";
 const UCRT_DLL: &str = "ucrtbase.dll";
+/// libSystem and its exports to an arm64 image, sorted (gen_libsystem_exports.py).
+const LIBSYSTEM: &str = "/usr/lib/libSystem.B.dylib";
+const LIBSYSTEM_EXPORTS: &str = include_str!("dylibs/libSystem.txt");
 
 /// The `#pragma dylib` names of the C library's parts besides its main one:
 /// glibc's libm, libdl, libpthread, librt and libutil, whose functions a
@@ -82,12 +86,12 @@ fn target_machine(target: Target) -> NativeMachine {
 
 /// A `-l` naming a part of the target's C library, whose functions the bundled
 /// headers route: glibc's libc, libm, libpthread, libdl, librt and libutil;
-/// libSystem's libc, libm, libpthread and libdl; on Windows libm and
+/// libSystem and its libc, libm, libpthread and libdl; on Windows libm and
 /// libpthread, which the on-demand sources stand for.
 pub fn c_library_part(name: &str, target: Target) -> bool {
     match target.binary_format() {
         BinaryFormat::Elf => matches!(name, "c" | "m" | "pthread" | "dl" | "rt" | "util"),
-        BinaryFormat::MachO => matches!(name, "c" | "m" | "pthread" | "dl"),
+        BinaryFormat::MachO => matches!(name, "System" | "c" | "m" | "pthread" | "dl"),
         BinaryFormat::Pe => matches!(name, "m" | "pthread"),
     }
 }
@@ -113,6 +117,8 @@ pub struct TargetCLibrary {
     data_headers: BTreeMap<String, &'static str>,
     /// Names already queried, so a repeated miss costs one lookup.
     queried: BTreeSet<String>,
+    /// [`LIBSYSTEM_EXPORTS`], read on the first name asked of it.
+    libsystem: Option<alloc::vec::Vec<&'static str>>,
 }
 
 /// A library with no export admitted yet.
@@ -140,6 +146,7 @@ impl TargetCLibrary {
             scanned: BTreeSet::new(),
             data_headers: BTreeMap::new(),
             queried: BTreeSet::new(),
+            libsystem: None,
         }
     }
 
@@ -186,6 +193,33 @@ impl TargetCLibrary {
             dll.data_exports.insert(name.to_string());
         }
         dll.exports.insert(name.to_string());
+        true
+    }
+
+    /// [`Self::admit`], else on Mach-O whether libSystem exports `name`,
+    /// admitting it to the C library. ld64 takes `-lSystem` after the archives,
+    /// so a link asks this of what its inputs and on-demand sources leave.
+    pub fn admit_system(&mut self, name: &str) -> bool {
+        if self.admit(name) {
+            return true;
+        }
+        if self.target.binary_format() != BinaryFormat::MachO {
+            return false;
+        }
+        let symbol = mach_o_name::spelling(name);
+        let list = self.libsystem.get_or_insert_with(|| {
+            (LIBSYSTEM_EXPORTS.lines())
+                .filter(|l| !l.starts_with('#'))
+                .collect()
+        });
+        if list.binary_search(&symbol.as_ref()).is_err() {
+            return false;
+        }
+        if self.lib.soname.is_empty() {
+            self.lib.soname = LIBSYSTEM.to_string();
+        }
+        self.lib.exports.insert(name.to_string());
+        (self.lib.export_symbols).insert(name.to_string(), symbol.into_owned());
         true
     }
 
@@ -437,6 +471,68 @@ mod tests {
         let mut lib = TargetCLibrary::new(Target::MacOSAarch64);
         assert!(lib.admit("strsep"));
         assert_eq!(lib.export_symbol("strsep"), Some("_strsep"));
+    }
+
+    /// On Mach-O a name no bundled header binds is admitted from libSystem's
+    /// export list under the symbol the library ships; a header's binding
+    /// keeps its symbol, and no other target has the list.
+    #[test]
+    fn a_name_only_libsystem_exports_is_admitted_from_its_export_list() {
+        let mut mac = TargetCLibrary::new(Target::MacOSAarch64);
+        for (name, symbol) in [
+            ("__sincosf_stret", "___sincosf_stret"),
+            ("__cxa_atexit", "___cxa_atexit"),
+            ("cexp", "_cexp"),
+        ] {
+            assert!(!mac.admit(name), "{name}");
+            assert!(mac.admit_system(name), "{name}");
+            assert_eq!(mac.export_symbol(name), Some(symbol), "{name}");
+        }
+        assert_eq!(mac.library().soname, LIBSYSTEM);
+        assert!(mac.admit_system("acosl"));
+        assert_eq!(mac.export_symbol("acosl"), Some("_acos"));
+        assert!(!mac.admit_system("__sincosf_stret_r"));
+        let mut linux = TargetCLibrary::new(Target::LinuxX64);
+        assert!(!linux.admit_system("__sincosf_stret"));
+        let list: Vec<&str> = (LIBSYSTEM_EXPORTS.lines())
+            .filter(|l| !l.starts_with('#'))
+            .collect();
+        assert!(list.windows(2).all(|w| w[0] < w[1]), "sorted, each once");
+    }
+
+    /// The export list is what the `.tbd` reader takes from the SDK it was
+    /// written from, less the `$ld$` directives. Skipped where the host has
+    /// no SDK of that version.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_libsystem_export_list_is_the_sdks() {
+        let out = std::process::Command::new("xcrun")
+            .arg("--show-sdk-path")
+            .output();
+        let Some(sdk) = out.ok().filter(|o| o.status.success()) else {
+            return;
+        };
+        let sdk = std::path::PathBuf::from(String::from_utf8_lossy(&sdk.stdout).trim());
+        let settings = std::fs::read_to_string(sdk.join("SDKSettings.json")).unwrap_or_default();
+        let version = LIBSYSTEM_EXPORTS.lines().next().and_then(|l| {
+            let v = l.split("macOS ").nth(1)?;
+            v.split(' ').next()
+        });
+        let key = alloc::format!("\"Version\":\"{}\"", version.unwrap());
+        if !settings.contains(&key) {
+            return;
+        }
+        let text = std::fs::read_to_string(sdk.join("usr/lib/libSystem.tbd")).unwrap();
+        let lib = super::super::mach_o_shared::parse_tbd(&text, "arm64", "macos").unwrap();
+        let mut sdk_list: Vec<&str> = (lib.exports.iter())
+            .map(|n| lib.export_symbols.get(n).unwrap_or(n).as_str())
+            .filter(|s| !s.starts_with("$ld$"))
+            .collect();
+        sdk_list.sort();
+        let list: Vec<&str> = (LIBSYSTEM_EXPORTS.lines())
+            .filter(|l| !l.starts_with('#'))
+            .collect();
+        assert_eq!(list, sdk_list);
     }
 
     /// A function's own library symbol is an export as well as the name a

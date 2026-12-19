@@ -299,6 +299,11 @@ A function of the target's C library that the program declares itself, as
 C99 7.1.4p2 allows, is imported as the bundled headers bind it, from the part
 of the library that exports it: glibc's libc, libm, libdl, libpthread, librt,
 or libutil; libSystem on macOS; msvcrt.dll, or ucrtbase.dll for what it lacks.
+On macOS a name that the inputs, the archives and the bundled runtime leave
+undefined is then imported from libSystem when the SDK's list of its exports
+names it, as ld64 resolves it through `-lSystem`: a function of a header badc
+does not bundle (`cexp`), or an entry point clang lowers a call to
+(`__sincosf_stret`, `__cxa_atexit`). `-lSystem` names that library.
 
 A PE link then searches the directories of `LIB`, as link.exe does. No other
 directory is read, on a native link too. The host's `/usr/lib` is an

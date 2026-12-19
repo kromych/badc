@@ -742,7 +742,8 @@ impl Inputs {
         };
         // clang's Darwin driver ends every hosted link with `-lSystem`. Under
         // a declared sysroot its `usr/lib/libSystem.tbd` resolves the exports
-        // no bundled header declares; without one the link stays hermetic.
+        // no bundled header declares; without one the bundled list of them
+        // does (`TargetCLibrary::admit_system`).
         if hosted
             && !cli.freestanding
             && cli.target.binary_format() == badc::BinaryFormat::MachO

@@ -13036,6 +13036,41 @@ pub fn main() u8 {
     );
 }
 
+/// An inline loop whose unrolled iteration returns does not complete: the
+/// code after it is not analyzed, and a `@compileError` there is not
+/// reported.
+#[test]
+fn an_inline_loop_that_returns_does_not_complete() {
+    run_zig_both(
+        r#"
+const Inner = struct {
+    pub const list = [_]type{ A, B };
+    pub const A = struct { x: u8 };
+    pub const B = struct { y: u8 };
+};
+fn id(comptime T: type) u32 {
+    inline for (Inner.list, 0..) |t, i| {
+        if (t == T) return i + 4;
+    }
+    @compileError("unknown " ++ @typeName(T));
+}
+fn find(comptime n: u32) u32 {
+    comptime var i: u32 = 0;
+    inline while (i < 8) : (i += 1) {
+        if (i == n) return i + 30;
+    }
+    @compileError("not found");
+}
+pub fn main() u8 {
+    var k: u32 = 5;
+    _ = &k;
+    return @intCast(id(Inner.B) + find(3) + k - 1);
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

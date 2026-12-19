@@ -7885,6 +7885,52 @@ pub fn main() u8 {
     );
 }
 
+/// A run-time `f32` or `f64` narrows to `f16` once, to nearest even, as a
+/// conversion instruction does: a tie in the subnormal range goes to even,
+/// an `f64` is not rounded to `f32` first, and a NaN becomes the quiet NaN
+/// with its sign and leading payload. An `f16` widens exactly, a NaN quieted.
+/// The `f16` operations, which run in `f32`, give the quiet NaN.
+#[test]
+fn a_runtime_f16_conversion_rounds_once_and_quiets_a_nan() {
+    run_zig_both(
+        r#"
+fn h(v: anytype) u16 {
+    return @bitCast(@as(f16, @floatCast(v)));
+}
+fn w(b: u16) u32 {
+    return @bitCast(@as(f32, @as(f16, @bitCast(b))));
+}
+pub fn main() u8 {
+    var halves = [_][2]u32{
+        .{ 0x7c01, 0x7fc02000 }, .{ 0xfd55, 0xffeaa000 }, .{ 0x0001, 0x33800000 },
+        .{ 0x03ff, 0x387fc000 }, .{ 0x8400, 0xb8800000 },
+    };
+    var singles = [_][2]u32{
+        .{ 0x7fc00000, 0x7e00 }, .{ 0x7f800001, 0x7e00 }, .{ 0xffc12345, 0xfe09 },
+        .{ 0x7f800000, 0x7c00 }, .{ 0x33000000, 0x0000 }, .{ 0x33400000, 0x0001 },
+        .{ 0x33c00000, 0x0002 }, .{ 0x3f801000, 0x3c00 }, .{ 0x3f803000, 0x3c02 },
+        .{ 0x477ff000, 0x7c00 }, .{ 0x477fefff, 0x7bff }, .{ 0x80000001, 0x8000 },
+    };
+    var doubles = [_][2]u64{
+        .{ 0x3ff0020000010000, 0x3c01 }, .{ 0x3ff0020000000000, 0x3c00 },
+        .{ 0x7ff8000000000000, 0x7e00 }, .{ 0xfff0000000000001, 0xfe00 },
+        .{ 0x3e60000000000000, 0x0000 }, .{ 0x3e60000000000001, 0x0001 },
+        .{ 0x40effdffffffffff, 0x7bff },
+    };
+    var n: f16 = @import("std").math.nan(f16);
+    var x: f16 = -9.69;
+    _ = .{ &halves, &singles, &doubles, &n, &x };
+    for (halves, 31..) |c, i| if (w(@intCast(c[0])) != c[1]) return @intCast(i);
+    for (singles, 1..) |c, i| if (h(@as(f32, @bitCast(c[0]))) != c[1]) return @intCast(i);
+    for (doubles, 20..) |c, i| if (h(@as(f64, @bitCast(c[0]))) != c[1]) return @intCast(i);
+    if (@as(u16, @bitCast(n * x)) != 0x7e00 or @as(u16, @bitCast(n + x)) != 0x7e00) return 30;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn std_math_float_constants_cover_f16() {
     run_zig_both(

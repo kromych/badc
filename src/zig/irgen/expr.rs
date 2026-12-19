@@ -8,6 +8,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
+use crate::c5::codegen::ssa::float_bits::BinFormat;
 use crate::c5::codegen::{
     ArgAgg, ArgPlacement, CallConv, plan_param_regs_aggs, return_rides_low_word,
 };
@@ -2802,10 +2803,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         self.b.fp_widen_to_f64(f32v)
                     }
                     (32, 16) => self.emit_f32_to_f16(fv),
-                    (64, 16) => {
-                        let f32v = self.b.fp_narrow_to_f32(fv);
-                        self.emit_f32_to_f16(f32v)
-                    }
+                    (64, 16) => self.emit_f64_to_f16(fv),
                     (32, 64) => self.b.fp_widen_to_f64(fv),
                     (64, 32) => self.b.fp_narrow_to_f32(fv),
                     _ => fv,
@@ -2897,124 +2895,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     fn emit_f16_to_f32(&mut self, h_bits: ValueId) -> ValueId {
-        let h = self.b.binop_imm(BinOp::And, h_bits, 0xffff);
-        let sign_bit = self.b.binop_imm(BinOp::And, h, 0x8000);
-        let sign = self.b.binop_imm(BinOp::Shl, sign_bit, 16);
-        let exp_s = self.b.binop_imm(BinOp::Shru, h, 10);
-        let exp = self.b.binop_imm(BinOp::And, exp_s, 0x1f);
-        let mant = self.b.binop_imm(BinOp::And, h, 0x03ff);
-
-        let mant_sh = self.b.binop_imm(BinOp::Shl, mant, 13);
-        let exp_bias = self.b.binop_imm(BinOp::Add, exp, 112);
-        let exp_sh = self.b.binop_imm(BinOp::Shl, exp_bias, 23);
-        let norm_em = self.b.binop(BinOp::Or, exp_sh, mant_sh);
-        let norm_bits = self.b.binop(BinOp::Or, sign, norm_em);
-
-        let inf_e = self.b.binop_imm(BinOp::Or, mant_sh, 0x7f80_0000);
-        let inf_bits = self.b.binop(BinOp::Or, sign, inf_e);
-
-        let mant_f = self.b.fp_cast_to_f32(FpCastKind::UIntToFp, mant);
-        let scale_bits = self.b.imm(0x3380_0000); // 2^-24 as f32
-        let scale_f = self.emit_u32_bits_to_f32(scale_bits);
-        let sub_f_raw = self.b.binop(BinOp::Fmul, mant_f, scale_f);
-        let sub_f = self.b.mark_f32(sub_f_raw);
-        let sub_u = self.emit_f32_to_u32_bits(sub_f);
-        let sub_bits = self.b.binop(BinOp::Or, sub_u, sign);
-
-        let is_zero_exp = self.b.binop_imm(BinOp::Eq, exp, 0);
-        let is_inf_exp = self.b.binop_imm(BinOp::Eq, exp, 31);
-        let non_sub = self.select_i64(is_inf_exp, inf_bits, norm_bits);
-        let f32_bits = self.select_i64(is_zero_exp, sub_bits, non_sub);
-        self.emit_u32_bits_to_f32(f32_bits)
+        let bits = self.b.widen_half_bits(h_bits, BinFormat::F16);
+        self.emit_u32_bits_to_f32(bits)
     }
 
     fn emit_f32_to_f16(&mut self, val: ValueId) -> ValueId {
-        let x = self.emit_f32_to_u32_bits(val);
-        let sign_s = self.b.binop_imm(BinOp::Shru, x, 16);
-        let sign = self.b.binop_imm(BinOp::And, sign_s, 0x8000);
-        let exp_s = self.b.binop_imm(BinOp::Shru, x, 23);
-        let exp = self.b.binop_imm(BinOp::And, exp_s, 0xff);
-        let mant = self.b.binop_imm(BinOp::And, x, 0x007f_ffff);
+        let bits = self.emit_f32_to_u32_bits(val);
+        self.b
+            .narrow_float_bits(bits, BinFormat::F32, BinFormat::F16)
+    }
 
-        let res_slot = self.b.alloc_synthetic_local();
-        let bb_inf_nan = self.b.new_block();
-        let bb_check_ovf = self.b.new_block();
-        let bb_ovf = self.b.new_block();
-        let bb_check_norm = self.b.new_block();
-        let bb_norm = self.b.new_block();
-        let bb_check_sub = self.b.new_block();
-        let bb_sub = self.b.new_block();
-        let bb_zero = self.b.new_block();
-        let bb_done = self.b.new_block();
-
-        let is_255 = self.b.binop_imm(BinOp::Eq, exp, 255);
-        self.b.branch_nonzero(is_255, bb_inf_nan, bb_check_ovf);
-
-        self.b.switch_to(bb_inf_nan);
-        let is_nan = self.b.binop_imm(BinOp::Ne, mant, 0);
-        let nan_m = self.b.binop_imm(BinOp::Shru, mant, 13);
-        let nan_m1 = self.b.binop_imm(BinOp::Or, nan_m, 1);
-        let z0 = self.b.imm(0);
-        let nan_pay = self.select_i64(is_nan, nan_m1, z0);
-        let inf_b = self.b.binop_imm(BinOp::Or, sign, 0x7c00);
-        let inf_res = self.b.binop(BinOp::Or, inf_b, nan_pay);
-        self.b.store_local(res_slot, inf_res, StoreKind::I16);
-        self.b.jmp(bb_done);
-
-        self.b.switch_to(bb_check_ovf);
-        let is_ovf = self.b.binop_imm(BinOp::Ugt, exp, 142);
-        self.b.branch_nonzero(is_ovf, bb_ovf, bb_check_norm);
-
-        self.b.switch_to(bb_ovf);
-        let ovf_res = self.b.binop_imm(BinOp::Or, sign, 0x7c00);
-        self.b.store_local(res_slot, ovf_res, StoreKind::I16);
-        self.b.jmp(bb_done);
-
-        self.b.switch_to(bb_check_norm);
-        let is_norm = self.b.binop_imm(BinOp::Uge, exp, 113);
-        self.b.branch_nonzero(is_norm, bb_norm, bb_check_sub);
-
-        self.b.switch_to(bb_norm);
-        let e16 = self.b.binop_imm(BinOp::Sub, exp, 112);
-        let e16_sh = self.b.binop_imm(BinOp::Shl, e16, 10);
-        let m16 = self.b.binop_imm(BinOp::Shru, mant, 13);
-        let rbit_s = self.b.binop_imm(BinOp::Shru, mant, 12);
-        let rbit = self.b.binop_imm(BinOp::And, rbit_s, 1);
-        let rem_lo = self.b.binop_imm(BinOp::And, mant, 0x0fff);
-        let sticky = self.b.binop_imm(BinOp::Ne, rem_lo, 0);
-        let lsb = self.b.binop_imm(BinOp::And, m16, 1);
-        let sl = self.b.binop(BinOp::Or, sticky, lsb);
-        let inc = self.b.binop(BinOp::And, rbit, sl);
-        let em = self.b.binop(BinOp::Add, e16_sh, m16);
-        let emr = self.b.binop(BinOp::Add, em, inc);
-        let emr_m = self.b.binop_imm(BinOp::And, emr, 0x7fff);
-        let norm_res = self.b.binop(BinOp::Or, sign, emr_m);
-        self.b.store_local(res_slot, norm_res, StoreKind::I16);
-        self.b.jmp(bb_done);
-
-        self.b.switch_to(bb_check_sub);
-        let is_sub = self.b.binop_imm(BinOp::Uge, exp, 102);
-        self.b.branch_nonzero(is_sub, bb_sub, bb_zero);
-
-        self.b.switch_to(bb_sub);
-        let m_imp = self.b.binop_imm(BinOp::Or, mant, 0x0080_0000);
-        let c126 = self.b.imm(126);
-        let sh = self.b.binop(BinOp::Sub, c126, exp);
-        let rsh = self.b.binop_imm(BinOp::Sub, sh, 1);
-        let one = self.b.imm(1);
-        let radd = self.b.binop(BinOp::Shl, one, rsh);
-        let m_rnd = self.b.binop(BinOp::Add, m_imp, radd);
-        let m_sub = self.b.binop(BinOp::Shru, m_rnd, sh);
-        let sub_res = self.b.binop(BinOp::Or, sign, m_sub);
-        self.b.store_local(res_slot, sub_res, StoreKind::I16);
-        self.b.jmp(bb_done);
-
-        self.b.switch_to(bb_zero);
-        self.b.store_local(res_slot, sign, StoreKind::I16);
-        self.b.jmp(bb_done);
-
-        self.b.switch_to(bb_done);
-        self.b.load_local(res_slot, LoadKind::U16)
+    fn emit_f64_to_f16(&mut self, val: ValueId) -> ValueId {
+        let bits = self.b.fp_cast(FpCastKind::FpBits, val);
+        self.b
+            .narrow_float_bits(bits, BinFormat::F64, BinFormat::F16)
     }
 
     fn select_i64(&mut self, cond: ValueId, then_v: ValueId, else_v: ValueId) -> ValueId {

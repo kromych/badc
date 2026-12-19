@@ -1778,3 +1778,77 @@ fn c3_freestanding_export_leaves_the_image_static() {
         "{p_types:x?}"
     );
 }
+
+/// `float16` and `bfloat` conversions from `float` and `double` round once to
+/// nearest even, and a NaN keeps its sign and leading payload and is quiet, as
+/// compiler-rt's truncation gives; a `float16` widens exactly, a NaN quieted.
+#[test]
+fn c3_half_conversions_round_once_and_quiet_a_nan() {
+    let dir = TempDir::new("badc-cli-c3-half");
+    let src = dir.join("half.c3");
+    std::fs::write(
+        &src,
+        r#"
+        fn ushort h32(float f) => bitcast((float16)f, ushort);
+        fn ushort h64(double d) => bitcast((float16)d, ushort);
+        fn ushort b32(float f) => bitcast((bfloat)f, ushort);
+        fn ushort b64(double d) => bitcast((bfloat)d, ushort);
+        fn uint w16(ushort h) => bitcast((float)bitcast(h, float16), uint);
+
+        fn int main() {
+            uint[2][12] hs = {
+                { 0x7fc00000, 0x7e00 }, { 0x7f800001, 0x7e00 }, { 0xffc12345, 0xfe09 },
+                { 0x7f800000, 0x7c00 }, { 0x33000000, 0x0000 }, { 0x33400000, 0x0001 },
+                { 0x33c00000, 0x0002 }, { 0x3f801000, 0x3c00 }, { 0x3f803000, 0x3c02 },
+                { 0x477ff000, 0x7c00 }, { 0x477fefff, 0x7bff }, { 0x80000001, 0x8000 },
+            };
+            ulong[2][7] hd = {
+                { 0x3ff0020000010000, 0x3c01 }, { 0x3ff0020000000000, 0x3c00 },
+                { 0x7ff8000000000000, 0x7e00 }, { 0xfff0000000000001, 0xfe00 },
+                { 0x3e60000000000000, 0x0000 }, { 0x3e60000000000001, 0x0001 },
+                { 0x40effdffffffffff, 0x7bff },
+            };
+            uint[2][11] bs = {
+                { 0x7fc00000, 0x7fc0 }, { 0x7f800001, 0x7fc0 }, { 0xffc12345, 0xffc1 },
+                { 0x3f808000, 0x3f80 }, { 0x3f818000, 0x3f82 }, { 0x3f808001, 0x3f81 },
+                { 0x7f7f8000, 0x7f80 }, { 0x00010000, 0x0001 }, { 0x00018000, 0x0002 },
+                { 0x00008000, 0x0000 }, { 0x80000001, 0x8000 },
+            };
+            ulong[2][8] bd = {
+                { 0x3ff0100000000000, 0x3f80 }, { 0x3ff0100000000001, 0x3f81 },
+                { 0x3ff0100000010000, 0x3f81 }, { 0x7ff8000000000000, 0x7fc0 },
+                { 0xfff0000000000001, 0xffc0 }, { 0x47efffffffffffff, 0x7f80 },
+                { 0x3800000000000000, 0x0040 }, { 0x37f0000000000000, 0x0020 },
+            };
+            uint[2][4] ws = {
+                { 0x7c01, 0x7fc02000 }, { 0xfd55, 0xffeaa000 }, { 0x0001, 0x33800000 },
+                { 0x03ff, 0x387fc000 },
+            };
+            foreach (i, c : hs) if (h32(bitcast(c[0], float)) != c[1]) return 1 + (int)i;
+            foreach (i, c : hd) if (h64(bitcast(c[0], double)) != c[1]) return 20 + (int)i;
+            foreach (i, c : bs) if (b32(bitcast(c[0], float)) != c[1]) return 30 + (int)i;
+            foreach (i, c : bd) if (b64(bitcast(c[0], double)) != c[1]) return 50 + (int)i;
+            foreach (i, c : ws) if (w16((ushort)c[0]) != c[1]) return 60 + (int)i;
+            return 42;
+        }
+        "#,
+    )
+    .unwrap();
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("half_{tag}"));
+        let out = badc()
+            .args(&extra)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "badc ({tag}): {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(42), "{tag}");
+    }
+}

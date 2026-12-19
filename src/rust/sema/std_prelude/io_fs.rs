@@ -2144,7 +2144,7 @@ pub mod path {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub enum Prefix<'a> {
         Verbatim(&'a OsStr),
         VerbatimUNC(&'a OsStr, &'a OsStr),
@@ -2163,9 +2163,31 @@ pub mod path {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Copy, Clone, Debug)]
     pub struct PrefixComponent<'a> {
         raw: &'a OsStr,
+    }
+
+    impl<'a> crate::cmp::PartialEq for PrefixComponent<'a> {
+        fn eq(&self, other: &PrefixComponent<'a>) -> bool {
+            self.kind() == other.kind()
+        }
+    }
+    impl<'a> crate::cmp::Eq for PrefixComponent<'a> {}
+    impl<'a> crate::cmp::PartialOrd for PrefixComponent<'a> {
+        fn partial_cmp(&self, other: &PrefixComponent<'a>) -> Option<crate::cmp::Ordering> {
+            Option::Some(crate::cmp::Ord::cmp(self, other))
+        }
+    }
+    impl<'a> crate::cmp::Ord for PrefixComponent<'a> {
+        fn cmp(&self, other: &PrefixComponent<'a>) -> crate::cmp::Ordering {
+            crate::cmp::Ord::cmp(&self.kind(), &other.kind())
+        }
+    }
+    impl<'a> crate::hash::Hash for PrefixComponent<'a> {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            crate::hash::Hash::hash(&self.kind(), state);
+        }
     }
 
     impl<'a> PrefixComponent<'a> {
@@ -2205,7 +2227,7 @@ pub mod path {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub enum Component<'a> {
         Prefix(PrefixComponent<'a>),
         RootDir,
@@ -2827,7 +2849,17 @@ pub mod path {
     }
 
     impl crate::cmp::PartialEq for Path {
-        fn eq(&self, other: &Path) -> bool { self.as_str() == other.as_str() }
+        fn eq(&self, other: &Path) -> bool {
+            let mut a = self.components();
+            let mut b = other.components();
+            loop {
+                match (a.next(), b.next()) {
+                    (Option::None, Option::None) => return true,
+                    (Option::Some(ac), Option::Some(bc)) if ac == bc => {}
+                    _ => return false,
+                }
+            }
+        }
     }
     impl crate::cmp::Eq for Path {}
     impl crate::cmp::PartialOrd for Path {
@@ -2837,12 +2869,29 @@ pub mod path {
     }
     impl crate::cmp::Ord for Path {
         fn cmp(&self, other: &Path) -> crate::cmp::Ordering {
-            crate::cmp::Ord::cmp(self.as_str(), other.as_str())
+            let mut a = self.components();
+            let mut b = other.components();
+            loop {
+                match (a.next(), b.next()) {
+                    (Option::None, Option::None) => return crate::cmp::Ordering::Equal,
+                    (Option::None, Option::Some(_)) => return crate::cmp::Ordering::Less,
+                    (Option::Some(_), Option::None) => return crate::cmp::Ordering::Greater,
+                    (Option::Some(ac), Option::Some(bc)) => {
+                        let ord = crate::cmp::Ord::cmp(&ac, &bc);
+                        if ord != crate::cmp::Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                }
+            }
         }
     }
     impl crate::hash::Hash for Path {
         fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
-            crate::hash::Hash::hash(self.as_str(), state);
+            for c in self.components() {
+                crate::hash::Hash::hash(&c, state);
+            }
+            crate::hash::Hash::hash(&0xffu8, state);
         }
     }
     impl crate::fmt::Debug for Path {
@@ -2923,9 +2972,28 @@ pub mod path {
     }
 
     #[repr(transparent)]
-    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+    #[derive(Clone, Default)]
     pub struct PathBuf {
         pub inner: String,
+    }
+    impl crate::cmp::PartialEq for PathBuf {
+        fn eq(&self, other: &PathBuf) -> bool { self.as_path() == other.as_path() }
+    }
+    impl crate::cmp::Eq for PathBuf {}
+    impl crate::cmp::PartialOrd for PathBuf {
+        fn partial_cmp(&self, other: &PathBuf) -> Option<crate::cmp::Ordering> {
+            Option::Some(crate::cmp::Ord::cmp(self, other))
+        }
+    }
+    impl crate::cmp::Ord for PathBuf {
+        fn cmp(&self, other: &PathBuf) -> crate::cmp::Ordering {
+            crate::cmp::Ord::cmp(self.as_path(), other.as_path())
+        }
+    }
+    impl crate::hash::Hash for PathBuf {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            crate::hash::Hash::hash(self.as_path(), state);
+        }
     }
     impl PathBuf {
         pub fn new() -> PathBuf { PathBuf { inner: String::new() } }
@@ -3668,7 +3736,14 @@ pub mod fs {
             if n == 0 || n >= 4096 {
                 return CoreResult::Err(Error::last_os_error());
             }
-            let out = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let mut end = n;
+            while end > 1 && (buf[end - 1] == b'\\' || buf[end - 1] == b'/') {
+                if end == 3 && buf[1] == b':' {
+                    break;
+                }
+                end -= 1;
+            }
+            let out = String::from_utf8_lossy(&buf[..end]).into_owned();
             return CoreResult::Ok(PathBuf::from(out));
         }
         #[cfg(not(windows))]

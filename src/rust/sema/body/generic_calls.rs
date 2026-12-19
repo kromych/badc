@@ -17836,6 +17836,52 @@ impl<'a> BodyChecker<'a> {
             if !known_bargs.iter().any(Option::is_some) {
                 continue;
             }
+            {
+                let (ref_mut_opt, inner_expr) = match &a.kind {
+                    ExprKind::Unary {
+                        op: UnaryOp::AddrOf,
+                        expr,
+                    } => (Some(false), expr.as_ref()),
+                    ExprKind::Unary {
+                        op: UnaryOp::AddrOfMut,
+                        expr,
+                    } => (Some(true), expr.as_ref()),
+                    _ => (None, a),
+                };
+                let is_default_call = matches!(
+                    &inner_expr.kind,
+                    ExprKind::Call { callee, args: ca }
+                        if ca.is_empty()
+                            && matches!(
+                                &callee.kind,
+                                ExprKind::Path { segs, parent_ty_args, ty_args }
+                                    if parent_ty_args.is_empty()
+                                        && ty_args.is_empty()
+                                        && segs.len() >= 2
+                                        && segs[segs.len() - 2] == "Default"
+                                        && segs[segs.len() - 1] == "default"
+                            )
+                );
+                if is_default_call {
+                    let def_tid = self.sema.core_trait_id("default", "Default");
+                    let concrete_bargs: Vec<TypeId> =
+                        known_bargs.iter().flatten().copied().collect();
+                    if let Some(&bt) = concrete_bargs.first()
+                        && def_tid.is_none_or(|dt| self.sema.type_implements_trait(bt, dt))
+                    {
+                        let cand_ty = match ref_mut_opt {
+                            Some(m) => self.sema.types.intern_ref(m, bt),
+                            None => bt,
+                        };
+                        if self
+                            .sema
+                            .type_implements_trait_with_args(cand_ty, btid, &concrete_bargs)
+                        {
+                            return Some(self.check_expr(a, Some(cand_ty)));
+                        }
+                    }
+                }
+            }
             if let ExprKind::Tuple(elems) = &a.kind
                 && elems.len() >= 2
             {

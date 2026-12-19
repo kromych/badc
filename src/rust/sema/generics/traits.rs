@@ -2985,6 +2985,44 @@ impl Sema {
         {
             return Some(ainfo.output_ty);
         }
+        if assoc_name == "Output"
+            && required_trait.is_none_or(|rt| {
+                matches!(
+                    self.traits[rt.0 as usize].decl.name.as_str(),
+                    "FnOnce" | "FnMut" | "Fn"
+                )
+            })
+        {
+            let fn_inner = self
+                .box_inner_ty(concrete_ty)
+                .or_else(|| self.rc_inner_ty(concrete_ty))
+                .or_else(|| self.types.deref_inner(concrete_ty))
+                .unwrap_or(concrete_ty);
+            let fn_ret = if let Some(ci) = self
+                .closures
+                .get(&concrete_ty)
+                .or_else(|| self.closures.get(&fn_inner))
+            {
+                Some(ci.ret)
+            } else if let TypeKind::FnPtr(fp) = self.types.get(concrete_ty) {
+                Some(fp.ret)
+            } else if let TypeKind::FnPtr(fp) = self.types.get(fn_inner) {
+                Some(fp.ret)
+            } else if let TypeKind::DynTrait(dt) = self.types.get(concrete_ty)
+                && let Some((_, r)) = &dt.fn_sig
+            {
+                Some(*r)
+            } else if let TypeKind::DynTrait(dt) = self.types.get(fn_inner)
+                && let Some((_, r)) = &dt.fn_sig
+            {
+                Some(*r)
+            } else {
+                None
+            };
+            if let Some(ret_ty) = fn_ret {
+                return Some(ret_ty);
+            }
+        }
         let bind_gat = |this: &mut Sema,
                         gat_params: &[GenericParam],
                         eval_mod: usize,

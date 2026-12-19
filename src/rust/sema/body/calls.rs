@@ -3293,6 +3293,22 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                     if found_trait_m.is_none() {
+                        let in_scope: Vec<TraitId> = self.sema.modules[self.mod_id]
+                            .traits
+                            .values()
+                            .copied()
+                            .collect();
+                        for tid in in_scope {
+                            if let Some(m) =
+                                self.sema
+                                    .find_trait_impl_method(parent_ty, fn_name, Some(tid))
+                            {
+                                found_trait_m = Some(m);
+                                break;
+                            }
+                        }
+                    }
+                    if found_trait_m.is_none() {
                         found_trait_m = self.sema.find_trait_impl_method(parent_ty, fn_name, None);
                     }
                     if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =

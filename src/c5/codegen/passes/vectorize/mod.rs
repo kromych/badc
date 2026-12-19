@@ -27,18 +27,25 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], opts: Options, objects: &[(i64, i64
     if !opts.target.is_aarch64() && !opts.target.is_x86_64() {
         return;
     }
-    for func in funcs.iter_mut() {
+    let counts = crate::c5::codegen::ssa::pool::map_mut(funcs, |func| {
         if !eligible(func) {
-            continue;
+            return (0, 0);
         }
-        if opts.loops {
-            let n = loop_vec::run_one(func, &opts, objects);
-            log_vec("loop", &func.name, n);
-        }
-        if opts.slp {
-            let n = slp::run_one(func, &opts, objects);
-            log_vec("slp", &func.name, n);
-        }
+        let looped = if opts.loops {
+            loop_vec::run_one(func, &opts, objects)
+        } else {
+            0
+        };
+        let packed = if opts.slp {
+            slp::run_one(func, &opts, objects)
+        } else {
+            0
+        };
+        (looped, packed)
+    });
+    for (func, (looped, packed)) in funcs.iter().zip(counts) {
+        log_vec("loop", &func.name, looped);
+        log_vec("slp", &func.name, packed);
     }
 }
 

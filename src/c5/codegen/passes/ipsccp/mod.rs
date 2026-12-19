@@ -1241,21 +1241,23 @@ pub(crate) fn run(
 
     let mut param_ranges: BTreeMap<usize, Vec<Range>> = BTreeMap::new();
     let mut touched: BTreeSet<usize> = BTreeSet::new();
-
-    for (fi, func) in funcs.iter_mut().enumerate() {
-        let st = &states[fi];
-        if st.closed_callers && !st.param_vals.is_empty() {
-            let ranges: Vec<Range> = st
-                .param_vals
-                .iter()
+    let mut work: Vec<(&mut FunctionSsa, &FuncState)> = funcs.iter_mut().zip(&states).collect();
+    let done = crate::c5::codegen::ssa::pool::map_mut(&mut work, |(func, st)| {
+        let ranges: Vec<Range> = if st.closed_callers {
+            (st.param_vals.iter())
                 .map(|v| v.as_range().unwrap_or(UNIVERSE))
-                .collect();
-            if ranges.iter().any(|r| !r.is_universe()) {
-                param_ranges.insert(func.ent_pc, ranges);
-            }
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (func.ent_pc, ranges, materialize_func(func, st) > 0)
+    });
+    for (ent_pc, ranges, changed) in done {
+        if ranges.iter().any(|r| !r.is_universe()) {
+            param_ranges.insert(ent_pc, ranges);
         }
-        if materialize_func(func, st) > 0 {
-            touched.insert(func.ent_pc);
+        if changed {
+            touched.insert(ent_pc);
         }
     }
 

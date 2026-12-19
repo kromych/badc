@@ -808,10 +808,10 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::unroll::run_partial",
         when: unrolls,
         run: |cx, funcs| {
-            let vec_opts = cx.vec_opts();
+            let (vec_opts, objects) = (cx.vec_opts(), cx.objects);
             let keep = |f: &FunctionSsa| {
                 if vec_opts.loops {
-                    passes::vectorize::loop_vec::planned_headers(f, &vec_opts, cx.objects)
+                    passes::vectorize::loop_vec::planned_headers(f, &vec_opts, objects)
                 } else {
                     BTreeSet::new()
                 }
@@ -870,9 +870,9 @@ pub(crate) static O: &[Pass] = &[
             let summaries = super::alias::CallSummaries::compute(funcs, cx.program, cx.objects);
             let caps = super::pressure::Limits::new(cx.target, cx.native.fixed_regs);
             passes::store_forward::run_with_summaries(funcs, cx.objects, &summaries, caps);
-            for f in funcs.iter_mut() {
+            super::pool::for_each_mut(funcs, |f| {
                 passes::store_forward::drop_overwritten_stores(f, false);
-            }
+            });
         },
     },
     // Again once the forwarding has made one value of a word the source

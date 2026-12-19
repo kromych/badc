@@ -664,9 +664,11 @@ pub(crate) fn run_with_summaries(
     limits: crate::c5::codegen::ssa::pressure::Limits,
 ) {
     // A `__try` region's stores are the handler's to read.
-    for func in funcs.iter_mut().filter(|f| !f.has_seh()) {
-        run_one_with(func, objects, summaries, limits.of(func).total[0]);
-    }
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
+        if !func.has_seh() {
+            run_one_with(func, objects, summaries, limits.of(func).total[0]);
+        }
+    });
 }
 
 #[cfg(test)]

@@ -118,19 +118,19 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
 /// The loops `keep` names for a function are left as they are.
 pub(crate) fn run_partial(
     funcs: &mut [FunctionSsa],
-    keep: &dyn Fn(&FunctionSsa) -> BTreeSet<BlockId>,
+    keep: &(dyn Fn(&FunctionSsa) -> BTreeSet<BlockId> + Sync),
 ) {
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         if func.has_returns_twice_call
             || func
                 .blocks
                 .iter()
                 .any(|b| matches!(b.terminator, Terminator::AsmGoto { .. }))
         {
-            continue;
+            return;
         }
         partial_unroll_loops(func, keep);
-    }
+    });
 }
 
 fn run_one(func: &mut FunctionSsa) {

@@ -66,7 +66,7 @@ use alloc::vec::Vec;
 use super::value_range::Ranges;
 
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
-    for func in funcs.iter_mut() {
+    crate::c5::codegen::ssa::pool::for_each_mut(funcs, |func| {
         // Decide the comparison operand widths first: a comparison
         // read at 32 bits stops observing its operands' upper half,
         // which is what makes the renormalizations feeding it dead; so
@@ -82,7 +82,7 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
             func.settled
                 .note("drop_redundant_extend_late", after_one, &[]);
         }
-    }
+    });
     drop_call_arg_reextends(funcs);
 }
 

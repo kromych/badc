@@ -109,25 +109,19 @@ Additional flags:
 
 [`demos/c3/frontend_smoke.py`](../../demos/c3/) runs the frontend over the
 pinned c3c tree with `--c3-stdlib lib/std` and fails when a count drops below
-its floor. On macOS arm64, Linux x86_64 and Linux aarch64, 1041 of the 1045
-`test/test_suite` files the suite expects to compile are accepted, and 739 of
-the 745 it expects to fail are refused, 618 of them at every line their
-`#error` directives name. The 21 `test/unit` directories build and pass (2226
-tests on macOS, 2214 on Linux), and the 160 hosted `lib/std` modules build
-and link. Windows x64 and arm64 give the same `test_suite` counts.
+its floor. On each of the five hosts, 1044 of the 1045 `test/test_suite` files
+the suite expects to compile are accepted, and 739 of the 745 it expects to
+fail are refused, 618 of them at every line their `#error` directives name.
+The 21 `test/unit` directories build and pass (2226 tests on macOS, 2214 on
+Linux, 2200 on Windows x64 and 2183 on Windows arm64), and the 160 hosted
+`lib/std` modules build and link.
 
 ## Limitations
 
-- On Windows a program that imports `lib/std` links, but what it writes to
-  the standard streams is lost: `lib/std` takes them from
-  `__acrt_iob_func`, which ucrtbase.dll exports, and writes with
-  msvcrt.dll's `fwrite`, which does not take the UCRT's `FILE`
-  (TODO(#2878)).
 - On macOS, a program that imports `lib/std` stops at an undefined
   `__stdoutp` under `--interp`, and `--jit` refuses its `tlocal` storage.
   `$$syscall` calls the C library's `syscall`, which the interpreter does not
   provide.
-- Of the `test_suite` files, three the suite expects to compile are refused
-  because `FAULT~!!` is typed `void`, one (`feat_expr.c3t`) fails because the
-  runner checks macos-x64 files as linux-x64, and six with `#error`
-  directives are accepted.
+- Of the `test_suite` files, one the suite expects to compile
+  (`feat_expr.c3t`) fails because the runner checks macos-x64 files as
+  linux-x64, and six with `#error` directives are accepted.

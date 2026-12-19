@@ -78,17 +78,15 @@ floor, or a test file that crashes badc, fails it, as does a badc without the
 
 | Host | Accepted | Refused (at every line) | `test/unit` | `lib/std` | Wall |
 | --- | --- | --- | --- | --- | --- |
-| macOS aarch64 | 1,032/1,036 | 720/725 (598) | 21/21 dirs, 2,169 tests | 159/159 | 298s |
-| Linux x64 | 1,032/1,036 | 720/725 (598) | 21/21 dirs, 2,157 tests | 159/159 | 484s |
-| Linux aarch64 | 1,032/1,036 | 720/725 (598) | 21/21 dirs, 2,157 tests | 159/159 | 248s |
-| Windows x64 | 1,032/1,036 | 720/725 (598) | 0/21 | 0/159 | 513s |
-| Windows arm64 | 1,032/1,036 | 720/725 (598) | 0/21 | 0/159 | 863s |
+| macOS aarch64 | 1,044/1,045 | 739/745 (618) | 21/21 dirs, 2,226 tests | 160/160 | 170s |
+| Linux x64 | 1,044/1,045 | 739/745 (618) | 21/21 dirs, 2,214 tests | 160/160 | 572s |
+| Linux aarch64 | 1,044/1,045 | 739/745 (618) | 21/21 dirs, 2,214 tests | 160/160 | 265s |
+| Windows x64 | 1,044/1,045 | 739/745 (618) | 21/21 dirs, 2,200 tests | 160/160 | 542s |
+| Windows arm64 | 1,044/1,045 | 739/745 (618) | 21/21 dirs, 2,183 tests | 160/160 | 752s |
 
 `test_suite` targets badc has no backend for keep their architecture
 (macos-x64 is checked as linux-x64); riscv, wasm and 32-bit x86 files are
-skipped. On Windows a program importing `lib/std` does not link yet: the
-driver resolves `@link` but does not add the system libraries c3c links by
-default, dbghelp and the UCRT among them.
+skipped.
 
 ## Requirements
 

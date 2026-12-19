@@ -127,17 +127,16 @@ GATING_DEMOS = (
     # and ACK's Modula-2 sources everywhere; `badc --hare` over harec's tests
     # and the Hare standard library's everywhere, and the Hare toolchain built
     # with badc on the POSIX lanes, as QBE has no Windows target, 111 to 482 s
-    # a lane; C3's compiler built from C, and the C3
-    # frontend over C3's test suite, unit tests and standard library, where
-    # a program importing that library links (the C3 driver adds no Windows
-    # system library yet); the unit tests of eight Zig libraries everywhere,
-    # 6 to 12 s a lane; Reference BLAS and LAPACK, MINPACK, FFTPACK and
-    # QUADPACK built at -O with --verify-ssa, with their own tests, everywhere,
-    # 21 to 50 s a lane.
+    # a lane; C3's compiler built from C, 58 s and 92 s on the Windows lanes,
+    # and the C3 frontend over C3's test suite, unit tests and standard
+    # library, 542 s and 752 s there, everywhere; the unit tests of eight Zig
+    # libraries everywhere, 6 to 12 s a lane; Reference BLAS and LAPACK,
+    # MINPACK, FFTPACK and QUADPACK built at -O with --verify-ssa, with their
+    # own tests, everywhere, 21 to 50 s a lane.
     ("demos/modula2/smoke.py", ALL),
     ("demos/hare/smoke.py", ALL),
-    ("demos/c3/smoke.py", POSIX),
-    ("demos/c3/frontend_smoke.py", POSIX),
+    ("demos/c3/smoke.py", ALL),
+    ("demos/c3/frontend_smoke.py", ALL),
     ("demos/zig/smoke.py", ALL),
     ("demos/fortran/smoke.py", ALL),
     # The only demo that drives ./configure + make and replays the

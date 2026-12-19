@@ -872,11 +872,12 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// Whether the lvalue `lhs` names a `comptime var` or a part of one.
-    /// The container-level constant of a runtime type at the root of the
-    /// place `e`, through fields, elements and payloads: its expression and
-    /// its constant slot.
+    /// The constant at the root of the place `e`, through fields, elements
+    /// and payloads: a container-level constant of a runtime type, or a
+    /// comptime-known value interned as one constant, as Zig interns an
+    /// anonymous value. Its expression and its constant slot.
     fn const_decl_place_root(&mut self, mut e: ExprId) -> Option<(ExprId, u32)> {
+        let start = e;
         loop {
             match self.sema.files[self.file.0 as usize]
                 .ast
@@ -908,9 +909,32 @@ impl<'a> FnAnalyzer<'a> {
                     e = base;
                 }
                 ExprKind::Index { base, .. } | ExprKind::UnwrapOptional(base) => e = base,
+                _ if e != start && !self.is_place_syntax(e) => {
+                    let cv = self.try_eval_comptime(e, None)?;
+                    if !self.sema.types.is_aggregate(cv.ty) {
+                        return None;
+                    }
+                    return self.sema.const_slot(&cv).map(|s| (e, s));
+                }
                 _ => return None,
             }
         }
+    }
+
+    /// Whether `e` is place syntax, whose address `&` takes in place rather
+    /// than the address of its value.
+    fn is_place_syntax(&self, e: ExprId) -> bool {
+        matches!(
+            self.sema.files[self.file.0 as usize].ast.expr(e).kind,
+            ExprKind::Ident(_)
+                | ExprKind::Deref(_)
+                | ExprKind::Field { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Slice { .. }
+                | ExprKind::Try(_)
+                | ExprKind::Catch { .. }
+                | ExprKind::UnwrapOptional(_)
+        )
     }
 
     fn decl_slot(&mut self, owner: ContainerId, name: &str) -> Option<u32> {
@@ -931,6 +955,7 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// Whether the lvalue `lhs` names a `comptime var` or a part of one.
     fn stores_into_comptime_var(&self, mut lhs: ExprId) -> bool {
         loop {
             match &self.sema.files[self.file.0 as usize].ast.expr(lhs).kind {
@@ -3089,18 +3114,7 @@ impl<'a> FnAnalyzer<'a> {
             });
             // In Zig, `&rvalue` of a comptime-known non-lvalue (e.g. `&.{ .drain = ... }`,
             // `&[_]u8{1, 2}`) has static lifetime and lives in static constant data.
-            let is_lval = matches!(
-                self.sema.files[self.file.0 as usize].ast.expr(operand).kind,
-                ExprKind::Ident(_)
-                    | ExprKind::Deref(_)
-                    | ExprKind::Field { .. }
-                    | ExprKind::Index { .. }
-                    | ExprKind::Slice { .. }
-                    | ExprKind::Try(_)
-                    | ExprKind::Catch { .. }
-                    | ExprKind::UnwrapOptional(_)
-            );
-            if !is_lval
+            if !self.is_place_syntax(operand)
                 && let Some(cv) = self.try_eval_comptime(operand, inner_target)
                 && !matches!(cv.val, ComptimeVal::RuntimeValue)
             {

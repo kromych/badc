@@ -2169,6 +2169,17 @@ impl Sema {
         {
             return self.decl_const_place(owner, name);
         }
+        if consts
+            && matches!(
+                self.types.get(base_v.ty),
+                TypeKind::Struct(_) | TypeKind::Union(_)
+            )
+            && let Some(slot) = self.value_slot(file, frame, base, &base_v)
+        {
+            let (idx, fty) = self.field_step(base_v.ty, name, slot, &[])?;
+            let attrs = (self.types).field_place(self.slot_attrs(slot), base_v.ty, idx);
+            return Some((slot, vec![ComptimePathStep::Field(idx)], fty, attrs));
+        }
         if let TypeKind::Pointer(p) = self.types.get(base_v.ty).clone()
             && p.size == PtrSize::One
             && let ComptimeVal::Ptr(ComptimePtr::Slot {
@@ -2348,10 +2359,34 @@ impl Sema {
                 {
                     return self.elem_of_slot_ptr(&p, slot, path, offset, idx_val);
                 }
+                if consts
+                    && let TypeKind::Array(a) = self.types.get(base_v.ty).clone()
+                    && let Some(slot) = self.value_slot(file, frame, base, &base_v)
+                {
+                    let attrs = self.slot_attrs(slot);
+                    let attrs = (self.types).elem_place(attrs, a.child, Some(idx_val as u64));
+                    return Some((slot, vec![ComptimePathStep::Index(idx_val)], a.child, attrs));
+                }
                 None
             }
             _ => None,
         }
+    }
+
+    /// The constant slot of the comptime-known value `v` of `e`, interned
+    /// for the whole value so the address of a part of it keeps the layout
+    /// around that part. A run-time local's value has no such slot.
+    fn value_slot(
+        &mut self,
+        file: FileId,
+        frame: &EvalFrame,
+        e: ExprId,
+        v: &TypedComptime,
+    ) -> Option<u32> {
+        if self.in_runtime_local(file, frame, e) {
+            return None;
+        }
+        self.const_slot(v)
     }
 
     /// The slot place the pointer or slice `v` points to. A constant it

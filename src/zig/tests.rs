@@ -13277,6 +13277,66 @@ pub fn main() u8 {
 }
 
 #[test]
+fn the_address_of_a_part_of_a_comptime_value_is_within_the_value() {
+    run_zig_both(
+        r#"
+const Header = extern struct { capacity: u32 };
+const S = struct { a: u32, b: u32 };
+const tail: [*]const u8 = &(extern struct {
+    header: Header,
+    bytes: [0]u8 align(4),
+}{ .header = .{ .capacity = 30 }, .bytes = .{} }).bytes;
+const pb: *const u32 = &(S{ .a = 5, .b = 9 }).b;
+const pe: *const u32 = &([_]u32{ 7, 11, 13 })[1];
+fn header(b: [*]const u8) *const Header {
+    return @ptrCast(@alignCast(b - @sizeOf(Header)));
+}
+pub fn main() u8 {
+    var t = tail;
+    var p = pb;
+    var e = pe;
+    _ = &t;
+    _ = &p;
+    _ = &e;
+    const s: *const S = @fieldParentPtr("b", p);
+    const at: [*]const u32 = @ptrCast(e);
+    return @intCast(header(t).capacity + s.a + p.* + (at - 1)[0] + (at + 1)[0] - 22);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
+fn the_address_of_a_part_of_a_comptime_value_in_a_function_is_static() {
+    run_zig_both(
+        r#"
+const S = struct { a: u32, b: u32 };
+fn field() *const u32 {
+    return &(S{ .a = 5, .b = 9 }).b;
+}
+fn elem() *const u32 {
+    return &([_]u32{ 7, 11, 13 })[1];
+}
+fn clobber(n: u32) u32 {
+    var x: [32]u32 = undefined;
+    for (&x, 0..) |*v, i| v.* = n + @as(u32, @intCast(i));
+    return x[n % 32];
+}
+pub fn main() u8 {
+    const p = field();
+    const e = elem();
+    _ = clobber(100);
+    const s: *const S = @fieldParentPtr("b", p);
+    const at: [*]const u32 = @ptrCast(e);
+    return @intCast(s.a + p.* + (at - 1)[0] + e.* + (at + 1)[0] - 3);
+}
+"#,
+        42,
+    );
+}
+
+#[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(
         r#"

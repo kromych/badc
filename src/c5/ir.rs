@@ -3464,6 +3464,17 @@ impl FunctionSsa {
         }
     }
 
+    /// Empty slot `v` of an instruction nothing reads any longer: an inert
+    /// zero, without the 32-bit marks of the form it held.
+    pub(crate) fn blank(&mut self, v: usize) {
+        self.insts[v] = Inst::Imm(0);
+        for marks in [&mut self.cmp32, &mut self.div32] {
+            if marks.get(v) == Some(&true) {
+                marks[v] = false;
+            }
+        }
+    }
+
     /// Rewrite each operand `v` of the instructions and terminators to
     /// `map(v)`, writing only those whose operands change, so an unchanged
     /// body keeps its stamps. Returns whether any changed.

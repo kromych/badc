@@ -336,7 +336,7 @@ fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
     }
     let rewrite = tape::insert(func, &ins);
     for &phi in plan.iter().flat_map(|c| &c.dead) {
-        func.insts[rewrite.remap[phi as usize] as usize] = Inst::Imm(0);
+        func.blank(rewrite.remap[phi as usize] as usize);
     }
     // The phis' readers read the selects; each phi is left an unread copy.
     let mut to: Vec<ValueId> = alloc::vec![NO_VALUE; func.insts.len()];

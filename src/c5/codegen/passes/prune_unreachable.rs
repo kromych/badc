@@ -131,7 +131,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
     // remap surface.
     for (v, dead) in dead_value.iter().enumerate() {
         if *dead {
-            func.insts[v] = Inst::Imm(0);
+            func.blank(v);
         }
     }
 

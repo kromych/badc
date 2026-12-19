@@ -1897,7 +1897,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
         }
     }
     for i in dead {
-        func.insts[i as usize] = Inst::Imm(0);
+        func.blank(i as usize);
     }
 }
 

@@ -809,7 +809,7 @@ fn run_one(func: &mut FunctionSsa, target_little_endian: bool) {
             _ => m.src,
         };
         for b in m.blanks {
-            func.insts[b as usize] = Inst::Imm(0);
+            func.blank(b as usize);
         }
         func.insts[m.wide as usize] = Inst::Store {
             addr: m.base,

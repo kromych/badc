@@ -106,6 +106,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
     };
     let mut freed: Vec<i64> = Vec::new();
     let mut dropped_over = false;
+    let mut emptied = Vec::new();
     for (v, &used) in uses.iter().enumerate() {
         let Inst::StoreLocal {
             off,
@@ -121,14 +122,14 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
             let lo = m.off + i64::from(disp);
             let hi = lo + i64::from(kind.object_bytes()).max(1);
             if used == 0 && !over_read(&read_over, lo, hi) {
-                func.insts[v] = Inst::Imm(0);
+                emptied.push(v);
                 dropped_over = true;
             }
             continue;
         }
         let cells = cells_of(off, disp, i64::from(kind.object_bytes()));
         if used == 0 && !cells.clone().any(kept) {
-            func.insts[v] = Inst::Imm(0);
+            emptied.push(v);
             for cell in cells.filter(|&c| !placed(c)) {
                 if !freed.contains(&cell) {
                     freed.push(cell);
@@ -193,8 +194,8 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
             }
         }
     }
-    for v in dead {
-        func.insts[v] = Inst::Imm(0);
+    for v in emptied.into_iter().chain(dead) {
+        func.blank(v);
     }
     // Compact unreferenced over-aligned members whose dead stores were dropped
     // so the realigned stack region does not reserve space for them.

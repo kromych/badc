@@ -219,7 +219,7 @@ pub(crate) fn run(func: &mut FunctionSsa) {
         }
         for o in &e.outs {
             let addr = rw.remap[o.addr as usize];
-            func.insts[addr as usize] = Inst::Imm(0);
+            func.blank(addr as usize);
         }
         let at = rw.remap[e.at as usize];
         let last = e.outs.len() - 1;

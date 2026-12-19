@@ -319,7 +319,7 @@ fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
     for e in expansions.iter().filter(|e| !e.in_place()) {
         let at = moved(e.at);
         redirect[at as usize] = Some(placed(e.result));
-        func.insts[at as usize] = Inst::Imm(0);
+        func.blank(at as usize);
     }
     if redirect.iter().all(Option::is_none) {
         return !expansions.is_empty();

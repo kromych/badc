@@ -122,7 +122,7 @@ fn drop_calls(func: &mut FunctionSsa, quiet: &BTreeSet<usize>, entry_of: &BTreeM
         .map(|(i, _)| i)
         .collect();
     for i in dead {
-        func.insts[i] = Inst::Imm(0);
+        func.blank(i);
     }
 }
 

@@ -571,7 +571,7 @@ fn uncopy_arguments(func: &mut FunctionSsa, temps: &BTreeSet<i64>) {
         {
             back.insert(dst, src);
             unused.insert(t);
-            func.insts[i] = Inst::Imm(0);
+            func.blank(i);
         }
     }
     func.multi_cell_slots.retain(|(t, _)| !unused.contains(t));
@@ -592,7 +592,7 @@ fn uncopy_arguments(func: &mut FunctionSsa, temps: &BTreeSet<i64>) {
         }
     }
     for &dst in back.keys() {
-        func.insts[dst as usize] = Inst::Imm(0);
+        func.blank(dst as usize);
     }
 }
 
@@ -1560,12 +1560,12 @@ fn split_objects(
             && slots_of.contains_key(base)
             && !address_live.contains(base)
         {
-            func.insts[v] = Inst::Imm(0);
+            func.blank(v);
         }
     }
     for &(id, base) in &dead_reads {
         if slots_of.contains_key(&base) && !address_live.contains(&base) {
-            func.insts[id as usize] = Inst::Imm(0);
+            func.blank(id as usize);
         }
     }
     // A fully split over-aligned object (C11 6.7.5) has no storage left to

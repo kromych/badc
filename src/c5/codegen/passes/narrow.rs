@@ -477,6 +477,24 @@ mod tests {
         assert!(e.starts_with("v4 is marked a 32-bit division"), "{e}");
     }
 
+    /// A slot a pass empties keeps neither mark of the form it held.
+    #[test]
+    fn an_emptied_slot_keeps_no_mark() {
+        let mut f = fresh(alloc::vec![
+            Inst::Imm(7),
+            Inst::Imm(9),
+            binop(BinOp::Lt, 0, 1),
+            binop(BinOp::Div, 0, 1),
+        ]);
+        f.cmp32 = alloc::vec![false, false, true].into();
+        f.div32 = alloc::vec![false, false, false, true].into();
+        f.blank(2);
+        f.blank(3);
+        assert!(matches!(f.insts[2], Inst::Imm(0)));
+        assert!(!is_cmp32(&f.cmp32, 2) && !is_div32(&f.div32, 3));
+        assert_eq!(check_marks(&f), Ok(()));
+    }
+
     /// `v3 = op(v1, v2)` over two `int` renormalizations, its result read
     /// by `reader(3)` and stored at 32 bits from the slot after.
     fn int_operands(op: BinOp, reader: Inst) -> alloc::vec::Vec<Inst> {

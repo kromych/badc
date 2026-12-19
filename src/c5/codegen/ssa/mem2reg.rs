@@ -1416,7 +1416,7 @@ fn drop_undefined_stores(func: &mut FunctionSsa) {
             && matches!(func.insts.get(value as usize), Some(Inst::Undef))
             && counts.get(v) == Some(&0)
         {
-            func.insts[v] = Inst::Imm(0);
+            func.blank(v);
         }
     }
 }
@@ -2153,7 +2153,7 @@ fn copy_words(func: &mut FunctionSsa) {
             kind: load,
             volatile: false,
         };
-        func.insts[i - 1] = Inst::Imm(0);
+        func.blank(i - 1);
         func.insts[i] = Inst::StoreLocal {
             off: to,
             disp: 0,
@@ -2822,11 +2822,11 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
         .copied()
         .collect();
     if !dead_slots.is_empty() {
-        for inst in func.insts.iter_mut() {
-            if let Inst::StoreLocal { disp: 0, off, .. } = inst
-                && dead_slots.contains(off)
+        for v in 0..func.insts.len() {
+            if let Inst::StoreLocal { disp: 0, off, .. } = func.insts[v]
+                && dead_slots.contains(&off)
             {
-                *inst = Inst::Imm(0);
+                func.blank(v);
             }
         }
     }
@@ -3228,11 +3228,11 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
     // Neutralize the promoted stores and loads, so the frame compaction sees
     // the slot unreferenced; every id stays stable.
     for &id in &store_ids {
-        func.insts[id as usize] = Inst::Imm(0);
+        func.blank(id as usize);
     }
     for (&id, slot) in &load_slot {
         if redirect[id as usize].is_some() && !failed.contains(slot) {
-            func.insts[id as usize] = Inst::Imm(0);
+            func.blank(id as usize);
         }
     }
     for &(id, _) in &undef_loads {

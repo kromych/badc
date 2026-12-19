@@ -18,6 +18,9 @@ toolchain:
 python3 demos/hare/smoke.py
 ```
 
+The pre-push gate runs it on each of its five lanes: Linux x86_64 and
+aarch64, macOS arm64, and Windows x64 and arm64.
+
 `setup.py` fetches all three pinned archives from the `vendor-deps-v1` release
 into `demos/hare/.cache/` and verifies their SHA-256 digests before extracting.
 It then applies `patches/`:
@@ -160,9 +163,11 @@ file and compiles it with `badc --hare -c` through `_spawnv`, and the
 standard library's test modules, less `unix::passwd`, `unix::signal` and
 `wordexp`, which are POSIX interfaces, and `net::unix`, whose tests pass
 descriptors with `SCM_RIGHTS`, which Windows' `AF_UNIX` does not carry; the
-smoke names each skipped module with its reason. `os::exec`'s tests run an `env`
-the smoke builds with badc, as Git for Windows' adds `TERM` and `HOME` to
-an environment without them, and `time::chrono`'s read
+smoke names each skipped module with its reason. `os::exec`'s tests run an
+`env` the smoke builds with badc, as Git for Windows' `env`, an msys2
+program, adds `TERM` and `HOME` to an environment without them; Windows on
+Arm adds `PROCESSOR_ARCHITECTURE` to the environment of each process it
+creates, which the port's `clearenv` test accepts. `time::chrono`'s tests read
 [`tzdata/leap-seconds.list`](tzdata/leap-seconds.list) through `TZDIR`:
 IANA's list from tzdata release 2026f, public domain, expiring 28 June
 2027.

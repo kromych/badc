@@ -40,6 +40,9 @@ built-in dependency-resolving driver comparable to `hare build` / `run` /
 badc --hare build -O --target=linux-aarch64 -L /path/to/hare -o app ./cmd/app
 badc --hare build -O --target=linux-x64 -L /path/to/hare -o app ./cmd/app
 
+# macOS and Windows take the standard library with demos/hare/patches applied
+badc --hare build -O --target=windows-x64 -L /path/to/patched/hare -o app.exe ./cmd/app
+
 # Build and run a single file or module directory on the host
 badc --hare run -O hello.ha -- arg1 arg2
 
@@ -186,17 +189,18 @@ assert!(!obj.is_empty());
 
 ## The Hare Toolchain
 
-The results below are from `demos/hare/smoke.py` on macOS arm64 and from
-`demos/hare/frontend.py` on macOS arm64 and Linux x86_64.
+The results below are from `demos/hare/smoke.py` on Linux x86_64 and aarch64,
+macOS arm64, and Windows x64 and arm64, as the gate runs it on each lane.
 
 | What | Result |
 |---|---|
 | `harec` 0.26.3 (20 C units) and QBE 1.3 (32 C units) built by badc at `-O0` and `-O` | output identical to the host compiler's build over QBE's 76 tests for 4 targets and harec's 39 tests for 2 architectures |
 | harec's 39 tests and the `hare` 0.26.3 driver, from harec's output | assembled and linked by badc for `x86_64` and `aarch64` |
 | harec's 39 tests for `aarch64-darwin`, compiled by harec and QBE built by badc at `-O0` and at `-O`, with `demos/hare/patches` applied | assembled and linked by badc; 39 pass on macOS arm64 |
-| harec's 39 tests, compiled by `badc --hare --verify-ssa -O` | 39 built for each Linux target; 39 pass on macOS arm64 and on Linux x86_64 |
+| harec's 39 tests, compiled by `badc --hare --verify-ssa -O` | 39 built for each Linux target; 39 pass on each of the five |
 | `cmd/hare` (48 modules), compiled by `badc --hare` | built module by module and by `badc --hare build`, for `x86_64` and `aarch64` |
-| the 90 standard library modules with `@test` functions, through `badc --hare test` | on Linux x86_64 all 90 pass, 631 tests; on macOS arm64 all 90 test binaries build for `linux-x64` and `linux-aarch64` |
+| the standard library modules with `@test` functions, through `badc --hare test` | all 91 pass on Linux, 631 tests on x86_64 and 622 on aarch64; all 89 on macOS arm64, 620 tests, where their test binaries also build for `linux-x64` and `linux-aarch64`; 84 on Windows, 621 tests on x64 and 612 on arm64, with `unix::passwd`, `unix::signal`, `wordexp` and `net::unix` skipped by name |
+| a program over TCP and UDP on the loopback interface and a socket pair, through `badc --hare build` | passes on each of the five |
 
 ## Limitations and Notes
 
@@ -228,8 +232,9 @@ The results below are from `demos/hare/smoke.py` on macOS arm64 and from
 - **Host/target runtime**: `badc --hare` emits objects, listings, and binaries
   for all five `badc` targets (`linux-x64`, `linux-aarch64`, `macos-aarch64`,
   `windows-x64`, `windows-aarch64`) and executes standalone Hare via `--jit` /
-  `--interp`. Upstream Hare's own standard library (`rt`, `sys`, `os`) targets
-  POSIX/Linux, so full stdlib programs target Linux (native or cross-compiled).
+  `--interp`. Upstream Hare's standard library targets Linux and the BSDs;
+  with `demos/hare/patches` applied it targets macOS and Windows as well, on
+  the C library there (`demos/hare/README.md`).
 - **Without Hare's runtime**: a single module run under `--interp` or `--jit`,
   or built as an executable, links the library's fallback for the runtime
   functions the lowering calls and the module does not define

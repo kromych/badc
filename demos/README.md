@@ -292,7 +292,10 @@ QBE's 76-test suite and harec's 39-test suite, self-assembles and self-links
 all 39 harec test binaries and the 48-module `hare` 0.26.3 driver through
 `badc -c` and `badc --ld --gc-sections -z noexecstack -T rt/hare.sc` for both
 x86-64 and AArch64, and on Linux executes harec's full 39-test suite plus
-`hare run` and the standard library's `hare test`. POSIX only. See
+`hare run` and the standard library's `hare test`. `badc --hare` builds
+harec's tests and the standard library's test modules and runs them natively
+on Linux, macOS and Windows, the latter two through the ports in `patches/`;
+Windows, where QBE has no target, runs only these. See
 [`hare/README.md`](./hare/README.md).
 
 ## qemu/

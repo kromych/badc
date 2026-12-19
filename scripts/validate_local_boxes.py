@@ -124,9 +124,10 @@ GATING_DEMOS = (
     ("demos/openssl/smoke.py@asm-timed", LINUX),
     # badc's own Modula-2, Hare, C3, Zig and Fortran frontends, through the binary
     # the lane builds with them (run_demos.FRONTENDS): gcc's gm2 testsuite
-    # and ACK's Modula-2 sources everywhere; the Hare toolchain built with
-    # badc and `badc --hare` over harec's tests and the standard library's
-    # on Linux, Hare's target; C3's compiler built from C, and the C3
+    # and ACK's Modula-2 sources everywhere; `badc --hare` over harec's tests
+    # and the Hare standard library's everywhere, and the Hare toolchain built
+    # with badc on the POSIX lanes, as QBE has no Windows target, 111 to 482 s
+    # a lane; C3's compiler built from C, and the C3
     # frontend over C3's test suite, unit tests and standard library, where
     # a program importing that library links (the C3 driver adds no Windows
     # system library yet); the unit tests of eight Zig libraries everywhere,
@@ -134,7 +135,7 @@ GATING_DEMOS = (
     # QUADPACK built at -O with --verify-ssa, with their own tests, everywhere,
     # 21 to 50 s a lane.
     ("demos/modula2/smoke.py", ALL),
-    ("demos/hare/smoke.py", LINUX),
+    ("demos/hare/smoke.py", ALL),
     ("demos/c3/smoke.py", POSIX),
     ("demos/c3/frontend_smoke.py", POSIX),
     ("demos/zig/smoke.py", ALL),

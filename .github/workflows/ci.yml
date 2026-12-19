@@ -1082,9 +1082,11 @@ jobs:
   # badc's Modula-2, Hare, C3, Zig and Fortran frontends, each an opt-in
   # feature outside `full`: their lints and documentation links, their unit
   # and CLI tests, and the Modula-2, Hare and C3 frontends over their
-  # languages' vendored suites. One runner per object format. Hare targets Linux; a C3 program importing C3's standard
-  # library does not link on Windows yet (the C3 driver adds no Windows
-  # system library), so C3's suites run on Linux and macOS.
+  # languages' vendored suites. One runner per object format. The Hare smoke
+  # runs on Linux here; the local gate runs it on macOS and Windows as well.
+  # A C3 program importing C3's standard library does not link on Windows yet
+  # (the C3 driver adds no Windows system library), so C3's suites run on
+  # Linux and macOS.
   frontends:
     needs: verified
     if: needs.verified.outputs.run == ''

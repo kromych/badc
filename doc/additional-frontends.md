@@ -136,7 +136,8 @@ that runs a body of upstream code through it and fails when a count drops below 
 CI's `frontends` job builds with all five features on Linux, macOS and
 Windows and runs the unit and CLI tests there, the Modula-2 demo on all three,
 the Hare demo on Linux, and the C3 demos on Linux and macOS. The pre-push gate
-runs the same on the local boxes, and the Zig and Fortran demos on every lane.
+runs the same on the local boxes, and the Hare, Zig and Fortran demos on every
+lane.
 All these demos fetch the upstream sources from the vendor-deps mirror.
 
 ## Limits
@@ -144,9 +145,11 @@ All these demos fetch the upstream sources from the vendor-deps mirror.
 * Modula-2: generic modules and the object-oriented extensions (ISO/IEC
   10514-2 and 10514-3) are not implemented; `IOTRANSFER` and `LISTEN` are
   cooperative; a few gm2 extensions are missing.
-* Hare: Hare's standard library targets Linux, so a program that uses it
-  targets Linux, natively or cross-compiled; a standalone Hare program runs on
-  all five targets.
+* Hare: upstream's standard library targets Linux and the BSDs; a program
+  that uses it targets macOS and Windows with the ports in
+  `demos/hare/patches` applied, where Windows leaves out `unix::passwd`,
+  `unix::signal` and `wordexp` and `net::unix` passes no descriptors; a
+  standalone Hare program runs on all five targets.
 * C3: on Windows, a program that imports `lib/std` does not link yet; on
   macOS, such a program stops under `--interp` and `--jit`.
 * Zig: the bundled `std` is a subset.

@@ -72,6 +72,7 @@ pub(super) fn is_mut_slice_or_str_method(method: &str) -> bool {
             | "rchunks_mut"
             | "rchunks_exact_mut"
             | "as_chunks_mut"
+            | "as_rchunks_mut"
             | "first_chunk_mut"
             | "last_chunk_mut"
             | "split_first_chunk_mut"
@@ -338,6 +339,7 @@ impl<'a> BodyChecker<'a> {
                 | "rchunks_mut"
                 | "rchunks_exact_mut"
                 | "as_chunks_mut"
+                | "as_rchunks_mut"
                 | "first_chunk_mut"
                 | "last_chunk_mut"
                 | "split_first_chunk_mut"
@@ -466,6 +468,7 @@ impl<'a> BodyChecker<'a> {
                 | "strip_suffix"
                 | "eq_ignore_ascii_case"
                 | "as_chunks"
+                | "as_rchunks"
                 | "as_flattened"
                 | "as_array"
                 | "as_ptr_range"
@@ -655,6 +658,7 @@ impl<'a> BodyChecker<'a> {
                         | "rchunks_mut"
                         | "rchunks_exact_mut"
                         | "as_chunks_mut"
+                        | "as_rchunks_mut"
                         | "as_flattened_mut"
                         | "as_array_mut"
                         | "as_mut_array"
@@ -746,6 +750,20 @@ impl<'a> BodyChecker<'a> {
                         ty: sl_ref,
                         span,
                     }));
+                }
+                "make_ascii_lowercase" | "make_ascii_uppercase"
+                    if args.is_empty()
+                        && matches!(
+                            self.sema.types.get(rty),
+                            TypeKind::Ref {
+                                mutable: true,
+                                inner: TY_STR
+                            }
+                        ) =>
+                {
+                    return self
+                        .call_core_helper("str", method, ty_args, recv, args, expected, span)
+                        .map(Some);
                 }
                 "split_once"
                 | "rsplit_once"
@@ -1150,13 +1168,23 @@ impl<'a> BodyChecker<'a> {
                         .call_core_helper("str", helper_name, ty_args, recv, args, eff_exp, span)
                         .map(Some);
                 }
-                "get" | "get_unchecked" if self.sema.types.is_str_ref(rty) && args.len() == 1 => {
+                "get" | "get_unchecked" | "get_mut" | "get_unchecked_mut"
+                    if self.sema.types.is_str_ref(rty)
+                        && args.len() == 1
+                        && (!matches!(method, "get_mut" | "get_unchecked_mut")
+                            || matches!(
+                                self.sema.types.get(rty),
+                                TypeKind::Ref { mutable: true, .. }
+                            )) =>
+                {
+                    let is_mut = matches!(method, "get_mut" | "get_unchecked_mut");
+                    let is_unchecked = matches!(method, "get_unchecked" | "get_unchecked_mut");
                     if let Some(ranged) = self.try_slice_range_get(
                         recv.clone(),
                         TY_U8,
                         &args[0],
-                        false,
-                        method == "get_unchecked",
+                        is_mut,
+                        is_unchecked,
                         span,
                     )? {
                         return Ok(Some(ranged));
@@ -1206,6 +1234,7 @@ impl<'a> BodyChecker<'a> {
                 | "rchunks_mut"
                 | "rchunks_exact_mut"
                 | "as_chunks_mut"
+                | "as_rchunks_mut"
                 | "first_chunk_mut"
                 | "last_chunk_mut"
                 | "split_first_chunk_mut"
@@ -1313,6 +1342,7 @@ impl<'a> BodyChecker<'a> {
                 | "strip_suffix"
                 | "eq_ignore_ascii_case"
                 | "as_chunks"
+                | "as_rchunks"
                 | "as_flattened"
                 | "as_array"
                 | "as_ptr_range"
@@ -3477,7 +3507,7 @@ impl<'a> BodyChecker<'a> {
             return Ok(None);
         };
         let res_slice_ty = if is_str {
-            TY_STR_REF
+            self.sema.types.intern_ref(mutable, TY_STR)
         } else {
             let sl = self.sema.types.intern_slice(elem);
             self.sema.types.intern_ref(mutable, sl)

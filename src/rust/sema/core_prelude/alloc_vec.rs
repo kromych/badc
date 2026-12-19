@@ -147,11 +147,22 @@ pub mod alloc {
             let rc = unsafe { posix_memalign(&mut p as *mut *mut u8, layout.align(), sz) };
             return if rc == 0 { p } else { 0 as *mut u8 };
         }
+        #[cfg(target_os = "windows")]
+        if layout.align() > 16 {
+            let align = layout.align();
+            let hdr = crate::mem::size_of::<usize>();
+            let raw = unsafe { malloc(sz + align + hdr) };
+            if raw.is_null() {
+                return 0 as *mut u8;
+            }
+            let aligned = ((raw as usize) + hdr + align - 1) & !(align - 1);
+            unsafe { *((aligned - hdr) as *mut *mut u8) = raw };
+            return aligned as *mut u8;
+        }
         unsafe { malloc(sz) }
     }
     pub unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
         let sz = if layout.size() == 0 { 1 } else { layout.size() };
-        #[cfg(not(target_os = "windows"))]
         if layout.align() > 16 {
             let p = unsafe { alloc(layout) };
             if !p.is_null() {
@@ -161,11 +172,24 @@ pub mod alloc {
         }
         unsafe { calloc(1, sz) }
     }
-    pub unsafe fn dealloc(ptr: *mut u8, _layout: Layout) {
+    pub unsafe fn __dealloc_aligned(ptr: *mut u8, align: usize) {
+        if ptr.is_null() {
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        if align > 16 {
+            let hdr = crate::mem::size_of::<usize>();
+            let raw = unsafe { *((ptr as usize - hdr) as *const *mut u8) };
+            unsafe { free(raw) };
+            return;
+        }
+        let _ = align;
         unsafe { free(ptr) }
     }
+    pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
+        unsafe { __dealloc_aligned(ptr, layout.align()) }
+    }
     pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        #[cfg(not(target_os = "windows"))]
         if layout.align() > 16 {
             let new_layout = Layout {
                 size_: new_size,
@@ -182,7 +206,7 @@ pub mod alloc {
                     unsafe { memcpy(new_ptr, ptr as *const u8, copy_n) };
                 }
                 if !ptr.is_null() {
-                    unsafe { free(ptr) };
+                    unsafe { __dealloc_aligned(ptr, layout.align()) };
                 }
             }
             return new_ptr;
@@ -741,9 +765,10 @@ pub mod boxed {
     impl<T: ?Sized> crate::ops::Drop for Box<T> {
         fn drop(&mut self) {
             unsafe {
+                let align = crate::mem::align_of_val_raw(self.__ptr as *const T);
                 crate::ptr::drop_in_place(self.__ptr);
                 if crate::mem::size_of::<T>() > 0 {
-                    crate::alloc::free(self.__ptr as *mut u8);
+                    crate::alloc::__dealloc_aligned(self.__ptr as *mut u8, align);
                 }
             }
         }
@@ -958,7 +983,17 @@ pub mod vec {
                     __cap: if elem_sz == 0 { usize::MAX } else { 0 },
                 }
             } else {
-                let p = unsafe { crate::alloc::malloc(capacity * elem_sz) } as *mut T;
+                let align = crate::mem::align_of::<T>();
+                let p = if align > 16 {
+                    unsafe {
+                        crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
+                            capacity * elem_sz,
+                            align,
+                        ))
+                    } as *mut T
+                } else {
+                    unsafe { crate::alloc::malloc(capacity * elem_sz) } as *mut T
+                };
                 Vec {
                     __ptr: p,
                     __len: 0,
@@ -1027,8 +1062,29 @@ pub mod vec {
             while new_cap < needed {
                 new_cap *= 2;
             }
+            let align = crate::mem::align_of::<T>();
             let new_ptr = if self.__cap == 0 {
-                unsafe { crate::alloc::malloc(new_cap * elem_sz) } as *mut T
+                if align > 16 {
+                    unsafe {
+                        crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
+                            new_cap * elem_sz,
+                            align,
+                        ))
+                    } as *mut T
+                } else {
+                    unsafe { crate::alloc::malloc(new_cap * elem_sz) } as *mut T
+                }
+            } else if align > 16 {
+                unsafe {
+                    crate::alloc::realloc(
+                        self.__ptr as *mut u8,
+                        crate::alloc::Layout::from_size_align_unchecked(
+                            self.__cap * elem_sz,
+                            align,
+                        ),
+                        new_cap * elem_sz,
+                    )
+                } as *mut T
             } else {
                 unsafe { crate::alloc::__c_realloc(self.__ptr as *mut u8, new_cap * elem_sz) } as *mut T
             };
@@ -1045,8 +1101,29 @@ pub mod vec {
             if needed <= self.__cap {
                 return;
             }
+            let align = crate::mem::align_of::<T>();
             let new_ptr = if self.__cap == 0 {
-                unsafe { crate::alloc::malloc(needed * elem_sz) } as *mut T
+                if align > 16 {
+                    unsafe {
+                        crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
+                            needed * elem_sz,
+                            align,
+                        ))
+                    } as *mut T
+                } else {
+                    unsafe { crate::alloc::malloc(needed * elem_sz) } as *mut T
+                }
+            } else if align > 16 {
+                unsafe {
+                    crate::alloc::realloc(
+                        self.__ptr as *mut u8,
+                        crate::alloc::Layout::from_size_align_unchecked(
+                            self.__cap * elem_sz,
+                            align,
+                        ),
+                        needed * elem_sz,
+                    )
+                } as *mut T
             } else {
                 unsafe { crate::alloc::__c_realloc(self.__ptr as *mut u8, needed * elem_sz) }
                     as *mut T
@@ -1084,16 +1161,29 @@ pub mod vec {
             if target >= self.__cap {
                 return;
             }
+            let align = crate::mem::align_of::<T>();
             if target == 0 {
                 if self.__cap > 0 {
-                    unsafe { crate::alloc::free(self.__ptr as *mut u8); }
+                    unsafe { crate::alloc::__dealloc_aligned(self.__ptr as *mut u8, align); }
                 }
-                self.__ptr = crate::mem::align_of::<T>() as *mut T;
+                self.__ptr = align as *mut T;
                 self.__cap = 0;
             } else {
-                let new_ptr =
+                let new_ptr = if align > 16 {
+                    unsafe {
+                        crate::alloc::realloc(
+                            self.__ptr as *mut u8,
+                            crate::alloc::Layout::from_size_align_unchecked(
+                                self.__cap * elem_sz,
+                                align,
+                            ),
+                            target * elem_sz,
+                        )
+                    } as *mut T
+                } else {
                     unsafe { crate::alloc::__c_realloc(self.__ptr as *mut u8, target * elem_sz) }
-                        as *mut T;
+                        as *mut T
+                };
                 self.__ptr = new_ptr;
                 self.__cap = target;
             }
@@ -2099,7 +2189,7 @@ pub mod vec {
                 self.__idx = self.__len;
             }
             if self.__cap > 0 && elem_sz > 0 {
-                unsafe { crate::alloc::free(self.__ptr as *mut u8); }
+                unsafe { crate::alloc::__dealloc_aligned(self.__ptr as *mut u8, crate::mem::align_of::<T>()); }
             }
         }
     }
@@ -2143,7 +2233,7 @@ pub mod vec {
             self.clear();
             let elem_sz = crate::mem::size_of::<T>();
             if self.__cap > 0 && elem_sz > 0 {
-                unsafe { crate::alloc::free(self.__ptr as *mut u8); }
+                unsafe { crate::alloc::__dealloc_aligned(self.__ptr as *mut u8, crate::mem::align_of::<T>()); }
             }
         }
     }
@@ -2206,7 +2296,7 @@ pub mod vec {
                 i += 1;
             }
             if v.__cap > 0 && elem_sz > 0 {
-                unsafe { crate::alloc::free(v.__ptr as *mut u8); }
+                unsafe { crate::alloc::__dealloc_aligned(v.__ptr as *mut u8, crate::mem::align_of::<T>()); }
             }
             crate::mem::forget(v);
             crate::result::Result::Ok(unsafe { out.assume_init() })

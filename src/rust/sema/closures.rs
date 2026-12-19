@@ -1512,7 +1512,7 @@ impl<'a> BodyChecker<'a> {
                 ))
         {
             let mark = inner_bc.hint_env.len();
-            for st in &block.stmts {
+            for (st_idx, st) in block.stmts.iter().enumerate() {
                 if let StmtKind::Let { pat, ty, init, .. } = &st.kind {
                     let bty = ty
                         .as_ref()
@@ -1526,6 +1526,34 @@ impl<'a> BodyChecker<'a> {
                         .or_else(|| {
                             init.as_ref()
                                 .and_then(|ie| inner_bc.quick_infer_expr_ty(ie))
+                        })
+                        .or_else(|| {
+                            if let PatKind::Ident {
+                                name, subpat: None, ..
+                            } = &pat.kind
+                                && let Some(ie) = init
+                            {
+                                let rem = &block.stmts[st_idx + 1..];
+                                let prev_tg = inner_bc.hint_target_gid;
+                                inner_bc.hint_target_gid =
+                                    inner_bc.extract_unannotated_ctor_gid(ie);
+                                let h = inner_bc
+                                    .infer_collection_ctor_hint(
+                                        name,
+                                        ie,
+                                        rem,
+                                        Some(tail),
+                                        None,
+                                        false,
+                                    )
+                                    .or_else(|| {
+                                        inner_bc.infer_local_hint(name, rem, Some(tail), None)
+                                    });
+                                inner_bc.hint_target_gid = prev_tg;
+                                h
+                            } else {
+                                None
+                            }
                         });
                     if let Some(bt) = bty {
                         inner_bc.push_pat_hint_bindings(pat, bt, "");

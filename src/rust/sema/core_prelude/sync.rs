@@ -1009,7 +1009,10 @@ pub mod sync {
                     let val = crate::ptr::read(&(*p).value as *const T);
                     if (*p).weak.fetch_sub(1, atomic::Ordering::Release) == 1 {
                         atomic::fence(atomic::Ordering::Acquire);
-                        crate::alloc::free(p as *mut u8);
+                        crate::alloc::__dealloc_aligned(
+                            p as *mut u8,
+                            crate::mem::align_of::<ArcInner<T>>(),
+                        );
                     }
                     crate::mem::forget(this);
                     crate::result::Result::Ok(val)
@@ -1315,7 +1318,7 @@ pub mod sync {
                 let src_data = *(&p as *const *mut T as *const *mut u8);
                 if sz > 0 {
                     crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, src_data as *const u8, sz);
-                    crate::alloc::free(src_data);
+                    crate::alloc::__dealloc_aligned(src_data, align);
                 }
                 *(&mut p as *mut *mut T as *mut *mut u8) = raw;
                 Arc { __arc_ptr: crate::mem::transmute_copy(&p) }
@@ -1373,10 +1376,11 @@ pub mod sync {
             unsafe {
                 if (*self.__arc_ptr).strong.fetch_sub(1, atomic::Ordering::Release) == 1 {
                     atomic::fence(atomic::Ordering::Acquire);
+                    let align = crate::mem::align_of_val_raw(self.__arc_ptr as *const ArcInner<T>);
                     crate::ptr::drop_in_place(&mut (*self.__arc_ptr).value as *mut T);
                     if (*self.__arc_ptr).weak.fetch_sub(1, atomic::Ordering::Release) == 1 {
                         atomic::fence(atomic::Ordering::Acquire);
-                        crate::alloc::free(self.__arc_ptr as *mut u8);
+                        crate::alloc::__dealloc_aligned(self.__arc_ptr as *mut u8, align);
                     }
                 }
             }
@@ -1499,7 +1503,8 @@ pub mod sync {
                 unsafe {
                     if (*self.__arc_ptr).weak.fetch_sub(1, atomic::Ordering::Release) == 1 {
                         atomic::fence(atomic::Ordering::Acquire);
-                        crate::alloc::free(self.__arc_ptr as *mut u8);
+                        let align = crate::mem::align_of_val_raw(self.__arc_ptr as *const ArcInner<T>);
+                        crate::alloc::__dealloc_aligned(self.__arc_ptr as *mut u8, align);
                     }
                 }
             }

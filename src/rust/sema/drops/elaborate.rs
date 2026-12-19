@@ -618,17 +618,19 @@ impl<'a> DropElaborator<'a> {
             ty: bf.ptr_ty,
             span,
         };
+        let ptr_u8 = HirExpr {
+            kind: HirExprKind::Cast {
+                expr: Box::new(ptr_field),
+            },
+            ty: u8_ptr,
+            span,
+        };
+        let free_arg = self.sema.adjust_free_ptr_expr(ptr_u8, bf.inner_ty, span);
         let call = HirStmt::Expr {
             expr: HirExpr {
                 kind: HirExprKind::CallExtern {
                     callee: free_eid,
-                    args: vec![HirExpr {
-                        kind: HirExprKind::Cast {
-                            expr: Box::new(ptr_field),
-                        },
-                        ty: u8_ptr,
-                        span,
-                    }],
+                    args: vec![free_arg],
                 },
                 ty: TY_UNIT,
                 span,
@@ -1418,15 +1420,17 @@ impl<'a> DropElaborator<'a> {
                         && let Some(free_eid) = self.sema.resolve_core_alloc_free()
                     {
                         let u8_ptr = self.sema.types.intern_ptr(true, crate::rust::types::TY_U8);
+                        let ptr_u8 = HirExpr {
+                            kind: HirExprKind::Cast { expr: inner },
+                            ty: u8_ptr,
+                            span,
+                        };
+                        let free_arg = self.sema.adjust_free_ptr_expr(ptr_u8, ty, span);
                         stmts.push(HirStmt::Expr {
                             expr: HirExpr {
                                 kind: HirExprKind::CallExtern {
                                     callee: free_eid,
-                                    args: vec![HirExpr {
-                                        kind: HirExprKind::Cast { expr: inner },
-                                        ty: u8_ptr,
-                                        span,
-                                    }],
+                                    args: vec![free_arg],
                                 },
                                 ty: TY_UNIT,
                                 span,
@@ -1543,17 +1547,19 @@ impl<'a> DropElaborator<'a> {
                     && let Some(free_eid) = self.sema.resolve_core_alloc_free()
                 {
                     let u8_ptr = self.sema.types.intern_ptr(true, crate::rust::types::TY_U8);
+                    let ptr_u8 = HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(bptr_expr),
+                        },
+                        ty: u8_ptr,
+                        span,
+                    };
+                    let free_arg = self.sema.adjust_free_ptr_expr(ptr_u8, ty, span);
                     stmts.push(HirStmt::Expr {
                         expr: HirExpr {
                             kind: HirExprKind::CallExtern {
                                 callee: free_eid,
-                                args: vec![HirExpr {
-                                    kind: HirExprKind::Cast {
-                                        expr: Box::new(bptr_expr),
-                                    },
-                                    ty: u8_ptr,
-                                    span,
-                                }],
+                                args: vec![free_arg],
                             },
                             ty: TY_UNIT,
                             span,

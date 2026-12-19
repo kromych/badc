@@ -459,8 +459,8 @@ impl Target {
     }
 
     /// The C library's standard stream `n` (0 `stdin`, 1 `stdout`, 2
-    /// `stderr`) as the bundled `<stdio.h>` reaches it: libSystem's
-    /// `__stdoutp`, glibc's `stdout`, msvcrt's `__iob_func()[n]`.
+    /// `stderr`): libSystem's `__stdoutp`, glibc's `stdout`, msvcrt's
+    /// `__iob_func()[n]`.
     pub fn std_stream(self, n: usize) -> StdStream {
         /// The size of msvcrt's 64-bit `_iobuf`.
         const MSVCRT_FILE_BYTES: i64 = 48;

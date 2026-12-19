@@ -21,8 +21,6 @@
 #include <wchar.h>
 #include <wctype.h>
 
-void __c5_lock_stream(FILE *stream);
-void __c5_unlock_stream(FILE *stream);
 
 // A stream, or a string of narrow or `wide` characters; `count` characters
 // read so far, for %n; the UCRT's scanner `options`.
@@ -467,9 +465,9 @@ static int scan(struct input *in, const void *format, va_list ap) {
 static int scan_stream(FILE *stream, int wide, unsigned long long options, const void *format,
                        va_list ap) {
     struct input in = {stream, NULL, NULL, wide, 0, options};
-    __c5_lock_stream(stream);
+    _lock_file(stream);
     int r = scan(&in, format, ap);
-    __c5_unlock_stream(stream);
+    _unlock_file(stream);
     return r;
 }
 

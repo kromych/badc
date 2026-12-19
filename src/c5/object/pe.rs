@@ -2799,7 +2799,8 @@ impl CRuntime {
 /// cannot load the user-mode C runtime and takes what it imports from
 /// msvcrt.dll or ucrtbase.dll, `__C_specific_handler` among it, by name from
 /// [`nt_crt::module`]; a name that module does not export is undefined, as is
-/// every C runtime name an EFI image imports.
+/// every C runtime name an EFI image imports. Stream functions imported from
+/// two C runtimes are an error.
 fn image_imports(
     build: &Build,
     runtime: CRuntime,
@@ -2812,7 +2813,7 @@ fn image_imports(
         let error = Diagnostic::new(Code::UNDEFINED_SYMBOL, Level::Error, None, text);
         undefined.push(error);
     };
-    let imports = (build.imports.imports.iter())
+    let imports: Vec<(String, String, Option<u16>)> = (build.imports.imports.iter())
         .map(|imp| {
             let dll = &build.imports.dylibs[imp.dylib_index].path;
             let c_runtime = ["msvcrt.dll", "ucrtbase.dll"]
@@ -2842,6 +2843,14 @@ fn image_imports(
             }
         })
         .collect();
+    let pairs = imports.iter().map(|(n, d, _)| (n.as_str(), d.as_str()));
+    if let Some(((a, a_dll), (b, b_dll))) = super::crt_streams::split(pairs) {
+        let text = format!(
+            "the image takes the C runtime's streams from two DLLs: `{a}` from {a_dll} and \
+             `{b}` from {b_dll}, whose FILEs differ"
+        );
+        undefined.push(Diagnostic::new(Code::LINK, Level::Error, None, text));
+    }
     if undefined.is_empty() {
         Ok(imports)
     } else {

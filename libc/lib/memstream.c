@@ -17,8 +17,6 @@
 
 __declspec(dllimport) int __c5_crt_fflush(FILE *f) __asm__("fflush");
 extern int (*__c5_memstream_sync)(FILE *f, int closing);
-void __c5_lock_stream(FILE *f);
-void __c5_unlock_stream(FILE *f);
 
 struct memstream {
     FILE *f;
@@ -91,9 +89,9 @@ static int sync_streams(FILE *f, int closing) {
             p = &s->next;
             continue;
         }
-        __c5_lock_stream(s->f);
+        _lock_file(s->f);
         r |= copy_out(s);
-        __c5_unlock_stream(s->f);
+        _unlock_file(s->f);
         if (!closing) {
             p = &s->next;
             continue;

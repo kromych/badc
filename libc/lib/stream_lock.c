@@ -1,8 +1,8 @@
-// A msvcrt.dll stream's lock on Windows, which exports no _lock_file: as its
-// stdio and mingw-w64's do, _lock(16 + n) and _IOLOCKED for the n-th of the
-// twenty static streams, else the CRITICAL_SECTION after the FILE. And the
-// UCRT's standard-stream accessor, over the same streams. Elsewhere the file
-// is empty; the link offers it like an archive member.
+// The UCRT's _lock_file and _unlock_file on Windows, over msvcrt.dll's
+// streams, which it exports no _lock_file for: as its stdio and mingw-w64's
+// do, _lock(16 + n) and _IOLOCKED for the n-th of the twenty static streams,
+// else the CRITICAL_SECTION after the FILE. Elsewhere the file is empty; the
+// link offers it like an archive member.
 
 #ifdef _WIN32
 
@@ -34,11 +34,7 @@ static int static_stream(FILE *f) {
     return (int)(d / (ptrdiff_t)sizeof(struct iobuf));
 }
 
-FILE *__acrt_iob_func(unsigned index) {
-    return &__iob_func()[index];
-}
-
-void __c5_lock_stream(FILE *f) {
+void _lock_file(FILE *f) {
     int n = static_stream(f);
     if (n < 0) {
         EnterCriticalSection((CRITICAL_SECTION *)((struct iobuf *)f + 1));
@@ -48,7 +44,7 @@ void __c5_lock_stream(FILE *f) {
     ((struct iobuf *)f)->flag |= 0x8000;
 }
 
-void __c5_unlock_stream(FILE *f) {
+void _unlock_file(FILE *f) {
     int n = static_stream(f);
     if (n < 0) {
         LeaveCriticalSection((CRITICAL_SECTION *)((struct iobuf *)f + 1));

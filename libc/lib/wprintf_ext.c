@@ -12,8 +12,6 @@
 
 const void *__c5_finite_sharp(const void *format, int wide, va_list ap);
 void *__c5_printf_locale(void);
-void __c5_lock_stream(FILE *stream);
-void __c5_unlock_stream(FILE *stream);
 
 // _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR | _STANDARD_ROUNDING.
 #define STANDARD ((1ULL << 1) | (1ULL << 5))
@@ -42,7 +40,7 @@ int __c5_wide_to_stream(wide_formatter fmt, unsigned long long options, FILE *st
     if (!buf)
         return -1;
     // fputws stops at a null character, which fputwc writes.
-    __c5_lock_stream(stream);
+    _lock_file(stream);
     for (int i = 0; i < n;) {
         size_t len = wcslen(buf + i);
         if ((len && fputws(buf + i, stream) < 0) ||
@@ -51,7 +49,7 @@ int __c5_wide_to_stream(wide_formatter fmt, unsigned long long options, FILE *st
             break;
         }
     }
-    __c5_unlock_stream(stream);
+    _unlock_file(stream);
     if (buf != local)
         free(buf);
     return n;

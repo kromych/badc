@@ -7633,6 +7633,20 @@ fn an_import_library_outranks_a_header_binding() {
     }
 }
 
+/// What ucrtbase.dll exports of the UCRT's startup interface, which selects
+/// the startup runtime that calls it.
+const UCRT_STARTUP: [&str; 9] = [
+    "_configure_narrow_argv",
+    "_initialize_narrow_environment",
+    "_set_app_type",
+    "_crt_atexit",
+    "__p___argc",
+    "__p___argv",
+    "__p___wargv",
+    "__p__environ",
+    "__p__wenviron",
+];
+
 /// A program that takes the standard output stream from the UCRT's accessor,
 /// writes it with `fputc` and `fflush`, and formats with `snprintf`, which no
 /// C runtime DLL exports and so pulls the runtime sources.
@@ -7664,11 +7678,11 @@ fn a_dll_on_the_line_answers_its_names_before_the_runtime_sources() {
     for (target, machine) in [("windows-x64", 0x8664), ("windows-arm64", 0xaa64)] {
         let dir = tempdir(&format!("pe-crt-line-order-{target}"));
         write_source(&dir, "crt.c", CRT_LINE_ORDER_C);
-        let stdio = ["fputc", "fflush", "fclose"];
+        let stdio = ["fputc", "fflush", "fclose", "fwrite", "setvbuf"];
         let members = |names: &[&'static str]| -> Vec<_> {
             names.iter().map(|&n| (machine, n, None)).collect()
         };
-        let ucrt = members(&[&stdio[..], &["__acrt_iob_func"]].concat());
+        let ucrt = members(&[&stdio[..], &["__acrt_iob_func"], &UCRT_STARTUP].concat());
         std::fs::write(
             dir.join("ucrtbase.lib"),
             short_import_library("ucrtbase.dll", &ucrt),
@@ -7755,7 +7769,16 @@ fn a_runtime_source_gives_way_on_a_name_a_dll_on_the_line_exports() {
                  return fflush(open_memstream(&buf, &len)) + !fmemopen(b, 4, \"w\");\n\
              }\n",
         );
-        let ucrt: Vec<_> = (["fputc", "fflush", "fclose"].iter())
+        let stdio = [
+            "fputc",
+            "fflush",
+            "fclose",
+            "_fdopen",
+            "_fileno",
+            "_lock_file",
+            "_unlock_file",
+        ];
+        let ucrt: Vec<_> = (stdio.iter().chain(&UCRT_STARTUP))
             .map(|&n| (machine, n, None))
             .collect();
         std::fs::write(
@@ -7880,6 +7903,163 @@ fn a_shared_library_on_the_line_answers_its_names_before_the_runtime_sources() {
                 _ => !map.contains("string_ext.c") && !defines(name),
             };
             assert!(ok, "{target} {unit}:\n{map}");
+        }
+    }
+}
+
+/// Import libraries for `machine` exporting what ucrtbase.dll and msvcrt.dll
+/// export of the stream functions the tests below use: the UCRT's stream
+/// accessor and lock, msvcrt.dll's `_iob` accessor and its `fprintf_s`.
+fn crt_import_libraries(dir: &Path, machine: u16) {
+    let stdio = ["fputc", "fflush", "fclose", "fwrite", "setvbuf"];
+    let ucrt = [
+        &["__acrt_iob_func", "_lock_file", "_unlock_file"][..],
+        &UCRT_STARTUP,
+    ]
+    .concat();
+    let msvcrt = ["__iob_func", "fprintf_s"];
+    for (lib, dll, own) in [
+        ("ucrtbase", "ucrtbase.dll", &ucrt[..]),
+        ("msvcrt", "msvcrt.dll", &msvcrt[..]),
+    ] {
+        let members: Vec<_> = (stdio.iter().chain(own))
+            .map(|&n| (machine, n, None))
+            .collect();
+        std::fs::write(
+            dir.join(format!("{lib}.lib")),
+            short_import_library(dll, &members),
+        )
+        .unwrap();
+    }
+}
+
+/// The bundled `<stdio.h>` spells the standard streams `__acrt_iob_func(n)`,
+/// which ucrtbase.dll answers when it is on the line and the runtime sources
+/// over msvcrt.dll's `_iob` array otherwise, so the program's streams and the
+/// functions given them come from one C runtime. On a Windows host of the
+/// target's machine the image links against System32 and runs.
+#[test]
+fn the_standard_streams_come_from_the_c_runtime_on_the_line() {
+    let lines: [&[&str]; 4] = [
+        &[],
+        &["-lucrtbase"],
+        &["-lmsvcrt"],
+        &["-lucrtbase", "-lmsvcrt"],
+    ];
+    for (target, machine) in [("windows-x64", 0x8664), ("windows-arm64", 0xaa64)] {
+        let dir = tempdir(&format!("pe-crt-streams-{target}"));
+        write_source(
+            &dir,
+            "hdr.c",
+            "#include <stdio.h>\n\
+             int main(void) {\n\
+                 fputc('a', stdout);\n\
+                 printf(\"%d\\n\", 1);\n\
+                 return fflush(stdout);\n\
+             }\n",
+        );
+        crt_import_libraries(&dir, machine);
+        let native = cfg!(windows)
+            && target.ends_with(
+                (std::env::consts::ARCH.replace("aarch64", "arm64"))
+                    .replace("x86_64", "x64")
+                    .as_str(),
+            );
+        for line in lines {
+            run(
+                Command::new(badc())
+                    .arg(format!("--target={target}"))
+                    .args(["hdr.c", "-L."])
+                    .args(line)
+                    .args(["-o", "hdr.exe"])
+                    .current_dir(&dir),
+                &format!("link {target} {line:?}"),
+            );
+            let imports = pe_imports(&std::fs::read(dir.join("hdr.exe")).expect("read image"));
+            let ucrt = line.first() == Some(&"-lucrtbase");
+            let crt = if ucrt { "ucrtbase.dll" } else { "msvcrt.dll" };
+            let iob = if ucrt {
+                "__acrt_iob_func"
+            } else {
+                "__iob_func"
+            };
+            let streams = ["fputc", "fwrite", "__acrt_iob_func", "__iob_func"];
+            let stream_dlls: Vec<_> = (imports.iter())
+                .filter(|(_, n)| streams.contains(&n.as_str()))
+                .map(|(d, _)| d.as_str())
+                .collect();
+            assert!(
+                imports.contains(&(crt.into(), iob.into()))
+                    && imports.contains(&(crt.into(), "fputc".into()))
+                    && stream_dlls.iter().all(|d| *d == crt),
+                "{target} {line:?}: {imports:?}"
+            );
+            if native {
+                let system = std::env::var("SystemRoot").expect("SystemRoot");
+                run(
+                    Command::new(badc())
+                        .args(["hdr.c", &format!("-L{system}\\System32")])
+                        .args(line)
+                        .args(["-o", "hdr-run.exe"])
+                        .current_dir(&dir),
+                    &format!("link {target} {line:?} against System32"),
+                );
+                let out = run(&mut Command::new(dir.join("hdr-run.exe")), "run the image");
+                assert_eq!(out.stdout, b"a1\r\n", "{target} {line:?}");
+            }
+        }
+    }
+}
+
+/// An image taking stream functions from two C runtime DLLs is refused, naming
+/// both and a name from each: a program declaring the UCRT's accessor itself
+/// whose line puts msvcrt.dll first, a call to msvcrt.dll's `fprintf_s`, which
+/// ucrtbase.dll does not export, under the UCRT, and a direct call to
+/// msvcrt.dll's `__iob_func` under the UCRT.
+#[test]
+fn stream_functions_from_two_c_runtimes_are_refused() {
+    let cases: [(&str, &str, &[&str], &str); 3] = [
+        (
+            "self.c",
+            CRT_LINE_ORDER_C,
+            &["-lmsvcrt", "-lucrtbase"],
+            "__acrt_iob_func",
+        ),
+        (
+            "fprintf_s.c",
+            "#include <stdio.h>\nint main(void) { return fprintf_s(stdout, \"a\\n\") < 0; }\n",
+            &["-lucrtbase"],
+            "fprintf_s",
+        ),
+        (
+            "iob.c",
+            "#include <stdio.h>\nint main(void) { return fputc('a', &__iob_func()[1]) < 0; }\n",
+            &["-lucrtbase"],
+            "__iob_func",
+        ),
+    ];
+    for (target, machine) in [("windows-x64", 0x8664), ("windows-arm64", 0xaa64)] {
+        let dir = tempdir(&format!("pe-crt-split-{target}"));
+        crt_import_libraries(&dir, machine);
+        for (name, src, line, cause) in cases {
+            write_source(&dir, name, src);
+            let out = Command::new(badc())
+                .arg(format!("--target={target}"))
+                .args([name, "-L."])
+                .args(line)
+                .args(["-o", "split.exe"])
+                .current_dir(&dir)
+                .output()
+                .expect("run badc");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success()
+                    && err.contains("streams from two DLLs")
+                    && err.contains(&format!("`{cause}`"))
+                    && err.contains("msvcrt.dll")
+                    && err.contains("ucrtbase.dll"),
+                "{target} {name}: {err}"
+            );
         }
     }
 }
@@ -9131,8 +9311,7 @@ fn a_dllimport_reference_takes_the_c_library_before_a_definition_in_every_mode()
 /// call the C runtime's, which the image imports from the first DLL on the
 /// line that exports it, else from msvcrt.dll; the program's fflush and
 /// fclose stay the sources' on every line. On a Windows host of the target's
-/// machine, the program linked against System32 with no C runtime on the line
-/// or with msvcrt.dll reads its buffer after each.
+/// machine, the program linked against System32 reads its buffer after each.
 #[test]
 fn a_memory_stream_flushes_through_the_c_runtime_on_the_line() {
     let src = "#include <stdio.h>\n\
@@ -9149,11 +9328,12 @@ fn a_memory_stream_flushes_through_the_c_runtime_on_the_line() {
                    return !flushed | !closed << 1;\n\
                }\n";
     let stdio = ["fflush", "fclose", "fputs", "_fdopen", "_fileno"];
+    let ucrt = [&stdio[..], &["_lock_file", "_unlock_file"], &UCRT_STARTUP].concat();
     for (target, machine) in [("windows-x64", 0x8664), ("windows-arm64", 0xaa64)] {
         let dir = tempdir(&format!("pe-memstream-crt-{target}"));
         write_source(&dir, "mem.c", src);
-        for dll in ["msvcrt", "ucrtbase"] {
-            let members: Vec<_> = stdio.iter().map(|&n| (machine, n, None)).collect();
+        for (dll, names) in [("msvcrt", &stdio[..]), ("ucrtbase", &ucrt)] {
+            let members: Vec<_> = names.iter().map(|&n| (machine, n, None)).collect();
             let lib = short_import_library(&format!("{dll}.dll"), &members);
             std::fs::write(dir.join(format!("{dll}.lib")), lib).unwrap();
         }
@@ -9197,7 +9377,7 @@ fn a_memory_stream_flushes_through_the_c_runtime_on_the_line() {
                 map.contains("stdio_flush.c") && defines("fflush") && defines("fclose"),
                 "{target} {line:?}:\n{map}"
             );
-            if native && line != ["-lucrtbase"] {
+            if native {
                 let system = std::env::var("SystemRoot").expect("SystemRoot");
                 run(
                     Command::new(badc())

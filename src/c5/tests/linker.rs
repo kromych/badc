@@ -5803,8 +5803,8 @@ fn a_renaming_binding_that_a_definition_satisfies_draws_a_warning() {
                    #pragma binding(msvcrt::my_fflush, \"fflush\")\n\
                    int my_fflush(FILE *f);\n";
     let defines = "int fflush(FILE *f) { return my_fflush(f) + 1; }\n\
-                   int main(void) { return fflush(stdout); }\n";
-    let calls = "int main(void) { return my_fflush(stdout); }\n";
+                   int main(void) { return fflush(0); }\n";
+    let calls = "int main(void) { return my_fflush(0); }\n";
     let interposes = "#include <stdio.h>\n\
                       int puts(const char *s) { return *s; }\n\
                       int main(void) { return puts(\"\"); }\n";

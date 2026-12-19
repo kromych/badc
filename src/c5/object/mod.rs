@@ -23,6 +23,8 @@ pub(crate) mod code_signature;
 #[cfg(feature = "native-emit")]
 pub(crate) mod codeview;
 #[cfg(feature = "native-emit")]
+pub(crate) mod crt_streams;
+#[cfg(feature = "native-emit")]
 pub(crate) mod debug_model;
 #[cfg(feature = "native-emit")]
 pub(crate) mod dwarf;

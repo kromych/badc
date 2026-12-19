@@ -3,7 +3,8 @@
 // standard-stream accessor its stdin, stdout and stderr expand to, so that
 // an object compiled against the UCRT's headers links. Those reading or
 // writing memory are ucrtbase.dll's; the accessor and those taking a stream
-// are libc/lib's, over msvcrt.dll's streams, which badc's own stdio uses.
+// are the UCRT's when the link names it, else libc/lib's over msvcrt.dll's
+// streams.
 // Prototypes as the UCRT's corecrt_stdio.h and corecrt_wstdio.h give them.
 
 #pragma once

@@ -2866,8 +2866,8 @@ pub(super) fn run_inst<H: Host>(
     Err(C5Error::Runtime(format!("vm_ssa: {name} not implemented",)))
 }
 
-/// The stdio block: a record per standard stream, as far apart as the bundled
-/// `<stdio.h>` steps from `__iob_func()` on Windows, then the `FILE *` object
+/// The stdio block: a record per standard stream, as far apart as msvcrt's
+/// `__iob_func()` array steps on Windows, then the `FILE *` object
 /// each stream's data symbol names, then the `errno` cell, then the object a
 /// library function returning a `long double` wider than `double` fills.
 const STDIO_FILE_BYTES: usize = 48;
@@ -3000,6 +3000,7 @@ pub(super) fn interp_supplies(name: &str) -> bool {
                 | "realloc"
                 | "free"
                 | "__iob_func"
+                | "__acrt_iob_func"
                 | "errno_location"
                 | "fileno"
                 | "_fileno"
@@ -3450,8 +3451,14 @@ fn dispatch_callext<H: Host>(
             .free(host_index(args.first().copied().unwrap_or(0)))
             .map(|()| 0),
         // The bundled headers reach a stream through its data symbol (`dlsym`
-        // below) or `__iob_func()`, and `errno` through `errno_location()`.
+        // below) or `__acrt_iob_func(n)`, and `errno` through `errno_location()`.
         "__iob_func" => Ok(mem.stdio() as i64),
+        "__acrt_iob_func" => match args.first().copied().unwrap_or(0) {
+            n @ 0..=2 => Ok((mem.stdio() + host_index(n) * STDIO_FILE_BYTES) as i64),
+            n => Err(C5Error::Runtime(format!(
+                "`__acrt_iob_func({n})` names no standard stream"
+            ))),
+        },
         "errno_location" => Ok((mem.stdio() + STDIO_ERRNO) as i64),
         "fileno" | "_fileno" => stream_fd(name, args, 0, mem),
         // `char *getenv(const char *name)` -- on hit, the host's
@@ -7020,6 +7027,7 @@ mod tests {
             "free",
             "printf",
             "__iob_func",
+            "__acrt_iob_func",
             "errno_location",
             "fprintf",
             "fileno",

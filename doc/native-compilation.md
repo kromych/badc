@@ -538,9 +538,17 @@ UCRT's own entry points: the inline formatters and scanners call
 bundled `<stdio.h>` binds those that format to or scan from memory to
 `ucrtbase.dll`, and a reference without a binding resolves to the library its
 name is bound to, `msvcrt.dll` or `ucrtbase.dll`, so such an object links
-without `ucrt.lib`. `libc/lib/` defines `__acrt_iob_func` and those that take
-a stream over `msvcrt.dll`'s streams, so that the image has one C runtime's
-streams.
+without `ucrt.lib`. `libc/lib/` defines `__acrt_iob_func`, `_lock_file` and
+those that take a stream over `msvcrt.dll`'s streams.
+
+The bundled `<stdio.h>` spells the standard streams `__acrt_iob_func(n)` too,
+as mingw-w64's headers do for either C runtime. A library on the line answers
+a name it exports before `libc/lib/`, so with `ucrtbase.dll` or `ucrt.lib` on
+the line the program's streams and stream functions are the UCRT's, and
+otherwise `msvcrt.dll`'s. Each C runtime has its own `FILE`, so an image that
+would import stream functions from two of them, such as `fputc` from
+`msvcrt.dll` and `__acrt_iob_func` from `ucrtbase.dll`, is refused (B6016),
+naming both DLLs.
 
 An object compiled against glibc's headers by another toolchain calls glibc's
 own entry points as well: under `_FORTIFY_SOURCE` its checking functions

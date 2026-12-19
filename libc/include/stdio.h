@@ -686,6 +686,9 @@ unsigned long      _byteswap_ulong(unsigned long v);
 unsigned long long _byteswap_uint64(unsigned long long v);
 unsigned short     _byteswap_ushort(unsigned short v);
 FILE *__iob_func(void);
+// The UCRT's stream lock, which libc/lib defines over msvcrt.dll's streams.
+void _lock_file(FILE *stream);
+void _unlock_file(FILE *stream);
 
 // MSVC's `_findfirst`/`_findnext` companion structs. Layout
 // pinned to the Win64 SDK so the kernel-emitted records match
@@ -785,8 +788,9 @@ errno_t tmpnam_s(char *_Buf, rsize_t _Size);
 #endif
 // The standard streams (C17 7.21.1): the C library's objects -- libSystem's
 // `__stdinp` family, as the SDK names them, glibc's `stdin` family -- and on
-// Windows the first three FILEs of msvcrt's `_iob` array, which it exports
-// through `__iob_func()` alone.
+// Windows the UCRT's `__acrt_iob_func(n)`, as mingw-w64's headers spell them
+// for either C runtime: ucrtbase.dll answers it when the link names the UCRT,
+// libc/lib over msvcrt.dll's `_iob` array otherwise.
 #if defined(__APPLE__)
 extern FILE *__stdinp;
 extern FILE *__stdoutp;
@@ -802,9 +806,9 @@ extern FILE *stderr;
 #define stdout stdout
 #define stderr stderr
 #elif defined(_WIN32)
-#define stdin  (&__iob_func()[0])
-#define stdout (&__iob_func()[1])
-#define stderr (&__iob_func()[2])
+#define stdin  (__acrt_iob_func(0))
+#define stdout (__acrt_iob_func(1))
+#define stderr (__acrt_iob_func(2))
 #endif
 
 // vfprintf / vprintf / vsprintf / vsnprintf bind directly to the

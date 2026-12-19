@@ -8413,6 +8413,52 @@ impl<'a> BodyChecker<'a> {
                                             self.hint_option_array_len = prev_opt_arr_len;
                                             self.hint_target_gid = prev_tgid;
                                             res
+                                        } else if let PatKind::Tuple {
+                                            elems: nested_elems,
+                                            rest_pos: None,
+                                        } = &subp.kind
+                                            && !nested_elems.is_empty()
+                                        {
+                                            fn infer_nested_pat_ty(
+                                                this: &mut BodyChecker<'_>,
+                                                p: &Pat,
+                                                rem: &[Stmt],
+                                                tail: Option<&Expr>,
+                                                expected: Option<TypeId>,
+                                            ) -> Option<TypeId> {
+                                                match &p.kind {
+                                                    PatKind::Ident {
+                                                        name,
+                                                        subpat: None,
+                                                        ..
+                                                    } => this
+                                                        .infer_local_hint(name, rem, tail, expected)
+                                                        .filter(|&t| !this.sema.types.is_unsized(t)),
+                                                    PatKind::Tuple {
+                                                        elems,
+                                                        rest_pos: None,
+                                                    } => {
+                                                        if elems.is_empty() {
+                                                            return Some(TY_UNIT);
+                                                        }
+                                                        let mut ts = Vec::with_capacity(elems.len());
+                                                        for ep in elems {
+                                                            ts.push(infer_nested_pat_ty(
+                                                                this, ep, rem, tail, expected,
+                                                            )?);
+                                                        }
+                                                        Some(this.sema.types.intern_tuple(ts))
+                                                    }
+                                                    _ => None,
+                                                }
+                                            }
+                                            infer_nested_pat_ty(
+                                                self,
+                                                subp,
+                                                rem,
+                                                block.tail.as_deref(),
+                                                expected,
+                                            )
                                         } else {
                                             None
                                         }

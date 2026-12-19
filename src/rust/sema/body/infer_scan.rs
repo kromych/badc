@@ -15725,6 +15725,26 @@ impl<'a> BodyChecker<'a> {
                             return true;
                         }
                     }
+                    if segs.len() >= 2
+                        && parent_ty_args.is_empty()
+                        && let Some(tid) = self
+                            .sema
+                            .resolve_trait_path(&segs[..segs.len() - 1], self.mod_id)
+                    {
+                        let mname = segs.last().unwrap();
+                        let tr = &self.sema.traits[tid.0 as usize];
+                        if let Some(fdecl) = tr.decl.items.iter().find_map(|it| match it {
+                            TraitItem::Fn(f) if f.name == *mname => Some(f),
+                            _ => None,
+                        }) && !matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
+                            && fdecl
+                                .ret
+                                .as_ref()
+                                .is_some_and(|rt| type_expr_mentions_ident(rt, "Self"))
+                        {
+                            return true;
+                        }
+                    }
                     if let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id) {
                         if fn_has_unbound_ret(&self.sema.generic_fns[gfid.0 as usize].decl) {
                             return true;

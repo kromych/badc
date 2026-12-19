@@ -8470,6 +8470,54 @@ fn main() -> i32 {
     let pd = parse_disp("12", "3").unwrap();
     assert_eq!((pd.display, pd.screen), (12, 3));
     assert_eq!(wl_sim::watch::run(), (11, 77));
+
+    // 10. Nested tuple pattern with `TryParse::try_parse` (`x11rb` `properties.rs:224`).
+    {
+        impl<A: TryParse, B: TryParse> TryParse for (A, B) {
+            fn try_parse(value: &[u8]) -> Result<(Self, &[u8]), ParseErr> {
+                let (a, rem) = A::try_parse(value)?;
+                let (b, rem) = B::try_parse(rem)?;
+                Ok(((a, b), rem))
+            }
+        }
+        struct Aspect {
+            num: u16,
+            den: u16,
+        }
+        impl Aspect {
+            fn new(num: u16, den: u16) -> Self {
+                Aspect { num, den }
+            }
+        }
+        impl TryParse for Aspect {
+            fn try_parse(value: &[u8]) -> Result<(Self, &[u8]), ParseErr> {
+                let ((numerator, denominator), remaining) = TryParse::try_parse(value)?;
+                let result = Aspect::new(numerator, denominator);
+                Ok((result, remaining))
+            }
+        }
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&16u16.to_ne_bytes());
+        buf.extend_from_slice(&9u16.to_ne_bytes());
+        let (asp, rem) = Aspect::try_parse(&buf).unwrap();
+        assert_eq!((asp.num, asp.den, rem.len()), (16, 9, 0));
+    }
+
+    // 11. Component-based cross-type `PartialEq` between `Cow<OsStr>`/`OsStr`/`Cow<Path>` and `Path`/`PathBuf`.
+    {
+        use std::ffi::{OsStr, OsString};
+        use std::path::{Path, PathBuf};
+        let cow_os: Cow<'_, OsStr> = Cow::Borrowed(OsStr::new("/a/./b/"));
+        let pb = PathBuf::from("/a/b");
+        assert_eq!(cow_os, pb);
+        assert_eq!(pb, cow_os);
+        assert_eq!(cow_os, Path::new("/a//b"));
+        assert_eq!(OsStr::new("/a/./b/"), pb);
+        assert_eq!(OsString::from("/a/./b/"), Path::new("/a/b"));
+        let cow_p: Cow<'_, Path> = Cow::Borrowed(Path::new("/a/./b/"));
+        assert_eq!(cow_p, pb);
+    }
+
     0
 }
 "#;

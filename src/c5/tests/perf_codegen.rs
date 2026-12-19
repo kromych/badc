@@ -10905,14 +10905,29 @@ fn objdump_jumps(tool: &str, objs: &[std::path::PathBuf]) -> Vec<Decoded> {
         .output()
         .expect("llvm-objdump");
     let text = String::from_utf8_lossy(&out.stdout);
+    let per = objdump_decoded(&text);
+    assert_eq!(per.len(), objs.len(), "{text}");
+    per
+}
+
+/// [`Decoded`] per object of `llvm-objdump -d` text. Only indented lines whose
+/// address is hexadecimal digits are instructions: an object's path line, which
+/// ends the previous object's text, can start with a drive letter.
+fn objdump_decoded(text: &str) -> Vec<Decoded> {
     let hex = |s: &str| usize::from_str_radix(s.trim_start_matches("0x"), 16).ok();
     let mut per = Vec::new();
     for section in text.split("file format").skip(1) {
         let (mut starts, mut jumps) = (BTreeSet::new(), Vec::new());
         for line in section.lines() {
+            if !line.starts_with(char::is_whitespace) {
+                continue;
+            }
             let Some((at, insn)) = line.trim().split_once(':') else {
                 continue;
             };
+            if at.is_empty() || !at.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
             let Some(at) = hex(at) else { continue };
             let mut words = insn.split_whitespace();
             starts.insert(at);
@@ -10924,8 +10939,29 @@ fn objdump_jumps(tool: &str, objs: &[std::path::PathBuf]) -> Vec<Decoded> {
         }
         per.push((starts, jumps));
     }
-    assert_eq!(per.len(), objs.len(), "{text}");
     per
+}
+
+#[test]
+fn objdump_decoding_skips_a_drive_letter_path_line() {
+    let text = [
+        "",
+        "C:\\t\\a.o:\tfile format elf64-x86-64",
+        "",
+        "0000000000000000 <f>:",
+        "       0: \txorl\t%eax, %eax",
+        "       2: \tjmp\t0x0 <f>",
+        "",
+        "C:\\t\\b.o:\tfile format elf64-x86-64",
+        "",
+        "0000000000000000 <f>:",
+        "       0: \tretq",
+    ]
+    .join("\n");
+    let per = objdump_decoded(&text);
+    assert_eq!(per.len(), 2);
+    assert_eq!(per[0], (BTreeSet::from([0, 2]), vec![(2, 0)]));
+    assert_eq!(per[1], (BTreeSet::from([0]), vec![]));
 }
 
 /// Padding prefixes for a group can sit in the block that falls into the

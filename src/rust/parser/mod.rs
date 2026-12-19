@@ -282,6 +282,134 @@ pub fn prescan_exported_macros(
     out
 }
 
+/// Collect `#[cfg]`-enabled local `use [self::|crate::]{src as alias, ...}` macro
+/// re-export pairs from `source`, used during directory pre-scanning to resolve
+/// cross-file crate-root aliases (e.g. `pub use self::{cfg_has_atomic_64 as cfg_has_atomic_ptr}`).
+pub fn prescan_local_macro_aliases(
+    source: &str,
+    cfg: &CfgContext,
+    crate_name: Option<&str>,
+) -> Vec<(String, String)> {
+    if !source.contains("use ") || !source.contains(" as ") {
+        return Vec::new();
+    }
+    let Ok(tokens) = lexer::lex(source) else {
+        return Vec::new();
+    };
+    let line_map = LineMap::new(source);
+    let env = ParseEnv {
+        crate_name,
+        ..Default::default()
+    };
+    let mut p = Parser::new_with_env_slice(&tokens, "<prescan-alias>", &line_map, cfg, &env);
+    let mut reexports: Vec<(String, String)> = Vec::new();
+    while !p.at_eof() {
+        if p.at(&TokenKind::Pound) && p.peek(1).kind == TokenKind::LBracket {
+            if !matches!(
+                &p.peek(2).kind,
+                TokenKind::Ident(s) if s == "cfg" || s == "cfg_attr"
+            ) {
+                p.bump();
+                continue;
+            }
+            let Ok(attrs) = p.parse_outer_attrs() else {
+                p.bump();
+                continue;
+            };
+            if !cfg.attrs_enabled(&attrs) {
+                if p.at_kw(Kw::Pub) {
+                    let _ = p.parse_vis();
+                }
+                if p.eat_kw(Kw::Mod) {
+                    let _ = p.expect_ident();
+                    if p.at(&TokenKind::LBrace) {
+                        let _ = p.parse_delim_group();
+                    } else {
+                        let _ = p.eat(&TokenKind::Semi);
+                    }
+                } else if p.eat_kw(Kw::Use) {
+                    while !p.at_eof() && !p.at(&TokenKind::Semi) {
+                        p.bump();
+                    }
+                    let _ = p.eat(&TokenKind::Semi);
+                }
+                continue;
+            }
+            continue;
+        }
+        if matches!(p.cur().kind, TokenKind::Kw(Kw::Pub | Kw::Use)) {
+            if p.at_kw(Kw::Pub) {
+                let _ = p.parse_vis();
+            }
+            if p.eat_kw(Kw::Use) {
+                let has_leading_colon = p.eat(&TokenKind::ColonColon);
+                let mut is_local_root = !has_leading_colon;
+                let mut first_seg = true;
+                let mut last_ident: Option<String> = None;
+                loop {
+                    if p.eat(&TokenKind::LBrace) {
+                        while !p.at(&TokenKind::RBrace) && !p.at_eof() {
+                            if let TokenKind::Ident(id) = &p.cur().kind {
+                                let src_name = id.clone();
+                                p.bump();
+                                if p.eat_kw(Kw::As)
+                                    && let Ok((alias, _)) = p.expect_ident()
+                                    && is_local_root
+                                {
+                                    reexports.push((src_name, alias));
+                                }
+                            } else {
+                                p.bump();
+                            }
+                            let _ = p.eat(&TokenKind::Comma);
+                        }
+                        let _ = p.eat(&TokenKind::RBrace);
+                        last_ident = None;
+                        break;
+                    }
+                    match &p.cur().kind {
+                        TokenKind::Ident(id) => {
+                            if first_seg {
+                                first_seg = false;
+                                if p.peek(1).kind == TokenKind::ColonColon
+                                    && crate_name.is_none_or(|cn| cn != id.as_str())
+                                {
+                                    is_local_root = false;
+                                }
+                            }
+                            last_ident = Some(id.clone());
+                            p.bump();
+                        }
+                        TokenKind::Kw(Kw::Crate | Kw::SelfLower | Kw::Super) => {
+                            if first_seg {
+                                first_seg = false;
+                                is_local_root = true;
+                            }
+                            last_ident = None;
+                            p.bump();
+                        }
+                        _ => break,
+                    }
+                    if p.eat(&TokenKind::ColonColon) {
+                        continue;
+                    }
+                    break;
+                }
+                if is_local_root
+                    && let Some(src_name) = last_ident
+                    && p.eat_kw(Kw::As)
+                    && let Ok((alias, _)) = p.expect_ident()
+                {
+                    reexports.push((src_name, alias));
+                }
+            }
+        } else {
+            p.bump();
+        }
+    }
+    reexports
+}
+
 fn prescan_decl_macros_tokens(
     tokens: &[Token],
     line_map: &LineMap,
@@ -622,6 +750,7 @@ fn prescan_reexported_macros_tokens(
                 | "debug_assert_matches"
                 | "matches"
                 | "ready"
+                | "try"
                 | "vec"
                 | "cfg"
                 | "concat"
@@ -1206,6 +1335,16 @@ impl<'a> Parser<'a> {
         }
         let first = &trimmed[0];
         let last = trimmed.last()?;
+        // Standard-library qualified paths (`std::write!`, `core::write!`, `alloc::vec!`,
+        // `::core::task::ready!`, etc.) must not be shadowed by an unqualified local
+        // `macro_rules!` of the same name.
+        if matches!(first.as_str(), "std" | "core" | "alloc")
+            && !self
+                .extern_macros
+                .is_some_and(|ext| ext.contains_key(first))
+        {
+            return None;
+        }
         let lookup_qualified =
             |crate_macros: &BTreeMap<String, MacroDef>, tail: &[String]| -> Option<MacroDef> {
                 for start in 0..tail.len().saturating_sub(1) {
@@ -1631,6 +1770,7 @@ impl<'a> Parser<'a> {
         }
         let prober = |toks: &[Token], start: usize, frag: FragSpec| -> Option<usize> {
             let mut sub = self.sub_parser_slice(&toks[start..], self.macro_depth + 1);
+            sub.skip_macros = true;
             let ok = match frag {
                 FragSpec::Path => sub.parse_type_path_fragment().is_ok(),
                 FragSpec::Expr => sub.parse_expr().is_ok(),
@@ -1639,7 +1779,6 @@ impl<'a> Parser<'a> {
                 FragSpec::PatParam => sub.parse_pat_no_or().is_ok(),
                 FragSpec::Stmt => sub.parse_stmt_fragment().is_ok(),
                 FragSpec::Item => {
-                    sub.skip_macros = true;
                     if sub.parse_items_or_macro().is_ok() {
                         true
                     } else {
@@ -1864,10 +2003,13 @@ impl<'a> Parser<'a> {
                     self.bump();
                     AttrArgs::EqInt(value as i64)
                 }
-                TokenKind::Ident(_)
+                TokenKind::Ident(_) | TokenKind::ColonColon
                     if path.len() == 1 && path[0] == "doc" && self.at_attr_macro_call() =>
                 {
-                    self.bump();
+                    let _ = self.eat(&TokenKind::ColonColon);
+                    if matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
+                        self.bump();
+                    }
                     while self.at(&TokenKind::ColonColon) {
                         self.bump();
                         if matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
@@ -1947,10 +2089,15 @@ impl<'a> Parser<'a> {
     }
 
     fn at_attr_macro_call(&self) -> bool {
-        if !matches!(self.cur().kind, TokenKind::Ident(_)) {
+        let mut off = if self.cur().kind == TokenKind::ColonColon {
+            1usize
+        } else {
+            0usize
+        };
+        if !matches!(self.peek(off).kind, TokenKind::Ident(_)) {
             return false;
         }
-        let mut off = 1usize;
+        off += 1;
         while self.peek(off).kind == TokenKind::ColonColon {
             off += 1;
             if matches!(self.peek(off).kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
@@ -2073,8 +2220,13 @@ impl<'a> Parser<'a> {
                     }
                     out
                 }
-                TokenKind::Ident(_) if full_name == "doc" => {
-                    self.bump();
+                TokenKind::Ident(_) | TokenKind::ColonColon
+                    if full_name == "doc" && self.at_attr_macro_call() =>
+                {
+                    let _ = self.eat(&TokenKind::ColonColon);
+                    if matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
+                        self.bump();
+                    }
                     while self.at(&TokenKind::ColonColon) {
                         self.bump();
                         if matches!(self.cur().kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {

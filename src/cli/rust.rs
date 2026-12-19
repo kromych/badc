@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use badc::rust::{
     CfgContext, CompileOptions, FileId, HirProgram, LineMap, LowerOptions, MacroDef, ModuleGraph,
     ParseEnv, RustError, SourceFile, analyze_graph, collect_mod_decls, parse_with_env,
-    prescan_exported_macros,
+    prescan_exported_macros, prescan_local_macro_aliases,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm};
 
@@ -416,8 +416,15 @@ fn analyze_rust_sources(
                     cur_file_crates,
                 )
             };
+            let eff_crate_name = if !is_extern
+                && crate_name.is_some_and(|c| cli.front.rust_externs.iter().any(|(n, _)| n == c))
+            {
+                None
+            } else {
+                crate_name
+            };
             let env = ParseEnv {
-                crate_name,
+                crate_name: eff_crate_name,
                 mod_prefix,
                 extern_macros: Some(eff_ext_macros),
                 initial_macros,
@@ -581,7 +588,7 @@ fn analyze_rust_sources(
                     continue;
                 };
                 let own_dir = file_own_dirs[fid.0 as usize].clone();
-                let parent_macros = file_scope_macros[fid.0 as usize].clone();
+                let mut parent_macros = file_scope_macros[fid.0 as usize].clone();
                 // Resolve sibling module files upfront and parse macro-defining submodules first
                 // so `#[macro_export]` and `pub(crate) use some_macro;` definitions are available
                 // to sibling submodules regardless of declaration order in the parent module.
@@ -694,11 +701,20 @@ fn analyze_rust_sources(
                                 crate_root_dir,
                             );
                             let eff_macros_owned;
-                            let eff_macros = if local_overrides.is_empty() {
+                            let need_root_merge = owning_crate.is_none()
+                                && fid.0 != 0
+                                && !file_scope_macros[0].is_empty();
+                            let eff_macros = if !need_root_merge && local_overrides.is_empty() {
                                 &parent_macros
                             } else {
                                 eff_macros_owned = {
-                                    let mut m = parent_macros.clone();
+                                    let mut m = if need_root_merge {
+                                        let mut rm = file_scope_macros[0].clone();
+                                        rm.extend(parent_macros.clone());
+                                        rm
+                                    } else {
+                                        parent_macros.clone()
+                                    };
                                     m.extend(local_overrides);
                                     m
                                 };
@@ -749,42 +765,64 @@ fn analyze_rust_sources(
                             for v in loaded.scope_macros.values_mut() {
                                 canonicalize_macro_def_imports(v, &child_mod_path);
                             }
-                            if let Some(cname) = eff_crate
-                                && !loaded.exported.is_empty()
-                            {
-                                let entry = extern_macros.entry(String::from(cname)).or_default();
-                                for (k, mut v) in loaded.exported {
-                                    canonicalize_macro_def_imports(&mut v, &child_mod_path);
-                                    if !k.contains("::") {
-                                        for start in 0..child_mod_path.len() {
-                                            let q = format!(
-                                                "{}::{k}",
-                                                child_mod_path[start..].join("::")
+                            if !loaded.exported.is_empty() {
+                                if owning_crate.is_none() {
+                                    for (k, v) in &loaded.exported {
+                                        if !k.contains("::") {
+                                            let mut vc = v.clone();
+                                            canonicalize_macro_def_imports(
+                                                &mut vc,
+                                                &child_mod_path,
                                             );
-                                            if start == 0 {
-                                                entry.insert(q, v.clone());
-                                            } else {
-                                                entry.entry(q).or_insert_with(|| v.clone());
-                                            }
-                                        }
-                                        // Also register under parent module path so `pub use child::mac;`
-                                        // re-exports resolve uniquely (e.g. `extensions::unicode::key!`).
-                                        if child_mod_path.len() >= 2 {
-                                            let parent_path =
-                                                &child_mod_path[..child_mod_path.len() - 1];
-                                            for start in 0..parent_path.len() {
-                                                let q = format!(
-                                                    "{}::{k}",
-                                                    parent_path[start..].join("::")
-                                                );
-                                                entry.entry(q).or_insert_with(|| v.clone());
+                                            parent_macros
+                                                .entry(k.clone())
+                                                .or_insert_with(|| vc.clone());
+                                            file_scope_macros[fid.0 as usize]
+                                                .entry(k.clone())
+                                                .or_insert_with(|| vc.clone());
+                                            if fid.0 != 0 {
+                                                file_scope_macros[0].entry(k.clone()).or_insert(vc);
                                             }
                                         }
                                     }
-                                    if parsed_exported.insert((String::from(cname), k.clone())) {
-                                        entry.insert(k, v);
-                                    } else {
-                                        entry.entry(k).or_insert(v);
+                                }
+                                if let Some(cname) = eff_crate {
+                                    let entry =
+                                        extern_macros.entry(String::from(cname)).or_default();
+                                    for (k, mut v) in loaded.exported {
+                                        canonicalize_macro_def_imports(&mut v, &child_mod_path);
+                                        if !k.contains("::") {
+                                            for start in 0..child_mod_path.len() {
+                                                let q = format!(
+                                                    "{}::{k}",
+                                                    child_mod_path[start..].join("::")
+                                                );
+                                                if start == 0 {
+                                                    entry.insert(q, v.clone());
+                                                } else {
+                                                    entry.entry(q).or_insert_with(|| v.clone());
+                                                }
+                                            }
+                                            // Also register under parent module path so `pub use child::mac;`
+                                            // re-exports resolve uniquely (e.g. `extensions::unicode::key!`).
+                                            if child_mod_path.len() >= 2 {
+                                                let parent_path =
+                                                    &child_mod_path[..child_mod_path.len() - 1];
+                                                for start in 0..parent_path.len() {
+                                                    let q = format!(
+                                                        "{}::{k}",
+                                                        parent_path[start..].join("::")
+                                                    );
+                                                    entry.entry(q).or_insert_with(|| v.clone());
+                                                }
+                                            }
+                                        }
+                                        if parsed_exported.insert((String::from(cname), k.clone()))
+                                        {
+                                            entry.insert(k, v);
+                                        } else {
+                                            entry.entry(k).or_insert(v);
+                                        }
                                     }
                                 }
                             }
@@ -841,11 +879,18 @@ fn analyze_rust_sources(
                 let local_overrides =
                     collect_local_use_macro_overrides(&child_path, &cfg, eff_crate, crate_root_dir);
                 let eff_macros_owned;
-                let eff_macros = if local_overrides.is_empty() {
+                let need_root_merge = owning_crate.is_none() && !file_scope_macros[0].is_empty();
+                let eff_macros = if !need_root_merge && local_overrides.is_empty() {
                     &parent_macros
                 } else {
                     eff_macros_owned = {
-                        let mut m = parent_macros.clone();
+                        let mut m = if need_root_merge {
+                            let mut rm = file_scope_macros[0].clone();
+                            rm.extend(parent_macros.clone());
+                            rm
+                        } else {
+                            parent_macros.clone()
+                        };
                         m.extend(local_overrides);
                         m
                     };
@@ -876,36 +921,54 @@ fn analyze_rust_sources(
                         for v in loaded.scope_macros.values_mut() {
                             canonicalize_macro_def_imports(v, &child_mod_path);
                         }
-                        if let Some(cname) = eff_crate
-                            && !loaded.exported.is_empty()
-                        {
-                            let entry = extern_macros.entry(String::from(cname)).or_default();
-                            for (k, mut v) in loaded.exported {
-                                canonicalize_macro_def_imports(&mut v, &child_mod_path);
-                                if !k.contains("::") {
-                                    for start in 0..child_mod_path.len() {
-                                        let q =
-                                            format!("{}::{k}", child_mod_path[start..].join("::"));
-                                        if start == 0 {
-                                            entry.insert(q, v.clone());
-                                        } else {
-                                            entry.entry(q).or_insert_with(|| v.clone());
-                                        }
-                                    }
-                                    if child_mod_path.len() >= 2 {
-                                        let parent_path =
-                                            &child_mod_path[..child_mod_path.len() - 1];
-                                        for start in 0..parent_path.len() {
-                                            let q =
-                                                format!("{}::{k}", parent_path[start..].join("::"));
-                                            entry.entry(q).or_insert_with(|| v.clone());
+                        if !loaded.exported.is_empty() {
+                            if owning_crate.is_none() {
+                                for (k, v) in &loaded.exported {
+                                    if !k.contains("::") {
+                                        let mut vc = v.clone();
+                                        canonicalize_macro_def_imports(&mut vc, &child_mod_path);
+                                        file_scope_macros[fid.0 as usize]
+                                            .entry(k.clone())
+                                            .or_insert_with(|| vc.clone());
+                                        if fid.0 != 0 {
+                                            file_scope_macros[0].entry(k.clone()).or_insert(vc);
                                         }
                                     }
                                 }
-                                if parsed_exported.insert((String::from(cname), k.clone())) {
-                                    entry.insert(k, v);
-                                } else {
-                                    entry.entry(k).or_insert(v);
+                            }
+                            if let Some(cname) = eff_crate {
+                                let entry = extern_macros.entry(String::from(cname)).or_default();
+                                for (k, mut v) in loaded.exported {
+                                    canonicalize_macro_def_imports(&mut v, &child_mod_path);
+                                    if !k.contains("::") {
+                                        for start in 0..child_mod_path.len() {
+                                            let q = format!(
+                                                "{}::{k}",
+                                                child_mod_path[start..].join("::")
+                                            );
+                                            if start == 0 {
+                                                entry.insert(q, v.clone());
+                                            } else {
+                                                entry.entry(q).or_insert_with(|| v.clone());
+                                            }
+                                        }
+                                        if child_mod_path.len() >= 2 {
+                                            let parent_path =
+                                                &child_mod_path[..child_mod_path.len() - 1];
+                                            for start in 0..parent_path.len() {
+                                                let q = format!(
+                                                    "{}::{k}",
+                                                    parent_path[start..].join("::")
+                                                );
+                                                entry.entry(q).or_insert_with(|| v.clone());
+                                            }
+                                        }
+                                    }
+                                    if parsed_exported.insert((String::from(cname), k.clone())) {
+                                        entry.insert(k, v);
+                                    } else {
+                                        entry.entry(k).or_insert(v);
+                                    }
                                 }
                             }
                         }
@@ -1025,9 +1088,7 @@ fn analyze_rust_sources(
                             &cfg,
                             &env,
                         );
-                        if let Some(cname) = eff_crate
-                            && !harvested.is_empty()
-                        {
+                        if !harvested.is_empty() {
                             let mut sub_mp = base_mp.clone();
                             if let Some(stem) = p.file_stem().and_then(|s| s.to_str())
                                 && stem != "mod"
@@ -1036,27 +1097,40 @@ fn analyze_rust_sources(
                             {
                                 sub_mp.push(String::from(stem));
                             }
-                            let entry = extern_macros.entry(String::from(cname)).or_default();
-                            for (k, mut v) in harvested {
-                                canonicalize_macro_def_imports(&mut v, &sub_mp);
-                                for start in 0..sub_mp.len() {
-                                    let q = format!("{}::{k}", sub_mp[start..].join("::"));
-                                    entry.insert(q, v.clone());
-                                }
-                                if sub_mp.len() >= 2 {
-                                    let parent_path = &sub_mp[..sub_mp.len() - 1];
-                                    for start in 0..parent_path.len() {
-                                        let q = format!("{}::{k}", parent_path[start..].join("::"));
-                                        entry.entry(q).or_insert_with(|| v.clone());
+                            if owning_crate.is_none() {
+                                for (k, v) in &harvested {
+                                    if !k.contains("::") {
+                                        let mut vc = v.clone();
+                                        canonicalize_macro_def_imports(&mut vc, &sub_mp);
+                                        file_scope_macros[0].entry(k.clone()).or_insert(vc);
                                     }
                                 }
-                                if parsed_exported.insert((String::from(cname), k.clone())) {
-                                    entry.insert(k, v);
-                                } else {
-                                    entry.entry(k).or_insert(v);
-                                }
+                                made_progress = true;
                             }
-                            made_progress = true;
+                            if let Some(cname) = eff_crate {
+                                let entry = extern_macros.entry(String::from(cname)).or_default();
+                                for (k, mut v) in harvested {
+                                    canonicalize_macro_def_imports(&mut v, &sub_mp);
+                                    for start in 0..sub_mp.len() {
+                                        let q = format!("{}::{k}", sub_mp[start..].join("::"));
+                                        entry.insert(q, v.clone());
+                                    }
+                                    if sub_mp.len() >= 2 {
+                                        let parent_path = &sub_mp[..sub_mp.len() - 1];
+                                        for start in 0..parent_path.len() {
+                                            let q =
+                                                format!("{}::{k}", parent_path[start..].join("::"));
+                                            entry.entry(q).or_insert_with(|| v.clone());
+                                        }
+                                    }
+                                    if parsed_exported.insert((String::from(cname), k.clone())) {
+                                        entry.insert(k, v);
+                                    } else {
+                                        entry.entry(k).or_insert(v);
+                                    }
+                                }
+                                made_progress = true;
+                            }
                         }
                     }
                 }
@@ -1192,8 +1266,8 @@ fn analyze_rust_sources(
             canon.parent(),
         );
         func_pm.register_crate(crate_name, ext_id, &files, &file_crates);
+        func_pm.propagate_reexports(&extern_crates, &files, &file_crates);
     }
-    func_pm.propagate_reexports(&extern_crates, &files, &file_crates);
 
     // 2. Load the primary crate root into slot 0 with all `--extern` macros visible.
     {
@@ -1635,6 +1709,7 @@ fn prescan_dir_exported_macros(
         known_extern: &BTreeMap<String, BTreeMap<String, MacroDef>>,
         target: &mut BTreeMap<String, MacroDef>,
         reexported: &mut BTreeMap<String, MacroDef>,
+        local_aliases: &mut Vec<(String, String)>,
     ) {
         if depth > 6 {
             return;
@@ -1670,6 +1745,7 @@ fn prescan_dir_exported_macros(
                     known_extern,
                     target,
                     reexported,
+                    local_aliases,
                 );
             } else if p.extension().and_then(|s| s.to_str()) == Some("rs")
                 && !(depth > 0
@@ -1711,12 +1787,16 @@ fn prescan_dir_exported_macros(
                 if src.contains("pub use ") && !known_extern.is_empty() {
                     prescan_pub_use_extern_macros(&src, known_extern, reexported);
                 }
+                if src.contains("use ") && src.contains(" as ") {
+                    local_aliases.extend(prescan_local_macro_aliases(&src, cfg, crate_name));
+                }
             }
         }
     }
     let key = crate_name.unwrap_or("").to_string();
     let mut collected = BTreeMap::new();
     let mut reexported = BTreeMap::new();
+    let mut local_aliases = Vec::new();
     walk(
         dir,
         dir,
@@ -1730,9 +1810,16 @@ fn prescan_dir_exported_macros(
         out,
         &mut collected,
         &mut reexported,
+        &mut local_aliases,
     );
     for (k, v) in reexported {
         collected.entry(k).or_insert(v);
+    }
+    for (src_name, alias) in local_aliases {
+        if let Some(mut def) = collected.get(&src_name).cloned() {
+            def.name = alias.clone();
+            collected.entry(alias).or_insert(def);
+        }
     }
     if !collected.is_empty() {
         out.entry(key).or_default().extend(collected);

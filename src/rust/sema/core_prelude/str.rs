@@ -106,6 +106,13 @@ pub mod str {
         Result::Ok(unsafe { from_utf8_unchecked(v) })
     }
 
+    pub fn from_utf8_mut(v: &mut [u8]) -> Result<&mut str, Utf8Error> {
+        match from_utf8(v) {
+            Result::Ok(_) => Result::Ok(unsafe { from_utf8_unchecked_mut(v) }),
+            Result::Err(e) => Result::Err(e),
+        }
+    }
+
     pub trait FromStr: crate::marker::Sized {
         type Err;
         fn from_str(s: &str) -> Result<Self, Self::Err>;
@@ -248,47 +255,48 @@ pub mod str {
 
     pub struct SplitChar {
         pub s: &str,
-        pub sep: u8,
+        pub sep: char,
         pub pos: usize,
         pub end: usize,
         pub done: bool,
     }
+    pub type Split<P> = SplitChar;
 
     impl SplitChar {
         pub fn next(&mut self) -> Option<&str> {
             if self.done {
                 return Option::None;
             }
-            let bytes = self.s.as_bytes();
             let start = self.pos;
-            let mut i = start;
-            while i < self.end {
-                if bytes[i] == self.sep {
-                    self.pos = i + 1;
-                    return Option::Some(&self.s[start..i]);
+            match find_char(&self.s[start..self.end], self.sep) {
+                Option::Some(rel) => {
+                    let i = start + rel;
+                    self.pos = i + self.sep.len_utf8();
+                    Option::Some(&self.s[start..i])
                 }
-                i += 1;
+                Option::None => {
+                    self.done = true;
+                    Option::Some(&self.s[start..self.end])
+                }
             }
-            self.done = true;
-            Option::Some(&self.s[start..self.end])
         }
 
         pub fn next_back(&mut self) -> Option<&str> {
             if self.done {
                 return Option::None;
             }
-            let bytes = self.s.as_bytes();
-            let mut i = self.end;
-            while i > self.pos {
-                i -= 1;
-                if bytes[i] == self.sep {
+            match rfind_char(&self.s[self.pos..self.end], self.sep) {
+                Option::Some(rel) => {
+                    let i = self.pos + rel;
                     let old_end = self.end;
                     self.end = i;
-                    return Option::Some(&self.s[i + 1..old_end]);
+                    Option::Some(&self.s[i + self.sep.len_utf8()..old_end])
+                }
+                Option::None => {
+                    self.done = true;
+                    Option::Some(&self.s[self.pos..self.end])
                 }
             }
-            self.done = true;
-            Option::Some(&self.s[self.pos..self.end])
         }
     }
 
@@ -308,7 +316,7 @@ pub mod str {
     pub fn split(s: &str, ch: char) -> SplitChar {
         SplitChar {
             s,
-            sep: (ch as u32) as u8,
+            sep: ch,
             pos: 0,
             end: s.len(),
             done: false,
@@ -1141,7 +1149,7 @@ pub mod str {
 
     pub struct SplitNChar {
         pub s: &str,
-        pub sep: u8,
+        pub sep: char,
         pub pos: usize,
         pub rem: usize,
         pub done: bool,
@@ -1157,20 +1165,20 @@ pub mod str {
                 self.done = true;
                 return Option::Some(&self.s[self.pos..]);
             }
-            let bytes = self.s.as_bytes();
             let start = self.pos;
-            let mut i = start;
-            while i < bytes.len() {
-                if bytes[i] == self.sep {
-                    self.pos = i + 1;
+            match find_char(&self.s[start..], self.sep) {
+                Option::Some(rel) => {
+                    let i = start + rel;
+                    self.pos = i + self.sep.len_utf8();
                     self.rem -= 1;
-                    return Option::Some(&self.s[start..i]);
+                    Option::Some(&self.s[start..i])
                 }
-                i += 1;
+                Option::None => {
+                    self.rem = 0;
+                    self.done = true;
+                    Option::Some(&self.s[start..])
+                }
             }
-            self.rem = 0;
-            self.done = true;
-            Option::Some(&self.s[start..])
         }
     }
 
@@ -1184,7 +1192,7 @@ pub mod str {
     pub fn splitn_char(s: &str, n: usize, ch: char) -> SplitNChar {
         SplitNChar {
             s,
-            sep: (ch as u32) as u8,
+            sep: ch,
             pos: 0,
             rem: n,
             done: n == 0,
@@ -1272,9 +1280,191 @@ pub mod str {
         SplitNFn { s, pred, pos: 0, rem: n, done: n == 0 }
     }
 
+    pub struct SplitNCharArr<const N: usize> {
+        pub s: &str,
+        pub pats: [char; N],
+        pub pos: usize,
+        pub rem: usize,
+        pub done: bool,
+    }
+    impl<const N: usize> crate::iter::Iterator for SplitNCharArr<N> {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.done || self.rem == 0 {
+                return Option::None;
+            }
+            if self.rem == 1 {
+                self.rem = 0;
+                self.done = true;
+                return Option::Some(&self.s[self.pos..]);
+            }
+            let rest = &self.s[self.pos..];
+            let mut ci = char_indices(rest);
+            while let Option::Some((off, ch)) = ci.next() {
+                let mut k: usize = 0;
+                while k < N {
+                    if self.pats[k] == ch {
+                        let out = &rest[..off];
+                        self.pos += off + ch.len_utf8();
+                        self.rem -= 1;
+                        return Option::Some(out);
+                    }
+                    k += 1;
+                }
+            }
+            self.rem = 0;
+            self.done = true;
+            Option::Some(rest)
+        }
+    }
+    pub fn splitn_char_arr<const N: usize>(s: &str, n: usize, pats: [char; N]) -> SplitNCharArr<N> {
+        SplitNCharArr { s, pats, pos: 0, rem: n, done: n == 0 }
+    }
+
+    pub struct SplitNCharSlice {
+        pub s: &str,
+        pub pats: &[char],
+        pub pos: usize,
+        pub rem: usize,
+        pub done: bool,
+    }
+    impl crate::iter::Iterator for SplitNCharSlice {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.done || self.rem == 0 {
+                return Option::None;
+            }
+            if self.rem == 1 {
+                self.rem = 0;
+                self.done = true;
+                return Option::Some(&self.s[self.pos..]);
+            }
+            let rest = &self.s[self.pos..];
+            let mut ci = char_indices(rest);
+            while let Option::Some((off, ch)) = ci.next() {
+                let mut k: usize = 0;
+                while k < self.pats.len() {
+                    if self.pats[k] == ch {
+                        let out = &rest[..off];
+                        self.pos += off + ch.len_utf8();
+                        self.rem -= 1;
+                        return Option::Some(out);
+                    }
+                    k += 1;
+                }
+            }
+            self.rem = 0;
+            self.done = true;
+            Option::Some(rest)
+        }
+    }
+    pub fn splitn_char_slice(s: &str, n: usize, pats: &[char]) -> SplitNCharSlice {
+        SplitNCharSlice { s, pats, pos: 0, rem: n, done: n == 0 }
+    }
+
+    pub struct RSplitNCharArr<const N: usize> {
+        pub s: &str,
+        pub pats: [char; N],
+        pub end: usize,
+        pub rem: usize,
+        pub done: bool,
+    }
+    impl<const N: usize> crate::iter::Iterator for RSplitNCharArr<N> {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.done || self.rem == 0 {
+                return Option::None;
+            }
+            if self.rem == 1 {
+                self.rem = 0;
+                self.done = true;
+                return Option::Some(&self.s[..self.end]);
+            }
+            let head = &self.s[..self.end];
+            let mut ci = char_indices(head);
+            let mut found: Option<(usize, usize)> = Option::None;
+            while let Option::Some((off, ch)) = ci.next() {
+                let mut k: usize = 0;
+                while k < N {
+                    if self.pats[k] == ch {
+                        found = Option::Some((off, ch.len_utf8()));
+                        break;
+                    }
+                    k += 1;
+                }
+            }
+            match found {
+                Option::Some((off, clen)) => {
+                    let old_end = self.end;
+                    self.end = off;
+                    self.rem -= 1;
+                    Option::Some(&self.s[off + clen..old_end])
+                }
+                Option::None => {
+                    self.rem = 0;
+                    self.done = true;
+                    Option::Some(head)
+                }
+            }
+        }
+    }
+    pub fn rsplitn_char_arr<const N: usize>(s: &str, n: usize, pats: [char; N]) -> RSplitNCharArr<N> {
+        RSplitNCharArr { s, pats, end: s.len(), rem: n, done: n == 0 }
+    }
+
+    pub struct RSplitNCharSlice {
+        pub s: &str,
+        pub pats: &[char],
+        pub end: usize,
+        pub rem: usize,
+        pub done: bool,
+    }
+    impl crate::iter::Iterator for RSplitNCharSlice {
+        type Item = &str;
+        fn next(&mut self) -> Option<&str> {
+            if self.done || self.rem == 0 {
+                return Option::None;
+            }
+            if self.rem == 1 {
+                self.rem = 0;
+                self.done = true;
+                return Option::Some(&self.s[..self.end]);
+            }
+            let head = &self.s[..self.end];
+            let mut ci = char_indices(head);
+            let mut found: Option<(usize, usize)> = Option::None;
+            while let Option::Some((off, ch)) = ci.next() {
+                let mut k: usize = 0;
+                while k < self.pats.len() {
+                    if self.pats[k] == ch {
+                        found = Option::Some((off, ch.len_utf8()));
+                        break;
+                    }
+                    k += 1;
+                }
+            }
+            match found {
+                Option::Some((off, clen)) => {
+                    let old_end = self.end;
+                    self.end = off;
+                    self.rem -= 1;
+                    Option::Some(&self.s[off + clen..old_end])
+                }
+                Option::None => {
+                    self.rem = 0;
+                    self.done = true;
+                    Option::Some(head)
+                }
+            }
+        }
+    }
+    pub fn rsplitn_char_slice(s: &str, n: usize, pats: &[char]) -> RSplitNCharSlice {
+        RSplitNCharSlice { s, pats, end: s.len(), rem: n, done: n == 0 }
+    }
+
     pub struct RSplitNChar {
         pub s: &str,
-        pub sep: u8,
+        pub sep: char,
         pub end: usize,
         pub rem: usize,
         pub done: bool,
@@ -1290,20 +1480,19 @@ pub mod str {
                 self.done = true;
                 return Option::Some(&self.s[..self.end]);
             }
-            let bytes = self.s.as_bytes();
-            let mut i = self.end;
-            while i > 0 {
-                i -= 1;
-                if bytes[i] == self.sep {
+            match rfind_char(&self.s[..self.end], self.sep) {
+                Option::Some(i) => {
                     let prev_end = self.end;
                     self.end = i;
                     self.rem -= 1;
-                    return Option::Some(&self.s[i + 1..prev_end]);
+                    Option::Some(&self.s[i + self.sep.len_utf8()..prev_end])
+                }
+                Option::None => {
+                    self.rem = 0;
+                    self.done = true;
+                    Option::Some(&self.s[..self.end])
                 }
             }
-            self.rem = 0;
-            self.done = true;
-            Option::Some(&self.s[..self.end])
         }
     }
 
@@ -1317,7 +1506,7 @@ pub mod str {
     pub fn rsplitn_char(s: &str, n: usize, ch: char) -> RSplitNChar {
         RSplitNChar {
             s,
-            sep: (ch as u32) as u8,
+            sep: ch,
             end: s.len(),
             rem: n,
             done: n == 0,
@@ -1708,11 +1897,23 @@ pub mod str {
     }
 
     pub fn to_lowercase(s: &str) -> crate::string::String {
-        to_ascii_lowercase(s)
+        let mut out = crate::string::String::with_capacity(s.len());
+        for c in s.chars() {
+            for lc in c.to_lowercase() {
+                out.push(lc);
+            }
+        }
+        out
     }
 
     pub fn to_uppercase(s: &str) -> crate::string::String {
-        to_ascii_uppercase(s)
+        let mut out = crate::string::String::with_capacity(s.len());
+        for c in s.chars() {
+            for uc in c.to_uppercase() {
+                out.push(uc);
+            }
+        }
+        out
     }
 
     pub fn __parse_u128(s: &str) -> Result<u128, crate::num::ParseIntError> {
@@ -2791,7 +2992,7 @@ pub mod str {
 
     pub struct RSplitChar {
         pub s: &str,
-        pub sep: u8,
+        pub sep: char,
         pub end: usize,
         pub done: bool,
     }
@@ -2800,18 +3001,17 @@ pub mod str {
             if self.done {
                 return Option::None;
             }
-            let bytes = self.s.as_bytes();
-            let mut i = self.end;
-            while i > 0 {
-                i -= 1;
-                if bytes[i] == self.sep {
-                    let seg = &self.s[i + 1..self.end];
+            match rfind_char(&self.s[..self.end], self.sep) {
+                Option::Some(i) => {
+                    let seg = &self.s[i + self.sep.len_utf8()..self.end];
                     self.end = i;
-                    return Option::Some(seg);
+                    Option::Some(seg)
+                }
+                Option::None => {
+                    self.done = true;
+                    Option::Some(&self.s[..self.end])
                 }
             }
-            self.done = true;
-            Option::Some(&self.s[..self.end])
         }
     }
     impl crate::iter::Iterator for RSplitChar {
@@ -2819,7 +3019,7 @@ pub mod str {
         fn next(&mut self) -> Option<&str> { RSplitChar::next(self) }
     }
     pub fn rsplit(s: &str, ch: char) -> RSplitChar {
-        RSplitChar { s, sep: (ch as u32) as u8, end: s.len(), done: false }
+        RSplitChar { s, sep: ch, end: s.len(), done: false }
     }
 
     pub struct RSplitStr {

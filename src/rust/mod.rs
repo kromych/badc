@@ -29,7 +29,7 @@ pub use irgen::{LowerOptions, lower_to_program};
 pub use macros::MacroDef;
 pub use parser::{
     CfgContext, ParseEnv, ParseOutput, ProcMacroExpanderFn, parse, parse_with_cfg, parse_with_env,
-    prescan_exported_macros,
+    prescan_exported_macros, prescan_local_macro_aliases,
 };
 pub use sema::{SemaConfig, SourceFile, analyze};
 pub use span::{LineCol, LineMap, Span};

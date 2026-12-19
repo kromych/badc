@@ -233,6 +233,18 @@ pub mod slice {
         }
 
         #[inline]
+        pub fn as_slice(&self) -> &[T] {
+            unsafe { from_raw_parts(self.data.as_ptr().add(self.idx), self.end - self.idx) }
+        }
+
+        #[inline]
+        pub fn into_slice(self) -> &mut [T] {
+            unsafe {
+                from_raw_parts_mut(self.data.as_mut_ptr().add(self.idx), self.end - self.idx)
+            }
+        }
+
+        #[inline]
         pub fn len(&self) -> usize {
             self.end - self.idx
         }
@@ -1025,6 +1037,20 @@ pub mod slice {
             let mut i: usize = 0;
             while i < slice.len() {
                 out.push_str(slice[i].as_str());
+                i += 1;
+            }
+            out
+        }
+    }
+
+    impl<S: crate::borrow::Borrow<str>> SliceConcatExt for S {
+        type Output = crate::string::String;
+        fn __concat_slice(slice: &[S]) -> crate::string::String {
+            let mut out = crate::string::String::new();
+            let mut i: usize = 0;
+            while i < slice.len() {
+                let s: &str = crate::borrow::Borrow::<str>::borrow(&slice[i]);
+                out.push_str(s);
                 i += 1;
             }
             out
@@ -2044,10 +2070,19 @@ pub mod slice {
     pub fn split<T, P: FnMut(&T) -> bool>(s: &[T], pred: P) -> SliceSplit<T, P> {
         SliceSplit { slice: s, pred, pos: 0, done: false }
     }
+    pub type Split<T, P> = SliceSplit<T, P>;
+    pub type RSplit<T, P> = SliceRSplit<T, P>;
+    pub type SplitMut<T, P> = SliceSplitMut<T, P>;
+    pub type SplitN<T, P> = SliceSplitN<T, P>;
+    pub type RSplitN<T, P> = SliceRSplitN<T, P>;
+    pub type SplitNMut<T, P> = SliceSplitNMut<T, P>;
+    pub type RSplitNMut<T, P> = SliceRSplitNMut<T, P>;
+    pub type SplitInclusive<T, P> = SliceSplitInclusive<T, P>;
 
     pub struct SliceRSplit<T, P> {
         slice: &[T],
         pred: P,
+        start: usize,
         end: usize,
         done: bool,
     }
@@ -2059,7 +2094,7 @@ pub mod slice {
             }
             let hi = self.end;
             let mut i = hi;
-            while i > 0 {
+            while i > self.start {
                 i -= 1;
                 if (self.pred)(&self.slice[i]) {
                     self.end = i;
@@ -2067,12 +2102,30 @@ pub mod slice {
                 }
             }
             self.done = true;
-            crate::option::Option::Some(&self.slice[..hi])
+            crate::option::Option::Some(&self.slice[self.start..hi])
+        }
+    }
+    impl<T, P: FnMut(&T) -> bool> crate::iter::DoubleEndedIterator for SliceRSplit<T, P> {
+        fn next_back(&mut self) -> crate::option::Option<&[T]> {
+            if self.done {
+                return crate::option::Option::None;
+            }
+            let lo = self.start;
+            let mut i = lo;
+            while i < self.end {
+                if (self.pred)(&self.slice[i]) {
+                    self.start = i + 1;
+                    return crate::option::Option::Some(&self.slice[lo..i]);
+                }
+                i += 1;
+            }
+            self.done = true;
+            crate::option::Option::Some(&self.slice[lo..self.end])
         }
     }
     pub fn rsplit<T, P: FnMut(&T) -> bool>(s: &[T], pred: P) -> SliceRSplit<T, P> {
         let n = s.len();
-        SliceRSplit { slice: s, pred, end: n, done: false }
+        SliceRSplit { slice: s, pred, start: 0, end: n, done: false }
     }
 
     pub struct SliceSplitMut<T, P> {
@@ -2620,6 +2673,44 @@ pub mod slice {
         }
         let ptr = (&out as *const [crate::mem::MaybeUninit<&mut T>; N]) as *const [&mut T; N];
         Result::Ok(unsafe { crate::ptr::read(ptr) })
+    }
+
+    pub unsafe fn get_disjoint_unchecked_mut<T, const N: usize>(
+        s: &mut [T],
+        ranges: [crate::ops::Range<usize>; N],
+    ) -> [&mut [T]; N] {
+        let base = s.as_mut_ptr();
+        let mut out: [crate::mem::MaybeUninit<&mut [T]>; N] = unsafe {
+            crate::mem::MaybeUninit::uninit().assume_init()
+        };
+        let mut k: usize = 0;
+        while k < N {
+            let st = ranges[k].start;
+            let ln = ranges[k].end - st;
+            let sub = unsafe { from_raw_parts_mut(base.add(st), ln) };
+            out[k] = crate::mem::MaybeUninit::new(sub);
+            k += 1;
+        }
+        let ptr = (&out as *const [crate::mem::MaybeUninit<&mut [T]>; N]) as *const [&mut [T]; N];
+        unsafe { crate::ptr::read(ptr) }
+    }
+
+    pub unsafe fn get_disjoint_unchecked_mut_indices<T, const N: usize>(
+        s: &mut [T],
+        indices: [usize; N],
+    ) -> [&mut T; N] {
+        let base = s.as_mut_ptr();
+        let mut out: [crate::mem::MaybeUninit<&mut T>; N] = unsafe {
+            crate::mem::MaybeUninit::uninit().assume_init()
+        };
+        let mut k: usize = 0;
+        while k < N {
+            let elem_ref = unsafe { &mut *base.add(indices[k]) };
+            out[k] = crate::mem::MaybeUninit::new(elem_ref);
+            k += 1;
+        }
+        let ptr = (&out as *const [crate::mem::MaybeUninit<&mut T>; N]) as *const [&mut T; N];
+        unsafe { crate::ptr::read(ptr) }
     }
 
     pub struct ChunkByMut<T, P> {

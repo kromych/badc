@@ -165,6 +165,38 @@ pub mod borrow {
     impl crate::default::Default for Cow<str> {
         fn default() -> Cow<str> { Cow::Borrowed("") }
     }
+    impl crate::ops::Add<&str> for Cow<str> {
+        type Output = Cow<str>;
+        fn add(mut self, rhs: &str) -> Cow<str> {
+            self += rhs;
+            self
+        }
+    }
+    impl crate::ops::Add<Cow<str>> for Cow<str> {
+        type Output = Cow<str>;
+        fn add(mut self, rhs: Cow<str>) -> Cow<str> {
+            self += rhs;
+            self
+        }
+    }
+    impl crate::ops::AddAssign<&str> for Cow<str> {
+        fn add_assign(&mut self, rhs: &str) {
+            if self.is_empty() {
+                *self = Cow::Borrowed(rhs);
+            } else if !rhs.is_empty() {
+                self.to_mut().push_str(rhs);
+            }
+        }
+    }
+    impl crate::ops::AddAssign<Cow<str>> for Cow<str> {
+        fn add_assign(&mut self, rhs: Cow<str>) {
+            if self.is_empty() {
+                *self = rhs;
+            } else if !rhs.is_empty() {
+                self.to_mut().push_str(rhs.as_ref());
+            }
+        }
+    }
     impl<T: crate::clone::Clone> crate::default::Default for Cow<[T]> {
         fn default() -> Cow<[T]> { Cow::Borrowed(&[]) }
     }
@@ -316,6 +348,17 @@ pub mod borrow {
             match self { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() }
         }
     }
+    impl<B: ?Sized + ToOwned> Borrow<B> for Cow<B>
+    where
+        <B as ToOwned>::Owned: Borrow<B>,
+    {
+        fn borrow(&self) -> &B {
+            match self {
+                Cow::Borrowed(b) => b,
+                Cow::Owned(o) => Borrow::borrow(o),
+            }
+        }
+    }
     impl crate::fmt::Display for Cow<str> {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             let s: &str = match self { Cow::Borrowed(x) => x, Cow::Owned(x) => x.as_str() };
@@ -348,6 +391,70 @@ pub mod borrow {
                 Cow::Borrowed(b) => crate::fmt::Display::fmt(b, f),
                 Cow::Owned(o) => crate::fmt::Display::fmt(o, f),
             }
+        }
+    }
+    impl<B: ?Sized + ToOwned + crate::hash::Hash> crate::hash::Hash for Cow<B>
+    where
+        <B as ToOwned>::Owned: Borrow<B>,
+    {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            let b: &B = match self {
+                Cow::Borrowed(x) => x,
+                Cow::Owned(o) => Borrow::borrow(o),
+            };
+            crate::hash::Hash::hash(b, state);
+        }
+    }
+    impl<B: ?Sized + ToOwned + crate::cmp::PartialEq> crate::cmp::PartialEq for Cow<B>
+    where
+        <B as ToOwned>::Owned: Borrow<B>,
+    {
+        fn eq(&self, other: &Cow<B>) -> bool {
+            let a: &B = match self {
+                Cow::Borrowed(x) => x,
+                Cow::Owned(o) => Borrow::borrow(o),
+            };
+            let b: &B = match other {
+                Cow::Borrowed(x) => x,
+                Cow::Owned(o) => Borrow::borrow(o),
+            };
+            crate::cmp::PartialEq::eq(a, b)
+        }
+    }
+    impl<B: ?Sized + ToOwned + crate::cmp::Eq> crate::cmp::Eq for Cow<B>
+    where
+        <B as ToOwned>::Owned: Borrow<B>,
+    {}
+    impl<B: ?Sized + ToOwned + crate::cmp::PartialOrd> crate::cmp::PartialOrd for Cow<B>
+    where
+        <B as ToOwned>::Owned: Borrow<B>,
+    {
+        fn partial_cmp(&self, other: &Cow<B>) -> crate::option::Option<crate::cmp::Ordering> {
+            let a: &B = match self {
+                Cow::Borrowed(x) => x,
+                Cow::Owned(o) => Borrow::borrow(o),
+            };
+            let b: &B = match other {
+                Cow::Borrowed(x) => x,
+                Cow::Owned(o) => Borrow::borrow(o),
+            };
+            crate::cmp::PartialOrd::partial_cmp(a, b)
+        }
+    }
+    impl<B: ?Sized + ToOwned + crate::cmp::Ord> crate::cmp::Ord for Cow<B>
+    where
+        <B as ToOwned>::Owned: Borrow<B>,
+    {
+        fn cmp(&self, other: &Cow<B>) -> crate::cmp::Ordering {
+            let a: &B = match self {
+                Cow::Borrowed(x) => x,
+                Cow::Owned(o) => Borrow::borrow(o),
+            };
+            let b: &B = match other {
+                Cow::Borrowed(x) => x,
+                Cow::Owned(o) => Borrow::borrow(o),
+            };
+            crate::cmp::Ord::cmp(a, b)
         }
     }
 }
@@ -419,6 +526,20 @@ pub mod string {
 
         pub fn reserve_exact(&mut self, additional: usize) {
             self.vec.reserve(additional);
+        }
+
+        pub fn try_reserve(
+            &mut self,
+            additional: usize,
+        ) -> crate::result::Result<(), crate::alloc::TryReserveError> {
+            self.vec.try_reserve(additional)
+        }
+
+        pub fn try_reserve_exact(
+            &mut self,
+            additional: usize,
+        ) -> crate::result::Result<(), crate::alloc::TryReserveError> {
+            self.vec.try_reserve_exact(additional)
         }
 
         pub fn shrink_to_fit(&mut self) {}
@@ -1437,9 +1558,32 @@ pub mod rc {
         }
     }
 
-    impl<T> crate::convert::From<crate::boxed::Box<T>> for Rc<T> {
+    impl<T> crate::convert::From<T> for Rc<T> {
+        fn from(v: T) -> Rc<T> {
+            Rc::new(v)
+        }
+    }
+    impl<T: ?Sized> crate::convert::From<crate::boxed::Box<T>> for Rc<T> {
         fn from(b: crate::boxed::Box<T>) -> Rc<T> {
-            Rc::new(*b)
+            let mut p: *mut T = crate::boxed::Box::into_raw(b);
+            unsafe {
+                let sz = crate::mem::size_of_val_raw(p as *const T);
+                let align = crate::mem::align_of_val_raw(p as *const T);
+                let min_hdr = 2 * crate::mem::size_of::<usize>();
+                let hdr = if align > min_hdr { align } else { min_hdr };
+                let raw = crate::alloc::alloc(
+                    crate::alloc::Layout::from_size_align_unchecked(hdr + sz, hdr),
+                );
+                *(raw as *mut usize) = 1;
+                *((raw as usize + crate::mem::size_of::<usize>()) as *mut usize) = 1;
+                let src_data = *(&p as *const *mut T as *const *mut u8);
+                if sz > 0 {
+                    crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, src_data as *const u8, sz);
+                    crate::alloc::free(src_data);
+                }
+                *(&mut p as *mut *mut T as *mut *mut u8) = raw;
+                Rc { __rc_ptr: crate::mem::transmute_copy(&p) }
+            }
         }
     }
 
@@ -1647,7 +1791,7 @@ impl char {
         if b >= 0x400 && b <= 0x52F { return true; }
         if (b >= 0x531 && b <= 0x587) || (b >= 0x5D0 && b <= 0x5EA) || (b >= 0x620 && b <= 0x64A) { return true; }
         if (b >= 0x904 && b <= 0x939) || (b >= 0x1E00 && b <= 0x1FFF) { return true; }
-        if (b >= 0x3041 && b <= 0x3096) || (b >= 0x30A1 && b <= 0x30FA) { return true; }
+        if (b >= 0x3041 && b <= 0x3096) || (b >= 0x309D && b <= 0x309F) || (b >= 0x30A1 && b <= 0x30FA) || (b >= 0x30FC && b <= 0x30FF) { return true; }
         if (b >= 0x3400 && b <= 0x4DBF) || (b >= 0x4E00 && b <= 0x9FFF) { return true; }
         if (b >= 0xAC00 && b <= 0xD7A3) || (b >= 0xF900 && b <= 0xFAFF) { return true; }
         (b >= 0xFF21 && b <= 0xFF3A) || (b >= 0xFF41 && b <= 0xFF5A)

@@ -15,6 +15,7 @@ pub mod alloc {
 
     #[derive(Copy, Clone, PartialEq, Eq, Debug)]
     pub struct LayoutError;
+    pub type LayoutErr = LayoutError;
     impl crate::fmt::Display for LayoutError {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             crate::fmt::Write::write_str(f, "invalid parameters to Layout::from_size_align")
@@ -554,6 +555,10 @@ pub mod boxed {
         pub fn into_boxed_bytes(self) -> Box<[u8]> {
             let raw = Box::into_raw(self) as *mut [u8];
             unsafe { Box::from_raw(raw) }
+        }
+        #[inline]
+        pub fn into_string(self) -> crate::string::String {
+            <crate::string::String as crate::convert::From<Box<str>>>::from(self)
         }
     }
 

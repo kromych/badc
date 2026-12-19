@@ -659,11 +659,20 @@ impl<'a> DropElaborator<'a> {
             && matches!(arms[0].body.kind, HirExprKind::BoolLit(true))
             && matches!(arms[1].body.kind, HirExprKind::BoolLit(false));
 
-        let match_temp_idx = self.scopes.len();
-        self.scopes.push(DropScope {
-            kind: ScopeKind::Temp,
-            locals: Vec::new(),
-        });
+        let reuse_enclosing_temp = !drop_before_else
+            && !is_let_else_match
+            && !is_let_chain_match
+            && matches!(self.scopes.last().map(|s| &s.kind), Some(ScopeKind::Temp));
+        let match_temp_idx = if reuse_enclosing_temp {
+            self.scopes.len() - 1
+        } else {
+            let idx = self.scopes.len();
+            self.scopes.push(DropScope {
+                kind: ScopeKind::Temp,
+                locals: Vec::new(),
+            });
+            idx
+        };
 
         let mut pre_stmts = Vec::new();
         let (escrut, src_place) = if self.is_hir_place_expr(&scrutinee) {
@@ -847,15 +856,20 @@ impl<'a> DropElaborator<'a> {
             });
         }
 
-        let match_drops =
-            if is_let_chain_match && let Some(target_scope) = self.if_cond_target_scope {
+        let match_drops = if reuse_enclosing_temp {
+            Vec::new()
+        } else {
+            let drops = if is_let_chain_match && let Some(target_scope) = self.if_cond_target_scope
+            {
                 let tlocs = core::mem::take(&mut self.scopes[match_temp_idx].locals);
                 self.scopes[target_scope].locals.extend(tlocs);
                 Vec::new()
             } else {
                 self.emit_scope_drops(match_temp_idx, span)
             };
-        self.scopes.pop();
+            self.scopes.pop();
+            drops
+        };
 
         let match_expr = HirExpr {
             kind: HirExprKind::Match {

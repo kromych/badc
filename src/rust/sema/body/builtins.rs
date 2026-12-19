@@ -50,6 +50,7 @@ pub(super) fn is_mut_slice_or_str_method(method: &str) -> bool {
             | "get_mut"
             | "get_unchecked_mut"
             | "get_disjoint_mut"
+            | "get_disjoint_unchecked_mut"
             | "chunk_by_mut"
             | "first_mut"
             | "last_mut"
@@ -251,18 +252,7 @@ impl<'a> BodyChecker<'a> {
                         recv
                     } else {
                         let rt = self.sema.types.intern_ref(is_mut_each, rty);
-                        HirExpr {
-                            kind: HirExprKind::Unary {
-                                op: if is_mut_each {
-                                    UnaryOp::AddrOfMut
-                                } else {
-                                    UnaryOp::AddrOf
-                                },
-                                expr: Box::new(recv),
-                            },
-                            ty: rt,
-                            span,
-                        }
+                        self.make_ref_expr(recv, is_mut_each, rt, span)
                     };
                     return self
                         .call_core_helper("array", method, ty_args, arr_ref, args, expected, span)
@@ -275,18 +265,7 @@ impl<'a> BodyChecker<'a> {
                         recv
                     } else {
                         let rt = self.sema.types.intern_ref(mut_ptr || is_mut, rty);
-                        HirExpr {
-                            kind: HirExprKind::Unary {
-                                op: if mut_ptr {
-                                    UnaryOp::AddrOfMut
-                                } else {
-                                    UnaryOp::AddrOf
-                                },
-                                expr: Box::new(recv),
-                            },
-                            ty: rt,
-                            span,
-                        }
+                        self.make_ref_expr(recv, mut_ptr, rt, span)
                     };
                     return Ok(Some(HirExpr {
                         kind: HirExprKind::Cast {
@@ -304,18 +283,7 @@ impl<'a> BodyChecker<'a> {
                         recv
                     } else {
                         let rt = self.sema.types.intern_ref(is_mut_slice, rty);
-                        HirExpr {
-                            kind: HirExprKind::Unary {
-                                op: if is_mut_slice {
-                                    UnaryOp::AddrOfMut
-                                } else {
-                                    UnaryOp::AddrOf
-                                },
-                                expr: Box::new(recv),
-                            },
-                            ty: rt,
-                            span,
-                        }
+                        self.make_ref_expr(recv, is_mut_slice, rt, span)
                     };
                     return Ok(Some(HirExpr {
                         kind: HirExprKind::ArrayToSlice {
@@ -363,6 +331,7 @@ impl<'a> BodyChecker<'a> {
                 | "get_mut"
                 | "get_unchecked_mut"
                 | "get_disjoint_mut"
+                | "get_disjoint_unchecked_mut"
                 | "chunk_by_mut"
                 | "chunks_mut"
                 | "chunks_exact_mut"
@@ -413,7 +382,9 @@ impl<'a> BodyChecker<'a> {
                     {
                         return Ok(Some(ranged));
                     }
-                    if method == "get_disjoint_mut" && args.len() == 1 {
+                    if matches!(method, "get_disjoint_mut" | "get_disjoint_unchecked_mut")
+                        && args.len() == 1
+                    {
                         let is_usize_arr = match &args[0].kind {
                             ExprKind::Array(es) if !es.is_empty() => es.iter().all(|e| {
                                 !matches!(e.kind, ExprKind::Range { .. })
@@ -435,15 +406,14 @@ impl<'a> BodyChecker<'a> {
                             }),
                         };
                         if is_usize_arr {
+                            let helper = if method == "get_disjoint_unchecked_mut" {
+                                "get_disjoint_unchecked_mut_indices"
+                            } else {
+                                "get_disjoint_mut_indices"
+                            };
                             return self
                                 .call_core_helper(
-                                    "slice",
-                                    "get_disjoint_mut_indices",
-                                    ty_args,
-                                    sl_expr,
-                                    args,
-                                    expected,
-                                    span,
+                                    "slice", helper, ty_args, sl_expr, args, expected, span,
                                 )
                                 .map(Some);
                         }
@@ -582,14 +552,7 @@ impl<'a> BodyChecker<'a> {
                         recv
                     } else {
                         let rt = self.sema.types.intern_ref(false, rty);
-                        HirExpr {
-                            kind: HirExprKind::Unary {
-                                op: UnaryOp::AddrOf,
-                                expr: Box::new(recv),
-                            },
-                            ty: rt,
-                            span,
-                        }
+                        self.make_ref_expr(recv, false, rt, span)
                     };
                     let sl_expr = HirExpr {
                         kind: HirExprKind::ArrayToSlice {
@@ -764,6 +727,26 @@ impl<'a> BodyChecker<'a> {
                         span,
                     }));
                 }
+                "as_bytes_mut"
+                    if args.is_empty()
+                        && matches!(
+                            self.sema.types.get(rty),
+                            TypeKind::Ref {
+                                mutable: true,
+                                inner: TY_STR
+                            }
+                        ) =>
+                {
+                    let sl = self.sema.types.intern_slice(TY_U8);
+                    let sl_ref = self.sema.types.intern_ref(true, sl);
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(recv),
+                        },
+                        ty: sl_ref,
+                        span,
+                    }));
+                }
                 "split_once"
                 | "rsplit_once"
                 | "split_inclusive"
@@ -823,7 +806,8 @@ impl<'a> BodyChecker<'a> {
                 | "to_uppercase"
                 | "escape_debug"
                 | "escape_default"
-                    if self.sema.types.is_str_ref(rty) =>
+                    if self.sema.types.is_str_ref(rty)
+                        && (method != "parse" || args.is_empty()) =>
                 {
                     let norm_method = match method {
                         "trim_left" => "trim_start",
@@ -1054,6 +1038,27 @@ impl<'a> BodyChecker<'a> {
                             } else {
                                 "splitn_char"
                             }
+                        } else if let Some(a1t) = a1_ty
+                            && {
+                                let inner = self.sema.types.deref_inner(a1t).unwrap_or(a1t);
+                                matches!(
+                                    self.sema.types.get(inner),
+                                    TypeKind::Array { elem: TY_CHAR, .. }
+                                        | TypeKind::Slice(TY_CHAR)
+                                )
+                            }
+                        {
+                            let is_arr = matches!(
+                                self.sema.types.get(a1t),
+                                TypeKind::Array { elem: TY_CHAR, .. }
+                            );
+                            match (norm_method, is_arr) {
+                                ("splitn", true) => "splitn_char_arr",
+                                ("splitn", false) => "splitn_char_slice",
+                                ("rsplitn", true) => "rsplitn_char_arr",
+                                ("rsplitn", false) => "rsplitn_char_slice",
+                                _ => norm_method,
+                            }
                         } else {
                             norm_method
                         }
@@ -1194,6 +1199,7 @@ impl<'a> BodyChecker<'a> {
                 | "get_mut"
                 | "get_unchecked_mut"
                 | "get_disjoint_mut"
+                | "get_disjoint_unchecked_mut"
                 | "chunk_by_mut"
                 | "chunks_mut"
                 | "chunks_exact_mut"
@@ -1226,7 +1232,9 @@ impl<'a> BodyChecker<'a> {
                     {
                         return Ok(Some(ranged));
                     }
-                    if method == "get_disjoint_mut" && args.len() == 1 {
+                    if matches!(method, "get_disjoint_mut" | "get_disjoint_unchecked_mut")
+                        && args.len() == 1
+                    {
                         let is_usize_arr = match &args[0].kind {
                             ExprKind::Array(es) if !es.is_empty() => es.iter().all(|e| {
                                 !matches!(e.kind, ExprKind::Range { .. })
@@ -1248,15 +1256,14 @@ impl<'a> BodyChecker<'a> {
                             }),
                         };
                         if is_usize_arr {
+                            let helper = if method == "get_disjoint_unchecked_mut" {
+                                "get_disjoint_unchecked_mut_indices"
+                            } else {
+                                "get_disjoint_mut_indices"
+                            };
                             return self
                                 .call_core_helper(
-                                    "slice",
-                                    "get_disjoint_mut_indices",
-                                    ty_args,
-                                    sl_expr,
-                                    args,
-                                    expected,
-                                    span,
+                                    "slice", helper, ty_args, sl_expr, args, expected, span,
                                 )
                                 .map(Some);
                         }
@@ -1411,7 +1418,7 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if let TypeKind::Ptr { mutable, inner } = self.sema.types.get(ptr_rty).clone() {
-            let recv = ptr_recv;
+            let recv = ptr_recv.clone();
             match method {
                 "cast" if args.is_empty() => {
                     let target_inner = if let Some(ga) = ty_args.first() {
@@ -1729,9 +1736,11 @@ impl<'a> BodyChecker<'a> {
         }
 
         // Thin raw pointer methods.
-        if let TypeKind::Ptr { mutable, inner } = self.sema.types.get(rty).clone()
+        if let TypeKind::Ptr { mutable, inner } = self.sema.types.get(ptr_rty).clone()
             && !self.sema.types.is_unsized(inner)
         {
+            let recv = ptr_recv;
+            let rty = ptr_rty;
             match method {
                 "addr" | "expose_provenance" | "expose_addr" if args.is_empty() => {
                     return Ok(Some(HirExpr {
@@ -2164,14 +2173,22 @@ impl<'a> BodyChecker<'a> {
                 | "strict_rem"
                 | "strict_shl"
                 | "strict_shr"
+                | "unchecked_div"
+                | "unchecked_rem"
+                | "unchecked_shl"
+                | "unchecked_shr"
                 | "wrapping_add"
                 | "strict_add"
+                | "unchecked_add"
                 | "wrapping_sub"
                 | "strict_sub"
+                | "unchecked_sub"
                 | "wrapping_mul"
                 | "strict_mul"
+                | "unchecked_mul"
                 | "wrapping_neg"
                 | "strict_neg"
+                | "unchecked_neg"
                 | "saturating_add"
                 | "saturating_sub"
                 | "abs"
@@ -2195,6 +2212,7 @@ impl<'a> BodyChecker<'a> {
                 | "clamp"
                 | "fract"
                 | "round"
+                | "round_ties_even"
                 | "powf"
                 | "powi"
                 | "exp"
@@ -2429,10 +2447,20 @@ impl<'a> BodyChecker<'a> {
             }
             if matches!(
                 method,
-                "strict_div" | "strict_rem" | "strict_shl" | "strict_shr"
+                "strict_div"
+                    | "strict_rem"
+                    | "strict_shl"
+                    | "strict_shr"
+                    | "unchecked_div"
+                    | "unchecked_rem"
+                    | "unchecked_shl"
+                    | "unchecked_shr"
             ) && args.len() == 1
             {
-                let rhs_ty = if matches!(method, "strict_shl" | "strict_shr") {
+                let rhs_ty = if matches!(
+                    method,
+                    "strict_shl" | "strict_shr" | "unchecked_shl" | "unchecked_shr"
+                ) {
                     TY_U32
                 } else {
                     rty
@@ -2440,9 +2468,9 @@ impl<'a> BodyChecker<'a> {
                 let rhs = self.check_expr(&args[0], Some(rhs_ty))?;
                 let rhs = self.coerce_expr(rhs, rhs_ty)?;
                 let op = match method {
-                    "strict_div" => BinOpKind::Div,
-                    "strict_rem" => BinOpKind::Rem,
-                    "strict_shl" => BinOpKind::Shl,
+                    "strict_div" | "unchecked_div" => BinOpKind::Div,
+                    "strict_rem" | "unchecked_rem" => BinOpKind::Rem,
+                    "strict_shl" | "unchecked_shl" => BinOpKind::Shl,
                     _ => BinOpKind::Shr,
                 };
                 return Ok(Some(HirExpr {
@@ -2456,10 +2484,18 @@ impl<'a> BodyChecker<'a> {
                 }));
             }
             let (op, ret_ty, need_arg, arg_ty) = match method {
-                "wrapping_add" | "strict_add" => (BuiltinIntOp::WrappingAdd, rty, true, rty),
-                "wrapping_sub" | "strict_sub" => (BuiltinIntOp::WrappingSub, rty, true, rty),
-                "wrapping_mul" | "strict_mul" => (BuiltinIntOp::WrappingMul, rty, true, rty),
-                "wrapping_neg" | "strict_neg" => (BuiltinIntOp::WrappingNeg, rty, false, rty),
+                "wrapping_add" | "strict_add" | "unchecked_add" => {
+                    (BuiltinIntOp::WrappingAdd, rty, true, rty)
+                }
+                "wrapping_sub" | "strict_sub" | "unchecked_sub" => {
+                    (BuiltinIntOp::WrappingSub, rty, true, rty)
+                }
+                "wrapping_mul" | "strict_mul" | "unchecked_mul" => {
+                    (BuiltinIntOp::WrappingMul, rty, true, rty)
+                }
+                "wrapping_neg" | "strict_neg" | "unchecked_neg" => {
+                    (BuiltinIntOp::WrappingNeg, rty, false, rty)
+                }
                 "saturating_add" => (BuiltinIntOp::SaturatingAdd, rty, true, rty),
                 "saturating_sub" => (BuiltinIntOp::SaturatingSub, rty, true, rty),
                 "abs" | "strict_abs" => (BuiltinIntOp::Abs, rty, false, rty),
@@ -2976,6 +3012,8 @@ impl<'a> BodyChecker<'a> {
             let libm_helper: Option<(&str, usize)> = match (method, fk) {
                 ("round", FloatKind::F64) => Some(("round", 0)),
                 ("round", FloatKind::F32) => Some(("roundf", 0)),
+                ("round_ties_even", FloatKind::F64) => Some(("rint", 0)),
+                ("round_ties_even", FloatKind::F32) => Some(("rintf", 0)),
                 ("powf", FloatKind::F64) => Some(("pow", 1)),
                 ("powf", FloatKind::F32) => Some(("powf", 1)),
                 ("powi", FloatKind::F64) => Some(("powi_f64", 1)),
@@ -3159,6 +3197,63 @@ impl<'a> BodyChecker<'a> {
             };
         }
         let hb_orig = hb_raw.clone();
+        let orig_inner = self
+            .sema
+            .types
+            .deref_inner(hb_orig.ty)
+            .unwrap_or(hb_orig.ty);
+        if matches!(self.sema.types.get(orig_inner), TypeKind::Struct(_))
+            && self.sema.vec_elem_ty(orig_inner).is_none()
+            && !self.sema.is_string_ty(orig_inner)
+            && self.sema.box_inner_ty(orig_inner).is_none()
+            && self.sema.rc_inner_ty(orig_inner).is_none()
+            && let Some(idx_tid) = self
+                .sema
+                .core_trait_id("ops", if mutable { "IndexMut" } else { "Index" })
+            && !self
+                .sema
+                .collect_trait_impl_candidates(idx_tid, orig_inner)
+                .is_empty()
+        {
+            let range_ast = Expr {
+                kind: ExprKind::Range {
+                    start: start.cloned().map(Box::new),
+                    end: end.cloned().map(Box::new),
+                    inclusive,
+                },
+                span,
+            };
+            if let Some(indexed) =
+                self.try_call_index_trait(hb_orig.clone(), &range_ast, mutable, span)?
+            {
+                let res_ref = if let HirExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    expr: inner_ref,
+                } = indexed.kind
+                {
+                    *inner_ref
+                } else {
+                    let rty = self.sema.types.intern_ref(mutable, indexed.ty);
+                    HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: if mutable {
+                                UnaryOp::AddrOfMut
+                            } else {
+                                UnaryOp::AddrOf
+                            },
+                            expr: Box::new(indexed),
+                        },
+                        ty: rty,
+                        span,
+                    }
+                };
+                return if let Some(exp) = expected {
+                    self.coerce_expr(res_ref, exp)
+                } else {
+                    Ok(res_ref)
+                };
+            }
+        }
         let mut hb = self.unwrap_indexable_container(hb_raw, mutable, span);
         let is_builtin_sliceable = match self.sema.types.get(hb.ty) {
             TypeKind::Array { .. } => true,
@@ -3243,7 +3338,7 @@ impl<'a> BodyChecker<'a> {
                     let sl = self.sema.types.intern_slice(*elem);
                     self.sema.types.intern_ref(mutable, sl)
                 }
-                TypeKind::Str => TY_STR_REF,
+                TypeKind::Str => self.sema.types.intern_ref(mutable, TY_STR),
                 _ => {
                     return Err(RustError::new(
                         Phase::Sema,
@@ -3488,7 +3583,7 @@ impl<'a> BodyChecker<'a> {
             Some(e) => *e,
             None => len_use(span),
         };
-        let cond = HirExpr {
+        let mut cond = HirExpr {
             kind: HirExprKind::Binary {
                 op: BinOpKind::LogAnd,
                 lhs: Box::new(HirExpr {
@@ -3513,6 +3608,45 @@ impl<'a> BodyChecker<'a> {
             ty: TY_BOOL,
             span,
         };
+        if is_str
+            && let Some(cm) = self.sema.core_mod_id
+            && let Some(&str_mod) = self.sema.modules[cm].submodules.get("str")
+            && let Some(&icb_fid) = self.sema.modules[str_mod].fns.get("is_char_boundary")
+        {
+            let st_ok = HirExpr {
+                kind: HirExprKind::CallDirect {
+                    callee: icb_fid,
+                    args: vec![sl_use(span), st_use(span)],
+                },
+                ty: TY_BOOL,
+                span,
+            };
+            let en_ok = HirExpr {
+                kind: HirExprKind::CallDirect {
+                    callee: icb_fid,
+                    args: vec![sl_use(span), en_use(span)],
+                },
+                ty: TY_BOOL,
+                span,
+            };
+            cond = HirExpr {
+                kind: HirExprKind::Binary {
+                    op: BinOpKind::LogAnd,
+                    lhs: Box::new(cond),
+                    rhs: Box::new(HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: BinOpKind::LogAnd,
+                            lhs: Box::new(st_ok),
+                            rhs: Box::new(en_ok),
+                        },
+                        ty: TY_BOOL,
+                        span,
+                    }),
+                },
+                ty: TY_BOOL,
+                span,
+            };
+        }
         let sliced = HirExpr {
             kind: HirExprKind::Slice {
                 base: Box::new(sl_use(span)),
@@ -3840,7 +3974,7 @@ impl<'a> BodyChecker<'a> {
                     let sl = self.sema.types.intern_slice(*elem);
                     self.sema.types.intern_ref(mutable, sl)
                 }
-                TypeKind::Str => TY_STR_REF,
+                TypeKind::Str => self.sema.types.intern_ref(mutable, TY_STR),
                 _ => return Ok(None),
             },
             _ => return Ok(None),

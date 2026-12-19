@@ -229,6 +229,15 @@ impl<'a> Parser<'a> {
                 };
                 Err(RustError::new(Phase::Macro, span, msg))
             }
+            "try" => {
+                let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
+                let inner = sub.parse_expr()?;
+                let _ = sub.eat(&TokenKind::Comma);
+                Ok(Some(Expr {
+                    kind: ExprKind::Try(Box::new(inner)),
+                    span,
+                }))
+            }
             "ready" => {
                 let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
                 let scrutinee = sub.parse_expr()?;
@@ -1652,28 +1661,13 @@ impl<'a> Parser<'a> {
                 let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
                 let place = sub.parse_expr()?;
                 Ok(Some(Expr {
-                    kind: ExprKind::Cast {
-                        expr: Box::new(Expr {
-                            kind: ExprKind::Unary {
-                                op: if mutable {
-                                    UnaryOp::AddrOfMut
-                                } else {
-                                    UnaryOp::AddrOf
-                                },
-                                expr: Box::new(place),
-                            },
-                            span,
-                        }),
-                        ty: TypeExpr {
-                            kind: TypeExprKind::Ptr {
-                                mutable,
-                                inner: Box::new(TypeExpr {
-                                    kind: TypeExprKind::Infer,
-                                    span,
-                                }),
-                            },
-                            span,
+                    kind: ExprKind::Unary {
+                        op: if mutable {
+                            UnaryOp::RawAddrOfMut
+                        } else {
+                            UnaryOp::RawAddrOfConst
                         },
+                        expr: Box::new(place),
                     },
                     span,
                 }))

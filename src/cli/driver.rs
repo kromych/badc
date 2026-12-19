@@ -74,6 +74,9 @@ pub(crate) fn run() {
     };
     super::diag::set_color(cli.color);
     super::compile::set_thread_budget(cli.jobs);
+    if let Some(n) = cli.backend_threads {
+        badc::set_backend_threads(n);
+    }
     // What the command line itself raised, before any input is opened.
     for line in &cli.diagnostics {
         eprintln!("{line}");

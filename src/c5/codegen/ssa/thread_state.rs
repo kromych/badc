@@ -25,6 +25,10 @@ pub(crate) struct Settings {
     pub spans: bool,
     /// Every allocation checked, as under `BADC_VERIFY_ALLOC`.
     pub check_allocations: bool,
+    /// The threads the pool's calls take, lent or not.
+    pub threads: Option<usize>,
+    /// Running a chunk of a pool call: a nested call stays on the thread.
+    pub in_pool: bool,
 }
 
 impl Settings {
@@ -34,6 +38,8 @@ impl Settings {
         crowd_bounds: None,
         spans: false,
         check_allocations: false,
+        threads: None,
+        in_pool: false,
     };
 }
 

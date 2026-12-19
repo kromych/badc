@@ -167,8 +167,9 @@ pub use c5::{
     Target, TargetSet, Trace, VariableInfo, Vm, VmDebugger, VmMemory, VmSession, VmStep,
     X86ExtOption, X86Features, allocation_stats, dep_escape, dep_prerequisites, dep_render,
     embedded_headers, fit_expr_depth_to_stack, fixed_register, host_environment, jit_load, jit_run,
-    jit_run_with_options, mach_o_symbol_name, predefined_symbols, set_thread_budget,
-    set_worker_stack, stack_guard_sysreg, vm_arg_f32, vm_arg_f64, vm_ret_f32, vm_ret_f64,
+    jit_run_with_options, mach_o_symbol_name, predefined_symbols, set_backend_threads,
+    set_thread_budget, set_worker_stack, stack_guard_sysreg, vm_arg_f32, vm_arg_f64, vm_ret_f32,
+    vm_ret_f64,
 };
 #[cfg(feature = "native-emit")]
 pub use c5::{

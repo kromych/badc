@@ -273,6 +273,7 @@ std::thread_local! {
 /// Next value of the per-lowering asm-instance sequence.
 #[cfg(feature = "std")]
 pub(crate) fn next_asm_instance() -> u32 {
+    debug_assert!(!crate::c5::codegen::ssa::thread_state::settings().in_pool);
     ASM_INSTANCE.with(|c| {
         let v = c.get();
         c.set(v.wrapping_add(1));

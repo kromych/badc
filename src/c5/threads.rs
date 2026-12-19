@@ -10,6 +10,8 @@ struct Budget(AtomicUsize);
 
 static BUDGET: Budget = Budget(AtomicUsize::new(0));
 static STACK: AtomicUsize = AtomicUsize::new(0);
+static BACKEND: AtomicUsize = AtomicUsize::new(0);
+static UNMETERED: Budget = Budget(AtomicUsize::new(usize::MAX / 2));
 
 /// Lend compiles up to `n` threads beyond the ones that call in. A library
 /// that never sets it runs each compile on the calling thread.
@@ -21,6 +23,17 @@ pub fn set_thread_budget(n: usize) {
 /// platform's.
 pub fn set_worker_stack(bytes: usize) {
     STACK.store(bytes, Ordering::Relaxed);
+}
+
+/// Run each lowering's per-function work on at most `n` threads, the
+/// calling one included, whatever the unit's size; 1 runs it there.
+pub fn set_backend_threads(n: usize) {
+    BACKEND.store(n, Ordering::Relaxed);
+}
+
+/// The backend's thread count, if one was set.
+pub(crate) fn backend_threads() -> Option<usize> {
+    Some(BACKEND.load(Ordering::Relaxed)).filter(|&n| n > 0)
 }
 
 #[cfg(feature = "std")]
@@ -68,6 +81,11 @@ impl LentThreads {
     /// the platform starts no thread.
     pub fn take(want: usize) -> Self {
         BUDGET.lend(want)
+    }
+
+    /// `want` threads outside the budget, for a test that asks for them.
+    pub(crate) fn unmetered(want: usize) -> Self {
+        UNMETERED.lend(want)
     }
 
     /// The threads held.

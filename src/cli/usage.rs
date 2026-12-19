@@ -238,6 +238,12 @@ Multi-TU knobs:
                            WinMain / wWinMain program is a windows
                            one, as link.exe infers.
   -mwindows, -mconsole     --subsystem=windows / console.
+  --backend-threads=N      Run a lowering's per-function work on at
+                           most N threads of the --jobs budget,
+                           whatever the unit's size; 1 keeps it on
+                           one. Without it a unit of many functions
+                           takes what the budget holds. The output is
+                           the same for every N.
   --jobs N, -jN            Compile independent `.c` sources
                            concurrently in up to N worker threads
                            (capped at the source count). Output is

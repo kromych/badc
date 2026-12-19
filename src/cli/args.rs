@@ -572,6 +572,9 @@ pub(crate) struct Cli {
     pub(crate) sysroot: Option<PathBuf>,
     /// `--jobs N` / `-jN`; `None` leaves the host parallelism default.
     pub(crate) jobs: Option<usize>,
+    /// `--backend-threads N`: a lowering's per-function work on at most N
+    /// threads of the `--jobs` budget.
+    pub(crate) backend_threads: Option<usize>,
     pub(crate) track_pointers: bool,
     pub(crate) trace: bool,
     pub(crate) deps: Option<DepOptions>,
@@ -825,6 +828,7 @@ struct Parser {
     badc_home: Option<PathBuf>,
     sysroot: Option<PathBuf>,
     jobs: Option<usize>,
+    backend_threads: Option<usize>,
     track_pointers: bool,
     trace: bool,
     positional: Vec<String>,
@@ -1800,6 +1804,17 @@ impl Parser {
             }
             s if s.starts_with("--jobs=") => {
                 self.jobs = Some(parse_jobs(&s["--jobs=".len()..])?);
+            }
+            "--backend-threads" => {
+                let n = operand(
+                    iter,
+                    "badc: error: --backend-threads requires a positive integer N",
+                )?;
+                self.backend_threads = Some(positive("--backend-threads", &n)?);
+            }
+            s if s.starts_with("--backend-threads=") => {
+                let n = &s["--backend-threads=".len()..];
+                self.backend_threads = Some(positive("--backend-threads", n)?);
             }
             s if s.starts_with("-j")
                 && s.len() > 2
@@ -3462,6 +3477,7 @@ impl Parser {
             badc_home: self.badc_home,
             sysroot: self.sysroot,
             jobs: self.jobs,
+            backend_threads: self.backend_threads,
             track_pointers: self.track_pointers,
             trace: self.trace,
             deps,
@@ -4065,10 +4081,15 @@ impl Parser {
 
 /// A `--jobs` / `-j` value: a positive integer.
 fn parse_jobs(s: &str) -> Result<usize, ParseError> {
+    positive("--jobs (-j)", s)
+}
+
+/// The positive integer `option` takes.
+fn positive(option: &str, s: &str) -> Result<usize, ParseError> {
     match s.parse::<usize>() {
         Ok(n) if n >= 1 => Ok(n),
         _ => Err(ParseError::diag(format!(
-            "badc: error: --jobs (-j) requires a positive integer, got `{s}`"
+            "badc: error: {option} requires a positive integer, got `{s}`"
         ))),
     }
 }
@@ -5413,6 +5434,26 @@ mod tests {
                 .deps
                 .unwrap()
                 .target_from_output
+        );
+    }
+
+    #[test]
+    fn backend_threads_takes_both_spellings_and_rejects_zero() {
+        for args in [
+            &["--backend-threads", "3"][..],
+            &["--backend-threads=3"][..],
+        ] {
+            let mut v = args.to_vec();
+            v.push("a.c");
+            assert_eq!(parse(&v).backend_threads, Some(3), "{args:?}");
+        }
+        assert_eq!(parse(&["a.c"]).backend_threads, None);
+        assert_eq!(
+            reject(&["--backend-threads=0", "a.c"]),
+            (
+                "badc: error: --backend-threads requires a positive integer, got `0`".to_string(),
+                1
+            )
         );
     }
 

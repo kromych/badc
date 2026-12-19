@@ -77,7 +77,7 @@ pub use object::{
     NativeEmit, NativeImage, emit_native, emit_native_reporting, emit_native_with_options,
     emit_native_with_options_owned,
 };
-pub use threads::{LentThreads, set_thread_budget, set_worker_stack};
+pub use threads::{LentThreads, set_backend_threads, set_thread_budget, set_worker_stack};
 pub use {
     aarch64_isa::{Aarch64ExtError, Aarch64Features},
     codegen::{

@@ -377,9 +377,7 @@ pub(crate) static O0: &[Pass] = &[
         name: "passes::narrow::mark_compares",
         when: |cx, _| !cx.probe(),
         run: |_, funcs| {
-            for func in funcs.iter_mut() {
-                passes::narrow::mark_compares(func, false);
-            }
+            super::pool::for_each_mut(funcs, |func| passes::narrow::mark_compares(func, false));
         },
     },
     // A body holding an argument pack, out of line, is an error.

@@ -235,6 +235,10 @@ These help when badc itself is the suspect:
   placement of each value to stderr before lowering.
 * `--verify-ssa` checks the SSA form after each pass and stops at the first
   pass that breaks it. A debug build of badc always checks.
+* `--backend-threads=N` runs a lowering's per-function work on at most N
+  threads of the `--jobs` budget, even for a small unit, and
+  `--backend-threads=1` keeps it on one. The output is the same for every N,
+  so a difference between two counts is a defect.
 * A badc built with the `codegen_test` feature prints each function's SSA
   after every pass whose name contains `BADC_DUMP_AFTER` (`all` for every
   pass), for the functions `BADC_DUMP_FN` names, comma-separated: the first

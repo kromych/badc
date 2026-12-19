@@ -53,6 +53,12 @@ pub(crate) fn worker_count(jobs: Option<usize>, count: usize) -> usize {
     n.min(count).max(1)
 }
 
+/// Lend compiles the threads past the driver's: `--jobs` or the host's
+/// parallelism, less the one that calls in.
+pub(crate) fn set_thread_budget(jobs: Option<usize>) {
+    badc::set_thread_budget(worker_count(jobs, usize::MAX) - 1);
+}
+
 /// Per-invocation compile inputs shared across `--jobs` workers by
 /// reference. Fixed before the first unit compiles and never mutated
 /// while one is in flight.
@@ -149,6 +155,9 @@ where
     // still the one reported.
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
+    // The workers take the waiting driver thread's place and W - 1 lent
+    // ones, each handed back as a worker finishes, for the units' backends.
+    let lent = badc::LentThreads::take(workers - 1);
     let (tx, rx) = std::sync::mpsc::channel::<(usize, TuLog, Result<P, ()>)>();
     let mut slots: Vec<Option<(TuLog, Result<P, ()>)>> = (0..units.len()).map(|_| None).collect();
     std::thread::scope(|scope| {
@@ -157,6 +166,7 @@ where
             let next = &next;
             let failed = &failed;
             let compile = &compile;
+            let lent = &lent;
             std::thread::Builder::new()
                 .stack_size(STACK_GRANTED.load(Ordering::Relaxed))
                 .spawn_scoped(scope, move || {
@@ -174,6 +184,7 @@ where
                             failed.store(true, Ordering::Relaxed);
                         }
                     }
+                    lent.give_back_one();
                 })
                 .expect("spawn compile worker");
         }

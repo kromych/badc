@@ -157,21 +157,11 @@ impl OnDemandSources {
     }
 }
 
-/// `f` over `items`, each on a thread of its own where the host has threads;
+/// `f` over `items` on the calling thread and the threads the budget lends;
 /// the results come back in the order of `items`.
 pub fn map_concurrently<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    if !crate::c5::host::STD_HAS_THREADS {
-        return items.iter().map(f).collect();
-    }
-    std::thread::scope(|scope| {
-        let f = &f;
-        let jobs: Vec<_> = (items.iter())
-            .map(|item| scope.spawn(move || f(item)))
-            .collect();
-        (jobs.into_iter())
-            .map(|job| job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-            .collect()
-    })
+    let lent = crate::c5::threads::LentThreads::take(items.len().saturating_sub(1));
+    crate::c5::threads::run_on(items.iter().collect(), &lent, f)
 }
 
 /// One on-demand source: what it compiles under, the names its index lists,

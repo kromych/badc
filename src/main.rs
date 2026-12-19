@@ -11,6 +11,7 @@ fn main() {
             .stack_size(stack)
             .spawn(move || {
                 cli::STACK_GRANTED.store(stack, std::sync::atomic::Ordering::Relaxed);
+                badc::set_worker_stack(stack);
                 badc::fit_expr_depth_to_stack(stack);
                 #[cfg(feature = "zig")]
                 badc::zig::fit_comptime_depth_to_stack(stack);

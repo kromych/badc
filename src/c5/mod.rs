@@ -44,6 +44,7 @@ mod simd;
 pub mod softfloat;
 pub(crate) mod softfp;
 pub(crate) mod symbol;
+pub(crate) mod threads;
 pub(crate) mod token;
 mod vm;
 mod x86_isa;
@@ -76,6 +77,7 @@ pub use object::{
     NativeEmit, NativeImage, emit_native, emit_native_reporting, emit_native_with_options,
     emit_native_with_options_owned,
 };
+pub use threads::{LentThreads, set_thread_budget, set_worker_stack};
 pub use {
     aarch64_isa::{Aarch64ExtError, Aarch64Features},
     codegen::{

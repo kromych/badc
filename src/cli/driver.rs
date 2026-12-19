@@ -20,6 +20,7 @@ use super::vm::run_in_process;
 
 pub(crate) fn run() {
     let raw: Vec<String> = std::env::args().collect();
+    super::compile::set_thread_budget(None);
 
     // Linker-driver dispatch: invoked as `ld` (argv[0]) or with a
     // leading `--ld`, the remaining arguments follow GNU ld's
@@ -72,6 +73,7 @@ pub(crate) fn run() {
         Err(e) => e.report(),
     };
     super::diag::set_color(cli.color);
+    super::compile::set_thread_budget(cli.jobs);
     // What the command line itself raised, before any input is opened.
     for line in &cli.diagnostics {
         eprintln!("{line}");

@@ -1,0 +1,196 @@
+//! The threads a process lends its compiles beyond the ones that call in:
+//! one budget the driver's units and a lowering's functions take from
+//! without waiting, and the stack each such thread gets.
+
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+/// Threads not lent out.
+#[derive(Debug)]
+struct Budget(AtomicUsize);
+
+static BUDGET: Budget = Budget(AtomicUsize::new(0));
+static STACK: AtomicUsize = AtomicUsize::new(0);
+
+/// Lend compiles up to `n` threads beyond the ones that call in. A library
+/// that never sets it runs each compile on the calling thread.
+pub fn set_thread_budget(n: usize) {
+    BUDGET.0.store(n, Ordering::Relaxed);
+}
+
+/// The stack reservation of a lent thread; 0, the default, is the
+/// platform's.
+pub fn set_worker_stack(bytes: usize) {
+    STACK.store(bytes, Ordering::Relaxed);
+}
+
+#[cfg(feature = "std")]
+pub(crate) fn worker_stack() -> usize {
+    STACK.load(Ordering::Relaxed)
+}
+
+impl Budget {
+    fn lend(&'static self, want: usize) -> LentThreads {
+        let want = if crate::c5::host::STD_HAS_THREADS {
+            want
+        } else {
+            0
+        };
+        let got = take_up_to(&self.0, want);
+        LentThreads {
+            from: self,
+            held: AtomicUsize::new(got),
+        }
+    }
+}
+
+/// Take up to `want` from `n`; what was taken.
+fn take_up_to(n: &AtomicUsize, want: usize) -> usize {
+    let mut have = n.load(Ordering::Acquire);
+    loop {
+        let got = have.min(want);
+        match n.compare_exchange_weak(have, have - got, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return got,
+            Err(now) => have = now,
+        }
+    }
+}
+
+/// Threads taken from the budget, returned as they are handed back and
+/// the rest when dropped.
+#[derive(Debug)]
+pub struct LentThreads {
+    from: &'static Budget,
+    held: AtomicUsize,
+}
+
+impl LentThreads {
+    /// Up to `want` threads, as many as the budget holds now; none where
+    /// the platform starts no thread.
+    pub fn take(want: usize) -> Self {
+        BUDGET.lend(want)
+    }
+
+    /// The threads held.
+    pub fn count(&self) -> usize {
+        self.held.load(Ordering::Acquire)
+    }
+
+    /// Hand one thread back to the budget, if any is held.
+    pub fn give_back_one(&self) {
+        if take_up_to(&self.held, 1) == 1 {
+            self.from.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+impl Drop for LentThreads {
+    fn drop(&mut self) {
+        self.from
+            .0
+            .fetch_add(*self.held.get_mut(), Ordering::AcqRel);
+    }
+}
+
+/// `work` over `items` on the calling thread and the threads `lent` holds,
+/// each result at its item's index. Items are handed out in index order;
+/// after a panic no more are, and the lowest-index item's panic is raised.
+#[cfg(feature = "std")]
+pub(crate) fn run_on<I: Send, R: Send>(
+    items: Vec<I>,
+    lent: &LentThreads,
+    work: impl Fn(I) -> R + Sync,
+) -> Vec<R> {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    if lent.count() == 0 {
+        return items.into_iter().map(work).collect();
+    }
+    let n = items.len();
+    let queue = Mutex::new(items.into_iter().enumerate());
+    let stop = AtomicBool::new(false);
+    let take = || {
+        let mut done = Vec::new();
+        while !stop.load(Ordering::Acquire) {
+            let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
+            let Some((i, item)) = next else { break };
+            let out = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| work(item)));
+            stop.fetch_or(out.is_err(), Ordering::AcqRel);
+            done.push((i, out));
+        }
+        done
+    };
+    let mut slots: Vec<Option<std::thread::Result<R>>> = (0..n).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let take = &take;
+        let workers: Vec<_> = (0..lent.count())
+            .filter_map(|_| {
+                let b = std::thread::Builder::new();
+                let b = match worker_stack() {
+                    0 => b,
+                    bytes => b.stack_size(bytes),
+                };
+                b.spawn_scoped(scope, take).ok()
+            })
+            .collect();
+        let mine = take();
+        for done in workers.into_iter().map(|w| w.join()).chain([Ok(mine)]) {
+            for (i, out) in done.unwrap_or_else(|p| std::panic::resume_unwind(p)) {
+                slots[i] = Some(out);
+            }
+        }
+    });
+    // Every item below the lowest panicking one was handed out before it,
+    // so its slot is full.
+    (slots.into_iter().map_while(|s| s))
+        .map(|out| out.unwrap_or_else(|p| std::panic::resume_unwind(p)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lent_threads_come_back_to_the_budget() {
+        let budget: &'static Budget =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Budget(AtomicUsize::new(3))));
+        let lent = budget.lend(5);
+        assert_eq!(lent.count(), 3);
+        assert_eq!(budget.lend(1).count(), 0);
+        lent.give_back_one();
+        assert_eq!((lent.count(), budget.0.load(Ordering::Acquire)), (2, 1));
+        drop(lent);
+        assert_eq!(budget.lend(8).count(), 3);
+    }
+
+    #[test]
+    fn results_keep_the_order_of_the_items() {
+        let budget: &'static Budget =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Budget(AtomicUsize::new(3))));
+        let lent = budget.lend(3);
+        let out = run_on((0..1000u64).collect(), &lent, |i| {
+            std::thread::yield_now();
+            i * i
+        });
+        assert_eq!(
+            out,
+            (0..1000u64).map(|i| i * i).collect::<alloc::vec::Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_lowest_index_panic_is_raised() {
+        let budget: &'static Budget =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Budget(AtomicUsize::new(3))));
+        let lent = budget.lend(3);
+        let caught = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            run_on((0..64usize).collect(), &lent, |i| {
+                if i % 16 == 5 {
+                    std::panic::panic_any(i);
+                }
+                i
+            })
+        }));
+        assert_eq!(caught.unwrap_err().downcast_ref::<usize>(), Some(&5));
+    }
+}

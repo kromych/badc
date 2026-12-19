@@ -7490,6 +7490,14 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// The `{}` that an `else`-less loop yields when it completes, if its
+    /// `break`s or its result type make that a value to merge.
+    fn loop_completion(&mut self, sc: &Scope, span: Span) -> Option<HirExpr> {
+        sc.break_ty.filter(|&t| t != TypeId::VOID)?;
+        let t = self.result_type(sc.break_result);
+        self.void_under(t, span)
+    }
+
     fn loop_peer_type(
         &mut self,
         lid: u32,
@@ -8344,6 +8352,10 @@ impl<'a> FnAnalyzer<'a> {
                 else_brk = brk;
                 h
             });
+            let else_hir = match exited {
+                true => else_hir,
+                false => else_hir.or_else(|| self.loop_completion(&popped, span)),
+            };
             let bty = self.loop_result_type(&popped, exited, else_hir.as_ref());
             if popped.break_ty.is_some() && bty != TypeId::NORETURN {
                 self.coerce_breaks_in_stmts(&mut stmts, lid, bty);
@@ -8679,7 +8691,10 @@ impl<'a> FnAnalyzer<'a> {
         let [HirStmt::Expr(mut body_wrapped)] = body_wrapped else {
             unreachable!("the loop body is one expression")
         };
-        let mut else_hir = else_hir;
+        let mut else_hir = match always {
+            true => else_hir,
+            false => else_hir.or_else(|| self.loop_completion(&popped, span).map(Box::new)),
+        };
         let res_ty = if endless {
             TypeId::NORETURN
         } else if value.is_some() {
@@ -9144,11 +9159,12 @@ impl<'a> FnAnalyzer<'a> {
             span,
         };
         let mut else_brk = None;
-        let mut else_hir = else_expr.map(|ee| {
+        let else_hir = else_expr.map(|ee| {
             let (h, brk) = self.check_loop_else(label, ee, target_ty, popped.break_ty);
             else_brk = brk;
             Box::new(h)
         });
+        let mut else_hir = else_hir.or_else(|| self.loop_completion(&popped, span).map(Box::new));
         let mut body = HirExpr {
             kind: HirExprKind::Block(HirBlock {
                 label: None,
@@ -9683,6 +9699,10 @@ impl<'a> FnAnalyzer<'a> {
             else_brk = brk;
             Box::new(h)
         });
+        let else_hir = match exited {
+            true => else_hir,
+            false => else_hir.or_else(|| self.loop_completion(&popped, span).map(Box::new)),
+        };
         let res_ty = self.loop_result_type(&popped, exited, else_hir.as_deref());
         let else_hir = else_hir.map(|eh| match eh.ty == res_ty || eh.ty == TypeId::NORETURN {
             true => eh,
@@ -10777,6 +10797,10 @@ impl<'a> FnAnalyzer<'a> {
                 None => h,
             })
         });
+        let val = match value {
+            Some(_) => val,
+            None => self.void_break(sidx, target_ty, span),
+        };
         let mut defers = Vec::new();
         self.emit_defers_from(sidx, &mut defers);
         let mut stmts = Vec::new();
@@ -10817,6 +10841,41 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             }
         }
+    }
+
+    /// The `{}` that a `break` with no operand gives the scope `sidx`: its
+    /// type joins the scope's break type, and under a result type it is the
+    /// `break`'s operand, coerced.
+    fn void_break(
+        &mut self,
+        sidx: usize,
+        target_ty: Option<TypeId>,
+        span: Span,
+    ) -> Option<Box<HirExpr>> {
+        let (at, sc) = (Some(span), &self.scopes[sidx]);
+        let (prev_at, had_runtime) = (sc.break_at, sc.break_runtime_ty.is_some());
+        let bty = match sc.break_ty {
+            Some(p) => self.merge_type(target_ty, span, (p, prev_at), (TypeId::VOID, at)),
+            None => TypeId::VOID,
+        };
+        let sc = &mut self.scopes[sidx];
+        let rty = if had_runtime { bty } else { TypeId::VOID };
+        (sc.break_runtime_ty, sc.break_ty) = (Some(rty), Some(bty));
+        sc.break_at = prev_at.or(at);
+        let t = self.result_type(target_ty).filter(|&t| t != TypeId::VOID)?;
+        self.void_under(Some(t), span).map(Box::new)
+    }
+
+    /// `{}`, coerced to the result type `t` if any: `None` when it does not
+    /// coerce, which `coerce_hir` reports.
+    fn void_under(&mut self, t: Option<TypeId>, span: Span) -> Option<HirExpr> {
+        let v = self.void_expr(span);
+        let Some(t) = t else {
+            return Some(v);
+        };
+        let coerces = self.sema.void_coerces(t);
+        let h = self.coerce_hir(v, t);
+        coerces.then_some(h)
     }
 
     /// `e` evaluated into a temporary ahead of `out`: the temporary, or the
@@ -12699,6 +12758,10 @@ impl<'a> FnAnalyzer<'a> {
         }
         self.sema.note_error_flow(expr.ty, dst_ty);
         let span = expr.span;
+        if expr.ty == TypeId::VOID && !self.sema.void_coerces(dst_ty) {
+            self.sema.err_coercion(self.file, span, expr.ty, dst_ty);
+            return expr;
+        }
         let notes = self.ptr_coercion_notes(expr.ty, dst_ty);
         if !notes.is_empty() {
             let (dst, src) = (

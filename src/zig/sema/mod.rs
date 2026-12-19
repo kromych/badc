@@ -2471,6 +2471,18 @@ impl Sema {
         }
     }
 
+    /// Whether `{}` coerces to `dst`: `void`, or an optional or error union
+    /// of a type it coerces to.
+    pub fn void_coerces(&self, dst: TypeId) -> bool {
+        match self.types.get(dst) {
+            TypeKind::Void | TypeKind::Generic => true,
+            TypeKind::Optional(p) | TypeKind::ErrorUnion { payload: p, .. } => {
+                self.void_coerces(*p)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether a run-time value of the numeric type `src` coerces to `dst`:
     /// an integer to an integer type holding all its values or to a float
     /// whose significand holds its precision, a float to a float at least as

@@ -13552,6 +13552,134 @@ pub fn main() u8 {
     );
 }
 
+/// As Zig's AstGen, a `break` with no operand gives its target `{}`, as
+/// does a loop with no `else` that completes: under a result type, `{}` is
+/// coerced to it, here a `void` payload.
+#[test]
+fn a_break_with_no_operand_and_a_completed_loop_give_void() {
+    run_zig_both(
+        r#"
+fn blockReturn(xs: []const u32) error{Bad}!void {
+    return blk: {
+        if (xs[1] == 99) return error.Bad;
+        break :blk;
+    };
+}
+fn forReturn(xs: []const u32) error{Bad}!void {
+    return for (xs) |x| {
+        if (x == 99) return error.Bad;
+    };
+}
+fn whileReturn(xs: []const u32) error{Bad}!void {
+    var i: usize = 0;
+    return while (i < xs.len) : (i += 1) {
+        if (xs[i] == 99) return error.Bad;
+    };
+}
+fn inlineForReturn(n: u32) error{Bad}!void {
+    return inline for (.{ 1, 2 }) |v| {
+        if (v == n) return error.Bad;
+    };
+}
+fn switchReturn(n: u32) error{Bad}!void {
+    return sw: switch (n) {
+        0 => break :sw,
+        else => error.Bad,
+    };
+}
+fn optionalVoid(n: u32) ?void {
+    return blk: {
+        if (n == 0) break :blk null;
+        break :blk;
+    };
+}
+fn endless(n: u32) u32 {
+    const x = while (true) {
+        if (n > 1) break n;
+    };
+    return x;
+}
+fn comptimeExit() usize {
+    return inline for (.{ 1, 2, 3 }, 0..) |v, i| {
+        if (v == 2) break i;
+    };
+}
+pub fn main() u8 {
+    const good = [_]u32{ 1, 2, 3 };
+    const bad = [_]u32{ 1, 99 };
+    blockReturn(&good) catch return 1;
+    forReturn(&good) catch return 2;
+    whileReturn(&good) catch return 3;
+    inlineForReturn(3) catch return 4;
+    switchReturn(0) catch return 5;
+    if (blockReturn(&bad)) |_| return 6 else |_| {}
+    if (forReturn(&bad)) |_| return 7 else |_| {}
+    if (whileReturn(&bad)) |_| return 8 else |_| {}
+    if (inlineForReturn(2)) |_| return 9 else |_| {}
+    if (switchReturn(1)) |_| return 10 else |_| {}
+    if (optionalVoid(1) == null or optionalVoid(0) != null) return 11;
+    if (endless(5) != 5 or comptimeExit() != 1) return 12;
+    return 42;
+}
+"#,
+        42,
+    );
+}
+
+/// `{}`, written or given by a `break` with no operand or a completed
+/// `else`-less loop, is rejected by a result type it does not coerce to and
+/// by a peer type it does not join.
+#[test]
+fn the_void_of_a_break_with_no_operand_is_coerced_and_joined() {
+    for (body, want) in [
+        (
+            "const x = while (c) { break 5; };",
+            "incompatible types: `comptime_int` and `void`",
+        ),
+        (
+            "const x: u32 = while (c) { break 5; };",
+            "expected type `u32`, found `void`",
+        ),
+        (
+            "const x = blk: { if (c) break :blk 5; break :blk; };",
+            "incompatible types: `comptime_int` and `void`",
+        ),
+        (
+            "const x: ?u32 = blk: { if (c) break :blk 5; break :blk; };",
+            "expected type `?u32`, found `void`",
+        ),
+        (
+            "const x = while (c) { break; } else 7;",
+            "incompatible types: `void` and `comptime_int`",
+        ),
+        (
+            "const x: usize = inline for (.{ 1, 2 }, 0..) |v, i| { if (c and v == 2) break i; };",
+            "expected type `usize`, found `void`",
+        ),
+        (
+            "const x: u32 = while (c) { break; } else 7;",
+            "expected type `u32`, found `void`",
+        ),
+        (
+            "const x: ?u32 = for (0..3) |i| { if (c and i == 2) break @intCast(i); };",
+            "expected type `?u32`, found `void`",
+        ),
+        (
+            "const x: u32 = blk: { if (c) break :blk 5; break :blk {}; };",
+            "expected type `u32`, found `void`",
+        ),
+        ("const x: u32 = {};", "expected type `u32`, found `void`"),
+    ] {
+        let src =
+            format!("pub fn main() u8 {{ var c = false; _ = &c; {body} _ = &x; return 42; }}");
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{body}: {errs:?}"
+        );
+    }
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

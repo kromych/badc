@@ -12876,6 +12876,73 @@ pub fn main() u8 {{
     }
 }
 
+/// The payload of a `?noreturn` or `E!noreturn` is never present: the
+/// then branch of an `if`, and the body and continue expression of a
+/// `while`, that capture it are not analyzed.
+#[test]
+fn a_capture_of_a_noreturn_payload_leaves_its_branch_unanalyzed() {
+    run_zig_both(
+        r#"
+const supported = false;
+const Queue = if (supported) struct {
+    items: [4]u32 = .{ 1, 2, 3, 4 },
+    n: usize = 0,
+    fn popFront(q: *@This()) ?u32 {
+        if (q.n == q.items.len) return null;
+        q.n += 1;
+        return q.items[q.n - 1];
+    }
+} else struct {
+    fn popFront(_: *@This()) ?noreturn {
+        return null;
+    }
+};
+const Failed = if (supported) struct {
+    count: u32 = 0,
+    fn put(f: *@This(), v: u32) void {
+        f.count += v;
+    }
+} else struct {};
+fn check(comptime ok: bool) if (ok) void else noreturn {
+    if (ok) return;
+    @panic("unsupported");
+}
+fn work(f: *Failed, v: u32) void {
+    f.put(v);
+}
+fn rare(f: *Failed) void {
+    check(supported);
+    f.put(7);
+}
+fn next(n: *u8) error{Done}!noreturn {
+    n.* += 1;
+    return error.Done;
+}
+fn maybe() ?noreturn {
+    return null;
+}
+pub fn main() u8 {
+    var q: Queue = .{};
+    var f: Failed = .{};
+    var seen: u8 = 0;
+    while (q.popFront()) |v| {
+        work(&f, v);
+        seen += 1;
+    }
+    if (seen == 100) rare(&f);
+    if (maybe()) |v| work(&f, v);
+    var calls: u8 = 0;
+    while (next(&calls)) |v| : (work(&f, v)) {
+        work(&f, v);
+    } else |_| {}
+    seen += calls;
+    return 41 + seen;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

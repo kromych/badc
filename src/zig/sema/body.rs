@@ -7797,10 +7797,14 @@ impl<'a> FnAnalyzer<'a> {
                     )
                 };
 
+                // As for an error union's, the branch a `?noreturn` never
+                // takes is not analyzed.
+                let never_some = inner_ty == TypeId::NORETURN;
                 self.scopes.push(Scope::new());
                 let mut then_stmts = Vec::new();
                 if let Some(cap) = capture
                     && cap.name != "_"
+                    && !never_some
                 {
                     let unwrap = self.payload_hir(opt_ref_expr, inner_ty, c_ptr, span);
                     let (cap_ty, cap_init) = if cap.is_ptr {
@@ -7831,7 +7835,10 @@ impl<'a> FnAnalyzer<'a> {
                         span: cap.span,
                     });
                 }
-                let then_body = self.check_expr(then_expr, target_ty);
+                let then_body = match never_some {
+                    true => self.unreachable_expr(span),
+                    false => self.check_expr(then_expr, target_ty),
+                };
                 self.check_branch(then_expr, &then_body, else_expr.and(target_ty));
                 self.scopes.pop();
 
@@ -8139,6 +8146,25 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// A capturing loop's body and continue expression, unreachable and not
+    /// analyzed when `never` says the payload's type is `noreturn`.
+    fn loop_body(
+        &mut self,
+        never: bool,
+        body_expr: ExprId,
+        cont_expr: Option<ExprId>,
+        cont: &mut Option<Box<HirExpr>>,
+        span: Span,
+    ) -> HirExpr {
+        if never {
+            *cont = cont_expr.map(|_| Box::new(self.unreachable_expr(span)));
+            return self.unreachable_expr(span);
+        }
+        let body = self.check_expr(body_expr, None);
+        *cont = cont_expr.map(|ce| Box::new(self.check_expr(ce, None)));
+        body
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_while(
         &mut self,
@@ -8373,10 +8399,14 @@ impl<'a> FnAnalyzer<'a> {
                     };
                     (test, lref)
                 };
+                // A `?noreturn` payload leaves the body and the continue
+                // expression unreachable and unanalyzed.
+                let never_some = inner_ty == TypeId::NORETURN;
                 self.scopes.push(Scope::new());
                 let mut bstmts = Vec::new();
                 if let Some(cap) = capture
                     && cap.name != "_"
+                    && !never_some
                 {
                     let unwrap = self.payload_hir(opt_ref_expr, inner_ty, c_ptr, span);
                     let (cap_ty, cap_init) = if cap.is_ptr {
@@ -8407,8 +8437,7 @@ impl<'a> FnAnalyzer<'a> {
                         span: cap.span,
                     });
                 }
-                let body = self.check_expr(body_expr, None);
-                cont = cont_expr.map(|ce| Box::new(self.check_expr(ce, None)));
+                let body = self.loop_body(never_some, body_expr, cont_expr, &mut cont, span);
                 self.scopes.pop();
                 bstmts.push(HirStmt::Expr(body));
                 (
@@ -8488,10 +8517,12 @@ impl<'a> FnAnalyzer<'a> {
                     ty: TypeId::BOOL,
                     span,
                 };
+                let never_some = payload == TypeId::NORETURN;
                 self.scopes.push(Scope::new());
                 let mut bstmts = Vec::new();
                 if let Some(cap) = capture
                     && cap.name != "_"
+                    && !never_some
                 {
                     let unwrap = HirExpr {
                         kind: HirExprKind::ErrorUnionPayload(Box::new(lref)),
@@ -8526,8 +8557,7 @@ impl<'a> FnAnalyzer<'a> {
                         span: cap.span,
                     });
                 }
-                let body = self.check_expr(body_expr, None);
-                cont = cont_expr.map(|ce| Box::new(self.check_expr(ce, None)));
+                let body = self.loop_body(never_some, body_expr, cont_expr, &mut cont, span);
                 self.scopes.pop();
                 bstmts.push(HirStmt::Expr(body));
                 (

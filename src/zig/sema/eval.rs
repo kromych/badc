@@ -4486,7 +4486,11 @@ impl Sema {
                 else {
                     return EvalFlow::Err;
                 };
-                let rhs_val = match self.eval_expr_flow(file, cid, frame, *rhs, Some(dst_ty)) {
+                // `p += n` and `p -= n` on a pointer take a `usize`.
+                let ptr_arith = matches!(op, AssignOp::Add | AssignOp::Sub)
+                    && matches!(self.types.get(dst_ty), TypeKind::Pointer(_));
+                let rhs_ty = if ptr_arith { TypeId::USIZE } else { dst_ty };
+                let rhs_val = match self.eval_expr_flow(file, cid, frame, *rhs, Some(rhs_ty)) {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };

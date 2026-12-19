@@ -13142,6 +13142,32 @@ pub fn main() u8 {
     );
 }
 
+/// `p += n` and `p -= n` on a many-item pointer at comptime move it by
+/// `n` elements; `n` is a `usize`.
+#[test]
+fn a_comptime_pointer_moves_by_a_compound_assignment() {
+    run_zig_both(
+        r#"
+fn third(s: [*:0]const u8) u8 {
+    var p = s;
+    p += 3;
+    p -= 1;
+    p += 1;
+    return p[0];
+}
+fn fourth(s: []const u8) u8 {
+    var p = s.ptr;
+    p += 3;
+    return p[0];
+}
+pub fn main() u8 {
+    return comptime third("ab_*") + fourth("abc\x2a") - 42;
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn an_inferred_error_set_holds_the_errors_its_function_returns() {
     run_zig_both(

@@ -2762,6 +2762,12 @@ pub mod ffi {
         pub fn as_os_str(&self) -> &OsStr {
             unsafe { OsStr::from_encoded_bytes_unchecked(self.inner.as_bytes()) }
         }
+        pub fn into_encoded_bytes(self) -> crate::vec::Vec<u8> {
+            self.inner.into_bytes()
+        }
+        pub unsafe fn from_encoded_bytes_unchecked(bytes: crate::vec::Vec<u8>) -> OsString {
+            OsString { inner: unsafe { crate::string::String::from_utf8_unchecked(bytes) } }
+        }
         pub fn to_str(&self) -> crate::option::Option<&str> {
             crate::str::from_utf8(self.inner.as_bytes()).ok()
         }

@@ -7368,7 +7368,22 @@ impl<'a> BodyChecker<'a> {
                             return None;
                         };
                         let opt_gid = self.sema.core_option_gid()?;
-                        for (tpath, targs) in trait_bound_args {
+                        let where_bounds_for_param =
+                            decl.where_trait_bounds
+                                .iter()
+                                .filter_map(|(lhs, tpath, targs)| {
+                                    matches!(
+                                        &lhs.kind,
+                                        TypeExprKind::Path { segs: ls, args: la }
+                                            if ls.len() == 1 && la.is_empty() && ls[0] == segs[0]
+                                    )
+                                    .then_some((tpath, targs))
+                                });
+                        for (tpath, targs) in trait_bound_args
+                            .iter()
+                            .map(|(p, a)| (p, a))
+                            .chain(where_bounds_for_param)
+                        {
                             if tpath.last().map(String::as_str) == Some("Into")
                                 && let Some(GenericArg::Type(target_te)) = targs.first()
                                 && let Some(target_ty) = self.try_resolve_under(
@@ -7581,7 +7596,22 @@ impl<'a> BodyChecker<'a> {
                             return None;
                         };
                         self.sema.sync_trait_impl_index();
-                        for (tpath, targs) in trait_bound_args {
+                        let where_bounds_for_param =
+                            decl.where_trait_bounds
+                                .iter()
+                                .filter_map(|(lhs, tpath, targs)| {
+                                    matches!(
+                                        &lhs.kind,
+                                        TypeExprKind::Path { segs: ls, args: la }
+                                            if ls.len() == 1 && la.is_empty() && ls[0] == segs[0]
+                                    )
+                                    .then_some((tpath, targs))
+                                });
+                        for (tpath, targs) in trait_bound_args
+                            .iter()
+                            .map(|(p, a)| (p, a))
+                            .chain(where_bounds_for_param)
+                        {
                             if targs.is_empty() {
                                 continue;
                             }
@@ -10951,7 +10981,22 @@ impl<'a> BodyChecker<'a> {
                                 }
                             }
                         }
-                        for (tpath, targs) in trait_bound_args {
+                        let where_bounds_for_param =
+                            decl.where_trait_bounds
+                                .iter()
+                                .filter_map(|(lhs, tpath, targs)| {
+                                    matches!(
+                                        &lhs.kind,
+                                        TypeExprKind::Path { segs: ls, args: la }
+                                            if ls.len() == 1 && la.is_empty() && ls[0] == segs[0]
+                                    )
+                                    .then_some((tpath, targs))
+                                });
+                        for (tpath, targs) in trait_bound_args
+                            .iter()
+                            .map(|(p, a)| (p, a))
+                            .chain(where_bounds_for_param)
+                        {
                             if tpath.last().map(String::as_str) == Some("Into")
                                 && let Some(GenericArg::Type(target_te)) = targs.first()
                                 && let Some(target_ty) = self.try_resolve_under(
@@ -15636,7 +15681,22 @@ impl<'a> BodyChecker<'a> {
                                 return None;
                             };
                             let opt_gid = self.sema.core_option_gid()?;
-                            for (tpath, targs) in trait_bound_args {
+                            let where_bounds_for_param = fdecl
+                                .where_trait_bounds
+                                .iter()
+                                .filter_map(|(lhs, tpath, targs)| {
+                                    matches!(
+                                        &lhs.kind,
+                                        TypeExprKind::Path { segs: ls, args: la }
+                                            if ls.len() == 1 && la.is_empty() && ls[0] == segs[0]
+                                    )
+                                    .then_some((tpath, targs))
+                                });
+                            for (tpath, targs) in trait_bound_args
+                                .iter()
+                                .map(|(p, a)| (p, a))
+                                .chain(where_bounds_for_param)
+                            {
                                 if tpath.last().map(String::as_str) == Some("Into")
                                     && let Some(GenericArg::Type(target_te)) = targs.first()
                                     && let Some(target_ty) = self.try_resolve_under(
@@ -15725,7 +15785,22 @@ impl<'a> BodyChecker<'a> {
                                 return None;
                             };
                             self.sema.sync_trait_impl_index();
-                            for (tpath, targs) in trait_bound_args {
+                            let where_bounds_for_param = fdecl
+                                .where_trait_bounds
+                                .iter()
+                                .filter_map(|(lhs, tpath, targs)| {
+                                    matches!(
+                                        &lhs.kind,
+                                        TypeExprKind::Path { segs: ls, args: la }
+                                            if ls.len() == 1 && la.is_empty() && ls[0] == segs[0]
+                                    )
+                                    .then_some((tpath, targs))
+                                });
+                            for (tpath, targs) in trait_bound_args
+                                .iter()
+                                .map(|(p, a)| (p, a))
+                                .chain(where_bounds_for_param)
+                            {
                                 if targs.is_empty() {
                                     continue;
                                 }

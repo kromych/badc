@@ -11949,6 +11949,96 @@ impl<'a> BodyChecker<'a> {
                                         .filter(|&s| self.resolve_partial_type_expr(pt, s).is_ok())
                                         .or_else(|| self.infer_partial_collection_block_hint(pt, ie))
                                         .or_else(|| {
+                                            // `let v: Vec<_> = x.into();` where `From<X> for Vec<T>` uniquely determines `T`.
+                                            let ExprKind::MethodCall {
+                                                receiver,
+                                                method,
+                                                ty_args,
+                                                args,
+                                            } = &ie.kind
+                                            else {
+                                                return None;
+                                            };
+                                            if method != "into" || !ty_args.is_empty() || !args.is_empty() {
+                                                return None;
+                                            }
+                                            let TypeExprKind::Path { segs, .. } = &pt.kind else {
+                                                return None;
+                                            };
+                                            let raw_gid = self.sema.resolve_generic_type_path(segs, self.mod_id)?;
+                                            let gid = self.unwrap_generic_type_alias(raw_gid);
+                                            let src_ty = self.quick_infer_expr_ty(receiver)?;
+                                            let from_tid = self.sema.core_trait_id("convert", "From")?;
+                                            self.sema.sync_trait_impl_index();
+                                            let cand_idxs = self
+                                                .sema
+                                                .trait_impls_by_trait
+                                                .get(&from_tid)
+                                                .cloned()
+                                                .unwrap_or_default();
+                                            let mut uniq: Option<TypeId> = None;
+                                            for idx in cand_idxs {
+                                                if self.sema.trait_impls[idx].trait_id != Some(from_tid) {
+                                                    continue;
+                                                }
+                                                let imp_mod = self.sema.trait_impls[idx].mod_id;
+                                                let block = alloc::rc::Rc::clone(&self.sema.trait_impls[idx].block);
+                                                let Some((_, imp_targs)) = &block.trait_path else {
+                                                    continue;
+                                                };
+                                                let Some(GenericArg::Type(src_te)) = imp_targs.first() else {
+                                                    continue;
+                                                };
+                                                let matched_target = if block.generics.is_empty() {
+                                                    let saved = core::mem::take(&mut self.sema.subst_stack);
+                                                    let src_ok = self.sema.resolve_type(src_te, imp_mod, None).ok() == Some(src_ty);
+                                                    let tgt = if src_ok {
+                                                        self.sema.resolve_type(&block.target, imp_mod, None).ok()
+                                                    } else {
+                                                        None
+                                                    };
+                                                    self.sema.subst_stack = saved;
+                                                    tgt.filter(|t| {
+                                                        self.sema
+                                                            .mono_type_origin
+                                                            .get(t)
+                                                            .is_some_and(|(og, _)| *og == gid)
+                                                    })
+                                                } else if let TypeExprKind::Path { segs: tsegs, .. } = &block.target.kind
+                                                    && self.sema.resolve_generic_type_path(tsegs, imp_mod).map(|g| self.unwrap_generic_type_alias(g)) == Some(gid)
+                                                {
+                                                    let mut inf_t = BTreeMap::new();
+                                                    let mut inf_c = BTreeMap::new();
+                                                    let saved = core::mem::take(&mut self.sema.subst_stack);
+                                                    self.sema.unify_type_expr(src_te, src_ty, &block.generics, &mut inf_t, &mut inf_c, imp_mod, None);
+                                                    let sub = SubstEnv { types: inf_t, consts: inf_c, ..Default::default() };
+                                                    self.sema.subst_stack.push(sub);
+                                                    let src_ok = self.sema.resolve_type(src_te, imp_mod, None).ok() == Some(src_ty);
+                                                    let tgt = if src_ok {
+                                                        self.sema.resolve_type(&block.target, imp_mod, None).ok()
+                                                    } else {
+                                                        None
+                                                    };
+                                                    self.sema.subst_stack = saved;
+                                                    tgt.filter(|t| {
+                                                        self.sema
+                                                            .mono_type_origin
+                                                            .get(t)
+                                                            .is_some_and(|(og, _)| *og == gid)
+                                                    })
+                                                } else {
+                                                    None
+                                                };
+                                                if let Some(rt) = matched_target {
+                                                    if uniq.is_some_and(|prev| prev != rt) {
+                                                        return None;
+                                                    }
+                                                    uniq = Some(rt);
+                                                }
+                                            }
+                                            uniq.filter(|&s| self.resolve_partial_type_expr(pt, s).is_ok())
+                                        })
+                                        .or_else(|| {
                                             // Standalone `&[_]` / `&mut [_]` annotation on `match` / `if`
                                             // (e.g. `let variants: &[_] = match self.variants { Some(ref v) => v, None => &[] };`).
                                             let TypeExprKind::Ref { mutable: rmut, inner } = &pt.kind

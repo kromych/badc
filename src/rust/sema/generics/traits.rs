@@ -425,14 +425,17 @@ impl Sema {
                             .as_ref()
                             .map_or(&[][..], |(_, a)| a.as_slice());
                         if self
-                            .match_impl_target_with_trait_args(
+                            .match_impl_target_with_trait_args_where(
                                 &block.generics,
                                 &block.target,
                                 concrete_ty,
                                 Some(trait_id),
                                 imp_targs,
                                 trait_arg_tys,
+                                &block.where_assoc_bounds,
+                                &block.where_trait_bounds,
                                 imp_mod,
+                                false,
                             )
                             .is_some()
                         {
@@ -530,13 +533,15 @@ impl Sema {
                 {
                     return true;
                 }
-            } else if let Some(subst) = self.match_impl_target_with_trait_args_ex(
+            } else if let Some(subst) = self.match_impl_target_with_trait_args_where(
                 imp_gens,
                 imp_target,
                 concrete_ty,
                 Some(trait_id),
                 imp_targs,
                 trait_arg_tys,
+                &block.where_assoc_bounds,
+                &block.where_trait_bounds,
                 imp_mod,
                 trait_arg_tys.is_empty() && !imp_targs.is_empty(),
             ) && self.satisfies_subst_bounds_for_self(

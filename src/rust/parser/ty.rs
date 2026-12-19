@@ -474,23 +474,19 @@ impl<'a> Parser<'a> {
             {
                 self.bump();
             }
-            let args =
+            let (args, assoc_bindings) =
                 if self.at(&TokenKind::Lt) || (!self.in_cast_type && self.at(&TokenKind::Shl)) {
                     let prev_cast = self.in_cast_type;
                     self.in_cast_type = false;
-                    let a = self.parse_type_generic_args();
+                    let a = self.parse_type_generic_args_with_assoc();
                     self.in_cast_type = prev_cast;
                     let a = a?;
                     let end = self.tokens[self.pos.saturating_sub(1)].span;
                     span = span.merge(end);
                     a
                 } else {
-                    Vec::new()
+                    (Vec::new(), Vec::new())
                 };
-            let mut ty = TypeExpr {
-                kind: TypeExprKind::Path { segs, args },
-                span,
-            };
             if !self.in_cast_type
                 && !self.no_bare_plus_type
                 && self.at(&TokenKind::Plus)
@@ -518,6 +514,23 @@ impl<'a> Parser<'a> {
                     span: start.merge(end),
                 });
             }
+            if !assoc_bindings.is_empty() && !self.at(&TokenKind::ColonColon) {
+                // Bare Edition 2015/2018 trait object with associated type bindings
+                // (e.g. `Box<Iterator<Item = PathBuf>>`).
+                return Ok(TypeExpr {
+                    kind: TypeExprKind::DynTrait {
+                        path: segs,
+                        args,
+                        assoc_bindings,
+                        fn_bound: None,
+                    },
+                    span,
+                });
+            }
+            let mut ty = TypeExpr {
+                kind: TypeExprKind::Path { segs, args },
+                span,
+            };
             while self.at(&TokenKind::ColonColon)
                 && matches!(self.peek(1).kind, TokenKind::Ident(_))
             {

@@ -57,6 +57,8 @@ struct ModuleFiles {
     sc_files: Vec<PathBuf>,
     /// `def` lines of the module's `hare.ini`, as `ident=expr`.
     defines: Vec<String>,
+    /// The `-l` and `-L` flags of the module's `hare.ini` `libs`.
+    libs: Vec<String>,
 }
 
 struct DepGraph {
@@ -254,22 +256,20 @@ struct Platform {
     need_libc: bool,
 }
 
-/// A library `-l` names links the program with the C library and adds the
-/// `libc` tag, as `hare build` does.
-fn platform(target: Target, libs: &[String]) -> Option<Platform> {
+/// A library, named by `-l` or by a module's `hare.ini`, links the program
+/// with the C library and adds the `libc` tag, as `hare build` does.
+fn platform(target: Target, libc: bool) -> Option<Platform> {
     match target {
-        Target::LinuxX64 | Target::LinuxAarch64 => Some(Platform {
-            need_libc: !libs.is_empty(),
-        }),
+        Target::LinuxX64 | Target::LinuxAarch64 => Some(Platform { need_libc: libc }),
         Target::MacOSAarch64 => Some(Platform { need_libc: true }),
         Target::WindowsX64 | Target::WindowsAarch64 => None,
     }
 }
 
-fn default_tags(cli: &BuildCli, is_test: bool) -> BTreeSet<String> {
+fn default_tags(cli: &BuildCli, is_test: bool, libc: bool) -> BTreeSet<String> {
     let target = cli.target;
     let mut tags = BTreeSet::new();
-    if platform(target, &cli.libs).is_some_and(|p| p.need_libc) {
+    if platform(target, libc).is_some_and(|p| p.need_libc) {
         tags.insert(String::from("libc"));
     }
     match target {
@@ -398,8 +398,9 @@ const SOURCE_EXTS: [&str; 4] = [".ha", ".s", ".o", ".sc"];
 /// build-tag filtering and specificity override (including `+tag/`
 /// subdirectories) and rejecting ambiguous ties.
 fn collect_module_dir(dir: &Path, active: &BTreeSet<String>) -> Result<ModuleFiles, String> {
-    if let Some(mf) = read_module_config(dir, active)? {
-        return Ok(mf);
+    let (config, listed) = read_module_config(dir, active)?.unwrap_or_default();
+    if listed {
+        return Ok(config);
     }
     let mut groups: BTreeMap<(String, String), (usize, Vec<PathBuf>)> = BTreeMap::new();
     collect_dir_recursive(dir, active, 0, &mut groups)?;
@@ -421,6 +422,8 @@ fn collect_module_dir(dir: &Path, active: &BTreeSet<String>) -> Result<ModuleFil
     mf.s_files.sort();
     mf.o_files.sort();
     mf.sc_files.sort();
+    mf.defines = config.defines;
+    mf.libs = config.libs;
     Ok(mf)
 }
 
@@ -440,12 +443,13 @@ impl ModuleFiles {
 /// Read `dir/hare.ini` as the `hare` build driver does: the keys before any
 /// section always apply, a `[+tag -tag]` section's when the active tags match
 /// it, and a `[^]` section's when no tag section before it has applied.
-/// `sources` lists the module's files, which replace the directory scan, and
-/// `def NAME = expr` defines a constant.
+/// `sources` lists the module's files, which replace the directory scan,
+/// `def NAME = expr` defines a constant, and `libs` gives `-l` and `-L` flags.
+/// The flag is whether `sources` listed the files.
 fn read_module_config(
     dir: &Path,
     active: &BTreeSet<String>,
-) -> Result<Option<ModuleFiles>, String> {
+) -> Result<Option<(ModuleFiles, bool)>, String> {
     let path = dir.join("hare.ini");
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(None);
@@ -499,13 +503,31 @@ fn read_module_config(
                     mf.add_source(src);
                 }
             }
-            "libs" | "dependencies" => {
+            "libs" => {
+                let flags = link_flags(val)
+                    .ok_or_else(|| format!("{}: invalid link flag in '{val}'", at()))?;
+                mf.libs.extend(flags);
+            }
+            "dependencies" => {
                 return Err(format!("{}: '{key}' is not supported", at()));
             }
             _ => {}
         }
     }
-    Ok(has_sources.then_some(mf))
+    Ok(Some((mf, has_sources)))
+}
+
+/// `-lname`, `-l name`, `-Ldir` and `-L dir`, each as one word; None for any
+/// other word, as `hare build` refuses it.
+fn link_flags(val: &str) -> Option<Vec<String>> {
+    let mut words = val.split_whitespace();
+    let mut flags = Vec::new();
+    while let Some(w) = words.next() {
+        let opt = w.get(..2).filter(|o| *o == "-l" || *o == "-L")?;
+        let arg = if w.len() > 2 { &w[2..] } else { words.next()? };
+        flags.push(format!("{opt}{arg}"));
+    }
+    Some(flags)
 }
 
 /// The namespace of a `def` override `a::b::NAME[: type] = expr`: `a::b`.
@@ -1011,6 +1033,7 @@ fn link_executable(
     badc_exe: &Path,
     rt: &RuntimeLink<'_>,
     objs: &[PathBuf],
+    libs: &[String],
     out_path: &Path,
 ) -> Result<(), String> {
     if let Some(script) = rt.script {
@@ -1032,8 +1055,7 @@ fn link_executable(
         }
         return Ok(());
     }
-    let libs: Vec<String> = cli.libs.iter().map(|l| format!("-l{l}")).collect();
-    link_with_badc(badc_exe, cli.target, objs, out_path, &libs)
+    link_with_badc(badc_exe, cli.target, objs, out_path, libs)
 }
 
 fn default_out_path(root: &Path, target: Target) -> PathBuf {
@@ -1206,10 +1228,59 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
         ));
     }
 
+    let mut gathered = gather(cli, !cli.libs.is_empty())?;
+    let module_libs = gathered.graph.files.values().any(|m| !m.libs.is_empty());
+    if module_libs && gathered.platform.is_some_and(|p| !p.need_libc) {
+        gathered = gather(cli, true)?;
+    }
+    let Gathered {
+        graph,
+        platform,
+        module_runner,
+    } = gathered;
+    let use_rt = platform.is_some();
+    // The runtime names its linker script among its sources.
+    let hare_sc = (graph.files.values())
+        .find_map(|m| m.sc_files.first().cloned())
+        .filter(|_| use_rt);
+    if hare_sc.is_some() && platform.is_some_and(|p| p.need_libc) {
+        // TODO(#3018): a -T script with INSERT augments a hosted link, as in GNU ld.
+        return Err(String::from(
+            "a library link: the runtime's INSERT linker script does not take part \
+             in a link with the C library",
+        ));
+    }
+
+    let work_dir = make_temp_dir("badc-hare-build")?;
+    let res = build_and_maybe_run(
+        cli,
+        &graph.root,
+        &graph.order,
+        &graph.files,
+        RuntimeLink {
+            script: hare_sc.as_deref(),
+            platform,
+            module_runner,
+        },
+        &work_dir,
+    );
+    let _ = std::fs::remove_dir_all(&work_dir);
+    res
+}
+
+/// The modules a build takes and how its runtime starts.
+struct Gathered {
+    graph: DepGraph,
+    platform: Option<Platform>,
+    module_runner: bool,
+}
+
+/// The module graph for the tags of the target, with the C library or not.
+fn gather(cli: &BuildCli, libc: bool) -> Result<Gathered, String> {
     let is_test = cli.subcmd == SubCmd::Test;
-    let mut root_tags = default_tags(cli, is_test);
+    let mut root_tags = default_tags(cli, is_test, libc);
     apply_tag_mods(&mut root_tags, &cli.tag_mods)?;
-    let mut prod_tags = default_tags(cli, false);
+    let mut prod_tags = default_tags(cli, false, libc);
     apply_tag_mods(&mut prod_tags, &cli.tag_mods)?;
 
     let root_files = if cli.root_path.is_file() {
@@ -1230,8 +1301,8 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
     }
 
     let search_roots = collect_search_roots(cli);
-    let platform = platform(cli.target, &cli.libs)
-        .filter(|_| resolve_module_dir("rt", &search_roots).is_some());
+    let platform =
+        platform(cli.target, libc).filter(|_| resolve_module_dir("rt", &search_roots).is_some());
     let use_rt = platform.is_some();
     // With the runtime and the `test` module at hand, a test build selects
     // every module's sources with the `test` tag, as `hare test` does: the
@@ -1252,33 +1323,11 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
         use_rt,
         is_test,
     )?;
-    // The runtime names its linker script among its sources.
-    let hare_sc = (graph.files.values())
-        .find_map(|m| m.sc_files.first().cloned())
-        .filter(|_| use_rt);
-    if hare_sc.is_some() && platform.is_some_and(|p| p.need_libc) {
-        // TODO(#3018): a -T script with INSERT augments a hosted link, as in GNU ld.
-        return Err(String::from(
-            "-l: the runtime's INSERT linker script does not take part in a link \
-             with the C library",
-        ));
-    }
-
-    let work_dir = make_temp_dir("badc-hare-build")?;
-    let res = build_and_maybe_run(
-        cli,
-        &graph.root,
-        &graph.order,
-        &graph.files,
-        RuntimeLink {
-            script: hare_sc.as_deref(),
-            platform,
-            module_runner,
-        },
-        &work_dir,
-    );
-    let _ = std::fs::remove_dir_all(&work_dir);
-    res
+    Ok(Gathered {
+        graph,
+        platform,
+        module_runner,
+    })
 }
 
 /// How the runtime takes part in a link.
@@ -1394,7 +1443,10 @@ fn build_and_maybe_run(
         (None, SubCmd::Run | SubCmd::Test) => work_dir.join("hare_run_out"),
     };
 
-    link_executable(cli, &badc_exe, &rt, &objs, &out_path)?;
+    let libs: Vec<String> = (cli.libs.iter().map(|l| format!("-l{l}")))
+        .chain(order.iter().flat_map(|m| files_map[m].libs.iter().cloned()))
+        .collect();
+    link_executable(cli, &badc_exe, &rt, &objs, &libs, &out_path)?;
     mark_executable(&out_path);
 
     if cli.subcmd == SubCmd::Build || (cli.subcmd == SubCmd::Test && cli.output.is_some()) {

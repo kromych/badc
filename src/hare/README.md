@@ -60,6 +60,11 @@ Driver options (`build` / `run` / `test`):
   library and adds the `libc` tag, as `hare build` does; on Linux that link
   is refused, as the runtime's linker script is an `INSERT` script, which a
   link with the C library does not take (TODO(#3018)).
+
+A module's `hare.ini` is read as `hare build` reads it: per build-tag section,
+`sources` lists the module's files in place of the directory's, `def NAME =
+expr` defines a constant, and `libs` gives `-l` and `-L` flags, which link
+the libraries as `-l` does.
 - `-N <ns>`: namespace of the root module (default: none).
 - `-t`, `--target=<t>`: select target (`linux-x64`, `linux-aarch64`,
   `macos-aarch64`, `windows-x64`, `windows-aarch64`).

@@ -1452,3 +1452,81 @@ fn cli_hare_takes_target_spellings_libraries_and_interp_dump() {
     assert!(String::from_utf8_lossy(&vm.stderr).contains("; name=main\n"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A module's `hare.ini` `libs` reaches the link and, with the runtime, adds
+/// the C library, as `hare build` does; a `hare.ini` without `sources` keeps
+/// the directory's files.
+#[test]
+fn cli_hare_module_ini_libs_link_the_c_library() {
+    let dir = temp_dir("ini-libs");
+    let lib = dir.join("lib");
+    let mathy = lib.join("mathy");
+    std::fs::create_dir_all(&mathy).unwrap();
+    std::fs::write(
+        mathy.join("mathy.ha"),
+        "@symbol(\"sqrt\") fn c_sqrt(x: f64) f64;\n\
+         export fn root(x: f64) f64 = c_sqrt(x);\n",
+    )
+    .unwrap();
+    let ini = mathy.join("hare.ini");
+    std::fs::write(
+        &ini,
+        "[+windows]\nlibs = -lbcrypt\n[-windows]\nlibs = -l m\n",
+    )
+    .unwrap();
+    let ha = dir.join("main.ha");
+    std::fs::write(
+        &ha,
+        "use mathy;\nexport fn main() void = {\n\tif (mathy::root(49.0) != 7.0) abort(\"sqrt\");\n};\n",
+    )
+    .unwrap();
+    let build = |args: &[&str], out: &str| {
+        Command::new(badc_bin())
+            .args(["--hare", "build", "-L"])
+            .arg(&lib)
+            .args(args)
+            .arg("-o")
+            .arg(dir.join(out))
+            .arg(&ha)
+            .output()
+            .expect("build")
+    };
+    let out = build(&[], "main.exe");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        Command::new(dir.join("main.exe"))
+            .status()
+            .expect("run")
+            .success()
+    );
+
+    // With the Linux runtime the library selects the C library, whose link
+    // does not take the runtime's INSERT script.
+    let rt = lib.join("rt");
+    std::fs::create_dir_all(&rt).unwrap();
+    std::fs::write(rt.join("rt.ha"), "export fn init() void = void;\n").unwrap();
+    std::fs::write(
+        rt.join("hare.sc"),
+        "SECTIONS { .x : { *(.x) } } INSERT AFTER .data;\n",
+    )
+    .unwrap();
+    let out = build(&["--target=linux-x64"], "linux.out");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("INSERT linker script"),
+        "{err}"
+    );
+
+    std::fs::write(&ini, "libs = -Wl,-z\n").unwrap();
+    let out = build(&[], "bad.exe");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("invalid link flag"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

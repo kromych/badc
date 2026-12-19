@@ -2194,7 +2194,75 @@ fn verify_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) 
         || std::env::var_os("BADC_VERIFY_ALLOC").is_some()
     {
         check_scratch_sites(func, target, alloc);
+        if let Some(msg) = call_read_overwritten(func, target, alloc) {
+            eprintln!(
+                "VERIFY-VIOLATION fn={} ent_pc={}: {msg}",
+                func.name, func.ent_pc
+            );
+            panic!("ICE: allocation check: `{}`: {msg}", func.name);
+        }
     }
+}
+
+/// The first value a call's marshalling reads -- an argument, the parts of
+/// an aggregate argument, an indirect call's target -- that is not in its
+/// register at the call: another value takes the register between its
+/// definition and the call, or, on x86-64, the register is one of
+/// [`X86_SCRATCH_PAIR`], which the call's lowering writes.
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+fn call_read_overwritten(
+    func: &FunctionSsa,
+    target: Target,
+    alloc: &Allocation,
+) -> Option<alloc::string::String> {
+    let block_of = crate::c5::codegen::passes::constfold_branch::block_index(func);
+    let place = |v: ValueId| alloc.places.get(v as usize).copied().unwrap_or(Place::None);
+    let tls = tls_addr_is_call(target, func);
+    for (c, inst) in func.insts.iter().enumerate() {
+        let (Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. }) = inst
+        else {
+            continue;
+        };
+        if !is_call_site(inst, tls) || block_of[c] == crate::c5::ir::BlockId::MAX {
+            continue;
+        }
+        let start = func.blocks[block_of[c] as usize].inst_range.start;
+        let target_read = match inst {
+            Inst::CallIndirect { target, .. } => Some(*target),
+            _ => None,
+        };
+        let reads = (call.args.iter().copied())
+            .filter(|&a| !matches!(func.insts.get(a as usize), Some(Inst::AggParts { .. })))
+            .chain(call.bundled_parts(&func.insts))
+            .chain(target_read);
+        for r in reads {
+            let held = place(r);
+            if !matches!(held, Place::IntReg(_) | Place::FpReg(_)) {
+                continue;
+            }
+            if target.is_x86_64()
+                && matches!(held, Place::IntReg(g) if X86_SCRATCH_PAIR.contains(&g))
+            {
+                return Some(alloc::format!(
+                    "call v{c} reads v{r} from {held:?}, which its lowering takes as scratch"
+                ));
+            }
+            let from = (r + 1).max(start) as usize;
+            let over = (from..c).find(|&w| {
+                place(w as ValueId) == held
+                    && !matches!(func.insts[w], Inst::Copy { value, .. } if value == r)
+                    && !super::emit_common::is_dead_pure(func, w as ValueId, alloc)
+            });
+            if let Some(w) = over {
+                return Some(alloc::format!(
+                    "call v{c} reads v{r} from {held:?}, which v{w} takes ahead of the call"
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// What [`allocate_in`] leaves true on x86-64: no value holds a register of

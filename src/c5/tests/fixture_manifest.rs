@@ -91,6 +91,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("read_modify_write_loop_returns_the_value_read.c", 0),
     row("parameter_passed_on_by_a_floating_point_function.c", 0),
     row("copy_out_of_an_object_in_a_reused_frame_cell.c", 0),
+    row("register_passed_struct_argument_after_a_crowded_copy.c", 0),
     row("assert_writes_to_stderr_and_aborts.c", 0),
     row("two_stored_doubles_read_as_a_vector.c", 0),
     row("frame_without_pointer_borrows.c", 0),

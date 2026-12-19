@@ -136,8 +136,8 @@ fn plan(func: &FunctionSsa, alloc: &Allocation) -> Vec<Run> {
                 continue;
             }
             // A skipped instruction reads nothing (`spill_traffic` alike).
-            // An `AggParts` part is read at its call, a barrier, which
-            // names it in its `parts`.
+            // An argument's parts are read at its call, a barrier
+            // (`operands::bundle_callers`).
             if matches!(inst, Inst::Phi { .. } | Inst::AggParts { .. })
                 || super::emit_common::is_dead_pure_counts(func, inst, idx, &alloc.use_counts)
             {
@@ -225,7 +225,8 @@ fn apply(func: &mut FunctionSsa, runs: &[Run]) -> Undo {
         runs.iter().map(|r| rewrite.remap[r.src as usize]).collect();
     let mut readers: alloc::collections::BTreeMap<ValueId, Vec<ValueId>> = Default::default();
     for (i, inst) in func.insts.iter().enumerate() {
-        // An `AggParts` part keeps the value its call's `parts` names.
+        // An argument's parts are read at its call, which no run holds
+        // (`operands::bundle_callers`).
         if matches!(inst, Inst::Phi { .. } | Inst::AggParts { .. }) {
             continue;
         }

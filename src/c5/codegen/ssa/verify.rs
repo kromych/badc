@@ -12,7 +12,8 @@
 //! passes leave in the tape, unread. Once critical edges are split, no
 //! reachable block with more than one successor feeds a phi. An SVE value
 //! is read only by a reader of its register file, and the 32-bit marks stand
-//! only on the forms that read them (`narrow::check_marks`).
+//! only on the forms that read them (`narrow::check_marks`). A call's
+//! `parts` are the operands of its `AggParts` arguments.
 
 use crate::c5::ir::CallOperands;
 use alloc::format;
@@ -184,8 +185,30 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
             "block {p} branches more than one way and feeds a phi of block {s}"
         ));
     }
+    call_parts(f)?;
     sve_files(f)?;
     crate::c5::codegen::passes::narrow::check_marks(f)
+}
+
+/// A call names in `parts` the operands of the `AggParts` among its
+/// arguments, which its marshalling reads, in argument order.
+fn call_parts(f: &FunctionSsa) -> Result<(), String> {
+    for (v, inst) in f.insts.iter().enumerate() {
+        let (Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. }) = inst
+        else {
+            continue;
+        };
+        if !call.bundled_parts(&f.insts).eq(call.parts.iter().copied()) {
+            let read: alloc::vec::Vec<ValueId> = call.bundled_parts(&f.insts).collect();
+            return Err(format!(
+                "call v{v} names parts {:?} where its AggParts read {read:?}",
+                call.parts
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// An SVE vector is read as the value an `SveStoreZ` stores, by a vector
@@ -478,6 +501,31 @@ mod tests {
             alloc::vec![block(0..2, Terminator::Return(Some(0)))],
         );
         fails(&f, "v0 reads v1, defined later in block 0");
+    }
+
+    /// `v0, v1; AggParts(v0, v1); call(parts: v1, v0)`.
+    #[test]
+    fn a_call_naming_other_parts_than_its_aggregate_fails() {
+        let call = Inst::Call {
+            target_pc: 0,
+            call: CallOperands {
+                args: alloc::vec![2],
+                parts: alloc::vec![1, 0],
+                ..Default::default()
+            }
+            .into(),
+        };
+        let parts = Inst::AggParts {
+            desc: 0,
+            parts: alloc::vec![0, 1],
+            fp_mask: 0,
+        };
+        let insts = alloc::vec![Inst::Imm(1), Inst::Imm(2), parts, call];
+        let f = func(insts, alloc::vec![block(0..4, Terminator::Return(None))]);
+        fails(
+            &f,
+            "call v3 names parts [1, 0] where its AggParts read [0, 1]",
+        );
     }
 
     #[test]

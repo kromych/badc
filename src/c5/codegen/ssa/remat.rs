@@ -19,7 +19,9 @@ use alloc::vec::Vec;
 use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 use super::Target;
 use super::mem2reg::{SuccGraph, predecessors};
-use super::operands::{compute_use_counts, for_each_operand, operands_read};
+use super::operands::{
+    bundle_callers, compute_use_counts, for_each_operand, operands_read, read_point, redirect_reads,
+};
 use super::reg_alloc::{block_weights, drop_unread_incomes, is_call_site, tls_addr_is_call};
 use super::tape::{At, Insertion};
 
@@ -247,10 +249,11 @@ fn collect_uses(func: &FunctionSsa, layout: &Layout, cand: &[bool], reads: &[boo
     let n = func.insts.len();
     let mut uses: Vec<Use> = Vec::new();
     let is_cand = |v: ValueId| (v as usize) < n && cand[v as usize];
+    let bundled = bundle_callers(func);
     for (b, block) in func.blocks.iter().enumerate() {
         let b = b as BlockId;
         for idx in block.inst_range.clone() {
-            if !reads[idx as usize] {
+            if !reads[idx as usize] || bundled.contains_key(&idx) {
                 continue;
             }
             let inst = &func.insts[idx as usize];
@@ -302,10 +305,12 @@ fn collect_uses(func: &FunctionSsa, layout: &Layout, cand: &[bool], reads: &[boo
     uses
 }
 
-/// Where a definition read at `at` goes: ahead of the reader, or of the
-/// condition in `block` whose flags a reading select takes, which no call
-/// separates from it.
-fn flags_reader_start(func: &FunctionSsa, layout: &Layout, block: BlockId, at: u32) -> u32 {
+/// Where a definition of `v` read at `at` goes: ahead of the reader, of a
+/// reading call's aggregate argument naming it ([`read_point`]), or of
+/// the condition in `block` whose flags a reading select takes, which no
+/// call separates from it.
+fn def_point(func: &FunctionSsa, layout: &Layout, block: BlockId, at: u32, v: ValueId) -> u32 {
+    let at = read_point(func, at, v);
     match func.insts[at as usize] {
         Inst::Select { cond, .. }
             if cond < at
@@ -378,7 +383,7 @@ fn plan(
                 if next == END || next <= last + 4 {
                     continue;
                 }
-                let at = flags_reader_start(func, layout, d, next);
+                let at = def_point(func, layout, d, next, v);
                 let p = crowded.partition_point(|&pos| pos <= last);
                 if crowded.get(p).is_some_and(|&pos| pos + 1 < at) {
                     runs.push(Run {
@@ -415,7 +420,7 @@ fn plan(
             let at = if u.at == END {
                 end_position(func, layout, u.block)
             } else {
-                At::Before(flags_reader_start(func, layout, u.block, u.at))
+                At::Before(def_point(func, layout, u.block, u.at, v))
             };
             // A reader that is a call ends the run: it clobbers what it read.
             let mut j = i + 1;
@@ -522,7 +527,7 @@ pub(crate) fn split_ranges(func: &mut FunctionSsa, target: Target, crowded: &[Va
         };
         for u in &uses[r.uses.clone()] {
             if u.at != END {
-                func.insts[rewrite.remap[u.at as usize] as usize].for_each_operand_mut(redirect);
+                redirect_reads(func, rewrite.remap[u.at as usize], redirect);
             } else if u.phi != NO_VALUE {
                 if let Inst::Phi { incoming, .. } =
                     &mut func.insts[rewrite.remap[u.phi as usize] as usize]
@@ -657,6 +662,65 @@ mod tests {
         assert_eq!(imms(&f, 5), vec![0, 6]);
         assert_eq!(stored(&f, 1), 0);
         assert_eq!(stored(&f, 7), 6);
+    }
+
+    /// `k = 5`, a store of `k`, and a call passing `k` in an aggregate,
+    /// with `fill` stores of 7 ahead of the `AggParts` and `gap` between it
+    /// and the call.
+    fn passed_in_a_bundle(fill: u32, gap: u32) -> FunctionSsa {
+        let mut insts = vec![Inst::Imm(5), store_of(0), Inst::Imm(7)];
+        insts.extend((0..fill).map(|_| store_of(2)));
+        let bundle = insts.len() as ValueId;
+        insts.push(Inst::AggParts {
+            desc: 0,
+            parts: vec![0],
+            fp_mask: 0,
+        });
+        insts.extend((0..gap).map(|_| store_of(2)));
+        insts.push(Inst::Call {
+            target_pc: 0,
+            call: CallOperands {
+                args: vec![bundle],
+                parts: vec![0],
+                ..Default::default()
+            }
+            .into(),
+        });
+        let n = insts.len() as u32;
+        func_with(insts, vec![block(0..n, Terminator::Return(None))])
+    }
+
+    /// The parts a call names and the operands of its `AggParts`.
+    fn bundle_reads(func: &FunctionSsa) -> (Vec<ValueId>, Vec<ValueId>) {
+        let call = func
+            .insts
+            .iter()
+            .find_map(Inst::call_operands)
+            .expect("a call");
+        (
+            call.parts.clone(),
+            call.bundled_parts(&func.insts).collect(),
+        )
+    }
+
+    /// The bank is full between an `AggParts` and its call: the part is
+    /// read at the call, so no definition goes between the two.
+    #[test]
+    fn an_argument_part_is_not_split_from_its_call() {
+        let mut f = passed_in_a_bundle(0, 5);
+        split_ranges(&mut f, Target::LinuxX64, &[6]);
+        assert_eq!(imms(&f, 5), vec![0]);
+        assert_eq!(bundle_reads(&f), (vec![0], vec![0]));
+    }
+
+    /// The bank is full ahead of the `AggParts`: the definition split
+    /// there serves the `AggParts` and the call's parts alike.
+    #[test]
+    fn an_argument_part_split_ahead_of_its_aggregate_serves_the_call() {
+        let mut f = passed_in_a_bundle(5, 0);
+        split_ranges(&mut f, Target::LinuxX64, &[4]);
+        assert_eq!(imms(&f, 5), vec![0, 8]);
+        assert_eq!(bundle_reads(&f), (vec![8], vec![8]));
     }
 
     #[test]

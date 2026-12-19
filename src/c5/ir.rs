@@ -96,11 +96,36 @@ pub(crate) struct CallOperands {
     pub ret_slot_local: i64,
     /// The parts of each argument given as an `Inst::AggParts`, read
     /// here: the marshalling moves them from their places, so they live
-    /// up to the call whatever comes between it and the `AggParts`.
+    /// up to the call whatever comes between it and the `AggParts`. Always
+    /// [`CallOperands::bundled_parts`]: a rewrite of either is one of both.
+    /// TODO(#3042): the values only here, the `AggParts` keeping the layout.
     pub parts: Vec<ValueId>,
     /// The call ends in `__builtin_va_arg_pack()`, the variadic arguments of
     /// the call the inliner splices the enclosing function at.
     pub pack: bool,
+}
+
+impl CallOperands {
+    /// The `AggParts` among `args`, whose operands `parts` repeats in
+    /// argument order.
+    pub(crate) fn bundles<'a>(&'a self, insts: &'a [Inst]) -> impl Iterator<Item = ValueId> + 'a {
+        (self.args.iter().copied())
+            .filter(|&a| matches!(insts.get(a as usize), Some(Inst::AggParts { .. })))
+    }
+
+    /// The operands of the `AggParts` among `args`, in argument order: what
+    /// the marshalling reads, and what `parts` must name.
+    pub(crate) fn bundled_parts<'a>(
+        &'a self,
+        insts: &'a [Inst],
+    ) -> impl Iterator<Item = ValueId> + 'a {
+        self.bundles(insts)
+            .flat_map(|a| match &insts[a as usize] {
+                Inst::AggParts { parts, .. } => parts.as_slice(),
+                _ => &[],
+            })
+            .copied()
+    }
 }
 
 /// A single SSA instruction. Each variant carries enough operand
@@ -861,6 +886,16 @@ impl Inst {
         matches!(self, Inst::LifetimeEnd(_))
     }
 
+    /// A call's operands.
+    pub(crate) fn call_operands(&self) -> Option<&CallOperands> {
+        match self {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => Some(call),
+            _ => None,
+        }
+    }
+
     /// The convention a call's callee follows, the target's own for a
     /// library import.
     pub(crate) fn call_conv(&self) -> Option<crate::c5::codegen::CallConv> {
@@ -1031,7 +1066,8 @@ impl Inst {
                 }
             }
             Inst::CallExt { call, .. } => {
-                for &a in &call.args {
+                let CallOperands { args, parts, .. } = &**call;
+                for &a in args.iter().chain(parts) {
                     f(a);
                 }
             }
@@ -1175,7 +1211,8 @@ impl Inst {
                 }
             }
             Inst::CallExt { call, .. } => {
-                for a in &mut call.args {
+                let CallOperands { args, parts, .. } = &mut **call;
+                for a in args.iter_mut().chain(parts) {
                     f(a);
                 }
             }

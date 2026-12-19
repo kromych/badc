@@ -693,38 +693,32 @@ impl Compiler {
     }
 
     /// The `-fsanitize=function` hash of the type returning `ret` with `f`'s
-    /// parameters, or `None` for a type without a prototype: FNV-1a over its
-    /// spelling less what C17 6.7.6.3p15 and 6.2.7 do not compare, so
-    /// compatible types hash alike -- the return's and each parameter's own
-    /// qualifiers, an enumerated type for its integer type, array bounds,
-    /// and which untagged structure.
+    /// parameters, or `None` for a type without a prototype: FNV-1a over the
+    /// type's compatibility class, so types compatible across translation
+    /// units hash alike (C17 6.2.7p1, 6.7.6.3p15).
     pub(super) fn function_type_hash(&self, ret: i64, f: &FnType) -> Option<u32> {
+        use super::types::{TypeText, fn_type_text_as, type_text, unqualified_version_ty};
         if !f.params.prototyped {
             return None;
         }
-        let plain = |t: i64| super::types::unqualified_version_ty(super::types::without_enum(t));
-        let spell = |t: i64, leads: Option<(&FnType, i64)>| match leads {
-            Some((g, depth)) => self.fn_type_text(plain(t), g, depth),
-            None => super::types::format_type(plain(t), &self.structs),
+        let open = core::cell::RefCell::new(alloc::vec::Vec::new());
+        let how = TypeText::Class(&open);
+        let class = |t: i64, leads: Option<(&FnType, i64)>| match leads {
+            Some((g, depth)) => fn_type_text_as(t, g, depth, &self.structs, how),
+            None => type_text(t, &self.structs, how),
         };
-        let mut text = spell(ret, f.ret.as_ref().map(|(g, d)| (&**g, *d)));
+        let mut text = class(
+            unqualified_version_ty(ret),
+            f.ret.as_ref().map(|(g, d)| (&**g, *d)),
+        );
         text.push('(');
         for (i, &t) in f.params.types.iter().enumerate() {
             text.push_str(if i == 0 { "" } else { "," });
-            text.push_str(&spell(t, f.params.fn_type(i)));
+            text.push_str(&class(unqualified_version_ty(t), f.params.fn_type(i)));
         }
         text.push_str(if f.params.variadic { ",...)" } else { ")" });
-        let mut hash = 0x811c_9dc5u32;
-        let mut digits = false;
-        for &c in text.as_bytes() {
-            // `[4]` and `@12` hash as `[]` and `@`.
-            let skip = c.is_ascii_digit() && digits;
-            digits = matches!(c, b'[' | b'@') || (digits && c.is_ascii_digit());
-            if !skip {
-                hash = (hash ^ u32::from(c)).wrapping_mul(0x0100_0193);
-            }
-        }
-        Some(hash)
+        let fnv = |h: u32, &c: &u8| (h ^ u32::from(c)).wrapping_mul(0x0100_0193);
+        Some(text.as_bytes().iter().fold(0x811c_9dc5u32, fnv))
     }
 
     /// Check argument `number` (1-based), node `arg` beginning at `at`, of a

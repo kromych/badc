@@ -681,6 +681,83 @@ fn a_call_through_an_incompatible_function_type_is_reported() {
     }
 }
 
+const CALLS_ACROSS_UNITS: &str = "typedef struct { int a; } T;
+typedef struct { int a; } M;
+typedef struct { int a; } N;
+typedef union { int i; float f; } V;
+void target(T *t);
+void take(int *p);
+void wider(M *m);
+void renamed(N *n);
+void either(V *v);
+int main(void) {
+    T t = {41};
+    M m = {0};
+    N n = {0};
+    V v = {0};
+    int x = 0;
+    void (*f)(T *) = target;
+    void (*g)(void *) = (void (*)(void *))take;
+    void (*h)(M *) = wider;
+    void (*k)(N *) = renamed;
+    void (*e)(V *) = either;
+    f(&t);
+    g(&x);
+    h(&m);
+    k(&n);
+    e(&v);
+    return t.a + x + m.a + n.a + v.i != 46;
+}
+";
+
+const DEFINED_ACROSS_UNITS: &str = "typedef struct { char c; } U;
+typedef struct { int a; } T;
+typedef struct { long a; } M;
+typedef struct { int b; } N;
+typedef union { float f; int i; } V;
+void target(T *t) { t->a++; }
+void take(int *p) { (*p)++; }
+void wider(M *m) { m->a++; }
+void renamed(N *n) { n->b++; }
+void either(V *v) { v->i++; }
+";
+
+/// Under `-fsanitize=function`, an untagged structure or union is compatible
+/// with one in another translation unit whose members agree in name and
+/// type, a structure's in order (C17 6.2.7p1), whatever untagged types
+/// precede it in either unit. A pointer to `void` for a pointer to `int`
+/// and untagged structures whose member differs in type or in name are
+/// still reported.
+#[test]
+fn a_call_across_units_through_a_compatible_untagged_type_is_not_reported() {
+    let dir = TempDir::new("badc-sanitize-function-units");
+    let (caller, defs) = (dir.join("overflow.c"), dir.join("defs.c"));
+    std::fs::write(&caller, CALLS_ACROSS_UNITS).unwrap();
+    std::fs::write(&defs, DEFINED_ACROSS_UNITS).unwrap();
+    let pointer = "22:5: runtime error: call to function at ADDR through pointer to \
+                   incorrect function type 'void (*)(void *)'";
+    for opt in ["-O0", "-O"] {
+        let exe = dir.join(format!("units{opt}"));
+        let built = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .args(["-q", "-w", "-fsanitize=function", opt, "-o"])
+            .arg(&exe)
+            .args([&caller, &defs])
+            .output()
+            .expect("run badc");
+        let err = String::from_utf8_lossy(&built.stderr);
+        assert!(built.status.success(), "{err}");
+        let o = run(&exe, &[]);
+        assert!(o.status.success(), "{opt}: {o:?}");
+        let got = without_addresses(&o);
+        let at: Vec<&str> = got
+            .iter()
+            .filter_map(|r| Some(r.split_once(": ")?.0))
+            .collect();
+        assert_eq!(at, ["22:5", "23:5", "24:5"], "{opt}: {got:?}");
+        assert_eq!(got[0], pointer, "{opt}");
+    }
+}
+
 const PLACED: &str = "#include <stddef.h>
 #include <limits.h>
 #include \"h.h\"

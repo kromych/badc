@@ -1196,6 +1196,92 @@ fn ptr_suffix(ty: i64, depth: usize) -> alloc::string::String {
     }
 }
 
+/// What the text of a type states: its C spelling, or its compatibility
+/// class (C17 6.2.7p1, 6.7.6.3p15), which every type compatible with it
+/// shares, declared in the same translation unit or another. A class holds
+/// the untagged aggregates being expanded, so a cycle among them ends.
+#[derive(Clone, Copy)]
+pub(super) enum TypeText<'a> {
+    Spelling,
+    Class(&'a core::cell::RefCell<alloc::vec::Vec<usize>>),
+}
+
+/// The text of `ty`, a type that leads to no function.
+pub(super) fn type_text(
+    ty: i64,
+    structs: &[super::StructDef],
+    how: TypeText,
+) -> alloc::string::String {
+    match how {
+        TypeText::Spelling => format_type(ty, structs),
+        TypeText::Class(open) => type_class(ty, structs, open),
+    }
+}
+
+/// The class of `ty`: its spelling, but an enumerated type is its integer
+/// type (6.7.2.2p4), an array has no bound (6.7.6.2p6), and an untagged
+/// structure or union, which no tag relates across translation units, is
+/// its members' names, classes and bit-field widths in order, a union's in
+/// any order (6.2.7p1). A tag names a tagged one, whose members may be
+/// unknown where it is incomplete.
+fn type_class(
+    ty: i64,
+    structs: &[super::StructDef],
+    open: &core::cell::RefCell<alloc::vec::Vec<usize>>,
+) -> alloc::string::String {
+    let ty = without_enum(ty);
+    let bare = strip_unsigned(ty);
+    let Some(s) = (bare >= STRUCT_BASE)
+        .then(|| structs.get(struct_id_of(bare)))
+        .flatten()
+    else {
+        return format_type(ty, structs);
+    };
+    let (id, depth) = (struct_id_of(bare), struct_ptr_depth(bare) as usize);
+    if s.is_array {
+        let f = &s.fields[0];
+        let elem = type_class(f.ty, structs, open);
+        let dims = "[]".repeat(f.array_dims.len().max(1));
+        return alloc::format!("{elem} ({}){dims}", ptr_suffix(ty, depth));
+    }
+    if !(s.is_anonymous || s.name.is_empty()) || s.is_enum || s.is_vector {
+        return format_type(ty, structs);
+    }
+    let cycle = open.borrow().iter().position(|&o| o == id);
+    let body = if let Some(k) = cycle {
+        alloc::format!("^{k}")
+    } else {
+        open.borrow_mut().push(id);
+        let mut members: alloc::vec::Vec<alloc::string::String> = s
+            .fields
+            .iter()
+            .map(|f| {
+                let ty = match f.fn_ptr_indirection {
+                    0 => type_class(f.ty, structs, open),
+                    d => fn_type_text_as(f.ty, &f.fn_type, d, structs, TypeText::Class(open)),
+                };
+                let dims = match f.array_dims.len() {
+                    0 | 1 => usize::from(f.array_size != 0),
+                    n => n,
+                };
+                alloc::format!("{}:{ty}{}:{}", f.name, "[]".repeat(dims), f.bit_width)
+            })
+            .chain(
+                s.anon_bitfields
+                    .iter()
+                    .map(|b| alloc::format!("@{}:{}", b.before, b.width)),
+            )
+            .collect();
+        open.borrow_mut().pop();
+        if s.is_union {
+            members.sort();
+        }
+        members.join(";")
+    };
+    let quals = level_quals(ty, 0);
+    alloc::format!("{quals}{} {{{body}}}{}", s.keyword(), ptr_suffix(ty, depth))
+}
+
 /// Render a c5 type tag back into a C-like spelling: `int`, `char *`,
 /// `unsigned long **`, `struct ShellText *`, etc. Used by the
 /// redeclaration-mismatch warning so the user can see the prior and
@@ -1331,19 +1417,21 @@ pub(super) fn format_signature(
 /// Render function type `f` with `depth` pointer levels above it, whose
 /// innermost return type is `ret`: `double (*)(double)`, `int (*)()` for
 /// one with no prototype. The outermost levels carry the qualifiers `tag`
-/// records for its top `depth` levels: `void (* const *)(void)`.
-pub(super) fn format_fn_type(
+/// records for its top `depth` levels: `void (* const *)(void)`. A class
+/// has an unqualified return (C17 6.7.6.3p5).
+fn format_fn_type(
     ret: i64,
     f: &crate::c5::symbol::FnType,
     (tag, depth): (i64, i64),
     structs: &[super::StructDef],
+    how: TypeText,
 ) -> alloc::string::String {
     let top = usize::try_from(ptr_depth_of(tag)).unwrap_or(0);
     let mut decl = alloc::string::String::new();
     let mut level = Some((f, depth));
     while let Some((f, depth)) = level {
         let params = if f.params.prototyped {
-            format_fn_params(&f.params, structs)
+            format_fn_params(&f.params, structs, how)
         } else {
             alloc::string::String::new()
         };
@@ -1370,7 +1458,11 @@ pub(super) fn format_fn_type(
         };
         level = f.ret.as_ref().map(|(r, d)| (&**r, *d));
     }
-    alloc::format!("{} {decl}", format_type(ret, structs))
+    let ret = match how {
+        TypeText::Spelling => ret,
+        TypeText::Class(_) => unqualified_version_ty(ret),
+    };
+    alloc::format!("{} {decl}", type_text(ret, structs, how))
 }
 
 /// The spelling of a value tagged `tag` that leads to `f`, `depth` levels
@@ -1382,6 +1474,17 @@ pub(super) fn fn_type_spelling(
     depth: i64,
     structs: &[super::StructDef],
 ) -> alloc::string::String {
+    fn_type_text_as(tag, f, depth, structs, TypeText::Spelling)
+}
+
+/// [`fn_type_spelling`], or the type's class.
+pub(super) fn fn_type_text_as(
+    tag: i64,
+    f: &crate::c5::symbol::FnType,
+    depth: i64,
+    structs: &[super::StructDef],
+    how: TypeText,
+) -> alloc::string::String {
     let mut levels = depth.max(1);
     let mut next = f.ret.as_ref();
     while let Some((r, d)) = next {
@@ -1390,22 +1493,30 @@ pub(super) fn fn_type_spelling(
     }
     let levels = levels.min(ptr_depth_of(tag));
     let ret = (0..levels).fold(tag, |t, _| pointee_ty(t));
-    format_fn_type(ret, f, (tag, depth), structs)
+    format_fn_type(ret, f, (tag, depth), structs, how)
 }
 
 /// A function type's parameter list, each parameter that leads to a
-/// function by its declarator.
+/// function by its declarator; a class drops each parameter's own
+/// qualifiers (C17 6.7.6.3p15).
 fn format_fn_params(
     p: &crate::c5::symbol::FnParams,
     structs: &[super::StructDef],
+    how: TypeText,
 ) -> alloc::string::String {
     let mut parts: alloc::vec::Vec<alloc::string::String> = p
         .types
         .iter()
         .enumerate()
-        .map(|(i, &t)| match p.fn_type(i) {
-            Some((f, depth)) => fn_type_spelling(t, f, depth, structs),
-            None => format_type(t, structs),
+        .map(|(i, &t)| {
+            let t = match how {
+                TypeText::Spelling => t,
+                TypeText::Class(_) => unqualified_version_ty(t),
+            };
+            match p.fn_type(i) {
+                Some((f, depth)) => fn_type_text_as(t, f, depth, structs, how),
+                None => type_text(t, structs, how),
+            }
         })
         .collect();
     if p.variadic {
@@ -2345,5 +2456,37 @@ mod ty_tag {
         let deep = STRUCT_BASE + 50 * Ty::Ptr as i64;
         assert!(is_pointer_ty(deep));
         assert!(!pointer_by_even_stride(deep));
+    }
+
+    #[test]
+    fn an_untagged_aggregate_is_its_members_whatever_its_ordinal() {
+        use super::super::{StructDef, StructField};
+        let int = Ty::Int as i64;
+        let untagged = |id: usize, member: &str, ty: i64| {
+            let mut s =
+                StructDef::incomplete_tag(&alloc::format!("__anon_struct_{id}"), false, false);
+            (s.is_anonymous, s.is_complete) = (true, true);
+            s.fields = alloc::vec![StructField::plain(member.into(), 0, ty)];
+            s
+        };
+        let next = add_ptr_level(struct_ty_for(3));
+        let structs = [
+            untagged(0, "a", int),
+            untagged(1, "a", int),
+            untagged(2, "b", int),
+            untagged(3, "next", next),
+        ];
+        let open = core::cell::RefCell::new(alloc::vec::Vec::new());
+        let class = |id| {
+            type_text(
+                add_ptr_level(struct_ty_for(id)),
+                &structs,
+                TypeText::Class(&open),
+            )
+        };
+        assert_eq!(class(0), class(1));
+        assert_ne!(class(0), class(2));
+        assert_eq!(class(3), "struct {next:struct {^0}*:0}*");
+        assert_eq!(format_type(next, &structs), "struct __anon_struct_3*");
     }
 }

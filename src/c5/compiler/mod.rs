@@ -643,6 +643,7 @@ pub struct StructField {
 impl StructField {
     /// A regular, non-bitfield, non-array member at byte offset `offset`.
     #[cfg(any(
+        test,
         feature = "modula2",
         feature = "hare",
         feature = "c3",

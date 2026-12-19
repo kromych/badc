@@ -2692,7 +2692,7 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    pub(super) fn infer_local_hint(
+    pub(in crate::rust::sema) fn infer_local_hint(
         &mut self,
         name: &str,
         rem_stmts: &[Stmt],
@@ -5479,7 +5479,7 @@ impl<'a> BodyChecker<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn infer_collection_ctor_hint(
+    pub(in crate::rust::sema) fn infer_collection_ctor_hint(
         &mut self,
         name: &str,
         init: &Expr,
@@ -10377,7 +10377,10 @@ impl<'a> BodyChecker<'a> {
         None
     }
 
-    pub(super) fn extract_unannotated_ctor_gid(&self, expr: &Expr) -> Option<GenericTypeId> {
+    pub(in crate::rust::sema) fn extract_unannotated_ctor_gid(
+        &self,
+        expr: &Expr,
+    ) -> Option<GenericTypeId> {
         match &expr.kind {
             ExprKind::Try(inner) => self.extract_unannotated_ctor_gid(inner),
             ExprKind::MethodCall {
@@ -10426,8 +10429,8 @@ impl<'a> BodyChecker<'a> {
                 if !is_known_ctor {
                     return None;
                 }
-                if self.sema.generic_types[raw.0 as usize].generics.len() == 1
-                    && self.sema.generic_types[unwrapped.0 as usize].generics.len() > 1
+                if self.sema.generic_types[raw.0 as usize].generics.len()
+                    < self.sema.generic_types[unwrapped.0 as usize].generics.len()
                 {
                     Some(raw)
                 } else {

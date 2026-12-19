@@ -1901,6 +1901,237 @@ pub mod __arch_x86 {
         __m256i(out)
     }
 
+    pub const _MM_FROUND_TO_NEAREST_INT: i32 = 0x00;
+    pub const _MM_FROUND_TO_NEG_INF: i32 = 0x01;
+    pub const _MM_FROUND_TO_POS_INF: i32 = 0x02;
+    pub const _MM_FROUND_TO_ZERO: i32 = 0x03;
+    pub const _MM_FROUND_CUR_DIRECTION: i32 = 0x04;
+    pub const _MM_FROUND_NO_EXC: i32 = 0x08;
+
+    fn __f16_to_f32(h: u16) -> f32 {
+        let sign = ((h & 0x8000) as u32) << 16;
+        let exp = ((h >> 10) & 0x1F) as u32;
+        let mant = (h & 0x03FF) as u32;
+        let bits: u32 = if exp == 0 {
+            if mant == 0 {
+                sign
+            } else {
+                let mut m = mant;
+                let mut e: u32 = 127 - 14;
+                while (m & 0x0400) == 0 {
+                    m <<= 1;
+                    e -= 1;
+                }
+                sign | (e << 23) | ((m & 0x03FF) << 13)
+            }
+        } else if exp == 31 {
+            if mant == 0 {
+                sign | 0x7F80_0000
+            } else {
+                sign | 0x7FC0_0000 | (mant << 13)
+            }
+        } else {
+            sign | ((exp + (127 - 15)) << 23) | (mant << 13)
+        };
+        f32::from_bits(bits)
+    }
+
+    fn __f32_to_f16(f: f32) -> u16 {
+        let bits = f.to_bits();
+        let sign = ((bits >> 16) & 0x8000) as u16;
+        let exp = ((bits >> 23) & 0xFF) as i32;
+        let mant = bits & 0x007F_FFFF;
+        if exp == 255 {
+            if mant == 0 {
+                return sign | 0x7C00;
+            }
+            let payload = ((mant >> 13) as u16) | 0x0200;
+            return sign | 0x7C00 | payload;
+        }
+        let unbiased = exp - 127;
+        if unbiased > 15 {
+            return sign | 0x7C00;
+        }
+        if unbiased < -24 {
+            return sign;
+        }
+        if unbiased < -14 {
+            let sig = mant | 0x0080_0000;
+            let shift = (-14 - unbiased) as u32 + 13;
+            let half = 1u32 << (shift - 1);
+            let rem = sig & ((1u32 << shift) - 1);
+            let mut sub = (sig >> shift) as u16;
+            if rem > half || (rem == half && (sub & 1) != 0) {
+                sub += 1;
+            }
+            return sign | sub;
+        }
+        let hexp = ((unbiased + 15) as u16) << 10;
+        let hmant = (mant >> 13) as u16;
+        let rem = mant & 0x1FFF;
+        let mut res = hexp | hmant;
+        if rem > 0x1000 || (rem == 0x1000 && (res & 1) != 0) {
+            res += 1;
+        }
+        sign | res
+    }
+
+    pub unsafe fn _mm_subs_epu8(a: __m128i, b: __m128i) -> __m128i {
+        let mut out = [0u8; 16];
+        let mut i = 0;
+        while i < 16 {
+            out[i] = if a.0[i] > b.0[i] { a.0[i] - b.0[i] } else { 0 };
+            i += 1;
+        }
+        __m128i(out)
+    }
+    pub unsafe fn _mm_testz_si128(a: __m128i, b: __m128i) -> i32 {
+        let mut i = 0;
+        while i < 16 {
+            if (a.0[i] & b.0[i]) != 0 {
+                return 0;
+            }
+            i += 1;
+        }
+        1
+    }
+    pub unsafe fn _mm_shuffle_pd(a: __m128d, b: __m128d, imm8: i32) -> __m128d {
+        __m128d([a.0[(imm8 & 1) as usize], b.0[((imm8 >> 1) & 1) as usize]])
+    }
+    pub unsafe fn _mm_set_sd(a: f64) -> __m128d {
+        __m128d([a, 0.0])
+    }
+    pub unsafe fn _mm_set_ss(a: f32) -> __m128 {
+        __m128([a, 0.0, 0.0, 0.0])
+    }
+    pub unsafe fn _mm_cvtsd_f64(a: __m128d) -> f64 {
+        a.0[0]
+    }
+    pub unsafe fn _mm_sqrt_pd(a: __m128d) -> __m128d {
+        __m128d([a.0[0].sqrt(), a.0[1].sqrt()])
+    }
+    pub unsafe fn _mm_sqrt_sd(a: __m128d, b: __m128d) -> __m128d {
+        __m128d([b.0[0].sqrt(), a.0[1]])
+    }
+    pub unsafe fn _mm_sqrt_ss(a: __m128) -> __m128 {
+        __m128([a.0[0].sqrt(), a.0[1], a.0[2], a.0[3]])
+    }
+    pub unsafe fn _mm_cvtph_ps(a: __m128i) -> __m128 {
+        __m128([
+            __f16_to_f32(__r_u16(&a.0, 0)),
+            __f16_to_f32(__r_u16(&a.0, 1)),
+            __f16_to_f32(__r_u16(&a.0, 2)),
+            __f16_to_f32(__r_u16(&a.0, 3)),
+        ])
+    }
+    pub unsafe fn _mm_cvtps_ph(a: __m128, _imm8: i32) -> __m128i {
+        let mut out = [0u8; 16];
+        let mut i = 0;
+        while i < 4 {
+            __w_u16(&mut out, i, __f32_to_f16(a.0[i]));
+            i += 1;
+        }
+        __m128i(out)
+    }
+    pub unsafe fn _mm256_cvtph_ps(a: __m128i) -> __m256 {
+        __m256([
+            __f16_to_f32(__r_u16(&a.0, 0)),
+            __f16_to_f32(__r_u16(&a.0, 1)),
+            __f16_to_f32(__r_u16(&a.0, 2)),
+            __f16_to_f32(__r_u16(&a.0, 3)),
+            __f16_to_f32(__r_u16(&a.0, 4)),
+            __f16_to_f32(__r_u16(&a.0, 5)),
+            __f16_to_f32(__r_u16(&a.0, 6)),
+            __f16_to_f32(__r_u16(&a.0, 7)),
+        ])
+    }
+    pub unsafe fn _mm256_cvtps_ph(a: __m256, _imm8: i32) -> __m128i {
+        let mut out = [0u8; 16];
+        let mut i = 0;
+        while i < 8 {
+            __w_u16(&mut out, i, __f32_to_f16(a.0[i]));
+            i += 1;
+        }
+        __m128i(out)
+    }
+    pub unsafe fn _mm256_testz_si256(a: __m256i, b: __m256i) -> i32 {
+        let mut i = 0;
+        while i < 32 {
+            if (a.0[i] & b.0[i]) != 0 {
+                return 0;
+            }
+            i += 1;
+        }
+        1
+    }
+    pub unsafe fn _mm256_add_epi16(a: __m256i, b: __m256i) -> __m256i {
+        let mut out = [0u8; 32];
+        let mut i = 0;
+        while i < 16 {
+            __w_u16(&mut out, i, __r_u16(&a.0, i).wrapping_add(__r_u16(&b.0, i)));
+            i += 1;
+        }
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_packus_epi16(a: __m256i, b: __m256i) -> __m256i {
+        let mut out = [0u8; 32];
+        let mut lane = 0;
+        while lane < 2 {
+            let mut i = 0;
+            while i < 8 {
+                let va = __r_u16(&a.0, lane * 8 + i) as i16;
+                out[lane * 16 + i] = if va < 0 { 0 } else if va > 255 { 255 } else { va as u8 };
+                let vb = __r_u16(&b.0, lane * 8 + i) as i16;
+                out[lane * 16 + 8 + i] = if vb < 0 { 0 } else if vb > 255 { 255 } else { vb as u8 };
+                i += 1;
+            }
+            lane += 1;
+        }
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_slli_epi16(a: __m256i, imm8: i32) -> __m256i {
+        let mut out = [0u8; 32];
+        let sh = imm8 as u32;
+        let mut i = 0;
+        while i < 16 {
+            let v = if sh > 15 { 0u16 } else { __r_u16(&a.0, i) << sh };
+            __w_u16(&mut out, i, v);
+            i += 1;
+        }
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_srai_epi16(a: __m256i, imm8: i32) -> __m256i {
+        let mut out = [0u8; 32];
+        let sh = if (imm8 as u32) > 15 { 15u32 } else { imm8 as u32 };
+        let mut i = 0;
+        while i < 16 {
+            let v = ((__r_u16(&a.0, i) as i16) >> sh) as u16;
+            __w_u16(&mut out, i, v);
+            i += 1;
+        }
+        __m256i(out)
+    }
+    pub unsafe fn _mm256_storeu2_m128i(hiaddr: *mut __m128i, loaddr: *mut __m128i, a: __m256i) {
+        let lo = loaddr as *mut u8;
+        let hi = hiaddr as *mut u8;
+        let mut i = 0;
+        while i < 16 {
+            *lo.add(i) = a.0[i];
+            *hi.add(i) = a.0[16 + i];
+            i += 1;
+        }
+    }
+    pub unsafe fn _mm256_cmpeq_epi32(a: __m256i, b: __m256i) -> __m256i {
+        let mut out = [0u8; 32];
+        let mut i = 0;
+        while i < 8 {
+            let v = if __r_u32(&a.0, i) == __r_u32(&b.0, i) { 0xFFFF_FFFFu32 } else { 0u32 };
+            __w_u32(&mut out, i, v);
+            i += 1;
+        }
+        __m256i(out)
+    }
+
     // 512-bit AVX-512 integer intrinsics
     pub unsafe fn _mm512_setzero_si512() -> __m512i {
         __m512i([0u8; 64])

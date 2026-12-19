@@ -433,6 +433,55 @@ impl Sema {
         self.modules[am].extern_fns.get("free").copied()
     }
 
+    pub(super) fn adjust_free_ptr_expr(
+        &mut self,
+        ptr_u8: HirExpr,
+        elem_ty: TypeId,
+        span: Span,
+    ) -> HirExpr {
+        if self.config.target.is_windows() && self.types.align_of(elem_ty) > 16 {
+            let u8_ptr = self.types.intern_ptr(true, crate::rust::types::TY_U8);
+            let ptr_to_u8_ptr = self.types.intern_ptr(false, u8_ptr);
+            let as_usize = HirExpr {
+                kind: HirExprKind::Cast {
+                    expr: alloc::boxed::Box::new(ptr_u8),
+                },
+                ty: crate::rust::types::TY_USIZE,
+                span,
+            };
+            let hdr_addr = HirExpr {
+                kind: HirExprKind::Binary {
+                    op: crate::rust::ast::BinOpKind::Sub,
+                    lhs: alloc::boxed::Box::new(as_usize),
+                    rhs: alloc::boxed::Box::new(HirExpr {
+                        kind: HirExprKind::IntLit(8),
+                        ty: crate::rust::types::TY_USIZE,
+                        span,
+                    }),
+                },
+                ty: crate::rust::types::TY_USIZE,
+                span,
+            };
+            let hdr_ptr = HirExpr {
+                kind: HirExprKind::Cast {
+                    expr: alloc::boxed::Box::new(hdr_addr),
+                },
+                ty: ptr_to_u8_ptr,
+                span,
+            };
+            HirExpr {
+                kind: HirExprKind::Unary {
+                    op: crate::rust::ast::UnaryOp::Deref,
+                    expr: alloc::boxed::Box::new(hdr_ptr),
+                },
+                ty: u8_ptr,
+                span,
+            }
+        } else {
+            ptr_u8
+        }
+    }
+
     fn drain_mono_and_rpit(&mut self) {
         loop {
             while let Some(pf) = self.mono_worklist.pop_front() {

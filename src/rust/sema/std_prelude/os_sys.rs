@@ -974,6 +974,22 @@ pub mod process {
         exited: crate::option::Option<ExitStatus>,
     }
     #[cfg(windows)]
+    impl crate::os::windows::io::AsRawHandle for Child {
+        fn as_raw_handle(&self) -> crate::os::windows::io::RawHandle {
+            self.h_process as crate::os::windows::io::RawHandle
+        }
+    }
+    #[cfg(windows)]
+    impl crate::os::windows::io::AsHandle for Child {
+        fn as_handle(&self) -> crate::os::windows::io::BorrowedHandle<'_> {
+            unsafe {
+                crate::os::windows::io::BorrowedHandle::borrow_raw(
+                    self.h_process as crate::os::windows::io::RawHandle,
+                )
+            }
+        }
+    }
+    #[cfg(windows)]
     impl crate::ops::Drop for Child {
         fn drop(&mut self) {
             if (self.h_process as usize) != 0 && (self.h_process as isize) != -1 {

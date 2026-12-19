@@ -646,6 +646,11 @@ pub mod string {
         }
 
         #[inline]
+        pub fn as_mut_str(&mut self) -> &mut str {
+            unsafe { crate::str::from_utf8_unchecked_mut(self.vec.as_mut_slice()) }
+        }
+
+        #[inline]
         pub fn push_str(&mut self, string: &str) {
             let bs = string.as_bytes();
             let n = bs.len();
@@ -1301,7 +1306,10 @@ pub mod rc {
                     let val = crate::ptr::read(&(*p).value as *const T);
                     (*p).weak -= 1;
                     if (*p).weak == 0 {
-                        crate::alloc::free(p as *mut u8);
+                        crate::alloc::__dealloc_aligned(
+                            p as *mut u8,
+                            crate::mem::align_of::<RcInner<T>>(),
+                        );
                     }
                     crate::mem::forget(this);
                     crate::result::Result::Ok(val)
@@ -1579,7 +1587,7 @@ pub mod rc {
                 let src_data = *(&p as *const *mut T as *const *mut u8);
                 if sz > 0 {
                     crate::alloc::memcpy(((raw as usize) + hdr) as *mut u8, src_data as *const u8, sz);
-                    crate::alloc::free(src_data);
+                    crate::alloc::__dealloc_aligned(src_data, align);
                 }
                 *(&mut p as *mut *mut T as *mut *mut u8) = raw;
                 Rc { __rc_ptr: crate::mem::transmute_copy(&p) }
@@ -1604,10 +1612,11 @@ pub mod rc {
             unsafe {
                 (*self.__rc_ptr).strong -= 1;
                 if (*self.__rc_ptr).strong == 0 {
+                    let align = crate::mem::align_of_val_raw(self.__rc_ptr as *const RcInner<T>);
                     crate::ptr::drop_in_place(&mut (*self.__rc_ptr).value as *mut T);
                     (*self.__rc_ptr).weak -= 1;
                     if (*self.__rc_ptr).weak == 0 {
-                        crate::alloc::free(self.__rc_ptr as *mut u8);
+                        crate::alloc::__dealloc_aligned(self.__rc_ptr as *mut u8, align);
                     }
                 }
             }
@@ -1697,7 +1706,8 @@ pub mod rc {
                 unsafe {
                     (*self.__rc_ptr).weak -= 1;
                     if (*self.__rc_ptr).weak == 0 {
-                        crate::alloc::free(self.__rc_ptr as *mut u8);
+                        let align = crate::mem::align_of_val_raw(self.__rc_ptr as *const RcInner<T>);
+                        crate::alloc::__dealloc_aligned(self.__rc_ptr as *mut u8, align);
                     }
                 }
             }

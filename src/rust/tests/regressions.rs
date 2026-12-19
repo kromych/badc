@@ -7469,3 +7469,352 @@ fn main() -> i32 {
         42,
     );
 }
+
+#[test]
+fn cli_tui_phase26_cross_platform_regressions() {
+    run_rust_both(
+        r#"
+use std::collections::{HashMap, VecDeque};
+use std::error::Error;
+use std::ffi::{CString, OsString};
+use std::hash::{BuildHasherDefault, Hasher};
+use std::marker::PhantomData;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+#[repr(align(128))]
+struct CachePadded<T>(T);
+
+trait Val {
+    fn val(&self) -> u64;
+}
+impl Val for CachePadded<u64> {
+    fn val(&self) -> u64 { self.0 }
+}
+
+// Competing foreign `Extend` impl on `Vec<u8>` (encode_unicode pattern).
+struct ForeignChar(u8);
+impl Extend<ForeignChar> for Vec<u8> {
+    fn extend<T: IntoIterator<Item = ForeignChar>>(&mut self, iter: T) {
+        for c in iter {
+            self.push(c.0);
+        }
+    }
+}
+
+// Generic type alias trait impl specificity (ppv-lite86 MultiLane pattern).
+trait MultiLane<L> {
+    fn to_lanes(self) -> L;
+}
+#[derive(Copy, Clone)]
+struct Pair<W, G>([W; 2], PhantomData<G>);
+#[derive(Copy, Clone)]
+struct Lane(u32);
+#[derive(Copy, Clone)]
+struct Half<NI>([Lane; 2], PhantomData<NI>);
+#[derive(Copy, Clone)]
+struct TagG0;
+type Quad<NI> = Pair<Half<NI>, TagG0>;
+
+impl<W: Copy, G> MultiLane<[W; 2]> for Pair<W, G> {
+    fn to_lanes(self) -> [W; 2] { self.0 }
+}
+impl<NI: Copy> MultiLane<[Lane; 4]> for Quad<NI> {
+    fn to_lanes(self) -> [Lane; 4] {
+        [self.0[0].0[0], self.0[0].0[1], self.0[1].0[0], self.0[1].0[1]]
+    }
+}
+
+// Unbound generic return in `match transmute(...)` inferred from sibling arm (rustix pattern).
+fn fallback_fn(x: i32) -> i32 { x + 5 }
+fn pick_fn(p: usize) -> i32 {
+    let f = unsafe {
+        match core::mem::transmute(p) {
+            Some(callee) => callee,
+            None => fallback_fn as fn(i32) -> i32,
+        }
+    };
+    f(37)
+}
+
+// Early `let Ok(..) = .. else { return Vec::new() }` before tail `Vec` (sysinfo pattern).
+fn fill_entries(x: i32, out: &mut Vec<i32>) {
+    out.push(x * 2);
+}
+fn map_entries(xs: Vec<Result<i32, ()>>) -> Vec<i32> {
+    xs.into_iter()
+        .map(|entry| {
+            let Ok(entry) = entry else { return Vec::new() };
+            let mut entries = Vec::new();
+            fill_entries(entry, &mut entries);
+            entries
+        })
+        .flatten()
+        .collect()
+}
+
+// Turbofish `.get::<Unit>()` inside closure must not be hijacked by `Cell::get`.
+struct UnitW;
+#[derive(Copy, Clone)]
+struct Qty(f32);
+impl Qty {
+    fn get<U>(self) -> f32 { self.0 }
+}
+
+// `Vec::with_capacity` + `IntHashMap::default()` alias (bottom intel.rs pattern).
+#[derive(Default)]
+struct IntHasher<T>(PhantomData<T>);
+impl<T> Hasher for IntHasher<T> {
+    fn finish(&self) -> u64 { 0 }
+    fn write(&mut self, _: &[u8]) {}
+}
+type IntHasherState<K> = BuildHasherDefault<IntHasher<K>>;
+type IntHashMap<K, V> = HashMap<K, V, IntHasherState<K>>;
+
+#[derive(Clone, Copy)]
+struct Driver;
+impl Driver {
+    fn compute(&self) -> u32 { 7 }
+}
+
+fn build_int_maps() -> usize {
+    let mut proc_vec = Vec::with_capacity(2);
+    let devs = [(Driver, vec![1u8])];
+    for (_k, driver) in devs.into_iter().flat_map(|(d, v)| v.into_iter().map(move |x| (x, d))) {
+        let mut procs_map = IntHashMap::default();
+        let gu = driver.compute();
+        procs_map.insert(1i32, (9u64, gu));
+        proc_vec.push(procs_map);
+    }
+    proc_vec.len()
+}
+
+// `Either::Left` / `Either::Right` bound to local then returned in tuple (bottom nvidia.rs pattern).
+enum Either2<L, R> {
+    Left(L),
+    Right(R),
+}
+impl<L: Iterator<Item = i32>, R: Iterator<Item = i32>> Iterator for Either2<L, R> {
+    type Item = i32;
+    fn next(&mut self) -> Option<i32> {
+        match self {
+            Either2::Left(l) => l.next(),
+            Either2::Right(r) => r.next(),
+        }
+    }
+}
+fn pick_either_tuple(flag: bool) -> (impl Iterator<Item = i32>, usize) {
+    let (it, n): (_, usize) = if flag {
+        let devices = Either2::Left([10i32, 20].into_iter());
+        (devices, 2usize)
+    } else {
+        let devices = Either2::Right([3i32, 4, 5].into_iter().map(|x| x * 2));
+        (devices, 3usize)
+    };
+    (it, n)
+}
+
+fn box_err_from_fmt() -> Result<(), Box<dyn Error>> {
+    let tag = "boom";
+    Err(Box::from(format!("err: {tag}")))
+}
+
+fn uppercase_first(s: &mut str) {
+    if let Some(r) = s.get_mut(0..1) {
+        r.make_ascii_uppercase();
+    }
+}
+
+fn main() -> i32 {
+    // 1. Over-aligned 128-byte heap allocations across Box, Box<dyn>, Vec, VecDeque, Arc, Rc.
+    let bx = Box::new(CachePadded(11u64));
+    let bx_aligned = ((&*bx as *const CachePadded<u64>) as usize) % 128 == 0;
+    let bx_dyn: Box<dyn Val> = Box::new(CachePadded(22u64));
+    let dyn_ok = bx_dyn.val() == 22;
+    let mut v_al: Vec<CachePadded<u64>> = Vec::with_capacity(2);
+    v_al.push(CachePadded(1));
+    v_al.push(CachePadded(2));
+    v_al.push(CachePadded(3));
+    v_al.shrink_to_fit();
+    let vec_aligned = (v_al.as_ptr() as usize) % 128 == 0 && v_al.len() == 3;
+    let mut dq: VecDeque<CachePadded<u64>> = VecDeque::with_capacity(2);
+    dq.push_back(CachePadded(4));
+    dq.push_back(CachePadded(5));
+    let dq_aligned = ((&dq[0] as *const CachePadded<u64>) as usize) % 128 == 0;
+    let arc_al = Arc::new(CachePadded(33u64));
+    let arc_aligned = ((&*arc_al as *const CachePadded<u64>) as usize) % 128 == 0;
+    let rc_al = Rc::new(CachePadded(44u64));
+    let rc_aligned = ((&*rc_al as *const CachePadded<u64>) as usize) % 128 == 0;
+
+    // 2. slice::as_rchunks / as_rchunks_mut.
+    let mut nums = [1u32, 2, 3, 4, 5];
+    let (rem, chunks) = nums.as_rchunks::<2>();
+    let rchunks_ok = rem == &[1] && chunks == &[[2, 3], [4, 5]];
+    let (rem_m, chunks_m) = nums.as_rchunks_mut::<2>();
+    rem_m[0] = 9;
+    chunks_m[1][1] = 8;
+    let rchunks_mut_ok = nums == [9, 2, 3, 4, 8];
+
+    // 3. str::get_mut, make_ascii_uppercase/lowercase, and &mut String -> &mut str coercion.
+    let mut label = String::from("hello");
+    uppercase_first(&mut label);
+    let mut lower = String::from("AbC");
+    lower.as_mut_str().make_ascii_lowercase();
+    let str_ok = label == "Hello" && lower == "abc";
+
+    // 4. PathBuf::as_mut_os_string, OsString::extend, From<CString> for Vec<u8>.
+    let mut pb = PathBuf::from("dir");
+    pb.as_mut_os_string().push("_ext");
+    let mut os = OsString::from("a");
+    os.extend([OsString::from("b"), OsString::from("c")]);
+    let cs = CString::new("xyz").unwrap();
+    let cbytes: Vec<u8> = cs.into();
+    let ffi_ok = pb.to_str() == Some("dir_ext") && os == "abc" && cbytes == b"xyz";
+
+    // 5. Box::from(format!(...)) -> Box<dyn Error>.
+    let err_ok = box_err_from_fmt().unwrap_err().to_string() == "err: boom";
+
+    // 6. Vec<u8>::extend with untyped repeat(0).
+    let mut dst: Vec<u8> = vec![1];
+    dst.extend(core::iter::repeat(0).take(3));
+    let ext_ok = dst == vec![1, 0, 0, 0];
+
+    // 7. Generic type alias trait impl specificity.
+    let q: Quad<()> = Pair([Half([Lane(1), Lane(2)], PhantomData), Half([Lane(3), Lane(4)], PhantomData)], PhantomData);
+    let lanes = q.to_lanes();
+    let lane_sum = lanes[0].0 + lanes[1].0 + lanes[2].0 + lanes[3].0;
+
+    // 8. match transmute(...) inferred from sibling arm.
+    let fn_res = pick_fn(0);
+
+    // 9. Early let-else return Vec::new() inside closure.
+    let mapped = map_entries(vec![Err(()), Ok(5), Ok(6)]);
+
+    // 10. Turbofish .get::<UnitW>() inside Option::map closure.
+    let q_ok = Some(Qty(5.0f32))
+        .map(|p| if p.get::<UnitW>() < 10.0 { Qty(0.0) } else { p })
+        .unwrap()
+        .0 == 0.0;
+
+    // 11. Vec::with_capacity + IntHashMap::default().
+    let im_len = build_int_maps();
+
+    // 12. Either2::Left/Right bound in tuple branches.
+    let (it0, n0) = pick_either_tuple(true);
+    let (it1, n1) = pick_either_tuple(false);
+    let e_ok = n0 == 2 && it0.sum::<i32>() == 30 && n1 == 3 && it1.sum::<i32>() == 24;
+
+    if bx_aligned
+        && dyn_ok
+        && vec_aligned
+        && dq_aligned
+        && arc_aligned
+        && rc_aligned
+        && rchunks_ok
+        && rchunks_mut_ok
+        && str_ok
+        && ffi_ok
+        && err_ok
+        && ext_ok
+        && lane_sum == 10
+        && fn_res == 42
+        && mapped == vec![10, 12]
+        && q_ok
+        && im_len == 1
+        && e_ok
+    {
+        42
+    } else {
+        1
+    }
+}
+"#,
+        42,
+    );
+
+    // Cross-target x86_64 Linux codegen: SIMD intrinsics + xacquire/xrelease inline asm.
+    let x86_src = r#"
+use core::arch::x86_64::*;
+
+pub unsafe fn simd_and_hle(p: *mut usize, hi: *mut __m128i, lo: *mut __m128i) -> i32 {
+    let v128 = _mm_set1_epi8(5);
+    let sub = _mm_subs_epu8(v128, _mm_set1_epi8(2));
+    let tz128 = _mm_testz_si128(sub, sub);
+    let v256 = _mm256_set1_epi16(12);
+    let tz256 = _mm256_testz_si256(v256, v256);
+    let added = _mm256_add_epi16(v256, _mm256_slli_epi16(v256, 2));
+    let sh = _mm256_srai_epi16(added, 1);
+    let pk = _mm256_packus_epi16(sh, sh);
+    let eq = _mm256_cmpeq_epi32(pk, pk);
+    _mm256_storeu2_m128i(hi, lo, eq);
+    let sd = _mm_sqrt_pd(_mm_set_sd(9.0));
+    let ss = _mm_sqrt_ss(_mm_set_ss(4.0));
+    let shuf = _mm_shuffle_pd(sd, sd, 1);
+    let f16 = _mm_cvtps_ph(ss, _MM_FROUND_TO_NEAREST_INT);
+    let f32v = _mm_cvtph_ps(f16);
+    let f32v8 = _mm256_cvtph_ps(f16);
+    let _f16_8 = _mm256_cvtps_ph(f32v8, _MM_FROUND_TO_NEAREST_INT);
+    let mut old: usize = 0;
+    core::arch::asm!(
+        "xacquire lock cmpxchg [{}], {}",
+        in(reg) p,
+        in(reg) 1usize,
+        inout("rax") old,
+    );
+    core::arch::asm!(
+        "xrelease mov [{}], {}",
+        in(reg) p,
+        in(reg) 0usize,
+    );
+    tz128 + tz256 + (_mm_cvtsd_f64(shuf) as i32) + (_mm_cvtss_f32(f32v) as i32) + (old as i32)
+}
+
+fn main() {}
+"#;
+    // Cross-target Windows aarch64: over-aligned alloc + Path::components Prefix + Child AsRawHandle.
+    let win_src = r#"
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::os::windows::io::AsRawHandle;
+
+#[repr(align(128))]
+pub struct Aligned(pub u64);
+
+pub fn win_checks(c: &std::process::Child) -> (usize, bool) {
+    let b = Box::new(Aligned(7));
+    let mut it = Path::new(r"C:\Users\demo").components();
+    let has_c = matches!(
+        it.next(),
+        Some(Component::Prefix(p)) if p.kind() == Prefix::Disk(b'C')
+    );
+    let mut pb = PathBuf::from("C:");
+    pb.push("\\");
+    pb.push("Users");
+    let _h = c.as_raw_handle();
+    ((&*b as *const Aligned) as usize, has_c && pb.to_str() == Some(r"C:\Users"))
+}
+
+fn main() {}
+"#;
+    super::with_large_stack(move || {
+        use super::format_errors;
+        use crate::rust::{CompileOptions, compile_source_with_options};
+        use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
+
+        for (src, target) in [
+            (x86_src, Target::LinuxX64),
+            (win_src, Target::WindowsAarch64),
+        ] {
+            let opts = CompileOptions::default().with_target(target);
+            let prog = compile_source_with_options(src, &opts).unwrap_or_else(|e| {
+                panic!("compile failed for {target:?}:\n{}", format_errors(src, &e));
+            });
+            let mut nopts = NativeOptions::new().with_optimize();
+            nopts.output_kind = OutputKind::Relocatable;
+            nopts.verify_ssa = true;
+            let obj = emit_native_with_options(&prog, target, nopts)
+                .unwrap_or_else(|e| panic!("emit_native failed for {target:?}: {e}"));
+            assert!(!obj.is_empty());
+        }
+    });
+}

@@ -1896,6 +1896,30 @@ pub mod str {
         out
     }
 
+    pub fn make_ascii_lowercase(s: &mut str) {
+        let bs = unsafe { s.as_bytes_mut() };
+        let mut i: usize = 0;
+        while i < bs.len() {
+            let b = bs[i];
+            if b >= b'A' && b <= b'Z' {
+                bs[i] = b + 32;
+            }
+            i += 1;
+        }
+    }
+
+    pub fn make_ascii_uppercase(s: &mut str) {
+        let bs = unsafe { s.as_bytes_mut() };
+        let mut i: usize = 0;
+        while i < bs.len() {
+            let b = bs[i];
+            if b >= b'a' && b <= b'z' {
+                bs[i] = b - 32;
+            }
+            i += 1;
+        }
+    }
+
     pub fn to_lowercase(s: &str) -> crate::string::String {
         let mut out = crate::string::String::with_capacity(s.len());
         for c in s.chars() {

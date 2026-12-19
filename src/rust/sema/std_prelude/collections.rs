@@ -3376,8 +3376,16 @@ pub mod collections {
                     c *= 2;
                 }
                 let elem_sz = crate::mem::size_of::<T>();
+                let align = crate::mem::align_of::<T>();
                 let ptr = if elem_sz == 0 {
-                    crate::mem::align_of::<T>() as *mut T
+                    align as *mut T
+                } else if align > 16 {
+                    unsafe {
+                        crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
+                            c * elem_sz,
+                            align,
+                        )) as *mut T
+                    }
                 } else {
                     unsafe { crate::alloc::malloc(c * elem_sz) as *mut T }
                 };
@@ -3427,7 +3435,17 @@ pub mod collections {
                     self.cap = new_cap;
                     return;
                 }
-                let new_buf = unsafe { crate::alloc::malloc(new_cap * elem_sz) as *mut T };
+                let align = crate::mem::align_of::<T>();
+                let new_buf = if align > 16 {
+                    unsafe {
+                        crate::alloc::alloc(crate::alloc::Layout::from_size_align_unchecked(
+                            new_cap * elem_sz,
+                            align,
+                        )) as *mut T
+                    }
+                } else {
+                    unsafe { crate::alloc::malloc(new_cap * elem_sz) as *mut T }
+                };
                 let mut i: usize = 0;
                 while i < self.len {
                     let src_idx = self.phys(i);
@@ -3440,7 +3458,7 @@ pub mod collections {
                     i += 1;
                 }
                 if self.cap > 0 {
-                    unsafe { crate::alloc::free(self.buf as *mut u8); }
+                    unsafe { crate::alloc::__dealloc_aligned(self.buf as *mut u8, align); }
                 }
                 self.buf = new_buf;
                 self.head = 0;
@@ -3837,7 +3855,12 @@ pub mod collections {
             fn drop(&mut self) {
                 self.clear();
                 if self.cap > 0 && crate::mem::size_of::<T>() > 0 {
-                    unsafe { crate::alloc::free(self.buf as *mut u8); }
+                    unsafe {
+                        crate::alloc::__dealloc_aligned(
+                            self.buf as *mut u8,
+                            crate::mem::align_of::<T>(),
+                        );
+                    }
                 }
             }
         }

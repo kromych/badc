@@ -2200,7 +2200,12 @@ pub mod path {
         pub fn as_os_str(&self) -> &'a OsStr {
             match self {
                 Component::Prefix(p) => p.as_os_str(),
-                Component::RootDir => OsStr::from_str("/"),
+                Component::RootDir => {
+                    #[cfg(windows)]
+                    { OsStr::from_str("\\") }
+                    #[cfg(not(windows))]
+                    { OsStr::from_str("/") }
+                }
                 Component::CurDir => OsStr::from_str("."),
                 Component::ParentDir => OsStr::from_str(".."),
                 Component::Normal(s) => *s,
@@ -2211,6 +2216,7 @@ pub mod path {
     #[derive(Clone)]
     pub struct Components<'a> {
         path: &'a str,
+        front_prefix: Option<&'a str>,
         front_root: bool,
         has_root: bool,
         front_cur: bool,
@@ -2222,6 +2228,63 @@ pub mod path {
         { b == b'/' || b == b'\\' }
         #[cfg(not(windows))]
         { b == b'/' }
+    }
+
+    fn __win_prefix_len(bs: &[u8]) -> usize {
+        #[cfg(windows)]
+        {
+            // Verbatim `\\?\...` or DeviceNS `\\.\...`
+            if bs.len() >= 4 && bs[0] == b'\\' && bs[1] == b'\\' && (bs[2] == b'?' || bs[2] == b'.') && bs[3] == b'\\' {
+                if bs[2] == b'?' {
+                    if bs.len() >= 8
+                        && (bs[4] == b'U' || bs[4] == b'u')
+                        && (bs[5] == b'N' || bs[5] == b'n')
+                        && (bs[6] == b'C' || bs[6] == b'c')
+                        && bs[7] == b'\\'
+                    {
+                        let mut i = 8;
+                        while i < bs.len() && bs[i] != b'\\' { i += 1; }
+                        if i < bs.len() && bs[i] == b'\\' {
+                            i += 1;
+                            while i < bs.len() && bs[i] != b'\\' { i += 1; }
+                        }
+                        return i;
+                    }
+                    if bs.len() >= 6
+                        && ((bs[4] >= b'A' && bs[4] <= b'Z') || (bs[4] >= b'a' && bs[4] <= b'z'))
+                        && bs[5] == b':'
+                    {
+                        return 6;
+                    }
+                }
+                let mut i = 4;
+                while i < bs.len() && bs[i] != b'\\' { i += 1; }
+                return i;
+            }
+            // UNC `\\server\share`
+            if bs.len() >= 2 && __is_sep(bs[0]) && __is_sep(bs[1]) {
+                let mut i = 2;
+                while i < bs.len() && !__is_sep(bs[i]) { i += 1; }
+                if i < bs.len() && __is_sep(bs[i]) {
+                    i += 1;
+                    while i < bs.len() && !__is_sep(bs[i]) { i += 1; }
+                }
+                return i;
+            }
+            // Drive `C:`
+            if bs.len() >= 2
+                && ((bs[0] >= b'A' && bs[0] <= b'Z') || (bs[0] >= b'a' && bs[0] <= b'z'))
+                && bs[1] == b':'
+            {
+                return 2;
+            }
+            0
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = bs;
+            0
+        }
     }
 
     #[inline]
@@ -2258,6 +2321,12 @@ pub mod path {
     impl<'a> crate::iter::Iterator for Components<'a> {
         type Item = Component<'a>;
         fn next(&mut self) -> Option<Component<'a>> {
+            if let Option::Some(p) = self.front_prefix {
+                self.front_prefix = Option::None;
+                return Option::Some(Component::Prefix(PrefixComponent {
+                    raw: OsStr::from_str(p),
+                }));
+            }
             if self.front_root {
                 self.front_root = false;
                 return Option::Some(Component::RootDir);
@@ -2311,6 +2380,12 @@ pub mod path {
                     if self.front_root {
                         self.front_root = false;
                         return Option::Some(Component::RootDir);
+                    }
+                    if let Option::Some(p) = self.front_prefix {
+                        self.front_prefix = Option::None;
+                        return Option::Some(Component::Prefix(PrefixComponent {
+                            raw: OsStr::from_str(p),
+                        }));
                     }
                     return Option::None;
                 }
@@ -2616,17 +2691,23 @@ pub mod path {
         pub fn components(&self) -> Components<'_> {
             let s = self.as_str();
             let bs = s.as_bytes();
-            let root = __win_root_len(bs);
-            let has_root = root > 0;
-            let mut rest = s;
+            let plen = __win_prefix_len(bs);
+            let front_prefix = if plen > 0 {
+                Option::Some(&s[..plen])
+            } else {
+                Option::None
+            };
+            let has_root = plen < bs.len() && __is_sep(bs[plen]);
+            let mut rest = &s[plen..];
             if has_root {
-                let mut i: usize = root;
+                let mut i: usize = plen;
                 while i < bs.len() && __is_sep(bs[i]) {
                     i += 1;
                 }
                 rest = &s[i..];
             }
-            let front_cur = !has_root
+            let front_cur = front_prefix.is_none()
+                && !has_root
                 && (rest == "."
                     || rest.starts_with("./")
                     || (cfg!(windows) && rest.starts_with(".\\")));
@@ -2635,6 +2716,7 @@ pub mod path {
             }
             Components {
                 path: rest,
+                front_prefix,
                 front_root: has_root,
                 has_root,
                 front_cur,
@@ -2810,6 +2892,7 @@ pub mod path {
         }
     }
 
+    #[repr(transparent)]
     #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     pub struct PathBuf {
         pub inner: String,
@@ -2823,14 +2906,28 @@ pub mod path {
             self.inner.clear();
         }
         pub fn as_path(&self) -> &Path { Path::from_str(self.inner.as_str()) }
+        pub fn as_mut_os_string(&mut self) -> &mut OsString {
+            unsafe { &mut *(self as *mut PathBuf as *mut OsString) }
+        }
         pub fn push<P: crate::convert::AsRef<Path>>(&mut self, path: P) {
             let other_p = <P as crate::convert::AsRef<Path>>::as_ref(&path);
             let other = other_p.as_str();
-            if other_p.is_absolute() || (!other.is_empty() && __is_sep(other.as_bytes()[0])) {
+            let other_bs = other.as_bytes();
+            let other_plen = __win_prefix_len(other_bs);
+            if other_p.is_absolute() || other_plen > 0 {
                 self.inner = String::from(other);
+            } else if !other_bs.is_empty() && __is_sep(other_bs[0]) {
+                let cur_plen = __win_prefix_len(self.inner.as_str().as_bytes());
+                if cur_plen > 0 {
+                    self.inner.truncate(cur_plen);
+                    self.inner.push_str(other);
+                } else {
+                    self.inner = String::from(other);
+                }
             } else {
                 let cur_bs = self.inner.as_str().as_bytes();
-                if !cur_bs.is_empty() && !__is_sep(cur_bs[cur_bs.len() - 1]) {
+                let is_bare_drive = cfg!(windows) && cur_bs.len() == 2 && cur_bs[1] == b':';
+                if !cur_bs.is_empty() && !is_bare_drive && !__is_sep(cur_bs[cur_bs.len() - 1]) {
                     #[cfg(windows)]
                     self.inner.push('\\');
                     #[cfg(not(windows))]

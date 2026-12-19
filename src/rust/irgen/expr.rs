@@ -2267,12 +2267,32 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let bb_done = self.b.new_block();
                     self.b.branch_nonzero(sz, bb_free, bb_done);
                     self.b.switch_to(bb_free);
+                    let free_ptr = if self.m.target.is_windows() {
+                        let align_slot = self.b.binop_imm(BinOp::Add, vtable_ptr, 16);
+                        let align = self.b.load(align_slot, LoadKind::I64);
+                        let sixteen = self.b.imm(16);
+                        let is_over = self.b.binop(BinOp::Ugt, align, sixteen);
+                        let slot = self.b.alloc_synthetic_local();
+                        self.b.store_local(slot, data_ptr, StoreKind::I64);
+                        let bb_over = self.b.new_block();
+                        let bb_call = self.b.new_block();
+                        self.b.branch_nonzero(is_over, bb_over, bb_call);
+                        self.b.switch_to(bb_over);
+                        let hdr_addr = self.b.binop_imm(BinOp::Sub, data_ptr, 8);
+                        let raw_ptr = self.b.load(hdr_addr, LoadKind::I64);
+                        self.b.store_local(slot, raw_ptr, StoreKind::I64);
+                        self.b.jmp(bb_call);
+                        self.b.switch_to(bb_call);
+                        self.b.load_local(slot, LoadKind::I64)
+                    } else {
+                        data_ptr
+                    };
                     let mut fw = ArgWidths::default();
                     fw.set(0, 8);
                     let fc = if let Some(fs_free_pc) = self.m.freestanding_alloc_pc_for("free") {
                         self.b.call(
                             fs_free_pc,
-                            vec![data_ptr],
+                            vec![free_ptr],
                             1,
                             false,
                             FpMask::EMPTY,
@@ -2281,7 +2301,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     } else {
                         let free_b = self.m.ensure_c_binding("free");
                         self.b
-                            .call_ext(free_b, vec![data_ptr], FpMask::EMPTY, false)
+                            .call_ext(free_b, vec![free_ptr], FpMask::EMPTY, false)
                     };
                     self.b.set_call_arg_widths(fc, fw);
                     self.b.jmp(bb_done);

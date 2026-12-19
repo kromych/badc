@@ -2411,6 +2411,11 @@ pub mod ffi {
             CString { inner: v }
         }
     }
+    impl crate::convert::From<CString> for crate::vec::Vec<u8> {
+        fn from(s: CString) -> crate::vec::Vec<u8> {
+            s.into_bytes()
+        }
+    }
     impl crate::ops::Deref for CString {
         type Target = CStr;
         fn deref(&self) -> &CStr { self.as_c_str() }
@@ -2743,6 +2748,7 @@ pub mod ffi {
         fn as_ref(&self) -> &OsStr { OsStr::from_str(crate::string::String::as_str(**self)) }
     }
 
+    #[repr(transparent)]
     #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     pub struct OsString {
         pub inner: crate::string::String,
@@ -2783,6 +2789,20 @@ pub mod ffi {
         pub fn clear(&mut self) { self.inner.clear(); }
         pub unsafe fn from_encoded_bytes_unchecked(bytes: crate::vec::Vec<u8>) -> OsString {
             OsString { inner: unsafe { crate::string::String::from_utf8_unchecked(bytes) } }
+        }
+    }
+    impl<P: crate::convert::AsRef<OsStr>> crate::iter::Extend<P> for OsString {
+        fn extend<T: crate::iter::IntoIterator<Item = P>>(&mut self, iter: T) {
+            for s in iter {
+                self.push(s);
+            }
+        }
+    }
+    impl<P: crate::convert::AsRef<OsStr>> crate::iter::FromIterator<P> for OsString {
+        fn from_iter<T: crate::iter::IntoIterator<Item = P>>(iter: T) -> OsString {
+            let mut out = OsString::new();
+            out.extend(iter);
+            out
         }
     }
     impl crate::convert::AsRef<OsStr> for OsString {

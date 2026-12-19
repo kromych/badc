@@ -1402,7 +1402,7 @@ impl Sema {
                     }
                     let spec = (
                         is_exact_match,
-                        trait_target_specificity(imp_gens, imp_target),
+                        self.trait_target_specificity(imp_gens, imp_target, imp_mod, 0),
                     );
                     if best_generic.as_ref().is_none_or(|(bs, _)| spec > *bs) {
                         best_generic = Some((spec, (idx, subst, fdecl, fattrs, fn_mod, fn_file)));
@@ -3222,7 +3222,7 @@ impl Sema {
                     if imp_resolved.is_some() {
                         return Some(tid);
                     }
-                    let spec = trait_target_specificity(imp_gens, imp_target);
+                    let spec = self.trait_target_specificity(imp_gens, imp_target, imp_mod, 0);
                     if best_assoc.is_none_or(|(bs, _)| spec > bs) {
                         best_assoc = Some((spec, tid));
                     }
@@ -3895,39 +3895,64 @@ impl Sema {
         }
         None
     }
-}
-
-fn trait_target_specificity(generics: &[GenericParam], te: &TypeExpr) -> usize {
-    match &te.kind {
-        TypeExprKind::Path { segs, args }
-            if segs.len() == 1
-                && args.is_empty()
-                && generics
+    fn trait_target_specificity(
+        &self,
+        generics: &[GenericParam],
+        te: &TypeExpr,
+        mod_id: usize,
+        depth: u8,
+    ) -> usize {
+        match &te.kind {
+            TypeExprKind::Path { segs, args }
+                if segs.len() == 1
+                    && args.is_empty()
+                    && generics.iter().any(
+                        |g| matches!(g, GenericParam::Type { name, .. } if name == &segs[0]),
+                    ) =>
+            {
+                0
+            }
+            TypeExprKind::Ref { inner, .. }
+            | TypeExprKind::Ptr { inner, .. }
+            | TypeExprKind::Slice(inner) => {
+                1 + self.trait_target_specificity(generics, inner, mod_id, depth)
+            }
+            TypeExprKind::Array(elem, _) => {
+                2 + self.trait_target_specificity(generics, elem, mod_id, depth)
+            }
+            TypeExprKind::Tuple(es) => {
+                1 + es
                     .iter()
-                    .any(|g| matches!(g, GenericParam::Type { name, .. } if name == &segs[0])) =>
-        {
-            0
+                    .map(|e| self.trait_target_specificity(generics, e, mod_id, depth))
+                    .sum::<usize>()
+            }
+            TypeExprKind::Path { segs, args } => {
+                let args_spec: usize = args
+                    .iter()
+                    .map(|a| match a {
+                        GenericArg::Type(t) => {
+                            self.trait_target_specificity(generics, t, mod_id, depth)
+                        }
+                        GenericArg::Const(_) => 1,
+                    })
+                    .sum();
+                if depth < 4
+                    && let Some(gid) = self.resolve_generic_type_path(segs, mod_id)
+                {
+                    let tpl = &self.generic_types[gid.0 as usize];
+                    if let super::GenericTypeKind::Alias(aliased_te) = &tpl.kind {
+                        return self.trait_target_specificity(
+                            &tpl.generics,
+                            aliased_te,
+                            tpl.mod_id,
+                            depth + 1,
+                        ) + args_spec;
+                    }
+                }
+                2 + args_spec
+            }
+            _ => 1,
         }
-        TypeExprKind::Ref { inner, .. }
-        | TypeExprKind::Ptr { inner, .. }
-        | TypeExprKind::Slice(inner) => 1 + trait_target_specificity(generics, inner),
-        TypeExprKind::Array(elem, _) => 2 + trait_target_specificity(generics, elem),
-        TypeExprKind::Tuple(es) => {
-            1 + es
-                .iter()
-                .map(|e| trait_target_specificity(generics, e))
-                .sum::<usize>()
-        }
-        TypeExprKind::Path { args, .. } => {
-            2 + args
-                .iter()
-                .map(|a| match a {
-                    GenericArg::Type(t) => trait_target_specificity(generics, t),
-                    GenericArg::Const(_) => 1,
-                })
-                .sum::<usize>()
-        }
-        _ => 1,
     }
 }
 

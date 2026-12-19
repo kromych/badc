@@ -334,7 +334,6 @@ impl<'a> BodyChecker<'a> {
                     expected = Some(inferred_if_ty);
                 }
                 if expected.is_none()
-                    && !expr_contains_let(cond)
                     && let Some(ee) = else_expr.as_deref()
                     && let Some(then_tail) = then_blk.tail.as_deref()
                     && let Some((else_stmts, else_tail)) = match &ee.kind {
@@ -343,79 +342,183 @@ impl<'a> BodyChecker<'a> {
                         }
                         _ => Some((&[][..], ee)),
                     }
-                    && let (
-                        ExprKind::Call {
-                            callee: lc,
-                            args: la,
-                        },
-                        ExprKind::Call {
-                            callee: rc,
-                            args: ra,
-                        },
-                    ) = (&then_tail.kind, &else_tail.kind)
-                    && la.len() == 1
-                    && ra.len() == 1
-                    && let (
-                        ExprKind::Path {
-                            segs: ls,
-                            parent_ty_args: lpa,
-                            ty_args: lta,
-                        },
-                        ExprKind::Path {
-                            segs: rs,
-                            parent_ty_args: rpa,
-                            ty_args: rta,
-                        },
-                    ) = (&lc.kind, &rc.kind)
-                    && lpa.is_empty()
-                    && lta.is_empty()
-                    && rpa.is_empty()
-                    && rta.is_empty()
-                    && let (Some((lgid, lv)), Some((rgid, rv))) = (
-                        self.sema.resolve_generic_enum_variant_path(ls, self.mod_id),
-                        self.sema.resolve_generic_enum_variant_path(rs, self.mod_id),
-                    )
-                    && lgid == rgid
-                    && lv != rv
-                    && lv < 2
-                    && rv < 2
-                    && self.sema.generic_types[lgid.0 as usize].generics.len() == 2
+                    && let Some((lgid, lv, rv, then_pre_len, else_pre_len, l_arg, r_arg, tup_slot)) = {
+                        fn extract_enum2_call<'b>(
+                            sema: &crate::rust::sema::Sema,
+                            mod_id: usize,
+                            e: &'b Expr,
+                        ) -> Option<(GenericTypeId, usize, &'b Expr)> {
+                            let ExprKind::Call { callee, args } = &e.kind else {
+                                return None;
+                            };
+                            if args.len() != 1 {
+                                return None;
+                            }
+                            let ExprKind::Path {
+                                segs,
+                                parent_ty_args,
+                                ty_args,
+                            } = &callee.kind
+                            else {
+                                return None;
+                            };
+                            if !parent_ty_args.is_empty() || !ty_args.is_empty() {
+                                return None;
+                            }
+                            let (gid, vidx) =
+                                sema.resolve_generic_enum_variant_path(segs, mod_id)?;
+                            if vidx < 2 && sema.generic_types[gid.0 as usize].generics.len() == 2 {
+                                Some((gid, vidx, &args[0]))
+                            } else {
+                                None
+                            }
+                        }
+                        fn resolve_tail_enum2<'b>(
+                            sema: &crate::rust::sema::Sema,
+                            mod_id: usize,
+                            stmts: &'b [Stmt],
+                            e: &'b Expr,
+                        ) -> Option<(GenericTypeId, usize, &'b Expr, usize)>
+                        {
+                            if let Some((g, v, arg)) = extract_enum2_call(sema, mod_id, e) {
+                                return Some((g, v, arg, stmts.len()));
+                            }
+                            if let ExprKind::Path {
+                                segs,
+                                parent_ty_args,
+                                ty_args,
+                            } = &e.kind
+                                && segs.len() == 1
+                                && parent_ty_args.is_empty()
+                                && ty_args.is_empty()
+                                && let Some(Stmt {
+                                    kind:
+                                        StmtKind::Let {
+                                            pat:
+                                                Pat {
+                                                    kind:
+                                                        PatKind::Ident {
+                                                            name, subpat: None, ..
+                                                        },
+                                                    ..
+                                                },
+                                            ty: None,
+                                            init: Some(ie),
+                                            else_blk: None,
+                                        },
+                                    ..
+                                }) = stmts.last()
+                                && name == &segs[0]
+                                && let Some((g, v, arg)) = extract_enum2_call(sema, mod_id, ie)
+                            {
+                                return Some((g, v, arg, stmts.len() - 1));
+                            }
+                            None
+                        }
+                        if let (Some((lgid, lv, la0, t_pre)), Some((rgid, rv, ra0, e_pre))) = (
+                            resolve_tail_enum2(self.sema, self.mod_id, &then_blk.stmts, then_tail),
+                            resolve_tail_enum2(self.sema, self.mod_id, else_stmts, else_tail),
+                        ) && lgid == rgid
+                            && lv != rv
+                        {
+                            Some((lgid, lv, rv, t_pre, e_pre, la0, ra0, None))
+                        } else if let (ExprKind::Tuple(t_es), ExprKind::Tuple(e_es)) =
+                            (&then_tail.kind, &else_tail.kind)
+                            && t_es.len() == e_es.len()
+                            && t_es.len() >= 2
+                        {
+                            (0..t_es.len()).find_map(|slot| {
+                                let (lgid, lv, la0, t_pre) = resolve_tail_enum2(
+                                    self.sema,
+                                    self.mod_id,
+                                    &then_blk.stmts,
+                                    &t_es[slot],
+                                )?;
+                                let (rgid, rv, ra0, e_pre) = resolve_tail_enum2(
+                                    self.sema,
+                                    self.mod_id,
+                                    else_stmts,
+                                    &e_es[slot],
+                                )?;
+                                (lgid == rgid && lv != rv).then_some((
+                                    lgid,
+                                    lv,
+                                    rv,
+                                    t_pre,
+                                    e_pre,
+                                    la0,
+                                    ra0,
+                                    Some((slot, t_es.as_slice(), e_es.as_slice())),
+                                ))
+                            })
+                        } else {
+                            None
+                        }
+                    }
                 {
+                    type EitherBranchRes =
+                        Result<(Vec<HirStmt>, HirExpr, Vec<(usize, HirExpr)>), RustError>;
                     let uninit_before = self.uninit_locals.clone();
-                    let then_res = (|| -> Result<(Vec<HirStmt>, HirExpr), RustError> {
+                    let then_res = (|| -> EitherBranchRes {
                         let mut hstmts = Vec::new();
-                        if !then_blk.stmts.is_empty() {
+                        if then_pre_len > 0 {
                             let tmp_blk = Block {
-                                stmts: then_blk.stmts.clone(),
+                                stmts: then_blk.stmts[..then_pre_len].to_vec(),
                                 tail: None,
                                 span: then_blk.span,
                             };
                             let hb = self.check_block_inner(&tmp_blk, None)?;
                             hstmts = hb.stmts;
                         }
-                        let hl = self.check_expr(&la[0], None)?;
-                        Ok((hstmts, hl))
+                        let hl = self.check_expr(l_arg, None)?;
+                        let mut other_t = Vec::new();
+                        if let Some((slot, t_es, _)) = tup_slot {
+                            for (j, te) in t_es.iter().enumerate() {
+                                if j != slot {
+                                    other_t.push((j, self.check_expr(te, None)?));
+                                }
+                            }
+                        }
+                        Ok((hstmts, hl, other_t))
                     })();
                     self.pop_scope();
-                    let (mut t_hstmts, hl) = then_res?;
+                    let (mut t_hstmts, hl, mut other_t) = then_res?;
                     let uninit_then = core::mem::replace(&mut self.uninit_locals, uninit_before);
                     self.push_scope();
-                    let else_res = (|| -> Result<(Vec<HirStmt>, HirExpr), RustError> {
+                    let else_res = (|| -> EitherBranchRes {
                         let mut hstmts = Vec::new();
-                        if !else_stmts.is_empty() {
+                        if else_pre_len > 0 {
                             let tmp_blk = Block {
-                                stmts: else_stmts.to_vec(),
+                                stmts: else_stmts[..else_pre_len].to_vec(),
                                 tail: None,
                                 span: ee.span,
                             };
                             let hb = self.check_block_inner(&tmp_blk, None)?;
                             hstmts = hb.stmts;
                         }
-                        let hr = self.check_expr(&ra[0], None)?;
-                        Ok((hstmts, hr))
+                        let hr = self.check_expr(r_arg, None)?;
+                        let mut other_e = Vec::new();
+                        if let Some((slot, _, e_es)) = tup_slot {
+                            for (j, ee_j) in e_es.iter().enumerate() {
+                                if j != slot {
+                                    let exp_j =
+                                        other_t.iter().find(|(k, _)| *k == j).map(|(_, h)| h.ty);
+                                    let he_j = self.check_expr(ee_j, exp_j)?;
+                                    let he_j = if let Some(ej) = exp_j
+                                        && he_j.ty != ej
+                                    {
+                                        self.coerce_expr(he_j, ej)?
+                                    } else {
+                                        he_j
+                                    };
+                                    other_e.push((j, he_j));
+                                }
+                            }
+                        }
+                        Ok((hstmts, hr, other_e))
                     })();
                     self.pop_scope();
-                    let (e_hstmts, hr) = else_res?;
+                    let (e_hstmts, hr, mut other_e) = else_res?;
                     self.uninit_locals.retain(|id| uninit_then.contains(id));
                     let margs = if lv == 0 {
                         vec![MonoArg::Type(hl.ty), MonoArg::Type(hr.ty)]
@@ -430,7 +533,7 @@ impl<'a> BodyChecker<'a> {
                         ),
                         _ => (lv as i128, rv as i128),
                     };
-                    let then_init = HirExpr {
+                    let then_enum = HirExpr {
                         kind: HirExprKind::EnumInit {
                             variant_idx: lv,
                             discriminant: ldisc,
@@ -439,7 +542,7 @@ impl<'a> BodyChecker<'a> {
                         ty: either_ty,
                         span: then_tail.span,
                     };
-                    let else_init = HirExpr {
+                    let else_enum = HirExpr {
                         kind: HirExprKind::EnumInit {
                             variant_idx: rv,
                             discriminant: rdisc,
@@ -448,10 +551,49 @@ impl<'a> BodyChecker<'a> {
                         ty: either_ty,
                         span: else_tail.span,
                     };
+                    let (res_ty, then_init, else_init) = if let Some((slot, t_es, _)) = tup_slot {
+                        let arity = t_es.len();
+                        let mut t_elems = Vec::with_capacity(arity);
+                        let mut e_elems = Vec::with_capacity(arity);
+                        let mut tup_tys = Vec::with_capacity(arity);
+                        let mut t_enum_opt = Some(then_enum);
+                        let mut e_enum_opt = Some(else_enum);
+                        for j in 0..arity {
+                            if j == slot {
+                                tup_tys.push(either_ty);
+                                t_elems.push(t_enum_opt.take().unwrap());
+                                e_elems.push(e_enum_opt.take().unwrap());
+                            } else {
+                                let ti = other_t.iter().position(|(k, _)| *k == j).unwrap();
+                                let (_, ht_j) = other_t.remove(ti);
+                                let ei = other_e.iter().position(|(k, _)| *k == j).unwrap();
+                                let (_, he_j) = other_e.remove(ei);
+                                tup_tys.push(ht_j.ty);
+                                t_elems.push(ht_j);
+                                e_elems.push(he_j);
+                            }
+                        }
+                        let tup_ty = self.sema.types.intern_tuple(tup_tys);
+                        (
+                            tup_ty,
+                            HirExpr {
+                                kind: HirExprKind::TupleInit(t_elems),
+                                ty: tup_ty,
+                                span: then_tail.span,
+                            },
+                            HirExpr {
+                                kind: HirExprKind::TupleInit(e_elems),
+                                ty: tup_ty,
+                                span: else_tail.span,
+                            },
+                        )
+                    } else {
+                        (either_ty, then_enum, else_enum)
+                    };
                     let ht = HirBlock {
                         stmts: core::mem::take(&mut t_hstmts),
                         tail: Some(Box::new(then_init)),
-                        ty: either_ty,
+                        ty: res_ty,
                         span: then_blk.span,
                     };
                     let he = if e_hstmts.is_empty() {
@@ -463,11 +605,11 @@ impl<'a> BodyChecker<'a> {
                                 block: HirBlock {
                                     stmts: e_hstmts,
                                     tail: Some(Box::new(else_init)),
-                                    ty: either_ty,
+                                    ty: res_ty,
                                     span: ee.span,
                                 },
                             },
-                            ty: either_ty,
+                            ty: res_ty,
                             span: ee.span,
                         }
                     };
@@ -477,7 +619,7 @@ impl<'a> BodyChecker<'a> {
                             then_blk: ht,
                             else_expr: Some(Box::new(he)),
                         },
-                        ty: either_ty,
+                        ty: res_ty,
                         span,
                     });
                 }
@@ -2109,6 +2251,51 @@ impl<'a> BodyChecker<'a> {
                                     scrut_exp = Some(ot);
                                     break;
                                 }
+                            }
+                        }
+                    }
+                    if scrut_exp.is_none()
+                        && let Some(opt_gid) = self.sema.core_option_gid()
+                    {
+                        let has_some_ident_arm = arms.iter().any(|a| {
+                            matches!(
+                                &a.pat.kind,
+                                PatKind::TupleStruct { path, elems, .. }
+                                    if path.last().map(String::as_str) == Some("Some")
+                                        && elems.len() == 1
+                                        && matches!(
+                                            &elems[0].kind,
+                                            PatKind::Ident { name, subpat: None, .. }
+                                                if super::ast_util::is_var_path(&a.body, name)
+                                        )
+                            )
+                        });
+                        if has_some_ident_arm {
+                            let sibling_ty = arms.iter().find_map(|a| {
+                                let is_unit_or_wild =
+                                    matches!(&a.pat.kind, PatKind::Wildcard | PatKind::Path(_))
+                                        || matches!(
+                                            &a.pat.kind,
+                                            PatKind::Ident {
+                                                name,
+                                                subpat: None,
+                                                ..
+                                            } if name == "None"
+                                        );
+                                if !is_unit_or_wild {
+                                    return None;
+                                }
+                                self.quick_infer_expr_ty(&a.body)
+                                    .filter(|&t| t != TY_NEVER && !self.sema.types.is_unsized(t))
+                            });
+                            if let Some(st) = sibling_ty
+                                && let Ok(ot) = self.sema.instantiate_generic_type_mono(
+                                    opt_gid,
+                                    vec![MonoArg::Type(st)],
+                                    span,
+                                )
+                            {
+                                scrut_exp = Some(ot);
                             }
                         }
                     }
@@ -6061,8 +6248,12 @@ impl<'a> BodyChecker<'a> {
                                 Ok(raw)
                             };
                         }
-                        if self.sema.is_string_ty(hsub.ty) && !mutable {
-                            let sref = self.make_string_str_expr(hsub, span);
+                        if self.sema.is_string_ty(hsub.ty) {
+                            let sref = if mutable {
+                                self.make_string_mut_str_expr(hsub, span)
+                            } else {
+                                self.make_string_str_expr(hsub, span)
+                            };
                             return if let Some(exp) = expected {
                                 self.coerce_expr(sref, exp)
                             } else {
@@ -10098,95 +10289,184 @@ impl<'a> BodyChecker<'a> {
         }
 
         // Case 1b: Sibling 2-variant / 2-generic-param enum constructors
-        // (e.g. `Either::Left(a)` / `Either::Right(b)` -> `Either<A, B>`).
-        let mut enum2_gid: Option<GenericTypeId> = None;
-        let mut enum2_args: [Option<TypeId>; 2] = [None, None];
-        let mut all_enum2 = true;
-        for (stmts, tail) in &live {
-            let ExprKind::Call { callee, args } = &tail.kind else {
-                all_enum2 = false;
-                break;
-            };
-            let ExprKind::Path {
+        // (e.g. `Either::Left(a)` / `Either::Right(b)` -> `Either<A, B>`, including
+        // when bound to a local `let devices = Either::Left(...); (devices, len)`).
+        fn resolve_branch_enum2_tail<'b>(envs: &[BranchEnv<'b>], e: &'b Expr) -> &'b Expr {
+            if let ExprKind::Path {
                 segs,
                 parent_ty_args,
                 ty_args,
-            } = &callee.kind
-            else {
-                all_enum2 = false;
-                break;
-            };
-            if !parent_ty_args.is_empty() || !ty_args.is_empty() || args.len() != 1 {
-                all_enum2 = false;
-                break;
-            }
-            let Some((egid, vidx)) = self
-                .sema
-                .resolve_generic_enum_variant_path(segs, self.mod_id)
-            else {
-                all_enum2 = false;
-                break;
-            };
-            if vidx >= 2 || self.sema.generic_types[egid.0 as usize].generics.len() != 2 {
-                all_enum2 = false;
-                break;
-            }
-            if let Some(prev) = enum2_gid {
-                if prev != egid {
-                    all_enum2 = false;
-                    break;
-                }
-            } else {
-                enum2_gid = Some(egid);
-            }
-            if enum2_args[vidx].is_none() {
-                let mark = self.hint_env.len();
-                push_branch_lets(self, stmts);
-                enum2_args[vidx] = self.quick_infer_expr_ty(&args[0]);
-                self.hint_env.truncate(mark);
-            }
-        }
-        if all_enum2
-            && let (Some(egid), Some(t0), Some(t1)) = (enum2_gid, enum2_args[0], enum2_args[1])
-        {
-            let tpl = self.sema.generic_types[egid.0 as usize].clone();
-            if let GenericTypeKind::Enum(ref edecl) = tpl.kind
-                && let (Some(v0), Some(v1)) = (edecl.variants.first(), edecl.variants.get(1))
-                && let (StructKind::Tuple(f0), StructKind::Tuple(f1)) = (&v0.kind, &v1.kind)
-                && f0.len() == 1
-                && f1.len() == 1
+            } = &e.kind
+                && segs.len() == 1
+                && parent_ty_args.is_empty()
+                && ty_args.is_empty()
             {
-                let mut inf_t = BTreeMap::new();
-                let mut inf_c = BTreeMap::new();
-                self.sema.unify_type_expr(
-                    &f0[0].ty,
-                    t0,
-                    &tpl.generics,
-                    &mut inf_t,
-                    &mut inf_c,
-                    tpl.mod_id,
-                    None,
-                );
-                self.sema.unify_type_expr(
-                    &f1[0].ty,
-                    t1,
-                    &tpl.generics,
-                    &mut inf_t,
-                    &mut inf_c,
-                    tpl.mod_id,
-                    None,
-                );
-                if let Ok((_, margs)) = self.finalize_generic_bindings(
+                let vname = &segs[0];
+                for &env in envs.iter().rev() {
+                    if let BranchEnv::Stmts(stmts) = env {
+                        for st in stmts.iter().rev() {
+                            if let StmtKind::Let {
+                                pat:
+                                    Pat {
+                                        kind:
+                                            PatKind::Ident {
+                                                name, subpat: None, ..
+                                            },
+                                        ..
+                                    },
+                                init: Some(ie),
+                                ..
+                            } = &st.kind
+                                && name == vname
+                            {
+                                return ie;
+                            }
+                        }
+                    }
+                }
+            }
+            e
+        }
+        let infer_enum2_across = |this: &mut BodyChecker<'_>,
+                                  entries: &[(&[BranchEnv<'_>], &Expr)]|
+         -> Option<TypeId> {
+            let mut enum2_gid: Option<GenericTypeId> = None;
+            let mut enum2_args: [Option<TypeId>; 2] = [None, None];
+            for &(envs, raw_expr) in entries {
+                let target = resolve_branch_enum2_tail(envs, raw_expr);
+                let ExprKind::Call { callee, args } = &target.kind else {
+                    return None;
+                };
+                let ExprKind::Path {
+                    segs,
+                    parent_ty_args,
+                    ty_args,
+                } = &callee.kind
+                else {
+                    return None;
+                };
+                if !parent_ty_args.is_empty() || !ty_args.is_empty() || args.len() != 1 {
+                    return None;
+                }
+                let (egid, vidx) = this
+                    .sema
+                    .resolve_generic_enum_variant_path(segs, this.mod_id)?;
+                if vidx >= 2 || this.sema.generic_types[egid.0 as usize].generics.len() != 2 {
+                    return None;
+                }
+                if let Some(prev) = enum2_gid {
+                    if prev != egid {
+                        return None;
+                    }
+                } else {
+                    enum2_gid = Some(egid);
+                }
+                if enum2_args[vidx].is_none() {
+                    let mark = this.hint_env.len();
+                    push_branch_lets(this, envs);
+                    enum2_args[vidx] = this.quick_infer_expr_ty(&args[0]);
+                    this.hint_env.truncate(mark);
+                }
+            }
+            let (Some(egid), Some(t0), Some(t1)) = (enum2_gid, enum2_args[0], enum2_args[1]) else {
+                return None;
+            };
+            let tpl = this.sema.generic_types[egid.0 as usize].clone();
+            let GenericTypeKind::Enum(ref edecl) = tpl.kind else {
+                return None;
+            };
+            let (Some(v0), Some(v1)) = (edecl.variants.first(), edecl.variants.get(1)) else {
+                return None;
+            };
+            let (StructKind::Tuple(f0), StructKind::Tuple(f1)) = (&v0.kind, &v1.kind) else {
+                return None;
+            };
+            if f0.len() != 1 || f1.len() != 1 {
+                return None;
+            }
+            let mut inf_t = BTreeMap::new();
+            let mut inf_c = BTreeMap::new();
+            this.sema.unify_type_expr(
+                &f0[0].ty,
+                t0,
+                &tpl.generics,
+                &mut inf_t,
+                &mut inf_c,
+                tpl.mod_id,
+                None,
+            );
+            this.sema.unify_type_expr(
+                &f1[0].ty,
+                t1,
+                &tpl.generics,
+                &mut inf_t,
+                &mut inf_c,
+                tpl.mod_id,
+                None,
+            );
+            let (_, margs) = this
+                .finalize_generic_bindings(
                     &tpl.name,
                     &tpl.generics,
                     &inf_t,
                     &inf_c,
                     tpl.mod_id,
                     span,
-                ) && let Ok(ety) = self.sema.instantiate_generic_type_mono(egid, margs, span)
-                {
-                    return Some(ety);
+                )
+                .ok()?;
+            this.sema
+                .instantiate_generic_type_mono(egid, margs, span)
+                .ok()
+        };
+        let live_refs: Vec<(&[BranchEnv<'_>], &Expr)> =
+            live.iter().map(|(envs, t)| (envs.as_slice(), *t)).collect();
+        if let Some(ety) = infer_enum2_across(self, &live_refs) {
+            return Some(ety);
+        }
+        if let Some(Expr {
+            kind: ExprKind::Tuple(first_es),
+            ..
+        }) = live.first().map(|(_, t)| *t)
+            && first_es.len() >= 2
+            && live
+                .iter()
+                .all(|(_, t)| matches!(&t.kind, ExprKind::Tuple(es) if es.len() == first_es.len()))
+        {
+            let arity = first_es.len();
+            let mut tup_tys = Vec::with_capacity(arity);
+            let mut any_enum2 = false;
+            let mut all_ok = true;
+            for slot in 0..arity {
+                let slot_entries: Vec<(&[BranchEnv<'_>], &Expr)> = live
+                    .iter()
+                    .map(|(envs, t)| {
+                        let ExprKind::Tuple(es) = &t.kind else {
+                            unreachable!()
+                        };
+                        (envs.as_slice(), &es[slot])
+                    })
+                    .collect();
+                if let Some(ety) = infer_enum2_across(self, &slot_entries) {
+                    any_enum2 = true;
+                    tup_tys.push(ety);
+                } else {
+                    let concrete = slot_entries.iter().find_map(|&(envs, se)| {
+                        let mark = self.hint_env.len();
+                        push_branch_lets(self, envs);
+                        let t = self.quick_infer_expr_ty(se);
+                        self.hint_env.truncate(mark);
+                        t
+                    });
+                    if let Some(ct) = concrete {
+                        tup_tys.push(ct);
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
                 }
+            }
+            if all_ok && any_enum2 {
+                return Some(self.sema.types.intern_tuple(tup_tys));
             }
         }
 

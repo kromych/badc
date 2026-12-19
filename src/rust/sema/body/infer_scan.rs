@@ -2747,9 +2747,10 @@ impl<'a> BodyChecker<'a> {
             ExprKind::MethodCall {
                 receiver,
                 method,
+                ty_args,
                 args,
-                ..
-            } if args.is_empty()
+            } if ty_args.is_empty()
+                && args.is_empty()
                 && (matches!(
                     method.as_str(),
                     "as_ref"

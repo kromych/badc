@@ -536,7 +536,7 @@ impl<'a> BodyChecker<'a> {
                 };
                 return Ok(self.make_vec_slice_expr(derefed_v, elem, tm, span));
             }
-            if self.sema.is_string_ty(si) && ti == TY_STR && !tm {
+            if self.sema.is_string_ty(si) && ti == TY_STR {
                 let derefed_s = HirExpr {
                     kind: HirExprKind::Unary {
                         op: UnaryOp::Deref,
@@ -545,7 +545,7 @@ impl<'a> BodyChecker<'a> {
                     ty: si,
                     span,
                 };
-                return Ok(self.make_string_str_expr(derefed_s, span));
+                return Ok(self.make_string_str_expr_ex(derefed_s, tm, span));
             }
             if self.sema.box_inner_ty(si).is_none()
                 && self.sema.rc_inner_ty(si).is_none()
@@ -1372,12 +1372,12 @@ impl<'a> BodyChecker<'a> {
             ty: vec_ty,
             span,
         };
-        let byte_sl = self.make_vec_slice_expr(vec_field, TY_U8, false, span);
+        let byte_sl = self.make_vec_slice_expr(vec_field, TY_U8, mutable, span);
         HirExpr {
             kind: HirExprKind::Cast {
                 expr: Box::new(byte_sl),
             },
-            ty: TY_STR_REF,
+            ty: out_str_ty,
             span,
         }
     }

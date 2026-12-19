@@ -510,6 +510,11 @@ pub(crate) fn emit_ud2(code: &mut CodeBuf) {
     super::table::encode_into(code, Mnem::Ud2, None, &[]);
 }
 
+/// `RDTSC`: `0F 31`, the time-stamp counter into edx:eax.
+pub(crate) fn emit_rdtsc(code: &mut CodeBuf) {
+    super::table::encode_into(code, Mnem::Rdtsc, None, &[]);
+}
+
 /// `PAUSE`: `F3 90`, the spin-loop hint.
 pub(crate) fn emit_pause(code: &mut CodeBuf) {
     super::table::encode_into(code, Mnem::Pause, None, &[]);

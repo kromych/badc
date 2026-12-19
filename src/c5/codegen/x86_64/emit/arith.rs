@@ -1779,7 +1779,7 @@ fn emit_int_binop(
 
 /// Whether `r`, which the lowering of `v` writes besides its result, holds
 /// a value that must survive it: one live across `v`, or a `-ffixed-` one.
-fn implicit_holds_live(
+pub(super) fn implicit_holds_live(
     alloc: &Allocation,
     v: super::super::ir::ValueId,
     r: Reg,

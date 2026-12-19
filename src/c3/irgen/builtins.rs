@@ -1112,44 +1112,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         call
     }
 
+    /// `$$sysclock`: the processor's counter, as c3c reads it on every target.
     fn emit_sysclock(&mut self) -> ValueId {
-        use crate::c5::Target;
-        match self.m.target {
-            Target::MacOSAarch64 => {
-                let bidx = self.m.ensure_named_libc_binding(
-                    "mach_absolute_time",
-                    &[],
-                    TypeId::ULONG,
-                    false,
-                );
-                self.b.call_c(bidx, Vec::new(), FpMask::EMPTY, false)
-            }
-            Target::LinuxAarch64 | Target::LinuxX64 => {
-                let ts_slot = self.b.alloc_synthetic_struct(16, 8);
-                let ts_addr = self.b.local_addr(ts_slot);
-                let clk_id = self.b.imm(1); // CLOCK_MONOTONIC on Linux
-                let bidx = self.m.ensure_named_libc_binding(
-                    "clock_gettime",
-                    &[TypeId::INT, TypeId::VOID_PTR],
-                    TypeId::INT,
-                    false,
-                );
-                let _ = self
-                    .b
-                    .call_c(bidx, alloc::vec![clk_id, ts_addr], FpMask::EMPTY, false);
-                let sec = self.b.load(ts_addr, LoadKind::I64);
-                let nsec_addr = self.b.binop_imm(BinOp::Add, ts_addr, 8);
-                let nsec = self.b.load(nsec_addr, LoadKind::I64);
-                let sec_ns = self.b.binop_imm(BinOp::Mul, sec, 1_000_000_000);
-                self.b.binop(BinOp::Add, sec_ns, nsec)
-            }
-            Target::WindowsX64 | Target::WindowsAarch64 => {
-                let bidx = self
-                    .m
-                    .ensure_named_libc_binding("clock", &[], TypeId::LONG, false);
-                self.b.call_c(bidx, Vec::new(), FpMask::EMPTY, false)
-            }
-        }
+        self.b.intrinsic(Intrinsic::CycleCounter as i64, Vec::new())
     }
 
     fn emit_get_rounding_mode(&mut self) -> ValueId {

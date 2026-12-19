@@ -363,7 +363,7 @@ impl<'a> Walker<'a> {
                 emit_asm(b, "cpuid", operands, 0, true);
                 b.imm(0)
             }
-            Op::Rdtsc => edx_eax(b, "rdtsc", Vec::new()),
+            Op::Rdtsc => b.intrinsic(Intrinsic::CycleCounter as i64, Vec::new()),
             Op::Rdtscp => {
                 let aux = asm_operand(AsmConstraint::Fixed(1), true, 4);
                 edx_eax(b, "rdtscp", alloc::vec![(aux, v[0])])

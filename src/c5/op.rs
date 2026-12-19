@@ -265,6 +265,10 @@ pub enum Intrinsic {
     VaArgPackLen = 107,
     /// clang's AArch64 `__builtin_sponentry()`: the stack pointer at entry.
     SpEntry = 108,
+    /// The processor's free-running counter, as a 64-bit value: `rdtsc` on
+    /// x86-64, `CNTVCT_EL0` on AArch64. The interpreter answers with the
+    /// host's elapsed time.
+    CycleCounter = 109,
 }
 
 /// The low half of [`Intrinsic::FunctionPrefix`] for a function that
@@ -430,6 +434,7 @@ impl Intrinsic {
             106 => Some(Intrinsic::VaArgPack),
             107 => Some(Intrinsic::VaArgPackLen),
             108 => Some(Intrinsic::SpEntry),
+            109 => Some(Intrinsic::CycleCounter),
             _ => None,
         }
     }

@@ -2730,6 +2730,12 @@ pub(super) fn run_inst<H: Host>(
             frame.regs[v as usize] = function_prefix(prog, raw);
             return Ok(());
         }
+        // Counted from 1, so that like the processors' counters it never
+        // reads 0; 1 throughout where the host has no clock.
+        Inst::Intrinsic { kind, .. } if *kind == crate::c5::op::Intrinsic::CycleCounter as i64 => {
+            frame.regs[v as usize] = host.elapsed_micros().max(0) + 1;
+            return Ok(());
+        }
         Inst::Intrinsic { kind, args } => {
             run_intrinsic(mem, frame, v, *kind, args)?;
             return Ok(());
@@ -5544,6 +5550,9 @@ fn run_intrinsic(
     match intr {
         Intrinsic::FunctionPrefix => Err(C5Error::Runtime(
             "vm_ssa: FunctionPrefix is answered where the program is in reach".to_string(),
+        )),
+        Intrinsic::CycleCounter => Err(C5Error::Runtime(
+            "vm_ssa: CycleCounter is answered where the host is in reach".to_string(),
         )),
         Intrinsic::Alloca => {
             let n_raw = args

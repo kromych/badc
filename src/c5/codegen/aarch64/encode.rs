@@ -2213,6 +2213,9 @@ pub(crate) fn enc_mrs_tpidr_el0(rt: Reg) -> Insn {
 /// `TPIDR_EL0` as the 16-bit `op0:op1:CRn:CRm:op2` of `mrs`.
 const TPIDR_EL0: u16 = 0xDE82;
 
+/// `CNTVCT_EL0`, the virtual count, in the same form.
+pub(crate) const CNTVCT_EL0: u16 = 0xDF02;
+
 /// `MRS <Xt>, <systemreg>`, where `field` is the register's `mrs`/`msr`
 /// selector packed as `op0<<14 | op1<<11 | CRn<<7 | CRm<<3 | op2` (the
 /// form [`crate::c5::codegen::stack_guard_sysreg`] returns). The

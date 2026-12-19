@@ -89,6 +89,14 @@ pub(super) fn emit_intrinsic(
             emit(code, super::encode::enc_brk(0));
             Ok(())
         }
+        I::CycleCounter => {
+            let Some(rd) = int_or_spill_scratch(dst, scratch) else {
+                return fail("CycleCounter: dst not int reg / spill");
+            };
+            emit(code, super::encode::enc_mrs(rd, super::encode::CNTVCT_EL0));
+            store_spilled_int(code, frame, dst, rd);
+            Ok(())
+        }
         // `yield`, the AArch64 spin-loop hint.
         I::CpuRelax => {
             emit(code, insn!(0xD503_203F, "yield", []));
@@ -220,6 +228,7 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         I::VaEnd
         | I::Trap
         | I::CpuRelax
+        | I::CycleCounter
         | I::AtomicThreadFence
         | I::AtomicAcquireFence
         | I::AtomicReleaseFence

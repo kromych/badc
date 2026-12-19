@@ -812,10 +812,14 @@ fn is_rdx_rax_op(op: BinOp) -> bool {
 
 /// The registers x86-64's lowering of `inst` writes besides its result, as
 /// a mask: rcx for a rotate or an out-of-range immediate shift, rdx:rax
-/// for a division, a remainder, a high multiply and `Udiv128`, rax for
-/// the `CMPXCHG` of a compare-exchange and of a bitwise read-modify-write.
+/// for a division, a remainder, a high multiply, `Udiv128` and the `rdtsc`
+/// of the counter read, rax for the `CMPXCHG` of a compare-exchange and of
+/// a bitwise read-modify-write.
 pub(crate) fn x86_implicit_writes(inst: &Inst) -> u16 {
     match *inst {
+        Inst::Intrinsic { kind, .. } if kind == crate::c5::op::Intrinsic::CycleCounter as i64 => {
+            (1 << X86_RAX) | (1 << X86_RDX)
+        }
         Inst::Binop { op, .. } if is_cl_shift_op(op) => 1 << X86_RCX,
         Inst::BinopI { op, rhs_imm, .. } if is_shift_op(op) && !(0..64).contains(&rhs_imm) => {
             1 << X86_RCX
@@ -10721,6 +10725,39 @@ long f(long a, long b, long c, long d, int n) {
         assert!(held(X86_RAX) || held(X86_RDX), "{:?}", x64.places);
         for r in [X86_RAX, X86_RDX] {
             assert_eq!(x64.holds_live_across(4, r), held(r), "{:?}", x64.places);
+        }
+    }
+
+    /// Over the caller-saved rax, rcx and rdx, three values live across the
+    /// counter read, whose `rdtsc` writes edx:eax, leave one in rdx:rax, and
+    /// the record names exactly the registers such values hold.
+    #[test]
+    fn value_held_in_rdx_rax_across_the_counter_read_is_recorded() {
+        let add = |lhs, rhs| Inst::Binop {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        };
+        let func = store_func(
+            vec![
+                local_i64(2),
+                local_i64(3),
+                local_i64(4),
+                Inst::Intrinsic {
+                    kind: crate::c5::op::Intrinsic::CycleCounter as i64,
+                    args: vec![],
+                },
+                add(3, 0),
+                add(4, 1),
+                add(5, 2),
+            ],
+            6,
+        );
+        let x64 = with_pool_size_override(3, usize::MAX, || allocate(&func, Target::LinuxX64));
+        let held = |r: u8| [0, 1, 2].iter().any(|&u| x64.places[u] == Place::IntReg(r));
+        assert!(held(X86_RAX) || held(X86_RDX), "{:?}", x64.places);
+        for r in [X86_RAX, X86_RDX] {
+            assert_eq!(x64.holds_live_across(3, r), held(r), "{:?}", x64.places);
         }
     }
 

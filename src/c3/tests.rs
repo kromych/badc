@@ -1623,6 +1623,49 @@ fn syscall_builtin_calls_the_c_library_syscall() {
     }
 }
 
+/// `$$sysclock` reads the processor's counter on every target, as c3c does,
+/// with no library call: the interpreter's counter and, under the JIT, the
+/// host processor's are nonzero and do not decrease.
+#[test]
+fn sysclock_reads_the_processors_counter() {
+    use crate::c5::codegen::Target;
+    let src = "fn int main() {\n\
+                   ulong t1 = $$sysclock();\n\
+                   int x;\n\
+                   for (int i = 0; i < 10000; i++) x += i;\n\
+                   ulong t2 = $$sysclock();\n\
+                   if (t1 == 0) return 1;\n\
+                   return t2 >= t1 ? 100 : 2;\n\
+               }";
+    for target in Target::ALL {
+        let opts = CompileOptions::default()
+            .with_target(target)
+            .with_stdlib(false);
+        let prog = compile_source_with_options(src, &opts).expect("compiles");
+        let bound: Vec<&str> = (prog.dylibs.iter())
+            .flat_map(|d| d.bindings.iter().map(|b| b.local_name.as_str()))
+            .collect();
+        assert!(bound.is_empty(), "{target:?}: {bound:?}");
+        #[cfg(feature = "std")]
+        {
+            let got = crate::Vm::new(prog).run().expect("runs");
+            assert_eq!(got, 100, "{target:?}");
+        }
+    }
+    #[cfg(feature = "std")]
+    for opts in [
+        crate::NativeOptions::new(),
+        crate::NativeOptions::new().with_optimize(),
+    ] {
+        let prog = compile_source(src).expect("compiles");
+        let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
+        let got =
+            crate::jit_run_with_options(&prog, &[String::from("test")], opts, &mut ignore_diag)
+                .expect("JIT run");
+        assert_eq!(got, 100);
+    }
+}
+
 /// The GNU C library exports no `atexit`, which its libc_nonshared.a
 /// defines over `__cxa_atexit`: a Linux program takes it from the runtime
 /// badc links, not as an import from libc.so.6, while macOS and Windows

@@ -1005,6 +1005,30 @@ fn m64_forms_of_sse_sse2_and_ssse3_follow_the_sdm() {
     );
 }
 
+/// Under the interpreter the time-stamp counter builtins read the host's
+/// elapsed time: nonzero, and not decreasing across a loop.
+#[cfg(feature = "std")]
+#[test]
+fn the_time_stamp_counter_builtins_count_under_the_interpreter() {
+    use crate::{Compiler, Target};
+    let src = "#ifdef _WIN32\n#define TSC __rdtsc\n#else\n#define TSC __builtin_ia32_rdtsc\n#endif\n\
+        int main(void) {\n\
+            unsigned long long t1 = TSC();\n\
+            volatile int x = 0;\n\
+            for (int i = 0; i < 10000; i++) x += i;\n\
+            unsigned long long t2 = TSC();\n\
+            if (t1 == 0) return 1;\n\
+            return t2 >= t1 ? 100 : 2;\n\
+        }\n";
+    for target in [Target::LinuxX64, Target::WindowsX64] {
+        let program = Compiler::with_target(src.to_string(), target)
+            .compile()
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        let got = super::Vm::new(program).run().expect("runs");
+        assert_eq!(got, 100, "{target:?}");
+    }
+}
+
 /// The x86 system-instruction builtins, with gcc's prototypes, emit their
 /// instruction on both x86-64 targets, `__builtin_ia32_xgetbv` with its
 /// operand in ecx; on the AArch64 targets `__has_builtin` reports none of

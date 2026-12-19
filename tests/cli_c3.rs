@@ -80,6 +80,45 @@ fn c3_native_exe_o0_and_opt() {
     }
 }
 
+/// `$$sysclock` reads the processor's counter in a native executable: nonzero,
+/// and not decreasing across a loop.
+#[test]
+fn c3_sysclock_reads_the_processors_counter_natively() {
+    let dir = TempDir::new("badc-cli-c3-sysclock");
+    let src = dir.join("clock.c3");
+    std::fs::write(
+        &src,
+        r#"
+        fn int main() {
+            ulong t1 = $$sysclock();
+            int x;
+            for (int i = 0; i < 10000; i++) x += i;
+            ulong t2 = $$sysclock();
+            if (t1 == 0) return 1;
+            return t2 >= t1 ? 100 : 2;
+        }
+        "#,
+    )
+    .unwrap();
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("clock_{tag}"));
+        let out = badc()
+            .args(&extra)
+            .arg(&src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "badc ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(100), "{tag}");
+    }
+}
+
 #[test]
 fn c3_jit_interp_and_stdin() {
     let dir = TempDir::new("badc-cli-c3-jit");

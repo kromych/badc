@@ -856,6 +856,7 @@ pub(super) fn emit_intrinsic(
             super::encode::emit_ud2(code);
             Ok(())
         }
+        I::CycleCounter => emit_cycle_counter(code, v, dst, alloc, frame),
         // `pause`, the spin-loop hint.
         I::CpuRelax => {
             super::encode::emit_pause(code);
@@ -975,6 +976,7 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::VaEnd
         | I::Trap
         | I::CpuRelax
+        | I::CycleCounter
         | I::AtomicThreadFence
         | I::AtomicAcquireFence
         | I::AtomicReleaseFence
@@ -1317,6 +1319,40 @@ fn emit_alloca_restore(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, fra
 }
 
 /// The value of `src` (rbp or rsp) into the destination.
+/// `rdtsc` writes the counter's halves to edx:eax; a value live in either
+/// across the read is kept as the division keeps it.
+fn emit_cycle_counter(
+    code: &mut CodeBuf,
+    v: super::super::ir::ValueId,
+    dst: Place,
+    alloc: &Allocation,
+    frame: Frame,
+) -> Emit {
+    let Some(rd) = int_or_spill_dst(code, dst) else {
+        return fail("CycleCounter: dst not int reg / spill");
+    };
+    let preserve_rax = rd != Reg::RAX && implicit_holds_live(alloc, v, Reg::RAX, frame);
+    let preserve_rdx = rd != Reg::RDX && implicit_holds_live(alloc, v, Reg::RDX, frame);
+    if preserve_rax {
+        save_across(code, frame, Reg::RAX, keep::RAX);
+    }
+    if preserve_rdx {
+        save_across(code, frame, Reg::RDX, keep::RDX);
+    }
+    super::encode::emit_rdtsc(code);
+    emit_shift_ri(code, Mnem::Shl, 8, Reg::RDX, 32);
+    emit_rr(code, Mnem::Or, 8, Reg::RAX, Reg::RDX);
+    emit_mov_rr(code, rd, Reg::RAX);
+    if preserve_rdx {
+        restore_across(code, frame, Reg::RDX, keep::RDX);
+    }
+    if preserve_rax {
+        restore_across(code, frame, Reg::RAX, keep::RAX);
+    }
+    spill_dst_to_slot(code, dst, rd, frame);
+    Ok(())
+}
+
 fn emit_reg_read(
     code: &mut CodeBuf,
     dst: Place,

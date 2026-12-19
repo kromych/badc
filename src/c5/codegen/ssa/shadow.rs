@@ -1380,9 +1380,8 @@ pub(crate) fn apply_data_liveness(
     // layout it produces records the answer as a position -- everything
     // at or past the file image is zero-fill -- and the object writer
     // reads it back through that watershed rather than re-deriving it.
-    // In an image the objects of a C-identifier section stay together and
-    // file-backed, so `__start_` / `__stop_` bound them as a link bounds the
-    // section it groups.
+    // In an image the objects of a section a link bounds stay together and
+    // file-backed, so its start and end symbols bound them as in a link.
     // Each moves as its own bytes at its own alignment, as the relocatable
     // writer carves it into its section.
     let mut group: Vec<Option<alloc::string::String>> = alloc::vec![None; n];
@@ -1397,7 +1396,8 @@ pub(crate) fn apply_data_liveness(
                 && sym.defined_here
                 && !sym.is_thread_local
                 && (0..data_len).contains(&sym.val)
-                && let Some(name) = name.filter(|n| crate::c5::ident::is_c_identifier(n))
+                && let Some(name) = name
+                    .filter(|n| crate::c5::codegen::section_bound_names(n, out.target).is_some())
                 && let Some(size) = crate::c5::layout::data_object_extent(sym)
             {
                 let i = interval_of(sym.val);

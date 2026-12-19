@@ -2821,6 +2821,32 @@ fn an_asm_label_naming_a_unit_function_binds_to_it() {
     }
 }
 
+/// On Mach-O the image defines ld64's `section$start$seg$sect` and
+/// `section$end$seg$sect` for each `seg,sect` section the unit names, and
+/// keeps the section's objects and functions contiguous between them.
+#[cfg(target_os = "macos")]
+#[test]
+fn ld64_section_bounds_enclose_a_named_section() {
+    let src = "__attribute__((used, section(\"__DATA,__mysect\"))) static int a = 1;\n\
+               int gap = 5;\n\
+               __attribute__((used, section(\"__DATA,__mysect\"))) static int b = 2;\n\
+               extern int ds __asm(\"section$start$__DATA$__mysect\");\n\
+               extern int de __asm(\"section$end$__DATA$__mysect\");\n\
+               __attribute__((noinline, section(\"__TEXT,__mytext\"))) int f(void) { return 1; }\n\
+               int h(void) { return gap; }\n\
+               __attribute__((noinline, section(\"__TEXT,__mytext\"))) int g(void) { return 2; }\n\
+               extern char ts __asm(\"section$start$__TEXT$__mytext\");\n\
+               extern char te __asm(\"section$end$__TEXT$__mytext\");\n\
+               int main(void) {\n\
+                   if ((char *)&de - (char *)&ds != 8 || ds + (&ds)[1] != 3) return 1;\n\
+                   char *lo = (char *)f < (char *)g ? (char *)f : (char *)g;\n\
+                   char *hi = (char *)f < (char *)g ? (char *)g : (char *)f;\n\
+                   if (lo != &ts || hi >= &te) return 2;\n\
+                   return f() + g() + h() == 8 ? 0 : 3;\n\
+               }\n";
+    assert_eq!(jit_exit(src, &[]), 0);
+}
+
 /// A program that empties the environment runs in a process of its own, so
 /// the test process keeps the `PATH` the system C driver it starts needs.
 #[test]

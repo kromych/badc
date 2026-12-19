@@ -4429,18 +4429,35 @@ pub(crate) fn unit_definitions(program: &Program, build: &Build) -> UnitDefs {
     defs
 }
 
-/// The `__start_` / `__stop_` pair of each C-identifier section the unit's
-/// functions or objects name, which its own image defines as a link does:
-/// the lowering groups a section's functions and the layout its objects.
+/// The start and end symbols a link defines for the section `name`: the
+/// `__start_` / `__stop_` pair of a C identifier, and on Mach-O ld64's
+/// `section$start$seg$sect` / `section$end$seg$sect` pair of a `seg,sect`.
+pub(crate) fn section_bound_names(name: &str, target: Target) -> Option<[String; 2]> {
+    if crate::c5::ident::is_c_identifier(name) {
+        return Some([format!("__start_{name}"), format!("__stop_{name}")]);
+    }
+    let (seg, sect) = (crate::c5::mach_o_name::section_pair(name))
+        .filter(|_| target.binary_format() == BinaryFormat::MachO)?;
+    let raw = crate::c5::mach_o_name::RAW;
+    Some([
+        format!("{raw}section$start${seg}${sect}"),
+        format!("{raw}section$end${seg}${sect}"),
+    ])
+}
+
+/// The bounds of each section the unit's functions or objects name that a
+/// link bounds, which its own image defines as a link does: the lowering
+/// groups a section's functions and the layout its objects.
 pub(crate) fn section_bounds(program: &Program, build: &Build) -> Vec<(String, UnitDef)> {
     use crate::c5::token::Token;
-    fn named(s: &crate::c5::symbol::Symbol) -> Option<&str> {
-        (s.section_name.as_deref()).filter(|n| crate::c5::ident::is_c_identifier(n))
+    fn named(s: &crate::c5::symbol::Symbol, target: Target) -> Option<&str> {
+        (s.section_name.as_deref()).filter(|n| section_bound_names(n, target).is_some())
     }
     let functions =
         || (program.symbols.iter()).filter(|s| s.class == Token::Fun as i64 && s.defined_here);
-    let section_of: alloc::collections::BTreeMap<&str, Option<&str>> =
-        functions().map(|s| (s.def_link_name(), named(s))).collect();
+    let section_of: alloc::collections::BTreeMap<&str, Option<&str>> = functions()
+        .map(|s| (s.def_link_name(), named(s, program.target)))
+        .collect();
     let mut text: alloc::collections::BTreeMap<&str, (usize, usize)> = Default::default();
     let mut current = None;
     for (k, (&pc, name)) in build.func_ent_pcs.iter().zip(&build.func_names).enumerate() {
@@ -4459,7 +4476,7 @@ pub(crate) fn section_bounds(program: &Program, build: &Build) -> Vec<(String, U
         if s.class == Token::Glo as i64
             && s.defined_here
             && !s.is_thread_local
-            && let Some(sec) = named(s).filter(|sec| !text.contains_key(sec))
+            && let Some(sec) = named(s, program.target).filter(|sec| !text.contains_key(sec))
         {
             let (start, end) = (
                 s.val.max(0) as u64,
@@ -4470,7 +4487,8 @@ pub(crate) fn section_bounds(program: &Program, build: &Build) -> Vec<(String, U
         }
     }
     let pair = |sec: &str, a: UnitDef, b: UnitDef| {
-        [(format!("__start_{sec}"), a), (format!("__stop_{sec}"), b)]
+        let [start, end] = section_bound_names(sec, program.target).unwrap_or_default();
+        [(start, a), (end, b)]
     };
     (text.into_iter())
         .flat_map(|(sec, (a, b))| pair(sec, UnitDef::Text(a), UnitDef::Text(b)))

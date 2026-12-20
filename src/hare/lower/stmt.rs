@@ -183,7 +183,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
         let ls = self.as_scalar(cur_v);
         let rs = self.as_scalar(rv);
-        let new_val = self.emit_scalar_binop(targ.ty, targ.ty, bop, ls, rs);
+        let new_val = if matches!(bop, BinOp::Shl | BinOp::Shr) {
+            self.emit_shift(targ.ty, value.ty, bop, ls, rs)
+        } else {
+            self.emit_scalar_binop(targ.ty, targ.ty, bop, ls, rs)
+        };
         let sk = abi::store_kind(self.ts(), targ.ty);
         self.b.store_at(addr, new_val, sk, false, align);
     }

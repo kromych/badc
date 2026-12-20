@@ -30,22 +30,6 @@
 (-1.0: f64): uint: uint | run time 0xffffffff -O0, def 0x0, global 0x0
 (-1.0: f64): uintptr: uintptr | run time 0xffffffffffffffff -O, def 0x0, global 0x0
 (-1.0: f64): uintptr: uintptr | run time 0xffffffffffffffff -O0, def 0x0, global 0x0
-(-1: i16) << 32: i16 | run time 0xffffffffffffffff -O, def 0x0, global 0x0
-(-1: i16) << 32: i16 | run time 0xffffffffffffffff -O0, def 0x0, global 0x0
-(-1: i32) << (-1: i32): i32 | run time 0xffffffff80000000 -O, def 0x0, global 0x0
-(-1: i32) << (-1: i32): i32 | run time 0xffffffff80000000 -O0, def 0x0, global 0x0
-(-1: i32) << (32: i32): i32 | run time 0xffffffffffffffff -O, def 0x0, global 0x0
-(-1: i32) << (32: i32): i32 | run time 0xffffffffffffffff -O0, def 0x0, global 0x0
-(-1: i32) << 32: i32 | run time 0xffffffffffffffff -O, def 0x0, global 0x0
-(-1: i32) << 32: i32 | run time 0xffffffffffffffff -O0, def 0x0, global 0x0
-(-1: i32) << 63: i32 | run time 0xffffffff80000000 -O, def 0x0, global 0x0
-(-1: i32) << 63: i32 | run time 0xffffffff80000000 -O0, def 0x0, global 0x0
-(-1: i8) << 32: i8 | run time 0xffffffffffffffff -O, def 0x0, global 0x0
-(-1: i8) << 32: i8 | run time 0xffffffffffffffff -O0, def 0x0, global 0x0
-(-1: int) << 32: int | run time 0xffffffffffffffff -O, def 0x0, global 0x0
-(-1: int) << 32: int | run time 0xffffffffffffffff -O0, def 0x0, global 0x0
-(-1: int) << 63: int | run time 0xffffffff80000000 -O, def 0x0, global 0x0
-(-1: int) << 63: int | run time 0xffffffff80000000 -O0, def 0x0, global 0x0
 (1.0e19: f64): i16: i16 | run time 0x0 -O, def 0xffffffffffffffff, global 0xffffffffffffffff
 (1.0e19: f64): i16: i16 | run time 0x0 -O0, def 0xffffffffffffffff, global 0xffffffffffffffff
 (1.0e19: f64): i32: i32 | run time 0x0 -O0, def 0xffffffffffffffff, global 0xffffffffffffffff
@@ -82,76 +66,6 @@
 (1.7976931348623157e308: f64): uint: uint | run time 0x0 -O0, def 0xffffffff, global 0xffffffff
 (1.7976931348623157e308: f64): uintptr: uintptr | run time 0x8000000000000000 -O, def 0xffffffffffffffff, global 0xffffffffffffffff
 (1.7976931348623157e308: f64): uintptr: uintptr | run time 0x8000000000000000 -O0, def 0xffffffffffffffff, global 0xffffffffffffffff
-(127: i8) << 32: i8 | run time 0x7f -O, def 0x0, global 0x0
-(127: i8) << 32: i8 | run time 0x7f -O0, def 0x0, global 0x0
-(127: i8) >> 32: i8 | run time 0x7f -O, def 0x0, global 0x0
-(127: i8) >> 32: i8 | run time 0x7f -O0, def 0x0, global 0x0
-(1: u16) << (32: u8): u16 | run time 0x1 -O, def 0x0, global 0x0
-(1: u16) << (32: u8): u16 | run time 0x1 -O0, def 0x0, global 0x0
-(1: u16) << 32: u16 | run time 0x1 -O, def 0x0, global 0x0
-(1: u16) << 32: u16 | run time 0x1 -O0, def 0x0, global 0x0
-(1: u16) >> (32: u8): u16 | run time 0x1 -O, def 0x0, global 0x0
-(1: u16) >> (32: u8): u16 | run time 0x1 -O0, def 0x0, global 0x0
-(1: u16) >> 32: u16 | run time 0x1 -O, def 0x0, global 0x0
-(1: u16) >> 32: u16 | run time 0x1 -O0, def 0x0, global 0x0
-(1: u32) << (32: u8): u32 | run time 0x1 -O, def 0x0, global 0x0
-(1: u32) << (32: u8): u32 | run time 0x1 -O0, def 0x0, global 0x0
-(1: u32) << (63: u8): u32 | run time 0x80000000 -O, def 0x0, global 0x0
-(1: u32) << (63: u8): u32 | run time 0x80000000 -O0, def 0x0, global 0x0
-(1: u32) << 32: u32 | run time 0x1 -O, def 0x0, global 0x0
-(1: u32) << 32: u32 | run time 0x1 -O0, def 0x0, global 0x0
-(1: u32) << 63: u32 | run time 0x80000000 -O, def 0x0, global 0x0
-(1: u32) << 63: u32 | run time 0x80000000 -O0, def 0x0, global 0x0
-(1: u32) >> (32: u8): u32 | run time 0x1 -O, def 0x0, global 0x0
-(1: u32) >> (32: u8): u32 | run time 0x1 -O0, def 0x0, global 0x0
-(1: u32) >> 32: u32 | run time 0x1 -O, def 0x0, global 0x0
-(1: u32) >> 32: u32 | run time 0x1 -O0, def 0x0, global 0x0
-(1: u8) << (32: u8): u8 | run time 0x1 -O, def 0x0, global 0x0
-(1: u8) << (32: u8): u8 | run time 0x1 -O0, def 0x0, global 0x0
-(1: u8) << 32: u8 | run time 0x1 -O, def 0x0, global 0x0
-(1: u8) << 32: u8 | run time 0x1 -O0, def 0x0, global 0x0
-(1: u8) >> (32: u8): u8 | run time 0x1 -O, def 0x0, global 0x0
-(1: u8) >> (32: u8): u8 | run time 0x1 -O0, def 0x0, global 0x0
-(1: u8) >> 32: u8 | run time 0x1 -O, def 0x0, global 0x0
-(1: u8) >> 32: u8 | run time 0x1 -O0, def 0x0, global 0x0
-(1: uint) << (32: u8): uint | run time 0x1 -O, def 0x0, global 0x0
-(1: uint) << (32: u8): uint | run time 0x1 -O0, def 0x0, global 0x0
-(1: uint) << (63: u8): uint | run time 0x80000000 -O, def 0x0, global 0x0
-(1: uint) << (63: u8): uint | run time 0x80000000 -O0, def 0x0, global 0x0
-(1: uint) << 32: uint | run time 0x1 -O, def 0x0, global 0x0
-(1: uint) << 32: uint | run time 0x1 -O0, def 0x0, global 0x0
-(1: uint) << 63: uint | run time 0x80000000 -O, def 0x0, global 0x0
-(1: uint) << 63: uint | run time 0x80000000 -O0, def 0x0, global 0x0
-(1: uint) >> (32: u8): uint | run time 0x1 -O, def 0x0, global 0x0
-(1: uint) >> (32: u8): uint | run time 0x1 -O0, def 0x0, global 0x0
-(1: uint) >> 32: uint | run time 0x1 -O, def 0x0, global 0x0
-(1: uint) >> 32: uint | run time 0x1 -O0, def 0x0, global 0x0
-(2147483647: i32) << (-1: i32): i32 | run time 0xffffffff80000000 -O, def 0x0, global 0x0
-(2147483647: i32) << (-1: i32): i32 | run time 0xffffffff80000000 -O0, def 0x0, global 0x0
-(2147483647: i32) << (32: i32): i32 | run time 0x7fffffff -O, def 0x0, global 0x0
-(2147483647: i32) << (32: i32): i32 | run time 0x7fffffff -O0, def 0x0, global 0x0
-(2147483647: i32) << 32: i32 | run time 0x7fffffff -O, def 0x0, global 0x0
-(2147483647: i32) << 32: i32 | run time 0x7fffffff -O0, def 0x0, global 0x0
-(2147483647: i32) << 63: i32 | run time 0xffffffff80000000 -O, def 0x0, global 0x0
-(2147483647: i32) << 63: i32 | run time 0xffffffff80000000 -O0, def 0x0, global 0x0
-(2147483647: i32) >> (32: i32): i32 | run time 0x7fffffff -O, def 0x0, global 0x0
-(2147483647: i32) >> (32: i32): i32 | run time 0x7fffffff -O0, def 0x0, global 0x0
-(2147483647: i32) >> 32: i32 | run time 0x7fffffff -O, def 0x0, global 0x0
-(2147483647: i32) >> 32: i32 | run time 0x7fffffff -O0, def 0x0, global 0x0
-(2147483647: int) << 32: int | run time 0x7fffffff -O, def 0x0, global 0x0
-(2147483647: int) << 32: int | run time 0x7fffffff -O0, def 0x0, global 0x0
-(2147483647: int) << 63: int | run time 0xffffffff80000000 -O, def 0x0, global 0x0
-(2147483647: int) << 63: int | run time 0xffffffff80000000 -O0, def 0x0, global 0x0
-(2147483647: int) >> 32: int | run time 0x7fffffff -O, def 0x0, global 0x0
-(2147483647: int) >> 32: int | run time 0x7fffffff -O0, def 0x0, global 0x0
-(255: u8) << (32: u8): u8 | run time 0xff -O, def 0x0, global 0x0
-(255: u8) << (32: u8): u8 | run time 0xff -O0, def 0x0, global 0x0
-(255: u8) << 32: u8 | run time 0xff -O, def 0x0, global 0x0
-(255: u8) << 32: u8 | run time 0xff -O0, def 0x0, global 0x0
-(255: u8) >> (32: u8): u8 | run time 0xff -O, def 0x0, global 0x0
-(255: u8) >> (32: u8): u8 | run time 0xff -O0, def 0x0, global 0x0
-(255: u8) >> 32: u8 | run time 0xff -O, def 0x0, global 0x0
-(255: u8) >> 32: u8 | run time 0xff -O0, def 0x0, global 0x0
 (3.4028234e38: f32): e: e | run time 0x0 -O, def 0xff, global 0xff
 (3.4028234e38: f32): e: e | run time 0x0 -O0, def 0xff, global 0xff
 (3.4028234e38: f32): i16: i16 | run time 0x0 -O, def 0xffffffffffffffff, global 0xffffffffffffffff
@@ -178,66 +92,6 @@
 (3.4028234e38: f32): uint: uint | run time 0x0 -O0, def 0xffffffff, global 0xffffffff
 (3.4028234e38: f32): uintptr: uintptr | run time 0x8000000000000000 -O, def 0xffffffffffffffff, global 0xffffffffffffffff
 (3.4028234e38: f32): uintptr: uintptr | run time 0x8000000000000000 -O0, def 0xffffffffffffffff, global 0xffffffffffffffff
-(32767: i16) << 32: i16 | run time 0x7fff -O, def 0x0, global 0x0
-(32767: i16) << 32: i16 | run time 0x7fff -O0, def 0x0, global 0x0
-(32767: i16) >> 32: i16 | run time 0x7fff -O, def 0x0, global 0x0
-(32767: i16) >> 32: i16 | run time 0x7fff -O0, def 0x0, global 0x0
-(4294967295: u32) << (32: u8): u32 | run time 0xffffffff -O, def 0x0, global 0x0
-(4294967295: u32) << (32: u8): u32 | run time 0xffffffff -O0, def 0x0, global 0x0
-(4294967295: u32) << (63: u8): u32 | run time 0x80000000 -O, def 0x0, global 0x0
-(4294967295: u32) << (63: u8): u32 | run time 0x80000000 -O0, def 0x0, global 0x0
-(4294967295: u32) << 32: u32 | run time 0xffffffff -O, def 0x0, global 0x0
-(4294967295: u32) << 32: u32 | run time 0xffffffff -O0, def 0x0, global 0x0
-(4294967295: u32) << 63: u32 | run time 0x80000000 -O, def 0x0, global 0x0
-(4294967295: u32) << 63: u32 | run time 0x80000000 -O0, def 0x0, global 0x0
-(4294967295: u32) >> (32: u8): u32 | run time 0xffffffff -O, def 0x0, global 0x0
-(4294967295: u32) >> (32: u8): u32 | run time 0xffffffff -O0, def 0x0, global 0x0
-(4294967295: u32) >> (63: u8): u32 | run time 0x1 -O, def 0x0, global 0x0
-(4294967295: u32) >> (63: u8): u32 | run time 0x1 -O0, def 0x0, global 0x0
-(4294967295: u32) >> 32: u32 | run time 0xffffffff -O, def 0x0, global 0x0
-(4294967295: u32) >> 32: u32 | run time 0xffffffff -O0, def 0x0, global 0x0
-(4294967295: u32) >> 63: u32 | run time 0x1 -O, def 0x0, global 0x0
-(4294967295: u32) >> 63: u32 | run time 0x1 -O0, def 0x0, global 0x0
-(4294967295: uint) << (32: u8): uint | run time 0xffffffff -O, def 0x0, global 0x0
-(4294967295: uint) << (32: u8): uint | run time 0xffffffff -O0, def 0x0, global 0x0
-(4294967295: uint) << (63: u8): uint | run time 0x80000000 -O, def 0x0, global 0x0
-(4294967295: uint) << (63: u8): uint | run time 0x80000000 -O0, def 0x0, global 0x0
-(4294967295: uint) << 32: uint | run time 0xffffffff -O, def 0x0, global 0x0
-(4294967295: uint) << 32: uint | run time 0xffffffff -O0, def 0x0, global 0x0
-(4294967295: uint) << 63: uint | run time 0x80000000 -O, def 0x0, global 0x0
-(4294967295: uint) << 63: uint | run time 0x80000000 -O0, def 0x0, global 0x0
-(4294967295: uint) >> (32: u8): uint | run time 0xffffffff -O, def 0x0, global 0x0
-(4294967295: uint) >> (32: u8): uint | run time 0xffffffff -O0, def 0x0, global 0x0
-(4294967295: uint) >> (63: u8): uint | run time 0x1 -O, def 0x0, global 0x0
-(4294967295: uint) >> (63: u8): uint | run time 0x1 -O0, def 0x0, global 0x0
-(4294967295: uint) >> 32: uint | run time 0xffffffff -O, def 0x0, global 0x0
-(4294967295: uint) >> 32: uint | run time 0xffffffff -O0, def 0x0, global 0x0
-(4294967295: uint) >> 63: uint | run time 0x1 -O, def 0x0, global 0x0
-(4294967295: uint) >> 63: uint | run time 0x1 -O0, def 0x0, global 0x0
-(65535: u16) << (32: u8): u16 | run time 0xffff -O, def 0x0, global 0x0
-(65535: u16) << (32: u8): u16 | run time 0xffff -O0, def 0x0, global 0x0
-(65535: u16) << 32: u16 | run time 0xffff -O, def 0x0, global 0x0
-(65535: u16) << 32: u16 | run time 0xffff -O0, def 0x0, global 0x0
-(65535: u16) >> (32: u8): u16 | run time 0xffff -O, def 0x0, global 0x0
-(65535: u16) >> (32: u8): u16 | run time 0xffff -O0, def 0x0, global 0x0
-(65535: u16) >> 32: u16 | run time 0xffff -O, def 0x0, global 0x0
-(65535: u16) >> 32: u16 | run time 0xffff -O0, def 0x0, global 0x0
-(e::B: e) << (32: u8): e | run time 0x1 -O, def 0x0, global 0x0
-(e::B: e) << (32: u8): e | run time 0x1 -O0, def 0x0, global 0x0
-(e::B: e) << 32: e | run time 0x1 -O, def 0x0, global 0x0
-(e::B: e) << 32: e | run time 0x1 -O0, def 0x0, global 0x0
-(e::B: e) >> (32: u8): e | run time 0x1 -O, def 0x0, global 0x0
-(e::B: e) >> (32: u8): e | run time 0x1 -O0, def 0x0, global 0x0
-(e::B: e) >> 32: e | run time 0x1 -O, def 0x0, global 0x0
-(e::B: e) >> 32: e | run time 0x1 -O0, def 0x0, global 0x0
-(e::C: e) << (32: u8): e | run time 0xff -O, def 0x0, global 0x0
-(e::C: e) << (32: u8): e | run time 0xff -O0, def 0x0, global 0x0
-(e::C: e) << 32: e | run time 0xff -O, def 0x0, global 0x0
-(e::C: e) << 32: e | run time 0xff -O0, def 0x0, global 0x0
-(e::C: e) >> (32: u8): e | run time 0xff -O, def 0x0, global 0x0
-(e::C: e) >> (32: u8): e | run time 0xff -O0, def 0x0, global 0x0
-(e::C: e) >> 32: e | run time 0xff -O, def 0x0, global 0x0
-(e::C: e) >> 32: e | run time 0xff -O0, def 0x0, global 0x0
 1.0e300: e: e | run time 0x0 -O, def 0xff, global 0xff
 1.0e300: e: e | run time 0x0 -O0, def 0xff, global 0xff
 1.0e300: i16: i16 | run time 0x0 -O, def 0xffffffffffffffff, global 0xffffffffffffffff

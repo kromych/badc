@@ -234,6 +234,14 @@ macOS arm64, and Windows x64 and arm64, as the gate runs it on each lane.
   `for (let x .. s)` is refused, as using delete on the slice being iterated
   (specification 6.7.44.15); `harec` 0.26.3 refuses `delete(s[i])` there but
   not the slicing form.
+- **Shift amounts**: a shift takes its amount modulo the width it is done
+  at, 32 bits for values up to 32 bits and 64 otherwise, both in constant
+  evaluation and at run time, the implementation-defined result of an amount
+  at or past the type's width (specification 6.7.39.3, 6.7.39.4); a negative
+  amount of a signed type shifts the other way (6.7.39.2). `harec` 0.26.3
+  folds a constant shift past the width to 0 while its run time takes the
+  amount modulo the width, does not reverse a negative amount, and stops on a
+  constant shift by a signed amount.
 - **Language target**: `badc::hare` tracks Hare 0.26.3 (`harec` 0.26.3). Older
   codebases written for Hare 0.24/0.25 that use removed syntax (`@offset`,
   `let @symbol(...)`) or omit `nomem` error handling require upstream updates to

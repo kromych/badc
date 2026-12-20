@@ -837,6 +837,17 @@ impl TypeStore {
         }
     }
 
+    /// The mask taken of a shift amount: a value of up to 32 bits is shifted
+    /// at 32 bits and others, flexible constants included, at 64, by the
+    /// amount modulo that width, the implementation-defined result of an
+    /// amount at or past the type's width (6.7.39.3, 6.7.39.4).
+    pub(crate) fn shift_mask(&self, ty: TypeId) -> u32 {
+        match self.size_of(self.enum_storage(ty)) {
+            1..=4 => 31,
+            _ => 63,
+        }
+    }
+
     pub fn is_signed(&self, ty: TypeId) -> bool {
         match self.get(self.dealias(ty)).kind {
             TyKind::Prim(

@@ -2085,3 +2085,44 @@ export fn main() void = {
         assert_eq!(natives, 0);
     }
 }
+
+/// A shift by an amount at or past the width takes the amount modulo the
+/// width it is done at, 32 bits for values up to 32 bits and 64 otherwise,
+/// and a negative signed amount shifts the other way (6.7.39.2); constant
+/// evaluation and run time give the same results (6.9.7).
+#[test]
+fn shifts_past_the_width_and_by_negative_amounts_fold_as_they_run() {
+    let src = "\
+def A: u32 = 1;
+def S32: u32 = A << 33;
+def H: u16 = 1;
+def S16: u16 = H >> 32;
+def M: i32 = -1;
+def N: i32 = M << -1;
+def Q: i64 = 256;
+def R: i64 = Q << (-4: i64);
+def T: i64 = Q >> (-4: i64);
+def W: u64 = 1u64 << 64;
+export fn test_main() int = {
+\tlet a = A;
+\tlet h = H;
+\tlet m = M;
+\tlet q = Q;
+\tlet s: u32 = 33;
+\tlet n: i32 = -1;
+\tlet k: i64 = -4;
+\tif (S32 != 2 || a << s != S32) return 1;
+\tif (S16 != 1 || h >> 32 != S16) return 2;
+\tif (N != -1 || m << n != N) return 3;
+\tif (R != 16 || q << k != R) return 4;
+\tif (T != 4096 || q >> k != T) return 5;
+\tif (W != 1 || 1u64 << (s + 31): u64 != W) return 6;
+\tlet c = q;
+\tc <<= k;
+\tif (c != R) return 7;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}

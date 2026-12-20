@@ -397,16 +397,16 @@ impl Checker {
             BinOp::Band => Ok(self.wrap_int(a & b, expr.ty)),
             BinOp::Bor => Ok(self.wrap_int(a | b, expr.ty)),
             BinOp::Bxor => Ok(self.wrap_int(a ^ b, expr.ty)),
-            BinOp::Shl => {
-                let sh = (b as u32) & 63;
-                Ok(self.wrap_int(a.wrapping_shl(sh), expr.ty))
-            }
-            BinOp::Shr => {
-                let sh = (b as u32) & 63;
-                let res = if signed {
-                    (a as i64).wrapping_shr(sh) as i128
+            BinOp::Shl | BinOp::Shr => {
+                // `e << N` with N negative and signed is `e >> -N` (6.7.39.2).
+                let reverse = b < 0 && self.types.is_signed(rhs.ty);
+                let sh = (b.unsigned_abs() as u32) & self.types.shift_mask(lhs.ty);
+                let res = if (op == BinOp::Shl) != reverse {
+                    a.wrapping_shl(sh)
+                } else if signed {
+                    (a as i64 >> sh) as i128
                 } else {
-                    ((a as u64).wrapping_shr(sh)) as i128
+                    (a as u64 >> sh) as i128
                 };
                 Ok(self.wrap_int(res, expr.ty))
             }

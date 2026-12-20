@@ -946,27 +946,12 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             };
         }
         let signed = self.ts().is_signed(op_ty);
-        let sz = self.ts().size_of(self.ts().enum_storage(op_ty));
         let is_cmp = matches!(
             op,
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
         );
         let r = match op {
-            BinOp::Shl => {
-                let mask = if sz <= 4 { 31 } else { 63 };
-                let sh = self.b.binop_imm(SsaBinOp::And, rs, mask);
-                self.b.binop(SsaBinOp::Shl, ls, sh)
-            }
-            BinOp::Shr => {
-                let mask = if sz <= 4 { 31 } else { 63 };
-                let sh = self.b.binop_imm(SsaBinOp::And, rs, mask);
-                let sop = if signed {
-                    SsaBinOp::Shr
-                } else {
-                    SsaBinOp::Shru
-                };
-                self.b.binop(sop, ls, sh)
-            }
+            BinOp::Shl | BinOp::Shr => return self.emit_shift(op_ty, op_ty, op, ls, rs),
             _ => {
                 let sop = match op {
                     BinOp::Add => SsaBinOp::Add,
@@ -1002,6 +987,47 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         } else {
             self.normalize_scalar(r, res_ty)
         }
+    }
+
+    /// `ls << rs` or `ls >> rs` for `ls` of type `ty` and `rs` of type `amt_ty`,
+    /// by the rule constant evaluation applies: the amount is masked by
+    /// `shift_mask`, and a negative signed amount shifts the other way.
+    pub(crate) fn emit_shift(
+        &mut self,
+        ty: TypeId,
+        amt_ty: TypeId,
+        op: BinOp,
+        ls: ValueId,
+        rs: ValueId,
+    ) -> ValueId {
+        let mask = i64::from(self.ts().shift_mask(ty));
+        let right = if self.ts().is_signed(ty) {
+            SsaBinOp::Shr
+        } else {
+            SsaBinOp::Shru
+        };
+        let (fwd, rev) = if op == BinOp::Shl {
+            (SsaBinOp::Shl, right)
+        } else {
+            (right, SsaBinOp::Shl)
+        };
+        let r = if !self.ts().is_signed(amt_ty) || self.b.peek_imm(rs).is_some_and(|k| k >= 0) {
+            let sh = self.b.binop_imm(SsaBinOp::And, rs, mask);
+            self.b.binop(fwd, ls, sh)
+        } else {
+            // `neg` is all ones for a negative amount; `rs ^ neg - neg` is |rs|.
+            let neg = self.b.binop_imm(SsaBinOp::Shr, rs, 63);
+            let flip = self.b.binop(SsaBinOp::Xor, rs, neg);
+            let abs = self.b.binop(SsaBinOp::Sub, flip, neg);
+            let sh = self.b.binop_imm(SsaBinOp::And, abs, mask);
+            let f = self.b.binop(fwd, ls, sh);
+            let r = self.b.binop(rev, ls, sh);
+            let keep = self.b.binop_imm(SsaBinOp::Xor, neg, -1);
+            let f = self.b.binop(SsaBinOp::And, f, keep);
+            let r = self.b.binop(SsaBinOp::And, r, neg);
+            self.b.binop(SsaBinOp::Or, f, r)
+        };
+        self.normalize_scalar(r, ty)
     }
 
     fn lower_cast(&mut self, loc: Loc, kind: CastKind, value: &HirExpr, target: TypeId) -> EvalVal {

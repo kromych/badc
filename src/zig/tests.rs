@@ -351,6 +351,52 @@ export fn zig_add(a: i32, b: i32) i32 {
     }
 }
 
+/// A constant declared `align(64)` keeps the boundary when the object
+/// moves its constant data to `.rodata` beside a string literal: the
+/// section is aligned to it and the constant sits on it.
+#[test]
+#[cfg(all(feature = "linker", feature = "optimizer"))]
+fn an_over_aligned_constant_keeps_its_alignment_in_rodata() {
+    let src = r#"
+const t: [4]u32 align(64) = .{ 0x11111111, 0x22222222, 0x33333333, 0x44444444 };
+export fn name() [*:0]const u8 {
+    return "abc";
+}
+export fn get(i: usize) u32 {
+    return t[i & 3];
+}
+export fn addr() usize {
+    return @intFromPtr(&t);
+}
+"#;
+    let image: Vec<u8> = [0x11111111u32, 0x22222222, 0x33333333, 0x44444444]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let opts = CompileOptions::default().with_target(target);
+        let prog = compile_source_with_options(src, &opts).expect("compile failed");
+        for optimize in [false, true] {
+            let nopts = NativeOptions {
+                output_kind: crate::OutputKind::Relocatable,
+                optimize,
+                ..NativeOptions::default()
+            };
+            let bytes = crate::emit_native_with_options(&prog, target, nopts).expect("emit");
+            let obj = crate::parse_et_rel(&bytes, "t.o").expect("parse");
+            let ro = (obj.sections.iter().find(|s| s.name == ".rodata")).expect(".rodata");
+            let at = (ro.bytes.windows(16).position(|w| w == image)).expect("the constant");
+            assert!(ro.addralign >= 64, "{target:?}: align {}", ro.addralign);
+            assert_eq!(
+                at % 64,
+                0,
+                "{target:?} -O {optimize}: at {at}: {:02x?}",
+                ro.bytes
+            );
+        }
+    }
+}
+
 #[test]
 fn vm_only_check_std_math_and_sha1() {
     let res = run_zig_vm(

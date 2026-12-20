@@ -765,10 +765,16 @@ fn carve_anonymous_const_data(
             !overlaps_named && reloc_slots.range(lo..hi).next().is_none()
         })
         .collect();
+    let mut marks = program.data_align_marks.clone();
+    marks.sort_unstable();
     for (lo, hi) in merge(carvable) {
         // Placed congruent modulo the widest access, as the emitter folds a
-        // read of these bytes by their offset in the unit's data.
-        let align = DATA_ALIGN_MIN as u64;
+        // read of these bytes by their offset in the unit's data, or modulo
+        // the widest alignment of an object the span holds.
+        let inside = |end: u64| marks.partition_point(|&(off, _)| off < end as i64);
+        let align = marks[inside(lo)..inside(hi)]
+            .iter()
+            .fold(DATA_ALIGN_MIN as u64, |a, &(_, m)| a.max(m as u64));
         let e = carve
             .table
             .get_or_insert(RODATA_SECTION, SHT_PROGBITS, SHF_ALLOC, align)

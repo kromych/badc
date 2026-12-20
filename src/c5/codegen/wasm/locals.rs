@@ -193,7 +193,9 @@ impl LocalLayout {
     /// offset relative to `$__fp` (returning `None` for promoted Wasm-local params).
     pub(crate) fn slot_fp_offset(&self, func: &FunctionSsa, off: i64) -> Option<u32> {
         if off < 0 {
-            if let Some(m) = func.over_aligned.iter().find(|m| m.slot == off) {
+            if !func.over_aligned.is_empty()
+                && let Some(m) = func.over_aligned.iter().find(|m| m.slot == off)
+            {
                 return Some(self.realign_base + m.off as u32);
             }
             let slot_n = usize::try_from(-off).ok()?;
@@ -395,6 +397,25 @@ fn store_kind_valtype(kind: StoreKind, is_f32: bool) -> ValType {
     }
 }
 
+/// Precomputed block reachability and instruction liveness for a function.
+pub(crate) struct FuncLiveness {
+    pub blk_reach: Vec<bool>,
+    pub live: Vec<bool>,
+    pub has_use: Vec<bool>,
+}
+
+impl FuncLiveness {
+    pub(crate) fn compute(func: &FunctionSsa) -> Self {
+        let blk_reach = compute_reachable_blocks(func);
+        let (live, has_use) = compute_live_insts_with_reach(func, &blk_reach);
+        Self {
+            blk_reach,
+            live,
+            has_use,
+        }
+    }
+}
+
 /// Compute reachable basic blocks of `func`.
 fn compute_reachable_blocks(func: &FunctionSsa) -> Vec<bool> {
     let n_blocks = func.blocks.len();
@@ -429,12 +450,8 @@ fn compute_reachable_blocks(func: &FunctionSsa) -> Vec<bool> {
     blk_reach
 }
 
-/// Compute `(live, has_use)` for the SSA instructions of `func` via backward
-/// reachability from side-effecting instructions and reachable block
-/// terminators. Pure instructions with `!live[i]` are skipped entirely;
-/// side-effecting instructions with `!has_use[i]` need no Wasm local.
-pub(crate) fn compute_live_insts(func: &FunctionSsa) -> (Vec<bool>, Vec<bool>) {
-    let blk_reach = compute_reachable_blocks(func);
+/// Compute `(live, has_use)` given precomputed `blk_reach`.
+fn compute_live_insts_with_reach(func: &FunctionSsa, blk_reach: &[bool]) -> (Vec<bool>, Vec<bool>) {
     let n = func.insts.len();
     let mut live = vec![false; n];
     let mut has_use = vec![false; n];
@@ -472,6 +489,15 @@ pub(crate) fn compute_live_insts(func: &FunctionSsa) -> (Vec<bool>, Vec<bool>) {
         });
     }
     (live, has_use)
+}
+
+/// Compute `(live, has_use)` for the SSA instructions of `func` via backward
+/// reachability from side-effecting instructions and reachable block
+/// terminators. Pure instructions with `!live[i]` are skipped entirely;
+/// side-effecting instructions with `!has_use[i]` need no Wasm local.
+pub(crate) fn compute_live_insts(func: &FunctionSsa) -> (Vec<bool>, Vec<bool>) {
+    let blk_reach = compute_reachable_blocks(func);
+    compute_live_insts_with_reach(func, &blk_reach)
 }
 
 /// Forward optimistic fixed-point analysis proving which SSA integer values
@@ -1713,12 +1739,35 @@ fn compute_tree_inline(
     let mut term_impure = vec![false; func.blocks.len()];
     let mut root_consumer = vec![u32::MAX; n];
 
+    let mut live_prefix: Vec<u32> = Vec::new();
+    let mut mem_trap_prefix: Vec<u32> = Vec::new();
     for (b, block) in func.blocks.iter().enumerate() {
         if !blk_reach[b] {
             continue;
         }
         let bid = b as BlockId;
+        let start = block.inst_range.start;
         let end = block.inst_range.end;
+        let blen = (end - start) as usize;
+        live_prefix.clear();
+        mem_trap_prefix.clear();
+        live_prefix.reserve(blen + 1);
+        mem_trap_prefix.reserve(blen + 1);
+        live_prefix.push(0);
+        mem_trap_prefix.push(0);
+        let mut lsum = 0u32;
+        let mut msum = 0u32;
+        for i in block.inst_range.clone() {
+            let wi = i as usize;
+            if live[wi] {
+                lsum += 1;
+                if inst_writes_mem_or_traps(&func.insts[wi]) {
+                    msum += 1;
+                }
+            }
+            live_prefix.push(lsum);
+            mem_trap_prefix.push(msum);
+        }
         for i in block.inst_range.clone() {
             let vi = i as usize;
             if !live[vi] {
@@ -1764,20 +1813,12 @@ fn compute_tree_inline(
             if eff != EffectClass::Pure && c_impure {
                 continue;
             }
+            let lo_idx = (i + 1 - start) as usize;
+            let hi_idx = (scan_end - start) as usize;
             let ok = match eff {
                 EffectClass::Pure => true,
-                EffectClass::ReadsMem => !(i + 1..scan_end).any(|w| {
-                    let wi = w as usize;
-                    live[wi] && !tree_inline[wi] && inst_writes_mem_or_traps(&func.insts[wi])
-                }),
-                EffectClass::Effect => {
-                    // Only inline an effectful instruction when nothing live
-                    // remains emitted between `i` and `use_at`.
-                    !(i + 1..scan_end).any(|w| {
-                        let wi = w as usize;
-                        live[wi] && !tree_inline[wi]
-                    })
-                }
+                EffectClass::ReadsMem => mem_trap_prefix[hi_idx] == mem_trap_prefix[lo_idx],
+                EffectClass::Effect => live_prefix[hi_idx] == live_prefix[lo_idx],
                 EffectClass::Never => false,
             };
             if ok {
@@ -2003,15 +2044,20 @@ fn allocate_coalesced_locals(
             return;
         }
         parent[rb] = ra;
+        let ra_word = ra >> 6;
+        let ra_bit = 1u64 << (ra & 63);
         for w in 0..words {
-            let bits = adj[rb * words + w];
+            let mut bits = adj[rb * words + w];
             if bits != 0 {
                 adj[ra * words + w] |= bits;
-            }
-        }
-        for u in 0..m {
-            if (adj[u * words + (rb >> 6)] >> (rb & 63)) & 1 != 0 {
-                adj[u * words + (ra >> 6)] |= 1u64 << (ra & 63);
+                while bits != 0 {
+                    let tz = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let u = (w << 6) + tz;
+                    if u < m && u != ra {
+                        adj[u * words + ra_word] |= ra_bit;
+                    }
+                }
             }
         }
     };
@@ -2055,6 +2101,7 @@ fn allocate_coalesced_locals(
 
     // Greedy graph coloring per `ValType` over coalesced equivalence classes.
     let mut class_local: Vec<u32> = vec![u32::MAX; m];
+    let mut class_color: Vec<u32> = vec![u32::MAX; m];
     let mut pool_by_type: [Vec<u32>; 5] = Default::default();
     let type_slot = |ty: ValType| -> usize {
         match ty {
@@ -2082,22 +2129,22 @@ fn allocate_coalesced_locals(
                 let nb = (w << 6) + tz;
                 if nb < m {
                     let r = find(&mut parent, nb);
-                    let loc = class_local[r];
-                    if loc != u32::MAX
-                        && let Some(pos) = pool.iter().position(|&l| l == loc)
-                    {
-                        used_color[pos] = true;
+                    let col = class_color[r];
+                    if col != u32::MAX && (col as usize) < used_color.len() {
+                        used_color[col as usize] = true;
                     }
                 }
             }
         }
-        let chosen = if let Some(pos) = used_color.iter().position(|&u| !u) {
-            pool[pos]
+        let (color, chosen) = if let Some(pos) = used_color.iter().position(|&u| !u) {
+            (pos as u32, pool[pos])
         } else {
             let loc = alloc.push(ty);
+            let pos = pool.len() as u32;
             pool.push(loc);
-            loc
+            (pos, loc)
         };
+        class_color[c] = color;
         class_local[c] = chosen;
     }
 
@@ -2108,6 +2155,7 @@ fn allocate_coalesced_locals(
 }
 
 /// Build the complete local and shadow-stack layout for `func`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_layout(
     func: &FunctionSsa,
     abi: &FuncAbi,
@@ -2115,11 +2163,15 @@ pub(crate) fn build_layout(
     needs_dispatch: bool,
     has_setjmp: bool,
     optimize: bool,
+    precomputed: Option<FuncLiveness>,
     callee_variadic: &impl Fn(&Inst) -> bool,
 ) -> LocalLayout {
     let mut val_types = compute_val_types(func);
-    let blk_reach = compute_reachable_blocks(func);
-    let (live, has_use) = compute_live_insts(func);
+    let FuncLiveness {
+        blk_reach,
+        live,
+        has_use,
+    } = precomputed.unwrap_or_else(|| FuncLiveness::compute(func));
     let ext32 = if optimize {
         let ext = compute_ext32(
             func,

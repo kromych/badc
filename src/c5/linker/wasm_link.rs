@@ -586,6 +586,15 @@ fn resolve_global_defs(
     let mut globals: BTreeMap<String, GlobalEntry> = BTreeMap::new();
     for (oi, obj) in objs.iter().enumerate() {
         let imp_count = obj.func_imports.len() as u32;
+        let mut func_exports_by_idx: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+        for exp in &obj.exports {
+            if exp.kind == desc::FUNC {
+                func_exports_by_idx
+                    .entry(exp.index)
+                    .or_default()
+                    .push(exp.name.clone());
+            }
+        }
         for sym in &obj.symbols {
             if (sym.flags & sym_flag::UNDEFINED) != 0
                 || (sym.flags & sym_flag::BINDING_LOCAL) != 0
@@ -632,14 +641,14 @@ fn resolve_global_defs(
                 _ => continue,
             };
 
-            let mut export_names = Vec::new();
-            if sym.kind == sym_kind::FUNCTION {
-                for exp in &obj.exports {
-                    if exp.kind == desc::FUNC && exp.index == sym.elem_index {
-                        export_names.push(exp.name.clone());
-                    }
-                }
-            }
+            let export_names = if sym.kind == sym_kind::FUNCTION {
+                func_exports_by_idx
+                    .get(&sym.elem_index)
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
 
             // Symbols from bundled on-demand libc/compiler-rt pools act as weak
             // fallbacks so user-defined library names override them cleanly

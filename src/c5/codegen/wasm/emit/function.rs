@@ -487,17 +487,28 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     fn has_effective_phi_moves(&self, pred: BlockId, succ: BlockId) -> bool {
-        phi_edge_moves(self.func, pred, succ)
-            .iter()
-            .any(|&(dst_v, src_v)| {
-                let dst_loc = self.layout.val_locals[dst_v as usize];
-                if dst_loc == u32::MAX {
-                    return false;
-                }
+        let range = self.func.blocks[succ as usize].inst_range.clone();
+        for dst_v in range {
+            let Inst::Phi { incoming, .. } = &self.func.insts[dst_v as usize] else {
+                break;
+            };
+            let dst_loc = self.layout.val_locals[dst_v as usize];
+            if dst_loc == u32::MAX {
+                continue;
+            }
+            if let Some(&(_, src_v)) = incoming.iter().find(|&&(p, _)| p == pred)
+                && !matches!(self.func.insts.get(src_v as usize), Some(Inst::Undef))
+                && src_v != dst_v
+            {
                 let src_loc = self.layout.val_locals[src_v as usize];
-                src_loc != dst_loc
+                if src_loc != dst_loc
                     || matches!(self.func.insts[src_v as usize], Inst::Imm(_) | Inst::Undef)
-            })
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn emit_struct_term(&mut self, block: BlockId, term: &StructTerm) -> Result<(), C5Error> {
@@ -546,17 +557,27 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.take_deferred_err()
     }
 
+    fn unique_jump_targets(targets: &[BlockId]) -> (Vec<BlockId>, Vec<u32>) {
+        let mut unique: Vec<BlockId> = Vec::new();
+        let mut unique_pos: BTreeMap<BlockId, u32> = BTreeMap::new();
+        let mut case_depths: Vec<u32> = Vec::with_capacity(targets.len());
+        for &t in targets {
+            let pos = *unique_pos.entry(t).or_insert_with(|| {
+                let p = unique.len() as u32;
+                unique.push(t);
+                p
+            });
+            case_depths.push(pos);
+        }
+        (unique, case_depths)
+    }
+
     fn emit_jump_table(&mut self, block: BlockId, idx: ValueId, targets: &[BlockId]) {
         if targets.is_empty() {
             self.enc.unreachable();
             return;
         }
-        let mut unique: Vec<BlockId> = Vec::new();
-        for &t in targets {
-            if !unique.contains(&t) {
-                unique.push(t);
-            }
-        }
+        let (unique, case_depths) = Self::unique_jump_targets(targets);
         let any_moves = unique
             .iter()
             .any(|&t| self.has_effective_phi_moves(block, t));
@@ -576,10 +597,6 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             self.enc.block(BlockType::Empty);
             self.labels.push(BlockId::MAX);
         }
-        let case_depths: Vec<u32> = targets
-            .iter()
-            .map(|t| unique.iter().position(|u| u == t).unwrap() as u32)
-            .collect();
         let default = *case_depths.last().unwrap();
         self.emit_i32(idx);
         self.enc.br_table(&case_depths, default);
@@ -794,20 +811,11 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     self.enc.unreachable();
                     return Ok(());
                 }
-                let mut unique: Vec<BlockId> = Vec::new();
-                for &t in targets {
-                    if !unique.contains(&t) {
-                        unique.push(t);
-                    }
-                }
+                let (unique, case_depths) = Self::unique_jump_targets(targets);
                 let m = unique.len();
                 for _ in 0..m {
                     self.enc.block(BlockType::Empty);
                 }
-                let case_depths: Vec<u32> = targets
-                    .iter()
-                    .map(|t| unique.iter().position(|u| u == t).unwrap() as u32)
-                    .collect();
                 let default = *case_depths.last().unwrap();
                 self.emit_i32(idx);
                 self.enc.br_table(&case_depths, default);

@@ -2,9 +2,10 @@
 //! local coalescing, parameter promotion, and shadow-stack frame layout for
 //! WebAssembly functions.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cmp::Reverse;
 
 use super::abi::{FuncAbi, ParamLowering, ReturnLowering, call_abi, caller_va_slot_layout};
 use super::encode::ValType;
@@ -1852,6 +1853,97 @@ fn compute_tree_inline(
     (tree_inline, root_consumer)
 }
 
+const MAX_COLOR_NODES: usize = 3072;
+
+fn type_slot(ty: ValType) -> usize {
+    match ty {
+        ValType::I32 => 0,
+        ValType::I64 => 1,
+        ValType::F32 => 2,
+        ValType::F64 => 3,
+        ValType::V128 => 4,
+        ValType::FuncRef => 5,
+    }
+}
+
+// Above the coloring limit: a linear scan over live intervals in instruction
+// order. Positions are 2i + 1 for instruction i and 2 * start, 2 * end at a
+// block's entry and exit; a value's interval is the hull of the positions where
+// it is live, so two values live at one point overlap. An inlined read takes
+// place at its expression's root, and the edge moves at a predecessor's exit
+// write a phi's local and read its incoming value.
+#[allow(clippy::too_many_arguments)]
+fn allocate_interval_locals(
+    func: &FunctionSsa,
+    live: &[bool],
+    nodes: &[ValueId],
+    types: &[ValType],
+    inline: &[bool],
+    roots: &[u32],
+    locals: &mut [u32],
+    alloc: &mut LocalAlloc,
+) {
+    let mut node_of = vec![u32::MAX; func.insts.len()];
+    for (k, &v) in nodes.iter().enumerate() {
+        node_of[v as usize] = k as u32;
+    }
+    let mut span = vec![(u32::MAX, 0u32); nodes.len()];
+    let mut touch = |v: ValueId, at: u32| {
+        if let Some(&k) = node_of.get(v as usize)
+            && k != u32::MAX
+        {
+            let s = &mut span[k as usize];
+            *s = (s.0.min(at), s.1.max(at));
+        }
+    };
+    let exit = |b: BlockId| 2 * func.blocks[b as usize].inst_range.end;
+    let block_live = BlockLiveness::compute_reading(func, live);
+    for (b, block) in func.blocks.iter().enumerate() {
+        let range = &block.inst_range;
+        block_live.for_each_live_in(b as BlockId, |v| touch(v, 2 * range.start));
+        block_live.for_each_live_out(b as BlockId, |v| touch(v, 2 * range.end));
+        for i in range.clone() {
+            let inst = &func.insts[i as usize];
+            touch(i, 2 * i + 1);
+            if let Inst::Phi { incoming, .. } = inst {
+                for &(p, v) in incoming {
+                    touch(i, exit(p));
+                    touch(v, exit(p));
+                }
+                continue;
+            }
+            let at = match inline.get(i as usize) {
+                Some(true) if roots[i as usize] < range.end => 2 * roots[i as usize] + 1,
+                Some(true) => 2 * range.end,
+                _ => 2 * i + 1,
+            };
+            inst.for_each_operand(|v| touch(v, at));
+        }
+        block
+            .terminator
+            .for_each_operand(|v| touch(v, 2 * range.end));
+    }
+    let mut order: Vec<u32> = (0..nodes.len() as u32).collect();
+    order.sort_unstable_by_key(|&k| span[k as usize].0);
+    let mut free: [Vec<u32>; 6] = Default::default();
+    let mut active = BinaryHeap::new();
+    for k in order {
+        let (start, end) = span[k as usize];
+        while let Some(&Reverse((e, j))) = active.peek() {
+            if e >= start {
+                break;
+            }
+            active.pop();
+            let v = nodes[j as usize] as usize;
+            free[type_slot(types[v])].push(locals[v]);
+        }
+        let v = nodes[k as usize] as usize;
+        let ty = types[v];
+        locals[v] = free[type_slot(ty)].pop().unwrap_or_else(|| alloc.push(ty));
+        active.push(Reverse((end, k)));
+    }
+}
+
 /// Allocate Wasm locals for all materialized SSA values using `BlockLiveness`
 /// interference graphs per `ValType` with phi-edge coalescing.
 #[allow(clippy::too_many_arguments)]
@@ -1882,11 +1974,17 @@ fn allocate_coalesced_locals(
         return;
     }
     // Cap quadratic adjacency storage on giant generated functions.
-    const MAX_COLOR_NODES: usize = 3072;
     if m > MAX_COLOR_NODES {
-        for &v in &nodes {
-            val_locals[v as usize] = alloc.push(val_types[v as usize]);
-        }
+        allocate_interval_locals(
+            func,
+            live,
+            &nodes,
+            val_types,
+            tree_inline,
+            root_consumer,
+            val_locals,
+            alloc,
+        );
         return;
     }
 
@@ -2102,16 +2200,7 @@ fn allocate_coalesced_locals(
     // Greedy graph coloring per `ValType` over coalesced equivalence classes.
     let mut class_local: Vec<u32> = vec![u32::MAX; m];
     let mut class_color: Vec<u32> = vec![u32::MAX; m];
-    let mut pool_by_type: [Vec<u32>; 5] = Default::default();
-    let type_slot = |ty: ValType| -> usize {
-        match ty {
-            ValType::I32 => 0,
-            ValType::I64 => 1,
-            ValType::F32 => 2,
-            ValType::F64 => 3,
-            ValType::V128 | ValType::FuncRef => 4,
-        }
-    };
+    let mut pool_by_type: [Vec<u32>; 6] = Default::default();
     let mut used_color = Vec::new();
     for c in 0..m {
         if find(&mut parent, c) != c {
@@ -2490,9 +2579,26 @@ pub(crate) fn build_layout(
         );
         ti
     } else {
-        for (i, inst) in func.insts.iter().enumerate() {
-            if live[i] && has_use[i] && inst_has_value(inst) {
-                val_locals[i] = alloc.push(val_types[i]);
+        let nodes = func
+            .insts
+            .iter()
+            .enumerate()
+            .filter(|(i, inst)| live[*i] && has_use[*i] && inst_has_value(inst))
+            .map(|(i, _)| i as ValueId);
+        if n > MAX_COLOR_NODES {
+            allocate_interval_locals(
+                func,
+                &live,
+                &nodes.collect::<Vec<_>>(),
+                &val_types,
+                &[],
+                &[],
+                &mut val_locals,
+                &mut alloc,
+            );
+        } else {
+            for v in nodes {
+                val_locals[v as usize] = alloc.push(val_types[v as usize]);
             }
         }
         vec![false; n]

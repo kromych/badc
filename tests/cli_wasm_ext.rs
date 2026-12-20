@@ -491,6 +491,57 @@ fn nested_calls_share_the_outgoing_varargs_area() {
     }
 }
 
+#[test]
+fn large_functions_recycle_locals_across_temporaries() {
+    let dir = tempdir("large-locals");
+    let mut src = String::from("volatile unsigned g;\nunsigned check(unsigned n) {\n");
+    src.push_str("unsigned x = n + 13; for (unsigned j = 0; j != 2; ++j) {\n");
+    for _ in 0..10000 {
+        src.push_str("g += (n ^ 7u) + j;\n");
+    }
+    src.push_str("} return (g == 90000 && x == 16) ? 0 : 3; }\n");
+    src.push_str("int main(void) { return check(3); }\n");
+    write_src(&dir, "large.c", &src);
+    for opt in ["-O0", "-O"] {
+        must_badc(
+            &dir,
+            &["--target=wasm32", opt, "large.c", "-o", "large.wasm"],
+        );
+        if !common::requires("node", common::node_runs()) {
+            return;
+        }
+        let out = run_freestanding(&dir.join("large.wasm"));
+        assert_eq!(out.exit, 0, "{opt} {}", out.stderr);
+    }
+}
+
+#[test]
+fn a_function_of_65536_diamonds_loads_and_runs() {
+    let dir = tempdir("diamonds");
+    let mut src = String::from("volatile unsigned g;\nunsigned f(unsigned x) {\nunsigned r = 0;\n");
+    let mut want = 0u32;
+    for i in 0..65536u32 {
+        let (add, xor) = (i % 97 + 1, i % 89 + 3);
+        src.push_str(&format!(
+            "if ((x >> {}) & 1) r += {add}u; else r ^= {xor}u;\n",
+            i % 31
+        ));
+        want ^= xor;
+    }
+    src.push_str("return r;\n}\nint main(void) { return (int)(f(g) & 0x3f); }\n");
+    write_src(&dir, "diamonds.c", &src);
+    for opt in ["-O0", "-O"] {
+        must_badc(
+            &dir,
+            &["--target=wasm32", opt, "diamonds.c", "-o", "diamonds.wasm"],
+        );
+        if common::requires("node", common::node_runs()) {
+            let out = run_freestanding(&dir.join("diamonds.wasm"));
+            assert_eq!(out.exit, (want & 0x3f) as i32, "{opt} {}", out.stderr);
+        }
+    }
+}
+
 /// The flags, minimum, and maximum of the first memory `wasm` defines.
 fn memory_limits(wasm: &[u8]) -> (u8, u64, Option<u64>) {
     fn uleb(b: &[u8], at: &mut usize) -> u64 {

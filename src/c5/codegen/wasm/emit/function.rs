@@ -4,7 +4,6 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::FuncEmitter;
-use crate::c5::codegen::passes::narrow::is_cmp32;
 use crate::c5::codegen::wasm::abi::{ParamLowering, ReturnLowering, WasmFuncType};
 use crate::c5::codegen::wasm::cfg::{
     BranchAction, StructNode, StructTerm, StructuredCfg, phi_edge_moves,
@@ -414,18 +413,23 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     fn emit_cond_i32(&mut self, cond: ValueId, invert: bool, low_word: bool) {
-        if invert && self.layout.tree_inline[cond as usize] {
+        if self.layout.tree_inline[cond as usize] {
             match self.func.insts[cond as usize] {
                 Inst::Binop { op: bop, lhs, rhs } if is_int_comparison_op(bop) => {
-                    if let Some(inv) = Self::invert_int_cmp(bop) {
-                        if is_cmp32(&self.func.cmp32, cond) {
+                    let eff = if invert {
+                        Self::invert_int_cmp(bop)
+                    } else {
+                        Some(bop)
+                    };
+                    if let Some(eff) = eff {
+                        if self.layout.is_cmp32(self.func, cond) {
                             self.emit_i32(lhs);
                             self.emit_i32(rhs);
-                            self.emit_int_cmp_op_i32(inv);
+                            self.emit_int_cmp_op_i32(eff);
                         } else {
                             self.emit_i64(lhs);
                             self.emit_i64(rhs);
-                            self.emit_int_cmp_op_i64(inv);
+                            self.emit_int_cmp_op_i64(eff);
                         }
                         return;
                     }
@@ -435,22 +439,29 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     lhs,
                     rhs_imm,
                 } if is_int_comparison_op(bop) => {
-                    if let Some(inv) = Self::invert_int_cmp(bop) {
-                        if is_cmp32(&self.func.cmp32, cond) {
+                    let eff = if invert {
+                        Self::invert_int_cmp(bop)
+                    } else {
+                        Some(bop)
+                    };
+                    if let Some(eff) = eff {
+                        if self.layout.is_cmp32(self.func, cond) {
                             self.emit_i32(lhs);
-                            if inv == BinOp::Eq && rhs_imm as i32 == 0 {
+                            if rhs_imm == 0 && matches!(eff, BinOp::Ne | BinOp::Ugt) {
+                                // `if` / `br_if` already test `!= 0` on i32.
+                            } else if rhs_imm == 0 && matches!(eff, BinOp::Eq | BinOp::Ule) {
                                 self.enc.op(op::I32_EQZ);
                             } else {
                                 self.enc.i32_const(rhs_imm as i32);
-                                self.emit_int_cmp_op_i32(inv);
+                                self.emit_int_cmp_op_i32(eff);
                             }
                         } else {
                             self.emit_i64(lhs);
-                            if inv == BinOp::Eq && rhs_imm == 0 {
+                            if rhs_imm == 0 && matches!(eff, BinOp::Eq | BinOp::Ule) {
                                 self.enc.op(op::I64_EQZ);
                             } else {
                                 self.enc.i64_const(rhs_imm);
-                                self.emit_int_cmp_op_i64(inv);
+                                self.emit_int_cmp_op_i64(eff);
                             }
                         }
                         return;

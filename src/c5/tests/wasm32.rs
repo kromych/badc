@@ -105,7 +105,7 @@ rl.on('line', (line) => {
 });
 "#;
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 enum NodeRunResult {
     Ok(i32),
     Err { kind: String, msg: String },
@@ -1615,6 +1615,166 @@ fn wasm32_freestanding_fixture_corpus_o0_and_o() {
                 .cloned()
                 .collect::<Vec<_>>()
                 .join("\n")
+        );
+    }
+}
+
+#[test]
+fn wasm32_narrowing_keeps_high_words_in_branches_selects_and_unsigned_compares() {
+    let src = r#"
+#include <stdint.h>
+
+__attribute__((noinline))
+static int test_branch_hi64(uint64_t x) {
+    if (x) return 11;
+    return 22;
+}
+
+__attribute__((noinline))
+static int test_select_hi64(uint64_t x) {
+    return x ? 10 : 20;
+}
+
+__attribute__((noinline))
+static uint64_t test_shru_hi64(uint64_t x) {
+    return x >> 1;
+}
+
+__attribute__((noinline))
+static uint64_t test_shru_hi64_8(uint64_t x) {
+    return x >> 8;
+}
+
+__attribute__((noinline))
+static int64_t test_shr_zext32_as_i64(uint32_t u) {
+    int64_t x = (int64_t)u;
+    return x >> 1;
+}
+
+__attribute__((noinline))
+static int32_t test_shr_sext32(int32_t s) {
+    return s >> 1;
+}
+
+__attribute__((noinline))
+static uint32_t test_shru_u32(uint32_t u) {
+    return u >> 1;
+}
+
+__attribute__((noinline))
+static uint64_t test_var_shru_u32_wide(uint32_t u, unsigned k) {
+    return ((uint64_t)u) >> k;
+}
+
+__attribute__((noinline))
+static uint32_t test_var_shru_masked(uint32_t u, unsigned k) {
+    return u >> (k & 31u);
+}
+
+__attribute__((noinline))
+static uint64_t test_var_shl_wide(unsigned k) {
+    return 1ULL << k;
+}
+
+__attribute__((noinline))
+static uint64_t test_unbounded_phi_overflow(int n) {
+    uint64_t acc = 0xFFFFFFFEULL;
+    for (int i = 0; i < n; i++) {
+        acc += 1ULL;
+    }
+    return acc >> 1;
+}
+
+__attribute__((noinline))
+static double test_i64_to_f64_from_u32(uint32_t u) {
+    int64_t x = (int64_t)u;
+    return (double)x;
+}
+
+__attribute__((noinline))
+static double test_i32_to_f64(int32_t s) {
+    return (double)s;
+}
+
+__attribute__((noinline))
+static double test_u32_to_f64(uint32_t u) {
+    return (double)u;
+}
+
+__attribute__((noinline))
+static int test_ule_zero_u32(uint32_t x) {
+    return x <= 0u ? 1 : 0;
+}
+
+__attribute__((noinline))
+static int test_ule_zero_u64(uint64_t x) {
+    return x <= 0ULL ? 1 : 0;
+}
+
+__attribute__((noinline))
+static int test_local_addr_fold(int a, int b) {
+    struct { int pad[4]; int x; int y; } s;
+    s.x = a;
+    s.y = b;
+    int *p = &s.x;
+    return p[0] + p[1];
+}
+
+int main(void) {
+    if (test_branch_hi64(0x100000000ULL) != 11) return 1;
+    if (test_branch_hi64(0ULL) != 22) return 2;
+    if (test_select_hi64(0x100000000ULL) != 10) return 3;
+    if (test_select_hi64(0ULL) != 20) return 4;
+    if (test_shru_hi64(0x100000000ULL) != 0x80000000ULL) return 5;
+    if (test_shru_hi64_8(0xFFFFFFFF00000000ULL) != 0x00FFFFFFFF000000ULL) return 6;
+    if (test_shr_zext32_as_i64(0x80000000u) != 0x40000000LL) return 7;
+    if (test_shr_sext32((int32_t)0x80000000u) != (int32_t)0xC0000000u) return 8;
+    if (test_shru_u32(0x80000000u) != 0x40000000u) return 9;
+    if (test_var_shru_u32_wide(0x12345678u, 32u) != 0ULL) return 10;
+    if (test_var_shru_u32_wide(0x12345678u, 4u) != 0x01234567ULL) return 11;
+    if (test_var_shru_masked(0x80000000u, 33u) != 0x40000000u) return 12;
+    if (test_var_shl_wide(40u) != (1ULL << 40)) return 13;
+    if (test_unbounded_phi_overflow(5) != 0x80000001ULL) return 14;
+    if (test_i64_to_f64_from_u32(0x80000000u) != 2147483648.0) return 15;
+    if (test_i32_to_f64((int32_t)0x80000000u) != -2147483648.0) return 16;
+    if (test_u32_to_f64(0x80000000u) != 2147483648.0) return 17;
+    if (test_ule_zero_u32(0u) != 1 || test_ule_zero_u32(1u) != 0) return 18;
+    if (test_ule_zero_u32(0x80000000u) != 0 || test_ule_zero_u32(0xFFFFFFFFu) != 0) return 19;
+    if (test_ule_zero_u64(0ULL) != 1 || test_ule_zero_u64(0x100000000ULL) != 0) return 20;
+    if (test_local_addr_fold(19, 23) != 42) return 21;
+    return 0;
+}
+"#;
+    let Some(mut runner) = NodeRunner::spawn() else {
+        return;
+    };
+    for optimize in [false, true] {
+        let opts = CompileOptions {
+            freestanding: true,
+            ..Default::default()
+        };
+        let prog = Compiler::with_options(src.to_string(), Target::Wasm32, opts)
+            .compile()
+            .expect("compile the ext32 narrowing test");
+        let native = NativeOptions {
+            output_kind: OutputKind::Executable,
+            optimize,
+            dump_ssa: optimize,
+            ..Default::default()
+        };
+        let emitted =
+            emit_native_reporting(prog, Target::Wasm32, native, None).expect("emit wasm32");
+        if optimize {
+            assert!(
+                emitted.ssa_dump.contains("name=main"),
+                "expected --dump-ssa output for wasm32, got:\n{}",
+                emitted.ssa_dump
+            );
+        }
+        assert_eq!(
+            runner.run(&emitted.image, "main", &["ext32_adv"], None, ""),
+            NodeRunResult::Ok(0),
+            "wasm32 ext32 narrowing test failed (opt={optimize})"
         );
     }
 }

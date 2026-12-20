@@ -7,8 +7,27 @@ use crate::c5::ir::{AtomicRmwOp, IndexExt, Inst, LoadKind, StoreKind, ValueId};
 
 impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     /// Emit `base_addr + disp` as a pointer-width address plus an unsigned `MemArg`
-    /// offset (folding non-negative `disp` directly into `memarg.offset`).
+    /// offset (folding non-negative `disp` and single-use `LocalAddr` frame offsets
+    /// directly into `memarg.offset`).
     fn emit_addr_and_offset(&mut self, addr: ValueId, disp: i32) -> u32 {
+        if self.layout.tree_inline[addr as usize]
+            && let Inst::LocalAddr(off) = self.func.insts[addr as usize]
+            && let (Some(fp), Some(base_off)) = (
+                self.layout.fp_local,
+                self.layout.slot_fp_offset(self.func, off),
+            )
+        {
+            let total = i64::from(base_off) + i64::from(disp);
+            if (0..=i64::from(u32::MAX)).contains(&total) {
+                if self.emit_debug
+                    && let Some(&src) = self.func.inst_src.get(addr as usize)
+                {
+                    self.record_src(src);
+                }
+                self.enc.local_get(fp);
+                return total as u32;
+            }
+        }
         self.emit_addr(addr);
         if disp >= 0 {
             disp as u32

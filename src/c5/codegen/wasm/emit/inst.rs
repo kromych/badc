@@ -181,6 +181,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.emit_val_as(*a, dst_ty);
                 self.emit_val_as(*b, dst_ty);
                 let low_word = self.func.cmp32.get(v as usize).copied().unwrap_or(false)
+                    || self.layout.ext32[*cond as usize].any()
                     || self.val_type(*cond) == ValType::I32;
                 if low_word {
                     self.emit_i32(*cond);

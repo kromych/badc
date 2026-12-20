@@ -87,6 +87,9 @@ pub(crate) enum Parsed {
     /// gcc's `-print-file-name=<name>`: print the path for `name`, then
     /// exit 0, whatever else the command line asks for.
     PrintFileName(String),
+    /// `--emit-runtime-sets <dir>`: write the runtime's own build for every
+    /// target and level under `<dir>`.
+    EmitRuntimeSets(PathBuf),
 }
 
 /// Front-end options every translation unit preprocesses and compiles
@@ -860,6 +863,8 @@ struct Parser {
     explain: Option<String>,
     /// The `-print-file-name=` operand.
     print_file_name: Option<String>,
+    /// The `--emit-runtime-sets` directory.
+    emit_runtime_sets: Option<PathBuf>,
     target_spec: Option<String>,
     /// `-arch <name>`, checked against the target once it is known.
     arch: Option<String>,
@@ -1754,6 +1759,15 @@ impl Parser {
             "--dump-pp" | "-E" => self.claim(Mode::DumpPp)?,
             s if s.starts_with("-print-file-name=") => {
                 self.print_file_name = Some(s["-print-file-name=".len()..].to_string());
+            }
+            "--emit-runtime-sets" => {
+                self.emit_runtime_sets = Some(PathBuf::from(operand(
+                    iter,
+                    "badc: error: --emit-runtime-sets requires a directory",
+                )?));
+            }
+            s if s.starts_with("--emit-runtime-sets=") => {
+                self.emit_runtime_sets = Some(PathBuf::from(&s["--emit-runtime-sets=".len()..]));
             }
             "--jit" => self.claim(Mode::Jit)?,
             "--shared" | "-shared" => self.claim(Mode::SharedLibrary)?,
@@ -3349,6 +3363,9 @@ impl Parser {
         if let Some(name) = self.print_file_name.take() {
             return Ok(Parsed::PrintFileName(name));
         }
+        if let Some(dir) = self.emit_runtime_sets.take() {
+            return Ok(Parsed::EmitRuntimeSets(dir));
+        }
         let mode = self.mode.map(|(m, _)| m).unwrap_or(Mode::NativeExecutable);
         if mode == Mode::Install {
             return Ok(Parsed::Install {
@@ -4419,6 +4436,7 @@ mod tests {
             Ok(Parsed::Install { .. }) => "an install".to_string(),
             Ok(Parsed::Diagnostics(_)) => "catalog text".to_string(),
             Ok(Parsed::PrintFileName(_)) => "a file name".to_string(),
+            Ok(Parsed::EmitRuntimeSets(_)) => "runtime sets".to_string(),
             Err(e) => format!("a rejection: {}", e.message),
         }
     }

@@ -1405,6 +1405,17 @@ impl NativeObject {
             guard_fids: None,
         }
     }
+
+    /// Drop the `.debug_*` sections, as a unit compiled without `-g` has none.
+    pub fn drop_debug_info(&mut self) {
+        self.debug_info.clear();
+        self.debug_abbrev.clear();
+        self.debug_line.clear();
+        self.debug_str.clear();
+        self.debug_info_relocs.clear();
+        self.debug_line_relocs.clear();
+        self.debug_other.clear();
+    }
 }
 
 /// A `.pdata` `RUNTIME_FUNCTION` (PE/COFF specification 5.5); `end` is x86-64's.

@@ -93,6 +93,14 @@ Output mode -- pick at most one (defaults to a native binary):
                            the directory the executable sits in -- is
                            read, so the image depends on the command line
                            and the environment alone.
+  --emit-runtime-sets <dir>
+                           Compile the runtime and the on-demand C library
+                           for every target, at -O0 with debug information
+                           and at -O, under <dir>/<source fingerprint>,
+                           then exit. A link takes them from the directory
+                           $BADC_RUNTIME_SETS_DIR names, writing a missing
+                           one there, instead of compiling those sources,
+                           unless $BADC_RUNTIME_SOURCE is set.
   --dump-pp, -E            Run the preprocessor on the input and
                            write the expanded source to `-o`'s path,
                            or to stdout when `-o` is absent or names

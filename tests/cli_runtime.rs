@@ -39,9 +39,36 @@ const POOL_USER: &str = "extern char __addtf3[];\nint main(void) { return __addt
 /// return the image. Every image of a test has one file name, which a
 /// Mach-O signature and a PE's debug directory record.
 fn link(dir: &Path, target: &str, src: &str, flags: &[&str], sub: &str) -> Vec<u8> {
+    link_by(dir, target, src, flags, sub, &mut Command::new(badc()))
+}
+
+/// The runtime compiled from its sources (`None`) or taken from the sets
+/// under a directory.
+fn provided(sets: Option<&Path>) -> Command {
+    let mut cmd = Command::new(badc());
+    match sets {
+        None => cmd
+            .env("BADC_RUNTIME_SOURCE", "1")
+            .env_remove("BADC_RUNTIME_SETS_DIR"),
+        Some(d) => cmd
+            .env("BADC_RUNTIME_SETS_DIR", d)
+            .env_remove("BADC_RUNTIME_SOURCE"),
+    };
+    cmd
+}
+
+/// As [`link`], with `cmd` as the driver.
+fn link_by(
+    dir: &Path,
+    target: &str,
+    src: &str,
+    flags: &[&str],
+    sub: &str,
+    cmd: &mut Command,
+) -> Vec<u8> {
     let out = dir.join(sub);
     std::fs::create_dir_all(&out).expect("create output directory");
-    let status = Command::new(badc())
+    let status = cmd
         .arg(format!("--target={target}"))
         .args(["-q"])
         .args(flags)
@@ -219,4 +246,224 @@ fn the_runtime_links_into_every_image_kind() {
         );
         assert_eq!(run(&exe), Some(0), "{level} shared library");
     }
+}
+
+/// The runtime's sets link as its sources compile: for every target, level
+/// and image kind, and startup shape on Windows, the images are identical,
+/// debug information kept at `-O0 -g` and dropped at `-O0`.
+#[test]
+fn a_runtime_set_links_as_the_sources_compile() {
+    let dir = TempDir::new("badc-runtime-set");
+    let sets = dir.join("sets");
+    std::fs::write(dir.join("p.c"), POOL_USER).unwrap();
+    std::fs::write(
+        dir.join("w.c"),
+        "extern char __addtf3[];\nint wmain(void) { return __addtf3 == 0; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("k.c"),
+        "extern char __addtf3[];\n\
+         int WinMain(void *i, void *p, char *c, int s) { return __addtf3 == 0; }\n",
+    )
+    .unwrap();
+    for target in TARGETS {
+        let mut inputs: Vec<(&str, &[&str])> = vec![("p.c", &[]), ("p.c", &["-shared"])];
+        if target.starts_with("linux") {
+            inputs.push(("p.c", &["-no-pie"]));
+        }
+        if target.starts_with("windows") {
+            inputs.extend([("w.c", &[][..]), ("k.c", &[])]);
+        }
+        for level in [&["-O0"][..], &["-O0", "-g"], &["-O"], &["-O", "-g"]] {
+            for (src, kind) in &inputs {
+                let flags = [level, kind].concat();
+                let source = link_by(&dir, target, src, &flags, "x", &mut provided(None));
+                let set = link_by(&dir, target, src, &flags, "x", &mut provided(Some(&sets)));
+                assert!(
+                    source == set,
+                    "{target} {src} {flags:?}: the set's image differs"
+                );
+            }
+        }
+    }
+}
+
+/// The entry `#pragma entrypoint` names binds in the set's startup code as
+/// in the sources': the images are identical on every target, and the
+/// host's runs the named function, not `main`.
+#[test]
+fn a_named_entry_binds_in_the_sets_runtime() {
+    let dir = TempDir::new("badc-runtime-set-entry");
+    let sets = dir.join("sets");
+    std::fs::write(
+        dir.join("e.c"),
+        "#pragma entrypoint(custom_entry)\n\
+         int main(void) { return 1; }\n\
+         int custom_entry(void) { return 23; }\n",
+    )
+    .unwrap();
+    for target in TARGETS {
+        for level in ["-O0", "-O"] {
+            let source = link_by(&dir, target, "e.c", &[level], "x", &mut provided(None));
+            let set = link_by(
+                &dir,
+                target,
+                "e.c",
+                &[level],
+                "x",
+                &mut provided(Some(&sets)),
+            );
+            assert!(source == set, "{target} {level}: the set's image differs");
+        }
+    }
+    let exe = dir.join(if cfg!(windows) { "e.exe" } else { "e" });
+    for level in ["-O0", "-O"] {
+        let status = provided(Some(&sets))
+            .args(["-q", level])
+            .arg(dir.join("e.c"))
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .expect("run badc");
+        assert!(status.success(), "{level}: link failed");
+        let run = Command::new(&exe).status().expect("run the image");
+        assert_eq!(
+            run.code(),
+            Some(23),
+            "{level}: the entry is not the named function"
+        );
+    }
+}
+
+/// A link whose options change the runtime's code, or that reads installed
+/// headers, compiles the runtime's sources and generates no set.
+#[test]
+fn a_link_the_set_does_not_serve_compiles_the_sources() {
+    let dir = TempDir::new("badc-runtime-set-keyed");
+    let sets = dir.join("sets");
+    std::fs::write(dir.join("p.c"), POOL_USER).unwrap();
+    std::fs::create_dir_all(dir.join("home/include")).unwrap();
+    let home = format!("--badc-home={}", dir.join("home").display());
+    for flags in [&["-O", "-fno-omit-frame-pointer"][..], &["-O", &home]] {
+        let source = link_by(&dir, "linux-x64", "p.c", flags, "x", &mut provided(None));
+        let set = link_by(
+            &dir,
+            "linux-x64",
+            "p.c",
+            flags,
+            "x",
+            &mut provided(Some(&sets)),
+        );
+        assert!(source == set, "{flags:?}: the images differ");
+        assert!(!sets.exists(), "{flags:?}: a set was generated");
+    }
+}
+
+/// `--emit-runtime-sets` writes the set of every target at both levels,
+/// and a link reads them as written.
+#[test]
+fn emitted_runtime_sets_serve_every_target() {
+    let dir = TempDir::new("badc-runtime-set-emit");
+    let sets = dir.join("sets");
+    let status = Command::new(badc())
+        .arg("--emit-runtime-sets")
+        .arg(&sets)
+        .status()
+        .expect("run badc");
+    assert!(status.success(), "--emit-runtime-sets failed");
+    let listing = || -> Vec<(String, std::time::SystemTime)> {
+        let mut out = Vec::new();
+        for sub in std::fs::read_dir(&sets).unwrap().flatten() {
+            for f in std::fs::read_dir(sub.path()).unwrap().flatten() {
+                let modified = f.metadata().unwrap().modified().unwrap();
+                out.push((f.file_name().to_string_lossy().into_owned(), modified));
+            }
+        }
+        out.sort();
+        out
+    };
+    let written = listing();
+    let mut want: Vec<String> = (TARGETS.iter())
+        .flat_map(|t| [format!("{t}-O.a"), format!("{t}-O0.a")])
+        .collect();
+    want.sort();
+    let names: Vec<&str> = written.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, want);
+    std::fs::write(dir.join("p.c"), POOL_USER).unwrap();
+    for target in TARGETS {
+        link_by(
+            &dir,
+            target,
+            "p.c",
+            &["-O"],
+            "x",
+            &mut provided(Some(&sets)),
+        );
+    }
+    assert!(listing() == written, "a link rewrote the sets");
+}
+
+/// A damaged set is generated again and serves the link.
+#[test]
+fn a_damaged_runtime_set_is_generated_again() {
+    let dir = TempDir::new("badc-runtime-set-damaged");
+    let sets = dir.join("sets");
+    std::fs::write(dir.join("p.c"), POOL_USER).unwrap();
+    let first = link_by(
+        &dir,
+        "linux-x64",
+        "p.c",
+        &["-O"],
+        "x",
+        &mut provided(Some(&sets)),
+    );
+    let sub = std::fs::read_dir(&sets)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let set = sub.join("linux-x64-O.a");
+    let good = std::fs::read(&set).unwrap();
+    std::fs::write(&set, &good[..good.len() / 2]).unwrap();
+    let again = link_by(
+        &dir,
+        "linux-x64",
+        "p.c",
+        &["-O"],
+        "x",
+        &mut provided(Some(&sets)),
+    );
+    assert!(first == again, "the image differs");
+    assert!(
+        std::fs::read(&set).unwrap() == good,
+        "the set was not written again"
+    );
+}
+
+/// A function of the startup runtime.
+const RUNTIME_FUNCTION: &str = "__c5_exit";
+
+/// `--dump-ssa` prints the runtime's functions where a set serves the link.
+#[test]
+fn a_runtime_set_keeps_the_runtime_in_the_ssa_dump() {
+    let dir = TempDir::new("badc-runtime-set-dump");
+    let sets = dir.join("sets");
+    std::fs::write(dir.join("p.c"), POOL_USER).unwrap();
+    let dump = |sets: Option<&Path>| {
+        let out = provided(sets)
+            .args(["--target=linux-x64", "-O", "--dump-ssa", "p.c", "-o", "img"])
+            .current_dir(&*dir)
+            .output()
+            .expect("run badc");
+        assert!(out.status.success(), "link failed");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let source = dump(None);
+    assert!(
+        source.contains(RUNTIME_FUNCTION),
+        "no runtime function in the dump"
+    );
+    assert_eq!(dump(Some(&sets)), source);
 }

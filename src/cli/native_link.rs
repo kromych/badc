@@ -84,6 +84,7 @@ pub(crate) fn link_image_with_prebuilt(
         cli,
         own_build: badc::RuntimeAbi::serves(&reloc_opts),
         reloc_opts,
+        set: None,
         pool_slot: None,
         efi: false,
     };
@@ -265,7 +266,11 @@ pub(crate) fn link_image_with_prebuilt(
         &mut runtime,
     );
     slots[0] = Slot::Fixed(runtime);
-    stats.mark("runtime");
+    stats.mark(if embedded.set.is_some() {
+        "runtime(set)"
+    } else {
+        "runtime"
+    });
     let recompiled = rebind_auto_includes(
         &cfg,
         &mut embedded,
@@ -378,6 +383,9 @@ struct EmbeddedSources<'a> {
     /// link tunes, from the installed copy of the bundled headers where the
     /// link reads one; otherwise under the link's options.
     own_build: bool,
+    /// The runtime's own build, compiled ahead from the bundled headers, when
+    /// one is provided and the link reads no installed copy of them.
+    set: Option<badc::RuntimeSet>,
     /// The slot the pool joined; it is compiled at most once per link.
     pool_slot: Option<usize>,
     /// The image is a UEFI one: the pool compiles with `__BADC_EFI__`.
@@ -443,13 +451,16 @@ impl EmbeddedSources<'_> {
     /// The `--dump-ssa` text of the runtime's units comes back, for the
     /// link to print after its own units'.
     fn push_runtime(
-        &self,
+        &mut self,
         entry_override: Option<&str>,
         subsystem_override: Option<badc::Subsystem>,
         (ucrt, vcrt): (bool, bool),
         objs: &mut Vec<badc::NativeObject>,
     ) -> String {
         let mut dumps = String::new();
+        if self.own_build && self.cli.front.own_header_roots.is_empty() {
+            self.set = super::runtime_sets::runtime_set(self.cli.target, self.reloc_opts.optimize);
+        }
         let links_crt = loads_user_mode_crt(self.cli, subsystem_override);
         let shared = self.cli.mode == Mode::SharedLibrary;
         // The startup section (`__c5_entry`, `__c5_exit`, `environ`) links
@@ -478,6 +489,16 @@ impl EmbeddedSources<'_> {
         for (name, body) in badc::embedded_runtime().iter() {
             let label = badc::embedded_source_label("runtime", name, self.cli.target);
             let installed = runtime_dir.as_ref().map(|d| d.join(name));
+            let built = (self.set.as_ref())
+                .filter(|_| {
+                    !self.reloc_opts.dump_ssa && !installed.as_ref().is_some_and(|p| p.is_file())
+                })
+                .and_then(|set| set.variant(name, &variant));
+            if let Some(bytes) = built {
+                objs.push(self.built_object(bytes, &label));
+                badc::bind_runtime_entry(objs.last_mut().expect("pushed"), entry);
+                continue;
+            }
             let src = match &installed {
                 Some(p) if p.is_file() => match std::fs::read_to_string(p) {
                     Ok(s) => s,
@@ -519,6 +540,19 @@ impl EmbeddedSources<'_> {
         dumps
     }
 
+    /// A runtime object of the set, read as its source's compile would be.
+    fn built_object(&self, bytes: &[u8], label: &str) -> badc::NativeObject {
+        let mut o = badc::parse_native_elf(bytes).unwrap_or_else(|e| {
+            eprint_diagnostic(format!("badc: {label}: {e}"));
+            std::process::exit(1);
+        });
+        if !self.reloc_opts.debug_info {
+            o.drop_debug_info();
+        }
+        o.source = label.to_string();
+        o
+    }
+
     /// Compiler-runtime helpers (a libgcc / compiler-rt subset) and the
     /// bundled C-library sources join the pool on demand, after the
     /// user's archives so a real libgcc on the link line wins. Each source
@@ -531,6 +565,26 @@ impl EmbeddedSources<'_> {
     fn push_pool(&mut self, slots: &mut Vec<Slot>, stats: &mut LinkStats) {
         self.pool_slot = Some(slots.len());
         let target = self.cli.target;
+        // The set's pool is built without `__BADC_EFI__`.
+        if let Some(set) = self.set.as_mut().filter(|_| !self.efi) {
+            let drop_debug = !self.reloc_opts.debug_info;
+            let members = (core::mem::take(&mut set.pool).into_iter())
+                .map(|(label, bytes, names)| {
+                    Member::Source(Box::new(PoolSource {
+                        label,
+                        unit: PoolUnit::Built { bytes, drop_debug },
+                        target,
+                        names: names.into_iter().collect(),
+                    }))
+                })
+                .collect();
+            stats.mark("rtlib(set)");
+            slots.push(Slot::Lazy {
+                members,
+                pulled: Vec::new(),
+            });
+            return;
+        }
         let label = |dir, name| badc::embedded_source_label(dir, name, target);
         let sources: Vec<(String, &'static str)> = (badc::embedded_compiler_rt().iter())
             .map(|(name, body)| (label("compiler-rt", name), *body))
@@ -564,9 +618,11 @@ impl EmbeddedSources<'_> {
                 let emit = emit.clone();
                 let source = PoolSource {
                     label,
-                    body,
-                    options,
-                    emit,
+                    unit: PoolUnit::Source {
+                        body,
+                        options: Box::new(options),
+                        emit,
+                    },
                     target,
                     names,
                 };
@@ -584,24 +640,46 @@ impl EmbeddedSources<'_> {
 /// An on-demand source of the pool and the names its index lists.
 struct PoolSource {
     label: String,
-    body: &'static str,
-    options: badc::CompileOptions,
-    emit: std::sync::Arc<badc::NativeOptions>,
+    unit: PoolUnit,
     target: badc::Target,
     names: std::collections::BTreeSet<String>,
 }
 
+/// How a pool member's object is had: compiled from its source, or taken
+/// from the runtime set, whose `-O0` objects carry debug information the
+/// link may not want.
+enum PoolUnit {
+    Source {
+        body: &'static str,
+        options: Box<badc::CompileOptions>,
+        emit: std::sync::Arc<badc::NativeOptions>,
+    },
+    Built {
+        bytes: Vec<u8>,
+        drop_debug: bool,
+    },
+}
+
 impl PoolSource {
-    fn compile(&self) -> Result<Vec<u8>, badc::C5Error> {
-        let body = self.body.to_string();
-        let program = Compiler::with_options(body, self.target, self.options.clone()).compile()?;
-        let emit = (*self.emit).clone();
-        badc::emit_native_reporting(program, self.target, emit, None).map(|e| e.image)
+    /// The unit's object compiled from its source; `None` for a built one.
+    fn compile(&self) -> Result<Option<Vec<u8>>, badc::C5Error> {
+        let PoolUnit::Source {
+            body,
+            options,
+            emit,
+        } = &self.unit
+        else {
+            return Ok(None);
+        };
+        let program =
+            Compiler::with_options(body.to_string(), self.target, (**options).clone()).compile()?;
+        badc::emit_native_reporting(program, self.target, (**emit).clone(), None)
+            .map(|e| Some(e.image))
     }
 }
 
 /// Compile, together, the on-demand sources of `members` whose index lists
-/// a name `wanted` holds.
+/// a name `wanted` holds; read the built ones.
 fn read_sources(members: &mut [Member], wanted: impl Fn(&str) -> bool) {
     let due: Vec<usize> = (0..members.len())
         .filter(|&i| matches!(&members[i], Member::Source(s) if s.names.iter().any(|n| wanted(n))))
@@ -617,24 +695,30 @@ fn read_sources(members: &mut [Member], wanted: impl Fn(&str) -> bool) {
         let Member::Source(s) = core::mem::replace(&mut members[i], Member::Absent) else {
             continue;
         };
-        let bytes = match bytes {
-            Ok(bytes) => bytes,
+        let PoolSource { label, unit, .. } = *s;
+        let (bytes, drop_debug) = match (bytes, unit) {
+            (Ok(Some(bytes)), _) => (bytes, false),
+            (Ok(None), PoolUnit::Built { bytes, drop_debug }) => (bytes, drop_debug),
+            (Ok(None), PoolUnit::Source { .. }) => unreachable!("a source unit compiles"),
             // A source that needs the FP registers the image withholds
             // is no member: an image needing one of its symbols finds
             // that symbol undefined.
-            Err(e) if e.needs_withheld_fp() => continue,
-            Err(e) => {
+            (Err(e), _) if e.needs_withheld_fp() => continue,
+            (Err(e), _) => {
                 eprint_error("", &e);
                 std::process::exit(1);
             }
         };
         match badc::parse_native_elf(&bytes) {
             Ok(mut o) => {
-                o.source = s.label;
+                if drop_debug {
+                    o.drop_debug_info();
+                }
+                o.source = label;
                 members[i] = Member::Read(Box::new(o));
             }
             Err(e) => {
-                eprint_diagnostic(format!("badc: {}: {e}", s.label));
+                eprint_diagnostic(format!("badc: {label}: {e}"));
                 std::process::exit(1);
             }
         }

@@ -73,6 +73,13 @@ pub(crate) fn run() {
             outln!("{}", print_file_name(&name));
             return;
         }
+        Ok(Parsed::EmitRuntimeSets(dir)) => {
+            if let Err(e) = super::runtime_sets::emit_runtime_sets(&dir) {
+                eprint_diagnostic(format!("badc: error: --emit-runtime-sets: {e}"));
+                std::process::exit(1);
+            }
+            return;
+        }
         Err(e) => e.report(),
     };
     super::diag::set_color(cli.color);

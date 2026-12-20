@@ -2320,13 +2320,14 @@ fn minus_u_pulls_the_member_defining_the_symbol() {
     }
 }
 
-// The embedded on-demand sources join the member pool only when
+// The embedded on-demand units join the member pool only when
 // selection over the real archives stalls with a symbol still
 // undefined. Host-independent: cross-links windows-x64 PEs, where
 // the pool is never preprocessed away, and reads the `rtlib` phase
-// of the BADC_LINK_STATS report -- present iff the pool compiled.
+// of the BADC_LINK_STATS report, compiled or read from a runtime
+// set -- present iff the pool joined.
 #[test]
-fn on_demand_runtime_sources_compile_only_when_a_symbol_needs_them() {
+fn on_demand_runtime_units_join_only_when_a_symbol_needs_them() {
     let dir = tempdir("lazy-rtlib");
     write_source(&dir, "plain.c", "int main(void) { return 0; }\n");
     // fnmatch has no msvcrt definition; the bundled pattern.c
@@ -2353,13 +2354,13 @@ fn on_demand_runtime_sources_compile_only_when_a_symbol_needs_them() {
     };
     let plain = stats("plain.c");
     assert!(
-        !plain.contains(" rtlib="),
-        "a fully resolved link compiled the on-demand sources: {plain}"
+        !plain.contains(" rtlib"),
+        "a fully resolved link took in the on-demand units: {plain}"
     );
     let matched = stats("match.c");
     assert!(
-        matched.contains(" rtlib="),
-        "the stalled link did not compile the on-demand sources: {matched}"
+        matched.contains(" rtlib"),
+        "the stalled link did not take in the on-demand units: {matched}"
     );
 }
 
@@ -21518,7 +21519,7 @@ fn a_system_compiled_object_reaches_thread_locals_in_every_model() {
                 "link",
             );
             let stats = String::from_utf8_lossy(&out.stderr);
-            assert!(!stats.contains(" rtlib="), "{model:?}: {stats}");
+            assert!(!stats.contains(" rtlib"), "{model:?}: {stats}");
             let ran = Command::new(&exe).output().expect("run");
             assert_eq!(
                 ran.status.code(),

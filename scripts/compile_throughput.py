@@ -63,7 +63,12 @@ over generated inputs:
 Each scaling pair also reports its compiles' user and system CPU time
 and minor page faults, where the platform reports a child's: a `2N / N`
 over its ceiling whose user time grows no faster than the pair's input
-is spent in the system.
+is spent in the system. The faults' own `2N / N` has no ceiling, as it
+follows the allocator rather than the compiler: glibc returns a freed
+block of 32 MiB or more to the kernel and keeps a smaller one for
+reuse, and the tables of 8,000 struct returns pass 32 MiB where those
+of 4,000 do not, so the pair reads 2.64 to 2.78 on Linux against 2.09
+to 2.18 on macOS, with user time at 2.09 to 2.14.
 
 `--check` fails when any is over its committed ceiling.
 

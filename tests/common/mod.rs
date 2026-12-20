@@ -87,3 +87,45 @@ pub fn node_runs() -> bool {
         out.is_ok_and(|o| o.status.success())
     })
 }
+
+/// Modules that declare one 64-bit memory, and one 64-bit funcref table, as
+/// wasm64 output does: limits flag 0x04 of the memory64 proposal, minimum 0.
+#[cfg(all(feature = "linker", feature = "std", feature = "target-wasm"))]
+const MEMORY64_MODULE: [u8; 13] = [0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 5, 3, 1, 4, 0];
+#[cfg(all(feature = "linker", feature = "std", feature = "target-wasm"))]
+const TABLE64_MODULE: [u8; 14] = [0x00, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 4, 4, 1, 0x70, 4, 0];
+
+/// Whether `node` validates `module`.
+#[cfg(all(feature = "linker", feature = "std", feature = "target-wasm"))]
+fn node_validates(module: &[u8]) -> bool {
+    let js = format!("process.exit(WebAssembly.validate(new Uint8Array({module:?})) ? 0 : 1)");
+    let out = std::process::Command::new("node")
+        .arg("-e")
+        .arg(js)
+        .output();
+    out.is_ok_and(|o| o.status.success())
+}
+
+/// Whether `node` runs the module at `path`; a module it cannot run, for
+/// want of `node` or of a 64-bit index feature the module declares, is
+/// recorded by [`requires`].
+#[cfg(all(feature = "linker", feature = "std", feature = "target-wasm"))]
+#[track_caller]
+#[allow(dead_code)]
+pub fn engine_runs(path: &std::path::Path) -> bool {
+    use std::sync::OnceLock;
+    static MEMORY64: OnceLock<bool> = OnceLock::new();
+    static TABLE64: OnceLock<bool> = OnceLock::new();
+    if !requires("node", node_runs()) {
+        return false;
+    }
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let index = badc::wasm_index_types(&bytes).expect("a WebAssembly module");
+    if index.memory64 && !*MEMORY64.get_or_init(|| node_validates(&MEMORY64_MODULE)) {
+        return requires("node with memory64", false);
+    }
+    if index.table64 && !*TABLE64.get_or_init(|| node_validates(&TABLE64_MODULE)) {
+        return requires("node with table64", false);
+    }
+    true
+}

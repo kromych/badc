@@ -187,6 +187,9 @@ impl RuntimeAbi {
             x86_features: _,
             // Wasm code generation only: a Wasm link takes no runtime set.
             wasm_simd128: _,
+            wasm_tail_call: _,
+            wasm_exceptions: _,
+            wasm_atomics: _,
             no_fp_regs,
             strict_align,
             red_zone,

@@ -972,9 +972,11 @@ fn install_stdint_model(
     let (wint, wint_size, wint_min, wint_max) = match target {
         Target::WindowsX64 | Target::WindowsAarch64 => ("unsigned short", "2", "0", "0xffff"),
         Target::LinuxX64 | Target::LinuxAarch64 => ("unsigned int", "4", "0U", "0xffffffffU"),
-        Target::MacOSAarch64 | Target::Wasm32 | Target::Wasm32Wasi => {
-            ("int", "4", "(-__WINT_MAX__ - 1)", "2147483647")
-        }
+        Target::MacOSAarch64
+        | Target::Wasm32
+        | Target::Wasm32Wasi
+        | Target::Wasm64
+        | Target::Wasm64Wasi => ("int", "4", "(-__WINT_MAX__ - 1)", "2147483647"),
     };
     macros.insert("__WINT_TYPE__".to_string(), wint.to_string());
     macros.insert("__SIZEOF_WINT_T__".to_string(), wint_size.to_string());
@@ -1020,6 +1022,7 @@ enum PredefOn {
     X86_64,
     Wasm,
     Wasm32,
+    Wasm64,
     Wasi,
     MacOS,
     Linux,
@@ -1045,6 +1048,7 @@ impl PredefOn {
             PredefOn::X86_64 => target.is_x86_64(),
             PredefOn::Wasm => target.is_wasm(),
             PredefOn::Wasm32 => matches!(target, Target::Wasm32 | Target::Wasm32Wasi),
+            PredefOn::Wasm64 => matches!(target, Target::Wasm64 | Target::Wasm64Wasi),
             PredefOn::Wasi => target.is_wasi(),
             PredefOn::MacOS => matches!(target, Target::MacOSAarch64),
             PredefOn::Linux => matches!(target, Target::LinuxAarch64 | Target::LinuxX64),
@@ -1159,6 +1163,14 @@ static PREDEFINES: &[(PredefOn, &[(&str, &str)])] = &[
         ],
     ),
     (PredefOn::Wasm32, &[("__wasm32__", "1"), ("__wasm32", "1")]),
+    (
+        PredefOn::Wasm64,
+        &[
+            ("__wasm64__", "1"),
+            ("__wasm64", "1"),
+            ("__wasm_memory64__", "1"),
+        ],
+    ),
     (PredefOn::Wasi, &[("__wasi__", "1")]),
     (PredefOn::UnsignedChar, &[("__CHAR_UNSIGNED__", "1")]),
     // Defined for the ELF object format; sources key ELF-only directives
@@ -1534,6 +1546,37 @@ impl Preprocessor {
             self.macros.insert("__wasm_simd128__".into(), "1".into());
         } else {
             self.macros.remove("__wasm_simd128__");
+        }
+    }
+
+    /// Define or clear `__wasm_tail_call__` for `-mtail-call` / `-mno-tail-call`.
+    pub fn set_wasm_tail_call(&mut self, on: bool) {
+        if on {
+            self.macros.insert("__wasm_tail_call__".into(), "1".into());
+        } else {
+            self.macros.remove("__wasm_tail_call__");
+        }
+    }
+
+    /// Define or clear `__wasm_exception_handling__` and `__WASM_EXCEPTIONS__`
+    /// for `-fwasm-exceptions` / `-fno-wasm-exceptions`.
+    pub fn set_wasm_exceptions(&mut self, on: bool) {
+        if on {
+            self.macros
+                .insert("__wasm_exception_handling__".into(), "1".into());
+            self.macros.insert("__WASM_EXCEPTIONS__".into(), "1".into());
+        } else {
+            self.macros.remove("__wasm_exception_handling__");
+            self.macros.remove("__WASM_EXCEPTIONS__");
+        }
+    }
+
+    /// Define or clear `__wasm_atomics__` for `-matomics` / `-mno-atomics`.
+    pub fn set_wasm_atomics(&mut self, on: bool) {
+        if on {
+            self.macros.insert("__wasm_atomics__".into(), "1".into());
+        } else {
+            self.macros.remove("__wasm_atomics__");
         }
     }
 

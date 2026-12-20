@@ -105,19 +105,11 @@ mod wasi;
 mod wasm;
 #[cfg(all(feature = "native-emit", feature = "target-wasm"))]
 mod wasm32;
+#[cfg(all(feature = "linker", feature = "target-wasm"))]
+mod wasm_ext;
 #[cfg(feature = "linker")]
 mod x64_frame;
 mod x86_simd;
-
-/// Whether `node` runs here, the WebAssembly engine the Wasm tests use.
-#[cfg_attr(not(feature = "target-wasm"), allow(dead_code))]
-pub(crate) fn node_runs() -> bool {
-    static RUNS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *RUNS.get_or_init(|| {
-        let out = std::process::Command::new("node").arg("--version").output();
-        out.is_ok_and(|o| o.status.success())
-    })
-}
 
 /// Records that the running test leaves checks out, and `reason`, a missing
 /// external tool or an unmet condition: the test and the reason go to stderr
@@ -148,6 +140,16 @@ pub(crate) fn requires(tool: &str, present: bool) -> bool {
         skip(&alloc::format!("no {tool}"));
     }
     present
+}
+
+/// Whether `node` runs here, the WebAssembly engine the Wasm tests use.
+#[cfg_attr(not(feature = "target-wasm"), allow(dead_code))]
+pub(crate) fn node_runs() -> bool {
+    static RUNS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *RUNS.get_or_init(|| {
+        let out = std::process::Command::new("node").arg("--version").output();
+        out.is_ok_and(|o| o.status.success())
+    })
 }
 
 /// Absolute path of `tests/fixtures/c/<name>` relative to the crate root.

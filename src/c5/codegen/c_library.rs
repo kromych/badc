@@ -63,6 +63,8 @@ impl Target {
             Target::WindowsAarch64 => &tables::WINDOWS_ARM64,
             Target::Wasm32 => &tables::WASM32,
             Target::Wasm32Wasi => &tables::WASM32_WASI,
+            Target::Wasm64 => &tables::WASM64,
+            Target::Wasm64Wasi => &tables::WASM64_WASI,
         }
     }
 }

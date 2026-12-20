@@ -32,7 +32,8 @@ pub(crate) fn target_platform(target: Target) -> &'static str {
         badc::Target::LinuxAarch64 | badc::Target::LinuxX64 => "linux",
         badc::Target::WindowsAarch64 | badc::Target::WindowsX64 => "windows",
         badc::Target::Wasm32 => "wasm32",
-        badc::Target::Wasm32Wasi => "wasi",
+        badc::Target::Wasm64 => "wasm64",
+        badc::Target::Wasm32Wasi | badc::Target::Wasm64Wasi => "wasi",
     }
 }
 

@@ -117,3 +117,15 @@ typedef jmp_buf sigjmp_buf;
 #define siglongjmp(env, val) longjmp(env, val)
 #endif
 
+#ifdef __wasm__
+// setjmp and longjmp lower to the exception-handling proposal's
+// `try_table` and `throw` of the `__c_longjmp` tag under -fwasm-exceptions.
+typedef unsigned long long jmp_buf[8];
+typedef jmp_buf sigjmp_buf;
+int setjmp(jmp_buf env);
+_Noreturn void longjmp(jmp_buf env, int val);
+int _setjmp(jmp_buf env);
+_Noreturn void _longjmp(jmp_buf env, int val);
+int sigsetjmp(sigjmp_buf env, int savemask);
+_Noreturn void siglongjmp(sigjmp_buf env, int val);
+#endif

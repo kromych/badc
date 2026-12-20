@@ -282,7 +282,11 @@ impl TypeStore {
         let valist_sz = match target {
             Target::LinuxX64 => 24,
             Target::LinuxAarch64 => 32,
-            Target::MacOSAarch64 | Target::WindowsX64 | Target::WindowsAarch64 => 8,
+            Target::MacOSAarch64
+            | Target::WindowsX64
+            | Target::WindowsAarch64
+            | Target::Wasm64
+            | Target::Wasm64Wasi => 8,
             Target::Wasm32 | Target::Wasm32Wasi => 4,
         };
         // Storage discriminant numbers follow the Hare ABI type-hash encoding

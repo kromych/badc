@@ -248,7 +248,7 @@ fn output_marker_is_version_only_and_present_in_every_target() {
                     "{target:?}: marker not in .rdata"
                 );
             }
-            Target::Wasm32 | Target::Wasm32Wasi => {}
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {}
         }
     }
 }
@@ -551,7 +551,7 @@ fn string_literals_land_read_only_in_every_target() {
                     "{target:?}: literal also present in .data"
                 );
             }
-            Target::Wasm32 | Target::Wasm32Wasi => {}
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {}
         }
     }
 }
@@ -674,7 +674,7 @@ fn relocated_const_lands_in_relro_region_in_every_target() {
                     "{target:?}: relocated const also present in .data"
                 );
             }
-            Target::Wasm32 | Target::Wasm32Wasi => {}
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {}
         }
     }
 }
@@ -818,7 +818,7 @@ fn relro_const_leaves_the_rodata_prefix_intact_in_every_target() {
                     "{target:?}: const storage also present in .data"
                 );
             }
-            Target::Wasm32 | Target::Wasm32Wasi => {}
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {}
         }
     }
 }
@@ -1108,7 +1108,7 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
                     "{target:?}: const storage also present in .data"
                 );
             }
-            Target::Wasm32 | Target::Wasm32Wasi => {}
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {}
         }
     }
 }
@@ -3921,7 +3921,7 @@ fn import_slot_layout(
             let (got_addr, got) = macho_section_addr_bytes(image, b"__got")?;
             Some((text_addr, text, got_addr..got_addr + got.len() as u64))
         }
-        Target::Wasm32 | Target::Wasm32Wasi => None,
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => None,
     }
 }
 
@@ -3978,7 +3978,7 @@ fn count_slot_references(
                 }
             }
         }
-        Target::Wasm32 | Target::Wasm32Wasi => {}
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {}
     }
     (through, addressed)
 }

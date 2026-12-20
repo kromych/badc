@@ -186,7 +186,11 @@ impl Compiler {
                 match self.target {
                     Target::WindowsX64 | Target::WindowsAarch64 => unsigned_ty(Ty::Short as i64),
                     Target::LinuxX64 | Target::LinuxAarch64 => unsigned_ty(Ty::Int as i64),
-                    Target::MacOSAarch64 | Target::Wasm32 | Target::Wasm32Wasi => Ty::Int as i64,
+                    Target::MacOSAarch64
+                    | Target::Wasm32
+                    | Target::Wasm32Wasi
+                    | Target::Wasm64
+                    | Target::Wasm64Wasi => Ty::Int as i64,
                 }
             }
             "va_list" => self.va_list_param_ty(),

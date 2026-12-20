@@ -264,7 +264,7 @@ fn platform(target: Target, libc: bool) -> Option<Platform> {
         Target::MacOSAarch64 | Target::WindowsX64 | Target::WindowsAarch64 => {
             Some(Platform { need_libc: true })
         }
-        Target::Wasm32 | Target::Wasm32Wasi => None,
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => None,
     }
 }
 
@@ -302,6 +302,13 @@ fn default_tags(cli: &BuildCli, is_test: bool, libc: bool) -> BTreeSet<String> {
         Target::Wasm32Wasi => {
             tags.insert(String::from("wasi"));
             tags.insert(String::from("wasm32"));
+        }
+        Target::Wasm64 => {
+            tags.insert(String::from("wasm64"));
+        }
+        Target::Wasm64Wasi => {
+            tags.insert(String::from("wasi"));
+            tags.insert(String::from("wasm64"));
         }
     }
     if is_test {

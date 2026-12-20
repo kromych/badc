@@ -320,7 +320,7 @@ impl Unit {
                 );
             }
             // Aro predefines no macro of WASI or of a Wasm architecture.
-            Target::Wasm32 | Target::Wasm32Wasi => {}
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {}
         }
         if matches!(self.target, Target::LinuxX64 | Target::LinuxAarch64) {
             define_std(w, "unix");

@@ -141,6 +141,11 @@ pub enum Target {
     /// Hosted WebAssembly targeting WASI Preview 1 (32-bit linear memory,
     /// ILP32 data model, `wasi_snapshot_preview1` imports).
     Wasm32Wasi,
+    /// Freestanding WebAssembly (`memory64`, 64-bit linear memory, LP64 data model).
+    Wasm64,
+    /// Hosted WebAssembly targeting WASI Preview 1 (`memory64`, 64-bit linear
+    /// memory, LP64 data model, `wasi_snapshot_preview1` imports).
+    Wasm64Wasi,
 }
 
 /// Object / image container format. A toolchain uses one throughout --
@@ -328,6 +333,8 @@ impl Target {
             Target::WindowsAarch64 => "windows-arm64",
             Target::Wasm32 => "wasm32",
             Target::Wasm32Wasi => "wasm32-wasi",
+            Target::Wasm64 => "wasm64",
+            Target::Wasm64Wasi => "wasm64-wasi",
         }
     }
 
@@ -340,14 +347,22 @@ impl Target {
         matches!(self, Target::WindowsX64 | Target::WindowsAarch64)
     }
 
-    /// Whether the target is WebAssembly (freestanding or WASI).
+    /// Whether the target is WebAssembly (32-bit or 64-bit, freestanding or WASI).
     pub fn is_wasm(self) -> bool {
-        matches!(self, Target::Wasm32 | Target::Wasm32Wasi)
+        matches!(
+            self,
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi
+        )
+    }
+
+    /// Whether the target is 64-bit WebAssembly (`memory64`, LP64).
+    pub fn is_wasm64(self) -> bool {
+        matches!(self, Target::Wasm64 | Target::Wasm64Wasi)
     }
 
     /// Whether the target is WASI Preview 1.
     pub fn is_wasi(self) -> bool {
-        matches!(self, Target::Wasm32Wasi)
+        matches!(self, Target::Wasm32Wasi | Target::Wasm64Wasi)
     }
 
     /// Whether the target follows the ILP32 data model (`int`, `long`, and
@@ -364,7 +379,9 @@ impl Target {
             | Target::LinuxAarch64
             | Target::LinuxX64
             | Target::WindowsX64
-            | Target::WindowsAarch64 => 8,
+            | Target::WindowsAarch64
+            | Target::Wasm64
+            | Target::Wasm64Wasi => 8,
         }
     }
 
@@ -388,7 +405,9 @@ impl Target {
             | Target::WindowsX64
             | Target::WindowsAarch64
             | Target::Wasm32
-            | Target::Wasm32Wasi => true,
+            | Target::Wasm32Wasi
+            | Target::Wasm64
+            | Target::Wasm64Wasi => true,
         }
     }
 
@@ -452,7 +471,9 @@ impl Target {
             Target::MacOSAarch64 => BinaryFormat::MachO,
             Target::LinuxAarch64 | Target::LinuxX64 => BinaryFormat::Elf,
             Target::WindowsX64 | Target::WindowsAarch64 => BinaryFormat::Pe,
-            Target::Wasm32 | Target::Wasm32Wasi => BinaryFormat::Wasm,
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
+                BinaryFormat::Wasm
+            }
         }
     }
 
@@ -497,7 +518,11 @@ impl Target {
     pub fn long_double(self) -> LongDoubleKind {
         match self {
             Target::LinuxX64 => LongDoubleKind::X87,
-            Target::LinuxAarch64 | Target::Wasm32 | Target::Wasm32Wasi => LongDoubleKind::Binary128,
+            Target::LinuxAarch64
+            | Target::Wasm32
+            | Target::Wasm32Wasi
+            | Target::Wasm64
+            | Target::Wasm64Wasi => LongDoubleKind::Binary128,
             Target::MacOSAarch64 | Target::WindowsX64 | Target::WindowsAarch64 => {
                 LongDoubleKind::F64
             }
@@ -513,9 +538,12 @@ impl Target {
         let n = n.min(2);
         match self {
             Target::MacOSAarch64 => StdStream::Data(["__stdinp", "__stdoutp", "__stderrp"][n]),
-            Target::LinuxX64 | Target::LinuxAarch64 | Target::Wasm32 | Target::Wasm32Wasi => {
-                StdStream::Data(["stdin", "stdout", "stderr"][n])
-            }
+            Target::LinuxX64
+            | Target::LinuxAarch64
+            | Target::Wasm32
+            | Target::Wasm32Wasi
+            | Target::Wasm64
+            | Target::Wasm64Wasi => StdStream::Data(["stdin", "stdout", "stderr"][n]),
             Target::WindowsX64 | Target::WindowsAarch64 => StdStream::Array {
                 func: "__iob_func",
                 offset: MSVCRT_FILE_BYTES * n as i64,
@@ -590,7 +618,7 @@ impl Target {
     ];
 
     /// Every target, in the order the driver lists them.
-    pub const ALL: [Target; 7] = [
+    pub const ALL: [Target; 9] = [
         Target::MacOSAarch64,
         Target::LinuxAarch64,
         Target::LinuxX64,
@@ -598,6 +626,8 @@ impl Target {
         Target::WindowsAarch64,
         Target::Wasm32,
         Target::Wasm32Wasi,
+        Target::Wasm64,
+        Target::Wasm64Wasi,
     ];
 
     /// The target `--target=...` names, or the host when the flag is
@@ -622,6 +652,8 @@ impl Target {
             | "aarch64-pc-windows-msvc" => Some(Target::WindowsAarch64),
             "wasm32" | "wasm32-unknown-unknown" => Some(Target::Wasm32),
             "wasm32-wasi" | "wasm32-wasip1" => Some(Target::Wasm32Wasi),
+            "wasm64" | "wasm64-unknown-unknown" => Some(Target::Wasm64),
+            "wasm64-wasi" | "wasm64-wasip1" => Some(Target::Wasm64Wasi),
             _ if is_versioned_macos_aarch64_triple(spec) => Some(Target::MacOSAarch64),
             _ => None,
         }
@@ -1710,8 +1742,10 @@ impl ResolvedDylib {
             Target::LinuxAarch64 => ("libc", "/lib/ld-linux-aarch64.so.1"),
             Target::LinuxX64 => ("libc", "/lib64/ld-linux-x86-64.so.2"),
             Target::WindowsX64 | Target::WindowsAarch64 => ("msvcrt", "msvcrt.dll"),
-            Target::Wasm32 => ("env", "env"),
-            Target::Wasm32Wasi => ("wasi_snapshot_preview1", "wasi_snapshot_preview1"),
+            Target::Wasm32 | Target::Wasm64 => ("env", "env"),
+            Target::Wasm32Wasi | Target::Wasm64Wasi => {
+                ("wasi_snapshot_preview1", "wasi_snapshot_preview1")
+            }
         };
         ResolvedDylib {
             name: name.to_string(),
@@ -5254,6 +5288,15 @@ pub struct NativeOptions {
     pub x86_features: crate::c5::X86Features,
     /// Enable WebAssembly 128-bit SIMD (`-msimd128`).
     pub wasm_simd128: bool,
+    /// Enable WebAssembly tail calls (`-mtail-call`): `return_call` and
+    /// `return_call_indirect`.
+    pub wasm_tail_call: bool,
+    /// Enable WebAssembly exception handling (`-fwasm-exceptions`): `setjmp` and
+    /// `longjmp` through `try_table` and `throw`.
+    pub wasm_exceptions: bool,
+    /// Enable WebAssembly threads and atomics (`-matomics`): the `0xFE` atomic
+    /// instructions, shared memory and `$__tls_base`.
+    pub wasm_atomics: bool,
     /// Keep every compiler-generated memory access naturally aligned for
     /// its width (`-mstrict-align`). Code that runs with the MMU off maps
     /// memory as Device type, where an unaligned access raises an
@@ -5894,6 +5937,9 @@ impl NativeOptions {
             no_fp_regs: false,
             x86_features: crate::c5::X86Features::NONE,
             wasm_simd128: false,
+            wasm_tail_call: false,
+            wasm_exceptions: false,
+            wasm_atomics: false,
             strict_align: false,
             jump_tables: true,
             conserve_stack: false,
@@ -5965,6 +6011,24 @@ impl NativeOptions {
     /// Enable or disable WebAssembly 128-bit SIMD (`-msimd128`).
     pub const fn with_wasm_simd128(mut self, on: bool) -> Self {
         self.wasm_simd128 = on;
+        self
+    }
+
+    /// Enable or disable WebAssembly tail calls (`-mtail-call`).
+    pub const fn with_wasm_tail_call(mut self, on: bool) -> Self {
+        self.wasm_tail_call = on;
+        self
+    }
+
+    /// Enable or disable WebAssembly exception handling (`-fwasm-exceptions`).
+    pub const fn with_wasm_exceptions(mut self, on: bool) -> Self {
+        self.wasm_exceptions = on;
+        self
+    }
+
+    /// Enable or disable WebAssembly threads/atomics (`-matomics`).
+    pub const fn with_wasm_atomics(mut self, on: bool) -> Self {
+        self.wasm_atomics = on;
         self
     }
 
@@ -6266,10 +6330,12 @@ pub(crate) fn encode_file_asm_section_code(
             aarch64::emit::encode_a64_file_asm_section_code(blocks, target.binary_format())
                 .map(|()| Vec::new())
         }
-        Target::Wasm32 | Target::Wasm32Wasi => Err(crate::c5::asm::AsmErrors::at(
-            0,
-            alloc::string::String::from("file-scope assembly is not supported for WebAssembly"),
-        )),
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
+            Err(crate::c5::asm::AsmErrors::at(
+                0,
+                alloc::string::String::from("file-scope assembly is not supported for WebAssembly"),
+            ))
+        }
     }
 }
 
@@ -6598,6 +6664,7 @@ pub(crate) enum Arch {
     Aarch64,
     X86_64,
     Wasm32,
+    Wasm64,
 }
 
 /// Per-target ABI description. Replaces the old free-form
@@ -6949,8 +7016,12 @@ impl Target {
                 sibling_calls: true,
                 fixed_regs: FixedRegs::NONE,
             },
-            Target::Wasm32 | Target::Wasm32Wasi => Abi {
-                arch: Arch::Wasm32,
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => Abi {
+                arch: if self.is_wasm64() {
+                    Arch::Wasm64
+                } else {
+                    Arch::Wasm32
+                },
                 int_arg_regs: &[],
                 shadow_space: 0,
                 variadic_on_stack: true,
@@ -6980,7 +7051,11 @@ impl Target {
     pub(crate) fn long_width_bytes(self) -> usize {
         match self {
             Target::WindowsX64 | Target::WindowsAarch64 | Target::Wasm32 | Target::Wasm32Wasi => 4,
-            Target::MacOSAarch64 | Target::LinuxAarch64 | Target::LinuxX64 => 8,
+            Target::MacOSAarch64
+            | Target::LinuxAarch64
+            | Target::LinuxX64
+            | Target::Wasm64
+            | Target::Wasm64Wasi => 8,
         }
     }
 }

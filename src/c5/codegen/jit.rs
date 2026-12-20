@@ -3513,10 +3513,9 @@ mod jit_impl {
                 super::super::require_whole_addr(part, label)?;
                 patch_call_qword_rip32(code, code_vmaddr, instr_offset, target_vmaddr, label)
             }
-            Target::Wasm32 | Target::Wasm32Wasi => Err(C5Error::hard(
-                Code::UNSUPPORTED,
-                "JIT is not supported for WebAssembly",
-            )),
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => Err(
+                C5Error::hard(Code::UNSUPPORTED, "JIT is not supported for WebAssembly"),
+            ),
         }
     }
 
@@ -3577,10 +3576,9 @@ mod jit_impl {
                 code[op_off] = 0x8B;
                 patch_rip_disp32(code, code_vmaddr, instr_offset + 3, target_vmaddr, label)
             }
-            Target::Wasm32 | Target::Wasm32Wasi => Err(C5Error::hard(
-                Code::UNSUPPORTED,
-                "JIT is not supported for WebAssembly",
-            )),
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => Err(
+                C5Error::hard(Code::UNSUPPORTED, "JIT is not supported for WebAssembly"),
+            ),
         }
     }
 
@@ -3630,10 +3628,9 @@ mod jit_impl {
                 let field = super::super::x86_disp32_field(instr_offset, part, label)?;
                 patch_rip_disp32(code, code_vmaddr, field, target_vmaddr, label)
             }
-            Target::Wasm32 | Target::Wasm32Wasi => Err(C5Error::hard(
-                Code::UNSUPPORTED,
-                "JIT is not supported for WebAssembly",
-            )),
+            Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => Err(
+                C5Error::hard(Code::UNSUPPORTED, "JIT is not supported for WebAssembly"),
+            ),
         }
     }
 

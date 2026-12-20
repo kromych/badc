@@ -31,14 +31,16 @@
 // ---- WASI Preview 1 imports ----
 
 struct __wasi_iovec {
-    void *buf;
-    size_t buf_len;
+    uint32_t buf;
+    uint32_t buf_len;
 };
 
 struct __wasi_ciovec {
-    const void *buf;
-    size_t buf_len;
+    uint32_t buf;
+    uint32_t buf_len;
 };
+
+#define __WASI_P(p) ((uint32_t)(uintptr_t)(p))
 
 struct __wasi_fdstat {
     unsigned char fs_filetype;
@@ -64,7 +66,7 @@ struct __wasi_filestat {
 struct __wasi_prestat {
     unsigned char tag;
     unsigned char __pad[3];
-    size_t pr_name_len;
+    uint32_t pr_name_len;
 };
 
 struct __wasi_dirent_hdr {
@@ -81,9 +83,124 @@ struct __wasi_dirent_hdr {
 extern _Noreturn void __wasi_proc_exit(unsigned int rval) WASI_IMPORT("proc_exit");
 extern int __wasi_fd_close(int fd) WASI_IMPORT("fd_close");
 extern int __wasi_fd_datasync(int fd) WASI_IMPORT("fd_datasync");
+extern int __wasi_fd_filestat_set_size(int fd, unsigned long long size) WASI_IMPORT("fd_filestat_set_size");
+extern int __wasi_fd_sync(int fd) WASI_IMPORT("fd_sync");
+extern int __wasi_sched_yield(void) WASI_IMPORT("sched_yield");
+
+#ifdef __wasm64__
+extern int __wasi_raw_fd_fdstat_get(int fd, uint32_t stat) WASI_IMPORT("fd_fdstat_get");
+extern int __wasi_raw_fd_filestat_get(int fd, uint32_t buf) WASI_IMPORT("fd_filestat_get");
+extern int __wasi_raw_fd_pread(int fd, uint32_t iovs, uint32_t iovs_len,
+                               unsigned long long offset, uint32_t nread) WASI_IMPORT("fd_pread");
+extern int __wasi_raw_fd_prestat_get(int fd, uint32_t buf) WASI_IMPORT("fd_prestat_get");
+extern int __wasi_raw_fd_prestat_dir_name(int fd, uint32_t path, uint32_t path_len)
+    WASI_IMPORT("fd_prestat_dir_name");
+extern int __wasi_raw_fd_pwrite(int fd, uint32_t iovs, uint32_t iovs_len,
+                                unsigned long long offset, uint32_t nwritten) WASI_IMPORT("fd_pwrite");
+extern int __wasi_raw_fd_read(int fd, uint32_t iovs, uint32_t iovs_len, uint32_t nread)
+    WASI_IMPORT("fd_read");
+extern int __wasi_raw_fd_readdir(int fd, uint32_t buf, uint32_t buf_len, unsigned long long cookie,
+                                 uint32_t bufused) WASI_IMPORT("fd_readdir");
+extern int __wasi_raw_fd_seek(int fd, long long offset, int whence, uint32_t newoffset)
+    WASI_IMPORT("fd_seek");
+extern int __wasi_raw_fd_write(int fd, uint32_t iovs, uint32_t iovs_len, uint32_t nwritten)
+    WASI_IMPORT("fd_write");
+extern int __wasi_raw_path_create_directory(int fd, uint32_t path, uint32_t path_len)
+    WASI_IMPORT("path_create_directory");
+extern int __wasi_raw_path_filestat_get(int fd, unsigned int flags, uint32_t path, uint32_t path_len,
+                                        uint32_t buf) WASI_IMPORT("path_filestat_get");
+extern int __wasi_raw_path_open(int dirfd, unsigned int dirflags, uint32_t path, uint32_t path_len,
+                                unsigned int oflags, unsigned long long fs_rights_base,
+                                unsigned long long fs_rights_inheriting, unsigned int fdflags,
+                                uint32_t opened_fd) WASI_IMPORT("path_open");
+extern int __wasi_raw_path_remove_directory(int fd, uint32_t path, uint32_t path_len)
+    WASI_IMPORT("path_remove_directory");
+extern int __wasi_raw_path_rename(int old_fd, uint32_t old_path, uint32_t old_len, int new_fd,
+                                  uint32_t new_path, uint32_t new_len) WASI_IMPORT("path_rename");
+extern int __wasi_raw_path_unlink_file(int fd, uint32_t path, uint32_t path_len)
+    WASI_IMPORT("path_unlink_file");
+extern int __wasi_raw_random_get(uint32_t buf, uint32_t buf_len) WASI_IMPORT("random_get");
+
+static int __wasi_fd_fdstat_get(int fd, struct __wasi_fdstat *stat) {
+    return __wasi_raw_fd_fdstat_get(fd, __WASI_P(stat));
+}
+static int __wasi_fd_filestat_get(int fd, struct __wasi_filestat *buf) {
+    return __wasi_raw_fd_filestat_get(fd, __WASI_P(buf));
+}
+static int __wasi_fd_pread(int fd, const struct __wasi_iovec *iovs, size_t iovs_len,
+                           unsigned long long offset, size_t *nread) {
+    uint32_t n = 0;
+    int rc = __wasi_raw_fd_pread(fd, __WASI_P(iovs), (uint32_t)iovs_len, offset, __WASI_P(&n));
+    *nread = n;
+    return rc;
+}
+static int __wasi_fd_prestat_get(int fd, struct __wasi_prestat *buf) {
+    return __wasi_raw_fd_prestat_get(fd, __WASI_P(buf));
+}
+static int __wasi_fd_prestat_dir_name(int fd, char *path, size_t path_len) {
+    return __wasi_raw_fd_prestat_dir_name(fd, __WASI_P(path), (uint32_t)path_len);
+}
+static int __wasi_fd_pwrite(int fd, const struct __wasi_ciovec *iovs, size_t iovs_len,
+                            unsigned long long offset, size_t *nwritten) {
+    uint32_t n = 0;
+    int rc = __wasi_raw_fd_pwrite(fd, __WASI_P(iovs), (uint32_t)iovs_len, offset, __WASI_P(&n));
+    *nwritten = n;
+    return rc;
+}
+static int __wasi_fd_read(int fd, const struct __wasi_iovec *iovs, size_t iovs_len, size_t *nread) {
+    uint32_t n = 0;
+    int rc = __wasi_raw_fd_read(fd, __WASI_P(iovs), (uint32_t)iovs_len, __WASI_P(&n));
+    *nread = n;
+    return rc;
+}
+static int __wasi_fd_readdir(int fd, void *buf, size_t buf_len, unsigned long long cookie,
+                             size_t *bufused) {
+    uint32_t n = 0;
+    int rc = __wasi_raw_fd_readdir(fd, __WASI_P(buf), (uint32_t)buf_len, cookie, __WASI_P(&n));
+    *bufused = n;
+    return rc;
+}
+static int __wasi_fd_seek(int fd, long long offset, int whence, unsigned long long *newoffset) {
+    return __wasi_raw_fd_seek(fd, offset, whence, __WASI_P(newoffset));
+}
+static int __wasi_fd_write(int fd, const struct __wasi_ciovec *iovs, size_t iovs_len,
+                           size_t *nwritten) {
+    uint32_t n = 0;
+    int rc = __wasi_raw_fd_write(fd, __WASI_P(iovs), (uint32_t)iovs_len, __WASI_P(&n));
+    *nwritten = n;
+    return rc;
+}
+static int __wasi_path_create_directory(int fd, const char *path, size_t path_len) {
+    return __wasi_raw_path_create_directory(fd, __WASI_P(path), (uint32_t)path_len);
+}
+static int __wasi_path_filestat_get(int fd, unsigned int flags, const char *path, size_t path_len,
+                                    struct __wasi_filestat *buf) {
+    return __wasi_raw_path_filestat_get(fd, flags, __WASI_P(path), (uint32_t)path_len, __WASI_P(buf));
+}
+static int __wasi_path_open(int dirfd, unsigned int dirflags, const char *path, size_t path_len,
+                            unsigned int oflags, unsigned long long fs_rights_base,
+                            unsigned long long fs_rights_inheriting, unsigned int fdflags,
+                            int *opened_fd) {
+    return __wasi_raw_path_open(dirfd, dirflags, __WASI_P(path), (uint32_t)path_len, oflags,
+                                fs_rights_base, fs_rights_inheriting, fdflags, __WASI_P(opened_fd));
+}
+static int __wasi_path_remove_directory(int fd, const char *path, size_t path_len) {
+    return __wasi_raw_path_remove_directory(fd, __WASI_P(path), (uint32_t)path_len);
+}
+static int __wasi_path_rename(int old_fd, const char *old_path, size_t old_len, int new_fd,
+                              const char *new_path, size_t new_len) {
+    return __wasi_raw_path_rename(old_fd, __WASI_P(old_path), (uint32_t)old_len, new_fd,
+                                  __WASI_P(new_path), (uint32_t)new_len);
+}
+static int __wasi_path_unlink_file(int fd, const char *path, size_t path_len) {
+    return __wasi_raw_path_unlink_file(fd, __WASI_P(path), (uint32_t)path_len);
+}
+static int __wasi_random_get(void *buf, size_t buf_len) {
+    return __wasi_raw_random_get(__WASI_P(buf), (uint32_t)buf_len);
+}
+#else
 extern int __wasi_fd_fdstat_get(int fd, struct __wasi_fdstat *stat) WASI_IMPORT("fd_fdstat_get");
 extern int __wasi_fd_filestat_get(int fd, struct __wasi_filestat *buf) WASI_IMPORT("fd_filestat_get");
-extern int __wasi_fd_filestat_set_size(int fd, unsigned long long size) WASI_IMPORT("fd_filestat_set_size");
 extern int __wasi_fd_pread(int fd, const struct __wasi_iovec *iovs, size_t iovs_len,
                            unsigned long long offset, size_t *nread) WASI_IMPORT("fd_pread");
 extern int __wasi_fd_prestat_get(int fd, struct __wasi_prestat *buf) WASI_IMPORT("fd_prestat_get");
@@ -96,7 +213,6 @@ extern int __wasi_fd_readdir(int fd, void *buf, size_t buf_len, unsigned long lo
                              size_t *bufused) WASI_IMPORT("fd_readdir");
 extern int __wasi_fd_seek(int fd, long long offset, int whence,
                           unsigned long long *newoffset) WASI_IMPORT("fd_seek");
-extern int __wasi_fd_sync(int fd) WASI_IMPORT("fd_sync");
 extern int __wasi_fd_write(int fd, const struct __wasi_ciovec *iovs, size_t iovs_len,
                            size_t *nwritten) WASI_IMPORT("fd_write");
 extern int __wasi_path_create_directory(int fd, const char *path,
@@ -114,7 +230,7 @@ extern int __wasi_path_rename(int old_fd, const char *old_path, size_t old_len, 
 extern int __wasi_path_unlink_file(int fd, const char *path,
                                    size_t path_len) WASI_IMPORT("path_unlink_file");
 extern int __wasi_random_get(void *buf, size_t buf_len) WASI_IMPORT("random_get");
-extern int __wasi_sched_yield(void) WASI_IMPORT("sched_yield");
+#endif
 
 // ---- errno ----
 
@@ -823,7 +939,7 @@ int close(int fd) {
 }
 
 ssize_t read(int fd, void *buf, size_t count) {
-    struct __wasi_iovec iov = {buf, count};
+    struct __wasi_iovec iov = {__WASI_P(buf), (uint32_t)count};
     size_t nread = 0;
     int rc = __wasi_fd_read(fd, &iov, 1, &nread);
     if (rc != 0) {
@@ -833,7 +949,7 @@ ssize_t read(int fd, void *buf, size_t count) {
 }
 
 ssize_t write(int fd, const void *buf, size_t count) {
-    struct __wasi_ciovec iov = {buf, count};
+    struct __wasi_ciovec iov = {__WASI_P(buf), (uint32_t)count};
     size_t nwritten = 0;
     int rc = __wasi_fd_write(fd, &iov, 1, &nwritten);
     if (rc != 0) {
@@ -847,7 +963,7 @@ ssize_t pread(int fd, void *buf, size_t count, off_t offset) {
         errno = EINVAL;
         return -1;
     }
-    struct __wasi_iovec iov = {buf, count};
+    struct __wasi_iovec iov = {__WASI_P(buf), (uint32_t)count};
     size_t nread = 0;
     int rc = __wasi_fd_pread(fd, &iov, 1, (unsigned long long)offset, &nread);
     if (rc != 0) {
@@ -861,7 +977,7 @@ ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset) {
         errno = EINVAL;
         return -1;
     }
-    struct __wasi_ciovec iov = {buf, count};
+    struct __wasi_ciovec iov = {__WASI_P(buf), (uint32_t)count};
     size_t nwritten = 0;
     int rc = __wasi_fd_pwrite(fd, &iov, 1, (unsigned long long)offset, &nwritten);
     if (rc != 0) {
@@ -876,7 +992,21 @@ ssize_t readv(int fd, const struct iovec *iov, int iovcnt) {
         return -1;
     }
     size_t nread = 0;
+#ifdef __wasm64__
+    struct __wasi_iovec *w = (struct __wasi_iovec *)malloc((size_t)(iovcnt ? iovcnt : 1) * sizeof(*w));
+    if (!w) {
+        errno = ENOMEM;
+        return -1;
+    }
+    for (int i = 0; i < iovcnt; i++) {
+        w[i].buf = __WASI_P(iov[i].iov_base);
+        w[i].buf_len = (uint32_t)iov[i].iov_len;
+    }
+    int rc = __wasi_fd_read(fd, w, (size_t)iovcnt, &nread);
+    free(w);
+#else
     int rc = __wasi_fd_read(fd, (const struct __wasi_iovec *)iov, (size_t)iovcnt, &nread);
+#endif
     if (rc != 0) {
         return (ssize_t)wasi_fail(rc);
     }
@@ -889,7 +1019,21 @@ ssize_t writev(int fd, const struct iovec *iov, int iovcnt) {
         return -1;
     }
     size_t nwritten = 0;
+#ifdef __wasm64__
+    struct __wasi_ciovec *w = (struct __wasi_ciovec *)malloc((size_t)(iovcnt ? iovcnt : 1) * sizeof(*w));
+    if (!w) {
+        errno = ENOMEM;
+        return -1;
+    }
+    for (int i = 0; i < iovcnt; i++) {
+        w[i].buf = __WASI_P(iov[i].iov_base);
+        w[i].buf_len = (uint32_t)iov[i].iov_len;
+    }
+    int rc = __wasi_fd_write(fd, w, (size_t)iovcnt, &nwritten);
+    free(w);
+#else
     int rc = __wasi_fd_write(fd, (const struct __wasi_ciovec *)iov, (size_t)iovcnt, &nwritten);
+#endif
     if (rc != 0) {
         return (ssize_t)wasi_fail(rc);
     }

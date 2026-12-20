@@ -5991,7 +5991,7 @@ fn a_redefinition_replaces_the_cached_body() {
     assert!(out.contains("(9 + 1)") && out.contains("(9 - 1)"), "{out}");
 }
 
-const PREDEFINE_TARGETS: [(&str, Target); 7] = [
+const PREDEFINE_TARGETS: [(&str, Target); 9] = [
     ("linux-x64", Target::LinuxX64),
     ("linux-aarch64", Target::LinuxAarch64),
     ("macos-aarch64", Target::MacOSAarch64),
@@ -5999,6 +5999,8 @@ const PREDEFINE_TARGETS: [(&str, Target); 7] = [
     ("windows-aarch64", Target::WindowsAarch64),
     ("wasm32", Target::Wasm32),
     ("wasm32-wasi", Target::Wasm32Wasi),
+    ("wasm64", Target::Wasm64),
+    ("wasm64-wasi", Target::Wasm64Wasi),
 ];
 
 /// `Preprocessor::new` installs exactly the predefine rows covering the
@@ -6069,8 +6071,12 @@ fn target_predefines_are_locked() {
         ("__wasm_sign_ext__", "1"),
         ("__wasm_bulk_memory__", "1"),
         ("__wasm_nontrapping_fptoint__", "1"),
-        ("__wasm32__", "1"),
-        ("__wasm32", "1"),
+    ];
+    const WASM32: &[(&str, &str)] = &[("__wasm32__", "1"), ("__wasm32", "1")];
+    const WASM64: &[(&str, &str)] = &[
+        ("__wasm64__", "1"),
+        ("__wasm64", "1"),
+        ("__wasm_memory64__", "1"),
     ];
     const WASI: &[(&str, &str)] = &[("__wasi__", "1")];
     let every: Vec<(&str, &str)> = AARCH64
@@ -6082,6 +6088,8 @@ fn target_predefines_are_locked() {
         .chain(ALWAYS_PIC)
         .chain(WINDOWS)
         .chain(WASM)
+        .chain(WASM32)
+        .chain(WASM64)
         .chain(WASI)
         .copied()
         .collect();
@@ -6107,8 +6115,10 @@ fn target_predefines_are_locked() {
                 .chain(ALWAYS_PIC)
                 .copied()
                 .collect(),
-            Target::Wasm32 => WASM.to_vec(),
-            Target::Wasm32Wasi => WASM.iter().chain(WASI).copied().collect(),
+            Target::Wasm32 => WASM.iter().chain(WASM32).copied().collect(),
+            Target::Wasm32Wasi => WASM.iter().chain(WASM32).chain(WASI).copied().collect(),
+            Target::Wasm64 => WASM.iter().chain(WASM64).copied().collect(),
+            Target::Wasm64Wasi => WASM.iter().chain(WASM64).chain(WASI).copied().collect(),
         };
         let pp = Preprocessor::new(spec, target, "0.1.0");
         for (name, _) in &every {

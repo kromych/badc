@@ -39,6 +39,8 @@ impl TargetSet {
             Target::WindowsAarch64 => 16,
             Target::Wasm32 => 32,
             Target::Wasm32Wasi => 64,
+            Target::Wasm64 => 128,
+            Target::Wasm64Wasi => 256,
         })
     }
 
@@ -55,8 +57,11 @@ const MACOS: TargetSet = TargetSet::of(Target::MacOSAarch64);
 const LINUX: TargetSet = TargetSet::of(Target::LinuxAarch64).or(TargetSet::of(Target::LinuxX64));
 const WINDOWS: TargetSet =
     TargetSet::of(Target::WindowsX64).or(TargetSet::of(Target::WindowsAarch64));
-const WASM: TargetSet = TargetSet::of(Target::Wasm32).or(TargetSet::of(Target::Wasm32Wasi));
-const WASI: TargetSet = TargetSet::of(Target::Wasm32Wasi);
+const WASM: TargetSet = TargetSet::of(Target::Wasm32)
+    .or(TargetSet::of(Target::Wasm32Wasi))
+    .or(TargetSet::of(Target::Wasm64))
+    .or(TargetSet::of(Target::Wasm64Wasi));
+const WASI: TargetSet = TargetSet::of(Target::Wasm32Wasi).or(TargetSet::of(Target::Wasm64Wasi));
 const POSIX: TargetSet = MACOS.or(LINUX);
 const ALL: TargetSet = POSIX.or(WINDOWS);
 const ALL_WASI: TargetSet = ALL.or(WASI);
@@ -370,7 +375,7 @@ pub(super) static EMBEDDED_HEADERS: &[(&str, TargetSet, &str)] = &[
     header!("stddef.h", COMPILER_ALL, compiler),
     header!("stdint.h", COMPILER_ALL, compiler),
     header!("inttypes.h", ALL_WASI),
-    header!("setjmp.h", ALL),
+    header!("setjmp.h", COMPILER_ALL),
     header!("limits.h", COMPILER_ALL, compiler),
     header!("string.h", ALL_WASI),
     header!("sched.h", ALL_WASI),

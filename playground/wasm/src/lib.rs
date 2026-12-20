@@ -400,7 +400,9 @@ fn binary_filename(target: Target, kind: BinaryKind) -> String {
 }
 
 fn binary_format_label(target: Target, kind: BinaryKind, no_pie: bool) -> String {
-    let arch = if target.is_wasm() {
+    let arch = if target.is_wasm64() {
+        "wasm64"
+    } else if target.is_wasm() {
         "wasm32"
     } else if target.is_x86_64() {
         "x86_64"

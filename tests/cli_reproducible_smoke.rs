@@ -546,3 +546,54 @@ fn wasm32_wasi_hosted_and_dwarf_builds_are_byte_identical() {
     assert_eq!(w1, w2, "wasm32-wasi -g linked .wasm must be deterministic");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wasm64_wasi_and_extended_proposals_are_byte_identical() {
+    let dir = tempdir("wasm64-wasi-repro");
+    let a = write(
+        &dir,
+        "a.c",
+        "#include <setjmp.h>\n#include <stdatomic.h>\n#include <stdio.h>\n\
+         extern int step(int n, int acc);\n\
+         _Thread_local int tl = 3;\n_Atomic int g = 1;\n\
+         int main(void) { jmp_buf jb; int r = setjmp(jb); if (!r) longjmp(jb, step(10, 0)); \
+         printf(\"%d\\n\", r + tl + atomic_fetch_add(&g, 2)); return 0; }\n",
+    );
+    let b = write(
+        &dir,
+        "b.c",
+        "int step(int n, int acc) { return n <= 0 ? acc : step(n - 1, acc + 1); }\n",
+    );
+    let build = |tag: &str, jobs: &str| -> Vec<u8> {
+        let out = dir.join(format!("wasi64_{tag}.wasm"));
+        let r = run(
+            &dir,
+            &[
+                "-q",
+                "--target=wasm64-wasi",
+                "-O",
+                "-g",
+                "-msimd128",
+                "-mtail-call",
+                "-fwasm-exceptions",
+                "-matomics",
+                jobs,
+                "--gc-sections",
+                a.to_str().unwrap(),
+                b.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+            ],
+            &[("SOURCE_DATE_EPOCH", "0")],
+        );
+        assert!(r.status.success(), "{}", stderr(&r));
+        std::fs::read(&out).expect("read .wasm")
+    };
+    let w1 = build("1", "-j1");
+    let w2 = build("2", "-j4");
+    assert_eq!(
+        w1, w2,
+        "wasm64-wasi extended linked .wasm must be deterministic"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

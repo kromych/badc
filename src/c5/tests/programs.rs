@@ -8025,7 +8025,9 @@ fn syscall_numbers_on_every_target() {
             crate::Target::WindowsX64
             | crate::Target::WindowsAarch64
             | crate::Target::Wasm32
-            | crate::Target::Wasm32Wasi => &[],
+            | crate::Target::Wasm32Wasi
+            | crate::Target::Wasm64
+            | crate::Target::Wasm64Wasi => &[],
         };
         for &header in headers {
             let defines = header.map(|h| ("UNISTD_HEADER".to_string(), h.to_string()));

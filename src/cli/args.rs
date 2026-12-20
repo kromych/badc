@@ -282,6 +282,9 @@ pub(crate) struct Codegen {
     pub(crate) no_fp_regs: bool,
     pub(crate) x86_features: badc::X86Features,
     pub(crate) wasm_simd128: bool,
+    pub(crate) wasm_tail_call: bool,
+    pub(crate) wasm_exceptions: bool,
+    pub(crate) wasm_atomics: bool,
     pub(crate) strict_align: bool,
     pub(crate) jump_tables: bool,
     pub(crate) conserve_stack: bool,
@@ -336,6 +339,9 @@ impl Default for Codegen {
             no_fp_regs: false,
             x86_features: badc::X86Features::NONE,
             wasm_simd128: false,
+            wasm_tail_call: false,
+            wasm_exceptions: false,
+            wasm_atomics: false,
             strict_align: false,
             jump_tables: true,
             conserve_stack: false,
@@ -2605,8 +2611,15 @@ impl Parser {
             }
             // The AArch64 data model badc emits, little-endian LP64.
             "-mlittle-endian" | "-mabi=lp64" => self.aarch64_args.push(arg.to_string()),
-            // WebAssembly 128-bit SIMD feature toggles.
-            "-msimd128" | "-mno-simd128" => self.wasm_args.push(arg.to_string()),
+            // WebAssembly proposal feature toggles.
+            "-msimd128"
+            | "-mno-simd128"
+            | "-mtail-call"
+            | "-mno-tail-call"
+            | "-matomics"
+            | "-mno-atomics"
+            | "-fwasm-exceptions"
+            | "-fno-wasm-exceptions" => self.wasm_args.push(arg.to_string()),
             s if s.starts_with("-march=") || s.starts_with("-mtune=") => {
                 self.isa_args.push(arg.to_string())
             }
@@ -4110,8 +4123,9 @@ impl Parser {
         Ok(())
     }
 
-    /// WebAssembly feature flags (`-msimd128` / `-mno-simd128`), resolved in
-    /// command-line order and refused on non-WebAssembly targets.
+    /// WebAssembly proposal flags (`-msimd128`, `-mtail-call`, `-matomics`,
+    /// `-fwasm-exceptions` and their negated forms), resolved in command-line
+    /// order and refused on non-WebAssembly targets.
     fn apply_wasm_isa(&mut self, target: Target) -> Result<(), ParseError> {
         if !target.is_wasm() {
             if let Some(arg) = self.wasm_args.first() {
@@ -4122,14 +4136,26 @@ impl Parser {
             return Ok(());
         }
         let mut simd128 = false;
+        let mut tail_call = false;
+        let mut exceptions = false;
+        let mut atomics = false;
         for arg in &self.wasm_args {
             match arg.as_str() {
                 "-msimd128" => simd128 = true,
                 "-mno-simd128" => simd128 = false,
+                "-mtail-call" => tail_call = true,
+                "-mno-tail-call" => tail_call = false,
+                "-fwasm-exceptions" => exceptions = true,
+                "-fno-wasm-exceptions" => exceptions = false,
+                "-matomics" => atomics = true,
+                "-mno-atomics" => atomics = false,
                 _ => {}
             }
         }
         self.codegen.wasm_simd128 = simd128;
+        self.codegen.wasm_tail_call = tail_call;
+        self.codegen.wasm_exceptions = exceptions;
+        self.codegen.wasm_atomics = atomics;
         Ok(())
     }
 
@@ -4370,6 +4396,9 @@ impl Codegen {
         opts.no_fp_regs = self.no_fp_regs;
         opts.x86_features = self.x86_features;
         opts.wasm_simd128 = self.wasm_simd128;
+        opts.wasm_tail_call = self.wasm_tail_call;
+        opts.wasm_exceptions = self.wasm_exceptions;
+        opts.wasm_atomics = self.wasm_atomics;
         opts.frame_larger_than = self.frame_larger_than;
         opts.strict_align = self.strict_align;
         opts.jump_tables = self.jump_tables;
@@ -6026,6 +6055,42 @@ mod tests {
             reject(&[A64, "-mno-simd128", "-c", "a.c"]).0,
             "badc: error: `-mno-simd128` is a WebAssembly option; only WebAssembly targets take it"
         );
+        // Extended WebAssembly proposal flags toggle in order and reject non-Wasm targets.
+        let wasm_ext = parse(&[
+            "--target=wasm64-wasi",
+            "-mtail-call",
+            "-fwasm-exceptions",
+            "-matomics",
+            "-c",
+            "a.c",
+        ]);
+        assert_eq!(wasm_ext.target, Target::Wasm64Wasi);
+        assert!(wasm_ext.codegen.wasm_tail_call);
+        assert!(wasm_ext.codegen.wasm_exceptions);
+        assert!(wasm_ext.codegen.wasm_atomics);
+        let wasm_ext_off = parse(&[
+            "--target=wasm64",
+            "-mtail-call",
+            "-mno-tail-call",
+            "-fwasm-exceptions",
+            "-fno-wasm-exceptions",
+            "-matomics",
+            "-mno-atomics",
+            "-c",
+            "a.c",
+        ]);
+        assert_eq!(wasm_ext_off.target, Target::Wasm64);
+        assert!(!wasm_ext_off.codegen.wasm_tail_call);
+        assert!(!wasm_ext_off.codegen.wasm_exceptions);
+        assert!(!wasm_ext_off.codegen.wasm_atomics);
+        for flag in ["-mtail-call", "-fwasm-exceptions", "-matomics"] {
+            assert_eq!(
+                reject(&[X64, flag, "-c", "a.c"]).0,
+                format!(
+                    "badc: error: `{flag}` is a WebAssembly option; only WebAssembly targets take it"
+                )
+            );
+        }
     }
 
     /// The runtime sources a link compiles itself see the target the
@@ -7040,7 +7105,7 @@ mod tests {
             (
                 "badc: error: unknown target `linux-x86` (--target=); badc targets \
                  `macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64`, \
-                 `windows-arm64`, `wasm32`, `wasm32-wasi`"
+                 `windows-arm64`, `wasm32`, `wasm32-wasi`, `wasm64`, `wasm64-wasi`"
                     .to_string(),
                 1
             )
@@ -7050,6 +7115,18 @@ mod tests {
                 .target
                 .id_str(),
             "linux-x64"
+        );
+        assert_eq!(
+            parse(&["--target=wasm64-unknown-unknown", "-c", "a.c"])
+                .target
+                .id_str(),
+            "wasm64"
+        );
+        assert_eq!(
+            parse(&["--target=wasm64-wasip1", "-c", "a.c"])
+                .target
+                .id_str(),
+            "wasm64-wasi"
         );
     }
 

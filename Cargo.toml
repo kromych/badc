@@ -66,6 +66,11 @@ path = "tests/cli_wasi.rs"
 required-features = ["full"]
 
 [[test]]
+name = "cli_wasm_ext"
+path = "tests/cli_wasm_ext.rs"
+required-features = ["full"]
+
+[[test]]
 name = "cli_diagnostics"
 path = "tests/cli_diagnostics.rs"
 required-features = ["full"]

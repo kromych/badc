@@ -208,7 +208,7 @@ pub use wasm_link::{
 #[cfg(all(feature = "std", feature = "target-wasm"))]
 #[allow(unused_imports)]
 pub use wasm_object::{
-    WasmObjDataSeg, WasmObjExport, WasmObjFunc, WasmObjImport, WasmObject, is_wasm_binary,
-    is_wasm_object, parse_wasm_object, wasm_archive_symbols,
+    WasmIndexTypes, WasmObjDataSeg, WasmObjExport, WasmObjFunc, WasmObjImport, WasmObject,
+    is_wasm_binary, is_wasm_object, parse_wasm_object, wasm_archive_symbols, wasm_index_types,
 };
 pub use zkeyword::{ZKeyword, ZKeywords, ZSupport, parse_z_keyword, resolve_exec_stack};

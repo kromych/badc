@@ -744,13 +744,15 @@ int main(void) {
 }
 "#,
     );
-    must_badc(
-        &dir,
-        &["-q", "--target=wasm32-wasi", "sleep.c", "-o", "sleep.wasm"],
-    );
-    if !common::requires("node", common::node_runs()) {
-        return;
+    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
+        must_badc(&dir, &["-q", target, "sleep.c", "-o", "sleep.wasm"]);
+        if !common::requires("node", common::node_runs()) {
+            return;
+        }
+        if !common::engine_runs(&dir.join("sleep.wasm")) {
+            continue;
+        }
+        let res = run_wasi(&dir.join("sleep.wasm"), &["sleep"], &[], &[], b"");
+        assert_eq!(res.exit, 0, "{target}: {}", res.stderr);
     }
-    let res = run_wasi(&dir.join("sleep.wasm"), &["sleep"], &[], &[], b"");
-    assert_eq!(res.exit, 0, "{}", res.stderr);
 }

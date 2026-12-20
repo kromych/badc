@@ -3,7 +3,7 @@
 
 use super::FuncEmitter;
 use crate::c5::codegen::wasm::abi::va_arg_wasm_layout;
-use crate::c5::codegen::wasm::encode::{MemArg, ValType, op};
+use crate::c5::codegen::wasm::encode::{ValType, op};
 use crate::c5::error::C5Error;
 use crate::c5::ir::{Inst, ValueId};
 use crate::c5::op::{Intrinsic, VaArgDesc};
@@ -21,35 +21,32 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         match intr {
             Intrinsic::Alloca => {
                 // Bump `$__stack_pointer` down by `(n + 15) & !15` and return new SP.
-                let sz = self.scratch_i32(0);
-                self.emit_i32(args[0]);
-                self.enc.i32_const(15);
-                self.enc.op(op::I32_ADD);
-                self.enc.i32_const(-16);
-                self.enc.op(op::I32_AND);
+                let ptr_ty = self.ptr_ty();
+                let sz = self.scratch_ptr(0);
+                self.emit_addr(args[0]);
+                self.emit_ptr_const(15);
+                self.emit_ptr_add();
+                self.emit_ptr_const(!15u64);
+                self.emit_ptr_and();
                 self.enc.local_set(sz);
 
                 self.emit_sp_get();
                 self.enc.local_get(sz);
-                self.enc.op(op::I32_SUB);
+                self.emit_ptr_sub();
                 self.enc.local_tee(sz);
                 self.emit_sp_set();
 
                 self.enc.local_get(sz);
-                if self.val_type(v) == ValType::I64 {
-                    self.enc.op(op::I64_EXTEND_I32_U);
-                }
+                self.emit_convert(ptr_ty, self.val_type(v));
                 self.store_dst(v);
             }
             Intrinsic::AllocaSave => {
                 self.emit_sp_get();
-                if self.val_type(v) == ValType::I64 {
-                    self.enc.op(op::I64_EXTEND_I32_U);
-                }
+                self.emit_convert(self.ptr_ty(), self.val_type(v));
                 self.store_dst(v);
             }
             Intrinsic::AllocaRestore => {
-                self.emit_i32(args[0]);
+                self.emit_addr(args[0]);
                 self.emit_sp_set();
             }
             Intrinsic::VaStart => {
@@ -59,59 +56,56 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     .ok_or_else(|| C5Error::internal("wasm: VaStart in non-variadic function"))?;
                 self.emit_addr(args[0]);
                 self.enc.local_get(va_param);
-                self.enc.i32_store(MemArg::new(2, 0));
+                self.emit_ptr_store(0);
             }
             Intrinsic::VaEnd => {}
             Intrinsic::VaCopy => {
                 self.emit_addr(args[0]);
                 self.emit_addr(args[1]);
-                self.enc.i32_load(MemArg::new(2, 0));
-                self.enc.i32_store(MemArg::new(2, 0));
+                self.emit_ptr_load(0);
+                self.emit_ptr_store(0);
             }
             Intrinsic::VaArg => {
+                let ptr_ty = self.ptr_ty();
                 let raw_desc = match args.get(1).and_then(|&id| self.func.insts.get(id as usize)) {
                     Some(Inst::Imm(d)) => *d,
                     _ => 0,
                 };
                 let desc = VaArgDesc::unpack(raw_desc);
-                let layout = va_arg_wasm_layout(desc);
+                let layout = va_arg_wasm_layout(desc, self.ctx.target);
                 if layout.is_empty {
                     self.emit_addr(args[0]);
-                    if self.val_type(v) == ValType::I64 {
-                        self.enc.op(op::I64_EXTEND_I32_U);
-                    }
+                    self.emit_convert(ptr_ty, self.val_type(v));
                     self.store_dst(v);
                     return Ok(());
                 }
-                let ap_ptr = self.scratch_i32(0);
-                let slot_ptr = self.scratch_i32(1);
+                let ap_ptr = self.scratch_ptr(0);
+                let slot_ptr = self.scratch_ptr(1);
 
                 self.emit_addr(args[0]);
                 self.enc.local_tee(ap_ptr);
-                self.enc.i32_load(MemArg::new(2, 0));
+                self.emit_ptr_load(0);
                 if layout.align > 4 {
-                    self.enc.i32_const((layout.align - 1) as i32);
-                    self.enc.op(op::I32_ADD);
-                    self.enc.i32_const(-(layout.align as i32));
-                    self.enc.op(op::I32_AND);
+                    self.emit_ptr_const(u64::from(layout.align - 1));
+                    self.emit_ptr_add();
+                    self.emit_ptr_const(!u64::from(layout.align - 1));
+                    self.emit_ptr_and();
                 }
                 self.enc.local_set(slot_ptr);
 
                 // Advance `*ap = slot_ptr + stride`.
                 self.enc.local_get(ap_ptr);
                 self.enc.local_get(slot_ptr);
-                self.enc.i32_const(layout.stride as i32);
-                self.enc.op(op::I32_ADD);
-                self.enc.i32_store(MemArg::new(2, 0));
+                self.emit_ptr_const(u64::from(layout.stride));
+                self.emit_ptr_add();
+                self.emit_ptr_store(0);
 
                 // Yield either the dereferenced indirect pointer (`by_ref`) or `slot_ptr`.
                 self.enc.local_get(slot_ptr);
                 if layout.by_ref {
-                    self.enc.i32_load(MemArg::new(2, 0));
+                    self.emit_ptr_load(0);
                 }
-                if self.val_type(v) == ValType::I64 {
-                    self.enc.op(op::I64_EXTEND_I32_U);
-                }
+                self.emit_convert(ptr_ty, self.val_type(v));
                 self.store_dst(v);
             }
             Intrinsic::Trap => {
@@ -181,9 +175,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     } else {
                         self.emit_sp_get();
                     }
-                    if self.val_type(v) == ValType::I64 {
-                        self.enc.op(op::I64_EXTEND_I32_U);
-                    }
+                    self.emit_convert(self.ptr_ty(), self.val_type(v));
                 } else {
                     // WebAssembly hides caller frames from linear memory; non-zero
                     // levels return NULL (matching Clang `--target=wasm32`).
@@ -193,9 +185,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             }
             Intrinsic::StackPointer => {
                 self.emit_sp_get();
-                if self.val_type(v) == ValType::I64 {
-                    self.enc.op(op::I64_EXTEND_I32_U);
-                }
+                self.emit_convert(self.ptr_ty(), self.val_type(v));
                 self.store_dst(v);
             }
             Intrinsic::WasmMemorySize | Intrinsic::WasmMemoryGrow => {
@@ -210,21 +200,22 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     let delta = *args
                         .get(1)
                         .ok_or_else(|| self.unsupported("missing memory.grow delta operand"))?;
-                    self.emit_i32(delta);
+                    self.emit_addr(delta);
                     self.enc.memory_grow();
                 } else {
                     self.enc.memory_size();
                 }
-                if self.val_type(v) == ValType::I64 {
-                    self.enc.op(op::I64_EXTEND_I32_U);
-                }
+                self.emit_convert(self.ptr_ty(), self.val_type(v));
                 self.store_dst(v);
             }
-            Intrinsic::CpuRelax
-            | Intrinsic::AtomicThreadFence
+            Intrinsic::AtomicThreadFence
             | Intrinsic::AtomicAcquireFence
-            | Intrinsic::AtomicReleaseFence
-            | Intrinsic::AtomicSignalFence => {}
+            | Intrinsic::AtomicReleaseFence => {
+                if self.ctx.wasm_atomics {
+                    self.enc.atomic_fence();
+                }
+            }
+            Intrinsic::CpuRelax | Intrinsic::AtomicSignalFence => {}
             Intrinsic::ReturnAddress => {
                 return Err(self.unsupported("`__builtin_return_address`"));
             }

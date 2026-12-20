@@ -1467,7 +1467,11 @@ pub(crate) fn long_double_agg_desc(
     let kind = match (target.abi_row(conv), target.long_double()) {
         (Target::LinuxX64, crate::c5::codegen::LongDoubleKind::X87) => ScalarKind::F80,
         (
-            Target::LinuxAarch64 | Target::Wasm32 | Target::Wasm32Wasi,
+            Target::LinuxAarch64
+            | Target::Wasm32
+            | Target::Wasm32Wasi
+            | Target::Wasm64
+            | Target::Wasm64Wasi,
             crate::c5::codegen::LongDoubleKind::Binary128,
         ) => ScalarKind::F128,
         _ => return None,
@@ -1518,7 +1522,12 @@ fn is_empty_record(structs: &[StructDef], id: usize) -> bool {
 fn abi_size(structs: &[StructDef], target: Target, id: usize) -> u32 {
     if matches!(
         target,
-        Target::MacOSAarch64 | Target::WindowsAarch64 | Target::Wasm32 | Target::Wasm32Wasi
+        Target::MacOSAarch64
+            | Target::WindowsAarch64
+            | Target::Wasm32
+            | Target::Wasm32Wasi
+            | Target::Wasm64
+            | Target::Wasm64Wasi
     ) && is_empty_record(structs, id)
     {
         0
@@ -1754,7 +1763,9 @@ pub(crate) fn passes_by_reference(
         Target::LinuxAarch64 | Target::MacOSAarch64 => size > 16 && !homogeneous(),
         Target::WindowsAarch64 => size > 16 && (variadic || !homogeneous()),
         Target::WindowsX64 => !matches!(size, 1 | 2 | 4 | 8),
-        Target::Wasm32 | Target::Wasm32Wasi => wasm_agg_desc(structs, target, id).is_none(),
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
+            wasm_agg_desc(structs, target, id).is_none()
+        }
         _ => false,
     }
 }

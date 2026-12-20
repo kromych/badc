@@ -194,6 +194,8 @@ impl<'a> Walker<'a> {
                 | crate::Target::WindowsX64
                 | crate::Target::Wasm32
                 | crate::Target::Wasm32Wasi
+                | crate::Target::Wasm64
+                | crate::Target::Wasm64Wasi
         )
     }
 

@@ -1152,7 +1152,7 @@ fn check_target_machine(target: Target, machine: NativeMachine) -> Result<(), C5
             NativeMachine::Aarch64
         }
         Target::LinuxX64 | Target::WindowsX64 => NativeMachine::X86_64,
-        Target::Wasm32 | Target::Wasm32Wasi => {
+        Target::Wasm32 | Target::Wasm32Wasi | Target::Wasm64 | Target::Wasm64Wasi => {
             return Err(C5Error::hard(
                 crate::c5::diag::Code::UNSUPPORTED,
                 "WebAssembly linking is not yet implemented",

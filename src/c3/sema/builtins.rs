@@ -55,8 +55,8 @@ impl Analyzer {
                     Target::MacOSAarch64 => 11,
                     Target::LinuxAarch64 | Target::LinuxX64 => 9,
                     Target::WindowsX64 | Target::WindowsAarch64 => 15,
-                    Target::Wasm32 => 0,
-                    Target::Wasm32Wasi => 14,
+                    Target::Wasm32 | Target::Wasm64 => 0,
+                    Target::Wasm32Wasi | Target::Wasm64Wasi => 14,
                 };
                 return Some(ConstVal::Int(ord));
             }
@@ -65,6 +65,7 @@ impl Analyzer {
                     Target::LinuxX64 | Target::WindowsX64 => 32,
                     Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => 3,
                     Target::Wasm32 | Target::Wasm32Wasi => 29,
+                    Target::Wasm64 | Target::Wasm64Wasi => 30,
                 };
                 return Some(ConstVal::Int(ord));
             }

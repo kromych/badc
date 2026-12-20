@@ -738,9 +738,12 @@ impl FpEnv {
         match self.target {
             Target::LinuxX64 => [0, 0x800, 0x400, 0xc00],
             Target::WindowsX64 | Target::WindowsAarch64 => [0, 0x200, 0x100, 0x300],
-            Target::LinuxAarch64 | Target::MacOSAarch64 | Target::Wasm32 | Target::Wasm32Wasi => {
-                [0, 0x40_0000, 0x80_0000, 0xc0_0000]
-            }
+            Target::LinuxAarch64
+            | Target::MacOSAarch64
+            | Target::Wasm32
+            | Target::Wasm32Wasi
+            | Target::Wasm64
+            | Target::Wasm64Wasi => [0, 0x40_0000, 0x80_0000, 0xc0_0000],
         }
     }
 
@@ -749,9 +752,12 @@ impl FpEnv {
         match self.target {
             Target::LinuxX64 => [0x01, 0x04, 0x08, 0x10, 0x20],
             Target::WindowsX64 | Target::WindowsAarch64 => [0x10, 0x08, 0x04, 0x02, 0x01],
-            Target::LinuxAarch64 | Target::MacOSAarch64 | Target::Wasm32 | Target::Wasm32Wasi => {
-                [0x01, 0x02, 0x04, 0x08, 0x10]
-            }
+            Target::LinuxAarch64
+            | Target::MacOSAarch64
+            | Target::Wasm32
+            | Target::Wasm32Wasi
+            | Target::Wasm64
+            | Target::Wasm64Wasi => [0x01, 0x02, 0x04, 0x08, 0x10],
         }
     }
 
@@ -915,7 +921,11 @@ impl FpEnv {
                 img[8..10].copy_from_slice(&0xffffu16.to_le_bytes());
                 img[28..32].copy_from_slice(&(0x1f80 | round << 3 | flags).to_le_bytes());
             }
-            Target::LinuxAarch64 | Target::Wasm32 | Target::Wasm32Wasi => {
+            Target::LinuxAarch64
+            | Target::Wasm32
+            | Target::Wasm32Wasi
+            | Target::Wasm64
+            | Target::Wasm64Wasi => {
                 img.extend(round.to_le_bytes());
                 img.extend(flags.to_le_bytes());
             }
@@ -949,7 +959,11 @@ impl FpEnv {
         };
         let (round, flags) = match self.target {
             Target::LinuxX64 => (word(0, 2) & 0xc00, word(4, 2) | word(28, 4)),
-            Target::LinuxAarch64 | Target::Wasm32 | Target::Wasm32Wasi => (word(0, 4), word(4, 4)),
+            Target::LinuxAarch64
+            | Target::Wasm32
+            | Target::Wasm32Wasi
+            | Target::Wasm64
+            | Target::Wasm64Wasi => (word(0, 4), word(4, 4)),
             Target::MacOSAarch64 => (word(8, 4), word(0, 4)),
             Target::WindowsX64 | Target::WindowsAarch64 => (word(0, 4), word(4, 4)),
         };

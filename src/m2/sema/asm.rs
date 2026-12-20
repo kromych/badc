@@ -31,6 +31,17 @@ impl Sema {
             return None;
         }
         let target = self.target;
+        if target.is_wasm() {
+            let empty_tpl = asm.template.value.trim().is_empty();
+            if !empty_tpl || !asm.outputs.is_empty() || !asm.inputs.is_empty() {
+                self.error(
+                    ErrorKind::Semantic,
+                    span,
+                    "inline assembly is not supported on WebAssembly targets",
+                );
+                return None;
+            }
+        }
         let is_x86 = !target.is_aarch64();
         let mut operands: Vec<AsmOperand> = Vec::new();
         let mut names: Vec<Option<String>> = Vec::new();

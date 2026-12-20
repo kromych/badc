@@ -286,6 +286,15 @@ pub fn resolve_stdlib_modules_opt(
     user_impls: &[CompilationUnit],
     main: Option<&CompilationUnit>,
 ) -> Result<(Vec<CompilationUnit>, Vec<CompilationUnit>), Vec<ParseError>> {
+    resolve_stdlib_modules_for_target(user_defs, user_impls, main, crate::Target::host())
+}
+
+pub fn resolve_stdlib_modules_for_target(
+    user_defs: &[CompilationUnit],
+    user_impls: &[CompilationUnit],
+    main: Option<&CompilationUnit>,
+    target: crate::Target,
+) -> Result<(Vec<CompilationUnit>, Vec<CompilationUnit>), Vec<ParseError>> {
     let mut provided_defs: BTreeSet<String> = BTreeSet::new();
     let mut provided_impls: BTreeSet<String> = BTreeSet::new();
     for u in user_defs {
@@ -325,10 +334,20 @@ pub fn resolve_stdlib_modules_opt(
         let Some(std_mod) = find_std_module(&name) else {
             continue;
         };
-        let def_unit = parse_with_options(std_mod.def, ParseOptions::iso().with_unit(STDLIB_UNIT))?;
+        let def_unit = parse_with_options(
+            std_mod.def,
+            ParseOptions::iso()
+                .with_unit(STDLIB_UNIT)
+                .with_target(target),
+        )?;
         collect_unit_imports(&def_unit, &mut queue);
         let imp_unit = if !std_mod.imp.is_empty() && !provided_impls.contains(&name) {
-            let iu = parse_with_options(std_mod.imp, ParseOptions::iso().with_unit(STDLIB_UNIT))?;
+            let iu = parse_with_options(
+                std_mod.imp,
+                ParseOptions::iso()
+                    .with_unit(STDLIB_UNIT)
+                    .with_target(target),
+            )?;
             collect_unit_imports(&iu, &mut queue);
             Some(iu)
         } else {

@@ -1395,14 +1395,22 @@ DEFINITION MODULE FOR \"C\" libc;
 FROM SYSTEM IMPORT ADDRESS;
 
 TYPE
+<* IF TARGET_CPU = \"WASM32\" THEN *>
+  CSIZE_T = CARDINAL;
+  CSSIZE_T = INTEGER;
+  CLONG = INTEGER;
+<* ELSE *>
   CSIZE_T = LONGCARD;
   CSSIZE_T = LONGINT;
+  CLONG = LONGINT;
+<* END *>
+  COFF_T = LONGINT;
   time_t = LONGINT;
   ptrToTM = POINTER TO tm;
   tm = RECORD
     tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year: INTEGER;
     tm_wday, tm_yday, tm_isdst: INTEGER;
-    tm_gmtoff: LONGINT;
+    tm_gmtoff: CLONG;
     tm_zone: ADDRESS
   END;
   timeb = RECORD
@@ -1427,7 +1435,7 @@ PROCEDURE dup(d: INTEGER): INTEGER;
 PROCEDURE close(d: INTEGER): INTEGER;
 PROCEDURE open(filename: ADDRESS; oflag: INTEGER; ...): INTEGER;
 PROCEDURE creat(filename: ADDRESS; mode: CARDINAL): INTEGER;
-PROCEDURE lseek(fd: INTEGER; offset: CSSIZE_T; whence: INTEGER): CSSIZE_T;
+PROCEDURE lseek(fd: INTEGER; offset: COFF_T; whence: INTEGER): COFF_T;
 PROCEDURE perror(string: ARRAY OF CHAR);
 PROCEDURE readv(fd: INTEGER; v: ADDRESS; n: INTEGER): INTEGER;
 PROCEDURE writev(fd: INTEGER; v: ADDRESS; n: INTEGER): INTEGER;

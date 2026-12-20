@@ -53,6 +53,8 @@ pub(crate) enum CCallee {
         pc: usize,
         fixed: Option<usize>,
         ret: crate::c5::codegen::ReturnExt,
+        /// The return type a typed call signature (Wasm) states; `None` on other targets.
+        ret_tag: Option<i64>,
     },
 }
 
@@ -73,7 +75,14 @@ impl CCallee {
         let ret = ret_tag.map_or(crate::c5::codegen::ReturnExt::None, |tag| {
             crate::c5::codegen::return_extension(tag, target)
         });
-        CCallee::External { pc, fixed, ret }
+        let void = crate::c5::compiler::types::void_ty();
+        let ret_tag = target.is_wasm().then(|| ret_tag.unwrap_or(void));
+        CCallee::External {
+            pc,
+            fixed,
+            ret,
+            ret_tag,
+        }
     }
 }
 
@@ -2243,15 +2252,23 @@ impl SsaBuilder {
         fp_return: bool,
     ) -> ValueId {
         use crate::c5::codegen::ReturnExt;
-        let (pc, fixed, ret) = match callee {
+        let (pc, fixed, ret, ret_tag) = match callee {
             CCallee::Binding(idx) => return self.call_ext(idx, args, fp_arg_mask, fp_return),
-            CCallee::External { pc, fixed, ret } => (pc, fixed, ret),
+            CCallee::External {
+                pc,
+                fixed,
+                ret,
+                ret_tag,
+            } => (pc, fixed, ret, ret_tag),
         };
         let n = args.len();
         let conv = crate::c5::codegen::CallConv::Target;
         let v = self.call(pc, args, n, fp_return, fp_arg_mask, conv);
         if let Some(fixed) = fixed {
             self.set_call_variadic(v, fixed);
+        }
+        if ret_tag.is_some() {
+            self.set_call_ret_type_tag(v, ret_tag);
         }
         match ret {
             ReturnExt::None => v,

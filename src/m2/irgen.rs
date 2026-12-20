@@ -45,6 +45,7 @@ struct AbiSig {
     params: Vec<AbiParam>,
     fp_mask: FpMask,
     widths: ArgWidths,
+    extra_widths: Vec<u8>,
     low_word_mask: u64,
     ret_out_ptr: bool,
     ret_is_fp: bool,
@@ -272,12 +273,21 @@ impl<'a> ModuleIrGen<'a> {
 
     fn ensure_extern_binding(&mut self, prim: ExternPrim) -> CCallee {
         let ptr_ty = (Ty::Char as i64) + (Ty::Ptr as i64);
-        let u64_ty = (Ty::LongLong as i64) | UNSIGNED_BIT;
+        let size_ty = if self.target.ptr_width_bytes() == 4 {
+            (Ty::Int as i64) | UNSIGNED_BIT
+        } else {
+            (Ty::LongLong as i64) | UNSIGNED_BIT
+        };
+        let ssize_ty = if self.target.ptr_width_bytes() == 4 {
+            Ty::Int as i64
+        } else {
+            Ty::LongLong as i64
+        };
         let i64_ty = Ty::LongLong as i64;
         let i32_ty = Ty::Int as i64;
         let long_ty = Ty::Long as i64;
         let (local_name, return_type_tag, param_types) = match prim {
-            ExternPrim::Malloc => ("malloc", Some(ptr_ty), alloc::vec![u64_ty]),
+            ExternPrim::Malloc => ("malloc", Some(ptr_ty), alloc::vec![size_ty]),
             ExternPrim::Free => ("free", None, alloc::vec![ptr_ty]),
             ExternPrim::PutChar => ("putchar", Some(i32_ty), alloc::vec![i32_ty]),
             ExternPrim::GetChar => ("getchar", Some(i32_ty), Vec::new()),
@@ -285,15 +295,19 @@ impl<'a> ModuleIrGen<'a> {
                 ("fflush", Some(i32_ty), alloc::vec![ptr_ty])
             }
             ExternPrim::Exit => ("exit", None, alloc::vec![i32_ty]),
-            ExternPrim::StrLen => ("strlen", Some(u64_ty), alloc::vec![ptr_ty]),
+            ExternPrim::StrLen => ("strlen", Some(size_ty), alloc::vec![ptr_ty]),
             // The C runtime's unbuffered write: POSIX `write`, msvcrt `_write`.
             ExternPrim::WriteFd => (
                 match self.target {
                     Target::WindowsX64 | Target::WindowsAarch64 => "_write",
                     _ => "write",
                 },
-                Some(i32_ty),
-                alloc::vec![i32_ty, ptr_ty, u64_ty],
+                Some(if self.target.is_windows() {
+                    i32_ty
+                } else {
+                    ssize_ty
+                }),
+                alloc::vec![i32_ty, ptr_ty, size_ty],
             ),
             // A stream's descriptor: POSIX `fileno`, msvcrt `_fileno`.
             ExternPrim::FileNo => (
@@ -310,13 +324,13 @@ impl<'a> ModuleIrGen<'a> {
             ExternPrim::FPutC => ("fputc", Some(i32_ty), alloc::vec![i32_ty, ptr_ty]),
             ExternPrim::FRead => (
                 "fread",
-                Some(u64_ty),
-                alloc::vec![ptr_ty, u64_ty, u64_ty, ptr_ty],
+                Some(size_ty),
+                alloc::vec![ptr_ty, size_ty, size_ty, ptr_ty],
             ),
             ExternPrim::FWrite => (
                 "fwrite",
-                Some(u64_ty),
-                alloc::vec![ptr_ty, u64_ty, u64_ty, ptr_ty],
+                Some(size_ty),
+                alloc::vec![ptr_ty, size_ty, size_ty, ptr_ty],
             ),
             ExternPrim::FSeek => ("fseek", Some(i32_ty), alloc::vec![ptr_ty, long_ty, i32_ty]),
             ExternPrim::FTell => ("ftell", Some(long_ty), alloc::vec![ptr_ty]),
@@ -377,6 +391,11 @@ impl<'a> ModuleIrGen<'a> {
 
     /// The C library's `stdout` stream, which the console's output reaches.
     fn emit_c_stdout(&mut self, b: &mut SsaBuilder) -> ValueId {
+        let ptr_lk = if self.target.ptr_width_bytes() == 4 {
+            LoadKind::U32
+        } else {
+            LoadKind::I64
+        };
         match self.target.std_stream(1) {
             StdStream::Data(name) => {
                 if !self.extern_bindings.contains_key(name)
@@ -393,7 +412,7 @@ impl<'a> ModuleIrGen<'a> {
                     self.symbols.push(Symbol {
                         name: String::from(name),
                         class: Token::Glo as i64,
-                        type_: Ty::LongLong as i64,
+                        type_: (Ty::Char as i64) + (Ty::Ptr as i64),
                         defined_here: false,
                         is_extern_decl: true,
                         linkage: Linkage::External,
@@ -402,7 +421,7 @@ impl<'a> ModuleIrGen<'a> {
                     self.symbols.len() - 1
                 });
                 let addr = b.imm_data_extern(sym as u32);
-                b.load(addr, LoadKind::I64)
+                b.load(addr, ptr_lk)
             }
             StdStream::Array { func, offset } => {
                 let ret = Some(Ty::LongLong as i64);
@@ -556,6 +575,7 @@ impl<'a> ModuleIrGen<'a> {
                 } else {
                     Linkage::Internal
                 },
+                wasm_export_name: (self.target.is_wasm() && p.exported).then(|| p.name.clone()),
                 ..Default::default()
             };
             self.symbols.push(sym);
@@ -667,6 +687,9 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
         b.set_param_widths(abi.widths);
+        if !abi.extra_widths.is_empty() {
+            b.set_extra_param_widths(abi.extra_widths.clone());
+        }
 
         let needs_alloca = proc.params.iter().any(|p| {
             !p.is_var
@@ -733,8 +756,14 @@ impl<'a> ModuleIrGen<'a> {
         );
         // Emit all register-passed ParamRefs before any stack LoadLocals so
         // entry_read_run stays contiguous and no incoming register is clobbered.
+        let is_wasm = self.target.is_wasm();
         let mut incoming: Vec<Option<ValueId>> = alloc::vec![None; abi.params.len()];
         for (i, ap) in abi.params.iter().enumerate() {
+            if is_wasm {
+                let v = b.param_ref(i as u32, ap.load);
+                incoming[i] = Some(if ap.is_f32 { b.mark_f32(v) } else { v });
+                continue;
+            }
             match plan.placements.get(i) {
                 Some(ArgPlacement::IntReg(_)) => {
                     let ref_kind = match ap.load {
@@ -752,7 +781,8 @@ impl<'a> ModuleIrGen<'a> {
         }
         for (i, ap) in abi.params.iter().enumerate() {
             if incoming[i].is_none() {
-                incoming[i] = Some(b.load_local(2 + i as i64, ap.load));
+                let v = b.load_local(2 + i as i64, ap.load);
+                incoming[i] = Some(if ap.is_f32 { b.mark_f32(v) } else { v });
             }
         }
         let incoming: Vec<ValueId> = incoming.into_iter().map(Option::unwrap).collect();
@@ -878,7 +908,12 @@ impl<'a> ModuleIrGen<'a> {
             let argc_addr = b.imm_data(args_off.argc);
             b.store(argc_addr, incoming[0], StoreKind::I32);
             let argv_addr = b.imm_data(args_off.argv);
-            b.store(argv_addr, incoming[1], StoreKind::I64);
+            let ptr_sk = if self.target.ptr_width_bytes() == 4 {
+                StoreKind::I32
+            } else {
+                StoreKind::I64
+            };
+            b.store(argv_addr, incoming[1], ptr_sk);
         }
 
         let exc_state = self.exc_state;
@@ -910,7 +945,8 @@ impl<'a> ModuleIrGen<'a> {
             let fini_block = b.new_block();
             for &init_pid in &self.typed.init_procs {
                 let pc = Self::ent_pc_of(init_pid);
-                b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
+                let c = b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
+                b.set_call_ret_type_tag(c, Some(crate::c5::compiler::types::void_ty()));
                 if let Some(es) = exc_state {
                     let act_addr = b.imm_data(es.active);
                     let act = b.load(act_addr, LoadKind::U8);
@@ -1355,8 +1391,11 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         self.b.store(t_addr2, one, StoreKind::I8);
         for &fin_pid in self.module.typed.finally_procs.iter().rev() {
             let pc = ModuleIrGen::ent_pc_of(fin_pid);
-            self.b
+            let c = self
+                .b
                 .call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
+            self.b
+                .set_call_ret_type_tag(c, Some(crate::c5::compiler::types::void_ty()));
             if let Some(es) = self.module.exc_state {
                 let a_addr = self.b.imm_data(es.active);
                 let act = self.b.load(a_addr, LoadKind::U8);
@@ -1386,6 +1425,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
     fn emit_stderr_note(&mut self, prefix: &str, text: ValueId) {
         let write = self.module.ensure_extern_binding(ExternPrim::WriteFd);
         let strlen = self.module.ensure_extern_binding(ExternPrim::StrLen);
+        let ptr_w = self.module.target.ptr_width_bytes() as u32;
         let put = |this: &mut Self, at: ValueId, len: ValueId| {
             let fd = this.b.imm(2);
             let call = this
@@ -1393,7 +1433,11 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 .call_c(write, alloc::vec![fd, at, len], FpMask::EMPTY, false);
             let mut widths = ArgWidths::default();
             widths.set(0, 4);
+            widths.set(1, ptr_w);
+            widths.set(2, ptr_w);
             this.b.set_call_arg_widths(call, widths);
+            let low = if ptr_w == 4 { 0b111 } else { 0b001 };
+            this.b.set_call_low_word_args(call, low);
         };
         let p_off = self.module.intern_string(prefix);
         let p = self.b.imm_data(p_off);
@@ -1402,6 +1446,12 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         let len = self
             .b
             .call_c(strlen, alloc::vec![text], FpMask::EMPTY, false);
+        let mut sl_w = ArgWidths::default();
+        sl_w.set(0, ptr_w);
+        self.b.set_call_arg_widths(len, sl_w);
+        if ptr_w == 4 {
+            self.b.set_call_low_word_args(len, 1);
+        }
         put(self, text, len);
         let nl_off = self.module.intern_string("\n");
         let nl = self.b.imm_data(nl_off);
@@ -4712,10 +4762,16 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 let res_slot = self.b.alloc_synthetic_local();
                 let zero = self.b.imm(0);
                 self.b.store_local(res_slot, zero, StoreKind::I32);
+                let ptr_w = self.module.target.ptr_width_bytes();
+                let ptr_lk = if ptr_w == 4 {
+                    LoadKind::U32
+                } else {
+                    LoadKind::I64
+                };
                 let argc_addr = self.b.imm_data(args_off.argc);
                 let argc = self.b.load(argc_addr, LoadKind::I32);
                 let argv_addr = self.b.imm_data(args_off.argv);
-                let argv = self.b.load(argv_addr, LoadKind::I64);
+                let argv = self.b.load(argv_addr, ptr_lk);
                 let argc_pos = self.b.binop_imm(BinOp::Gt, argc, 0);
                 let in_b = self.b.binop(BinOp::Ult, idx, argc);
                 let in_b = self.b.binop(BinOp::And, argc_pos, in_b);
@@ -4725,9 +4781,11 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 let merge = self.b.new_block();
                 self.b.branch_zero(ok, merge, do_blk);
                 self.b.switch_to(do_blk);
-                let off = self.b.binop_imm(BinOp::Shl, idx, 3);
+                let off = self
+                    .b
+                    .binop_imm(BinOp::Shl, idx, ptr_w.trailing_zeros() as i64);
                 let elem_ptr = self.b.binop(BinOp::Add, argv, off);
-                let str_ptr = self.b.load(elem_ptr, LoadKind::I64);
+                let str_ptr = self.b.load(elem_ptr, ptr_lk);
                 let nz_str = self.b.binop_imm(BinOp::Ne, str_ptr, 0);
                 let copy_blk = self.b.new_block();
                 self.b.branch_zero(nz_str, merge, copy_blk);
@@ -4809,8 +4867,16 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             arg_vals.push(self.b.imm(0));
         }
         let call = self.b.call_c(idx, arg_vals, FpMask::EMPTY, false);
+        let ptr_w = self.module.target.ptr_width_bytes() as u32;
+        let long_w = self.module.target.long_width_bytes() as u32;
         let mut widths = ArgWidths::default();
         let mut low_mask = 0u64;
+        let mut set_arg = |i: usize, w: u32| {
+            widths.set(i, w);
+            if w <= 4 {
+                low_mask |= 1u64 << i;
+            }
+        };
         match prim {
             ExternPrim::Malloc
             | ExternPrim::Free
@@ -4821,42 +4887,34 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             | ExternPrim::FTell
             | ExternPrim::FileNo
             | ExternPrim::Time => {
-                widths.set(0, 8);
+                set_arg(0, ptr_w);
             }
             ExternPrim::WriteFd => {
-                widths.set(0, 4);
-                widths.set(1, 8);
-                widths.set(2, 8);
-                low_mask = 1;
+                set_arg(0, 4);
+                set_arg(1, ptr_w);
+                set_arg(2, ptr_w);
             }
             ExternPrim::PutChar | ExternPrim::Exit => {
-                widths.set(0, 4);
-                low_mask = 1;
+                set_arg(0, 4);
             }
             ExternPrim::FOpen => {
-                widths.set(0, 8);
-                widths.set(1, 8);
+                set_arg(0, ptr_w);
+                set_arg(1, ptr_w);
             }
             ExternPrim::FPutC => {
-                widths.set(0, 4);
-                widths.set(1, 8);
-                low_mask = 1;
+                set_arg(0, 4);
+                set_arg(1, ptr_w);
             }
             ExternPrim::FRead | ExternPrim::FWrite => {
-                widths.set(0, 8);
-                widths.set(1, 8);
-                widths.set(2, 8);
-                widths.set(3, 8);
+                set_arg(0, ptr_w);
+                set_arg(1, ptr_w);
+                set_arg(2, ptr_w);
+                set_arg(3, ptr_w);
             }
             ExternPrim::FSeek => {
-                let long_w = self.module.target.long_width_bytes() as u32;
-                widths.set(0, 8);
-                widths.set(1, long_w);
-                widths.set(2, 4);
-                low_mask = 1 << 2;
-                if long_w == 4 {
-                    low_mask |= 1 << 1;
-                }
+                set_arg(0, ptr_w);
+                set_arg(1, long_w);
+                set_arg(2, 4);
             }
             ExternPrim::GetChar => {}
             _ => unreachable!(),
@@ -4987,6 +5045,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 let mut abi = build_sig_abi_ex(&self.module.typed.types, sig, false, *c_abi);
                 let fixed_len = abi.params.len();
                 if *is_variadic && args.len() > sig.params.len() {
+                    let ptr_w = self.module.target.ptr_width_bytes() as u32;
                     for arg in &args[sig.params.len()..] {
                         let idx = abi.params.len();
                         let (is_fp, width) = match arg {
@@ -4995,18 +5054,52 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                             {
                                 (true, 8)
                             }
-                            _ => (false, 8),
+                            TypedArg::Value(e) => {
+                                let resolved = self.module.typed.types.resolve_opaque(e.ty);
+                                if self.module.typed.types.is_aggregate(resolved) {
+                                    (false, ptr_w)
+                                } else if let Some((iw, _)) =
+                                    self.module.typed.types.load_width(resolved)
+                                {
+                                    let b = match iw {
+                                        IntWidth::I64 => 8,
+                                        _ => 4,
+                                    };
+                                    (false, b)
+                                } else {
+                                    (false, ptr_w)
+                                }
+                            }
+                            TypedArg::Var(_) | TypedArg::OpenArray { .. } => (false, ptr_w),
                         };
-                        abi.widths.set(idx, width);
+                        if idx < 64 {
+                            abi.widths.set(idx, width);
+                        } else {
+                            let pos = idx - 64;
+                            if abi.extra_widths.len() <= pos {
+                                abi.extra_widths.resize(pos + 1, 8);
+                            }
+                            abi.extra_widths[pos] = width as u8;
+                        }
                         if is_fp {
                             abi.fp_mask.set(idx);
+                        } else if width <= 4 && idx < 64 {
+                            abi.low_word_mask |= 1u64 << idx;
                         }
                         abi.params.push(AbiParam {
                             is_fp,
                             is_f32: false,
-                            load: if is_fp { LoadKind::F64 } else { LoadKind::I64 },
+                            load: if is_fp {
+                                LoadKind::F64
+                            } else if width <= 4 {
+                                LoadKind::U32
+                            } else {
+                                LoadKind::I64
+                            },
                             store: if is_fp {
                                 StoreKind::F64
+                            } else if width <= 4 {
+                                StoreKind::I32
                             } else {
                                 StoreKind::I64
                             },
@@ -5090,17 +5183,29 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 abi.fp_mask,
                 CallConv::Target,
             ),
-            CallKind::Foreign(pc, is_variadic, fixed_len, _) => self.b.call(
-                pc,
-                arg_vals,
-                if is_variadic { fixed_len } else { n_args },
-                abi.ret_is_fp,
-                abi.fp_mask,
-                CallConv::Target,
-            ),
+            CallKind::Foreign(pc, is_variadic, fixed_len, _) => {
+                let c = self.b.call(
+                    pc,
+                    arg_vals,
+                    if is_variadic { fixed_len } else { n_args },
+                    abi.ret_is_fp,
+                    abi.fp_mask,
+                    CallConv::Target,
+                );
+                if is_variadic {
+                    self.b.set_call_variadic(c, fixed_len);
+                }
+                c
+            }
         };
         self.b.set_call_arg_widths(call, abi.widths);
+        if !abi.extra_widths.is_empty() {
+            self.b.set_call_extra_arg_widths(call, abi.extra_widths);
+        }
         self.b.set_call_low_word_args(call, abi.low_word_mask);
+        if let Some(tag) = abi.ret_c5_tag {
+            self.b.set_call_ret_type_tag(call, Some(tag));
+        }
         let res = if abi.ret_is_f32 {
             self.b.mark_f32(call)
         } else if out_addr.is_none() && !abi.ret_is_fp {
@@ -5168,12 +5273,33 @@ fn build_sig_abi_ex(
     let mut params = Vec::new();
     let mut fp_mask = FpMask::EMPTY;
     let mut widths = ArgWidths::default();
+    let mut extra_widths: Vec<u8> = Vec::new();
     let mut low_word_mask = 0u64;
+
+    let ptr_w = types.ptr_width as u32;
+    let ptr_load = if ptr_w == 4 {
+        LoadKind::U32
+    } else {
+        LoadKind::I64
+    };
+    let ptr_store = if ptr_w == 4 {
+        StoreKind::I32
+    } else {
+        StoreKind::I64
+    };
 
     let mut push_param =
         |is_fp: bool, is_f32: bool, load: LoadKind, store: StoreKind, width: u32| {
             let idx = params.len();
-            widths.set(idx, width);
+            if idx < 64 {
+                widths.set(idx, width);
+            } else {
+                let pos = idx - 64;
+                if extra_widths.len() <= pos {
+                    extra_widths.resize(pos + 1, 8);
+                }
+                extra_widths[pos] = width as u8;
+            }
             if is_fp {
                 fp_mask.set(idx);
             } else if width <= 4 && idx < 64 {
@@ -5188,19 +5314,19 @@ fn build_sig_abi_ex(
         };
 
     if needs_static_link {
-        push_param(false, false, LoadKind::I64, StoreKind::I64, 8);
+        push_param(false, false, ptr_load, ptr_store, ptr_w);
     }
 
     let ret_out_ptr = sig.return_type.is_some_and(|rt| types.is_aggregate(rt));
     if ret_out_ptr {
-        push_param(false, false, LoadKind::I64, StoreKind::I64, 8);
+        push_param(false, false, ptr_load, ptr_store, ptr_w);
     }
 
     for ps in &sig.params {
         let resolved = types.resolve_opaque(ps.ty);
         match types.get(resolved).kind {
             M2TypeKind::OpenArray { dims, .. } => {
-                push_param(false, false, LoadKind::I64, StoreKind::I64, 8);
+                push_param(false, false, ptr_load, ptr_store, ptr_w);
                 if !is_foreign {
                     for _ in 0..dims {
                         push_param(false, false, LoadKind::I64, StoreKind::I64, 8);
@@ -5208,7 +5334,7 @@ fn build_sig_abi_ex(
                 }
             }
             _ if ps.is_var || types.is_aggregate(resolved) => {
-                push_param(false, false, LoadKind::I64, StoreKind::I64, 8);
+                push_param(false, false, ptr_load, ptr_store, ptr_w);
             }
             _ => {
                 if let Some(rw) = types.real_width(resolved) {
@@ -5235,13 +5361,14 @@ fn build_sig_abi_ex(
             Some(RealWidth::F64) => (true, false, Some(Ty::Double as i64)),
             None => (false, false, c5_type_tag(types, rt)),
         },
-        _ => (false, false, None),
+        _ => (false, false, Some(crate::c5::compiler::types::void_ty())),
     };
 
     AbiSig {
         params,
         fp_mask,
         widths,
+        extra_widths,
         low_word_mask,
         ret_out_ptr,
         ret_is_fp,
@@ -5289,6 +5416,17 @@ fn c5_type_tag(types: &TypeTable, ty: M2TypeId) -> Option<i64> {
             RealWidth::F32 => Ty::Float as i64,
             RealWidth::F64 => Ty::Double as i64,
         });
+    }
+    let base = types.base_type(ty);
+    if matches!(
+        types.get(base).kind,
+        M2TypeKind::Pointer { .. }
+            | M2TypeKind::Procedure(_)
+            | M2TypeKind::Address
+            | M2TypeKind::Nil
+            | M2TypeKind::Opaque { concrete: None, .. }
+    ) {
+        return Some((Ty::Char as i64) + (Ty::Ptr as i64));
     }
     match types.load_width(ty) {
         Some((IntWidth::I8, true)) => Some(Ty::Char as i64),

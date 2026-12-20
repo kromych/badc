@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use badc::m2::{
     CompilationUnit, Dialect, LineMap, ParseError, ParseOptions, STDLIB_UNIT, TypedProgram,
     UnitKind, analyze_modules_with_external, is_stdlib_module, lower_to_program_named,
-    parse_with_options, resolve_stdlib_modules_opt, stdlib::collect_unit_imports,
+    parse_with_options, resolve_stdlib_modules_for_target, stdlib::collect_unit_imports,
 };
 use badc::{
     BinaryFormat, Compiler, NativeOptions, OnDemandSources, Vm, emit_native_with_options,
@@ -511,7 +511,7 @@ fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgra
     let (std_defs, std_impls) = if cli.front.m2_no_stdlib {
         (Vec::new(), Vec::new())
     } else {
-        match resolve_stdlib_modules_opt(&raw_defs, &raw_impls, main_unit) {
+        match resolve_stdlib_modules_for_target(&raw_defs, &raw_impls, main_unit, cli.target) {
             Ok(pair) => pair,
             Err(errs) => {
                 print_m2_errors(&errs, "<stdlib>", "", &LineMap::new(""));
@@ -563,6 +563,7 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         && !cli.syntax_only
         && !cli.compile_only
         && !part.has_mixed()
+        && !cli.link.no_entry
         && !matches!(cli.mode, Mode::SharedLibrary | Mode::BuildArchive)
     {
         fail(
@@ -588,8 +589,9 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         .map(|u| (u.unit.span.unit, u.path.clone()))
         .collect();
     use badc::Subsystem as S;
-    let hosted =
-        !cli.freestanding && matches!(cli.link.subsystem, None | Some(S::Console | S::Windows));
+    let hosted = !cli.freestanding
+        && (!cli.target.is_wasm() || cli.target.is_wasi())
+        && matches!(cli.link.subsystem, None | Some(S::Console | S::Windows));
     let checks = !cli.front.m2_no_checks;
     let mut program = lower_to_program_named(&typed, cli.target, checks, hosted, &names);
     let units: Vec<&LoadedUnit> = (loaded.main.iter())
@@ -605,6 +607,7 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     }
     let main_path = loaded.main.as_ref().map(|m| m.path.as_str());
     if matches!(cli.mode, Mode::Interp | Mode::Jit) {
+        super::native_link::refuse_in_process_wasm_target(&cli);
         let exec = run_in_process(cli, inputs, stdin, program, part, &primary_path, main_path);
         return super::hand_off(exec);
     }
@@ -615,9 +618,6 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
         return write_archive(&cli, inputs, stdin, program, part, &primary_path);
     }
     if matches!(cli.mode, Mode::NativeExecutable | Mode::SharedLibrary) {
-        let placed = cli.exec_form().placed() && cli.target.binary_format() == BinaryFormat::Elf;
-        let shared = cli.mode == Mode::SharedLibrary;
-        let m2_obj = emit_m2_object(&cli, &program, &primary_path, shared, !placed);
         let default_stem = remap_inputs_for_link(
             &mut inputs,
             part.other,
@@ -626,6 +626,21 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
             &primary_path,
         );
         let stem = Some(default_stem.as_str());
+        if cli.target.is_wasm() {
+            let bytes = emit_m2_wasm_bytes(&cli, &program);
+            super::native_link::link_wasm_bytes_with_prebuilt(
+                &cli,
+                inputs,
+                stdin,
+                &bytes,
+                &primary_path,
+                stem,
+            );
+            return;
+        }
+        let placed = cli.exec_form().placed() && cli.target.binary_format() == BinaryFormat::Elf;
+        let shared = cli.mode == Mode::SharedLibrary;
+        let m2_obj = emit_m2_object(&cli, &program, &primary_path, shared, !placed);
         super::native_link::link_image_with_prebuilt(&cli, inputs, stdin, vec![m2_obj], stem);
         return;
     }
@@ -912,6 +927,23 @@ fn write_archive(
     inputs.sources = part.other;
     let member = vec![(format!("{base}.o"), bytes)];
     super::objects::build_archive_with_prebuilt(cli, &inputs, stdin, member);
+}
+
+fn emit_m2_wasm_bytes(cli: &Cli, program: &badc::Program) -> Vec<u8> {
+    let mut reloc_opts =
+        cli.codegen
+            .relocatable_options(cli.front.optimize, false, &cli.front.diag);
+    reloc_opts.dump_ssa = cli.codegen.dump_ssa;
+    if cli.codegen.verify_ssa {
+        reloc_opts = reloc_opts.with_verify_ssa();
+    }
+    match emit_native_with_options(program, cli.target, reloc_opts) {
+        Ok(b) => b,
+        Err(e) => {
+            eprint_error("badc: ", &e);
+            std::process::exit(1);
+        }
+    }
 }
 
 fn emit_m2_object(

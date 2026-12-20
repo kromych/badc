@@ -177,9 +177,11 @@ pub struct TypeTable {
     pub ty_longcomplex: M2TypeId,
     pub ty_bitset: M2TypeId,
     pub ty_proc: M2TypeId,
+    pub ptr_width: u64,
     pub ty_address: M2TypeId,
     pub ty_word: M2TypeId,
     pub ty_word32: M2TypeId,
+    pub ty_word64: M2TypeId,
     pub ty_byte: M2TypeId,
 }
 
@@ -191,6 +193,22 @@ impl Default for TypeTable {
 
 impl TypeTable {
     pub fn new() -> Self {
+        Self::with_ptr_width(8)
+    }
+
+    pub fn for_target(target: crate::Target) -> Self {
+        Self::with_ptr_width(target.ptr_width_bytes() as u64)
+    }
+
+    pub fn ptr_int_width(&self) -> IntWidth {
+        if self.ptr_width == 4 {
+            IntWidth::I32
+        } else {
+            IntWidth::I64
+        }
+    }
+
+    fn with_ptr_width(ptr_width: u64) -> Self {
         let mut types = Vec::new();
         let mut push = |kind: M2TypeKind, size: u64, align: u64| -> M2TypeId {
             let id = M2TypeId(types.len() as u32);
@@ -199,7 +217,7 @@ impl TypeTable {
         };
         let ty_error = push(M2TypeKind::Error, 0, 1);
         let ty_void = push(M2TypeKind::Void, 0, 1);
-        let ty_nil = push(M2TypeKind::Nil, 8, 8);
+        let ty_nil = push(M2TypeKind::Nil, ptr_width, ptr_width);
         let ty_int_lit = push(M2TypeKind::IntLit, 8, 8);
         let ty_real_lit = push(M2TypeKind::RealLit, 8, 8);
         let ty_boolean = push(M2TypeKind::Boolean, 1, 1);
@@ -302,11 +320,11 @@ impl TypeTable {
                 return_type: None,
                 optional_result: false,
             }),
-            8,
-            8,
+            ptr_width,
+            ptr_width,
         );
-        let ty_address = push(M2TypeKind::Address, 8, 8);
-        let ty_word = push(M2TypeKind::Word, 8, 8);
+        let ty_address = push(M2TypeKind::Address, ptr_width, ptr_width);
+        let ty_word = push(M2TypeKind::Word, ptr_width, ptr_width);
         let ty_word32 = push(
             M2TypeKind::Int {
                 width: IntWidth::I32,
@@ -315,9 +333,18 @@ impl TypeTable {
             4,
             4,
         );
+        let ty_word64 = push(
+            M2TypeKind::Int {
+                width: IntWidth::I64,
+                signed: false,
+            },
+            8,
+            8,
+        );
         let ty_byte = push(M2TypeKind::Byte, 1, 1);
 
         Self {
+            ptr_width,
             types,
             names: BTreeMap::new(),
             ty_error,
@@ -347,6 +374,7 @@ impl TypeTable {
             ty_address,
             ty_word,
             ty_word32,
+            ty_word64,
             ty_byte,
         }
     }
@@ -673,14 +701,14 @@ impl TypeTable {
             (M2TypeKind::Word, _)
                 if src_base != self.ty_void
                     && self.get(src).size > 0
-                    && self.get(src).size <= 8 =>
+                    && self.get(src).size <= self.ptr_width =>
             {
                 true
             }
             (_, M2TypeKind::Word)
                 if dst_base != self.ty_void
                     && self.get(dst).size > 0
-                    && self.get(dst).size <= 8 =>
+                    && self.get(dst).size <= self.ptr_width =>
             {
                 true
             }
@@ -743,7 +771,8 @@ impl TypeTable {
             | M2TypeKind::Address
             | M2TypeKind::Word
             | M2TypeKind::Nil
-            | M2TypeKind::IntLit => Some((IntWidth::I64, false)),
+            | M2TypeKind::Opaque { concrete: None, .. } => Some((self.ptr_int_width(), false)),
+            M2TypeKind::IntLit => Some((IntWidth::I64, true)),
             _ => None,
         }
     }

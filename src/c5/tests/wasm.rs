@@ -729,14 +729,6 @@ fn wasm_jit_and_non_c_frontends_reject_target() {
         };
         assert!(crate::c3::compile_units(&[], &opts).is_err());
     }
-    #[cfg(feature = "modula2")]
-    {
-        let opts = crate::m2::CompileOptions {
-            target: Target::Wasm32,
-            ..Default::default()
-        };
-        assert!(crate::m2::compile_parsed_modules(&[], &[], None, opts).is_err());
-    }
     #[cfg(feature = "zig")]
     {
         let opts = crate::zig::CompileOptions {
@@ -755,7 +747,7 @@ fn wasm_jit_and_non_c_frontends_reject_target() {
     }
 }
 
-#[cfg(feature = "hare")]
+#[cfg(any(feature = "hare", feature = "modula2"))]
 #[test]
 fn frontends_compile_wasm_and_check_objects_when_linking() {
     let targets = [
@@ -799,6 +791,19 @@ fn frontends_compile_wasm_and_check_objects_when_linking() {
                 "{tgt:?}: @init is an init function"
             );
             emit_obj(out.program, tgt, "hare");
+        }
+        #[cfg(feature = "modula2")]
+        {
+            let opts = crate::m2::CompileOptions {
+                target: tgt,
+                ..Default::default()
+            };
+            let prog = crate::m2::compile_with_options(
+                "MODULE Main; VAR x: INTEGER; BEGIN x := 7 END Main.\n",
+                opts,
+            )
+            .expect("compile modula-2 for wasm");
+            emit_obj(prog, tgt, "modula2");
         }
     }
 }

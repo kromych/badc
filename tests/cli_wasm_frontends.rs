@@ -387,12 +387,440 @@ fn hare_driver_passes_link_options_to_the_wasm_link() {
 }
 
 #[test]
+fn modula2_wasm_freestanding_wasi_and_c_interop() {
+    let dir = tempdir("m2");
+
+    write_src(
+        &dir,
+        "FreeMod.def",
+        r#"
+DEFINITION MODULE FreeMod;
+PROCEDURE Compute(x: INTEGER): INTEGER;
+END FreeMod.
+"#,
+    );
+    write_src(
+        &dir,
+        "FreeMod.mod",
+        r#"
+IMPLEMENTATION MODULE FreeMod;
+FROM SYSTEM IMPORT ADDRESS;
+PROCEDURE Compute(x: INTEGER): INTEGER;
+BEGIN
+  RETURN x * 3 + VAL(INTEGER, SIZE(ADDRESS))
+END Compute;
+END FreeMod.
+"#,
+    );
+    must_badc(
+        &dir,
+        &["-c", "--target=wasm32", "FreeMod.mod", "-o", "FreeMod.o"],
+    );
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32",
+            "--no-entry",
+            "FreeMod.o",
+            "-o",
+            "FreeMod.wasm",
+        ],
+    );
+    if !common::requires("node", common::node_runs()) {
+        return;
+    }
+    let free_out = run_node_js(
+        &dir.join("FreeMod.wasm"),
+        "console.log(inst.exports.FreeMod__Compute(10));",
+    );
+    assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
+    assert_eq!(free_out.stdout.trim(), "34");
+
+    write_src(
+        &dir,
+        "CBridge.def",
+        r#"
+<*+ CSTDLIB *>
+<*+ M2EXTENSIONS *>
+DEFINITION MODULE [2] CBridge;
+FROM SYSTEM IMPORT int;
+
+TYPE
+  Single = RECORD v: int END;
+  Pair = RECORD a, b: int END;
+
+PROCEDURE c_pair_sum(VAR s: Single; VAR p: Pair; VAR out_val: int): int;
+END CBridge.
+"#,
+    );
+    write_src(
+        &dir,
+        "c_m2.c",
+        r#"
+typedef struct { int v; } Single;
+typedef struct { int a; int b; } Pair;
+
+extern int M2Export__DoubleIt(int x);
+
+int c_pair_sum(const Single *s, const Pair *p, int *out_val) {
+    *out_val = M2Export__DoubleIt(p->a + p->b);
+    return s->v + p->a + p->b;
+}
+"#,
+    );
+    write_src(
+        &dir,
+        "M2Export.def",
+        r#"
+DEFINITION MODULE M2Export;
+PROCEDURE DoubleIt(x: INTEGER): INTEGER;
+END M2Export.
+"#,
+    );
+    write_src(
+        &dir,
+        "M2Export.mod",
+        r#"
+IMPLEMENTATION MODULE M2Export;
+PROCEDURE DoubleIt(x: INTEGER): INTEGER;
+BEGIN
+  RETURN x * 2
+END DoubleIt;
+END M2Export.
+"#,
+    );
+    write_src(
+        &dir,
+        "M2App.mod",
+        r#"
+MODULE M2App;
+IMPORT CBridge, M2Export, ProgramArgs, LongMath, Storage, TextIO, STextIO, SWholeIO;
+FROM SYSTEM IMPORT ADDRESS;
+
+VAR
+  s: CBridge.Single;
+  p: CBridge.Pair;
+  outVal, total, rootInt: INTEGER;
+  argBuf: ARRAY [0..63] OF CHAR;
+  heapPtr: POINTER TO INTEGER;
+BEGIN
+  s.v := 7;
+  p.a := 10;
+  p.b := 5;
+  total := CBridge.c_pair_sum(s, p, outVal);
+  rootInt := TRUNC(LongMath.sqrt(81.0));
+  Storage.ALLOCATE(heapPtr, SIZE(INTEGER));
+  heapPtr^ := total + outVal + rootInt;
+  STextIO.WriteString("m2=");
+  SWholeIO.WriteInt(heapPtr^, 1);
+  STextIO.WriteString(" ptr=");
+  SWholeIO.WriteInt(VAL(INTEGER, SIZE(ADDRESS)), 1);
+  STextIO.WriteString(" argc=");
+  SWholeIO.WriteInt(ProgramArgs.ArgCount(), 1);
+  IF ProgramArgs.IsArgPresent() THEN
+    TextIO.ReadRestLine(ProgramArgs.ArgChan(), argBuf);
+    STextIO.WriteString(" arg1=");
+    STextIO.WriteString(argBuf);
+  END;
+  STextIO.WriteLn;
+  Storage.DEALLOCATE(heapPtr, SIZE(INTEGER));
+  IF (total = 22) AND (outVal = 30) AND (rootInt = 9) THEN
+    HALT(0)
+  ELSE
+    HALT(1)
+  END
+END M2App.
+"#,
+    );
+
+    for (tgt, want_ptr) in [("wasm32-wasi", 4), ("wasm64-wasi", 8)] {
+        for opt in [false, true] {
+            let tag = format!("{tgt}-{}", if opt { "O" } else { "O0" });
+            let c_o = format!("cm2_{tag}.o");
+            let out_wasm = format!("m2_{tag}.wasm");
+            let mut c_args = vec!["-c", "--verify-ssa", "--target", tgt, "c_m2.c", "-o", &c_o];
+            let mut m2_args = vec![
+                "--target",
+                tgt,
+                "--verify-ssa",
+                "M2App.mod",
+                "M2Export.mod",
+                &c_o,
+                "-o",
+                &out_wasm,
+            ];
+            if opt {
+                c_args.push("-O");
+                m2_args.push("-O");
+            }
+            must_badc(&dir, &c_args);
+            must_badc(&dir, &m2_args);
+            if !common::engine_runs(&dir.join(&out_wasm)) {
+                continue;
+            }
+            let run = run_wasi(&dir.join(&out_wasm), &["m2app", "hello", "world"], &[], &[]);
+            assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
+            assert_eq!(
+                run.stdout.trim(),
+                format!("m2=61 ptr={want_ptr} argc=3 arg1=hello"),
+                "{tag} stdout mismatch"
+            );
+        }
+    }
+}
+
+#[test]
+fn hare_and_modula2_wasm_globals_unions_fn_pointers_and_c_variadics() {
+    let dir = tempdir("hare-m2-edges");
+
+    write_src(
+        &dir,
+        "h_edges.ha",
+        r#"
+@symbol("printf") fn printf(fmt: *const u8, ...) int;
+
+let G_VAL: int = 17;
+let G_PTR: *int = &G_VAL;
+const G_STR: str = "hare_ok";
+const G_ARR: [3]int = [10, 20, 30];
+let G_SLICE: []int = G_ARR[..];
+
+type val = (int | str | *int);
+
+fn add1(x: int) int = x + 1;
+fn mul2(x: int) int = x * 2;
+let G_FN: *fn(_: int) int = &mul2;
+fn apply(f: *fn(_: int) int, x: int) int = f(x);
+
+fn sum_var(nums: int...) int = {
+    let s = 0;
+    for (let i = 0z; i < len(nums); i += 1z) s += nums[i];
+    return s;
+};
+
+fn many_h(
+    a0: int, a1: int, a2: int, a3: int, a4: int, a5: int, a6: int, a7: int,
+    a8: int, a9: int, a10: int, a11: int, a12: int, a13: int, a14: int, a15: int,
+    a16: int, a17: int, a18: int, a19: int, a20: int, a21: int, a22: int, a23: int,
+    a24: int, a25: int, a26: int, a27: int, a28: int, a29: int, a30: int, a31: int,
+    a32: int, a33: int, a34: int, a35: int, a36: int, a37: int, a38: int, a39: int,
+    a40: int, a41: int, a42: int, a43: int, a44: int, a45: int, a46: int, a47: int,
+    a48: int, a49: int, a50: int, a51: int, a52: int, a53: int, a54: int, a55: int,
+    a56: int, a57: int, a58: int, a59: int, a60: int, a61: int, a62: int, a63: int,
+    a64: int, a65: i64
+) int = a0 + a63 + a64 + (a65: int);
+
+@fini fn on_exit() void = {
+    const msg: [6]u8 = ['f', 'i', 'n', 'i', '\n', 0u8];
+    _ = printf(&msg[0]);
+};
+
+export fn main() void = {
+    let u: val = G_PTR;
+    let from_u = match (u) {
+    case let p: *int => yield *p;
+    case let i: int => yield i;
+    case let s: str => yield len(s): int;
+    };
+    let dyn: []int = [];
+    append(dyn, 3)!;
+    append(dyn, 4)!;
+    append(dyn, 5)!;
+    delete(dyn[0]);
+    let dyn_sum = 0;
+    for (let i = 0z; i < len(dyn); i += 1z) dyn_sum += dyn[i];
+    free(dyn);
+    let many = many_h(
+        1,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,2,
+        3, 4i64
+    );
+    let total = from_u + G_SLICE[1] + apply(&add1, 5) + apply(G_FN, 6)
+        + sum_var(1, 2, 3) + dyn_sum + (len(G_STR): int) + many;
+    const fmt: [10]u8 = ['t', 'o', 't', '=', '%', 'd', '\n', 0u8, 0u8, 0u8];
+    _ = printf(&fmt[0], total);
+    assert(total == 87);
+};
+"#,
+    );
+    write_src(&dir, "h_mix_c.c", "int c_inc(int x) { return x + 100; }\n");
+    write_src(
+        &dir,
+        "h_mix.ha",
+        "@symbol(\"c_inc\") fn c_inc(x: int) int;\n\
+         @symbol(\"exit\") fn c_exit(code: int) never;\n\
+         export fn main() void = c_exit(if (c_inc(5) == 105) 0 else 1);\n",
+    );
+
+    for tgt in ["wasm32-wasi", "wasm64-wasi"] {
+        let out = format!("h_edges_{tgt}.wasm");
+        must_badc(
+            &dir,
+            &[
+                "--hare",
+                "--target",
+                tgt,
+                "-O",
+                "--verify-ssa",
+                "h_edges.ha",
+                "-o",
+                &out,
+            ],
+        );
+        if !common::requires("node", common::node_runs()) {
+            return;
+        }
+        if !common::engine_runs(&dir.join(&out)) {
+            continue;
+        }
+        let run = run_wasi(&dir.join(&out), &["h_edges"], &[], &[]);
+        assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
+        assert_eq!(run.stdout.trim(), "tot=87\nfini");
+    }
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32-wasi",
+            "h_mix.ha",
+            "h_mix_c.c",
+            "-o",
+            "h_mix.wasm",
+        ],
+    );
+    let mix_run = run_wasi(&dir.join("h_mix.wasm"), &["h_mix"], &[], &[]);
+    assert_eq!(mix_run.exit, 0, "stderr: {}", mix_run.stderr);
+
+    write_src(
+        &dir,
+        "M2AdvBridge.def",
+        r#"
+<*+ CSTDLIB *>
+<*+ M2EXTENSIONS *>
+DEFINITION MODULE [2] M2AdvBridge;
+FROM SYSTEM IMPORT int, size_t, BYTE;
+PROCEDURE snprintf(VAR buf: ARRAY OF CHAR; n: size_t; fmt-: ARRAY OF CHAR; SEQ x: BYTE): int;
+END M2AdvBridge.
+"#,
+    );
+    write_src(
+        &dir,
+        "M2Adv.mod",
+        r#"
+MODULE M2Adv;
+IMPORT M2AdvBridge, EXCEPTIONS, StreamFile, TextIO, STextIO, SWholeIO;
+FROM ChanConsts IMPORT OpenResults;
+
+TYPE Fn = PROCEDURE(INTEGER): INTEGER;
+
+VAR
+  src: EXCEPTIONS.ExceptionSource;
+  buf, line: ARRAY [0..63] OF CHAR;
+  cid: StreamFile.ChanId;
+  res: OpenResults;
+  caught, n, acc, many: INTEGER;
+  s: BITSET;
+
+PROCEDURE TopAdd(x: INTEGER): INTEGER;
+BEGIN RETURN x + 10 END TopAdd;
+
+PROCEDURE Outer(base: INTEGER): INTEGER;
+  VAR local: INTEGER;
+  PROCEDURE Inner(delta: INTEGER): INTEGER;
+  BEGIN local := local + delta; RETURN local + base END Inner;
+  PROCEDURE CallVia(f: Fn; x: INTEGER): INTEGER;
+  BEGIN RETURN f(x) END CallVia;
+BEGIN
+  local := 5;
+  RETURN Inner(3) + CallVia(TopAdd, 7)
+END Outer;
+
+PROCEDURE Many(
+  a0,a1,a2,a3,a4,a5,a6,a7, a8,a9,a10,a11,a12,a13,a14,a15,
+  a16,a17,a18,a19,a20,a21,a22,a23, a24,a25,a26,a27,a28,a29,a30,a31,
+  a32,a33,a34,a35,a36,a37,a38,a39, a40,a41,a42,a43,a44,a45,a46,a47,
+  a48,a49,a50,a51,a52,a53,a54,a55, a56,a57,a58,a59,a60,a61,a62,a63,
+  a64,a65: INTEGER): INTEGER;
+BEGIN RETURN a0 + a63 + a64 + a65 END Many;
+
+PROCEDURE RaiseTest;
+BEGIN EXCEPTIONS.RAISE(src, 42, "boom") END RaiseTest;
+
+PROCEDURE CatchTest(VAR outCaught: INTEGER);
+BEGIN
+  outCaught := 0;
+  RaiseTest;
+EXCEPT
+  IF EXCEPTIONS.IsCurrentSource(src) THEN
+    outCaught := VAL(INTEGER, EXCEPTIONS.CurrentNumber(src));
+    RETURN
+  END;
+END CatchTest;
+
+BEGIN
+  EXCEPTIONS.AllocateSource(src);
+  CatchTest(caught);
+  s := BITSET{1, 3, 5};
+  acc := Outer(4);
+  IF (3 IN s) AND ~(2 IN s) THEN acc := acc + 1 END;
+  many := Many(
+    1,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,2,
+    3, 4);
+  n := M2AdvBridge.snprintf(buf, SIZE(buf), "a=%d c=%d m=%d", acc, caught, many);
+  StreamFile.Open(cid, "/work/m2_adv.txt", StreamFile.write + StreamFile.old + StreamFile.text, res);
+  IF res # opened THEN HALT(11) END;
+  TextIO.WriteString(cid, buf);
+  TextIO.WriteLn(cid);
+  StreamFile.Close(cid);
+  StreamFile.Open(cid, "/work/m2_adv.txt", StreamFile.read + StreamFile.text, res);
+  IF res # opened THEN HALT(12) END;
+  TextIO.ReadRestLine(cid, line);
+  StreamFile.Close(cid);
+  STextIO.WriteString(line);
+  STextIO.WriteString(" n=");
+  SWholeIO.WriteInt(n, 1);
+  STextIO.WriteLn;
+FINALLY
+  STextIO.WriteString("m2_finally");
+  STextIO.WriteLn;
+END M2Adv.
+"#,
+    );
+    let m2_work = dir.join("m2work");
+    std::fs::create_dir_all(&m2_work).expect("create m2work");
+    for tgt in ["wasm32-wasi", "wasm64-wasi"] {
+        let out = format!("m2_adv_{tgt}.wasm");
+        must_badc(
+            &dir,
+            &[
+                "--target",
+                tgt,
+                "-O",
+                "--verify-ssa",
+                "M2Adv.mod",
+                "-o",
+                &out,
+            ],
+        );
+        if !common::engine_runs(&dir.join(&out)) {
+            continue;
+        }
+        let run = run_wasi(&dir.join(&out), &["m2_adv"], &[], &[("/work", &m2_work)]);
+        assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
+        assert_eq!(run.stdout.trim(), "a=30 c=42 m=10 n=14\nm2_finally");
+    }
+}
+
+#[test]
 fn jit_and_interpreter_refuse_wasm_targets_for_the_frontends() {
     let dir = tempdir("wasm-refusals");
     write_src(&dir, "r.ha", "export fn main() void = void;\n");
+    write_src(&dir, "R.mod", "MODULE R; BEGIN END R.\n");
     let rejected: &[&[&str]] = &[
         &["--hare", "--jit", "--target=wasm32-wasi", "r.ha"],
         &["--hare", "--interp", "--target=wasm32-wasi", "r.ha"],
+        &["--jit", "--target=wasm32-wasi", "R.mod"],
+        &["--interp", "--target=wasm32-wasi", "R.mod"],
     ];
     for args in rejected {
         let out = run_badc(&dir, args);

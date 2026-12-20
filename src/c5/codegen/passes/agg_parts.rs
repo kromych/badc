@@ -58,6 +58,7 @@
 
 use crate::c5::ir::CallOperands;
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 
 use crate::c5::codegen::abi_classify::{RegClass, RegPart, ScalarKind, register_parts};
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
@@ -195,46 +196,66 @@ fn gap_stores(out: &mut Vec<(u32, u32, StoreKind)>, mut lo: u32, hi: u32) {
     }
 }
 
-/// Whether every use of the object at `slot` is a load or store at a
+/// The stack objects some use of which is not a load or store at a
 /// constant offset or a copy between it and another object, the uses
-/// `sroa` splits an object over; a `Return` of its address counts as one
-/// when the pass rewrites it.
-fn splits_by_fields(func: &FunctionSsa, slot: i64, returns_parts: bool) -> bool {
-    let n = func.insts.len();
-    let mut addrs = alloc::vec![false; n];
-    for (v, inst) in func.insts.iter().enumerate() {
-        addrs[v] = match inst {
-            Inst::LocalAddr(s) => *s == slot,
-            Inst::BinopI {
-                op: BinOp::Add | BinOp::Sub,
-                lhs,
-                ..
-            } => addrs[*lhs as usize],
-            _ => false,
-        };
-    }
-    let names = |v: ValueId| (v as usize) < n && addrs[v as usize];
-    let escapes = |inst: &Inst| match inst {
-        Inst::Load { .. } | Inst::BinopI { .. } => false,
-        Inst::Store { value, .. } => names(*value),
-        Inst::Mcpy { dst, src, .. } => names(*dst) && names(*src),
-        _ => {
-            let mut any = false;
-            inst.for_each_operand(|o| any |= names(o));
-            any
+/// `sroa` splits an object over; a `Return` of an object's address counts
+/// as one when the pass rewrites it. One walk serves every object.
+struct Unsplit(Vec<i64>);
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// Instructions [`Unsplit::of`] walked on this thread.
+    static WALKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+impl Unsplit {
+    fn of(func: &FunctionSsa, returns_parts: bool) -> Self {
+        #[cfg(all(test, feature = "std"))]
+        WALKED.with(|w| w.set(w.get() + func.insts.len()));
+        // The frame slot whose object each value addresses, 0 for none.
+        let mut base = alloc::vec![0i64; func.insts.len()];
+        for (v, inst) in func.insts.iter().enumerate() {
+            base[v] = match inst {
+                Inst::LocalAddr(s) if *s < 0 => *s,
+                Inst::BinopI {
+                    op: BinOp::Add | BinOp::Sub,
+                    lhs,
+                    ..
+                } => base.get(*lhs as usize).copied().unwrap_or(0),
+                _ => 0,
+            };
         }
-    };
-    if func.insts.iter().any(escapes) {
-        return false;
-    }
-    func.blocks.iter().all(|b| match b.terminator {
-        Terminator::Return(_) if returns_parts => true,
-        ref t => {
-            let mut any = false;
-            t.for_each_operand(|o| any |= names(o));
-            !any
+        let slot = |v: ValueId| base.get(v as usize).copied().unwrap_or(0);
+        let mut out = Vec::new();
+        for inst in &func.insts {
+            match inst {
+                Inst::Load { .. } | Inst::BinopI { .. } => {}
+                Inst::Store { value, .. } => out.push(slot(*value)),
+                Inst::Mcpy { dst, src, .. } => {
+                    if slot(*dst) == slot(*src) {
+                        out.push(slot(*dst));
+                    }
+                }
+                _ => inst.for_each_operand(|o| out.push(slot(o))),
+            }
         }
-    })
+        for b in &func.blocks {
+            if !(returns_parts && matches!(b.terminator, Terminator::Return(_))) {
+                b.terminator.for_each_operand(|o| out.push(slot(o)));
+            }
+        }
+        out.retain(|&s| s != 0);
+        out.sort_unstable();
+        out.dedup();
+        Self(out)
+    }
+
+    /// Whether the object at `slot`, a frame slot below the frame base,
+    /// splits by field.
+    fn splits(&self, slot: i64) -> bool {
+        debug_assert!(slot < 0);
+        self.0.binary_search(&slot).is_err()
+    }
 }
 
 /// The stores that carry part `p`, arriving as `value`, into the object
@@ -415,6 +436,7 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
     let counts = crate::c5::codegen::ssa::operands::compute_use_counts(func);
     let reads = crate::c5::codegen::ssa::emit_common::entry_read_run(func, &counts);
     let store_at = reads.last().map_or(entry_at, |&v| At::After(v as ValueId));
+    let unsplit = OnceCell::new();
     let mut stores = Vec::new();
     let mut taken: Vec<usize> = Vec::new();
     for (i, agg) in func.param_aggs.iter().enumerate() {
@@ -434,7 +456,9 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
         if !tape_carries(&parts, desc.fields.len()) {
             continue;
         }
-        let split = splits_by_fields(func, slot, ret_parts.is_some());
+        let split = unsplit
+            .get_or_init(|| Unsplit::of(func, ret_parts.is_some()))
+            .splits(slot);
         let mut values = Vec::new();
         for (k, p) in parts.into_iter().enumerate() {
             let kind = part_kind(&p);
@@ -463,7 +487,7 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
     }
     // The call-side stores go first: a return at the same block end may
     // gather what they store.
-    let calls = call_parts(func, target, &mut plan, ret_parts.is_some());
+    let calls = call_parts(func, target, &mut plan, &unsplit, ret_parts.is_some());
     let args = argument_values(func, target, &mut plan);
     let mut bundles: Vec<(usize, ValueId)> = Vec::new();
     if let Some((ai, parts)) = ret_parts {
@@ -713,6 +737,7 @@ fn call_parts(
     func: &FunctionSsa,
     target: Target,
     plan: &mut Plan,
+    unsplit: &OnceCell<Unsplit>,
     returns_parts: bool,
 ) -> Vec<ValueId> {
     let mut calls = Vec::new();
@@ -761,7 +786,9 @@ fn call_parts(
                     plan.push(at, part, kind == LoadKind::F32)
                 })
                 .collect();
-            let split = splits_by_fields(func, slot, returns_parts);
+            let split = unsplit
+                .get_or_init(|| Unsplit::of(func, returns_parts))
+                .splits(slot);
             let mut addr = None;
             for (p, &value) in parts.iter().zip(&values) {
                 scatter(plan, at, slot, &mut addr, value, p, desc, split);
@@ -1082,6 +1109,72 @@ mod tests {
                 };
                 assert_eq!(stores, want, "{target:?} {name}: {t}");
             }
+        }
+    }
+
+    /// Each object's own uses decide its stores: beside a parameter whose
+    /// address reaches a call, another parameter splits by field.
+    #[test]
+    fn each_object_is_decided_by_its_own_uses() {
+        const SRC: &str = "struct S { char c; int i; };\n\
+            int g(const struct S *p);\n\
+            int two(struct S s, struct S t) { return g(&s) + t.i; }";
+        for target in [Target::LinuxAarch64, Target::LinuxX64] {
+            let mut f = walked(SRC, "two", target);
+            let slots = [f.param_local_slots[0], f.param_local_slots[1]];
+            run(core::slice::from_mut(&mut f), target);
+            let t = text(&f);
+            let mut stores = [Vec::new(), Vec::new()];
+            for v in f.blocks[0].inst_range.clone() {
+                let (slot, disp, kind) = match f.insts[v as usize] {
+                    Inst::StoreLocal {
+                        off, disp, kind, ..
+                    } => (off, disp, kind),
+                    Inst::Store {
+                        addr, disp, kind, ..
+                    } => match f.insts[addr as usize] {
+                        Inst::LocalAddr(s) => (s, disp, kind),
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                if let Some(k) = slots.iter().position(|&s| s == slot) {
+                    stores[k].push((disp, kind));
+                }
+            }
+            assert_eq!(stores[0], [(0, StoreKind::I64)], "{target:?}: {t}");
+            let fields = [
+                (0, StoreKind::I8),
+                (1, StoreKind::I8),
+                (2, StoreKind::I16),
+                (4, StoreKind::I32),
+            ];
+            assert_eq!(stores[1], fields, "{target:?}: {t}");
+        }
+    }
+
+    /// The objects that cannot split are found in one walk of the function,
+    /// however many parameters arrive in parts and calls return them.
+    #[cfg(feature = "std")]
+    #[test]
+    fn one_walk_decides_every_object() {
+        let calls: alloc::string::String = (0..40)
+            .map(|i| alloc::format!("s = mk(s.a + {i}); "))
+            .collect();
+        let src = alloc::format!(
+            "struct P {{ long a, b; }}; struct P mk(long);\n\
+             long many(struct P x, struct P y, struct P z) \
+             {{ struct P s = x; {calls}return s.a + y.b + z.a; }}"
+        );
+        for target in [Target::LinuxAarch64, Target::LinuxX64] {
+            let mut f = walked(&src, "many", target);
+            let n = f.insts.len();
+            WALKED.with(|w| w.set(0));
+            run_one(&mut f, target);
+            let t = text(&f);
+            let reads = f.insts.iter().filter(|i| matches!(i, Inst::RetPart { .. }));
+            assert_eq!(reads.count(), 80, "{target:?}: {t}");
+            assert_eq!(WALKED.with(|w| w.get()), n, "{target:?}: {t}");
         }
     }
 

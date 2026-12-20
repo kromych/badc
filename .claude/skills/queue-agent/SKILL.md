@@ -87,8 +87,9 @@ own ref. No scp, rsync, tar over ssh or other refs. If your box tree is missing:
 
 Wrap every test suite, demo run and kernel build on the 7 GB box in
 `flock ~/.badc-heavy.lock <cmd>`, and every kernel build on the x86_64 box in
-`flock ~/.badc-kernel.lock <cmd>`; the coordinator's gate takes the same locks. A
-lane that fails with OOM or `echo: write error` is rerun alone.
+`flock ~/.badc-kernel.lock <cmd>`; `validate_local_boxes.py` holds both for each
+Linux lane it runs, from before the sync to the lane's end. A lane that fails with
+OOM or `echo: write error` is rerun alone.
 
 Run the suites, the demos and the kernel step through `scripts/cargo_test.py`,
 `scripts/run_demos.py` and `demos/linux/verify.py`, on every machine the Mac

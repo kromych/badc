@@ -10,6 +10,10 @@ Building and running the integration targets adds ~1.5 min to a lane
 with a warm release build (measured on an idle linux-x64 box).
 
 Each lane:
+  0. On a Linux box, hold the box's `~/.badc-heavy.lock` and
+     `~/.badc-kernel.lock`, the locks its queue agents take, from before
+     the sync until the lane ends, fails or the run is stopped; a lane
+     waiting for them says who holds them and how long it waited.
   1. Push the commit to the git remote named after the lane and check it
      out on the box, leaving `target/` and the vendored demo caches to
      the remote side,
@@ -68,6 +72,8 @@ A non-zero exit means at least one lane failed.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import os
 import shlex
 import subprocess
 import sys
@@ -76,6 +82,9 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
+
+import host_load
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -828,6 +837,85 @@ def lane_invocation(
     return ["ssh", box.host, "bash -s"], script
 
 
+BOX_LOCKS = ("~/.badc-heavy.lock", "~/.badc-kernel.lock")
+
+# Run on the box by python3, which every Linux box has (flock(1) is missing
+# on the Mac, where the self-test runs it). It takes the locks in BOX_LOCKS
+# order, prints LOCKED, and exits once its stdin closes: at the end of the
+# lane, or when the driver or its ssh dies.
+BOX_LOCK_HOLDER = r'''
+import fcntl, os, sys, threading, time
+def holders(path):
+    try:
+        st = os.stat(path)
+        key = "%02x:%02x:%d" % (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+        with open("/proc/locks") as f:
+            pids = [l.split()[4] for l in f if "->" not in l and l.split()[5] == key]
+    except (OSError, IndexError):
+        return ""
+    def cmd(pid):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                return f.read().replace(b"\0", b" ").decode(errors="replace").strip()[:160]
+        except OSError:
+            return "?"
+    return "".join(f", held by pid {p}: {cmd(p)}" for p in pids)
+threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0)), daemon=True).start()
+start = time.time()
+for name in NAMES:
+    path = os.path.expanduser(name)
+    fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o664)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"waiting for {name}{holders(path)}", flush=True)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+print(f"LOCKED {time.time() - start:.0f}", flush=True)
+threading.Event().wait()
+'''.replace("NAMES", repr(BOX_LOCKS))
+
+
+def box_lock_command() -> str:
+    return "python3 -c " + shlex.quote(BOX_LOCK_HOLDER)
+
+
+@contextlib.contextmanager
+def box_locks(box: Box, argv: list[str] | None = None) -> Iterator[bool]:
+    """Hold a Linux box's BOX_LOCKS for the block; yields whether they were
+    taken. The lanes of one run that share a box take them in turn."""
+    if box.kind != "linux":
+        yield True
+        return
+    proc = subprocess.Popen(
+        argv or ["ssh", box.host, box_lock_command()],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    taken = False
+    try:
+        for line in proc.stdout:
+            if line.startswith("LOCKED"):
+                taken = True
+                sys.stdout.write(f"[{box.short}] box locks: {' and '.join(BOX_LOCKS)} held "
+                                 f"after {line.split()[1]} s\n")
+                break
+            sys.stdout.write(f"[{box.short}] box locks: {line}")
+        if not taken:
+            sys.stdout.write(f"[{box.short}] box locks: not taken, the holder ended ({proc.wait()})\n")
+        sys.stdout.flush()
+        yield taken
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        if taken:
+            sys.stdout.write(f"[{box.short}] box locks: released\n")
+            sys.stdout.flush()
+
+
 def sync_none(box: Box, github_token: str) -> int:
     """The host lane runs in the working tree; nothing to ship, but not
     into a tree a previous run's lane still runs in."""
@@ -844,19 +932,23 @@ def run_box(
     box: Box, github_token: str, kernel: bool, demos: bool, snapshots: bool,
     jobs: int, nested: bool = False, openssl: int = 0,
 ) -> int:
-    sync = sync_none if box.kind == "macos" else sync_git
-    rc = sync(box, github_token)
-    if rc != 0:
-        sys.stdout.write(f"[{box.short}] SYNC FAILED ({rc})\n")
+    with box_locks(box) as locked:
+        if not locked:
+            sys.stdout.write(f"[{box.short}] FAIL: the box locks were not taken\n")
+            return 1
+        sync = sync_none if box.kind == "macos" else sync_git
+        rc = sync(box, github_token)
+        if rc != 0:
+            sys.stdout.write(f"[{box.short}] SYNC FAILED ({rc})\n")
+            return rc
+        start = time.time()
+        argv, stdin_text = lane_invocation(
+            box, github_token, kernel, demos, snapshots, jobs, nested, openssl
+        )
+        rc = stream(box.short, argv, stdin_text=stdin_text)
+        sys.stdout.write(f"[{box.short}] lane wall clock {time.time() - start:.0f}s\n")
+        sys.stdout.write(f"[{box.short}] {'OK' if rc == 0 else f'FAIL ({rc})'}\n")
         return rc
-    start = time.time()
-    argv, stdin_text = lane_invocation(
-        box, github_token, kernel, demos, snapshots, jobs, nested, openssl
-    )
-    rc = stream(box.short, argv, stdin_text=stdin_text)
-    sys.stdout.write(f"[{box.short}] lane wall clock {time.time() - start:.0f}s\n")
-    sys.stdout.write(f"[{box.short}] {'OK' if rc == 0 else f'FAIL ({rc})'}\n")
-    return rc
 
 
 def self_test() -> int:
@@ -1076,8 +1168,55 @@ def self_test() -> int:
     prepare = box_prepare_command(win)
     assert "git init -q && git config core.autocrlf false" in prepare, prepare
     assert [k for k, _ in pack_commands(win)] == ["uploadpack", "receivepack"] and not pack_commands(lin)
+    if host_load.fcntl is not None:
+        self_test_box_locks(lin)
     print("[validate_local_boxes] self-test OK")
     return 0
+
+
+def probe(directory: str, name: str, exclusive: bool) -> bool:
+    """Whether a lock in `directory` is free for one more holder in the mode."""
+    with open(os.path.join(directory, name), "a") as f:
+        try:
+            host_load.fcntl.flock(f, (host_load.fcntl.LOCK_EX if exclusive else host_load.fcntl.LOCK_SH)
+                                  | host_load.fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+
+
+def self_test_box_locks(lin: Box) -> None:
+    """The holder waits for a held lock and says so, holds both until its
+    stdin closes, and goes when it closes during the wait as well."""
+    import io
+
+    names = [Path(n).name for n in BOX_LOCKS]
+    with tempfile.TemporaryDirectory() as home:
+        argv = ["env", f"HOME={home}", sys.executable, "-c", BOX_LOCK_HOLDER]
+        with open(os.path.join(home, names[0]), "a") as other:
+            host_load.fcntl.flock(other, host_load.fcntl.LOCK_EX)
+            gone = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            assert gone.stdout.readline().startswith(f"waiting for {BOX_LOCKS[0]}")
+            gone.stdin.close()
+            assert gone.wait(timeout=10) == 0
+            holder = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            waiting = holder.stdout.readline()
+            assert waiting.startswith(f"waiting for {BOX_LOCKS[0]}"), waiting
+            if Path("/proc/locks").exists():
+                assert f", held by pid {os.getpid()}: " in waiting, waiting
+        assert holder.stdout.readline().startswith("LOCKED "), "no LOCKED line"
+        assert not any(probe(home, n, True) for n in names)
+        holder.stdin.close()
+        holder.wait(timeout=10)
+        assert all(probe(home, n, True) for n in names)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with box_locks(lin, argv) as taken:
+                assert taken and not any(probe(home, n, True) for n in names)
+        assert all(probe(home, n, True) for n in names)
+        lines = out.getvalue().splitlines()
+        assert lines[0].startswith(f"[lin] box locks: {' and '.join(BOX_LOCKS)} held after "), lines
+        assert lines[-1] == "[lin] box locks: released", lines
 
 
 def main() -> int:
@@ -1246,6 +1385,10 @@ def main() -> int:
     for box in selected:
         if box.kind != "macos" and not box_remote(box):
             return 2
+    for host in {b.host for b in selected if b.kind == "linux"}:
+        sharing = [b.name for b in selected if b.kind == "linux" and b.host == host]
+        if len(sharing) > 1:
+            print(f"lanes {', '.join(sharing)} run on {host}: they take its box locks in turn")
     global SYNC_COMMIT
     SYNC_COMMIT = lane_commit()
 

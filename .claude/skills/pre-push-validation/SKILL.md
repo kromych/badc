@@ -109,7 +109,11 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     over the corpus at `-O` for linux-x64 (`BADC_ALLOC_STATS`) are a
     count beside them, the same on every box. The others are ratios
     taken within the run, so the lane's own speed cancels and one set of
-    ceilings covers every box; CI's perf job runs the same check.
+    ceilings covers every box; CI's perf job runs the same check. The
+    two costs of a ratio are taken back to back, and load that changes
+    between them does not cancel (a VM lane read 1.57 to 3.40 for one
+    ratio as its host's load rose), so the check holds the load lock
+    exclusively.
   * on every lane, `scripts/thread_parity.py`: the QuickJS corpus compiled
     for every target at `-O0` and `-O` with `--backend-threads=1` and `=4`,
     failing on the first unit whose two objects differ; CI's perf job runs
@@ -236,7 +240,7 @@ compiler is newer than the release's.
 | Linux x86_64 box | ELF x86-64, CI's ubuntu-x64 lanes | its host cc does not default to PIE |
 | Linux aarch64 box | ELF aarch64, CI's ubuntu-arm64 lanes | 7 GB RAM: one kernel build or test suite at a time |
 | Windows x64 box | PE x64, CI's windows-latest lanes | OpenSSH runs cmd.exe |
-| Windows arm64 box | PE arm64, CI's windows-11-arm lanes | a VM on the macOS host: its timings move with the host's load |
+| Windows arm64 box | PE arm64, CI's windows-11-arm lanes | a VM on the macOS host; its lane holds the host's load lock |
 | macOS host | Mach-O arm64 and the SDK libc | runs in the working tree |
 
 Each box is an ssh git remote of the host repo, named after its lane (`git remote
@@ -255,8 +259,37 @@ demo caches. Never `rsync --delete-excluded` from the Mac (its openrsync fails
 against the boxes' rsync).
 
 A lane that fails with OOM or `echo: write error` (the 7 GB box) is rerun alone with
-only its `--box`, after the kernel log (`journalctl -k`) shows what held the memory. When agent queues share the boxes, take their locks first: the
-queue-coordinator skill's `scripts/run_gate.sh`.
+only its `--box`, after the kernel log (`journalctl -k`) shows what held the memory.
+
+## Locks a lane holds
+
+- A Linux lane holds its box's `~/.badc-heavy.lock` and `~/.badc-kernel.lock`, the
+  locks the queue agents take, from before the sync until the lane ends, fails or
+  the run is stopped: a python3 holder on the box takes them in that order and exits
+  when its stdin closes, so they also go when the driver or its ssh dies. A lane that
+  waits prints `box locks: waiting for <lock>, held by pid N: <command>`, then `box
+  locks: ... held after N s`. Lanes of one run on the same box take them in turn, and
+  the run says so when it starts. A single-lane run takes them as the gate does.
+- Every suite, demo pool and kernel build holds the running host's
+  `~/.badc-load.lock` shared; `tcl@timed`, the box's openssl timed entry, the
+  `scaling` tests and `compile_throughput.py` hold it exclusively
+  (`scripts/host_load.py`).
+- In a VM those holds lock only the VM's kernel. A lane whose remote sets `git config
+  remote.<lane>.badcHostVm true` runs in a VM on the Mac: the driver holds the Mac's
+  load lock shared for the lane, after the box's locks and before the sync, and the
+  lane's ssh forwards a relay into the VM (`BADC_HOST_LOAD_RELAY`, a socket on Linux,
+  a localhost TCP port on Windows). A step that holds the lock exclusively asks
+  through it; the driver lets its shared hold go, takes the lock exclusively (`host
+  load lock: exclusive for the step, after N s`) and goes back to shared when the
+  step ends. The Mac lane's timed phases therefore wait for the VM lane to end or to
+  reach its own, and the VM lane's for the Mac's suites.
+- The order is the box's locks, then the Mac's load lock. A job that waits for a
+  Linux VM's box lock while holding the Mac's (`loadheld.py` around `ssh ... flock`)
+  deadlocks that VM's lane at its first exclusive step.
+- Run the gate under no hold of the Mac's load lock (`BADC_LOAD_LOCK_HELD` unset):
+  the lanes take it themselves, and under a caller's hold a VM lane takes none and
+  its exclusive steps run beside the caller's load, as a nested exclusive request
+  does.
 
 ## Traps that produced wrong conclusions
 

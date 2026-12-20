@@ -52,8 +52,12 @@ refs that are not checked out needs no `receive.denyCurrentBranch` change.
 - Caches it keeps: `~/.cache/badc-kernel-gate` (the gate's kernel tree; nothing else
   touches it) and `~/.cache/badc-kernel-agent-<x>` (one per queue).
 - Memory decides concurrency: a box with 7 GB runs one kernel build or test suite at
-  a time, and `scripts/cargo_test.py` builds with one job there. Queue agents and the gate serialize through `flock ~/.badc-heavy.lock`
-  (any heavy job) and `flock ~/.badc-kernel.lock` (kernel builds).
+  a time, and `scripts/cargo_test.py` builds with one job there. Queue agents and the
+  gate serialize through `flock ~/.badc-heavy.lock` (any heavy job) and `flock
+  ~/.badc-kernel.lock` (kernel builds); the gate holds both for each Linux lane.
+- A Linux aarch64 VM made from Ubuntu 24.04's cloud image (hvf, 8 vCPUs, 16 GB) is
+  in `target/ext/armvm/` with its start and stop scripts. It is off: beside the
+  Windows VM and the agents' Mac jobs it ran the Mac out of memory.
 
 ## A Windows box
 
@@ -66,6 +70,8 @@ refs that are not checked out needs no `receive.denyCurrentBranch` change.
   a 0-byte `rustup.exe`; copying `rustup-init.exe` over it restores it.
 - msys2 for debugging (`msys64\usr\bin\gdb.exe`, `objdump.exe`).
 - A box whose cmd output is localized: no lane step may parse English messages.
+- A box that is a VM on the Mac carries `git config remote.<lane>.badcHostVm true`
+  on its remote, so its lane holds the Mac's load lock (pre-push-validation skill).
 - Microsoft Defender set up as on CI's Windows images (runner-images'
   `Configure-WindowsDefender.ps1`): cloud protection off, samples never sent, and the
   `R:` drive and the ssh account's `%TEMP%` excluded. The tests write each fixture

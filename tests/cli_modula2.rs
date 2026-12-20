@@ -2416,3 +2416,33 @@ fn cli_modula2_gm2_asm_statement_runs_interpreted_and_native() {
         .expect("run badc");
     assert!(!iso.status.success());
 }
+
+/// Each byte of a source file between a string literal's quotes is one
+/// CHAR: a Latin-1 letter is one, a UTF-8 encoded one is two.
+#[test]
+fn cli_modula2_string_literals_hold_the_source_bytes() {
+    let dir = TempDir::new("srcbytes");
+    let program = |text: &[u8], len: u8| {
+        let mut src = b"MODULE Bytes;\nCONST s = \"".to_vec();
+        src.extend_from_slice(text);
+        src.extend_from_slice(b"\";\nVAR a: ARRAY [0..7] OF CHAR;\nBEGIN\n  a := s;\n");
+        src.extend_from_slice(
+            format!(
+                "  IF (LENGTH(s) = {len}) & (ORD(a[0]) = {}) THEN HALT(7) END\nEND Bytes.\n",
+                text[0]
+            )
+            .as_bytes(),
+        );
+        src
+    };
+    for (name, text, len) in [
+        ("Latin1.mod", &b"\xE9t\xE9"[..], 3),
+        ("Utf8.mod", &b"\xC3\xA9t\xC3\xA9"[..], 5),
+    ] {
+        let path = dir.path.join(name);
+        std::fs::write(&path, program(text, len)).expect("write source");
+        let out = run_with_stdin(badc_bin(), &["--jit", path.to_str().unwrap()], "");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(7), "{name}: {err}");
+    }
+}

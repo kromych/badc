@@ -689,7 +689,7 @@ impl<'a> Dumper<'a> {
                 let _ = write!(self.out, "{c:o}C");
             }
             ExprKind::String { value, .. } => {
-                let _ = write!(self.out, "{value:?}");
+                let _ = write!(self.out, "\"{}\"", value.escape_ascii());
             }
             ExprKind::Designator(d) => self.dump_designator(d),
             ExprKind::Call { callee, args } => {

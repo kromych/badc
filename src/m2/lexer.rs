@@ -45,16 +45,20 @@ pub struct LexOutput {
     pub errors: Vec<ParseError>,
 }
 
-pub fn lex(source: &str, dialect: Dialect) -> LexOutput {
+pub fn lex(source: &(impl AsRef<[u8]> + ?Sized), dialect: Dialect) -> LexOutput {
     lex_with_defines_and_undefines(source, dialect, &[], &[])
 }
 
-pub fn lex_with_defines(source: &str, dialect: Dialect, defines: &[(String, String)]) -> LexOutput {
+pub fn lex_with_defines(
+    source: &(impl AsRef<[u8]> + ?Sized),
+    dialect: Dialect,
+    defines: &[(String, String)],
+) -> LexOutput {
     lex_with_defines_and_undefines(source, dialect, defines, &[])
 }
 
 pub fn lex_with_defines_and_undefines(
-    source: &str,
+    source: &(impl AsRef<[u8]> + ?Sized),
     dialect: Dialect,
     defines: &[(String, String)],
     undefines: &[String],
@@ -63,14 +67,16 @@ pub fn lex_with_defines_and_undefines(
 }
 
 /// [`lex_with_defines_and_undefines`], with the pragma symbols that name
-/// `target` ([`target_symbols`]) defined before `defines`.
+/// `target` ([`target_symbols`]) defined before `defines`. The source is
+/// bytes: a string literal holds the bytes between its quotes.
 pub fn lex_for_target(
-    source: &str,
+    source: &(impl AsRef<[u8]> + ?Sized),
     dialect: Dialect,
     target: Option<Target>,
     defines: &[(String, String)],
     undefines: &[String],
 ) -> LexOutput {
+    let source = source.as_ref();
     if source.len() > u32::MAX as usize {
         return LexOutput {
             tokens: alloc::vec![Token::new(TokenKind::Eof, Span::new(0, 0))],
@@ -108,10 +114,13 @@ pub fn lex_for_target(
     }
 
     let mut lexer = Lexer {
-        source,
-        bytes: source.as_bytes(),
+        bytes: source,
         // A UTF-8 byte order mark marks the encoding, not a token.
-        pos: if source.starts_with('\u{feff}') { 3 } else { 0 },
+        pos: if source.starts_with(b"\xEF\xBB\xBF") {
+            3
+        } else {
+            0
+        },
         dialect,
         tokens: Vec::new(),
         pragmas: Vec::new(),
@@ -152,7 +161,6 @@ fn target_symbols(target: Target) -> [(&'static str, PragmaVal); 5] {
 }
 
 struct Lexer<'a> {
-    source: &'a str,
     bytes: &'a [u8],
     pos: usize,
     dialect: Dialect,
@@ -164,6 +172,11 @@ struct Lexer<'a> {
 }
 
 impl<'a> Lexer<'a> {
+    /// The text of the ASCII token at `start..end`.
+    fn text(&self, start: usize, end: usize) -> &'a str {
+        core::str::from_utf8(&self.bytes[start..end]).unwrap_or("")
+    }
+
     fn is_active(&self) -> bool {
         self.cond_stack.last().is_none_or(|f| f.active)
     }
@@ -354,12 +367,21 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 _ => {
-                    let ch = self.source[self.pos..].chars().next().unwrap_or('\0');
-                    self.pos += ch.len_utf8();
+                    let chunk = self.bytes[self.pos..].utf8_chunks().next();
+                    let msg = match chunk.and_then(|c| c.valid().chars().next()) {
+                        Some(ch) => {
+                            self.pos += ch.len_utf8();
+                            format!("unexpected character {ch:?}")
+                        }
+                        None => {
+                            self.pos += 1;
+                            format!("unexpected byte 0x{:02X}", self.bytes[start])
+                        }
+                    };
                     self.push_error(
                         ErrorKind::Lex,
                         Span::new(start as u32, self.pos as u32),
-                        format!("unexpected character {:?}", ch),
+                        msg,
                     );
                 }
             }
@@ -436,7 +458,7 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
-        let text = &self.source[start..self.pos];
+        let text = self.text(start, self.pos);
         let kind = TokenKind::keyword(text, self.dialect).unwrap_or(TokenKind::Ident);
         self.push(kind, start);
     }
@@ -482,7 +504,7 @@ impl<'a> Lexer<'a> {
                     return;
                 }
             }
-            let raw = &self.source[start..self.pos];
+            let raw = self.text(start, self.pos);
             match raw.parse::<f64>() {
                 Ok(v) if v.is_finite() => self.push(TokenKind::RealLit(v), start),
                 _ => {
@@ -532,7 +554,7 @@ impl<'a> Lexer<'a> {
         }
 
         if matches!(self.peek(0), Some(b'H')) || lower_hex_end.is_some() {
-            let digits = &self.source[start..self.pos];
+            let digits = self.text(start, self.pos);
             self.pos += 1;
             match u128::from_str_radix(digits, 16) {
                 Ok(value) => self.push(
@@ -558,7 +580,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         } else if self.pos > start + 1 && self.bytes[self.pos - 1] == b'B' {
-            let digits = &self.source[start..self.pos - 1];
+            let digits = self.text(start, self.pos - 1);
             if !digits.bytes().all(|b| matches!(b, b'0'..=b'7')) {
                 self.push_error(
                     ErrorKind::Lex,
@@ -598,7 +620,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         } else if self.pos > start + 1 && self.bytes[self.pos - 1] == b'C' {
-            let digits = &self.source[start..self.pos - 1];
+            let digits = self.text(start, self.pos - 1);
             if !digits.bytes().all(|b| matches!(b, b'0'..=b'7')) {
                 self.push_error(
                     ErrorKind::Lex,
@@ -620,7 +642,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         } else if self.pos == dec_end {
-            let digits = &self.source[start..self.pos];
+            let digits = self.text(start, self.pos);
             match digits.parse::<u128>() {
                 Ok(value) => self.push(
                     TokenKind::IntLit {
@@ -731,12 +753,12 @@ impl<'a> Lexer<'a> {
                 let body_end = self.pos;
                 self.pos += 2;
                 let span = Span::new(start as u32, self.pos as u32);
-                let body = &self.source[body_start..body_end];
+                let body = String::from_utf8_lossy(&self.bytes[body_start..body_end]);
                 let was_active = self.is_active();
-                let is_cond = self.handle_pragma_directive(body, span);
+                let is_cond = self.handle_pragma_directive(&body, span);
                 if was_active || is_cond {
                     self.pragmas.push(Pragma {
-                        text: String::from(body),
+                        text: body.into_owned(),
                         span,
                     });
                 }

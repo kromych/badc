@@ -50,7 +50,8 @@ pub enum ConstVal {
     Bool(bool),
     Set(u64),
     WideSet(Vec<u64>),
-    String(String),
+    /// A string constant's bytes, without a terminating 0C.
+    String(Vec<u8>),
     Nil,
     Aggregate(Vec<u8>),
 }
@@ -318,7 +319,7 @@ pub enum OpenDimLen {
 #[derive(Debug, Clone)]
 pub enum OpenArraySource {
     LValue(TypedLValue),
-    StringLit(String),
+    StringLit(Vec<u8>),
     OpenParam(TypedLValue),
     TempExpr(Box<TypedExpr>),
 }
@@ -400,7 +401,7 @@ pub enum TypedExprKind {
     Char(u32),
     Bool(bool),
     Nil,
-    String(String),
+    String(Vec<u8>),
     ConstAggregate(Vec<u8>),
     ProcAddr(ProcId),
     Load(Box<TypedLValue>),

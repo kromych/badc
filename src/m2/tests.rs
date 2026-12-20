@@ -191,7 +191,7 @@ fn lex_strings_no_escapes() {
         let ExprKind::String { value, .. } = &unit.expr(c.value).kind else {
             panic!("expected string");
         };
-        assert_eq!(value, exp);
+        assert_eq!(value, exp.as_bytes());
     }
 }
 
@@ -785,7 +785,7 @@ fn lex_utf8_comments_strings_pragmas_and_errors() {
     let ExprKind::String { value, .. } = &unit.expr(c.value).kind else {
         panic!("expected string");
     };
-    assert_eq!(value, "h\u{00e9}llo");
+    assert_eq!(value, "h\u{00e9}llo".as_bytes());
 
     let bad = "MODULE U; \u{00a7} END U.";
     let out = lex(bad, Dialect::Iso);

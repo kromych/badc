@@ -105,12 +105,12 @@ pub struct ParseOutput {
     pub line_map: LineMap,
 }
 
-pub fn parse(source: &str) -> Result<CompilationUnit, Vec<ParseError>> {
+pub fn parse(source: &(impl AsRef<[u8]> + ?Sized)) -> Result<CompilationUnit, Vec<ParseError>> {
     parse_with_options(source, ParseOptions::default())
 }
 
 pub fn parse_with_options(
-    source: &str,
+    source: &(impl AsRef<[u8]> + ?Sized),
     options: ParseOptions,
 ) -> Result<CompilationUnit, Vec<ParseError>> {
     let out = parse_recovering(source, options);
@@ -121,7 +121,12 @@ pub fn parse_with_options(
     }
 }
 
-pub fn parse_recovering(source: &str, options: ParseOptions) -> ParseOutput {
+/// Parse a source given as bytes; a string literal holds the bytes between its quotes.
+pub fn parse_recovering(
+    source: &(impl AsRef<[u8]> + ?Sized),
+    options: ParseOptions,
+) -> ParseOutput {
+    let source = source.as_ref();
     let line_map = LineMap::new(source);
     let mut lexed = lex_for_target(
         source,
@@ -170,7 +175,7 @@ pub fn parse_recovering(source: &str, options: ParseOptions) -> ParseOutput {
 }
 
 struct Parser<'a> {
-    source: &'a str,
+    source: &'a [u8],
     tokens: Vec<Token>,
     pos: usize,
     options: ParseOptions,
@@ -249,7 +254,7 @@ impl<'a> Parser<'a> {
         if tok.kind == TokenKind::Ident {
             self.advance();
             Ok(Ident {
-                name: String::from(tok.span.slice(self.source)),
+                name: String::from(tok.span.text(self.source)),
                 span: tok.span,
             })
         } else {
@@ -368,7 +373,7 @@ impl<'a> Parser<'a> {
 
     fn parse_compilation_unit(&mut self) -> Option<UnitKind> {
         let is_foreign = self.peek() == TokenKind::Ident
-            && self.current().span.slice(self.source) == "FOREIGN"
+            && self.current().span.text(self.source) == "FOREIGN"
             && self
                 .tokens
                 .get(self.pos + 1)
@@ -407,7 +412,7 @@ impl<'a> Parser<'a> {
 
     fn parse_definition_module(&mut self) -> Option<DefinitionModule> {
         let start = if self.peek() == TokenKind::Ident
-            && self.current().span.slice(self.source) == "FOREIGN"
+            && self.current().span.text(self.source) == "FOREIGN"
         {
             self.advance().span
         } else {
@@ -584,7 +589,7 @@ impl<'a> Parser<'a> {
         let qualified = self.eat(TokenKind::Qualified).is_some();
         if !qualified
             && self.at(TokenKind::Ident)
-            && self.current().span.slice(self.source) == "UNQUALIFIED"
+            && self.current().span.text(self.source) == "UNQUALIFIED"
             && self
                 .tokens
                 .get(self.pos + 1)
@@ -859,7 +864,7 @@ impl<'a> Parser<'a> {
                 TokenKind::StringLit(quote) => {
                     let lang = self.string_content(tok, quote);
                     c_name |=
-                        lang.eq_ignore_ascii_case("C") || lang.eq_ignore_ascii_case("StdCall");
+                        lang.eq_ignore_ascii_case(b"C") || lang.eq_ignore_ascii_case(b"StdCall");
                     i += 1;
                 }
                 TokenKind::IntLit { .. } | TokenKind::Export => {
@@ -979,7 +984,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                     if self.at(TokenKind::Ident)
-                        && self.current().span.slice(self.source) == "SEQ"
+                        && self.current().span.text(self.source) == "SEQ"
                         && self
                             .tokens
                             .get(self.pos + 1)
@@ -1030,7 +1035,7 @@ impl<'a> Parser<'a> {
         let ident = |p: &Self, k: usize| {
             (p.tokens.get(p.pos + k))
                 .filter(|t| t.kind == TokenKind::Ident)
-                .map(|t| t.span.slice(p.source))
+                .map(|t| t.span.text(p.source))
         };
         let kind = |p: &Self, k: usize| p.tokens.get(p.pos + k).map(|t| t.kind);
         let skip = match ident(self, 0) {
@@ -1094,7 +1099,7 @@ impl<'a> Parser<'a> {
             && self
                 .tokens
                 .get(self.pos + 1)
-                .is_some_and(|t| t.kind == TokenKind::Ident && t.span.slice(self.source) == "NIL")
+                .is_some_and(|t| t.kind == TokenKind::Ident && t.span.text(self.source) == "NIL")
             && self
                 .tokens
                 .get(self.pos + 2)
@@ -1300,7 +1305,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                     if self.at(TokenKind::Ident)
-                        && self.current().span.slice(self.source) == "SEQ"
+                        && self.current().span.text(self.source) == "SEQ"
                         && self
                             .tokens
                             .get(self.pos + 1)
@@ -1330,7 +1335,7 @@ impl<'a> Parser<'a> {
                                         .get(self.pos + 2)
                                         .is_some_and(|t2| t2.kind == TokenKind::Dot))
                                     || (t.kind == TokenKind::Ident
-                                        && t.span.slice(self.source) == "SEQ"
+                                        && t.span.text(self.source) == "SEQ"
                                         && self.tokens.get(self.pos + 2).is_some_and(|t2| {
                                             matches!(t2.kind, TokenKind::Ident | TokenKind::Array)
                                         }))
@@ -1575,7 +1580,7 @@ impl<'a> Parser<'a> {
     fn retag_finally(&mut self, at_statement: bool) {
         if self.options.dialect != Dialect::Gm2Pim
             || !self.at(TokenKind::Ident)
-            || self.current().span.slice(self.source) != "FINALLY"
+            || self.current().span.text(self.source) != "FINALLY"
         {
             return;
         }
@@ -1600,7 +1605,7 @@ impl<'a> Parser<'a> {
     /// no `=`, `,` or `:` follows it.
     fn at_finally_section(&self) -> bool {
         self.options.dialect == Dialect::Gm2Pim
-            && self.current().span.slice(self.source) == "FINALLY"
+            && self.current().span.text(self.source) == "FINALLY"
             && !matches!(
                 self.tokens.get(self.pos + 1).map(|t| t.kind),
                 Some(TokenKind::Eq | TokenKind::Comma | TokenKind::Colon)
@@ -1693,7 +1698,7 @@ impl<'a> Parser<'a> {
         // its result
         // of a function procedure in statement position.
         if self.at(TokenKind::Ident)
-            && self.current().span.slice(self.source) == "FUNC"
+            && self.current().span.text(self.source) == "FUNC"
             && self
                 .tokens
                 .get(self.pos + 1)
@@ -2036,7 +2041,7 @@ impl<'a> Parser<'a> {
         };
         self.advance();
         Ok(AsmString {
-            value: self.string_content(tok, quote),
+            value: String::from_utf8_lossy(&self.string_content(tok, quote)).into_owned(),
             span: tok.span,
         })
     }
@@ -2107,7 +2112,7 @@ impl<'a> Parser<'a> {
                 TokenKind::Plus => BinaryOp::Add,
                 TokenKind::Minus => BinaryOp::Sub,
                 TokenKind::Or => BinaryOp::Or,
-                TokenKind::Ident => match self.current().span.slice(self.source) {
+                TokenKind::Ident => match self.current().span.text(self.source) {
                     "BOR" => BinaryOp::BitOr,
                     "BXOR" => BinaryOp::BitXor,
                     _ => break,
@@ -2138,7 +2143,7 @@ impl<'a> Parser<'a> {
                 TokenKind::Mod => BinaryOp::Mod,
                 TokenKind::Rem => BinaryOp::Rem,
                 TokenKind::And => BinaryOp::And,
-                TokenKind::Ident if self.current().span.slice(self.source) == "BAND" => {
+                TokenKind::Ident if self.current().span.text(self.source) == "BAND" => {
                     BinaryOp::BitAnd
                 }
                 _ => break,
@@ -2230,7 +2235,7 @@ impl<'a> Parser<'a> {
                 }))
             }
             TokenKind::Ident
-                if tok.span.slice(self.source) == "BNOT"
+                if tok.span.text(self.source) == "BNOT"
                     && self.tokens.get(self.pos + 1).is_some_and(|t| {
                         matches!(
                             t.kind,
@@ -2296,15 +2301,18 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn string_content(&self, tok: Token, quote: QuoteKind) -> String {
-        let raw = tok.span.slice(self.source);
+    /// The bytes between a string literal's quotes, one per source byte.
+    fn string_content(&self, tok: Token, quote: QuoteKind) -> Vec<u8> {
+        let s = (tok.span.start as usize).min(self.source.len());
+        let e = (tok.span.end as usize).min(self.source.len()).max(s);
+        let raw = &self.source[s..e];
         let q = match quote {
-            QuoteKind::Single => '\'',
-            QuoteKind::Double => '"',
+            QuoteKind::Single => b'\'',
+            QuoteKind::Double => b'"',
         };
-        let inner = raw.strip_prefix(q).unwrap_or(raw);
-        let inner = inner.strip_suffix(q).unwrap_or(inner);
-        String::from(inner)
+        let inner = raw.strip_prefix(&[q]).unwrap_or(raw);
+        let inner = inner.strip_suffix(&[q]).unwrap_or(inner);
+        inner.to_vec()
     }
 
     fn parse_constructor(&mut self, ty: Option<QualIdent>) -> Result<ExprId, ()> {

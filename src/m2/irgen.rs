@@ -156,7 +156,7 @@ struct ModuleIrGen<'a> {
     /// The variables, zero-filled storage whose bytes are never materialized.
     zero: crate::c5::layout::ZeroRegion,
     global_offsets: Vec<Option<i64>>,
-    string_cache: BTreeMap<String, i64>,
+    string_cache: BTreeMap<Vec<u8>, i64>,
     symbols: Vec<Symbol>,
     dwarf: M2DwarfBuilder,
     variables: Vec<VariableInfo>,
@@ -441,15 +441,17 @@ impl<'a> ModuleIrGen<'a> {
         start
     }
 
-    fn intern_string(&mut self, s: &str) -> i64 {
+    /// The data offset of `s` followed by a 0 byte, one copy per distinct string.
+    fn intern_string(&mut self, s: &(impl AsRef<[u8]> + ?Sized)) -> i64 {
+        let s = s.as_ref();
         if let Some(&off) = self.string_cache.get(s) {
             return off;
         }
         let mut bytes = Vec::with_capacity(s.len() + 1);
-        bytes.extend_from_slice(s.as_bytes());
+        bytes.extend_from_slice(s);
         bytes.push(0);
         let off = self.alloc_data(&bytes, 1, true);
-        self.string_cache.insert(String::from(s), off);
+        self.string_cache.insert(s.to_vec(), off);
         off
     }
 

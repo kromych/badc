@@ -5255,3 +5255,29 @@ END WithScope.
 ";
     run_all_backends(src, 134);
 }
+
+/// A CHAR in 200C..377C is one byte of a string constant, in a literal and
+/// in a concatenation, as a constant and inline.
+#[test]
+fn exec_high_chars_are_one_byte_of_a_string() {
+    let src = "
+MODULE HighChars;
+CONST s = 'a' + 300C; t = 377C + 'b' + 200C;
+VAR buf: ARRAY [0..7] OF CHAR; c: CHAR; score: CARDINAL;
+BEGIN
+  score := 0;
+  IF LENGTH(s) = 2 THEN INC(score) END;
+  buf := s;
+  IF (ORD(buf[1]) = 192) & (buf[2] = 0C) THEN INC(score) END;
+  buf := t;
+  IF (ORD(buf[0]) = 255) & (buf[1] = 'b') & (ORD(buf[2]) = 128) & (LENGTH(t) = 3) THEN
+    INC(score)
+  END;
+  c := 300C;
+  buf := 'x' + 300C;
+  IF (ORD(buf[1]) = ORD(c)) & (buf[2] = 0C) THEN INC(score) END;
+  HALT(score)
+END HighChars.
+";
+    run_all_backends(src, 4);
+}

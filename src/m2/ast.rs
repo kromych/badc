@@ -464,8 +464,9 @@ pub enum ExprKind {
     },
     Real(f64),
     Char(u32),
+    /// The bytes between the quotes.
     String {
-        value: String,
+        value: Vec<u8>,
         quote: QuoteKind,
     },
     Designator(Designator),

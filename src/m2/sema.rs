@@ -2699,9 +2699,7 @@ impl Sema {
             ConstVal::Int(n) => n,
             ConstVal::Char(c) => c as i128,
             ConstVal::Bool(b) => i128::from(b),
-            ConstVal::String(ref s) if s.len() <= 1 => {
-                s.as_bytes().first().copied().unwrap_or(0) as i128
-            }
+            ConstVal::String(ref s) if s.len() <= 1 => s.first().copied().unwrap_or(0) as i128,
             _ => {
                 self.error(
                     ErrorKind::Type,
@@ -3197,9 +3195,7 @@ impl Sema {
             }
             (ConstVal::Char(a), ConstVal::Char(b)) => {
                 if op == BinaryOp::Add {
-                    let mut s = String::new();
-                    s.push(char::from_u32(a).unwrap_or('\0'));
-                    s.push(char::from_u32(b).unwrap_or('\0'));
+                    let s = alloc::vec![a as u8, b as u8];
                     let ty = self.types.add(
                         M2TypeKind::StringLit {
                             len: s.len() as u64,
@@ -3226,7 +3222,7 @@ impl Sema {
             (ConstVal::String(a), ConstVal::String(b)) => {
                 if op == BinaryOp::Add {
                     let mut s = a;
-                    s.push_str(&b);
+                    s.extend_from_slice(&b);
                     let ty = self.types.add(
                         M2TypeKind::StringLit {
                             len: s.len() as u64,
@@ -3257,15 +3253,14 @@ impl Sema {
             (ConstVal::Char(a), ConstVal::String(b)) | (ConstVal::String(b), ConstVal::Char(a))
                 if op == BinaryOp::Add =>
             {
-                let mut s = String::with_capacity(b.len() + 1);
+                let mut s = Vec::with_capacity(b.len() + 1);
                 let is_char_first = matches!(self.types.get(lt).kind, M2TypeKind::Char);
-                let ch = char::from_u32(a).unwrap_or('\0');
                 if is_char_first {
-                    s.push(ch);
-                    s.push_str(&b);
+                    s.push(a as u8);
+                    s.extend_from_slice(&b);
                 } else {
-                    s.push_str(&b);
-                    s.push(ch);
+                    s.extend_from_slice(&b);
+                    s.push(a as u8);
                 }
                 let ty = self.types.add(
                     M2TypeKind::StringLit {
@@ -3277,7 +3272,7 @@ impl Sema {
                 (ConstVal::String(s), ty)
             }
             (ConstVal::Char(a), ConstVal::String(b)) if b.len() <= 1 => {
-                let bc = b.as_bytes().first().copied().unwrap_or(0) as u32;
+                let bc = b.first().copied().unwrap_or(0) as u32;
                 let res = match op {
                     BinaryOp::Eq => a == bc,
                     BinaryOp::Ne => a != bc,
@@ -3293,7 +3288,7 @@ impl Sema {
                 (ConstVal::Bool(res), self.types.ty_boolean)
             }
             (ConstVal::String(a), ConstVal::Char(b)) if a.len() <= 1 => {
-                let ac = a.as_bytes().first().copied().unwrap_or(0) as u32;
+                let ac = a.first().copied().unwrap_or(0) as u32;
                 let res = match op {
                     BinaryOp::Eq => ac == b,
                     BinaryOp::Ne => ac != b,
@@ -3546,7 +3541,7 @@ impl Sema {
                             );
                         } else {
                             let n = s.len().min(bytes.len());
-                            bytes[..n].copy_from_slice(&s.as_bytes()[..n]);
+                            bytes[..n].copy_from_slice(&s[..n]);
                         }
                         return (ConstVal::Aggregate(bytes), target_ty);
                     }
@@ -3623,7 +3618,7 @@ impl Sema {
                             && let ConstVal::String(ref s) = v
                             && !s.is_empty()
                         {
-                            for &b in s.as_bytes() {
+                            for &b in s.iter() {
                                 if idx < len {
                                     let at = (idx * elem_stride) as usize;
                                     if at < bytes.len() {
@@ -3688,7 +3683,7 @@ impl Sema {
             }
             (M2TypeKind::Char, ConstVal::String(s)) if s.len() <= 1 => {
                 if offset < buf.len() {
-                    buf[offset] = s.as_bytes().first().copied().unwrap_or(0);
+                    buf[offset] = s.first().copied().unwrap_or(0);
                 }
             }
             (M2TypeKind::Array { elem, len, .. }, ConstVal::String(s))
@@ -3698,7 +3693,7 @@ impl Sema {
                     .len()
                     .min(len as usize)
                     .min(buf.len().saturating_sub(offset));
-                buf[offset..offset + copy_len].copy_from_slice(&s.as_bytes()[..copy_len]);
+                buf[offset..offset + copy_len].copy_from_slice(&s[..copy_len]);
                 let total_len = (len as usize).min(buf.len().saturating_sub(offset));
                 if copy_len < total_len {
                     buf[offset + copy_len..offset + total_len].fill(0);
@@ -5864,11 +5859,7 @@ impl Sema {
             let const_str = match &ast_expr.kind {
                 ExprKind::String { value, .. } => Some(value.clone()),
                 ExprKind::Char(c) if self.types.base_type(expected_elem) == self.types.ty_char => {
-                    let mut s = String::new();
-                    if let Some(ch) = char::from_u32(*c) {
-                        s.push(ch);
-                    }
-                    Some(s)
+                    Some(alloc::vec![*c as u8])
                 }
                 ExprKind::Designator(d) => d.clone().into_qual_ident().ok().and_then(|q| {
                     if let Some(sym) = self.lookup_qual_silent(&q) {
@@ -5881,11 +5872,7 @@ impl Sema {
                                 val: ConstVal::Char(c),
                                 ..
                             } if self.types.base_type(expected_elem) == self.types.ty_char => {
-                                let mut s = String::new();
-                                if let Some(ch) = char::from_u32(c) {
-                                    s.push(ch);
-                                }
-                                Some(s)
+                                Some(alloc::vec![c as u8])
                             }
                             _ => None,
                         }
@@ -6066,7 +6053,7 @@ impl Sema {
             "argument is not compatible with ARRAY OF parameter",
         );
         TypedArg::OpenArray {
-            source: OpenArraySource::StringLit(String::new()),
+            source: OpenArraySource::StringLit(Vec::new()),
             dims: alloc::vec![OpenDimLen::Const(0); expected_dims as usize],
             elem_ty: expected_elem,
             is_var,
@@ -6923,7 +6910,7 @@ impl Sema {
                             span: d.base.span,
                         }),
                         ConstVal::String(s) => {
-                            let mut bytes = s.into_bytes();
+                            let mut bytes = s;
                             let len = bytes.len().max(1) as u64;
                             if bytes.is_empty() {
                                 bytes.push(0);
@@ -7036,7 +7023,7 @@ impl Sema {
                     name.len() as u64 + 1,
                     1,
                 );
-                Some((ConstVal::String(name), ty))
+                Some((ConstVal::String(name.into_bytes()), ty))
             }
             "__FUNCTION__" => {
                 let name = self
@@ -7052,7 +7039,7 @@ impl Sema {
                     name.len() as u64 + 1,
                     1,
                 );
-                Some((ConstVal::String(name), ty))
+                Some((ConstVal::String(name.into_bytes()), ty))
             }
             _ => None,
         }
@@ -8420,7 +8407,7 @@ impl Sema {
                             break;
                         }
                         for _ in 0..count {
-                            for &b in s.as_bytes() {
+                            for &b in s.iter() {
                                 tels.push((
                                     TypedExpr {
                                         kind: TypedExprKind::Char(u32::from(b)),
@@ -8624,16 +8611,10 @@ impl Sema {
         span: Span,
         line: u32,
     ) -> Option<TypedExpr> {
-        let str_part = |e: &TypedExpr| -> Option<(String, bool)> {
+        let str_part = |e: &TypedExpr| -> Option<(Vec<u8>, bool)> {
             match &e.kind {
                 TypedExprKind::String(s) => Some((s.clone(), true)),
-                TypedExprKind::Char(c) => {
-                    let mut s = String::new();
-                    if let Some(ch) = char::from_u32(*c) {
-                        s.push(ch);
-                    }
-                    Some((s, false))
-                }
+                TypedExprKind::Char(c) => Some((alloc::vec![*c as u8], false)),
                 _ => None,
             }
         };
@@ -8644,7 +8625,7 @@ impl Sema {
         if !(l_is_str || r_is_str) {
             return None;
         }
-        combined.push_str(&rs);
+        combined.extend_from_slice(&rs);
         let len = combined.len() as u64;
         let sty = self.types.add(M2TypeKind::StringLit { len }, len + 1, 1);
         Some(TypedExpr {
@@ -8824,13 +8805,10 @@ impl Sema {
     /// ISO leave the question open); an element wider than a byte takes as
     /// many as the bytes and the nul fill.
     /// A string constant with its terminating 0C, padded with 0C to whole elements of `elem`.
-    fn string_open_arg(&self, mut value: String, elem: M2TypeId, is_var: bool) -> TypedArg {
+    fn string_open_arg(&self, mut value: Vec<u8>, elem: M2TypeId, is_var: bool) -> TypedArg {
         let unit_sz = self.types.get(elem).size.max(1);
         let count = (value.len() as u64 + 1).div_ceil(unit_sz);
-        let padded = (count * unit_sz) as usize - 1;
-        while value.len() < padded {
-            value.push('\0');
-        }
+        value.resize((count * unit_sz) as usize - 1, 0);
         TypedArg::OpenArray {
             source: OpenArraySource::StringLit(value),
             dims: alloc::vec![OpenDimLen::Const(count - 1)],
@@ -9161,7 +9139,7 @@ impl Sema {
             && s.len() <= 1
         {
             return TypedExpr {
-                kind: TypedExprKind::Char(s.as_bytes().first().copied().unwrap_or(0) as u32),
+                kind: TypedExprKind::Char(s.first().copied().unwrap_or(0) as u32),
                 ty: dst,
                 line: expr.line,
                 span: expr.span,

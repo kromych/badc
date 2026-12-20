@@ -20,11 +20,15 @@ use super::inputs::{Inputs, LinkInput, StdinSource};
 use super::options::Mode;
 use super::output::write_output;
 
-fn read_source_text(path: &Path) -> Result<String, std::io::Error> {
-    let bytes = std::fs::read(path)?;
-    match String::from_utf8(bytes) {
-        Ok(s) => Ok(s),
-        Err(e) => Ok(e.into_bytes().into_iter().map(char::from).collect()),
+/// The text diagnostics quote from a source: the source when it is UTF-8,
+/// else its bytes with each one above 0x7F shown as `?`, so offsets match.
+fn display_text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes
+            .iter()
+            .map(|&b| if b.is_ascii() { char::from(b) } else { '?' })
+            .collect(),
     }
 }
 
@@ -188,9 +192,11 @@ fn print_m2_errors(errors: &[ParseError], file: &str, source: &str, line_map: &L
     }
 }
 
-fn load_and_parse(path: &str, source: String, opts: &ParseOptions) -> LoadedUnit {
-    let line_map = LineMap::new(&source);
-    match parse_with_options(&source, opts.clone().with_unit(next_unit_number())) {
+/// Parse a source file's bytes: each byte between a string literal's quotes is one CHAR.
+fn load_and_parse(path: &str, bytes: Vec<u8>, opts: &ParseOptions) -> LoadedUnit {
+    let line_map = LineMap::new(&bytes);
+    let source = display_text(&bytes);
+    match parse_with_options(&bytes, opts.clone().with_unit(next_unit_number())) {
         Ok(unit) => LoadedUnit {
             path: path.to_string(),
             source,
@@ -369,8 +375,8 @@ fn search_dirs(cli: &Cli, m2_sources: &[String]) -> Vec<PathBuf> {
     dirs
 }
 
-fn read_or_exit(path: &Path) -> String {
-    match read_source_text(path) {
+fn read_or_exit(path: &Path) -> Vec<u8> {
+    match std::fs::read(path) {
         Ok(s) => s,
         Err(e) => fail(format!(
             "badc: error: cannot read `{}`: {e}",
@@ -405,7 +411,7 @@ fn load_units(
     let mut import_queue: Vec<String> = Vec::new();
     for src_path in m2_sources {
         let contents = if src_path == "-" {
-            stdin.read()
+            stdin.read().into_bytes()
         } else {
             read_or_exit(Path::new(src_path))
         };

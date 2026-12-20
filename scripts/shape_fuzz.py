@@ -67,6 +67,53 @@ import sys
 import tempfile
 
 RUN_TIMEOUT = 20
+# A module with a 64-bit memory and a 64-bit table, as wasm64 output declares
+# them: limits flag 0x04 of the memory64 proposal, no maximum.
+WASM64_PROBE = bytes([0, 0x61, 0x73, 0x6D, 1, 0, 0, 0, 4, 4, 1, 0x70, 4, 0, 5, 3, 1, 4, 0])
+
+
+def node_runs_wasm64() -> bool:
+    """Whether node validates WASM64_PROBE, so runs wasm64 output."""
+    js = f"process.exit(WebAssembly.validate(new Uint8Array({list(WASM64_PROBE)})) ? 0 : 1)"
+    return subprocess.run(["node", "-e", js], capture_output=True).returncode == 0
+
+
+NODE_WASI_RUN_JS = (
+    "const fs=require('node:fs');const {WASI}=require('node:wasi');"
+    "const b=fs.readFileSync(process.argv[1]);"
+    "if(!WebAssembly.validate(b)){new WebAssembly.Module(b);process.exit(2);}"
+    "const m=new WebAssembly.Module(b);"
+    "const w=new WASI({version:'preview1',returnOnExit:true,args:[process.argv[1]]});"
+    "const i=new WebAssembly.Instance(m,w.getImportObject());"
+    "process.exit((w.start(i)||0)&0xff);"
+)
+# The generators whose output depends on the data model: without a clang that
+# builds for the Wasm target, their cases compare badc -O0 with -O.
+WASM_SELF_CHECK_GENERATORS = {"layout", "constexpr", "calls", "int128", "vla", "permute"}
+
+
+def setup_wasm_ref(badc, cc, target, root):
+    """The include directory of badc's installed WASI headers, when `target`
+    is WebAssembly and `cc --target=<target>` builds objects against them."""
+    if not target.startswith("wasm") or not cc:
+        return None
+    hdr_root = os.path.join(root, "wasi-headers")
+    inst = subprocess.run([badc, "--install", hdr_root], capture_output=True, text=True)
+    if inst.returncode != 0:
+        return None
+    inc = os.path.join(hdr_root, "include")
+    probe_c = os.path.join(root, "probe.c")
+    probe_o = os.path.join(root, "probe.o")
+    with open(probe_c, "w") as f:
+        f.write("#include <stdio.h>\nint main(void) { return 0; }\n")
+    chk = subprocess.run(
+        [cc, f"--target={target}", "-O0", "-w", "-isystem", inc, "-c", probe_c, "-o", probe_o],
+        capture_output=True,
+        text=True,
+    )
+    if chk.returncode != 0 or not os.path.isfile(probe_o):
+        return None
+    return inc
 
 
 class Case:
@@ -1211,10 +1258,11 @@ def first_error(result):
     return (lines or [result.stderr.strip()[-160:] or "no message"])[0][:200]
 
 
-def output_of(exe, cwd):
+def output_of(exe, cwd, wasm=False):
     """What `exe` prints, or the way it failed to end."""
+    argv = ["node", "--no-warnings", "-e", NODE_WASI_RUN_JS, exe] if wasm else [exe]
     try:
-        done = subprocess.run([exe], cwd=cwd, capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT)
+        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT)
     except subprocess.TimeoutExpired:
         return None, "timed out"
     if done.returncode != 0:
@@ -1222,23 +1270,41 @@ def output_of(exe, cwd):
     return done.stdout, None
 
 
-def check_run(case, cc, badc, cwd):
+def check_run(case, cc, badc, cwd, target="", self_check=False, wasm_ref_inc=None):
     """`(verdict, detail)` for a single-unit case: "ok", "skip" or "differ"."""
-    built = run([cc, "-w", *case.ref_flags, "main.c", "-o", "ref"], cwd)
-    if built.returncode != 0:
-        return "skip", "reference: " + first_error(built)
-    want, failure = output_of("./ref", cwd)
-    if want is None:
-        return "skip", "reference: " + failure
+    wasm = target.startswith("wasm")
+    tflags = [f"--target={target}"] if target else []
+    want = None
+    if wasm and wasm_ref_inc is not None:
+        ref_flags = [f for f in case.ref_flags if not f.startswith("-fsanitize")]
+        built = run([cc, f"--target={target}", "-O0", "-w", *ref_flags, "-isystem", wasm_ref_inc, "-c", "main.c", "-o", "ref.o"], cwd)
+        if built.returncode != 0:
+            return "skip", "reference: " + first_error(built)
+        linked = run([badc, "-q", *tflags, "--entry=__main_void", "ref.o", "-o", "ref.wasm"], cwd)
+        if linked.returncode != 0:
+            return "skip", "reference link: " + first_error(linked)
+        want, failure = output_of("ref.wasm", cwd, wasm=True)
+        if want is None:
+            return "skip", "reference: " + failure
+    elif not self_check:
+        built = run([cc, "-w", *case.ref_flags, "main.c", "-o", "ref"], cwd)
+        if built.returncode != 0:
+            return "skip", "reference: " + first_error(built)
+        want, failure = output_of("./ref", cwd)
+        if want is None:
+            return "skip", "reference: " + failure
+    out_name = "out.wasm" if wasm else "out"
     for opt in ([], ["-O"]):
         level = "-O" if opt else "-O0"
-        built = run([badc, "-q", *opt, "main.c", "-o", "out"], cwd)
+        built = run([badc, "-q", *tflags, *opt, "main.c", "-o", out_name], cwd)
         if built.returncode != 0:
             return "differ", f"badc {level}: " + first_error(built)
-        got, failure = output_of("./out", cwd)
+        got, failure = output_of(out_name if wasm else "./out", cwd, wasm=wasm)
         if got is None:
             return "differ", f"badc {level}: {failure}"
-        if got != want:
+        if want is None:
+            want = got
+        elif got != want:
             return "differ", f"badc {level}: " + first_difference(want, got)
     return "ok", ""
 
@@ -1250,9 +1316,64 @@ def first_difference(want, got):
     return "the outputs differ in length"
 
 
-def check_calls(case, cc, badc, cwd):
+def check_calls(case, cc, badc, cwd, target="", wasm_ref_inc=None):
     """`check_run` for a callee and a caller built by each compiler in turn,
     every pairing linked by badc."""
+    wasm = target.startswith("wasm")
+    tflags = [f"--target={target}"] if target else []
+    if wasm:
+        plain, optimized = [badc, "-q", *tflags], [badc, "-q", *tflags, "-O"]
+        ref_cc = (
+            [cc, f"--target={target}", "-w", "-O1", "-isystem", wasm_ref_inc]
+            if wasm_ref_inc is not None
+            else None
+        )
+
+        def pairing(callee, caller, caller_is_ref=False):
+            for compiler, unit in ((callee, "callee"), (caller, "caller")):
+                built = run([*compiler, "-c", unit + ".c", "-o", unit + ".o"], cwd)
+                if built.returncode != 0:
+                    return None, f"{os.path.basename(compiler[0])} {unit}: " + first_error(built)
+            entry_flag = ["--entry=__main_void"] if caller_is_ref else []
+            linked = run([badc, "-q", *tflags, *entry_flag, "callee.o", "caller.o", "-o", "out.wasm"], cwd)
+            if linked.returncode != 0:
+                return None, "link: " + first_error(linked)
+            return output_of("out.wasm", cwd, wasm=True)
+
+        if ref_cc is not None:
+            want, failure = pairing(ref_cc, ref_cc, caller_is_ref=True)
+            if want is None:
+                return "skip", "reference: " + failure
+            pairings = (
+                ("badc callee", plain, ref_cc, True),
+                ("badc caller", ref_cc, plain, False),
+                ("badc -O callee", optimized, ref_cc, True),
+                ("badc -O caller", ref_cc, optimized, False),
+                ("badc both", plain, optimized, False),
+            )
+            for name, callee, caller, cref in pairings:
+                got, failure = pairing(callee, caller, caller_is_ref=cref)
+                if got is None:
+                    return "differ", f"{name}: {failure}"
+                if got != want:
+                    return "differ", f"{name}: " + first_difference(want, got)
+            return "ok", ""
+
+        want, failure = pairing(plain, plain)
+        if want is None:
+            return "differ", f"badc -O0 both: {failure}"
+        for name, callee, caller in (
+            ("badc -O callee", optimized, plain),
+            ("badc -O caller", plain, optimized),
+            ("badc -O both", optimized, optimized),
+        ):
+            got, failure = pairing(callee, caller)
+            if got is None:
+                return "differ", f"{name}: {failure}"
+            if got != want:
+                return "differ", f"{name}: " + first_difference(want, got)
+        return "ok", ""
+
     # badc links a position-independent executable; not every host compiler
     # emits code for one by default.
     reference, plain, optimized = [cc, "-w", "-O1", "-fPIE"], [badc, "-q"], [badc, "-q", "-O"]
@@ -1286,13 +1407,14 @@ def check_calls(case, cc, badc, cwd):
     return "ok", ""
 
 
-def check_ends(case, _cc, badc, cwd):
+def check_ends(case, _cc, badc, cwd, target=""):
     """`check_run` for a program that need not be valid: `badc` ends with a
     diagnostic or an object."""
+    tflags = [f"--target={target}"] if target else []
     for opt in ([], ["-O"]):
         level = "-O" if opt else "-O0"
         try:
-            argv = [badc, "-q", "-w", *opt, "-c", "main.c", "-o", "main.o"]
+            argv = [badc, "-q", "-w", *tflags, *opt, "-c", "main.c", "-o", "main.o"]
             done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT)
         except subprocess.TimeoutExpired:
             return "differ", f"badc {level}: timed out"
@@ -1345,11 +1467,23 @@ def fuzz(args):
         print("shape_fuzz: no reference compiler", file=sys.stderr)
         return 2
     badc = os.path.abspath(args.badc)
+    target = args.target
+    wasm = target.startswith("wasm")
+    if wasm and shutil.which("node") is None:
+        print("shape_fuzz: node not found; required for --target=wasm*", file=sys.stderr)
+        return 2
+    if target.startswith("wasm64") and not node_runs_wasm64():
+        print("shape_fuzz: node rejects 64-bit memories or tables; required for --target=wasm64*",
+              file=sys.stderr)
+        return 2
     names = args.only or list(GENERATORS)
     failed = False
-    for name in names:
-        if name == "assembly" and not sys.platform.startswith("linux"):
-            print("shape_fuzz: assembly: not run, the host's assembly is not ELF")
+    wasm_ref_root = tempfile.mkdtemp(prefix="shape-fuzz-wasmref-") if wasm else None
+    wasm_ref_inc = setup_wasm_ref(badc, cc, target, wasm_ref_root) if wasm_ref_root else None
+    try:
+      for name in names:
+        if name == "assembly" and (wasm or not sys.platform.startswith("linux")):
+            print("shape_fuzz: assembly: not run, target is not native ELF")
             continue
         tally = {"ok": 0, "skip": 0, "differ": 0}
         for seed in range(args.seed, args.seed + args.count):
@@ -1358,13 +1492,22 @@ def fuzz(args):
                 for path, text in case.files.items():
                     with open(os.path.join(cwd, path), "w") as f:
                         f.write(text)
-                check = (
-                    check_ends if case.mutated
-                    else check_assembly if case.assembly
-                    else check_calls if case.calls
-                    else check_run
-                )
-                verdict, detail = check(case, cc, badc, cwd)
+                if case.mutated:
+                    verdict, detail = check_ends(case, cc, badc, cwd, target=target)
+                elif case.assembly:
+                    verdict, detail = check_assembly(case, cc, badc, cwd)
+                elif case.calls:
+                    verdict, detail = check_calls(case, cc, badc, cwd, target=target, wasm_ref_inc=wasm_ref_inc)
+                else:
+                    verdict, detail = check_run(
+                        case,
+                        cc,
+                        badc,
+                        cwd,
+                        target=target,
+                        self_check=wasm and wasm_ref_inc is None and name in WASM_SELF_CHECK_GENERATORS,
+                        wasm_ref_inc=wasm_ref_inc,
+                    )
                 tally[verdict] += 1
                 if verdict == "differ":
                     print(f"shape_fuzz: {name} seed {seed}: {detail}")
@@ -1381,6 +1524,9 @@ def fuzz(args):
         if tally["ok"] == 0 and tally["differ"] == 0:
             print(f"shape_fuzz: {name}: the reference built none of its programs", file=sys.stderr)
             failed = True
+    finally:
+        if wasm_ref_root:
+            shutil.rmtree(wasm_ref_root, ignore_errors=True)
     return 1 if failed else 0
 
 
@@ -1421,6 +1567,7 @@ def self_test():
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--badc", default="target/release/badc")
+    parser.add_argument("--target", default="", help="the target badc builds for, such as wasm32-wasi")
     parser.add_argument("--cc", help="the reference compiler (default: clang, gcc or cc)")
     parser.add_argument("--seed", type=int, default=1, help="the first seed (default 1)")
     parser.add_argument("--count", type=int, default=10, help="seeds per generator (default 10)")

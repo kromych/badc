@@ -729,9 +729,12 @@ impl Sema {
             }
             "intFromEnum" | "backingInt" => {
                 let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
-                let dst = target_ty
-                    .or_else(|| self.types.backing_int_of(val.ty))
-                    .unwrap_or(TypeId::COMPTIME_INT);
+                let tag_int = match self.types.get(val.ty) {
+                    TypeKind::Union(u) if u.layout != ContainerLayout::Packed => u.tag_ty,
+                    _ => Some(val.ty),
+                };
+                let tag_int = tag_int.and_then(|t| self.types.backing_int_of(t));
+                let dst = target_ty.or(tag_int).unwrap_or(TypeId::COMPTIME_INT);
                 if let TypeKind::Union(u) = self.types.get(val.ty)
                     && u.layout == ContainerLayout::Packed
                 {
@@ -762,7 +765,39 @@ impl Sema {
                     }
                     _ => 0,
                 };
-                Some(TypedComptime::new(dst, ComptimeVal::Int(iv)))
+                let v = TypedComptime::new(tag_int.unwrap_or(dst), ComptimeVal::Int(iv));
+                match target_ty {
+                    Some(t) if t != v.ty => Some(self.coerce_comptime(file, span, v, t)),
+                    _ => Some(v),
+                }
+            }
+            "enumFromInt"
+                if target_ty.is_some_and(|t| matches!(self.types.get(t), TypeKind::Enum(_))) =>
+            {
+                let dst = target_ty?;
+                self.ensure_type_laid_out(dst);
+                let val = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let TypeKind::Enum(e) = self.types.get(dst).clone() else {
+                    return None;
+                };
+                let Some(v) = int_value(&self.types, &val.val, val.ty) else {
+                    return Some(TypedComptime::new(dst, val.val));
+                };
+                let image =
+                    int_of_type(&self.types, &v, e.backing_ty, false).and_then(|c| c.as_int());
+                let found =
+                    image.filter(|i| e.non_exhaustive || e.fields.iter().any(|f| f.value == *i));
+                if found.is_none() {
+                    let name = self.types.type_name(dst);
+                    let msg = match e.non_exhaustive {
+                        true => {
+                            format!("int value `{v}` out of range of non-exhaustive enum `{name}`")
+                        }
+                        false => format!("enum `{name}` has no tag with value `{v}`"),
+                    };
+                    self.err(file, span, msg);
+                }
+                found.map(|i| TypedComptime::new(dst, ComptimeVal::Int(i)))
             }
             "enumFromInt" | "fromBackingInt" => {
                 if let Some(t) = target_ty {

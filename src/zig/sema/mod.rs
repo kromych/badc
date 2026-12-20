@@ -1678,24 +1678,14 @@ impl Sema {
                 *self.types.get_mut(ty) = TypeKind::Struct(sinfo);
             }
             TypeKind::Enum(mut einfo) => {
-                let mut fields = Vec::new();
-                let mut next_val: i128 = 0;
-                for m in &members {
-                    if let ContainerMember::Field(f) = m {
-                        let fname = f.name.clone().unwrap_or_default();
-                        let val = if let Some(dexpr) = f.default {
-                            self.eval_comptime_int(file, cid, &BTreeMap::new(), dexpr)
-                                .unwrap_or(next_val)
-                        } else {
-                            next_val
-                        };
-                        next_val = val + 1;
-                        fields.push(EnumFieldInfo {
-                            name: fname,
-                            value: val,
-                        });
-                    }
-                }
+                let defs: Vec<&FieldDef> = (members.iter())
+                    .filter_map(|m| match m {
+                        ContainerMember::Field(f) => Some(f),
+                        _ => None,
+                    })
+                    .collect();
+                let tag_ty = (einfo.backing_ty != TypeId::VOID).then_some(einfo.backing_ty);
+                let fields = self.tag_values(file, cid, tag_ty, &defs);
                 if einfo.backing_ty == TypeId::VOID {
                     einfo.backing_ty = self.types.enum_backing_for_count(fields.len());
                 }
@@ -1715,8 +1705,19 @@ impl Sema {
                         None
                     }
                 });
-                let mut auto_enum_fields = Vec::new();
-                let mut next_tag: i128 = 0;
+                let defs: Vec<&FieldDef> = (members.iter())
+                    .filter_map(|m| match m {
+                        ContainerMember::Field(f) => Some(f),
+                        _ => None,
+                    })
+                    .collect();
+                let int_tag = uinfo
+                    .tag_ty
+                    .filter(|&t| matches!(self.types.get(t), TypeKind::Int { .. }));
+                let auto_enum_fields = match tag_enum_fields {
+                    Some(_) => Vec::new(),
+                    None => self.tag_values(file, cid, int_tag, &defs),
+                };
                 for (i, m) in members.iter().enumerate() {
                     if let ContainerMember::Field(f) = m {
                         let fname = f.name.clone().unwrap_or_default();
@@ -1727,25 +1728,13 @@ impl Sema {
                         } else {
                             0
                         };
-                        let tag_val = if let Some(ref efs) = tag_enum_fields {
-                            efs.iter()
-                                .find(|ef| ef.name == fname)
-                                .map(|ef| ef.value)
-                                .unwrap_or(i as i128)
-                        } else {
-                            let value = match f.default {
-                                Some(vexpr) => self
-                                    .eval_comptime_int(file, cid, &BTreeMap::new(), vexpr)
-                                    .unwrap_or(next_tag),
-                                None => next_tag,
-                            };
-                            next_tag = value + 1;
-                            auto_enum_fields.push(EnumFieldInfo {
-                                name: fname.clone(),
-                                value,
-                            });
-                            value
-                        };
+                        let tag_val = match tag_enum_fields {
+                            Some(ref efs) => {
+                                efs.iter().find(|ef| ef.name == fname).map(|ef| ef.value)
+                            }
+                            None => auto_enum_fields.get(fields.len()).map(|ef| ef.value),
+                        }
+                        .unwrap_or(i as i128);
                         fields.push(UnionFieldInfo {
                             name: fname,
                             ty: fty,
@@ -1793,6 +1782,61 @@ impl Sema {
             }
             _ => {}
         }
+    }
+
+    /// The tag values of the fields `defs` of an enum or a tagged union with
+    /// the integer tag type `tag_ty`, `None` when the field count gives it.
+    /// An explicit value is coerced to the tag type and an implicit one is
+    /// the previous plus one, the first 0; a value taken twice is an error.
+    fn tag_values(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        tag_ty: Option<TypeId>,
+        defs: &[&FieldDef],
+    ) -> Vec<EnumFieldInfo> {
+        let mut out: Vec<EnumFieldInfo> = Vec::with_capacity(defs.len());
+        let mut taken: BTreeMap<i128, usize> = BTreeMap::new();
+        let env = BTreeMap::new();
+        for (i, f) in defs.iter().enumerate() {
+            let name = f.name.clone().unwrap_or_default();
+            let ty = tag_ty.unwrap_or(TypeId::COMPTIME_INT);
+            let value = match (f.default, out.last()) {
+                (Some(e), _) => {
+                    let why = "enum field values must be comptime-known";
+                    self.resolve_comptime_int(file, cid, &env, e, ty, why)
+                }
+                (None, None) => Some(0),
+                (None, Some(prev)) => {
+                    let next =
+                        comptime_val::int_value(&self.types, &ComptimeVal::Int(prev.value), ty)
+                            .map(|v| v.add(&BigInt::from_i128(1)));
+                    let fits = next.as_ref().and_then(|n| {
+                        comptime_val::int_of_type(&self.types, n, ty, false)?.as_int()
+                    });
+                    if fits.is_none()
+                        && let Some(n) = next
+                    {
+                        let tn = self.types.type_name(ty);
+                        let msg = format!("enum tag value `{n}` too large for type `{tn}`");
+                        self.err(file, f.span, msg);
+                    }
+                    fits
+                }
+            };
+            let value = value.unwrap_or(i as i128);
+            if let Some(&j) = taken.get(&value) {
+                let shown = comptime_val::int_value(&self.types, &ComptimeVal::Int(value), ty);
+                let shown = shown.map_or_else(|| format!("{value}"), |v| format!("{v}"));
+                let msg = format!("enum tag value `{shown}` for field `{name}` already taken");
+                let note = format!("previous occurrence in field `{}`", out[j].name);
+                self.err_with_notes(file, f.span, &msg, vec![(defs[j].span, note)]);
+            } else {
+                taken.insert(value, i);
+            }
+            out.push(EnumFieldInfo { name, value });
+        }
+        out
     }
 
     pub fn run_container_comptime_blocks(&mut self, cid: ContainerId) {
@@ -3759,13 +3803,20 @@ impl Sema {
         if self.int_value_fits(v, src_ty, dst_ty) {
             return true;
         }
-        let name = self.types.type_name(dst_ty);
+        let v = comptime_val::int_value(&self.types, &ComptimeVal::Int(v), src_ty)
+            .unwrap_or_else(|| BigInt::from_i128(v));
+        self.int_unrepresentable(file, span, dst_ty, &v);
+        false
+    }
+
+    /// Reports that integer type `ty` cannot represent the integer `v`.
+    pub(crate) fn int_unrepresentable(&mut self, file: FileId, span: Span, ty: TypeId, v: &BigInt) {
+        let name = self.types.type_name(ty);
         self.err(
             file,
             span,
             format!("type `{name}` cannot represent integer value `{v}`"),
         );
-        false
     }
 
     /// The float `fv` as a value of integer type `ty`, as Zig's
@@ -3828,9 +3879,7 @@ impl Sema {
         if let Some(cv) = comptime_val::int_of_type(&self.types, &v, ty, false) {
             return Some(TypedComptime::new(ty, cv));
         }
-        let name = self.types.type_name(ty);
-        let msg = format!("type `{name}` cannot represent integer value `{v}`");
-        self.err(file, span, msg);
+        self.int_unrepresentable(file, span, ty, &v);
         None
     }
 
@@ -3940,9 +3989,7 @@ impl Sema {
                     let types = &self.types;
                     let cv = comptime_val::int_of_type(types, &v, dst_ty, false);
                     let cv = cv.or_else(|| {
-                        let name = self.types.type_name(dst_ty);
-                        let msg = format!("type `{name}` cannot represent integer value `{v}`");
-                        self.err(file, span, msg);
+                        self.int_unrepresentable(file, span, dst_ty, &v);
                         comptime_val::int_of_type(&self.types, &v, dst_ty, true)
                     });
                     return TypedComptime::new(dst_ty, cv.unwrap_or(ComptimeVal::Undef));

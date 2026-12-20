@@ -1,4 +1,5 @@
 use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -318,6 +319,78 @@ fn a_comptime_only_answer_is_kept_for_a_resolved_type() {
     };
     let outer = named("main.Outer").expect("no type main.Outer");
     assert_eq!(types.comptime_only_final(outer), Some(false));
+}
+
+/// Enum and tagged union tag values are values of the tag type: an explicit
+/// one is coerced to it, an implicit one is the previous plus one, and no
+/// value is taken twice. `@intFromEnum` and `@enumFromInt` read them exactly.
+#[test]
+fn tag_values_are_values_of_the_tag_type() {
+    for src in [
+        "const E = enum(u128) { a = (1 << 127) + 1, b, c = 3 };\n\
+         comptime { if (@intFromEnum(E.b) != (1 << 127) + 2) @compileError(\"b\"); }",
+        "const U = union(enum(u128)) { a: u8 = (1 << 127) + 1, b: u16 };\n\
+         comptime { if (@intFromEnum(@as(U, .{ .b = 0 })) != (1 << 127) + 2) @compileError(\"b\"); }",
+        "const E = enum(i128) { a = -(1 << 127), b };\n\
+         comptime { if (@intFromEnum(E.b) != -(1 << 127) + 1) @compileError(\"b\"); }",
+        "const E = enum(u128) { a = (1 << 128) - 2, b };\n\
+         comptime { if (@intFromEnum(E.b) != (1 << 128) - 1) @compileError(\"b\"); }",
+        "const E = enum(u128) { a = (1 << 127) + 1, b = 3 };\n\
+         comptime { if (@as(E, @enumFromInt((1 << 127) + 1)) != E.a) @compileError(\"a\"); }",
+        "const E = enum(u8) { a, b, _ };\n\
+         comptime { if (@intFromEnum(@as(E, @enumFromInt(200))) != 200) @compileError(\"e\"); }",
+    ] {
+        if let Err(errs) = analyze_source(src) {
+            panic!(
+                "{src}: {:?}",
+                errs.iter().map(|e| &e.message).collect::<Vec<_>>()
+            );
+        }
+    }
+    let big = "340282366920938463463374607431768211456";
+    let e128 = "const E = enum(u128) { a = (1 << 127) + 1, b = 3 };";
+    for (src, want) in [
+        (
+            "const E = enum(u8) { a = 255, b };",
+            "enum tag value `256` too large for type `u8`",
+        ),
+        (
+            "const E = enum(u128) { a = (1 << 128) - 1, b };",
+            &*format!("enum tag value `{big}` too large for type `u128`"),
+        ),
+        (
+            "const E = enum(u8) { a = 300 };",
+            "type `u8` cannot represent integer value `300`",
+        ),
+        (
+            "const E = enum(u8) { a, b = 0 };",
+            "enum tag value `0` for field `b` already taken",
+        ),
+        (
+            "const E = enum(u128) { a = 1 << 127, b = 1 << 127 };",
+            "enum tag value `170141183460469231731687303715884105728` for field `b` already taken",
+        ),
+        (
+            "const E = union(enum(u8)) { a: u8 = 255, b: u16 };",
+            "enum tag value `256` too large for type `u8`",
+        ),
+        (
+            &*format!("{e128} comptime {{ _ = @as(E, @enumFromInt(4)); }}"),
+            "enum `main.E` has no tag with value `4`",
+        ),
+        (
+            "const E = enum(u8) { a, b, _ }; comptime { _ = @as(E, @enumFromInt(300)); }",
+            "int value `300` out of range of non-exhaustive enum `main.E`",
+        ),
+        (
+            &*format!("{e128} comptime {{ const x: i128 = @intFromEnum(E.a); _ = x; }}"),
+            "type `i128` cannot represent integer value `170141183460469231731687303715884105729`",
+        ),
+    ] {
+        let src = format!("{src}\ncomptime {{ _ = @as(E, undefined); }}");
+        let errs = analyze_source(&src).expect_err(&src);
+        assert!(errs.iter().any(|e| e.message == want), "{src}: {errs:?}");
+    }
 }
 
 /// A union reached only through a pointer is resolved where a value of it is

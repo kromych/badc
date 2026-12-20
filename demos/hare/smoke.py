@@ -38,8 +38,8 @@ Pipeline:
         ``LD``.
 
   - The suites of ``frontend.py``: badc's own Hare frontend over harec's
-    tests, ``cmd/hare`` and the standard library's tests, each count against
-    its floor.
+    tests, ``cmd/hare`` and the standard library's tests, each verdict
+    against the host's list in ``expected/``; ``--record`` writes the list.
 
 A badc without the ``hare`` feature, or an archive ``setup.py`` cannot fetch,
 fails the smoke.
@@ -679,26 +679,30 @@ def load_frontend():
     return frontend
 
 
-def main_windows(badc: Path, start: float, frontend) -> int:
+def main_windows(badc: Path, start: float, frontend, record: bool) -> int:
     """QBE has no Windows target: Windows runs the `badc --hare` suites only."""
     r = subprocess.run([sys.executable, str(HARE_DIR / "setup.py")])
     if r.returncode != 0:
         fail("setup.py")
     with tempfile.TemporaryDirectory(prefix="hare-smoke-") as work_str:
-        if frontend.run(badc, Path(work_str)) != 0:
-            fail("`badc --hare` suites under their floors")
+        if frontend.run(badc, Path(work_str), record) != 0:
+            fail("`badc --hare` suites against expected/")
     print(f"hare smoke OK ({time.monotonic() - start:.1f}s)")
     return 0
 
 
 def main() -> int:
+    record = sys.argv[1:] == ["--record"]
+    if sys.argv[1:] and not record:
+        print(__doc__, file=sys.stderr)
+        return 2
     start = time.monotonic()
     badc = resolve_badc()
     frontend = load_frontend()
     if not frontend.has_hare_frontend(badc):
         fail(f"{badc} has no `hare` feature (cargo build --release --features \"full hare\")")
     if sys.platform.startswith("win"):
-        return main_windows(badc, start, frontend)
+        return main_windows(badc, start, frontend, record)
     cc = shutil.which("cc")
     if cc is None:
         fail("reference build: no host C compiler (cc) on PATH")
@@ -756,8 +760,8 @@ def main() -> int:
         elif platform.system() == "Darwin":
             run_darwin_execution(badc, toolchains, work)
 
-        if frontend.run(badc, work) != 0:
-            fail("`badc --hare` suites under their floors")
+        if frontend.run(badc, work, record) != 0:
+            fail("`badc --hare` suites against expected/")
 
     print(f"hare smoke OK ({time.monotonic() - start:.1f}s)")
     return 0

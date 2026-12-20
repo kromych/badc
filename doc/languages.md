@@ -114,7 +114,10 @@ Each frontend has its unit tests
 (`cargo test --features "full modula2 hare c3 zig fortran" --lib -- m2:: hare:: c3:: zig:: fortran::`)
 and CLI tests (`tests/cli_modula2.rs`, `tests/cli_hare_smoke.rs`,
 `tests/cli_c3.rs`, `tests/cli_zig.rs`, `tests/cli_fortran.rs`), and a demo
-that runs a body of upstream code through it and fails when a count drops below its floor:
+that runs a body of upstream code through it and fails when a file or test
+it expects to pass on the host does not: the Modula-2, Hare, C3 and Zig
+demos list those in `demos/<language>/expected/<host>.txt`, and the Fortran
+demo expects all of them to pass:
 
 * [demos/modula2](../demos/modula2/): gcc 14.2.0's gm2 testsuite, its PIM and
   ISO libraries (`gm2-libs`, `gm2-libs-iso`), and the Amsterdam Compiler Kit's

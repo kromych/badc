@@ -72,9 +72,15 @@ pinned tree: every `test/test_suite` file checked with `-fsyntax-only` (one
 without `#error` directives must be accepted, one with them refused), each
 `test/unit` directory built with `--c3-test` and run, and every hosted
 `lib/std` module imported, built and linked, all with `--c3-stdlib lib/std`.
-The counts it measured are its floors (`FLOORS`, per host); a count below its
-floor, or a test file that crashes badc, fails it, as does a badc without the
-`c3` feature or an archive that cannot be fetched.
+Each file, directory, test and module has a verdict, compared with
+`expected/<host>.txt`, the sorted keys of those that pass on the host:
+`suite <file>`, `suite-lines <file>` (refused at every expected line), `unit
+<directory>`, `unit-test <directory> <test>` and `std <module>`. A listed key
+that does not pass, or a test file that crashes badc, fails it, as does a badc
+without the `c3` feature or an archive that cannot be fetched; a key that
+passes and is not listed is printed as newly passing, and a host kind
+without a list fails it. `python3 demos/c3/frontend_smoke.py --record`
+writes the host's list.
 
 | Host | Accepted | Refused (at every line) | `test/unit` | `lib/std` | Wall |
 | --- | --- | --- | --- | --- | --- |

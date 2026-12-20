@@ -6,11 +6,20 @@ optimized and in ReleaseSafe: the suites are written for the safe modes
 `zig build test` builds, and some read bytes that only those modes define.
 The pinned sources are fetched and unpacked by setup.py's `install`; the
 badc binary is `--badc`, else `$BADC`, else the repository's build.
+
+Each test's `[PASS]` line is a verdict, keyed `<library> "<test>"`, and
+`<library>@interp "<test>"` for a library also run under `--interp`; the key
+`<library>` is its test binary building, printing its summary and exiting 0.
+They are compared with the keys `expected/<host>.txt` lists
+(`demos/_expected.py`): a listed key that does not pass fails the run, an
+unlisted one that passes is reported as newly passing, and a host with no
+list fails the run. `--record` writes the host's list from the run.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -26,33 +35,44 @@ SRC_ROOT = ZIG_DIR / "src"
 
 import setup as zig_setup  # noqa: E402  demos/zig/setup.py, beside this script
 
+sys.path.insert(0, str(ZIG_DIR.parent))
+import _expected  # noqa: E402
+
 
 @dataclass(frozen=True)
 class LibSpec:
     name: str
     entry: str
-    min_passed: int
-    expected_total: int
-    require_zero_rc: bool = True
     needs_zmath_options: bool = False
-    check_interp_all_pass: bool = False
+    interp: bool = False
 
 
 LIBRARIES: list[LibSpec] = [
-    LibSpec("uuid-zig", "uuid-zig/src/main.zig", 18, 18),
-    LibSpec("zig-toml", "zig-toml/src/root.zig", 81, 81),
-    LibSpec("zig-string", "zig-string/zig-string-tests.zig", 10, 10),
-    LibSpec("zmath", "zmath/src/root.zig", 78, 78, needs_zmath_options=True),
-    LibSpec("mvzr", "mvzr/src/mvzr.zig", 31, 31),
-    LibSpec("zig-args", "zig-args/args.zig", 15, 15),
-    LibSpec("zig-clap", "zig-clap/clap.zig", 27, 27),
+    LibSpec("uuid-zig", "uuid-zig/src/main.zig"),
+    LibSpec("zig-toml", "zig-toml/src/root.zig"),
+    LibSpec("zig-string", "zig-string/zig-string-tests.zig"),
+    LibSpec("zmath", "zmath/src/root.zig", needs_zmath_options=True),
+    LibSpec("mvzr", "mvzr/src/mvzr.zig"),
+    LibSpec("zig-args", "zig-args/args.zig"),
+    LibSpec("zig-clap", "zig-clap/clap.zig"),
     # TODO(#2464): the bundled std.math calls the C library; the two
     # extractEulerAngles tests expect the exact values of Zig's own std.math,
     # which neither macOS's nor glibc's libm gives. All 70 pass under --interp.
-    LibSpec("zalgebra", "zalgebra/src/main.zig", 68, 70, require_zero_rc=False, check_interp_all_pass=True),
+    LibSpec("zalgebra", "zalgebra/src/main.zig", interp=True),
 ]
 
 SUMMARY_RE = re.compile(r"zig tests:\s+(\d+)/(\d+)\s+passed")
+TEST_RE = re.compile(r"^\[(PASS|FAIL|SKIP)\] (.+?)(?: \(error code \d+\))?$", re.MULTILINE)
+
+
+def add_tests(verdicts: _expected.Verdicts, suite: str, output: str) -> None:
+    """One verdict per `[PASS]`, `[FAIL]` or `[SKIP]` line, the test's name
+    quoted as a JSON string; a name that repeats is numbered."""
+    seen: dict[str, int] = {}
+    for status, name in TEST_RE.findall(output.replace("\r\n", "\n")):
+        seen[name] = seen.get(name, 0) + 1
+        key = f"{suite} {json.dumps(name)}" + (f" #{seen[name]}" if seen[name] > 1 else "")
+        verdicts.add(key, status == "PASS", note=status.lower())
 
 
 def find_badc(explicit: str | None) -> Path:
@@ -75,12 +95,14 @@ def run_lib(
     zmath_opts: Path,
     compile_timeout: int,
     run_timeout: int,
-    verbose: bool,
-) -> tuple[bool, str]:
+    verdicts: _expected.Verdicts,
+) -> str:
+    """Builds and runs the library's tests into `verdicts`; returns what to print."""
     src = SRC_ROOT / spec.entry
     lib_root = SRC_ROOT / spec.entry.split("/")[0]
     if not src.is_file():
-        return False, f"{spec.name}: missing {src} (run demos/zig/setup.py first)"
+        verdicts.add(spec.name, False, note="missing source")
+        return f"{spec.name}: missing {src} (run demos/zig/setup.py first)"
 
     exe = ".exe" if os.name == "nt" else ""
     out_bin = work_dir / f"test_{spec.name.replace('-', '_')}{exe}"
@@ -98,53 +120,54 @@ def run_lib(
             timeout=compile_timeout,
         )
     except subprocess.TimeoutExpired:
-        return False, f"{spec.name}: compile timed out after {compile_timeout}s"
+        verdicts.add(spec.name, False, note="compile timed out")
+        return f"{spec.name}: compile timed out after {compile_timeout}s"
 
     ct = time.monotonic() - t0
+    verdicts.timed(f"{spec.name} compile", ct, compile_timeout)
     if comp.returncode != 0:
+        verdicts.add(spec.name, False, note="compile failed")
         first_err = "\n".join(comp.stderr.splitlines()[:12])
-        return False, f"{spec.name}: compile failed ({ct:.2f}s):\n{first_err}"
+        return f"{spec.name}: compile failed ({ct:.2f}s):\n{first_err}"
 
     t1 = time.monotonic()
     try:
         run = subprocess.run(
-            [str(out_bin)], cwd=lib_root, capture_output=True, text=True, timeout=run_timeout
+            [str(out_bin)], cwd=lib_root, capture_output=True, encoding="utf-8", errors="replace",
+            timeout=run_timeout,
         )
-    except subprocess.TimeoutExpired:
-        return False, f"{spec.name}: test binary timed out after {run_timeout}s"
+    except subprocess.TimeoutExpired as e:
+        partial = e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else e.stdout or ""
+        add_tests(verdicts, spec.name, partial)
+        verdicts.add(spec.name, False, note="timed out")
+        return f"{spec.name}: test binary timed out after {run_timeout}s"
     rt = time.monotonic() - t1
-
+    verdicts.timed(f"{spec.name} run", rt, run_timeout)
+    add_tests(verdicts, spec.name, run.stdout)
     m = SUMMARY_RE.search(run.stdout)
-    if not m:
-        return False, f"{spec.name}: missing test summary (rc={run.returncode}):\n{run.stdout[:500]}"
-    passed, total = int(m.group(1)), int(m.group(2))
-    if verbose:
-        print(f"  {spec.name}: {passed}/{total} passed (compile {ct:.2f}s, run {rt:.2f}s, rc={run.returncode})")
+    verdicts.add(spec.name, bool(m) and run.returncode == 0,
+                 note=f"exit {run.returncode}" if m else f"no summary, exit {run.returncode}")
+    msg = f"{spec.name}: {m.group(1)}/{m.group(2)} passed" if m else f"{spec.name}: no test summary"
+    msg += f" (compile {ct:.2f}s, run {rt:.2f}s, rc={run.returncode})"
 
-    if total < spec.expected_total or passed < spec.min_passed:
-        return (
-            False,
-            f"{spec.name}: passed {passed}/{total}, below floor {spec.min_passed}/{spec.expected_total}",
-        )
-    if spec.require_zero_rc and run.returncode != 0:
-        return False, f"{spec.name}: expected rc=0, got rc={run.returncode}"
-
-    if spec.check_interp_all_pass:
+    if spec.interp:
+        t2 = time.monotonic()
         try:
             vm = subprocess.run(
                 [str(badc), "--zig-test", "--interp", *extra, str(src)],
                 cwd=lib_root,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=compile_timeout,
             )
         except subprocess.TimeoutExpired:
-            return False, f"{spec.name}: --interp timed out after {compile_timeout}s"
+            return msg + f"; --interp timed out after {compile_timeout}s"
+        verdicts.timed(f"{spec.name}@interp", time.monotonic() - t2, compile_timeout)
+        add_tests(verdicts, f"{spec.name}@interp", vm.stdout)
         vm_m = SUMMARY_RE.search(vm.stdout)
-        if not vm_m or vm.returncode != 0 or int(vm_m.group(1)) < spec.expected_total:
-            return False, f"{spec.name}: --interp expected {spec.expected_total}/{spec.expected_total}, got rc={vm.returncode} {vm.stdout[-200:]}"
-
-    return True, f"{spec.name}: {passed}/{total} passed (compile {ct:.2f}s, run {rt:.2f}s)"
+        msg += f"; --interp {vm_m.group(1)}/{vm_m.group(2)} passed" if vm_m else "; --interp: no test summary"
+    return msg
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -154,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--compile-timeout", type=int, default=45)
     ap.add_argument("--run-timeout", type=int, default=15)
     ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--record", action="store_true", help="write the host's list of passing tests")
     args = ap.parse_args(argv)
 
     badc = find_badc(args.badc)
@@ -167,39 +191,21 @@ def main(argv: list[str] | None = None) -> int:
     for spec in selected:
         zig_setup.install(pins[spec.name], SRC_ROOT / spec.name, print if args.verbose else lambda _m: None)
 
-    ok_all = True
-    failed: list[str] = []
-    total_passed = 0
-    total_tests = 0
+    verdicts = _expected.Verdicts()
     with tempfile.TemporaryDirectory(prefix="badc-zig-smoke-") as td:
         work = Path(td)
         zmath_opts = work / "zmath_options.zig"
         zmath_opts.write_text("pub const enable_cross_platform_determinism = true;\n", encoding="utf-8")
-
         for spec in selected:
-            ok, msg = run_lib(
-                badc,
-                spec,
-                work,
-                zmath_opts,
-                args.compile_timeout,
-                args.run_timeout,
-                args.verbose,
-            )
-            tag = "PASS" if ok else "FAIL"
-            print(f"[{tag}] {msg}")
-            m = re.search(r"(\d+)/(\d+) passed", msg)
-            if m:
-                total_passed += int(m.group(1))
-                total_tests += int(m.group(2))
-            if not ok:
-                ok_all = False
-                failed.append(spec.name)
+            print(run_lib(badc, spec, work, zmath_opts, args.compile_timeout, args.run_timeout, verdicts))
 
-    print(f"zig demo summary: {total_passed}/{total_tests} tests passed across {len(selected)} libraries")
-    if failed:
-        print(f"zig demo summary: failed: {', '.join(failed)}")
-    return 0 if ok_all else 1
+    names = {s.name for s in selected}
+    passed = sum(ok for k, ok in verdicts.passed.items() if " " in k and "@" not in k.split(" ")[0])
+    total = sum(1 for k in verdicts.passed if " " in k and "@" not in k.split(" ")[0])
+    print(f"zig demo summary: {passed}/{total} tests passed across {len(selected)} libraries")
+    ok = _expected.judge("zig demo", ZIG_DIR, verdicts, args.record,
+                         scope=lambda k: k.split(" ")[0].split("@")[0] in names)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 CHECKS = [
+    ["demos/_expected.py", "--self-test"],
     ["demos/linux/kaslr.py"],
     ["demos/linux/initramfs.py", "--self-test"],
     ["demos/linux/verify.py", "--self-test"],

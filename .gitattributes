@@ -4,3 +4,5 @@
 tests/diagnostics/*.txt text eol=lf
 # Assembly and SSA snapshots are regenerated and diffed the same way.
 tests/snapshots/** text eol=lf
+# The frontend smokes' lists of expected keys, written with LF by --record.
+demos/*/expected/*.txt text eol=lf

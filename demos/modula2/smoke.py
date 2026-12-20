@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run gcc's gm2 testsuite and libraries and ACK's Modula-2 library and
-programs through badc's Modula-2 front end, and fail on a count below its floor.
+programs through badc's Modula-2 front end, and compare each file's verdict
+with the files `expected/<host>.txt` lists.
 
 The smoke first runs `setup.py`, which fetches the pinned sources into
 `demos/modula2/src/` once per tree. The badc used is `$BADC`, else
@@ -16,10 +17,12 @@ Each check counts the files that do what the suite expects of them:
   run     a program the suite expects to run exits 0 under `--jit` within
           `TIMEOUT` seconds, stdin closed.
 
-Every count is printed as passed/total beside its floor, the count measured
-when the floor was set; a count below its floor fails the smoke.
+A file's key is its check's name and its path under the check's directory.
+A listed file that misses fails the smoke; a file that does and is not
+listed is reported as newly passing; a host with no list fails the smoke.
+`--record` writes the host's list from the run (`demos/_expected.py`).
 
-    python3 demos/modula2/smoke.py [-j N] [-v]
+    python3 demos/modula2/smoke.py [-j N] [-v] [--record]
 """
 
 from __future__ import annotations
@@ -36,35 +39,38 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 import setup as m2_setup  # noqa: E402  demos/modula2/setup.py, beside this script
 
+sys.path.insert(0, str(HERE.parent))
+import _expected  # noqa: E402
+
 REPO = HERE.parents[1]
 SRC = HERE / "src"
 GM2 = SRC / "gm2" / "gcc"
 ACK = SRC / "ack"
 TIMEOUT = 30
 
-# (name, kind, dialect, directory, extra -I directories, floor)
+# (name, kind, dialect, directory, extra -I directories)
 CHECKS = (
-    ("gm2-libs-iso", "lib", "iso", "m2/gm2-libs-iso", ("m2/gm2-libs",), 19),
-    ("gm2-libs-iso gm2", "lib", "gm2-iso", "m2/gm2-libs-iso", ("m2/gm2-libs",), 28),
-    ("gm2-libs", "lib", "pim", "m2/gm2-libs", (), 19),
-    ("gm2-libs gm2", "lib", "gm2-pim", "m2/gm2-libs", (), 19),
-    ("pim/pass", "syntax", "gm2-pim", "testsuite/gm2/pim/pass", (), 448),
-    ("iso/pass", "syntax", "gm2-iso", "testsuite/gm2/iso/pass", (), 56),
-    ("cse/pass", "syntax", "gm2-pim", "testsuite/gm2/cse/pass", (), 50),
-    ("dynamic/pass", "syntax", "gm2-pim", "testsuite/gm2/dynamic/pass", (), 87),
-    ("extensions/pass", "syntax", "gm2-pim", "testsuite/gm2/extensions/pass", (), 6),
-    ("complex/pass", "syntax", "gm2-iso", "testsuite/gm2/complex/pass", (), 15),
-    ("pim/fail", "refuse", "gm2-pim", "testsuite/gm2/pim/fail", (), 76),
-    ("iso/fail", "refuse", "gm2-iso", "testsuite/gm2/iso/fail", (), 33),
-    ("pim/run/pass", "run", "gm2-pim", "testsuite/gm2/pim/run/pass", (), 101),
-    ("iso/run/pass", "run", "gm2-iso", "testsuite/gm2/iso/run/pass", (), 54),
-    ("isolib/run/pass", "run", "gm2-iso", "testsuite/gm2/isolib/run/pass", (), 25),
-    ("sets/run/pass", "run", "gm2-iso", "testsuite/gm2/sets/run/pass", (), 34),
-    ("complex/run/pass", "run", "gm2-iso", "testsuite/gm2/complex/run/pass", (), 3),
-    ("extensions/run/pass", "run", "gm2-pim", "testsuite/gm2/extensions/run/pass", (), 16),
-    ("run/pass", "run", "gm2-pim", "testsuite/gm2/run/pass", (), 18),
-    ("ack libm2", "lib", "pim", "@ack/lang/m2/libm2", (), 5),
-    ("ack programs", "syntax", "pim", "@ack/lang/m2/test", (), 5),
+    ("gm2-libs-iso", "lib", "iso", "m2/gm2-libs-iso", ("m2/gm2-libs",)),
+    ("gm2-libs-iso@gm2", "lib", "gm2-iso", "m2/gm2-libs-iso", ("m2/gm2-libs",)),
+    ("gm2-libs", "lib", "pim", "m2/gm2-libs", ()),
+    ("gm2-libs@gm2", "lib", "gm2-pim", "m2/gm2-libs", ()),
+    ("pim/pass", "syntax", "gm2-pim", "testsuite/gm2/pim/pass", ()),
+    ("iso/pass", "syntax", "gm2-iso", "testsuite/gm2/iso/pass", ()),
+    ("cse/pass", "syntax", "gm2-pim", "testsuite/gm2/cse/pass", ()),
+    ("dynamic/pass", "syntax", "gm2-pim", "testsuite/gm2/dynamic/pass", ()),
+    ("extensions/pass", "syntax", "gm2-pim", "testsuite/gm2/extensions/pass", ()),
+    ("complex/pass", "syntax", "gm2-iso", "testsuite/gm2/complex/pass", ()),
+    ("pim/fail", "refuse", "gm2-pim", "testsuite/gm2/pim/fail", ()),
+    ("iso/fail", "refuse", "gm2-iso", "testsuite/gm2/iso/fail", ()),
+    ("pim/run/pass", "run", "gm2-pim", "testsuite/gm2/pim/run/pass", ()),
+    ("iso/run/pass", "run", "gm2-iso", "testsuite/gm2/iso/run/pass", ()),
+    ("isolib/run/pass", "run", "gm2-iso", "testsuite/gm2/isolib/run/pass", ()),
+    ("sets/run/pass", "run", "gm2-iso", "testsuite/gm2/sets/run/pass", ()),
+    ("complex/run/pass", "run", "gm2-iso", "testsuite/gm2/complex/run/pass", ()),
+    ("extensions/run/pass", "run", "gm2-pim", "testsuite/gm2/extensions/run/pass", ()),
+    ("run/pass", "run", "gm2-pim", "testsuite/gm2/run/pass", ()),
+    ("ack/libm2", "lib", "pim", "@ack/lang/m2/libm2", ()),
+    ("ack/test", "syntax", "pim", "@ack/lang/m2/test", ()),
 )
 
 
@@ -87,7 +93,9 @@ def has_modula2(badc: Path, tmp: Path) -> bool:
     return r.returncode == 0
 
 
-def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path], tmp: Path) -> bool:
+def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path],
+        tmp: Path) -> tuple[bool, float, str]:
+    """Whether `path` does what its suite expects, the time it took, and why not."""
     cmd = [str(badc), f"--m2-dialect={dialect}"]
     for d in [path.parent, *includes]:
         cmd += ["-I", str(d)]
@@ -100,12 +108,16 @@ def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path], t
     # A program runs in a directory of its own: several write a data file of
     # the same name, and the pool runs them at once.
     cwd = Path(tempfile.mkdtemp(dir=tmp)) if kind == "run" else tmp
+    start = time.monotonic()
     try:
         r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
                            timeout=TIMEOUT, cwd=cwd)
     except subprocess.TimeoutExpired:
-        return False
-    return (r.returncode != 0) if kind == "refuse" else (r.returncode == 0)
+        return False, time.monotonic() - start, f"timed out after {TIMEOUT} s"
+    took = time.monotonic() - start
+    if kind == "refuse":
+        return r.returncode != 0, took, "accepted"
+    return r.returncode == 0, took, f"exit {r.returncode}"
 
 
 def main() -> int:
@@ -113,6 +125,7 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("-v", "--verbose", action="store_true", help="name each file that misses")
+    ap.add_argument("--record", action="store_true", help="write the host's list of passing files")
     args = ap.parse_args()
     badc = badc_path()
     if not badc.is_file():
@@ -120,35 +133,29 @@ def main() -> int:
         return 1
     m2_setup.main([])
     start = time.monotonic()
+    verdicts = _expected.Verdicts()
     with tempfile.TemporaryDirectory(prefix="badc-m2-smoke-") as t:
         tmp = Path(t)
         if not has_modula2(badc, tmp):
             print(f"modula2 smoke FAILED: {badc} has no `modula2` feature")
             return 1
-        below = []
         with cf.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            for name, kind, dialect, rel, incs, floor in CHECKS:
-                files = sorted(root_of(rel).glob("*.mod"))
-                if kind != "lib":
-                    files = sorted(root_of(rel).rglob("*.mod"))
+            for name, kind, dialect, rel, incs in CHECKS:
+                root = root_of(rel)
+                files = sorted(root.glob("*.mod") if kind == "lib" else root.rglob("*.mod"))
                 includes = [root_of(i) for i in incs]
                 results = list(pool.map(
                     lambda f: one(badc, kind, dialect, f, includes, tmp), files))
-                passed = sum(results)
-                mark = "ok" if passed >= floor else "BELOW FLOOR"
-                print(f"{name:22} {kind:6} {dialect:8} {passed:4}/{len(files):<4} floor {floor:4}  {mark}")
-                if args.verbose:
-                    for f, ok in zip(files, results):
-                        if not ok:
-                            print(f"    miss {f.relative_to(SRC)}")
-                if passed < floor:
-                    below.append(name)
+                for f, (ok, took, why) in zip(files, results):
+                    verdicts.add(f"{name} {f.relative_to(root).as_posix()}", ok, took, TIMEOUT, why)
+                    if args.verbose and not ok:
+                        print(f"    miss {f.relative_to(SRC)} ({why})")
+                passed, total = verdicts.count(f"{name} ")
+                print(f"{name:22} {kind:6} {dialect:8} {passed:4}/{total:<4}")
+    ok = _expected.judge("modula2 smoke", HERE, verdicts, args.record)
     took = time.monotonic() - start
-    if below:
-        print(f"modula2 smoke FAILED ({took:.1f}s): below floor: {', '.join(below)}")
-        return 1
-    print(f"modula2 smoke OK ({took:.1f}s)")
-    return 0
+    print(f"modula2 smoke {'OK' if ok else 'FAILED'} ({took:.1f}s)")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

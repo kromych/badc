@@ -145,9 +145,12 @@ the patched tree against them.
    * builds the standard library and `cmd/hare` with
      `-Wno-match-not-exhaustive`: 37 of their matches leave a type to the
      case-not-matched abort, which `harec` does not diagnose;
-   * compares each count with the floor `FLOORS` records for the host and
-     fails when one is below it. An archive not on the release, or a badc
-     without the `hare` feature, fails it.
+   * compares each test's, module's and program's verdict with
+     `expected/<host>.txt`, the sorted keys of those that pass on the host,
+     and fails when a listed one does not pass; one that passes and is not
+     listed is printed as newly passing, and a host without a list fails.
+     `--record` writes the host's list. An archive not on the
+     release, or a badc without the `hare` feature, fails it.
 
 ```sh
 python3 demos/hare/frontend.py      # BADC names the compiler

@@ -411,8 +411,8 @@ libraries, and the Amsterdam Compiler Kit 6.0pre5's Modula-2 library and test
 programs, through badc's opt-in Modula-2 front end (`--features modula2`):
 library implementation modules compiled with `-c` in the ISO, PIM and gm2
 dialects, the testsuite's programs checked with `-fsyntax-only`, its rejected
-programs refused, and its run programs run under `--jit`. Each of the 21
-counts has a floor the smoke fails below. See
+programs refused, and its run programs run under `--jit`. A file listed in
+`modula2/expected/<host>.txt` that misses fails the smoke. See
 [`modula2/README.md`](./modula2/README.md).
 
 ## c3/
@@ -425,5 +425,5 @@ upstream `test/unit` corpus, and compiles, links and runs the emitted C3
 unit suite with badc. `frontend_smoke.py` runs badc's C3 frontend
 (`--features c3`) over the same tree: the `test/test_suite` files checked
 with `-fsyntax-only`, the `test/unit` directories built and run, and the
-hosted `lib/std` modules built and linked, each count against a floor per
-host. See [`c3/README.md`](./c3/README.md).
+hosted `lib/std` modules built and linked, each file, test and module against
+the list of those expected to pass on the host. See [`c3/README.md`](./c3/README.md).

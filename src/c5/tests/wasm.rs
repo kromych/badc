@@ -1,6 +1,6 @@
-//! The wasm32 ILP32 data model, the Basic C ABI, `CallOperands` signature
-//! metadata, the interpreter's 32-bit pointer and relocation parity, and the
-//! optimizer's pass policy on `Target::Wasm32`.
+//! The Wasm ILP32 and LP64 data models, the Basic C ABI, `CallOperands`
+//! signature metadata, the interpreter's 32-bit pointer and relocation parity,
+//! the optimizer's pass policy on Wasm targets, and the frontends' Wasm objects.
 
 use super::{Compiler, Vm, fixture_tables, load_fixture};
 use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
@@ -703,7 +703,7 @@ fn wasm_ilp32_offsetof_object_size_and_wide_enum() {
 }
 
 #[test]
-fn wasm_jit_and_non_c_frontends_reject_target() {
+fn wasm_jit_rejects_freestanding_and_wasi() {
     let prog = compile_wasm("int main(void) { return 0; }", Target::Wasm32, true);
     let err = crate::jit_run_with_options(&prog, &[], NativeOptions::default(), &mut |_| {})
         .expect_err("JIT must reject Target::Wasm32");
@@ -720,18 +720,15 @@ fn wasm_jit_and_non_c_frontends_reject_target() {
         err_wasi.diagnostics().first().map(|d| d.code),
         Some(Code::UNSUPPORTED)
     );
-
-    #[cfg(feature = "fortran")]
-    {
-        let opts = crate::fortran::CompileOptions {
-            target: Target::Wasm32,
-            ..Default::default()
-        };
-        assert!(crate::fortran::compile_units_with_mods(&[], &opts).is_err());
-    }
 }
 
-#[cfg(any(feature = "c3", feature = "hare", feature = "modula2", feature = "zig"))]
+#[cfg(any(
+    feature = "c3",
+    feature = "hare",
+    feature = "modula2",
+    feature = "zig",
+    feature = "fortran"
+))]
 #[test]
 fn frontends_compile_wasm_and_check_objects_when_linking() {
     let targets = [
@@ -817,6 +814,16 @@ fn frontends_compile_wasm_and_check_objects_when_linking() {
             )
             .expect("compile zig for wasm");
             emit_obj(prog, tgt, "zig");
+        }
+        #[cfg(feature = "fortran")]
+        {
+            let opts = crate::fortran::CompileOptions::default().with_target(tgt);
+            let prog = crate::fortran::compile_source_with_options(
+                "integer function f_add(a, b) bind(c, name='f_add')\n  use iso_c_binding\n  integer(c_int), value :: a, b\n  f_add = a + b\nend function\n",
+                &opts,
+            )
+            .expect("compile fortran for wasm");
+            emit_obj(prog, tgt, "fortran");
         }
     }
 }

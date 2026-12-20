@@ -1,5 +1,6 @@
 //! SSA lowering of elemental intrinsics applied to scalar operands.
 
+use crate::c5::debug_info::VOID_PTR;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::CallConv;
@@ -1218,12 +1219,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.b.switch_to(start_loop);
                 let memcpy_b = self.m.ensure_libc_fn(
                     "memcpy",
-                    &[
-                        Ty::LongLong as i64,
-                        Ty::LongLong as i64,
-                        Ty::LongLong as i64,
-                    ],
-                    Ty::LongLong as i64,
+                    &[VOID_PTR, VOID_PTR, self.m.size_tag()],
+                    VOID_PTR,
                     false,
                 );
                 let i_s = self.b.alloc_synthetic_local();

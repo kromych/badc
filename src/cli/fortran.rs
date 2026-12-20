@@ -594,6 +594,7 @@ fn run_fortran_in_process(
         ));
         std::process::exit(1);
     }
+    super::native_link::refuse_in_process_wasm_target(cli);
     let program = compile_fortran_sources(
         cli,
         f_sources,
@@ -795,6 +796,23 @@ fn link_fortran_image(cli: &Cli, f_sources: &[String], inputs: Inputs, stdin: &S
         cli.front.fortran_mod_dir.is_some(),
         true,
     );
+    let first = &f_sources[0];
+    if cli.target.is_wasm() {
+        let reloc_opts =
+            cli.codegen
+                .relocatable_options(cli.front.optimize, false, &cli.front.diag);
+        let (bytes, dump) = emit_fortran_reloc_bytes(cli, program, reloc_opts);
+        eprint!("{dump}");
+        super::native_link::link_wasm_bytes_with_prebuilt(
+            cli,
+            inputs,
+            stdin,
+            &bytes,
+            first,
+            Some(first),
+        );
+        return;
+    }
     let placed = cli.mode == Mode::NativeExecutable
         && cli.exec_form().placed()
         && cli.target.binary_format() == badc::BinaryFormat::Elf;
@@ -807,7 +825,6 @@ fn link_fortran_image(cli: &Cli, f_sources: &[String], inputs: Inputs, stdin: &S
     }
     let (bytes, dump) = emit_fortran_reloc_bytes(cli, program, reloc_opts);
     eprint!("{dump}");
-    let first = &f_sources[0];
     let mut obj = match badc::parse_native_elf(&bytes) {
         Ok(o) => o,
         Err(e) => {

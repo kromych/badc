@@ -375,13 +375,15 @@ impl SemaCtx {
             name: String::from("iso_c_binding"),
             ..ModuleInterface::default()
         };
+        let c_long_k = self.opts.target.long_width_bytes() as i64;
+        let c_ptr_k = self.opts.target.ptr_width_bytes() as i64;
         let c_kinds = [
             ("c_int", 4i64),
             ("c_short", 2),
-            ("c_long", 8),
+            ("c_long", c_long_k),
             ("c_long_long", 8),
             ("c_signed_char", 1),
-            ("c_size_t", 8),
+            ("c_size_t", c_ptr_k),
             ("c_int8_t", 1),
             ("c_int16_t", 2),
             ("c_int32_t", 4),
@@ -395,8 +397,8 @@ impl SemaCtx {
             ("c_int_fast32_t", 4),
             ("c_int_fast64_t", 8),
             ("c_intmax_t", 8),
-            ("c_intptr_t", 8),
-            ("c_ptrdiff_t", 8),
+            ("c_intptr_t", c_ptr_k),
+            ("c_ptrdiff_t", c_ptr_k),
             ("c_float", 4),
             ("c_double", 8),
             ("c_long_double", 8),

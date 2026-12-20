@@ -928,6 +928,373 @@ test "pointer width" {
 }
 
 #[test]
+fn fortran_wasm_freestanding_wasi_io_and_c_interop() {
+    let dir = tempdir("fortran");
+
+    write_src(
+        &dir,
+        "free.f90",
+        r#"
+integer(c_int) function f_add_free(a, b) bind(c, name='f_add_free')
+  use iso_c_binding, only: c_int, c_long, c_size_t
+  implicit none
+  integer(c_int), value :: a, b
+  f_add_free = a + b + int(c_long, c_int) + int(c_size_t, c_int)
+end function f_add_free
+"#,
+    );
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32",
+            "--no-entry",
+            "free.f90",
+            "-o",
+            "free.wasm",
+        ],
+    );
+    if !common::requires("node", common::node_runs()) {
+        return;
+    }
+    let free_out = run_node_js(
+        &dir.join("free.wasm"),
+        "console.log(inst.exports.f_add_free(10, 20));",
+    );
+    assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
+    // 10 + 20 + c_long(4) + c_size_t(4) = 38
+    assert_eq!(free_out.stdout.trim(), "38");
+
+    write_src(
+        &dir,
+        "c_f90.c",
+        r#"
+#include <stddef.h>
+
+typedef struct {
+    int *ptr;
+    int tag;
+} CBox;
+
+typedef struct {
+    double re;
+    double im;
+} Complex8;
+
+extern int f_use_box(CBox *box);
+extern Complex8 f_make_cplx(double re, double im);
+
+int c_check_fortran(int *val_ptr, int tag) {
+    CBox b = { val_ptr, tag };
+    int r = f_use_box(&b);
+    Complex8 z = f_make_cplx(3.0, 4.0);
+    return r + (int)z.re + (int)z.im;
+}
+"#,
+    );
+    write_src(
+        &dir,
+        "app.f90",
+        r#"
+module f_interop
+  use iso_c_binding
+  implicit none
+  type, bind(c) :: c_box
+    type(c_ptr) :: ptr
+    integer(c_int) :: tag
+  end type c_box
+contains
+  integer(c_int) function f_use_box(b) bind(c, name='f_use_box')
+    type(c_box), intent(in) :: b
+    integer(c_int), pointer :: fp
+    call c_f_pointer(b%ptr, fp)
+    f_use_box = fp + b%tag
+  end function f_use_box
+
+  complex(c_double_complex) function f_make_cplx(re, im) bind(c, name='f_make_cplx')
+    real(c_double), value :: re, im
+    f_make_cplx = cmplx(re * 2.0d0, im + 1.0d0, kind=c_double)
+  end function f_make_cplx
+end module f_interop
+
+program wasm_app
+  use iso_c_binding
+  use f_interop
+  implicit none
+  interface
+    integer(c_int) function c_check_fortran(p, tag) bind(c, name='c_check_fortran')
+      import :: c_int, c_ptr
+      type(c_ptr), value :: p
+      integer(c_int), value :: tag
+    end function c_check_fortran
+  end interface
+
+  integer(c_int), target :: val
+  integer(c_int) :: interop_res, parsed_i, nargs, ios
+  real(c_double) :: parsed_r, mval
+  complex(c_double_complex) :: z
+  integer, allocatable :: arr(:)
+  character(len=32) :: arg1, line1, line2, envv, text
+
+  val = 19
+  interop_res = c_check_fortran(c_loc(val), 11_c_int)
+  ! 19 + 11 + (3*2) + (4+1) = 41
+  z = f_make_cplx(1.5d0, 2.5d0)
+
+  allocate(arr(4))
+  arr = (/ 2, 4, 6, 8 /)
+
+  text = '123'
+  read(text, *, iostat=ios) parsed_i
+  if (ios /= 0 .or. parsed_i /= 123) stop 11
+  text = '3.5d0'
+  read(text, *, iostat=ios) parsed_r
+  if (ios /= 0 .or. abs(parsed_r - 3.5d0) > 1.0d-9) stop 12
+
+  mval = hypot(3.0d0, 4.0d0) + sqrt(16.0d0)
+
+  nargs = command_argument_count()
+  call get_command_argument(1, arg1)
+  call get_environment_variable('F90_ENV', envv)
+
+  open(unit=20, file='/work/f90_io.txt', status='replace', action='readwrite')
+  write(20, '(A)') 'first'
+  write(20, '(A)') 'second'
+  backspace(20)
+  read(20, '(A)') line2
+  rewind(20)
+  read(20, '(A)') line1
+  close(20)
+
+  write(*, '(A,I0,A,I0,A,I0,A,I0,A,I0,A,I0,A,A,A,A,A,A,A,A)') &
+    'f90=', interop_res, &
+    ' arr=', sum(arr), &
+    ' math=', nint(mval), &
+    ' z=', nint(real(z) + aimag(z)), &
+    ' clong=', c_long, &
+    ' argc=', nargs, &
+    ' arg1=', trim(arg1), &
+    ' env=', trim(envv), &
+    ' io=', trim(line1), '/', trim(line2)
+
+  deallocate(arr)
+  if (interop_res /= 41) stop 13
+end program wasm_app
+"#,
+    );
+
+    let io_dir = dir.join("work");
+    std::fs::create_dir_all(&io_dir).expect("create io preopen dir");
+    for (tgt, want_w) in [("wasm32-wasi", 4), ("wasm64-wasi", 8)] {
+        for opt in [false, true] {
+            let tag = format!("{tgt}-{}", if opt { "O" } else { "O0" });
+            let c_o = format!("cf90_{tag}.o");
+            let out_wasm = format!("f90_{tag}.wasm");
+            let mut c_args = vec!["-c", "--verify-ssa", "--target", tgt, "c_f90.c", "-o", &c_o];
+            let mut f_args = vec![
+                "--target",
+                tgt,
+                "--verify-ssa",
+                "app.f90",
+                &c_o,
+                "-o",
+                &out_wasm,
+            ];
+            if opt {
+                c_args.push("-O");
+                f_args.push("-O");
+            }
+            must_badc(&dir, &c_args);
+            must_badc(&dir, &f_args);
+            if !common::engine_runs(&dir.join(&out_wasm)) {
+                continue;
+            }
+            let run = run_wasi(
+                &dir.join(&out_wasm),
+                &["f90app", "fort_arg"],
+                &[("F90_ENV", "hi_wasi")],
+                &[("/work", &io_dir)],
+            );
+            assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
+            assert_eq!(
+                run.stdout.trim(),
+                format!(
+                    "f90=41 arr=20 math=9 z=7 clong={want_w} argc=1 arg1=fort_arg env=hi_wasi io=first/second"
+                ),
+                "{tag} stdout mismatch"
+            );
+        }
+    }
+}
+
+#[test]
+fn multi_frontend_wasm_archive_gc_sections_and_dwarf() {
+    let dir = tempdir("multi-fe-link");
+
+    write_src(
+        &dir,
+        "h_lib.ha",
+        "export @symbol(\"h_mul\") fn h_mul(a: int, b: int) int = a * b;\n\
+         export @symbol(\"h_dead\") fn h_dead(x: int) int = x + 999;\n",
+    );
+    write_src(
+        &dir,
+        "z_lib.zig",
+        "export fn z_inc(x: i32) i32 { return x + 1; }\n\
+         export fn z_dead(x: i32) i32 { return x + 777; }\n",
+    );
+    write_src(
+        &dir,
+        "c3_lib.c3",
+        "module c3lib;\n\
+         fn int c3_sub(int a, int b) @export(\"c3_sub\") => a - b;\n",
+    );
+    write_src(
+        &dir,
+        "f_lib.f90",
+        "integer(c_int) function f_add(a, b) bind(c, name='f_add')\n\
+           use iso_c_binding, only: c_int\n\
+           integer(c_int), value :: a, b\n\
+           f_add = a + b\n\
+         end function f_add\n",
+    );
+    write_src(
+        &dir,
+        "M2Lib.def",
+        "DEFINITION MODULE M2Lib;\nPROCEDURE Scale(x: INTEGER): INTEGER;\nEND M2Lib.\n",
+    );
+    write_src(
+        &dir,
+        "M2Lib.mod",
+        "IMPLEMENTATION MODULE M2Lib;\nPROCEDURE Scale(x: INTEGER): INTEGER;\nBEGIN RETURN x * 2 END Scale;\nEND M2Lib.\n",
+    );
+    write_src(
+        &dir,
+        "main.c",
+        r#"
+#include <stdio.h>
+
+extern int h_mul(int a, int b);
+extern int z_inc(int x);
+extern int c3_sub(int a, int b);
+extern int f_add(int a, int b);
+extern int M2Lib__Scale(int x);
+
+int main(void) {
+    int v = M2Lib__Scale(f_add(c3_sub(z_inc(h_mul(3, 4)), 2), 10));
+    printf("all5=%d\n", v);
+    return v == 42 ? 0 : 1;
+}
+"#,
+    );
+
+    must_badc(
+        &dir,
+        &[
+            "--hare",
+            "-c",
+            "-g",
+            "--target=wasm32-wasi",
+            "h_lib.ha",
+            "-o",
+            "h_lib.o",
+        ],
+    );
+    must_badc(
+        &dir,
+        &[
+            "-c",
+            "-g",
+            "--target=wasm32-wasi",
+            "z_lib.zig",
+            "-o",
+            "z_lib.o",
+        ],
+    );
+    must_badc(
+        &dir,
+        &[
+            "-c",
+            "-g",
+            "--target=wasm32-wasi",
+            "c3_lib.c3",
+            "-o",
+            "c3_lib.o",
+        ],
+    );
+    must_badc(
+        &dir,
+        &[
+            "-c",
+            "-g",
+            "--target=wasm32-wasi",
+            "f_lib.f90",
+            "-o",
+            "f_lib.o",
+        ],
+    );
+    must_badc(
+        &dir,
+        &[
+            "-c",
+            "-g",
+            "--target=wasm32-wasi",
+            "M2Lib.mod",
+            "-o",
+            "m2_lib.o",
+        ],
+    );
+    must_badc(
+        &dir,
+        &[
+            "--ar",
+            "--target=wasm32-wasi",
+            "-o",
+            "libpoly.a",
+            "h_lib.o",
+            "z_lib.o",
+            "c3_lib.o",
+            "f_lib.o",
+            "m2_lib.o",
+        ],
+    );
+    must_badc(
+        &dir,
+        &[
+            "-g",
+            "-O",
+            "--gc-sections",
+            "--target=wasm32-wasi",
+            "main.c",
+            "libpoly.a",
+            "-o",
+            "polyglot.wasm",
+        ],
+    );
+
+    if !common::requires("node", common::node_runs()) {
+        return;
+    }
+    let run = run_wasi(&dir.join("polyglot.wasm"), &["polyglot"], &[], &[]);
+    assert_eq!(run.exit, 0, "stderr: {}", run.stderr);
+    assert_eq!(run.stdout.trim(), "all5=42");
+
+    // Verify DWARF debug sections exist in the polyglot Wasm binary.
+    let wasm_bytes = std::fs::read(dir.join("polyglot.wasm")).expect("read polyglot.wasm");
+    assert!(
+        wasm_bytes
+            .windows(b".debug_info".len())
+            .any(|w| w == b".debug_info"),
+        "expected .debug_info custom section in -g polyglot.wasm"
+    );
+    assert!(
+        wasm_bytes
+            .windows(b".debug_line".len())
+            .any(|w| w == b".debug_line"),
+        "expected .debug_line custom section in -g polyglot.wasm"
+    );
+}
+
+#[test]
 fn hare_and_modula2_wasm_globals_unions_fn_pointers_and_c_variadics() {
     let dir = tempdir("hare-m2-edges");
 
@@ -1506,12 +1873,173 @@ pub fn main() !void {
 }
 
 #[test]
-fn jit_and_interpreter_refuse_wasm_targets_for_the_frontends() {
+fn fortran_wasm_procedure_arguments_alternate_returns_namelists_and_wide_arity() {
+    let dir = tempdir("f90-edges-rej");
+
+    write_src(
+        &dir,
+        "f_c4.c",
+        r#"
+typedef struct { float re; float im; } Complex4;
+extern Complex4 f_make_c4(float r, float i);
+int c_check_c4(void) {
+    Complex4 z = f_make_c4(2.0f, 3.0f);
+    return (int)(z.re * 10.0f) + (int)z.im;
+}
+"#,
+    );
+    write_src(
+        &dir,
+        "f_edges.f90",
+        r#"
+module f_edge_mod
+  use iso_c_binding
+  implicit none
+contains
+  integer function apply_fn(fn, x)
+    interface
+      integer function fn(v)
+        integer, intent(in) :: v
+      end function fn
+    end interface
+    integer, intent(in) :: x
+    apply_fn = fn(x)
+  end function apply_fn
+
+  character(len=8) function make_tag(k)
+    integer, intent(in) :: k
+    if (k > 0) then
+      make_tag = 'POS_TAG '
+    else
+      make_tag = 'NEG_TAG '
+    end if
+  end function make_tag
+
+  complex(c_float_complex) function f_make_c4(r, i) bind(c, name='f_make_c4')
+    real(c_float), value :: r, i
+    f_make_c4 = cmplx(r + 1.0_c_float, i * 2.0_c_float, kind=c_float)
+  end function f_make_c4
+
+  subroutine pick_branch(k, *, *)
+    integer, intent(in) :: k
+    if (k == 1) return 1
+    if (k == 2) return 2
+  end subroutine pick_branch
+
+  integer function many_f( &
+    a0,a1,a2,a3,a4,a5,a6,a7, a8,a9,a10,a11,a12,a13,a14,a15, &
+    a16,a17,a18,a19,a20,a21,a22,a23, a24,a25,a26,a27,a28,a29,a30,a31, &
+    a32,a33,a34,a35,a36,a37,a38,a39, a40,a41,a42,a43,a44,a45,a46,a47, &
+    a48,a49,a50,a51,a52,a53,a54,a55, a56,a57,a58,a59,a60,a61,a62,a63, &
+    a64,a65)
+    integer, value :: a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15
+    integer, value :: a16,a17,a18,a19,a20,a21,a22,a23,a24,a25,a26,a27,a28,a29,a30,a31
+    integer, value :: a32,a33,a34,a35,a36,a37,a38,a39,a40,a41,a42,a43,a44,a45,a46,a47
+    integer, value :: a48,a49,a50,a51,a52,a53,a54,a55,a56,a57,a58,a59,a60,a61,a62,a63
+    integer, value :: a64,a65
+    many_f = a0 + a63 + a64 + a65
+  end function many_f
+end module f_edge_mod
+
+program f_edges
+  use iso_c_binding
+  use f_edge_mod
+  implicit none
+  interface
+    integer(c_int) function c_check_c4() bind(c, name='c_check_c4')
+      import :: c_int
+    end function c_check_c4
+  end interface
+  integer :: bias, thunk_res, nx, ny, dt_vals(8), many, ca, cb, eq_a, eq_b, br, c4r
+  real(4) :: f4, n4
+  real(8) :: f8, cpu_t, se8
+  character(len=8) :: tag, date_s
+  character(len=10) :: time_s
+  character(len=64) :: nml_buf
+  common /blk/ ca, cb
+  equivalence (eq_a, eq_b)
+  data ca / 10 /, cb / 20 /
+  namelist /cfg/ nx, ny
+
+  bias = 100
+  thunk_res = apply_fn(add_bias, 23)
+  tag = make_tag(1)
+  eq_a = 7
+  br = 0
+  call pick_branch(2, *10, *20)
+  goto 30
+10 br = 100
+  goto 30
+20 br = 200
+30 continue
+  c4r = c_check_c4()
+  f4 = 1.0_4
+  n4 = nearest(f4, 1.0_4)
+  if (n4 <= f4) stop 21
+  f8 = fraction(6.0d0)
+  se8 = set_exponent(f8, 3)
+  if (abs(se8 - 6.0d0) > 1.0d-12) stop 22
+  call cpu_time(cpu_t)
+  call date_and_time(date=date_s, time=time_s, values=dt_vals)
+  if (dt_vals(1) < 2000) stop 23
+  nx = 0; ny = 0
+  nml_buf = '&cfg nx = 11, ny = 29 /'
+  read(nml_buf, nml=cfg)
+  many = many_f( &
+    1,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, &
+    0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,2, &
+    3, 4)
+  write(*, '(A,I0,A,A,A,I0,A,I0,A,I0,A,I0,A,I0,A,I0)') &
+    'th=', thunk_res, ' tag=', trim(tag), ' c4=', c4r, ' br=', br, &
+    ' cmn=', ca + cb, ' eq=', eq_b, ' nml=', nx + ny, ' many=', many
+contains
+  integer function add_bias(v)
+    integer, intent(in) :: v
+    add_bias = v + bias
+  end function add_bias
+end program f_edges
+"#,
+    );
+    for tgt in ["wasm32-wasi", "wasm64-wasi"] {
+        let co = format!("fc4_{tgt}.o");
+        let out = format!("f_edges_{tgt}.wasm");
+        must_badc(&dir, &["-c", "--target", tgt, "-O", "f_c4.c", "-o", &co]);
+        must_badc(
+            &dir,
+            &[
+                "--target",
+                tgt,
+                "-O",
+                "--verify-ssa",
+                "f_edges.f90",
+                &co,
+                "-o",
+                &out,
+            ],
+        );
+        if !common::requires("node", common::node_runs()) {
+            return;
+        }
+        if !common::engine_runs(&dir.join(&out)) {
+            continue;
+        }
+        let run = run_wasi(&dir.join(&out), &["f_edges"], &[], &[]);
+        assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
+        assert_eq!(
+            run.stdout.trim(),
+            "th=123 tag=POS_TAG c4=36 br=200 cmn=30 eq=7 nml=40 many=10"
+        );
+    }
+}
+
+#[test]
+fn jit_and_interpreter_refuse_wasm_targets_for_every_frontend() {
     let dir = tempdir("wasm-refusals");
     write_src(&dir, "r.ha", "export fn main() void = void;\n");
     write_src(&dir, "R.mod", "MODULE R; BEGIN END R.\n");
     write_src(&dir, "r.c3", "fn int main() => 0;\n");
     write_src(&dir, "r.zig", "pub fn main() void {}\n");
+    write_src(&dir, "r.f90", "program r\nend program\n");
     let rejected: &[&[&str]] = &[
         &["--hare", "--jit", "--target=wasm32-wasi", "r.ha"],
         &["--hare", "--interp", "--target=wasm32-wasi", "r.ha"],
@@ -1521,6 +2049,8 @@ fn jit_and_interpreter_refuse_wasm_targets_for_the_frontends() {
         &["--interp", "--target=wasm32-wasi", "r.c3"],
         &["--jit", "--target=wasm32-wasi", "r.zig"],
         &["--interp", "--target=wasm32-wasi", "r.zig"],
+        &["--jit", "--target=wasm32-wasi", "r.f90"],
+        &["--interp", "--target=wasm32-wasi", "r.f90"],
     ];
     for args in rejected {
         let out = run_badc(&dir, args);

@@ -4,6 +4,8 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::c5::codegen::Target;
+
 use super::ast::IntentKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -337,14 +339,31 @@ impl ConstVal {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct TypeTable {
     pub derived: Vec<DerivedType>,
+    pub ptr_size: u64,
+}
+
+impl Default for TypeTable {
+    fn default() -> Self {
+        Self {
+            derived: Vec::new(),
+            ptr_size: 8,
+        }
+    }
 }
 
 impl TypeTable {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn for_target(target: Target) -> Self {
+        Self {
+            derived: Vec::new(),
+            ptr_size: target.ptr_width_bytes() as u64,
+        }
     }
 
     pub fn try_get_derived(&self, id: DerivedId) -> Option<&DerivedType> {
@@ -389,7 +408,8 @@ impl TypeTable {
             BaseType::Character(CharLen::Const(n)) => n as u64,
             BaseType::Character(_) => 0,
             BaseType::Derived(id) => self.try_get_derived(id).map_or(0, |d| d.size),
-            BaseType::Procedure | BaseType::CPtr => 8,
+            BaseType::Procedure => 8,
+            BaseType::CPtr => self.ptr_size,
         }
     }
 
@@ -401,7 +421,8 @@ impl TypeTable {
             BaseType::Complex(k) => u64::from(k).max(1),
             BaseType::Character(_) => 1,
             BaseType::Derived(id) => self.try_get_derived(id).map_or(1, |d| d.align.max(1)),
-            BaseType::Procedure | BaseType::CPtr => 8,
+            BaseType::Procedure => 8,
+            BaseType::CPtr => self.ptr_size,
         }
     }
 

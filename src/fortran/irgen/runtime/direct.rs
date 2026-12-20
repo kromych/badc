@@ -3,6 +3,7 @@
 
 use crate::c5::codegen::CallConv;
 use crate::c5::codegen::ssa::build::CCallee;
+use crate::c5::debug_info::VOID_PTR;
 use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind};
 use crate::c5::token::Ty;
 
@@ -15,12 +16,7 @@ const I64: (LoadKind, bool) = (LoadKind::I64, false);
 const FILL_CHUNK: i64 = 64;
 
 fn ensure_fseek(m: &mut ModuleIrGen<'_>) -> CCallee {
-    m.ensure_libc_fn(
-        "fseek",
-        &[Ty::LongLong as i64, Ty::LongLong as i64, Ty::Int as i64],
-        Ty::Int as i64,
-        false,
-    )
+    m.ensure_fseek()
 }
 
 /// Position unit `u` at record `rec` of its direct-access connection and record the
@@ -111,8 +107,8 @@ pub(crate) fn ensure_io_direct_flush(m: &mut ModuleIrGen<'_>) -> usize {
     let wb_pc = ensure_io_write_bytes(m);
     let memset_b = m.ensure_libc_fn(
         "memset",
-        &[Ty::LongLong as i64, Ty::Int as i64, Ty::LongLong as i64],
-        Ty::LongLong as i64,
+        &[VOID_PTR, Ty::Int as i64, m.size_tag()],
+        VOID_PTR,
         false,
     );
     let (ent_pc, mut b, args) = begin_helper(m, NAME, &[I64; 4], false, 0);
@@ -248,8 +244,8 @@ pub(crate) fn ensure_io_direct_read(m: &mut ModuleIrGen<'_>) -> usize {
     let units_g = m.ensure_units_table();
     let fread_b = m.ensure_libc_fn(
         "fread",
-        &[Ty::LongLong as i64; 4],
-        Ty::LongLong as i64,
+        &[VOID_PTR, m.size_tag(), m.size_tag(), VOID_PTR],
+        m.size_tag(),
         false,
     );
     let (ent_pc, mut b, args) = begin_helper(m, NAME, &[I64; 3], false, Ty::LongLong as i64);

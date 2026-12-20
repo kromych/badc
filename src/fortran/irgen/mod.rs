@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::abi_classify::{FlatField, HomogeneousAggregate, ScalarKind};
-use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
+use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder, prototype_arg_widths};
 use crate::c5::codegen::{ArgPlacement, CallConv, StdStream, Target, plan_param_regs_aggs};
 use crate::c5::compiler::types::struct_ty_for;
 use crate::c5::compiler::{StructDef, StructField};
@@ -95,6 +95,7 @@ pub(crate) struct ProcAbi {
     pub slots: Vec<AbiSlot>,
     pub fp_mask: FpMask,
     pub widths: ArgWidths,
+    pub extra_widths: Vec<u8>,
     /// Indices of non-alt-return user parameters and their slot index in `slots`.
     pub user_param_slots: Vec<usize>,
     /// `(param_index_in_hir_params, hidden_len_slot_idx)` for CHARACTER dummy parameters.
@@ -115,6 +116,63 @@ fn c_function_name(target: Target, name: &str) -> &str {
         "fseek" if target.is_windows() => "_fseeki64",
         _ => name,
     }
+}
+
+/// The C runtime functions the frontend calls (libc/lib/fortran_*.c): their
+/// parameters and results, `p` a pointer, `i` an `i64`, `d` a `double`, and
+/// `v` no result.
+const RUNTIME_C_FNS: &[(&str, &str, char)] = &[
+    ("__badc_f90_end_unit", "pi", 'v'),
+    ("__badc_f90_fmt_begin", "ppiii", 'i'),
+    ("__badc_f90_fmt_begin_list", "piii", 'i'),
+    ("__badc_f90_fmt_begin_read", "ppi", 'i'),
+    ("__badc_f90_fmt_check", "pi", 'i'),
+    ("__badc_f90_fmt_end", "p", 'i'),
+    ("__badc_f90_fmt_finish", "pi", 'i'),
+    ("__badc_f90_fmt_get", "ppii", 'i'),
+    ("__badc_f90_fmt_modes", "ppii", 'i'),
+    ("__badc_f90_fmt_put_char", "ppi", 'i'),
+    ("__badc_f90_fmt_put_complex", "pddi", 'i'),
+    ("__badc_f90_fmt_put_int", "pii", 'i'),
+    ("__badc_f90_fmt_put_logical", "pi", 'i'),
+    ("__badc_f90_fmt_put_real", "pdi", 'i'),
+    ("__badc_f90_fmt_record", "ppi", 'v'),
+    ("__badc_f90_fmt_value", "ppiip", 'i'),
+    ("__badc_f90_io_check", "pipi", 'v'),
+    ("__badc_f90_io_fail", "ip", 'v'),
+    ("__badc_f90_iomsg", "piip", 'v'),
+    ("__badc_f90_nml_name", "ppii", 'i'),
+    ("__badc_f90_nml_put", "ppii", 'i'),
+    ("__badc_f90_nml_subscript", "piii", 'i'),
+    ("__badc_f90_open_fail", "pip", 'v'),
+    ("__badc_f90_open_held", "pppii", 'i'),
+    ("__badc_f90_rec_back", "p", 'v'),
+    ("__badc_f90_rec_in", "ppp", 'i'),
+    ("__badc_f90_rec_out", "pppi", 'i'),
+    ("__badc_f90_rec_put", "pppip", 'i'),
+    ("__badc_f90_trunc", "pip", 'v'),
+    ("__badc_f90_unit_file", "pi", 'p'),
+];
+
+/// The type tag of [`RUNTIME_C_FNS`]'s letter `c`.
+fn runtime_c_tag(c: char) -> i64 {
+    match c {
+        'p' => VOID_PTR,
+        'd' => Ty::Double as i64,
+        'v' => VOID_TAG,
+        _ => Ty::LongLong as i64,
+    }
+}
+
+/// The parameter and result tags of the runtime's C function `name`.
+fn runtime_c_prototype(name: &str) -> (Vec<i64>, i64) {
+    let &(_, params, ret) = (RUNTIME_C_FNS.iter())
+        .find(|(n, _, _)| *n == name)
+        .expect("a runtime function RUNTIME_C_FNS declares");
+    (
+        params.chars().map(runtime_c_tag).collect(),
+        runtime_c_tag(ret),
+    )
 }
 
 /// Offset and weak external symbol index for a shared Fortran runtime global.
@@ -409,16 +467,24 @@ impl<'a> ModuleIrGen<'a> {
         let thunk_slots = &orig_abi.slots[..sl_idx];
         let mut thunk_fp_mask = FpMask::EMPTY;
         let mut thunk_widths = ArgWidths::default();
+        let mut thunk_extra_widths = Vec::new();
         for (i, s) in thunk_slots.iter().enumerate() {
             if s.is_fp {
                 thunk_fp_mask.set(i);
             }
-            thunk_widths.set(i, s.bytes);
+            if i < 64 {
+                thunk_widths.set(i, s.bytes);
+            } else {
+                thunk_extra_widths.push(s.bytes as u8);
+            }
         }
 
         let mut b = SsaBuilder::new(thunk_pc, thunk_slots.len(), false);
         b.set_name(thunk_name.clone());
         b.set_param_widths(thunk_widths);
+        if !thunk_extra_widths.is_empty() {
+            b.set_extra_param_widths(thunk_extra_widths);
+        }
         for (i, s) in thunk_slots.iter().enumerate() {
             if s.is_fp {
                 b.mark_param_fp(i);
@@ -453,6 +519,10 @@ impl<'a> ModuleIrGen<'a> {
             CallConv::Target,
         );
         b.set_call_arg_widths(res, orig_abi.widths);
+        if !orig_abi.extra_widths.is_empty() {
+            b.set_call_extra_arg_widths(res, orig_abi.extra_widths.clone());
+        }
+        b.set_call_ret_type_tag(res, Some(ret_tag_for_abi(&orig_abi.ret, self.target)));
         if low_word_mask != 0 {
             b.set_call_low_word_args(res, low_word_mask);
         }
@@ -488,7 +558,7 @@ impl<'a> ModuleIrGen<'a> {
         sym.class = Token::Fun as i64;
         sym.val = thunk_pc as i64;
         sym.defined_here = true;
-        sym.type_ = c5_base_tag(self.hir.procs[pid.0 as usize].ret_type.base);
+        sym.type_ = ret_tag_for_abi(&orig_abi.ret, self.target);
         sym.linkage = Linkage::Internal;
         self.symbols.push(sym);
 
@@ -758,7 +828,11 @@ impl<'a> ModuleIrGen<'a> {
             sym.class = Token::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = true;
-            sym.type_ = c5_base_tag(p.ret_type.base);
+            sym.type_ = if self.hir.main_proc == Some(p.id) {
+                Ty::Int as i64
+            } else {
+                ret_tag_for_abi(&self.proc_abis[&p.id].ret, self.target)
+            };
             sym.linkage = if p.is_exported {
                 Linkage::External
             } else {
@@ -775,12 +849,24 @@ impl<'a> ModuleIrGen<'a> {
 
         for ep in &self.hir.extern_procs {
             let pc = self.alloc_ent_pc();
+            let ret_abi = classify_ret_abi(
+                self.target,
+                if ep.ret_type.base == BaseType::Void {
+                    SubprogramKind::Subroutine
+                } else {
+                    SubprogramKind::Function
+                },
+                &ep.ret_type,
+                false,
+                ep.ret_is_pointer,
+                ep.ret_is_allocatable,
+            );
             let mut sym = make_symbol(ep.link_name.clone(), Token::Id as i64);
             sym.class = Token::Fun as i64;
             sym.val = pc as i64;
             sym.defined_here = false;
             sym.linkage = Linkage::External;
-            sym.type_ = c5_base_tag(ep.ret_type.base);
+            sym.type_ = ret_tag_for_abi(&ret_abi, self.target);
             self.symbols.push(sym);
             self.extern_pcs.insert(ep.id, pc);
             self.extern_function_imports
@@ -813,21 +899,28 @@ impl<'a> ModuleIrGen<'a> {
 
         let mut b = SsaBuilder::new(ent_pc, 2, false);
         b.set_name(String::from("main"));
+        let ptr_w = self.ptr_size();
+        let ptr_lk = self.ptr_load_kind();
         let mut widths = ArgWidths::default();
         widths.set(0, 4);
-        widths.set(1, 8);
+        widths.set(1, ptr_w);
         b.set_param_widths(widths);
         b.set_ret_type_tag(Ty::Int as i64, self.target);
         let _alloca = b.alloca_init(0);
 
-        let plan = plan_param_regs_aggs(2, &FpMask::EMPTY, self.target.abi(), &[], widths);
-        let argc = match plan.placements.first() {
-            Some(ArgPlacement::IntReg(_)) => b.param_ref(0, LoadKind::I32),
-            _ => b.load_local(2, LoadKind::I32),
-        };
-        let argv = match plan.placements.get(1) {
-            Some(ArgPlacement::IntReg(_)) => b.param_ref(1, LoadKind::I64),
-            _ => b.load_local(3, LoadKind::I64),
+        let (argc, argv) = if self.target.is_wasm() {
+            (b.param_ref(0, LoadKind::I32), b.param_ref(1, ptr_lk))
+        } else {
+            let plan = plan_param_regs_aggs(2, &FpMask::EMPTY, self.target.abi(), &[], widths);
+            let argc = match plan.placements.first() {
+                Some(ArgPlacement::IntReg(_)) => b.param_ref(0, LoadKind::I32),
+                _ => b.load_local(2, LoadKind::I32),
+            };
+            let argv = match plan.placements.get(1) {
+                Some(ArgPlacement::IntReg(_)) => b.param_ref(1, LoadKind::I64),
+                _ => b.load_local(3, LoadKind::I64),
+            };
+            (argc, argv)
         };
         let argc64 = b.extend(argc, LoadKind::I32);
         let p_argc = self.emit_runtime_global(&mut b, argc_g);
@@ -843,9 +936,10 @@ impl<'a> ModuleIrGen<'a> {
             FpMask::EMPTY,
             CallConv::Target,
         );
+        b.set_call_ret_type_tag(rc, Some(Ty::Int as i64));
         let close_pc = runtime::ensure_io_close_units(self);
         let normal = b.imm(0);
-        b.call(
+        let close_res = b.call(
             close_pc,
             alloc::vec![normal],
             1,
@@ -853,6 +947,7 @@ impl<'a> ModuleIrGen<'a> {
             FpMask::EMPTY,
             CallConv::Target,
         );
+        b.set_call_ret_type_tag(close_res, Some(VOID_TAG));
         b.return_(rc);
         b.place_region_members();
         let mut func = b.finish();
@@ -868,13 +963,25 @@ impl<'a> ModuleIrGen<'a> {
         self.symbols.push(sym);
     }
 
+    pub fn ptr_size(&self) -> u32 {
+        self.target.ptr_width_bytes() as u32
+    }
+
+    pub fn ptr_load_kind(&self) -> LoadKind {
+        if self.target.ptr_width_bytes() == 4 {
+            LoadKind::U32
+        } else {
+            LoadKind::I64
+        }
+    }
+
     /// The C library's standard stream `n`: 1 for `stdout`, which output to unit 6 with
     /// no file reaches, and 2 for `stderr`, which unit 0 reaches.
     pub fn emit_std_stream(&mut self, b: &mut SsaBuilder, n: usize) -> ValueId {
         let name = match self.target.std_stream(n) {
             StdStream::Data(name) => name,
             StdStream::Array { func, offset } => {
-                let iob_b = self.ensure_libc_fn(func, &[], Ty::LongLong as i64, false);
+                let iob_b = self.ensure_libc_fn(func, &[], VOID_PTR, false);
                 let iob = b.call_c(iob_b, Vec::new(), FpMask::EMPTY, false);
                 return b.binop_imm(BinOp::Add, iob, offset);
             }
@@ -898,7 +1005,7 @@ impl<'a> ModuleIrGen<'a> {
                 let s = self.symbols.len() as u32;
                 let mut sym = make_symbol(String::from(name), Token::Id as i64);
                 sym.class = Token::Glo as i64;
-                sym.type_ = Ty::LongLong as i64;
+                sym.type_ = VOID_PTR;
                 sym.linkage = Linkage::External;
                 sym.is_extern_decl = true;
                 self.symbols.push(sym);
@@ -907,18 +1014,67 @@ impl<'a> ModuleIrGen<'a> {
             }
         };
         let addr = b.imm_data_extern(sym_idx);
-        b.load(addr, LoadKind::I64)
+        b.load(addr, self.ptr_load_kind())
     }
 
-    /// The entry of C function `name` returning `long long`, which the link takes from
-    /// the C library sources it offers, as it does an external procedure.
+    /// The `size_t` type tag of the target.
+    pub fn size_tag(&self) -> i64 {
+        crate::c5::compiler::types::size_t_ty(self.target)
+    }
+
+    /// The prototype of `fseek`, or on Windows of `_fseeki64`, whose offset
+    /// is 64 bits wide.
+    pub fn ensure_fseek(&mut self) -> CCallee {
+        let offset = match self.target.is_windows() {
+            true => Ty::LongLong as i64,
+            false => Ty::Long as i64,
+        };
+        let params = [VOID_PTR, offset, Ty::Int as i64];
+        self.ensure_libc_fn("fseek", &params, Ty::Int as i64, false)
+    }
+
+    /// The entry of the runtime's C function `name`, which the link takes from the
+    /// C library sources it offers, as it does an external procedure.
     pub fn ensure_runtime_c_fn(&mut self, name: &'static str) -> usize {
+        self.runtime_c_fn(name).0
+    }
+
+    /// A call of the runtime's C function `name` through the pointer `fptr`, of
+    /// [`RUNTIME_C_FNS`]'s prototype, which a typed call signature (Wasm) states.
+    pub fn call_runtime_c_through(
+        &self,
+        b: &mut SsaBuilder,
+        name: &str,
+        fptr: ValueId,
+        args: Vec<ValueId>,
+    ) -> ValueId {
+        let (params, ret) = runtime_c_prototype(name);
+        let (n, conv) = (args.len(), CallConv::Target);
+        let v = b.call_indirect(fptr, args, false, n, false, FpMask::EMPTY, conv);
+        if self.target.is_wasm() {
+            b.set_call_arg_widths(v, prototype_arg_widths(&params, self.target));
+            b.set_call_ret_type_tag(v, Some(ret));
+        }
+        v
+    }
+
+    /// The runtime's C function `name` and its callee of [`RUNTIME_C_FNS`]'s prototype.
+    pub fn runtime_c_fn(&mut self, name: &'static str) -> (usize, CCallee) {
+        let (params, ret) = runtime_c_prototype(name);
         if let Some(&pc) = self.runtime_pcs.get(name) {
-            return pc;
+            let callee = CCallee::prototyped(pc, &params, ret, false, self.target);
+            return (pc, callee);
         }
         let pc = self.push_extern_c_fn(name);
+        let sym = self.symbols.last_mut().expect("the function's symbol");
+        sym.type_ = ret;
+        sym.fn_type.params.types = params.clone();
+        sym.fn_type.params.prototyped = true;
         self.runtime_pcs.insert(name, pc);
-        pc
+        (
+            pc,
+            CCallee::prototyped(pc, &params, ret, false, self.target),
+        )
     }
 
     fn push_extern_c_fn(&mut self, name: &str) -> usize {
@@ -950,9 +1106,14 @@ impl<'a> ModuleIrGen<'a> {
             .target
             .c_library_binding(c_function_name(self.target, name))
         else {
+            let ret_tag = if ret_tag == 0 { VOID_TAG } else { ret_tag };
             let pc = self.push_extern_c_fn(name);
-            let fixed = is_variadic.then_some(param_types.len());
-            let f = CCallee::external(pc, fixed, Some(ret_tag), self.target);
+            let sym = self.symbols.last_mut().expect("the function's symbol");
+            sym.type_ = ret_tag;
+            sym.fn_type.params.types = param_types.to_vec();
+            sym.fn_type.params.variadic = is_variadic;
+            sym.fn_type.params.prototyped = true;
+            let f = CCallee::prototyped(pc, param_types, ret_tag, is_variadic, self.target);
             self.binding_map.insert(String::from(name), f);
             return f;
         };
@@ -1125,15 +1286,38 @@ pub(crate) fn make_symbol(name: String, token: i64) -> Symbol {
 
 pub(crate) fn c5_base_tag(base: BaseType) -> i64 {
     match base {
-        BaseType::Void => 0,
+        BaseType::Void => VOID_TAG,
         BaseType::Integer(1) | BaseType::Logical(1) => Ty::Char as i64,
         BaseType::Integer(2) | BaseType::Logical(2) => Ty::Short as i64,
         BaseType::Integer(4) | BaseType::Logical(4) => Ty::Int as i64,
         BaseType::Integer(8) | BaseType::Logical(8) => Ty::LongLong as i64,
         BaseType::Real(4) => Ty::Float as i64,
         BaseType::Real(8) => Ty::Double as i64,
+        BaseType::CPtr | BaseType::Procedure => VOID_PTR,
         _ => Ty::LongLong as i64,
     }
+}
+
+pub(crate) fn ret_tag_for_abi(ret: &RetAbi, target: Target) -> i64 {
+    match ret {
+        RetAbi::Scalar(bt) => c5_base_tag(*bt),
+        RetAbi::AltReturnI32 => Ty::Int as i64,
+        RetAbi::ComplexOutPtr { .. } if target == Target::WindowsX64 => Ty::LongLong as i64,
+        RetAbi::ComplexRegs { .. } => Ty::LongLong as i64,
+        RetAbi::Void | RetAbi::CharHidden | RetAbi::HiddenPtr | RetAbi::ComplexOutPtr { .. } => {
+            VOID_TAG
+        }
+    }
+}
+
+pub(crate) fn load_store_for_scalar_on(
+    base: BaseType,
+    target: Target,
+) -> (LoadKind, StoreKind, bool, bool, u32) {
+    if base == BaseType::CPtr && target.ptr_width_bytes() == 4 {
+        return (LoadKind::U32, StoreKind::I32, false, false, 4);
+    }
+    load_store_for_scalar(base)
 }
 
 pub(crate) fn load_store_for_scalar(base: BaseType) -> (LoadKind, StoreKind, bool, bool, u32) {
@@ -1240,10 +1424,7 @@ pub(crate) fn configure_builder_ret_abi(
     let ret_is_fp = match ret {
         RetAbi::Scalar(bt) => {
             b.set_ret_is_fp(bt.is_real());
-            let tag = c5_base_tag(*bt);
-            if tag != 0 {
-                b.set_ret_type_tag(tag, target);
-            }
+            b.set_ret_type_tag(c5_base_tag(*bt), target);
             bt.is_real()
         }
         RetAbi::AltReturnI32 => {
@@ -1256,10 +1437,16 @@ pub(crate) fn configure_builder_ret_abi(
             b.set_ret_type_tag(Ty::LongLong as i64, target);
             false
         }
+        RetAbi::ComplexRegs { .. } => {
+            b.set_ret_is_fp(false);
+            false
+        }
         _ => {
             b.set_ret_is_fp(false);
             if is_main {
                 b.set_ret_type_tag(Ty::Int as i64, target);
+            } else {
+                b.set_ret_type_tag(VOID_TAG, target);
             }
             false
         }
@@ -1275,6 +1462,16 @@ pub(crate) fn unpack_abi_params(
     widths: ArgWidths,
     target: Target,
 ) -> Vec<ValueId> {
+    if target.is_wasm() {
+        return slots
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let r = b.param_ref(i as u32, s.load);
+                if s.is_f32 { b.mark_f32(r) } else { r }
+            })
+            .collect();
+    }
     let plan = plan_param_regs_aggs(slots.len(), fp_mask, target.abi(), &[], widths);
     let mut incoming = Vec::with_capacity(slots.len());
     for (i, s) in slots.iter().enumerate() {
@@ -1333,7 +1530,7 @@ pub(crate) fn classify_ret_abi(
         BaseType::Character(_) => RetAbi::CharHidden,
         BaseType::Derived(_) => RetAbi::HiddenPtr,
         BaseType::Complex(k) => {
-            if target == Target::WindowsX64 && k >= 8 {
+            if target.is_wasm() || (target == Target::WindowsX64 && k >= 8) {
                 RetAbi::ComplexOutPtr { kind: k }
             } else {
                 RetAbi::ComplexRegs {
@@ -1359,18 +1556,34 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
     let mut slots = Vec::new();
     let mut fp_mask = FpMask::EMPTY;
     let mut widths = ArgWidths::default();
+    let mut extra_widths = Vec::new();
 
     let mut push_slot = |slot: AbiSlot| -> usize {
         let idx = slots.len();
         if slot.is_fp {
             fp_mask.set(idx);
         }
-        widths.set(idx, slot.bytes);
+        if idx < 64 {
+            widths.set(idx, slot.bytes);
+        } else {
+            extra_widths.push(slot.bytes as u8);
+        }
         slots.push(slot);
         idx
     };
 
+    let ptr_w = target.ptr_width_bytes() as u32;
     let ptr_slot = AbiSlot {
+        is_fp: false,
+        is_f32: false,
+        load: if ptr_w == 4 {
+            LoadKind::U32
+        } else {
+            LoadKind::I64
+        },
+        bytes: ptr_w,
+    };
+    let i64_slot = AbiSlot {
         is_fp: false,
         is_f32: false,
         load: LoadKind::I64,
@@ -1381,7 +1594,7 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
     match &ret {
         RetAbi::CharHidden => {
             push_slot(ptr_slot); // res_ptr
-            push_slot(ptr_slot); // res_len (i64)
+            push_slot(i64_slot); // res_len (i64)
         }
         RetAbi::ComplexOutPtr { .. } | RetAbi::HiddenPtr => {
             push_slot(ptr_slot); // res_ptr
@@ -1396,7 +1609,7 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
             continue;
         }
         let s_idx = if param_passed_by_value(&p.ty, p.is_value, p.is_optional) {
-            let (load, _, is_fp, is_f32, bytes) = load_store_for_scalar(p.ty.base);
+            let (load, _, is_fp, is_f32, bytes) = load_store_for_scalar_on(p.ty.base, target);
             push_slot(AbiSlot {
                 is_fp,
                 is_f32,
@@ -1415,7 +1628,7 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
     // Trailing hidden character lengths (gfortran ABI).
     let mut char_len_slots = Vec::new();
     for p_idx in char_param_indices {
-        let len_slot = push_slot(ptr_slot);
+        let len_slot = push_slot(i64_slot);
         char_len_slots.push((p_idx, len_slot));
     }
 
@@ -1431,8 +1644,47 @@ fn compute_proc_abi(target: Target, proc: &HirProc) -> ProcAbi {
         slots,
         fp_mask,
         widths,
+        extra_widths,
         user_param_slots,
         char_len_slots,
         static_link_slot,
+    }
+}
+
+#[cfg(test)]
+mod runtime_c_tests {
+    /// Each prototype of [`super::RUNTIME_C_FNS`] is that of the function's definition.
+    #[test]
+    fn the_runtime_prototypes_match_the_c_definitions() {
+        let sources = [
+            include_str!("../../../libc/lib/fortran_cond.c"),
+            include_str!("../../../libc/lib/fortran_fmt.c"),
+            include_str!("../../../libc/lib/fortran_fmtcheck.c"),
+            include_str!("../../../libc/lib/fortran_ioerr.c"),
+            include_str!("../../../libc/lib/fortran_iomsg.c"),
+            include_str!("../../../libc/lib/fortran_rec.c"),
+            include_str!("../../../libc/lib/fortran_unit.c"),
+        ];
+        let letter = |c: &str| match c.trim() {
+            t if t.contains('*') => 'p',
+            "void" => 'v',
+            t if t.starts_with("double") => 'd',
+            _ => 'i',
+        };
+        for &(name, params, ret) in super::RUNTIME_C_FNS {
+            let defines = |l: &&str| {
+                let head = l.split('(').next().unwrap_or("");
+                let before = head.strip_suffix(name).and_then(|h| h.chars().last());
+                l.ends_with('{') && matches!(before, Some(' ' | '*'))
+            };
+            let def = (sources.iter().flat_map(|s| s.lines()))
+                .find(defines)
+                .unwrap_or_else(|| panic!("no definition of {name}"));
+            let (head, args) = def.split_once('(').unwrap();
+            let ret_ty = head.trim_end_matches(name).trim();
+            let args = args.trim_end_matches(") {");
+            let got: alloc::string::String = args.split(',').map(letter).collect();
+            assert_eq!((got.as_str(), letter(ret_ty)), (params, ret), "{def}");
+        }
     }
 }

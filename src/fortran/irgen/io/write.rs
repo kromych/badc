@@ -13,7 +13,7 @@ use crate::fortran::types::*;
 use super::super::expr::RVal;
 use super::super::runtime::{ensure_io_direct_flush, ensure_io_rec_write, ensure_io_write_bytes};
 use super::super::stmt::FuncIrGen;
-use super::{FMT_STATE_MSG, FMT_STATE_SIZE, FormatText};
+use super::{FMT_STATE_LEN, FMT_STATE_SIZE, FormatText, fmt_state_msg};
 
 /// What an engine transfer writes: items under a format, or list-directed without
 /// one, or a namelist group.
@@ -239,7 +239,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let args = alloc::vec![fp, row, buf, len, msg_p];
         let status = self.fmt_call("__badc_f90_rec_put", args, FpMask::EMPTY);
         self.emit_free(buf);
-        (status, self.b.load(msg_p, LoadKind::I64))
+        (status, self.b.load(msg_p, self.m.ptr_load_kind()))
     }
 
     /// Lower a `WRITE` / `PRINT` statement.
@@ -438,8 +438,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let handled = Self::engine_handled(cond);
         let (status, st) = self.emit_formatted_write(&sink, body, (newline, modes), handled);
         let msg = cond.iomsg.as_ref().map(|_| {
-            let p = self.b.binop_imm(BinOp::Add, st, FMT_STATE_MSG);
-            self.b.load(p, LoadKind::I64)
+            let p = (self.b).binop_imm(BinOp::Add, st, fmt_state_msg(self.m.ptr_size()));
+            self.b.load(p, self.m.ptr_load_kind())
         });
         match sink {
             WriteSink::Direct { .. } => {
@@ -549,8 +549,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
     /// Write the record the engine state `st` holds to `sink`.
     fn emit_fmt_record(&mut self, sink: &WriteSink, st: ValueId) {
-        let rec = self.b.load(st, LoadKind::I64);
-        let len_p = self.b.binop_imm(BinOp::Add, st, 8);
+        let rec = self.b.load(st, self.m.ptr_load_kind());
+        let len_p = self.b.binop_imm(BinOp::Add, st, FMT_STATE_LEN);
         let len = self.b.load(len_p, LoadKind::I64);
         self.emit_sink_bytes(sink, rec, len);
     }

@@ -1,5 +1,6 @@
 //! On-demand SSA runtime helpers for Fortran unit I/O, token parsing, and namelist scanning.
 
+use crate::c5::debug_info::VOID_PTR;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::CallConv;
@@ -21,13 +22,8 @@ pub(crate) fn ensure_io_write_bytes(m: &mut ModuleIrGen<'_>) -> usize {
     let putchar_b = m.ensure_libc_fn("putchar", &[Ty::Int as i64], Ty::Int as i64, false);
     let fwrite_b = m.ensure_libc_fn(
         "fwrite",
-        &[
-            Ty::LongLong as i64,
-            Ty::LongLong as i64,
-            Ty::LongLong as i64,
-            Ty::LongLong as i64,
-        ],
-        Ty::LongLong as i64,
+        &[VOID_PTR, m.size_tag(), m.size_tag(), VOID_PTR],
+        m.size_tag(),
         false,
     );
     let (ent_pc, mut b, args) = begin_helper(
@@ -126,26 +122,17 @@ pub(crate) fn ensure_io_rec_write(m: &mut ModuleIrGen<'_>) -> usize {
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
         return pc;
     }
-    let realloc_b = m.ensure_libc_fn(
-        "realloc",
-        &[Ty::LongLong as i64, Ty::LongLong as i64],
-        Ty::LongLong as i64,
-        false,
-    );
+    let realloc_b = m.ensure_libc_fn("realloc", &[VOID_PTR, m.size_tag()], VOID_PTR, false);
     let memset_b = m.ensure_libc_fn(
         "memset",
-        &[Ty::LongLong as i64, Ty::Int as i64, Ty::LongLong as i64],
-        Ty::LongLong as i64,
+        &[VOID_PTR, Ty::Int as i64, m.size_tag()],
+        VOID_PTR,
         false,
     );
     let memcpy_b = m.ensure_libc_fn(
         "memcpy",
-        &[
-            Ty::LongLong as i64,
-            Ty::LongLong as i64,
-            Ty::LongLong as i64,
-        ],
-        Ty::LongLong as i64,
+        &[VOID_PTR, VOID_PTR, m.size_tag()],
+        VOID_PTR,
         false,
     );
     let (ent_pc, mut b, args) = begin_helper(
@@ -263,7 +250,7 @@ pub(crate) fn ensure_io_getc(m: &mut ModuleIrGen<'_>) -> usize {
     }
     let units_g = m.ensure_units_table();
     let getchar_b = m.ensure_libc_fn("getchar", &[], Ty::Int as i64, false);
-    let fgetc_b = m.ensure_libc_fn("fgetc", &[Ty::LongLong as i64], Ty::Int as i64, false);
+    let fgetc_b = m.ensure_libc_fn("fgetc", &[VOID_PTR], Ty::Int as i64, false);
     let (ent_pc, mut b, args) = begin_helper(
         m,
         NAME,
@@ -317,10 +304,15 @@ pub(crate) fn ensure_rec_reserve(m: &mut ModuleIrGen<'_>) -> usize {
         return pc;
     }
     let ll = Ty::LongLong as i64;
-    let malloc_b = m.ensure_libc_fn("malloc", &[ll], ll, false);
-    let realloc_b = m.ensure_libc_fn("realloc", &[ll, ll], ll, false);
-    let memcpy_b = m.ensure_libc_fn("memcpy", &[ll, ll, ll], ll, false);
-    let perror_b = m.ensure_libc_fn("perror", &[ll], 0, false);
+    let malloc_b = m.ensure_libc_fn("malloc", &[m.size_tag()], VOID_PTR, false);
+    let realloc_b = m.ensure_libc_fn("realloc", &[VOID_PTR, m.size_tag()], VOID_PTR, false);
+    let memcpy_b = m.ensure_libc_fn(
+        "memcpy",
+        &[VOID_PTR, VOID_PTR, m.size_tag()],
+        VOID_PTR,
+        false,
+    );
+    let perror_b = m.ensure_libc_fn("perror", &[VOID_PTR], 0, false);
     let exit_b = m.ensure_libc_fn("exit", &[Ty::Int as i64], 0, false);
     let msg = m.intern_bytes(b"Fortran runtime error: record buffer", true);
     let (ent_pc, mut b, args) = begin_helper(m, NAME, &[(LoadKind::I64, false); 2], false, ll);
@@ -394,7 +386,7 @@ pub(crate) fn ensure_rec_release(m: &mut ModuleIrGen<'_>) -> usize {
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
         return pc;
     }
-    let free_b = m.ensure_libc_fn("free", &[Ty::LongLong as i64], 0, false);
+    let free_b = m.ensure_libc_fn("free", &[VOID_PTR], 0, false);
     let (ent_pc, mut b, args) = begin_helper(m, NAME, &[(LoadKind::I64, false)], false, 0);
     for off in [0, 16 + REC_INLINE] {
         let buf = b.binop_imm(BinOp::Add, args[0], off);
@@ -910,8 +902,8 @@ pub(crate) fn ensure_io_close_units(m: &mut ModuleIrGen<'_>) -> usize {
     let units_g = m.ensure_units_table();
     let names_g = m.ensure_unit_names_table();
     let modes_g = m.ensure_unit_modes_table();
-    let end_pc = m.ensure_runtime_c_fn("__badc_f90_end_unit");
-    let free_b = m.ensure_libc_fn("free", &[Ty::LongLong as i64], 0, false);
+    let (_, end_unit) = m.runtime_c_fn("__badc_f90_end_unit");
+    let free_b = m.ensure_libc_fn("free", &[VOID_PTR], 0, false);
     let (ent_pc, mut b, args) = begin_helper(m, NAME, &[(LoadKind::I64, false)], false, 0);
     let error = args[0];
     let idx_s = b.alloc_synthetic_local();
@@ -919,7 +911,7 @@ pub(crate) fn ensure_io_close_units(m: &mut ModuleIrGen<'_>) -> usize {
     b.store_local(idx_s, z, StoreKind::I64);
     let end = |b: &mut SsaBuilder, fp: ValueId| {
         let args = alloc::vec![fp, error];
-        b.call(end_pc, args, 2, false, FpMask::EMPTY, CallConv::Target);
+        b.call_c(end_unit, args, FpMask::EMPTY, false);
     };
     let head_bb = b.new_block();
     let body_bb = b.new_block();
@@ -986,12 +978,7 @@ pub(crate) fn ensure_io_sync_mode(m: &mut ModuleIrGen<'_>) -> usize {
     let modes_g = m.ensure_unit_modes_table();
     let conn_g = m.ensure_unit_conn_table();
     let trunc_g = m.ensure_unit_trunc();
-    let fseek_b = m.ensure_libc_fn(
-        "fseek",
-        &[Ty::LongLong as i64, Ty::LongLong as i64, Ty::Int as i64],
-        Ty::Int as i64,
-        false,
-    );
+    let fseek_b = m.ensure_fseek();
     let (ent_pc, mut b, args) = begin_helper(
         m,
         NAME,
@@ -1060,15 +1047,7 @@ pub(crate) fn ensure_io_sync_mode(m: &mut ModuleIrGen<'_>) -> usize {
     let codes = b.load(row, LoadKind::I64);
     let fp3 = b.load_local(fp_s, LoadKind::I64);
     let args = alloc::vec![fp3, codes, st];
-    b.call_indirect(
-        trunc,
-        args,
-        false,
-        3,
-        false,
-        FpMask::EMPTY,
-        CallConv::Target,
-    );
+    m.call_runtime_c_through(&mut b, "__badc_f90_trunc", trunc, args);
     b.jmp(mark_bb);
 
     b.switch_to(mark_bb);
@@ -1084,14 +1063,15 @@ pub(crate) fn ensure_io_sync_mode(m: &mut ModuleIrGen<'_>) -> usize {
 
 /// Call `ftell(fp)` and return an `i64` offset (`msvcrt.dll` exports 32-bit `ftell` and lacks `_ftelli64`).
 pub(crate) fn emit_ftell_i64(m: &mut ModuleIrGen<'_>, b: &mut SsaBuilder, fp: ValueId) -> ValueId {
-    let ret_ty = if m.target.is_windows() {
+    let narrow_long = m.target.long_width_bytes() == 4;
+    let ret_ty = if narrow_long {
         Ty::Int as i64
     } else {
         Ty::LongLong as i64
     };
-    let ftell_b = m.ensure_libc_fn("ftell", &[Ty::LongLong as i64], ret_ty, false);
+    let ftell_b = m.ensure_libc_fn("ftell", &[VOID_PTR], ret_ty, false);
     let raw = b.call_c(ftell_b, alloc::vec![fp], FpMask::EMPTY, false);
-    if m.target.is_windows() {
+    if narrow_long {
         b.extend(raw, LoadKind::I32)
     } else {
         raw
@@ -1107,13 +1087,8 @@ pub(crate) fn ensure_io_backspace(m: &mut ModuleIrGen<'_>) -> usize {
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
         return pc;
     }
-    let fseek_b = m.ensure_libc_fn(
-        "fseek",
-        &[Ty::LongLong as i64, Ty::LongLong as i64, Ty::Int as i64],
-        Ty::Int as i64,
-        false,
-    );
-    let fgetc_b = m.ensure_libc_fn("fgetc", &[Ty::LongLong as i64], Ty::Int as i64, false);
+    let fseek_b = m.ensure_fseek();
+    let fgetc_b = m.ensure_libc_fn("fgetc", &[VOID_PTR], Ty::Int as i64, false);
     let (ent_pc, mut b, args) = begin_helper(m, NAME, &[(LoadKind::I64, false)], false, 0);
     let fp = args[0];
     let pos = emit_ftell_i64(m, &mut b, fp);
@@ -1542,5 +1517,5 @@ pub(crate) fn ensure_nml_scan(m: &mut ModuleIrGen<'_>) -> usize {
     let null6 = b.binop_imm(BinOp::Mul, null, 6);
     let code = b.binop(BinOp::Sub, final_o, null6);
     emit_repeat_return(&mut b, cur_ptr, rep_s, code);
-    finish_helper(m, NAME, ent_pc, b, 0)
+    finish_helper(m, NAME, ent_pc, b, Ty::LongLong as i64)
 }

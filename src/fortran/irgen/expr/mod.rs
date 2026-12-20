@@ -15,7 +15,7 @@ use crate::fortran::hir::*;
 use crate::fortran::sema::const_eval::write_const_to_bytes;
 use crate::fortran::types::*;
 
-use super::load_store_for_scalar;
+use super::load_store_for_scalar_on;
 use super::runtime::{
     ensure_cdiv8, ensure_cpowi8, ensure_ipow, ensure_rpowi8, ensure_str_cmp, ensure_str_copy,
 };
@@ -229,7 +229,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 owned: false,
             },
             scalar => {
-                let (lk, _, _, is_f32, _) = load_store_for_scalar(scalar);
+                let (lk, _, _, is_f32, _) = load_store_for_scalar_on(scalar, self.m.target);
                 let v = self.b.load(ptr, lk);
                 let v = if is_f32 { self.b.mark_f32(v) } else { v };
                 RVal::Scalar(v)
@@ -323,7 +323,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 }
             }
             (RVal::Scalar(v), scalar) => {
-                let (_, sk, _, _, _) = load_store_for_scalar(scalar);
+                let (_, sk, _, _, _) = load_store_for_scalar_on(scalar, self.m.target);
                 self.b.store(dst, *v, sk);
             }
             _ => {}
@@ -1258,7 +1258,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         if let LocalRep::DirectScalar { slot, base } | LocalRep::ByValParam { slot, base, .. } =
             self.local_reps[lid.0 as usize]
         {
-            let (lk, _, _, is_f32, _) = load_store_for_scalar(base);
+            let (lk, _, _, is_f32, _) = load_store_for_scalar_on(base, self.m.target);
             let v = self.b.load_local(slot, lk);
             let v = if is_f32 { self.b.mark_f32(v) } else { v };
             return RVal::Scalar(v);

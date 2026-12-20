@@ -1,6 +1,7 @@
 //! On-demand SSA runtime helpers for Fortran character operations.
 
 use crate::c5::codegen::CallConv;
+use crate::c5::debug_info::VOID_PTR;
 use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind};
 use crate::c5::token::Ty;
 
@@ -16,18 +17,14 @@ pub(crate) fn ensure_str_copy(m: &mut ModuleIrGen<'_>) -> usize {
     }
     let memmove_b = m.ensure_libc_fn(
         "memmove",
-        &[
-            Ty::LongLong as i64,
-            Ty::LongLong as i64,
-            Ty::LongLong as i64,
-        ],
-        Ty::LongLong as i64,
+        &[VOID_PTR, VOID_PTR, m.size_tag()],
+        VOID_PTR,
         false,
     );
     let memset_b = m.ensure_libc_fn(
         "memset",
-        &[Ty::LongLong as i64, Ty::Int as i64, Ty::LongLong as i64],
-        Ty::LongLong as i64,
+        &[VOID_PTR, Ty::Int as i64, m.size_tag()],
+        VOID_PTR,
         false,
     );
     let (ent_pc, mut b, args) = begin_helper(
@@ -267,11 +264,7 @@ pub(crate) fn ensure_index(m: &mut ModuleIrGen<'_>) -> usize {
     }
     let memcmp_b = m.ensure_libc_fn(
         "memcmp",
-        &[
-            Ty::LongLong as i64,
-            Ty::LongLong as i64,
-            Ty::LongLong as i64,
-        ],
+        &[VOID_PTR, VOID_PTR, m.size_tag()],
         Ty::Int as i64,
         false,
     );
@@ -517,18 +510,14 @@ pub(crate) fn ensure_adjust(m: &mut ModuleIrGen<'_>, right: bool) -> usize {
     let str_copy = ensure_str_copy(m);
     let memset_b = m.ensure_libc_fn(
         "memset",
-        &[Ty::LongLong as i64, Ty::Int as i64, Ty::LongLong as i64],
-        Ty::LongLong as i64,
+        &[VOID_PTR, Ty::Int as i64, m.size_tag()],
+        VOID_PTR,
         false,
     );
     let memmove_b = m.ensure_libc_fn(
         "memmove",
-        &[
-            Ty::LongLong as i64,
-            Ty::LongLong as i64,
-            Ty::LongLong as i64,
-        ],
-        Ty::LongLong as i64,
+        &[VOID_PTR, VOID_PTR, m.size_tag()],
+        VOID_PTR,
         false,
     );
     let (ent_pc, mut b, args) = begin_helper(

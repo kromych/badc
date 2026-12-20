@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
 use crate::c5::codegen::{ArgPlacement, CallConv, plan_param_regs_aggs};
+use crate::c5::debug_info::{VOID_PTR, VOID_TAG};
 use crate::c5::ir::{ArgWidths, BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
 use crate::c5::op::Intrinsic;
 use crate::c5::symbol::Linkage;
@@ -90,10 +91,25 @@ pub(super) fn begin_helper(
     }
     b.set_param_widths(widths);
     b.set_ret_is_fp(ret_is_fp);
-    if ret_tag != 0 {
-        b.set_ret_type_tag(ret_tag, m.target);
-    }
+    let eff_tag = if ret_tag == 0 { VOID_TAG } else { ret_tag };
+    b.set_ret_type_tag(eff_tag, m.target);
     let _alloca = b.alloca_init(0);
+
+    if m.target.is_wasm() {
+        let args = param_kinds
+            .iter()
+            .enumerate()
+            .map(|(i, &(lk, _))| {
+                let r = b.param_ref(i as u32, lk);
+                if lk == LoadKind::F32 {
+                    b.mark_f32(r)
+                } else {
+                    r
+                }
+            })
+            .collect();
+        return (ent_pc, b, args);
+    }
 
     let plan = plan_param_regs_aggs(param_kinds.len(), &fp_mask, m.target.abi(), &[], widths);
     let mut args = Vec::with_capacity(param_kinds.len());
@@ -137,7 +153,7 @@ pub(super) fn finish_helper(
     sym.class = Token::Fun as i64;
     sym.val = ent_pc as i64;
     sym.defined_here = true;
-    sym.type_ = ret_tag;
+    sym.type_ = if ret_tag == 0 { VOID_TAG } else { ret_tag };
     sym.linkage = Linkage::Internal;
     m.symbols.push(sym);
     ent_pc
@@ -1227,7 +1243,7 @@ pub(crate) fn ensure_date_and_time(m: &mut ModuleIrGen<'_>) -> usize {
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
         return pc;
     }
-    let time_b = m.ensure_libc_fn("time", &[Ty::LongLong as i64], Ty::LongLong as i64, false);
+    let time_b = m.ensure_libc_fn("time", &[VOID_PTR], Ty::LongLong as i64, false);
     let (ent_pc, mut b, args) = begin_helper(m, NAME, &[(LoadKind::I64, false)], false, 0);
     let out = args[0];
     let z = b.imm(0);

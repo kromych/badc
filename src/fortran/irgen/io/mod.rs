@@ -4,6 +4,7 @@ mod open;
 mod read;
 mod write;
 
+use crate::c5::debug_info::VOID_PTR;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -28,11 +29,20 @@ use self::open::UnitAccess;
 /// (`libc/lib/fortran_fmt.c`), which reads its record from offsets 0 and 8.
 pub(super) const FMT_STATE_SIZE: i64 = 160;
 
-/// The offset of the condition message in the engine state.
-pub(super) const FMT_STATE_MSG: i64 = 64;
+/// The offset of the record's length in the engine state, past the record.
+pub(super) const FMT_STATE_LEN: i64 = 8;
 
-/// The offset of the byte that is set in the decimal mode COMMA in the engine state.
-pub(super) const FMT_STATE_COMMA: i64 = 102;
+/// The offset of the condition message in the engine state: past the record's
+/// 64-bit fields and two pointers of `ptr_size` bytes.
+pub(super) fn fmt_state_msg(ptr_size: u32) -> i64 {
+    48 + 2 * i64::from(ptr_size)
+}
+
+/// The offset of the byte that is set in the decimal mode COMMA in the engine
+/// state: past the message, seven `int`s and two `char`s.
+pub(super) fn fmt_state_comma(ptr_size: u32) -> i64 {
+    fmt_state_msg(ptr_size) + i64::from(ptr_size) + 30
+}
 
 /// The text of a format; the engine copies what it keeps, so `temps`, the array
 /// temporaries (descriptor, buffer, rank, base) holding it, are freed once it is parsed.
@@ -329,9 +339,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         args: Vec<ValueId>,
         fp: FpMask,
     ) -> ValueId {
-        let pc = self.m.ensure_runtime_c_fn(name);
-        let n = args.len();
-        self.b.call(pc, args, n, false, fp, CallConv::Target)
+        let (_, callee) = self.m.runtime_c_fn(name);
+        self.b.call_c(callee, args, fp, false)
     }
 
     /// Bounds-checked lookup in `units_table`; returns `(slot_idx, slot_ptr, fp)`
@@ -533,9 +542,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let do_open_bb = self.b.new_block();
         self.b.branch_nonzero(old_fp, close_old_bb, do_open_bb);
         self.b.switch_to(close_old_bb);
-        let fclose_b =
-            self.m
-                .ensure_libc_fn("fclose", &[Ty::LongLong as i64], Ty::Int as i64, false);
+        let fclose_b = self
+            .m
+            .ensure_libc_fn("fclose", &[VOID_PTR], Ty::Int as i64, false);
         self.store_io_stream(st, old_fp, z);
         let close = self.b.imm(2);
         self.emit_io_check(st, z, z, close);
@@ -714,12 +723,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let after_seek_bb = self.b.new_block();
         self.b.branch_nonzero(do_seek, seek_bb, after_seek_bb);
         self.b.switch_to(seek_bb);
-        let fseek_b = self.m.ensure_libc_fn(
-            "fseek",
-            &[Ty::LongLong as i64, Ty::LongLong as i64, Ty::Int as i64],
-            Ty::Int as i64,
-            false,
-        );
+        let fseek_b = self.m.ensure_fseek();
         let z_off = self.b.imm(0);
         let seek_end = self.b.imm(2);
         self.b.call_c(
@@ -744,9 +748,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let after_nm_bb = self.b.new_block();
         self.b.branch_nonzero(save_nm_cond, save_nm_bb, after_nm_bb);
         self.b.switch_to(save_nm_bb);
-        let strlen_b =
-            self.m
-                .ensure_libc_fn("strlen", &[Ty::LongLong as i64], Ty::LongLong as i64, false);
+        let strlen_b = self
+            .m
+            .ensure_libc_fn("strlen", &[VOID_PTR], self.m.size_tag(), false);
         let slen = self
             .b
             .call_c(strlen_b, alloc::vec![fname_cstr], FpMask::EMPTY, false);
@@ -949,9 +953,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let res_s = self.b.alloc_synthetic_local();
         let z = self.b.imm(0);
         self.b.store_local(res_s, z, StoreKind::I64);
-        let strlen_b =
-            self.m
-                .ensure_libc_fn("strlen", &[Ty::LongLong as i64], Ty::LongLong as i64, false);
+        let strlen_b = self
+            .m
+            .ensure_libc_fn("strlen", &[VOID_PTR], self.m.size_tag(), false);
         let slen = self
             .b
             .call_c(strlen_b, alloc::vec![cstr], FpMask::EMPTY, false);
@@ -1063,9 +1067,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let free_bb = self.b.new_block();
             self.b.branch_nonzero(df, del_bb, free_bb);
             self.b.switch_to(del_bb);
-            let remove_b =
-                self.m
-                    .ensure_libc_fn("remove", &[Ty::LongLong as i64], Ty::Int as i64, false);
+            let remove_b = self
+                .m
+                .ensure_libc_fn("remove", &[VOID_PTR], Ty::Int as i64, false);
             self.b
                 .call_c(remove_b, alloc::vec![np], FpMask::EMPTY, false);
             self.b.jmp(free_bb);
@@ -1121,12 +1125,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         match op {
             // fseek, as rewind clears the error indicator of the stream.
             FilePosOp::Rewind => {
-                let fseek_b = self.m.ensure_libc_fn(
-                    "fseek",
-                    &[Ty::LongLong as i64, Ty::LongLong as i64, Ty::Int as i64],
-                    Ty::Int as i64,
-                    false,
-                );
+                let fseek_b = self.m.ensure_fseek();
                 self.b
                     .call_c(fseek_b, alloc::vec![fp, z, z], FpMask::EMPTY, false);
                 self.emit_reset_slot_mode(slot_idx);
@@ -1207,9 +1206,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
 
         if let Some(ex) = exist {
             if let Some(cstr) = file_cstr {
-                let fclose_b =
-                    self.m
-                        .ensure_libc_fn("fclose", &[Ty::LongLong as i64], Ty::Int as i64, false);
+                let fclose_b = self
+                    .m
+                    .ensure_libc_fn("fclose", &[VOID_PTR], Ty::Int as i64, false);
                 let fp = self.emit_unit_open(Some(cstr), UnitAccess::Read);
                 let has = self.b.binop_imm(BinOp::Ne, fp, 0);
                 let cl_bb = self.b.new_block();
@@ -1232,12 +1231,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.store_iostat(op, is_open);
             } else if let Some(cstr) = file_cstr {
                 let names_g = self.m.ensure_unit_names_table();
-                let strcmp_b = self.m.ensure_libc_fn(
-                    "strcmp",
-                    &[Ty::LongLong as i64, Ty::LongLong as i64],
-                    Ty::Int as i64,
-                    false,
-                );
+                let strcmp_b =
+                    self.m
+                        .ensure_libc_fn("strcmp", &[VOID_PTR, VOID_PTR], Ty::Int as i64, false);
                 let found_s = self.b.alloc_synthetic_local();
                 let idx_s = self.b.alloc_synthetic_local();
                 let z = self.b.imm(0);
@@ -1293,18 +1289,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let sz_s = self.b.alloc_synthetic_local();
             let m1 = self.b.imm(-1);
             self.b.store_local(sz_s, m1, StoreKind::I64);
-            let fseek_b = self.m.ensure_libc_fn(
-                "fseek",
-                &[Ty::LongLong as i64, Ty::LongLong as i64, Ty::Int as i64],
-                Ty::Int as i64,
-                false,
-            );
+            let fseek_b = self.m.ensure_fseek();
             let z = self.b.imm(0);
             let seek_end = self.b.imm(2);
             if let Some(cstr) = file_cstr {
-                let fclose_b =
-                    self.m
-                        .ensure_libc_fn("fclose", &[Ty::LongLong as i64], Ty::Int as i64, false);
+                let fclose_b = self
+                    .m
+                    .ensure_libc_fn("fclose", &[VOID_PTR], Ty::Int as i64, false);
                 let fp = self.emit_unit_open(Some(cstr), UnitAccess::Read);
                 let ok_bb = self.b.new_block();
                 let done_bb = self.b.new_block();
@@ -1386,9 +1377,15 @@ mod tests {
     fn the_format_engine_checks_its_state_against_the_reserved_size() {
         let src = include_str!("../../../../libc/lib/fortran_fmt.c");
         let size = alloc::format!("sizeof(struct fmt) <= {}", super::FMT_STATE_SIZE);
-        let msg = alloc::format!("offsetof(struct fmt, msg) == {}", super::FMT_STATE_MSG);
-        let comma = alloc::format!("offsetof(struct fmt, comma) == {}", super::FMT_STATE_COMMA);
-        for check in [size, msg, comma] {
+        let len = alloc::format!("offsetof(struct fmt, len) == {}", super::FMT_STATE_LEN);
+        let msg = "offsetof(struct fmt, msg) == 48 + 2 * sizeof(void *)".into();
+        let comma =
+            "offsetof(struct fmt, comma) == offsetof(struct fmt, msg) + sizeof(void *) + 30".into();
+        let lp64 = (super::fmt_state_msg(8), super::fmt_state_comma(8));
+        assert_eq!(lp64, (64, 102));
+        let ilp32 = (super::fmt_state_msg(4), super::fmt_state_comma(4));
+        assert_eq!(ilp32, (56, 90));
+        for check in [size, len, msg, comma] {
             assert!(src.contains(&check), "fortran_fmt.c lacks `{check}`");
         }
     }

@@ -10,8 +10,8 @@ use crate::fortran::sema::default_const_for_type;
 use crate::fortran::types::*;
 
 use super::super::expr::{RVal, VecSubMatch};
-use super::super::load_store_for_scalar;
 use super::super::runtime::ensure_str_copy;
+use super::super::{load_store_for_scalar, load_store_for_scalar_on};
 use super::{FuncIrGen, LocalRep};
 
 impl<'a, 'm> FuncIrGen<'a, 'm> {
@@ -185,7 +185,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.local_reps[lid.0 as usize]
             && let RVal::Scalar(v) = rval
         {
-            let (_, sk, _, _, _) = load_store_for_scalar(base);
+            let (_, sk, _, _, _) = load_store_for_scalar_on(base, self.m.target);
             self.b.store_local(slot, v, sk);
             return;
         }

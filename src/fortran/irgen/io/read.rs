@@ -1,5 +1,6 @@
 //! Fortran formatted, list-directed, internal-file, unformatted, and `NAMELIST` `READ` lowering.
 
+use crate::c5::debug_info::VOID_PTR;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::CallConv;
@@ -15,7 +16,7 @@ use super::super::runtime::{
     ensure_next_token, ensure_nml_scan, ensure_rec_release, ensure_rec_reserve, ensure_str_copy,
 };
 use super::super::stmt::FuncIrGen;
-use super::{FMT_STATE_COMMA, FMT_STATE_MSG, FMT_STATE_SIZE, FormatText};
+use super::{FMT_STATE_SIZE, FormatText, fmt_state_comma, fmt_state_msg};
 
 /// The record buffer of a `READ`, its cursor, and the source that refills it.
 type Records = (ValueId, ValueId, ReadSource);
@@ -321,8 +322,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let add = self.b.binop(BinOp::And, missing, clean);
             let status = self.b.binop(BinOp::Add, status, add);
             self.b.store_local(status_s, status, StoreKind::I64);
-            let msg_p = self.b.binop_imm(BinOp::Add, st, FMT_STATE_MSG);
-            let msg = self.b.load(msg_p, LoadKind::I64);
+            let msg_p = (self.b).binop_imm(BinOp::Add, st, fmt_state_msg(self.m.ptr_size()));
+            let msg = self.b.load(msg_p, self.m.ptr_load_kind());
             self.b.store_local(msg_s, msg, StoreKind::I64);
             self.b.jmp(after_read_bb);
         } else {
@@ -442,12 +443,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.branch_nonzero(rc, bad_bb, ok_bb);
         self.b.switch_to(bad_bb);
         self.b.store_local(status_s, rc, StoreKind::I64);
-        let msg_p = self.b.binop_imm(BinOp::Add, st, FMT_STATE_MSG);
-        let msg = self.b.load(msg_p, LoadKind::I64);
+        let msg_p = (self.b).binop_imm(BinOp::Add, st, fmt_state_msg(self.m.ptr_size()));
+        let msg = self.b.load(msg_p, self.m.ptr_load_kind());
         self.b.store_local(msg_s, msg, StoreKind::I64);
         self.b.jmp(fail_bb);
         self.b.switch_to(ok_bb);
-        let comma_p = self.b.binop_imm(BinOp::Add, st, FMT_STATE_COMMA);
+        let comma_p = (self.b).binop_imm(BinOp::Add, st, fmt_state_comma(self.m.ptr_size()));
         let comma = self.b.load(comma_p, LoadKind::U8);
         let step = self.b.binop_imm(BinOp::Mul, comma, i64::from(b';' - b','));
         let sep = self.b.binop_imm(BinOp::Add, step, i64::from(b','));
@@ -1127,13 +1128,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.store(count_p, end, StoreKind::I64);
         let fread_b = self.m.ensure_libc_fn(
             "fread",
-            &[
-                Ty::LongLong as i64,
-                Ty::LongLong as i64,
-                Ty::LongLong as i64,
-                Ty::LongLong as i64,
-            ],
-            Ty::LongLong as i64,
+            &[VOID_PTR, self.m.size_tag(), self.m.size_tag(), VOID_PTR],
+            self.m.size_tag(),
             false,
         );
         let one = self.b.imm(1);
@@ -1223,15 +1219,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let name_slot = self.b.alloc_synthetic_struct(256, 8);
         let name_buf = self.b.local_addr(name_slot);
         let nml_pc = ensure_nml_scan(self.m);
-        let strcmp_b = self.m.ensure_libc_fn(
-            "strcmp",
-            &[Ty::LongLong as i64, Ty::LongLong as i64],
-            Ty::Int as i64,
-            false,
-        );
+        let strcmp_b =
+            self.m
+                .ensure_libc_fn("strcmp", &[VOID_PTR, VOID_PTR], Ty::Int as i64, false);
         let strtoll_b = self.m.ensure_libc_fn(
             "strtoll",
-            &[Ty::LongLong as i64, Ty::LongLong as i64, Ty::Int as i64],
+            &[VOID_PTR, VOID_PTR, Ty::Int as i64],
             Ty::LongLong as i64,
             false,
         );

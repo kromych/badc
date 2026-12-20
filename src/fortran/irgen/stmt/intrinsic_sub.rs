@@ -1,6 +1,7 @@
 //! SSA lowering of Fortran intrinsic subroutines (`RANDOM_NUMBER`, `RANDOM_SEED`,
 //! `SYSTEM_CLOCK`, `CPU_TIME`, `DATE_AND_TIME`, `MOVE_ALLOC`, `MVBITS`, command/env queries).
 
+use crate::c5::debug_info::VOID_PTR;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::CallConv;
@@ -380,9 +381,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.switch_to(ok_bb);
         let argv_p = self.m.emit_runtime_global(&mut self.b, argv_g);
         let argv = self.b.load(argv_p, LoadKind::I64);
-        let off = self.b.binop_imm(BinOp::Shl, idx, 3);
+        let ptr_shift = i64::from(self.m.target.ptr_width_bytes().trailing_zeros());
+        let off = self.b.binop_imm(BinOp::Shl, idx, ptr_shift);
         let slot = self.b.binop(BinOp::Add, argv, off);
-        let cstr = self.b.load(slot, LoadKind::I64);
+        let cstr = self.b.load(slot, self.m.ptr_load_kind());
         self.emit_cstr_query_epilogue(cstr, args, bad_bb, done_bb);
     }
 
@@ -430,9 +432,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let end_p = self.b.binop(BinOp::Add, cname, n);
         let nul = self.b.imm(0);
         self.b.store(end_p, nul, StoreKind::I8);
-        let getenv_b =
-            self.m
-                .ensure_libc_fn("getenv", &[Ty::LongLong as i64], Ty::LongLong as i64, false);
+        let getenv_b = self
+            .m
+            .ensure_libc_fn("getenv", &[VOID_PTR], VOID_PTR, false);
         let res = self
             .b
             .call_c(getenv_b, alloc::vec![cname], FpMask::EMPTY, false);
@@ -658,11 +660,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         };
         let snprintf_b = self.m.ensure_libc_fn(
             "snprintf",
-            &[
-                Ty::LongLong as i64,
-                Ty::LongLong as i64,
-                Ty::LongLong as i64,
-            ],
+            &[VOID_PTR, self.m.size_tag(), VOID_PTR],
             Ty::Int as i64,
             true,
         );
@@ -851,7 +849,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let cstr = self.eval_trimmed_cstr(cmd);
         let sys_b = self
             .m
-            .ensure_libc_fn("system", &[Ty::LongLong as i64], Ty::Int as i64, false);
+            .ensure_libc_fn("system", &[VOID_PTR], Ty::Int as i64, false);
         let raw_rc = self
             .b
             .call_c(sys_b, alloc::vec![cstr], FpMask::EMPTY, false);
@@ -939,9 +937,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         bad_bb: BlockId,
         done_bb: BlockId,
     ) {
-        let strlen_b =
-            self.m
-                .ensure_libc_fn("strlen", &[Ty::LongLong as i64], Ty::LongLong as i64, false);
+        let strlen_b = self
+            .m
+            .ensure_libc_fn("strlen", &[VOID_PTR], self.m.size_tag(), false);
         let slen = self
             .b
             .call_c(strlen_b, alloc::vec![cstr], FpMask::EMPTY, false);

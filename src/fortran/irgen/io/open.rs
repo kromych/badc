@@ -6,6 +6,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::Target;
+use crate::c5::debug_info::VOID_PTR;
 use crate::c5::ir::{BinOp, FpMask, LoadKind, StoreKind, ValueId};
 use crate::c5::token::Ty;
 
@@ -60,16 +61,16 @@ impl FuncIrGen<'_, '_> {
     fn libc_call(
         &mut self,
         name: &str,
-        fixed: &[Ty],
+        fixed: &[i64],
         variadic: bool,
-        ret: Option<Ty>,
+        ret: Option<i64>,
         args: Vec<ValueId>,
     ) -> ValueId {
-        let params: Vec<i64> = fixed.iter().map(|&t| t as i64).collect();
-        let ret_tag = ret.map_or(0, |t| t as i64);
-        let f = self.m.ensure_libc_fn(name, &params, ret_tag, variadic);
+        let f = self
+            .m
+            .ensure_libc_fn(name, fixed, ret.unwrap_or(0), variadic);
         let v = self.b.call_c(f, args, FpMask::EMPTY, false);
-        if ret == Some(Ty::Int) {
+        if ret == Some(Ty::Int as i64) {
             self.b.extend(v, LoadKind::I32)
         } else {
             v
@@ -84,13 +85,19 @@ impl FuncIrGen<'_, '_> {
     /// Open the file `name` names, or with `None` a SCRATCH unit's file,
     /// closed on exec. Yields the stream, null on failure.
     pub(super) fn emit_unit_open(&mut self, name: Option<ValueId>, access: UnitAccess) -> ValueId {
-        let (ll, int) = (Ty::LongLong, Ty::Int);
+        let (ptr, int) = (VOID_PTR, Ty::Int as i64);
         let target = self.m.target;
         match name {
             Some(name) if target != Target::MacOSAarch64 => {
                 let letter = if target.is_windows() { 'N' } else { 'e' };
                 let mode = self.cstr(&format!("{}{letter}", access.mode()));
-                self.libc_call("fopen", &[ll, ll], false, Some(ll), alloc::vec![name, mode])
+                self.libc_call(
+                    "fopen",
+                    &[ptr, ptr],
+                    false,
+                    Some(ptr),
+                    alloc::vec![name, mode],
+                )
             }
             Some(name) => {
                 // Darwin's `fopen` ignores the `e` mode letter.
@@ -98,7 +105,7 @@ impl FuncIrGen<'_, '_> {
                 let perm = self.b.imm(0o666);
                 let fd = self.libc_call(
                     "open",
-                    &[ll, int],
+                    &[ptr, int],
                     true,
                     Some(int),
                     alloc::vec![name, flags, perm],
@@ -108,20 +115,23 @@ impl FuncIrGen<'_, '_> {
             None if target.is_windows() => {
                 // msvcrt's `tmpfile` takes no mode, so the handle's inheritance is cleared after.
                 const HANDLE_FLAG_INHERIT: i64 = 1;
-                let fp = self.libc_call("tmpfile", &[], false, Some(ll), Vec::new());
+                let fp = self.libc_call("tmpfile", &[], false, Some(ptr), Vec::new());
                 let set_bb = self.b.new_block();
                 let done_bb = self.b.new_block();
                 self.b.branch_nonzero(fp, set_bb, done_bb);
                 self.b.switch_to(set_bb);
-                let fd = self.libc_call("fileno", &[ll], false, Some(int), alloc::vec![fp]);
-                let h = self.libc_call("_get_osfhandle", &[int], false, Some(ll), alloc::vec![fd]);
+                let fd = self.libc_call("fileno", &[ptr], false, Some(int), alloc::vec![fp]);
+                let h = self.libc_call(
+                    "_get_osfhandle",
+                    &[int],
+                    false,
+                    Some(Ty::LongLong as i64),
+                    alloc::vec![fd],
+                );
                 let mask = self.b.imm(HANDLE_FLAG_INHERIT);
                 let z = self.b.imm(0);
-                let set = (self.m).ensure_kernel32_fn(
-                    "SetHandleInformation",
-                    &[ll as i64, int as i64, int as i64],
-                    int as i64,
-                );
+                let set =
+                    (self.m).ensure_kernel32_fn("SetHandleInformation", &[ptr, int, int], int);
                 self.b
                     .call_c(set, alloc::vec![h, mask, z], FpMask::EMPTY, false);
                 self.b.jmp(done_bb);
@@ -135,13 +145,13 @@ impl FuncIrGen<'_, '_> {
     /// `mkostemp` in the directory `TMPDIR` names (POSIX XBD 8.3), else
     /// `/tmp`, the name unlinked once the file is open.
     fn emit_scratch_open(&mut self, o_cloexec: i64) -> ValueId {
-        let (ll, int) = (Ty::LongLong, Ty::Int);
+        let (ptr, int, size) = (VOID_PTR, Ty::Int as i64, self.m.size_tag());
         let fp_s = self.b.alloc_synthetic_local();
         let dir_s = self.b.alloc_synthetic_local();
         let z = self.b.imm(0);
         self.b.store_local(fp_s, z, StoreKind::I64);
         let var = self.cstr("TMPDIR");
-        let env = self.libc_call("getenv", &[ll], false, Some(ll), alloc::vec![var]);
+        let env = self.libc_call("getenv", &[ptr], false, Some(ptr), alloc::vec![var]);
         self.b.store_local(dir_s, env, StoreKind::I64);
         let default_bb = self.b.new_block();
         let dir_bb = self.b.new_block();
@@ -153,7 +163,7 @@ impl FuncIrGen<'_, '_> {
 
         self.b.switch_to(dir_bb);
         let cap = self.b.imm(TEMPLATE_BYTES);
-        let buf = self.libc_call("malloc", &[ll], false, Some(ll), alloc::vec![cap]);
+        let buf = self.libc_call("malloc", &[size], false, Some(ptr), alloc::vec![cap]);
         let make_bb = self.b.new_block();
         let done_bb = self.b.new_block();
         self.b.branch_nonzero(buf, make_bb, done_bb);
@@ -162,7 +172,7 @@ impl FuncIrGen<'_, '_> {
         let fmt = self.cstr("%s/fortXXXXXX");
         self.libc_call(
             "snprintf",
-            &[ll, ll, ll],
+            &[ptr, size, ptr],
             true,
             Some(int),
             alloc::vec![buf, cap, fmt, dir],
@@ -170,7 +180,7 @@ impl FuncIrGen<'_, '_> {
         let flags = self.b.imm(o_cloexec);
         let fd = self.libc_call(
             "mkostemp",
-            &[ll, int],
+            &[ptr, int],
             false,
             Some(int),
             alloc::vec![buf, flags],
@@ -180,10 +190,10 @@ impl FuncIrGen<'_, '_> {
         let free_bb = self.b.new_block();
         self.b.branch_nonzero(made, unlink_bb, free_bb);
         self.b.switch_to(unlink_bb);
-        self.libc_call("unlink", &[ll], false, Some(int), alloc::vec![buf]);
+        self.libc_call("unlink", &[ptr], false, Some(int), alloc::vec![buf]);
         self.b.jmp(free_bb);
         self.b.switch_to(free_bb);
-        self.libc_call("free", &[ll], false, None, alloc::vec![buf]);
+        self.libc_call("free", &[ptr], false, None, alloc::vec![buf]);
         let fp = self.emit_fdopen(fd, UnitAccess::Replace);
         self.b.store_local(fp_s, fp, StoreKind::I64);
         self.b.jmp(done_bb);
@@ -194,7 +204,7 @@ impl FuncIrGen<'_, '_> {
     /// `fdopen` of a non-negative `fd`, which is closed when that fails;
     /// null for a negative one.
     fn emit_fdopen(&mut self, fd: ValueId, access: UnitAccess) -> ValueId {
-        let (ll, int) = (Ty::LongLong, Ty::Int);
+        let (ptr, int) = (VOID_PTR, Ty::Int as i64);
         let fp_s = self.b.alloc_synthetic_local();
         let z = self.b.imm(0);
         self.b.store_local(fp_s, z, StoreKind::I64);
@@ -205,7 +215,13 @@ impl FuncIrGen<'_, '_> {
         self.b.branch_nonzero(ok, open_bb, done_bb);
         self.b.switch_to(open_bb);
         let mode = self.cstr(access.mode());
-        let fp = self.libc_call("fdopen", &[int, ll], false, Some(ll), alloc::vec![fd, mode]);
+        let fp = self.libc_call(
+            "fdopen",
+            &[int, ptr],
+            false,
+            Some(ptr),
+            alloc::vec![fd, mode],
+        );
         self.b.store_local(fp_s, fp, StoreKind::I64);
         self.b.branch_zero(fp, close_bb, done_bb);
         self.b.switch_to(close_bb);

@@ -5,6 +5,7 @@ mod inquiry;
 mod scalar;
 mod transform;
 
+use crate::c5::debug_info::VOID_PTR;
 use alloc::vec::Vec;
 
 use crate::c5::ir::{BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
@@ -633,7 +634,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.b.store(exp_p, z32, StoreKind::I32);
         let frexp_b = self.m.ensure_libc_fn(
             "frexp",
-            &[Ty::Double as i64, Ty::LongLong as i64],
+            &[Ty::Double as i64, VOID_PTR],
             Ty::Double as i64,
             false,
         );

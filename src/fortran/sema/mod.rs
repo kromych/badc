@@ -19,6 +19,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::c5::codegen::Target;
+
 use super::ast::*;
 use super::diag::{FortranError, Phase};
 use super::hir::*;
@@ -68,12 +70,24 @@ pub struct SourceUnit {
 }
 
 /// Semantic analysis options.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SemaOptions {
+    pub target: Target,
     pub kinds: Kinds,
     pub implicit_none: bool,
     /// External module interfaces loaded from `.mod` files on disk (for separate `-c` builds).
     pub external_modules: Vec<ModuleInterface>,
+}
+
+impl Default for SemaOptions {
+    fn default() -> Self {
+        Self {
+            target: Target::host(),
+            kinds: Kinds::default(),
+            implicit_none: false,
+            external_modules: Vec::new(),
+        }
+    }
 }
 
 /// Exported procedure signature stored in a [`ModuleInterface`].
@@ -188,9 +202,10 @@ pub(crate) struct SemaCtx {
 
 impl SemaCtx {
     fn new(opts: SemaOptions) -> Self {
+        let target = opts.target;
         let mut ctx = Self {
             opts,
-            types: TypeTable::new(),
+            types: TypeTable::for_target(target),
             commons: Vec::new(),
             common_map: BTreeMap::new(),
             globals: Vec::new(),

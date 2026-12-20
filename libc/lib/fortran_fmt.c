@@ -67,8 +67,11 @@ struct fmt {
     i64 psize;
 };
 _Static_assert(sizeof(struct fmt) <= 160, "the frontend reserves 160 bytes");
-_Static_assert(offsetof(struct fmt, msg) == 64, "the frontend reads the message at 64");
-_Static_assert(offsetof(struct fmt, comma) == 102, "the frontend reads the decimal mode at 102");
+_Static_assert(offsetof(struct fmt, len) == 8, "the frontend reads the length at 8");
+_Static_assert(offsetof(struct fmt, msg) == 48 + 2 * sizeof(void *),
+               "the frontend reads the message past two pointers");
+_Static_assert(offsetof(struct fmt, comma) == offsetof(struct fmt, msg) + sizeof(void *) + 30,
+               "the frontend reads the decimal mode past the message, seven ints and two chars");
 
 static void fail(struct fmt *s, int status, const char *msg) {
     if (!s->status) {

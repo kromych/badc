@@ -11,7 +11,9 @@ use crate::fortran::hir::*;
 use crate::fortran::types::*;
 
 use super::super::stmt::FuncIrGen;
-use super::super::{RetAbi, classify_ret_abi, load_store_for_scalar, ret_uses_descriptor};
+use super::super::{
+    RetAbi, classify_ret_abi, load_store_for_scalar_on, ret_tag_for_abi, ret_uses_descriptor,
+};
 use super::array::VecSubSection;
 use super::{RVal, is_null_intrinsic_expr};
 
@@ -907,7 +909,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 false,
             ),
         };
-        let mut buf = CallArgBuf::new();
+        let mut buf = CallArgBuf::new(self.m.ptr_size());
         let mut ret_slot: Option<i64> = None;
         let char_direct = matches!(
             (&ret_abi, ctx.out),
@@ -915,7 +917,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         );
         match (&ret_abi, ctx.out) {
             (RetAbi::CharHidden, ElemOut::Fixed { out_esz, .. }) => {
-                buf.push(cur_out, false, 8);
+                buf.push_ptr(cur_out);
                 buf.push(*out_esz, false, 8);
             }
             (RetAbi::ComplexOutPtr { kind }, _) => {
@@ -923,7 +925,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     .b
                     .alloc_synthetic_struct(i64::from(*kind) * 2, i64::from(*kind));
                 ret_slot = Some(rs);
-                buf.push(self.b.local_addr(rs), false, 8);
+                buf.push_ptr(self.b.local_addr(rs));
             }
             (RetAbi::HiddenPtr, _) => {
                 let sz = self.m.hir.types.base_size_of(rbase).max(16) as i64;
@@ -933,7 +935,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.b.mzero(rp, sz, 8);
                 }
                 ret_slot = Some(rs);
-                buf.push(rp, false, 8);
+                buf.push_ptr(rp);
             }
             (RetAbi::ComplexRegs { kind, .. }, _) => {
                 let rs = self
@@ -959,12 +961,13 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 } => {
                     let ep = ptrs[ctx.arg_streams[idx].expect("array arg stream")];
                     if pass_by_value && base.is_direct_abi_scalar() {
-                        let (lk, _, is_fp, is_f32, bytes) = load_store_for_scalar(base);
+                        let (lk, _, is_fp, is_f32, bytes) =
+                            load_store_for_scalar_on(base, self.m.target);
                         let v = self.b.load(ep, lk);
                         let v = if is_f32 { self.b.mark_f32(v) } else { v };
                         buf.push(v, is_fp, bytes);
                     } else {
-                        buf.push(ep, false, 8);
+                        buf.push_ptr(ep);
                         if let Some(cl) = char_len {
                             buf.trailing_char_lens.push(cl);
                         }
@@ -977,10 +980,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     char_len,
                 } => {
                     if pass_by_value && base.is_direct_abi_scalar() {
-                        let (_, _, is_fp, _, bytes) = load_store_for_scalar(base);
+                        let (_, _, is_fp, _, bytes) = load_store_for_scalar_on(base, self.m.target);
                         buf.push(ptr_or_val, is_fp, bytes);
                     } else {
-                        buf.push(ptr_or_val, false, 8);
+                        buf.push_ptr(ptr_or_val);
                         if let Some(cl) = char_len {
                             buf.trailing_char_lens.push(cl);
                         }
@@ -1117,7 +1120,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             buf.push(cl, false, 8);
         }
         if let Some(sl) = static_link {
-            buf.push(sl, false, 8);
+            buf.push_ptr(sl);
         }
         let ret_is_fp = matches!(ret_abi, RetAbi::Scalar(bt) if bt.is_real());
         let n_args = buf.args.len();
@@ -1173,6 +1176,11 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             }
         };
         self.b.set_call_arg_widths(res, buf.widths);
+        if !buf.extra_widths.is_empty() {
+            self.b.set_call_extra_arg_widths(res, buf.extra_widths);
+        }
+        self.b
+            .set_call_ret_type_tag(res, Some(ret_tag_for_abi(ret_abi, self.m.target)));
         if buf.low_word_mask != 0 {
             self.b.set_call_low_word_args(res, buf.low_word_mask);
         }
@@ -1214,7 +1222,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             HirCallee::Proc(pid) => self.resolve_static_link(*pid),
             _ => None,
         };
-        let mut buf = CallArgBuf::new();
+        let mut buf = CallArgBuf::new(self.m.ptr_size());
         let mut ret_slot: Option<i64> = None;
         let mut char_ret_len: Option<ValueId> = None;
         match &ret_abi {
@@ -1227,7 +1235,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let rp = self
                     .b
                     .intrinsic(Intrinsic::Alloca as i64, alloc::vec![alloc_sz]);
-                buf.push(rp, false, 8);
+                buf.push_ptr(rp);
                 buf.push(len, false, 8);
                 char_ret_len = Some(len);
                 let rs = self.b.alloc_synthetic_local();
@@ -1239,7 +1247,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     .b
                     .alloc_synthetic_struct(i64::from(*kind) * 2, i64::from(*kind));
                 ret_slot = Some(rs);
-                buf.push(self.b.local_addr(rs), false, 8);
+                buf.push_ptr(self.b.local_addr(rs));
             }
             RetAbi::HiddenPtr => {
                 let sz = self.m.hir.types.base_size_of(rbase).max(16) as i64;
@@ -1249,7 +1257,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     self.b.mzero(rp, sz, 8);
                 }
                 ret_slot = Some(rs);
-                buf.push(rp, false, 8);
+                buf.push_ptr(rp);
             }
             RetAbi::ComplexRegs { kind, .. } => {
                 let rs = self
@@ -1280,28 +1288,28 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 ) => {
                     let bt = expr.ty.base;
                     if *pass_by_value && bt.is_direct_abi_scalar() {
+                        let (_, _, is_fp, _, bytes) = load_store_for_scalar_on(bt, self.m.target);
                         if let RVal::Scalar(v) = rv {
-                            let (_, _, is_fp, _, bytes) = load_store_for_scalar(bt);
                             buf.push(*v, is_fp, bytes);
                         } else {
-                            buf.push(self.b.imm(0), false, 8);
+                            buf.push(self.b.imm(0), is_fp, bytes);
                         }
                     } else if let RVal::Char { ptr, len } = rv {
-                        buf.push(*ptr, false, 8);
+                        buf.push_ptr(*ptr);
                         if *pass_char_len {
                             buf.trailing_char_lens.push(*len);
                         }
                     } else if let RVal::Aggregate { ptr, .. } = rv {
-                        buf.push(*ptr, false, 8);
+                        buf.push_ptr(*ptr);
                     } else {
                         let sz = self.m.hir.types.base_size_of(bt).max(8) as i64;
                         let s = self.b.alloc_synthetic_struct(sz, 8);
                         let p = self.b.local_addr(s);
                         self.store_rval_to_ptr(p, rv, bt, None);
-                        buf.push(p, false, 8);
+                        buf.push_ptr(p);
                     }
                 }
-                _ => buf.push(self.b.imm(0), false, 8),
+                _ => buf.push_ptr(self.b.imm(0)),
             }
         }
         let res = self.dispatch_callee_call(callee, &ret_abi, ret_slot, buf, static_link);
@@ -1381,7 +1389,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         };
 
         let mut cm = CallMarshal {
-            buf: CallArgBuf::new(),
+            buf: CallArgBuf::new(self.m.ptr_size()),
             temps_to_free: Vec::new(),
             array_temps_to_free: Vec::new(),
             scalar_temps_to_free: Vec::new(),
@@ -1482,7 +1490,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 let cbuf = self
                     .b
                     .intrinsic(Intrinsic::Alloca as i64, alloc::vec![alloc_sz]);
-                buf.push(cbuf, false, 8);
+                buf.push_ptr(cbuf);
                 buf.push(len_val, false, 8);
                 ret_char_len = Some(len_val);
                 let ps = self.b.alloc_synthetic_local();
@@ -1494,7 +1502,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     .b
                     .alloc_synthetic_struct(i64::from(*kind) * 2, i64::from(*kind));
                 let addr = self.b.local_addr(s);
-                buf.push(addr, false, 8);
+                buf.push_ptr(addr);
                 ret_slot = Some(s);
             }
             RetAbi::HiddenPtr => {
@@ -1506,7 +1514,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 if self.m.hir.types.type_has_allocatable(ret_ty) {
                     self.b.mzero(addr, sz, al as u32);
                 }
-                buf.push(addr, false, 8);
+                buf.push_ptr(addr);
                 ret_slot = Some(s);
             }
             RetAbi::ComplexRegs { kind, .. } => {
@@ -1549,14 +1557,14 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         RVal::Scalar(v) => v,
                         _ => self.b.imm(0),
                     };
-                    cm.buf.push(p, false, 8);
+                    cm.buf.push_ptr(p);
                     return;
                 }
                 if let Some((inner, target_base)) =
                     self.opt_value_cast_inner(expr, *formal_is_opt_non_ap, *is_value, *force_copy)
                 {
                     if is_null_intrinsic_expr(inner) {
-                        cm.buf.push(self.b.imm(0), false, 8);
+                        cm.buf.push_ptr(self.b.imm(0));
                         if *pass_char_len {
                             cm.buf.trailing_char_lens.push(self.b.imm(0));
                         }
@@ -1565,12 +1573,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     if expr.ty.is_array() {
                         let (tdesc, tbuf) = self.eval_opt_value_cast_array(inner, target_base);
                         cm.buf
-                            .push(if *pass_as_descriptor { tdesc } else { tbuf }, false, 8);
+                            .push_ptr(if *pass_as_descriptor { tdesc } else { tbuf });
                         cm.temps_to_free.push(tbuf);
                         return;
                     }
                     let ptr = self.eval_opt_value_cast_scalar(inner, target_base);
-                    cm.buf.push(ptr, false, 8);
+                    cm.buf.push_ptr(ptr);
                     return;
                 }
                 if is_null_intrinsic_expr(expr) {
@@ -1585,11 +1593,12 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     return;
                 }
                 if *pass_by_value && expr.ty.is_scalar() && expr.ty.base.is_direct_abi_scalar() {
+                    let (_, _, is_fp, _, bytes) =
+                        load_store_for_scalar_on(expr.ty.base, self.m.target);
                     let RVal::Scalar(v) = self.eval_expr(expr) else {
-                        cm.buf.push(self.b.imm(0), false, 8);
+                        cm.buf.push(self.b.imm(0), is_fp, bytes);
                         return;
                     };
-                    let (_, _, is_fp, _, bytes) = load_store_for_scalar(expr.ty.base);
                     cm.buf.push(v, is_fp, bytes);
                     return;
                 }
@@ -1655,9 +1664,9 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 }
                 mold_char_len = Some(cl);
             }
-            buf.push(addr, false, 8);
+            buf.push_ptr(addr);
         } else {
-            buf.push(self.b.imm(0), false, 8);
+            buf.push_ptr(self.b.imm(0));
         }
         if pass_char_len {
             buf.trailing_char_lens
@@ -1698,7 +1707,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.b.jmp(done_bb);
                 self.b.switch_to(done_bb);
                 let dp = self.b.load_local(dp_s, LoadKind::I64);
-                cm.buf.push(dp, false, 8);
+                cm.buf.push_ptr(dp);
                 if pass_char_len {
                     cm.buf
                         .trailing_char_lens
@@ -1736,7 +1745,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             } else {
                 desc_ptr
             };
-            cm.buf.push(dp, false, 8);
+            cm.buf.push_ptr(dp);
             if pass_char_len {
                 let cl = self.eval_descriptor_actual_char_len(expr, Some(dp), None);
                 cm.buf.trailing_char_lens.push(cl);
@@ -1759,7 +1768,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             if let Some(oa) = owned_agg {
                 cm.scalar_temps_to_free.push(oa);
             }
-            cm.buf.push(p, false, 8);
+            cm.buf.push_ptr(p);
             if pass_char_len {
                 let cl = self.eval_descriptor_actual_char_len(expr, None, Some(p));
                 cm.buf.trailing_char_lens.push(cl);
@@ -1788,7 +1797,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             self.b.store(daddr, cp, StoreKind::I64);
             self.desc_store_i64(daddr, DESC_OFF_ELEM_SIZE, cl);
             self.desc_store_i64(daddr, DESC_OFF_RANK, z);
-            cm.buf.push(daddr, false, 8);
+            cm.buf.push_ptr(daddr);
             if pass_char_len {
                 cm.buf.trailing_char_lens.push(cl);
             }
@@ -1801,7 +1810,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             self.b.store(daddr, target_addr, StoreKind::I64);
             self.desc_store_i64(daddr, DESC_OFF_ELEM_SIZE, esz);
             self.desc_store_i64(daddr, DESC_OFF_RANK, z);
-            cm.buf.push(daddr, false, 8);
+            cm.buf.push_ptr(daddr);
         }
     }
 
@@ -1873,8 +1882,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             self.b.jmp(d_bb);
             self.b.switch_to(d_bb);
         }
-        cm.buf
-            .push(self.b.load_local(out_p_s, LoadKind::I64), false, 8);
+        cm.buf.push_ptr(self.b.load_local(out_p_s, LoadKind::I64));
         if let Some(ls) = out_l_s {
             cm.buf
                 .trailing_char_lens
@@ -1933,7 +1941,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             owned_buf,
         } = self.eval_expr(expr)
         else {
-            cm.buf.push(self.b.imm(0), false, 8);
+            cm.buf.push_ptr(self.b.imm(0));
             if pass_char_len {
                 cm.buf.trailing_char_lens.push(self.b.imm(0));
             }
@@ -1964,7 +1972,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             self.b.switch_to(done_bb);
             let tbuf = self.b.load_local(tbuf_s, LoadKind::I64);
             let tdesc = self.b.load_local(tdesc_s, LoadKind::I64);
-            cm.buf.push(tbuf, false, 8);
+            cm.buf.push_ptr(tbuf);
             if let Some(ob) = owned_buf {
                 cm.array_temps_to_free
                     .push((tdesc, tbuf, rank, expr.ty.base));
@@ -1985,7 +1993,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             return;
         }
         let (tdesc, tbuf) = self.clone_array_to_temp(desc_ptr, rank, expr.ty.base);
-        cm.buf.push(tbuf, false, 8);
+        cm.buf.push_ptr(tbuf);
         if let Some(ob) = owned_buf {
             cm.array_temps_to_free
                 .push((tdesc, tbuf, rank, expr.ty.base));
@@ -2051,7 +2059,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         let tbuf = self.b.load_local(tbuf_s, LoadKind::I64);
         let tdesc = self.b.load_local(tdesc_s, LoadKind::I64);
         let odesc = self.b.load_local(odesc_s, LoadKind::I64);
-        cm.buf.push(tbuf, false, 8);
+        cm.buf.push_ptr(tbuf);
         if is_value || !may_write {
             cm.array_temps_to_free
                 .push((tdesc, tbuf, rank, expr.ty.base));
@@ -2074,7 +2082,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 owned_buf,
             } = self.eval_expr(expr)
             else {
-                cm.buf.push(self.b.imm(0), false, 8);
+                cm.buf.push_ptr(self.b.imm(0));
                 cm.buf.trailing_char_lens.push(self.b.imm(1));
                 return;
             };
@@ -2087,7 +2095,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             } else {
                 self.b.load(desc_ptr, LoadKind::I64)
             };
-            cm.buf.push(bp, false, 8);
+            cm.buf.push_ptr(bp);
             let cl = if opt_local {
                 self.load_i64_if_nonnull(desc_ptr, DESC_OFF_ELEM_SIZE)
             } else {
@@ -2100,7 +2108,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             return;
         }
         let RVal::Char { ptr, len } = self.eval_expr(expr) else {
-            cm.buf.push(self.b.imm(0), false, 8);
+            cm.buf.push_ptr(self.b.imm(0));
             cm.buf.trailing_char_lens.push(self.b.imm(0));
             return;
         };
@@ -2109,10 +2117,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             let asz = self.clamp_min_i64(cl_c, 1);
             let cbuf = self.b.intrinsic(Intrinsic::Alloca as i64, alloc::vec![asz]);
             self.emit_guarded_memcpy(cbuf, ptr, cl_c);
-            cm.buf.push(cbuf, false, 8);
+            cm.buf.push_ptr(cbuf);
             cm.buf.trailing_char_lens.push(cl_c);
         } else {
-            cm.buf.push(ptr, false, 8);
+            cm.buf.push_ptr(ptr);
             cm.buf.trailing_char_lens.push(len);
         }
     }
@@ -2130,7 +2138,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     if self.m.hir.types.derived_has_allocatable(derived_id) {
                         cm.scalar_temps_to_free.push((ptr, derived_id));
                     }
-                    cm.buf.push(ptr, false, 8);
+                    cm.buf.push_ptr(ptr);
                 }
                 _ => {
                     let sz = self.m.hir.types.base_size_of(expr.ty.base).max(8) as i64;
@@ -2144,7 +2152,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                         cm.scalar_temps_to_free.push((addr, did));
                     }
                     self.store_rval_to_ptr(addr, &rv, expr.ty.base, None);
-                    cm.buf.push(addr, false, 8);
+                    cm.buf.push_ptr(addr);
                 }
             }
         } else {
@@ -2152,7 +2160,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
             if let Some(oa) = owned_agg {
                 cm.scalar_temps_to_free.push(oa);
             }
-            cm.buf.push(ptr, false, 8);
+            cm.buf.push_ptr(ptr);
         }
     }
 
@@ -2194,14 +2202,14 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         rhs_is_scalar: bool,
         rhs_char_len: Option<ValueId>,
     ) {
-        let mut buf = CallArgBuf::new();
-        buf.push(lhs_ptr, false, 8);
+        let mut buf = CallArgBuf::new(self.m.ptr_size());
+        buf.push_ptr(lhs_ptr);
         if let Some(lcl) = lhs_char_len {
             buf.trailing_char_lens.push(lcl);
         }
         let mut temp_agg_to_free: Option<(ValueId, DerivedId)> = None;
         if rhs_pass_by_value && rhs_is_scalar && rhs_base.is_direct_abi_scalar() {
-            let (lk, _, is_fp, is_f32, bytes) = load_store_for_scalar(rhs_base);
+            let (lk, _, is_fp, is_f32, bytes) = load_store_for_scalar_on(rhs_base, self.m.target);
             let v = self.b.load(rhs_ptr, lk);
             let v = if is_f32 { self.b.mark_f32(v) } else { v };
             buf.push(v, is_fp, bytes);
@@ -2223,7 +2231,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 self.b.store_local(out_p_s, cbuf, StoreKind::I64);
                 self.b.jmp(done_bb);
                 self.b.switch_to(done_bb);
-                buf.push(self.b.load_local(out_p_s, LoadKind::I64), false, 8);
+                buf.push_ptr(self.b.load_local(out_p_s, LoadKind::I64));
                 if rhs_char_len.is_some() {
                     buf.trailing_char_lens.push(cl_c);
                 }
@@ -2256,10 +2264,10 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                 {
                     temp_agg_to_free = Some((out_p, did));
                 }
-                buf.push(out_p, false, 8);
+                buf.push_ptr(out_p);
             }
         } else {
-            buf.push(rhs_ptr, false, 8);
+            buf.push_ptr(rhs_ptr);
             if let Some(rcl) = rhs_char_len {
                 buf.trailing_char_lens.push(rcl);
             }
@@ -2781,19 +2789,23 @@ struct CallMarshal {
 }
 
 struct CallArgBuf {
+    ptr_bytes: u32,
     args: Vec<ValueId>,
     fp_mask: FpMask,
     widths: ArgWidths,
+    extra_widths: Vec<u8>,
     low_word_mask: u64,
     trailing_char_lens: Vec<ValueId>,
 }
 
 impl CallArgBuf {
-    fn new() -> Self {
+    fn new(ptr_bytes: u32) -> Self {
         Self {
+            ptr_bytes,
             args: Vec::new(),
             fp_mask: FpMask::EMPTY,
             widths: ArgWidths::default(),
+            extra_widths: Vec::new(),
             low_word_mask: 0,
             trailing_char_lens: Vec::new(),
         }
@@ -2804,11 +2816,19 @@ impl CallArgBuf {
         if is_fp {
             self.fp_mask.set(idx);
         }
-        self.widths.set(idx, bytes);
-        if !is_fp && bytes <= 4 && idx < 64 {
-            self.low_word_mask |= 1u64 << idx;
+        if idx < 64 {
+            self.widths.set(idx, bytes);
+            if !is_fp && bytes <= 4 {
+                self.low_word_mask |= 1u64 << idx;
+            }
+        } else {
+            self.extra_widths.push(bytes as u8);
         }
         self.args.push(val);
+    }
+
+    fn push_ptr(&mut self, val: ValueId) {
+        self.push(val, false, self.ptr_bytes);
     }
 
     fn push_absent(
@@ -2826,10 +2846,10 @@ impl CallArgBuf {
             };
             self.push(zv, true, base.kind_value() as u32);
         } else if pass_by_value {
-            let (_, _, is_fp, _, bytes) = load_store_for_scalar(base);
+            let (_, _, is_fp, _, bytes) = load_store_for_scalar_on(base, fg.m.target);
             self.push(fg.b.imm(0), is_fp, bytes);
         } else {
-            self.push(fg.b.imm(0), false, 8);
+            self.push_ptr(fg.b.imm(0));
             if is_char {
                 self.trailing_char_lens.push(fg.b.imm(0));
             }

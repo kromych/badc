@@ -86,6 +86,8 @@ mod redeclaration;
 mod reloc_golden;
 #[cfg(feature = "linker")]
 mod relocatable;
+#[cfg(feature = "linker")]
+mod runtime_set;
 mod seh;
 #[cfg(feature = "linker")]
 mod stack_guard;

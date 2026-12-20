@@ -39,6 +39,8 @@ pub use preprocessor::aro;
 pub(crate) mod program;
 #[cfg(feature = "linker")]
 mod runtime;
+#[cfg(feature = "linker")]
+mod runtime_set;
 mod segment_pragma;
 mod simd;
 pub mod softfloat;
@@ -163,6 +165,8 @@ pub use runtime::{
 };
 #[cfg(feature = "linker")]
 pub use runtime::{RuntimeAbi, bind_runtime_entry, runtime_emit_options};
+#[cfg(feature = "linker")]
+pub use runtime_set::{RuntimeSet, SOURCE_FINGERPRINT, generate_runtime_set, runtime_variants};
 #[cfg(feature = "linker")]
 pub use symbol::Linkage;
 

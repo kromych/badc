@@ -52,6 +52,7 @@ fn main() {
     emit_elf_symbol_versions();
     emit_c_library_tables();
     reserve_initial_stack();
+    emit_source_fingerprint();
 
     // A tree copied without its `.git` -- rsync to a build box, an
     // exported archive -- still came from a commit, and a binary that
@@ -143,6 +144,55 @@ fn main() {
     println!("cargo:rerun-if-changed=libc/compiler/include");
     println!("cargo:rerun-if-changed=libc/versions");
     println!("cargo:rerun-if-changed=libc/bindings");
+}
+
+/// `BADC_SOURCE_FINGERPRINT`: FNV-1a over the path and contents of every
+/// file the compiler and its runtime are built from, in path order, with
+/// carriage returns dropped so a checkout's line endings do not count. A
+/// precompiled runtime set carries the value of the compiler that built it.
+fn emit_source_fingerprint() {
+    fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                collect(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let root =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR set by cargo"));
+    let mut files = vec![root.join("build.rs"), root.join("Cargo.toml")];
+    for dir in ["src", "libc"] {
+        collect(&root.join(dir), &mut files);
+        println!("cargo:rerun-if-changed={dir}");
+    }
+    let mut keyed: Vec<(String, PathBuf)> = (files.into_iter())
+        .map(|p| {
+            let rel = p
+                .strip_prefix(&root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            (rel, p)
+        })
+        .collect();
+    keyed.sort();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (rel, path) in keyed {
+        let body = fs::read(&path).unwrap_or_default();
+        for &b in (rel.as_bytes().iter())
+            .chain(&[0])
+            .chain(body.iter().filter(|&&b| b != b'\r'))
+        {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    println!("cargo:rustc-env=BADC_SOURCE_FINGERPRINT={h:016x}");
 }
 
 /// `badc --jit` runs the program's `main` on the initial thread, whose

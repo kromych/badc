@@ -215,4 +215,7 @@ pub use c5::{
     write_native_image_from_merged_ex,
 };
 #[cfg(feature = "linker")]
-pub use c5::{RuntimeAbi, bind_runtime_entry, runtime_emit_options};
+pub use c5::{
+    RuntimeAbi, RuntimeSet, SOURCE_FINGERPRINT, bind_runtime_entry, generate_runtime_set,
+    runtime_emit_options, runtime_variants,
+};

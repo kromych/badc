@@ -225,6 +225,7 @@ fn is_asm_sym_directive(tok: &str) -> bool {
             | ".equiv"
             | ".comm"
             | ".lcomm"
+            | ".extern"
     )
 }
 
@@ -240,6 +241,7 @@ fn asm_text_has_sym_directive(text: &str) -> bool {
         || text.contains(".protected")
         || text.contains(".variant_pcs")
         || text.contains(".private_extern")
+        || text.contains(".extern")
         || text.contains(".type")
         || text.contains(".size")
         || text.contains(".set")

@@ -117,6 +117,35 @@ fn a_rel8_only_branch_is_refused_past_its_reach() {
     assert!(err.contains("`jrcxz` has only a rel8 form"), "{err}");
 }
 
+/// `.extern` declares a symbol undefined names already are, so GNU as
+/// accepts and ignores it (GNU as manual, ".extern"), in a function's asm
+/// statement as at file scope; the statement's instructions still assemble.
+#[cfg(feature = "native-emit")]
+#[test]
+fn an_extern_directive_in_a_function_asm_statement_is_accepted() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src = "void f(void) { __asm__ volatile(\".extern ext_a\\n\\tnop\\n\\t.extern ext_b, ext_c\"); }\n\
+               __asm__(\".extern ext_d\");\n";
+    for (target, nop) in [
+        (Target::LinuxX64, &[0x90u8][..]),
+        (Target::LinuxAarch64, &[0x1F, 0x20, 0x03, 0xD5][..]),
+    ] {
+        let copts = CompileOptions {
+            no_entry_point: true,
+            ..Default::default()
+        };
+        let program = Compiler::with_options(String::from(src), target, copts)
+            .compile()
+            .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        let obj = crate::emit_native_with_options(&program, target, opts).expect("emit");
+        assert!(obj.windows(nop.len()).any(|w| w == nop), "{target:?}");
+    }
+}
+
 /// Classify an output constraint for an x86_64 target.
 /// A basic asm statement's template reaches the assembler unsubstituted
 /// (GCC manual, "Basic Asm"), so its `%k1` is the opmask register; in

@@ -86,6 +86,7 @@ impl<'a> BodyChecker<'a> {
                 | "ln_1p"
                 | "rem_euclid"
                 | "div_euclid"
+                | "midpoint"
                 | "sqrt"
                 | "floor"
                 | "ceil"
@@ -139,8 +140,8 @@ impl<'a> BodyChecker<'a> {
                         a0_ty != rty
                             && self.sema.types.is_int(a0_ty)
                             && self
-                                .sema
-                                .find_trait_impl_method(rty, method, None)
+                                .find_trait_method_by_sig(rty, method, 0, args, None)
+                                .or_else(|| self.sema.find_trait_impl_method(rty, method, None))
                                 .is_some_and(|(_, impl_subst, fdecl, _, fn_mod, _)| {
                                     let Some(FnParam::Typed { ty: pte, .. }) = fdecl.params.get(1)
                                     else {
@@ -916,6 +917,8 @@ impl<'a> BodyChecker<'a> {
                 ("rem_euclid", FloatKind::F32) => Some(("rem_euclid_f32", 1)),
                 ("div_euclid", FloatKind::F64) => Some(("div_euclid_f64", 1)),
                 ("div_euclid", FloatKind::F32) => Some(("div_euclid_f32", 1)),
+                ("midpoint", FloatKind::F64) => Some(("midpoint_f64", 1)),
+                ("midpoint", FloatKind::F32) => Some(("midpoint_f32", 1)),
                 _ => None,
             };
             if let Some((hname, nargs)) = libm_helper

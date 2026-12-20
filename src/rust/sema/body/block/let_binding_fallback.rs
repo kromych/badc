@@ -557,9 +557,107 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
+        // `let matches = matches.downcast_ref().unwrap();` (or `matches.downcast_ref()?;`)
+        // followed by `matches.as_slice()` where `downcast_ref<T>(&self) -> Option<AnyVecRef<T, M>>`.
+        {
+            let (inner_call, unwrapped) = match &ie.kind {
+                ExprKind::Try(inner) => (inner.as_ref(), true),
+                ExprKind::MethodCall {
+                    receiver,
+                    method,
+                    ty_args,
+                    args,
+                } if ty_args.is_empty()
+                    && ((method == "unwrap" && args.is_empty())
+                        || (method == "expect" && args.len() == 1)) =>
+                {
+                    (receiver.as_ref(), true)
+                }
+                _ => (ie, false),
+            };
+            if let ExprKind::MethodCall {
+                receiver: dc_recv,
+                method: dc_m,
+                ty_args: dc_ta,
+                args: dc_args,
+            } = &inner_call.kind
+                && matches!(dc_m.as_str(), "downcast_ref" | "downcast_mut")
+                && dc_ta.is_empty()
+                && dc_args.is_empty()
+                && let Some(raw_rty) = self.quick_infer_expr_ty(dc_recv)
+                && let rty = self.sema.types.deref_inner(raw_rty).unwrap_or(raw_rty)
+                && let Some((_, imp_subst, fdecl, _, imp_mod, _)) =
+                    self.sema.find_generic_impl_method(rty, dc_m)
+                && fdecl.generics.len() == 1
+                && let GenericParam::Type { name: tp_name, .. } = &fdecl.generics[0]
+                && let Some(TypeExpr {
+                    kind:
+                        TypeExprKind::Path {
+                            segs: rsegs,
+                            args: rargs,
+                        },
+                    ..
+                }) = &fdecl.ret
+                && rsegs.last().map(String::as_str) == Some("Option")
+                && rargs.len() == 1
+                && let GenericArg::Type(ok_te) = &rargs[0]
+            {
+                let elem_opt = hint_ty
+                    .and_then(|ht| {
+                        self.sema.vec_elem_ty(ht).or_else(|| {
+                            let inner = self.sema.types.deref_inner(ht).unwrap_or(ht);
+                            match self.sema.types.get(inner) {
+                                TypeKind::Slice(e) => Some(*e),
+                                _ => None,
+                            }
+                        })
+                    })
+                    .or_else(|| {
+                        let saved_tg = self.hint_target_gid.take();
+                        let saved_ps = core::mem::replace(&mut self.hint_prefer_slice, true);
+                        let raw = self.scan_stmts_for_var_hint(
+                            name,
+                            rem,
+                            block.tail.as_deref(),
+                            expected,
+                        );
+                        self.hint_target_gid = saved_tg;
+                        self.hint_prefer_slice = saved_ps;
+                        raw.and_then(|rt| {
+                            let inner = self.sema.types.deref_inner(rt).unwrap_or(rt);
+                            match self.sema.types.get(inner) {
+                                TypeKind::Slice(e) => Some(*e),
+                                _ => self.sema.vec_elem_ty(rt),
+                            }
+                        })
+                    });
+                if let Some(elem_ty) = elem_opt
+                    && !self.sema.types.is_unsized(elem_ty)
+                {
+                    let mut sub = imp_subst;
+                    sub.types.insert(tp_name.clone(), elem_ty);
+                    self.sema.push_subst(sub);
+                    let resolved_ok = self.sema.resolve_type(ok_te, imp_mod, Some(rty)).ok();
+                    self.sema.pop_subst();
+                    if let Some(ok_ty) = resolved_ok {
+                        if unwrapped {
+                            hint_ty = Some(ok_ty);
+                        } else if let Some(ogid) = self.sema.core_option_gid()
+                            && let Ok(opt_ty) = self.sema.instantiate_generic_type_mono(
+                                ogid,
+                                vec![MonoArg::Type(ok_ty)],
+                                ie.span,
+                            )
+                        {
+                            hint_ty = Some(opt_ty);
+                        }
+                    }
+                }
+            }
+        }
         // `let list = Punctuated::<_, Token![,]>::parse_terminated(&contents)?;`
         // followed by `paths.extend(list);` or `for item in list { ... }`.
-        if hint_ty.is_none() {
+        {
             let (call_expr, is_try) = match &ie.kind {
                 ExprKind::Try(inner) => (inner.as_ref(), true),
                 _ => (ie, false),
@@ -588,6 +686,27 @@ impl<'a> BodyChecker<'a> {
                     .sema
                     .resolve_generic_type_path(&p_segs[..p_segs.len() - 1], self.mod_id)
                     .map(|g| self.unwrap_generic_type_alias(g))
+                && hint_ty.is_none_or(|ht| {
+                    let inner = self
+                        .sema
+                        .mono_type_origin
+                        .get(&ht)
+                        .and_then(|(g, m)| {
+                            (Some(*g) == self.sema.core_result_gid())
+                                .then(|| {
+                                    m.first().and_then(|a| match a {
+                                        MonoArg::Type(t) => Some(*t),
+                                        _ => None,
+                                    })
+                                })
+                                .flatten()
+                        })
+                        .unwrap_or(ht);
+                    self.sema
+                        .mono_type_origin
+                        .get(&inner)
+                        .is_none_or(|(og, _)| self.unwrap_generic_type_alias(*og) != p_gid)
+                })
             {
                 fn find_extend_recv<'a>(var: &str, e: &'a Expr) -> Option<&'a Expr> {
                     match &e.kind {
@@ -684,8 +803,12 @@ impl<'a> BodyChecker<'a> {
                     .or_else(|| {
                         let saved_tg = self.hint_target_gid.take();
                         let saved_ps = core::mem::replace(&mut self.hint_prefer_slice, true);
-                        let raw =
-                            self.scan_stmts_for_var_hint(name, rem, block.tail.as_deref(), None);
+                        let raw = self.scan_stmts_for_var_hint(
+                            name,
+                            rem,
+                            block.tail.as_deref(),
+                            expected,
+                        );
                         self.hint_target_gid = saved_tg;
                         self.hint_prefer_slice = saved_ps;
                         raw.and_then(|rt| match self.sema.types.get(rt) {

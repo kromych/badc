@@ -517,12 +517,13 @@ impl<'a> BodyChecker<'a> {
                     parent_ty_args,
                     ty_args,
                 } = &callee.kind
-                    && args_missing_or_infer(parent_ty_args)
-                    && args_missing_or_infer(ty_args)
+                    && (args_missing_or_infer(parent_ty_args) || args_missing_or_infer(ty_args))
                 {
-                    if let Some((egid, v_idx)) = self
-                        .sema
-                        .resolve_generic_enum_variant_path(segs, self.mod_id)
+                    if args_missing_or_infer(parent_ty_args)
+                        && args_missing_or_infer(ty_args)
+                        && let Some((egid, v_idx)) = self
+                            .sema
+                            .resolve_generic_enum_variant_path(segs, self.mod_id)
                     {
                         let tpl = &self.sema.generic_types[egid.0 as usize];
                         if let crate::rust::sema::generics::GenericTypeKind::Enum(ed) = &tpl.kind
@@ -1381,19 +1382,29 @@ impl<'a> BodyChecker<'a> {
 
     /// Infer the type of tuple field `var.field_idx` from usages inside `expr`
     /// (e.g. `h.1.max(s.1)`, `run.1 > cap`, `i += len.1`).
-    pub(super) fn scan_expr_for_tuple_field_hint(
+    fn scan_expr_for_field_hint(
         &mut self,
         var: &str,
-        field_idx: u32,
+        target_field: &FieldName,
         expr: &Expr,
     ) -> Option<TypeId> {
         let is_target_field = |e: &Expr| -> bool {
+            let inner = match &e.kind {
+                ExprKind::Unary {
+                    op: UnaryOp::AddrOf | UnaryOp::AddrOfMut | UnaryOp::Deref,
+                    expr: i,
+                } => i.as_ref(),
+                _ => e,
+            };
             matches!(
-                &e.kind,
-                ExprKind::Field {
-                    base,
-                    field: FieldName::Index(i),
-                } if *i == field_idx && is_var_path(base, var)
+                &inner.kind,
+                ExprKind::Field { base, field }
+                    if is_var_path(base, var)
+                        && match (field, target_field) {
+                            (FieldName::Index(a), FieldName::Index(b)) => a == b,
+                            (FieldName::Named(a), FieldName::Named(b)) => a == b,
+                            _ => false,
+                        }
             )
         };
         match &expr.kind {
@@ -1426,8 +1437,8 @@ impl<'a> BodyChecker<'a> {
                         return Some(lt);
                     }
                 }
-                self.scan_expr_for_tuple_field_hint(var, field_idx, lhs)
-                    .or_else(|| self.scan_expr_for_tuple_field_hint(var, field_idx, rhs))
+                self.scan_expr_for_field_hint(var, target_field, lhs)
+                    .or_else(|| self.scan_expr_for_field_hint(var, target_field, rhs))
             }
             ExprKind::Assign { lhs, rhs } | ExprKind::CompoundAssign { lhs, rhs, .. } => {
                 if is_target_field(rhs)
@@ -1440,8 +1451,8 @@ impl<'a> BodyChecker<'a> {
                 {
                     return Some(rt);
                 }
-                self.scan_expr_for_tuple_field_hint(var, field_idx, lhs)
-                    .or_else(|| self.scan_expr_for_tuple_field_hint(var, field_idx, rhs))
+                self.scan_expr_for_field_hint(var, target_field, lhs)
+                    .or_else(|| self.scan_expr_for_field_hint(var, target_field, rhs))
             }
             ExprKind::MethodCall {
                 receiver,
@@ -1467,32 +1478,57 @@ impl<'a> BodyChecker<'a> {
                 {
                     return Some(at);
                 }
-                self.scan_expr_for_tuple_field_hint(var, field_idx, receiver)
+                if let Some(ai) = args.iter().position(&is_target_field)
+                    && let Some(rty_raw) = self.quick_infer_expr_ty(receiver)
+                {
+                    let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
+                    if let Some(fid) = self.sema.get_inherent_method(rty, method) {
+                        let sig = &self.sema.fn_sigs[fid.0 as usize];
+                        if sig.self_param.is_some()
+                            && let Some(&pt) = sig.params.get(ai + 1)
+                        {
+                            return Some(pt);
+                        }
+                    }
+                }
+                self.scan_expr_for_field_hint(var, target_field, receiver)
                     .or_else(|| {
                         args.iter()
-                            .find_map(|a| self.scan_expr_for_tuple_field_hint(var, field_idx, a))
+                            .find_map(|a| self.scan_expr_for_field_hint(var, target_field, a))
                     })
             }
             ExprKind::Tuple(es) | ExprKind::Array(es) => es
                 .iter()
-                .find_map(|e| self.scan_expr_for_tuple_field_hint(var, field_idx, e)),
+                .find_map(|e| self.scan_expr_for_field_hint(var, target_field, e)),
+            ExprKind::Range { start, end, .. } => start
+                .as_deref()
+                .and_then(|e| self.scan_expr_for_field_hint(var, target_field, e))
+                .or_else(|| {
+                    end.as_deref()
+                        .and_then(|e| self.scan_expr_for_field_hint(var, target_field, e))
+                }),
+            ExprKind::StructLit { fields, base, .. } => fields
+                .iter()
+                .find_map(|(_, fe)| self.scan_expr_for_field_hint(var, target_field, fe))
+                .or_else(|| {
+                    base.as_deref()
+                        .and_then(|b| self.scan_expr_for_field_hint(var, target_field, b))
+                }),
+            ExprKind::Closure { body, .. } => {
+                self.scan_expr_for_field_hint(var, target_field, body)
+            }
             ExprKind::Block { block, .. } | ExprKind::Loop { body: block, .. } => self
-                .scan_stmts_for_tuple_field_hint(
-                    var,
-                    field_idx,
-                    &block.stmts,
-                    block.tail.as_deref(),
-                ),
+                .scan_stmts_for_field_hint(var, target_field, &block.stmts, block.tail.as_deref()),
             ExprKind::If {
                 cond,
                 then_blk,
                 else_expr,
             } => self
-                .scan_expr_for_tuple_field_hint(var, field_idx, cond)
+                .scan_expr_for_field_hint(var, target_field, cond)
                 .or_else(|| {
-                    self.scan_stmts_for_tuple_field_hint(
+                    self.scan_stmts_for_field_hint(
                         var,
-                        field_idx,
+                        target_field,
                         &then_blk.stmts,
                         then_blk.tail.as_deref(),
                     )
@@ -1500,14 +1536,34 @@ impl<'a> BodyChecker<'a> {
                 .or_else(|| {
                     else_expr
                         .as_deref()
-                        .and_then(|e| self.scan_expr_for_tuple_field_hint(var, field_idx, e))
+                        .and_then(|e| self.scan_expr_for_field_hint(var, target_field, e))
+                }),
+            ExprKind::IfLet {
+                scrutinee,
+                then_blk,
+                else_expr,
+                ..
+            } => self
+                .scan_expr_for_field_hint(var, target_field, scrutinee)
+                .or_else(|| {
+                    self.scan_stmts_for_field_hint(
+                        var,
+                        target_field,
+                        &then_blk.stmts,
+                        then_blk.tail.as_deref(),
+                    )
+                })
+                .or_else(|| {
+                    else_expr
+                        .as_deref()
+                        .and_then(|e| self.scan_expr_for_field_hint(var, target_field, e))
                 }),
             ExprKind::While { cond, body, .. } => self
-                .scan_expr_for_tuple_field_hint(var, field_idx, cond)
+                .scan_expr_for_field_hint(var, target_field, cond)
                 .or_else(|| {
-                    self.scan_stmts_for_tuple_field_hint(
+                    self.scan_stmts_for_field_hint(
                         var,
-                        field_idx,
+                        target_field,
                         &body.stmts,
                         body.tail.as_deref(),
                     )
@@ -1515,15 +1571,15 @@ impl<'a> BodyChecker<'a> {
             ExprKind::For {
                 pat, iter, body, ..
             } => self
-                .scan_expr_for_tuple_field_hint(var, field_idx, iter)
+                .scan_expr_for_field_hint(var, target_field, iter)
                 .or_else(|| {
                     let mark = self.hint_env.len();
                     if let Some(elem_ty) = self.infer_for_iter_elem_ty(iter, false) {
                         self.push_pat_hint_bindings(pat, elem_ty, var);
                     }
-                    let res = self.scan_stmts_for_tuple_field_hint(
+                    let res = self.scan_stmts_for_field_hint(
                         var,
-                        field_idx,
+                        target_field,
                         &body.stmts,
                         body.tail.as_deref(),
                     );
@@ -1531,34 +1587,82 @@ impl<'a> BodyChecker<'a> {
                     res
                 }),
             ExprKind::Match { scrutinee, arms } => self
-                .scan_expr_for_tuple_field_hint(var, field_idx, scrutinee)
+                .scan_expr_for_field_hint(var, target_field, scrutinee)
                 .or_else(|| {
                     arms.iter()
-                        .find_map(|a| self.scan_expr_for_tuple_field_hint(var, field_idx, &a.body))
+                        .find_map(|a| self.scan_expr_for_field_hint(var, target_field, &a.body))
                 }),
-            ExprKind::Call { callee, args } => self
-                .scan_expr_for_tuple_field_hint(var, field_idx, callee)
-                .or_else(|| {
-                    args.iter()
-                        .find_map(|a| self.scan_expr_for_tuple_field_hint(var, field_idx, a))
-                }),
+            ExprKind::Call { callee, args } => {
+                if let Some(ai) = args.iter().position(&is_target_field)
+                    && let ExprKind::Path {
+                        segs,
+                        parent_ty_args,
+                        ty_args,
+                    } = &callee.kind
+                    && parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+                {
+                    if let Some(st_ty) =
+                        self.sema.resolve_type_path(segs, self.mod_id, self.self_ty)
+                        && let TypeKind::Struct(st) = self.sema.types.get(st_ty)
+                        && st.is_tuple
+                        && let Some(fi) = st.fields.get(ai)
+                    {
+                        return Some(fi.ty);
+                    }
+                    if let Some((et_ty, vidx)) =
+                        self.sema
+                            .resolve_enum_variant_path(segs, self.mod_id, self.self_ty)
+                        && let TypeKind::Enum(et) = self.sema.types.get(et_ty)
+                        && let Some(fi) = et.variants.get(vidx).and_then(|v| v.fields.get(ai))
+                    {
+                        return Some(fi.ty);
+                    }
+                    if let Some(fid) = self.sema.resolve_fn_path(segs, self.mod_id, self.self_ty) {
+                        let sig = &self.sema.fn_sigs[fid.0 as usize];
+                        if let Some(&pt) = sig.params.get(ai) {
+                            return Some(pt);
+                        }
+                    }
+                    if segs.len() >= 2
+                        && let Some(pty) = self.sema.resolve_type_path(
+                            &segs[..segs.len() - 1],
+                            self.mod_id,
+                            self.self_ty,
+                        )
+                        && let Some(fid) = self.sema.get_inherent_method(pty, segs.last().unwrap())
+                    {
+                        let sig = &self.sema.fn_sigs[fid.0 as usize];
+                        if sig.self_param.is_none()
+                            && let Some(&pt) = sig.params.get(ai)
+                        {
+                            return Some(pt);
+                        }
+                    }
+                }
+                self.scan_expr_for_field_hint(var, target_field, callee)
+                    .or_else(|| {
+                        args.iter()
+                            .find_map(|a| self.scan_expr_for_field_hint(var, target_field, a))
+                    })
+            }
             ExprKind::Unary { expr: inner, .. }
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::Try(inner)
             | ExprKind::Field { base: inner, .. } => {
-                self.scan_expr_for_tuple_field_hint(var, field_idx, inner)
+                self.scan_expr_for_field_hint(var, target_field, inner)
             }
             ExprKind::Index { base, index } => self
-                .scan_expr_for_tuple_field_hint(var, field_idx, base)
-                .or_else(|| self.scan_expr_for_tuple_field_hint(var, field_idx, index)),
+                .scan_expr_for_field_hint(var, target_field, base)
+                .or_else(|| self.scan_expr_for_field_hint(var, target_field, index)),
             _ => None,
         }
     }
 
-    pub(super) fn scan_stmts_for_tuple_field_hint(
+    fn scan_stmts_for_field_hint(
         &mut self,
         var: &str,
-        field_idx: u32,
+        target_field: &FieldName,
         stmts: &[Stmt],
         tail: Option<&Expr>,
     ) -> Option<TypeId> {
@@ -1566,7 +1670,8 @@ impl<'a> BodyChecker<'a> {
         for (si, st) in stmts.iter().enumerate() {
             match &st.kind {
                 StmtKind::Let { pat, ty, init, .. } => {
-                    if let Some(ie) = init
+                    if let FieldName::Index(field_idx) = target_field
+                        && let Some(ie) = init
                         && is_var_path(ie, var)
                         && let PatKind::Tuple {
                             elems,
@@ -1580,7 +1685,7 @@ impl<'a> BodyChecker<'a> {
                                     ..
                                 },
                             ..
-                        }) = elems.get(field_idx as usize)
+                        }) = elems.get(*field_idx as usize)
                         && let Some(t) =
                             self.scan_stmts_for_var_hint(bname, &stmts[si + 1..], tail, None)
                     {
@@ -1588,7 +1693,7 @@ impl<'a> BodyChecker<'a> {
                         return Some(t);
                     }
                     if let Some(ie) = init
-                        && let Some(t) = self.scan_expr_for_tuple_field_hint(var, field_idx, ie)
+                        && let Some(t) = self.scan_expr_for_field_hint(var, target_field, ie)
                     {
                         self.hint_env.truncate(mark);
                         return Some(t);
@@ -1607,7 +1712,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 StmtKind::Expr { expr, .. } => {
-                    if let Some(t) = self.scan_expr_for_tuple_field_hint(var, field_idx, expr) {
+                    if let Some(t) = self.scan_expr_for_field_hint(var, target_field, expr) {
                         self.hint_env.truncate(mark);
                         return Some(t);
                     }
@@ -1615,9 +1720,43 @@ impl<'a> BodyChecker<'a> {
                 StmtKind::Item(_) => {}
             }
         }
-        let res = tail.and_then(|t| self.scan_expr_for_tuple_field_hint(var, field_idx, t));
+        let res = tail.and_then(|t| self.scan_expr_for_field_hint(var, target_field, t));
         self.hint_env.truncate(mark);
         res
+    }
+
+    pub(super) fn scan_expr_for_tuple_field_hint(
+        &mut self,
+        var: &str,
+        field_idx: u32,
+        expr: &Expr,
+    ) -> Option<TypeId> {
+        self.scan_expr_for_field_hint(var, &FieldName::Index(field_idx), expr)
+    }
+
+    pub(super) fn scan_stmts_for_tuple_field_hint(
+        &mut self,
+        var: &str,
+        field_idx: u32,
+        stmts: &[Stmt],
+        tail: Option<&Expr>,
+    ) -> Option<TypeId> {
+        self.scan_stmts_for_field_hint(var, &FieldName::Index(field_idx), stmts, tail)
+    }
+
+    pub(super) fn scan_stmts_for_named_field_hint(
+        &mut self,
+        var: &str,
+        field_name: &str,
+        stmts: &[Stmt],
+        tail: Option<&Expr>,
+    ) -> Option<TypeId> {
+        self.scan_stmts_for_field_hint(
+            var,
+            &FieldName::Named(String::from(field_name)),
+            stmts,
+            tail,
+        )
     }
 
     pub(super) fn infer_partial_ty_from_struct_field_uses(

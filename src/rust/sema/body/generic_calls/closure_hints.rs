@@ -803,4 +803,804 @@ impl<'a> BodyChecker<'a> {
             }
         }
     }
+
+    /// Infer unbound generic parameters on a call from a closure argument's body using
+    /// the callee parameter's `Fn(...)` bound (e.g. `StaticHostFn::<_, false>::new(move |store, params| ...)`
+    /// and `vmctx_sync(move |Caller { store, caller }, args| ...)` where `T`/`P` are only
+    /// constrained inside the closure body via calls to captured callables or nested callbacks).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn infer_generics_from_closure_fn_bound(
+        &mut self,
+        closure_expr: &Expr,
+        param_te: &TypeExpr,
+        generics: &[GenericParam],
+        where_trait_bounds: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],
+        tpl_mod: usize,
+        tpl_self: Option<TypeId>,
+        inf_types: &mut BTreeMap<String, TypeId>,
+        inf_consts: &mut BTreeMap<String, (i128, TypeId)>,
+    ) {
+        let ExprKind::Closure {
+            params: cparams,
+            body: cbody,
+            ..
+        } = &closure_expr.kind
+        else {
+            return;
+        };
+        let unwrapped = match &param_te.kind {
+            TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+            _ => param_te,
+        };
+        let fb: Option<FnBound> = match &unwrapped.kind {
+            TypeExprKind::ImplFn(fb) => Some(fb.clone()),
+            TypeExprKind::Path { segs, args } if segs.len() == 1 && args.is_empty() => {
+                let pname = &segs[0];
+                generics
+                    .iter()
+                    .find_map(|g| match g {
+                        GenericParam::Type {
+                            name,
+                            fn_bound: Some(fb),
+                            ..
+                        } if name == pname => Some(fb.clone()),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        where_trait_bounds.iter().find_map(|(lhs, tp, ta)| {
+                            if tp.len() == 1
+                                && tp[0] == "__fn_bound"
+                                && matches!(
+                                    &lhs.kind,
+                                    TypeExprKind::Path { segs: lsegs, args: largs }
+                                        if lsegs.len() == 1 && largs.is_empty() && &lsegs[0] == pname
+                                )
+                                && let Some(GenericArg::Type(TypeExpr {
+                                    kind: TypeExprKind::ImplFn(fb),
+                                    ..
+                                })) = ta.first()
+                            {
+                                Some(fb.clone())
+                            } else {
+                                None
+                            }
+                        })
+                    })
+            }
+            _ => None,
+        };
+        let Some(fb) = fb else {
+            return;
+        };
+        if fb.params.len() != cparams.len() {
+            return;
+        }
+
+        fn subst_te_params(te: &TypeExpr, map: &BTreeMap<String, TypeExpr>) -> TypeExpr {
+            if map.is_empty() {
+                return te.clone();
+            }
+            match &te.kind {
+                TypeExprKind::Path { segs, args } => {
+                    if segs.len() == 1
+                        && args.is_empty()
+                        && let Some(rep) = map.get(&segs[0])
+                    {
+                        return rep.clone();
+                    }
+                    TypeExpr {
+                        kind: TypeExprKind::Path {
+                            segs: segs.clone(),
+                            args: args
+                                .iter()
+                                .map(|ga| match ga {
+                                    GenericArg::Type(t) => {
+                                        GenericArg::Type(subst_te_params(t, map))
+                                    }
+                                    other => other.clone(),
+                                })
+                                .collect(),
+                        },
+                        span: te.span,
+                    }
+                }
+                TypeExprKind::Ref { mutable, inner } => TypeExpr {
+                    kind: TypeExprKind::Ref {
+                        mutable: *mutable,
+                        inner: Box::new(subst_te_params(inner, map)),
+                    },
+                    span: te.span,
+                },
+                TypeExprKind::Ptr { mutable, inner } => TypeExpr {
+                    kind: TypeExprKind::Ptr {
+                        mutable: *mutable,
+                        inner: Box::new(subst_te_params(inner, map)),
+                    },
+                    span: te.span,
+                },
+                TypeExprKind::Slice(inner) => TypeExpr {
+                    kind: TypeExprKind::Slice(Box::new(subst_te_params(inner, map))),
+                    span: te.span,
+                },
+                TypeExprKind::Array(inner, len) => TypeExpr {
+                    kind: TypeExprKind::Array(Box::new(subst_te_params(inner, map)), len.clone()),
+                    span: te.span,
+                },
+                TypeExprKind::Tuple(es) => TypeExpr {
+                    kind: TypeExprKind::Tuple(es.iter().map(|e| subst_te_params(e, map)).collect()),
+                    span: te.span,
+                },
+                _ => te.clone(),
+            }
+        }
+
+        fn bind_pat_template(
+            this: &BodyChecker<'_>,
+            pat: &Pat,
+            te: &TypeExpr,
+            te_mod: usize,
+            out: &mut Vec<(String, TypeExpr, usize)>,
+        ) {
+            match &pat.kind {
+                PatKind::Ident { name, subpat, .. } => {
+                    if name != "_" {
+                        out.push((name.clone(), te.clone(), te_mod));
+                    }
+                    if let Some(sp) = subpat {
+                        bind_pat_template(this, sp, te, te_mod, out);
+                    }
+                }
+                PatKind::Struct { fields, .. } => {
+                    let inner_te = match &te.kind {
+                        TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                        _ => te,
+                    };
+                    if let TypeExprKind::Path { segs, args } = &inner_te.kind
+                        && let Some(raw_gid) = this.sema.resolve_generic_type_path(segs, te_mod)
+                    {
+                        let gid = this.unwrap_generic_type_alias(raw_gid);
+                        let tpl = &this.sema.generic_types[gid.0 as usize];
+                        if let crate::rust::sema::generics::GenericTypeKind::Struct(sd) = &tpl.kind
+                            && let StructKind::Named(sfields) = &sd.kind
+                        {
+                            let mut fmap = BTreeMap::new();
+                            let mut ai = 0usize;
+                            for gp in &tpl.generics {
+                                if let GenericParam::Type { name, .. } = gp {
+                                    while ai < args.len()
+                                        && !matches!(args[ai], GenericArg::Type(_))
+                                    {
+                                        ai += 1;
+                                    }
+                                    if let Some(GenericArg::Type(ate)) = args.get(ai) {
+                                        fmap.insert(name.clone(), ate.clone());
+                                        ai += 1;
+                                    }
+                                }
+                            }
+                            for fp in fields {
+                                if let Some(sf) = sfields.iter().find(|sf| sf.name == fp.name) {
+                                    let subst_ft = subst_te_params(&sf.ty, &fmap);
+                                    bind_pat_template(this, &fp.pat, &subst_ft, tpl.mod_id, out);
+                                }
+                            }
+                        }
+                    }
+                }
+                PatKind::Tuple {
+                    elems,
+                    rest_pos: None,
+                } => {
+                    let inner_te = match &te.kind {
+                        TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                        _ => te,
+                    };
+                    if let TypeExprKind::Tuple(tes) = &inner_te.kind
+                        && tes.len() == elems.len()
+                    {
+                        for (ep, ete) in elems.iter().zip(tes.iter()) {
+                            bind_pat_template(this, ep, ete, te_mod, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn remove_pat_names(pat: &Pat, tracked: &mut Vec<(String, TypeExpr, usize)>) {
+            match &pat.kind {
+                PatKind::Ident { name, subpat, .. } => {
+                    tracked.retain(|(n, _, _)| n != name);
+                    if let Some(sp) = subpat {
+                        remove_pat_names(sp, tracked);
+                    }
+                }
+                PatKind::Tuple { elems, .. } | PatKind::TupleStruct { elems, .. } => {
+                    for e in elems {
+                        remove_pat_names(e, tracked);
+                    }
+                }
+                PatKind::Slice {
+                    prefix,
+                    rest,
+                    suffix,
+                } => {
+                    for e in prefix {
+                        remove_pat_names(e, tracked);
+                    }
+                    if let Some(Some(rname)) = rest {
+                        tracked.retain(|(n, _, _)| n != rname);
+                    }
+                    for e in suffix {
+                        remove_pat_names(e, tracked);
+                    }
+                }
+                PatKind::Struct { fields, .. } => {
+                    for fp in fields {
+                        remove_pat_names(&fp.pat, tracked);
+                    }
+                }
+                PatKind::Ref { inner, .. } => remove_pat_names(inner, tracked),
+                PatKind::Or(ps) => {
+                    for p in ps {
+                        remove_pat_names(p, tracked);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn lookup_callable_params(
+            this: &mut BodyChecker<'_>,
+            callee: &Expr,
+        ) -> Option<Vec<TypeId>> {
+            let ExprKind::Path {
+                segs,
+                parent_ty_args,
+                ty_args,
+            } = &callee.kind
+            else {
+                return None;
+            };
+            if segs.len() == 1
+                && parent_ty_args.is_empty()
+                && ty_args.is_empty()
+                && let Some(cty) = this.quick_infer_expr_ty(callee)
+            {
+                let inner = this.sema.peel_fn_wrappers(cty);
+                match this.sema.types.get(inner).clone() {
+                    TypeKind::FnPtr(fp) => return Some(fp.params),
+                    TypeKind::DynTrait(dt) => {
+                        if let Some((ps, _)) = dt.fn_sig {
+                            return Some(ps);
+                        }
+                    }
+                    _ => {
+                        if let Some(ci) = this.sema.closures.get(&inner) {
+                            return Some(ci.params.clone());
+                        }
+                    }
+                }
+            }
+            if parent_ty_args.is_empty()
+                && ty_args.is_empty()
+                && let Some(fid) = this.sema.resolve_fn_path(segs, this.mod_id, this.self_ty)
+            {
+                return Some(this.sema.fn_sigs[fid.0 as usize].params.clone());
+            }
+            None
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn unify_tracked_arg(
+            this: &mut BodyChecker<'_>,
+            arg: &Expr,
+            expected_ty: TypeId,
+            tracked: &[(String, TypeExpr, usize)],
+            generics: &[GenericParam],
+            tpl_self: Option<TypeId>,
+            inf_types: &mut BTreeMap<String, TypeId>,
+            inf_consts: &mut BTreeMap<String, (i128, TypeId)>,
+        ) {
+            match &arg.kind {
+                ExprKind::Path {
+                    segs,
+                    parent_ty_args,
+                    ty_args,
+                } if segs.len() == 1 && parent_ty_args.is_empty() && ty_args.is_empty() => {
+                    if let Some((_, vte, vmod)) =
+                        tracked.iter().rev().find(|(n, _, _)| n == &segs[0])
+                    {
+                        this.sema.unify_type_expr(
+                            vte,
+                            expected_ty,
+                            generics,
+                            inf_types,
+                            inf_consts,
+                            *vmod,
+                            tpl_self,
+                        );
+                    }
+                }
+                ExprKind::Unary {
+                    op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                    expr: inner,
+                } => {
+                    if let TypeKind::Ref { inner: einner, .. } =
+                        this.sema.types.get(expected_ty).clone()
+                    {
+                        unify_tracked_arg(
+                            this, inner, einner, tracked, generics, tpl_self, inf_types, inf_consts,
+                        );
+                    }
+                }
+                ExprKind::StructLit { fields, .. } => {
+                    if let TypeKind::Struct(st) = this.sema.types.get(expected_ty).clone() {
+                        for (fname, fexpr) in fields {
+                            if let Some(sf) = st.fields.iter().find(|sf| &sf.name == fname) {
+                                unify_tracked_arg(
+                                    this, fexpr, sf.ty, tracked, generics, tpl_self, inf_types,
+                                    inf_consts,
+                                );
+                            }
+                        }
+                    }
+                }
+                ExprKind::Tuple(es) => {
+                    if let TypeKind::Tuple(tt) = this.sema.types.get(expected_ty).clone()
+                        && tt.elems.len() == es.len()
+                    {
+                        for (e, &et) in es.iter().zip(tt.elems.iter()) {
+                            unify_tracked_arg(
+                                this, e, et, tracked, generics, tpl_self, inf_types, inf_consts,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn walk_expr(
+            this: &mut BodyChecker<'_>,
+            e: &Expr,
+            tracked: &[(String, TypeExpr, usize)],
+            generics: &[GenericParam],
+            tpl_self: Option<TypeId>,
+            inf_types: &mut BTreeMap<String, TypeId>,
+            inf_consts: &mut BTreeMap<String, (i128, TypeId)>,
+            depth: u32,
+        ) {
+            if depth > 12 || tracked.is_empty() {
+                return;
+            }
+            match &e.kind {
+                ExprKind::Call { callee, args } => {
+                    if let Some(ptys) = lookup_callable_params(this, callee)
+                        && ptys.len() == args.len()
+                    {
+                        for (a, &pt) in args.iter().zip(ptys.iter()) {
+                            unify_tracked_arg(
+                                this, a, pt, tracked, generics, tpl_self, inf_types, inf_consts,
+                            );
+                        }
+                    }
+                    walk_expr(
+                        this,
+                        callee,
+                        tracked,
+                        generics,
+                        tpl_self,
+                        inf_types,
+                        inf_consts,
+                        depth + 1,
+                    );
+                    for a in args {
+                        walk_expr(
+                            this,
+                            a,
+                            tracked,
+                            generics,
+                            tpl_self,
+                            inf_types,
+                            inf_consts,
+                            depth + 1,
+                        );
+                    }
+                }
+                ExprKind::MethodCall {
+                    receiver,
+                    method,
+                    args,
+                    ..
+                } => {
+                    let mut handled_closure_args = vec![false; args.len()];
+                    if let ExprKind::Path {
+                        segs,
+                        parent_ty_args,
+                        ty_args,
+                    } = &receiver.kind
+                        && segs.len() == 1
+                        && parent_ty_args.is_empty()
+                        && ty_args.is_empty()
+                        && let Some((_, r_te, r_mod)) =
+                            tracked.iter().rev().find(|(n, _, _)| n == &segs[0])
+                    {
+                        let r_inner = match &r_te.kind {
+                            TypeExprKind::Ref { inner, .. } | TypeExprKind::Ptr { inner, .. } => {
+                                inner.as_ref()
+                            }
+                            _ => r_te,
+                        };
+                        if let TypeExprKind::Path {
+                            segs: rsegs,
+                            args: rargs,
+                        } = &r_inner.kind
+                            && let Some(raw_gid) =
+                                this.sema.resolve_generic_type_path(rsegs, *r_mod)
+                        {
+                            let eff_gid = this.unwrap_generic_type_alias(raw_gid);
+                            if let Some((_, imp, fdecl, _)) = this
+                                .sema
+                                .find_generic_impl_for_type_template(eff_gid, method)
+                                && matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
+                                && fdecl.params.len() == args.len() + 1
+                            {
+                                let mut imp_map = BTreeMap::new();
+                                if let TypeExprKind::Path { args: targs, .. } =
+                                    &imp.block.target.kind
+                                {
+                                    let t_types: Vec<&TypeExpr> = targs
+                                        .iter()
+                                        .filter_map(|ga| match ga {
+                                            GenericArg::Type(t) => Some(t),
+                                            _ => None,
+                                        })
+                                        .collect();
+                                    let r_types: Vec<&TypeExpr> = rargs
+                                        .iter()
+                                        .filter_map(|ga| match ga {
+                                            GenericArg::Type(t) => Some(t),
+                                            _ => None,
+                                        })
+                                        .collect();
+                                    for (tt, rt) in t_types.iter().zip(r_types.iter()) {
+                                        if let TypeExprKind::Path { segs: ts, args: ta } = &tt.kind
+                                            && ts.len() == 1
+                                            && ta.is_empty()
+                                        {
+                                            imp_map.insert(ts[0].clone(), (*rt).clone());
+                                        }
+                                    }
+                                }
+                                for (ai, (arg_e, fp)) in
+                                    args.iter().zip(fdecl.params.iter().skip(1)).enumerate()
+                                {
+                                    let (
+                                        ExprKind::Closure {
+                                            params: icp,
+                                            body: icb,
+                                            ..
+                                        },
+                                        FnParam::Typed { ty: mpte, .. },
+                                    ) = (&arg_e.kind, fp)
+                                    else {
+                                        continue;
+                                    };
+                                    let m_unw = match &mpte.kind {
+                                        TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                                        _ => mpte,
+                                    };
+                                    let mfb: Option<FnBound> = match &m_unw.kind {
+                                        TypeExprKind::ImplFn(fb) => Some(fb.clone()),
+                                        TypeExprKind::Path { segs: ms, args: ma }
+                                            if ms.len() == 1 && ma.is_empty() =>
+                                        {
+                                            fdecl
+                                                .generics
+                                                .iter()
+                                                .chain(imp.block.generics.iter())
+                                                .find_map(|g| match g {
+                                                    GenericParam::Type {
+                                                        name,
+                                                        fn_bound: Some(fb),
+                                                        ..
+                                                    } if name == &ms[0] => Some(fb.clone()),
+                                                    _ => None,
+                                                })
+                                        }
+                                        _ => None,
+                                    };
+                                    if let Some(mfb) = mfb
+                                        && mfb.params.len() == icp.len()
+                                    {
+                                        let mut inner_tracked = tracked.to_vec();
+                                        for cp in icp {
+                                            remove_pat_names(&cp.pat, &mut inner_tracked);
+                                        }
+                                        for (cp, mfp) in icp.iter().zip(mfb.params.iter()) {
+                                            let sub_mfp = subst_te_params(mfp, &imp_map);
+                                            bind_pat_template(
+                                                this,
+                                                &cp.pat,
+                                                &sub_mfp,
+                                                imp.mod_id,
+                                                &mut inner_tracked,
+                                            );
+                                        }
+                                        handled_closure_args[ai] = true;
+                                        walk_expr(
+                                            this,
+                                            icb,
+                                            &inner_tracked,
+                                            generics,
+                                            tpl_self,
+                                            inf_types,
+                                            inf_consts,
+                                            depth + 1,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    walk_expr(
+                        this,
+                        receiver,
+                        tracked,
+                        generics,
+                        tpl_self,
+                        inf_types,
+                        inf_consts,
+                        depth + 1,
+                    );
+                    for (ai, a) in args.iter().enumerate() {
+                        if !handled_closure_args[ai] {
+                            walk_expr(
+                                this,
+                                a,
+                                tracked,
+                                generics,
+                                tpl_self,
+                                inf_types,
+                                inf_consts,
+                                depth + 1,
+                            );
+                        }
+                    }
+                }
+                ExprKind::Block { block, .. } => {
+                    let mut cur = tracked.to_vec();
+                    for st in &block.stmts {
+                        match &st.kind {
+                            StmtKind::Let { pat, init, .. } => {
+                                if let Some(ie) = init {
+                                    walk_expr(
+                                        this,
+                                        ie,
+                                        &cur,
+                                        generics,
+                                        tpl_self,
+                                        inf_types,
+                                        inf_consts,
+                                        depth + 1,
+                                    );
+                                }
+                                remove_pat_names(pat, &mut cur);
+                            }
+                            StmtKind::Expr { expr, .. } => {
+                                walk_expr(
+                                    this,
+                                    expr,
+                                    &cur,
+                                    generics,
+                                    tpl_self,
+                                    inf_types,
+                                    inf_consts,
+                                    depth + 1,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(t) = block.tail.as_deref() {
+                        walk_expr(
+                            this,
+                            t,
+                            &cur,
+                            generics,
+                            tpl_self,
+                            inf_types,
+                            inf_consts,
+                            depth + 1,
+                        );
+                    }
+                }
+                ExprKind::Closure { params, body, .. } => {
+                    let mut inner_tracked = tracked.to_vec();
+                    for cp in params {
+                        remove_pat_names(&cp.pat, &mut inner_tracked);
+                    }
+                    walk_expr(
+                        this,
+                        body,
+                        &inner_tracked,
+                        generics,
+                        tpl_self,
+                        inf_types,
+                        inf_consts,
+                        depth + 1,
+                    );
+                }
+                ExprKind::Try(inner)
+                | ExprKind::Unary { expr: inner, .. }
+                | ExprKind::Cast { expr: inner, .. }
+                | ExprKind::Field { base: inner, .. }
+                | ExprKind::Return { value: Some(inner) } => {
+                    walk_expr(
+                        this,
+                        inner,
+                        tracked,
+                        generics,
+                        tpl_self,
+                        inf_types,
+                        inf_consts,
+                        depth + 1,
+                    );
+                }
+                ExprKind::Binary { lhs, rhs, .. } | ExprKind::Assign { lhs, rhs } => {
+                    walk_expr(
+                        this,
+                        lhs,
+                        tracked,
+                        generics,
+                        tpl_self,
+                        inf_types,
+                        inf_consts,
+                        depth + 1,
+                    );
+                    walk_expr(
+                        this,
+                        rhs,
+                        tracked,
+                        generics,
+                        tpl_self,
+                        inf_types,
+                        inf_consts,
+                        depth + 1,
+                    );
+                }
+                ExprKind::Tuple(es) | ExprKind::Array(es) => {
+                    for el in es {
+                        walk_expr(
+                            this,
+                            el,
+                            tracked,
+                            generics,
+                            tpl_self,
+                            inf_types,
+                            inf_consts,
+                            depth + 1,
+                        );
+                    }
+                }
+                ExprKind::StructLit { fields, base, .. } => {
+                    for (_, fe) in fields {
+                        walk_expr(
+                            this,
+                            fe,
+                            tracked,
+                            generics,
+                            tpl_self,
+                            inf_types,
+                            inf_consts,
+                            depth + 1,
+                        );
+                    }
+                    if let Some(re) = base.as_deref() {
+                        walk_expr(
+                            this,
+                            re,
+                            tracked,
+                            generics,
+                            tpl_self,
+                            inf_types,
+                            inf_consts,
+                            depth + 1,
+                        );
+                    }
+                }
+                ExprKind::If {
+                    cond,
+                    then_blk,
+                    else_expr,
+                } => {
+                    walk_expr(
+                        this,
+                        cond,
+                        tracked,
+                        generics,
+                        tpl_self,
+                        inf_types,
+                        inf_consts,
+                        depth + 1,
+                    );
+                    for st in &then_blk.stmts {
+                        if let StmtKind::Expr { expr, .. } = &st.kind {
+                            walk_expr(
+                                this,
+                                expr,
+                                tracked,
+                                generics,
+                                tpl_self,
+                                inf_types,
+                                inf_consts,
+                                depth + 1,
+                            );
+                        }
+                    }
+                    if let Some(t) = then_blk.tail.as_deref() {
+                        walk_expr(
+                            this,
+                            t,
+                            tracked,
+                            generics,
+                            tpl_self,
+                            inf_types,
+                            inf_consts,
+                            depth + 1,
+                        );
+                    }
+                    if let Some(ee) = else_expr.as_deref() {
+                        walk_expr(
+                            this,
+                            ee,
+                            tracked,
+                            generics,
+                            tpl_self,
+                            inf_types,
+                            inf_consts,
+                            depth + 1,
+                        );
+                    }
+                }
+                ExprKind::Match { scrutinee, arms } => {
+                    walk_expr(
+                        this,
+                        scrutinee,
+                        tracked,
+                        generics,
+                        tpl_self,
+                        inf_types,
+                        inf_consts,
+                        depth + 1,
+                    );
+                    for arm in arms {
+                        let mut arm_tracked = tracked.to_vec();
+                        remove_pat_names(&arm.pat, &mut arm_tracked);
+                        walk_expr(
+                            this,
+                            &arm.body,
+                            &arm_tracked,
+                            generics,
+                            tpl_self,
+                            inf_types,
+                            inf_consts,
+                            depth + 1,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut tracked: Vec<(String, TypeExpr, usize)> = Vec::new();
+        for (cp, fbp) in cparams.iter().zip(fb.params.iter()) {
+            bind_pat_template(self, &cp.pat, fbp, tpl_mod, &mut tracked);
+        }
+        walk_expr(
+            self, cbody, &tracked, generics, tpl_self, inf_types, inf_consts, 0,
+        );
+    }
 }

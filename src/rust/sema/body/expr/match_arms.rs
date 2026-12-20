@@ -512,6 +512,77 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                 }
+                if inf_types.len() == 1
+                    && Some(egid) != this.sema.core_result_gid()
+                    && let Some(fut_tid) = this.sema.core_future_trait_id()
+                    && let Some((g0, g1)) = match (
+                        &this.sema.generic_types[egid.0 as usize].generics[0],
+                        &this.sema.generic_types[egid.0 as usize].generics[1],
+                    ) {
+                        (
+                            GenericParam::Type { name: g0, .. },
+                            GenericParam::Type { name: g1, .. },
+                        ) => Some((g0.clone(), g1.clone())),
+                        _ => None,
+                    }
+                {
+                    let (known_ty, missing_name) = if let Some(&t0) = inf_types.get(g0.as_str()) {
+                        (Some(t0), g1.as_str())
+                    } else if let Some(&t1) = inf_types.get(g1.as_str()) {
+                        (Some(t1), g0.as_str())
+                    } else {
+                        (None, "")
+                    };
+                    if let Some(kty) = known_ty
+                        && let Some(fut_out) =
+                            this.sema.resolve_assoc_type(kty, Some(fut_tid), "Output")
+                    {
+                        for &(_, _, expr_item) in items {
+                            if let ExprKind::Call { callee, args } = &expr_item.kind
+                                && args.len() == 1
+                                && let ExprKind::Call {
+                                    callee: inner_c,
+                                    args: inner_a,
+                                } = &args[0].kind
+                                && inner_a.is_empty()
+                                && let ExprKind::Path {
+                                    segs: isegs,
+                                    parent_ty_args: ipta,
+                                    ty_args: ita,
+                                } = &inner_c.kind
+                                && ipta.is_empty()
+                                && ita.is_empty()
+                                && let Some(gfid) =
+                                    this.sema.resolve_generic_fn_path(isegs, this.mod_id)
+                            {
+                                let gf = this.sema.generic_fns[gfid.0 as usize].clone();
+                                if gf.decl.generics.len() == 1
+                                    && gf.decl.params.is_empty()
+                                    && let Some(TypeExpr {
+                                        kind:
+                                            TypeExprKind::Path {
+                                                segs: rsegs,
+                                                args: rargs,
+                                            },
+                                        ..
+                                    }) = &gf.decl.ret
+                                    && rargs.len() == 1
+                                    && let Some(rgid) =
+                                        this.sema.resolve_generic_type_path(rsegs, gf.mod_id)
+                                    && let Ok(fut_ty) = this.sema.instantiate_generic_type_mono(
+                                        rgid,
+                                        vec![MonoArg::Type(fut_out)],
+                                        expr_item.span,
+                                    )
+                                {
+                                    let _ = callee;
+                                    inf_types.insert(String::from(missing_name), fut_ty);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
                 if inf_types.len() != 2 {
                     return None;
                 }

@@ -343,6 +343,11 @@ pub mod borrow {
             match self { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() }
         }
     }
+    impl crate::convert::AsRef<[u8]> for Cow<str> {
+        fn as_ref(&self) -> &[u8] {
+            match self { Cow::Borrowed(s) => s.as_bytes(), Cow::Owned(s) => s.as_bytes() }
+        }
+    }
     impl Borrow<str> for Cow<str> {
         fn borrow(&self) -> &str {
             match self { Cow::Borrowed(s) => s, Cow::Owned(s) => s.as_str() }
@@ -461,6 +466,8 @@ pub mod borrow {
 
 pub mod string {
     use crate::option::Option;
+
+    pub type ParseError = crate::convert::Infallible;
 
     #[repr(C)]
     pub struct String {
@@ -1354,6 +1361,12 @@ pub mod rc {
                 crate::result::Result::Err(rc) => crate::clone::Clone::clone(&*rc),
             }
         }
+        pub fn into_inner(this: Rc<T>) -> crate::option::Option<T> {
+            match Rc::try_unwrap(this) {
+                crate::result::Result::Ok(v) => crate::option::Option::Some(v),
+                crate::result::Result::Err(_) => crate::option::Option::None,
+            }
+        }
     }
 
     impl<T> Rc<crate::mem::MaybeUninit<T>> {
@@ -2076,32 +2089,32 @@ impl crate::fmt::Debug for char {
         crate::fmt::__write_char_debug(f, *self)
     }
 }
-impl crate::fmt::Display for i8 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, 0, false) } }
-impl crate::fmt::Display for i16 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, 0, false) } }
-impl crate::fmt::Display for i32 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, 0, false) } }
-impl crate::fmt::Display for i64 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self, 0, false) } }
-impl crate::fmt::Display for isize { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, 0, false) } }
-impl crate::fmt::Display for u8 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, 0, false) } }
-impl crate::fmt::Display for u16 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, 0, false) } }
-impl crate::fmt::Display for u32 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, 0, false) } }
-impl crate::fmt::Display for u64 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self, 0, false) } }
-impl crate::fmt::Display for usize { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, 0, false) } }
+impl crate::fmt::Display for i8 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Display for i16 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Display for i32 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Display for i64 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self, f.__width, f.__zero_pad) } }
+impl crate::fmt::Display for isize { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Display for u8 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Display for u16 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Display for u32 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Display for u64 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self, f.__width, f.__zero_pad) } }
+impl crate::fmt::Display for usize { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, f.__width, f.__zero_pad) } }
 impl crate::fmt::Display for f32 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_f32(f, *self, -1) } }
 impl crate::fmt::Display for f64 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_f64(f, *self, -1) } }
-impl crate::fmt::Display for i128 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i128_dec(f, *self, 0, false) } }
-impl crate::fmt::Display for u128 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u128_dec(f, *self, 0, false) } }
-impl crate::fmt::Debug for i8 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, 0, false) } }
-impl crate::fmt::Debug for i16 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, 0, false) } }
-impl crate::fmt::Debug for i32 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, 0, false) } }
-impl crate::fmt::Debug for i64 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self, 0, false) } }
-impl crate::fmt::Debug for i128 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i128_dec(f, *self, 0, false) } }
-impl crate::fmt::Debug for isize { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, 0, false) } }
-impl crate::fmt::Debug for u8 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, 0, false) } }
-impl crate::fmt::Debug for u16 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, 0, false) } }
-impl crate::fmt::Debug for u32 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, 0, false) } }
-impl crate::fmt::Debug for u64 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self, 0, false) } }
-impl crate::fmt::Debug for u128 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u128_dec(f, *self, 0, false) } }
-impl crate::fmt::Debug for usize { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, 0, false) } }
+impl crate::fmt::Display for i128 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i128_dec(f, *self, f.__width, f.__zero_pad) } }
+impl crate::fmt::Display for u128 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u128_dec(f, *self, f.__width, f.__zero_pad) } }
+impl crate::fmt::Debug for i8 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Debug for i16 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Debug for i32 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Debug for i64 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self, f.__width, f.__zero_pad) } }
+impl crate::fmt::Debug for i128 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i128_dec(f, *self, f.__width, f.__zero_pad) } }
+impl crate::fmt::Debug for isize { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_i64_dec(f, *self as i64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Debug for u8 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Debug for u16 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Debug for u32 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, f.__width, f.__zero_pad) } }
+impl crate::fmt::Debug for u64 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self, f.__width, f.__zero_pad) } }
+impl crate::fmt::Debug for u128 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u128_dec(f, *self, f.__width, f.__zero_pad) } }
+impl crate::fmt::Debug for usize { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_u64_dec(f, *self as u64, f.__width, f.__zero_pad) } }
 impl crate::fmt::Debug for f32 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_f32(f, *self, -1) } }
 impl crate::fmt::Debug for f64 { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::__write_f64(f, *self, -1) } }
 impl crate::fmt::Debug for () { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { crate::fmt::Write::write_str(f, "()") } }
@@ -2317,6 +2330,25 @@ impl<A: crate::fmt::Debug, B: crate::fmt::Debug, C: crate::fmt::Debug, D: crate:
         crate::fmt::Write::write_str(f, ")")
     }
 }
+macro_rules! __impl_tuple_debug {
+    ($(($($t:ident : $idx:tt),+)),* $(,)?) => {$(
+        impl<$($t: crate::fmt::Debug),+> crate::fmt::Debug for ($($t,)+) {
+            fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+                let mut d = f.debug_tuple("");
+                $(d.field(&self.$idx);)+
+                d.finish()
+            }
+        }
+    )*};
+}
+__impl_tuple_debug!(
+    (T0: 0, T1: 1, T2: 2, T3: 3, T4: 4, T5: 5, T6: 6),
+    (T0: 0, T1: 1, T2: 2, T3: 3, T4: 4, T5: 5, T6: 6, T7: 7),
+    (T0: 0, T1: 1, T2: 2, T3: 3, T4: 4, T5: 5, T6: 6, T7: 7, T8: 8),
+    (T0: 0, T1: 1, T2: 2, T3: 3, T4: 4, T5: 5, T6: 6, T7: 7, T8: 8, T9: 9),
+    (T0: 0, T1: 1, T2: 2, T3: 3, T4: 4, T5: 5, T6: 6, T7: 7, T8: 8, T9: 9, T10: 10),
+    (T0: 0, T1: 1, T2: 2, T3: 3, T4: 4, T5: 5, T6: 6, T7: 7, T8: 8, T9: 9, T10: 10, T11: 11),
+);
 impl<T: crate::fmt::Debug> crate::fmt::Debug for &[T] {
     fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
         let mut list = f.debug_list();

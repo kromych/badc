@@ -125,6 +125,13 @@ impl<'a> BodyChecker<'a> {
                                 && v.fields.len() == 1
                             {
                                 let ft = v.fields[0].ty;
+                                if !ret_is_bare_self
+                                    && let TypeKind::Tuple(tt) = self.sema.types.get(ft)
+                                    && let Some(&e0) = tt.elems.first()
+                                    && !candidate_tys.contains(&e0)
+                                {
+                                    candidate_tys.push(e0);
+                                }
                                 if !candidate_tys.contains(&ft) {
                                     candidate_tys.push(ft);
                                 }
@@ -148,7 +155,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 if let Some(tok) = self.try_ok_hint {
-                    if !candidate_tys.contains(&tok) {
+                    if ret_is_bare_self && !candidate_tys.contains(&tok) {
                         candidate_tys.push(tok);
                     }
                     if let TypeKind::Tuple(tt) = self.sema.types.get(tok)
@@ -156,6 +163,9 @@ impl<'a> BodyChecker<'a> {
                         && !candidate_tys.contains(&e0)
                     {
                         candidate_tys.push(e0);
+                    }
+                    if !ret_is_bare_self && !candidate_tys.contains(&tok) {
+                        candidate_tys.push(tok);
                     }
                 }
                 if let Some(te) = self.try_err_hint

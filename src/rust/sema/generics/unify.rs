@@ -282,25 +282,58 @@ impl Sema {
                             );
                         }
                     }
-                } else if !args.is_empty()
-                    && let Some(tid) = self.resolve_trait_path(path, tpl_mod)
-                    && let Some(impl_targs) = self.resolve_trait_impl_type_args(concrete, tid)
-                {
-                    let mut ti = 0usize;
-                    for ga in args {
-                        if let GenericArg::Type(te) = ga {
-                            if let Some(Some(ct)) = impl_targs.get(ti).copied() {
-                                self.unify_type_expr(
-                                    te,
-                                    ct,
-                                    generics,
-                                    inferred_types,
-                                    inferred_consts,
-                                    tpl_mod,
-                                    tpl_self,
-                                );
+                } else if let Some(fb) = fn_bound {
+                    self.unify_fn_bound(
+                        fb,
+                        concrete,
+                        generics,
+                        inferred_types,
+                        inferred_consts,
+                        tpl_mod,
+                        tpl_self,
+                    );
+                } else if let Some(tid) = self.resolve_trait_path(path, tpl_mod) {
+                    if !args.is_empty()
+                        && let Some(impl_targs) = self.resolve_trait_impl_type_args(concrete, tid)
+                    {
+                        let mut ti = 0usize;
+                        for ga in args {
+                            if let GenericArg::Type(te) = ga {
+                                if let Some(Some(ct)) = impl_targs.get(ti).copied() {
+                                    self.unify_type_expr(
+                                        te,
+                                        ct,
+                                        generics,
+                                        inferred_types,
+                                        inferred_consts,
+                                        tpl_mod,
+                                        tpl_self,
+                                    );
+                                }
+                                ti += 1;
                             }
-                            ti += 1;
+                        }
+                    }
+                    for (aname, ate) in assoc_bindings {
+                        let actual_assoc = self
+                            .resolve_assoc_type(concrete, Some(tid), aname)
+                            .or_else(|| {
+                                (aname == "Output" && Some(tid) == self.core_future_trait_id())
+                                    .then(|| {
+                                        self.async_futures.get(&concrete).map(|af| af.output_ty)
+                                    })
+                                    .flatten()
+                            });
+                        if let Some(at) = actual_assoc {
+                            self.unify_type_expr(
+                                ate,
+                                at,
+                                generics,
+                                inferred_types,
+                                inferred_consts,
+                                tpl_mod,
+                                tpl_self,
+                            );
                         }
                     }
                 }
@@ -1158,7 +1191,7 @@ impl Sema {
         let mut any_match = false;
         let resolve_imp_args =
             |this: &mut Self, imp_targs: &[GenericArg], imp_mod: usize| -> Vec<Option<MonoArg>> {
-                imp_targs
+                let mut out: Vec<Option<MonoArg>> = imp_targs
                     .iter()
                     .enumerate()
                     .map(|(gi, ga)| match ga {
@@ -1179,7 +1212,36 @@ impl Sema {
                                 .map(MonoArg::Const)
                         }
                     })
-                    .collect()
+                    .collect();
+                for gp in tr_gens.iter().skip(out.len()) {
+                    match gp {
+                        GenericParam::Type {
+                            default: Some(def_te),
+                            ..
+                        } => {
+                            out.push(
+                                this.resolve_type(def_te, tr_mod, Some(concrete_ty))
+                                    .ok()
+                                    .map(MonoArg::Type),
+                            );
+                        }
+                        GenericParam::Const {
+                            ty,
+                            default: Some(def_ce),
+                            ..
+                        } => {
+                            let exp_cty = this.resolve_type(ty, tr_mod, None).ok();
+                            out.push(
+                                this.eval_const_expr(def_ce, exp_cty, tr_mod, Some(concrete_ty))
+                                    .ok()
+                                    .and_then(|(cv, _)| cv.as_i128())
+                                    .map(MonoArg::Const),
+                            );
+                        }
+                        _ => out.push(None),
+                    }
+                }
+                out
             };
         for idx in idxs {
             if let Some(rt) = self.trait_impls[idx].resolved_target {

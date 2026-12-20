@@ -837,6 +837,31 @@ impl<'a> BodyChecker<'a> {
             let err_ty = err_info.fields[0].ty;
             let ret_ty =
                 if self.is_inferring_ret && self.inferred_ret.is_none() && self.ret_ty == TY_UNIT {
+                    if let Some(prev_err) = self.provisional_result_err
+                        && prev_err != err_ty
+                        && let Some(from_tid) = self.sema.core_trait_id("convert", "From")
+                        && self
+                            .sema
+                            .find_trait_impl_method_with_trait_args(
+                                prev_err,
+                                "from",
+                                Some(from_tid),
+                                &[err_ty],
+                            )
+                            .is_none()
+                        && self
+                            .sema
+                            .find_trait_impl_method_with_trait_args(
+                                err_ty,
+                                "from",
+                                Some(from_tid),
+                                &[prev_err],
+                            )
+                            .is_some()
+                    {
+                        self.provisional_result_err = Some(err_ty);
+                        self.rpit_needs_recheck = true;
+                    }
                     let base_ret = if (self.provisional_result_ok.is_some()
                         || self.provisional_result_err.is_some())
                         && let Some(rgid) = self.sema.core_result_gid()

@@ -1720,6 +1720,21 @@ impl<'a> BodyChecker<'a> {
                             op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
                             expr,
                         } => expr.as_ref(),
+                        ExprKind::Call { callee, args }
+                            if args.len() == 1
+                                && matches!(
+                                    &callee.kind,
+                                    ExprKind::Path { segs, .. }
+                                        if segs.len() >= 2
+                                            && matches!(
+                                                segs[segs.len() - 2].as_str(),
+                                                "Box" | "Arc" | "Rc"
+                                            )
+                                            && segs.last().map(String::as_str) == Some("new")
+                                ) =>
+                        {
+                            &args[0]
+                        }
                         _ => fval,
                     };
                     if is_var_path(fval_inner, name)
@@ -1727,7 +1742,22 @@ impl<'a> BodyChecker<'a> {
                         && let TypeKind::Struct(st) = self.sema.types.get(st_ty).clone()
                         && let Some(fi) = st.fields.iter().find(|f| f.name == *fname)
                     {
-                        let inner_ft = self.sema.types.deref_inner(fi.ty).unwrap_or(fi.ty);
+                        let inner_ft = self
+                            .sema
+                            .box_inner_ty(fi.ty)
+                            .or_else(|| self.sema.rc_inner_ty(fi.ty))
+                            .or_else(|| {
+                                self.sema.mono_type_origin.get(&fi.ty).and_then(|(g, m)| {
+                                    (self.sema.generic_types[g.0 as usize].name == "Arc")
+                                        .then(|| match m.first() {
+                                            Some(MonoArg::Type(t)) => Some(*t),
+                                            _ => None,
+                                        })
+                                        .flatten()
+                                })
+                            })
+                            .or_else(|| self.sema.types.deref_inner(fi.ty))
+                            .unwrap_or(fi.ty);
                         match self.sema.types.get(inner_ft).clone() {
                             TypeKind::DynTrait(dt) if dt.fn_sig.is_some() => {
                                 let (ps, r) = dt.fn_sig.unwrap();

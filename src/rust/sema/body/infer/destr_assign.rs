@@ -16,6 +16,25 @@ impl<'a> BodyChecker<'a> {
             } => self
                 .infer_direct_concrete_assign(name, rem, tail)
                 .filter(|&t| !self.sema.types.is_unsized(t))
+                .map(|t| {
+                    if let TypeKind::Ref {
+                        mutable: amut,
+                        inner: ainner,
+                    } = *self.sema.types.get(t)
+                        && let TypeKind::Array { elem: aelem, .. } = *self.sema.types.get(ainner)
+                        && let Some(ht) = self.infer_local_hint(name, rem, tail, expected)
+                        && let TypeKind::Ref {
+                            mutable: hmut,
+                            inner: hinner,
+                        } = *self.sema.types.get(ht)
+                        && (!hmut || amut)
+                        && matches!(self.sema.types.get(hinner), TypeKind::Slice(se) if *se == aelem)
+                    {
+                        ht
+                    } else {
+                        t
+                    }
+                })
                 .or_else(|| {
                     fn find_assigned_ctor_gid(
                         this: &BodyChecker<'_>,
@@ -784,13 +803,39 @@ impl<'a> BodyChecker<'a> {
                                 && segs.last().map(String::as_str) == Some("Some")
                     )
         );
+        let is_map_trait_fn = matches!(
+            &scrutinee.kind,
+            ExprKind::MethodCall { method, args, .. }
+                if matches!(method.as_str(), "map" | "and_then" | "map_err")
+                    && args.len() == 1
+                    && matches!(
+                        &match &args[0].kind {
+                            ExprKind::Unary {
+                                op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                expr,
+                            } => expr.as_ref(),
+                            _ => &args[0],
+                        }
+                        .kind,
+                        ExprKind::Path { segs, parent_ty_args, ty_args }
+                            if segs.len() >= 2
+                                && parent_ty_args.is_empty()
+                                && ty_args.is_empty()
+                                && self
+                                    .sema
+                                    .resolve_trait_path(&segs[..segs.len() - 1], self.mod_id)
+                                    .is_some()
+                    )
+        );
         if !self.expr_has_unbound_generic_ret(scrutinee)
             && !expr_has_nested_infer_turbofish(scrutinee)
             && !super::super::ast_util::is_bare_none_path(scrutinee)
             && !is_some_untyped
+            && !is_map_trait_fn
         {
             return None;
         }
+        let scrut_inner_gid = self.extract_scrutinee_unwrapped_gid(scrutinee);
         if let PatKind::TupleStruct { path, elems, .. } = &pat.kind
             && path.last().map(String::as_str) == Some("Some")
             && elems.len() == 1
@@ -798,17 +843,27 @@ impl<'a> BodyChecker<'a> {
             if let PatKind::Ident {
                 name, subpat: None, ..
             } = &elems[0].kind
-                && let Some(h) =
-                    self.infer_local_hint(name, &body.stmts, body.tail.as_deref(), block_expected)
-                && !self.sema.types.is_unsized(h)
-                && let Some(opt_gid) = self.sema.core_option_gid()
-                && let Ok(ot) = self.sema.instantiate_generic_type_mono(
-                    opt_gid,
-                    vec![MonoArg::Type(h)],
-                    scrutinee.span,
-                )
             {
-                return Some(ot);
+                let prev_tgid = self.hint_target_gid;
+                if prev_tgid.is_none()
+                    && let Some(sg) = scrut_inner_gid
+                {
+                    self.hint_target_gid = Some(sg);
+                }
+                let h_opt =
+                    self.infer_local_hint(name, &body.stmts, body.tail.as_deref(), block_expected);
+                self.hint_target_gid = prev_tgid;
+                if let Some(h) = h_opt
+                    && !self.sema.types.is_unsized(h)
+                    && let Some(opt_gid) = self.sema.core_option_gid()
+                    && let Ok(ot) = self.sema.instantiate_generic_type_mono(
+                        opt_gid,
+                        vec![MonoArg::Type(h)],
+                        scrutinee.span,
+                    )
+                {
+                    return Some(ot);
+                }
             }
             if let PatKind::Ref { mutable, inner } = &elems[0].kind
                 && let PatKind::Ident {
@@ -1407,6 +1462,58 @@ impl<'a> BodyChecker<'a> {
             {
                 return Some(resolved_inner);
             }
+        }
+        None
+    }
+
+    pub(in super::super) fn extract_scrutinee_unwrapped_gid(
+        &mut self,
+        scrutinee: &Expr,
+    ) -> Option<GenericTypeId> {
+        let mut cur = scrutinee;
+        loop {
+            match &cur.kind {
+                ExprKind::Try(inner) => cur = inner.as_ref(),
+                ExprKind::Block { block, .. }
+                    if block.stmts.is_empty()
+                        && let Some(t) = block.tail.as_deref() =>
+                {
+                    cur = t;
+                }
+                _ => break,
+            }
+        }
+        let ExprKind::MethodCall {
+            receiver, method, ..
+        } = &cur.kind
+        else {
+            return None;
+        };
+        let raw_rty = self.quick_infer_expr_ty(receiver)?;
+        let rty = self.sema.types.deref_inner(raw_rty).unwrap_or(raw_rty);
+        let (_, _, fdecl, _, imp_mod, _) = self
+            .sema
+            .find_generic_impl_method(rty, method)
+            .or_else(|| self.sema.find_trait_impl_method(rty, method, None))?;
+        let mut cur_te = fdecl.ret?;
+        let mut cur_mod = imp_mod;
+        for _ in 0..3 {
+            let (exp_mod, exp_te) = self.expand_type_alias_for_unify(cur_mod, cur_te);
+            let TypeExprKind::Path { segs, args } = &exp_te.kind else {
+                return None;
+            };
+            let raw_g = self.sema.resolve_generic_type_path(segs, exp_mod)?;
+            let gid = self.unwrap_generic_type_alias(raw_g);
+            if Some(gid) == self.sema.core_result_gid() || Some(gid) == self.sema.core_option_gid()
+            {
+                let Some(GenericArg::Type(inner_te)) = args.first() else {
+                    return None;
+                };
+                cur_te = inner_te.clone();
+                cur_mod = exp_mod;
+                continue;
+            }
+            return Some(gid);
         }
         None
     }

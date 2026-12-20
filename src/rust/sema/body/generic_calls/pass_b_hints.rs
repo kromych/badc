@@ -418,7 +418,14 @@ impl<'a> BodyChecker<'a> {
             }
             None
         });
-        if (decl.name == "or_else"
+        if ((decl.name == "or_else"
+            && match &a.kind {
+                ExprKind::Closure { body, .. } => {
+                    super::super::ast_util::expr_needs_inference_hint(body)
+                        || self.expr_has_unbound_generic_ret(body)
+                }
+                _ => true,
+            })
             || (matches!(decl.name.as_str(), "ok_or" | "ok_or_else")
                 && (is_bare_none_path(a)
                     || matches!(
@@ -660,6 +667,159 @@ impl<'a> BodyChecker<'a> {
                         self_ty,
                     );
                 }
+                // For `window.with_optional_element_state(id, |state, window| {
+                //     let mut state = state.map(|state| state.unwrap_or(ImgState { ... })); ... })`
+                // infer `S` when an unresolved `Option<S>` or `Option<Option<S>>` closure param
+                // calls `.unwrap_or(default)` or `.map(|s| s.unwrap_or(default))`.
+                if fb_params.iter().any(|fbp| {
+                    self.try_resolve_under(
+                        fbp,
+                        fb_mod,
+                        self_ty,
+                        eff_impl_subst,
+                        &state.inf_types,
+                        &state.inf_consts,
+                    )
+                    .is_none()
+                }) && let Some(ogid) = self.sema.core_option_gid()
+                {
+                    fn find_opt_unwrap_default<'b>(
+                        expr: &'b Expr,
+                        var: &str,
+                    ) -> Option<(&'b Expr, usize)> {
+                        let extract_unwrap_arg = |e: &'b Expr, v: &str| -> Option<&'b Expr> {
+                            let ExprKind::MethodCall {
+                                receiver,
+                                method,
+                                args,
+                                ..
+                            } = &e.kind
+                            else {
+                                return None;
+                            };
+                            if !super::super::ast_util::is_var_path(receiver, v) || args.len() != 1
+                            {
+                                return None;
+                            }
+                            if method == "unwrap_or" {
+                                Some(&args[0])
+                            } else if method == "unwrap_or_else"
+                                && let ExprKind::Closure { params, body, .. } = &args[0].kind
+                                && params.is_empty()
+                            {
+                                Some(body.as_ref())
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(d) = extract_unwrap_arg(expr, var) {
+                            return Some((d, 1));
+                        }
+                        if let ExprKind::MethodCall {
+                            receiver,
+                            method,
+                            args,
+                            ..
+                        } = &expr.kind
+                            && method == "map"
+                            && args.len() == 1
+                            && super::super::ast_util::is_var_path(receiver, var)
+                            && let ExprKind::Closure { params, body, .. } = &args[0].kind
+                            && params.len() == 1
+                            && let PatKind::Ident {
+                                name: inner_v,
+                                subpat: None,
+                                ..
+                            } = &params[0].pat.kind
+                        {
+                            let mut inner_b = body.as_ref();
+                            while let ExprKind::Block { block, .. } = &inner_b.kind {
+                                if block.stmts.is_empty()
+                                    && let Some(t) = block.tail.as_deref()
+                                {
+                                    inner_b = t;
+                                } else {
+                                    break;
+                                }
+                            }
+                            if let Some(d) = extract_unwrap_arg(inner_b, inner_v) {
+                                return Some((d, 2));
+                            }
+                        }
+                        if let ExprKind::Block { block, .. } = &expr.kind {
+                            for st in &block.stmts {
+                                match &st.kind {
+                                    StmtKind::Let { init: Some(ie), .. } => {
+                                        if let Some(r) = find_opt_unwrap_default(ie, var) {
+                                            return Some(r);
+                                        }
+                                    }
+                                    StmtKind::Expr { expr: se, .. } => {
+                                        if let Some(r) = find_opt_unwrap_default(se, var) {
+                                            return Some(r);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if let Some(t) = block.tail.as_deref() {
+                                return find_opt_unwrap_default(t, var);
+                            }
+                        }
+                        None
+                    }
+                    for (cp, fbp) in cparams.iter().zip(fb_params.iter()) {
+                        let PatKind::Ident {
+                            name: cp_name,
+                            subpat: None,
+                            ..
+                        } = &cp.pat.kind
+                        else {
+                            continue;
+                        };
+                        if self
+                            .try_resolve_under(
+                                fbp,
+                                fb_mod,
+                                self_ty,
+                                eff_impl_subst,
+                                &state.inf_types,
+                                &state.inf_consts,
+                            )
+                            .is_some()
+                        {
+                            continue;
+                        }
+                        if let Some((def_e, depth)) = find_opt_unwrap_default(cbody, cp_name)
+                            && let Some(mut wrapped_ty) = self.quick_infer_expr_ty(def_e)
+                        {
+                            let mut ok = true;
+                            for _ in 0..depth {
+                                if let Ok(ot) = self.sema.instantiate_generic_type_mono(
+                                    ogid,
+                                    vec![MonoArg::Type(wrapped_ty)],
+                                    a.span,
+                                ) {
+                                    wrapped_ty = ot;
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if ok {
+                                self.sema.unify_type_expr(
+                                    fbp,
+                                    wrapped_ty,
+                                    &decl.generics,
+                                    &mut state.inf_types,
+                                    &mut state.inf_consts,
+                                    fb_mod,
+                                    self_ty,
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
         let borrow_closure_hint_b =
@@ -745,8 +905,74 @@ impl<'a> BodyChecker<'a> {
                 eff_ret_exp,
             )
             .or_else(|| borrow_closure_hint_b(self, impl_fn_te))
-        })
-        .or_else(|| {
+        });
+        if csig.as_ref().is_none_or(|(ps, _)| ps.is_empty())
+            && matches!(a.kind, ExprKind::Closure { .. })
+        {
+            let before = state.inf_types.len() + state.inf_consts.len();
+            self.infer_generics_from_closure_fn_bound(
+                a,
+                pte,
+                &decl.generics,
+                &decl.where_trait_bounds,
+                tpl_mod,
+                self_ty,
+                &mut state.inf_types,
+                &mut state.inf_consts,
+            );
+            if state.inf_types.len() + state.inf_consts.len() > before {
+                csig = self
+                    .closure_hint_for_param(
+                        pte,
+                        &decl.generics,
+                        tpl_mod,
+                        self_ty,
+                        eff_impl_subst,
+                        &state.inf_types,
+                        &state.inf_consts,
+                        eff_ret_exp,
+                    )
+                    .or_else(|| {
+                        let unwrapped = match &pte.kind {
+                            TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                            _ => pte,
+                        };
+                        let TypeExprKind::Path { segs, args } = &unwrapped.kind else {
+                            return None;
+                        };
+                        if segs.len() != 1 || !args.is_empty() {
+                            return None;
+                        }
+                        let impl_fn_te = decl.where_trait_bounds.iter().find_map(|(lhs, tp, ta)| {
+                            if tp.len() == 1
+                                && tp[0] == "__fn_bound"
+                                && matches!(
+                                    &lhs.kind,
+                                    TypeExprKind::Path { segs: lsegs, args: largs }
+                                        if lsegs.len() == 1 && largs.is_empty() && lsegs[0] == segs[0]
+                                )
+                                && let Some(GenericArg::Type(fte)) = ta.first()
+                            {
+                                Some(fte)
+                            } else {
+                                None
+                            }
+                        })?;
+                        self.closure_hint_for_param(
+                            impl_fn_te,
+                            &decl.generics,
+                            tpl_mod,
+                            self_ty,
+                            eff_impl_subst,
+                            &state.inf_types,
+                            &state.inf_consts,
+                            eff_ret_exp,
+                        )
+                    })
+                    .or(csig);
+            }
+        }
+        let mut csig = csig.or_else(|| {
             let unwrapped = match &pte.kind {
                 TypeExprKind::Ref { inner, .. } => inner.as_ref(),
                 _ => pte,

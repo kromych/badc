@@ -412,6 +412,13 @@ impl FuncProcMacroRegistry {
                     self.qual
                         .get(&(String::from(resolved_prev), String::from(last)))
                         .copied()
+                })
+                .or_else(|| {
+                    self.qual
+                        .iter()
+                        .filter(|((c, n), _)| n == last && c.split("__v").next() == Some(first))
+                        .map(|(_, &idx)| idx)
+                        .min()
                 })?
         };
         let cache_key = (entry_idx, owner.map(String::from), String::from(arg_src));
@@ -602,7 +609,8 @@ pub(crate) fn expand_proc_macros(
     // multiple `#[optfield::optfield(...)]` on one struct) all expand in order.
     let mut pass1_slices: BTreeMap<(usize, Vec<AstStep>, String), String> = BTreeMap::new();
     let mut pass1_extern_macros: Option<BTreeMap<String, BTreeMap<String, MacroDef>>> = None;
-    let mut expanded_attrs: BTreeSet<(usize, Vec<AstStep>, usize, String)> = BTreeSet::new();
+    let mut expanded_attrs: BTreeSet<(usize, Vec<AstStep>, usize, String, String)> =
+        BTreeSet::new();
     let mut extra_pm_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for _round in 0..4 {
         let mut attr_calls = Vec::new();
@@ -625,13 +633,23 @@ pub(crate) fn expand_proc_macros(
         }
         attr_calls.retain(|c| {
             file_crates[c.fid].as_deref() != Some(entries[c.entry_idx].pm_crate.as_str())
-                && expanded_attrs.insert((
+                && !expanded_attrs.contains(&(
                     c.fid,
                     c.ast_path.clone(),
                     c.entry_idx,
                     c.attr_src.clone(),
+                    c.item_src.clone(),
                 ))
         });
+        for c in &attr_calls {
+            expanded_attrs.insert((
+                c.fid,
+                c.ast_path.clone(),
+                c.entry_idx,
+                c.attr_src.clone(),
+                c.item_src.clone(),
+            ));
+        }
         if attr_calls.is_empty() {
             break;
         }
@@ -1329,6 +1347,180 @@ fn stable_derive_key(
                 ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => {
                     scope.push(String::from("eblk"));
                     RefCursor::Block(block)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprIfCond) => match &e.kind {
+                ExprKind::If { cond, .. } => {
+                    scope.push(String::from("ifc"));
+                    RefCursor::Expr(cond)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprIfThen) => match &e.kind {
+                ExprKind::If { then_blk, .. } | ExprKind::IfLet { then_blk, .. } => {
+                    scope.push(String::from("ift"));
+                    RefCursor::Block(then_blk)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprIfElse) => match &e.kind {
+                ExprKind::If {
+                    else_expr: Some(ee),
+                    ..
+                }
+                | ExprKind::IfLet {
+                    else_expr: Some(ee),
+                    ..
+                } => {
+                    scope.push(String::from("ife"));
+                    RefCursor::Expr(ee)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprMatchScrutinee) => match &e.kind {
+                ExprKind::Match { scrutinee, .. } => {
+                    scope.push(String::from("ms"));
+                    RefCursor::Expr(scrutinee)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprMatchArm(ai)) => match &e.kind {
+                ExprKind::Match { arms, .. } => match arms.get(*ai) {
+                    Some(arm) => {
+                        scope.push(format!("ma:{ai}"));
+                        RefCursor::Expr(&arm.body)
+                    }
+                    None => return (scope, String::new(), 0, 0),
+                },
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprLoopBody) => match &e.kind {
+                ExprKind::Loop { body, .. }
+                | ExprKind::While { body, .. }
+                | ExprKind::WhileLet { body, .. }
+                | ExprKind::For { body, .. } => {
+                    scope.push(String::from("lp"));
+                    RefCursor::Block(body)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprCallArg(ai)) => match &e.kind {
+                ExprKind::Call { args, .. } => match args.get(*ai) {
+                    Some(a) => {
+                        scope.push(format!("ca:{ai}"));
+                        RefCursor::Expr(a)
+                    }
+                    None => return (scope, String::new(), 0, 0),
+                },
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprMethodRecv) => match &e.kind {
+                ExprKind::MethodCall { receiver, .. } => {
+                    scope.push(String::from("mr"));
+                    RefCursor::Expr(receiver)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprMethodArg(ai)) => match &e.kind {
+                ExprKind::MethodCall { args, .. } => match args.get(*ai) {
+                    Some(a) => {
+                        scope.push(format!("mta:{ai}"));
+                        RefCursor::Expr(a)
+                    }
+                    None => return (scope, String::new(), 0, 0),
+                },
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprClosureBody) => match &e.kind {
+                ExprKind::Closure { body, .. } => {
+                    scope.push(String::from("cl"));
+                    RefCursor::Expr(body)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprAsyncBody) => match &e.kind {
+                ExprKind::Async { body, .. } => {
+                    scope.push(String::from("async"));
+                    RefCursor::Block(body)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprUnary) => match &e.kind {
+                ExprKind::Unary { expr: inner, .. }
+                | ExprKind::Try(inner)
+                | ExprKind::Cast { expr: inner, .. } => {
+                    scope.push(String::from("un"));
+                    RefCursor::Expr(inner)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprFieldBase) => match &e.kind {
+                ExprKind::Field { base, .. } => {
+                    scope.push(String::from("fb"));
+                    RefCursor::Expr(base)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprBinaryLhs) => match &e.kind {
+                ExprKind::Binary { lhs, .. } => {
+                    scope.push(String::from("bl"));
+                    RefCursor::Expr(lhs)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprBinaryRhs) => match &e.kind {
+                ExprKind::Binary { rhs, .. } => {
+                    scope.push(String::from("br"));
+                    RefCursor::Expr(rhs)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprTupleElem(ei)) => match &e.kind {
+                ExprKind::Tuple(elems) => match elems.get(*ei) {
+                    Some(el) => {
+                        scope.push(format!("te:{ei}"));
+                        RefCursor::Expr(el)
+                    }
+                    None => return (scope, String::new(), 0, 0),
+                },
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprArrayElem(ei)) => match &e.kind {
+                ExprKind::Array(elems) => match elems.get(*ei) {
+                    Some(el) => {
+                        scope.push(format!("ae:{ei}"));
+                        RefCursor::Expr(el)
+                    }
+                    None => return (scope, String::new(), 0, 0),
+                },
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprReturnVal) => match &e.kind {
+                ExprKind::Return { value: Some(v) } => {
+                    scope.push(String::from("ret"));
+                    RefCursor::Expr(v)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprBreakVal) => match &e.kind {
+                ExprKind::Break { value: Some(v), .. } => {
+                    scope.push(String::from("brk"));
+                    RefCursor::Expr(v)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprLetScrutinee) => match &e.kind {
+                ExprKind::IfLet { scrutinee, .. } | ExprKind::Let { scrutinee, .. } => {
+                    scope.push(String::from("ls"));
+                    RefCursor::Expr(scrutinee)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprAssignRhs) => match &e.kind {
+                ExprKind::Assign { rhs, .. } | ExprKind::CompoundAssign { rhs, .. } => {
+                    scope.push(String::from("ar"));
+                    RefCursor::Expr(rhs)
                 }
                 _ => return (scope, String::new(), 0, 0),
             },

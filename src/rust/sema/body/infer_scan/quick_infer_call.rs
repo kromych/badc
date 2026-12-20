@@ -844,6 +844,12 @@ impl<'a> BodyChecker<'a> {
                             && ts.len() == 1
                             && pa.is_empty()
                             && !inf_types.contains_key(&ts[0])
+                            && !fdecl.params.iter().any(|p| match p {
+                                FnParam::Typed { ty: pte, .. } => {
+                                    super::super::ast_util::type_expr_mentions_ident(pte, &ts[0])
+                                }
+                                FnParam::SelfParam { .. } => false,
+                            })
                             && let Some(def_ty) = self.try_resolve_under(
                                 def_te,
                                 target_tpl.mod_id,
@@ -986,19 +992,20 @@ impl<'a> BodyChecker<'a> {
             {
                 let eff_gid = self.unwrap_generic_type_alias(raw_gid);
                 self.sema.sync_trait_impl_index();
-                if let Some(cands) = self
+                if let Some(mut cands) = self
                     .sema
-                    .trait_impls_by_trait_head
-                    .get(&(
-                        from_tid,
-                        crate::rust::sema::ImplTargetHead::Generic(eff_gid),
-                    ))
+                    .trait_impl_by_generic_target
+                    .get(&(eff_gid, String::from("from")))
                     .cloned()
                 {
+                    cands.sort_by_key(|&idx| {
+                        usize::from(!self.sema.trait_impls[idx].block.generics.is_empty())
+                    });
                     for ti_idx in cands {
-                        let (imp_mod, imp_gens, imp_target, imp_targs) = {
+                        let (imp_tid, imp_mod, imp_gens, imp_target, imp_targs) = {
                             let imp = &self.sema.trait_impls[ti_idx];
                             (
+                                imp.trait_id,
                                 imp.mod_id,
                                 imp.block.generics.clone(),
                                 imp.block.target.clone(),
@@ -1008,6 +1015,9 @@ impl<'a> BodyChecker<'a> {
                                     .map_or_else(Vec::new, |(_, a)| a.clone()),
                             )
                         };
+                        if imp_tid != Some(from_tid) {
+                            continue;
+                        }
                         let Some(GenericArg::Type(src_te)) = imp_targs.first() else {
                             continue;
                         };
@@ -1016,6 +1026,11 @@ impl<'a> BodyChecker<'a> {
                         self.sema.unify_type_expr(
                             src_te, at, &imp_gens, &mut inf_t, &mut inf_c, imp_mod, None,
                         );
+                        if self.try_resolve_under(src_te, imp_mod, None, None, &inf_t, &inf_c)
+                            != Some(at)
+                        {
+                            continue;
+                        }
                         if let Some(resolved) =
                             self.try_resolve_under(&imp_target, imp_mod, None, None, &inf_t, &inf_c)
                         {

@@ -189,6 +189,7 @@ impl<'a> BodyChecker<'a> {
                         let mut closure_sig_hint: Option<(Vec<TypeId>, Option<TypeId>)> = None;
                         let mut hint_ty: Option<TypeId> = None;
                         let mut iter_item_hint: Option<TypeId> = None;
+                        let prev_collect_ct = self.hint_collect_container.take();
                         if ann_ty.is_none() && init.is_none() {
                             let rem = &block.stmts[stmt_idx + 1..];
                             let prev_tgid = self.hint_target_gid;
@@ -652,6 +653,7 @@ impl<'a> BodyChecker<'a> {
                             let hpat = self.check_pat(pat, placeholder_vty)?;
                             if let HirPatKind::Binding { local: lid, .. } = hpat.kind {
                                 self.expected_closure_sig = prev_csig;
+                                self.hint_collect_container = prev_collect_ct;
                                 if let Some(ri) = saved_rpit_inner_let {
                                     self.rpit_inner_fn_sig = Some(ri);
                                 }
@@ -737,6 +739,7 @@ impl<'a> BodyChecker<'a> {
                                     )
                                 };
                                 self.expected_closure_sig = prev_csig;
+                                self.hint_collect_container = prev_collect_ct;
                                 if let Some(ri) = saved_rpit_inner_let {
                                     self.rpit_inner_fn_sig = Some(ri);
                                 }
@@ -775,6 +778,7 @@ impl<'a> BodyChecker<'a> {
                             }
                             None => {
                                 self.expected_closure_sig = prev_csig;
+                                self.hint_collect_container = prev_collect_ct;
                                 if let Some(ri) = saved_rpit_inner_let {
                                     self.rpit_inner_fn_sig = Some(ri);
                                 }
@@ -1089,6 +1093,27 @@ impl<'a> BodyChecker<'a> {
                     StmtKind::Expr { expr, has_semi } => {
                         let stmt_exp = if *has_semi
                             && let ExprKind::Try(inner) = &expr.kind
+                            && !matches!(
+                                &inner.kind,
+                                ExprKind::Block { .. }
+                                    | ExprKind::If { .. }
+                                    | ExprKind::IfLet { .. }
+                                    | ExprKind::Match { .. }
+                            )
+                            && !{
+                                let unwrapped = match &inner.kind {
+                                    ExprKind::Field {
+                                        base,
+                                        field: FieldName::Named(fnm),
+                                    } if fnm == "await" => base.as_ref(),
+                                    _ => inner.as_ref(),
+                                };
+                                matches!(
+                                    &unwrapped.kind,
+                                    ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. }
+                                        if args.iter().any(|a| matches!(a.kind, ExprKind::Closure { .. }))
+                                )
+                            }
                             && self.expr_has_unbound_generic_ret(inner)
                         {
                             Some(TY_UNIT)

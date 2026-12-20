@@ -17,7 +17,7 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<HirExpr, RustError> {
         let hrecv = if recv_exp.is_none()
-            && method == "next"
+            && matches!(method, "next" | "next_back" | "last")
             && args.is_empty()
             && ty_args.is_empty()
             && let Some(exp_ty) = eff_expected
@@ -28,8 +28,7 @@ impl<'a> BodyChecker<'a> {
                 .find(|v| v.name == "Some" && v.fields.len() == 1)
             && matches!(
                 &receiver.kind,
-                ExprKind::MethodCall { method: rm, .. }
-                    if matches!(rm.as_str(), "map" | "filter_map" | "flat_map")
+                ExprKind::Call { .. } | ExprKind::MethodCall { .. }
             ) {
             self.check_iter_expr_with_item_hint(receiver, sv.fields[0].ty)?
         } else if recv_exp.is_none()
@@ -1029,6 +1028,7 @@ impl<'a> BodyChecker<'a> {
             }
             let prev_try_err_recv = self.try_err_hint;
             let prev_try_ok_recv = self.try_ok_hint;
+            let prev_rpit_iter_item_recv = self.rpit_iter_item;
             let keep_builder_csig = self.expected_closure_sig.is_some()
                 && !args
                     .iter()
@@ -2067,6 +2067,25 @@ impl<'a> BodyChecker<'a> {
             }
             if method == "collect" {
                 self.provisional_result_ok = None;
+                if self.rpit_iter_item.is_none()
+                    && let Some(exp_ty) = eff_expected
+                {
+                    let elem_hint = self.sema.vec_elem_ty(exp_ty).or_else(|| {
+                        let (og, margs) = self.sema.mono_type_origin.get(&exp_ty)?;
+                        let eff_og = self.unwrap_generic_type_alias(*og);
+                        let gname = self.sema.generic_types[eff_og.0 as usize].name.as_str();
+                        if matches!(gname, "VecDeque" | "HashSet" | "BTreeSet" | "LinkedList")
+                            && let Some(MonoArg::Type(et)) = margs.first()
+                        {
+                            Some(*et)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(et) = elem_hint {
+                        self.rpit_iter_item = Some(et);
+                    }
+                }
             } else if method == "void" && args.is_empty() && self.nom_parser_ie.is_some() {
                 self.try_ok_hint = Some(TY_UNIT);
             } else if method == "parse2"
@@ -2271,6 +2290,7 @@ impl<'a> BodyChecker<'a> {
                         self.provisional_result_err = prev_prov_err_recv;
                         self.try_ok_hint = prev_try_ok_recv;
                         self.try_err_hint = prev_try_err_recv;
+                        self.rpit_iter_item = prev_rpit_iter_item_recv;
                         self.arg_future_output = saved_rfo_recv;
                         self.nom_parser_ie = prev_nom_ie_recv;
                         self.split_tuple_try_ok = prev_split_tup_tok;
@@ -2285,6 +2305,7 @@ impl<'a> BodyChecker<'a> {
                         self.expected_closure_sig = prev_csig_recv;
                         self.try_ok_hint = prev_try_ok_recv;
                         self.try_err_hint = prev_try_err_recv;
+                        self.rpit_iter_item = prev_rpit_iter_item_recv;
                         self.arg_future_output = saved_rfo_recv;
                         self.nom_parser_ie = prev_nom_ie_recv;
                         self.split_tuple_try_ok = prev_split_tup_tok;
@@ -2300,6 +2321,7 @@ impl<'a> BodyChecker<'a> {
                     self.expected_closure_sig = prev_csig_recv;
                     self.try_ok_hint = prev_try_ok_recv;
                     self.try_err_hint = prev_try_err_recv;
+                    self.rpit_iter_item = prev_rpit_iter_item_recv;
                     self.arg_future_output = saved_rfo_recv;
                     self.nom_parser_ie = prev_nom_ie_recv;
                     self.split_tuple_try_ok = prev_split_tup_tok;
@@ -2315,6 +2337,7 @@ impl<'a> BodyChecker<'a> {
                 self.expected_closure_sig = prev_csig_recv;
                 self.try_ok_hint = prev_try_ok_recv;
                 self.try_err_hint = prev_try_err_recv;
+                self.rpit_iter_item = prev_rpit_iter_item_recv;
                 self.arg_future_output = saved_rfo_recv;
                 self.nom_parser_ie = prev_nom_ie_recv;
                 self.split_tuple_try_ok = prev_split_tup_tok;

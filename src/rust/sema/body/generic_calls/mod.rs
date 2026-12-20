@@ -780,13 +780,19 @@ impl<'a> BodyChecker<'a> {
                             && let Some(idx_ty) = self.try_resolve_under(
                                 idx_te, tpl_mod, tpl_self, base_subst, inf_types, inf_consts,
                             )
-                            && let Ok(bty) = self.sema.instantiate_generic_type_mono(
-                                bgid,
-                                vec![MonoArg::Type(idx_ty)],
-                                arg.span,
-                            )
                         {
-                            return Some(self.sema.types.intern_tuple(vec![bty, bty]));
+                            let bound_arg = if self.sema.types.is_unsized(idx_ty) {
+                                self.sema.types.intern_ref(false, idx_ty)
+                            } else {
+                                idx_ty
+                            };
+                            if let Ok(bty) = self.sema.instantiate_generic_type_mono(
+                                bgid,
+                                vec![MonoArg::Type(bound_arg)],
+                                arg.span,
+                            ) {
+                                return Some(self.sema.types.intern_tuple(vec![bty, bty]));
+                            }
                         }
                     }
                 }
@@ -1374,8 +1380,12 @@ impl<'a> BodyChecker<'a> {
                         kind: PatKind::Ident { name, .. },
                         ..
                     },
+                ty,
                 ..
-            } if name == "self" => Some((false, false)),
+            } if name == "self" => match &ty.kind {
+                TypeExprKind::Ref { mutable, .. } => Some((true, *mutable)),
+                _ => Some((false, false)),
+            },
             _ => None,
         });
         if self_recv.is_some() && self_param_info.is_none() {

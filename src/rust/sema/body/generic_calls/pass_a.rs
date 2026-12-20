@@ -79,6 +79,104 @@ impl<'a> BodyChecker<'a> {
         state.outer_rfo = outer_rfo;
         state.outer_try_ok = outer_try_ok;
         state.pending_arg0 = pending_arg0;
+        // For calls like `div.when_some(state.read(cx).handle_to_track(), |this, handle| this.track_scroll(handle)...)`
+        // where a Pass-A arg has an unbound generic return whose parameter type depends on a
+        // generic param `T` that is also a parameter of a deferred closure arg, scan the closure
+        // body with its already-resolvable params (`this: Self`) in `hint_env` to seed `T`.
+        let any_a_unbound = args
+            .iter()
+            .zip(param_tes.iter())
+            .enumerate()
+            .any(|(i, (a, pte))| {
+                !state.defer_to_b[i]
+                    && state.checked_args[i].is_none()
+                    && self.expr_has_unbound_generic_ret(a)
+                    && self
+                        .try_resolve_under(
+                            pte,
+                            ctx.tpl_mod,
+                            ctx.self_ty,
+                            ctx.eff_impl_subst,
+                            &state.inf_types,
+                            &state.inf_consts,
+                        )
+                        .is_none()
+            });
+        if any_a_unbound {
+            for (j, (ca, cpte)) in args.iter().zip(param_tes.iter()).enumerate() {
+                if !state.defer_to_b[j] {
+                    continue;
+                }
+                let ExprKind::Closure {
+                    params: cparams,
+                    body: cbody,
+                    ..
+                } = &ca.kind
+                else {
+                    continue;
+                };
+                let unwrapped = match &cpte.kind {
+                    TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                    _ => cpte,
+                };
+                let fb_params_opt: Option<Vec<TypeExpr>> = match &unwrapped.kind {
+                    TypeExprKind::ImplFn(fb) => Some(fb.params.clone()),
+                    TypeExprKind::FnPtr { params: fps, .. } => Some(fps.clone()),
+                    TypeExprKind::Path { segs, args: pa } if segs.len() == 1 && pa.is_empty() => {
+                        decl.generics.iter().find_map(|g| match g {
+                            GenericParam::Type {
+                                name,
+                                fn_bound: Some(fb),
+                                ..
+                            } if name == &segs[0] => Some(fb.params.clone()),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                };
+                let Some(fb_params) = fb_params_opt else {
+                    continue;
+                };
+                if fb_params.len() != cparams.len() {
+                    continue;
+                }
+                let mark = self.hint_env.len();
+                let mut unresolved_slots = Vec::new();
+                for (cp, fbp) in cparams.iter().zip(fb_params.iter()) {
+                    if let Some(resolved_p) = self.try_resolve_under(
+                        fbp,
+                        ctx.tpl_mod,
+                        ctx.self_ty,
+                        ctx.eff_impl_subst,
+                        &state.inf_types,
+                        &state.inf_consts,
+                    ) {
+                        self.push_pat_hint_bindings(&cp.pat, resolved_p, "");
+                    } else if let PatKind::Ident {
+                        name: cp_name,
+                        subpat: None,
+                        ..
+                    } = &cp.pat.kind
+                    {
+                        unresolved_slots.push((cp_name.clone(), fbp));
+                    }
+                }
+                for (cp_name, fbp) in unresolved_slots {
+                    if let Some(inferred_ty) = self.scan_expr_for_var_hint(&cp_name, cbody) {
+                        self.sema.unify_type_expr(
+                            fbp,
+                            inferred_ty,
+                            &decl.generics,
+                            &mut state.inf_types,
+                            &mut state.inf_consts,
+                            ctx.tpl_mod,
+                            ctx.self_ty,
+                        );
+                    }
+                }
+                self.hint_env.truncate(mark);
+            }
+        }
         for pass_untyped in [false, true] {
             if pass_untyped {
                 self.seed_pass_a_untyped(ctx, state);
@@ -930,6 +1028,64 @@ impl<'a> BodyChecker<'a> {
                 }
                 _ => (None, false),
             };
+            if let Some(tname) = t_param_name
+                && !is_ref_param
+            {
+                let mut peeled_a = a;
+                while let ExprKind::MethodCall {
+                    receiver, method, ..
+                } = &peeled_a.kind
+                {
+                    if matches!(method.as_str(), "with_tag") {
+                        peeled_a = receiver.as_ref();
+                    } else {
+                        break;
+                    }
+                }
+                if let ExprKind::Call { callee, .. } = &peeled_a.kind
+                    && let ExprKind::Path {
+                        segs,
+                        parent_ty_args,
+                        ty_args,
+                    } = &callee.kind
+                    && segs.len() >= 2
+                    && parent_ty_args.is_empty()
+                    && ty_args.is_empty()
+                    && let Some(raw_pgid) = self
+                        .sema
+                        .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
+                    && let pgid = self.unwrap_generic_type_alias(raw_pgid)
+                    && self.sema.generic_types[pgid.0 as usize].generics.len() == 1
+                {
+                    for (lhs_te, tpath, targs) in &decl.where_trait_bounds {
+                        if tpath.last().map(String::as_str) == Some("Pointer")
+                            && matches!(
+                                &lhs_te.kind,
+                                TypeExprKind::Path { segs: ls, args: la }
+                                    if ls.len() == 1 && la.is_empty() && ls[0] == tname
+                            )
+                            && let Some(GenericArg::Type(target_te)) = targs.first()
+                            && let Some(target_ty) = self.try_resolve_under(
+                                target_te,
+                                tpl_mod,
+                                self_ty,
+                                eff_impl_subst,
+                                &state.inf_types,
+                                &state.inf_consts,
+                            )
+                            && !self.sema.types.is_unsized(target_ty)
+                            && let Ok(pty) = self.sema.instantiate_generic_type_mono(
+                                pgid,
+                                vec![MonoArg::Type(target_ty)],
+                                a.span,
+                            )
+                        {
+                            hint = Some(pty);
+                            break;
+                        }
+                    }
+                }
+            }
             let arg_is_untyped_int = if is_ref_param {
                 matches!(
                     &a.kind,

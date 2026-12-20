@@ -688,10 +688,52 @@ pub mod process {
         }
     }
     #[cfg(not(target_os = "windows"))]
+    impl crate::convert::From<crate::io::Stdin> for Stdio {
+        fn from(_: crate::io::Stdin) -> Stdio {
+            extern "C" { fn dup(fd: i32) -> i32; }
+            unsafe {
+                let d = dup(0);
+                if d >= 0 { Stdio { mode: 3, fd: d } } else { Stdio::inherit() }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::convert::From<crate::io::Stdout> for Stdio {
+        fn from(_: crate::io::Stdout) -> Stdio {
+            extern "C" { fn dup(fd: i32) -> i32; }
+            unsafe {
+                let d = dup(1);
+                if d >= 0 { Stdio { mode: 3, fd: d } } else { Stdio::inherit() }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    impl crate::convert::From<crate::io::Stderr> for Stdio {
+        fn from(_: crate::io::Stderr) -> Stdio {
+            extern "C" { fn dup(fd: i32) -> i32; }
+            unsafe {
+                let d = dup(2);
+                if d >= 0 { Stdio { mode: 3, fd: d } } else { Stdio::inherit() }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
     impl crate::os::fd::FromRawFd for Stdio {
         unsafe fn from_raw_fd(fd: crate::os::fd::RawFd) -> Stdio {
             Stdio { mode: 3, fd }
         }
+    }
+    #[cfg(target_os = "windows")]
+    impl crate::convert::From<crate::io::Stdin> for Stdio {
+        fn from(_: crate::io::Stdin) -> Stdio { Stdio::inherit() }
+    }
+    #[cfg(target_os = "windows")]
+    impl crate::convert::From<crate::io::Stdout> for Stdio {
+        fn from(_: crate::io::Stdout) -> Stdio { Stdio::inherit() }
+    }
+    #[cfg(target_os = "windows")]
+    impl crate::convert::From<crate::io::Stderr> for Stdio {
+        fn from(_: crate::io::Stderr) -> Stdio { Stdio::inherit() }
     }
     #[cfg(target_os = "windows")]
     impl crate::convert::From<crate::io::PipeReader> for Stdio {

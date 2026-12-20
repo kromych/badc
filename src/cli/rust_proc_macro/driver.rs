@@ -1686,6 +1686,11 @@ pub(super) fn run_and_splice(
                     .rust_externs
                     .iter()
                     .any(|(n, _)| n == "bitfield_struct" || n.starts_with("bitfield_struct__")),
+                macro_recursion_limit: super::super::rust::crate_recursion_limit(
+                    files,
+                    file_crates,
+                    crate_name,
+                ),
             };
             let e = &entries[call.entry_idx];
             let vpath = format!("<proc-macro {}::{} #{ci}>", e.pm_crate, e.fn_name);

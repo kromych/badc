@@ -1574,6 +1574,65 @@ fn exclude_outer_shadowed_idents(
                             continue;
                         }
                     }
+                    TokenKind::Kw(Kw::Fn) => {
+                        if let Some(pidx) = fn_param_group_index(items, i)
+                            && let TemplateItem::Group(Delim::Paren, _, param_items) = &items[pidx]
+                        {
+                            let mut fn_declared = declared.clone();
+                            let mut k = 0usize;
+                            let mut at_param = true;
+                            while k < param_items.len() {
+                                if at_param {
+                                    if matches!(
+                                        param_items.get(k),
+                                        Some(TemplateItem::Token(m))
+                                            if matches!(m.kind, TokenKind::Kw(Kw::Mut | Kw::Ref))
+                                    ) {
+                                        k += 1;
+                                        continue;
+                                    }
+                                    if let Some(TemplateItem::Token(id)) = param_items.get(k)
+                                        && let TokenKind::Ident(v) = &id.kind
+                                        && vars.contains(v)
+                                        && matches!(
+                                            param_items.get(k + 1),
+                                            Some(TemplateItem::Token(c)) if c.kind == TokenKind::Colon
+                                        )
+                                    {
+                                        fn_declared.insert(v.clone());
+                                    }
+                                    at_param = false;
+                                } else if matches!(
+                                    param_items.get(k),
+                                    Some(TemplateItem::Token(c)) if c.kind == TokenKind::Comma
+                                ) {
+                                    at_param = true;
+                                }
+                                k += 1;
+                            }
+                            let mut j = pidx + 1;
+                            while j < items.len() {
+                                if matches!(items[j], TemplateItem::Group(Delim::Brace, _, _)) {
+                                    break;
+                                }
+                                if matches!(
+                                    items[j],
+                                    TemplateItem::Token(Token {
+                                        kind: TokenKind::Semi,
+                                        ..
+                                    })
+                                ) {
+                                    break;
+                                }
+                                j += 1;
+                            }
+                            if let Some(TemplateItem::Group(Delim::Brace, _, body)) = items.get(j) {
+                                scan(body, vars, &mut fn_declared, shadowed);
+                                i = j + 1;
+                                continue;
+                            }
+                        }
+                    }
                     TokenKind::Kw(Kw::Match) => {
                         // Scan match scrutinee up to the `{ ... }` arm list, then record
                         // match-arm pattern bindings as declared before scanning each arm body.

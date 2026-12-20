@@ -1103,7 +1103,61 @@ impl<'a> BodyChecker<'a> {
                             }
                             scan_entry_push(this, map_gid, name, receiver, default_nums).or_else(
                                 || {
+                                    let iter_item = if matches!(
+                                        method.as_str(),
+                                        "fold"
+                                            | "try_fold"
+                                            | "for_each"
+                                            | "try_for_each"
+                                            | "map"
+                                            | "filter_map"
+                                            | "flat_map"
+                                            | "filter"
+                                            | "inspect"
+                                            | "find"
+                                            | "any"
+                                            | "all"
+                                    ) {
+                                        this.infer_for_iter_elem_ty(receiver, default_nums)
+                                    } else {
+                                        None
+                                    };
+                                    let item_param_idx =
+                                        usize::from(matches!(method.as_str(), "fold" | "try_fold"));
                                     args.iter().find_map(|a| {
+                                        if let Some(ity) = iter_item
+                                            && let ExprKind::Closure {
+                                                params: cparams,
+                                                body: cbody,
+                                                ..
+                                            } = &a.kind
+                                            && let Some(ip) = cparams.get(item_param_idx)
+                                        {
+                                            let mark = this.hint_env.len();
+                                            for (pi, cp) in cparams.iter().enumerate() {
+                                                if pi == item_param_idx {
+                                                    this.push_pat_hint_bindings(&ip.pat, ity, name);
+                                                } else if let Some(te) = &cp.ty
+                                                    && !type_expr_has_infer(te)
+                                                    && let Ok(pt) = this.sema.resolve_type(
+                                                        te,
+                                                        this.mod_id,
+                                                        this.self_ty,
+                                                    )
+                                                {
+                                                    this.push_pat_hint_bindings(&cp.pat, pt, name);
+                                                }
+                                            }
+                                            let res = scan_entry_push(
+                                                this,
+                                                map_gid,
+                                                name,
+                                                cbody,
+                                                default_nums,
+                                            );
+                                            this.hint_env.truncate(mark);
+                                            return res;
+                                        }
                                         scan_entry_push(this, map_gid, name, a, default_nums)
                                     })
                                 },
@@ -1378,7 +1432,8 @@ impl<'a> BodyChecker<'a> {
                             .resolve_generic_type_path(&segs[..segs.len() - 1], this.mod_id)?;
                         let gid = this.unwrap_generic_type_alias(raw_gid);
                         let gname = this.sema.generic_types[gid.0 as usize].name.as_str();
-                        matches!(gname, "Vec" | "VecDeque" | "HashSet" | "BTreeSet").then_some(gid)
+                        matches!(gname, "Vec" | "VecDeque" | "HashSet" | "BTreeSet")
+                            .then_some(raw_gid)
                     }
                     fn find_single_coll_push(
                         this: &mut BodyChecker<'_>,

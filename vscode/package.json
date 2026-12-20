@@ -2,7 +2,7 @@
   "name": "badc-vscode",
   "displayName": "badc",
   "description": "C, C3, Fortran, Hare, Modula-2, and Zig with badc's compilers built to WebAssembly.",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "publisher": "badc",
   "license": "MIT",
   "repository": {

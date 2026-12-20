@@ -1410,13 +1410,6 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
         if matches!(self.ts().get(from_d).kind, TyKind::Tagged(_)) {
             let addr = self.materialize_addr(val, from_ty);
-            // A cast takes the member `target` is assignable to (spec 6.7.36.7).
-            if let Some(m) = self.ts().tagged_select_subtype(from_ty, target)
-                && self.ts().dealias(m) != to_d
-            {
-                let v = self.extract_tagged_value(addr, from_ty, m);
-                return self.convert_eval_val(v, m, target);
-            }
             return self.extract_tagged_value(addr, from_ty, target);
         }
         if matches!(self.ts().get(to_d).kind, TyKind::Slice(_)) {
@@ -1553,44 +1546,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             return self.lower_expr(value);
         }
 
-        // Cast into tagged union.
         if matches!(self.ts().get(to_d).kind, TyKind::Tagged(_)) {
-            let direct_member = self.ts().tagged_direct_member(target, from_ty);
-            if direct_member.is_none()
-                && matches!(self.ts().get(from_d).kind, TyKind::Tagged(_))
-                && (self.ts().tagged_subset_compat(target, from_ty)
-                    || self.ts().tagged_subset_compat(from_ty, target))
-            {
-                let v = self.lower_expr(value);
-                if !self.b.is_block_open() {
-                    return EvalVal::Void;
-                }
-                let addr = self.materialize_addr(v, from_ty);
-                return self.copy_tagged_to_tagged(addr, from_ty, target);
-            }
-            let matched = direct_member
-                .or_else(|| self.ts().tagged_select_subtype(target, from_ty))
-                .unwrap_or(from_ty);
-            let v = if self.ts().dealias(matched) != from_d {
-                self.lower_value_cast(value, matched)
-            } else {
-                self.lower_expr(value)
-            };
-            if !self.b.is_block_open() {
-                return EvalVal::Void;
-            }
-            let tsz = self.ts().size_of(target) as i64;
-            let tal = self.ts().align_of(target).max(1) as u32;
-            let slot = self.b.alloc_synthetic_struct(tsz, i64::from(tal));
-            let dst = self.b.local_addr(slot);
-            let tag_v = self.b.imm(self.ts().hash_of(matched) as i64);
-            self.b.store(dst, tag_v, StoreKind::I32);
-            if !abi::is_zero_sized(self.ts(), matched) {
-                let poff = self.ts().tagged_payload_offset(matched) as i64;
-                let paddr = self.b.binop_imm(SsaBinOp::Add, dst, poff);
-                self.write_val_to_addr(paddr, v, matched);
-            }
-            return EvalVal::Addr(dst);
+            return self.lower_tagged_cast(value, target);
         }
 
         // Array lvalue -> Slice `[]T` preserves the lvalue's backing address.
@@ -1616,6 +1573,53 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             return EvalVal::Void;
         }
         self.convert_eval_val(v, from_ty, target)
+    }
+
+    /// A cast to a tagged union. The checker gives it a value of one of the
+    /// union's members (`store_as_member`), a tagged union to extract the
+    /// target from, or a tagged union with a subset of the target's members
+    /// or a superset.
+    fn lower_tagged_cast(&mut self, value: &HirExpr, target: TypeId) -> EvalVal {
+        let from_ty = value.ty;
+        let ts = self.ts();
+        let member =
+            matches!(&ts.get(ts.dealias(target)).kind, TyKind::Tagged(ms) if ms.contains(&from_ty));
+        let from_tagged = matches!(ts.get(ts.dealias(from_ty)).kind, TyKind::Tagged(_));
+        let extract = !member && from_tagged && ts.tagged_select_subtype(from_ty, target).is_some();
+        let retag = from_tagged
+            && (ts.tagged_subset_compat(target, from_ty)
+                || ts.tagged_subset_compat(from_ty, target));
+        let v = self.lower_expr(value);
+        if !self.b.is_block_open() {
+            return EvalVal::Void;
+        }
+        if extract {
+            return self.convert_eval_val(v, from_ty, target);
+        }
+        if !member {
+            if retag {
+                let addr = self.materialize_addr(v, from_ty);
+                return self.copy_tagged_to_tagged(addr, from_ty, target);
+            }
+            let (t, f) = (
+                self.ts().format_type(target),
+                self.ts().format_type(from_ty),
+            );
+            self.internal_error(format!("cast to '{t}' of '{f}', not one of its members"));
+            return EvalVal::Void;
+        }
+        let tsz = self.ts().size_of(target) as i64;
+        let tal = self.ts().align_of(target).max(1) as u32;
+        let slot = self.b.alloc_synthetic_struct(tsz, i64::from(tal));
+        let dst = self.b.local_addr(slot);
+        let tag_v = self.b.imm(self.ts().hash_of(from_ty) as i64);
+        self.b.store(dst, tag_v, StoreKind::I32);
+        if !abi::is_zero_sized(self.ts(), from_ty) {
+            let poff = self.ts().tagged_payload_offset(from_ty) as i64;
+            let paddr = self.b.binop_imm(SsaBinOp::Add, dst, poff);
+            self.write_val_to_addr(paddr, v, from_ty);
+        }
+        EvalVal::Addr(dst)
     }
 
     fn lower_call(&mut self, ret_ty: TypeId, callee: &HirExpr, args: &[HirExpr]) -> EvalVal {

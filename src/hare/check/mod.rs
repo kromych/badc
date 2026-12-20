@@ -957,23 +957,15 @@ impl Checker {
                         };
                         if self.types.is_flexible(final_ty) {
                             final_ty = promoted;
-                            val = self.cast_const_val(def_val, def_ty, final_ty, decl.loc)?;
-                        } else if matches!(
-                            self.types.get(self.types.dealias(final_ty)).kind,
-                            TyKind::Tagged(_)
-                        ) {
-                            let tag = self
-                                .types
-                                .tagged_select_subtype(final_ty, def_ty)
-                                .unwrap_or(promoted);
-                            let inner = self.cast_const_val(def_val, def_ty, tag, decl.loc)?;
-                            val = ConstVal::Tagged {
-                                tag,
-                                val: alloc::boxed::Box::new(inner),
-                            };
-                        } else {
-                            val = self.cast_const_val(def_val, def_ty, final_ty, decl.loc)?;
                         }
+                        // The define converts as an initializer of the declared type.
+                        let mut h = super::hir::HirExpr {
+                            loc: decl.loc,
+                            ty: def_ty,
+                            kind: super::hir::HirExprKind::Const(def_val),
+                        };
+                        self.coerce_in_place(&mut h, final_ty)?;
+                        val = self.eval_const(&h)?;
                     } else if final_ty != def_ty {
                         return self.err(
                             decl.loc,

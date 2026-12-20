@@ -9,8 +9,11 @@ use crate::hare::{CheckOptions, compile, compile_source, parse_and_check};
 use crate::{NativeOptions, Target, Vm, jit_run_with_options};
 
 fn run_vm_and_jit(src: &str, expected: i64) {
-    let target = Target::host();
-    let mut prog = compile_source(src, target).expect("compile hare");
+    let prog = compile_source(src, Target::host()).expect("compile hare");
+    run_program_vm_and_jit(prog, expected);
+}
+
+fn run_program_vm_and_jit(mut prog: crate::c5::program::Program, expected: i64) {
     if let Some(sym) = prog
         .symbols
         .iter()
@@ -1779,6 +1782,63 @@ export fn test_main() int = {
 export fn main() void = { _ = test_main(); };
 ";
     run_vm_and_jit(src, 0);
+}
+
+/// A value stored in a tagged union whose member is itself a tagged union
+/// holds both tags, in a global, a `def`, a `-D` define and a local alike
+/// (specification 6.7.47.9, 6.9). A `:` cast to that member extracts it, and
+/// a cast to a type a member is assignable to extracts that member first.
+#[test]
+fn nested_tagged_values_hold_the_inner_member() {
+    let src = "\
+type bc = (u8 | u16);
+type t = (str | bc);
+let G: t = 5u8;
+def D: t = 6u8;
+def DB: bc = 7u16;
+let H: t = DB;
+type bs = (u8 | str);
+type t2 = (bool | bs);
+def Y: t2 = true;
+fn which(v: t) int = match (v) {
+case let x: bc =>
+\tyield match (x) {
+\tcase let y: u8 => yield y: int;
+\tcase let z: u16 => yield 100 + z: int;
+\t};
+case str => yield 300;
+};
+fn which2(v: t2) int = match (v) {
+case let s: bs =>
+\tyield match (s) {
+\tcase let n: u8 => yield n: int;
+\tcase str => yield 50;
+\t};
+case bool => yield 60;
+};
+fn inner(v: t) bc = v: bc;
+fn narrow(v: (i64 | str)) int = v: int;
+export fn test_main() int = {
+\tif (which(G) != 5 || which(D) != 6 || which(H) != 107 || which2(Y) != 9) return 1;
+\tlet l: t = 8u8;
+\tlet c = 3u8: t;
+\tif (which(l) != 8 || which(c) != 3 || !(D is u8) || (D as u8) != 6) return 2;
+\tmatch (inner(l)) {
+\tcase let y: u8 => if (y != 8) return 3;
+\tcase u16 => return 4;
+\t};
+\tif (narrow(40i64) != 40) return 5;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    let mut opts = CheckOptions::new(Target::host());
+    opts.read_env_tds = false;
+    opts.emit_native_init_funcs = true;
+    opts.runtime_fallback = true;
+    opts.defines = vec![String::from("Y = 9")];
+    let out = compile(&[("n.ha", src)], opts).expect("compile hare");
+    run_program_vm_and_jit(out.program, 0);
 }
 
 /// On Mach-O the `@init`, `@fini` and `@test` tables go to the `__DATA`

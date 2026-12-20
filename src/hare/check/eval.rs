@@ -421,36 +421,27 @@ impl Checker {
         target: TypeId,
     ) -> HareResult<ConstVal> {
         let v = self.eval_const(value)?;
-        let td = self.types.dealias(target);
-        if matches!(self.types.get(td).kind, TyKind::Tagged(_)) {
-            if let ConstVal::Tagged { .. } = &v {
-                if let Some(tag) = self.types.tagged_direct_member(target, value.ty) {
-                    return Ok(ConstVal::Tagged {
-                        tag,
-                        val: Box::new(v),
-                    });
-                }
-                if self.types.tagged_subset_compat(target, value.ty) {
-                    return Ok(v);
-                }
-                return self.err(
-                    expr.loc,
-                    "cannot narrow tagged union with ':' at compile time",
-                );
+        if matches!(v, ConstVal::Undefined) {
+            return Ok(v);
+        }
+        if let TyKind::Tagged(members) = &self.types.get(self.types.dealias(target)).kind {
+            // The checker converts a value stored in a tagged union to its member.
+            if members.contains(&value.ty) {
+                return Ok(ConstVal::Tagged {
+                    tag: value.ty,
+                    val: Box::new(v),
+                });
             }
-            let tag = self
-                .types
-                .tagged_select_subtype(target, value.ty)
-                .unwrap_or(value.ty);
-            let inner = if tag != value.ty {
-                self.cast_const_val(v, value.ty, tag, expr.loc)?
-            } else {
-                v
-            };
-            return Ok(ConstVal::Tagged {
-                tag,
-                val: Box::new(inner),
-            });
+            if !matches!(v, ConstVal::Tagged { .. }) {
+                return self.internal_err(expr.loc, "tagged union constant without its member");
+            }
+            if self.types.tagged_subset_compat(target, value.ty) {
+                return Ok(v);
+            }
+            return self.err(
+                expr.loc,
+                "cannot narrow tagged union with ':' at compile time",
+            );
         }
         if let ConstVal::Tagged { .. } = v {
             return self.err(
@@ -592,7 +583,15 @@ impl Checker {
             };
             return Ok(self.wrap_int(n, to_ty));
         }
-        Ok(v)
+        // A flexible type's constant converts again when the type settles.
+        if self.types.is_flexible(td) || self.types.dealias(from_ty) == td {
+            return Ok(v);
+        }
+        let (f, t) = (
+            self.types.format_type(from_ty),
+            self.types.format_type(to_ty),
+        );
+        self.internal_err(loc, format!("constant cast from '{f}' to '{t}'"))
     }
 
     /// The value of type `target` that the constant `v` of tagged type

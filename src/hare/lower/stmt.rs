@@ -1,5 +1,6 @@
 //! Statement and control-flow lowering from Hare HIR to `badc` SSA.
 
+use alloc::format;
 use alloc::vec::Vec;
 
 use crate::c5::ir::{BinOp as SsaBinOp, LoadKind, StoreKind, ValueId};
@@ -963,20 +964,23 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             return;
         }
         if matches!(self.ts().get(to_d).kind, TyKind::Tagged(_)) {
-            let direct_member = self.ts().tagged_direct_member(to_ty, from_ty);
-            if direct_member.is_none()
-                && matches!(self.ts().get(from_d).kind, TyKind::Tagged(_))
-                && (self.ts().tagged_subset_compat(to_ty, from_ty)
-                    || self.ts().tagged_subset_compat(from_ty, to_ty))
-            {
-                let src = self.materialize_addr(val, from_ty);
-                let copied = self.copy_tagged_to_tagged(src, from_ty, to_ty);
-                self.store_val_to_slot(slot, copied, to_ty);
+            // A value the checker leaves unconverted (a yield, a branch) is
+            // stored as the member it selects, as `store_as_member` stores it.
+            let Some(matched) = self.ts().tagged_select_subtype(to_ty, from_ty) else {
+                let ts = self.ts();
+                if matches!(ts.get(from_d).kind, TyKind::Tagged(_))
+                    && (ts.tagged_subset_compat(to_ty, from_ty)
+                        || ts.tagged_subset_compat(from_ty, to_ty))
+                {
+                    let src = self.materialize_addr(val, from_ty);
+                    let copied = self.copy_tagged_to_tagged(src, from_ty, to_ty);
+                    self.store_val_to_slot(slot, copied, to_ty);
+                } else {
+                    let (t, f) = (ts.format_type(to_ty), ts.format_type(from_ty));
+                    self.internal_error(format!("'{f}' stored in '{t}' selects no member"));
+                }
                 return;
-            }
-            let matched = direct_member
-                .or_else(|| self.ts().tagged_select_subtype(to_ty, from_ty))
-                .unwrap_or(from_ty);
+            };
             let dst = self.b.local_addr(slot);
             let tag = self.b.imm(self.ts().hash_of(matched) as i64);
             self.b.store(dst, tag, StoreKind::I32);

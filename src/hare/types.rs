@@ -127,6 +127,17 @@ pub enum TyKind {
     Rconst(u32),
 }
 
+/// How a cast between two types, one of them a tagged union, converts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaggedCast {
+    /// Both are tagged unions, the members of one among the other's.
+    Retag,
+    /// The value is stored as this member of the target.
+    Into(TypeId),
+    /// This member of the operand is extracted and converted to the target.
+    OutOf(TypeId),
+}
+
 /// What a match case, type test or type assertion selects in a tagged union.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TagSelect {
@@ -1318,6 +1329,29 @@ impl TypeStore {
         }
     }
 
+    /// How `from` casts to `to` when either is a tagged union (specification
+    /// 6.7.36.7): between tagged unions one of whose member sets holds the
+    /// other, into the member of `to` that `from` selects, or out of the
+    /// member of `from` that `to` selects.
+    pub fn tagged_cast(&self, to: TypeId, from: TypeId) -> Option<TaggedCast> {
+        let tagged = |t| matches!(self.get(self.dealias(t)).kind, TyKind::Tagged(_));
+        if tagged(to)
+            && tagged(from)
+            && (self.tagged_subset_compat(to, from) || self.tagged_subset_compat(from, to))
+        {
+            return Some(TaggedCast::Retag);
+        }
+        if tagged(to)
+            && let Some(m) = self.tagged_select_subtype(to, from)
+        {
+            return Some(TaggedCast::Into(m));
+        }
+        if tagged(from) {
+            return self.tagged_select_subtype(from, to).map(TaggedCast::OutOf);
+        }
+        None
+    }
+
     pub fn is_castable(&self, to_orig: TypeId, from_orig: TypeId) -> Option<TypeId> {
         if matches!(to_orig, TypeId::INVALID | TypeId::UNDEFINED) {
             return Some(to_orig);
@@ -1327,24 +1361,10 @@ impl TypeStore {
         if matches!(self.get(from_d).kind, TyKind::Tagged(_))
             || matches!(self.get(to_d).kind, TyKind::Tagged(_))
         {
-            if matches!(self.get(from_d).kind, TyKind::Tagged(_))
-                && matches!(self.get(to_d).kind, TyKind::Tagged(_))
-                && (self.tagged_subset_compat(to_orig, from_orig)
-                    || self.tagged_subset_compat(from_orig, to_orig))
-            {
-                return Some(to_orig);
-            }
-            if matches!(self.get(to_d).kind, TyKind::Tagged(_))
-                && let Some(sub) = self.tagged_select_subtype(to_orig, from_orig)
-            {
-                return Some(sub);
-            }
-            if matches!(self.get(from_d).kind, TyKind::Tagged(_))
-                && let Some(sub) = self.tagged_select_subtype(from_orig, to_orig)
-            {
-                return Some(sub);
-            }
-            return None;
+            return self.tagged_cast(to_orig, from_orig).map(|c| match c {
+                TaggedCast::Retag => to_orig,
+                TaggedCast::Into(m) | TaggedCast::OutOf(m) => m,
+            });
         }
         if to_d == from_d {
             return Some(to_orig);

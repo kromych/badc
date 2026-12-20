@@ -10,7 +10,7 @@ use crate::c5::program::{CodeReloc, DataReloc, ExternDataReloc, InitFunc, Progra
 use crate::c5::symbol::{Linkage, Symbol as C5Symbol};
 use crate::c5::token::Token as C5Token;
 
-use super::super::ast::Variadism;
+use super::super::ast::{PrimType, Variadism};
 use super::super::error::{ErrorKind, HareError, Loc};
 use super::super::hir::{ConstVal, HirUnit, SliceBase, SymId, SymKind};
 use super::super::types::{SIZE_UNDEFINED, TyKind, TypeId, TypeStore, align_up};
@@ -663,100 +663,113 @@ impl<'a> DataBuilder<'a> {
         }
     }
 
+    /// Writes the constant `cv` of type `ty` at `off`, by the representation
+    /// of `ty`; a constant of another shape is the checker's defect.
     pub(crate) fn write_const_val(&mut self, off: u64, ty: TypeId, cv: &ConstVal, tls: bool) {
-        if abi::is_zero_sized(&self.unit.types, ty) || matches!(cv, ConstVal::Undefined) {
+        let unit = self.unit;
+        let ts = &unit.types;
+        if abi::is_zero_sized(ts, ty) || matches!(cv, ConstVal::Undefined) {
             return;
         }
-        let d = self.unit.types.enum_storage(ty);
-        match cv {
-            ConstVal::Bool(b) => self.write_bytes(off, &[*b as u8], tls),
-            ConstVal::Int(n) => {
-                let sz = self.unit.types.size_of(d);
-                write_int_sized(self, off, *n as u64, sz, tls);
+        let d = ts.enum_storage(ty);
+        let int_like = ts.is_integer(d) || d == TypeId::RUNE;
+        let ptr_like = matches!(ts.get(d).kind, TyKind::Pointer { .. }) || d == TypeId::UINTPTR;
+        match (&ts.get(d).kind, cv) {
+            (TyKind::Prim(PrimType::Bool), ConstVal::Bool(b)) => {
+                self.write_bytes(off, &[*b as u8], tls);
             }
-            ConstVal::Uint(n) => {
-                let sz = self.unit.types.size_of(d);
-                write_int_sized(self, off, *n, sz, tls);
+            (_, ConstVal::Int(n)) if int_like => {
+                write_int_sized(self, off, *n as u64, ts.size_of(d), tls)
             }
-            ConstVal::Rune(r) => {
-                let sz = self.unit.types.size_of(d);
-                write_int_sized(self, off, *r as u64, sz, tls);
+            (_, ConstVal::Uint(n)) if int_like || ptr_like => {
+                write_int_sized(self, off, *n, ts.size_of(d), tls);
             }
-            ConstVal::Float(f) => {
-                if d == TypeId::F32 {
-                    self.write_bytes(off, &(*f as f32).to_bits().to_le_bytes(), tls);
-                } else {
-                    self.write_bytes(off, &f.to_bits().to_le_bytes(), tls);
-                }
+            (_, ConstVal::Rune(r)) if int_like => {
+                write_int_sized(self, off, u64::from(*r), ts.size_of(d), tls);
             }
-            ConstVal::Null => self.write_bytes(off, &0u64.to_le_bytes(), tls),
-            ConstVal::Void | ConstVal::Done | ConstVal::Nomem | ConstVal::Undefined => {}
-            ConstVal::Str(bytes) => self.write_str_at(off, bytes, tls),
-            ConstVal::Addr { sym, offset } => self.emit_global_reloc(off, *sym, *offset, tls),
-            ConstVal::Array(arr) => {
-                if let TyKind::Array { elem, .. } = self.unit.types.get(d).kind {
-                    let esz = self.unit.types.size_of(elem);
-                    if esz != 0 && esz != SIZE_UNDEFINED {
-                        for (i, el) in arr.iter().enumerate() {
-                            self.write_const_val(off + (i as u64) * esz, elem, el, tls);
-                        }
+            (TyKind::Prim(PrimType::F32), ConstVal::Float(f)) => {
+                self.write_bytes(off, &(*f as f32).to_bits().to_le_bytes(), tls);
+            }
+            (TyKind::Prim(PrimType::F64), ConstVal::Float(f)) => {
+                self.write_bytes(off, &f.to_bits().to_le_bytes(), tls);
+            }
+            (_, ConstVal::Null) if ptr_like => self.write_bytes(off, &0u64.to_le_bytes(), tls),
+            (_, ConstVal::Addr { sym, offset }) if ptr_like => {
+                self.emit_global_reloc(off, *sym, *offset, tls);
+            }
+            (TyKind::Prim(PrimType::Str), ConstVal::Str(bytes)) => {
+                self.write_str_at(off, bytes, tls)
+            }
+            (TyKind::Array { elem, .. }, ConstVal::Array(arr)) => {
+                let esz = ts.size_of(*elem);
+                if esz != 0 && esz != SIZE_UNDEFINED {
+                    for (i, el) in arr.iter().enumerate() {
+                        self.write_const_val(off + (i as u64) * esz, *elem, el, tls);
                     }
                 }
             }
-            ConstVal::Slice {
-                base,
-                start,
-                len,
-                cap,
-            } => {
-                let elem_ty = match self.unit.types.get(d).kind {
-                    TyKind::Slice(e) => e,
-                    _ => TypeId::U8,
-                };
-                let esz = {
-                    let s = self.unit.types.size_of(elem_ty);
-                    if s == SIZE_UNDEFINED { 0 } else { s }
-                };
-                let eal = self.unit.types.align_of(elem_ty).max(1);
-                match base {
-                    SliceBase::Inline(elems) => {
-                        if !elems.is_empty() && esz > 0 {
-                            let total = (elems.len() as u64) * esz;
-                            let arr_off = self.alloc_data_bytes(total, eal, false);
-                            for (i, el) in elems.iter().enumerate() {
-                                self.write_const_val(
-                                    arr_off + (i as u64) * esz,
-                                    elem_ty,
-                                    el,
-                                    false,
-                                );
-                            }
-                            let target = arr_off + (*start) * esz;
-                            self.emit_data_reloc(off, target, arr_off, None, tls);
-                        } else {
-                            self.write_bytes(off, &0u64.to_le_bytes(), tls);
-                        }
-                    }
-                    SliceBase::Global { sym, offset } => {
-                        let byte_off = (*offset) + (*start) * esz;
-                        self.emit_global_reloc(off, *sym, byte_off as i64, tls);
-                    }
-                }
+            (
+                TyKind::Slice(elem),
+                ConstVal::Slice {
+                    base,
+                    start,
+                    len,
+                    cap,
+                },
+            ) => {
+                self.write_const_slice(off, *elem, base, *start, tls);
                 self.write_bytes(off + 8, &len.to_le_bytes(), tls);
                 self.write_bytes(off + 16, &cap.to_le_bytes(), tls);
             }
-            ConstVal::Struct(fields) | ConstVal::Tuple(fields) => {
+            (TyKind::Struct { .. } | TyKind::Union { .. }, ConstVal::Struct(fields))
+            | (TyKind::Tuple(_), ConstVal::Tuple(fields)) => {
                 for (foff, fty, fval) in fields {
                     self.write_const_val(off + *foff, *fty, fval, tls);
                 }
             }
-            ConstVal::Tagged { tag, val } => {
-                let tag_hash = self.unit.types.hash_of(*tag);
-                self.write_bytes(off, &tag_hash.to_le_bytes(), tls);
-                if !abi::is_zero_sized(&self.unit.types, *tag) {
-                    let poff = self.unit.types.tagged_payload_offset(*tag);
-                    self.write_const_val(off + poff, *tag, val, tls);
+            (TyKind::Tagged(members), ConstVal::Tagged { tag, val }) if members.contains(tag) => {
+                self.write_bytes(off, &ts.hash_of(*tag).to_le_bytes(), tls);
+                let poff = ts.tagged_payload_offset(*tag);
+                self.write_const_val(off + poff, *tag, val, tls);
+            }
+            _ => {
+                let msg = format!(
+                    "{} constant of type '{}'",
+                    const_kind(cv),
+                    ts.format_type(ty)
+                );
+                self.internal_error(Loc::default(), msg);
+            }
+        }
+    }
+
+    /// The data pointer of a slice constant: an array of its elements staged
+    /// in data, or the address in a global object it slices.
+    fn write_const_slice(
+        &mut self,
+        off: u64,
+        elem: TypeId,
+        base: &SliceBase,
+        start: u64,
+        tls: bool,
+    ) {
+        let ts = &self.unit.types;
+        let esz = match ts.size_of(elem) {
+            SIZE_UNDEFINED => 0,
+            s => s,
+        };
+        let eal = ts.align_of(elem).max(1);
+        match base {
+            SliceBase::Inline(elems) if !elems.is_empty() && esz > 0 => {
+                let arr_off = self.alloc_data_bytes((elems.len() as u64) * esz, eal, false);
+                for (i, el) in elems.iter().enumerate() {
+                    self.write_const_val(arr_off + (i as u64) * esz, elem, el, false);
                 }
+                self.emit_data_reloc(off, arr_off + start * esz, arr_off, None, tls);
+            }
+            SliceBase::Inline(_) => self.write_bytes(off, &0u64.to_le_bytes(), tls),
+            SliceBase::Global { sym, offset } => {
+                self.emit_global_reloc(off, *sym, (offset + start * esz) as i64, tls);
             }
         }
     }
@@ -769,6 +782,25 @@ impl<'a> DataBuilder<'a> {
         let file = self.unit.source_files.get(loc.file).cloned();
         let err = HareError::new(ErrorKind::Internal, loc, message);
         self.errors.push(err.with_file(file.unwrap_or_default()));
+    }
+}
+
+/// The shape of a constant, for diagnostics.
+fn const_kind(cv: &ConstVal) -> &'static str {
+    match cv {
+        ConstVal::Bool(_) => "a bool",
+        ConstVal::Int(_) | ConstVal::Uint(_) => "an integer",
+        ConstVal::Float(_) => "a float",
+        ConstVal::Rune(_) => "a rune",
+        ConstVal::Str(_) => "a string",
+        ConstVal::Null => "a null",
+        ConstVal::Void | ConstVal::Done | ConstVal::Nomem | ConstVal::Undefined => "a zero-sized",
+        ConstVal::Array(_) => "an array",
+        ConstVal::Slice { .. } => "a slice",
+        ConstVal::Struct(_) => "a struct",
+        ConstVal::Tuple(_) => "a tuple",
+        ConstVal::Tagged { .. } => "a tagged",
+        ConstVal::Addr { .. } => "an address",
     }
 }
 

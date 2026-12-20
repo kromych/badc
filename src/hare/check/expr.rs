@@ -8,7 +8,7 @@ use super::super::ast::{self, AllocKind, BinOp, CastKind, ExprKind, UnOp, Variad
 use super::super::error::{ErrorKind, HareError, HareResult, Loc};
 use super::super::hir::{ConstVal, FixedAbort, HirExpr, HirExprKind, HirMatchCase, SymKind};
 use super::super::token::NumSuffix;
-use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId};
+use super::super::types::{ArrayKind, SIZE_UNDEFINED, TaggedCast, TyKind, TypeId};
 use super::{Checker, ScopeItem};
 
 impl Checker {
@@ -1447,6 +1447,19 @@ impl Checker {
                         ),
                     );
                 }
+                if let Some(TaggedCast::OutOf(m)) = self.types.tagged_cast(target, hval.ty)
+                    && m != target
+                {
+                    Self::wrap_cast_in_place(&mut hval, m);
+                }
+                if matches!(
+                    self.types.get(self.types.dealias(target)).kind,
+                    TyKind::Tagged(_)
+                ) {
+                    self.store_as_member(&mut hval, target)?;
+                    hval.loc = loc;
+                    return Ok(hval);
+                }
                 Ok(HirExpr {
                     loc,
                     ty: target,
@@ -2329,21 +2342,13 @@ impl Checker {
             }
             return Ok(());
         }
+        let to_tagged = matches!(
+            self.types.get(self.types.dealias(target)).kind,
+            TyKind::Tagged(_)
+        );
         if self.types.is_flexible(expr.ty) {
-            let td = self.types.dealias(target);
-            if matches!(self.types.get(td).kind, TyKind::Tagged(_))
-                && let Some(sub) = self.types.tagged_select_subtype(target, expr.ty)
-            {
-                if matches!(
-                    self.types.get(self.types.dealias(sub)).kind,
-                    TyKind::Tagged(_)
-                ) {
-                    self.coerce_in_place(expr, sub)?;
-                } else {
-                    self.retype_flexible(expr, sub)?;
-                }
-                Self::wrap_cast_in_place(expr, target);
-                return Ok(());
+            if to_tagged && self.types.tagged_select_subtype(target, expr.ty).is_some() {
+                return self.store_as_member(expr, target);
             }
             if self.types.flexible_fits(target, expr.ty) {
                 self.retype_flexible(expr, target)?;
@@ -2373,16 +2378,38 @@ impl Checker {
             expr.ty = target;
             return Ok(());
         }
-        if self.types.dealias(expr.ty) != self.types.dealias(target)
-            || matches!(
-                self.types.get(self.types.dealias(target)).kind,
-                TyKind::Tagged(_)
-            )
-        {
+        if to_tagged {
+            return self.store_as_member(expr, target);
+        }
+        if self.types.dealias(expr.ty) != self.types.dealias(target) {
             Self::wrap_cast_in_place(expr, target);
         } else {
             expr.ty = target;
         }
+        Ok(())
+    }
+
+    /// Converts `expr` into the tagged union `tagged` through the member it
+    /// selects (specification 6.7.47.9), so that a cast into a tagged union
+    /// holds a value of exactly one of its members, or of a tagged union of
+    /// its members, and constant evaluation and lowering select nothing.
+    fn store_as_member(&mut self, expr: &mut HirExpr, tagged: TypeId) -> HareResult<()> {
+        if let Some(m) = self.types.tagged_select_subtype(tagged, expr.ty)
+            && m != expr.ty
+        {
+            let m_tagged = matches!(
+                self.types.get(self.types.dealias(m)).kind,
+                TyKind::Tagged(_)
+            );
+            if self.types.is_flexible(expr.ty) && !m_tagged {
+                self.retype_flexible(expr, m)?;
+            } else if self.types.is_assignable(m, expr.ty) {
+                self.coerce_in_place(expr, m)?;
+            } else {
+                Self::wrap_cast_in_place(expr, m);
+            }
+        }
+        Self::wrap_cast_in_place(expr, tagged);
         Ok(())
     }
 }

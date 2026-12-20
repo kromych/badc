@@ -1896,6 +1896,8 @@ pub fn float_format(types: &TypeTable, ty: TypeId) -> Format {
     match bits {
         80 if types.target.is_x86_64() => fmt.with_nan_rules(NanRules::X87),
         80 | 128 => fmt.with_nan_rules(NanRules::CompilerRt),
+        32 | 64 if types.target.is_x86_64() => fmt.with_nan_rules(NanRules::Sse),
+        32 | 64 => fmt.with_nan_rules(NanRules::Arm),
         _ => fmt,
     }
 }

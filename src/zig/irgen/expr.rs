@@ -2359,23 +2359,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 HirBinOp::Gt => BinOp::Fgt,
                 HirBinOp::Ge => BinOp::Fge,
                 HirBinOp::Rem => {
-                    let cname = if is_f32 { "fmodf" } else { "fmod" };
-                    let call_ty = match fbits {
-                        16 | 32 => TypeId::F32,
-                        _ => TypeId::F64,
+                    let (call_ty, bits) = if is_f32 {
+                        (TypeId::F32, 32)
+                    } else {
+                        (TypeId::F64, 64)
                     };
-                    let bidx =
-                        self.m
-                            .ensure_c_binding_typed(cname, &[call_ty, call_ty], call_ty, false);
-                    let mut mask = FpMask::EMPTY;
-                    mask.set(0);
-                    mask.set(1);
-                    let mut widths = ArgWidths::default();
-                    let w = if is_f32 { 4 } else { 8 };
-                    widths.set(0, w);
-                    widths.set(1, w);
-                    let r = self.b.call_c(bidx, vec![fa, fb], mask, true);
-                    self.b.set_call_arg_widths(r, widths);
+                    let args = [(IrVal::Scalar(fa), call_ty), (IrVal::Scalar(fb), call_ty)];
+                    let r = self.call_routine(&format!("fmod_f{bits}"), &args, call_ty);
+                    let r = self.as_scalar(r, call_ty);
                     let r = if is_f32 { self.b.mark_f32(r) } else { r };
                     return if is_f16 { self.emit_f32_to_f16(r) } else { r };
                 }
@@ -4174,6 +4165,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             _ => args,
         };
         match op {
+            _ if is_float && self.builtin_routine(op, in_ty).is_some() => {
+                let name = self.builtin_routine(op, in_ty).unwrap_or_default();
+                let a: Vec<(IrVal, TypeId)> =
+                    args.iter().map(|&v| (IrVal::Scalar(v), in_ty)).collect();
+                let r = self.call_routine(&name, &a, in_ty);
+                let r = self.as_scalar(r, in_ty);
+                if is_f32 { self.b.mark_f32(r) } else { r }
+            }
             HirBuiltinOp::Sqrt | HirBuiltinOp::Floor | HirBuiltinOp::Ceil | HirBuiltinOp::Trunc => {
                 let intr = match (op, is_f32) {
                     (HirBuiltinOp::Sqrt, true) => Intrinsic::Sqrtf,

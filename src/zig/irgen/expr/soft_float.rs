@@ -87,6 +87,21 @@ impl FnIrGen<'_, '_> {
         self.call_soft(name, args, ty, ty)
     }
 
+    /// The compiler-rt routine Zig's code rounds an `f32` or `f64` to an
+    /// integer or computes a fused multiply-add with on the target.
+    pub(super) fn builtin_routine(&self, op: HirBuiltinOp, ty: TypeId) -> Option<String> {
+        use HirBuiltinOp as B;
+        let rt = match op {
+            B::Floor => RtOp::Floor,
+            B::Ceil => RtOp::Ceil,
+            B::Trunc => RtOp::Trunc,
+            B::Round => RtOp::Round,
+            B::MulAdd => RtOp::Fma,
+            _ => return None,
+        };
+        routine(rt, self.types().float_bits(ty)?, self.m.target)
+    }
+
     /// The compiler-rt routine Zig's code converts `src` floats to `dst` with.
     fn rt_conversion_name(&self, src: TypeId, dst: TypeId) -> Option<String> {
         let (sb, db) = (self.types().float_bits(src)?, self.types().float_bits(dst)?);

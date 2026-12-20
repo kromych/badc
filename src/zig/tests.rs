@@ -8045,6 +8045,90 @@ fn bundled_compiler_rt_declares_every_float_routine() {
         let name = name.expect("a routine for every operation and conversion");
         assert!(src.contains(&format!("pub fn {name}(")), "{name}");
     }
+    let x64 = crate::c5::codegen::Target::LinuxX64;
+    let narrow = ops
+        .iter()
+        .flat_map(|&op| [32, 64].map(|b| routine(op, b, x64)));
+    for name in narrow.flatten() {
+        assert!(src.contains(&format!("pub fn {name}(")), "{name}");
+    }
+}
+
+/// `f32` and `f64` NaN results at run time and at comptime follow the
+/// target's instructions: on aarch64 a signaling NaN operand propagates and
+/// a fused multiply-add takes its addend first; on x86-64 the first NaN
+/// propagates, the default NaN is negative, and compiler-rt's routines
+/// round to an integer, keeping a NaN unchanged, and compute fused
+/// multiply-adds. The remainder is compiler-rt's on both.
+#[test]
+fn narrow_float_nans_follow_the_target_at_run_time_and_comptime() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const builtin = @import("builtin");
+fn Other(comptime T: type) type {
+    return if (T == f32) f64 else f32;
+}
+fn ops(comptime T: type, qn: T, q2: T, sn: T, zero: T, one: T, inf: T) [29]T {
+    return .{
+        zero / zero, qn + sn, sn + qn, one - qn, sn - zero, qn * sn, sn / qn, qn / sn,
+        @rem(one, zero), @rem(sn, one), @rem(qn, sn), @sqrt(sn), @sqrt(-one),
+        @floor(sn), @ceil(sn), @trunc(sn), @round(sn),
+        @mulAdd(T, qn, sn, one), @mulAdd(T, one, one, sn), @mulAdd(T, sn, one, qn),
+        @mulAdd(T, qn, one, sn), @mulAdd(T, zero, inf, qn), @mulAdd(T, zero, inf, one),
+        @floatCast(@as(Other(T), @floatCast(sn))), -one * inf + inf, qn + one, one + sn, sn * qn,
+        @mulAdd(T, qn, one, q2),
+    };
+}
+fn want(comptime T: type, x64: bool) [29]u64 {
+    const fb = std.math.floatFractionalBits(T);
+    const top: u64 = ((1 << std.math.floatExponentBits(T)) - 1) << fb;
+    const quiet: u64 = 1 << (fb - 1);
+    const q = top | quiet | 0x123 << (fb - 12);
+    const q2 = top | quiet | 0x89a << (fb - 12);
+    const s = top | 0x567 << (fb - 12);
+    const sq = s | quiet;
+    const d = top | quiet;
+    if (x64) {
+        const nd = d | 1 << (@bitSizeOf(T) - 1);
+        const z_sn = if (T == f32) sq else s;
+        return .{ nd, q, sq, q, sq, q, sq, q, nd, sq, q, sq, nd, s, s, s, s, q, z_sn, sq, q, nd, nd, sq, nd, q, sq, sq, q };
+    }
+    return .{ d, sq, sq, q, sq, sq, sq, sq, d, sq, sq, sq, d, sq, sq, sq, sq, sq, sq, sq, sq, d, d, sq, d, q, sq, sq, q2 };
+}
+fn check(comptime T: type) u8 {
+    const U = @Int(.unsigned, @bitSizeOf(T));
+    const fb = std.math.floatFractionalBits(T);
+    const top: U = ((1 << std.math.floatExponentBits(T)) - 1) << fb;
+    const qn_c: T = @bitCast(top | 1 << (fb - 1) | 0x123 << (fb - 12));
+    const q2_c: T = @bitCast(top | 1 << (fb - 1) | 0x89a << (fb - 12));
+    const sn_c: T = @bitCast(top | 0x567 << (fb - 12));
+    var qn = qn_c;
+    var q2 = q2_c;
+    var sn = sn_c;
+    var zero: T = 0.0;
+    var one: T = 1.0;
+    var inf = std.math.inf(T);
+    _ = .{ &qn, &q2, &sn, &zero, &one, &inf };
+    const rt = ops(T, qn, q2, sn, zero, one, inf);
+    const ct = comptime ops(T, qn_c, q2_c, sn_c, 0.0, 1.0, std.math.inf(T));
+    const w = want(T, builtin.cpu.arch == .x86_64);
+    for (rt, ct, w, 0..) |r, c, e, i| {
+        if (@as(U, @bitCast(r)) != e) return @intCast(i + 1);
+        if (@as(U, @bitCast(c)) != e) return @intCast(i + 31);
+    }
+    return 0;
+}
+pub fn main() u8 {
+    const a = check(f32);
+    if (a != 0) return a;
+    const b = check(f64);
+    if (b != 0) return b + 100;
+    return 42;
+}
+"#,
+        42,
+    );
 }
 
 /// `f80` and `f128` NaN results at run time and at comptime match Zig's:

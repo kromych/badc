@@ -1,6 +1,6 @@
 //! Zig 0.17.1 compiler-rt's `f32`, `f64`, `f80` and `f128` sin, cos, tan,
-//! exp, exp2, log, log2 and log10, and its `f80` and `f128` arithmetic,
-//! remainder, square root, rounding, fused multiply-add and conversions
+//! exp, exp2, log, log2, log10, remainder, rounding and fused multiply-add,
+//! and its `f80` and `f128` arithmetic, square root and conversions
 //! (`lib/compiler_rt`), with the `std.math` helpers they use;
 //! `compiler_rt.LICENSE` holds their licenses. The transcendental builtins
 //! call them at run time and evaluate them at comptime, as Zig does, an
@@ -6082,4 +6082,348 @@ pub fn f80_floatCast_f128(a: f128) f80 {
 
     res.exp |= sign;
     return res.toFloat();
+}
+
+pub fn fmod_f32(x: f32, y: f32) f32 {
+    return generic_fmod(f32, x, y);
+}
+
+pub fn fmod_f64(x: f64, y: f64) f64 {
+    return generic_fmod(f64, x, y);
+}
+
+inline fn generic_fmod(comptime T: type, x: T, y: T) T {
+    const bits = @typeInfo(T).float.bits;
+    const uint = @Int(.unsigned, bits);
+    comptime math.assert(T == f32 or T == f64);
+    const digits = if (T == f32) 23 else 52;
+    const exp_bits = if (T == f32) 9 else 12;
+    const bits_minus_1 = bits - 1;
+    const mask = if (T == f32) 0xff else 0x7ff;
+    var ux: uint = @bitCast(x);
+    var uy: uint = @bitCast(y);
+    var ex: i32 = @intCast((ux >> digits) & mask);
+    var ey: i32 = @intCast((uy >> digits) & mask);
+    const sx = if (T == f32) @as(u32, @intCast(ux & 0x80000000)) else @as(i32, @intCast(ux >> bits_minus_1));
+    var i: uint = undefined;
+
+    if (uy << 1 == 0 or math.isNan(@as(T, @bitCast(uy))) or ex == mask)
+        return (x * y) / (x * y);
+
+    if (ux << 1 <= uy << 1) {
+        if (ux << 1 == uy << 1)
+            return 0 * x;
+        return x;
+    }
+
+    // normalize x and y
+    if (ex == 0) {
+        i = ux << exp_bits;
+        while (i >> bits_minus_1 == 0) : ({
+            ex -= 1;
+            i <<= 1;
+        }) {}
+        ux <<= @intCast(@as(u32, @bitCast(-ex + 1)));
+    } else {
+        ux &= math.maxInt(uint) >> exp_bits;
+        ux |= 1 << digits;
+    }
+    if (ey == 0) {
+        i = uy << exp_bits;
+        while (i >> bits_minus_1 == 0) : ({
+            ey -= 1;
+            i <<= 1;
+        }) {}
+        uy <<= @intCast(@as(u32, @bitCast(-ey + 1)));
+    } else {
+        uy &= math.maxInt(uint) >> exp_bits;
+        uy |= 1 << digits;
+    }
+
+    // x mod y
+    while (ex > ey) : (ex -= 1) {
+        i = ux -% uy;
+        if (i >> bits_minus_1 == 0) {
+            if (i == 0)
+                return 0 * x;
+            ux = i;
+        }
+        ux <<= 1;
+    }
+    i = ux -% uy;
+    if (i >> bits_minus_1 == 0) {
+        if (i == 0)
+            return 0 * x;
+        ux = i;
+    }
+    while (ux >> digits == 0) : ({
+        ux <<= 1;
+        ex -= 1;
+    }) {}
+
+    // scale result up
+    if (ex > 0) {
+        ux -%= 1 << digits;
+        ux |= @as(uint, @as(u32, @bitCast(ex))) << digits;
+    } else {
+        ux >>= @intCast(@as(u32, @bitCast(-ex + 1)));
+    }
+    if (T == f32) {
+        ux |= sx;
+    } else {
+        ux |= @as(uint, @intCast(sx)) << bits_minus_1;
+    }
+    return @bitCast(ux);
+}
+
+pub fn ceil_f32(x: f32) f32 {
+    return floor_ceil_impl(f32, .ceil, x);
+}
+
+pub fn ceil_f64(x: f64) f64 {
+    return floor_ceil_impl(f64, .ceil, x);
+}
+
+pub fn floor_f32(x: f32) f32 {
+    return floor_ceil_impl(f32, .floor, x);
+}
+
+pub fn floor_f64(x: f64) f64 {
+    return floor_ceil_impl(f64, .floor, x);
+}
+
+pub fn trunc_f32(x: f32) f32 {
+    const u: u32 = @bitCast(x);
+    var e = @as(i32, @intCast(((u >> 23) & 0xFF))) - 0x7F + 9;
+    var m: u32 = undefined;
+
+    if (e >= 23 + 9) {
+        return x;
+    }
+    if (e < 9) {
+        e = 1;
+    }
+
+    m = @as(u32, math.maxInt(u32)) >> @intCast(e);
+    if (u & m == 0) {
+        return x;
+    } else {
+        return @bitCast(u & ~m);
+    }
+}
+
+pub fn trunc_f64(x: f64) f64 {
+    const u: u64 = @bitCast(x);
+    var e = @as(i32, @intCast(((u >> 52) & 0x7FF))) - 0x3FF + 12;
+    var m: u64 = undefined;
+
+    if (e >= 52 + 12) {
+        return x;
+    }
+    if (e < 12) {
+        e = 1;
+    }
+
+    m = @as(u64, math.maxInt(u64)) >> @intCast(e);
+    if (u & m == 0) {
+        return x;
+    } else {
+        return @bitCast(u & ~m);
+    }
+}
+
+pub fn round_f32(x_: f32) f32 {
+    const f32_toint = 1.0 / math.floatEps(f32);
+
+    var x = x_;
+    const u: u32 = @bitCast(x);
+    const e = (u >> 23) & 0xFF;
+    var y: f32 = undefined;
+
+    if (e >= 0x7F + 23) {
+        return x;
+    }
+    if (u >> 31 != 0) {
+        x = -x;
+    }
+    if (e < 0x7F - 1) {
+        return 0 * @as(f32, @bitCast(u));
+    }
+
+    y = x + f32_toint - f32_toint - x;
+    if (y > 0.5) {
+        y = y + x - 1;
+    } else if (y <= -0.5) {
+        y = y + x + 1;
+    } else {
+        y = y + x;
+    }
+
+    if (u >> 31 != 0) {
+        return -y;
+    } else {
+        return y;
+    }
+}
+
+pub fn round_f64(x_: f64) f64 {
+    const f64_toint = 1.0 / math.floatEps(f64);
+
+    var x = x_;
+    const u: u64 = @bitCast(x);
+    const e = (u >> 52) & 0x7FF;
+    var y: f64 = undefined;
+
+    if (e >= 0x3FF + 52) {
+        return x;
+    }
+    if (u >> 63 != 0) {
+        x = -x;
+    }
+    if (e < 0x3ff - 1) {
+        return 0 * @as(f64, @bitCast(u));
+    }
+
+    y = x + f64_toint - f64_toint - x;
+    if (y > 0.5) {
+        y = y + x - 1;
+    } else if (y <= -0.5) {
+        y = y + x + 1;
+    } else {
+        y = y + x;
+    }
+
+    if (u >> 63 != 0) {
+        return -y;
+    } else {
+        return y;
+    }
+}
+
+fn add_adjusted(a: f64, b: f64) f64 {
+    var sum = dd_add(a, b);
+    if (sum.lo != 0) {
+        var uhii: u64 = @bitCast(sum.hi);
+        if (uhii & 1 == 0) {
+            // hibits += copysign(1.0, sum.hi, sum.lo)
+            const uloi: u64 = @bitCast(sum.lo);
+            uhii = uhii + 1 - ((uhii ^ uloi) >> 62);
+            sum.hi = @bitCast(uhii);
+        }
+    }
+    return sum.hi;
+}
+
+fn add_and_denorm(a: f64, b: f64, scale: i32) f64 {
+    var sum = dd_add(a, b);
+    if (sum.lo != 0) {
+        var uhii: u64 = @bitCast(sum.hi);
+        const bits_lost = -@as(i32, @intCast((uhii >> 52) & 0x7FF)) - scale + 1;
+        if ((bits_lost != 1) != (uhii & 1 != 0)) {
+            const uloi: u64 = @bitCast(sum.lo);
+            uhii = uhii + 1 - (((uhii ^ uloi) >> 62) & 2);
+            sum.hi = @bitCast(uhii);
+        }
+    }
+    return math.scalbn(sum.hi, scale);
+}
+
+const dd = struct {
+    hi: f64,
+    lo: f64,
+};
+
+fn dd_add(a: f64, b: f64) dd {
+    var ret: dd = undefined;
+    ret.hi = a + b;
+    const s = ret.hi - a;
+    ret.lo = (a - (ret.hi - s)) + (b - s);
+    return ret;
+}
+
+fn dd_mul(a: f64, b: f64) dd {
+    var ret: dd = undefined;
+    const split: f64 = 0x1.0p27 + 1.0;
+
+    var p = a * split;
+    var ha = a - p;
+    ha += p;
+    const la = a - ha;
+
+    p = b * split;
+    var hb = b - p;
+    hb += p;
+    const lb = b - hb;
+
+    p = ha * hb;
+    const q = ha * lb + la * hb;
+
+    ret.hi = p + q;
+    ret.lo = p - ret.hi + q + la * lb;
+    return ret;
+}
+
+pub fn fma_f32(x: f32, y: f32, z: f32) f32 {
+    const xy = @as(f64, x) * y;
+    const xy_z = xy + z;
+    const u = @as(u64, @bitCast(xy_z));
+    const e = (u >> 52) & 0x7FF;
+
+    if ((u & 0x1FFFFFFF) != 0x10000000 or e == 0x7FF or (xy_z - xy == z and xy_z - z == xy)) {
+        return @floatCast(xy_z);
+    } else {
+        // Correct double rounding at an f32 midpoint.
+        const negative = u >> 63 != 0;
+        const err = if (negative == (z > xy)) xy - xy_z + z else z - xy_z + xy;
+        return @floatCast(@as(f64, @bitCast(if (negative == (err < 0)) u + 1 else u - 1)));
+    }
+}
+
+/// NOTE: Upstream fma.c has been rewritten completely to raise fp exceptions more accurately.
+pub fn fma_f64(x: f64, y: f64, z: f64) f64 {
+    if (!math.isFinite(x) or !math.isFinite(y)) {
+        return x * y + z;
+    }
+    if (!math.isFinite(z)) {
+        return z;
+    }
+    if (x == 0.0 or y == 0.0) {
+        return x * y + z;
+    }
+    if (z == 0.0) {
+        return x * y;
+    }
+
+    const x1 = math.frexp(x);
+    const ex = x1.exponent;
+    const xs = x1.significand;
+    const x2 = math.frexp(y);
+    const ey = x2.exponent;
+    const ys = x2.significand;
+    const x3 = math.frexp(z);
+    const ez = x3.exponent;
+    var zs = x3.significand;
+
+    var spread = ex + ey - ez;
+    if (spread < -53) return z;
+    if (spread <= 53 * 2) {
+        zs = math.scalbn(zs, -spread);
+    } else {
+        zs = math.copysign(math.floatMin(f64), zs);
+    }
+
+    const xy = dd_mul(xs, ys);
+    const r = dd_add(xy.hi, zs);
+    spread = ex + ey;
+
+    if (r.hi == 0.0) {
+        return if (xy.lo == 0.0) xy.hi + zs else math.scalbn(xy.lo, spread);
+    }
+
+    const adj = add_adjusted(r.lo, xy.lo);
+    if (spread + math.ilogb(r.hi) > -1023) {
+        return math.scalbn(r.hi + adj, spread);
+    } else {
+        return add_and_denorm(r.hi, adj, spread);
+    }
 }

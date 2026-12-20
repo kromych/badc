@@ -118,7 +118,7 @@ impl Sema {
     fn routines_of(&self, e: &HirExpr, out: &mut Vec<(String, Span)>) {
         let target = self.types.target;
         let bits = |ty: TypeId| self.types.float_bits(self.types.scalar_type(ty));
-        let rt = |op: RtOp, ty: TypeId| bits(ty).and_then(|b| routine(op, b, target));
+        let rt = |op: RtOp, ty: TypeId| bits(ty).and_then(|b| routine(op, b.max(32), target));
         let names: Vec<String> = match &e.kind {
             HirExprKind::Binary { op, lhs, .. } => (binary_rt_op(*op).and_then(|r| rt(r, lhs.ty)))
                 .into_iter()

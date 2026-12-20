@@ -60,6 +60,11 @@ over generated inputs:
     frame's objects per access made 8,000 pairs cost 2.52 to 2.68 times
     4,000, where 2,000 against 1,000 read under the ceiling.
 
+Each scaling pair also reports its compiles' user and system CPU time
+and minor page faults, where the platform reports a child's: a `2N / N`
+over its ceiling whose user time grows no faster than the pair's input
+is spent in the system.
+
 `--check` fails when any is over its committed ceiling.
 
 The corpus defaults to the eight QuickJS units `demos/quickjs/smoke.py`
@@ -80,6 +85,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
+
+try:
+    import resource
+except ImportError:  # Windows reports no child's CPU time.
+    resource = None
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 QJS = REPO_ROOT / "demos" / "quickjs"
@@ -237,37 +248,75 @@ def returns_source(n: int) -> str:
     return "\n".join(lines) + "\n"
 
 
+class Cost(NamedTuple):
+    """Wall seconds of a build, its user and system CPU seconds, and its
+    minor page faults; the last three 0 where the platform reports none."""
+
+    wall: float
+    user: float
+    sys: float
+    faults: int
+
+
 def build_once(
     badc: Path, src: Path, tmp: Path, link: bool, flags: tuple[str, ...] = ("-g",)
-) -> float:
-    """Seconds to compile `src` with `flags` and, with `link`, to link it."""
+) -> Cost:
+    """The cost of compiling `src` with `flags` and, with `link`, of linking it."""
     obj, exe = tmp / "scale.o", tmp / "scale.out"
     cmds = [[str(badc), *flags, "-c", str(src), "-o", str(obj)]]
     if link:
         cmds.append([str(badc), *flags, str(obj), "-o", str(exe)])
+    before = resource.getrusage(resource.RUSAGE_CHILDREN) if resource else None
     start = time.perf_counter()
     for cmd in cmds:
         r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
         if r.returncode != 0:
             tail = (r.stderr or r.stdout).strip().splitlines()[-3:]
             raise SystemExit(f"[throughput] {src.name} failed:\n" + "\n".join(tail))
-    return time.perf_counter() - start
+    wall = time.perf_counter() - start
+    if before is None:
+        return Cost(wall, 0.0, 0.0, 0)
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return Cost(
+        wall,
+        after.ru_utime - before.ru_utime,
+        after.ru_stime - before.ru_stime,
+        after.ru_minflt - before.ru_minflt,
+    )
 
 
 def scaling(
     badc: Path, reps: int, tmp: Path, n: int, source, link: bool, flags: tuple[str, ...] = ("-g",)
-) -> tuple[float, float]:
-    """The minimum cost of the unit `source` writes for `n` and for `2 * n`,
-    measured back to back as `measure` does its two levels."""
+) -> tuple[Cost, Cost]:
+    """The cost of the fastest build of the unit `source` writes for `n` and
+    for `2 * n`, measured back to back as `measure` does its two levels."""
     srcs = []
     for size in (n, 2 * n):
         srcs.append(tmp / f"{source.__name__}{size}.c")
         srcs[-1].write_text(source(size), encoding="ascii")
-    best = [float("inf"), float("inf")]
+    best: list[Cost | None] = [None, None]
     for _ in range(reps):
         for i, src in enumerate(srcs):
-            best[i] = min(best[i], build_once(badc, src, tmp, link, flags))
+            cost = build_once(badc, src, tmp, link, flags)
+            if best[i] is None or cost.wall < best[i].wall:
+                best[i] = cost
     return best[0], best[1]
+
+
+def growth(pair: tuple[Cost, Cost]) -> tuple[float, str]:
+    """`2N / N` of a scaling pair's wall time, and the pair's CPU times and
+    faults with their `2N / N` where the platform reports them."""
+    n, n2 = pair
+    ratio = n2.wall / n.wall if n.wall else float("inf")
+    if resource is None:
+        return ratio, ""
+    user = n2.user / n.user if n.user else float("inf")
+    faults = n2.faults / n.faults if n.faults else float("inf")
+    return ratio, (
+        f"; user {n.user:.3f}s, {n2.user:.3f}s, 2N/N {user:.2f}; "
+        f"sys {n.sys:.3f}s, {n2.sys:.3f}s; "
+        f"minor faults {n.faults}, {n2.faults}, 2N/N {faults:.2f}"
+    )
 
 
 def compile_once(badc: Path, src: Path, opt: bool, out: Path) -> float:
@@ -347,11 +396,11 @@ def measure(badc: Path, corpus: list[Path], reps: int, out: Path):
 def report(
     o0: dict[str, float],
     o1: dict[str, float],
-    scale: tuple[float, float],
-    asm: tuple[float, float],
-    loops: tuple[float, float],
-    saves: tuple[float, float],
-    returns: tuple[float, float],
+    scale: tuple[Cost, Cost],
+    asm: tuple[Cost, Cost],
+    loops: tuple[Cost, Cost],
+    saves: tuple[Cost, Cost],
+    returns: tuple[Cost, Cost],
     alloc: tuple[int, int, int, int, int],
     check: bool,
 ) -> int:
@@ -372,30 +421,30 @@ def report(
         f"({slowest[0]} over {runner_up[0]}), at -O {tail_o:.1f} "
         f"({slowest_o[0]} over {runner_up_o[0]})"
     )
-    grows = scale[1] / scale[0] if scale[0] else float("inf")
+    grows, cpu = growth(scale)
     print(
-        f"[throughput] {SCALING_FUNCTIONS} functions {scale[0]:.3f}s, "
-        f"{2 * SCALING_FUNCTIONS} functions {scale[1]:.3f}s, 2N/N {grows:.2f}"
+        f"[throughput] {SCALING_FUNCTIONS} functions {scale[0].wall:.3f}s, "
+        f"{2 * SCALING_FUNCTIONS} functions {scale[1].wall:.3f}s, 2N/N {grows:.2f}{cpu}"
     )
-    asm_grows = asm[1] / asm[0] if asm[0] else float("inf")
+    asm_grows, cpu = growth(asm)
     print(
-        f"[throughput] {SCALING_ASM} asm statements {asm[0]:.3f}s, "
-        f"{2 * SCALING_ASM} {asm[1]:.3f}s, 2N/N {asm_grows:.2f}"
+        f"[throughput] {SCALING_ASM} asm statements {asm[0].wall:.3f}s, "
+        f"{2 * SCALING_ASM} {asm[1].wall:.3f}s, 2N/N {asm_grows:.2f}{cpu}"
     )
-    loops_grow = loops[1] / loops[0] if loops[0] else float("inf")
+    loops_grow, cpu = growth(loops)
     print(
-        f"[throughput] {SCALING_LOOPS} loops at -O {loops[0]:.3f}s, "
-        f"{2 * SCALING_LOOPS} {loops[1]:.3f}s, 2N/N {loops_grow:.2f}"
+        f"[throughput] {SCALING_LOOPS} loops at -O {loops[0].wall:.3f}s, "
+        f"{2 * SCALING_LOOPS} {loops[1].wall:.3f}s, 2N/N {loops_grow:.2f}{cpu}"
     )
-    saves_grow = saves[1] / saves[0] if saves[0] else float("inf")
+    saves_grow, cpu = growth(saves)
     print(
-        f"[throughput] {SCALING_SAVES} loops of saves at -O {saves[0]:.3f}s, "
-        f"{2 * SCALING_SAVES} {saves[1]:.3f}s, 2N/N {saves_grow:.2f}"
+        f"[throughput] {SCALING_SAVES} loops of saves at -O {saves[0].wall:.3f}s, "
+        f"{2 * SCALING_SAVES} {saves[1].wall:.3f}s, 2N/N {saves_grow:.2f}{cpu}"
     )
-    returns_grow = returns[1] / returns[0] if returns[0] else float("inf")
+    returns_grow, cpu = growth(returns)
     print(
-        f"[throughput] {SCALING_RETURNS} struct-return pairs at -O {returns[0]:.3f}s, "
-        f"{2 * SCALING_RETURNS} {returns[1]:.3f}s, 2N/N {returns_grow:.2f}"
+        f"[throughput] {SCALING_RETURNS} struct-return pairs at -O {returns[0].wall:.3f}s, "
+        f"{2 * SCALING_RETURNS} {returns[1].wall:.3f}s, 2N/N {returns_grow:.2f}{cpu}"
     )
     per_alloc = alloc[1] / alloc[0] if alloc[0] else float("inf")
     print(

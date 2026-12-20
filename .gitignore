@@ -242,6 +242,16 @@ demos/systeminformer/*
 !demos/systeminformer/build.py
 !demos/systeminformer/smoke.py
 !demos/systeminformer/README.md
+# doom -- doomgeneric e257a095 and Freedoom 0.13.0. `setup.py` fetches both
+# from the vendor-deps mirror into `demos/doom/.cache/`. Only the scripts, the
+# headless backend, the fixed-address heap and the README are committed.
+demos/doom/*
+!demos/doom/setup.py
+!demos/doom/smoke.py
+!demos/doom/headless.c
+!demos/doom/heap.c
+!demos/doom/heap.h
+!demos/doom/README.md
 # hare -- harec 0.26.3, QBE 1.3, and hare 0.26.3. `setup.py` fetches all
 # three pinned archives from the vendor-deps mirror into `demos/hare/.cache/`
 # and applies `patches/`. Only the scripts, the patches, the leap-seconds

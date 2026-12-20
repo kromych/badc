@@ -201,6 +201,12 @@ GATING_DEMOS = (
     # object. Every other demo here compiled clean while this caught a
     # stale-value miscompile, so it gates too.
     ("demos/nasm/smoke.py", ALL),
+    # DOOM built by badc at -O0 and -O and by the lane's reference compiler
+    # (cc, cl on Windows) at -O0 and -O2, each playing Freedoom's four
+    # attract-mode demos headless, 24200 frames at 320x200; the first frame
+    # whose hash differs from the reference's fails it, written from both
+    # images. 24 to 67 s a lane, of which the badc runs take 7 to 29 s.
+    ("demos/doom/smoke.py", ALL),
     # The only demo feeding badc an amalgamation on stdin (`badc -`)
     # with #line markers driving DWARF file attribution.
     ("demos/bzip2/smoke.py", ALL),

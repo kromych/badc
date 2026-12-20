@@ -79,7 +79,7 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     everywhere), openssl
     (Linux lanes, one configuration per box per run, below), sqlite3, lua,
     miniz, monocypher, stb, tweetnacl, quickjs, raylib, curl, libmill, libdill,
-    coroutines, nasm, qemu at -O0 and at -O (`qemu@O`), edk2, symcrypt
+    coroutines, nasm, doom, qemu at -O0 and at -O (`qemu@O`), edk2, symcrypt
     (Linux lanes), bearssl, bzip2, kissfft, gui_hello, nt_loader, systeminformer (Windows
     lanes), kernel,
     tinycc, chibicc, uemacs, picocom, tcl. Each entry names the lane kinds it runs on, and `scripts/run_demos.py`

@@ -274,6 +274,16 @@ as a byte mismatch and no reference build is needed.
 Runs on all five targets, native Windows included, with no `make` or
 `./configure`. See [`nasm/README.md`](./nasm/README.md).
 
+## doom/
+
+Builds DOOM (doomgeneric, 79 translation units) with a headless platform
+layer, with badc at -O0 and -O and with the reference compiler (`cc`, or
+`cl` on Windows) at -O0 and -O2, and plays Freedoom's four attract-mode
+demos in each, 24200 frames at 320x200. A simulated clock and an arena at a
+fixed address for the game's allocations make every frame reproducible, and
+the smoke fails at the first frame whose hash differs from the reference's,
+naming its demo, map and gametic. See [`doom/README.md`](./doom/README.md).
+
 ## yasm/
 
 Builds the yasm 1.3.0 modular assembler -- a core library plus pluggable

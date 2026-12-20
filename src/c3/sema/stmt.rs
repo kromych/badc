@@ -131,7 +131,7 @@ impl Analyzer {
         self.evaluating_global = prev_eval_gid;
         let locals = core::mem::take(&mut self.cur_locals);
         let folded_cv = if self.errors.len() == err_before {
-            self.eval_const_for_type(init_expr, gty)
+            self.fold_initializer(&coerced, init_expr, gty)
         } else {
             None
         };
@@ -1646,10 +1646,13 @@ impl Analyzer {
             }
         }
         let mut init = init;
+        let folded = (init.as_ref())
+            .and_then(|ie| self.fold_const(ie))
+            .filter(|cv| self.scalar_const_of_type(cv, ty).is_some());
         if vd.is_const
             && let Some(ref init_e) = vd.init
-            && let Some(cv) = self
-                .eval_const_for_type(init_e, ty)
+            && let Some(cv) = folded
+                .or_else(|| self.eval_const_for_type(init_e, ty))
                 .or_else(|| self.eval_const_expr(init_e))
         {
             // A scalar constant is stored as its value: it is evaluated at
@@ -1687,7 +1690,7 @@ impl Analyzer {
                     self.validate_static_initializer(&coerced, init_e, t, None, init_e.span);
                 }
                 if self.errors.len() == err_before
-                    && let Some(cv) = self.eval_const_for_type(init_e, t)
+                    && let Some(cv) = self.fold_initializer(&coerced, init_e, t)
                 {
                     if let ConstVal::String(bytes) = &cv
                         && self.types.is_slice(t)
@@ -1714,7 +1717,7 @@ impl Analyzer {
                     self.validate_static_initializer(&checked, init_e, t, None, init_e.span);
                 }
                 if self.errors.len() == err_before
-                    && let Some(cv) = self.eval_const_for_type(init_e, t)
+                    && let Some(cv) = self.fold_initializer(&checked, init_e, t)
                 {
                     if let ConstVal::String(bytes) = &cv
                         && self.types.is_slice(t)

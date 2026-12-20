@@ -240,6 +240,241 @@ fn analyze(src: &str) -> Result<hir::TypedProgram, Vec<C3Error>> {
     analyze_units(&[unit], crate::c5::target::Target::LinuxX64)
 }
 
+/// The 128-bit pattern of the `bits`-wide value `v`, sign-extended for a
+/// signed type.
+fn widen_bits(v: u128, bits: u32, signed: bool) -> u128 {
+    let s = 128 - bits;
+    if signed {
+        (((v << s) as i128) >> s) as u128
+    } else {
+        (v << s) >> s
+    }
+}
+
+/// The C3 spelling of the value `v` of the integer type `ty`.
+fn int_lit(ty: &str, bits: u32, signed: bool, v: u128) -> String {
+    let w = widen_bits(v, bits, signed);
+    if signed && w as i128 == i128::MIN >> (128 - bits) {
+        return format!("{ty}::min");
+    }
+    match signed {
+        true => format!("(({ty}){})", w as i128),
+        false if w >= 1 << 127 => format!("(({ty}){w}ULL)"),
+        false => format!("(({ty}){w})"),
+    }
+}
+
+#[test]
+fn constant_initializers_wrap_to_their_type() {
+    // Each operator, shift, comparison and cast on the edge values of every
+    // integer type, and on float and double values, folded into a global
+    // initializer; the expected bytes come from Rust's wrapping arithmetic
+    // on the promoted operands.
+    const INTS: [(&str, u32, bool); 10] = [
+        ("ichar", 8, true),
+        ("char", 8, false),
+        ("short", 16, true),
+        ("ushort", 16, false),
+        ("int", 32, true),
+        ("uint", 32, false),
+        ("long", 64, true),
+        ("ulong", 64, false),
+        ("int128", 128, true),
+        ("uint128", 128, false),
+    ];
+    let le = |v: u128, bits: u32| v.to_le_bytes()[..(bits / 8) as usize].to_vec();
+    let mut src = String::new();
+    let mut want: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut add = |src: &mut String, e: String, bytes: Vec<u8>| {
+        let name = format!("g{}", want.len());
+        src.push_str(&format!("$Typeof({e}) {name} = {e};\n"));
+        want.push((e, bytes));
+    };
+    for &(ty, bits, signed) in &INTS {
+        let mask = |v: u128| widen_bits(v, bits, false);
+        let (min, max) = match signed {
+            true => (1u128 << (bits - 1), mask(!0) >> 1),
+            false => (0, mask(!0)),
+        };
+        let mut edges = alloc::vec![min, max, max - 1, max / 2 + 1, 0, 1, 2];
+        if signed {
+            edges.extend([min + 1, mask(!0)]);
+        }
+        let (pbits, psigned) = if bits < 32 {
+            (32, true)
+        } else {
+            (bits, signed)
+        };
+        let pmask = |v: u128| widen_bits(v, pbits, false);
+        let lit = |v: u128| int_lit(ty, bits, signed, v);
+        for &x in &edges {
+            let a = widen_bits(x, bits, signed);
+            for &y in &edges {
+                let b = widen_bits(y, bits, signed);
+                let (sa, sb) = (a as i128, b as i128);
+                let mut ops = alloc::vec![
+                    ("+", a.wrapping_add(b)),
+                    ("-", a.wrapping_sub(b)),
+                    ("*", a.wrapping_mul(b)),
+                    ("&", a & b),
+                    ("|", a | b),
+                    ("^", a ^ b),
+                ];
+                if pmask(b) != 0 {
+                    let (q, r) = match psigned {
+                        true => (sa.wrapping_div(sb) as u128, sa.wrapping_rem(sb) as u128),
+                        false => (a / b, a % b),
+                    };
+                    ops.extend([("/", q), ("%", r)]);
+                }
+                for (op, r) in ops {
+                    add(
+                        &mut src,
+                        format!("{} {op} {}", lit(x), lit(y)),
+                        le(pmask(r), pbits),
+                    );
+                }
+                let cmps = [("<", if psigned { sa < sb } else { a < b }), ("==", a == b)];
+                for (op, r) in cmps {
+                    add(
+                        &mut src,
+                        format!("{} {op} {}", lit(x), lit(y)),
+                        alloc::vec![u8::from(r)],
+                    );
+                }
+            }
+            for n in [0, 1, pbits - 1] {
+                let shr = if psigned {
+                    (a as i128 >> n) as u128
+                } else {
+                    a >> n
+                };
+                add(
+                    &mut src,
+                    format!("{} << {n}", lit(x)),
+                    le(pmask(a << n), pbits),
+                );
+                add(
+                    &mut src,
+                    format!("{} >> {n}", lit(x)),
+                    le(pmask(shr), pbits),
+                );
+            }
+            add(
+                &mut src,
+                format!("-{}", lit(x)),
+                le(pmask(a.wrapping_neg()), pbits),
+            );
+            add(&mut src, format!("~{}", lit(x)), le(pmask(!a), pbits));
+            for &(to, tbits, _) in &INTS {
+                add(
+                    &mut src,
+                    format!("({to}){}", lit(x)),
+                    le(widen_bits(a, tbits, false), tbits),
+                );
+            }
+            let f = if signed { a as i128 as f64 } else { a as f64 };
+            let h = if signed { a as i128 as f32 } else { a as f32 };
+            add(
+                &mut src,
+                format!("(double){}", lit(x)),
+                f.to_le_bytes().to_vec(),
+            );
+            add(
+                &mut src,
+                format!("(float){}", lit(x)),
+                h.to_le_bytes().to_vec(),
+            );
+        }
+        for d in [0.0f64, 0.5, 1.75, 100.25] {
+            let v = d as u128;
+            add(&mut src, format!("({ty})(double){d:?}"), le(v, bits));
+        }
+    }
+    let fl = [0.0f64, -0.0, 0.5, -1.5, 3.0e38, 1.0e-30];
+    for &x in &fl {
+        for &y in &fl {
+            for (op, r) in [("+", x + y), ("-", x - y), ("*", x * y), ("/", x / y)] {
+                let e = format!("((double){x:?}) {op} ((double){y:?})");
+                add(&mut src, e, r.to_le_bytes().to_vec());
+            }
+            let (a, b) = (x as f32, y as f32);
+            for (op, r) in [("+", a + b), ("-", a - b), ("*", a * b), ("/", a / b)] {
+                let e = format!("((float){x:?}) {op} ((float){y:?})");
+                add(&mut src, e, r.to_le_bytes().to_vec());
+            }
+        }
+    }
+    // Operands of different types and literals; the values are c3c's.
+    let mixed: [(&str, u32, i128); 18] = [
+        ("long::max + ~0u", 64, -9223372032559808514),
+        ("1L - ~0u", 64, -4294967294),
+        ("long::max * ~0u", 64, 9223372032559808513),
+        ("ulong::max / ~0u", 64, 4294967297),
+        ("long::max % ~0u", 64, 2147483647),
+        ("long::max ^ ~0u", 64, 9223372032559808512),
+        ("ulong::max & ~0u", 64, 4294967295),
+        ("0xFFFF_FFFFu == ~0u", 8, 1),
+        ("ulong::max < ~0u", 8, 0),
+        ("(0xFFFF_FFFFu << 8) >> 24", 32, 255),
+        ("(0u - 1) >> 31", 32, 1),
+        ("(0u - 1) >> 30", 32, 3),
+        ("int::max + 1 < 0", 8, 1),
+        ("1 << 31", 32, -2147483648),
+        ("65536 * 65536", 32, 0),
+        ("~0u + 1", 32, 0),
+        (
+            "(uint128)((float)3.4028235e38)",
+            128,
+            340282346638528859811704183484516925440u128 as i128,
+        ),
+        (
+            "(uint128)((double)3.4028235e38)",
+            128,
+            340282349999999991754788743781432688640u128 as i128,
+        ),
+    ];
+    for (e, bits, v) in mixed {
+        add(&mut src, String::from(e), le(v as u128, bits));
+    }
+    src.push_str("fn int main() => 0;\n");
+    let prog = analyze(&src).unwrap_or_else(|e| panic!("{:?}", &e[..e.len().min(5)]));
+    let mut bad = Vec::new();
+    for (i, (e, bytes)) in want.iter().enumerate() {
+        let g = prog.globals.iter().find(|g| g.name == format!("g{i}"));
+        match g.and_then(|g| g.init.as_ref()) {
+            Some(hir::GlobalInit::Bytes(b)) if b == bytes => {}
+            other => bad.push(format!("{e}: {other:?}, want {bytes:?}")),
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} of {}:\n{}",
+        bad.len(),
+        want.len(),
+        bad[..bad.len().min(20)].join("\n")
+    );
+}
+
+#[test]
+fn constant_shift_counts_and_divisors_are_checked_after_folding() {
+    let bitsize = "The shift (32) is not less than the bitsize of 'int'.";
+    for (body, msg) in [
+        ("x << (40 - 8)", bitsize),
+        ("(char)x >> 32", bitsize),
+        ("x << -1", "A shift must be a positive number."),
+        (
+            "x / (3 - 3)",
+            "This expression evaluates to zero and division by zero is not allowed.",
+        ),
+        ("x % (2 - 2)", "Cannot perform % with a constant zero."),
+    ] {
+        let src = format!("fn int f(int x) => {body};\nfn int main() => f(1);\n");
+        let errs = analyze(&src).expect_err(body);
+        assert!(errs.iter().any(|e| e.message == msg), "{body}: {errs:?}");
+    }
+}
+
 #[test]
 fn analysis_accepts_typed_programs_and_refuses_ill_typed_ones() {
     analyze("fn int add(int a, int b) => a + b;\nfn int main() { return add(1, 2); }")

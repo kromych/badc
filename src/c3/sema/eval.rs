@@ -6557,7 +6557,7 @@ fn const_val_to_u128(cv: &ConstVal) -> Option<u128> {
     }
 }
 
-fn pack_const_bitfield(
+pub(super) fn pack_const_bitfield(
     buf: &mut [u8],
     base_off: usize,
     bf: crate::c3::types::BitFieldInfo,

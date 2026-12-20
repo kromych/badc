@@ -3513,13 +3513,19 @@ impl Analyzer {
         {
             let res_ty = if lbits < 32 { TypeId::INT } else { l.ty };
             let lhs_bits = lbits.max(32);
-            if let Some(sh) = Self::const_signed_int_of_typed_expr(&r)
-                && (sh < 0 || sh >= i128::from(lhs_bits))
-            {
-                self.err(
-                    span,
-                    format!("shift count `{sh}` out of range for {lhs_bits}-bit integer"),
-                );
+            let lname = self.types.type_name(res_ty);
+            let wide =
+                |n: String| format!("The shift ({n}) is not less than the bitsize of '{lname}'.");
+            let msg = match self.fold_const(&r) {
+                Some(ConstVal::Int(n)) if n < 0 => {
+                    Some(String::from("A shift must be a positive number."))
+                }
+                Some(ConstVal::Int(n)) if n >= lhs_bits.into() => Some(wide(format!("{n}"))),
+                Some(ConstVal::Uint(n)) if n >= lhs_bits.into() => Some(wide(format!("{n}"))),
+                _ => None,
+            };
+            if let Some(msg) = msg {
+                self.err(r.span, msg);
             }
             return self.wrap_scalar_shift_safety(op, l, r, res_ty, res_ty, lhs_bits, span);
         }
@@ -3576,8 +3582,19 @@ impl Analyzer {
         let l = self.coerce_expr(l, common);
         let r = self.coerce_expr(r, common);
         if matches!(op, BinaryOp::Div | BinaryOp::Mod) && self.types.is_int(common) {
-            if Self::const_signed_int_of_typed_expr(&r) == Some(0) {
-                self.err(span, "integer division or remainder by zero");
+            if matches!(
+                self.fold_const(&r),
+                Some(ConstVal::Int(0) | ConstVal::Uint(0))
+            ) {
+                self.err(
+                    r.span,
+                    match op {
+                        BinaryOp::Div => {
+                            "This expression evaluates to zero and division by zero is not allowed."
+                        }
+                        _ => "Cannot perform % with a constant zero.",
+                    },
+                );
             }
             return self.wrap_div_mod_safety(op, l, r, common, span);
         }
@@ -3589,19 +3606,6 @@ impl Analyzer {
             },
             ty: common,
             span,
-        }
-    }
-
-    fn const_signed_int_of_typed_expr(e: &TypedExpr) -> Option<i128> {
-        match &e.kind {
-            TypedExprKind::Const(ConstVal::Int(n)) => Some(*n),
-            TypedExprKind::Const(ConstVal::Uint(u)) => Some(*u as i128),
-            TypedExprKind::Unary {
-                op: TypedUnaryOp::Neg,
-                expr: sub,
-            } => Self::const_signed_int_of_typed_expr(sub).map(i128::wrapping_neg),
-            TypedExprKind::Cast { expr: sub, .. } => Self::const_signed_int_of_typed_expr(sub),
-            _ => None,
         }
     }
 

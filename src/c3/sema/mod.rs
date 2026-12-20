@@ -4,6 +4,7 @@ mod builtins;
 mod eval;
 mod expr;
 mod featdef;
+mod fold;
 pub use featdef::is_builtin_feature;
 mod safety;
 mod stmt;

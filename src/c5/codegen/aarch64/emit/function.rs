@@ -1083,6 +1083,7 @@ impl FunctionEmitter<'_, '_> {
         } = self.fcx;
         let block = &func.blocks[block_idx];
         let (code, fixups) = (self.cx.code.len(), self.branch_fixups.len());
+        let rows = self.cx.ssa_line_rows.len();
         for v in block.inst_range.clone() {
             self.emit_block_inst(block, v)?;
         }
@@ -1102,6 +1103,8 @@ impl FunctionEmitter<'_, '_> {
             "block {block_idx} of `{}` is left out of the code but lowers to bytes",
             func.name
         );
+        // The rows its instructions recorded describe no code.
+        self.cx.ssa_line_rows.truncate(rows);
         Ok(())
     }
 

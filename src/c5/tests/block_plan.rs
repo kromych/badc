@@ -571,3 +571,56 @@ fn repeated_test_keeps_its_source_line() {
     assert_ne!(line_at(bottom), 0, "{rows:?}");
     assert_eq!(line_at(guard), line_at(bottom), "{rows:?}");
 }
+
+/// A block the plan leaves out has no line row, as no code of it is
+/// written: the declaration after a `continue` that writes nothing maps to
+/// no address, on either target and at either level.
+#[test]
+fn a_block_left_out_has_no_line_row() {
+    use crate::c5::codegen::{LowerMode, ResolvedImports, aarch64, x86_64};
+    use crate::{CompileOptions, Compiler, NativeOptions, Target};
+    let src = "int f(const int *p, int n) {\n\
+               int s = 0;\n\
+               for (int i = 0; i < n; i++) {\n\
+               if (p[i] == 0)\n\
+               continue;\n\
+               char buf[16];\n\
+               s += p[i];\n\
+               }\n\
+               return s;\n}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for optimize in [false, true] {
+            let program = Compiler::with_options(
+                src.to_string(),
+                target,
+                CompileOptions::default()
+                    .with_no_entry_point(true)
+                    .with_optimize(optimize),
+            )
+            .compile()
+            .expect("compile");
+            let imports = ResolvedImports::resolve(&program).expect("imports");
+            let mut opts = NativeOptions::new().with_debug_info(true);
+            if optimize {
+                opts = opts.with_optimize();
+            }
+            let rows = match target {
+                Target::LinuxX64 => {
+                    x86_64::lower(&program, target, opts, &imports, None, LowerMode::Full)
+                        .expect("lower")
+                        .ssa_line_rows
+                }
+                _ => {
+                    aarch64::lower(&program, target, opts, &imports, None, LowerMode::Full)
+                        .expect("lower")
+                        .ssa_line_rows
+                }
+            };
+            assert!(rows.iter().any(|r| r.line == 7), "{target:?}: {rows:?}");
+            assert!(
+                rows.iter().all(|r| r.line != 6),
+                "{target:?} optimize={optimize}: {rows:?}"
+            );
+        }
+    }
+}

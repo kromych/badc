@@ -1103,6 +1103,7 @@ impl FnEmit<'_, '_> {
         } = self.fcx;
         let block = &func.blocks[block_idx];
         let (code, fixups) = (self.out.cx.code.len(), self.branch_fixups.len());
+        let rows = self.out.cx.ssa_line_rows.len();
         for v in block.inst_range.clone() {
             self.emit_block_inst(block, v, None)?;
         }
@@ -1118,6 +1119,8 @@ impl FnEmit<'_, '_> {
             "block {block_idx} of `{}` is left out of the code but lowers to bytes",
             func.name
         );
+        // The rows its instructions recorded describe no code.
+        self.out.cx.ssa_line_rows.truncate(rows);
         Ok(())
     }
 

@@ -12,7 +12,7 @@ use crate::c3::ast::{
 };
 use crate::c3::diag::{C3Error, Phase};
 use crate::c3::span::Span;
-use crate::c3::types::{ConstVal, TypeId, TypeKind, align_up};
+use crate::c3::types::{ConstVal, TypeId, TypeKind};
 
 pub(crate) const MAX_TYPE_BYTE_SIZE: u128 = 1u128 << 30;
 
@@ -465,234 +465,63 @@ impl Analyzer {
             return;
         }
         self.nopadding_types.clear();
-        self.padded_types.clear();
-
-        let saved_mod = self.cur_mod.clone();
-        let saved_unit = self.cur_unit_idx;
-        let saved_tenv = self.generic_type_env.clone();
-        let saved_cenv = self.generic_const_env.clone();
-        let saved_ctenv = self.generic_const_types.clone();
-
-        let recs = self.all_resolved_structs.clone();
-        for rec in &recs {
+        for rec in &self.all_resolved_structs {
             let exp = self.expand_attrs(&rec.decl.attrs);
             if has_attr(&exp, "nopadding") || has_attr(&exp, "compact") {
                 self.nopadding_types.insert(rec.tid);
             }
         }
-        for rec in &recs {
-            self.cur_mod = rec.mname.clone();
-            self.cur_unit_idx = rec.uidx;
-            self.generic_type_env = rec.generic_type_env.clone();
-            self.generic_const_env = rec.generic_const_env.clone();
-            self.generic_const_types = rec.generic_const_types.clone();
-            if self.member_list_has_direct_padding(
-                &rec.decl.members,
-                rec.decl.is_union,
-                has_attr(&rec.decl.attrs, "packed"),
-                &rec.decl.attrs,
-                rec.decl.span,
-            ) {
-                self.padded_types.insert(rec.tid);
-            }
-        }
-        for _ in 0..8 {
-            let mut changed = false;
-            for rec in &recs {
-                if self.padded_types.contains(&rec.tid) {
-                    continue;
-                }
-                if let TypeKind::Struct(ref sl) = self.types.get(rec.tid).kind
-                    && sl.fields.iter().any(|f| self.type_has_any_padding(f.ty, 0))
-                {
-                    self.padded_types.insert(rec.tid);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-
-        self.generic_type_env = saved_tenv;
-        self.generic_const_env = saved_cenv;
-        self.generic_const_types = saved_ctenv;
-        self.cur_mod = saved_mod;
-        self.cur_unit_idx = saved_unit;
     }
 
-    fn type_has_any_padding(&self, mut tid: TypeId, depth: u8) -> bool {
-        if depth > 16 {
-            return false;
+    /// The padding before each direct member of the finished layout of
+    /// `tid`, and after the last one. A union has none.
+    fn finished_member_pads(&self, tid: TypeId) -> (Vec<u64>, u64) {
+        let (Some(dms), TypeKind::Struct(sl)) = (
+            self.struct_direct_members.get(&tid),
+            &self.types.get(tid).kind,
+        ) else {
+            return (Vec::new(), 0);
+        };
+        if sl.is_union {
+            return (alloc::vec![0; dms.len()], 0);
         }
-        for _ in 0..8 {
-            if self.padded_types.contains(&tid) {
-                return true;
-            }
+        let mut end = 0u64;
+        let mut pads = Vec::with_capacity(dms.len());
+        for dm in dms {
+            pads.push(dm.offset.saturating_sub(end));
+            end = dm.offset.saturating_add(self.types.size_of(dm.ty));
+        }
+        (pads, sl.size.saturating_sub(end))
+    }
+
+    fn type_has_any_padding(&self, tid: TypeId) -> bool {
+        self.type_has_padding_rec(tid, &mut BTreeSet::new())
+    }
+
+    fn type_has_padding_rec(&self, mut tid: TypeId, seen: &mut BTreeSet<TypeId>) -> bool {
+        loop {
             match &self.types.get(tid).kind {
                 TypeKind::Distinct { inner, .. } => tid = *inner,
                 TypeKind::Array { elem, len } if *len > 0 => tid = *elem,
-                TypeKind::Struct(sl) => {
-                    return sl
-                        .fields
-                        .iter()
-                        .any(|f| self.type_has_any_padding(f.ty, depth + 1));
-                }
+                TypeKind::Struct(_) => break,
                 _ => return false,
             }
         }
-        false
-    }
-
-    fn member_list_has_direct_padding(
-        &mut self,
-        members: &[StructMember],
-        is_union: bool,
-        packed: bool,
-        owner_attrs: &[Attribute],
-        owner_span: Span,
-    ) -> bool {
-        self.measure_member_list_layout(members, is_union, packed, owner_attrs, Some(owner_span))
-            .2
-    }
-
-    fn measure_sub_member_list(
-        &mut self,
-        members: &[StructMember],
-        is_union: bool,
-        packed: bool,
-    ) -> (u64, u64) {
-        let (sz, al, _) = self.measure_member_list_layout(members, is_union, packed, &[], None);
-        (sz, al)
-    }
-
-    fn measure_member_list_layout(
-        &mut self,
-        members: &[StructMember],
-        is_union: bool,
-        packed: bool,
-        owner_attrs: &[Attribute],
-        owner_span: Option<Span>,
-    ) -> (u64, u64, bool) {
-        let mut cur_off = 0u64;
-        let mut max_size = 0u64;
-        let mut max_align = 1u64;
-        let mut has_pad = false;
-        for m in members {
-            match m {
-                StructMember::Field {
-                    ty,
-                    names,
-                    attrs,
-                    span,
-                    ..
-                } => {
-                    if !self.attrs_enabled(attrs) {
-                        continue;
-                    }
-                    let err_mark = self.errors.len();
-                    let fty = self.resolve_type(ty);
-                    let mut fal = if packed { 1 } else { self.types.align_of(fty) };
-                    if let Some(ea) = self.eval_align_attr(attrs, *span) {
-                        fal = fal.max(ea);
-                    }
-                    self.errors.truncate(err_mark);
-                    let fsz = self.types.size_of(fty);
-                    max_align = max_align.max(fal);
-                    for _ in names {
-                        if is_union {
-                            max_size = max_size.max(fsz);
-                        } else {
-                            let aligned = align_up(cur_off, fal);
-                            if aligned > cur_off {
-                                has_pad = true;
-                            }
-                            cur_off = aligned.saturating_add(fsz);
-                            max_size = max_size.max(cur_off);
-                        }
-                    }
-                }
-                StructMember::AnonSub {
-                    is_union: sub_u,
-                    members: sub_m,
-                    attrs,
-                    span,
-                    ..
-                } => {
-                    if !self.attrs_enabled(attrs) {
-                        continue;
-                    }
-                    let (ssz, sal, sub_pad) =
-                        self.measure_member_list_layout(sub_m, *sub_u, packed, attrs, Some(*span));
-                    if sub_pad {
-                        has_pad = true;
-                    }
-                    let al = if packed { 1 } else { sal };
-                    max_align = max_align.max(al);
-                    let sfinal = align_up(ssz, al);
-                    if is_union {
-                        max_size = max_size.max(sfinal);
-                    } else {
-                        let aligned = align_up(cur_off, al);
-                        if aligned > cur_off {
-                            has_pad = true;
-                        }
-                        cur_off = aligned.saturating_add(sfinal);
-                        max_size = max_size.max(cur_off);
-                    }
-                }
-                StructMember::BitstructInline {
-                    backing,
-                    attrs,
-                    span,
-                    ..
-                } => {
-                    if !self.attrs_enabled(attrs) {
-                        continue;
-                    }
-                    let err_mark = self.errors.len();
-                    let bty = self.resolve_type(backing);
-                    let ea = self.eval_align_attr(attrs, *span);
-                    self.errors.truncate(err_mark);
-                    let bsz = self.types.size_of(bty);
-                    let bal = if packed {
-                        1
-                    } else {
-                        ea.unwrap_or_else(|| self.types.align_of(bty))
-                    };
-                    max_align = max_align.max(bal);
-                    if is_union {
-                        max_size = max_size.max(bsz);
-                    } else {
-                        let aligned = align_up(cur_off, bal);
-                        if aligned > cur_off {
-                            has_pad = true;
-                        }
-                        cur_off = aligned.saturating_add(bsz);
-                        max_size = max_size.max(cur_off);
-                    }
-                }
-            }
+        if !seen.insert(tid) {
+            return false;
         }
-        if let Some(osp) = owner_span {
-            let err_mark = self.errors.len();
-            let explicit_align = self.eval_align_attr(owner_attrs, osp);
-            self.errors.truncate(err_mark);
-            if let Some(ea) = explicit_align {
-                max_align = max_align.max(ea);
-            }
-            if !is_union {
-                let final_size = if packed && explicit_align.is_none() {
-                    max_size
-                } else {
-                    align_up(max_size, max_align)
-                };
-                if final_size > cur_off {
-                    has_pad = true;
-                }
-            }
+        let (pads, tail) = self.finished_member_pads(tid);
+        if tail > 0 || pads.iter().any(|&p| p > 0) {
+            return true;
         }
-        (max_size, max_align, has_pad)
+        let member_tys: Vec<TypeId> = self
+            .struct_direct_members
+            .get(&tid)
+            .map(|dms| dms.iter().map(|dm| dm.ty).collect())
+            .unwrap_or_default();
+        member_tys
+            .into_iter()
+            .any(|t| self.type_has_padding_rec(t, seen))
     }
 
     fn validate_one_struct_decl(&mut self, tid: TypeId, decl: &StructDecl) {
@@ -711,17 +540,14 @@ impl Analyzer {
         }
 
         let exp_attrs = self.expand_attrs(&decl.attrs);
-        let packed = has_attr(&exp_attrs, "packed");
         let is_compact = has_attr(&exp_attrs, "compact");
         let is_nopadding = is_compact || has_attr(&exp_attrs, "nopadding");
 
         self.validate_member_types_and_padding(
+            tid,
             &decl.members,
             decl.is_union,
-            packed,
-            is_nopadding,
-            is_compact,
-            &exp_attrs,
+            (is_nopadding, is_compact),
             decl.span,
         );
     }
@@ -808,17 +634,23 @@ impl Analyzer {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Member checks of the struct or union `tid`; the `@nopadding` and
+    /// `@compact` checks read the padding of its finished layout.
     fn validate_member_types_and_padding(
         &mut self,
+        tid: TypeId,
         members: &[StructMember],
         is_union: bool,
-        packed: bool,
-        inherit_nopadding: bool,
-        inherit_compact: bool,
-        owner_attrs: &[Attribute],
+        (inherit_nopadding, inherit_compact): (bool, bool),
         owner_span: Span,
     ) {
+        let (pads, tail) = self.finished_member_pads(tid);
+        let direct_tys: Vec<TypeId> = self
+            .struct_direct_members
+            .get(&tid)
+            .map(|dms| dms.iter().map(|dm| dm.ty).collect())
+            .unwrap_or_default();
+        let mut next_direct = 0usize;
         let enabled: Vec<&StructMember> = members
             .iter()
             .filter(|m| match m {
@@ -828,9 +660,6 @@ impl Analyzer {
             })
             .collect();
         let total_enabled = enabled.len();
-        let mut cur_off = 0u64;
-        let mut max_size = 0u64;
-        let mut max_align = 1u64;
 
         for (mi, m) in enabled.into_iter().enumerate() {
             let is_last_member = mi + 1 == total_enabled;
@@ -842,6 +671,8 @@ impl Analyzer {
                     attrs,
                     span,
                 } => {
+                    let first_direct = next_direct;
+                    next_direct += names.len();
                     let f_exp = self.expand_attrs(attrs);
                     if has_attr(&f_exp, "compact") {
                         self.err(*span, "'@compact' is not a valid member attribute.");
@@ -865,7 +696,6 @@ impl Analyzer {
                     }
                     let err_mark = self.errors.len();
                     let fty = self.resolve_type(ty);
-                    let ea = self.eval_align_attr(&f_exp, *span);
                     self.errors.truncate(err_mark);
                     let u_fty = self.types.underlying_repr(fty);
                     if u_fty == TypeId::VOID || self.types.is_optional(fty) {
@@ -913,7 +743,7 @@ impl Analyzer {
                             "An inlined struct or union type also requires the `@nopadding` attribute.",
                         );
                     }
-                    if inherit_compact && !*is_inline && self.type_has_any_padding(fty, 0) {
+                    if inherit_compact && !*is_inline && self.type_has_any_padding(fty) {
                         self.err(
                             *span,
                             format!(
@@ -922,26 +752,9 @@ impl Analyzer {
                             ),
                         );
                     }
-                    let fsz = self.types.size_of(fty);
-                    let mut fal = if packed { 1 } else { self.types.align_of(fty) };
-                    if let Some(a) = ea {
-                        fal = fal.max(a);
-                    }
-                    max_align = max_align.max(fal);
-                    for _ in names {
-                        if is_union {
-                            max_size = max_size.max(fsz);
-                        } else {
-                            let aligned = align_up(cur_off, fal);
-                            if field_nopadding && aligned > cur_off {
-                                let pad = aligned - cur_off;
-                                self.err(
-                                    *span,
-                                    format!("{pad} bytes of padding would be added to align this member."),
-                                );
-                            }
-                            cur_off = aligned.saturating_add(fsz);
-                            max_size = max_size.max(cur_off);
+                    if field_nopadding {
+                        for di in first_direct..next_direct {
+                            self.check_member_pad(pads.get(di).copied(), *span);
                         }
                     }
                 }
@@ -952,40 +765,25 @@ impl Analyzer {
                     span,
                     ..
                 } => {
+                    let di = next_direct;
+                    next_direct += 1;
                     let s_exp = self.expand_attrs(attrs);
                     if has_attr(&s_exp, "compact") {
                         self.err(*span, "'@compact' is not a valid member attribute.");
                     }
                     let sub_nopad = inherit_nopadding || has_attr(&s_exp, "nopadding");
-                    let (ssz, sal) = self.measure_sub_member_list(sub_m, *sub_u, packed);
-                    let al = if packed { 1 } else { sal };
-                    max_align = max_align.max(al);
-                    let sfinal = align_up(ssz, al);
-                    if !is_union {
-                        let aligned = align_up(cur_off, al);
-                        if sub_nopad && aligned > cur_off {
-                            let pad = aligned - cur_off;
-                            self.err(
-                                *span,
-                                format!(
-                                    "{pad} bytes of padding would be added to align this member."
-                                ),
-                            );
-                        }
-                        cur_off = aligned.saturating_add(sfinal);
-                        max_size = max_size.max(cur_off);
-                    } else {
-                        max_size = max_size.max(sfinal);
+                    if sub_nopad {
+                        self.check_member_pad(pads.get(di).copied(), *span);
                     }
-                    self.validate_member_types_and_padding(
-                        sub_m,
-                        *sub_u,
-                        packed,
-                        sub_nopad,
-                        inherit_compact,
-                        &s_exp,
-                        *span,
-                    );
+                    if let Some(&sub_tid) = direct_tys.get(di) {
+                        self.validate_member_types_and_padding(
+                            sub_tid,
+                            sub_m,
+                            *sub_u,
+                            (sub_nopad, inherit_compact),
+                            *span,
+                        );
+                    }
                 }
                 StructMember::BitstructInline {
                     backing,
@@ -994,6 +792,8 @@ impl Analyzer {
                     span,
                     ..
                 } => {
+                    let di = next_direct;
+                    next_direct += 1;
                     let b_exp = self.expand_attrs(attrs);
                     if has_attr(&b_exp, "compact") {
                         self.err(*span, "'@compact' is not a valid member attribute.");
@@ -1001,7 +801,6 @@ impl Analyzer {
                     let b_nopad = inherit_nopadding || has_attr(&b_exp, "nopadding");
                     let err_mark = self.errors.len();
                     let bty = self.resolve_type(backing);
-                    let ea = self.eval_align_attr(&b_exp, *span);
                     self.errors.truncate(err_mark);
                     if self.validate_bitstruct_backing(bty, backing.span) {
                         let resolved_bf = self.resolve_bitstruct_fields(bfields, bty);
@@ -1011,51 +810,26 @@ impl Analyzer {
                             has_attr(&b_exp, "overlap"),
                         );
                     }
-                    let bsz = self.types.size_of(bty);
-                    let bal = if packed {
-                        1
-                    } else {
-                        ea.unwrap_or_else(|| self.types.align_of(bty))
-                    };
-                    max_align = max_align.max(bal);
-                    if !is_union {
-                        let aligned = align_up(cur_off, bal);
-                        if b_nopad && aligned > cur_off {
-                            let pad = aligned - cur_off;
-                            self.err(
-                                *span,
-                                format!(
-                                    "{pad} bytes of padding would be added to align this member."
-                                ),
-                            );
-                        }
-                        cur_off = aligned.saturating_add(bsz);
-                        max_size = max_size.max(cur_off);
-                    } else {
-                        max_size = max_size.max(bsz);
+                    if b_nopad {
+                        self.check_member_pad(pads.get(di).copied(), *span);
                     }
                 }
             }
         }
-        let err_mark = self.errors.len();
-        let explicit_align = self.eval_align_attr(owner_attrs, owner_span);
-        self.errors.truncate(err_mark);
-        if let Some(ea) = explicit_align {
-            max_align = max_align.max(ea);
+        if !is_union && inherit_nopadding && tail > 0 {
+            self.err(
+                owner_span,
+                format!("{tail} bytes of padding would be added to the end of this struct."),
+            );
         }
-        if !is_union && inherit_nopadding {
-            let final_size = if packed && explicit_align.is_none() {
-                max_size
-            } else {
-                align_up(max_size, max_align)
-            };
-            if final_size > cur_off {
-                let pad = final_size - cur_off;
-                self.err(
-                    owner_span,
-                    format!("{pad} bytes of padding would be added to the end of this struct."),
-                );
-            }
+    }
+
+    fn check_member_pad(&mut self, pad: Option<u64>, span: Span) {
+        if let Some(pad) = pad.filter(|&p| p > 0) {
+            self.err(
+                span,
+                format!("{pad} bytes of padding would be added to align this member."),
+            );
         }
     }
 

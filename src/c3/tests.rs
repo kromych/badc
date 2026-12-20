@@ -109,6 +109,70 @@ fn type_table_layouts_follow_the_c3_type_sizes() {
     }
 }
 
+#[test]
+#[cfg(feature = "std")]
+fn struct_members_after_inner_aggregates_follow_their_padded_size() {
+    // An inner struct or union is a type laid out by its own `@packed` and
+    // `@align`; the next member starts past its padded size, and in a
+    // `@packed` struct it keeps its own alignment, as c3c lays it out.
+    let src = r#"
+        struct InA { struct { int a; char b; } char c; }
+        struct InB { char a; struct inner { int b; char c; } char d; }
+        struct InU { union { long a; char[9] b; } char c; struct { short s; char t; } char u; }
+        struct InP @packed { char a; struct { char b; int c; } char d; }
+        struct InQ { char a; struct @align(8) @packed { char x; int y; } char c; }
+        struct InR { char a; union @packed { char x; int y; } char c; }
+        struct InF { char a; int b @align(2); char c; }
+        fn int main() {
+            if ($reflect(InA.c).offset != 8 || InA::size != 12) return 1;
+            if ($reflect(InB.d).offset != 12 || InB::size != 16) return 2;
+            if ($reflect(InU.c).offset != 16 || $reflect(InU.s).offset != 18) return 3;
+            if ($reflect(InU.u).offset != 22 || InU::size != 24) return 4;
+            if ($reflect(InP.c).offset != 8 || $reflect(InP.d).offset != 12 || InP::size != 16) return 5;
+            if ($reflect(InQ.y).offset != 9 || $reflect(InQ.c).offset != 16 || InQ::size != 24) return 6;
+            if ($reflect(InR.y).offset != 1 || $reflect(InR.c).offset != 5 || InR::size != 6) return 7;
+            if ($reflect(InF.b).offset != 2 || InF::size != 8 || InF::alignment != 2) return 8;
+            InB f;
+            InB g;
+            g.inner.b = 5;
+            g.inner.c = 6;
+            f.d = 7;
+            f.inner = g.inner;
+            if (f.d != 7 || f.inner.c != 6) return 9;
+            InU u;
+            u.c = 1;
+            u.b[8] = 3;
+            u.u = 2;
+            u.t = 4;
+            if (u.c != 1 || u.u != 2) return 10;
+            return 0;
+        }
+    "#;
+    assert_eq!(run_all(src), 0);
+    for (bad, msg) in [
+        (
+            "struct Outer @nopadding { struct { int a; char b; } char c; } fn int main() => 0;",
+            "3 bytes of padding would be added to the end of this struct.",
+        ),
+        (
+            "struct Outer @nopadding { struct { char a; } int c; } fn int main() => 0;",
+            "3 bytes of padding would be added to align this member.",
+        ),
+        (
+            "struct Inner { int a; char b; } struct Outer @compact { Inner i; } fn int main() => 0;",
+            "has padding and cannot be used in a '@compact' type.",
+        ),
+    ] {
+        let errs = analyze(bad).expect_err(bad);
+        assert!(
+            errs.iter().any(|e| e.message.contains(msg)),
+            "{bad}: {errs:?}"
+        );
+    }
+    analyze("struct Outer @nopadding { struct { int a; int b; } long c; } fn int main() => 0;")
+        .expect("no padding");
+}
+
 /// Parse `src` as module `main` and analyze it for linux-x64.
 fn analyze(src: &str) -> Result<hir::TypedProgram, Vec<C3Error>> {
     let unit = SourceUnit {

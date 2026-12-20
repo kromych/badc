@@ -689,6 +689,84 @@ fn c3_c_abi_aggregate_interop() {
 }
 
 #[test]
+fn c3_inner_aggregate_layout_matches_c() {
+    // A member after an inner struct or union starts past the inner type's
+    // padded size, as in C; the structs cross the C ABI by value and by
+    // pointer, and C reports its offsets.
+    let dir = TempDir::new("badc-cli-c3-inner-layout");
+    let c_file = dir.join("c_side.c");
+    let c3_file = dir.join("c3_side.c3");
+    std::fs::write(
+        &c_file,
+        r#"
+        #include <stddef.h>
+        struct Anon { struct { int a; char b; }; char c; };
+        struct Named { char a; struct { int b; char c; } inner; char d; };
+        struct Uni { union { long long a; char b[9]; }; char c; };
+
+        long long c_layout(void) {
+            return offsetof(struct Anon, c) * 1000000 + sizeof(struct Anon) * 10000
+                + offsetof(struct Named, d) * 100 + offsetof(struct Uni, c);
+        }
+        struct Anon c_bump_anon(struct Anon s) { s.a += 1; s.b += 2; s.c += 3; return s; }
+        void c_set_named(struct Named *n) { n->inner.c = 6; n->d = 7; }
+        int c_read_uni(struct Uni u) { return u.b[8] * 100 + u.c; }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        &c3_file,
+        r#"
+        struct Anon { struct { int a; char b; } char c; }
+        struct Named { char a; struct inner { int b; char c; } char d; }
+        struct Uni { union { long a; char[9] b; } char c; }
+
+        extern fn long c_layout();
+        extern fn Anon c_bump_anon(Anon s);
+        extern fn void c_set_named(Named* n);
+        extern fn int c_read_uni(Uni u);
+
+        fn int main() {
+            long mine = $reflect(Anon.c).offset * 1000000 + Anon::size * 10000
+                + $reflect(Named.d).offset * 100 + $reflect(Uni.c).offset;
+            if (c_layout() != mine || mine != 8120000 + 1200 + 16) return 1;
+            Anon a = c_bump_anon({ .a = 10, .b = 20, .c = 30 });
+            if (a.a != 11 || a.b != 22 || a.c != 33) return 2;
+            Named n;
+            n.a = 1;
+            n.inner.b = 5;
+            c_set_named(&n);
+            if (n.a != 1 || n.inner.b != 5 || n.inner.c != 6 || n.d != 7) return 3;
+            Uni u;
+            u.b[8] = 4;
+            u.c = 9;
+            if (c_read_uni(u) != 409) return 4;
+            return 42;
+        }
+        "#,
+    )
+    .unwrap();
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("inner_{tag}"));
+        let out = badc()
+            .args(&extra)
+            .arg(&c3_file)
+            .arg(&c_file)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "C <-> C3 inner layout link ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(42), "inner layout run ({tag})");
+    }
+}
+
+#[test]
 fn c3_test_runner_and_shared_library() {
     let dir = TempDir::new("badc-cli-c3-test-so");
     let test_src = dir.join("suite.c3");

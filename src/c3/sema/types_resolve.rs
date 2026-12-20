@@ -774,16 +774,14 @@ impl Analyzer {
                 }
             }
         }
-        let packed = has_attr(&decl.attrs, "packed");
-        let explicit_align = self.eval_align_attr(&decl.attrs, decl.span);
         let qname = format!("{mname}::{}", decl.name);
         let mut field_tag_lists = Vec::new();
         let mut direct_members = Vec::new();
-        let (fields, size, mut align) = self.layout_member_list(
+        let (fields, size, align) = self.layout_member_list(
             &qname,
             &decl.members,
             decl.is_union,
-            packed,
+            (&decl.attrs, decl.span),
             &mut field_tag_lists,
             &mut direct_members,
         );
@@ -797,14 +795,7 @@ impl Analyzer {
             self.type_tags.insert(tid, stags);
         }
         self.struct_direct_members.insert(tid, direct_members);
-        if let Some(ea) = explicit_align {
-            align = align.max(ea);
-        }
-        let final_size = if packed && explicit_align.is_none() {
-            size
-        } else {
-            align_up(size, align)
-        };
+        let packed = has_attr(&self.expand_attrs(&decl.attrs), "packed");
         self.types.finish_struct(
             tid,
             StructLayout {
@@ -812,7 +803,7 @@ impl Analyzer {
                 is_union: decl.is_union,
                 packed,
                 fields,
-                size: final_size,
+                size,
                 align,
             },
         );
@@ -836,14 +827,14 @@ impl Analyzer {
         parent_qname: &str,
         members: &[StructMember],
         is_union: bool,
-        packed: bool,
+        (list_attrs, list_span): (&[crate::c3::ast::Attribute], Span),
         field_tags_out: &mut Vec<Vec<crate::c3::ast::Attribute>>,
         direct_out: &mut Vec<super::DirectMemberInfo>,
     ) -> (Vec<FieldLayout>, u64, u64) {
+        let packed = has_attr(&self.expand_attrs(list_attrs), "packed");
+        let explicit_align = self.eval_align_attr(list_attrs, list_span);
         let mut fields = Vec::new();
-        let mut cur_off = 0u64;
-        let mut max_size = 0u64;
-        let mut max_align = 1u64;
+        let mut place = MemberPlacer::new(is_union);
 
         for m in members {
             match m {
@@ -859,21 +850,16 @@ impl Analyzer {
                     }
                     let fty = self.resolve_type(ty);
                     let fsz = self.types.size_of(fty);
-                    let mut fal = if packed { 1 } else { self.types.align_of(fty) };
-                    if let Some(ea) = self.eval_align_attr(attrs, *span) {
-                        fal = fal.max(ea);
-                    }
-                    max_align = max_align.max(fal);
+                    let tal = self.types.align_of(fty);
+                    let fal = match self.eval_align_attr(attrs, *span) {
+                        Some(ea) if is_union => tal.max(ea),
+                        Some(ea) => ea,
+                        None if packed => 1,
+                        None => tal,
+                    };
                     let ftags = self.collect_tag_attrs(attrs);
                     for fname in names {
-                        let off = if is_union {
-                            0
-                        } else {
-                            let aligned = align_up(cur_off, fal);
-                            cur_off = aligned.saturating_add(fsz);
-                            aligned
-                        };
-                        max_size = max_size.max(off.saturating_add(fsz));
+                        let off = place.place(fsz, fal);
                         fields.push(FieldLayout {
                             name: fname.clone(),
                             ty: fty,
@@ -897,7 +883,7 @@ impl Analyzer {
                     name,
                     members: sub_m,
                     attrs,
-                    ..
+                    span,
                 } => {
                     if !self.attrs_enabled(attrs) {
                         continue;
@@ -913,23 +899,15 @@ impl Analyzer {
                         &sub_qname,
                         sub_m,
                         *sub_u,
-                        packed,
+                        (attrs, *span),
                         &mut sub_tags,
                         &mut sub_direct,
                     );
-                    let al = if packed { 1 } else { sal };
-                    max_align = max_align.max(al);
-                    let base_off = if is_union {
-                        0
-                    } else {
-                        let aligned = align_up(cur_off, al);
-                        cur_off = aligned.saturating_add(ssz);
-                        aligned
-                    };
-                    max_size = max_size.max(base_off.saturating_add(ssz));
+                    let base_off = place.place(ssz, sal);
+                    let sub_packed = has_attr(&self.expand_attrs(attrs), "packed");
                     let sub_tid =
                         self.types
-                            .alloc_struct_placeholder(sub_qname.clone(), *sub_u, packed);
+                            .alloc_struct_placeholder(sub_qname.clone(), *sub_u, sub_packed);
                     self.anon_sub_types.insert(sub_tid);
                     self.struct_direct_members.insert(sub_tid, sub_direct);
                     for (si, st) in sub_tags.iter().enumerate() {
@@ -942,10 +920,10 @@ impl Analyzer {
                         StructLayout {
                             name: sub_qname,
                             is_union: *sub_u,
-                            packed,
+                            packed: sub_packed,
                             fields: sub_fields.clone(),
-                            size: align_up(ssz, al),
-                            align: al,
+                            size: ssz,
+                            align: sal,
                         },
                     );
                     let sub_member_tags = self.collect_tag_attrs(attrs);
@@ -986,22 +964,14 @@ impl Analyzer {
                     }
                     let bty = self.resolve_type(backing);
                     let bsz = self.types.size_of(bty);
-                    let explicit_align = self.eval_align_attr(attrs, *bspan);
+                    let b_align = self.eval_align_attr(attrs, *bspan);
                     let is_be = has_attr(attrs, "bigendian");
-                    let bal = if packed {
-                        1
-                    } else {
-                        explicit_align.unwrap_or_else(|| self.types.align_of(bty))
+                    let bal = match b_align {
+                        Some(ea) => ea,
+                        None if packed => 1,
+                        None => self.types.align_of(bty),
                     };
-                    max_align = max_align.max(bal);
-                    let base_off = if is_union {
-                        0
-                    } else {
-                        let aligned = align_up(cur_off, bal);
-                        cur_off = aligned.saturating_add(bsz);
-                        aligned
-                    };
-                    max_size = max_size.max(base_off.saturating_add(bsz));
+                    let base_off = place.place(bsz, bal);
                     let sub_idx = direct_out.len();
                     let sub_qname = match name {
                         Some(bn) => format!("{parent_qname}.{bn}"),
@@ -1015,7 +985,7 @@ impl Analyzer {
                             fields: bfl.clone(),
                             is_bigendian: is_be,
                         },
-                        explicit_align,
+                        b_align,
                     );
                     self.anon_sub_types.insert(btid);
                     let btags = self.collect_tag_attrs(attrs);
@@ -1056,7 +1026,12 @@ impl Analyzer {
                 }
             }
         }
-        (fields, max_size, max_align)
+        let align = if packed && is_union {
+            explicit_align.unwrap_or(1)
+        } else {
+            explicit_align.unwrap_or(1).max(place.max_align)
+        };
+        (fields, align_up(place.end, align), align)
     }
 
     pub(crate) fn set_enum_backing_layout(&mut self, mname: &str, tid: TypeId, decl: &EnumDecl) {
@@ -2792,5 +2767,38 @@ fn is_const_typed_expr(e: &TypedExpr) -> bool {
             is_const_typed_expr(lhs) && is_const_typed_expr(rhs)
         }
         _ => false,
+    }
+}
+
+/// Member placement for a struct or union: a struct member goes at the next
+/// offset aligned to its alignment and advances by its type's size; a union
+/// member goes at offset 0.
+struct MemberPlacer {
+    is_union: bool,
+    next: u64,
+    end: u64,
+    max_align: u64,
+}
+
+impl MemberPlacer {
+    fn new(is_union: bool) -> Self {
+        Self {
+            is_union,
+            next: 0,
+            end: 0,
+            max_align: 1,
+        }
+    }
+
+    fn place(&mut self, size: u64, align: u64) -> u64 {
+        self.max_align = self.max_align.max(align);
+        let off = if self.is_union {
+            0
+        } else {
+            align_up(self.next, align)
+        };
+        self.next = off.saturating_add(size);
+        self.end = self.end.max(self.next);
+        off
     }
 }

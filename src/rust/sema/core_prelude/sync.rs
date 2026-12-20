@@ -1629,6 +1629,7 @@ pub mod sync {
         pub fn is_poisoned(&self) -> bool {
             false
         }
+        pub fn clear_poison(&self) {}
         pub fn get_mut(&mut self) -> LockResult<&mut T> {
             crate::result::Result::Ok(self.data.get_mut())
         }
@@ -1821,6 +1822,7 @@ pub mod sync {
         pub fn is_poisoned(&self) -> bool {
             false
         }
+        pub fn clear_poison(&self) {}
         pub fn get_mut(&mut self) -> LockResult<&mut T> {
             crate::result::Result::Ok(self.data.get_mut())
         }

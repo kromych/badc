@@ -106,12 +106,16 @@ pub(crate) fn run_rust(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     std::process::exit(1);
 }
 
+pub(crate) fn rust_debug_assertions_enabled(cli: &Cli) -> bool {
+    !cli.front.optimize && std::env::var_os("BADC_PM_NO_DEBUG_ASSERTIONS").is_none()
+}
+
 fn build_compile_options(cli: &Cli) -> CompileOptions {
     let mut opts = CompileOptions::default()
         .with_target(cli.target)
         .with_runtime_checks(!cli.front.rust_no_checks)
         .with_test_mode(cli.front.rust_test)
-        .with_debug_assertions(!cli.front.optimize)
+        .with_debug_assertions(rust_debug_assertions_enabled(cli))
         .with_freestanding(cli.front.freestanding || cli.freestanding)
         .with_no_fp_regs(cli.codegen.no_fp_regs);
     for (k, v) in &cli.front.rust_cfgs {
@@ -445,7 +449,7 @@ fn analyze_rust_sources(
             };
             let mut file_cfg = if is_extern {
                 let mut ec = badc::rust::CfgContext::for_target(cli.target);
-                ec.debug_assertions = !cli.front.optimize;
+                ec.debug_assertions = rust_debug_assertions_enabled(cli);
                 ec.test_mode = false;
                 if let Some(cname) = crate_name {
                     for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
@@ -1182,7 +1186,7 @@ fn analyze_rust_sources(
         } else {
             if let Some(src_dir) = canon_dir.as_deref() {
                 let mut ec = badc::rust::CfgContext::for_target(cli.target);
-                ec.debug_assertions = !cli.front.optimize;
+                ec.debug_assertions = rust_debug_assertions_enabled(cli);
                 ec.test_mode = false;
                 for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
                     if target_crate == crate_name {

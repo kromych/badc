@@ -997,6 +997,23 @@ impl Sema {
                             tpl_self,
                         );
                     }
+                } else if let TypeExprKind::Qualified {
+                    trait_path: Some(tp),
+                    ..
+                } = &pat.kind
+                    && let TypeExprKind::Path {
+                        segs: qsegs,
+                        args: qargs,
+                    } = &qself.kind
+                    && qsegs.len() == 1
+                    && qargs.is_empty()
+                    && generics
+                        .iter()
+                        .any(|g| matches!(g, GenericParam::Type { name, .. } if name == &qsegs[0]))
+                    && let Some(tid) = self.resolve_trait_path(tp, tpl_mod)
+                    && self.resolve_assoc_type(concrete, Some(tid), assoc) == Some(concrete)
+                {
+                    inferred_types.entry(qsegs[0].clone()).or_insert(concrete);
                 }
             }
             TypeExprKind::ImplFn(fb) => {
@@ -1152,6 +1169,28 @@ impl Sema {
                         }
                         return;
                     }
+                }
+                if segs.len() == 2
+                    && segs[1] == "Output"
+                    && args.is_empty()
+                    && let Some(GenericParam::Type {
+                        fn_bound: Some(fb), ..
+                    }) = generics
+                        .iter()
+                        .find(|g| matches!(g, GenericParam::Type { name, .. } if name == &segs[0]))
+                    && let Some(ret_te) = &fb.ret
+                {
+                    self.unify_type_expr_inner(
+                        ret_te,
+                        concrete,
+                        generics,
+                        inferred_types,
+                        inferred_consts,
+                        tpl_mod,
+                        tpl_self,
+                        allow_never,
+                    );
+                    return;
                 }
                 if segs.len() == 2
                     && segs[0] == "Self"
@@ -1572,11 +1611,7 @@ impl Sema {
         tpl_mod: usize,
         tpl_self: Option<TypeId>,
     ) {
-        let fn_inner = self
-            .box_inner_ty(concrete)
-            .or_else(|| self.rc_inner_ty(concrete))
-            .or_else(|| self.types.deref_inner(concrete))
-            .unwrap_or(concrete);
+        let fn_inner = self.peel_fn_wrappers(concrete);
         let (c_params, c_ret) = if let Some(ci) = self
             .closures
             .get(&concrete)

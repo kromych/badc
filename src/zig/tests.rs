@@ -2902,6 +2902,386 @@ pub fn main() u8 {
     );
 }
 
+/// A labeled block whose end is reachable leaves it as `break :l {}`, which
+/// joins the peer type of its `break`s: an error union whose payload is
+/// `void` holds no error there.
+#[test]
+fn a_labeled_block_end_breaks_with_void() {
+    run_zig_both(
+        r#"
+const E = error{ SelectFailed, OutOfMemory };
+fn get(x: u32) E!u32 {
+    if (x == 98) return error.OutOfMemory;
+    return x + 1;
+}
+fn lower(float: ?u8, x: u32) error{ OutOfMemory, Fail }!u32 {
+    var res: [1]u32 = undefined;
+    (if (float) |_| err: {
+        break :err if (x == 99) error.SelectFailed;
+    } else err: {
+        res[0] = get(x) catch |err| break :err err;
+    }) catch |err| switch (err) {
+        error.SelectFailed => return error.Fail,
+        else => |e| return e,
+    };
+    return res[0];
+}
+pub fn main() u8 {
+    var n: u32 = 0;
+    const r = blk: {
+        n = get(5) catch |err| break :blk err;
+    };
+    r catch return 1;
+    const s: E!void = blk: {
+        n += get(98) catch |err| break :blk err;
+    };
+    s catch {};
+    const a = lower(null, 41) catch return 2;
+    const b = if (lower(null, 98)) |_| 3 else |e| @intFromError(e) - @intFromError(error.OutOfMemory);
+    return @intCast(a + n - 6 + b);
+}
+"#,
+        42,
+    );
+}
+
+/// The `break :l {}` at a reachable block end is checked against the
+/// result type and the peer type, as zig 0.17.1 reports.
+#[test]
+fn a_reachable_labeled_block_end_yields_void() {
+    let errs = compile_errors(
+        r#"
+pub fn main() u8 {
+    var n: u32 = 0;
+    const r: ?u32 = blk: {
+        n += 1;
+        if (n == 3) break :blk 7;
+    };
+    return @intCast(r.?);
+}
+"#,
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.message == "expected type `?u32`, found `void`"),
+        "{errs:?}"
+    );
+    let errs = compile_errors(
+        r#"
+pub fn main() u8 {
+    var n: u32 = 0;
+    const r = blk: {
+        n += 1;
+        if (n == 3) break :blk n;
+    };
+    _ = r;
+    return 0;
+}
+"#,
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.message == "incompatible types: `u32` and `void`"),
+        "{errs:?}"
+    );
+}
+
+/// A labeled block that ends in `return` has the type of its `break`s.
+#[test]
+fn a_labeled_block_end_after_return_is_not_reached() {
+    run_zig_both(
+        r#"
+fn f(c: bool) u32 {
+    const x: u32 = blk: {
+        if (c) break :blk 5;
+        return 1;
+    };
+    return x;
+}
+pub fn main() u8 {
+    var c = true;
+    _ = &c;
+    return @intCast(f(c) * 10 + f(!c));
+}
+"#,
+        51,
+    );
+}
+
+/// A labeled block that ends in `unreachable` has the type of its `break`s.
+#[test]
+fn a_labeled_block_end_after_unreachable_is_not_reached() {
+    run_zig_both(
+        r#"
+fn f(c: bool) u32 {
+    const x: u32 = blk: {
+        if (c) break :blk 5;
+        unreachable;
+    };
+    return x;
+}
+pub fn main() u8 {
+    var c = true;
+    _ = &c;
+    return @intCast(f(c));
+}
+"#,
+        5,
+    );
+}
+
+/// A labeled block that ends in a `noreturn` call has the type of its `break`s.
+#[test]
+fn a_labeled_block_end_after_a_noreturn_call_is_not_reached() {
+    run_zig_both(
+        r#"
+fn h() noreturn {
+    @panic("h");
+}
+fn f(c: bool) u32 {
+    const x: u32 = blk: {
+        if (c) break :blk 5;
+        h();
+    };
+    return x;
+}
+pub fn main() u8 {
+    var c = true;
+    _ = &c;
+    return @intCast(f(c));
+}
+"#,
+        5,
+    );
+}
+
+/// A labeled block that ends in a loop with no exit has the type of its `break`s.
+#[test]
+fn a_labeled_block_end_after_an_infinite_loop_is_not_reached() {
+    run_zig_both(
+        r#"
+fn f(c: bool) u32 {
+    const x: u32 = blk: {
+        if (c) break :blk 5;
+        while (true) {}
+    };
+    return x;
+}
+pub fn main() u8 {
+    var c = true;
+    _ = &c;
+    return @intCast(f(c));
+}
+"#,
+        5,
+    );
+}
+
+/// A labeled block that ends in a `break` to an outer block or a `continue`
+/// has the type of its own `break`s.
+#[test]
+fn a_labeled_block_end_after_a_jump_out_is_not_reached() {
+    run_zig_both(
+        r#"
+fn f(c: bool, d: bool) u32 {
+    var r: u32 = 1;
+    outer: {
+        const x: u32 = blk: {
+            if (c) break :blk 5;
+            break :outer;
+        };
+        r = x;
+    }
+    var n: u32 = 0;
+    for (0..3) |_| {
+        const y: u32 = blk: {
+            if (d) break :blk 2;
+            continue;
+        };
+        n += y;
+    }
+    return r * 10 + n;
+}
+pub fn main() u8 {
+    var c = true;
+    _ = &c;
+    return @intCast(f(c, c) + f(!c, !c));
+}
+"#,
+        66,
+    );
+}
+
+/// A labeled block that ends in an `if` whose comptime-known condition
+/// takes a `break` has the type of that `break`.
+#[test]
+fn a_labeled_block_end_after_a_comptime_known_branch_is_not_reached() {
+    run_zig_both(
+        r#"
+fn f(comptime k: bool) u32 {
+    const x: u32 = blk: {
+        if (k) break :blk 5;
+        if (!k) break :blk 7;
+    };
+    const y: u32 = blk: {
+        if (true) break :blk 30;
+    };
+    return x + y;
+}
+pub fn main() u8 {
+    return @intCast(f(true) + f(false));
+}
+"#,
+        72,
+    );
+}
+
+/// A labeled block that ends in an `if` or `switch` whose branches all
+/// diverge has the type of its `break`s.
+#[test]
+fn a_labeled_block_end_after_an_if_or_switch_that_diverges_is_not_reached() {
+    run_zig_both(
+        r#"
+fn f(c: bool) u32 {
+    const x: u32 = blk: {
+        if (c) break :blk 5 else return 1;
+    };
+    const y: u32 = blk: {
+        switch (c) {
+            true => break :blk 20,
+            false => return 2,
+        }
+    };
+    return x + y;
+}
+pub fn main() u8 {
+    var c = true;
+    _ = &c;
+    return @intCast(f(c) + f(!c));
+}
+"#,
+        26,
+    );
+}
+
+/// A labeled block whose `break`s give `{}` and whose end is reachable is `void`.
+#[test]
+fn a_labeled_block_end_joins_void_breaks() {
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var n: u32 = 40;
+    blk: {
+        if (n == 3) break :blk;
+        n += 1;
+    }
+    const v = blk: {
+        if (n == 41) break :blk {};
+        n += 5;
+    };
+    _ = v;
+    return @intCast(n + 1);
+}
+"#,
+        42,
+    );
+}
+
+/// A labeled loop whose condition fails leaves it with `{}`.
+#[test]
+fn a_labeled_loop_whose_condition_fails_leaves_with_void() {
+    run_zig_both(
+        r#"
+const E = error{A};
+fn g(x: u32) E!u32 {
+    if (x == 98) return error.A;
+    return x + 1;
+}
+pub fn main() u8 {
+    var res: u32 = 0;
+    var i: u32 = 0;
+    const r: E!void = outer: while (i < 3) : (i += 1) {
+        for (0..2) |k| {
+            res += g(i + @as(u32, @intCast(k))) catch |err| break :outer err;
+        }
+    };
+    r catch return 10;
+    const s = outer: for (0..3) |k| {
+        if (k == 7) break :outer @as(u32, 5);
+    } else 30;
+    return @intCast(res + s);
+}
+"#,
+        45,
+    );
+}
+
+/// A labeled `else` block of an `if` or `while` leaves with `{}` at its end.
+#[test]
+fn a_labeled_else_block_end_breaks_with_void() {
+    run_zig_both(
+        r#"
+const E = error{A};
+fn g(x: u32) E!u32 {
+    if (x == 98) return error.A;
+    return x + 1;
+}
+pub fn main() u8 {
+    var res: u32 = 0;
+    var c = false;
+    _ = &c;
+    const r: E!void = if (c) blk: {
+        break :blk error.A;
+    } else blk: {
+        res = g(5) catch |err| break :blk err;
+    };
+    r catch return 10;
+    var i: u32 = 0;
+    const s: E!void = while (i < 2) : (i += 1) {
+        res += 1;
+    } else blk: {
+        res += g(i) catch |err| break :blk err;
+    };
+    s catch return 11;
+    return @intCast(res + 31);
+}
+"#,
+        42,
+    );
+}
+
+/// A labeled block evaluated at comptime leaves with `{}` at its end.
+#[test]
+fn a_comptime_labeled_block_end_breaks_with_void() {
+    run_zig_both(
+        r#"
+fn pick(comptime n: u32) u32 {
+    return comptime blk: {
+        if (n > 3) break :blk n * 2;
+        break :blk n;
+    };
+}
+const T = blk: {
+    var t: u32 = 0;
+    for (0..4) |k| t += k;
+    break :blk t;
+};
+pub fn main() u8 {
+    const v = comptime blk: {
+        var x: u32 = 1;
+        inner: {
+            if (x == 2) break :inner;
+            x += 1;
+        }
+        break :blk x;
+    };
+    return @intCast(pick(5) + pick(2) + T + v + 18);
+}
+"#,
+        38,
+    );
+}
+
 /// A root file that declares `panic` receives `@panic` through its `call`
 /// and each safety check through the function of `std.builtin.panic` that
 /// names it: `std.debug.FullPanic` formats the message, and a function of

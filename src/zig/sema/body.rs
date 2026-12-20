@@ -57,6 +57,11 @@ const MAX_INLINE_PRONG_VALUES: i128 = 1 << 16;
 /// the `break` that gave it.
 type LabelBreaks = (Option<TypeId>, Option<Span>);
 
+/// What a pass over the `break`s to a label makes of each one's operand,
+/// given the operand, if any, and the `break`'s span.
+type BreakOperandFn<'a, 'f> =
+    dyn FnMut(&mut FnAnalyzer<'a>, Option<HirExpr>, Span) -> Option<HirExpr> + 'f;
+
 struct Scope {
     bindings: BTreeMap<String, LocalEntry>,
     cleanups: Vec<DeferItem>,
@@ -7186,6 +7191,16 @@ impl<'a> FnAnalyzer<'a> {
         if !diverged {
             self.emit_defers_from(scope_idx, &mut hir_stmts);
         }
+        // A labeled block whose end is reachable leaves it as `break :l {}`.
+        if let Some(id) = lid.filter(|_| !diverged) {
+            let value = self.void_break(scope_idx, target_ty, span);
+            self.scopes[scope_idx].breaks += 1;
+            hir_stmts.push(HirStmt::Expr(HirExpr {
+                kind: HirExprKind::Break { label: id, value },
+                ty: TypeId::NORETURN,
+                span,
+            }));
+        }
         let popped = self.scopes.pop().unwrap();
         self.finish_block(popped, lid, diverged, hir_stmts, span)
     }
@@ -7478,14 +7493,13 @@ impl<'a> FnAnalyzer<'a> {
     /// whose `break` then gives `{}`.
     fn take_sole_break(&mut self, stmts: &mut [HirStmt], id: u32) -> Option<HirExpr> {
         let mut taken = None;
-        let mut take =
-            |s: &mut Self, v: HirExpr| match comptime_number(v.ty) || s.known_value(&v).is_some() {
-                true => {
-                    taken = Some(v);
-                    None
-                }
-                false => Some(v),
-            };
+        let mut take = |s: &mut Self, v: Option<HirExpr>, _| match v {
+            Some(v) if comptime_number(v.ty) || s.known_value(&v).is_some() => {
+                taken = Some(v);
+                None
+            }
+            v => v,
+        };
         self.map_breaks_in_stmts(stmts, id, &mut take);
         taken
     }
@@ -7569,13 +7583,21 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn coerce_breaks_in_stmts(&mut self, stmts: &mut [HirStmt], target_lid: u32, dst_ty: TypeId) {
-        let mut f = |s: &mut Self, v: HirExpr| Some(s.coerce_hir(v, dst_ty));
-        self.map_breaks_in_stmts(stmts, target_lid, &mut f);
+        self.map_breaks_in_stmts(stmts, target_lid, &mut Self::coerce_break_operand(dst_ty));
     }
 
     fn coerce_breaks_in_expr(&mut self, expr: &mut HirExpr, target_lid: u32, dst_ty: TypeId) {
-        let mut f = |s: &mut Self, v: HirExpr| Some(s.coerce_hir(v, dst_ty));
-        self.map_breaks_in_expr(expr, target_lid, &mut f);
+        self.map_breaks_in_expr(expr, target_lid, &mut Self::coerce_break_operand(dst_ty));
+    }
+
+    /// A `break` operand coerced to `dst_ty`; a `break` with none gives `{}`.
+    fn coerce_break_operand(
+        dst_ty: TypeId,
+    ) -> impl FnMut(&mut Self, Option<HirExpr>, Span) -> Option<HirExpr> {
+        move |s, v, span| {
+            let v = v.unwrap_or_else(|| s.void_expr(span));
+            Some(s.coerce_hir(v, dst_ty))
+        }
     }
 
     /// Replaces the operand of each `break` to `target_lid` in `stmts` with
@@ -7584,7 +7606,7 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         stmts: &mut [HirStmt],
         target_lid: u32,
-        f: &mut dyn FnMut(&mut Self, HirExpr) -> Option<HirExpr>,
+        f: &mut BreakOperandFn<'a, '_>,
     ) {
         for s in stmts {
             match s {
@@ -7605,14 +7627,13 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         expr: &mut HirExpr,
         target_lid: u32,
-        f: &mut dyn FnMut(&mut Self, HirExpr) -> Option<HirExpr>,
+        f: &mut BreakOperandFn<'a, '_>,
     ) {
+        let span = expr.span;
         match &mut expr.kind {
             HirExprKind::Break { label, value } => {
                 if *label == target_lid {
-                    if let Some(v) = value.take() {
-                        *value = f(self, *v).map(Box::new);
-                    }
+                    *value = f(self, value.take().map(|v| *v), span).map(Box::new);
                 } else if let Some(v) = value.as_mut() {
                     self.map_breaks_in_expr(v, target_lid, f);
                 }

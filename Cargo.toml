@@ -71,6 +71,11 @@ path = "tests/cli_wasm_ext.rs"
 required-features = ["full"]
 
 [[test]]
+name = "cli_wasm_frontends"
+path = "tests/cli_wasm_frontends.rs"
+required-features = ["full", "hare", "modula2", "c3", "zig", "fortran"]
+
+[[test]]
 name = "cli_diagnostics"
 path = "tests/cli_diagnostics.rs"
 required-features = ["full"]

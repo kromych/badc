@@ -595,7 +595,7 @@ def frontend_commands(python: str) -> list[str]:
     return [
         f"cargo build {cargo}",
         f"{python} scripts/cargo_test.py {cargo} --lib -- m2:: hare:: c3:: zig:: fortran::",
-        f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran",
+        f"{python} scripts/cargo_test.py {cargo} --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends",
     ]
 
 

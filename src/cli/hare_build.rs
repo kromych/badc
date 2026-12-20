@@ -47,6 +47,8 @@ struct BuildCli {
     run_args: Vec<String>,
     /// Libraries `-l` names; they link the program through the C library.
     libs: Vec<String>,
+    /// Link options and `-Wl,` / `-Xlinker` groups, passed to the link.
+    link_args: Vec<String>,
 }
 
 #[derive(Default)]
@@ -97,8 +99,8 @@ fn usage(subcmd: SubCmd) -> &'static str {
                -D <ident=expr>  Override constant declaration in root module\n\
                -l <name>        Link the named library, with the C library (adds the libc tag)\n\
                -N <namespace>   Namespace of the root module (default: none)\n\
-               -t, --target=<t> Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64)\n\
-               -a <arch>        Target architecture (x86_64, aarch64)\n\
+               -t, --target=<t> Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64, wasm32, wasm32-wasi, wasm64, wasm64-wasi)\n\
+               -a <arch>        Target architecture (x86_64, aarch64, wasm32, wasm64)\n\
                -O / -O0         Enable / disable SSA optimization\n\
                -g / -g0         Emit / disable DWARF debug info\n\
                --verify-ssa     Verify SSA invariants\n\
@@ -142,6 +144,7 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
         root_path: PathBuf::from("."),
         run_args: Vec::new(),
         libs: Vec::new(),
+        link_args: Vec::new(),
     };
     let mut saw_root = false;
     let next_val = |idx: &mut usize, flag: &str| -> Result<String, String> {
@@ -214,8 +217,14 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
             s if s.starts_with("-t") && s.len() > 2 => {
                 cli.target = parse_target(&s[2..])?;
             }
+            s if s.starts_with("-Wl,") => cli.link_args.push(String::from(s)),
             s if s == "-w" || s.starts_with("-W") => cli.warnings.read(s)?,
-            s if s.starts_with('-') => return Err(format!("unknown Hare build option '{s}'")),
+            s if s.starts_with('-') => {
+                let n = super::args::link_option_len(s, &args[i + 1..])
+                    .ok_or_else(|| format!("unknown Hare build option '{s}'"))?;
+                cli.link_args.extend_from_slice(&args[i..i + n]);
+                i += n - 1;
+            }
             path => {
                 if !saw_root {
                     cli.root_path = PathBuf::from(path);
@@ -1065,6 +1074,14 @@ fn link_executable(
         for o in objs {
             ld_args.push(o.to_string_lossy().into_owned());
         }
+        let mut groups = cli.link_args.iter();
+        while let Some(arg) = groups.next() {
+            match arg.strip_prefix("-Wl,") {
+                Some(list) => ld_args.extend(list.split(',').map(String::from)),
+                None if arg == "-Xlinker" => ld_args.extend(groups.next().cloned()),
+                None => ld_args.push(arg.clone()),
+            }
+        }
         let rc = badc::run_ld(&ld_args);
         if rc != 0 {
             return Err(format!("badc --ld failed with exit code {rc}"));
@@ -1088,6 +1105,8 @@ fn default_out_path(root: &Path, target: Target) -> PathBuf {
     };
     let cand = if matches!(target, Target::WindowsX64 | Target::WindowsAarch64) {
         PathBuf::from(format!("{stem}.exe"))
+    } else if target.is_wasm() {
+        PathBuf::from(format!("{stem}.wasm"))
     } else {
         PathBuf::from(&stem)
     };
@@ -1462,9 +1481,12 @@ fn build_and_maybe_run(
 
     let libs: Vec<String> = (cli.libs.iter().map(|l| format!("-l{l}")))
         .chain(order.iter().flat_map(|m| files_map[m].libs.iter().cloned()))
+        .chain(cli.link_args.iter().cloned())
         .collect();
     link_executable(cli, &badc_exe, &rt, &objs, &libs, &out_path)?;
-    mark_executable(&out_path);
+    if !cli.target.is_wasm() {
+        mark_executable(&out_path);
+    }
 
     if cli.subcmd == SubCmd::Build || (cli.subcmd == SubCmd::Test && cli.output.is_some()) {
         return Ok(0);

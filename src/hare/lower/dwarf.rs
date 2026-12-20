@@ -59,11 +59,11 @@ impl HareDwarfBuilder {
             };
             match &entry.kind {
                 TyKind::Prim(PrimType::Str) => {
-                    aggregate(&mut me, 24, false);
+                    aggregate(&mut me, size, false);
                     let sd = me.structs.last_mut().expect("pushed");
                     (sd.string_view, sd.is_anonymous) = (true, false);
                 }
-                TyKind::Slice(_) => aggregate(&mut me, 24, false),
+                TyKind::Slice(_) => aggregate(&mut me, size, false),
                 TyKind::Struct { .. } | TyKind::Tuple(_) => aggregate(&mut me, size, false),
                 TyKind::Union { .. } => aggregate(&mut me, size, true),
                 TyKind::Tagged(members) => {
@@ -210,7 +210,8 @@ impl HareDwarfBuilder {
     }
 
     fn build_struct_fields(&self, types: &TypeStore, tid: TypeId) -> Vec<StructField> {
-        let u64_tag = (Ty::LongLong as i64) | UNSIGNED_BIT;
+        let ptr_sz = types.ptr_size() as usize;
+        let size_tag = int_tag(types.ptr_size(), false);
         let sized = |ty: TypeId| {
             let sz = types.size_of(ty);
             sz > 0 && sz != SIZE_UNDEFINED
@@ -228,8 +229,8 @@ impl HareDwarfBuilder {
                 }
                 alloc::vec![
                     data_field,
-                    StructField::plain(String::from("length"), 8, u64_tag),
-                    StructField::plain(String::from("capacity"), 16, u64_tag),
+                    StructField::plain(String::from("length"), ptr_sz, size_tag),
+                    StructField::plain(String::from("capacity"), 2 * ptr_sz, size_tag),
                 ]
             }
             TyKind::Struct { fields, .. } | TyKind::Union { fields } => (fields.iter())
@@ -362,7 +363,8 @@ fn scalar_tag(types: &TypeStore, tid: TypeId) -> i64 {
         TyKind::Prim(PrimType::I32 | PrimType::Int) => int_tag(4, true),
         TyKind::Prim(PrimType::U32 | PrimType::Uint | PrimType::Rune) => int_tag(4, false),
         TyKind::Prim(PrimType::I64) => int_tag(8, true),
-        TyKind::Prim(PrimType::U64 | PrimType::Size | PrimType::Uintptr) => int_tag(8, false),
+        TyKind::Prim(PrimType::U64) => int_tag(8, false),
+        TyKind::Prim(PrimType::Size | PrimType::Uintptr) => int_tag(types.ptr_size(), false),
         TyKind::Prim(PrimType::F32) => Ty::Float as i64,
         TyKind::Prim(PrimType::F64) => Ty::Double as i64,
         TyKind::Prim(PrimType::Null) => VOID_PTR,

@@ -255,9 +255,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
     }
 
     pub(crate) fn load_slice_ptr_len(&mut self, saddr: ValueId, align: u8) -> (ValueId, ValueId) {
-        let ptr = self.b.load_at(saddr, LoadKind::I64, false, align);
-        let len_addr = self.b.binop_imm(SsaBinOp::Add, saddr, 8);
-        let len = self.b.load_at(len_addr, LoadKind::I64, false, align);
+        let psz = self.ptr_size();
+        let lk = self.ptr_load_kind();
+        let ptr = self.b.load_at(saddr, lk, false, align);
+        let len_addr = self.b.binop_imm(SsaBinOp::Add, saddr, psz);
+        let len = self.b.load_at(len_addr, lk, false, align);
         (ptr, len)
     }
 
@@ -268,11 +270,13 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         len: ValueId,
         cap: ValueId,
     ) {
-        self.b.store(dst, ptr, StoreKind::I64);
-        let la = self.b.binop_imm(SsaBinOp::Add, dst, 8);
-        let ca = self.b.binop_imm(SsaBinOp::Add, dst, 16);
-        self.b.store(la, len, StoreKind::I64);
-        self.b.store(ca, cap, StoreKind::I64);
+        let psz = self.ptr_size();
+        let sk = self.ptr_store_kind();
+        self.b.store(dst, ptr, sk);
+        let la = self.b.binop_imm(SsaBinOp::Add, dst, psz);
+        let ca = self.b.binop_imm(SsaBinOp::Add, dst, 2 * psz);
+        self.b.store(la, len, sk);
+        self.b.store(ca, cap, sk);
     }
 
     pub(crate) fn emit_nonzero_memop(
@@ -460,7 +464,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 let arr_ptr = if arr_bytes > 0 {
                     let off = self.db.stage_const_object(ty, cv) as i64;
                     let hdr_src = self.b.imm_data(off);
-                    let data_src = self.b.load(hdr_src, LoadKind::I64);
+                    let data_src = self.b.load(hdr_src, self.ptr_load_kind());
                     let arr_slot = self.b.alloc_synthetic_struct(arr_bytes, i64::from(eal));
                     let arr_dst = self.b.local_addr(arr_slot);
                     self.b.mcpy(arr_dst, data_src, arr_bytes, eal);
@@ -468,7 +472,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 } else {
                     self.b.imm(0)
                 };
-                let hdr_slot = self.b.alloc_synthetic_struct(24, 8);
+                let psz = self.ptr_size();
+                let hdr_slot = self.b.alloc_synthetic_struct(3 * psz, psz);
                 let hdr_dst = self.b.local_addr(hdr_slot);
                 let lv = self.b.imm(*len as i64);
                 let cv_v = self.b.imm(*cap as i64);
@@ -707,8 +712,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     return EvalVal::Void;
                 }
                 let (p, l) = self.load_slice_ptr_len(saddr, hdr_align);
-                let ca = self.b.binop_imm(SsaBinOp::Add, saddr, 16);
-                let c = self.b.load_at(ca, LoadKind::I64, false, hdr_align);
+                let psz = self.ptr_size();
+                let ca = self.b.binop_imm(SsaBinOp::Add, saddr, 2 * psz);
+                let c = self.b.load_at(ca, self.ptr_load_kind(), false, hdr_align);
                 (p, Some(l), Some(c))
             }
             TyKind::Array { kind, .. } => {
@@ -775,7 +781,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.b.binop(SsaBinOp::Add, base_ptr, byte_off)
         };
 
-        let slot = self.b.alloc_synthetic_struct(24, 8);
+        let psz = self.ptr_size();
+        let slot = self.b.alloc_synthetic_struct(3 * psz, psz);
         let dst = self.b.local_addr(slot);
         self.write_slice_header(dst, new_ptr, new_len, new_cap);
         EvalVal::Addr(dst)
@@ -1419,7 +1426,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     ..
                 } => {
                     let base = self.materialize_addr(val, from_ty);
-                    let slot = self.b.alloc_synthetic_struct(24, 8);
+                    let psz = self.ptr_size();
+                    let slot = self.b.alloc_synthetic_struct(3 * psz, psz);
                     let dst = self.b.local_addr(slot);
                     let nv = self.b.imm(n as i64);
                     self.write_slice_header(dst, base, nv, nv);
@@ -1435,7 +1443,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                         } => n,
                         _ => 0,
                     };
-                    let slot = self.b.alloc_synthetic_struct(24, 8);
+                    let psz = self.ptr_size();
+                    let slot = self.b.alloc_synthetic_struct(3 * psz, psz);
                     let dst = self.b.local_addr(slot);
                     let nv = self.b.imm(n as i64);
                     self.write_slice_header(dst, ptr, nv, nv);
@@ -1449,7 +1458,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             && matches!(self.ts().get(to_d).kind, TyKind::Pointer { .. })
         {
             let saddr = self.materialize_addr(val, from_ty);
-            return EvalVal::Scalar(self.b.load(saddr, LoadKind::I64));
+            return EvalVal::Scalar(self.b.load(saddr, self.ptr_load_kind()));
         }
         if let TyKind::Array {
             elem: to_elem,
@@ -1532,7 +1541,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             || to_d == TypeId::NULL
             || to_d == TypeId::UINTPTR
         {
-            return EvalVal::Scalar(s);
+            return EvalVal::Scalar(self.normalize_scalar(s, target));
         }
         EvalVal::Scalar(self.normalize_scalar(s, target))
     }
@@ -1561,7 +1570,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             if !self.b.is_block_open() {
                 return EvalVal::Void;
             }
-            let slot = self.b.alloc_synthetic_struct(24, 8);
+            let psz = self.ptr_size();
+            let slot = self.b.alloc_synthetic_struct(3 * psz, psz);
             let dst = self.b.local_addr(slot);
             let nv = self.b.imm(n as i64);
             self.write_slice_header(dst, base, nv, nv);
@@ -1665,6 +1675,19 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         let mut arg_aggs: Vec<Option<u32>> = Vec::new();
         let mut fp_mask = FpMask::EMPTY;
         let mut widths = ArgWidths::default();
+        let mut extra_widths: Vec<u8> = Vec::new();
+        let mut record_width = |pos: usize, w: u32| {
+            if pos < 64 {
+                widths.set(pos, w);
+            } else {
+                let idx = pos - 64;
+                if extra_widths.len() <= idx {
+                    extra_widths.resize(idx + 1, 8);
+                }
+                extra_widths[idx] = w as u8;
+            }
+        };
+        let ptr_w = self.target.ptr_width_bytes() as u32;
         let mut fixed_abi_count: usize = 0;
 
         // Reserve out-pointer slot if ReturnAbi::AggOutPtr.
@@ -1672,6 +1695,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             let slot = self.b.alloc_synthetic_struct(*size, i64::from(*align));
             call_vals.push(self.b.local_addr(slot));
             arg_aggs.push(None);
+            record_width(0, ptr_w);
             fixed_abi_count += 1;
             Some(slot)
         } else {
@@ -1715,12 +1739,12 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                         if !win_arm64_var {
                             fp_mask.set(pos);
                         }
-                        widths.set(pos, 8);
+                        record_width(pos, 8);
                     } else {
                         if is_fp && !win_arm64_var {
                             fp_mask.set(pos);
                         }
-                        widths.set(pos, u32::from(width));
+                        record_width(pos, u32::from(width));
                     }
                     call_vals.push(s);
                     arg_aggs.push(None);
@@ -1739,6 +1763,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     if size > 0 {
                         self.b.mcpy(dst, src, size, align);
                     }
+                    record_width(pos, ptr_w);
                     call_vals.push(dst);
                     arg_aggs.push(None);
                 }
@@ -1764,14 +1789,18 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         };
 
         let call = if let Some(pc) = direct_pc {
-            self.b.call(
+            let c = self.b.call(
                 pc,
                 call_vals,
                 fixed_args,
                 fp_return,
                 fp_mask,
                 CallConv::Target,
-            )
+            );
+            if is_c_var {
+                self.b.set_call_variadic(c, fixed_args);
+            }
+            c
         } else if let Some(target) = indirect_target {
             self.b.call_indirect(
                 target,
@@ -1787,8 +1816,21 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         };
 
         self.b.set_call_arg_widths(call, widths);
+        if !extra_widths.is_empty() {
+            self.b.set_call_extra_arg_widths(call, extra_widths);
+        }
         if arg_aggs.iter().any(Option::is_some) {
             self.b.set_call_arg_aggs(call, arg_aggs);
+        }
+        if ret_temp.is_none() {
+            let ret_tag = match &ret_abi {
+                ReturnAbi::Void | ReturnAbi::AggOutPtr { .. } => {
+                    crate::c5::compiler::types::void_ty()
+                }
+                ReturnAbi::Scalar { .. } => abi::hare_c_type_tag(self.ts(), ret_ty),
+                _ => crate::c5::compiler::types::void_ty(),
+            };
+            self.b.set_call_ret_type_tag(call, Some(ret_tag));
         }
         if self.ts().dealias(ret_ty) == TypeId::NEVER {
             self.b.unreachable();
@@ -1875,8 +1917,13 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 }
                 let saddr = self.materialize_addr(sv, init.ty);
                 let (src_ptr, slen) = self.load_slice_ptr_len(saddr, 0);
+                let max_size = if self.ts().ptr_size() == 4 {
+                    u64::from(u32::MAX)
+                } else {
+                    u64::MAX
+                };
                 let overflow = (esz > 1).then(|| {
-                    let max_cnt = self.b.imm((u64::MAX / esz) as i64);
+                    let max_cnt = self.b.imm((max_size / esz) as i64);
                     self.b.binop(SsaBinOp::Ugt, slen, max_cnt)
                 });
                 let bytes = self.b.binop_imm(SsaBinOp::Mul, slen, esz as i64);
@@ -1928,8 +1975,13 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 let ok_cap = self.b.binop(SsaBinOp::Uge, cap_s, init_len);
                 self.emit_assert_cond_fixed(loc, ok_cap, FixedAbort::CapTooSmall);
 
+                let max_size = if self.ts().ptr_size() == 4 {
+                    u64::from(u32::MAX)
+                } else {
+                    u64::MAX
+                };
                 let overflow = (esz > 1).then(|| {
-                    let max_cnt = self.b.imm((u64::MAX / esz) as i64);
+                    let max_cnt = self.b.imm((max_size / esz) as i64);
                     self.b.binop(SsaBinOp::Ugt, cap_s, max_cnt)
                 });
                 let alloc_bytes = self.b.binop_imm(SsaBinOp::Mul, cap_s, esz as i64);
@@ -1957,7 +2009,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     self.b.switch_to(fill_bb);
                     let poff = self.ts().tagged_payload_offset(slice_ty) as i64;
                     let sl_addr = self.b.binop_imm(SsaBinOp::Add, res_addr, poff);
-                    let dst_base = self.b.load(sl_addr, LoadKind::I64);
+                    let dst_base = self.b.load(sl_addr, self.ptr_load_kind());
                     let one = self.b.imm(1);
                     let last_idx = self.b.binop(SsaBinOp::Sub, init_len, one);
                     let last_off = self.b.binop_imm(SsaBinOp::Mul, last_idx, esz as i64);
@@ -2071,7 +2123,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     return;
                 }
                 let a = self.materialize_addr(v, inner.ty);
-                self.b.load(a, LoadKind::I64)
+                self.b.load(a, self.ptr_load_kind())
             }
             _ => {
                 let v = self.lower_expr(inner);
@@ -2113,11 +2165,12 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             _ => TypeId::U8,
         };
         let esz = self.elem_size_of(elem_ty);
+        let psz = self.ptr_size();
+        let ptr_lk = self.ptr_load_kind();
+        let ptr_sk = self.ptr_store_kind();
         let ins_idx_opt = if let Some(ix) = args.index {
-            let cur_len_addr = self.b.binop_imm(SsaBinOp::Add, raw_slice_addr, 8);
-            let cur_len = self
-                .b
-                .load_at(cur_len_addr, LoadKind::I64, false, hdr_align);
+            let cur_len_addr = self.b.binop_imm(SsaBinOp::Add, raw_slice_addr, psz);
+            let cur_len = self.b.load_at(cur_len_addr, ptr_lk, false, hdr_align);
             let iv = self.lower_expr(ix);
             if !self.b.is_block_open() {
                 return EvalVal::Void;
@@ -2169,19 +2222,21 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             (self.b.imm(1), AppendSrc::Single(staged))
         };
 
-        // Stage a packed slice header through an aligned stack temp so rt.ensure sees align 8.
+        // Stage a packed slice header through an aligned stack temporary, so
+        // rt.ensure sees aligned storage.
+        let hdr_bytes = 3 * psz;
         let slice_addr = if hdr_packed {
-            let hdr_tmp = self.b.alloc_synthetic_struct(24, 8);
+            let hdr_tmp = self.b.alloc_synthetic_struct(hdr_bytes, psz);
             let aligned = self.b.local_addr(hdr_tmp);
-            self.b.mcpy(aligned, raw_slice_addr, 24, 1);
+            self.b.mcpy(aligned, raw_slice_addr, hdr_bytes, 1);
             aligned
         } else {
             raw_slice_addr
         };
-        let len_addr = self.b.binop_imm(SsaBinOp::Add, slice_addr, 8);
-        let cap_addr = self.b.binop_imm(SsaBinOp::Add, slice_addr, 16);
+        let len_addr = self.b.binop_imm(SsaBinOp::Add, slice_addr, psz);
+        let cap_addr = self.b.binop_imm(SsaBinOp::Add, slice_addr, 2 * psz);
         let (old_data, old_len) = self.load_slice_ptr_len(slice_addr, 0);
-        let old_cap = self.b.load(cap_addr, LoadKind::I64);
+        let old_cap = self.b.load(cap_addr, ptr_lk);
         let ins_idx = match ins_idx_opt {
             Some(idx) => {
                 let ok = self.b.binop(SsaBinOp::Ule, idx, old_len);
@@ -2191,10 +2246,16 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             None => old_len,
         };
 
-        let new_len = self.b.binop(SsaBinOp::Add, old_len, add_count);
+        let raw_new_len = self.b.binop(SsaBinOp::Add, old_len, add_count);
+        let new_len = self.normalize_scalar(raw_new_len, TypeId::SIZE);
         let wrap = self.b.binop(SsaBinOp::Ult, new_len, old_len);
+        let max_size = if psz == 4 {
+            u64::from(u32::MAX)
+        } else {
+            u64::MAX
+        };
         let overflow = if esz > 1 {
-            let max_len = self.b.imm((u64::MAX / esz) as i64);
+            let max_len = self.b.imm((max_size / esz) as i64);
             let too_big = self.b.binop(SsaBinOp::Ugt, new_len, max_len);
             self.b.binop(SsaBinOp::Or, wrap, too_big)
         } else {
@@ -2263,14 +2324,14 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             let fits = self.b.binop(SsaBinOp::Ule, new_len, old_cap);
             self.b.branch_zero(fits, fail_bb, ok_bb);
         } else {
-            self.b.store(len_addr, new_len, StoreKind::I64);
+            self.b.store(len_addr, new_len, ptr_sk);
             let ok = self.emit_rt_ensure(slice_addr, esz);
             self.b.branch_zero(ok, fail_bb, ok_bb);
         }
 
         self.b.switch_to(fail_bb);
         if !args.is_static {
-            self.b.store(len_addr, old_len, StoreKind::I64);
+            self.b.store(len_addr, old_len, ptr_sk);
         }
         self.emit_free_alias_tmp(alias_tmp_slot);
         self.b.jmp(nomem_bb);
@@ -2282,9 +2343,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
 
         self.b.switch_to(ok_bb);
         if args.is_static {
-            self.b.store(len_addr, new_len, StoreKind::I64);
+            self.b.store(len_addr, new_len, ptr_sk);
         }
-        let data_ptr = self.b.load(slice_addr, LoadKind::I64);
+        let data_ptr = self.b.load(slice_addr, ptr_lk);
         if esz > 0 {
             if is_insert {
                 let tail_cnt = self.b.binop(SsaBinOp::Sub, old_len, ins_idx);
@@ -2320,7 +2381,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
 
         self.b.switch_to(done_bb);
         if hdr_packed {
-            self.b.mcpy(raw_slice_addr, slice_addr, 24, 1);
+            self.b.mcpy(raw_slice_addr, slice_addr, hdr_bytes, 1);
         }
         EvalVal::Addr(res_addr)
     }
@@ -2337,6 +2398,10 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if !self.b.is_block_open() {
             return;
         }
+        let psz = self.ptr_size();
+        let hdr_bytes = 3 * psz;
+        let ptr_lk = self.ptr_load_kind();
+        let ptr_sk = self.ptr_store_kind();
         let (start, end) = match &inner.kind {
             HirExprKind::Index { index, .. } => {
                 let iv = self.lower_expr(index);
@@ -2367,8 +2432,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                         self.as_scalar(v)
                     }
                     None => {
-                        let la = self.b.binop_imm(SsaBinOp::Add, raw_slice_addr, 8);
-                        self.b.load_at(la, LoadKind::I64, false, hdr_align)
+                        let la = self.b.binop_imm(SsaBinOp::Add, raw_slice_addr, psz);
+                        self.b.load_at(la, ptr_lk, false, hdr_align)
                     }
                 };
                 (s, e)
@@ -2376,9 +2441,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             _ => return,
         };
         let slice_addr = if hdr_packed {
-            let hdr_tmp = self.b.alloc_synthetic_struct(24, 8);
+            let hdr_tmp = self.b.alloc_synthetic_struct(hdr_bytes, psz);
             let aligned = self.b.local_addr(hdr_tmp);
-            self.b.mcpy(aligned, raw_slice_addr, 24, 1);
+            self.b.mcpy(aligned, raw_slice_addr, hdr_bytes, 1);
             aligned
         } else {
             raw_slice_addr
@@ -2389,7 +2454,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         };
         let esz = self.elem_size_of(elem_ty);
         let (data_ptr, old_len) = self.load_slice_ptr_len(slice_addr, 0);
-        let len_addr = self.b.binop_imm(SsaBinOp::Add, slice_addr, 8);
+        let len_addr = self.b.binop_imm(SsaBinOp::Add, slice_addr, psz);
 
         let ok1 = self.b.binop(SsaBinOp::Ule, start, end);
         let ok2 = self.b.binop(SsaBinOp::Ule, end, old_len);
@@ -2407,12 +2472,12 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.emit_nonzero_memop(dp, sp, tail_bytes, true);
         }
         let new_len = self.b.binop(SsaBinOp::Sub, old_len, del_cnt);
-        self.b.store(len_addr, new_len, StoreKind::I64);
+        self.b.store(len_addr, new_len, ptr_sk);
         if !is_static {
             self.emit_rt_unensure(slice_addr, esz);
         }
         if hdr_packed {
-            self.b.mcpy(raw_slice_addr, slice_addr, 24, 1);
+            self.b.mcpy(raw_slice_addr, slice_addr, hdr_bytes, 1);
         }
     }
 
@@ -2430,8 +2495,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             return EvalVal::Void;
         }
         let addr = self.materialize_addr(v, inner.ty);
-        let len_addr = self.b.binop_imm(SsaBinOp::Add, addr, 8);
-        EvalVal::Scalar(self.b.load(len_addr, LoadKind::I64))
+        let psz = self.ptr_size();
+        let len_addr = self.b.binop_imm(SsaBinOp::Add, addr, psz);
+        EvalVal::Scalar(self.b.load(len_addr, self.ptr_load_kind()))
     }
 
     fn lower_vastart(&mut self, ty: TypeId) -> EvalVal {

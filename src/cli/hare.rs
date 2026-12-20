@@ -147,6 +147,8 @@ struct HareCli {
     prog_args: Vec<String>,
     /// Libraries `-l` names, linked into an executable.
     libs: Vec<String>,
+    /// Link options and `-Wl,` / `-Xlinker` groups, passed to the link.
+    link_args: Vec<String>,
 }
 
 pub(crate) fn parse_target(s: &str) -> Result<Target, String> {
@@ -195,8 +197,8 @@ fn usage() -> &'static str {
        -D <ident=expr>  Override constant declaration\n\
        -m <sym>         Entry symbol name (default: main)\n\
        -M <path>        Module path prefix stripped from abort/diagnostic paths\n\
-       -a <arch>        Target architecture (x86_64, aarch64)\n\
-       --target=<t>     Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64)\n\
+       -a <arch>        Target architecture (x86_64, aarch64, wasm32, wasm64)\n\
+       --target=<t>     Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64, wasm32, wasm32-wasi, wasm64, wasm64-wasi)\n\
        -l <name>        Link the named library into the executable\n\
        -c               Emit relocatable object file (.o)\n\
        -S               Emit assembly listing (.s)\n\
@@ -234,6 +236,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
         inputs: Vec::new(),
         prog_args: Vec::new(),
         libs: Vec::new(),
+        link_args: Vec::new(),
     };
     let mut i = 0;
     while i < args.len() {
@@ -312,8 +315,14 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
             }
             s if s.starts_with("-l") && s.len() > 2 => cli.libs.push(String::from(&s[2..])),
             "-" => cli.inputs.push(PathBuf::from("-")),
+            s if s.starts_with("-Wl,") => cli.link_args.push(String::from(s)),
             s if s == "-w" || s.starts_with("-W") => cli.warnings.read(s)?,
-            s if s.starts_with('-') => return Err(format!("unknown Hare option '{s}'")),
+            s if s.starts_with('-') => {
+                let n = super::args::link_option_len(s, &args[i + 1..])
+                    .ok_or_else(|| format!("unknown Hare option '{s}'"))?;
+                cli.link_args.extend_from_slice(&args[i..i + n]);
+                i += n - 1;
+            }
             path => cli.inputs.push(PathBuf::from(path)),
         }
         i += 1;
@@ -394,6 +403,7 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
             HareMode::Object => first.with_extension("o"),
             HareMode::Listing => first.with_extension("s"),
             HareMode::Executable if cli.target.is_windows() => PathBuf::from("a.exe"),
+            HareMode::Executable if cli.target.is_wasm() => PathBuf::from("a.wasm"),
             HareMode::Executable => PathBuf::from("a.out"),
             _ => unreachable!(),
         }
@@ -406,8 +416,10 @@ fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), Stri
                 .map_err(|e| format!("failed to write temp object '{}': {e}", tmp_obj.display()))?;
             let exe = std::env::current_exe()
                 .map_err(|e| format!("failed to locate badc binary: {e}"))?;
-            let libs: Vec<String> = cli.libs.iter().map(|l| format!("-l{l}")).collect();
-            hare_build::link_with_badc(&exe, cli.target, &[tmp_obj], &out_path, &libs)
+            let args: Vec<String> = (cli.libs.iter().map(|l| format!("-l{l}")))
+                .chain(cli.link_args.iter().cloned())
+                .collect();
+            hare_build::link_with_badc(&exe, cli.target, &[tmp_obj], &out_path, &args)
         })();
         let _ = std::fs::remove_dir_all(&work_dir);
         return res;
@@ -456,6 +468,13 @@ pub(crate) fn run(args: &[String]) -> i32 {
             "badc: hare: error: cannot JIT target '{}' on host '{}'",
             cli.target.id_str(),
             Target::host().id_str()
+        ));
+        return 1;
+    }
+    if matches!(cli.mode, HareMode::Vm) && cli.target.ptr_width_bytes() != 8 {
+        eprint_diagnostic(format!(
+            "badc: hare: error: --interp is not supported for 32-bit target '{}'",
+            cli.target.id_str()
         ));
         return 1;
     }

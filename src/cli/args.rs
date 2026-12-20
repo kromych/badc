@@ -1065,6 +1065,24 @@ fn names_link_input(arg: &str) -> bool {
         )
 }
 
+/// How many arguments, `arg` and operands from `rest`, the driver takes as
+/// a link option or a `-Wl,` / `-Xlinker` group; `None` when `arg` is
+/// neither. The Hare driver passes them to the link it runs through this one.
+#[cfg(feature = "hare")]
+pub(crate) fn link_option_len(arg: &str, rest: &[String]) -> Option<usize> {
+    if arg.starts_with("-Wl,") {
+        return Some(1);
+    }
+    if arg == "-Xlinker" {
+        return (!rest.is_empty()).then_some(2);
+    }
+    let mut iter = rest.iter().cloned();
+    match Parser::default().link_option(arg, &mut iter) {
+        Ok(true) => Some(1 + rest.len() - iter.len()),
+        _ => None,
+    }
+}
+
 pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
     let mut p = Parser::default();
     let read = read_args(&mut p, argv);
@@ -1413,6 +1431,8 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "modula2-pim" | "m2-pim" => SourceKind::Modula2 {
             dialect: Some(badc::m2::Dialect::Pim),
         },
+        #[cfg(feature = "hare")]
+        "hare" => SourceKind::Hare,
         #[cfg(feature = "c3")]
         "c3" | "c3i" => SourceKind::C3,
         #[cfg(feature = "zig")]

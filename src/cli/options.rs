@@ -104,6 +104,8 @@ pub(crate) enum SourceKind {
     Modula2 {
         dialect: Option<badc::m2::Dialect>,
     },
+    #[cfg(feature = "hare")]
+    Hare,
     #[cfg(feature = "c3")]
     C3,
     #[cfg(feature = "zig")]
@@ -129,6 +131,8 @@ impl SourceKind {
             ext if super::m2::is_modula2_impl_ext(ext) || super::m2::is_modula2_def_ext(ext) => {
                 SourceKind::Modula2 { dialect: None }
             }
+            #[cfg(feature = "hare")]
+            "ha" => SourceKind::Hare,
             #[cfg(feature = "c3")]
             "c3" | "c3i" => SourceKind::C3,
             #[cfg(feature = "zig")]
@@ -174,6 +178,11 @@ impl SourceKind {
             SourceKind::Fortran { cpp, .. } => cpp,
             _ => false,
         }
+    }
+
+    #[cfg(feature = "hare")]
+    pub(crate) fn is_hare(self) -> bool {
+        matches!(self, SourceKind::Hare)
     }
 
     #[cfg(feature = "c3")]

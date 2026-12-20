@@ -343,6 +343,26 @@ pub(crate) fn translate_tu(
     if cfg.front.source_kind(src_path).is_asm() {
         return assemble_tu(src_path, cfg, log);
     }
+    #[cfg(feature = "hare")]
+    if cfg.front.source_kind(src_path).is_hare() {
+        let src_bytes = read_tu_source(src_path, cfg, log)?;
+        let mut opts = badc::hare::CheckOptions::new(cfg.target);
+        opts.read_env_tds = false;
+        opts.emit_native_init_funcs = true;
+        opts.runtime_fallback = true;
+        opts.diag = cfg.front.diag.clone();
+        let out = badc::hare::compile(&[(src_path, &src_bytes)], opts).map_err(|e| {
+            log.diag(
+                cfg.stderr_is_tty,
+                format!(
+                    "badc: hare: error: {}",
+                    e.render_with_sources(&[(src_path, &src_bytes)])
+                ),
+            );
+        })?;
+        report_unit_diagnostics(log, cfg.stderr_is_tty, &out.program)?;
+        return Ok(out.program);
+    }
     let src_bytes = read_tu_source(src_path, cfg, log)?;
     let copts = tu_compile_options(src_path, recompile, cfg);
     let compiler = badc::Compiler::with_options(src_bytes, cfg.target, copts);

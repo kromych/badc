@@ -62,7 +62,9 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     and all five into `target/frontends`, beside the `full` binary, and the
     frontends' unit tests (`--lib -- m2:: hare:: c3:: zig:: fortran::`) and
     CLI tests (`cli_modula2`, `cli_hare_smoke`, `cli_c3`, `cli_zig`,
-    `cli_fortran`) against it, on every lane. The frontend demos
+    `cli_fortran`, `cli_wasm_frontends`) against it, on every lane; the
+    Wasm runs in `cli_wasm_frontends` need node and report a skip on a
+    lane without it. The frontend demos
     below run that binary through `run_demos.FRONTENDS`.
   * on the Linux and macOS lanes, `scripts/shape_fuzz.py --count 20`: 20 generated
     programs each of ten constructs csmith does not emit (designated initializers

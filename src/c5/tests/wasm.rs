@@ -729,11 +729,6 @@ fn wasm_jit_and_non_c_frontends_reject_target() {
         };
         assert!(crate::c3::compile_units(&[], &opts).is_err());
     }
-    #[cfg(feature = "hare")]
-    {
-        let opts = crate::hare::CheckOptions::new(Target::Wasm32);
-        assert!(crate::hare::compile(&[], opts).is_err());
-    }
     #[cfg(feature = "modula2")]
     {
         let opts = crate::m2::CompileOptions {
@@ -757,6 +752,54 @@ fn wasm_jit_and_non_c_frontends_reject_target() {
             ..Default::default()
         };
         assert!(crate::fortran::compile_units_with_mods(&[], &opts).is_err());
+    }
+}
+
+#[cfg(feature = "hare")]
+#[test]
+fn frontends_compile_wasm_and_check_objects_when_linking() {
+    let targets = [
+        Target::Wasm32,
+        Target::Wasm32Wasi,
+        Target::Wasm64,
+        Target::Wasm64Wasi,
+    ];
+    let emit_obj = |prog: crate::Program, tgt: Target, label: &str| {
+        #[cfg(all(feature = "linker", feature = "target-wasm"))]
+        {
+            let nopts = NativeOptions {
+                output_kind: crate::OutputKind::Relocatable,
+                ..Default::default()
+            };
+            let emitted =
+                crate::emit_native_reporting(prog, tgt, nopts, None).expect("emit wasm object");
+            assert!(
+                emitted.image.starts_with(b"\0asm"),
+                "{label} ({tgt:?}) did not emit a WebAssembly object"
+            );
+            crate::parse_wasm_object(&emitted.image, label).expect("parse emitted wasm object");
+        }
+        #[cfg(not(all(feature = "linker", feature = "target-wasm")))]
+        {
+            let _ = (prog, tgt, label);
+        }
+    };
+
+    for tgt in targets {
+        #[cfg(feature = "hare")]
+        {
+            let opts = crate::hare::CheckOptions::new(tgt);
+            let src = "let n: int = 0;\n@init fn setup() void = { n = 1; };\n\
+                       export @symbol(\"h_add\") fn add(a: int, b: int) int = a + b + n;\n";
+            let out =
+                crate::hare::compile(&[("add.ha", src)], opts).expect("compile hare for wasm");
+            assert_eq!(
+                out.program.init_funcs.len(),
+                1,
+                "{tgt:?}: @init is an init function"
+            );
+            emit_obj(out.program, tgt, "hare");
+        }
     }
 }
 

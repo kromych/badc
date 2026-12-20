@@ -2663,6 +2663,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             TypedExprKind::Bool(v) => self.b.imm(i64::from(*v)),
             TypedExprKind::Nil => self.b.imm(0),
             TypedExprKind::String(s) => {
+                // As a value, a string constant is only the address of its data.
+                if !self.types().is_pointer(expr.ty) {
+                    unreachable!("a string constant in a scalar context");
+                }
                 let off = self.module.intern_string(s);
                 self.b.imm_data(off)
             }
@@ -4564,7 +4568,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             .alloc_synthetic_struct(slot_sz as i64, slot_al as i64);
         let addr = self.b.local_addr(slot);
         self.b.mzero(addr, slot_sz as i64, slot_al as u32);
-        if self.types().is_aggregate(from_res) {
+        if self.types().is_aggregate(from_res) || self.types().is_string_lit(from_res) {
             self.emit_store_aggregate(addr, inner);
         } else {
             let v = self.emit_expr(inner);

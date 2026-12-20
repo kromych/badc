@@ -5281,3 +5281,34 @@ END HighChars.
 ";
     run_all_backends(src, 4);
 }
+
+/// A string constant of length 0 or 1 where a scalar is expected is the
+/// CHAR it holds: VAL, INT, ORD, CAP, a relation, IN, a set element and an
+/// assignment to BYTE or WORD. CAST of a longer string transfers its bytes.
+#[test]
+fn exec_a_one_character_string_is_a_char_operand() {
+    let src = "
+MODULE OneChar;
+FROM SYSTEM IMPORT BYTE, WORD, CAST;
+TYPE CS = SET OF CHAR;
+CONST a = 'A'; e = '';
+VAR c: CARDINAL; i: INTEGER; s: CS; score: CARDINAL; b: BYTE; w: WORD;
+BEGIN
+  score := 0;
+  b := 'A'; w := 'B';
+  IF (CAST(CHAR, b) = 'A') & (CAST(CARDINAL, w) = 66) THEN INC(score) END;
+  c := CAST(CARDINAL, 'abc'); IF c = 636261H THEN INC(score) END;
+  c := VAL(CARDINAL, 'A'); IF c = 65 THEN INC(score) END;
+  c := VAL(CARDINAL, a); IF c = 65 THEN INC(score) END;
+  i := INT('A'); IF i = 65 THEN INC(score) END;
+  c := ORD(''); IF c = 0 THEN INC(score) END;
+  c := ORD(e); IF c = 0 THEN INC(score) END;
+  IF CAP('b') = 'B' THEN INC(score) END;
+  IF 'A' < 'B' THEN INC(score) END;
+  s := CS{'x'}; INCL(s, 'y');
+  IF ('x' IN s) & ('y' IN s) & ~('z' IN s) THEN INC(score) END;
+  HALT(score)
+END OneChar.
+";
+    run_all_backends(src, 10);
+}

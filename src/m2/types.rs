@@ -500,6 +500,13 @@ impl TypeTable {
         )
     }
 
+    pub fn is_string_lit(&self, id: M2TypeId) -> bool {
+        matches!(
+            self.get(self.resolve_opaque(id)).kind,
+            M2TypeKind::StringLit { .. }
+        )
+    }
+
     pub fn is_structured(&self, id: M2TypeId) -> bool {
         matches!(
             self.get(self.resolve_opaque(id)).kind,
@@ -662,6 +669,7 @@ impl TypeTable {
             ) => true,
             (M2TypeKind::Address, M2TypeKind::Pointer { .. })
             | (M2TypeKind::Pointer { .. }, M2TypeKind::Address) => true,
+            (M2TypeKind::Word | M2TypeKind::Byte, M2TypeKind::StringLit { .. }) => false,
             (M2TypeKind::Word, _)
                 if src_base != self.ty_void
                     && self.get(src).size > 0

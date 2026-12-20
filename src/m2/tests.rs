@@ -1841,3 +1841,30 @@ BEGIN F({arg}) END W."
         );
     }
 }
+
+/// A string constant longer than one character is no scalar value: VAL,
+/// a type transfer of another size, and an assignment to WORD refuse it.
+#[test]
+fn a_longer_string_is_refused_where_a_scalar_is_expected() {
+    use super::sema::analyze_unit;
+    for (stmt, msg) in [
+        (
+            "c := VAL(CARDINAL, 'ab')",
+            "VAL takes no array, record or string",
+        ),
+        (
+            "c := CARDINAL('ab')",
+            "a type transfer to or from an array, record or string needs equal sizes",
+        ),
+        (
+            "w := 'ab'",
+            "expression type is not assignment-compatible with target type",
+        ),
+    ] {
+        let src = format!(
+            "MODULE S; FROM SYSTEM IMPORT WORD; VAR c: CARDINAL; w: WORD;\nBEGIN {stmt} END S."
+        );
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(stmt);
+        assert!(errs.iter().any(|e| e.message == msg), "{stmt}: {errs:?}");
+    }
+}

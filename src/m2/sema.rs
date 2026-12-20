@@ -2291,8 +2291,8 @@ impl Sema {
                     || self.types.base_type(hi_ty) == self.types.ty_char
                     || matches!(lo_val, ConstVal::Char(_))
                     || matches!(hi_val, ConstVal::Char(_))
-                    || matches!(&lo_val, ConstVal::String(s) if s.len() == 1)
-                    || matches!(&hi_val, ConstVal::String(s) if s.len() == 1)
+                    || matches!(&lo_val, ConstVal::String(s) if short_string_char(s).is_some())
+                    || matches!(&hi_val, ConstVal::String(s) if short_string_char(s).is_some())
                 {
                     self.types.ty_char
                 } else if self.types.base_type(lo_ty) == self.types.ty_boolean {
@@ -2699,7 +2699,7 @@ impl Sema {
             ConstVal::Int(n) => n,
             ConstVal::Char(c) => c as i128,
             ConstVal::Bool(b) => i128::from(b),
-            ConstVal::String(ref s) if s.len() <= 1 => s.first().copied().unwrap_or(0) as i128,
+            ConstVal::String(ref s) if let Some(c) = short_string_char(s) => c as i128,
             _ => {
                 self.error(
                     ErrorKind::Type,
@@ -3271,8 +3271,7 @@ impl Sema {
                 );
                 (ConstVal::String(s), ty)
             }
-            (ConstVal::Char(a), ConstVal::String(b)) if b.len() <= 1 => {
-                let bc = b.first().copied().unwrap_or(0) as u32;
+            (ConstVal::Char(a), ConstVal::String(b)) if let Some(bc) = short_string_char(&b) => {
                 let res = match op {
                     BinaryOp::Eq => a == bc,
                     BinaryOp::Ne => a != bc,
@@ -3287,8 +3286,7 @@ impl Sema {
                 };
                 (ConstVal::Bool(res), self.types.ty_boolean)
             }
-            (ConstVal::String(a), ConstVal::Char(b)) if a.len() <= 1 => {
-                let ac = a.first().copied().unwrap_or(0) as u32;
+            (ConstVal::String(a), ConstVal::Char(b)) if let Some(ac) = short_string_char(&a) => {
                 let res = match op {
                     BinaryOp::Eq => ac == b,
                     BinaryOp::Ne => ac != b,
@@ -3681,9 +3679,9 @@ impl Sema {
                     buf[offset] = *c as u8;
                 }
             }
-            (M2TypeKind::Char, ConstVal::String(s)) if s.len() <= 1 => {
+            (M2TypeKind::Char, ConstVal::String(s)) if let Some(c) = short_string_char(s) => {
                 if offset < buf.len() {
-                    buf[offset] = s.first().copied().unwrap_or(0);
+                    buf[offset] = c as u8;
                 }
             }
             (M2TypeKind::Array { elem, len, .. }, ConstVal::String(s))
@@ -4681,19 +4679,18 @@ impl Sema {
     /// already failed (`ty_error`) does, so it is reported once.
     fn operand_fits(&self, class: Operand, ty: M2TypeId) -> bool {
         let t = &self.types;
-        let one_char = matches!(t.get(ty).kind, M2TypeKind::StringLit { len: 0 | 1 });
         ty == t.ty_error
             || match class {
-                Operand::Ordinal => t.is_ordinal(ty) || one_char,
+                Operand::Ordinal => t.is_ordinal(ty),
                 Operand::OrdinalOrSet => {
-                    t.is_ordinal(ty) || one_char || t.set_info(ty).is_some_and(|(_, _, w)| w == 1)
+                    t.is_ordinal(ty) || t.set_info(ty).is_some_and(|(_, _, w)| w == 1)
                 }
                 Operand::Whole => t.is_integer(ty),
                 Operand::Real => t.is_real(ty),
-                Operand::Scalar => t.is_ordinal(ty) || t.is_real(ty) || one_char,
+                Operand::Scalar => t.is_ordinal(ty) || t.is_real(ty),
                 Operand::Number => t.is_integer(ty) || t.is_real(ty),
                 Operand::Numeric => t.is_integer(ty) || t.is_real(ty) || t.is_complex(ty),
-                Operand::Char => t.base_type(ty) == t.ty_char || one_char,
+                Operand::Char => t.base_type(ty) == t.ty_char,
                 Operand::Complex => t.is_complex(ty),
             }
     }
@@ -4708,6 +4705,7 @@ impl Sema {
         expected: Option<M2TypeId>,
     ) -> TypedExpr {
         let e = self.check_expr(unit, arg, expected);
+        let e = self.scalar_operand(e);
         match b.operand(idx) {
             Some(class) if !self.operand_fits(class, e.ty) => {
                 self.error(
@@ -4734,7 +4732,12 @@ impl Sema {
         idx: usize,
         arg: ExprId,
     ) -> (ConstVal, M2TypeId) {
-        let (v, ty) = self.eval_const_expr(unit, arg);
+        let (v, ty) = match self.eval_const_expr(unit, arg) {
+            (ConstVal::String(s), _) if let Some(c) = short_string_char(&s) => {
+                (ConstVal::Char(c), self.types.ty_char)
+            }
+            other => other,
+        };
         match b.operand(idx) {
             Some(class) if !self.operand_fits(class, ty) => {
                 let span = unit.expr(arg).span;
@@ -4758,10 +4761,7 @@ impl Sema {
         base: M2TypeId,
     ) -> TypedExpr {
         let te = self.check_expr(unit, e, Some(base));
-        let te = match self.types.get(te.ty).kind {
-            M2TypeKind::StringLit { len: 1 } => self.coerce(te, self.types.ty_char),
-            _ => te,
-        };
+        let te = self.scalar_operand(te);
         if te.ty != self.types.ty_error
             && (!self.types.is_ordinal(te.ty) || !self.types.is_assignable(base, te.ty))
         {
@@ -4928,14 +4928,7 @@ impl Sema {
                 }
             };
             let elem = self.check_expr(unit, args[1], Some(base));
-            let elem = if matches!(
-                self.types.get(elem.ty).kind,
-                M2TypeKind::StringLit { len: 0 | 1 }
-            ) {
-                self.coerce(elem, self.types.ty_char)
-            } else {
-                elem
-            };
+            let elem = self.scalar_operand(elem);
             if elem.ty != self.types.ty_error
                 && (!self.types.is_ordinal(elem.ty) || !self.types.is_assignable(base, elem.ty))
             {
@@ -5817,7 +5810,13 @@ impl Sema {
         if is_variadic && args.len() > params.len() {
             for &arg_id in &args[params.len()..] {
                 let expr = self.check_expr(unit, arg_id, None);
-                let expr = if self.types.real_width(expr.ty) == Some(RealWidth::F32) {
+                // A string passes to a C variadic parameter as the address of its data.
+                let expr = if let TypedExprKind::String(_) = expr.kind {
+                    TypedExpr {
+                        ty: self.types.ty_address,
+                        ..expr
+                    }
+                } else if self.types.real_width(expr.ty) == Some(RealWidth::F32) {
                     let from = expr.ty;
                     TypedExpr {
                         line: expr.line,
@@ -7128,14 +7127,15 @@ impl Sema {
                     let to_res = self.types.resolve_opaque(to);
                     let from_res = self.types.resolve_opaque(from);
                     let same_size = self.types.get(to_res).size == self.types.get(from_res).size;
-                    let structured =
-                        self.types.is_structured(to_res) || self.types.is_structured(from_res);
+                    let structured = self.types.is_structured(to_res)
+                        || self.types.is_structured(from_res)
+                        || self.types.is_string_lit(from_res);
                     let chars = self.types.base_type(from) == self.types.ty_char;
                     if structured && !same_size && !chars {
                         self.error(
                             ErrorKind::Type,
                             span,
-                            "a type transfer to or from an array or record needs equal sizes",
+                            "a type transfer to or from an array, record or string needs equal sizes",
                         );
                         return TypedExpr {
                             kind: TypedExprKind::Int(0),
@@ -7510,10 +7510,7 @@ impl Sema {
             self.error(ErrorKind::Semantic, span, "ORD expects 1 argument");
             return err(self.types.ty_cardinal);
         }
-        let mut e = self.check_operand(unit, b, 0, args[0], None);
-        if let M2TypeKind::StringLit { len: 1 } = self.types.get(e.ty).kind {
-            e = self.coerce(e, self.types.ty_char);
-        }
+        let e = self.check_operand(unit, b, 0, args[0], None);
         let from = e.ty;
         TypedExpr {
             kind: TypedExprKind::Convert {
@@ -7815,10 +7812,18 @@ impl Sema {
         }
         let to = self.resolve_type_arg(unit, args[0]);
         let e = self.check_expr(unit, args[1], None);
+        let e = self.scalar_operand(e);
         let from = self.types.materialize_lit(e.ty);
-        // VAL converts a value; an array or record is no value it converts.
-        if self.types.is_structured(to) || self.types.is_structured(from) {
-            self.error(ErrorKind::Type, span, "VAL takes no array or record type");
+        // VAL converts a value; an array, a record or a string is no value it converts.
+        if self.types.is_structured(to)
+            || self.types.is_structured(from)
+            || self.types.is_string_lit(from)
+        {
+            self.error(
+                ErrorKind::Type,
+                span,
+                "VAL takes no array, record or string",
+            );
             return err(to);
         }
         let e = self.coerce(e, from);
@@ -8085,6 +8090,7 @@ impl Sema {
         }
         let to = self.resolve_type_arg(unit, args[0]);
         let e = self.check_expr(unit, args[1], None);
+        let e = self.scalar_operand(e);
         let from = self.types.materialize_lit(e.ty);
         let e = self.coerce(e, from);
         TypedExpr {
@@ -8519,13 +8525,8 @@ impl Sema {
         {
             return joined;
         }
-        let one_char =
-            |t: &mut Self, ty| matches!(t.types.get(ty).kind, M2TypeKind::StringLit { len: 0 | 1 });
-        if self.types.base_type(lhs.ty) == self.types.ty_char && one_char(self, rhs.ty) {
-            rhs = self.coerce(rhs, self.types.ty_char);
-        } else if self.types.base_type(rhs.ty) == self.types.ty_char && one_char(self, lhs.ty) {
-            lhs = self.coerce(lhs, self.types.ty_char);
-        }
+        lhs = self.scalar_operand(lhs);
+        rhs = self.scalar_operand(rhs);
         if self.types.is_set(lhs.ty) && self.types.is_set(rhs.ty) {
             return self.check_set_binary(op, lhs, rhs, span, line);
         }
@@ -8583,11 +8584,7 @@ impl Sema {
                 (None, 0, 63)
             }
         };
-        let lhs = if let M2TypeKind::StringLit { len: 0 | 1 } = self.types.get(lhs.ty).kind {
-            self.coerce(lhs, self.types.ty_char)
-        } else {
-            lhs
-        };
+        let lhs = self.scalar_operand(lhs);
         if let Some(base) = base_ty
             && lhs.ty != self.types.ty_error
             && (!self.types.is_ordinal(lhs.ty) || !self.types.is_assignable(base, lhs.ty))
@@ -9098,7 +9095,27 @@ impl Sema {
         }
     }
 
+    /// A string constant of length 0 or 1 where a scalar is expected is the
+    /// CHAR it holds ([`short_string_char`]); any other operand is itself.
+    fn scalar_operand(&self, e: TypedExpr) -> TypedExpr {
+        match e.kind {
+            TypedExprKind::String(ref s) if let Some(c) = short_string_char(s) => TypedExpr {
+                kind: TypedExprKind::Char(c),
+                ty: self.types.ty_char,
+                ..e
+            },
+            _ => e,
+        }
+    }
+
     fn coerce(&mut self, expr: TypedExpr, dst: M2TypeId) -> TypedExpr {
+        let expr = match self.types.get(self.types.base_type(dst)).kind {
+            M2TypeKind::Array { .. }
+            | M2TypeKind::OpenArray { .. }
+            | M2TypeKind::Pointer { .. }
+            | M2TypeKind::StringLit { .. } => expr,
+            _ => self.scalar_operand(expr),
+        };
         if expr.ty == dst || dst == self.types.ty_error || expr.ty == self.types.ty_error {
             return expr;
         }
@@ -9132,17 +9149,6 @@ impl Sema {
                 ty: dst,
                 line,
                 span,
-            };
-        }
-        if dst_base == self.types.ty_char
-            && let TypedExprKind::String(ref s) = expr.kind
-            && s.len() <= 1
-        {
-            return TypedExpr {
-                kind: TypedExprKind::Char(s.first().copied().unwrap_or(0) as u32),
-                ty: dst,
-                line: expr.line,
-                span: expr.span,
             };
         }
         if expr.ty == self.types.ty_complex_lit
@@ -9438,6 +9444,12 @@ fn collect_direct_callees_expr(e: &TypedExpr, out: &mut Vec<ProcId>) {
         },
         _ => {}
     }
+}
+
+/// The CHAR a string constant of length 0 or 1 stands for where a scalar is
+/// expected: its character, 0C for the empty string.
+fn short_string_char(s: &[u8]) -> Option<u32> {
+    (s.len() <= 1).then(|| u32::from(s.first().copied().unwrap_or(0)))
 }
 
 fn floor_div_mod(a: i128, b: i128) -> Option<(i128, i128)> {

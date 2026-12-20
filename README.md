@@ -12,31 +12,32 @@
 >
 > -- Carl Sagan, [*Cosmos*](https://en.wikiquote.org/wiki/Carl_Sagan#Cosmos_(1980)) (1980), p. 218
 
-`badc` is a set of compilers for C, C3, Fortran, Hare, Modula-2, and Zig that
-share one backend: an SSA optimizer, x86-64 and ARM64 code generators, an
-assembler, a linker, an archiver, DWARF and PDB writers, an in-process JIT, and
-an SSA interpreter. Each frontend lowers its language straight onto the SSA IR,
-with no C intermediate, so an optimization, a target, or a fix in the backend
-reaches every language, and objects from any of them link together.
+`badc` is a set of compilers for C, C3, Fortran, Hare, Modula-2, and Zig. They
+share one backend, which holds an SSA optimizer, x86-64 and ARM64 code
+generators, an assembler, a linker, an archiver, DWARF and PDB writers, an
+in-process JIT, and an SSA interpreter. Each frontend lowers its language
+straight to the SSA IR, with no C in between. An optimization, a target, or a
+fix in the backend therefore reaches every language, and objects from any of
+them link together.
 
-C is the first frontend and the most complete one: C17, with extensive support
-for the older standards and good support for the newer ones, its own
-preprocessor, and the numerous GNU C, Clang, and MSVC extensions that
-real-world software requires. The others are opt-in features
-([Languages](#languages)).
+C was the first frontend and is the most complete. It implements C17, supports
+the older standards extensively and the newer ones well, has its own
+preprocessor, and accepts the many GNU C, Clang, and MSVC extensions that
+real-world software needs. The other languages are opt-in features (see
+[Languages](#languages)).
 
-From any host, `badc` builds native images for five targets: macOS on ARM64,
-Linux on ARM64 and x86-64, and Windows on ARM64 and x86-64. CI runs more than
-90 jobs and about 7,000 tests on every pull request and every push to
-`master`. The tests run a second time with the register allocator held to two
-registers per bank; programs must give the same result in the interpreter and
-natively; the SSA and the x86-64 and ARM64 assembly of every test fixture are
-kept as snapshots, so each change shows its code as a diff; and daily csmith
-jobs compare `badc -O` against `-O0` and the reference compilers.
+From any host, `badc` builds native images for macOS on ARM64, Linux on ARM64
+and x86-64, and Windows on ARM64 and x86-64. CI runs more than 90 jobs and
+about 7,000 tests on every pull request and every push to `master`. The tests
+run a second time with the register allocator held to two registers per bank.
+Each test program must give the same result in the interpreter and natively. The
+SSA and the x86-64 and ARM64 assembly of every test fixture are kept as
+snapshots, so each change shows its effect on the code as a diff. Daily csmith
+jobs compare `badc -O` against `-O0` and against the reference compilers.
 
-Each release ships two single-binary compilers per target: `badc`, with C,
-and `badc-x`, with all six languages. The project can also be used as a Rust
-library.
+Each release ships two single-binary compilers per target. `badc` compiles C,
+and `badc-x` compiles all six languages. The project can also be used as a
+Rust library.
 
 > * `badc` was bad when the project started, and the name stuck. The letters
 >   can also read *Batteries-included, All-in-one, Dependency-free C*.
@@ -45,9 +46,9 @@ library.
 > * `--dump-records` prints the size, alignment and member offsets of each
 >   tagged structure and union, and of each typedef naming one, as laid out
 >   for `--target`.
-> * `-S` writes the listing of the object `-c` would write: each function's
->   instructions with their offsets, bytes and text, the block labels, and the
->   symbols the operands name.
+> * `-S` writes a listing of the object `-c` would write. It shows each
+>   function's instructions with their offsets, bytes, and text, the block
+>   labels, and the symbols the operands name.
 
 ## Contents
 
@@ -65,7 +66,7 @@ library.
 | [Modula-2](./src/m2/README.md): ISO/IEC 10514-1, PIM3/PIM4, gm2's extensions | `modula2` | gcc's gm2 test suite and libraries, and the Amsterdam Compiler Kit's Modula-2 library and test programs |
 | [Hare](./src/hare/README.md) 0.26.3 | `hare` | harec's tests, the `hare` driver, and the standard library's tests |
 | [C3](./src/c3/README.md) | `c3` | c3c's test suite, its unit tests, and the hosted `lib/std` modules |
-| [Zig](./src/zig/README.md) | `zig` | the test suites of eight Zig libraries |
+| [Zig](./src/zig/README.md) | `zig` | the Zig 0.17.1 compiler and the test suites of eight Zig libraries. badc builds the compiler from its Zig sources, and that compiler emits the official `zig2.c` byte for byte and passes Zig's behavior tests. Built from that `zig2.c`, the compiler compiles itself to a byte-identical fixed point. |
 | [Fortran](./src/fortran/README.md) 90, FORTRAN 77 fixed form | `fortran` | Reference BLAS, a part of Reference LAPACK, MINPACK, FFTPACK, and QUADPACK, with their tests |
 
 A program in any of them takes the path a C program takes: the optimizer

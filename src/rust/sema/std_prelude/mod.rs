@@ -3,8 +3,11 @@
 
 pub(crate) const STD_LIB_SRC: &str = concat!(
     "\n",
-    include_str!("collections.rs"),
-    include_str!("io_fs.rs"),
-    include_str!("os_sys.rs"),
+    include_str!("collections_hash.rs"),
+    include_str!("collections_btree_seq.rs"),
+    include_str!("io.rs"),
+    include_str!("fs_path.rs"),
+    include_str!("process_env.rs"),
+    include_str!("thread_net.rs"),
     include_str!("primitives_proc_macro.rs"),
 );

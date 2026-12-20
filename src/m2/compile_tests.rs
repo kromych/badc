@@ -5312,3 +5312,39 @@ END OneChar.
 ";
     run_all_backends(src, 10);
 }
+
+/// A constant equals the same expression evaluated at run time: CAST
+/// transfers bits, VAL converts the value, REAL operations round to REAL
+/// after each step, and a real literal expression is one constant inline
+/// and declared.
+#[test]
+fn exec_constants_fold_as_the_run_time_computes() {
+    let src = "
+MODULE Fold;
+FROM SYSTEM IMPORT CAST;
+CONST bits = CAST(CARDINAL, FLOAT(1));
+      tiny = CAST(REAL, VAL(CARDINAL, 1));
+      one = VAL(REAL, TRUE);
+      d = FLOAT(16777217) - FLOAT(16777216);
+      s = 0.1 + 0.6;
+      a = INT('A');
+      o = ORD(BITSET{1});
+      big = VAL(LONGCARD, 18446744073709551615) DIV 2;
+VAR c: CARDINAL; r, x: REAL; n, m: LONGCARD; score: CARDINAL;
+BEGIN
+  score := 0;
+  r := 1.0; IF bits = CAST(CARDINAL, r) THEN INC(score) END;
+  c := 1; IF tiny = CAST(REAL, c) THEN INC(score) END;
+  IF one = 1.0 THEN INC(score) END;
+  c := 16777217; r := FLOAT(c); c := 16777216; x := FLOAT(c);
+  IF d = r - x THEN INC(score) END;
+  x := 0.1 + 0.6; r := s;
+  IF r = x THEN INC(score) END;
+  IF (a = 65) & (o = 2) THEN INC(score) END;
+  n := MAX(LONGCARD); m := n DIV 2;
+  IF big = m THEN INC(score) END;
+  HALT(score)
+END Fold.
+";
+    run_all_backends(src, 7);
+}

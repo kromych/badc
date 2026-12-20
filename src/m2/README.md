@@ -707,7 +707,13 @@ Composite and user-defined types:
 [`demos/modula2`](../../demos/modula2/) runs gcc 14.2.0's gm2 testsuite, the
 `gm2-libs` and `gm2-libs-iso` libraries, and the Amsterdam Compiler Kit's
 Modula-2 library and test programs through the front end, and fails when a
-count drops below its floor.
+file listed in `demos/modula2/expected/<host>.txt` misses what its suite
+expects.
+
+Typed constant arithmetic is evaluated in its operands' type, as at run
+time, so an expression gm2 folds in an unbounded type can be refused:
+`MAX(CARDINAL) + MAX(CARDINAL)` in `pim/pass/TestLong8.mod` overflows
+CARDINAL.
 
 ## Limitations and Unimplemented Features
 

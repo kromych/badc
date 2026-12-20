@@ -438,6 +438,7 @@ isolib/run/pass tiny2.mod
 isolib/run/pass tiny3.mod
 isolib/run/pass tiny4.mod
 isolib/run/pass tiny5.mod
+pim/fail TestLong3.mod
 pim/fail TestLong6.mod
 pim/fail assignbounds.mod
 pim/fail assignsubrange.mod
@@ -477,6 +478,7 @@ pim/fail cardword.mod
 pim/fail constbec.mod
 pim/fail constsize3.mod
 pim/fail constvar.mod
+pim/fail convert5.mod
 pim/fail dupconst.mod
 pim/fail dupenum.mod
 pim/fail dupfield.mod
@@ -510,6 +512,7 @@ pim/fail setbec.mod
 pim/fail settype.mod
 pim/fail setunknown.mod
 pim/fail setunknown2.mod
+pim/fail subrange7.mod
 pim/fail unary.mod
 pim/fail undeclared.mod
 pim/fail val.mod
@@ -517,7 +520,6 @@ pim/fail val2.mod
 pim/pass ABSBug.mod
 pim/pass TestLong4.mod
 pim/pass TestLong7.mod
-pim/pass TestLong8.mod
 pim/pass TestLong9.mod
 pim/pass another.mod
 pim/pass aochar.mod

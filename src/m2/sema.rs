@@ -24,6 +24,7 @@ use super::token::Dialect;
 use crate::c5::Target;
 
 mod asm;
+mod fold;
 use super::types::{
     IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, RecordField, TypeTable,
 };
@@ -1715,7 +1716,7 @@ impl Sema {
 
         for (did, done) in &mut const_decls {
             if !*done && let DeclKind::Const(cd) = &unit.decl(*did).kind {
-                let (val, ty) = self.eval_const_expr(unit, cd.value);
+                let (val, ty) = self.const_value(unit, cd.value);
                 self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
                 pending_consts.remove(&cd.name.name);
                 *done = true;
@@ -1837,7 +1838,7 @@ impl Sema {
                     type_decls[slot].1 = true;
                 }
                 DeclKind::Const(cd) => {
-                    let (val, ty) = self.eval_const_expr(unit, cd.value);
+                    let (val, ty) = self.const_value(unit, cd.value);
                     self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
                     pending_consts.remove(&cd.name.name);
                     const_decls[slot].1 = true;
@@ -2720,6 +2721,24 @@ impl Sema {
                     "expected ordinal constant expression",
                 );
                 0
+            }
+        }
+    }
+
+    /// A constant expression's value and type: the expression checked as at
+    /// run time, then folded.
+    fn const_value(&mut self, unit: &CompilationUnit, id: ExprId) -> (ConstVal, M2TypeId) {
+        let e = self.check_expr(unit, id, None);
+        match self.fold(&e) {
+            Ok(v) => (v, e.ty),
+            Err(fold::NoConst::Reported) => (ConstVal::Int(0), self.types.ty_error),
+            Err(fold::NoConst::Operand) => {
+                self.error(
+                    ErrorKind::Semantic,
+                    e.span,
+                    "expression is not a compile-time constant",
+                );
+                (ConstVal::Int(0), self.types.ty_error)
             }
         }
     }
@@ -6613,7 +6632,18 @@ impl Sema {
         }
     }
 
+    /// The typed form of an expression, its constant parts folded.
     fn check_expr(
+        &mut self,
+        unit: &CompilationUnit,
+        id: ExprId,
+        expected: Option<M2TypeId>,
+    ) -> TypedExpr {
+        let e = self.check_expr_node(unit, id, expected);
+        self.fold_expr(e)
+    }
+
+    fn check_expr_node(
         &mut self,
         unit: &CompilationUnit,
         id: ExprId,
@@ -6686,6 +6716,9 @@ impl Sema {
             }
             ExprKind::Unary { op, operand } => {
                 let inner = self.check_expr(unit, *operand, expected);
+                if inner.ty == self.types.ty_error {
+                    return inner;
+                }
                 match op {
                     UnaryOp::Plus => {
                         if !self.types.is_integer(inner.ty)
@@ -6702,25 +6735,7 @@ impl Sema {
                     }
                     UnaryOp::Minus => {
                         if self.types.is_integer(inner.ty) {
-                            if let TypedExprKind::Int(n) = inner.kind {
-                                return match n.checked_neg() {
-                                    Some(neg) => TypedExpr {
-                                        kind: TypedExprKind::Int(neg),
-                                        ty: inner.ty,
-                                        line,
-                                        span: expr.span,
-                                    },
-                                    None => {
-                                        self.error(
-                                            ErrorKind::Semantic,
-                                            expr.span,
-                                            "integer overflow in negation",
-                                        );
-                                        err_expr(self.types.ty_error)
-                                    }
-                                };
-                            }
-                            let ty = self.types.materialize_lit(inner.ty);
+                            let ty = inner.ty;
                             TypedExpr {
                                 kind: TypedExprKind::Unary {
                                     op: TypedUnaryOp::IntNeg,
@@ -6731,15 +6746,7 @@ impl Sema {
                                 span: expr.span,
                             }
                         } else if self.types.is_real(inner.ty) {
-                            if let TypedExprKind::Real(r) = inner.kind {
-                                return TypedExpr {
-                                    kind: TypedExprKind::Real(-r),
-                                    ty: inner.ty,
-                                    line,
-                                    span: expr.span,
-                                };
-                            }
-                            let ty = self.types.materialize_lit(inner.ty);
+                            let ty = inner.ty;
                             TypedExpr {
                                 kind: TypedExprKind::Unary {
                                     op: TypedUnaryOp::RealNeg,
@@ -7768,8 +7775,7 @@ impl Sema {
             return err(self.types.ty_integer);
         }
         let e = self.check_operand(unit, b, 0, args[0], None);
-        let from = self.types.materialize_lit(e.ty);
-        let e = self.coerce(e, from);
+        let from = e.ty;
         TypedExpr {
             kind: TypedExprKind::Convert {
                 expr: Box::new(e),
@@ -7802,8 +7808,7 @@ impl Sema {
             self.types.ty_longreal
         };
         let e = self.check_operand(unit, b, 0, args[0], None);
-        let from = self.types.materialize_lit(e.ty);
-        let e = self.coerce(e, from);
+        let from = e.ty;
         TypedExpr {
             kind: TypedExprKind::Convert {
                 expr: Box::new(e),
@@ -7832,7 +7837,7 @@ impl Sema {
         let to = self.resolve_type_arg(unit, args[0]);
         let e = self.check_expr(unit, args[1], None);
         let e = self.scalar_operand(e);
-        let from = self.types.materialize_lit(e.ty);
+        let from = e.ty;
         // VAL converts a value; an array, a record or a string is no value it converts.
         if self.types.is_structured(to)
             || self.types.is_structured(from)
@@ -7845,7 +7850,6 @@ impl Sema {
             );
             return err(to);
         }
-        let e = self.coerce(e, from);
         TypedExpr {
             kind: TypedExprKind::Convert {
                 expr: Box::new(e),
@@ -8553,7 +8557,7 @@ impl Sema {
             return self.check_complex_binary(op, lhs, rhs, expected, span, line);
         }
         if self.types.is_real(lhs.ty) || self.types.is_real(rhs.ty) {
-            return self.check_real_binary(op, lhs, rhs, expected, span, line);
+            return self.check_real_binary(op, lhs, rhs, span, line);
         }
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && self.identity_comparable(&lhs, &rhs) {
             let top = if op == BinaryOp::Eq {
@@ -8746,26 +8750,12 @@ impl Sema {
         op: BinaryOp,
         lhs: TypedExpr,
         rhs: TypedExpr,
-        expected: Option<M2TypeId>,
         span: Span,
         line: u32,
     ) -> TypedExpr {
         let common = self
             .types
             .common_numeric(lhs.ty, rhs.ty)
-            .map(|t| {
-                if t == self.types.ty_real_lit {
-                    if let Some(exp) = expected
-                        && self.types.is_real(exp)
-                    {
-                        self.types.resolve_opaque(exp)
-                    } else {
-                        self.types.materialize_lit(t)
-                    }
-                } else {
-                    t
-                }
-            })
             .unwrap_or_else(|| {
                 self.error(ErrorKind::Type, span, "incompatible real operand types");
                 self.types.ty_error
@@ -8963,16 +8953,15 @@ impl Sema {
             self.error(ErrorKind::Type, span, "incompatible binary operand types");
             return self.error_expr(span, line);
         };
-        // A constant expression of two whole number literals keeps the literal
-        // type, which is expression compatible with every whole number type.
-        if common_raw == self.types.ty_int_lit
-            && let (TypedExprKind::Int(a), TypedExprKind::Int(b)) = (&lhs.kind, &rhs.kind)
-        {
-            let (lv, rv) = (ConstVal::Int(*a), ConstVal::Int(*b));
-            let (val, ty) = self.eval_const_binop(op, lv, lhs.ty, rv, rhs.ty, span);
-            return self.const_to_expr(val, ty, span, line);
-        }
-        let common = if common_raw == self.types.ty_int_lit {
+        // An operation on two whole number literals keeps the literal type,
+        // which is expression compatible with every whole number type.
+        let literals = matches!(
+            (&lhs.kind, &rhs.kind),
+            (TypedExprKind::Int(_), TypedExprKind::Int(_))
+        );
+        let common = if common_raw == self.types.ty_int_lit && literals {
+            common_raw
+        } else if common_raw == self.types.ty_int_lit {
             expected
                 .filter(|&e| self.types.is_integer(e))
                 .map(|e| self.types.base_type(e))

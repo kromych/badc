@@ -1513,7 +1513,7 @@ fn real_and_longreal_do_not_mix() {
             "CONST c = FLOAT(1) * LFLOAT(2);\n",
             "l := c",
             "FLOAT(1) * LFLOAT(2)",
-            "incompatible constant operand types",
+            "incompatible real operand types",
         ),
     ] {
         let src = module(decl, body);
@@ -1866,5 +1866,100 @@ fn a_longer_string_is_refused_where_a_scalar_is_expected() {
         );
         let errs = analyze_unit(&parse_ok(&src)).expect_err(stmt);
         assert!(errs.iter().any(|e| e.message == msg), "{stmt}: {errs:?}");
+    }
+}
+
+/// A constant expression is checked by the run-time rules and then folded:
+/// a value outside its type, a division by zero and a real overflow are
+/// errors where the run time traps, and an operation the run time refuses
+/// is refused.
+#[test]
+fn a_constant_is_checked_and_folded_as_at_run_time() {
+    use super::sema::analyze_unit;
+    let module = |decl: &str| {
+        format!(
+            "MODULE K; FROM SYSTEM IMPORT CAST;\nTYPE Color = (red, green, blue); CS = SET OF Color;\n  R = RECORD a, b: SHORTCARD END;\nCONST {decl};\nEND K.\n"
+        )
+    };
+    for (decl, msg) in [
+        (
+            "k = -MIN(INTEGER)",
+            "the constant 2147483648 is outside the type's range -2147483648..2147483647",
+        ),
+        (
+            "k = ABS(MIN(SHORTINT))",
+            "the constant 128 is outside the type's range -128..127",
+        ),
+        (
+            "k = VAL(CARDINAL, -1)",
+            "the constant -1 is outside the type's range 0..4294967295",
+        ),
+        (
+            "k = CHR(300)",
+            "the constant 300 is outside the type's range 0..255",
+        ),
+        (
+            "k = VAL(BOOLEAN, 2)",
+            "the constant 2 is outside the type's range 0..1",
+        ),
+        (
+            "k = VAL(Color, 7)",
+            "the constant 7 is outside the type's range 0..2",
+        ),
+        (
+            "k = INT(MAX(LONGCARD))",
+            "the constant 18446744073709551615 is outside the type's range -2147483648..2147483647",
+        ),
+        (
+            "k = MAX(LONGCARD) * MAX(LONGCARD)",
+            "integer overflow in constant expression",
+        ),
+        (
+            "k = R{300, 1}",
+            "the constant 300 is outside the type's range 0..255",
+        ),
+        ("k = MIN(INTEGER) DIV 0", "division by zero in constant"),
+        ("k = 1.0 / 0.0", "division by zero in constant"),
+        ("k = 1.0E308 * 10.0", "real overflow in constant expression"),
+        (
+            "k = MAX(REAL) * 2.0",
+            "real overflow in constant expression",
+        ),
+        (
+            "k = VAL(REAL, MAX(LONGREAL))",
+            "real overflow in constant expression",
+        ),
+        (
+            "k = CMPLX(1.0, 1.0) / CMPLX(0.0, 0.0)",
+            "division by zero in constant",
+        ),
+        (
+            "k = TRUNC(1.0E10)",
+            "the constant 10000000000 is outside the type's range -2147483648..2147483647",
+        ),
+        ("k = green + blue", "incompatible binary operand types"),
+        ("k = 101C + 102C", "incompatible binary operand types"),
+        ("k = 'abc' < 'abd'", "incompatible binary operand types"),
+        ("k = CS{1}", "a set element is not of the set's base type"),
+        ("k = CS{red} + BITSET{5}", "incompatible SET operand types"),
+    ] {
+        let src = module(decl);
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(decl);
+        assert!(errs.iter().any(|e| e.message == msg), "{decl}: {errs:?}");
+    }
+    for decl in [
+        "k = FLOAT(2.5)",
+        "k = LFLOAT(FLOAT(3))",
+        "k = INT('A')",
+        "k = INT(TRUE)",
+        "k = ORD(BITSET{1})",
+        "k = VAL(INTEGER, 'A')",
+        "k = VAL(LONGCARD, 18446744073709551615)",
+        "k = VAL(CHAR, VAL(REAL, 65.5))",
+        "k = CAST(BITSET, VAL(REAL, 1.0))",
+        "k = MAX(LONGCARD) - 1 + 1",
+    ] {
+        let src = module(decl);
+        assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{decl}");
     }
 }

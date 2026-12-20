@@ -363,7 +363,8 @@ END LongComplexMath.
 
 pub(super) const LONGCOMPLEXMATH_IMP: &str = "
 IMPLEMENTATION MODULE LongComplexMath;
-IMPORT LongMath;
+FROM SYSTEM IMPORT ADR;
+IMPORT LongMath, __M2RT;
 
 PROCEDURE abs(z: LONGCOMPLEX): LONGREAL;
 BEGIN
@@ -433,13 +434,15 @@ BEGIN
 END ln;
 
 PROCEDURE power(base: LONGCOMPLEX; exponent: LONGREAL): LONGCOMPLEX;
-  VAR r: LONGREAL;
+  VAR r: LONGREAL; msg: ARRAY [0..63] OF CHAR;
 BEGIN
   IF exponent = 0.0 THEN RETURN one END;
   r := ABS(base);
   IF r = 0.0 THEN
     IF exponent < 0.0 THEN
-      RETURN CMPLX(LONGCOMPLEX, 1.0 / 0.0, 0.0)
+      msg := 'LongComplexMath.power: zero to a negative power';
+      __M2RT.ExcRaise(1, 8, ADR(msg[0]), HIGH(msg) + 1);
+      RETURN zero
     END;
     RETURN zero
   END;

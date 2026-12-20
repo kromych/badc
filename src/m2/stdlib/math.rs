@@ -22,6 +22,7 @@ END LongMath.
 
 pub(super) const LONGMATH_IMP: &str = "
 IMPLEMENTATION MODULE LongMath;
+FROM SYSTEM IMPORT ADR;
 IMPORT __M2RT;
 
 CONST
@@ -38,6 +39,17 @@ CONST
   TAN_PI12 = 0.267949192431122706473;
   PI_OVER_6 = 0.523598775598298873077;
   PI_OVER_2 = 1.57079632679489661923;
+
+CONST
+  realValueException = 7;
+  realDivException = 8;
+
+(* Raise M2EXCEPTION's exception number n, as a failed run-time check does. *)
+PROCEDURE Raise(n: CARDINAL; msg: ARRAY OF CHAR): LONGREAL;
+BEGIN
+  __M2RT.ExcRaise(1, n, ADR(msg[0]), HIGH(msg) + 1);
+  RETURN 0.0
+END Raise;
 
 PROCEDURE RoundInt64(x: LONGREAL): LONGINT;
   VAR t: LONGINT; r: LONGREAL;
@@ -105,7 +117,7 @@ BEGIN
     RETURN x
   END;
   IF x > 709.782712893384 THEN
-    RETURN 1.0E308 * 1.0E308
+    RETURN Raise(realValueException, 'LongMath.exp: result overflows')
   END;
   IF x < -745.133219101941 THEN
     RETURN 0.0
@@ -131,7 +143,7 @@ BEGIN
     RETURN x
   END;
   IF x <= 0.0 THEN
-    RETURN -1.0E308 * 1.0E308
+    RETURN Raise(realValueException, 'LongMath.ln: argument is not positive')
   END;
   IF x > 1.7976931348623157E308 THEN
     RETURN x
@@ -291,7 +303,7 @@ END arctan;
 PROCEDURE arcsin(x: LONGREAL): LONGREAL;
 BEGIN
   IF (x # x) OR (x > 1.0) OR (x < -1.0) THEN
-    RETURN -1.0E308 * 1.0E308
+    RETURN Raise(realValueException, 'LongMath.arcsin: argument outside -1..1')
   ELSIF x = 1.0 THEN
     RETURN PI_OVER_2
   ELSIF x = -1.0 THEN
@@ -303,7 +315,7 @@ END arcsin;
 PROCEDURE arccos(x: LONGREAL): LONGREAL;
 BEGIN
   IF (x # x) OR (x > 1.0) OR (x < -1.0) THEN
-    RETURN -1.0E308 * 1.0E308
+    RETURN Raise(realValueException, 'LongMath.arccos: argument outside -1..1')
   ELSIF x = 1.0 THEN
     RETURN 0.0
   ELSIF x = -1.0 THEN
@@ -324,7 +336,7 @@ BEGIN
   END;
   IF base = 0.0 THEN
     IF exponent < 0.0 THEN
-      RETURN 1.0 / 0.0
+      RETURN Raise(realDivException, 'LongMath.power: zero to a negative power')
     END;
     RETURN 0.0
   END;
@@ -334,7 +346,7 @@ BEGIN
     END;
     k := RoundInt64(exponent);
     IF VAL(LONGREAL, k) # exponent THEN
-      RETURN -1.0E308 * 1.0E308
+      RETURN Raise(realValueException, 'LongMath.power: negative base, fractional exponent')
     END;
     res := exp(exponent * ln(-base));
     IF (k MOD 2) # 0 THEN

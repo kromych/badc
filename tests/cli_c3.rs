@@ -1288,9 +1288,81 @@ fn c3_cli_defines_embed_printfn_and_dwarf() {
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert_eq!(
         stdout.trim(),
-        "emb=EMBED! tag=ON c=world n=-7 hex=002a f=1.50 b=true %",
+        "emb=EMBED! tag=ON c=world n=-7 hex=002a f=1.50 b=1 %",
         "unexpected printfn output: {stdout:?}"
     );
+}
+
+/// The bundled `std::io` formats as the C3 library's `Formatter` does: each
+/// integer type at its limits, each float type in every float conversion, and
+/// `%s` of a small integer as its value. The C3 library, when present, prints
+/// the same bytes.
+#[test]
+fn c3_printf_formats_every_integer_and_float_type() {
+    let dir = TempDir::new("badc-cli-c3-printf-types");
+    let src = dir.join("fmt.c3");
+    std::fs::write(
+        &src,
+        r#"
+        import std::io;
+        fn int main() {
+            ulong x = 9223372036854775808;
+            int128 z = int128::min;
+            short s = -1;
+            io::printfn("%d|%d|%s|%s|%d", x, z, s, 1.5, 2.5);
+            io::printfn("%d %d|%d %d|%d %d|%d %d|%d %d", ichar::min, ichar::max, short::min, short::max,
+                        int::min, int::max, long::min, long::max, int128::min, int128::max);
+            io::printfn("%d %d|%d %d|%d %d|%d %d|%d %d", char::min, char::max, ushort::min, ushort::max,
+                        uint::min, uint::max, ulong::min, ulong::max, uint128::min, uint128::max);
+            io::printfn("%s %x %o|%s %x|%s %X|%s %#x|%s %b", ichar::min, ichar::min, ichar::max, short::min, short::max,
+                        int::min, int::max, long::min, long::max, int128::min, (ichar)5);
+            io::printfn("%s %x|%s %x|%s %x|%s %X|%s %x", char::max, char::max, ushort::max, ushort::max,
+                        uint::max, uint::max, ulong::max, ulong::max, uint128::max, uint128::max);
+            io::printfn("%f %e %g %s %a", (float16)-65504.0, (float16)0.000061035, (float16)1.5, (float16)2.5, (float16)-3.0);
+            io::printfn("%f %e %g %s %a", (bfloat)-1.5, (bfloat)3.3895313892515355e38, (bfloat)0.1, (bfloat)2.5, (bfloat)-3.0);
+            io::printfn("%f %e %g %s %a", float::max, float::min, (float)0.1, (float)-2.5, (float)1e-45);
+            io::printfn("%.3f %e %.17g %s %a", double::max, double::min, 0.1, -0.0, 5e-324);
+            io::printfn("%f|%F|%e|%g|%10.4s|%-8d|%08.3f|%+.2e|%#.0f|%.3a", double::inf, -double::inf, double::nan,
+                        1e-5, 3.14159, -42, -3.14159, 12345.678, 2.5, 1.0 / 3);
+            return 0;
+        }
+        "#,
+    )
+    .unwrap();
+    let expected = concat!(
+        "9223372036854775808|-170141183460469231731687303715884105728|-1|1.500000|2\n",
+        "-128 127|-32768 32767|-2147483648 2147483647|-9223372036854775808 9223372036854775807|-170141183460469231731687303715884105728 170141183460469231731687303715884105727\n",
+        "0 255|0 65535|0 4294967295|0 18446744073709551615|0 340282366920938463463374607431768211455\n",
+        "-128 -80 177|-32768 7fff|-2147483648 7FFFFFFF|-9223372036854775808 0x7fffffffffffffff|-170141183460469231731687303715884105728 101\n",
+        "255 ff|65535 ffff|4294967295 ffffffff|18446744073709551615 FFFFFFFFFFFFFFFF|340282366920938463463374607431768211455 ffffffffffffffffffffffffffffffff\n",
+        "-65504.000000 6.103516e-05 1.5 2.500000 -0x1.8p+1\n",
+        "-1.500000 3.389531e+38 0.100098 2.500000 -0x1.8p+1\n",
+        "340282346638528859811704183484516925440.000000 -3.402823e+38 0.1 -2.500000 0x1p-149\n",
+        "179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.000 -1.797693e+308 0.10000000000000001 -0.000000 0x1p-1074\n",
+        "inf|-INF|nan|1e-05|  3.141590|-42     |-003.142|+1.23e+04|2.|0x1.554p-2\n",
+    );
+    let c3_std = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demos/c3/src/lib/std");
+    let mut libraries = vec![None];
+    if c3_std.is_dir() {
+        libraries.push(Some(c3_std));
+    }
+    for library in libraries {
+        let exe = exe_path(&dir, "fmt");
+        let mut cmd = badc();
+        if let Some(std_dir) = &library {
+            cmd.arg("--c3-stdlib").arg(std_dir);
+        }
+        let comp = cmd.arg(&src).arg("-o").arg(&exe).output().unwrap();
+        assert!(
+            comp.status.success(),
+            "compile with {library:?} failed:\n{}",
+            String::from_utf8_lossy(&comp.stderr)
+        );
+        let run = Command::new(&exe).output().unwrap();
+        assert_eq!(run.status.code(), Some(0));
+        let stdout = String::from_utf8(run.stdout).unwrap().replace("\r\n", "\n");
+        assert_eq!(stdout, expected, "output with {library:?}");
+    }
 }
 
 #[test]
@@ -1369,7 +1441,7 @@ fn c3_separate_compile_c_o_shared_globals_and_printfn_precision() {
     assert_eq!(run.status.code(), Some(44));
     assert_eq!(
         String::from_utf8_lossy(&run.stdout).trim(),
-        "abc|  abc|(null)|A|true"
+        "abc|  abc|(null)|A|100000000"
     );
 }
 

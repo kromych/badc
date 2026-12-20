@@ -590,7 +590,7 @@ pub mod path {
             Display { path: self }
         }
         pub fn exists(&self) -> bool {
-            crate::fs::exists(self)
+            crate::fs::exists(self).unwrap_or(false)
         }
         pub fn try_exists(&self) -> crate::io::Result<bool> {
             match crate::fs::metadata(self) {
@@ -962,6 +962,19 @@ pub mod path {
             }
             if let Option::Some(d) = dot {
                 self.inner.truncate(d);
+            }
+            if !ext_bytes.is_empty() {
+                self.inner.push('.');
+                self.inner.push_str(unsafe { crate::str::from_utf8_unchecked(ext_bytes) });
+            }
+            true
+        }
+        pub fn add_extension<S: crate::convert::AsRef<OsStr>>(&mut self, extension: S) -> bool {
+            let ext = <S as crate::convert::AsRef<OsStr>>::as_ref(&extension);
+            let ext_bytes = ext.as_encoded_bytes();
+            let s = self.inner.as_str();
+            if s.is_empty() || s.ends_with('/') || (cfg!(windows) && s.ends_with('\\')) {
+                return false;
             }
             if !ext_bytes.is_empty() {
                 self.inner.push('.');
@@ -3136,7 +3149,7 @@ pub mod fs {
 
     pub fn create_dir_all<P: crate::convert::AsRef<Path>>(path: P) -> Result<()> {
         let s = <P as crate::convert::AsRef<Path>>::as_ref(&path).as_str();
-        if s.is_empty() || exists(s) {
+        if s.is_empty() || exists(s).unwrap_or(false) {
             return CoreResult::Ok(());
         }
         let bs = s.as_bytes();
@@ -3146,13 +3159,13 @@ pub mod fs {
             if is_sep {
                 let prefix = &s[..i];
                 let is_drive = cfg!(windows) && prefix.len() == 2 && prefix.as_bytes()[1] == b':';
-                if !prefix.is_empty() && !is_drive && !exists(prefix) {
+                if !prefix.is_empty() && !is_drive && !exists(prefix).unwrap_or(false) {
                     let _ = create_dir(prefix);
                 }
             }
             i += 1;
         }
-        if exists(s) {
+        if exists(s).unwrap_or(false) {
             CoreResult::Ok(())
         } else {
             CoreResult::Err(Error::from(ErrorKind::Other))
@@ -3243,13 +3256,13 @@ pub mod fs {
         }
     }
 
-    pub fn exists<P: crate::convert::AsRef<Path>>(path: P) -> bool {
+    pub fn exists<P: crate::convert::AsRef<Path>>(path: P) -> crate::io::Result<bool> {
         match CString::new(<P as crate::convert::AsRef<Path>>::as_ref(&path).as_str().as_bytes()) {
             #[cfg(windows)]
-            CoreResult::Ok(c) => unsafe { GetFileAttributesA(c.as_ptr()) != 0xFFFF_FFFFu32 },
+            CoreResult::Ok(c) => CoreResult::Ok(unsafe { GetFileAttributesA(c.as_ptr()) != 0xFFFF_FFFFu32 }),
             #[cfg(not(windows))]
-            CoreResult::Ok(c) => unsafe { access(c.as_ptr(), 0) == 0 },
-            CoreResult::Err(_) => false,
+            CoreResult::Ok(c) => CoreResult::Ok(unsafe { access(c.as_ptr(), 0) == 0 }),
+            CoreResult::Err(_) => CoreResult::Ok(false),
         }
     }
 }

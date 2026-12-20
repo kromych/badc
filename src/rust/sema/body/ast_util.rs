@@ -17,7 +17,10 @@ pub(super) fn is_bare_none_path(e: &Expr) -> bool {
             ty_args,
         } => {
             parent_ty_args.is_empty()
-                && ty_args.is_empty()
+                && (ty_args.is_empty()
+                    || ty_args
+                        .iter()
+                        .any(|ga| matches!(ga, GenericArg::Type(te) if type_expr_has_infer(te))))
                 && segs.last().map(String::as_str) == Some("None")
                 && (segs.len() == 1
                     || segs[segs.len() - 2] == "Option"
@@ -1531,13 +1534,11 @@ fn expr_roots_at_var(mut e: &Expr, var: &str) -> bool {
     }
 }
 
-#[inline]
 fn expr_is_var_alias_init(e: &Expr, var: &str) -> bool {
     if expr_roots_at_var(e, var) {
         return true;
     }
-    matches!(
-        &e.kind,
+    match &e.kind {
         ExprKind::Call { callee, args }
             if args.len() == 1
                 && matches!(
@@ -1545,8 +1546,36 @@ fn expr_is_var_alias_init(e: &Expr, var: &str) -> bool {
                     ExprKind::Path { segs, .. }
                         if segs.last().map(String::as_str) == Some("clone")
                 )
-                && expr_roots_at_var(&args[0], var)
-    )
+                && expr_roots_at_var(&args[0], var) =>
+        {
+            true
+        }
+        ExprKind::Tuple(es) => es.iter().any(|el| expr_is_var_alias_init(el, var)),
+        ExprKind::Block { block, .. } => block
+            .tail
+            .as_deref()
+            .is_some_and(|t| expr_is_var_alias_init(t, var)),
+        ExprKind::Match { arms, .. } => arms.iter().any(|a| expr_is_var_alias_init(&a.body, var)),
+        ExprKind::If {
+            then_blk,
+            else_expr,
+            ..
+        }
+        | ExprKind::IfLet {
+            then_blk,
+            else_expr,
+            ..
+        } => {
+            then_blk
+                .tail
+                .as_deref()
+                .is_some_and(|t| expr_is_var_alias_init(t, var))
+                || else_expr
+                    .as_deref()
+                    .is_some_and(|ee| expr_is_var_alias_init(ee, var))
+        }
+        _ => false,
+    }
 }
 
 /// Single-pass check that `(stmts, tail)` either calls one of `methods` (or

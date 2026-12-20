@@ -1596,14 +1596,24 @@ impl Sema {
                     }
                     return Ok((ConstVal::Aggregate { bytes, relocs }, struct_ty));
                 }
-                // Generic named struct literal with inferred type params.
+                // Generic named struct or union literal with inferred type params.
                 if let Some(gid) = self.resolve_generic_type_path(path, mod_id)
-                    && let crate::rust::sema::generics::GenericTypeKind::Struct(sdecl) =
-                        self.generic_types[gid.0 as usize].kind.clone()
-                    && let StructKind::Named(nfs) = &sdecl.kind
+                    && let Some((generics, nfs)) =
+                        match self.generic_types[gid.0 as usize].kind.clone() {
+                            crate::rust::sema::generics::GenericTypeKind::Struct(sdecl) => {
+                                if let StructKind::Named(nfs) = sdecl.kind {
+                                    Some((sdecl.generics, nfs))
+                                } else {
+                                    None
+                                }
+                            }
+                            crate::rust::sema::generics::GenericTypeKind::Union(udecl) => {
+                                Some((udecl.generics, udecl.fields))
+                            }
+                            _ => None,
+                        }
                 {
                     let gmod = self.generic_types[gid.0 as usize].mod_id;
-                    let generics = sdecl.generics.clone();
                     let mut inf_types = BTreeMap::new();
                     let mut inf_consts = BTreeMap::new();
                     if let Some(exp) = expected_ty
@@ -1678,44 +1688,71 @@ impl Sema {
                         }
                     }
                     if ok
-                        && let Ok(struct_ty) =
+                        && let Ok(agg_ty) =
                             self.instantiate_generic_type_mono(gid, mono_args, expr.span)
-                        && let TypeKind::Struct(s) = self.types.get(struct_ty).clone()
                     {
-                        let mut bytes = vec![0u8; s.size as usize];
-                        let mut relocs = Vec::new();
-                        if let Some(rest_expr) = base {
-                            let (rcv, _) =
-                                self.eval_const_expr(rest_expr, Some(struct_ty), mod_id, self_ty)?;
-                            rcv.encode(&self.types, struct_ty, 0, &mut bytes, &mut relocs);
-                        }
-                        for (fname, fv) in eval_fields {
-                            if let Some(fi) = s.fields.iter().find(|f| f.name == fname) {
-                                let off = fi.offset as usize;
-                                let fsz = self.types.size_of(fi.ty) as usize;
-                                if base.is_some() {
-                                    relocs.retain(|r| {
-                                        let roff = match r {
-                                            HirReloc::Global { offset, .. }
-                                            | HirReloc::Bytes { offset, .. }
-                                            | HirReloc::Fn { offset, .. }
-                                            | HirReloc::ExternFn { offset, .. }
-                                            | HirReloc::Vtable { offset, .. } => *offset,
-                                        };
-                                        !(roff >= off && roff < off + fsz)
-                                    });
-                                    bytes[off..off + fsz].fill(0);
+                        match self.types.get(agg_ty).clone() {
+                            TypeKind::Struct(s) => {
+                                let mut bytes = vec![0u8; s.size as usize];
+                                let mut relocs = Vec::new();
+                                if let Some(rest_expr) = base {
+                                    let (rcv, _) = self.eval_const_expr(
+                                        rest_expr,
+                                        Some(agg_ty),
+                                        mod_id,
+                                        self_ty,
+                                    )?;
+                                    rcv.encode(&self.types, agg_ty, 0, &mut bytes, &mut relocs);
                                 }
-                                fv.encode(
-                                    &self.types,
-                                    fi.ty,
-                                    off,
-                                    &mut bytes[off..off + fsz],
-                                    &mut relocs,
-                                );
+                                for (fname, fv) in eval_fields {
+                                    if let Some(fi) = s.fields.iter().find(|f| f.name == fname) {
+                                        let off = fi.offset as usize;
+                                        let fsz = self.types.size_of(fi.ty) as usize;
+                                        if base.is_some() {
+                                            relocs.retain(|r| {
+                                                let roff = match r {
+                                                    HirReloc::Global { offset, .. }
+                                                    | HirReloc::Bytes { offset, .. }
+                                                    | HirReloc::Fn { offset, .. }
+                                                    | HirReloc::ExternFn { offset, .. }
+                                                    | HirReloc::Vtable { offset, .. } => *offset,
+                                                };
+                                                !(roff >= off && roff < off + fsz)
+                                            });
+                                            bytes[off..off + fsz].fill(0);
+                                        }
+                                        fv.encode(
+                                            &self.types,
+                                            fi.ty,
+                                            off,
+                                            &mut bytes[off..off + fsz],
+                                            &mut relocs,
+                                        );
+                                    }
+                                }
+                                return Ok((ConstVal::Aggregate { bytes, relocs }, agg_ty));
                             }
+                            TypeKind::Union(u) => {
+                                let mut bytes = vec![0u8; u.size as usize];
+                                let mut relocs = Vec::new();
+                                for (fname, fv) in eval_fields {
+                                    if let Some(fi) = u.fields.iter().find(|f| f.name == fname) {
+                                        let fsz = self.types.size_of(fi.ty) as usize;
+                                        if fsz <= bytes.len() {
+                                            fv.encode(
+                                                &self.types,
+                                                fi.ty,
+                                                0,
+                                                &mut bytes[..fsz],
+                                                &mut relocs,
+                                            );
+                                        }
+                                    }
+                                }
+                                return Ok((ConstVal::Aggregate { bytes, relocs }, agg_ty));
+                            }
+                            _ => {}
                         }
-                        return Ok((ConstVal::Aggregate { bytes, relocs }, struct_ty));
                     }
                 }
                 let enum_variant_match = self

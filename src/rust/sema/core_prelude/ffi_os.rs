@@ -143,6 +143,11 @@ pub mod ffi {
         }
     }
     impl crate::cmp::Eq for CStr {}
+    impl crate::hash::Hash for CStr {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            state.write(self.to_bytes_with_nul());
+        }
+    }
     impl crate::default::Default for &CStr {
         fn default() -> &CStr {
             unsafe { CStr::from_bytes_with_nul_unchecked(b"\0") }

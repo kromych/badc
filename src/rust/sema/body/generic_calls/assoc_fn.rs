@@ -566,6 +566,19 @@ impl<'a> BodyChecker<'a> {
         all_where_assoc.extend(fdecl.where_assoc_bounds.iter().cloned());
         let mut all_where_traits = imp.block.where_trait_bounds.clone();
         all_where_traits.extend(fdecl.where_trait_bounds.iter().cloned());
+        let mut deferred_untyped = vec![false; args.len()];
+        for (i, (a, pte)) in args.iter().zip(param_tes.iter()).enumerate() {
+            if is_deferred_fn_arg(a, pte) {
+                continue;
+            }
+            deferred_untyped[i] = is_untyped_num_lit(a)
+                || is_bare_none_path(a)
+                || matches!(&a.kind, ExprKind::Array(es) if es.is_empty())
+                || (super::super::expr_needs_inference_hint(a)
+                    && self
+                        .try_resolve_under(pte, imp.mod_id, None, None, &inf_types, &inf_consts)
+                        .is_none());
+        }
         for pass_untyped in [false, true] {
             if pass_untyped {
                 self.propagate_trait_bound_args(
@@ -592,10 +605,7 @@ impl<'a> BodyChecker<'a> {
                 if is_deferred_fn_arg(a, pte) {
                     continue;
                 }
-                let is_deferred = is_untyped_num_lit(a)
-                    || is_bare_none_path(a)
-                    || matches!(&a.kind, ExprKind::Array(es) if es.is_empty());
-                if is_deferred != pass_untyped {
+                if deferred_untyped[i] != pass_untyped {
                     continue;
                 }
                 let mut hint =
@@ -1447,6 +1457,74 @@ impl<'a> BodyChecker<'a> {
                         &inf_consts,
                         fdecl.ret.as_ref().zip(expected),
                     )
+                })
+                .or_else(|| {
+                    if !matches!(a.kind, ExprKind::Closure { .. }) {
+                        return None;
+                    }
+                    let mut wb = fdecl.where_trait_bounds.clone();
+                    wb.extend(imp.block.where_trait_bounds.iter().cloned());
+                    let before = inf_types.len() + inf_consts.len();
+                    self.infer_generics_from_closure_fn_bound(
+                        a,
+                        pte,
+                        &all_generics,
+                        &wb,
+                        imp.mod_id,
+                        None,
+                        &mut inf_types,
+                        &mut inf_consts,
+                    );
+                    if inf_types.len() + inf_consts.len() == before {
+                        return None;
+                    }
+                    self.closure_hint_for_param(
+                        pte,
+                        &all_generics,
+                        imp.mod_id,
+                        None,
+                        None,
+                        &inf_types,
+                        &inf_consts,
+                        fdecl.ret.as_ref().zip(expected),
+                    )
+                    .or_else(|| {
+                        let unwrapped = match &pte.kind {
+                            TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                            _ => pte,
+                        };
+                        let TypeExprKind::Path { segs, args } = &unwrapped.kind else {
+                            return None;
+                        };
+                        if segs.len() != 1 || !args.is_empty() {
+                            return None;
+                        }
+                        let impl_fn_te = wb.iter().find_map(|(lhs, tp, ta)| {
+                            if tp.len() == 1
+                                && tp[0] == "__fn_bound"
+                                && matches!(
+                                    &lhs.kind,
+                                    TypeExprKind::Path { segs: lsegs, args: largs }
+                                        if lsegs.len() == 1 && largs.is_empty() && lsegs[0] == segs[0]
+                                )
+                                && let Some(GenericArg::Type(fte)) = ta.first()
+                            {
+                                Some(fte)
+                            } else {
+                                None
+                            }
+                        })?;
+                        self.closure_hint_for_param(
+                            impl_fn_te,
+                            &all_generics,
+                            imp.mod_id,
+                            None,
+                            None,
+                            &inf_types,
+                            &inf_consts,
+                            fdecl.ret.as_ref().zip(expected),
+                        )
+                    })
                 })
                 .or_else(|| {
                     let unwrapped = match &pte.kind {

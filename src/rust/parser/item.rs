@@ -2371,6 +2371,7 @@ impl<'a> Parser<'a> {
             env_loader: self.env_loader,
             proc_macro_expander: self.proc_macro_expander,
             disable_builtin_bitfield: self.disable_builtin_bitfield,
+            macro_recursion_limit: Some(self.macro_recursion_limit),
         };
         let mut child = Parser::new_with_env(tokens, file_name, &line_map, self.cfg, &env);
         child.file_mod_prefix = self.file_mod_prefix.clone();

@@ -464,6 +464,11 @@ impl<'a> BodyChecker<'a> {
                     return None;
                 }
                 let uparam = isegs[0].as_str();
+                let inner_returns_ref = matches!(
+                    &inner_a.kind,
+                    ExprKind::MethodCall { method, args, .. }
+                        if matches!(method.as_str(), "as_ref" | "as_mut") && args.is_empty()
+                );
                 for (blhs, btp, bta) in &decl.where_trait_bounds {
                     if matches!(
                         btp.last().map(String::as_str),
@@ -485,6 +490,8 @@ impl<'a> BodyChecker<'a> {
                             &state.inf_consts,
                         )
                         && !self.sema.types.is_unsized(lty)
+                        && (!inner_returns_ref
+                            || matches!(self.sema.types.get(lty), TypeKind::Ref { .. }))
                     {
                         return Some(self.sema.types.intern_ref(false, lty));
                     }
@@ -827,13 +834,54 @@ impl<'a> BodyChecker<'a> {
                             &state.inf_types,
                             &state.inf_consts,
                         )
-                        && self
+                    {
+                        if self
                             .sema
                             .mono_type_origin
                             .get(&target_ty)
                             .is_some_and(|(og, _)| *og == opt_gid)
-                    {
-                        return Some(target_ty);
+                        {
+                            return Some(target_ty);
+                        }
+                        if let Some(from_tid) = self.sema.core_trait_id("convert", "From") {
+                            self.sema.sync_trait_impl_index();
+                            let mut uniq_opt: Option<TypeId> = None;
+                            let mut multi_opt = false;
+                            for imp_idx in
+                                self.sema.collect_trait_impl_candidates(from_tid, target_ty)
+                            {
+                                let (rt, imp_mod, blk) = {
+                                    let imp = &self.sema.trait_impls[imp_idx];
+                                    (
+                                        imp.resolved_target,
+                                        imp.mod_id,
+                                        alloc::rc::Rc::clone(&imp.block),
+                                    )
+                                };
+                                if rt != Some(target_ty) {
+                                    continue;
+                                }
+                                if let Some((_, f_targs)) = &blk.trait_path
+                                    && let Some(GenericArg::Type(src_te)) = f_targs.first()
+                                    && let Ok(src_ty) =
+                                        self.sema.resolve_type(src_te, imp_mod, Some(target_ty))
+                                    && self
+                                        .sema
+                                        .mono_type_origin
+                                        .get(&src_ty)
+                                        .is_some_and(|(og, _)| *og == opt_gid)
+                                {
+                                    if uniq_opt.is_some_and(|u| u != src_ty) {
+                                        multi_opt = true;
+                                        break;
+                                    }
+                                    uniq_opt = Some(src_ty);
+                                }
+                            }
+                            if !multi_opt && let Some(src_ty) = uniq_opt {
+                                return Some(src_ty);
+                            }
+                        }
                     }
                     if !targs.is_empty()
                         && let Some(btid) = self.sema.resolve_trait_path(tpath, tpl_mod)

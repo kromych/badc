@@ -662,6 +662,8 @@ impl<'a> BodyChecker<'a> {
                     self.infer_ops_rhs_for_type(hl.ty, tid, tname, want_int_opt, 0)
                 });
                 inferred.or(Some(hl.ty))
+            } else if !is_cmp && !self.sema.types.is_numeric(hl.ty) && hl.ty != TY_BOOL {
+                None
             } else {
                 Some(hl.ty)
             };
@@ -789,27 +791,33 @@ impl<'a> BodyChecker<'a> {
                 (hl_c, hr_c)
             } else if is_cmp
                 && hl.ty != hr.ty
-                && (matches!(
-                    self.sema
-                        .types
-                        .get(self.sema.types.deref_inner(hl.ty).unwrap_or(hl.ty)),
-                    TypeKind::Struct(_)
-                        | TypeKind::Union(_)
-                        | TypeKind::Enum(_)
-                        | TypeKind::Array { .. }
-                        | TypeKind::Slice(_)
-                        | TypeKind::Str
-                ) || matches!(
-                    self.sema
-                        .types
-                        .get(self.sema.types.deref_inner(hr.ty).unwrap_or(hr.ty)),
-                    TypeKind::Struct(_)
-                        | TypeKind::Union(_)
-                        | TypeKind::Enum(_)
-                        | TypeKind::Array { .. }
-                        | TypeKind::Slice(_)
-                        | TypeKind::Str
-                ))
+                && ({
+                    let mut l = hl.ty;
+                    while let Some(i) = self.sema.types.deref_inner(l) {
+                        l = i;
+                    }
+                    let mut r = hr.ty;
+                    while let Some(i) = self.sema.types.deref_inner(r) {
+                        r = i;
+                    }
+                    matches!(
+                        self.sema.types.get(l),
+                        TypeKind::Struct(_)
+                            | TypeKind::Union(_)
+                            | TypeKind::Enum(_)
+                            | TypeKind::Array { .. }
+                            | TypeKind::Slice(_)
+                            | TypeKind::Str
+                    ) || matches!(
+                        self.sema.types.get(r),
+                        TypeKind::Struct(_)
+                            | TypeKind::Union(_)
+                            | TypeKind::Enum(_)
+                            | TypeKind::Array { .. }
+                            | TypeKind::Slice(_)
+                            | TypeKind::Str
+                    )
+                })
                 && let Some(call) = self.try_dispatch_cmp_trait(op, hl.clone(), hr.clone(), span)?
             {
                 return Ok(call);
@@ -888,40 +896,42 @@ impl<'a> BodyChecker<'a> {
         };
         let req_trait = self.resolve_core_cmp_trait(trait_name);
         let find_cmp_impl = |sema: &mut Sema, mname: &str| {
+            let mut l_cands = vec![lhs.ty];
+            let mut cur_l = lhs.ty;
+            for _ in 0..3 {
+                if let Some(ni) = sema.types.deref_inner(cur_l) {
+                    l_cands.push(ni);
+                    cur_l = ni;
+                } else {
+                    break;
+                }
+            }
+            let mut r_cands = vec![rhs.ty];
+            let mut cur_r = rhs.ty;
+            for _ in 0..3 {
+                if let Some(ni) = sema.types.deref_inner(cur_r) {
+                    r_cands.push(ni);
+                    cur_r = ni;
+                } else {
+                    break;
+                }
+            }
             if let Some(m) =
                 sema.find_trait_impl_method_with_trait_args(lhs.ty, mname, req_trait, &[rhs.ty])
             {
                 return Some((lhs.ty, m));
             }
             if lhs.ty != rhs.ty {
-                if let Some(rhs_inner) = sema.types.deref_inner(rhs.ty)
-                    && let Some(m) = sema.find_trait_impl_method_with_trait_args(
-                        lhs.ty,
-                        mname,
-                        req_trait,
-                        &[rhs_inner],
-                    )
-                {
-                    return Some((lhs.ty, m));
-                }
-                if let Some(lhs_inner) = sema.types.deref_inner(lhs.ty) {
-                    if let Some(m) = sema.find_trait_impl_method_with_trait_args(
-                        lhs_inner,
-                        mname,
-                        req_trait,
-                        &[rhs.ty],
-                    ) {
-                        return Some((lhs_inner, m));
-                    }
-                    if let Some(rhs_inner) = sema.types.deref_inner(rhs.ty)
-                        && let Some(m) = sema.find_trait_impl_method_with_trait_args(
-                            lhs_inner,
-                            mname,
-                            req_trait,
-                            &[rhs_inner],
-                        )
-                    {
-                        return Some((lhs_inner, m));
+                for &lt in &l_cands {
+                    for &rt in &r_cands {
+                        if lt == lhs.ty && rt == rhs.ty {
+                            continue;
+                        }
+                        if let Some(m) =
+                            sema.find_trait_impl_method_with_trait_args(lt, mname, req_trait, &[rt])
+                        {
+                            return Some((lt, m));
+                        }
                     }
                 }
             }
@@ -1007,17 +1017,48 @@ impl<'a> BodyChecker<'a> {
                         });
                     }
                 }
-                if let TypeKind::Ref { inner, .. } = this.sema.types.get(expr.ty).clone()
-                    && inner == param_ty
-                {
-                    return Ok(HirExpr {
-                        kind: HirExprKind::Unary {
-                            op: UnaryOp::Deref,
-                            expr: Box::new(expr),
-                        },
-                        ty: param_ty,
-                        span,
-                    });
+                let mut cur_ty = expr.ty;
+                let mut deref_steps = 0usize;
+                for step in 1..=3 {
+                    if let TypeKind::Ref { inner, .. } = *this.sema.types.get(cur_ty) {
+                        cur_ty = inner;
+                        if cur_ty == param_ty
+                            || (matches!(
+                                this.sema.types.get(param_ty),
+                                TypeKind::Ref { mutable: false, inner: pi }
+                                    if matches!(
+                                        this.sema.types.get(cur_ty),
+                                        TypeKind::Ref { mutable: true, inner: ci } if ci == pi
+                                    )
+                            ))
+                        {
+                            deref_steps = step;
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if deref_steps > 0 {
+                    let mut cur_e = expr;
+                    for _ in 0..deref_steps {
+                        let TypeKind::Ref { inner, .. } = *this.sema.types.get(cur_e.ty) else {
+                            break;
+                        };
+                        cur_e = HirExpr {
+                            kind: HirExprKind::Unary {
+                                op: UnaryOp::Deref,
+                                expr: Box::new(cur_e),
+                            },
+                            ty: inner,
+                            span,
+                        };
+                    }
+                    return if cur_e.ty == param_ty {
+                        Ok(cur_e)
+                    } else {
+                        this.coerce_expr(cur_e, param_ty)
+                    };
                 }
                 this.coerce_expr(expr, param_ty)
             };

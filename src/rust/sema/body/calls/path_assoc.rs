@@ -128,13 +128,33 @@ impl<'a> BodyChecker<'a> {
                 && fdecl.ret.as_ref().is_some_and(|rt| {
                     matches!(
                         &rt.kind,
-                        TypeExprKind::Path { segs: rsegs, .. }
+                        TypeExprKind::Path { segs: rsegs, args: rargs }
                             if (rsegs.len() == 1 && rsegs[0] == "Self")
-                                || self
+                                || (self
                                     .sema
                                     .resolve_generic_type_path(rsegs, imp_mod)
                                     .map(|g| self.unwrap_generic_type_alias(g))
                                     == Some(eff_gid)
+                                    && matches!(
+                                        &self.sema.generic_impls[impl_idx].block.target.kind,
+                                        TypeExprKind::Path { args: targs, .. }
+                                            if rargs.len() == targs.len()
+                                                && rargs.iter().zip(targs.iter()).all(|(ra, ta)| {
+                                                    matches!(
+                                                        (ra, ta),
+                                                        (
+                                                            GenericArg::Type(TypeExpr {
+                                                                kind: TypeExprKind::Path { segs: rs, args: rpa },
+                                                                ..
+                                                            }),
+                                                            GenericArg::Type(TypeExpr {
+                                                                kind: TypeExprKind::Path { segs: ts, args: tpa },
+                                                                ..
+                                                            })
+                                                        ) if rs == ts && rpa.is_empty() && tpa.is_empty()
+                                                    )
+                                                })
+                                    ))
                     )
                 })
             {
@@ -233,6 +253,40 @@ impl<'a> BodyChecker<'a> {
                     && let Some((og, margs)) = self.sema.mono_type_origin.get(&exp_ty).cloned()
                     && self.unwrap_generic_type_alias(og) == eff_gid
                     && margs.len() == eff_prefilled.len()
+                    && fdecl.ret.as_ref().is_some_and(|rt| {
+                        matches!(
+                            &rt.kind,
+                            TypeExprKind::Path { segs: rsegs, args: rargs }
+                                if (rsegs.len() == 1 && rsegs[0] == "Self")
+                                    || self.sema.resolve_generic_type_path(rsegs, imp.mod_id)
+                                        == Some(gid)
+                                    || (self
+                                        .sema
+                                        .resolve_generic_type_path(rsegs, imp.mod_id)
+                                        .map(|g| self.unwrap_generic_type_alias(g))
+                                        == Some(eff_gid)
+                                        && matches!(
+                                            &imp.block.target.kind,
+                                            TypeExprKind::Path { args: targs, .. }
+                                                if rargs.len() == targs.len()
+                                                    && rargs.iter().zip(targs.iter()).all(|(ra, ta)| {
+                                                        matches!(
+                                                            (ra, ta),
+                                                            (
+                                                                GenericArg::Type(TypeExpr {
+                                                                    kind: TypeExprKind::Path { segs: rs, args: rpa },
+                                                                    ..
+                                                                }),
+                                                                GenericArg::Type(TypeExpr {
+                                                                    kind: TypeExprKind::Path { segs: ts, args: tpa },
+                                                                    ..
+                                                                })
+                                                            ) if rs == ts && rpa.is_empty() && tpa.is_empty()
+                                                        )
+                                                    })
+                                        ))
+                        )
+                    })
                 {
                     for (slot, ma) in eff_prefilled.iter_mut().zip(margs) {
                         if slot.is_none() {
@@ -241,6 +295,7 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 if eff_expected.is_none()
+                    && self.try_ok_hint.is_none()
                     && eff_prefilled.iter().all(Option::is_none)
                     && args.iter().any(super::super::expr_needs_inference_hint)
                 {
@@ -685,7 +740,17 @@ impl<'a> BodyChecker<'a> {
                             all_ok = false;
                             break;
                         }
-                        if let Ok(ha) = self.check_expr(a, None) {
+                        let arg_exp = if fn_name == "from"
+                            && args.len() == 1
+                            && let ExprKind::Array(es) = &a.kind
+                            && !es.is_empty()
+                            && let Some(ve) = self.sema.vec_elem_ty(exp)
+                        {
+                            Some(self.sema.types.intern_array(ve, es.len() as u64))
+                        } else {
+                            None
+                        };
+                        if let Ok(ha) = self.check_expr(a, arg_exp) {
                             arg_tys.push(ha.ty);
                             checked_hargs.push(ha);
                         } else {
@@ -951,6 +1016,111 @@ impl<'a> BodyChecker<'a> {
                         .get(&exp_ty)
                         .is_some_and(|(og, _)| self.unwrap_generic_type_alias(*og) == eff_gid)
                 });
+                if let Some(target_ty) = exp_matches_gid_ty
+                    && fn_name == "from"
+                    && args.len() == 1
+                    && let ExprKind::Call {
+                        callee: inner_callee,
+                        ..
+                    } = &args[0].kind
+                    && let ExprKind::Path {
+                        segs: isegs,
+                        parent_ty_args: ipta,
+                        ty_args: ita,
+                    } = &inner_callee.kind
+                    && isegs.len() >= 2
+                    && ipta.is_empty()
+                    && ita.is_empty()
+                    && isegs.last().map(String::as_str) == Some("from")
+                    && let Some(inner_gid) = self
+                        .sema
+                        .resolve_generic_type_path(&isegs[..isegs.len() - 1], self.mod_id)
+                        .map(|g| self.unwrap_generic_type_alias(g))
+                    && let Some(from_tid) = self.sema.core_trait_id("convert", "From")
+                {
+                    let mut uniq_src: Option<TypeId> = None;
+                    let mut multi_src = false;
+                    self.sema.sync_trait_impl_index();
+                    for imp_idx in self.sema.collect_trait_impl_candidates(from_tid, target_ty) {
+                        let (rt, imp_mod, blk) = {
+                            let imp = &self.sema.trait_impls[imp_idx];
+                            (
+                                imp.resolved_target,
+                                imp.mod_id,
+                                alloc::rc::Rc::clone(&imp.block),
+                            )
+                        };
+                        let Some((_, targs)) = &blk.trait_path else {
+                            continue;
+                        };
+                        let Some(GenericArg::Type(src_te)) = targs.first() else {
+                            continue;
+                        };
+                        let sub_opt = if rt == Some(target_ty) {
+                            Some(SubstEnv::default())
+                        } else if rt.is_none() {
+                            self.sema.match_impl_target(
+                                &blk.generics,
+                                &blk.target,
+                                target_ty,
+                                imp_mod,
+                            )
+                        } else {
+                            None
+                        };
+                        let Some(sub) = sub_opt else {
+                            continue;
+                        };
+                        self.sema.push_subst(sub);
+                        let src_ty_opt = self
+                            .sema
+                            .resolve_type(src_te, imp_mod, Some(target_ty))
+                            .ok();
+                        self.sema.pop_subst();
+                        if let Some(src_ty) = src_ty_opt
+                            && self
+                                .sema
+                                .mono_type_origin
+                                .get(&src_ty)
+                                .is_some_and(|(og, _)| {
+                                    self.unwrap_generic_type_alias(*og) == inner_gid
+                                })
+                        {
+                            if uniq_src.is_some_and(|prev| prev != src_ty) {
+                                multi_src = true;
+                                break;
+                            }
+                            uniq_src = Some(src_ty);
+                        }
+                    }
+                    if !multi_src
+                        && let Some(src_ty) = uniq_src
+                        && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) =
+                            self.sema.find_trait_impl_method_with_trait_args(
+                                target_ty,
+                                "from",
+                                Some(from_tid),
+                                &[src_ty],
+                            )
+                        && fdecl.params.len() == 1
+                    {
+                        let ha = self.check_expr(&args[0], Some(src_ty))?;
+                        let fid = self.instantiate_trait_method_direct(
+                            impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, fn_file, target_ty,
+                            "from", span,
+                        )?;
+                        let sig = self.sema.fn_sigs[fid.0 as usize].clone();
+                        let harg = self.coerce_expr(ha, sig.params[0])?;
+                        return Ok(Some(HirExpr {
+                            kind: HirExprKind::CallDirect {
+                                callee: fid,
+                                args: vec![harg],
+                            },
+                            ty: sig.ret,
+                            span,
+                        }));
+                    }
+                }
                 let mut checked_hargs = Vec::with_capacity(args.len());
                 let mut arg_tys = Vec::with_capacity(args.len());
                 let mut all_ok = true;
@@ -1163,12 +1333,18 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                     self.sema.sync_trait_impl_index();
-                    let cand_idxs: Vec<usize> = self
+                    let mut cand_idxs: Vec<usize> = self
                         .sema
                         .trait_impl_by_generic_target
                         .get(&(eff_gid, String::from(fn_name)))
                         .cloned()
                         .unwrap_or_default();
+                    // Try concrete trait impls (e.g. `impl From<&Path> for Arc<Path>`,
+                    // `impl From<&str> for Arc<str>`) before generic blanket-like impls
+                    // (e.g. `impl<T> From<T> for Arc<T>`).
+                    cand_idxs.sort_by_key(|&idx| {
+                        usize::from(!self.sema.trait_impls[idx].block.generics.is_empty())
+                    });
                     for impl_idx in cand_idxs {
                         let imp = self.sema.trait_impls[impl_idx].clone();
                         let Some((fdecl, fattrs, fn_mod, fn_file)) =

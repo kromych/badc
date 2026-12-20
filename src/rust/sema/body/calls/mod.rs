@@ -334,6 +334,12 @@ impl<'a> BodyChecker<'a> {
             || (matches!(callee.kind, ExprKind::MethodCall { .. })
                 && (expected.is_some() || !args.is_empty()))
             || matches!(
+                &callee.kind,
+                ExprKind::Try(inner)
+                    if (matches!(inner.kind, ExprKind::MethodCall { .. } | ExprKind::Call { .. })
+                        && (expected.is_some() || !args.is_empty()))
+            )
+            || matches!(
                 callee.kind,
                 ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block { .. }
             )

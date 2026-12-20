@@ -218,6 +218,9 @@ pub struct ParseEnv<'a> {
     /// When true, skip the built-in `#[bitfield(...)]` parser desugaring so an
     /// external `bitfield_struct` proc-macro crate can expand it instead.
     pub disable_builtin_bitfield: bool,
+    /// Inherited crate-level `#![recursion_limit = "..."]` override for child
+    /// module files and proc-macro expansions.
+    pub macro_recursion_limit: Option<usize>,
 }
 
 /// Output of `parse_with_env`: parsed crate AST, `#[macro_export]` macros, and
@@ -966,7 +969,9 @@ impl<'a> Parser<'a> {
             allow_defer_item_macros: false,
             macro_depth: 0,
             proc_macro_depth: 0,
-            macro_recursion_limit: MAX_MACRO_DEPTH,
+            macro_recursion_limit: env
+                .macro_recursion_limit
+                .map_or(MAX_MACRO_DEPTH, |n| n.clamp(MAX_MACRO_DEPTH, 4096)),
             skip_macros: false,
             in_cast_type: false,
             no_bare_plus_type: false,
@@ -1966,12 +1971,15 @@ impl<'a> Parser<'a> {
             self.expand_cfg_attr(a, &mut attrs);
         }
         for a in &attrs {
-            if a.path.len() == 1
-                && a.path[0] == "recursion_limit"
-                && let AttrArgs::EqStr(s) = &a.args
-                && let Ok(n) = s.trim().parse::<usize>()
-            {
-                self.macro_recursion_limit = self.macro_recursion_limit.max(n.min(4096));
+            if a.path.len() == 1 && a.path[0] == "recursion_limit" {
+                let parsed = match &a.args {
+                    AttrArgs::EqStr(s) => s.trim().parse::<usize>().ok(),
+                    AttrArgs::EqInt(n) if *n > 0 => usize::try_from(*n).ok(),
+                    _ => None,
+                };
+                if let Some(n) = parsed {
+                    self.macro_recursion_limit = self.macro_recursion_limit.max(n.min(4096));
+                }
             }
         }
         Ok(attrs)

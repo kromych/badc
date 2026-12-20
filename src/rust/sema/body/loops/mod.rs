@@ -182,7 +182,10 @@ impl<'a> BodyChecker<'a> {
             } = &cur.kind
                 && ty_args.is_empty()
                 && args.is_empty()
-                && matches!(method.as_str(), "iter" | "into_iter" | "copied" | "cloned")
+                && matches!(
+                    method.as_str(),
+                    "iter" | "into_iter" | "copied" | "cloned" | "enumerate"
+                )
             {
                 chain.push((method.as_str(), cur.span));
                 cur = receiver.as_ref();
@@ -193,10 +196,91 @@ impl<'a> BodyChecker<'a> {
             if es.is_empty() {
                 return Ok(None);
             }
+            let arr_pat = if chain.first().is_some_and(|(m, _)| *m == "enumerate") {
+                if let PatKind::Tuple {
+                    elems: eps,
+                    rest_pos: None,
+                } = &pat.kind
+                    && eps.len() == 2
+                {
+                    &eps[1]
+                } else {
+                    return Ok(None);
+                }
+            } else {
+                pat
+            };
+            let arr_pat = match &arr_pat.kind {
+                PatKind::Ref { inner, .. } => inner.as_ref(),
+                _ => arr_pat,
+            };
+            let is_untyped_range_expr = |e: &Expr| -> bool {
+                matches!(
+                    &e.kind,
+                    ExprKind::Range {
+                        start: Some(s),
+                        end: Some(en),
+                        inclusive: false,
+                    } if super::is_untyped_int_expr(s) && super::is_untyped_int_expr(en)
+                )
+            };
+            if es.iter().all(is_untyped_range_expr)
+                && let PatKind::Ident {
+                    name: rname,
+                    subpat: None,
+                    ..
+                } = &arr_pat.kind
+            {
+                let cm = self.sema.core_mod_id;
+                let rgid_opt = cm
+                    .and_then(|c| self.sema.modules[c].submodules.get("ops").copied())
+                    .and_then(|om| self.sema.modules[om].generic_types.get("Range").copied());
+                let elem_hint = self
+                    .scan_stmts_for_named_field_hint(
+                        rname,
+                        "start",
+                        &body.stmts,
+                        body.tail.as_deref(),
+                    )
+                    .or_else(|| {
+                        self.scan_stmts_for_named_field_hint(
+                            rname,
+                            "end",
+                            &body.stmts,
+                            body.tail.as_deref(),
+                        )
+                    })
+                    .map(|t| self.sema.types.deref_inner(t).unwrap_or(t))
+                    .filter(|&t| self.sema.types.is_int(t));
+                if let (Some(rgid), Some(et)) = (rgid_opt, elem_hint)
+                    && let Ok(rty) = self.sema.instantiate_generic_type_mono(
+                        rgid,
+                        vec![MonoArg::Type(et)],
+                        cur.span,
+                    )
+                {
+                    let arr_ty = self.sema.types.intern_array(rty, es.len() as u64);
+                    let mut hcur = self.check_expr(cur, Some(arr_ty))?;
+                    for &(m, mspan) in chain.iter().rev() {
+                        let rspan = hcur.span;
+                        hcur = self.check_method_call_on_hir(
+                            hcur,
+                            rspan,
+                            m,
+                            &[],
+                            &[],
+                            None,
+                            mspan,
+                            0,
+                        )?;
+                    }
+                    return Ok(Some(hcur));
+                }
+            }
             let PatKind::Tuple {
                 elems: ps,
                 rest_pos: None,
-            } = &pat.kind
+            } = &arr_pat.kind
             else {
                 return Ok(None);
             };
@@ -239,7 +323,95 @@ impl<'a> BodyChecker<'a> {
                         slot_tys.push(ht);
                         continue;
                     }
-                    return Ok(None);
+                    slot_tys.push(TY_I32);
+                    continue;
+                }
+                if let ExprKind::Tuple(sub0) = &first_tup[j].kind
+                    && !sub0.is_empty()
+                    && es.iter().all(|e| {
+                        matches!(
+                            &e.kind,
+                            ExprKind::Tuple(ts)
+                                if matches!(
+                                    &ts[j].kind,
+                                    ExprKind::Tuple(sub)
+                                        if sub.len() == sub0.len()
+                                            && sub.iter().all(super::is_untyped_int_expr)
+                                )
+                        )
+                    })
+                {
+                    let inner_p = match &ps[j].kind {
+                        PatKind::Ref { inner, .. } => inner.as_ref(),
+                        _ => &ps[j],
+                    };
+                    let mut sub_tys = Vec::with_capacity(sub0.len());
+                    let mut sub_any = false;
+                    match &inner_p.kind {
+                        PatKind::Ident {
+                            name: pn,
+                            subpat: None,
+                            ..
+                        } => {
+                            for sub_k in 0..sub0.len() {
+                                if let Some(raw_ht) = self.scan_stmts_for_tuple_field_hint(
+                                    pn,
+                                    sub_k as u32,
+                                    &body.stmts,
+                                    body.tail.as_deref(),
+                                ) && let ht =
+                                    self.sema.types.deref_inner(raw_ht).unwrap_or(raw_ht)
+                                    && self.sema.types.is_int(ht)
+                                {
+                                    sub_any = true;
+                                    sub_tys.push(ht);
+                                } else {
+                                    sub_tys.push(TY_I32);
+                                }
+                            }
+                        }
+                        PatKind::Tuple {
+                            elems: sub_ps,
+                            rest_pos: None,
+                        } if sub_ps.len() == sub0.len() => {
+                            for sp in sub_ps {
+                                let spn = match &sp.kind {
+                                    PatKind::Ident {
+                                        name, subpat: None, ..
+                                    } => Some(name.as_str()),
+                                    PatKind::Ref { inner, .. } => match &inner.kind {
+                                        PatKind::Ident {
+                                            name, subpat: None, ..
+                                        } => Some(name.as_str()),
+                                        _ => None,
+                                    },
+                                    _ => None,
+                                };
+                                if let Some(pn) = spn
+                                    && let Some(raw_ht) = self.infer_local_hint(
+                                        pn,
+                                        &body.stmts,
+                                        body.tail.as_deref(),
+                                        None,
+                                    )
+                                    && let ht =
+                                        self.sema.types.deref_inner(raw_ht).unwrap_or(raw_ht)
+                                    && self.sema.types.is_int(ht)
+                                {
+                                    sub_any = true;
+                                    sub_tys.push(ht);
+                                } else {
+                                    sub_tys.push(TY_I32);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    if sub_any {
+                        any_untyped_slot = true;
+                        slot_tys.push(self.sema.types.intern_tuple(sub_tys));
+                        continue;
+                    }
                 }
                 let is_untyped_range = |e: &Expr| -> bool {
                     matches!(
@@ -271,6 +443,36 @@ impl<'a> BodyChecker<'a> {
                         let range_ty_opt = self
                             .infer_local_hint(pn, &body.stmts, body.tail.as_deref(), None)
                             .map(|t| self.sema.types.deref_inner(t).unwrap_or(t))
+                            .or_else(|| {
+                                let cm = self.sema.core_mod_id?;
+                                let &ops_mod = self.sema.modules[cm].submodules.get("ops")?;
+                                let &rgid =
+                                    self.sema.modules[ops_mod].generic_types.get("Range")?;
+                                let et = self
+                                    .scan_stmts_for_named_field_hint(
+                                        pn,
+                                        "start",
+                                        &body.stmts,
+                                        body.tail.as_deref(),
+                                    )
+                                    .or_else(|| {
+                                        self.scan_stmts_for_named_field_hint(
+                                            pn,
+                                            "end",
+                                            &body.stmts,
+                                            body.tail.as_deref(),
+                                        )
+                                    })
+                                    .map(|t| self.sema.types.deref_inner(t).unwrap_or(t))
+                                    .filter(|&t| self.sema.types.is_int(t))?;
+                                self.sema
+                                    .instantiate_generic_type_mono(
+                                        rgid,
+                                        vec![MonoArg::Type(et)],
+                                        cur.span,
+                                    )
+                                    .ok()
+                            })
                             .or_else(|| {
                                 // `for (range, repl) in [(0..0, ...)] { buffer.edit([(range, repl)]); }`
                                 let cm = self.sema.core_mod_id?;

@@ -158,6 +158,7 @@ pub(super) struct BodyChecker<'a> {
     pub(super) rpit_inner_fn_sig: Option<(Vec<TypeId>, Option<TypeId>)>,
     pub(super) expected_closure_partial_ret: Option<(usize, TypeExpr, Option<SubstEnv>)>,
     pub(super) expected_partial_ty: Option<(usize, TypeExpr, Option<SubstEnv>)>,
+    pub(super) hint_collect_container: Option<GenericTypeId>,
     pub(super) expected_iter_elem_trait_bound: Option<(TraitId, Vec<Option<TypeId>>)>,
     pub(super) pending_arg0_hint: Option<PendingArgHint>,
     pub(super) try_ok_hint: Option<TypeId>,
@@ -189,6 +190,7 @@ pub(super) struct BodyChecker<'a> {
     pub(super) in_async: bool,
     pub(super) hint_env: HintEnv,
     pub(super) hint_target_gid: Option<GenericTypeId>,
+    pub(super) hint_inner_target_gid: Option<GenericTypeId>,
     pub(super) hint_target_seed_types: BTreeMap<String, TypeId>,
     pub(super) hint_ctor_chain: Vec<GenericTypeId>,
     pub(super) hint_partial_idx_ty: Option<TypeId>,
@@ -244,10 +246,20 @@ impl Sema {
         } else {
             None
         };
+        let rpit_is_async_fn = is_rpit
+            && matches!(
+                pf.decl.ret.as_ref().map(|r| &r.kind),
+                Some(TypeExprKind::ImplFn(fb)) if fb.is_async
+            );
         let rpit_closure_hint = sig
             .rpit_sig
             .as_ref()
-            .map(|r| (r.params.clone(), Some(r.ret)))
+            .map(|r| {
+                (
+                    r.params.clone(),
+                    if rpit_is_async_fn { None } else { Some(r.ret) },
+                )
+            })
             .or_else(|| {
                 if !is_rpit {
                     return None;
@@ -1670,6 +1682,14 @@ impl Sema {
                     }
                 }
             }
+            for (&lty, hints) in &s.ty_trait_bound_args {
+                let entry = ty_trait_bound_hints.entry(lty).or_default();
+                for h in hints {
+                    if !entry.contains(h) {
+                        entry.push(h.clone());
+                    }
+                }
+            }
         }
         if let Some(top_subst) = self.subst_stack.last_mut() {
             for (gname, btids) in &type_param_trait_bounds {
@@ -1893,6 +1913,7 @@ impl Sema {
             rpit_inner_fn_sig,
             expected_closure_partial_ret: None,
             expected_partial_ty: None,
+            hint_collect_container: None,
             expected_iter_elem_trait_bound: None,
             pending_arg0_hint: None,
             try_ok_hint: None,
@@ -1924,6 +1945,7 @@ impl Sema {
             in_async: false,
             hint_env: HintEnv::new(),
             hint_target_gid: None,
+            hint_inner_target_gid: None,
             hint_target_seed_types: BTreeMap::new(),
             hint_ctor_chain: Vec::new(),
             hint_partial_idx_ty: None,
@@ -2147,6 +2169,7 @@ impl<'a> BodyChecker<'a> {
             rpit_inner_fn_sig: None,
             expected_closure_partial_ret: None,
             expected_partial_ty: None,
+            hint_collect_container: None,
             expected_iter_elem_trait_bound: None,
             pending_arg0_hint: None,
             try_ok_hint: None,
@@ -2178,6 +2201,7 @@ impl<'a> BodyChecker<'a> {
             in_async: false,
             hint_env: HintEnv::new(),
             hint_target_gid: None,
+            hint_inner_target_gid: None,
             hint_target_seed_types: BTreeMap::new(),
             hint_ctor_chain: Vec::new(),
             hint_partial_idx_ty: None,

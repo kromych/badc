@@ -29,12 +29,19 @@ impl<'a> BodyChecker<'a> {
             return None;
         }
         let mut msg_ty = self
-            .scan_stmts_for_method_args(tx_name, &["send", "try_send"], 1, rem_stmts, tail, false)
+            .scan_stmts_for_method_args(
+                tx_name,
+                &["send", "try_send", "blocking_send", "unbounded_send"],
+                1,
+                rem_stmts,
+                tail,
+                false,
+            )
             .and_then(|ts| ts.into_iter().next())
             .or_else(|| {
                 self.infer_generic_enum_from_push_args(
                     tx_name,
-                    &["send", "try_send"],
+                    &["send", "try_send", "blocking_send", "unbounded_send"],
                     rem_stmts,
                     false,
                     init.span,

@@ -1550,7 +1550,20 @@ impl<'a> BodyChecker<'a> {
                     methods,
                 ) {
                     let mark = self.hint_env.len();
-                    if let Some(sty) = self.quick_infer_expr_ty(scrutinee) {
+                    if let Some(sty) =
+                        self.quick_infer_expr_ty(scrutinee)
+                            .or_else(|| match &pat.kind {
+                                PatKind::TupleStruct { path, .. }
+                                | PatKind::Struct { path, .. } => self
+                                    .sema
+                                    .resolve_enum_variant_path(path, self.mod_id, self.self_ty)
+                                    .map(|(ty, _)| ty)
+                                    .or_else(|| {
+                                        self.sema.resolve_type_path(path, self.mod_id, self.self_ty)
+                                    }),
+                                _ => None,
+                            })
+                    {
                         self.push_pat_hint_bindings(pat, sty, var);
                     } else {
                         let mut pnames = alloc::collections::BTreeSet::new();

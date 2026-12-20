@@ -814,15 +814,30 @@ impl<'a> BodyChecker<'a> {
         {
             if let Some(exp) = expected
                 && exp != TY_NEVER
-                && let Some(pend_gid) = self.sema.resolve_generic_type_path(
-                    &[
-                        String::new(),
-                        String::from("core"),
-                        String::from("future"),
-                        String::from("Pending"),
-                    ],
-                    self.mod_id,
-                )
+                && let Some(pend_gid) = self.sema.generic_fns[gfid.0 as usize]
+                    .decl
+                    .ret
+                    .as_ref()
+                    .and_then(|rt| match &rt.kind {
+                        TypeExprKind::Path { segs: rsegs, .. } => {
+                            let fmod = self.sema.generic_fns[gfid.0 as usize].mod_id;
+                            self.sema
+                                .resolve_generic_type_path(rsegs, fmod)
+                                .map(|g| self.unwrap_generic_type_alias(g))
+                        }
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        self.sema.resolve_generic_type_path(
+                            &[
+                                String::new(),
+                                String::from("core"),
+                                String::from("future"),
+                                String::from("Pending"),
+                            ],
+                            self.mod_id,
+                        )
+                    })
                 && let Ok(pend_exp) = self.sema.instantiate_generic_type_mono(
                     pend_gid,
                     vec![MonoArg::Type(exp)],

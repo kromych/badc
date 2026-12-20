@@ -245,30 +245,31 @@ impl<'a> BodyChecker<'a> {
             // Type-parameter-independent associated const on an uninstantiated generic type
             // (e.g. `CoroutineArgs::RESERVED_VARIANTS` where `impl<I> CoroutineArgs<I> { const RESERVED_VARIANTS: usize = 3; }`).
             let cname = segs.last().unwrap();
+            self.sema.sync_generic_impl_index();
             let found_const = {
                 let mut found = None;
-                for imp in &self.sema.generic_impls {
-                    let TypeExprKind::Path { segs: tsegs, .. } = &imp.block.target.kind else {
-                        continue;
-                    };
-                    if self
-                        .sema
-                        .resolve_generic_type_path(tsegs, imp.mod_id)
-                        .map(|g| self.sema.unwrap_generic_type_alias(g))
-                        != Some(eff_gid)
-                    {
-                        continue;
-                    }
-                    for it in &imp.block.items {
-                        if let ItemKind::Const(cdecl) = &it.kind
-                            && cdecl.name == *cname
+                if let Some(cands) = self.sema.generic_impl_const_index.get(cname) {
+                    for &(imp_idx, item_idx) in cands {
+                        let imp = &self.sema.generic_impls[imp_idx];
+                        let TypeExprKind::Path { segs: tsegs, .. } = &imp.block.target.kind else {
+                            continue;
+                        };
+                        if self
+                            .sema
+                            .resolve_generic_type_path(tsegs, imp.mod_id)
+                            .map(|g| self.sema.unwrap_generic_type_alias(g))
+                            != Some(eff_gid)
+                        {
+                            continue;
+                        }
+                        if let Some(Item {
+                            kind: ItemKind::Const(cdecl),
+                            ..
+                        }) = imp.block.items.get(item_idx)
                         {
                             found = Some((imp.mod_id, cdecl.ty.clone(), cdecl.init.clone()));
                             break;
                         }
-                    }
-                    if found.is_some() {
-                        break;
                     }
                 }
                 found
@@ -431,7 +432,7 @@ impl<'a> BodyChecker<'a> {
                     self.infer_generic_tuple_ctor_ty(gid, Some(v_idx), eff_ty_args, expected, span)?
             {
                 inferred
-            } else if eff_ty_args.is_empty()
+            } else if (eff_ty_args.is_empty() || eff_has_infer)
                 && let Some(exp) = expected
                 && self
                     .sema
@@ -1313,6 +1314,8 @@ impl<'a> BodyChecker<'a> {
                         .unwrap_or_default();
                     let mut uniq_target: Option<TypeId> = None;
                     let mut multi_target = false;
+                    let mut uniq_concrete: Option<TypeId> = None;
+                    let mut multi_concrete = false;
                     for ti_idx in cand_idxs {
                         let (imp_resolved, imp_gens, imp_target, imp_mod) = {
                             let imp = &self.sema.trait_impls[ti_idx];
@@ -1337,6 +1340,15 @@ impl<'a> BodyChecker<'a> {
                         if fdecl.params.len() != 1 {
                             continue;
                         }
+                        let is_concrete_cand = imp_resolved.is_some()
+                            || !matches!(
+                                &p0_te.kind,
+                                TypeExprKind::Path { segs: ps, args: pa }
+                                    if ps.len() == 1
+                                        && pa.is_empty()
+                                        && (imp_gens.iter().any(|gp| matches!(gp, GenericParam::Type { name, .. } if name == &ps[0]))
+                                            || fdecl.generics.iter().any(|gp| matches!(gp, GenericParam::Type { name, .. } if name == &ps[0])))
+                            );
                         let cand_ty = if let Some(rt) = imp_resolved {
                             (self.sema.resolve_type(p0_te, fn_mod, Some(rt)).ok() == Some(p0))
                                 .then_some(rt)
@@ -1381,14 +1393,23 @@ impl<'a> BodyChecker<'a> {
                             self.try_resolve_under(&imp_target, imp_mod, None, None, &inf_t, &inf_c)
                         };
                         if let Some(ct) = cand_ty {
+                            if is_concrete_cand {
+                                if uniq_concrete.is_some_and(|prev| prev != ct) {
+                                    multi_concrete = true;
+                                } else {
+                                    uniq_concrete = Some(ct);
+                                }
+                            }
                             if uniq_target.is_some_and(|prev| prev != ct) {
                                 multi_target = true;
-                                break;
+                            } else {
+                                uniq_target = Some(ct);
                             }
-                            uniq_target = Some(ct);
                         }
                     }
-                    if !multi_target && let Some(ct) = uniq_target {
+                    if !multi_concrete && let Some(ct) = uniq_concrete {
+                        matched_ty = Some(ct);
+                    } else if !multi_target && let Some(ct) = uniq_target {
                         matched_ty = Some(ct);
                     }
                 }
@@ -2021,8 +2042,15 @@ impl<'a> BodyChecker<'a> {
         {
             let last = segs.last().unwrap();
             let unwrapped_gid = self.unwrap_generic_type_alias(gid);
-            let imps = self.sema.generic_impls.clone();
-            for imp in &imps {
+            self.sema.sync_generic_impl_index();
+            let const_cands = self
+                .sema
+                .generic_impl_const_index
+                .get(last)
+                .cloned()
+                .unwrap_or_default();
+            for (imp_idx, item_idx) in const_cands {
+                let imp = self.sema.generic_impls[imp_idx].clone();
                 let TypeExprKind::Path {
                     segs: tsegs,
                     args: targs,
@@ -2036,10 +2064,11 @@ impl<'a> BodyChecker<'a> {
                 if self.unwrap_generic_type_alias(igid) != unwrapped_gid {
                     continue;
                 }
-                let Some(cdecl) = imp.block.items.iter().find_map(|it| match &it.kind {
-                    ItemKind::Const(c) if c.name == *last => Some(c),
-                    _ => None,
-                }) else {
+                let Some(Item {
+                    kind: ItemKind::Const(cdecl),
+                    ..
+                }) = imp.block.items.get(item_idx)
+                else {
                     continue;
                 };
                 let mut inf_types = BTreeMap::new();

@@ -1763,6 +1763,11 @@ impl Sema {
                     .map(|k| self.types.int_type(k))
                     .unwrap_or(TY_ISIZE);
                 let mut ok = true;
+                if let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id) {
+                    let et = alloc::rc::Rc::make_mut(et);
+                    et.tag_ty = disc_ty;
+                    et.variants.clear();
+                }
                 for v in &pe.decl.variants {
                     let disc = if let Some(dexpr) = &v.discriminant {
                         if let Ok((cv, _)) =
@@ -1807,7 +1812,24 @@ impl Sema {
                     if !ok {
                         break;
                     }
+                    if matches!(v.kind, StructKind::Unit)
+                        && let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id)
+                    {
+                        alloc::rc::Rc::make_mut(et).variants.push(
+                            crate::rust::types::EnumVariantInfo {
+                                name: v.name.clone(),
+                                discriminant: disc,
+                                is_tuple: false,
+                                fields: Vec::new(),
+                                payload_size: 0,
+                                payload_align: 1,
+                            },
+                        );
+                    }
                     vlist.push((v.name.clone(), disc, is_tuple, vfields));
+                }
+                if !ok && let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id) {
+                    alloc::rc::Rc::make_mut(et).variants.clear();
                 }
                 if ok {
                     let lay = self.layout_enum(pe.repr, &vlist);
@@ -1916,6 +1938,11 @@ impl Sema {
                 .int_tag
                 .map(|k| self.types.int_type(k))
                 .unwrap_or(TY_ISIZE);
+            if let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id) {
+                let et = alloc::rc::Rc::make_mut(et);
+                et.tag_ty = disc_ty;
+                et.variants.clear();
+            }
             for v in &pe.decl.variants {
                 let disc = if let Some(dexpr) = &v.discriminant {
                     match self.eval_const_expr(dexpr, Some(disc_ty), pe.mod_id, Some(pe.ty_id)) {
@@ -1929,6 +1956,20 @@ impl Sema {
                     next_disc
                 };
                 next_disc = disc.wrapping_add(1);
+                if matches!(v.kind, StructKind::Unit)
+                    && let TypeKind::Enum(et) = self.types.get_mut(pe.ty_id)
+                {
+                    alloc::rc::Rc::make_mut(et).variants.push(
+                        crate::rust::types::EnumVariantInfo {
+                            name: v.name.clone(),
+                            discriminant: disc,
+                            is_tuple: false,
+                            fields: Vec::new(),
+                            payload_size: 0,
+                            payload_align: 1,
+                        },
+                    );
+                }
                 let mut vfields = Vec::new();
                 let is_tuple = matches!(v.kind, StructKind::Tuple(_));
                 match &v.kind {

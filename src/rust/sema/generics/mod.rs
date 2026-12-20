@@ -129,7 +129,7 @@ pub(crate) struct RpitFnSig {
     pub ret: TypeId,
 }
 
-const MAX_MONO_INSTANCES: usize = 524_288;
+const MAX_MONO_INSTANCES: usize = 1_048_576;
 const MAX_MONO_DEPTH: usize = 128;
 
 impl Sema {
@@ -1416,6 +1416,28 @@ impl Sema {
                     }
                     r
                 };
+                if is_default_method {
+                    for igp in &ti.block.generics {
+                        match igp {
+                            GenericParam::Type { name, .. } => {
+                                let in_scope = tr_gens.iter().chain(decl.generics.iter()).any(|gp| {
+                                    matches!(gp, GenericParam::Type { name: gn, .. } if gn == name)
+                                });
+                                if !in_scope {
+                                    subst.types.remove(name);
+                                }
+                            }
+                            GenericParam::Const { name, .. } => {
+                                let in_scope = tr_gens.iter().chain(decl.generics.iter()).any(|gp| {
+                                    matches!(gp, GenericParam::Const { name: gn, .. } if gn == name)
+                                });
+                                if !in_scope {
+                                    subst.consts.remove(name);
+                                }
+                            }
+                        }
+                    }
+                }
                 let mut to_add = vec![(tid, resolved_targs.clone())];
                 let mut self_param_hints: Vec<(TraitId, Vec<TypeId>)> = Vec::new();
                 if is_default_method {

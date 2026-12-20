@@ -1764,6 +1764,56 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                     let hf = if hint.is_none()
+                        && mentions_unbound_tp
+                        && let ExprKind::MethodCall {
+                            receiver: irecv,
+                            method: imeth,
+                            ty_args: ita,
+                            args: iargs,
+                        } = &fexpr.kind
+                        && imeth == "collect"
+                        && ita.is_empty()
+                        && iargs.is_empty()
+                        && let TypeExprKind::Path {
+                            segs: fsegs,
+                            args: fargs,
+                        } = &nf.ty.kind
+                        && fargs.len() == 1
+                        && let GenericArg::Type(elem_te) = &fargs[0]
+                        && self
+                            .sema
+                            .resolve_generic_type_path(fsegs, tpl.mod_id)
+                            .is_some()
+                    {
+                        let hirecv = self.check_expr(irecv, None)?;
+                        let iter_tid = self.sema.core_trait_id("iter", "Iterator");
+                        if let Some(item_ty) =
+                            self.sema.resolve_assoc_type(hirecv.ty, iter_tid, "Item")
+                        {
+                            let (umod, exp_elem_te) =
+                                self.expand_type_alias_for_unify(tpl.mod_id, elem_te.clone());
+                            self.sema.unify_type_expr(
+                                &exp_elem_te,
+                                item_ty,
+                                &tpl.generics,
+                                &mut inf_types,
+                                &mut inf_consts,
+                                umod,
+                                None,
+                            );
+                            hint = self.try_resolve_under(
+                                &nf.ty,
+                                tpl.mod_id,
+                                None,
+                                struct_base_subst,
+                                &inf_types,
+                                &inf_consts,
+                            );
+                        }
+                        self.check_method_call_on_hir(
+                            hirecv, irecv.span, "collect", ita, iargs, hint, fexpr.span, 0,
+                        )?
+                    } else if hint.is_none()
                         && let ExprKind::StructLit {
                             path: fpath,
                             ty_args: fta,

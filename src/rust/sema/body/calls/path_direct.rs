@@ -461,8 +461,56 @@ impl<'a> BodyChecker<'a> {
 
         // Associated function on a resolved concrete or projected associated type
         // (e.g. `Self::new(...)`, `Self::Bits::from_str_radix(...)`).
+        // Skip prematurely locking a generic type whose parameters all have defaults
+        // (e.g. `HeaderMap<T = HeaderValue>`) when `expected`/`try_ok_hint` requests a
+        // different instantiation of the same generic type.
+        let skip_defaulted_generic_parent = if segs.len() >= 2
+            && parent_ty_args.is_empty()
+            && let Some(raw_gid) = self
+                .sema
+                .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
+            && !self.sema.generic_types[raw_gid.0 as usize]
+                .generics
+                .is_empty()
+            && self.sema.generic_types[raw_gid.0 as usize]
+                .generics
+                .iter()
+                .all(|gp| {
+                    matches!(
+                        gp,
+                        GenericParam::Type {
+                            default: Some(_),
+                            ..
+                        }
+                    )
+                }) {
+            let eff_g = self.unwrap_generic_type_alias(raw_gid);
+            let hint_ty = expected.or(self.try_ok_hint);
+            hint_ty.is_some_and(|ht| {
+                let matches_g = |t: TypeId| {
+                    self.sema
+                        .mono_type_origin
+                        .get(&t)
+                        .is_some_and(|&(og, _)| self.unwrap_generic_type_alias(og) == eff_g)
+                };
+                if matches_g(ht) {
+                    return true;
+                }
+                if let TypeKind::Enum(et) = self.sema.types.get(ht) {
+                    return et.variants.iter().any(|v| {
+                        matches!(v.name.as_str(), "Ok" | "Some")
+                            && v.fields.len() == 1
+                            && matches_g(v.fields[0].ty)
+                    });
+                }
+                false
+            })
+        } else {
+            false
+        };
         if segs.len() >= 2
             && parent_ty_args.is_empty()
+            && !skip_defaulted_generic_parent
             && let Some(parent_ty) = self.sema.resolve_type_path_or_assoc(
                 &segs[..segs.len() - 1],
                 self.mod_id,
@@ -474,18 +522,32 @@ impl<'a> BodyChecker<'a> {
                 && !args.is_empty()
             {
                 let h0 = self.check_expr(&args[0], None)?;
-                if let Some((dyn_recv, dyn_ty)) = self.peel_to_dyn_ref(h0.clone())
-                    && let Some(res) = self.try_emit_dyn_method_call(
+                if let Some((dyn_recv, dyn_ty)) = self.peel_to_dyn_ref(h0.clone()) {
+                    let mut dyn_res = self.try_emit_dyn_method_call(
                         &h0,
-                        dyn_recv,
+                        dyn_recv.clone(),
                         dyn_ty,
                         Some(TraitId(dt.trait_id as u32)),
                         fn_name,
                         &args[1..],
                         span,
-                    )?
-                {
-                    return Ok(Some(res));
+                    )?;
+                    if dyn_res.is_none() {
+                        // Also allow supertrait methods (e.g. `T::is_terminal(self)` where
+                        // `T = dyn StdinStream` and `StdinStream: IsTerminal`).
+                        dyn_res = self.try_emit_dyn_method_call(
+                            &h0,
+                            dyn_recv,
+                            dyn_ty,
+                            None,
+                            fn_name,
+                            &args[1..],
+                            span,
+                        )?;
+                    }
+                    if let Some(res) = dyn_res {
+                        return Ok(Some(res));
+                    }
                 }
             }
             // A generic type parameter `T` has no inherent methods; `T::method(...)`

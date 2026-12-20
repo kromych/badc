@@ -14,6 +14,7 @@ impl<'a> BodyChecker<'a> {
             eff_impl_subst,
             decl,
             args,
+            expected,
             span,
             param_tes,
             ..
@@ -286,7 +287,14 @@ impl<'a> BodyChecker<'a> {
                     || (is_fn_bound_param
                         && (self.expr_has_unbound_generic_ret(a)
                             || matches!(
-                                &a.kind,
+                                &match &a.kind {
+                                    ExprKind::Unary {
+                                        op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                        expr,
+                                    } => expr.as_ref(),
+                                    _ => a,
+                                }
+                                .kind,
                                 ExprKind::Path {
                                     segs,
                                     parent_ty_args,
@@ -361,21 +369,43 @@ impl<'a> BodyChecker<'a> {
             || decl.generics.iter().any(|gp| {
                 matches!(gp, GenericParam::Type { assoc_bounds, .. } if !assoc_bounds.is_empty())
             });
-        if args.len() >= 2 && has_any_assoc_bounds {
+        if args.len() >= 2 && (has_any_assoc_bounds || decl.name == "map_or") {
             fn expr_has_bare_none_rec(e: &Expr) -> bool {
                 if is_bare_none_path(e) {
                     return true;
                 }
                 match &e.kind {
-                    ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
-                        args.iter().any(expr_has_bare_none_rec)
+                    ExprKind::Call { args, .. } => args.iter().any(expr_has_bare_none_rec),
+                    ExprKind::MethodCall { receiver, args, .. } => {
+                        expr_has_bare_none_rec(receiver) || args.iter().any(expr_has_bare_none_rec)
                     }
                     ExprKind::Closure { body, .. } => expr_has_bare_none_rec(body),
                     ExprKind::Tuple(es) | ExprKind::Array(es) => {
                         es.iter().any(expr_has_bare_none_rec)
                     }
                     ExprKind::Block { block, .. } => {
-                        block.tail.as_deref().is_some_and(expr_has_bare_none_rec)
+                        block.stmts.iter().any(|st| match &st.kind {
+                            StmtKind::Let { init: Some(ie), .. } => expr_has_bare_none_rec(ie),
+                            StmtKind::Expr { expr: se, .. } => expr_has_bare_none_rec(se),
+                            _ => false,
+                        }) || block.tail.as_deref().is_some_and(expr_has_bare_none_rec)
+                    }
+                    ExprKind::If {
+                        then_blk,
+                        else_expr,
+                        ..
+                    }
+                    | ExprKind::IfLet {
+                        then_blk,
+                        else_expr,
+                        ..
+                    } => {
+                        then_blk.stmts.iter().any(|st| match &st.kind {
+                            StmtKind::Let { init: Some(ie), .. } => expr_has_bare_none_rec(ie),
+                            StmtKind::Expr { expr: se, .. } => expr_has_bare_none_rec(se),
+                            _ => false,
+                        }) || then_blk.tail.as_deref().is_some_and(expr_has_bare_none_rec)
+                            || else_expr.as_deref().is_some_and(expr_has_bare_none_rec)
                     }
                     _ => false,
                 }
@@ -787,7 +817,28 @@ impl<'a> BodyChecker<'a> {
                         self.push_pat_hint_bindings(&cparams[1].pat, it_ty, "");
                     }
                     let prev_tgid = self.hint_target_gid.replace(init_gid);
-                    let inferred_b = self.scan_expr_for_var_hint(vn, cbody);
+                    let inferred_b = self
+                        .scan_expr_for_var_hint(vn, cbody)
+                        .or_else(|| {
+                            self.infer_collection_ctor_hint(
+                                vn,
+                                &args[0],
+                                &[],
+                                Some(cbody),
+                                expected,
+                                false,
+                            )
+                        })
+                        .or_else(|| {
+                            self.infer_collection_ctor_hint(
+                                vn,
+                                &args[0],
+                                &[],
+                                Some(cbody),
+                                expected,
+                                true,
+                            )
+                        });
                     self.hint_target_gid = prev_tgid;
                     self.hint_env.truncate(mark);
                     if let Some(b_ty) = inferred_b {

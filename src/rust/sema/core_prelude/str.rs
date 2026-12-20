@@ -791,6 +791,36 @@ pub mod str {
             Option::Some(self.s)
         }
     }
+    impl crate::iter::DoubleEndedIterator for SplitCharSlice {
+        fn next_back(&mut self) -> Option<&str> {
+            if self.done {
+                return Option::None;
+            }
+            let bs = self.s.as_bytes();
+            let mut end = bs.len();
+            while end > 0 {
+                let mut start = end - 1;
+                while start > 0 && (bs[start] & 0xC0) == 0x80 {
+                    start -= 1;
+                }
+                let mut ci = char_indices(&self.s[start..end]);
+                if let Option::Some((_, c)) = ci.next() {
+                    let mut j: usize = 0;
+                    while j < self.pats.len() {
+                        if self.pats[j] == c {
+                            let out = &self.s[end..];
+                            self.s = &self.s[..start];
+                            return Option::Some(out);
+                        }
+                        j += 1;
+                    }
+                }
+                end = start;
+            }
+            self.done = true;
+            Option::Some(self.s)
+        }
+    }
     pub fn split_char_slice(s: &str, pats: &[char]) -> SplitCharSlice {
         SplitCharSlice { s, pats, done: false }
     }
@@ -819,6 +849,36 @@ pub mod str {
                     }
                     j += 1;
                 }
+            }
+            self.done = true;
+            Option::Some(self.s)
+        }
+    }
+    impl<const N: usize> crate::iter::DoubleEndedIterator for SplitCharArr<N> {
+        fn next_back(&mut self) -> Option<&str> {
+            if self.done {
+                return Option::None;
+            }
+            let bs = self.s.as_bytes();
+            let mut end = bs.len();
+            while end > 0 {
+                let mut start = end - 1;
+                while start > 0 && (bs[start] & 0xC0) == 0x80 {
+                    start -= 1;
+                }
+                let mut ci = char_indices(&self.s[start..end]);
+                if let Option::Some((_, c)) = ci.next() {
+                    let mut j: usize = 0;
+                    while j < N {
+                        if self.pats[j] == c {
+                            let out = &self.s[end..];
+                            self.s = &self.s[..start];
+                            return Option::Some(out);
+                        }
+                        j += 1;
+                    }
+                }
+                end = start;
             }
             self.done = true;
             Option::Some(self.s)

@@ -42,6 +42,7 @@ pub mod fmt {
         pub __write_fn: fn(*mut u8, &str) -> Result,
         pub __alt: bool,
         pub __sign_plus: bool,
+        pub __zero_pad: bool,
         pub __indent: usize,
         pub __width: usize,
         pub __align: u8,
@@ -565,7 +566,7 @@ pub mod fmt {
         pub fn fill(&self) -> char { self.__fill }
         pub fn sign_plus(&self) -> bool { self.__sign_plus }
         pub fn sign_minus(&self) -> bool { false }
-        pub fn sign_aware_zero_pad(&self) -> bool { false }
+        pub fn sign_aware_zero_pad(&self) -> bool { self.__zero_pad }
         pub fn write_fmt(&mut self, args: Arguments) -> Result {
             self.write_str(args.fmt.as_str())
         }
@@ -573,15 +574,27 @@ pub mod fmt {
             __write_padded(self, s, self.__width, self.__align, self.__fill)
         }
         pub fn pad_integral(&mut self, is_nonnegative: bool, prefix: &str, buf: &str) -> Result {
-            let mut out = crate::string::String::new();
+            let mut pre = crate::string::String::new();
             if !is_nonnegative {
-                out.push('-');
+                pre.push('-');
             } else if self.__sign_plus {
-                out.push('+');
+                pre.push('+');
             }
             if self.__alt && !prefix.is_empty() {
-                out.push_str(prefix);
+                pre.push_str(prefix);
             }
+            if self.__zero_pad && self.__width > 0 {
+                let total = pre.len() + buf.len();
+                let mut out = pre;
+                let mut zeros = if self.__width > total { self.__width - total } else { 0 };
+                while zeros > 0 {
+                    out.push('0');
+                    zeros -= 1;
+                }
+                out.push_str(buf);
+                return self.write_str(out.as_str());
+            }
+            let mut out = pre;
             out.push_str(buf);
             self.pad(out.as_str())
         }
@@ -630,12 +643,14 @@ pub mod fmt {
         align: u8,
         fill: char,
         sign_plus: bool,
+        zero_pad: bool,
     ) -> Formatter {
         Formatter {
             __ctx: (w as *mut W) as *mut u8,
             __write_fn: __trampoline::<W>,
             __alt: alt,
             __sign_plus: sign_plus,
+            __zero_pad: zero_pad,
             __indent: 0,
             __width: width,
             __align: align,
@@ -644,7 +659,7 @@ pub mod fmt {
     }
 
     pub fn __make_formatter_alt<W: Write>(w: &mut W, alt: bool) -> Formatter {
-        __make_formatter_spec(w, alt, 0, 0, ' ', false)
+        __make_formatter_spec(w, alt, 0, 0, ' ', false, false)
     }
 
     pub fn __make_formatter<W: Write>(w: &mut W) -> Formatter {
@@ -877,22 +892,22 @@ pub mod fmt {
             $(
                 impl Binary for $t {
                     fn fmt(&self, f: &mut Formatter) -> Result {
-                        __write_u64_bin(f, (*self) as u64, f.__alt, 0, false)
+                        __write_u64_bin(f, (*self) as u64, f.__alt, f.__width, f.__zero_pad)
                     }
                 }
                 impl Octal for $t {
                     fn fmt(&self, f: &mut Formatter) -> Result {
-                        __write_u64_oct(f, (*self) as u64, f.__alt, 0, false)
+                        __write_u64_oct(f, (*self) as u64, f.__alt, f.__width, f.__zero_pad)
                     }
                 }
                 impl LowerHex for $t {
                     fn fmt(&self, f: &mut Formatter) -> Result {
-                        __write_u64_hex(f, (*self) as u64, f.__alt, false, 0, false)
+                        __write_u64_hex(f, (*self) as u64, f.__alt, false, f.__width, f.__zero_pad)
                     }
                 }
                 impl UpperHex for $t {
                     fn fmt(&self, f: &mut Formatter) -> Result {
-                        __write_u64_hex(f, (*self) as u64, f.__alt, true, 0, false)
+                        __write_u64_hex(f, (*self) as u64, f.__alt, true, f.__width, f.__zero_pad)
                     }
                 }
             )*
@@ -904,22 +919,22 @@ pub mod fmt {
             $(
                 impl Binary for $t {
                     fn fmt(&self, f: &mut Formatter) -> Result {
-                        __write_u128_bin(f, (*self) as u128, f.__alt, 0, false)
+                        __write_u128_bin(f, (*self) as u128, f.__alt, f.__width, f.__zero_pad)
                     }
                 }
                 impl Octal for $t {
                     fn fmt(&self, f: &mut Formatter) -> Result {
-                        __write_u128_oct(f, (*self) as u128, f.__alt, 0, false)
+                        __write_u128_oct(f, (*self) as u128, f.__alt, f.__width, f.__zero_pad)
                     }
                 }
                 impl LowerHex for $t {
                     fn fmt(&self, f: &mut Formatter) -> Result {
-                        __write_u128_hex(f, (*self) as u128, f.__alt, false, 0, false)
+                        __write_u128_hex(f, (*self) as u128, f.__alt, false, f.__width, f.__zero_pad)
                     }
                 }
                 impl UpperHex for $t {
                     fn fmt(&self, f: &mut Formatter) -> Result {
-                        __write_u128_hex(f, (*self) as u128, f.__alt, true, 0, false)
+                        __write_u128_hex(f, (*self) as u128, f.__alt, true, f.__width, f.__zero_pad)
                     }
                 }
             )*

@@ -17,99 +17,110 @@ impl<'a> BodyChecker<'a> {
             || self.expr_has_unbound_generic_ret(scrutinee))
             && self.quick_infer_expr_ty(scrutinee).is_none();
         if scrut_needs_hint
-            && let Some(ok_ty) = arms.iter().find_map(|a| {
-                fn expr_returns_ok_var(e: &Expr, var: &str) -> bool {
-                    match &e.kind {
-                        ExprKind::MethodCall {
-                            receiver,
-                            method,
-                            args,
-                            ..
-                        } if method == "into" && args.is_empty() => {
-                            expr_returns_ok_var(receiver, var)
-                        }
-                        ExprKind::Call { callee, args } if args.len() == 1 => {
-                            matches!(
-                                &callee.kind,
-                                ExprKind::Path { segs, parent_ty_args, ty_args }
-                                    if parent_ty_args.is_empty()
-                                        && ty_args.is_empty()
-                                        && segs.last().map(String::as_str) == Some("Ok")
-                            ) && super::super::ast_util::is_var_path(&args[0], var)
-                        }
-                        ExprKind::Block { block, .. } => block
-                            .tail
-                            .as_deref()
-                            .is_some_and(|t| expr_returns_ok_var(t, var)),
-                        ExprKind::If {
-                            then_blk,
-                            else_expr,
-                            ..
-                        } => {
-                            then_blk
+            && let Some(ok_ty) = {
+                let prev_tgid = self.hint_target_gid;
+                if prev_tgid.is_none()
+                    && let Some(sg) = self.extract_scrutinee_unwrapped_gid(scrutinee)
+                {
+                    self.hint_target_gid = Some(sg);
+                }
+                let res_ok = arms.iter().find_map(|a| {
+                    fn expr_returns_ok_var(e: &Expr, var: &str) -> bool {
+                        match &e.kind {
+                            ExprKind::MethodCall {
+                                receiver,
+                                method,
+                                args,
+                                ..
+                            } if method == "into" && args.is_empty() => {
+                                expr_returns_ok_var(receiver, var)
+                            }
+                            ExprKind::Call { callee, args } if args.len() == 1 => {
+                                matches!(
+                                    &callee.kind,
+                                    ExprKind::Path { segs, parent_ty_args, ty_args }
+                                        if parent_ty_args.is_empty()
+                                            && ty_args.is_empty()
+                                            && segs.last().map(String::as_str) == Some("Ok")
+                                ) && super::super::ast_util::is_var_path(&args[0], var)
+                            }
+                            ExprKind::Block { block, .. } => block
                                 .tail
                                 .as_deref()
-                                .is_some_and(|t| expr_returns_ok_var(t, var))
-                                || else_expr
+                                .is_some_and(|t| expr_returns_ok_var(t, var)),
+                            ExprKind::If {
+                                then_blk,
+                                else_expr,
+                                ..
+                            } => {
+                                then_blk
+                                    .tail
                                     .as_deref()
-                                    .is_some_and(|el| expr_returns_ok_var(el, var))
+                                    .is_some_and(|t| expr_returns_ok_var(t, var))
+                                    || else_expr
+                                        .as_deref()
+                                        .is_some_and(|el| expr_returns_ok_var(el, var))
+                            }
+                            _ => false,
                         }
-                        _ => false,
                     }
-                }
-                if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
-                    && path.last().map(String::as_str) == Some("Ok")
-                    && elems.len() == 1
-                {
-                    if let PatKind::Ident { name, .. } = &elems[0].kind {
-                        let res = if let ExprKind::Return { value: Some(rv) } = &a.body.kind {
-                            self.unwrap_var_use(rv, name, self.ret_ty)
-                        } else if let Some(exp_ty) = expected {
-                            self.unwrap_var_use(&a.body, name, exp_ty)
+                    if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
+                        && path.last().map(String::as_str) == Some("Ok")
+                        && elems.len() == 1
+                    {
+                        if let PatKind::Ident { name, .. } = &elems[0].kind {
+                            let res = if let ExprKind::Return { value: Some(rv) } = &a.body.kind {
+                                self.unwrap_var_use(rv, name, self.ret_ty)
+                            } else if let Some(exp_ty) = expected {
+                                self.unwrap_var_use(&a.body, name, exp_ty)
+                            } else {
+                                None
+                            };
+                            res.or_else(|| self.scan_expr_for_var_hint(name, &a.body))
+                        } else if let PatKind::Tuple {
+                            elems: tup_elems, ..
+                        } = &elems[0].kind
+                            && (tup_elems.len() == 1 || tup_elems.len() == 2)
+                            && let PatKind::Ident { name, .. } = &tup_elems[0].kind
+                            && let Some(ok_exp) = expected
+                                .and_then(|mut et| {
+                                    if let Some((pgid, pmargs)) =
+                                        self.sema.mono_type_origin.get(&et)
+                                        && Some(*pgid) == self.sema.core_poll_gid()
+                                        && let Some(MonoArg::Type(inner_t)) = pmargs.first()
+                                    {
+                                        et = *inner_t;
+                                    }
+                                    let (gid, margs) = self.sema.mono_type_origin.get(&et)?;
+                                    if Some(*gid) == self.sema.core_result_gid()
+                                        && let Some(MonoArg::Type(t)) = margs.first()
+                                    {
+                                        Some(*t)
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .or(self.provisional_result_ok)
+                            && expr_returns_ok_var(&a.body, name)
+                        {
+                            if tup_elems.len() == 1 {
+                                Some(self.sema.types.intern_tuple(vec![ok_exp]))
+                            } else {
+                                Some(self.sema.types.intern_tuple(vec![ok_exp, TY_UNIT]))
+                            }
                         } else {
                             None
-                        };
-                        res.or_else(|| self.scan_expr_for_var_hint(name, &a.body))
-                    } else if let PatKind::Tuple {
-                        elems: tup_elems, ..
-                    } = &elems[0].kind
-                        && (tup_elems.len() == 1 || tup_elems.len() == 2)
-                        && let PatKind::Ident { name, .. } = &tup_elems[0].kind
-                        && let Some(ok_exp) = expected
-                            .and_then(|mut et| {
-                                if let Some((pgid, pmargs)) = self.sema.mono_type_origin.get(&et)
-                                    && Some(*pgid) == self.sema.core_poll_gid()
-                                    && let Some(MonoArg::Type(inner_t)) = pmargs.first()
-                                {
-                                    et = *inner_t;
-                                }
-                                let (gid, margs) = self.sema.mono_type_origin.get(&et)?;
-                                if Some(*gid) == self.sema.core_result_gid()
-                                    && let Some(MonoArg::Type(t)) = margs.first()
-                                {
-                                    Some(*t)
-                                } else {
-                                    None
-                                }
-                            })
-                            .or(self.provisional_result_ok)
-                        && expr_returns_ok_var(&a.body, name)
-                    {
-                        if tup_elems.len() == 1 {
-                            Some(self.sema.types.intern_tuple(vec![ok_exp]))
-                        } else {
-                            Some(self.sema.types.intern_tuple(vec![ok_exp, TY_UNIT]))
                         }
                     } else {
                         None
                     }
-                } else {
-                    None
-                }
-            })
+                });
+                self.hint_target_gid = prev_tgid;
+                res_ok
+            }
             && let Some(res_gid) = self.sema.core_result_gid()
         {
-            let err_hint = arms
+            let err_hint_opt = arms
                 .iter()
                 .find_map(|a| {
                     if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
@@ -140,13 +151,36 @@ impl<'a> BodyChecker<'a> {
                     } else {
                         None
                     }
-                })
-                .unwrap_or(TY_UNIT);
-            if let Ok(rt) = self.sema.instantiate_generic_type_mono(
-                res_gid,
-                vec![MonoArg::Type(ok_ty), MonoArg::Type(err_hint)],
-                span,
-            ) {
+                });
+            let err_is_empty_match = arms.iter().any(|a| {
+                matches!(
+                    &a.pat.kind,
+                    PatKind::TupleStruct { path, elems, .. }
+                        if path.last().map(String::as_str) == Some("Err") && elems.len() == 1
+                ) && matches!(&a.body.kind, ExprKind::Match { arms: ia, .. } if ia.is_empty())
+            });
+            let scrut_has_closure_arg = {
+                let inner = match &scrutinee.kind {
+                    ExprKind::Field {
+                        base,
+                        field: FieldName::Named(fnm),
+                    } if fnm == "await" => base.as_ref(),
+                    _ => scrutinee,
+                };
+                matches!(
+                    &inner.kind,
+                    ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. }
+                        if args.iter().any(|a| matches!(a.kind, ExprKind::Closure { .. }))
+                )
+            };
+            if let Some(err_hint) = err_hint_opt
+                .or_else(|| (!err_is_empty_match && !scrut_has_closure_arg).then_some(TY_UNIT))
+                && let Ok(rt) = self.sema.instantiate_generic_type_mono(
+                    res_gid,
+                    vec![MonoArg::Type(ok_ty), MonoArg::Type(err_hint)],
+                    span,
+                )
+            {
                 scrut_exp = Some(rt);
             }
         }
@@ -453,14 +487,15 @@ impl<'a> BodyChecker<'a> {
                         ty_args,
                         args,
                     } => {
-                        args.is_empty()
+                        (args.is_empty()
                             && ((ty_args.is_empty()
                                 && matches!(method.as_str(), "collect" | "into" | "try_into"))
                                 || (method == "collect"
                                     && ty_args.iter().any(|ga| {
                                         matches!(ga, GenericArg::Type(te) if type_expr_has_infer(te))
                                     })
-                                    && super::super::ast_util::expr_has_untyped_num_lit(receiver)))
+                                    && super::super::ast_util::expr_has_untyped_num_lit(receiver))))
+                            || this.expr_has_unbound_generic_ret(e)
                     }
                     _ => false,
                 }

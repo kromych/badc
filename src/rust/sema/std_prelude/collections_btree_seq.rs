@@ -262,20 +262,20 @@
                 }
             }
 
-            unsafe fn insert_at_path(
+            unsafe fn insert_at_path_loc(
                 &mut self,
                 path: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
                 depth: usize,
                 key: K,
                 value: V,
-            ) -> &mut V {
+            ) -> (*mut BTreeNode<K, V>, usize) {
                 unsafe {
                     if (self.root as usize) == 0 {
                         let r = new_node::<K, V>();
                         (*r).entries.push((key, value));
                         self.root = r;
                         self.len = 1;
-                        return &mut (*r).entries[0].1;
+                        return (r, 0);
                     }
                     let mut lvl = depth - 1;
                     let leaf = path[lvl].0;
@@ -326,6 +326,19 @@
                             cur = parent;
                         }
                     }
+                    (ret_node, ret_idx)
+                }
+            }
+
+            unsafe fn insert_at_path(
+                &mut self,
+                path: [(*mut BTreeNode<K, V>, usize); BTREE_MAX_DEPTH],
+                depth: usize,
+                key: K,
+                value: V,
+            ) -> &mut V {
+                unsafe {
+                    let (ret_node, ret_idx) = self.insert_at_path_loc(path, depth, key, value);
                     &mut (*ret_node).entries[ret_idx].1
                 }
             }
@@ -1147,7 +1160,7 @@
                 extracted.into_iter()
             }
 
-            pub fn range<T: Ord, R: crate::ops::RangeBounds<T>>(&self, range: R) -> Range<K, V>
+            pub fn range<T: ?Sized + Ord, R: crate::ops::RangeBounds<T>>(&self, range: R) -> Range<K, V>
             where
                 K: Borrow<T>,
             {
@@ -1393,6 +1406,20 @@
                 unsafe { (*self.map).insert_at_path(self.path, self.depth as usize, self.key, value) }
             }
         }
+        impl<K: Ord, V> VacantEntry<K, V> {
+            pub fn insert_entry(self, value: V) -> OccupiedEntry<K, V> {
+                unsafe {
+                    let (ret_node, ret_idx) =
+                        (*self.map).insert_at_path_loc(self.path, self.depth as usize, self.key, value);
+                    let (_, new_path, new_depth) = (*self.map).search_path(&(*ret_node).entries[ret_idx].0);
+                    OccupiedEntry {
+                        map: self.map,
+                        path: new_path,
+                        depth: new_depth as u8,
+                    }
+                }
+            }
+        }
 
         pub enum Entry<K, V> {
             Occupied(OccupiedEntry<K, V>),
@@ -1437,6 +1464,17 @@
                 match self {
                     Entry::Occupied(e) => e.key(),
                     Entry::Vacant(e) => e.key(),
+                }
+            }
+        }
+        impl<K: Ord, V> Entry<K, V> {
+            pub fn insert_entry(self, value: V) -> OccupiedEntry<K, V> {
+                match self {
+                    Entry::Occupied(mut e) => {
+                        let _ = e.insert(value);
+                        e
+                    }
+                    Entry::Vacant(e) => e.insert_entry(value),
                 }
             }
         }
@@ -1837,7 +1875,7 @@
             pub fn append(&mut self, other: &mut BTreeSet<T>) {
                 self.map.append(&mut other.map);
             }
-            pub fn range<K: Ord, R: crate::ops::RangeBounds<K>>(&self, range: R) -> Range<T>
+            pub fn range<K: ?Sized + Ord, R: crate::ops::RangeBounds<K>>(&self, range: R) -> Range<T>
             where
                 T: Borrow<K>,
             {

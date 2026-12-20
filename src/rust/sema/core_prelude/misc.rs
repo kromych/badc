@@ -1501,6 +1501,22 @@ pub mod error {
     }
     impl Error for crate::string::String {}
     impl Error for &str {}
+    impl<T: Error + ?Sized> Error for &T {
+        fn source(&self) -> crate::option::Option<&dyn Error> {
+            (**self).source()
+        }
+        fn description(&self) -> &str {
+            (**self).description()
+        }
+    }
+    impl<T: Error + ?Sized> Error for &mut T {
+        fn source(&self) -> crate::option::Option<&dyn Error> {
+            (**self).source()
+        }
+        fn description(&self) -> &str {
+            (**self).description()
+        }
+    }
     #[derive(Copy, Clone, Debug)]
     pub struct Source<'a> {
         current: crate::option::Option<&'a dyn Error>,

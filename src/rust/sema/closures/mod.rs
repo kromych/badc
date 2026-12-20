@@ -1145,6 +1145,7 @@ impl<'a> BodyChecker<'a> {
             },
             expected_closure_partial_ret: None,
             expected_partial_ty: None,
+            hint_collect_container: None,
             expected_iter_elem_trait_bound: None,
             pending_arg0_hint: None,
             try_ok_hint: if explicit_ret.is_none() && ret.is_none() {
@@ -1180,6 +1181,7 @@ impl<'a> BodyChecker<'a> {
             in_async: false,
             hint_env: super::body::HintEnv::new(),
             hint_target_gid: None,
+            hint_inner_target_gid: None,
             hint_target_seed_types: BTreeMap::new(),
             hint_ctor_chain: Vec::new(),
             hint_partial_idx_ty: None,

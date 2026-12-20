@@ -318,7 +318,12 @@ impl<'a> BodyChecker<'a> {
                 gens.extend(tm.generics.iter().cloned());
                 for (p, a) in tm.params.iter().zip(args.iter()) {
                     if let FnParam::Typed { ty: pte, .. } = p
-                        && let Some(aty) = self.quick_infer_expr_ty(a)
+                        && let Some(aty) = self.quick_infer_expr_ty(a).or_else(|| {
+                            (!super::super::ast_util::expr_needs_inference_hint(a)
+                                && !self.expr_has_unbound_generic_ret(a))
+                            .then(|| self.check_expr(a, None).ok().map(|h| h.ty))
+                            .flatten()
+                        })
                     {
                         self.sema.unify_type_expr(
                             pte,
@@ -343,6 +348,7 @@ impl<'a> BodyChecker<'a> {
                     );
                 }
                 resolved_trait_args.clear();
+                let mut complete = true;
                 for (gp, ga) in tdecl.generics.iter().zip(trait_args.iter()) {
                     let GenericArg::Type(te) = ga else {
                         continue;
@@ -368,7 +374,13 @@ impl<'a> BodyChecker<'a> {
                             raw_t
                         };
                         resolved_trait_args.push(adapted);
+                    } else {
+                        complete = false;
+                        break;
                     }
+                }
+                if !complete {
+                    resolved_trait_args.clear();
                 }
             }
         }

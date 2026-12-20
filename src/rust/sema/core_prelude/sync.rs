@@ -1603,6 +1603,26 @@ pub mod sync {
         Poisoned(PoisonError<T>),
         WouldBlock,
     }
+    impl<T> crate::fmt::Debug for TryLockError<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            match self {
+                TryLockError::Poisoned(_) => crate::fmt::Write::write_str(f, "Poisoned(..)"),
+                TryLockError::WouldBlock => crate::fmt::Write::write_str(f, "WouldBlock"),
+            }
+        }
+    }
+    impl<T> crate::fmt::Display for TryLockError<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
+            match self {
+                TryLockError::Poisoned(_) => {
+                    crate::fmt::Write::write_str(f, "poisoned lock: another task failed inside")
+                }
+                TryLockError::WouldBlock => {
+                    crate::fmt::Write::write_str(f, "try_lock failed because the operation would block")
+                }
+            }
+        }
+    }
 
     pub type LockResult<Guard> = crate::result::Result<Guard, PoisonError<Guard>>;
     pub type TryLockResult<Guard> = crate::result::Result<Guard, TryLockError<Guard>>;
@@ -2134,6 +2154,22 @@ pub mod sync {
                 state: atomic::AtomicU8::new(0),
                 val: crate::cell::UnsafeCell::new(crate::option::Option::None),
                 init: crate::cell::UnsafeCell::new(crate::option::Option::Some(f)),
+            }
+        }
+        #[inline]
+        pub fn get(this: &LazyLock<T, F>) -> crate::option::Option<&T> {
+            if this.state.load(atomic::Ordering::Acquire) == 2 {
+                unsafe { (*this.val.get()).as_ref() }
+            } else {
+                crate::option::Option::None
+            }
+        }
+        #[inline]
+        pub fn get_mut(this: &mut LazyLock<T, F>) -> crate::option::Option<&mut T> {
+            if this.state.load(atomic::Ordering::Acquire) == 2 {
+                unsafe { (*this.val.get()).as_mut() }
+            } else {
+                crate::option::Option::None
             }
         }
     }

@@ -348,6 +348,9 @@ pub mod convert {
     impl AsRef<[u8]> for &str {
         fn as_ref(&self) -> &[u8] { (*self).as_bytes() }
     }
+    impl AsRef<[u8]> for &&str {
+        fn as_ref(&self) -> &[u8] { (**self).as_bytes() }
+    }
     impl AsRef<str> for crate::string::String {
         fn as_ref(&self) -> &str { self.as_str() }
     }
@@ -356,6 +359,9 @@ pub mod convert {
     }
     impl AsRef<[u8]> for crate::string::String {
         fn as_ref(&self) -> &[u8] { self.as_bytes() }
+    }
+    impl AsRef<[u8]> for &crate::string::String {
+        fn as_ref(&self) -> &[u8] { (*self).as_bytes() }
     }
     impl<T> AsRef<[T]> for [T] {
         fn as_ref(&self) -> &[T] { self }

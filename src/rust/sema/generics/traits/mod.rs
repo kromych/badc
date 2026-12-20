@@ -1821,6 +1821,7 @@ impl Sema {
         let mut resolved_targs = Vec::new();
         if !tgenerics.is_empty() {
             let saved_subst = core::mem::take(&mut self.subst_stack);
+            let mut default_subst = subst.clone();
             self.push_subst(subst.clone());
             for (i, gp) in tgenerics.iter().enumerate() {
                 match (gp, targs.get(i)) {
@@ -1828,9 +1829,7 @@ impl Sema {
                         if let Ok(resolved) = self.resolve_type(te, imp_mod, Some(target_ty)) {
                             extra_types.push((name.clone(), resolved));
                             resolved_targs.push(resolved);
-                            if let Some(top) = self.subst_stack.last_mut() {
-                                top.types.insert(name.clone(), resolved);
-                            }
+                            default_subst.types.insert(name.clone(), resolved);
                         } else if overwrite_trait_params {
                             unresolved_trait_types.push(name.clone());
                         }
@@ -1843,6 +1842,8 @@ impl Sema {
                         },
                         None,
                     ) => {
+                        self.pop_subst();
+                        self.push_subst(default_subst.clone());
                         let resolved_def = self
                             .resolve_type(dte, tmod, Some(target_ty))
                             .ok()
@@ -1890,12 +1891,12 @@ impl Sema {
                                 }
                                 None
                             });
+                        self.pop_subst();
+                        self.push_subst(subst.clone());
                         if let Some(resolved) = resolved_def {
                             extra_types.push((name.clone(), resolved));
                             resolved_targs.push(resolved);
-                            if let Some(top) = self.subst_stack.last_mut() {
-                                top.types.insert(name.clone(), resolved);
-                            }
+                            default_subst.types.insert(name.clone(), resolved);
                         } else if overwrite_trait_params {
                             unresolved_trait_types.push(name.clone());
                         }
@@ -1911,6 +1912,7 @@ impl Sema {
                             )
                         {
                             extra_consts.push((name.clone(), (v, cty)));
+                            default_subst.consts.insert(name.clone(), (v, cty));
                         } else if overwrite_trait_params {
                             unresolved_trait_consts.push(name.clone());
                         }

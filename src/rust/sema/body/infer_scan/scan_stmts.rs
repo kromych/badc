@@ -745,7 +745,36 @@ impl<'a> BodyChecker<'a> {
                             && bname == name
                             && self.ctor_hint_depth < 4
                         {
-                            let prev_tgid = if is_var_path(ie, name) {
+                            let is_same_type_clone = is_var_path(ie, name)
+                                || matches!(
+                                    &ie.kind,
+                                    ExprKind::MethodCall {
+                                        receiver,
+                                        method,
+                                        args,
+                                        ..
+                                    } if method == "clone"
+                                        && args.is_empty()
+                                        && is_var_path(receiver, name)
+                                )
+                                || matches!(
+                                    &ie.kind,
+                                    ExprKind::Call { callee, args }
+                                        if args.len() == 1
+                                            && matches!(
+                                                &callee.kind,
+                                                ExprKind::Path { segs, .. }
+                                                    if segs.last().map(String::as_str) == Some("clone")
+                                            )
+                                            && matches!(
+                                                &args[0].kind,
+                                                ExprKind::Unary {
+                                                    op: UnaryOp::AddrOf,
+                                                    expr: inner,
+                                                } if is_var_path(inner, name)
+                                            )
+                                );
+                            let prev_tgid = if is_same_type_clone {
                                 self.hint_target_gid
                             } else {
                                 self.hint_target_gid.take()
@@ -780,7 +809,36 @@ impl<'a> BodyChecker<'a> {
                             } = &pat.kind
                             && bname != name
                         {
-                            let prev_tgid = if is_var_path(ie, name) {
+                            let is_same_type_clone = is_var_path(ie, name)
+                                || matches!(
+                                    &ie.kind,
+                                    ExprKind::MethodCall {
+                                        receiver,
+                                        method,
+                                        args,
+                                        ..
+                                    } if method == "clone"
+                                        && args.is_empty()
+                                        && is_var_path(receiver, name)
+                                )
+                                || matches!(
+                                    &ie.kind,
+                                    ExprKind::Call { callee, args }
+                                        if args.len() == 1
+                                            && matches!(
+                                                &callee.kind,
+                                                ExprKind::Path { segs, .. }
+                                                    if segs.last().map(String::as_str) == Some("clone")
+                                            )
+                                            && matches!(
+                                                &args[0].kind,
+                                                ExprKind::Unary {
+                                                    op: UnaryOp::AddrOf,
+                                                    expr: inner,
+                                                } if is_var_path(inner, name)
+                                            )
+                                );
+                            let prev_tgid = if is_same_type_clone {
                                 self.hint_target_gid
                             } else {
                                 self.hint_target_gid.take()

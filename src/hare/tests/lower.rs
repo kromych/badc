@@ -1841,6 +1841,43 @@ export fn main() void = { _ = test_main(); };
     run_program_vm_and_jit(out.program, 0);
 }
 
+/// A constant read of a union member other than the one initialized, or of
+/// a field `...` left zero, yields the stored bytes as run time reads them
+/// (specification 6.9.7).
+#[test]
+fn constant_field_reads_reinterpret_the_stored_bytes() {
+    let src = "\
+type u = union { a: u32, b: u8, f: f32, c: [4]u8 };
+type v = union { a: u64, p: struct { lo: u32, hi: u32 } };
+type w = union { a: u16, i: i8 };
+type s = struct { x: int, y: u16, z: f64 };
+def U: u = u { a = 0x3f801234 };
+def F: u = u { a = 0x3f800000 };
+def V: v = v { a = 0x500000007 };
+def W: w = w { a = 0xff };
+def S: s = s { x = 1, ... };
+def B: u8 = U.b;
+def C3: u8 = U.c[3];
+def ONE: f32 = F.f;
+def HI: u32 = V.p.hi;
+def LO: u32 = V.p.lo;
+def I: i8 = W.i;
+def Z: f64 = S.z;
+let G: u8 = U.b;
+export fn test_main() int = {
+\tif (B != 0x34 || C3 != 0x3f || G != 0x34) return 1;
+\tif (ONE != 1.0f32) return 2;
+\tif (HI != 5 || LO != 7) return 3;
+\tif (I != -1 || S.y != 0 || Z != 0.0) return 4;
+\tlet r = U;
+\tif (r.b != B || r.c[3] != C3) return 5;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
 /// On Mach-O the `@init`, `@fini` and `@test` tables go to the `__DATA`
 /// sections ld64's `section$start$` / `section$end$` symbols bound, which
 /// keep their spelling without the C underscore, and no native initializer

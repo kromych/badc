@@ -2,8 +2,8 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::vec::Vec;
 
-use super::super::ast::{BinOp, CastKind, Ident, UnOp};
-use super::super::error::HareResult;
+use super::super::ast::{BinOp, CastKind, Ident, PrimType, UnOp};
+use super::super::error::{HareResult, Loc};
 use super::super::hir::{
     ConstArray, ConstVal, HirExpr, HirExprKind, SliceBase, SymId, SymKind, Symbol,
 };
@@ -78,7 +78,7 @@ impl Checker {
                 auto_deref: false,
             } => {
                 let v = self.eval_const(obj)?;
-                self.extract_const_field(&v, *offset, expr.ty, expr.loc)
+                self.extract_const_field(&v, obj.ty, *offset, expr.ty, expr.loc)
             }
             HirExprKind::Index { obj, index, .. } => {
                 let arr = self.eval_const(obj)?;
@@ -677,6 +677,7 @@ impl Checker {
     fn extract_const_field(
         &self,
         val: &ConstVal,
+        obj_ty: TypeId,
         offset: u64,
         field_ty: TypeId,
         loc: super::super::error::Loc,
@@ -687,7 +688,107 @@ impl Checker {
         if let Some(found) = self.find_const_field(val, offset, field_ty) {
             return Ok(found);
         }
-        self.default_const_val(field_ty, loc)
+        // A field the constant does not hold, a union member other than the
+        // one initialized or one `...` left zero, reads the stored bytes.
+        let size = self.types.size_of(field_ty);
+        if size <= MAX_CONST_ARRAY_ELEMS {
+            let mut img = alloc::vec![0u8; size as usize];
+            if self.const_image(obj_ty, val, 0, offset, &mut img)
+                && let Some(v) = self.const_from_image(field_ty, &img)
+            {
+                return Ok(v);
+            }
+        }
+        let t = self.types.format_type(field_ty);
+        self.err(loc, format!("cannot reinterpret constant bytes as '{t}'"))
+    }
+
+    /// Writes the bytes of `cv`, a constant of type `ty` at `off`, that fall
+    /// in `img`, the window at `lo`. False when such a byte belongs to an
+    /// address, which is known only once linked.
+    fn const_image(&self, ty: TypeId, cv: &ConstVal, off: u64, lo: u64, img: &mut [u8]) -> bool {
+        let size = self.types.size_of(ty);
+        let hi = lo + img.len() as u64;
+        if size == super::super::types::SIZE_UNDEFINED || off >= hi || off + size <= lo {
+            return true;
+        }
+        let mut put = |at: u64, bytes: &[u8]| {
+            for (i, b) in bytes.iter().enumerate() {
+                if let Some(slot) = (at + i as u64)
+                    .checked_sub(lo)
+                    .and_then(|k| img.get_mut(k as usize))
+                {
+                    *slot = *b;
+                }
+            }
+        };
+        if let Some((bytes, n)) = cv.scalar_bytes(&self.types, ty) {
+            put(off, &bytes[..n]);
+            return true;
+        }
+        match (&self.types.get(self.types.dealias(ty)).kind, cv) {
+            (_, ConstVal::Struct(fields) | ConstVal::Tuple(fields)) => fields
+                .iter()
+                .all(|(foff, fty, fv)| self.const_image(*fty, fv, off + foff, lo, img)),
+            (TyKind::Array { elem, .. }, ConstVal::Array(arr)) => {
+                let esz = self.types.size_of(*elem).max(1);
+                let first = lo.saturating_sub(off) / esz;
+                let end = (hi - off).div_ceil(esz).min(arr.len);
+                (first..end).all(|i| {
+                    arr.get(i)
+                        .is_none_or(|el| self.const_image(*elem, el, off + i * esz, lo, img))
+                })
+            }
+            (_, ConstVal::Tagged { tag, val }) => {
+                put(off, &self.types.hash_of(*tag).to_le_bytes());
+                let poff = self.types.tagged_payload_offset(*tag);
+                self.const_image(*tag, val, off + poff, lo, img)
+            }
+            (_, ConstVal::Str(b)) => b.is_empty(),
+            (_, ConstVal::Void | ConstVal::Done | ConstVal::Nomem | ConstVal::Undefined) => true,
+            _ => false,
+        }
+    }
+
+    /// The constant of type `ty` whose representation is `img`.
+    fn const_from_image(&self, ty: TypeId, img: &[u8]) -> Option<ConstVal> {
+        if let Some(v) = ConstVal::from_scalar_bytes(&self.types, ty, img) {
+            return Some(v);
+        }
+        let part = |off: u64, fty: TypeId| {
+            let end = off.checked_add(self.types.size_of(fty))?;
+            self.const_from_image(fty, img.get(off as usize..end as usize)?)
+        };
+        match &self.types.get(self.types.dealias(ty)).kind {
+            TyKind::Array {
+                elem,
+                kind: ArrayKind::Bounded(n),
+            } => {
+                let esz = self.types.size_of(*elem);
+                let elems = (0..*n)
+                    .map(|i| part(i * esz, *elem))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(ConstVal::Array(ConstArray::new(elems)))
+            }
+            TyKind::Struct { fields, .. } => Some(ConstVal::Struct(
+                fields
+                    .iter()
+                    .map(|f| Some((f.offset, f.ty, part(f.offset, f.ty)?)))
+                    .collect::<Option<Vec<_>>>()?,
+            )),
+            TyKind::Tuple(elems) => Some(ConstVal::Tuple(
+                elems
+                    .iter()
+                    .map(|e| Some((e.offset, e.ty, part(e.offset, e.ty)?)))
+                    .collect::<Option<Vec<_>>>()?,
+            )),
+            TyKind::Prim(PrimType::Str) | TyKind::Slice(_) | TyKind::Union { .. }
+                if img.iter().all(|b| *b == 0) =>
+            {
+                self.default_const_val(ty, Loc::default()).ok()
+            }
+            _ => None,
+        }
     }
 
     fn find_const_field(&self, val: &ConstVal, offset: u64, field_ty: TypeId) -> Option<ConstVal> {

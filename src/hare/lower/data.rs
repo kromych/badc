@@ -671,29 +671,13 @@ impl<'a> DataBuilder<'a> {
         if abi::is_zero_sized(ts, ty) || matches!(cv, ConstVal::Undefined) {
             return;
         }
+        if let Some((bytes, n)) = cv.scalar_bytes(ts, ty) {
+            self.write_bytes(off, &bytes[..n], tls);
+            return;
+        }
         let d = ts.enum_storage(ty);
-        let int_like = ts.is_integer(d) || d == TypeId::RUNE;
         let ptr_like = matches!(ts.get(d).kind, TyKind::Pointer { .. }) || d == TypeId::UINTPTR;
         match (&ts.get(d).kind, cv) {
-            (TyKind::Prim(PrimType::Bool), ConstVal::Bool(b)) => {
-                self.write_bytes(off, &[*b as u8], tls);
-            }
-            (_, ConstVal::Int(n)) if int_like => {
-                write_int_sized(self, off, *n as u64, ts.size_of(d), tls)
-            }
-            (_, ConstVal::Uint(n)) if int_like || ptr_like => {
-                write_int_sized(self, off, *n, ts.size_of(d), tls);
-            }
-            (_, ConstVal::Rune(r)) if int_like => {
-                write_int_sized(self, off, u64::from(*r), ts.size_of(d), tls);
-            }
-            (TyKind::Prim(PrimType::F32), ConstVal::Float(f)) => {
-                self.write_bytes(off, &(*f as f32).to_bits().to_le_bytes(), tls);
-            }
-            (TyKind::Prim(PrimType::F64), ConstVal::Float(f)) => {
-                self.write_bytes(off, &f.to_bits().to_le_bytes(), tls);
-            }
-            (_, ConstVal::Null) if ptr_like => self.write_bytes(off, &0u64.to_le_bytes(), tls),
             (_, ConstVal::Addr { sym, offset }) if ptr_like => {
                 self.emit_global_reloc(off, *sym, *offset, tls);
             }
@@ -801,15 +785,6 @@ fn const_kind(cv: &ConstVal) -> &'static str {
         ConstVal::Tuple(_) => "a tuple",
         ConstVal::Tagged { .. } => "a tagged",
         ConstVal::Addr { .. } => "an address",
-    }
-}
-
-fn write_int_sized(db: &mut DataBuilder<'_>, off: u64, val: u64, sz: u64, tls: bool) {
-    match sz {
-        1 => db.write_bytes(off, &[val as u8], tls),
-        2 => db.write_bytes(off, &(val as u16).to_le_bytes(), tls),
-        4 => db.write_bytes(off, &(val as u32).to_le_bytes(), tls),
-        _ => db.write_bytes(off, &val.to_le_bytes(), tls),
     }
 }
 

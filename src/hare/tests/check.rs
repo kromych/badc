@@ -1044,3 +1044,20 @@ fn a_type_test_equal_to_two_members_is_refused() {
         assert!(format!("{err}").contains(msg), "{err}");
     }
 }
+
+/// A constant read of a union member whose bytes hold an address, known only
+/// once linked, is refused rather than folded to a value.
+#[test]
+fn a_constant_read_over_an_address_is_refused() {
+    let src = "let G: int = 1;\n\
+               type u = union { p: *int, n: uintptr };\n\
+               def U: u = u { p = &G };\n\
+               def N: uintptr = U.n;\n";
+    let err = parse_and_check(&[("a.ha", src)], CheckOptions::new(Target::LinuxX64))
+        .map(|_| ())
+        .expect_err("address read");
+    assert!(
+        format!("{err}").contains("cannot reinterpret constant bytes as 'uintptr'"),
+        "{err}"
+    );
+}

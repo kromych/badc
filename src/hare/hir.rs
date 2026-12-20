@@ -2,9 +2,9 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::ast::{AllocKind, BinOp, CastKind, ForKind, FuncFlags, Ident, UnOp};
+use super::ast::{AllocKind, BinOp, CastKind, ForKind, FuncFlags, Ident, PrimType, UnOp};
 use super::error::Loc;
-use super::types::{TypeId, TypeStore};
+use super::types::{TyKind, TypeId, TypeStore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SymId(pub u32);
@@ -85,6 +85,56 @@ pub enum ConstVal {
 /// A constant array of `len` elements: `elems`, then the last of them
 /// repeated, as `[a, b...]` writes one. An expansion or a default of a
 /// large array stores one element rather than all of them.
+impl ConstVal {
+    /// The little-endian representation of a scalar constant of type `ty`
+    /// and its size, or None when `ty` is no scalar of this constant's kind.
+    pub fn scalar_bytes(&self, ts: &TypeStore, ty: TypeId) -> Option<([u8; 8], usize)> {
+        let d = ts.enum_storage(ty);
+        let size = usize::try_from(ts.size_of(d))
+            .ok()
+            .filter(|s| (1..=8).contains(s))?;
+        let int_like = ts.is_integer(d) || d == TypeId::RUNE;
+        let ptr_like = matches!(ts.get(d).kind, TyKind::Pointer { .. }) || d == TypeId::UINTPTR;
+        let bits = match (&ts.get(d).kind, self) {
+            (TyKind::Prim(PrimType::Bool), ConstVal::Bool(b)) => u64::from(*b),
+            (_, ConstVal::Int(n)) if int_like => *n as u64,
+            (_, ConstVal::Uint(n)) if int_like || ptr_like => *n,
+            (_, ConstVal::Rune(r)) if int_like => u64::from(*r),
+            (TyKind::Prim(PrimType::F32), ConstVal::Float(f)) => u64::from((*f as f32).to_bits()),
+            (TyKind::Prim(PrimType::F64), ConstVal::Float(f)) => f.to_bits(),
+            (_, ConstVal::Null) if ptr_like => 0,
+            _ => return None,
+        };
+        Some((bits.to_le_bytes(), size))
+    }
+
+    /// The scalar constant of type `ty` whose representation is `bytes`.
+    pub fn from_scalar_bytes(ts: &TypeStore, ty: TypeId, bytes: &[u8]) -> Option<ConstVal> {
+        let d = ts.enum_storage(ty);
+        let size = bytes.len();
+        if ts.size_of(d) != size as u64 || !(1..=8).contains(&size) {
+            return None;
+        }
+        let mut buf = [0u8; 8];
+        buf[..size].copy_from_slice(bytes);
+        let bits = u64::from_le_bytes(buf);
+        Some(match ts.get(d).kind {
+            TyKind::Prim(PrimType::Bool) => ConstVal::Bool(bits != 0),
+            TyKind::Prim(PrimType::F32) => ConstVal::Float(f64::from(f32::from_bits(bits as u32))),
+            TyKind::Prim(PrimType::F64) => ConstVal::Float(f64::from_bits(bits)),
+            TyKind::Prim(PrimType::Rune) => ConstVal::Rune(bits as u32),
+            TyKind::Pointer { .. } if bits == 0 => ConstVal::Null,
+            TyKind::Pointer { .. } => ConstVal::Uint(bits),
+            _ if ts.is_signed(d) => {
+                let shift = 64 - 8 * size as u32;
+                ConstVal::Int(i128::from(((bits << shift) as i64) >> shift))
+            }
+            _ if ts.is_integer(d) => ConstVal::Uint(bits),
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConstArray {
     pub elems: Vec<ConstVal>,

@@ -4120,11 +4120,18 @@ fn inline_caller(
             })
     };
     // Without a site the walk would rebuild the body to change nothing.
-    let flat =
-        (caller.blocks.iter()).any(|b| b.inst_range.clone().any(|pc| flat_site(pc).is_some()));
-    if flat {
+    // A site puts at most one instruction per callee instruction in place
+    // of its call, so a tape of this room never grows in the walk.
+    let (mut sites, mut room) = (0usize, caller.insts.len());
+    for pc in caller.blocks.iter().flat_map(|b| b.inst_range.clone()) {
+        if let Some((callee, ..)) = flat_site(pc) {
+            (sites, room) = (sites + 1, room + callee.insts.len());
+        }
+    }
+    if sites > 0 {
+        tape = Rebuild::with_capacity(room);
         loop {
-            tape = Rebuild::with_capacity(caller.insts.len());
+            tape.clear();
             new_block_starts.clear();
             spliced_data_refs.clear();
             spliced_code_refs.clear();
@@ -8065,6 +8072,19 @@ mod tests {
                 assert!(grown <= CALLER_INST_BUDGET, "grew {grown}");
             }
         }
+    }
+
+    /// The flat splice sizes the caller's tape for the caller and the
+    /// bodies it splices: the room left is the calls the bodies replace.
+    #[test]
+    fn a_flat_splice_builds_its_tape_without_growing_it() {
+        let mut funcs = alloc::vec![summing_caller(1, 600, 200), chain(600, 40)];
+        let before = funcs[0].insts.len();
+        run(&mut funcs, 64, Target::LinuxX64.abi(), &BTreeMap::new());
+        let f = &funcs[0];
+        assert_eq!(calls_to(f, 600), 0, "every site is spliced");
+        assert_eq!(f.insts.len(), before - 200 + 200 * 40);
+        assert_eq!(f.insts.capacity(), f.insts.len() + 200);
     }
 
     fn leaf(ent_pc: usize) -> FunctionSsa {

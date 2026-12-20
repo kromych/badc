@@ -181,6 +181,14 @@ impl Rebuild {
         }
     }
 
+    /// Empty the tape for another build into the same vectors.
+    pub(crate) fn clear(&mut self) {
+        self.insts.clear();
+        self.inst_src.clear();
+        self.f32_values.clear();
+        self.origin.clear();
+    }
+
     /// The id the next instruction takes.
     pub(crate) fn next(&self) -> ValueId {
         self.insts.len() as ValueId

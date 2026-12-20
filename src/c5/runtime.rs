@@ -18,6 +18,8 @@
 //! a shared library that loads the user-mode CRT, whose unload runs its
 //! exit handlers on Linux.
 
+use alloc::vec::Vec;
+
 /// Runtime sources compiled + linked alongside the user's
 /// translation units on the native-link path.
 pub fn embedded_runtime() -> &'static [(&'static str, &'static str)] {
@@ -97,6 +99,90 @@ pub fn embedded_source_label(
 ) -> alloc::string::String {
     let sep = if target.is_windows() { '\\' } else { '/' };
     alloc::format!("{dir}{sep}{name}")
+}
+
+/// The front-end options an embedded source compiles under at the link's
+/// optimization level: those a C library is built with, no user `-I`, `-D`,
+/// `-include` or language option.
+pub fn embedded_unit_options(label: &str, optimize: bool) -> crate::c5::CompileOptions {
+    crate::c5::CompileOptions::default()
+        .with_optimize(optimize)
+        .with_source_label(alloc::string::String::from(label))
+        .with_own_source(true)
+}
+
+/// The signature of the function an executable's entry stub calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryShape {
+    /// `int main(int, char **, char **)`.
+    Main,
+    /// `int wmain(int, wchar_t **, wchar_t **)`.
+    WideMain,
+    /// `int WinMain(HINSTANCE, HINSTANCE, LPSTR, int)`.
+    WinMain,
+    /// `int wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)`.
+    WideWinMain,
+}
+
+impl EntryShape {
+    /// The shape the entry function's name selects on Windows, as
+    /// link.exe infers it; `main` elsewhere.
+    pub fn of(entry: &str, target: crate::c5::Target) -> EntryShape {
+        match entry {
+            _ if !target.is_windows() => EntryShape::Main,
+            "WinMain" => EntryShape::WinMain,
+            "wWinMain" => EntryShape::WideWinMain,
+            "wmain" => EntryShape::WideMain,
+            _ => EntryShape::Main,
+        }
+    }
+}
+
+/// The body of `runtime.c` an image links, which the macros of
+/// [`RuntimeVariant::defines`] select.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct RuntimeVariant {
+    /// The entry stub and the shape of the function it calls; `None` where
+    /// the image writer emits no stub.
+    pub start: Option<EntryShape>,
+    /// A shared library that loads the user-mode CRT.
+    pub shared: bool,
+    /// The link's own libraries supply the UCRT.
+    pub ucrt: bool,
+    /// The link names the static VC runtime; set with an entry stub only.
+    pub vcrt: bool,
+}
+
+impl RuntimeVariant {
+    /// The macros `runtime.c` compiles under, its entry stub calling `entry`.
+    pub fn defines(&self, entry: &str) -> Vec<(alloc::string::String, alloc::string::String)> {
+        let mut defines: Vec<(&str, &str)> = Vec::new();
+        if let Some(shape) = self.start {
+            defines.push(("__BADC_C5_START__", "1"));
+            defines.push(("__BADC_ENTRY__", entry));
+            match shape {
+                EntryShape::Main => {}
+                EntryShape::WideMain => defines.push(("__BADC_WIN_WIDE__", "1")),
+                EntryShape::WinMain => defines.push(("__BADC_WIN_WINMAIN__", "1")),
+                EntryShape::WideWinMain => {
+                    defines.push(("__BADC_WIN_WINMAIN__", "1"));
+                    defines.push(("__BADC_WIN_WIDE__", "1"));
+                }
+            }
+        }
+        if self.shared {
+            defines.push(("__BADC_SHARED__", "1"));
+        }
+        if self.ucrt {
+            defines.push(("__BADC_WIN_UCRT__", "1"));
+        }
+        if self.vcrt {
+            defines.push(("__BADC_WIN_VCRT__", "1"));
+        }
+        (defines.into_iter())
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect()
+    }
 }
 
 pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[

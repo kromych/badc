@@ -351,24 +351,19 @@ fn loads_user_mode_crt(cli: &Cli, subsystem: Option<badc::Subsystem>) -> bool {
         )
 }
 
-/// The front end the driver's own sources compile under, as a C library is
-/// built: no user `-I`, `-D`, `-include` or language option.
+/// The front end the driver's own sources compile under: the library's
+/// [`badc::embedded_unit_options`], on the link's header search.
 pub(crate) fn embedded_compile_options(cli: &Cli, label: &str) -> badc::CompileOptions {
-    let front = super::args::FrontEnd {
-        optimize: cli.front.optimize,
-        system_include_paths: cli.front.system_include_paths.clone(),
-        own_header_roots: cli.front.own_header_roots.clone(),
-        translation_time: cli.front.translation_time,
-        ..Default::default()
-    };
     // The target as the user's units see it: a runtime source tests the
     // macros these settings predefine, and is emitted under them.
-    (front.compile_options(label))
+    badc::embedded_unit_options(label, cli.front.optimize)
+        .with_system_include_paths(cli.front.system_include_paths.clone())
+        .with_own_header_roots(cli.front.own_header_roots.clone())
+        .with_translation_time(cli.front.translation_time)
         .with_no_fp_regs(cli.codegen.no_fp_regs)
         .with_x86_features(cli.codegen.x86_features)
         .with_elf_class(cli.codegen.elf_class)
         .with_code_model(cli.codegen.code_model)
-        .with_own_source(true)
 }
 
 /// The sources the driver compiles itself: the startup runtime, and the
@@ -432,43 +427,25 @@ impl EmbeddedSources<'_> {
     ) -> String {
         let mut dumps = String::new();
         let links_crt = loads_user_mode_crt(self.cli, subsystem_override);
-        // The startup section (`__c5_entry`, `__c5_exit`, `environ`)
-        // links only when the writer emits an entry stub -- not into
-        // shared libraries.
-        let emits_start_stub = self.cli.mode != Mode::SharedLibrary && links_crt;
-        // The single runtime source compiles to nothing unless a gate
-        // macro is set; the GUI / wide-entry macros select the
-        // matching `__c5_entry` body on Windows.
-        let mut runtime_defines: Vec<(&str, &str)> = Vec::new();
-        if emits_start_stub {
-            runtime_defines.push(("__BADC_C5_START__", "1"));
-            // `__c5_entry` calls this symbol; default `main`,
-            // overridden by `#pragma entrypoint`.
-            runtime_defines.push(("__BADC_ENTRY__", entry_override.unwrap_or("main")));
-            // The entry shape follows the entry symbol, not the PE
-            // subsystem (set separately on the optional header): a
-            // GUI-subsystem program with a plain `main` still receives
-            // argc/argv. WinMain / wWinMain take the (hInstance, prev,
-            // cmdline, nShow) shape; wmain / wWinMain take the wide form.
-            match entry_override {
-                Some("WinMain") => runtime_defines.push(("__BADC_WIN_WINMAIN__", "1")),
-                Some("wWinMain") => {
-                    runtime_defines.push(("__BADC_WIN_WINMAIN__", "1"));
-                    runtime_defines.push(("__BADC_WIN_WIDE__", "1"));
-                }
-                Some("wmain") => runtime_defines.push(("__BADC_WIN_WIDE__", "1")),
-                _ => {}
-            }
-        }
-        if self.cli.mode == Mode::SharedLibrary && links_crt {
-            runtime_defines.push(("__BADC_SHARED__", "1"));
-        }
-        if ucrt {
-            runtime_defines.push(("__BADC_WIN_UCRT__", "1"));
-        }
-        if vcrt && emits_start_stub {
-            runtime_defines.push(("__BADC_WIN_VCRT__", "1"));
-        }
+        let shared = self.cli.mode == Mode::SharedLibrary;
+        // The startup section (`__c5_entry`, `__c5_exit`, `environ`) links
+        // only when the writer emits an entry stub -- not into shared
+        // libraries. `__c5_entry` calls the entry, `main` unless
+        // `#pragma entrypoint` names another, in the shape its name selects:
+        // a GUI-subsystem program with a plain `main` still receives
+        // argc/argv.
+        let entry = entry_override.unwrap_or("main");
+        let start = (!shared && links_crt).then(|| badc::EntryShape::of(entry, self.cli.target));
+        let variant = badc::RuntimeVariant {
+            start,
+            shared: shared && links_crt,
+            ucrt,
+            vcrt: vcrt && start.is_some(),
+        };
+        let runtime_defines = variant.defines(entry);
+        let runtime_defines: Vec<(&str, &str)> = (runtime_defines.iter())
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         // An installed runtime source (`<badc-home>/lib/<name>`) replaces
         // the embedded body on the header overlay's terms: the unit keeps
         // the embedded source's label, so the DWARF unit name, the line

@@ -158,7 +158,8 @@ pub use object::crt_defined::program_alias as crt_program_alias;
 pub use preprocessor::{Binding, DylibSpec, Subsystem};
 #[cfg(feature = "linker")]
 pub use runtime::{
-    CRT_INTERPOSERS, embedded_compiler_rt, embedded_libc, embedded_runtime, embedded_source_label,
+    CRT_INTERPOSERS, EntryShape, RuntimeVariant, embedded_compiler_rt, embedded_libc,
+    embedded_runtime, embedded_source_label, embedded_unit_options,
 };
 #[cfg(feature = "linker")]
 pub use symbol::Linkage;

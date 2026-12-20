@@ -155,10 +155,12 @@ badc -g --zig-std=lib/std --zig-dep=build_options=config.zig \
   -L"$SDK/usr/lib" -lSystem -Wl,-stack_size,0x2e00000
 ```
 
-Measured on macOS arm64 (Apple M1 Ultra, 64 GB, Apple clang 21.0.0) with
-badc 0.6.0, the build took 71 s, peaked at 3.1 GB resident, and reported
-no errors. Run with `-ofmt=c -j1`, `zig-fe` and the official Zig 0.17.1
-then emit byte-identical C for:
+A release `--zig-mode` implies `-O`. Measured on macOS arm64 (Apple M1
+Ultra, 64 GB, Apple clang 21.0.0) with badc 0.6.0, the build took 84 s,
+peaked at 7.8 GB resident, and reported no errors; with `-O0` it takes 51 s
+and 4.7 GB, and the compiler it builds runs 5.3x slower. `zig-fe` emits
+`hello.zig` as C in 1.4 s of user time, the official Zig 0.17.1 in 0.6 s.
+Run with `-ofmt=c -j1`, the two emit byte-identical C for:
 
 | Input | Command |
 |---|---|

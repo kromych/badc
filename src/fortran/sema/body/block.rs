@@ -938,8 +938,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             TypeSpec::Character { len: Some(cl), .. } => Some(cl.clone()),
             _ => None,
         };
-        let base_ty =
-            self.resolve_type_spec_or(ty, span, BaseType::Real(self.ctx.opts.default_real_kind));
+        let base_ty = self.resolve_type_spec_or(ty, span, BaseType::Real(self.ctx.opts.kinds.real));
         let a = TypeDeclAttrs {
             ty,
             is_param,
@@ -2036,7 +2035,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         span,
                         format!("undeclared variable `{name}` (IMPLICIT NONE)"),
                     ));
-                    BaseType::Real(self.ctx.opts.default_real_kind)
+                    BaseType::Real(self.ctx.opts.kinds.real)
                 }
             };
             let dims_vec = bs.extra_dims.get(&name).cloned().unwrap_or_default();

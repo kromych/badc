@@ -4,15 +4,17 @@ use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use super::super::super::ast::*;
+use super::super::super::kinds::TypeCategory;
 use super::super::super::types::*;
+use super::super::intrinsics::lookup_intrinsic_fn;
 use super::super::{
     body, const_base_assignable, expanded_default_const_for_type, is_null_ast_expr,
 };
 use super::intrinsics::{parse_max_min_kw, validate_const_args};
 use super::{
     ConstEnv, MAX_CONST_AC_ELEMS, ac_bases_compatible, binary_result_base, eval_const_expr,
-    loop_var_int_kind, promote_ac_base, resolve_const_loop_var_kind, resolve_type_spec_in_env,
-    triplet_count,
+    eval_kind_arg, loop_var_int_kind, promote_ac_base, resolve_const_loop_var_kind,
+    resolve_type_spec_in_env, triplet_count,
 };
 
 pub(crate) fn substring_char_len(lo_c: Option<i64>, hi_c: Option<i64>) -> CharLen {
@@ -429,21 +431,11 @@ fn infer_symbolic_intrinsic_type(
     env: &ConstEnv<'_>,
 ) -> Option<FType> {
     let get_arg_expr = |idx: usize, kw: Option<&str>| get_const_arg_expr(args, idx, kw);
-    let eval_opt_kind = |pos: usize, kw: Option<&str>, default: u8, is_real: bool| -> Option<u8> {
-        match get_arg_expr(pos, kw) {
-            None => Some(default),
-            Some(e) => {
-                let raw = eval_const_expr(e, env)?.as_i64()?;
-                let k = u8::try_from(raw).ok()?;
-                let valid = if is_real {
-                    matches!(k, 4 | 8)
-                } else {
-                    matches!(k, 1 | 2 | 4 | 8)
-                };
-                valid.then_some(k)
-            }
-        }
+    let eval_opt_kind = |pos: usize, kw: Option<&str>, default: u8, category: TypeCategory| {
+        eval_kind_arg(get_arg_expr(pos, kw), default, category, env)
     };
+    // The result type the intrinsic table gives a specific name.
+    let spec_ret = lookup_intrinsic_fn(name, env.kinds).and_then(|s| s.specific_ret);
     let infer_non_as = |e: &Expr| -> Option<FType> {
         let t = infer_expr_type(e, env)?;
         (!t.is_assumed_size()).then_some(t)
@@ -456,10 +448,9 @@ fn infer_symbolic_intrinsic_type(
             }
             let a = infer_non_as(get_arg_expr(0, Some("a"))?)?;
             let base = match name {
-                "iabs" if a.base.is_integer() => BaseType::INT4,
-                "dabs" if a.base.is_real() => BaseType::REAL8,
-                "cabs" if a.base.is_complex() => BaseType::REAL4,
-                "cdabs" | "zabs" if a.base.is_complex() => BaseType::REAL8,
+                "iabs" if a.base.is_integer() => spec_ret?,
+                "dabs" if a.base.is_real() => spec_ret?,
+                "cabs" | "cdabs" | "zabs" if a.base.is_complex() => spec_ret?,
                 "abs" => match a.base {
                     BaseType::Complex(k) => BaseType::Real(k),
                     b if b.is_numeric() => b,
@@ -488,10 +479,9 @@ fn infer_symbolic_intrinsic_type(
             if !ok {
                 return None;
             }
-            let k = if has_kind {
-                eval_opt_kind(1, Some("kind"), env.default_int_kind, false)?
-            } else {
-                4
+            let k = match spec_ret {
+                Some(t) => t.kind_value() as u8,
+                None => eval_opt_kind(1, Some("kind"), env.kinds.int, TypeCategory::Integer)?,
             };
             Some(FType {
                 base: BaseType::Integer(k),
@@ -509,14 +499,13 @@ fn infer_symbolic_intrinsic_type(
                 "real" if a.base.is_numeric() => {
                     let def_k = match a.base {
                         BaseType::Complex(k) => k,
-                        _ => env.default_real_kind,
+                        _ => env.kinds.real,
                     };
-                    BaseType::Real(eval_opt_kind(1, Some("kind"), def_k, true)?)
+                    BaseType::Real(eval_opt_kind(1, Some("kind"), def_k, TypeCategory::Real)?)
                 }
-                "float" if a.base.is_integer() => BaseType::REAL4,
-                "sngl" if a.base.is_real() => BaseType::REAL4,
-                "dble" if a.base.is_numeric() => BaseType::REAL8,
-                "dfloat" if a.base.is_integer() => BaseType::REAL8,
+                "float" | "dfloat" if a.base.is_integer() => spec_ret?,
+                "sngl" if a.base.is_real() => spec_ret?,
+                "dble" if a.base.is_numeric() => spec_ret?,
                 _ => return None,
             };
             Some(FType {
@@ -547,10 +536,9 @@ fn infer_symbolic_intrinsic_type(
                 }
                 None => None,
             };
-            let k = if name == "cmplx" {
-                eval_opt_kind(2, Some("kind"), env.default_real_kind, true)?
-            } else {
-                8
+            let k = match spec_ret {
+                Some(t) => t.kind_value() as u8,
+                None => eval_opt_kind(2, Some("kind"), env.kinds.real, TypeCategory::Complex)?,
             };
             let array = combine_elem_arrays(
                 x.array.as_ref(),
@@ -570,11 +558,10 @@ fn infer_symbolic_intrinsic_type(
             let BaseType::Complex(k) = z.base else {
                 return None;
             };
-            let base = match name {
-                "conjg" => BaseType::Complex(k),
-                "dconjg" => BaseType::CMPLX8,
-                "aimag" => BaseType::Real(k),
-                _ => BaseType::REAL8,
+            let base = match (spec_ret, name) {
+                (Some(t), _) => t,
+                (None, "conjg") => BaseType::Complex(k),
+                (None, _) => BaseType::Real(k),
             };
             Some(FType {
                 base,
@@ -587,7 +574,7 @@ fn infer_symbolic_intrinsic_type(
             if !l.base.is_logical() {
                 return None;
             }
-            let k = eval_opt_kind(1, Some("kind"), 4, false)?;
+            let k = eval_opt_kind(1, Some("kind"), env.kinds.logical(), TypeCategory::Logical)?;
             Some(FType {
                 base: BaseType::Logical(k),
                 array: l.array,
@@ -599,11 +586,7 @@ fn infer_symbolic_intrinsic_type(
             if !a.base.is_integer() {
                 return None;
             }
-            if let Some(ke) = get_arg_expr(1, Some("kind"))
-                && eval_const_expr(ke, env)?.as_i64()? != 1
-            {
-                return None;
-            }
+            eval_opt_kind(1, Some("kind"), 1, TypeCategory::Character)?;
             Some(FType {
                 base: BaseType::Character(CharLen::Const(1)),
                 array: a.array,
@@ -617,7 +600,7 @@ fn infer_symbolic_intrinsic_type(
             {
                 return None;
             }
-            let k = eval_opt_kind(1, Some("kind"), env.default_int_kind, false)?;
+            let k = eval_opt_kind(1, Some("kind"), env.kinds.int, TypeCategory::Integer)?;
             Some(FType {
                 base: BaseType::Integer(k),
                 array: c.array,
@@ -638,10 +621,11 @@ fn infer_symbolic_intrinsic_type(
             let a = infer_non_as(get_arg_expr(0, Some(kws[0]))?)?;
             let b = infer_non_as(get_arg_expr(1, Some(kws[1]))?)?;
             let base = match name {
-                "isign" | "idim" if a.base.is_integer() && b.base.is_integer() => BaseType::INT4,
-                "amod" if a.base.is_real() && b.base.is_real() => BaseType::REAL4,
-                "dmod" | "dsign" | "ddim" | "datan2" if a.base.is_real() && b.base.is_real() => {
-                    BaseType::REAL8
+                "isign" | "idim" if a.base.is_integer() && b.base.is_integer() => spec_ret?,
+                "amod" | "dmod" | "dsign" | "ddim" | "datan2"
+                    if a.base.is_real() && b.base.is_real() =>
+                {
+                    spec_ret?
                 }
                 "atan2" | "hypot" if a.base.is_real() && b.base.is_real() => {
                     BaseType::promote_numeric(a.base, b.base)
@@ -703,11 +687,10 @@ fn infer_symbolic_intrinsic_type(
             }
             let ab = acc_base?;
             let base = match name {
-                "max0" | "min0" if ab.is_integer() => BaseType::INT4,
-                "amax0" | "amin0" if ab.is_integer() => BaseType::REAL4,
-                "max1" | "min1" if ab.is_real() => BaseType::INT4,
-                "amax1" | "amin1" if ab.is_real() => BaseType::REAL4,
-                "dmax1" | "dmin1" if ab.is_real() => BaseType::REAL8,
+                "max0" | "min0" | "amax0" | "amin0" if ab.is_integer() => spec_ret?,
+                "max1" | "min1" | "amax1" | "amin1" | "dmax1" | "dmin1" if ab.is_real() => {
+                    spec_ret?
+                }
                 "max" | "min" if ab.is_integer() || ab.is_real() || ab.is_character() => ab,
                 _ => return None,
             };
@@ -741,22 +724,20 @@ fn infer_symbolic_intrinsic_type(
             };
             let a = infer_non_as(get_arg_expr(0, Some(kw0))?)?;
             let base = match name {
-                "csqrt" | "cexp" | "clog" | "csin" | "ccos" if a.base.is_complex() => {
-                    BaseType::CMPLX4
-                }
+                "csqrt" | "cexp" | "clog" | "csin" | "ccos" if a.base.is_complex() => spec_ret?,
                 "dsqrt" | "dexp" | "dlog" | "dlog10" | "dsin" | "dcos" | "dtan" | "dasin"
-                | "dacos" | "datan" | "dsinh" | "dcosh" | "dtanh" | "dint" | "dnint"
+                | "dacos" | "datan" | "dsinh" | "dcosh" | "dtanh" | "dint" | "dnint" | "alog"
+                | "alog10"
                     if a.base.is_real() =>
                 {
-                    BaseType::REAL8
+                    spec_ret?
                 }
-                "alog" | "alog10" if a.base.is_real() => BaseType::REAL4,
                 "aint" | "anint" if a.base.is_real() => {
                     let def_k = match a.base {
                         BaseType::Real(k) => k,
-                        _ => env.default_real_kind,
+                        _ => env.kinds.real,
                     };
-                    BaseType::Real(eval_opt_kind(1, Some("kind"), def_k, true)?)
+                    BaseType::Real(eval_opt_kind(1, Some("kind"), def_k, TypeCategory::Real)?)
                 }
                 "sqrt" | "exp" | "log" | "sin" | "cos"
                     if a.base.is_real() || a.base.is_complex() =>
@@ -800,7 +781,7 @@ fn infer_symbolic_intrinsic_type(
             }
             let array = combine_elem_arrays(a.array.as_ref(), b.array.as_ref())?;
             let base = if name == "btest" {
-                BaseType::LOGICAL4
+                spec_ret?
             } else if matches!(name, "iand" | "ior" | "ieor") {
                 BaseType::promote_numeric(a.base, b.base)
             } else {
@@ -870,7 +851,7 @@ fn infer_symbolic_intrinsic_type(
             if !s.base.is_character() {
                 return None;
             }
-            let k = eval_opt_kind(1, Some("kind"), env.default_int_kind, false)?;
+            let k = eval_opt_kind(1, Some("kind"), env.kinds.int, TypeCategory::Integer)?;
             Some(FType {
                 base: BaseType::Integer(k),
                 array: s.array,
@@ -1053,7 +1034,7 @@ pub(super) fn infer_expr_type(e: &Expr, env: &ConstEnv<'_>) -> Option<FType> {
             let rk = match (rt.base, it.base) {
                 (BaseType::Real(a), BaseType::Real(b)) => a.max(b),
                 (BaseType::Real(a), _) | (_, BaseType::Real(a)) => a,
-                _ => env.default_real_kind,
+                _ => env.kinds.real,
             };
             return Some(FType::scalar(BaseType::Complex(rk)));
         }
@@ -1111,7 +1092,7 @@ pub(super) fn infer_expr_type(e: &Expr, env: &ConstEnv<'_>) -> Option<FType> {
                 };
                 BaseType::Character(cl)
             } else {
-                binary_result_base(op, lt.base, rt.base)?
+                binary_result_base(op, lt.base, rt.base, env.kinds)?
             };
             return Some(FType { base, array });
         }

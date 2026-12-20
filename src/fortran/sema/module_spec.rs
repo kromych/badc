@@ -244,7 +244,7 @@ impl<'m> ModuleSpec<'m> {
             implicit_rules: if ctx.opts.implicit_none {
                 BTreeMap::new()
             } else {
-                body::default_implicit_table(ctx.opts.default_int_kind, ctx.opts.default_real_kind)
+                body::default_implicit_table(ctx.opts.kinds.int, ctx.opts.kinds.real)
             },
             ..ModuleInterface::default()
         };
@@ -3157,8 +3157,7 @@ fn apply_module_data_target(
     proc_scope: ConstProcScope<'_>,
     span: Span,
 ) {
-    let def_i = ctx.opts.default_int_kind;
-    let def_r = ctx.opts.default_real_kind;
+    let kinds = ctx.opts.kinds;
     let SemaCtx {
         globals,
         commons,
@@ -3179,8 +3178,7 @@ fn apply_module_data_target(
         Some(&iface.implicit_rules),
         proc_scope,
         types,
-        def_i,
-        def_r,
+        kinds,
         |(_, _, errs), vname, _| {
             if !local_vars.contains(vname) {
                 return None;

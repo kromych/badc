@@ -12,13 +12,14 @@ use crate::fortran::span::Span;
 use crate::fortran::types::*;
 
 use super::super::builtins::unsupported_module_procedure;
-use super::super::intrinsics::{lookup_intrinsic_fn, lookup_intrinsic_sub};
+use super::super::intrinsics::{SpecificType, lookup_intrinsic_fn, lookup_intrinsic_sub};
 use super::super::{ModuleProcSig, const_base_assignable};
 use super::expr::{
     combine_array_shapes, expr_has_paren_in_designator, hir_expr_has_vector_subscript,
     hir_expr_is_lvalue_designator, is_moldless_null_intrinsic, is_null_intrinsic,
 };
 use super::{ProcAnalyzer, ProcRefLookup};
+use crate::fortran::kinds::Kinds;
 
 impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
     pub(super) fn bind_raw_keyword_args<'e>(
@@ -1046,11 +1047,11 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             return ProcRefLookup::Found(self.callee_from_sig(&sig));
         }
         if let Some(intr_target) = self.intrinsic_names.get(name).cloned() {
-            if let Some(ispec) = lookup_intrinsic_fn(&intr_target)
+            if let Some(ispec) = lookup_intrinsic_fn(&intr_target, self.ctx.opts.kinds)
                 && let Some((param_bases, ret_base)) = Self::passable_intrinsic_sig(
                     &intr_target,
                     ispec.specific_ret,
-                    self.ctx.opts.default_real_kind,
+                    self.ctx.opts.kinds,
                 )
             {
                 let pid = self.synthesize_intrinsic_wrapper(
@@ -1101,58 +1102,40 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         ProcRefLookup::NotProc
     }
 
+    /// The dummy argument and result types of a specific intrinsic name passed as an actual
+    /// argument (F2018 Table 16.2), or of a generic name gfortran also passes.
     pub(super) fn passable_intrinsic_sig(
         name: &str,
         specific_ret: Option<BaseType>,
-        default_real_kind: u8,
+        kinds: Kinds,
     ) -> Option<(Vec<BaseType>, BaseType)> {
-        let default_ret = specific_ret.unwrap_or(BaseType::Real(default_real_kind));
+        use SpecificType::*;
+        let t = |s: SpecificType| s.resolve(kinds);
+        let default_ret = specific_ret.unwrap_or(t(DefaultReal));
+        let ch = BaseType::Character(CharLen::Assumed);
         let sig = match name {
-            "cabs" | "aimag" => (alloc::vec![BaseType::CMPLX4], BaseType::REAL4),
-            "zabs" | "cdabs" | "dimag" => (alloc::vec![BaseType::CMPLX8], BaseType::REAL8),
-            "dprod" => (
-                alloc::vec![BaseType::REAL4, BaseType::REAL4],
-                BaseType::REAL8,
-            ),
-            "conjg" => (alloc::vec![BaseType::CMPLX4], BaseType::CMPLX4),
-            "dconjg" => (alloc::vec![BaseType::CMPLX8], BaseType::CMPLX8),
-            "mod" => (alloc::vec![BaseType::INT4, BaseType::INT4], BaseType::INT4),
-            "amod" => (
-                alloc::vec![BaseType::REAL4, BaseType::REAL4],
-                BaseType::REAL4,
-            ),
-            "dmod" => (
-                alloc::vec![BaseType::REAL8, BaseType::REAL8],
-                BaseType::REAL8,
-            ),
+            "cabs" | "aimag" => (alloc::vec![t(DefaultComplex)], t(DefaultReal)),
+            "zabs" | "cdabs" | "dimag" | "dreal" => {
+                (alloc::vec![t(DoubleComplex)], t(DoublePrecision))
+            }
+            "dprod" => (alloc::vec![t(DefaultReal); 2], t(DoublePrecision)),
+            "conjg" => (alloc::vec![t(DefaultComplex)], t(DefaultComplex)),
+            "dconjg" => (alloc::vec![t(DoubleComplex)], t(DoubleComplex)),
+            "mod" => (alloc::vec![t(DefaultInteger); 2], t(DefaultInteger)),
+            "amod" => (alloc::vec![t(DefaultReal); 2], t(DefaultReal)),
+            "dmod" => (alloc::vec![t(DoublePrecision); 2], t(DoublePrecision)),
             "sign" | "isign" | "dsign" | "dim" | "idim" | "ddim" | "atan2" | "datan2" => {
                 (alloc::vec![default_ret, default_ret], default_ret)
             }
-            "len" => (
-                alloc::vec![BaseType::Character(CharLen::Assumed)],
-                BaseType::INT4,
-            ),
-            "index" => (
-                alloc::vec![
-                    BaseType::Character(CharLen::Assumed),
-                    BaseType::Character(CharLen::Assumed),
-                ],
-                BaseType::INT4,
-            ),
-            "lge" | "lgt" | "lle" | "llt" => (
-                alloc::vec![
-                    BaseType::Character(CharLen::Assumed),
-                    BaseType::Character(CharLen::Assumed),
-                ],
-                BaseType::LOGICAL4,
-            ),
-            "nint" | "ifix" => (alloc::vec![BaseType::REAL4], BaseType::INT4),
-            "idnint" | "idint" => (alloc::vec![BaseType::REAL8], BaseType::INT4),
-            "float" => (alloc::vec![BaseType::INT4], BaseType::REAL4),
-            "sngl" => (alloc::vec![BaseType::REAL8], BaseType::REAL4),
-            "dble" => (alloc::vec![BaseType::REAL4], BaseType::REAL8),
-            "dfloat" => (alloc::vec![BaseType::INT4], BaseType::REAL8),
-            "dreal" => (alloc::vec![BaseType::CMPLX8], BaseType::REAL8),
+            "len" => (alloc::vec![ch], t(DefaultInteger)),
+            "index" => (alloc::vec![ch, ch], t(DefaultInteger)),
+            "lge" | "lgt" | "lle" | "llt" => (alloc::vec![ch, ch], t(DefaultLogical)),
+            "nint" | "ifix" => (alloc::vec![t(DefaultReal)], t(DefaultInteger)),
+            "idnint" | "idint" => (alloc::vec![t(DoublePrecision)], t(DefaultInteger)),
+            "float" => (alloc::vec![t(DefaultInteger)], t(DefaultReal)),
+            "sngl" => (alloc::vec![t(DoublePrecision)], t(DefaultReal)),
+            "dble" => (alloc::vec![t(DefaultReal)], t(DoublePrecision)),
+            "dfloat" => (alloc::vec![t(DefaultInteger)], t(DoublePrecision)),
             "abs" | "iabs" | "dabs" | "aint" | "dint" | "anint" | "dnint" | "sqrt" | "dsqrt"
             | "csqrt" | "zsqrt" | "cdsqrt" | "exp" | "dexp" | "cexp" | "zexp" | "cdexp" | "log"
             | "alog" | "dlog" | "clog" | "zlog" | "cdlog" | "log10" | "alog10" | "dlog10"

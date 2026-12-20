@@ -2723,7 +2723,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 let base = self.resolve_type_spec_or(
                     ts,
                     st.proc_span,
-                    BaseType::Real(self.ctx.opts.default_real_kind),
+                    BaseType::Real(self.ctx.opts.kinds.real),
                 );
                 FType::scalar(base)
             } else if let Some(base) = implicit_type_of(&self.implicit, &rname) {
@@ -2734,7 +2734,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     st.proc_span,
                     format!("undeclared function result `{rname}` (IMPLICIT NONE is active)"),
                 ));
-                FType::scalar(BaseType::Real(self.ctx.opts.default_real_kind))
+                FType::scalar(BaseType::Real(self.ctx.opts.kinds.real))
             };
             if rty.array.is_none()
                 && let Some(ds) = self.dim_specs_map.get(&rname)

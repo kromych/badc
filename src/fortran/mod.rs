@@ -10,6 +10,7 @@ pub mod ast;
 pub mod diag;
 pub mod hir;
 pub mod irgen;
+pub mod kinds;
 pub mod lexer;
 pub mod modfile;
 pub mod parser;
@@ -125,8 +126,10 @@ impl CompileOptions {
 impl CompileOptions {
     fn sema_options(&self) -> SemaOptions {
         SemaOptions {
-            default_int_kind: self.default_int_kind,
-            default_real_kind: self.default_real_kind,
+            kinds: kinds::Kinds {
+                int: self.default_int_kind,
+                real: self.default_real_kind,
+            },
             implicit_none: self.implicit_none,
             external_modules: self.external_modules.clone(),
         }

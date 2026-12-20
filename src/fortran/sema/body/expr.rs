@@ -3,7 +3,7 @@
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
@@ -14,8 +14,8 @@ use crate::fortran::span::Span;
 use crate::fortran::types::*;
 
 use super::super::const_eval::{
-    ac_bases_compatible, eval_const_expr, promote_ac_base, substring_char_len, triplet_count,
-    triplet_static_dim,
+    ac_bases_compatible, eval_const_expr, eval_literal, promote_ac_base, substring_char_len,
+    triplet_count, triplet_static_dim,
 };
 use super::super::intrinsics::{is_compile_time_inquiry, lookup_intrinsic_fn};
 use super::super::{
@@ -668,15 +668,17 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             | ExprKind::StringLit { .. }
             | ExprKind::LogicalLit { .. } => {
                 let env = self.const_env();
-                let cv = match eval_const_expr(expr, &env) {
-                    Some(v) => v,
-                    None => {
-                        self.ctx.errors.push(FortranError::new(
-                            Phase::Sema,
-                            span,
-                            String::from("invalid literal value or KIND specifier"),
-                        ));
-                        ConstVal::Int(0, self.ctx.opts.default_int_kind)
+                let cv = match eval_literal(expr, &env) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let msg = e.map_or_else(
+                            || String::from("invalid literal value or KIND specifier"),
+                            |e| e.to_string(),
+                        );
+                        self.ctx
+                            .errors
+                            .push(FortranError::new(Phase::Sema, span, msg));
+                        ConstVal::Int(0, self.ctx.opts.kinds.int)
                     }
                 };
                 HirExpr::new(cv.ftype(), HirExprKind::Const(cv), span)
@@ -709,7 +711,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 let rk = match (r_ok.then_some(hr.ty.base), i_ok.then_some(hi.ty.base)) {
                     (Some(BaseType::Real(a)), Some(BaseType::Real(b))) => a.max(b),
                     (Some(BaseType::Real(a)), _) | (_, Some(BaseType::Real(a))) => a,
-                    _ => self.ctx.opts.default_real_kind,
+                    _ => self.ctx.opts.kinds.real,
                 };
                 if !r_ok {
                     hr = HirExpr::new(
@@ -1057,7 +1059,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         String::from("empty array constructor requires a type-spec"),
                     ));
                 }
-                let eb = elem_base.unwrap_or(BaseType::Integer(self.ctx.opts.default_int_kind));
+                let eb = elem_base.unwrap_or(BaseType::Integer(self.ctx.opts.kinds.int));
                 let sdim = match const_count {
                     Some(n) => StaticDim::Const { lower: 1, upper: n },
                     None => StaticDim::Dynamic {
@@ -1125,7 +1127,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                                 "array constructor implied-DO index `{var}` must be a scalar INTEGER"
                             ),
                         ));
-                        BaseType::Integer(self.ctx.opts.default_int_kind)
+                        BaseType::Integer(self.ctx.opts.kinds.int)
                     }
                     None => match implicit_type_of(&self.implicit, var) {
                         Some(bt) if bt.is_integer() => bt,
@@ -1137,9 +1139,9 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                                     "array constructor implied-DO index `{var}` must be a scalar INTEGER"
                                 ),
                             ));
-                            BaseType::Integer(self.ctx.opts.default_int_kind)
+                            BaseType::Integer(self.ctx.opts.kinds.int)
                         }
-                        None => BaseType::Integer(self.ctx.opts.default_int_kind),
+                        None => BaseType::Integer(self.ctx.opts.kinds.int),
                     },
                 };
                 let hs = Self::coerce_expr_base(
@@ -1310,8 +1312,8 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             );
             return if is_logical_res {
                 HirExpr::new(
-                    FType::scalar(BaseType::LOGICAL4),
-                    HirExprKind::Const(ConstVal::Logical(false, 4)),
+                    FType::scalar(self.default_logical()),
+                    HirExprKind::Const(ConstVal::Logical(false, self.ctx.opts.kinds.logical())),
                     span,
                 )
             } else {
@@ -1405,7 +1407,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 }
                 HirExpr::new(
                     FType {
-                        base: BaseType::LOGICAL4,
+                        base: self.default_logical(),
                         array: res_array,
                     },
                     HirExprKind::Binary {
@@ -1539,7 +1541,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         // 8. Standard intrinsic functions (unless explicitly declared EXTERNAL).
         if !self.external_names.contains_key(name)
             && !prefer_defined_ext
-            && let Some(ispec) = lookup_intrinsic_fn(&intr_target)
+            && let Some(ispec) = lookup_intrinsic_fn(&intr_target, self.ctx.opts.kinds)
         {
             return self.lower_intrinsic_fn(&intr_target, ispec, args, span);
         }
@@ -1867,7 +1869,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                             span,
                             format!("undeclared function `{name}` (IMPLICIT NONE is active)"),
                         ));
-                        BaseType::Real(self.ctx.opts.default_real_kind)
+                        BaseType::Real(self.ctx.opts.kinds.real)
                     }
                 };
                 FType::scalar(bt)
@@ -1915,7 +1917,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             && !self.visible_procs.get(name).is_some_and(|s| !s.is_abstract)
             && (self.external_names.contains_key(name)
                 || (!is_compile_time_inquiry(intr_target)
-                    && lookup_intrinsic_fn(intr_target).is_none()))
+                    && lookup_intrinsic_fn(intr_target, self.ctx.opts.kinds).is_none()))
         {
             self.ctx.errors.push(FortranError::new(
                 Phase::Sema,
@@ -2566,7 +2568,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     span,
                     format!("EXTERNAL procedure `{name}` has no IMPLICIT type"),
                 ));
-                BaseType::Real(self.ctx.opts.default_real_kind)
+                BaseType::Real(self.ctx.opts.kinds.real)
             } else {
                 match implicit_type_of(&self.implicit, name) {
                     Some(bt) => bt,
@@ -2576,7 +2578,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                             span,
                             format!("undeclared function `{name}` (IMPLICIT NONE is active)"),
                         ));
-                        BaseType::Real(self.ctx.opts.default_real_kind)
+                        BaseType::Real(self.ctx.opts.kinds.real)
                     }
                 }
             };

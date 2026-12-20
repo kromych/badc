@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use super::super::ast::*;
 use super::super::diag::{FortranError, Phase};
 use super::super::hir::*;
+use super::super::kinds::Kinds;
 use super::super::span::Span;
 use super::super::types::*;
 use super::const_eval::{
@@ -318,8 +319,7 @@ fn walk_data_target_inner<F>(
     implicit: Option<&BTreeMap<u8, BaseType>>,
     proc_scope: ConstProcScope<'_>,
     types: &TypeTable,
-    default_int_kind: u8,
-    default_real_kind: u8,
+    kinds: Kinds,
     loop_vars: &mut BTreeMap<String, Option<i64>>,
     steps: &mut usize,
     bad_spans: &mut Vec<Span>,
@@ -347,8 +347,8 @@ fn walk_data_target_inner<F>(
                 implicit,
                 proc_scope,
                 types,
-                default_int_kind,
-                default_real_kind,
+                kinds,
+                kind_errors: None,
                 step_budget: None,
                 require_const: false,
             };
@@ -397,8 +397,7 @@ fn walk_data_target_inner<F>(
                         implicit,
                         proc_scope,
                         types,
-                        default_int_kind,
-                        default_real_kind,
+                        kinds,
                         loop_vars,
                         steps,
                         bad_spans,
@@ -504,8 +503,7 @@ pub(crate) fn apply_data_target_with<S, K, R, W>(
     implicit: Option<&BTreeMap<u8, BaseType>>,
     proc_scope: ConstProcScope<'_>,
     types: &TypeTable,
-    default_int_kind: u8,
-    default_real_kind: u8,
+    kinds: Kinds,
     mut resolve_var: R,
     mut write_elem: W,
 ) -> Vec<Span>
@@ -527,8 +525,7 @@ where
         implicit,
         proc_scope,
         types,
-        default_int_kind,
-        default_real_kind,
+        kinds,
         &mut loop_vars,
         &mut steps,
         &mut bad_spans,
@@ -541,8 +538,8 @@ where
                 implicit,
                 proc_scope,
                 types,
-                default_int_kind,
-                default_real_kind,
+                kinds,
+                kind_errors: None,
                 step_budget: None,
                 require_const: false,
             };

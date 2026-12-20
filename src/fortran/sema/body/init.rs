@@ -616,8 +616,6 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 invalid_data.insert(name);
             }
         }
-        let def_i = self.ctx.opts.default_int_kind;
-        let def_r = self.ctx.opts.default_real_kind;
         let mut data_errs: Vec<FortranError> = Vec::new();
         let mut reported_val_err = false;
         let mut writer = LocalInitWriter {
@@ -641,8 +639,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             Some(&self.implicit),
             proc_scope!(self),
             &self.ctx.types,
-            def_i,
-            def_r,
+            self.ctx.opts.kinds,
             |w, name, _span| {
                 if invalid_data.contains(name) {
                     return None;

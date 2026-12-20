@@ -826,7 +826,7 @@ impl SigScope {
         } else if ctx.opts.implicit_none {
             BTreeMap::new()
         } else {
-            default_implicit_table(ctx.opts.default_int_kind, ctx.opts.default_real_kind)
+            default_implicit_table(ctx.opts.kinds.int, ctx.opts.kinds.real)
         };
         SigScope {
             implicit,
@@ -2664,7 +2664,7 @@ impl<'s> SigBuilder<'s> {
                                             ),
                                         ));
                                     }
-                                    BaseType::Real(ctx.opts.default_real_kind)
+                                    BaseType::Real(ctx.opts.kinds.real)
                                 }
                             };
                             FType::scalar(base)
@@ -2760,7 +2760,7 @@ impl<'s> SigBuilder<'s> {
                         if emit_errors {
                             ctx.errors.push(e);
                         }
-                        BaseType::Real(ctx.opts.default_real_kind)
+                        BaseType::Real(ctx.opts.kinds.real)
                     }
                 };
                 FType::scalar(base)
@@ -2780,7 +2780,7 @@ impl<'s> SigBuilder<'s> {
                                 ),
                             ));
                         }
-                        BaseType::Real(ctx.opts.default_real_kind)
+                        BaseType::Real(ctx.opts.kinds.real)
                     }
                 };
                 FType::scalar(base)

@@ -2655,3 +2655,69 @@ fn defined_input_output_interfaces_are_rejected_by_name() {
         &cases.each_ref().map(String::as_str),
     );
 }
+
+#[test]
+fn unsupported_kind_values_are_diagnosed() {
+    let cases = [
+        ("integer(3) :: a", "unsupported INTEGER kind (3)"),
+        ("integer(16) :: a", "unsupported INTEGER kind (16)"),
+        ("real(16) :: a", "unsupported REAL kind (16)"),
+        ("real*10 :: a", "unsupported REAL kind (10)"),
+        ("complex*32 :: z", "unsupported COMPLEX kind (16)"),
+        ("complex*7 :: z", "unsupported COMPLEX*7"),
+        ("logical(3) :: l", "unsupported LOGICAL kind (3)"),
+        ("character(kind=2) :: c", "unsupported CHARACTER kind (2)"),
+        (
+            "integer(selected_int_kind(30)) :: n",
+            "unsupported INTEGER kind (-1)",
+        ),
+        (
+            "real(selected_real_kind(30)) :: x",
+            "unsupported REAL kind (-1)",
+        ),
+        (
+            "use iso_fortran_env\n  real(real128) :: q",
+            "unsupported REAL kind (-1)",
+        ),
+        ("print *, 70000_3", "unsupported INTEGER kind (3)"),
+        ("print *, 1.0_10", "unsupported REAL kind (10)"),
+        ("print *, .true._3", "unsupported LOGICAL kind (3)"),
+        ("print *, int(5, 16)", "unsupported INTEGER kind (16)"),
+        (
+            "print *, nint(2d0**40, 16)",
+            "unsupported INTEGER kind (16)",
+        ),
+        ("print *, real(1.5d0, 3)", "unsupported REAL kind (3)"),
+        (
+            "print *, kind(real(1.0, kind=selected_real_kind(100)))",
+            "unsupported REAL kind (-1)",
+        ),
+        (
+            "print *, cmplx(1.0, 2.0, 16)",
+            "unsupported COMPLEX kind (16)",
+        ),
+        (
+            "print *, logical(.true., 3)",
+            "unsupported LOGICAL kind (3)",
+        ),
+        ("print *, ichar('b', 3)", "unsupported INTEGER kind (3)"),
+        ("print *, char(66, 2)", "unsupported CHARACTER kind (2)"),
+        (
+            "integer, parameter :: k = int(5, 16)",
+            "unsupported INTEGER kind (16)",
+        ),
+        (
+            "real(8), parameter :: x = 1.0_10",
+            "unsupported REAL kind (10)",
+        ),
+        (
+            "integer, parameter :: k = kind(.true._3)",
+            "unsupported LOGICAL kind (3)",
+        ),
+    ];
+    for (decl, msg) in cases {
+        let src = format!("program p\n  {decl}\nend program\n");
+        let errs = analyze(&src).expect_err(decl);
+        assert!(errs.iter().any(|e| e.message == msg), "{decl}: {errs:?}");
+    }
+}

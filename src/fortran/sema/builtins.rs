@@ -349,7 +349,7 @@ impl SemaCtx {
             ("int64", 8),
             ("real32", 4),
             ("real64", 8),
-            ("real128", 8),
+            ("real128", -1),
             ("input_unit", 5),
             ("output_unit", 6),
             ("error_unit", 0),
@@ -359,8 +359,10 @@ impl SemaCtx {
             ("numeric_storage_size", 32),
             ("file_storage_size", 8),
         ];
+        let def_int = self.opts.kinds.int;
         for (k, v) in int_consts {
-            env.constants.insert(String::from(k), ConstVal::Int(v, 4));
+            env.constants
+                .insert(String::from(k), ConstVal::Int(v, def_int));
         }
         for pname in ["compiler_version", "compiler_options"] {
             env.intrinsic_names
@@ -405,7 +407,8 @@ impl SemaCtx {
             ("c_char", 1),
         ];
         for (k, v) in c_kinds {
-            cb.constants.insert(String::from(k), ConstVal::Int(v, 4));
+            cb.constants
+                .insert(String::from(k), ConstVal::Int(v, def_int));
         }
         cb.constants.insert(
             String::from("c_null_char"),

@@ -4,11 +4,17 @@
 mod infer;
 mod intrinsics;
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
+use alloc::string::ToString;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use crate::fortran::ast::*;
+use crate::fortran::diag::{FortranError, Phase};
+use crate::fortran::kinds::{Kinds, TypeCategory, UnsupportedKind};
+use crate::fortran::span::Span;
 use crate::fortran::token::KindSpec;
 use crate::fortran::types::{BaseType, CharLen, ConstVal, DerivedId, FType, TypeTable};
 
@@ -49,8 +55,9 @@ pub(crate) struct ConstEnv<'a> {
     pub implicit: Option<&'a BTreeMap<u8, BaseType>>,
     pub proc_scope: ConstProcScope<'a>,
     pub types: &'a TypeTable,
-    pub default_int_kind: u8,
-    pub default_real_kind: u8,
+    pub kinds: Kinds,
+    /// Receives the kind values literals and KIND= arguments name that are not supported.
+    pub kind_errors: Option<&'a RefCell<Vec<FortranError>>>,
     pub step_budget: Option<&'a core::cell::Cell<usize>>,
     pub require_const: bool,
 }
@@ -115,16 +122,102 @@ impl<'a> ConstEnv<'a> {
         }
     }
 
-    /// Resolve a `KIND` specifier on a literal.
-    pub fn resolve_kind_spec(&self, spec: &KindSpec) -> Option<u8> {
-        let raw = match spec {
-            KindSpec::Int(k) => *k,
-            KindSpec::Name(name) => self.constants.get(name)?.as_i64()?,
-        };
-        if !(1..=16).contains(&raw) {
-            return None;
+    /// The kind `value` names for `category`, reporting an unsupported one at `span`.
+    pub fn resolve_kind(&self, category: TypeCategory, value: i64, span: Span) -> Option<u8> {
+        Kinds::resolve(category, value)
+            .map_err(|e| self.report_kind(e, span))
+            .ok()
+    }
+
+    fn report_kind(&self, e: UnsupportedKind, span: Span) {
+        if let Some(sink) = self.kind_errors {
+            sink.borrow_mut()
+                .push(FortranError::new(Phase::Sema, span, e.to_string()));
         }
-        Some(raw as u8)
+    }
+
+    /// The kind of a literal of `category` with kind parameter `spec`, or its default kind.
+    fn literal_kind(
+        &self,
+        category: TypeCategory,
+        spec: Option<&KindSpec>,
+    ) -> Result<u8, Option<UnsupportedKind>> {
+        let Some(spec) = spec else {
+            return Ok(self.kinds.default_of(category));
+        };
+        let value = match spec {
+            KindSpec::Int(k) => *k,
+            KindSpec::Name(name) => self
+                .constants
+                .get(name)
+                .and_then(ConstVal::as_i64)
+                .ok_or(None)?,
+        };
+        Kinds::resolve(category, value).map_err(Some)
+    }
+}
+
+/// The value of a KIND= argument `arg` selecting a kind of `category`, `default` when absent.
+pub(super) fn eval_kind_arg(
+    arg: Option<&Expr>,
+    default: u8,
+    category: TypeCategory,
+    env: &ConstEnv<'_>,
+) -> Option<u8> {
+    let Some(e) = arg else {
+        return Some(default);
+    };
+    env.resolve_kind(category, eval_const_expr(e, env)?.as_i64()?, e.span)
+}
+
+/// The value of a literal constant; `Err(Some(_))` when its kind parameter is not supported.
+pub(crate) fn eval_literal(
+    expr: &Expr,
+    env: &ConstEnv<'_>,
+) -> Result<ConstVal, Option<UnsupportedKind>> {
+    match &expr.kind {
+        ExprKind::IntLit { value, kind } => {
+            let mut k = env.literal_kind(TypeCategory::Integer, kind.as_ref())?;
+            if kind.is_none() && k < 8 && i32::try_from(*value).is_err() {
+                k = 8;
+            }
+            Ok(ConstVal::Int(trunc_int_kind(*value as i64, k), k))
+        }
+        ExprKind::RealLit {
+            text,
+            is_double,
+            kind,
+        } => {
+            let k = if *is_double && kind.is_none() {
+                Kinds::DOUBLE
+            } else {
+                env.literal_kind(TypeCategory::Real, kind.as_ref())?
+            };
+            let v = text.parse::<f64>().map_err(|_| None)?;
+            Ok(ConstVal::Real(round_real_kind(v, k), k))
+        }
+        ExprKind::BozLit { radix, digits } => {
+            let clean: String = digits
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
+            let u = u64::from_str_radix(&clean, u32::from(*radix)).map_err(|_| None)?;
+            let k = if u > i32::MAX as u64 {
+                8
+            } else {
+                env.kinds.int.max(4)
+            };
+            Ok(ConstVal::Int(u as i64, k))
+        }
+        ExprKind::StringLit { value, kind } => {
+            env.literal_kind(TypeCategory::Character, kind.as_ref())?;
+            Ok(ConstVal::Char(value.as_bytes().to_vec()))
+        }
+        ExprKind::LogicalLit { value, kind } => {
+            let k = env.literal_kind(TypeCategory::Logical, kind.as_ref())?;
+            Ok(ConstVal::Logical(*value, k))
+        }
+        _ => Err(None),
     }
 }
 
@@ -175,75 +268,23 @@ pub(crate) fn eval_const_expr(expr: &Expr, env: &ConstEnv<'_>) -> Option<ConstVa
         return None;
     }
     match &expr.kind {
-        ExprKind::IntLit { value, kind } => {
-            let k = match kind {
-                Some(ks) => env.resolve_kind_spec(ks)?,
-                None => env.default_int_kind,
-            };
-            let k = if k <= 1 {
-                1
-            } else if k <= 2 {
-                2
-            } else if k <= 4 && *value >= i32::MIN as i128 && *value <= i32::MAX as i128 {
-                4
-            } else if k <= 4 && kind.is_none() {
-                8
-            } else if k <= 4 {
-                4
-            } else {
-                8
-            };
-            Some(ConstVal::Int(trunc_int_kind(*value as i64, k), k))
-        }
-        ExprKind::RealLit {
-            text,
-            is_double,
-            kind,
-        } => {
-            let k = if let Some(ks) = kind {
-                let raw = env.resolve_kind_spec(ks)?;
-                if raw >= 8 { 8 } else { 4 }
-            } else if *is_double {
-                8
-            } else {
-                env.default_real_kind
-            };
-            let v = text.parse::<f64>().ok()?;
-            let v = if k == 4 { (v as f32) as f64 } else { v };
-            Some(ConstVal::Real(v, k))
-        }
-        ExprKind::BozLit { radix, digits } => {
-            let clean: String = digits
-                .chars()
-                .filter(|c| !c.is_ascii_whitespace())
-                .collect();
-            let u = u64::from_str_radix(&clean, u32::from(*radix)).ok()?;
-            let k = if u > i32::MAX as u64 {
-                8
-            } else {
-                env.default_int_kind.max(4)
-            };
-            Some(ConstVal::Int(u as i64, k))
-        }
-        ExprKind::StringLit { value, kind } => {
-            if let Some(ks) = kind
-                && env.resolve_kind_spec(ks)? != 1
-            {
-                return None;
+        ExprKind::IntLit { .. }
+        | ExprKind::RealLit { .. }
+        | ExprKind::BozLit { .. }
+        | ExprKind::StringLit { .. }
+        | ExprKind::LogicalLit { .. } => match eval_literal(expr, env) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                if let Some(e) = e {
+                    env.report_kind(e, expr.span);
+                }
+                None
             }
-            Some(ConstVal::Char(value.as_bytes().to_vec()))
-        }
-        ExprKind::LogicalLit { value, kind } => {
-            let k = match kind {
-                Some(ks) => env.resolve_kind_spec(ks)?,
-                None => 4,
-            };
-            Some(ConstVal::Logical(*value, normalize_int_kind(k)))
-        }
+        },
         ExprKind::ComplexLit { re, im } => {
             let r = eval_const_expr(re, env)?;
             let i = eval_const_expr(im, env)?;
-            let k = max_real_kind(&r, &i, env.default_real_kind);
+            let k = max_real_kind(&r, &i, env.kinds.real);
             Some(ConstVal::Complex(
                 round_real_kind(r.as_f64()?, k),
                 round_real_kind(i.as_f64()?, k),
@@ -266,7 +307,7 @@ pub(crate) fn eval_const_expr(expr: &Expr, env: &ConstEnv<'_>) -> Option<ConstVa
         ExprKind::Binary { op, lhs, rhs } => {
             let a = eval_const_expr(lhs, env)?;
             let b = eval_const_expr(rhs, env)?;
-            eval_const_binary(op, &a, &b)
+            eval_const_binary(op, &a, &b, env.kinds)
         }
         ExprKind::ArrayCtor { type_spec, items } => {
             let explicit_base = match type_spec {
@@ -583,64 +624,43 @@ pub(crate) fn resolve_type_spec_in_env(
     ts: &TypeSpec,
     env: &ConstEnv<'_>,
     strict_const: bool,
-    span: crate::fortran::span::Span,
-) -> Result<BaseType, crate::fortran::diag::FortranError> {
-    use crate::fortran::diag::{FortranError, Phase};
-    let err = |msg: alloc::string::String| Err(FortranError::new(Phase::Sema, span, msg));
+    span: Span,
+) -> Result<BaseType, FortranError> {
+    let err = |msg: alloc::string::String| FortranError::new(Phase::Sema, span, msg);
+    // A COMPLEX*n byte count is twice the kind.
+    let kind_of = |category: TypeCategory, kind: &Option<Box<Expr>>, bytes: bool| {
+        let Some(e) = kind else {
+            return Ok(env.kinds.default_of(category));
+        };
+        let n = eval_const_expr(e, env)
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| err(alloc::string::String::from("non-constant kind")))?;
+        if bytes && n % 2 != 0 {
+            return Err(err(alloc::format!("unsupported COMPLEX*{n}")));
+        }
+        Kinds::resolve(category, if bytes { n / 2 } else { n }).map_err(|e| err(e.to_string()))
+    };
     match ts {
-        TypeSpec::Integer { kind } => {
-            let k = match kind {
-                Some(e) => match eval_const_expr(e, env).and_then(|v| v.as_i64()) {
-                    Some(n) => normalize_int_kind(n.clamp(1, 8) as u8),
-                    None => return err(alloc::string::String::from("non-constant kind")),
-                },
-                None => env.default_int_kind,
-            };
-            Ok(BaseType::Integer(k))
-        }
-        TypeSpec::Real { kind } => {
-            let k = match kind {
-                Some(e) => match eval_const_expr(e, env).and_then(|v| v.as_i64()) {
-                    Some(n) => normalize_real_kind(n.clamp(4, 8) as u8),
-                    None => return err(alloc::string::String::from("non-constant kind")),
-                },
-                None => env.default_real_kind,
-            };
-            Ok(BaseType::Real(k))
-        }
-        TypeSpec::DoublePrecision => Ok(BaseType::Real(8)),
-        TypeSpec::DoubleComplex => Ok(BaseType::Complex(8)),
-        TypeSpec::Complex { kind, is_byte_star } => {
-            let k = match kind {
-                Some(e) => match eval_const_expr(e, env).and_then(|v| v.as_i64()) {
-                    Some(raw) => {
-                        let eff = if *is_byte_star { raw / 2 } else { raw };
-                        normalize_real_kind(eff.clamp(4, 8) as u8)
-                    }
-                    None => return err(alloc::string::String::from("non-constant kind")),
-                },
-                None => env.default_real_kind,
-            };
-            Ok(BaseType::Complex(k))
-        }
-        TypeSpec::Logical { kind } => {
-            let k = match kind {
-                Some(e) => match eval_const_expr(e, env).and_then(|v| v.as_i64()) {
-                    Some(n) => normalize_int_kind(n.clamp(1, 8) as u8),
-                    None => return err(alloc::string::String::from("non-constant kind")),
-                },
-                None => 4,
-            };
-            Ok(BaseType::Logical(k))
-        }
+        TypeSpec::Integer { kind } => Ok(BaseType::Integer(kind_of(
+            TypeCategory::Integer,
+            kind,
+            false,
+        )?)),
+        TypeSpec::Real { kind } => Ok(BaseType::Real(kind_of(TypeCategory::Real, kind, false)?)),
+        TypeSpec::DoublePrecision => Ok(BaseType::Real(Kinds::DOUBLE)),
+        TypeSpec::DoubleComplex => Ok(BaseType::Complex(Kinds::DOUBLE)),
+        TypeSpec::Complex { kind, is_byte_star } => Ok(BaseType::Complex(kind_of(
+            TypeCategory::Complex,
+            kind,
+            *is_byte_star,
+        )?)),
+        TypeSpec::Logical { kind } => Ok(BaseType::Logical(kind_of(
+            TypeCategory::Logical,
+            kind,
+            false,
+        )?)),
         TypeSpec::Character { len, kind } => {
-            if let Some(ke) = kind {
-                match eval_const_expr(ke, env).and_then(|v| v.as_i64()) {
-                    Some(1) => {}
-                    Some(k) => return err(alloc::format!("unsupported CHARACTER kind ({k})")),
-                    None => return err(alloc::string::String::from("non-constant kind")),
-                }
-            }
+            kind_of(TypeCategory::Character, kind, false)?;
             let cl = match len {
                 None => CharLen::Const(1),
                 Some(CharLenSpec::Assumed) if !strict_const => CharLen::Assumed,
@@ -648,16 +668,24 @@ pub(crate) fn resolve_type_spec_in_env(
                 Some(CharLenSpec::Expr(e)) => {
                     if let Some(n) = eval_const_expr(e, env).and_then(|v| v.as_i64()) {
                         if n > crate::fortran::sema::MAX_STATIC_OBJECT_BYTES as i64 {
-                            return err(alloc::format!("CHARACTER length ({n}) exceeds limit"));
+                            return Err(err(alloc::format!(
+                                "CHARACTER length ({n}) exceeds limit"
+                            )));
                         }
                         CharLen::Const(n.max(0) as usize)
                     } else if strict_const {
-                        return err(alloc::string::String::from("non-constant character length"));
+                        return Err(err(alloc::string::String::from(
+                            "non-constant character length",
+                        )));
                     } else {
                         CharLen::Dynamic
                     }
                 }
-                _ => return err(alloc::string::String::from("non-constant character length")),
+                _ => {
+                    return Err(err(alloc::string::String::from(
+                        "non-constant character length",
+                    )));
+                }
             };
             Ok(BaseType::Character(cl))
         }
@@ -668,7 +696,7 @@ pub(crate) fn resolve_type_spec_in_env(
             if name == "c_ptr" || name == "c_funptr" {
                 return Ok(BaseType::CPtr);
             }
-            err(alloc::format!("unknown derived type `{name}`"))
+            Err(err(alloc::format!("unknown derived type `{name}`")))
         }
     }
 }
@@ -795,10 +823,6 @@ pub(crate) fn trunc_int_kind(v: i64, k: u8) -> i64 {
     }
 }
 
-pub(crate) fn normalize_real_kind(k: u8) -> u8 {
-    if k >= 8 { 8 } else { 4 }
-}
-
 pub(crate) fn round_real_kind(v: f64, k: u8) -> f64 {
     if k == 4 { (v as f32) as f64 } else { v }
 }
@@ -875,18 +899,23 @@ where
     }
 }
 
-pub(super) fn binary_result_base(op: &BinaryOp, a: BaseType, b: BaseType) -> Option<BaseType> {
+pub(super) fn binary_result_base(
+    op: &BinaryOp,
+    a: BaseType,
+    b: BaseType,
+    kinds: Kinds,
+) -> Option<BaseType> {
     match op {
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Power => {
             (a.is_numeric() && b.is_numeric()).then(|| BaseType::promote_numeric(a, b))
         }
         BinaryOp::Eq | BinaryOp::Ne => ((a.is_numeric() && b.is_numeric())
             || (a.is_character() && b.is_character()))
-        .then_some(BaseType::LOGICAL4),
+        .then_some(BaseType::Logical(kinds.logical())),
         BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
             ((a.is_numeric() && !a.is_complex() && b.is_numeric() && !b.is_complex())
                 || (a.is_character() && b.is_character()))
-            .then_some(BaseType::LOGICAL4)
+            .then_some(BaseType::Logical(kinds.logical()))
         }
         BinaryOp::And | BinaryOp::Or | BinaryOp::Eqv | BinaryOp::Neqv => {
             if let (BaseType::Logical(ka), BaseType::Logical(kb)) = (a, b) {
@@ -939,7 +968,12 @@ pub(super) fn eval_const_unary(op: &UnaryOp, v: &ConstVal) -> Option<ConstVal> {
     )
 }
 
-pub(super) fn eval_const_binary(op: &BinaryOp, a: &ConstVal, b: &ConstVal) -> Option<ConstVal> {
+pub(super) fn eval_const_binary(
+    op: &BinaryOp,
+    a: &ConstVal,
+    b: &ConstVal,
+    kinds: Kinds,
+) -> Option<ConstVal> {
     if matches!(a, ConstVal::Array { .. }) || matches!(b, ConstVal::Array { .. }) {
         let (dims, len, a_base, b_base) = match (a, b) {
             (
@@ -984,7 +1018,7 @@ pub(super) fn eval_const_binary(op: &BinaryOp, a: &ConstVal, b: &ConstVal) -> Op
                 ConstVal::Array { elems, .. } => &elems[i],
                 s => s,
             };
-            let v = eval_const_binary(op, xa, xb)?;
+            let v = eval_const_binary(op, xa, xb, kinds)?;
             bytes = bytes.saturating_add(const_val_mem_cost(&v));
             if bytes > MAX_CONST_BYTES {
                 return None;
@@ -993,7 +1027,7 @@ pub(super) fn eval_const_binary(op: &BinaryOp, a: &ConstVal, b: &ConstVal) -> Op
         }
         let new_base = match out.first() {
             Some(first) => first.base_type(),
-            None => binary_result_base(op, a_base, b_base)?,
+            None => binary_result_base(op, a_base, b_base, kinds)?,
         };
         return Some(ConstVal::Array {
             elem_base: new_base,
@@ -1082,7 +1116,7 @@ pub(super) fn eval_const_binary(op: &BinaryOp, a: &ConstVal, b: &ConstVal) -> Op
                     }
                 }
             };
-            Some(ConstVal::Logical(res, 4))
+            Some(ConstVal::Logical(res, kinds.logical()))
         }
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Power => {
             let promoted = BaseType::promote_numeric(a.base_type(), b.base_type());
@@ -1281,9 +1315,9 @@ pub(super) fn resolve_const_loop_var_kind(name: &str, env: &ConstEnv<'_>) -> Opt
             _ => None,
         };
     }
-    Some(env.default_int_kind)
+    Some(env.kinds.int)
 }
 
 pub(super) fn loop_var_int_kind(name: &str, env: &ConstEnv<'_>) -> u8 {
-    resolve_const_loop_var_kind(name, env).unwrap_or(env.default_int_kind)
+    resolve_const_loop_var_kind(name, env).unwrap_or(env.kinds.int)
 }

@@ -315,7 +315,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         } else if ctx.opts.implicit_none {
             BTreeMap::new()
         } else {
-            default_implicit_table(ctx.opts.default_int_kind, ctx.opts.default_real_kind)
+            default_implicit_table(ctx.opts.kinds.int, ctx.opts.kinds.real)
         };
         let mut const_ptr_alloc_vars = BTreeSet::new();
         if let Some(h) = host.as_deref() {
@@ -566,6 +566,10 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         proc_scope!(self)
     }
 
+    pub(super) fn default_logical(&self) -> BaseType {
+        BaseType::Logical(self.ctx.opts.kinds.logical())
+    }
+
     pub(super) fn const_env(&self) -> ConstEnv<'_> {
         self.ctx
             .const_env(&self.constants, &self.var_types, &self.derived_map)
@@ -643,7 +647,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 span,
                 format!("undeclared variable `{name}` (IMPLICIT NONE is active)"),
             ));
-            FType::scalar(BaseType::Real(self.ctx.opts.default_real_kind))
+            FType::scalar(BaseType::Real(self.ctx.opts.kinds.real))
         };
         if ft.array.is_none()
             && let Some(ds) = self.dim_specs_map.get(name)

@@ -156,6 +156,6 @@ All these demos fetch the upstream sources from the vendor-deps mirror.
 * Zig: the bundled `std` is a subset.
 * Fortran: the object-oriented features of Fortran 2003 (`EXTENDS`, `CLASS`,
   type-bound procedures), parameterized derived types and coarrays are not
-  implemented; `REAL(16)` is `REAL(8)`.
+  implemented; `REAL(16)` and `INTEGER(16)` are not supported.
 
 Each README lists its frontend's limits in full.

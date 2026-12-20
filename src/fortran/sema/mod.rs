@@ -22,6 +22,7 @@ use alloc::vec::Vec;
 use super::ast::*;
 use super::diag::{FortranError, Phase};
 use super::hir::*;
+use super::kinds::Kinds;
 use super::types::*;
 
 use self::body::ProcAnalyzer;
@@ -67,24 +68,12 @@ pub struct SourceUnit {
 }
 
 /// Semantic analysis options.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SemaOptions {
-    pub default_int_kind: u8,
-    pub default_real_kind: u8,
+    pub kinds: Kinds,
     pub implicit_none: bool,
     /// External module interfaces loaded from `.mod` files on disk (for separate `-c` builds).
     pub external_modules: Vec<ModuleInterface>,
-}
-
-impl Default for SemaOptions {
-    fn default() -> Self {
-        Self {
-            default_int_kind: 4,
-            default_real_kind: 4,
-            implicit_none: false,
-            external_modules: Vec::new(),
-        }
-    }
 }
 
 /// Exported procedure signature stored in a [`ModuleInterface`].
@@ -192,6 +181,8 @@ pub(crate) struct SemaCtx {
     pub emitted_modules: Vec<String>,
     pub main_proc: Option<ProcId>,
     pub errors: Vec<FortranError>,
+    /// Unsupported kinds that constant evaluation met, moved to `errors` once per unit.
+    pub kind_errors: core::cell::RefCell<Vec<FortranError>>,
     pub next_anon_id: u32,
 }
 
@@ -211,6 +202,7 @@ impl SemaCtx {
             emitted_modules: Vec::new(),
             main_proc: None,
             errors: Vec::new(),
+            kind_errors: core::cell::RefCell::new(Vec::new()),
             next_anon_id: 0,
         };
         ctx.register_builtin_modules();
@@ -235,8 +227,8 @@ impl SemaCtx {
             implicit: None,
             proc_scope: ConstProcScope::default(),
             types: &self.types,
-            default_int_kind: self.opts.default_int_kind,
-            default_real_kind: self.opts.default_real_kind,
+            kinds: self.opts.kinds,
+            kind_errors: Some(&self.kind_errors),
             step_budget: None,
             require_const: false,
         }
@@ -567,8 +559,13 @@ pub fn analyze_units(
     // Topologically order modules by `USE` dependencies.
     let ordered_mods = topo_sort_modules(&mod_list);
 
-    fn tag_errors(errors: &mut [FortranError], start: usize, file: &str) {
-        for err in &mut errors[start..] {
+    fn tag_errors(ctx: &mut SemaCtx, start: usize, file: &str) {
+        for e in ctx.kind_errors.take() {
+            if !ctx.errors[start..].contains(&e) {
+                ctx.errors.push(e);
+            }
+        }
+        for err in &mut ctx.errors[start..] {
             if err.file.is_none() {
                 err.file = Some(String::from(file));
             }
@@ -581,7 +578,7 @@ pub fn analyze_units(
         let (u_idx, ext_only, m) = mod_list[idx];
         let err_start = ctx.errors.len();
         analyze_module_spec(&mut ctx, u_idx, ext_only, m, &mut mod_proc_jobs);
-        tag_errors(&mut ctx.errors, err_start, &units[u_idx].file_name);
+        tag_errors(&mut ctx, err_start, &units[u_idx].file_name);
     }
 
     // Pass 2: Pre-register all external SUBROUTINE / FUNCTION signatures.
@@ -597,13 +594,13 @@ pub fn analyze_units(
                     sub.name
                 ),
             ));
-            tag_errors(&mut ctx.errors, err_start, &units[u_idx].file_name);
+            tag_errors(&mut ctx, err_start, &units[u_idx].file_name);
             continue;
         }
         let norm_bind_c = validate_bind_c_name(&sub.bind_c, sub.span, &mut ctx.errors);
         let link = external_link_name(&sub.name, &norm_bind_c);
         let sig = body::compute_subprogram_sig(&mut ctx, sub, None, &link);
-        tag_errors(&mut ctx.errors, err_start, &units[u_idx].file_name);
+        tag_errors(&mut ctx, err_start, &units[u_idx].file_name);
         let mut stub = HirProc::new_stub(
             sub.name.clone(),
             link.clone(),
@@ -642,7 +639,7 @@ pub fn analyze_units(
         if !ext_only {
             let err_start = ctx.errors.len();
             analyze_block_data(&mut ctx, bd);
-            tag_errors(&mut ctx.errors, err_start, &units[u_idx].file_name);
+            tag_errors(&mut ctx, err_start, &units[u_idx].file_name);
         }
     }
 
@@ -651,14 +648,14 @@ pub fn analyze_units(
         if !ext_only {
             let err_start = ctx.errors.len();
             ProcAnalyzer::analyze_subprogram(&mut ctx, sub, Some(&mod_name), None, pid);
-            tag_errors(&mut ctx.errors, err_start, &units[u_idx].file_name);
+            tag_errors(&mut ctx, err_start, &units[u_idx].file_name);
         }
     }
 
     for (u_idx, _ext_only, sub, pid) in ext_proc_jobs {
         let err_start = ctx.errors.len();
         ProcAnalyzer::analyze_subprogram(&mut ctx, sub, None, None, pid);
-        tag_errors(&mut ctx.errors, err_start, &units[u_idx].file_name);
+        tag_errors(&mut ctx, err_start, &units[u_idx].file_name);
     }
 
     for &(u_idx, ext_only, main_prog) in &mains {
@@ -684,7 +681,7 @@ pub fn analyze_units(
         ctx.main_proc = Some(pid);
         let err_start = ctx.errors.len();
         ProcAnalyzer::analyze_main_program(&mut ctx, main_prog, pid);
-        tag_errors(&mut ctx.errors, err_start, &units[u_idx].file_name);
+        tag_errors(&mut ctx, err_start, &units[u_idx].file_name);
     }
 
     // Validate static/stack object and COMMON block sizes before IR lowering.

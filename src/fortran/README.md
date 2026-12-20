@@ -115,8 +115,10 @@ badc --interp hello.f90
 * `-ffree-form`, `-ffixed-form`, `--fortran-form=free|fixed`: force source form.
 * `-ffixed-line-length-none`, `-ffixed-line-length-0`, `-ffixed-line-length-<N>`:
   configure fixed-form line length (default 72).
-* `-fdefault-real-8`, `-fdefault-integer-8`: promote default `REAL` or
-  `INTEGER` kind to 8 bytes (`-fdefault-double-8` is accepted as a no-op).
+* `-fdefault-real-8`, `-fdefault-integer-8`: promote default `REAL` and
+  `COMPLEX`, or default `INTEGER` and `LOGICAL`, to kind 8, which the
+  specific intrinsic names follow (`-fdefault-double-8` is accepted as a
+  no-op).
 * `-fimplicit-none`: require explicit declarations everywhere.
 * `-cpp` / `-nocpp`: enable or disable C preprocessing explicitly.
 * `-J <dir>` / `-I <dir>`: module `.mod` output and search directories.
@@ -331,9 +333,11 @@ Not governed by the standard; gfortran 16 is the reference.
   input value, 5011 for an integer input value outside its kind, 5014 when
   memory runs out or an output field needs more than the engine's limit, 5016
   for an input list longer than its record.
-* `REAL(16)` is binary64 (7.4.3.2): `REAL128` is 8, `PRECISION` of a
-  `REAL(16)` value 15, and `SELECTED_REAL_KIND(30)` -1. gfortran 16's
-  `REAL(16)` is binary128, `PRECISION` 33.
+* The kinds (7.4): `INTEGER` and `LOGICAL` 1, 2, 4, and 8, `REAL` and
+  `COMPLEX` 4 and 8, and `CHARACTER` 1. Another kind value is "unsupported
+  REAL kind (16)". `REAL128` is -1, and `SELECTED_INT_KIND(19)` and
+  `SELECTED_REAL_KIND(30)` are -1. gfortran 16 also has `INTEGER(16)` and
+  the binary128 `REAL(16)`, and on x86-64 the 80-bit `REAL(10)`.
 * List-directed and namelist input in the decimal mode COMMA separate values
   with a semicolon or blanks (13.10.2), and a comma is the decimal symbol: of
   `1 , 2` read into two reals the lone comma is a bad value, IOSTAT 5010, and

@@ -3,7 +3,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::fortran::ast::*;
@@ -13,16 +13,16 @@ use crate::fortran::span::Span;
 use crate::fortran::types::*;
 
 use super::super::const_eval::{
-    eval_const_expr, eval_const_intrinsic, eval_type_inquiry, normalize_int_kind,
-    normalize_real_kind, parse_max_min_kw,
+    eval_const_expr, eval_const_intrinsic, eval_type_inquiry, parse_max_min_kw,
 };
-use super::super::intrinsics::IntrinsicFnSpec;
+use super::super::intrinsics::{IntrinsicFnSpec, kind_arg_category};
 use super::ProcAnalyzer;
 use super::call::{base_types_compatible, char_const_lens_match};
 use super::expr::{
     combine_array_shapes, expr_has_paren_in_designator, hir_expr_has_vector_subscript,
     hir_expr_is_lvalue_designator, is_moldless_null_intrinsic,
 };
+use crate::fortran::kinds::Kinds;
 
 /// An intrinsic function reference with its arguments bound and lowered, and the facts its
 /// result type is derived from.
@@ -35,9 +35,8 @@ struct IntrinsicCall<'r> {
     arg0_ty: Option<FType>,
     arg1_ty: Option<FType>,
     arg2_ty: Option<FType>,
-    /// KIND argument clamped to 1..=16.
+    /// The kind the KIND argument selects.
     result_kind: Option<u8>,
-    raw_result_kind: Option<i64>,
     /// Conformable shape of the array arguments of an elemental reference.
     elem_array: Option<ArrayType>,
 }
@@ -170,11 +169,11 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 span,
                 format!("invalid arguments for inquiry intrinsic `{name}`"),
             ));
-            return ConstVal::Int(4, self.ctx.opts.default_int_kind);
+            return ConstVal::Int(4, self.ctx.opts.kinds.int);
         }
         if name.starts_with("ieee_support_") {
             if args.is_empty() {
-                return ConstVal::Logical(true, 4);
+                return ConstVal::Logical(true, self.ctx.opts.kinds.logical());
             }
             let arg_expr = if args.len() == 1 {
                 match &args[0] {
@@ -197,7 +196,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     span,
                     format!("invalid arguments for inquiry intrinsic `{name}`"),
                 ));
-                return ConstVal::Logical(false, 4);
+                return ConstVal::Logical(false, self.ctx.opts.kinds.logical());
             };
             let he = self.lower_expr(expr);
             if is_moldless_null_intrinsic(&he) || !he.ty.base.is_real() {
@@ -206,9 +205,9 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     expr.span,
                     format!("invalid argument type for inquiry intrinsic `{name}`"),
                 ));
-                return ConstVal::Logical(false, 4);
+                return ConstVal::Logical(false, self.ctx.opts.kinds.logical());
             }
-            return ConstVal::Logical(true, 4);
+            return ConstVal::Logical(true, self.ctx.opts.kinds.logical());
         }
         if name == "new_line" {
             let Some(expr) = (if args.len() == 1 {
@@ -278,7 +277,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 span,
                 format!("inquiry intrinsic `{name}` requires 1 argument (`{expected_kw}`)"),
             ));
-            return ConstVal::Int(4, self.ctx.opts.default_int_kind);
+            return ConstVal::Int(4, self.ctx.opts.kinds.int);
         };
         let he = self.lower_expr(expr);
         if is_moldless_null_intrinsic(&he) {
@@ -287,9 +286,9 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 expr.span,
                 format!("NULL() without MOLD is not valid in inquiry intrinsic `{name}`"),
             ));
-            return ConstVal::Int(4, self.ctx.opts.default_int_kind);
+            return ConstVal::Int(4, self.ctx.opts.kinds.int);
         }
-        if let Some(cv) = eval_type_inquiry(name, he.ty.base, self.ctx.opts.default_int_kind) {
+        if let Some(cv) = eval_type_inquiry(name, he.ty.base, self.ctx.opts.kinds.int) {
             return cv;
         }
         self.ctx.errors.push(FortranError::new(
@@ -297,7 +296,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             span,
             format!("invalid argument type for inquiry intrinsic `{name}`"),
         ));
-        ConstVal::Int(4, self.ctx.opts.default_int_kind)
+        ConstVal::Int(4, self.ctx.opts.kinds.int)
     }
 
     pub(super) fn lower_intrinsic_fn(
@@ -344,18 +343,30 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
 
         // Extract optional KIND argument if present (supporting compound constant expressions).
         let kind_idx = ispec.keywords.iter().position(|&k| k == "kind");
-        let raw_result_kind =
-            kind_idx.and_then(|ki| self.intrinsic_kind_value(ki, &hargs, raw_args));
-        let result_kind = raw_result_kind.map(|k| k.clamp(1, 16) as u8);
+        let mut result_kind = None;
         if let Some(ki) = kind_idx
             && let Some(Some(ke)) = hargs.get(ki)
-            && (!ke.ty.is_scalar() || !ke.ty.base.is_integer() || result_kind.is_none())
         {
-            self.ctx.errors.push(FortranError::new(
-                Phase::Sema,
-                ke.span,
-                format!("`{name}` KIND argument must be a scalar constant INTEGER"),
-            ));
+            let value = self.intrinsic_kind_value(ki, &hargs, raw_args);
+            let msg = match value {
+                Some(v) if ke.ty.is_scalar() && ke.ty.base.is_integer() => {
+                    match Kinds::resolve(kind_arg_category(ispec.kind), v) {
+                        Ok(k) => {
+                            result_kind = Some(k);
+                            None
+                        }
+                        Err(e) => Some(e.to_string()),
+                    }
+                }
+                _ => Some(format!(
+                    "`{name}` KIND argument must be a scalar constant INTEGER"
+                )),
+            };
+            if let Some(msg) = msg {
+                self.ctx
+                    .errors
+                    .push(FortranError::new(Phase::Sema, ke.span, msg));
+            }
         }
 
         let arg0_ty = hargs.first().and_then(|o| o.as_ref()).map(|e| e.ty.clone());
@@ -379,7 +390,6 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             arg1_ty,
             arg2_ty,
             result_kind,
-            raw_result_kind,
             elem_array,
         };
         let ret_ty = match ispec.kind {
@@ -492,7 +502,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             )),
         }
         HirExpr::new(
-            FType::scalar(BaseType::LOGICAL4),
+            FType::scalar(self.default_logical()),
             HirExprKind::IntrinsicCall {
                 kind: Associated,
                 args: alloc::vec![ptr_h, tgt_h],
@@ -601,14 +611,13 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     ));
                 }
                 let k = result_kind
-                    .map(normalize_int_kind)
                     .or_else(|| {
                         ispec.specific_ret.and_then(|b| match b {
                             BaseType::Integer(k) => Some(k),
                             _ => None,
                         })
                     })
-                    .unwrap_or(self.ctx.opts.default_int_kind);
+                    .unwrap_or(self.ctx.opts.kinds.int);
                 FType {
                     base: BaseType::Integer(k),
                     array: c.elem_array.take(),
@@ -633,7 +642,6 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     ));
                 }
                 let k = result_kind
-                    .map(normalize_real_kind)
                     .or_else(|| {
                         ispec.specific_ret.and_then(|b| match b {
                             BaseType::Real(k) => Some(k),
@@ -642,7 +650,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     })
                     .unwrap_or_else(|| match c.arg0_ty.as_ref().map(|t| t.base) {
                         Some(BaseType::Complex(ck)) if raw_args.len() == 1 => ck,
-                        _ => self.ctx.opts.default_real_kind,
+                        _ => self.ctx.opts.kinds.real,
                     });
                 FType {
                     base: BaseType::Real(k),
@@ -713,14 +721,13 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     }
                 }
                 let k = result_kind
-                    .map(normalize_real_kind)
                     .or_else(|| {
                         ispec.specific_ret.and_then(|b| match b {
                             BaseType::Complex(k) => Some(k),
                             _ => None,
                         })
                     })
-                    .unwrap_or(self.ctx.opts.default_real_kind);
+                    .unwrap_or(self.ctx.opts.kinds.real);
                 FType {
                     base: BaseType::Complex(k),
                     array: c.elem_array.take(),
@@ -738,7 +745,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     Some(BaseType::Real(k)) => k,
                     _ => match c.arg0_ty.as_ref().map(|t| t.base) {
                         Some(BaseType::Complex(k)) => k,
-                        _ => self.ctx.opts.default_real_kind,
+                        _ => self.ctx.opts.kinds.real,
                     },
                 };
                 FType {
@@ -772,7 +779,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         String::from("LOGICAL requires a LOGICAL argument"),
                     ));
                 }
-                let k = result_kind.map(normalize_int_kind).unwrap_or(4);
+                let k = result_kind.unwrap_or(self.ctx.opts.kinds.logical());
                 FType {
                     base: BaseType::Logical(k),
                     array: c.elem_array.take(),
@@ -953,7 +960,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             c.ispec,
             c.span,
             c.result_kind,
-            self.ctx.opts.default_int_kind,
+            self.ctx.opts.kinds.int,
         );
         match ispec.kind {
             Sqrt | Exp | Log | Sin | Cos => {
@@ -992,7 +999,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     ));
                 }
                 let base = if let Some(rk) = result_kind {
-                    BaseType::Real(normalize_real_kind(rk))
+                    BaseType::Real(rk)
                 } else {
                     ispec
                         .specific_ret
@@ -1066,7 +1073,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     ));
                 }
                 FType {
-                    base: BaseType::LOGICAL4,
+                    base: self.default_logical(),
                     array: c.elem_array.take(),
                 }
             }
@@ -1079,7 +1086,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                             span,
                             String::from("IEEE_VALUE requires a REAL first argument"),
                         ));
-                        BaseType::Real(self.ctx.opts.default_real_kind)
+                        BaseType::Real(self.ctx.opts.kinds.real)
                     }
                 };
                 if !c.arg1_ty.as_ref().is_some_and(|t| t.base.is_integer()) {
@@ -1101,7 +1108,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
     /// Result type of the bit-manipulation functions.
     fn bit_intrinsic_ty(&mut self, c: &mut IntrinsicCall<'_>) -> FType {
         use IntrinsicFnKind::*;
-        let (name, ispec, span, def_ik) = (c.name, c.ispec, c.span, self.ctx.opts.default_int_kind);
+        let (name, ispec, span, def_ik) = (c.name, c.ispec, c.span, self.ctx.opts.kinds.int);
         match ispec.kind {
             Iand | Ior | Ieor => {
                 let base = match (
@@ -1223,7 +1230,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     ));
                 }
                 FType {
-                    base: BaseType::LOGICAL4,
+                    base: self.default_logical(),
                     array: c.elem_array.take(),
                 }
             }
@@ -1247,13 +1254,12 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
     /// Result type of the character functions.
     fn character_intrinsic_ty(&mut self, c: &mut IntrinsicCall<'_>) -> FType {
         use IntrinsicFnKind::*;
-        let (name, ispec, span, result_kind, raw_result_kind, def_ik) = (
+        let (name, ispec, span, result_kind, def_ik) = (
             c.name,
             c.ispec,
             c.span,
             c.result_kind,
-            c.raw_result_kind,
-            self.ctx.opts.default_int_kind,
+            self.ctx.opts.kinds.int,
         );
         match ispec.kind {
             Char => {
@@ -1262,13 +1268,6 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         Phase::Sema,
                         span,
                         format!("`{name}` requires an INTEGER argument"),
-                    ));
-                }
-                if raw_result_kind.is_some_and(|k| k != 1) {
-                    self.ctx.errors.push(FortranError::new(
-                        Phase::Sema,
-                        span,
-                        format!("`{name}` KIND argument must be 1"),
                     ));
                 }
                 FType {
@@ -1287,7 +1286,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         format!("`{name}` requires a length-1 CHARACTER argument"),
                     ));
                 }
-                let k = result_kind.map(normalize_int_kind).unwrap_or(def_ik);
+                let k = result_kind.unwrap_or(def_ik);
                 FType {
                     base: BaseType::Integer(k),
                     array: c.elem_array.take(),
@@ -1351,7 +1350,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         format!("`{name}` requires a CHARACTER argument"),
                     ));
                 }
-                let k = result_kind.map(normalize_int_kind).unwrap_or(def_ik);
+                let k = result_kind.unwrap_or(def_ik);
                 FType {
                     base: BaseType::Integer(k),
                     array: if ispec.kind == Len {
@@ -1380,7 +1379,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         format!("`{name}` BACK argument must be LOGICAL"),
                     ));
                 }
-                let k = result_kind.map(normalize_int_kind).unwrap_or(def_ik);
+                let k = result_kind.unwrap_or(def_ik);
                 FType {
                     base: BaseType::Integer(k),
                     array: c.elem_array.take(),
@@ -1397,7 +1396,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     ));
                 }
                 FType {
-                    base: BaseType::LOGICAL4,
+                    base: self.default_logical(),
                     array: c.elem_array.take(),
                 }
             }
@@ -1413,7 +1412,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             c.raw_args,
             c.span,
             c.result_kind,
-            self.ctx.opts.default_int_kind,
+            self.ctx.opts.kinds.int,
         );
         match ispec.kind {
             Shape => {
@@ -1424,7 +1423,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         String::from("SHAPE requires a SOURCE argument"),
                     ));
                 }
-                let k = result_kind.map(normalize_int_kind).unwrap_or(def_ik);
+                let k = result_kind.unwrap_or(def_ik);
                 let dim0 = if c.arg0_ty.as_ref().is_some_and(FType::is_assumed_rank) {
                     StaticDim::Dynamic {
                         lower_const: Some(1),
@@ -1459,11 +1458,11 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         String::from("STORAGE_SIZE requires an A argument"),
                     ));
                 }
-                let k = result_kind.map(normalize_int_kind).unwrap_or(def_ik);
+                let k = result_kind.unwrap_or(def_ik);
                 FType::scalar(BaseType::Integer(k))
             }
             Size => {
-                let k = result_kind.map(normalize_int_kind).unwrap_or(def_ik);
+                let k = result_kind.unwrap_or(def_ik);
                 let is_ar = c.arg0_ty.as_ref().is_some_and(FType::is_assumed_rank);
                 let rank = match c.arg0_ty.as_ref() {
                     Some(a) if a.is_array() => a.rank(),
@@ -1514,7 +1513,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 FType::scalar(BaseType::Integer(k))
             }
             Lbound | Ubound => {
-                let k = result_kind.map(normalize_int_kind).unwrap_or(def_ik);
+                let k = result_kind.unwrap_or(def_ik);
                 let is_ar = c.arg0_ty.as_ref().is_some_and(FType::is_assumed_rank);
                 let raw_arr_is_paren = !is_ar
                     && raw_args.iter().enumerate().any(|(i, a)| match a {
@@ -1651,7 +1650,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             c.raw_args,
             c.span,
             c.result_kind,
-            self.ctx.opts.default_int_kind,
+            self.ctx.opts.kinds.int,
         );
         match ispec.kind {
             Sum | Product | Maxval | Minval => {
@@ -1675,7 +1674,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 }
             }
             Maxloc | Minloc => {
-                let k = result_kind.map(normalize_int_kind).unwrap_or(def_ik);
+                let k = result_kind.unwrap_or(def_ik);
                 self.validate_reduction_args(raw_args, &mut c.hargs, ispec.kind, span);
                 let has_dim = c.hargs.get(1).and_then(|o| o.as_ref()).is_some();
                 let rank = c.arg0_ty.as_ref().map_or(1, FType::rank).max(1);
@@ -1709,11 +1708,11 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             }
             All | Any | Count => {
                 let base = if ispec.kind == Count {
-                    BaseType::Integer(result_kind.map(normalize_int_kind).unwrap_or(def_ik))
+                    BaseType::Integer(result_kind.unwrap_or(def_ik))
                 } else {
                     match c.arg0_ty.as_ref().map(|t| t.base) {
                         Some(BaseType::Logical(k)) => BaseType::Logical(k),
-                        _ => BaseType::LOGICAL4,
+                        _ => self.default_logical(),
                     }
                 };
                 self.validate_reduction_args(raw_args, &mut c.hargs, ispec.kind, span);
@@ -2302,7 +2301,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         ));
                     }
                 }
-                FType::scalar(BaseType::LOGICAL4)
+                FType::scalar(self.default_logical())
             }
             Present => {
                 let is_paren = raw_args.first().is_some_and(|a| {
@@ -2324,7 +2323,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         ),
                     ));
                 }
-                FType::scalar(BaseType::LOGICAL4)
+                FType::scalar(self.default_logical())
             }
             CLoc => {
                 let is_paren = raw_args.first().is_some_and(|a| {
@@ -2377,7 +2376,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                         String::from("C_ASSOCIATED C_PTR_2 must be a scalar TYPE(C_PTR)"),
                     ));
                 }
-                FType::scalar(BaseType::LOGICAL4)
+                FType::scalar(self.default_logical())
             }
             Null => {
                 let is_paren = raw_args.first().is_some_and(|a| {
@@ -2408,7 +2407,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
     /// Result type of the I/O status, command-line, and timing functions.
     fn system_intrinsic_ty(&mut self, c: &mut IntrinsicCall<'_>) -> FType {
         use IntrinsicFnKind::*;
-        let (name, ispec, span, def_ik) = (c.name, c.ispec, c.span, self.ctx.opts.default_int_kind);
+        let (name, ispec, span, def_ik) = (c.name, c.ispec, c.span, self.ctx.opts.kinds.int);
         match ispec.kind {
             IsIostatEnd | IsIostatEor => {
                 if !c.arg0_ty.as_ref().is_some_and(|t| t.base.is_integer()) {
@@ -2419,7 +2418,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     ));
                 }
                 FType {
-                    base: BaseType::LOGICAL4,
+                    base: self.default_logical(),
                     array: c.elem_array.take(),
                 }
             }

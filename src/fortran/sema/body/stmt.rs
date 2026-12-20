@@ -651,7 +651,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                     let raw_base = self.resolve_type_spec_or(
                         ts,
                         span,
-                        BaseType::Integer(self.ctx.opts.default_int_kind),
+                        BaseType::Integer(self.ctx.opts.kinds.int),
                     );
                     let v_base = if raw_base.is_integer() {
                         raw_base
@@ -661,7 +661,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                             span,
                             String::from("DO CONCURRENT index type must be INTEGER"),
                         ));
-                        BaseType::Integer(self.ctx.opts.default_int_kind)
+                        BaseType::Integer(self.ctx.opts.kinds.int)
                     };
                     let hs = Self::coerce_expr_base(
                         self.lower_scalar_int_index(start, "DO CONCURRENT bound"),
@@ -716,7 +716,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                             span,
                             format!("DO control variable `{var}` must be a scalar INTEGER or REAL"),
                         ));
-                        BaseType::Integer(self.ctx.opts.default_int_kind)
+                        BaseType::Integer(self.ctx.opts.kinds.int)
                     };
                     let hs = self.lower_do_bound(start, v_base);
                     let he = self.lower_do_bound(end, v_base);
@@ -1270,18 +1270,14 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
     ) -> HirStmtKind {
         // Evaluate bounds in outer scope, then bind construct-local FORALL indices.
         let explicit_vb = type_spec.as_ref().map(|ts| {
-            let b = self.resolve_type_spec_or(
-                ts,
-                span,
-                BaseType::Integer(self.ctx.opts.default_int_kind),
-            );
+            let b = self.resolve_type_spec_or(ts, span, BaseType::Integer(self.ctx.opts.kinds.int));
             if !b.is_integer() {
                 self.ctx.errors.push(FortranError::new(
                     Phase::Sema,
                     span,
                     String::from("FORALL index type must be INTEGER"),
                 ));
-                BaseType::Integer(self.ctx.opts.default_int_kind)
+                BaseType::Integer(self.ctx.opts.kinds.int)
             } else {
                 b
             }
@@ -1306,7 +1302,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                             t.start.span,
                             format!("FORALL index `{}` must be a scalar INTEGER", t.var),
                         ));
-                        BaseType::Integer(self.ctx.opts.default_int_kind)
+                        BaseType::Integer(self.ctx.opts.kinds.int)
                     }
                     None => match implicit_type_of(&self.implicit, &t.var) {
                         Some(bt) if bt.is_integer() => bt,
@@ -1316,9 +1312,9 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                                 t.start.span,
                                 format!("FORALL index `{}` must be a scalar INTEGER", t.var),
                             ));
-                            BaseType::Integer(self.ctx.opts.default_int_kind)
+                            BaseType::Integer(self.ctx.opts.kinds.int)
                         }
-                        None => BaseType::Integer(self.ctx.opts.default_int_kind),
+                        None => BaseType::Integer(self.ctx.opts.kinds.int),
                     },
                 },
             };

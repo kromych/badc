@@ -279,7 +279,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                             "implied-DO control variable `{var}` must be a scalar INTEGER or REAL"
                         ),
                     ));
-                    BaseType::Integer(self.ctx.opts.default_int_kind)
+                    BaseType::Integer(self.ctx.opts.kinds.int)
                 };
                 let hs = self.lower_do_bound(start, vb);
                 let he = self.lower_do_bound(end, vb);

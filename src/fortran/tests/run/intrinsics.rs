@@ -1834,8 +1834,6 @@ program narrow_kinds
   logical, parameter :: c_eq = (16777216.0_4 == 16777217)
   real(4), parameter :: c_add = 16777217 + 1.0_4
   real(8), parameter :: c_clit = real((16777217, 0), 8)
-  integer, parameter :: badk = selected_real_kind(100)
-  integer, parameter :: c_kc = kind(real(1.0, kind=badk))
   integer(1) :: v1, vi1
   real(4) :: x4, y4, f4
   integer :: i4v
@@ -1923,7 +1921,6 @@ program narrow_kinds
   if (c_eq .neqv. (f4 == i4v)) stop 29
   if (c_add /= (i4v + 1.0_4)) stop 30
   if (c_clit /= real((16777217, 0), 8)) stop 35
-  if (c_kc /= kind(real(x4, kind=badk))) stop 36
 
   ! 8. Zero-sized multi-dim array with huge earlier dims computes SIZE == 0 without overflow.
   if (zn /= 0) stop 37
@@ -1939,4 +1936,60 @@ end program narrow_kinds
 "#
         .replace("{write_backspace}", &dir.path("write_backspace.txt"));
     assert_eq!(run_all(&src), 191);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn specific_names_and_default_logical_follow_default_kinds_8() {
+    let opts = CompileOptions {
+        default_int_kind: 8,
+        default_real_kind: 8,
+        ..CompileOptions::default()
+    };
+    let src = r#"
+program p
+  implicit none
+  integer :: i, j
+  real :: x
+  logical :: l
+  integer, parameter :: pa = iabs(-(2**35)), pm = max0(2**40, 1), pi = ifix(1.0e12)
+  real, parameter :: pf = float(2**40 + 3)
+  integer, parameter :: kl = kind(.true.), kc = kind(1 == 1), kb = kind(btest(1, 0))
+  integer, parameter :: ka = kind(amax1(1.0, 2.0)), kz = kind(cabs((3.0, 4.0)))
+  i = 2**40 + 3
+  j = -(2**35)
+  x = 2.0
+  l = .true.
+  if (iabs(j) /= 2**35 .or. pa /= 2**35) stop 1
+  if (max0(i, 1) /= i .or. min0(j, 1) /= j .or. pm /= 2**40) stop 2
+  if (isign(i, -1) /= -i .or. idim(i, 1) /= i - 1) stop 3
+  if (ifix(1.0e12) /= 10**12 .or. pi /= 10**12) stop 4
+  if (float(i) /= 1099511627779d0 .or. pf /= 1099511627779d0) stop 5
+  if (kind(alog(x)) /= 8 .or. kind(amax1(x, 0.0)) /= 8 .or. kind(cabs((3.0, 4.0))) /= 8) stop 6
+  if (ka /= 8 .or. kz /= 8) stop 7
+  if (kl /= 8 .or. kc /= 8 .or. kb /= 8) stop 8
+  if (kind(l) /= 8 .or. storage_size(l) /= 64 .or. kind(i == j) /= 8) stop 9
+  stop 77
+end program
+"#;
+    assert_eq!(run_all_opts(src, &opts), 77);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn selected_kinds_come_from_the_supported_kinds() {
+    let src = r#"
+program p
+  use iso_fortran_env, only: real128, real64
+  implicit none
+  integer, parameter :: i18 = selected_int_kind(18), i19 = selected_int_kind(19)
+  integer, parameter :: r15 = selected_real_kind(15), r16 = selected_real_kind(16)
+  integer, parameter :: r400 = selected_real_kind(6, 400), rx = selected_real_kind(6, 0, 10)
+  if (i18 /= 8 .or. i19 /= -1) stop 1
+  if (r15 /= 8 .or. r16 /= -1 .or. r400 /= -2 .or. rx /= -5) stop 2
+  if (real128 /= -1 .or. real64 /= 8) stop 3
+  stop 78
+end program
+"#;
+    assert_eq!(run_all(src), 78);
 }

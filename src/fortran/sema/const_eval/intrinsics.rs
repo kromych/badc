@@ -4,13 +4,15 @@ use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use super::super::super::ast::*;
+use super::super::super::kinds::TypeCategory;
 use super::super::super::types::*;
+use super::super::intrinsics::lookup_intrinsic_fn;
 use super::super::{body, try_coerce_scalar_const};
 use super::infer::{get_const_arg_expr, infer_expr_type};
 use super::{
     ConstEnv, MAX_CONST_AC_ELEMS, MAX_CONST_BYTES, const_as_complex, const_val_mem_cost,
-    dim_extent, dims_conform, eval_const_expr, fortran_str_cmp, map_const_elem, max_real_kind,
-    normalize_int_kind, normalize_real_kind, one_based_dims, round_real_kind, trim_end_spaces,
+    dim_extent, dims_conform, eval_const_expr, eval_kind_arg, fortran_str_cmp, map_const_elem,
+    max_real_kind, normalize_int_kind, one_based_dims, round_real_kind, trim_end_spaces,
     trunc_int_kind,
 };
 
@@ -91,13 +93,19 @@ impl<'a> ConstCall<'a> {
         }
     }
 
-    fn opt_kind(&self, pos: usize, kw: Option<&str>, default: u8, is_real: bool) -> Option<u8> {
-        let raw = self.opt_i64(pos, kw, i64::from(default))?.clamp(1, 16) as u8;
-        Some(if is_real {
-            normalize_real_kind(raw)
-        } else {
-            normalize_int_kind(raw)
-        })
+    fn opt_kind(
+        &self,
+        pos: usize,
+        kw: Option<&str>,
+        default: u8,
+        category: TypeCategory,
+    ) -> Option<u8> {
+        eval_kind_arg(self.arg(pos, kw), default, category, self.env)
+    }
+
+    /// The result type the intrinsic table gives this name, as for a specific name.
+    fn specific_ret(&self) -> Option<BaseType> {
+        lookup_intrinsic_fn(self.name, self.env.kinds).and_then(|s| s.specific_ret)
     }
 
     fn arg_type(&self, e: &Expr) -> Option<FType> {
@@ -124,12 +132,12 @@ impl<'a> ConstCall<'a> {
             "kind" | "bit_size" | "huge" | "tiny" | "epsilon" | "radix" | "digits"
             | "minexponent" | "maxexponent" | "precision" | "range" => {
                 let kw = if name == "bit_size" { "i" } else { "x" };
-                eval_type_inquiry(name, self.single_arg_type(kw)?.base, env.default_int_kind)
+                eval_type_inquiry(name, self.single_arg_type(kw)?.base, env.kinds.int)
             }
             "storage_size" => {
                 validate_const_args(args, &["a", "kind"])?;
                 let a = self.arg(0, Some("a"))?;
-                let k = self.opt_kind(1, Some("kind"), env.default_int_kind, false)?;
+                let k = self.opt_kind(1, Some("kind"), env.kinds.int, TypeCategory::Integer)?;
                 let ty = self.arg_type(a)?;
                 if matches!(
                     ty.base,
@@ -151,7 +159,7 @@ impl<'a> ConstCall<'a> {
                 if ty.is_assumed_rank() {
                     return None;
                 }
-                Some(ConstVal::Int(ty.rank() as i64, env.default_int_kind))
+                Some(ConstVal::Int(ty.rank() as i64, env.kinds.int))
             }
             "new_line" => {
                 validate_const_args(args, &["a"])?;
@@ -172,26 +180,15 @@ impl<'a> ConstCall<'a> {
             }
             "is_iostat_end" => {
                 let v = eval_const_expr(self.single_arg("i")?, env)?.as_i64()?;
-                Some(ConstVal::Logical(v == -1, 4))
+                Some(ConstVal::Logical(v == -1, env.kinds.logical()))
             }
             "is_iostat_eor" => {
                 let v = eval_const_expr(self.single_arg("i")?, env)?.as_i64()?;
-                Some(ConstVal::Logical(v == -2, 4))
+                Some(ConstVal::Logical(v == -2, env.kinds.logical()))
             }
             "selected_int_kind" => {
                 let r = eval_const_expr(self.single_arg("r")?, env)?.as_i64()?;
-                let k = if r <= 2 {
-                    1
-                } else if r <= 4 {
-                    2
-                } else if r <= 9 {
-                    4
-                } else if r <= 18 {
-                    8
-                } else {
-                    -1
-                };
-                Some(ConstVal::Int(k, env.default_int_kind))
+                Some(ConstVal::Int(selected_int_kind(r), env.kinds.int))
             }
             "selected_real_kind" => {
                 validate_const_args(args, &["p", "r", "radix"])?;
@@ -201,20 +198,10 @@ impl<'a> ConstCall<'a> {
                 let p = self.opt_i64(0, Some("p"), 0)?;
                 let r = self.opt_i64(1, Some("r"), 0)?;
                 let radix = self.opt_i64(2, Some("radix"), 2)?;
-                let k = if radix != 2 {
-                    -5
-                } else if p <= 6 && r <= 37 {
-                    4
-                } else if p <= 15 && r <= 307 {
-                    8
-                } else if p > 15 && r > 307 {
-                    -3
-                } else if p > 15 {
-                    -1
-                } else {
-                    -2
-                };
-                Some(ConstVal::Int(k, env.default_int_kind))
+                Some(ConstVal::Int(
+                    selected_real_kind(p, r, radix),
+                    env.kinds.int,
+                ))
             }
             "ieee_support_datatype"
             | "ieee_support_denormal"
@@ -232,7 +219,7 @@ impl<'a> ConstCall<'a> {
                         return None;
                     }
                 }
-                Some(ConstVal::Logical(true, 4))
+                Some(ConstVal::Logical(true, env.kinds.logical()))
             }
             "size" => {
                 validate_const_args(args, &["array", "dim", "kind"])?;
@@ -241,7 +228,7 @@ impl<'a> ConstCall<'a> {
                     None => None,
                     Some(de) => Some(eval_const_expr(de, env)?.as_i64()?),
                 };
-                let k = self.opt_kind(2, Some("kind"), env.default_int_kind, false)?;
+                let k = self.opt_kind(2, Some("kind"), env.kinds.int, TypeCategory::Integer)?;
                 if let Some(ConstVal::Array { dims, elems, .. }) = eval_const_expr(e, env) {
                     if let Some(d) = dim {
                         let idx = usize::try_from(d.checked_sub(1)?).ok()?;
@@ -278,7 +265,7 @@ impl<'a> ConstCall<'a> {
             "len" => {
                 validate_const_args(args, &["string", "kind"])?;
                 let e = self.arg(0, Some("string"))?;
-                let k = self.opt_kind(1, Some("kind"), env.default_int_kind, false)?;
+                let k = self.opt_kind(1, Some("kind"), env.kinds.int, TypeCategory::Integer)?;
                 if let Some(ConstVal::Char(s)) = eval_const_expr(e, env) {
                     return Some(ConstVal::Int(trunc_int_kind(s.len() as i64, k), k));
                 }
@@ -292,7 +279,7 @@ impl<'a> ConstCall<'a> {
             "len_trim" => {
                 validate_const_args(args, &["string", "kind"])?;
                 let s = eval_const_expr(self.arg(0, Some("string"))?, env)?;
-                let k = self.opt_kind(1, Some("kind"), env.default_int_kind, false)?;
+                let k = self.opt_kind(1, Some("kind"), env.kinds.int, TypeCategory::Integer)?;
                 let ConstVal::Char(st) = s else { return None };
                 Some(ConstVal::Int(
                     trunc_int_kind(trim_end_spaces(&st).len() as i64, k),
@@ -338,17 +325,13 @@ impl<'a> ConstCall<'a> {
                 if bytes.len() != 1 {
                     return None;
                 }
-                let k = self.opt_kind(1, Some("kind"), env.default_int_kind, false)?;
+                let k = self.opt_kind(1, Some("kind"), env.kinds.int, TypeCategory::Integer)?;
                 Some(ConstVal::Int(trunc_int_kind(i64::from(bytes[0]), k), k))
             }
             "char" | "achar" => {
                 validate_const_args(args, &["i", "kind"])?;
                 let n = eval_const_expr(self.arg(0, Some("i"))?, env)?.as_i64()?;
-                if let Some(ke) = self.arg(1, Some("kind"))
-                    && eval_const_expr(ke, env)?.as_i64()? != 1
-                {
-                    return None;
-                }
+                self.opt_kind(1, Some("kind"), 1, TypeCategory::Character)?;
                 Some(ConstVal::Char(alloc::vec![n as u8]))
             }
             _ => self.eval_conversion(),
@@ -366,10 +349,9 @@ impl<'a> ConstCall<'a> {
                     validate_const_args(args, &["a"])?;
                 }
                 let v = eval_const_expr(self.arg(0, Some("a"))?, env)?;
-                let k = if name == "int" {
-                    self.opt_kind(1, Some("kind"), env.default_int_kind, false)?
-                } else {
-                    4
+                let k = match self.specific_ret() {
+                    Some(t) => t.kind_value() as u8,
+                    None => self.opt_kind(1, Some("kind"), env.kinds.int, TypeCategory::Integer)?,
                 };
                 if name != "int" && !v.base_type().is_real() {
                     return None;
@@ -404,10 +386,9 @@ impl<'a> ConstCall<'a> {
                 if !v.base_type().is_real() {
                     return None;
                 }
-                let k = if name == "nint" {
-                    self.opt_kind(1, Some("kind"), env.default_int_kind, false)?
-                } else {
-                    4
+                let k = match self.specific_ret() {
+                    Some(t) => t.kind_value() as u8,
+                    None => self.opt_kind(1, Some("kind"), env.kinds.int, TypeCategory::Integer)?,
                 };
                 map_const_elem(
                     v,
@@ -429,7 +410,7 @@ impl<'a> ConstCall<'a> {
                 if !v.base_type().is_real() {
                     return None;
                 }
-                let k = self.opt_kind(1, Some("kind"), env.default_int_kind, false)?;
+                let k = self.opt_kind(1, Some("kind"), env.kinds.int, TypeCategory::Integer)?;
                 map_const_elem(
                     v,
                     |eb| eb.is_real().then_some(BaseType::Integer(k)),
@@ -450,7 +431,7 @@ impl<'a> ConstCall<'a> {
                 if !v.base_type().is_real() {
                     return None;
                 }
-                let k = self.opt_kind(1, Some("kind"), env.default_int_kind, false)?;
+                let k = self.opt_kind(1, Some("kind"), env.kinds.int, TypeCategory::Integer)?;
                 map_const_elem(
                     v,
                     |eb| eb.is_real().then_some(BaseType::Integer(k)),
@@ -478,14 +459,14 @@ impl<'a> ConstCall<'a> {
                 if name == "sngl" && !v.base_type().is_real() {
                     return None;
                 }
-                let k = if name == "real" {
-                    let def_k = match v.base_type() {
-                        BaseType::Complex(ck) => ck,
-                        _ => env.default_real_kind,
-                    };
-                    self.opt_kind(1, Some("kind"), def_k, true)?
-                } else {
-                    4
+                let k = match (self.specific_ret(), v.base_type()) {
+                    (Some(t), _) => t.kind_value() as u8,
+                    (None, BaseType::Complex(ck)) => {
+                        self.opt_kind(1, Some("kind"), ck, TypeCategory::Real)?
+                    }
+                    (None, _) => {
+                        self.opt_kind(1, Some("kind"), env.kinds.real, TypeCategory::Real)?
+                    }
                 };
                 map_const_elem(
                     v,
@@ -542,7 +523,7 @@ impl<'a> ConstCall<'a> {
                 let k = if name == "dcmplx" {
                     8
                 } else {
-                    self.opt_kind(2, Some("kind"), env.default_real_kind, true)?
+                    self.opt_kind(2, Some("kind"), env.kinds.real, TypeCategory::Complex)?
                 };
                 let to_c = |r_val: &ConstVal, i_val: Option<&ConstVal>| -> Option<ConstVal> {
                     let (r, i_def) = match r_val {
@@ -674,46 +655,41 @@ impl<'a> ConstCall<'a> {
             "abs" | "iabs" | "dabs" | "cabs" | "zabs" | "cdabs" => {
                 validate_const_args(args, &["a"])?;
                 let v = eval_const_expr(self.arg(0, Some("a"))?, env)?;
+                let spec = self.specific_ret();
+                let arg_ok = |eb: BaseType| match name {
+                    "abs" => eb.is_numeric(),
+                    "iabs" => eb.is_integer(),
+                    "dabs" => eb.is_real(),
+                    _ => eb.is_complex(),
+                };
                 map_const_elem(
                     v,
-                    |eb| match name {
-                        "iabs" => matches!(eb, BaseType::Integer(_)).then_some(BaseType::INT4),
-                        "dabs" => matches!(eb, BaseType::Real(_)).then_some(BaseType::REAL8),
-                        "cabs" => matches!(eb, BaseType::Complex(_)).then_some(BaseType::REAL4),
-                        "zabs" | "cdabs" => {
-                            matches!(eb, BaseType::Complex(_)).then_some(BaseType::REAL8)
-                        }
-                        _ => match eb {
-                            BaseType::Complex(ck) => Some(BaseType::Real(ck)),
-                            b if b.is_numeric() => Some(b),
-                            _ => None,
-                        },
+                    |eb| {
+                        arg_ok(eb).then(|| {
+                            spec.unwrap_or(match eb {
+                                BaseType::Complex(ck) => BaseType::Real(ck),
+                                b => b,
+                            })
+                        })
                     },
-                    |elem| match (name, elem) {
-                        ("iabs", ConstVal::Int(n, _)) => {
-                            Some(ConstVal::Int(trunc_int_kind(n.wrapping_abs(), 4), 4))
+                    |elem| {
+                        if !arg_ok(elem.base_type()) {
+                            return None;
                         }
-                        ("dabs", ConstVal::Real(x, _)) => {
-                            Some(ConstVal::Real(crate::math::fabs(*x), 8))
+                        let a = match elem {
+                            ConstVal::Int(n, k) => {
+                                ConstVal::Int(trunc_int_kind(n.wrapping_abs(), *k), *k)
+                            }
+                            ConstVal::Real(x, k) => ConstVal::Real(crate::math::fabs(*x), *k),
+                            ConstVal::Complex(r, i, k) => {
+                                ConstVal::Real(round_real_kind(crate::math::hypot(*r, *i), *k), *k)
+                            }
+                            _ => return None,
+                        };
+                        match spec {
+                            Some(t) => try_coerce_scalar_const(a, t, None).ok(),
+                            None => Some(a),
                         }
-                        ("cabs", ConstVal::Complex(r, i, _)) => {
-                            let h = round_real_kind(crate::math::hypot(*r, *i), 4);
-                            Some(ConstVal::Real(h, 4))
-                        }
-                        ("zabs" | "cdabs", ConstVal::Complex(r, i, _)) => {
-                            Some(ConstVal::Real(crate::math::hypot(*r, *i), 8))
-                        }
-                        ("abs", ConstVal::Int(n, k)) => {
-                            Some(ConstVal::Int(trunc_int_kind(n.wrapping_abs(), *k), *k))
-                        }
-                        ("abs", ConstVal::Real(x, k)) => {
-                            Some(ConstVal::Real(crate::math::fabs(*x), *k))
-                        }
-                        ("abs", ConstVal::Complex(r, i, k)) => {
-                            let h = round_real_kind(crate::math::hypot(*r, *i), *k);
-                            Some(ConstVal::Real(h, *k))
-                        }
-                        _ => None,
                     },
                 )
             }
@@ -733,12 +709,7 @@ impl<'a> ConstCall<'a> {
                     "acos" | "dacos" => crate::math::acos,
                     _ => crate::math::atan,
                 };
-                let spec_k: Option<u8> = match name {
-                    "dsqrt" | "dexp" | "dlog" | "dlog10" | "dsin" | "dcos" | "dtan" | "dasin"
-                    | "dacos" | "datan" => Some(8),
-                    "alog" | "alog10" => Some(4),
-                    _ => None,
-                };
+                let spec_k = self.specific_ret().map(|t| t.kind_value() as u8);
                 let v = eval_const_expr(self.arg(0, Some("x"))?, env)?;
                 map_const_elem(
                     v,
@@ -768,10 +739,9 @@ impl<'a> ConstCall<'a> {
                 if !y.base_type().is_real() || !x.base_type().is_real() {
                     return None;
                 }
-                let k = if name == "datan2" {
-                    8
-                } else {
-                    max_real_kind(&y, &x, env.default_real_kind)
+                let k = match self.specific_ret() {
+                    Some(t) => t.kind_value() as u8,
+                    None => max_real_kind(&y, &x, env.kinds.real),
                 };
                 let yf = round_real_kind(y.as_f64()?, k);
                 let xf = round_real_kind(x.as_f64()?, k);
@@ -795,10 +765,9 @@ impl<'a> ConstCall<'a> {
                         Some(ConstVal::Int(trunc_int_kind(x.wrapping_rem(y), k), k))
                     }
                     (_, ConstVal::Real(rx, ka), ConstVal::Real(ry, kb)) => {
-                        let k = match name {
-                            "amod" => 4,
-                            "dmod" => 8,
-                            _ => ka.max(kb),
+                        let k = match self.specific_ret() {
+                            Some(t) => t.kind_value() as u8,
+                            None => ka.max(kb),
                         };
                         let x = round_real_kind(rx, k);
                         let y = round_real_kind(ry, k);
@@ -1145,7 +1114,7 @@ impl<'a> ConstCall<'a> {
                     );
                 }
                 (ConstVal::Real(..), ConstVal::Real(..)) if !expect_int => {
-                    let k = max_real_kind(&best, &v, env.default_real_kind);
+                    let k = max_real_kind(&best, &v, env.kinds.real);
                     let a = round_real_kind(best.as_f64()?, k);
                     let b = round_real_kind(v.as_f64()?, k);
                     best = ConstVal::Real(
@@ -1156,20 +1125,9 @@ impl<'a> ConstCall<'a> {
                 _ => return None,
             }
         }
-        match name {
-            "max0" | "min0" | "max1" | "min1" => {
-                let iv = match best {
-                    ConstVal::Int(n, _) => n,
-                    ConstVal::Real(f, _) => f as i64,
-                    _ => return None,
-                };
-                Some(ConstVal::Int(trunc_int_kind(iv, 4), 4))
-            }
-            "amax1" | "amin1" | "amax0" | "amin0" => {
-                Some(ConstVal::Real(round_real_kind(best.as_f64()?, 4), 4))
-            }
-            "dmax1" | "dmin1" => Some(ConstVal::Real(best.as_f64()?, 8)),
-            _ => Some(best),
+        match self.specific_ret() {
+            Some(t) => try_coerce_scalar_const(best, t, None).ok(),
+            None => Some(best),
         }
     }
 
@@ -1334,6 +1292,37 @@ impl<'a> ConstCall<'a> {
             dims,
             elems: out_elems,
         })
+    }
+}
+
+/// SELECTED_INT_KIND: the smallest supported kind whose RANGE is at least `r`.
+pub(crate) fn selected_int_kind(r: i64) -> i64 {
+    TypeCategory::Integer
+        .supported()
+        .iter()
+        .find(|&&k| const_range(BaseType::Integer(k)).is_some_and(|rg| rg >= r))
+        .map_or(-1, |&k| i64::from(k))
+}
+
+/// SELECTED_REAL_KIND over the supported REAL kinds, which ascend in precision.
+pub(crate) fn selected_real_kind(p: i64, r: i64, radix: i64) -> i64 {
+    if radix != 2 {
+        return -5;
+    }
+    let kinds = TypeCategory::Real.supported();
+    let p_ok = |k: u8| const_precision(BaseType::Real(k)).is_some_and(|v| v >= p);
+    let r_ok = |k: u8| const_range(BaseType::Real(k)).is_some_and(|v| v >= r);
+    if let Some(&k) = kinds.iter().find(|&&k| p_ok(k) && r_ok(k)) {
+        return i64::from(k);
+    }
+    match (
+        kinds.iter().any(|&k| p_ok(k)),
+        kinds.iter().any(|&k| r_ok(k)),
+    ) {
+        (true, true) => -4,
+        (false, true) => -1,
+        (true, false) => -2,
+        (false, false) => -3,
     }
 }
 

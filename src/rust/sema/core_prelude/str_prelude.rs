@@ -1,0 +1,936 @@
+impl str {
+    pub fn to_string(&self) -> crate::string::String {
+        crate::string::String::from(self)
+    }
+    pub fn trim(&self) -> &str {
+        crate::str::trim(self)
+    }
+    pub fn len(&self) -> usize {
+        self.as_bytes().len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn is_char_boundary(&self, index: usize) -> bool {
+        crate::str::is_char_boundary(self, index)
+    }
+    pub fn starts_with(&self, pat: &str) -> bool {
+        crate::str::starts_with(self, pat)
+    }
+    pub fn ends_with(&self, pat: &str) -> bool {
+        crate::str::ends_with(self, pat)
+    }
+    pub fn contains(&self, pat: &str) -> bool {
+        crate::str::contains(self, pat)
+    }
+    pub fn make_ascii_lowercase(&mut self) {
+        let len = self.len();
+        let ptr = self.as_ptr() as *mut u8;
+        let mut i: usize = 0;
+        while i < len {
+            unsafe {
+                let b = *ptr.add(i);
+                if b >= b'A' && b <= b'Z' {
+                    *ptr.add(i) = b + 32;
+                }
+            }
+            i += 1;
+        }
+    }
+    pub fn make_ascii_uppercase(&mut self) {
+        let len = self.len();
+        let ptr = self.as_ptr() as *mut u8;
+        let mut i: usize = 0;
+        while i < len {
+            unsafe {
+                let b = *ptr.add(i);
+                if b >= b'a' && b <= b'z' {
+                    *ptr.add(i) = b - 32;
+                }
+            }
+            i += 1;
+        }
+    }
+}
+
+macro_rules! impl_uint_ext {
+    ($t:ty, $s:ty, $bits:expr, $bytes:expr) => {
+        impl $t {
+            pub const fn wrapping_div(self, rhs: $t) -> $t {
+                self / rhs
+            }
+            pub const fn wrapping_rem(self, rhs: $t) -> $t {
+                self % rhs
+            }
+            pub const fn wrapping_add_signed(self, rhs: $s) -> $t {
+                self.wrapping_add(rhs as $t)
+            }
+            pub const fn checked_add_signed(self, rhs: $s) -> crate::option::Option<$t> {
+                let (res, overflowed) = self.overflowing_add(rhs as $t);
+                if overflowed == (rhs < 0) {
+                    crate::option::Option::Some(res)
+                } else {
+                    crate::option::Option::None
+                }
+            }
+            pub const fn saturating_add_signed(self, rhs: $s) -> $t {
+                match self.checked_add_signed(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => if rhs < 0 { 0 } else { <$t>::MAX },
+                }
+            }
+            pub const fn overflowing_add_signed(self, rhs: $s) -> ($t, bool) {
+                let (res, overflowed) = self.overflowing_add(rhs as $t);
+                (res, overflowed != (rhs < 0))
+            }
+            pub const fn strict_add_signed(self, rhs: $s) -> $t {
+                match self.checked_add_signed(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => panic!("attempt to add with overflow"),
+                }
+            }
+            pub const fn wrapping_sub_signed(self, rhs: $s) -> $t {
+                self.wrapping_sub(rhs as $t)
+            }
+            pub const fn checked_sub_signed(self, rhs: $s) -> crate::option::Option<$t> {
+                let (res, overflowed) = self.overflowing_sub(rhs as $t);
+                if overflowed == (rhs < 0) {
+                    crate::option::Option::Some(res)
+                } else {
+                    crate::option::Option::None
+                }
+            }
+            pub const fn overflowing_sub_signed(self, rhs: $s) -> ($t, bool) {
+                let (res, overflowed) = self.overflowing_sub(rhs as $t);
+                (res, overflowed != (rhs < 0))
+            }
+            pub const fn saturating_sub_signed(self, rhs: $s) -> $t {
+                match self.checked_sub_signed(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => if rhs < 0 { <$t>::MAX } else { 0 },
+                }
+            }
+            pub const fn strict_sub_signed(self, rhs: $s) -> $t {
+                match self.checked_sub_signed(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => panic!("attempt to subtract with overflow"),
+                }
+            }
+            pub const fn next_multiple_of(self, rhs: $t) -> $t {
+                let r = self % rhs;
+                if r == 0 { self } else { self + (rhs - r) }
+            }
+            pub const fn checked_next_multiple_of(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 {
+                    return crate::option::Option::None;
+                }
+                let r = self % rhs;
+                if r == 0 {
+                    crate::option::Option::Some(self)
+                } else {
+                    self.checked_add(rhs - r)
+                }
+            }
+            pub const fn wrapping_shl(self, rhs: u32) -> $t {
+                self << (rhs & (($bits as u32) - 1))
+            }
+            pub const fn wrapping_shr(self, rhs: u32) -> $t {
+                self >> (rhs & (($bits as u32) - 1))
+            }
+            pub const fn checked_shl(self, rhs: u32) -> crate::option::Option<$t> {
+                if rhs < ($bits as u32) { crate::option::Option::Some(self << rhs) } else { crate::option::Option::None }
+            }
+            pub const fn checked_shr(self, rhs: u32) -> crate::option::Option<$t> {
+                if rhs < ($bits as u32) { crate::option::Option::Some(self >> rhs) } else { crate::option::Option::None }
+            }
+            pub const fn checked_div(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 { crate::option::Option::None } else { crate::option::Option::Some(self / rhs) }
+            }
+            pub const fn checked_rem(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 { crate::option::Option::None } else { crate::option::Option::Some(self % rhs) }
+            }
+            pub const fn checked_mul(self, rhs: $t) -> crate::option::Option<$t> {
+                if self == 0 || rhs == 0 {
+                    crate::option::Option::Some(0)
+                } else if self > (<$t>::MAX / rhs) {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self * rhs)
+                }
+            }
+            pub const fn saturating_mul(self, rhs: $t) -> $t {
+                match self.checked_mul(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => <$t>::MAX,
+                }
+            }
+            pub const fn saturating_div(self, rhs: $t) -> $t {
+                self / rhs
+            }
+            pub const fn midpoint(self, rhs: $t) -> $t {
+                ((self ^ rhs) >> 1) + (self & rhs)
+            }
+            pub const fn overflowing_add(self, rhs: $t) -> ($t, bool) {
+                let r = self.wrapping_add(rhs);
+                (r, r < self)
+            }
+            pub const fn overflowing_sub(self, rhs: $t) -> ($t, bool) {
+                let r = self.wrapping_sub(rhs);
+                (r, self < rhs)
+            }
+            pub const fn carrying_add(self, rhs: $t, carry: bool) -> ($t, bool) {
+                let (a, b) = self.overflowing_add(rhs);
+                let (c, d) = a.overflowing_add(carry as $t);
+                (c, b | d)
+            }
+            pub const fn borrowing_sub(self, rhs: $t, borrow: bool) -> ($t, bool) {
+                let (a, b) = self.overflowing_sub(rhs);
+                let (c, d) = a.overflowing_sub(borrow as $t);
+                (c, b | d)
+            }
+            pub const fn overflowing_mul(self, rhs: $t) -> ($t, bool) {
+                let r = self.wrapping_mul(rhs);
+                let ov = self != 0 && rhs != 0 && (self > (<$t>::MAX / rhs));
+                (r, ov)
+            }
+            pub const fn overflowing_div(self, rhs: $t) -> ($t, bool) {
+                (self / rhs, false)
+            }
+            pub const fn overflowing_rem(self, rhs: $t) -> ($t, bool) {
+                (self % rhs, false)
+            }
+            pub const fn overflowing_div_euclid(self, rhs: $t) -> ($t, bool) {
+                (self / rhs, false)
+            }
+            pub const fn overflowing_rem_euclid(self, rhs: $t) -> ($t, bool) {
+                (self % rhs, false)
+            }
+            pub const fn overflowing_neg(self) -> ($t, bool) {
+                (self.wrapping_neg(), self != 0)
+            }
+            pub const fn overflowing_shl(self, rhs: u32) -> ($t, bool) {
+                (self.wrapping_shl(rhs), rhs >= <$t>::BITS)
+            }
+            pub const fn overflowing_shr(self, rhs: u32) -> ($t, bool) {
+                (self.wrapping_shr(rhs), rhs >= <$t>::BITS)
+            }
+            pub const fn unbounded_shl(self, rhs: u32) -> $t {
+                if rhs < <$t>::BITS { self << rhs } else { 0 }
+            }
+            pub const fn unbounded_shr(self, rhs: u32) -> $t {
+                if rhs < <$t>::BITS { self >> rhs } else { 0 }
+            }
+            pub const fn pow(self, mut exp: u32) -> $t {
+                let mut base = self;
+                let mut acc: $t = 1;
+                while exp > 0 {
+                    if (exp & 1) == 1 {
+                        acc = acc.wrapping_mul(base);
+                    }
+                    exp >>= 1;
+                    if exp > 0 {
+                        base = base.wrapping_mul(base);
+                    }
+                }
+                acc
+            }
+            pub const fn wrapping_pow(self, exp: u32) -> $t {
+                self.pow(exp)
+            }
+            pub const fn checked_pow(self, mut exp: u32) -> crate::option::Option<$t> {
+                let mut base = self;
+                let mut acc: $t = 1;
+                while exp > 0 {
+                    if (exp & 1) == 1 {
+                        match acc.checked_mul(base) {
+                            crate::option::Option::Some(v) => acc = v,
+                            crate::option::Option::None => return crate::option::Option::None,
+                        }
+                    }
+                    exp >>= 1;
+                    if exp > 0 {
+                        match base.checked_mul(base) {
+                            crate::option::Option::Some(v) => base = v,
+                            crate::option::Option::None => return crate::option::Option::None,
+                        }
+                    }
+                }
+                crate::option::Option::Some(acc)
+            }
+            pub const fn saturating_pow(self, exp: u32) -> $t {
+                match self.checked_pow(exp) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => <$t>::MAX,
+                }
+            }
+            pub const fn div_ceil(self, rhs: $t) -> $t {
+                let q = self / rhs;
+                let r = self % rhs;
+                if r > 0 { q + 1 } else { q }
+            }
+            pub const fn div_euclid(self, rhs: $t) -> $t {
+                self / rhs
+            }
+            pub const fn rem_euclid(self, rhs: $t) -> $t {
+                self % rhs
+            }
+            pub const fn wrapping_div_euclid(self, rhs: $t) -> $t {
+                self / rhs
+            }
+            pub const fn wrapping_rem_euclid(self, rhs: $t) -> $t {
+                self % rhs
+            }
+            pub const fn checked_div_euclid(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self / rhs)
+                }
+            }
+            pub const fn checked_rem_euclid(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self % rhs)
+                }
+            }
+            pub const fn is_power_of_two(self) -> bool {
+                self != 0 && (self & (self - 1)) == 0
+            }
+            pub const fn is_multiple_of(self, rhs: $t) -> bool {
+                if rhs == 0 {
+                    self == 0
+                } else {
+                    (self % rhs) == 0
+                }
+            }
+            pub const fn next_power_of_two(self) -> $t {
+                if self <= 1 {
+                    1
+                } else {
+                    let shift = ($bits as u32) - (self - 1).leading_zeros();
+                    (1 as $t) << shift
+                }
+            }
+            pub const fn checked_next_power_of_two(self) -> crate::option::Option<$t> {
+                if self <= 1 {
+                    crate::option::Option::Some(1)
+                } else {
+                    let shift = ($bits as u32) - (self - 1).leading_zeros();
+                    if shift >= ($bits as u32) {
+                        crate::option::Option::None
+                    } else {
+                        crate::option::Option::Some((1 as $t) << shift)
+                    }
+                }
+            }
+            pub const fn to_le(self) -> $t { self }
+            pub const fn from_le(x: $t) -> $t { x }
+            pub const fn to_be(self) -> $t { self.swap_bytes() }
+            pub const fn from_be(x: $t) -> $t { x.swap_bytes() }
+            #[inline]
+            pub const fn from_le_bytes(bytes: [u8; $bytes]) -> $t {
+                let mut v: $t = 0;
+                let mut i: usize = 0;
+                let n: usize = $bytes;
+                while i < n {
+                    v |= (bytes[i] as $t) << (i * 8);
+                    i += 1;
+                }
+                v
+            }
+            #[inline]
+            pub const fn from_be_bytes(bytes: [u8; $bytes]) -> $t {
+                let mut v: $t = 0;
+                let mut i: usize = 0;
+                let n: usize = $bytes;
+                while i < n {
+                    v |= (bytes[i] as $t) << ((n - 1 - i) * 8);
+                    i += 1;
+                }
+                v
+            }
+            #[inline]
+            pub const fn from_ne_bytes(bytes: [u8; $bytes]) -> $t {
+                Self::from_le_bytes(bytes)
+            }
+            #[inline]
+            pub const fn cast_signed(self) -> $s {
+                self as $s
+            }
+            pub const fn ilog2(self) -> u32 {
+                (($bits as u32) - 1) - self.leading_zeros()
+            }
+            pub const fn ilog10(self) -> u32 {
+                let mut v = self;
+                let mut n: u32 = 0;
+                while v >= 10 {
+                    v /= 10;
+                    n += 1;
+                }
+                n
+            }
+            pub const fn ilog(self, base: $t) -> u32 {
+                let mut v = self;
+                let mut n: u32 = 0;
+                while v >= base {
+                    v /= base;
+                    n += 1;
+                }
+                n
+            }
+            pub const fn checked_ilog2(self) -> crate::option::Option<u32> {
+                if self == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.ilog2())
+                }
+            }
+            pub const fn checked_ilog10(self) -> crate::option::Option<u32> {
+                if self == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.ilog10())
+                }
+            }
+            pub const fn checked_ilog(self, base: $t) -> crate::option::Option<u32> {
+                if self == 0 || base < 2 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.ilog(base))
+                }
+            }
+            pub const fn count_zeros(self) -> u32 {
+                (!self).count_ones()
+            }
+            pub const fn leading_ones(self) -> u32 {
+                (!self).leading_zeros()
+            }
+            pub const fn trailing_ones(self) -> u32 {
+                (!self).trailing_zeros()
+            }
+            pub const fn isolate_lowest_one(self) -> $t {
+                self & self.wrapping_neg()
+            }
+            pub const fn highest_one(self) -> crate::option::Option<u32> {
+                if self == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some((($bits as u32) - 1) - self.leading_zeros())
+                }
+            }
+            pub const fn lowest_one(self) -> crate::option::Option<u32> {
+                if self == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.trailing_zeros())
+                }
+            }
+            pub const fn abs_diff(self, other: $t) -> $t {
+                if self >= other { self - other } else { other - self }
+            }
+            pub const fn reverse_bits(self) -> $t {
+                let mut x = self;
+                let mut out: $t = 0;
+                let mut i: u32 = 0;
+                while i < ($bits as u32) {
+                    out = (out << 1) | (x & 1);
+                    x >>= 1;
+                    i += 1;
+                }
+                out
+            }
+        }
+    };
+}
+
+impl_uint_ext!(u8, i8, 8, 1);
+impl_uint_ext!(u16, i16, 16, 2);
+impl_uint_ext!(u32, i32, 32, 4);
+impl_uint_ext!(u64, i64, 64, 8);
+impl_uint_ext!(usize, isize, 64, 8);
+impl_uint_ext!(u128, i128, 128, 16);
+
+macro_rules! impl_sint_ext {
+    ($t:ty, $u:ty, $bits:expr, $bytes:expr) => {
+        impl $t {
+            pub const fn abs_diff(self, other: $t) -> $u {
+                if self >= other {
+                    (self as $u).wrapping_sub(other as $u)
+                } else {
+                    (other as $u).wrapping_sub(self as $u)
+                }
+            }
+            pub const fn wrapping_div(self, rhs: $t) -> $t {
+                if self == <$t>::MIN && rhs == -1 { self } else { self / rhs }
+            }
+            pub const fn wrapping_rem(self, rhs: $t) -> $t {
+                if self == <$t>::MIN && rhs == -1 { 0 } else { self % rhs }
+            }
+            pub const fn wrapping_add_unsigned(self, rhs: $u) -> $t {
+                self.wrapping_add(rhs as $t)
+            }
+            pub const fn wrapping_sub_unsigned(self, rhs: $u) -> $t {
+                self.wrapping_sub(rhs as $t)
+            }
+            pub const fn checked_add_unsigned(self, rhs: $u) -> crate::option::Option<$t> {
+                let res = self.wrapping_add(rhs as $t);
+                if res >= self {
+                    crate::option::Option::Some(res)
+                } else {
+                    crate::option::Option::None
+                }
+            }
+            pub const fn checked_sub_unsigned(self, rhs: $u) -> crate::option::Option<$t> {
+                let res = self.wrapping_sub(rhs as $t);
+                if res <= self {
+                    crate::option::Option::Some(res)
+                } else {
+                    crate::option::Option::None
+                }
+            }
+            pub const fn saturating_add_unsigned(self, rhs: $u) -> $t {
+                match self.checked_add_unsigned(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => <$t>::MAX,
+                }
+            }
+            pub const fn saturating_sub_unsigned(self, rhs: $u) -> $t {
+                match self.checked_sub_unsigned(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => <$t>::MIN,
+                }
+            }
+            pub const fn strict_add_unsigned(self, rhs: $u) -> $t {
+                match self.checked_add_unsigned(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => panic!("attempt to add with overflow"),
+                }
+            }
+            pub const fn strict_sub_unsigned(self, rhs: $u) -> $t {
+                match self.checked_sub_unsigned(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => panic!("attempt to subtract with overflow"),
+                }
+            }
+            pub const fn next_multiple_of(self, rhs: $t) -> $t {
+                let r = self % rhs;
+                if r == 0 {
+                    self
+                } else if (r > 0 && rhs > 0) || (r < 0 && rhs < 0) {
+                    self + (rhs - r)
+                } else {
+                    self - r
+                }
+            }
+            pub const fn checked_next_multiple_of(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 {
+                    return crate::option::Option::None;
+                }
+                let r = self.wrapping_rem(rhs);
+                if r == 0 {
+                    crate::option::Option::Some(self)
+                } else if (r > 0 && rhs > 0) || (r < 0 && rhs < 0) {
+                    self.checked_add(rhs - r)
+                } else {
+                    self.checked_sub(r)
+                }
+            }
+            pub const fn wrapping_shl(self, rhs: u32) -> $t {
+                self << (rhs & (($bits as u32) - 1))
+            }
+            pub const fn wrapping_shr(self, rhs: u32) -> $t {
+                self >> (rhs & (($bits as u32) - 1))
+            }
+            pub const fn checked_shl(self, rhs: u32) -> crate::option::Option<$t> {
+                if rhs < ($bits as u32) { crate::option::Option::Some(self << rhs) } else { crate::option::Option::None }
+            }
+            pub const fn checked_shr(self, rhs: u32) -> crate::option::Option<$t> {
+                if rhs < ($bits as u32) { crate::option::Option::Some(self >> rhs) } else { crate::option::Option::None }
+            }
+            pub const fn checked_neg(self) -> crate::option::Option<$t> {
+                if self == <$t>::MIN { crate::option::Option::None } else { crate::option::Option::Some(-self) }
+            }
+            pub const fn overflowing_neg(self) -> ($t, bool) {
+                (self.wrapping_neg(), self == <$t>::MIN)
+            }
+            pub const fn saturating_neg(self) -> $t {
+                if self == <$t>::MIN { <$t>::MAX } else { -self }
+            }
+            pub const fn checked_abs(self) -> crate::option::Option<$t> {
+                if self == <$t>::MIN { crate::option::Option::None } else if self < 0 { crate::option::Option::Some(-self) } else { crate::option::Option::Some(self) }
+            }
+            pub const fn saturating_abs(self) -> $t {
+                if self == <$t>::MIN { <$t>::MAX } else if self < 0 { -self } else { self }
+            }
+            pub const fn overflowing_abs(self) -> ($t, bool) {
+                (self.wrapping_abs(), self == <$t>::MIN)
+            }
+            pub const fn overflowing_add(self, rhs: $t) -> ($t, bool) {
+                let r = self.wrapping_add(rhs);
+                let ov = (rhs > 0 && r < self) || (rhs < 0 && r > self);
+                (r, ov)
+            }
+            pub const fn overflowing_sub(self, rhs: $t) -> ($t, bool) {
+                let r = self.wrapping_sub(rhs);
+                let ov = (rhs > 0 && r > self) || (rhs < 0 && r < self);
+                (r, ov)
+            }
+            pub const fn carrying_add(self, rhs: $t, carry: bool) -> ($t, bool) {
+                let (a, b) = self.overflowing_add(rhs);
+                let (c, d) = a.overflowing_add(carry as $t);
+                (c, b != d)
+            }
+            pub const fn borrowing_sub(self, rhs: $t, borrow: bool) -> ($t, bool) {
+                let (a, b) = self.overflowing_sub(rhs);
+                let (c, d) = a.overflowing_sub(borrow as $t);
+                (c, b != d)
+            }
+            pub const fn overflowing_mul(self, rhs: $t) -> ($t, bool) {
+                let r = self.wrapping_mul(rhs);
+                let ov = if self == 0 || rhs == 0 {
+                    false
+                } else if (self == <$t>::MIN && rhs == -1) || (rhs == <$t>::MIN && self == -1) {
+                    true
+                } else {
+                    (r / self) != rhs
+                };
+                (r, ov)
+            }
+            pub const fn overflowing_div(self, rhs: $t) -> ($t, bool) {
+                if self == <$t>::MIN && rhs == -1 {
+                    (<$t>::MIN, true)
+                } else {
+                    (self / rhs, false)
+                }
+            }
+            pub const fn overflowing_rem(self, rhs: $t) -> ($t, bool) {
+                if self == <$t>::MIN && rhs == -1 {
+                    (0, true)
+                } else {
+                    (self % rhs, false)
+                }
+            }
+            pub const fn overflowing_div_euclid(self, rhs: $t) -> ($t, bool) {
+                if self == <$t>::MIN && rhs == -1 {
+                    (<$t>::MIN, true)
+                } else {
+                    (self.div_euclid(rhs), false)
+                }
+            }
+            pub const fn overflowing_rem_euclid(self, rhs: $t) -> ($t, bool) {
+                if self == <$t>::MIN && rhs == -1 {
+                    (0, true)
+                } else {
+                    (self.rem_euclid(rhs), false)
+                }
+            }
+            pub const fn overflowing_neg(self) -> ($t, bool) {
+                (self.wrapping_neg(), self == <$t>::MIN)
+            }
+            pub const fn overflowing_shl(self, rhs: u32) -> ($t, bool) {
+                (self.wrapping_shl(rhs), rhs >= <$t>::BITS)
+            }
+            pub const fn overflowing_shr(self, rhs: u32) -> ($t, bool) {
+                (self.wrapping_shr(rhs), rhs >= <$t>::BITS)
+            }
+            pub const fn unbounded_shl(self, rhs: u32) -> $t {
+                if rhs < <$t>::BITS { self << rhs } else { 0 }
+            }
+            pub const fn unbounded_shr(self, rhs: u32) -> $t {
+                if rhs < <$t>::BITS { self >> rhs } else if self < 0 { -1 } else { 0 }
+            }
+            pub const fn checked_div(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 || (self == <$t>::MIN && rhs == -1) {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self / rhs)
+                }
+            }
+            pub const fn checked_rem(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 || (self == <$t>::MIN && rhs == -1) {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self % rhs)
+                }
+            }
+            pub const fn checked_mul(self, rhs: $t) -> crate::option::Option<$t> {
+                let prod = self.wrapping_mul(rhs);
+                if self == 0 || rhs == 0 {
+                    crate::option::Option::Some(0)
+                } else if (self == <$t>::MIN && rhs == -1) || (rhs == <$t>::MIN && self == -1) {
+                    crate::option::Option::None
+                } else if prod / self != rhs {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(prod)
+                }
+            }
+            pub const fn saturating_mul(self, rhs: $t) -> $t {
+                match self.checked_mul(rhs) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => {
+                        if (self < 0) == (rhs < 0) { <$t>::MAX } else { <$t>::MIN }
+                    }
+                }
+            }
+            pub const fn saturating_div(self, rhs: $t) -> $t {
+                if self == <$t>::MIN && rhs == -1 { <$t>::MAX } else { self / rhs }
+            }
+            pub const fn midpoint(self, rhs: $t) -> $t {
+                let mut t = ((self ^ rhs) >> 1) + (self & rhs);
+                if t < 0 && ((self ^ rhs) & 1) != 0 {
+                    t += 1;
+                }
+                t
+            }
+            pub const fn pow(self, mut exp: u32) -> $t {
+                let mut base = self;
+                let mut acc: $t = 1;
+                while exp > 0 {
+                    if (exp & 1) == 1 {
+                        acc = acc.wrapping_mul(base);
+                    }
+                    exp >>= 1;
+                    if exp > 0 {
+                        base = base.wrapping_mul(base);
+                    }
+                }
+                acc
+            }
+            pub const fn wrapping_pow(self, exp: u32) -> $t {
+                self.pow(exp)
+            }
+            pub const fn checked_pow(self, mut exp: u32) -> crate::option::Option<$t> {
+                let mut base = self;
+                let mut acc: $t = 1;
+                while exp > 0 {
+                    if (exp & 1) == 1 {
+                        match acc.checked_mul(base) {
+                            crate::option::Option::Some(v) => acc = v,
+                            crate::option::Option::None => return crate::option::Option::None,
+                        }
+                    }
+                    exp >>= 1;
+                    if exp > 0 {
+                        match base.checked_mul(base) {
+                            crate::option::Option::Some(v) => base = v,
+                            crate::option::Option::None => return crate::option::Option::None,
+                        }
+                    }
+                }
+                crate::option::Option::Some(acc)
+            }
+            pub const fn saturating_pow(self, exp: u32) -> $t {
+                match self.checked_pow(exp) {
+                    crate::option::Option::Some(v) => v,
+                    crate::option::Option::None => {
+                        if self < 0 && (exp & 1) == 1 { <$t>::MIN } else { <$t>::MAX }
+                    }
+                }
+            }
+            pub const fn to_le(self) -> $t { self }
+            pub const fn from_le(x: $t) -> $t { x }
+            pub const fn to_be(self) -> $t { self.swap_bytes() }
+            pub const fn from_be(x: $t) -> $t { x.swap_bytes() }
+            #[inline]
+            pub const fn from_le_bytes(bytes: [u8; $bytes]) -> $t {
+                <$u>::from_le_bytes(bytes) as $t
+            }
+            #[inline]
+            pub const fn from_be_bytes(bytes: [u8; $bytes]) -> $t {
+                <$u>::from_be_bytes(bytes) as $t
+            }
+            #[inline]
+            pub const fn from_ne_bytes(bytes: [u8; $bytes]) -> $t {
+                <$u>::from_le_bytes(bytes) as $t
+            }
+            #[inline]
+            pub const fn cast_unsigned(self) -> $u {
+                self as $u
+            }
+            pub const fn count_zeros(self) -> u32 {
+                (!self).count_ones()
+            }
+            pub const fn leading_ones(self) -> u32 {
+                (!self).leading_zeros()
+            }
+            pub const fn trailing_ones(self) -> u32 {
+                (!self).trailing_zeros()
+            }
+            pub const fn isolate_lowest_one(self) -> $t {
+                self & self.wrapping_neg()
+            }
+            pub const fn highest_one(self) -> crate::option::Option<u32> {
+                if self == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some((($bits as u32) - 1) - self.leading_zeros())
+                }
+            }
+            pub const fn lowest_one(self) -> crate::option::Option<u32> {
+                if self == 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.trailing_zeros())
+                }
+            }
+            pub const fn reverse_bits(self) -> $t {
+                (self as $u).reverse_bits() as $t
+            }
+            pub const fn unsigned_abs(self) -> $u {
+                self.wrapping_abs() as $u
+            }
+            pub const fn wrapping_abs(self) -> $t {
+                if self < 0 { self.wrapping_neg() } else { self }
+            }
+            pub const fn div_euclid(self, rhs: $t) -> $t {
+                let q = self / rhs;
+                if self % rhs < 0 {
+                    if rhs > 0 { q - 1 } else { q + 1 }
+                } else {
+                    q
+                }
+            }
+            pub const fn rem_euclid(self, rhs: $t) -> $t {
+                let r = self % rhs;
+                if r < 0 {
+                    if rhs < 0 { r - rhs } else { r + rhs }
+                } else {
+                    r
+                }
+            }
+            pub const fn wrapping_div_euclid(self, rhs: $t) -> $t {
+                if self == <$t>::MIN && rhs == -1 {
+                    <$t>::MIN
+                } else {
+                    self.div_euclid(rhs)
+                }
+            }
+            pub const fn wrapping_rem_euclid(self, rhs: $t) -> $t {
+                if self == <$t>::MIN && rhs == -1 {
+                    0
+                } else {
+                    self.rem_euclid(rhs)
+                }
+            }
+            pub const fn checked_div_euclid(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 || (self == <$t>::MIN && rhs == -1) {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.div_euclid(rhs))
+                }
+            }
+            pub const fn checked_rem_euclid(self, rhs: $t) -> crate::option::Option<$t> {
+                if rhs == 0 || (self == <$t>::MIN && rhs == -1) {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.rem_euclid(rhs))
+                }
+            }
+            pub const fn is_positive(self) -> bool { self > 0 }
+            pub const fn is_negative(self) -> bool { self < 0 }
+            pub const fn signum(self) -> $t {
+                if self > 0 { 1 } else if self < 0 { -1 } else { 0 }
+            }
+            pub const fn ilog2(self) -> u32 {
+                (self as $u).ilog2()
+            }
+            pub const fn ilog10(self) -> u32 {
+                (self as $u).ilog10()
+            }
+            pub const fn ilog(self, base: $t) -> u32 {
+                (self as $u).ilog(base as $u)
+            }
+            pub const fn checked_ilog2(self) -> crate::option::Option<u32> {
+                if self <= 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.ilog2())
+                }
+            }
+            pub const fn checked_ilog10(self) -> crate::option::Option<u32> {
+                if self <= 0 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.ilog10())
+                }
+            }
+            pub const fn checked_ilog(self, base: $t) -> crate::option::Option<u32> {
+                if self <= 0 || base < 2 {
+                    crate::option::Option::None
+                } else {
+                    crate::option::Option::Some(self.ilog(base))
+                }
+            }
+        }
+    };
+}
+
+impl_sint_ext!(i8, u8, 8, 1);
+impl_sint_ext!(i16, u16, 16, 2);
+impl_sint_ext!(i32, u32, 32, 4);
+impl_sint_ext!(i64, u64, 64, 8);
+impl_sint_ext!(isize, usize, 64, 8);
+impl_sint_ext!(i128, u128, 128, 16);
+
+macro_rules! impl_uint_widening_mul {
+    ($t:ty, $wide:ty, $bits:expr) => {
+        impl $t {
+            pub const fn widening_mul(self, rhs: $t) -> ($t, $t) {
+                let wide = (self as $wide) * (rhs as $wide);
+                (wide as $t, (wide >> $bits) as $t)
+            }
+            pub const fn carrying_mul(self, rhs: $t, carry: $t) -> ($t, $t) {
+                let wide = (self as $wide) * (rhs as $wide) + (carry as $wide);
+                (wide as $t, (wide >> $bits) as $t)
+            }
+            pub const fn carrying_mul_add(self, rhs: $t, carry: $t, add: $t) -> ($t, $t) {
+                let wide = (self as $wide) * (rhs as $wide) + (carry as $wide) + (add as $wide);
+                (wide as $t, (wide >> $bits) as $t)
+            }
+        }
+    };
+}
+impl_uint_widening_mul!(u8, u16, 8);
+impl_uint_widening_mul!(u16, u32, 16);
+impl_uint_widening_mul!(u32, u64, 32);
+impl_uint_widening_mul!(u64, u128, 64);
+impl_uint_widening_mul!(usize, u128, 64);
+
+pub mod prelude {
+    pub use crate::f16;
+    pub use crate::borrow::ToOwned;
+    pub use crate::boxed::Box;
+    pub use crate::clone::Clone;
+    pub use crate::cmp::{Eq, Ord, PartialEq, PartialOrd};
+    pub use crate::convert::{AsMut, AsRef, From, Into, TryFrom, TryInto};
+    pub use crate::default::Default;
+    pub use crate::future::{Future, IntoFuture};
+    pub use crate::iter::{DoubleEndedIterator, ExactSizeIterator, Extend, FromIterator, IntoIterator, Iterator};
+    pub use crate::marker::{Copy, Send, Sized, Sync, Unpin};
+    pub use crate::mem::drop;
+    pub use crate::ops::Drop;
+    pub use crate::option::Option;
+    pub use crate::option::Option::*;
+    pub use crate::result::Result;
+    pub use crate::result::Result::*;
+    pub use crate::string::{String, ToString};
+    pub use crate::vec::Vec;
+
+    pub mod v1 {
+        pub use super::*;
+    }
+    pub mod rust_2015 {
+        pub use super::*;
+    }
+    pub mod rust_2018 {
+        pub use super::*;
+    }
+    pub mod rust_2021 {
+        pub use super::*;
+    }
+    pub mod rust_2024 {
+        pub use super::*;
+    }
+}

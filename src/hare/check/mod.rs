@@ -977,6 +977,7 @@ impl Checker {
                 }
                 if decl.exported && !self.scan_only {
                     self.check_exported_type(decl.loc, final_ty)?;
+                    self.check_exported_const(decl.loc, &val, final_ty)?;
                 }
                 self.check_hosted_main_non_fn(decl.loc, decl.exported, &full_ident, None)?;
                 Ok(self.alloc_sym(Symbol {
@@ -1152,6 +1153,15 @@ impl Checker {
         Ok(sym_id)
     }
 
+    /// An exported constant is written to the typedef as source that other
+    /// modules evaluate; one with no such source is refused here.
+    fn check_exported_const(&self, loc: Loc, val: &ConstVal, ty: TypeId) -> HareResult<()> {
+        match super::typedef::const_source(&self.types, &self.symbols, val, ty) {
+            Ok(_) => Ok(()),
+            Err(m) => self.err(loc, m),
+        }
+    }
+
     fn check_exported_type(&self, loc: Loc, ty: TypeId) -> HareResult<()> {
         let mut visited = alloc::collections::BTreeSet::new();
         self.check_exported_type_rec(loc, ty, &mut visited)
@@ -1187,6 +1197,9 @@ impl Checker {
             TyKind::Func(sig) => {
                 for p in &sig.params {
                     self.check_exported_type_rec(loc, p.ty, visited)?;
+                    if let Some(v) = &p.default_val {
+                        self.check_exported_const(loc, v, p.ty)?;
+                    }
                 }
                 self.check_exported_type_rec(loc, sig.result, visited)?;
             }

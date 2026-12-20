@@ -86,7 +86,8 @@ pub fn parse_and_check(
     })?;
     hir.full_source_files = full_file_names;
     attach_source_lines(&mut hir.warnings, &names, sources);
-    let td = typedef::emit_typedefs(&hir);
+    let td = typedef::emit_typedefs(&hir)
+        .map_err(|m| HareError::new(ErrorKind::Internal, error::Loc::default(), m))?;
     Ok((hir, td))
 }
 

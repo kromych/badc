@@ -1878,6 +1878,64 @@ export fn main() void = { _ = test_main(); };
     run_vm_and_jit(src, 0);
 }
 
+/// An exported constant holding an address in, or a slice of, an exported
+/// object is written to the typedef as an expression naming that object; one
+/// whose object other modules cannot name is refused at its declaration.
+#[test]
+fn exported_address_constants_name_their_object() {
+    let lib = r#"
+export type pt = struct { x: int, y: (int, u8) };
+export let G: [4]int = [1, 2, 3, 4];
+export let Q: pt = pt { x = 1, y = (2, 3) };
+export fn f() int = 7;
+export def P: *int = &G[1];
+export def S: []int = G[1..3];
+export def W: *u8 = &Q.y.1;
+export def R: *opaque = &G[2]: *opaque;
+export def FP: *fn() int = &f;
+"#;
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.ns = vec![String::from("lib")];
+    opts.read_env_tds = false;
+    let (_, td) = parse_and_check(&[("lib.ha", lib)], opts.clone()).expect("check lib");
+    for want in [
+        "export def lib::P: *int = &lib::G[1];",
+        "export def lib::S: []int = lib::G[1..3];",
+        "export def lib::W: *u8 = &lib::Q.y.1;",
+        "export def lib::R: *opaque = &lib::G[2]: *opaque;",
+        "export def lib::FP: *fn() int = &lib::f;",
+    ] {
+        assert!(td.contains(want), "{want} in\n{td}");
+    }
+    let main_src = r#"
+use lib;
+export fn main() void = {
+    let s: []int = lib::S;
+    assert(*lib::P == 2 && len(s) == 2 && s[0] == 2 && *lib::W == 3);
+};
+"#;
+    let mut main_opts = CheckOptions::new(Target::LinuxX64);
+    main_opts.read_env_tds = false;
+    main_opts.module_tds.insert(String::from("lib"), td);
+    compile(&[("main.ha", main_src)], main_opts).expect("compile main");
+
+    for (bad, msg) in [
+        (
+            "let G: int = 1;\nexport def P: *int = &G;\n",
+            "exported constant refers to 'lib::G', which is not exported",
+        ),
+        (
+            "let G: [2]int = [1, 2];\nexport fn f(p: []int = G[..]) void = void;\n",
+            "exported constant refers to 'lib::G', which is not exported",
+        ),
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], opts.clone())
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(format!("{err}").contains(msg), "{err}");
+    }
+}
+
 /// On Mach-O the `@init`, `@fini` and `@test` tables go to the `__DATA`
 /// sections ld64's `section$start$` / `section$end$` symbols bound, which
 /// keep their spelling without the C underscore, and no native initializer

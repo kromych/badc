@@ -3,12 +3,57 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use super::ast::Variadism;
-use super::hir::{ConstVal, HirUnit, SliceBase, SymKind};
+use super::hir::{ConstVal, HirUnit, SliceBase, SymId, SymKind, Symbol};
 use super::types::{ArrayKind, FieldLayout, FuncSig, TyKind, TypeId, TypeStore};
 
-pub fn emit_typedefs(unit: &HirUnit) -> String {
+/// The types and symbols a typedef names, and the first constant it could
+/// not write as source.
+struct Cx<'a> {
+    ts: &'a TypeStore,
+    syms: &'a [Symbol],
+    error: RefCell<Option<String>>,
+}
+
+impl<'a> Cx<'a> {
+    fn new(ts: &'a TypeStore, syms: &'a [Symbol]) -> Self {
+        Cx {
+            ts,
+            syms,
+            error: RefCell::new(None),
+        }
+    }
+
+    fn fail(&self, message: String) -> String {
+        self.error.borrow_mut().get_or_insert(message);
+        String::new()
+    }
+
+    fn result(self, text: String) -> Result<String, String> {
+        match self.error.into_inner() {
+            Some(e) => Err(e),
+            None => Ok(text),
+        }
+    }
+}
+
+/// `val`, a constant of type `ty`, as source another module evaluates to
+/// the same value, or why it has none.
+pub(crate) fn const_source(
+    ts: &TypeStore,
+    syms: &[Symbol],
+    val: &ConstVal,
+    ty: TypeId,
+) -> Result<String, String> {
+    let cx = Cx::new(ts, syms);
+    let text = emit_const(&cx, val, ty);
+    cx.result(text)
+}
+
+pub fn emit_typedefs(unit: &HirUnit) -> Result<String, String> {
+    let cx = Cx::new(&unit.types, &unit.symbols);
     let mut out = String::new();
     for imp in &unit.imports {
         out.push_str(&format!("use {};\n", imp.unparse()));
@@ -25,7 +70,7 @@ pub fn emit_typedefs(unit: &HirUnit) -> String {
                 } => {
                     out.push_str(&format!(
                         "export type {name} = enum {} {{\n",
-                        emit_type(&unit.types, *storage)
+                        emit_type(&cx, *storage)
                     ));
                     for (vname, val) in variants {
                         if *storage == TypeId::RUNE {
@@ -41,10 +86,7 @@ pub fn emit_typedefs(unit: &HirUnit) -> String {
                 TyKind::Alias {
                     target: Some(t), ..
                 } => {
-                    out.push_str(&format!(
-                        "export type {name} = {};\n",
-                        emit_type(&unit.types, *t)
-                    ));
+                    out.push_str(&format!("export type {name} = {};\n", emit_type(&cx, *t)));
                 }
                 _ => {}
             },
@@ -52,13 +94,13 @@ pub fn emit_typedefs(unit: &HirUnit) -> String {
                 if unit.types.is_flexible(*ty) || *ty == TypeId::NULL {
                     out.push_str(&format!(
                         "export def {name} = {};\n",
-                        emit_const(&unit.types, val, *ty)
+                        emit_const(&cx, val, *ty)
                     ));
                 } else {
                     out.push_str(&format!(
                         "export def {name}: {} = {};\n",
-                        emit_type(&unit.types, *ty),
-                        emit_const(&unit.types, val, *ty)
+                        emit_type(&cx, *ty),
+                        emit_const(&cx, val, *ty)
                     ));
                 }
             }
@@ -73,7 +115,7 @@ pub fn emit_typedefs(unit: &HirUnit) -> String {
                 out.push_str(&format!(
                     "export @symbol({}) {tl}{kw} {name}: {};\n",
                     escape_str_literal(sym.link_name.as_bytes()),
-                    emit_type(&unit.types, *ty)
+                    emit_type(&cx, *ty)
                 ));
             }
             SymKind::Func { ty, .. } => {
@@ -85,12 +127,12 @@ pub fn emit_typedefs(unit: &HirUnit) -> String {
                     "export @symbol({}) fn {name}(",
                     escape_str_literal(sym.link_name.as_bytes())
                 ));
-                emit_func_params(&unit.types, sig, true, &mut out);
-                out.push_str(&format!(") {};\n", emit_type(&unit.types, sig.result)));
+                emit_func_params(&cx, sig, true, &mut out);
+                out.push_str(&format!(") {};\n", emit_type(&cx, sig.result)));
             }
         }
     }
-    out
+    cx.result(out)
 }
 
 fn emit_rune(r: u32) -> String {
@@ -119,7 +161,8 @@ fn escape_str_literal(bytes: &[u8]) -> String {
     s
 }
 
-fn emit_func_params(ts: &TypeStore, sig: &FuncSig, named: bool, out: &mut String) {
+fn emit_func_params(cx: &Cx<'_>, sig: &FuncSig, named: bool, out: &mut String) {
+    let ts = cx.ts;
     for (i, p) in sig.params.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
@@ -138,9 +181,9 @@ fn emit_func_params(ts: &TypeStore, sig: &FuncSig, named: bool, out: &mut String
         } else {
             "_"
         };
-        out.push_str(&format!("{pname}: {}", emit_type(ts, pty)));
+        out.push_str(&format!("{pname}: {}", emit_type(cx, pty)));
         if let Some(def) = &p.default_val {
-            out.push_str(&format!(" = {}", emit_const(ts, def, pty)));
+            out.push_str(&format!(" = {}", emit_const(cx, def, pty)));
         }
         if is_hare_var {
             out.push_str("...");
@@ -154,23 +197,24 @@ fn emit_func_params(ts: &TypeStore, sig: &FuncSig, named: bool, out: &mut String
     }
 }
 
-fn emit_record_fields(ts: &TypeStore, prefix: &str, fields: &[FieldLayout]) -> String {
+fn emit_record_fields(cx: &Cx<'_>, prefix: &str, fields: &[FieldLayout]) -> String {
     let mut s = String::from(prefix);
     for (i, f) in fields.iter().enumerate() {
         if i > 0 {
             s.push_str(", ");
         }
         if let Some(n) = &f.name {
-            s.push_str(&format!("{n}: {}", emit_type(ts, f.ty)));
+            s.push_str(&format!("{n}: {}", emit_type(cx, f.ty)));
         } else {
-            s.push_str(&emit_type(ts, f.ty));
+            s.push_str(&emit_type(cx, f.ty));
         }
     }
     s.push_str(" }");
     s
 }
 
-fn emit_type(ts: &TypeStore, ty: TypeId) -> String {
+fn emit_type(cx: &Cx<'_>, ty: TypeId) -> String {
+    let ts = cx.ts;
     match &ts.get(ty).kind {
         TyKind::Prim(p) => String::from(p.as_str()),
         TyKind::Alias {
@@ -181,29 +225,29 @@ fn emit_type(ts: &TypeStore, ty: TypeId) -> String {
             if *exported {
                 ident.unparse()
             } else if let Some(t) = target {
-                emit_type(ts, *t)
+                emit_type(cx, *t)
             } else {
                 ident.unparse()
             }
         }
         TyKind::Enum { ident, .. } => ident.unparse(),
-        TyKind::Error(inner) => format!("!{}", emit_type(ts, *inner)),
+        TyKind::Error(inner) => format!("!{}", emit_type(cx, *inner)),
         TyKind::Pointer { nullable, referent } => {
             if *nullable {
-                format!("nullable *{}", emit_type(ts, *referent))
+                format!("nullable *{}", emit_type(cx, *referent))
             } else {
-                format!("*{}", emit_type(ts, *referent))
+                format!("*{}", emit_type(cx, *referent))
             }
         }
-        TyKind::Slice(e) => format!("[]{}", emit_type(ts, *e)),
+        TyKind::Slice(e) => format!("[]{}", emit_type(cx, *e)),
         TyKind::Array { elem, kind } => match kind {
             ArrayKind::Bounded(n) | ArrayKind::Expandable(n) => {
-                format!("[{n}]{}", emit_type(ts, *elem))
+                format!("[{n}]{}", emit_type(cx, *elem))
             }
-            ArrayKind::Unbounded => format!("[*]{}", emit_type(ts, *elem)),
+            ArrayKind::Unbounded => format!("[*]{}", emit_type(cx, *elem)),
         },
         TyKind::Struct { packed, fields } => emit_record_fields(
-            ts,
+            cx,
             if *packed {
                 "struct @packed { "
             } else {
@@ -211,19 +255,19 @@ fn emit_type(ts: &TypeStore, ty: TypeId) -> String {
             },
             fields,
         ),
-        TyKind::Union { fields } => emit_record_fields(ts, "union { ", fields),
+        TyKind::Union { fields } => emit_record_fields(cx, "union { ", fields),
         TyKind::Tuple(elems) => {
-            let parts: Vec<String> = elems.iter().map(|e| emit_type(ts, e.ty)).collect();
+            let parts: Vec<String> = elems.iter().map(|e| emit_type(cx, e.ty)).collect();
             format!("({})", parts.join(", "))
         }
         TyKind::Tagged(ms) => {
-            let parts: Vec<String> = ms.iter().map(|&m| emit_type(ts, m)).collect();
+            let parts: Vec<String> = ms.iter().map(|&m| emit_type(cx, m)).collect();
             format!("({})", parts.join(" | "))
         }
         TyKind::Func(sig) => {
             let mut s = String::from("fn(");
-            emit_func_params(ts, sig, false, &mut s);
-            s.push_str(&format!(") {}", emit_type(ts, sig.result)));
+            emit_func_params(cx, sig, false, &mut s);
+            s.push_str(&format!(") {}", emit_type(cx, sig.result)));
             s
         }
         TyKind::IconConst { .. } => String::from("int"),
@@ -233,7 +277,8 @@ fn emit_type(ts: &TypeStore, ty: TypeId) -> String {
     }
 }
 
-fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
+fn emit_const(cx: &Cx<'_>, val: &ConstVal, ty: TypeId) -> String {
+    let ts = cx.ts;
     match val {
         ConstVal::Bool(b) => String::from(if *b { "true" } else { "false" }),
         ConstVal::Int(n) => format!("{n}"),
@@ -241,14 +286,14 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
             let d = ts.dealias(ty);
             if matches!(ts.get(d).kind, TyKind::Pointer { .. }) {
                 if *n == 0 {
-                    format!("null: {}", emit_type(ts, ty))
+                    format!("null: {}", emit_type(cx, ty))
                 } else {
-                    format!("{n}u64: uintptr: {}", emit_type(ts, ty))
+                    format!("{n}u64: uintptr: {}", emit_type(cx, ty))
                 }
             } else if d == TypeId::UINTPTR {
                 format!("{n}u64: uintptr")
             } else if ts.is_enum(d) && *n > i64::MAX as u64 {
-                format!("{n}u64: {}", emit_type(ts, ty))
+                format!("{n}u64: {}", emit_type(cx, ty))
             } else {
                 format!("{n}")
             }
@@ -286,7 +331,7 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
         ConstVal::Null => {
             let d = ts.dealias(ty);
             if matches!(ts.get(d).kind, TyKind::Pointer { .. }) {
-                format!("null: {}", emit_type(ts, ty))
+                format!("null: {}", emit_type(cx, ty))
             } else {
                 String::from("null")
             }
@@ -300,7 +345,7 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
                 TyKind::Array { elem, .. } => elem,
                 _ => TypeId::INT,
             };
-            let parts: Vec<String> = arr.elems.iter().map(|e| emit_const(ts, e, ety)).collect();
+            let parts: Vec<String> = arr.elems.iter().map(|e| emit_const(cx, e, ety)).collect();
             // The repeated elements are written as the expansion of the last.
             let more = if arr.len > arr.elems.len() as u64 {
                 "..."
@@ -323,19 +368,19 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
             let e = s.saturating_add(*len as usize).min(elems.len());
             let parts: Vec<String> = elems[s..e]
                 .iter()
-                .map(|el| emit_const(ts, el, ety))
+                .map(|el| emit_const(cx, el, ety))
                 .collect();
             format!("[{}]", parts.join(", "))
         }
         ConstVal::Tuple(items) => {
             let parts: Vec<String> = items
                 .iter()
-                .map(|(_, t, v)| emit_const(ts, v, *t))
+                .map(|(_, t, v)| emit_const(cx, v, *t))
                 .collect();
             format!("({})", parts.join(", "))
         }
         ConstVal::Tagged { tag, val } => {
-            format!("({}: {})", emit_const(ts, val, *tag), emit_type(ts, *tag))
+            format!("({}: {})", emit_const(cx, val, *tag), emit_type(cx, *tag))
         }
         ConstVal::Struct(items) => {
             let d = ts.dealias(ty);
@@ -343,7 +388,7 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
                 TyKind::Struct { fields, .. } => {
                     let is_alias = matches!(ts.get(ty).kind, TyKind::Alias { exported: true, .. });
                     let mut s = if is_alias {
-                        format!("{} {{ ", emit_type(ts, ty))
+                        format!("{} {{ ", emit_type(cx, ty))
                     } else {
                         String::from("struct { ")
                     };
@@ -373,16 +418,16 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
                         first = false;
                         if let Some(name) = &f.name {
                             if is_alias {
-                                s.push_str(&format!("{name} = {}", emit_const(ts, val, f.ty)));
+                                s.push_str(&format!("{name} = {}", emit_const(cx, val, f.ty)));
                             } else {
                                 s.push_str(&format!(
                                     "{name}: {} = {}",
-                                    emit_type(ts, f.ty),
-                                    emit_const(ts, val, f.ty)
+                                    emit_type(cx, f.ty),
+                                    emit_const(cx, val, f.ty)
                                 ));
                             }
                         } else {
-                            s.push_str(&emit_const(ts, val, f.ty));
+                            s.push_str(&emit_const(cx, val, f.ty));
                         }
                     }
                     if is_alias && omitted_named {
@@ -405,23 +450,136 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
                         if is_alias {
                             format!(
                                 "{} {{ {name} = {} }}",
-                                emit_type(ts, ty),
-                                emit_const(ts, val, f.ty)
+                                emit_type(cx, ty),
+                                emit_const(cx, val, f.ty)
                             )
                         } else {
                             format!(
                                 "union {{ {name}: {} = {} }}",
-                                emit_type(ts, f.ty),
-                                emit_const(ts, val, f.ty)
+                                emit_type(cx, f.ty),
+                                emit_const(cx, val, f.ty)
                             )
                         }
                     } else {
-                        String::from("@undefined")
+                        cx.fail(format!(
+                            "union constant of '{}' holds none of its members",
+                            ts.format_type(ty)
+                        ))
                     }
                 }
-                _ => String::from("@undefined"),
+                _ => cx.fail(format!("struct constant of type '{}'", ts.format_type(ty))),
             }
         }
-        ConstVal::Slice { .. } | ConstVal::Addr { .. } => String::from("@undefined"),
+        ConstVal::Addr { sym, offset } => {
+            let (name, oty) = match object_name(cx, *sym) {
+                Ok(named) => named,
+                Err(e) => return cx.fail(e),
+            };
+            let Ok(at) = u64::try_from(*offset) else {
+                return cx.fail(format!("address before the start of '{name}'"));
+            };
+            let referent = match ts.get(ts.dealias(ty)).kind {
+                TyKind::Pointer { referent, .. } => Some(ts.dealias(referent)),
+                _ => None,
+            };
+            let exact = referent.and_then(|r| designate(ts, oty, at, &|t| ts.dealias(t) == r));
+            if let Some(path) = exact {
+                format!("&{name}{path}")
+            } else if let Some(path) = designate(ts, oty, at, &|_| true) {
+                format!("&{name}{path}: {}", emit_type(cx, ty))
+            } else {
+                cx.fail(format!("no expression designates the address in '{name}'"))
+            }
+        }
+        ConstVal::Slice {
+            base: SliceBase::Global { sym, offset },
+            start,
+            len,
+            cap,
+        } => {
+            let (name, oty) = match object_name(cx, *sym) {
+                Ok(named) => named,
+                Err(e) => return cx.fail(e),
+            };
+            let TyKind::Slice(elem) = ts.get(ts.dealias(ty)).kind else {
+                return cx.fail(format!("slice constant of type '{}'", ts.format_type(ty)));
+            };
+            // The constant slices an array of `start + cap` elements.
+            let whole = start + cap;
+            let array = |t: TypeId| match ts.get(ts.dealias(t)).kind {
+                TyKind::Array {
+                    elem: e,
+                    kind: ArrayKind::Bounded(n),
+                } => n == whole && ts.dealias(e) == ts.dealias(elem),
+                _ => false,
+            };
+            match designate(ts, oty, *offset, &array) {
+                Some(path) => format!("{name}{path}[{start}..{}]", start + len),
+                None => cx.fail(format!("no expression designates the array in '{name}'")),
+            }
+        }
+    }
+}
+
+/// The name another module gives the object or function `sym`, and its type.
+fn object_name(cx: &Cx<'_>, sym: SymId) -> Result<(String, TypeId), String> {
+    let s = &cx.syms[sym.0 as usize];
+    let (ty, named) = match &s.kind {
+        SymKind::Global {
+            ty,
+            artificial,
+            owner_fn,
+            ..
+        } => (*ty, !*artificial && owner_fn.is_none()),
+        SymKind::Func { ty, .. } => (*ty, true),
+        _ => return Err(format!("address of '{}'", s.ident.unparse())),
+    };
+    if !named {
+        Err(String::from(
+            "exported constant holds the address of an unnamed object",
+        ))
+    } else if !s.exported && !s.imported {
+        let name = s.ident.unparse();
+        Err(format!(
+            "exported constant refers to '{name}', which is not exported"
+        ))
+    } else {
+        Ok((s.ident.unparse(), ty))
+    }
+}
+
+/// The designator, after an object of type `ty`, of its subobject at byte
+/// `at` for which `want` holds: array indexes, field names and tuple
+/// positions, the outermost such subobject first.
+fn designate(ts: &TypeStore, ty: TypeId, at: u64, want: &dyn Fn(TypeId) -> bool) -> Option<String> {
+    if at == 0 && want(ty) {
+        return Some(String::new());
+    }
+    let within = |off: u64, fty: TypeId| {
+        at.checked_sub(off)
+            .filter(|r| *r == 0 || *r < ts.size_of(fty))
+            .and_then(|r| designate(ts, fty, r, want))
+    };
+    match &ts.get(ts.dealias(ty)).kind {
+        TyKind::Array { elem, .. } => {
+            let esz = ts.size_of(*elem);
+            if esz == 0 || esz == super::types::SIZE_UNDEFINED {
+                return None;
+            }
+            let rest = designate(ts, *elem, at % esz, want)?;
+            Some(format!("[{}]{rest}", at / esz))
+        }
+        TyKind::Struct { fields, .. } | TyKind::Union { fields } => fields.iter().find_map(|f| {
+            let rest = within(f.offset, f.ty)?;
+            Some(match &f.name {
+                Some(n) => format!(".{n}{rest}"),
+                None => rest,
+            })
+        }),
+        TyKind::Tuple(elems) => elems
+            .iter()
+            .enumerate()
+            .find_map(|(i, e)| Some(format!(".{i}{}", within(e.offset, e.ty)?))),
+        _ => None,
     }
 }

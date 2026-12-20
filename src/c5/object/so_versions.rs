@@ -351,7 +351,7 @@ mod tests {
                 Machine::Aarch64,
                 "ld-linux-aarch64.so.1",
                 "GLIBC_2.17",
-                (8, 16),
+                (8, 8),
             ),
         ] {
             for (name, soname) in [
@@ -376,7 +376,7 @@ mod tests {
             assert_eq!(shape, Some((ld_so, Some(stack_end))));
             assert_eq!(
                 c_library_export(machine, "signgam"),
-                Some(("libm.so.6", Some((4, 8))))
+                Some(("libm.so.6", Some((4, 4))))
             );
             assert_eq!(
                 c_library_export(machine, "__libc_version_placeholder"),

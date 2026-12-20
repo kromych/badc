@@ -326,6 +326,10 @@ pub struct MergedNative {
     /// final-image writer binds each local data symbol it defines to the
     /// host's data object with an `R_*_COPY` relocation.
     pub copy_relocs: Vec<(String, String)>,
+    /// For each copy, by local name, the library it copies the object of,
+    /// as an index into `dylibs`, and the version the object binds there,
+    /// as [`Self::import_versions`] states one.
+    pub copy_libraries: BTreeMap<String, (u32, Option<Option<String>>)>,
     /// Indices into [`Self::imports`] an input symbol table typed
     /// `STT_OBJECT`. The writers republish the type on the undefined
     /// dynamic symbol instead of tagging every import a function.
@@ -1274,6 +1278,7 @@ struct MergedDylibs {
     import_ordinals: BTreeMap<String, u16>,
     import_hints: BTreeMap<String, u16>,
     import_versions: BTreeMap<String, Option<String>>,
+    copy_libraries: BTreeMap<String, (u32, Option<Option<String>>)>,
 }
 
 /// Link, resolving otherwise-undefined references against the exports
@@ -1687,6 +1692,10 @@ struct Link<'a> {
     /// `(name, host symbol)` of each shared-library data object the
     /// link gave a copy in `.bss`.
     copies: Vec<(String, String)>,
+    /// The shared-library data objects the inputs read directly, which
+    /// [`Self::allocate_copies`] gives copies; the layout raises `.bss` to
+    /// their alignment.
+    copy_candidates: BTreeSet<String>,
     /// `.data` slot of each x86-64 GOT reference `allocate_got_slots`
     /// gave one, keyed by `(unit, relocation offset)`.
     got_slot_sites: BTreeMap<(usize, u64), u64>,
@@ -1830,6 +1839,7 @@ impl<'a> Link<'a> {
             routed_import_names: crate::hash::HashSet::default(),
             host_aliases: crate::hash::HashSet::default(),
             copies: Vec::new(),
+            copy_candidates: BTreeSet::new(),
             got_slot_sites: BTreeMap::new(),
             got_data_sites: BTreeMap::new(),
             got_slot_relocs: Vec::new(),
@@ -2605,7 +2615,17 @@ impl<'a> Link<'a> {
     /// region it hits.
     fn lay_out_sections(&mut self) {
         let objs = self.objs;
-        let bss_align = bss_alignment(objs);
+        if !self.no_copy_relocs {
+            self.copy_candidates = copy_candidates(objs, self.shared_libs);
+        }
+        let copies = (self.copy_candidates.iter()).filter_map(|name| {
+            let lib = self
+                .shared_libs
+                .iter()
+                .find(|l| l.data_exports.contains(name))?;
+            Some(lib.object_sizes.get(name)?.1 as usize)
+        });
+        let bss_align = copies.fold(bss_alignment(objs), usize::max);
         let mut rodata_align: usize = crate::c5::layout::DATA_ALIGN_MIN;
         let mut relro_align: usize = crate::c5::layout::DATA_ALIGN_MIN;
         // Sections grouped by name keep their identity: the parse sorted
@@ -3334,10 +3354,7 @@ impl<'a> Link<'a> {
     /// included, to it. The copy takes the size and alignment the
     /// library states.
     fn allocate_copies(&mut self) -> Result<(), C5Error> {
-        if self.no_copy_relocs {
-            return Ok(());
-        }
-        for name in copy_candidates(self.objs, self.shared_libs) {
+        for name in core::mem::take(&mut self.copy_candidates) {
             if self.defined.contains_key(name.as_str())
                 || self.absolute_defined.contains_key(name.as_str())
             {
@@ -5390,13 +5407,17 @@ impl<'a> Link<'a> {
             }
         }
         // A copy is bound to the library whose object it copies.
-        for (name, _) in &self.copies {
+        let mut copied: Vec<(&str, usize, Option<Option<String>>)> = Vec::new();
+        let copies = (self.objs.iter().flat_map(|o| &o.copy_relocs)).chain(&self.copies);
+        for (name, host) in copies {
             let lib = self.shared_libs.iter().zip(&shlib_declared);
-            if let Some(at) = lib
+            if let Some((lib, at)) = lib
                 .filter(|(l, _)| l.data_exports.contains(name))
-                .find_map(|(_, at)| *at)
+                .find_map(|(l, at)| Some((l, (*at)?)))
             {
                 bound[at] = true;
+                let version = (lib.from_image).then(|| lib.export_versions.get(host).cloned());
+                copied.push((name, at, version));
             }
         }
         // A bundle's loader goes last: it takes no load command, so the
@@ -5443,6 +5464,9 @@ impl<'a> Link<'a> {
                 import_versions.insert(name.clone(), lib.export_versions.get(symbol).cloned());
             }
         }
+        let copy_libraries = (copied.into_iter())
+            .map(|(name, at, version)| (name.to_string(), (merged_idx[at], version)))
+            .collect();
         Ok(MergedDylibs {
             dylibs,
             main_executable,
@@ -5451,6 +5475,7 @@ impl<'a> Link<'a> {
             import_ordinals,
             import_hints,
             import_versions,
+            copy_libraries,
         })
     }
 
@@ -6033,6 +6058,7 @@ impl<'a> Link<'a> {
             import_ordinals: merged_dylibs.import_ordinals,
             import_hints: merged_dylibs.import_hints,
             import_versions: merged_dylibs.import_versions,
+            copy_libraries: merged_dylibs.copy_libraries,
             flat_imports,
             weak_imports,
             exports,
@@ -10373,13 +10399,15 @@ mod tests {
 
     /// A shared-library data object an object reads directly, as
     /// another compiler's code does, gets a copy in `.bss` at the size
-    /// and alignment the library states, bound to the library's object
-    /// by a copy relocation and to the library as a load-time need, whatever
-    /// badc's note says of the name. A library that states no size cannot
-    /// give one; without copies the read is refused and a `lea` loads the slot.
+    /// and alignment the library states, the image's data raised to that
+    /// alignment, bound to the library's object at the version the library
+    /// gives it by a copy relocation, and to the library as a load-time need,
+    /// whatever badc's note says of the name. A library that states no size
+    /// cannot give one; without copies the read is refused and a `lea` loads
+    /// the slot.
     #[test]
     fn a_library_object_read_directly_gets_a_copy() {
-        let lib = |sizes: bool| SharedLibrary {
+        let shaped = |sizes: bool, align: u64| SharedLibrary {
             soname: "libcnt.so".to_string(),
             machine: NativeMachine::X86_64,
             exports: ["counter".to_string()].into_iter().collect(),
@@ -10387,12 +10415,14 @@ mod tests {
             data_exports: ["counter".to_string()].into_iter().collect(),
             tls_exports: Default::default(),
             object_sizes: if sizes {
-                [("counter".to_string(), (24, 8))].into_iter().collect()
+                [("counter".to_string(), (24, align))].into_iter().collect()
             } else {
                 Default::default()
             },
             export_symbols: Default::default(),
-            export_versions: Default::default(),
+            export_versions: [("counter".to_string(), "CNT_1".to_string())]
+                .into_iter()
+                .collect(),
             from_image: true,
             main_executable: false,
             export_ordinals: Default::default(),
@@ -10400,6 +10430,7 @@ mod tests {
             references: Default::default(),
             protected_exports: Default::default(),
         };
+        let lib = |sizes: bool| shaped(sizes, 8);
         // `movl counter(%rip), %eax`, or `leaq counter(%rip), %rax`.
         let reader = |routed: bool, text: &[u8]| {
             let mut o = blank_object(NativeMachine::X86_64);
@@ -10454,12 +10485,21 @@ mod tests {
                 merged.copy_relocs,
                 alloc::vec![("counter".to_string(), "counter".to_string())]
             );
-            assert!(
-                merged.dylibs.iter().any(|d| d == "libcnt.so"),
-                "{:?}",
-                merged.dylibs
+            let at = merged.dylibs.iter().position(|d| d == "libcnt.so");
+            let library = merged.copy_libraries.get("counter").cloned();
+            assert_eq!(
+                library,
+                Some((at.unwrap() as u32, Some(Some("CNT_1".to_string()))))
             );
         }
+        let merged = link_native_objects_with_shared_libs(
+            &[reader(false, movl)],
+            false,
+            &[shaped(true, 64)],
+        )
+        .expect("link");
+        let copy = merged.defined.get("counter").expect("the copy is defined");
+        assert_eq!((copy.value, merged.data_align % 64), (64, 0));
 
         let err =
             link_native_objects_with_shared_libs(&[reader(false, movl)], false, &[lib(false)])

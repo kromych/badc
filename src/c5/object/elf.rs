@@ -1344,26 +1344,26 @@ fn patch_adrp_add(
 /// carries no requirement.
 fn resolve_import_version_reqs(
     imports: &super::ResolvedImports,
+    copies: &[super::CopyRelocReq],
     machine: super::Machine,
 ) -> Vec<Option<(String, String)>> {
-    imports
-        .imports
-        .iter()
-        .map(|imp| {
-            let soname = imports.dylibs.get(imp.dylib_index)?;
-            if imp.flat_lookup {
-                return None;
-            }
-            let version = match imports.import_versions.get(&imp.local_name) {
-                Some(read) => read.clone()?,
-                None => {
-                    super::so_versions::manifest_version(machine, &soname.path, &imp.real_symbol)?
-                        .into()
-                }
-            };
-            Some((soname.path.clone(), version))
-        })
-        .collect()
+    let req = |dylib: usize, read: Option<&Option<String>>, symbol: &str| {
+        let soname = &imports.dylibs.get(dylib)?.path;
+        let version = match read {
+            Some(read) => read.clone()?,
+            None => super::so_versions::manifest_version(machine, soname, symbol)?.into(),
+        };
+        Some((soname.clone(), version))
+    };
+    let imported = (imports.imports.iter()).map(|imp| {
+        let read = imports.import_versions.get(&imp.local_name);
+        (!imp.flat_lookup).then(|| req(imp.dylib_index, read, &imp.real_symbol))?
+    });
+    let copied = (copies.iter()).map(|c| {
+        let (dylib, read) = c.library.as_ref()?;
+        req(*dylib, read.as_ref(), &c.host_symbol)
+    });
+    imported.chain(copied).collect()
 }
 
 /// The dynamic-linking tables, built up front so the layout knows their
@@ -1961,8 +1961,9 @@ impl<'a> ElfImageWriter<'a> {
     fn build_version_tables(&mut self) {
         let build = self.build;
         let interpreted = self.interpreted();
-        let import_version_reqs = resolve_import_version_reqs(&build.imports, self.machine);
-        let mut import_versym: Vec<u16> = alloc::vec![VER_NDX_GLOBAL; self.n_imports];
+        let import_version_reqs =
+            resolve_import_version_reqs(&build.imports, &build.copy_relocs, self.machine);
+        let mut import_versym: Vec<u16> = alloc::vec![VER_NDX_GLOBAL; import_version_reqs.len()];
         let mut verneed_groups: Vec<VerneedGroup> = Vec::new();
         let mut version_str_off: alloc::collections::BTreeMap<String, u32> =
             alloc::collections::BTreeMap::new();
@@ -2044,12 +2045,14 @@ impl<'a> ElfImageWriter<'a> {
                 + dynamic.export_name_offsets.len()
                 + dynamic.copy_name_offsets.len();
             let mut versym: Vec<u8> = Vec::with_capacity(total_dynsym * 2);
-            versym.extend_from_slice(&0u16.to_le_bytes());
-            for v in &import_versym {
+            // `.dynsym` holds the imports, the exports, then the copies.
+            let (imported, copied) = import_versym.split_at(self.n_imports);
+            let exported = dynamic.export_name_offsets.len();
+            let versions = (core::iter::once(&0).chain(imported))
+                .chain(core::iter::repeat_n(&VER_NDX_GLOBAL, exported))
+                .chain(copied);
+            for v in versions {
                 versym.extend_from_slice(&v.to_le_bytes());
-            }
-            for _ in 0..(total_dynsym - 1 - self.n_imports) {
-                versym.extend_from_slice(&VER_NDX_GLOBAL.to_le_bytes());
             }
             let mut verneed: Vec<u8> = Vec::new();
             for (gi, (soname_off, auxes)) in verneed_groups.iter().enumerate() {

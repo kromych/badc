@@ -1385,6 +1385,7 @@ mod tests {
             macho_tlv_descriptors: alloc::vec![],
             macho_tlv_fixups: alloc::vec![],
             copy_relocs: alloc::vec![],
+            copy_libraries: Default::default(),
             object_imports: alloc::collections::BTreeSet::new(),
             stub_address_imports: alloc::collections::BTreeSet::new(),
             slot_reads: Default::default(),

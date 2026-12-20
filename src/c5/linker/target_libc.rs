@@ -333,12 +333,13 @@ impl TargetCLibrary {
     }
 
     /// A unit defining each of `names` the library exports as data,
-    /// with the type its header declares -- the size and alignment of a
-    /// copy of the library's object, which the header's data binding
-    /// makes the image take. `None` when no name is such an object; one
-    /// no header declares takes the size the manifest records. The
-    /// type is taken while the name still denotes the declaration, or
-    /// the macro a header puts in its place.
+    /// with the type its header declares -- the size of a copy of the
+    /// library's object, which the header's data binding makes the image
+    /// take -- aligned as the type and the manifest's placement require.
+    /// `None` when no name is such an object; one no header declares takes
+    /// the shape the manifest records. The type is taken while the name
+    /// still denotes the declaration, or the macro a header puts in its
+    /// place.
     pub fn copy_definitions(&self, names: &BTreeSet<String>) -> Option<String> {
         let names: alloc::vec::Vec<&String> = names
             .iter()
@@ -352,9 +353,17 @@ impl TargetCLibrary {
         for header in headers {
             src += &alloc::format!("#include <{header}>\n");
         }
+        let machine = match self.target.is_x86_64() {
+            true => Machine::X86_64,
+            false => Machine::Aarch64,
+        };
         for (k, name) in names.iter().enumerate() {
+            let symbol = self.export_symbol(name).unwrap_or(name);
+            let placed = so_versions::c_library_export(machine, symbol).and_then(|(_, o)| o);
+            let align = placed.map_or(1, |(_, align)| align);
             src += &alloc::format!(
-                "typedef __typeof__({name}) __badc_copy_{k};\n#undef {name}\n__badc_copy_{k} {name};\n"
+                "typedef __typeof__({name}) __badc_copy_{k};\n#undef {name}\n\
+                 _Alignas({align}) _Alignas(__badc_copy_{k}) __badc_copy_{k} {name};\n"
             );
         }
         Some(src)
@@ -596,7 +605,7 @@ mod tests {
     #[test]
     fn a_name_only_glibc_exports_is_admitted_from_its_export_list() {
         for (target, ld_so, align) in [
-            (Target::LinuxX64, "ld-linux-x86-64.so.2", 16),
+            (Target::LinuxX64, "ld-linux-x86-64.so.2", 32),
             (Target::LinuxAarch64, "ld-linux-aarch64.so.1", 8),
         ] {
             let mut lib = TargetCLibrary::new(target);
@@ -716,8 +725,10 @@ mod tests {
 
     /// The unit defining the copies compiles on both Linux targets and
     /// defines each object at the size its header declares -- a stream
-    /// the header puts behind a macro included -- bound to the library's
-    /// object; a name the library does not export as data asks for none.
+    /// the header puts behind a macro included -- on the alignment the
+    /// manifest records where that exceeds the type's (`optind` on 16
+    /// bytes for aarch64), bound to the library's object; a name the
+    /// library does not export as data asks for none.
     #[test]
     fn copy_definitions_define_each_object_at_its_declared_size() {
         use crate::c5::codegen::{NativeOptions, OutputKind};
@@ -748,11 +759,17 @@ mod tests {
             let bytes =
                 crate::c5::object::emit_native_with_options(&program, target, opts).expect("emit");
             let obj = super::super::object::parse_native_elf(&bytes).expect("parse");
-            for (name, size) in [("optind", 4), ("optarg", 8), ("stdout", 8)] {
+            let optind = if target.is_x86_64() { 8 } else { 16 };
+            for (name, size, align) in [("optind", 4, optind), ("optarg", 8, 8), ("stdout", 8, 8)] {
                 let sym = obj.symbols.iter().find(|s| s.name == name).expect(name);
                 assert_eq!(
-                    (sym.binding, sym.size),
-                    (1, size),
+                    (
+                        sym.binding,
+                        sym.size,
+                        sym.value % align,
+                        obj.bss_align as u64 >= align
+                    ),
+                    (1, size, 0, true),
                     "{}: {name}",
                     target.id_str()
                 );

@@ -19,12 +19,12 @@
 # holds the manifest, the headers and the library in step.
 
 [ld-linux-aarch64.so.1]
-__libc_stack_end           GLIBC_2.17 data 8 16
+__libc_stack_end           GLIBC_2.17 data 8 8
 __rseq_flags               GLIBC_2.35 data 4 4
 __rseq_offset              GLIBC_2.35 data 8 8
-__rseq_size                GLIBC_2.35 data 4 16
+__rseq_size                GLIBC_2.35 data 4 8
 __rtld_version_placeholder GLIBC_2.34
-__stack_chk_guard          GLIBC_2.17 data 8 16
+__stack_chk_guard          GLIBC_2.17 data 8 8
 __tls_get_addr             GLIBC_2.17
 _dl_mcount                 GLIBC_2.17
 _r_debug                   GLIBC_2.17 data 40 16
@@ -2619,7 +2619,7 @@ dlsym   -
 __clear_cache GCC_3.0
 
 [libm.so.6]
-_LIB_VERSION         GLIBC_2.17 data 4 16
+_LIB_VERSION         GLIBC_2.17 data 4 4
 __acos_finite        GLIBC_2.17
 __acosf_finite       GLIBC_2.17
 __acosh_finite       GLIBC_2.17
@@ -2704,7 +2704,7 @@ __scalbl_finite      GLIBC_2.17
 __signbit            GLIBC_2.17
 __signbitf           GLIBC_2.17
 __signbitl           GLIBC_2.17
-__signgam            GLIBC_2.23 data 4 8
+__signgam            GLIBC_2.23 data 4 4
 __sinh_finite        GLIBC_2.17
 __sinhf_finite       GLIBC_2.17
 __sinhl_finite       GLIBC_2.17
@@ -3731,7 +3731,7 @@ setpayloadsigf32x    GLIBC_2.27
 setpayloadsigf64     GLIBC_2.27
 setpayloadsigf64x    GLIBC_2.27
 setpayloadsigl       GLIBC_2.25
-signgam              GLIBC_2.17 data 4 8
+signgam              GLIBC_2.17 data 4 4
 significand          GLIBC_2.17
 significandf         GLIBC_2.17
 significandl         GLIBC_2.17

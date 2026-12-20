@@ -440,11 +440,13 @@ pub fn read_dynamic_image(bytes: &[u8]) -> Result<DynamicImage, C5Error> {
                     image.variant_pcs_exports.insert(name.clone());
                 }
                 // STT_OBJECT (1) is a data object; a reference to it must
-                // reach the object's address, not a PLT stub.
-                // Its alignment is the largest the library's placement
-                // shows, capped at the targets' `max_align_t`.
+                // reach the object's address, not a PLT stub. A copy of it
+                // takes the alignment GNU ld gives one: the defining
+                // section's, lowered until the object's offset in it is a
+                // multiple; with no section, what its address keeps.
                 match sym.st_info & 0xf {
                     STT_OBJECT => {
+                        let mut align = (1u64 << sym.st_value.trailing_zeros().min(4)).max(1);
                         if let Ok(home) = shdr(sym.st_shndx as usize) {
                             let index = sym.st_shndx as usize;
                             if let Some((code, text)) =
@@ -453,7 +455,7 @@ pub fn read_dynamic_image(bytes: &[u8]) -> Result<DynamicImage, C5Error> {
                                 return Err(link_err(code, MODULE, &text));
                             }
                             let off = sym.st_value.wrapping_sub(home.sh_addr);
-                            let mut align = home.sh_addralign.max(1);
+                            align = home.sh_addralign.max(1);
                             while off % align != 0 {
                                 align /= 2;
                             }
@@ -461,7 +463,6 @@ pub fn read_dynamic_image(bytes: &[u8]) -> Result<DynamicImage, C5Error> {
                             (image.copy_layout)
                                 .insert(name.clone(), (sym.st_size, align, readonly));
                         }
-                        let align = (1u64 << sym.st_value.trailing_zeros().min(4)).max(1);
                         image
                             .object_sizes
                             .insert(name.clone(), (sym.st_size, align));

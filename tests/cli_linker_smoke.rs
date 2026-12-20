@@ -26831,8 +26831,9 @@ fn an_impossible_relocation_or_tls_size_is_the_inputs_error() {
     }
 }
 
-/// `symbol -> version` for every undefined dynamic symbol an ELF64
-/// image versions, read from `.gnu.version` and `.gnu.version_r`.
+/// `symbol -> version` for every dynamic symbol an ELF64 image binds to a
+/// library's version -- its imports and its copies -- read from
+/// `.gnu.version` and `.gnu.version_r`.
 fn elf_import_versions(bytes: &[u8]) -> std::collections::BTreeMap<String, String> {
     let rd16 = |o: usize| u16::from_le_bytes([bytes[o], bytes[o + 1]]) as usize;
     let rd32 = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
@@ -26886,8 +26887,8 @@ fn elf_import_versions(bytes: &[u8]) -> std::collections::BTreeMap<String, Strin
     let mut out = std::collections::BTreeMap::new();
     for i in 0..sym_size / 24 {
         let name = rd32(sym_off + i * 24) as usize;
-        if name == 0 || rd16(sym_off + i * 24 + 6) != 0 {
-            continue; // named undefined entries only
+        if name == 0 {
+            continue;
         }
         let idx = (rd16(vs_off + i * 2) as u16) & 0x7fff;
         if let Some(version) = version_of_index.get(&idx) {
@@ -27087,6 +27088,113 @@ fn a_glibc_object_read_in_place_gets_a_copy_of_the_listed_shape() {
     );
     let out = run(&mut Command::new(dir.join("main")), "run the program");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n");
+}
+
+// A copy of a library object binds the version the library gives the
+// object, as GNU ld records it: from the manifest in a hermetic link, from
+// the library image when the link reads one. It takes the alignment GNU ld
+// gives it, the defining section's lowered to the object's offset there,
+// and the image's `.bss` is raised to match: `v` is 64-byte aligned in its
+// library, and glibc places `optind` on 16 bytes on aarch64.
+#[test]
+fn a_copy_takes_the_librarys_alignment_and_version() {
+    let dir = tempdir("copy-shape");
+    write_source(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\n#include <stdint.h>\n#include <unistd.h>\n\
+         extern int v[4];\nint first(void);\n\
+         int main(void) {\n\
+         \x20   printf(\"%d %d %d\\n\", first(), (int)((uintptr_t)v % 64), optind);\n\
+         \x20   return environ == 0;\n}\n",
+    );
+    write_source(
+        &dir,
+        "lib.c",
+        "__attribute__((aligned(64))) int v[4] = {7, 2, 3, 4};\n",
+    );
+    write_source(
+        &dir,
+        "x64.s",
+        "    .text\n    .globl first\nfirst:\n    movl v(%rip), %eax\n\
+         \x20   addl optind(%rip), %eax\n    ret\n",
+    );
+    write_source(
+        &dir,
+        "a64.s",
+        "    .text\n    .globl first\nfirst:\n    adrp x0, v\n    ldr w0, [x0, :lo12:v]\n\
+         \x20   adrp x1, optind\n    ldr w1, [x1, :lo12:optind]\n    add w0, w0, w1\n    ret\n",
+    );
+    let link = |target: &str, asm: &str, extra: &[&str], exe: &str| {
+        run(
+            Command::new(badc())
+                .args(["-q", "-shared", "-fPIC", "lib.c", "-o"])
+                .arg(format!("libv-{target}.so"))
+                .arg(format!("--target={target}"))
+                .current_dir(&dir),
+            &format!("build the library for {target}"),
+        );
+        run(
+            Command::new(badc())
+                .args([
+                    "-q",
+                    "main.c",
+                    asm,
+                    &format!("./libv-{target}.so"),
+                    "-o",
+                    exe,
+                ])
+                .arg(format!("--target={target}"))
+                .args(extra)
+                .current_dir(&dir),
+            &format!("link for {target}"),
+        );
+        std::fs::read(dir.join(exe)).unwrap()
+    };
+    for (target, asm, version, optind) in [
+        ("linux-x64", "x64.s", "GLIBC_2.2.5", 8),
+        ("linux-aarch64", "a64.s", "GLIBC_2.17", 16),
+    ] {
+        let bytes = link(target, asm, &[], &format!("main-{target}"));
+        let dynsym = elf_symbol_table(&bytes, 11).0;
+        let copy = (dynsym.iter().find(|r| r.0 == "v")).expect("a dynamic symbol");
+        assert_ne!(copy.4, 0, "{target}: the image defines the copy");
+        assert_eq!(
+            (copy.3, copy.2 % 64),
+            (16, 0),
+            "{target}: size and alignment"
+        );
+        let versions = elf_import_versions(&bytes);
+        for (name, align) in [("optind", optind), ("__environ", 8)] {
+            let copy = dynsym.iter().find(|r| r.0 == name && r.4 != 0);
+            let copy = copy.unwrap_or_else(|| panic!("{target}: `{name}` is a copy"));
+            assert_eq!(copy.2 % align, 0, "{target}: `{name}` alignment");
+            let got = versions.get(name).map(String::as_str);
+            assert_eq!(got, Some(version), "{target}: `{name}`");
+        }
+    }
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let (target, asm, version) = match cfg!(target_arch = "x86_64") {
+        true => ("linux-x64", "x64.s", "GLIBC_2.2.5"),
+        false => ("linux-aarch64", "a64.s", "GLIBC_2.17"),
+    };
+    for (extra, exe) in [
+        (&[][..], "main"),
+        (&["--sysroot=/", "-lc"][..], "main-read"),
+    ] {
+        let bytes = link(target, asm, extra, exe);
+        let mut program = Command::new(dir.join(exe));
+        let out = run(program.env("LD_LIBRARY_PATH", &dir), "run the program");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "8 0 1\n", "{exe}");
+        let versions = elf_import_versions(&bytes);
+        assert_eq!(
+            versions.get("optind").map(String::as_str),
+            Some(version),
+            "{exe}"
+        );
+    }
 }
 
 // A name no bundled header declares resolves against glibc's export list,

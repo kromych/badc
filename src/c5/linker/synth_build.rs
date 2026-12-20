@@ -871,11 +871,13 @@ fn synth_copy_relocs(merged: &MergedNative, target: Target) -> Result<Vec<CopyRe
                 ),
             ));
         }
+        let library = merged.copy_libraries.get(local);
         copy_relocs.push(CopyRelocReq {
             host_symbol: host.clone(),
             local_offset: sym.value,
             is_bss: true,
             size: sym.size.max(1),
+            library: library.map(|(at, version)| (*at as usize, version.clone())),
         });
     }
     Ok(copy_relocs)
@@ -2132,6 +2134,7 @@ mod tests {
             macho_tlv_descriptors: alloc::vec![],
             macho_tlv_fixups: alloc::vec![],
             copy_relocs: alloc::vec![],
+            copy_libraries: Default::default(),
             object_imports: alloc::collections::BTreeSet::new(),
             stub_address_imports: alloc::collections::BTreeSet::new(),
             slot_reads: Default::default(),

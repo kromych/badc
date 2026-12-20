@@ -103,10 +103,10 @@ def locate(soname: str, arch: str) -> str | None:
     return None
 
 
-def readelf(path: str) -> str:
+def readelf(path: str, what: str = "-sDW") -> str:
     for tool in ("readelf", "llvm-readelf", "eu-readelf"):
         try:
-            r = subprocess.run([tool, "-sDW", path], capture_output=True, text=True)
+            r = subprocess.run([tool, what, path], capture_output=True, text=True)
         except FileNotFoundError:
             continue
         if r.returncode == 0:
@@ -122,12 +122,18 @@ def library_versions(
     """`(symbol -> {version: address}, symbol -> default version, object ->
     (size, alignment))` for one library. The address separates a
     compatibility definition that is a second name for the current one
-    from a distinct implementation. An object's alignment is what its
-    address keeps, capped at max_align_t's 16, the alignment the link
-    reads off a library image for a copy."""
+    from a distinct implementation. An object's alignment is the one GNU ld
+    gives a copy of it, which the link reads off a library image too: the
+    defining section's, lowered until the object's offset in it is a
+    multiple."""
     versions: dict[str, dict[str, str]] = {}
     default: dict[str, str] = {}
     objects: dict[str, dict[str, tuple[int, int]]] = {}
+    sections: dict[int, tuple[int, int]] = {}
+    for line in readelf(path, "-SW").splitlines():
+        m = re.match(r"\s*\[\s*(\d+)\]\s+\S+\s+\S+\s+([0-9a-f]+)\s", line)
+        if m:
+            sections[int(m.group(1))] = (int(m.group(2), 16), int(line.split()[-1]))
     for line in readelf(path).splitlines():
         fields = line.split()
         if len(fields) < 8 or not fields[0].endswith(":"):
@@ -145,8 +151,9 @@ def library_versions(
         versions.setdefault(name, {})[version] = fields[1]
         if fields[3] == "OBJECT":
             value = int(fields[1], 16)
-            align = 16
-            while align > 1 and value % align:
+            base, align = sections[int(fields[6])]
+            align = max(align, 1)
+            while (value - base) % align:
                 align //= 2
             size = int(fields[2], 0) if fields[2].startswith("0x") else int(fields[2])
             objects.setdefault(name, {})[version] = (size, max(align, 1))

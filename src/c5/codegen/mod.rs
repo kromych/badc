@@ -2068,6 +2068,10 @@ pub(crate) struct CopyRelocReq {
     pub local_offset: u64,
     pub is_bss: bool,
     pub size: u64,
+    /// The library whose object the copy takes, an index into
+    /// [`ResolvedImports::dylibs`], and the version the object binds there,
+    /// as [`ResolvedImports::import_versions`] states one.
+    pub library: Option<(usize, Option<Option<String>>)>,
 }
 
 /// Where each piece of the program-being-built ends up in the final

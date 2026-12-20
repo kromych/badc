@@ -22,7 +22,7 @@
 __libc_stack_end           GLIBC_2.2.5 data 8 8
 __rseq_flags               GLIBC_2.35 data 4 8
 __rseq_offset              GLIBC_2.35 data 8 8
-__rseq_size                GLIBC_2.35 data 4 16
+__rseq_size                GLIBC_2.35 data 4 32
 __rtld_version_placeholder GLIBC_2.34
 __tls_get_addr             GLIBC_2.3
 _dl_mcount                 GLIBC_2.2.5
@@ -31,9 +31,9 @@ _r_debug                   GLIBC_2.2.5 data 40 8
 [libc.so.6]
 _Exit                                    GLIBC_2.2.5
 _Fork                                    GLIBC_2.34
-_IO_2_1_stderr_                          GLIBC_2.2.5 data 224 16
-_IO_2_1_stdin_                           GLIBC_2.2.5 data 224 16
-_IO_2_1_stdout_                          GLIBC_2.2.5 data 224 16
+_IO_2_1_stderr_                          GLIBC_2.2.5 data 224 32
+_IO_2_1_stdin_                           GLIBC_2.2.5 data 224 32
+_IO_2_1_stdout_                          GLIBC_2.2.5 data 224 32
 _IO_adjust_column                        GLIBC_2.2.5
 _IO_adjust_wcolumn                       GLIBC_2.2.5
 _IO_default_doallocate                   GLIBC_2.2.5
@@ -99,7 +99,7 @@ _IO_iter_file                            GLIBC_2.2.5
 _IO_iter_next                            GLIBC_2.2.5
 _IO_least_wmarker                        GLIBC_2.2.5
 _IO_link_in                              GLIBC_2.2.5
-_IO_list_all                             GLIBC_2.2.5 data 8 16
+_IO_list_all                             GLIBC_2.2.5 data 8 32
 _IO_list_lock                            GLIBC_2.2.5
 _IO_list_resetlock                       GLIBC_2.2.5
 _IO_list_unlock                          GLIBC_2.2.5
@@ -184,9 +184,9 @@ __close                                  GLIBC_2.2.5
 __cmsg_nxthdr                            GLIBC_2.2.5
 __confstr_chk                            GLIBC_2.4
 __connect                                GLIBC_2.2.5
-__ctype32_b                              GLIBC_2.2.5 data 8 16
+__ctype32_b                              GLIBC_2.2.5 data 8 32
 __ctype32_tolower                        GLIBC_2.2.5 data 8 8
-__ctype32_toupper                        GLIBC_2.2.5 data 8 16
+__ctype32_toupper                        GLIBC_2.2.5 data 8 32
 __ctype_b                                GLIBC_2.2.5 data 8 8
 __ctype_b_loc                            GLIBC_2.3
 __ctype_get_mb_cur_max                   GLIBC_2.2.5
@@ -194,7 +194,7 @@ __ctype_tolower                          GLIBC_2.2.5 data 8 8
 __ctype_tolower_loc                      GLIBC_2.3
 __ctype_toupper                          GLIBC_2.2.5 data 8 16
 __ctype_toupper_loc                      GLIBC_2.3
-__curbrk                                 GLIBC_2.2.5 data 8 16
+__curbrk                                 GLIBC_2.2.5 data 8 32
 __cxa_at_quick_exit                      GLIBC_2.10
 __cxa_atexit                             GLIBC_2.2.5
 __cxa_finalize                           GLIBC_2.2.5
@@ -232,7 +232,7 @@ __flbf                                   GLIBC_2.2.5
 __fork                                   GLIBC_2.2.5
 __fpending                               GLIBC_2.2.5
 __fprintf_chk                            GLIBC_2.3.4
-__fpu_control                            GLIBC_2.2.5 data 2 16
+__fpu_control                            GLIBC_2.2.5 data 2 32
 __fpurge                                 GLIBC_2.2.5
 __fread_chk                              GLIBC_2.7
 __fread_unlocked_chk                     GLIBC_2.7
@@ -347,7 +347,7 @@ __iswxdigit_l                            GLIBC_2.2.5
 __isxdigit_l                             GLIBC_2.2.5
 __ivaliduser                             GLIBC_2.2.5
 __key_decryptsession_pk_LOCAL            GLIBC_2.2.5 data 8 8
-__key_encryptsession_pk_LOCAL            GLIBC_2.2.5 data 8 16
+__key_encryptsession_pk_LOCAL            GLIBC_2.2.5 data 8 32
 __key_gendes_LOCAL                       GLIBC_2.2.5 data 8 16
 __libc_allocate_rtsig                    GLIBC_2.2.5
 __libc_calloc                            GLIBC_2.2.5
@@ -363,15 +363,15 @@ __libc_memalign                          GLIBC_2.2.5
 __libc_pvalloc                           GLIBC_2.2.5
 __libc_realloc                           GLIBC_2.2.5
 __libc_sa_len                            GLIBC_2.2.5
-__libc_single_threaded                   GLIBC_2.32 data 1 16
+__libc_single_threaded                   GLIBC_2.32 data 1 32
 __libc_start_main                        GLIBC_2.2.5
 __libc_valloc                            GLIBC_2.2.5
 __longjmp_chk                            GLIBC_2.11
 __lseek                                  GLIBC_2.2.5
 __lxstat                                 GLIBC_2.2.5
 __lxstat64                               GLIBC_2.2.5
-__malloc_hook                            GLIBC_2.2.5 data 8 16
-__malloc_initialize_hook                 GLIBC_2.2.5 data 8 16
+__malloc_hook                            GLIBC_2.2.5 data 8 32
+__malloc_initialize_hook                 GLIBC_2.2.5 data 8 32
 __mbrlen                                 GLIBC_2.2.5
 __mbrtowc                                GLIBC_2.2.5
 __mbsnrtowcs_chk                         GLIBC_2.4
@@ -419,7 +419,7 @@ __pread_chk                              GLIBC_2.4
 __printf_chk                             GLIBC_2.3.4
 __printf_fp                              GLIBC_2.2.5
 __profile_frequency                      GLIBC_2.2.5
-__progname                               GLIBC_2.2.5 data 8 16
+__progname                               GLIBC_2.2.5 data 8 32
 __progname_full                          GLIBC_2.2.5 data 8 8
 __pthread_cleanup_routine                GLIBC_2.3.3
 __pthread_getspecific                    GLIBC_2.2.5
@@ -569,7 +569,7 @@ __sysconf                                GLIBC_2.2.5
 __sysctl                                 GLIBC_2.2.5
 __syslog_chk                             GLIBC_2.4
 __sysv_signal                            GLIBC_2.2.5
-__timezone                               GLIBC_2.2.5 data 8 16
+__timezone                               GLIBC_2.2.5 data 8 32
 __toascii_l                              GLIBC_2.2.5
 __tolower_l                              GLIBC_2.2.5
 __toupper_l                              GLIBC_2.2.5
@@ -661,10 +661,10 @@ _libc_intl_domainname                    GLIBC_2.2.5 data 5 1
 _longjmp                                 GLIBC_2.2.5
 _mcleanup                                GLIBC_2.2.5
 _mcount                                  GLIBC_2.2.5
-_nl_default_dirname                      GLIBC_2.2.5 data 18 16
+_nl_default_dirname                      GLIBC_2.2.5 data 18 32
 _nl_domain_bindings                      GLIBC_2.2.5 data 8 8
-_nl_msg_cat_cntr                         GLIBC_2.2.5 data 4 16
-_null_auth                               GLIBC_2.2.5 data 24 16
+_nl_msg_cat_cntr                         GLIBC_2.2.5 data 4 32
+_null_auth                               GLIBC_2.2.5 data 24 32
 _obstack                                 GLIBC_2.2.5 data 8 8
 _obstack_allocated_p                     GLIBC_2.2.5
 _obstack_begin                           GLIBC_2.2.5
@@ -676,14 +676,14 @@ _pthread_cleanup_pop                     GLIBC_2.2.5
 _pthread_cleanup_pop_restore             GLIBC_2.2.5
 _pthread_cleanup_push                    GLIBC_2.2.5
 _pthread_cleanup_push_defer              GLIBC_2.2.5
-_res                                     GLIBC_2.2.5 data 568 16
-_res_hconf                               GLIBC_2.2.5 data 72 16
+_res                                     GLIBC_2.2.5 data 568 32
+_res_hconf                               GLIBC_2.2.5 data 72 32
 _rpc_dtablesize                          GLIBC_2.2.5
 _seterr_reply                            GLIBC_2.2.5
 _setjmp                                  GLIBC_2.2.5
-_sys_errlist                             GLIBC_2.12 data 1080 16
+_sys_errlist                             GLIBC_2.12 data 1080 32
 _sys_nerr                                GLIBC_2.12 data 4 8
-_sys_siglist                             GLIBC_2.3.3 data 520 16
+_sys_siglist                             GLIBC_2.3.3 data 520 32
 _tolower                                 GLIBC_2.2.5
 _toupper                                 GLIBC_2.2.5
 a64l                                     GLIBC_2.2.5
@@ -726,7 +726,7 @@ argp_error                               GLIBC_2.2.5
 argp_failure                             GLIBC_2.2.5
 argp_help                                GLIBC_2.2.5
 argp_parse                               GLIBC_2.2.5
-argp_program_bug_address                 GLIBC_2.2.5 data 8 16
+argp_program_bug_address                 GLIBC_2.2.5 data 8 32
 argp_program_version                     GLIBC_2.2.5 data 8 16
 argp_program_version_hook                GLIBC_2.2.5 data 8 8
 argp_state_help                          GLIBC_2.2.5
@@ -924,7 +924,7 @@ error                                    GLIBC_2.2.5
 error_at_line                            GLIBC_2.2.5
 error_message_count                      GLIBC_2.2.5 data 4 4
 error_one_per_line                       GLIBC_2.2.5 data 4 8
-error_print_progname                     GLIBC_2.2.5 data 8 16
+error_print_progname                     GLIBC_2.2.5 data 8 32
 errx                                     GLIBC_2.2.5
 ether_aton                               GLIBC_2.2.5
 ether_aton_r                             GLIBC_2.2.5
@@ -1114,7 +1114,7 @@ getcontext                               GLIBC_2.2.5
 getcpu                                   GLIBC_2.29
 getcwd                                   GLIBC_2.2.5
 getdate                                  GLIBC_2.2.5
-getdate_err                              GLIBC_2.2.5 data 4 16
+getdate_err                              GLIBC_2.2.5 data 4 32
 getdate_r                                GLIBC_2.2.5
 getdelim                                 GLIBC_2.2.5
 getdents64                               GLIBC_2.30
@@ -1270,7 +1270,7 @@ grantpt                                  GLIBC_2.2.5
 group_member                             GLIBC_2.2.5
 gsignal                                  GLIBC_2.2.5
 gtty                                     GLIBC_2.2.5
-h_errlist                                GLIBC_2.2.5 data 40 16
+h_errlist                                GLIBC_2.2.5 data 40 32
 h_nerr                                   GLIBC_2.2.5 data 4 16
 hasmntopt                                GLIBC_2.2.5
 hcreate                                  GLIBC_2.2.5
@@ -1294,7 +1294,7 @@ if_nametoindex                           GLIBC_2.2.5
 imaxabs                                  GLIBC_2.2.5
 imaxdiv                                  GLIBC_2.2.5
 in6addr_any                              GLIBC_2.2.5 data 16 16
-in6addr_loopback                         GLIBC_2.2.5 data 16 16
+in6addr_loopback                         GLIBC_2.2.5 data 16 32
 index                                    GLIBC_2.2.5
 inet6_opt_append                         GLIBC_2.5
 inet6_opt_find                           GLIBC_2.5
@@ -1592,7 +1592,7 @@ ntohs                                    GLIBC_2.2.5
 ntp_adjtime                              GLIBC_2.2.5
 ntp_gettime                              GLIBC_2.2.5
 ntp_gettimex                             GLIBC_2.12
-obstack_alloc_failed_handler             GLIBC_2.2.5 data 8 16
+obstack_alloc_failed_handler             GLIBC_2.2.5 data 8 32
 obstack_exit_failure                     GLIBC_2.2.5 data 4 8
 obstack_free                             GLIBC_2.2.5
 obstack_printf                           GLIBC_2.2.5
@@ -1610,10 +1610,10 @@ openat64                                 GLIBC_2.4
 opendir                                  GLIBC_2.2.5
 openlog                                  GLIBC_2.2.5
 openpty                                  GLIBC_2.2.5
-optarg                                   GLIBC_2.2.5 data 8 16
+optarg                                   GLIBC_2.2.5 data 8 32
 opterr                                   GLIBC_2.2.5 data 4 4
 optind                                   GLIBC_2.2.5 data 4 8
-optopt                                   GLIBC_2.2.5 data 4 16
+optopt                                   GLIBC_2.2.5 data 4 32
 parse_printf_format                      GLIBC_2.2.5
 passwd2des                               GLIBC_2.2.5
 pathconf                                 GLIBC_2.2.5
@@ -1695,7 +1695,7 @@ process_vm_readv                         GLIBC_2.15
 process_vm_writev                        GLIBC_2.15
 profil                                   GLIBC_2.2.5
 program_invocation_name                  GLIBC_2.2.5 data 8 8
-program_invocation_short_name            GLIBC_2.2.5 data 8 16
+program_invocation_short_name            GLIBC_2.2.5 data 8 32
 pselect                                  GLIBC_2.2.5
 psiginfo                                 GLIBC_2.10
 psignal                                  GLIBC_2.2.5
@@ -1888,7 +1888,7 @@ re_search                                GLIBC_2.2.5
 re_search_2                              GLIBC_2.2.5
 re_set_registers                         GLIBC_2.2.5
 re_set_syntax                            GLIBC_2.2.5
-re_syntax_options                        GLIBC_2.2.5 data 8 16
+re_syntax_options                        GLIBC_2.2.5 data 8 32
 read                                     GLIBC_2.2.5
 readahead                                GLIBC_2.3
 readdir                                  GLIBC_2.2.5
@@ -1941,10 +1941,10 @@ rewind                                   GLIBC_2.2.5
 rewinddir                                GLIBC_2.2.5
 rexec                                    GLIBC_2.2.5
 rexec_af                                 GLIBC_2.2.5
-rexecoptions                             GLIBC_2.2.5 data 4 16
+rexecoptions                             GLIBC_2.2.5 data 4 32
 rindex                                   GLIBC_2.2.5
 rmdir                                    GLIBC_2.2.5
-rpc_createerr                            GLIBC_2.2.5 data 32 16
+rpc_createerr                            GLIBC_2.2.5 data 32 32
 rpmatch                                  GLIBC_2.2.5
 rresvport                                GLIBC_2.2.5
 rresvport_af                             GLIBC_2.2.5
@@ -2194,7 +2194,7 @@ stdc_trailing_zeros_ui                   GLIBC_2.39
 stdc_trailing_zeros_ul                   GLIBC_2.39
 stdc_trailing_zeros_ull                  GLIBC_2.39
 stdc_trailing_zeros_us                   GLIBC_2.39
-stderr                                   GLIBC_2.2.5 data 8 16
+stderr                                   GLIBC_2.2.5 data 8 32
 stdin                                    GLIBC_2.2.5 data 8 16
 stdout                                   GLIBC_2.2.5 data 8 8
 step                                     GLIBC_2.2.5
@@ -2284,18 +2284,18 @@ strxfrm                                  GLIBC_2.2.5
 strxfrm_l                                GLIBC_2.3
 stty                                     GLIBC_2.2.5
 svc_exit                                 GLIBC_2.2.5
-svc_fdset                                GLIBC_2.2.5 data 128 16
+svc_fdset                                GLIBC_2.2.5 data 128 32
 svc_getreq                               GLIBC_2.2.5
 svc_getreq_common                        GLIBC_2.2.5
 svc_getreq_poll                          GLIBC_2.2.5
 svc_getreqset                            GLIBC_2.2.5
-svc_max_pollfd                           GLIBC_2.2.5 data 4 16
+svc_max_pollfd                           GLIBC_2.2.5 data 4 32
 svc_pollfd                               GLIBC_2.2.5 data 8 8
 svc_register                             GLIBC_2.2.5
 svc_run                                  GLIBC_2.2.5
 svc_sendreply                            GLIBC_2.2.5
 svc_unregister                           GLIBC_2.2.5
-svcauthdes_stats                         GLIBC_2.2.5 data 24 16
+svcauthdes_stats                         GLIBC_2.2.5 data 24 32
 svcerr_auth                              GLIBC_2.2.5
 svcerr_decode                            GLIBC_2.2.5
 svcerr_noproc                            GLIBC_2.2.5
@@ -2322,10 +2322,10 @@ symlinkat                                GLIBC_2.4
 sync                                     GLIBC_2.2.5
 sync_file_range                          GLIBC_2.6
 syncfs                                   GLIBC_2.14
-sys_errlist                              GLIBC_2.12 data 1080 16
+sys_errlist                              GLIBC_2.12 data 1080 32
 sys_nerr                                 GLIBC_2.12 data 4 8
-sys_sigabbrev                            GLIBC_2.3.3 data 520 16
-sys_siglist                              GLIBC_2.3.3 data 520 16
+sys_sigabbrev                            GLIBC_2.3.3 data 520 32
+sys_siglist                              GLIBC_2.3.3 data 520 32
 syscall                                  GLIBC_2.2.5
 sysconf                                  GLIBC_2.2.5
 sysctl                                   GLIBC_2.2.5
@@ -2372,7 +2372,7 @@ timerfd_settime                          GLIBC_2.8
 times                                    GLIBC_2.2.5
 timespec_get                             GLIBC_2.16
 timespec_getres                          GLIBC_2.34
-timezone                                 GLIBC_2.2.5 data 8 16
+timezone                                 GLIBC_2.2.5 data 8 32
 tmpfile                                  GLIBC_2.2.5
 tmpfile64                                GLIBC_2.2.5
 tmpnam                                   GLIBC_2.2.5
@@ -2639,7 +2639,7 @@ dlsym   -
 __clear_cache GCC_3.0
 
 [libm.so.6]
-_LIB_VERSION           GLIBC_2.2.5 data 4 16
+_LIB_VERSION           GLIBC_2.2.5 data 4 4
 __acos_finite          GLIBC_2.15
 __acosf128_finite      GLIBC_2.26
 __acosf_finite         GLIBC_2.15
@@ -2752,7 +2752,7 @@ __signbit              GLIBC_2.2.5
 __signbitf             GLIBC_2.2.5
 __signbitf128          GLIBC_2.26
 __signbitl             GLIBC_2.2.5
-__signgam              GLIBC_2.23 data 4 8
+__signgam              GLIBC_2.23 data 4 4
 __sinh_finite          GLIBC_2.15
 __sinhf128_finite      GLIBC_2.26
 __sinhf_finite         GLIBC_2.15
@@ -3784,7 +3784,7 @@ setpayloadsigf32x      GLIBC_2.27
 setpayloadsigf64       GLIBC_2.27
 setpayloadsigf64x      GLIBC_2.27
 setpayloadsigl         GLIBC_2.25
-signgam                GLIBC_2.2.5 data 4 8
+signgam                GLIBC_2.2.5 data 4 4
 significand            GLIBC_2.2.5
 significandf           GLIBC_2.2.5
 significandl           GLIBC_2.2.5

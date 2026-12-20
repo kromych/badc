@@ -68,6 +68,17 @@ pub struct WasmObjExport {
     pub index: u32,
 }
 
+/// Optional DWARF 4 debug sections and their relocations parsed from a `.o`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WasmObjDebug {
+    pub debug_abbrev: Vec<u8>,
+    pub debug_str: Vec<u8>,
+    pub debug_line: Vec<u8>,
+    pub debug_info: Vec<u8>,
+    pub info_relocs: Vec<WasmReloc>,
+    pub line_relocs: Vec<WasmReloc>,
+}
+
 /// Parsed WebAssembly `linking` v2 relocatable object.
 #[derive(Debug, Clone)]
 pub struct WasmObject {
@@ -81,6 +92,7 @@ pub struct WasmObject {
     pub exports: Vec<WasmObjExport>,
     pub(crate) symbols: Vec<WasmSym>,
     pub(crate) init_funcs: Vec<WasmInitFunc>,
+    pub(crate) debug: Option<WasmObjDebug>,
 }
 
 /// True when `bytes` begins with the WebAssembly binary magic and version 1.
@@ -158,6 +170,13 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
     let mut code_relocs: Vec<WasmReloc> = Vec::new();
     let mut data_relocs: Vec<WasmReloc> = Vec::new();
     let mut func_names: BTreeMap<u32, String> = BTreeMap::new();
+    let mut custom_sec_names: BTreeMap<u32, String> = BTreeMap::new();
+    let mut debug_abbrev: Vec<u8> = Vec::new();
+    let mut debug_str: Vec<u8> = Vec::new();
+    let mut debug_line: Vec<u8> = Vec::new();
+    let mut debug_info: Vec<u8> = Vec::new();
+    let mut debug_info_relocs: Vec<WasmReloc> = Vec::new();
+    let mut debug_line_relocs: Vec<WasmReloc> = Vec::new();
     let mut has_linking = false;
     let mut code_sec_idx: Option<u32> = None;
     let mut data_sec_idx: Option<u32> = None;
@@ -200,6 +219,7 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
                 let mut cr = Reader::new(payload, 0);
                 let cname = cr.name().map_err(|m| malformed(source, m))?;
                 let cbody = cr.rest();
+                custom_sec_names.insert(sec_idx, cname.to_string());
                 if cname == "linking" {
                     has_linking = true;
                     parse_linking_section(
@@ -231,6 +251,20 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
                         ));
                     }
                     data_relocs = rels;
+                } else if cname == "reloc..debug_info" {
+                    let (_, rels) = parse_reloc_section(cbody, source)?;
+                    debug_info_relocs = rels;
+                } else if cname == "reloc..debug_line" {
+                    let (_, rels) = parse_reloc_section(cbody, source)?;
+                    debug_line_relocs = rels;
+                } else if cname == ".debug_abbrev" {
+                    debug_abbrev = cbody.to_vec();
+                } else if cname == ".debug_str" {
+                    debug_str = cbody.to_vec();
+                } else if cname == ".debug_line" {
+                    debug_line = cbody.to_vec();
+                } else if cname == ".debug_info" {
+                    debug_info = cbody.to_vec();
                 } else if cname == "name" {
                     parse_name_section(cbody, &mut func_names);
                 }
@@ -249,8 +283,15 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
         ));
     }
 
-    // Backfill unnamed undefined FUNCTION / GLOBAL / TABLE symbols from Import fields.
+    // Backfill unnamed undefined FUNCTION / GLOBAL / TABLE symbols from Import fields
+    // and SECTION symbols from their custom section names.
     for sym in &mut symbols {
+        if sym.kind == sym_kind::SECTION && sym.name.is_empty() {
+            if let Some(name) = custom_sec_names.get(&sym.elem_index) {
+                sym.name = name.clone();
+            }
+            continue;
+        }
         let undef = (sym.flags & sym_flag::UNDEFINED) != 0;
         let explicit = (sym.flags & sym_flag::EXPLICIT_NAME) != 0;
         if undef && !explicit && sym.name.is_empty() {
@@ -342,6 +383,19 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
         });
     }
 
+    let has_debug = !debug_info.is_empty()
+        || !debug_line.is_empty()
+        || !debug_abbrev.is_empty()
+        || !debug_str.is_empty();
+    let debug = has_debug.then_some(WasmObjDebug {
+        debug_abbrev,
+        debug_str,
+        debug_line,
+        debug_info,
+        info_relocs: debug_info_relocs,
+        line_relocs: debug_line_relocs,
+    });
+
     Ok(WasmObject {
         source: source.to_string(),
         types,
@@ -353,6 +407,7 @@ pub fn parse_wasm_object(bytes: &[u8], source: &str) -> Result<WasmObject, C5Err
         exports,
         symbols,
         init_funcs,
+        debug,
     })
 }
 

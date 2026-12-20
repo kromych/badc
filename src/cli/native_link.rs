@@ -2294,6 +2294,7 @@ fn link_wasm_image(
         allow_undefined: cli.link.allow_undefined,
         pull_compiler_rt: true,
         pull_wasi_libc: hosted_wasi && sysroot_libc.is_none(),
+        strip_debug: cli.link.strip_debug,
         required: cli.link.required.clone(),
         ..badc::WasmLinkOptions::default()
     };

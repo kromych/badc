@@ -12,6 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::abi::{FuncAbi, WasmFuncType};
+use super::debug::WasmLineRow;
 use super::encode::{ValType, WasmEncoder, op};
 use super::locals::LocalLayout;
 use super::reloc::{WasmReloc, WasmSym, reloc_type, sym_flag, sym_kind};
@@ -271,6 +272,12 @@ pub(crate) struct FuncEmitter<'p, 'a, 'm> {
     pub enc: WasmEncoder,
     /// Function-body-relative relocations (non-empty only when `ctx.relocatable`).
     pub relocs: Vec<WasmReloc>,
+    /// True when recording per-instruction line rows for `-g` DWARF emission.
+    pub emit_debug: bool,
+    /// Byte offset in `enc` immediately after the function prologue.
+    pub prologue_end: u32,
+    /// Recorded line-number rows `(body_offset, file, line, col)` under `-g`.
+    pub line_rows: Vec<WasmLineRow>,
     /// Active enclosing Wasm control labels (outermost at index 0; top = depth 0).
     pub labels: Vec<BlockId>,
     /// Block-to-ID map when emitting a `StructuredCfg::Dispatch` loop.
@@ -292,6 +299,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         abi: &'a FuncAbi,
         layout: &'a LocalLayout,
         block_to_id: Option<&'a BTreeMap<BlockId, i32>>,
+        emit_debug: bool,
     ) -> Self {
         let extern_data_map = func.extern_imm_data_refs.iter().copied().collect();
         let extern_tls_map = func.extern_tls_refs.iter().copied().collect();
@@ -304,6 +312,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             layout,
             enc: WasmEncoder::new(),
             relocs: Vec::new(),
+            emit_debug,
+            prologue_end: 0,
+            line_rows: Vec::new(),
             labels: Vec::new(),
             block_to_id,
             extern_data_map,

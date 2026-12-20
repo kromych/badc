@@ -1,4 +1,5 @@
-//! Hosted `wasm32-wasi` tests: execution under Node.js (`node:wasi`) and the
+//! Hosted `wasm32-wasi` tests: execution under Node.js (`node:wasi`),
+//! DWARF 4 custom section verification and trap-to-source-line mapping, and the
 //! hosted C fixture corpus parity sweep at `-O0` and `-O`.
 
 use std::collections::BTreeMap;
@@ -14,7 +15,7 @@ use crate::c5::diag::Code;
 use crate::c5::linker::{
     WasmLinkItem, WasmLinkOptions, WasmObject, link_wasm_items, parse_wasm_object,
 };
-use crate::c5::object::emit_native_reporting;
+use crate::c5::object::{Machine, dwarf_read, emit_native_reporting};
 use crate::c5::runtime::embedded_runtime;
 
 const NODE_WASI_HARNESS_JS: &str = r#"
@@ -87,15 +88,23 @@ rl.on('line', (line) => {
     if (errPath) { try { fs.unlinkSync(errPath); } catch (_) {} }
     const kind = e && e.name ? String(e.name) : 'Error';
     const msg = e && e.message ? String(e.message) : String(e);
-    process.stdout.write(JSON.stringify({ ok: false, kind, msg }) + '\n');
+    const stack = e && e.stack ? String(e.stack) : '';
+    process.stdout.write(JSON.stringify({ ok: false, kind, msg, stack }) + '\n');
   }
 });
 "#;
 
 #[derive(Debug)]
 enum WasiRunResult {
-    Ok { exit: i32, stdout: String },
-    Err { kind: String, msg: String },
+    Ok {
+        exit: i32,
+        stdout: String,
+    },
+    Err {
+        kind: String,
+        msg: String,
+        stack: String,
+    },
 }
 
 struct NodeWasiRunner {
@@ -290,7 +299,8 @@ fn parse_wasi_response(json: &str) -> WasiRunResult {
     } else {
         let kind = json_string_field(json, "kind").unwrap_or_else(|| "Unknown".to_string());
         let msg = json_string_field(json, "msg").unwrap_or_else(|| json.to_string());
-        WasiRunResult::Err { kind, msg }
+        let stack = json_string_field(json, "stack").unwrap_or_default();
+        WasiRunResult::Err { kind, msg, stack }
     }
 }
 
@@ -347,7 +357,7 @@ fn compile_wasi_obj(
     parse_wasm_object(&emitted.image, source_name)
 }
 
-fn link_wasi_objs(objs: Vec<WasmObject>) -> Result<Vec<u8>, crate::c5::C5Error> {
+fn link_wasi_objs(objs: Vec<WasmObject>, strip_debug: bool) -> Result<Vec<u8>, crate::c5::C5Error> {
     let mut items = Vec::with_capacity(objs.len() + 1);
     items.push(WasmLinkItem::Object(Box::new(
         cached_wasi_runtime_obj().clone(),
@@ -360,9 +370,281 @@ fn link_wasi_objs(objs: Vec<WasmObject>) -> Result<Vec<u8>, crate::c5::C5Error> 
         entry: Some("_start".to_string()),
         gc_sections: true,
         pull_wasi_libc: true,
+        strip_debug,
         ..Default::default()
     };
     link_wasm_items(items, &opts)
+}
+
+/// Extract custom sections by name and the file offset of the `Code` section payload.
+fn parse_wasm_sections(bytes: &[u8]) -> (BTreeMap<String, Vec<u8>>, usize) {
+    assert!(bytes.len() >= 8 && &bytes[..4] == b"\0asm");
+    let mut pos = 8usize;
+    let mut customs = BTreeMap::new();
+    let mut code_payload_off = 0usize;
+    while pos < bytes.len() {
+        let id = bytes[pos];
+        pos += 1;
+        let sz = read_uleb(bytes, &mut pos) as usize;
+        let sec_start = pos;
+        let sec_end = sec_start + sz;
+        if id == 10 {
+            code_payload_off = sec_start;
+        } else if id == 0 {
+            let mut p = sec_start;
+            let nlen = read_uleb(bytes, &mut p) as usize;
+            let name = std::str::from_utf8(&bytes[p..p + nlen])
+                .expect("utf8 custom section name")
+                .to_string();
+            let payload = bytes[p + nlen..sec_end].to_vec();
+            customs.insert(name, payload);
+        }
+        pos = sec_end;
+    }
+    (customs, code_payload_off)
+}
+
+fn read_uleb(bytes: &[u8], pos: &mut usize) -> u32 {
+    let mut val = 0u32;
+    let mut shift = 0u32;
+    loop {
+        let b = bytes[*pos];
+        *pos += 1;
+        val |= u32::from(b & 0x7f) << shift;
+        if (b & 0x80) == 0 {
+            return val;
+        }
+        shift += 7;
+    }
+}
+
+#[test]
+fn wasm_dwarf_standalone_reloc_linked_and_trap_line_mapping() {
+    let tu_a = r#"
+int boom(int x) {
+    int y = x + 1;
+    if (y == 42) __builtin_trap();
+    return y;
+}
+"#;
+    let tu_b = r#"
+extern int boom(int x);
+int main(int argc, char **argv) {
+    (void)argv;
+    return boom(40 + argc);
+}
+"#;
+
+    // 1. Multi-TU relocatable `-g` objects linked into a hosted `wasm32-wasi` executable.
+    let obj_a = compile_wasi_obj(
+        tu_a.to_string(),
+        "tu_a.c",
+        false,
+        true,
+        AutoVarInit::default(),
+    )
+    .expect("compile tu_a.c -g");
+    let obj_b = compile_wasi_obj(
+        tu_b.to_string(),
+        "tu_b.c",
+        false,
+        true,
+        AutoVarInit::default(),
+    )
+    .expect("compile tu_b.c -g");
+    assert!(obj_a.debug.is_some(), "tu_a.o carries DWARF");
+    assert!(obj_b.debug.is_some(), "tu_b.o carries DWARF");
+
+    let linked_dbg =
+        link_wasi_objs(vec![obj_a.clone(), obj_b.clone()], false).expect("link -g wasm");
+    let linked_stripped =
+        link_wasi_objs(vec![obj_a, obj_b], true).expect("link --strip-debug wasm");
+
+    let (secs_dbg, code_off) = parse_wasm_sections(&linked_dbg);
+    for name in [
+        ".debug_info",
+        ".debug_abbrev",
+        ".debug_line",
+        ".debug_str",
+        "name",
+    ] {
+        assert!(
+            secs_dbg.get(name).is_some_and(|v| !v.is_empty()),
+            "missing or empty `{name}` custom section"
+        );
+    }
+    // Verify DW_OP_WASM_location (0xED 0x00) is emitted in .debug_info for params/locals.
+    let info_bytes = &secs_dbg[".debug_info"];
+    assert!(
+        info_bytes.windows(2).any(|w| w == [0xED, 0x00]),
+        "expected DW_OP_WASM_location (0xED 0x00) in .debug_info"
+    );
+
+    let (secs_stripped, _) = parse_wasm_sections(&linked_stripped);
+    for name in [".debug_info", ".debug_abbrev", ".debug_line", ".debug_str"] {
+        assert!(
+            !secs_stripped.contains_key(name),
+            "`--strip-debug` should omit `{name}`"
+        );
+    }
+    assert!(
+        secs_stripped.contains_key("name"),
+        "`--strip-debug` keeps Wasm `name` section"
+    );
+
+    // Parse linked DWARF with badc's own DWARF 4 reader and verify both CUs,
+    // subprograms, variables, and line mappings.
+    let dwarf_secs = dwarf_read::Sections {
+        info: &secs_dbg[".debug_info"],
+        abbrev: &secs_dbg[".debug_abbrev"],
+        str: &secs_dbg[".debug_str"],
+        line: &secs_dbg[".debug_line"],
+        line_str: &[],
+    };
+    let parsed = dwarf_read::read(&dwarf_secs, Machine::X86_64);
+    assert_eq!(parsed.units.len(), 2, "expected 2 CUs in linked DWARF");
+    let unit_names: Vec<&str> = parsed.units.iter().map(|u| u.name.as_str()).collect();
+    assert!(
+        unit_names.contains(&"tu_a.c"),
+        "missing tu_a.c CU: {unit_names:?}"
+    );
+    assert!(
+        unit_names.contains(&"tu_b.c"),
+        "missing tu_b.c CU: {unit_names:?}"
+    );
+
+    let boom_unit = parsed
+        .units
+        .iter()
+        .find(|u| u.name == "tu_a.c")
+        .expect("tu_a.c unit");
+    let boom_fn = boom_unit
+        .functions
+        .iter()
+        .find(|f| f.name == "boom")
+        .expect("boom subprogram");
+    assert!(boom_fn.high > boom_fn.low, "boom has non-empty PC span");
+    let var_names: Vec<&str> = boom_fn
+        .scope
+        .variables
+        .iter()
+        .map(|v| v.name.as_str())
+        .collect();
+    assert!(
+        var_names.contains(&"x"),
+        "boom missing param x: {var_names:?}"
+    );
+    assert!(
+        var_names.contains(&"y"),
+        "boom missing local y: {var_names:?}"
+    );
+
+    // Run linked_dbg under node:wasi with argc=1 so boom(41) traps on line 4 (`__builtin_trap()`).
+    let Some(mut runner) = NodeWasiRunner::spawn() else {
+        return;
+    };
+    let res = runner.run(&linked_dbg, &["trap_prog"], &[], &[], false);
+    let stack = match res {
+        WasiRunResult::Err { kind, stack, msg } => {
+            assert_eq!(
+                kind, "RuntimeError",
+                "expected RuntimeError trap, got {kind}: {msg}"
+            );
+            stack
+        }
+        WasiRunResult::Ok { exit, .. } => panic!("expected trap, exited cleanly with {exit}"),
+    };
+    // Parse V8's `at boom (wasm://...:wasm-function[N]:0xHEX)` file offset.
+    let boom_frame = stack
+        .lines()
+        .find(|l| l.contains("boom") && l.contains("wasm-function["))
+        .unwrap_or_else(|| panic!("expected `boom` frame in V8 stack:\n{stack}"));
+    let hex_pos = boom_frame
+        .rfind(":0x")
+        .unwrap_or_else(|| panic!("expected :0x offset in frame: {boom_frame}"));
+    let hex_str = &boom_frame[hex_pos + 3..];
+    let hex_end = hex_str
+        .find(|c: char| !c.is_ascii_hexdigit())
+        .unwrap_or(hex_str.len());
+    let file_off = usize::from_str_radix(&hex_str[..hex_end], 16).expect("parse hex pc");
+    assert!(
+        file_off > code_off,
+        "V8 trap file offset 0x{file_off:x} <= code_off 0x{code_off:x}"
+    );
+    let code_rel_pc = (file_off - code_off) as u64;
+    assert!(
+        code_rel_pc >= boom_fn.low && code_rel_pc < boom_fn.high,
+        "trap PC 0x{code_rel_pc:x} outside boom [0x{:x}, 0x{:x})",
+        boom_fn.low,
+        boom_fn.high
+    );
+    // Look up the trap PC in boom_unit's decoded line table.
+    let mut mapped_line = 0u32;
+    let mut mapped_file = String::new();
+    for seq in &boom_unit.lines {
+        let Some(first) = seq.rows.first() else {
+            continue;
+        };
+        if code_rel_pc >= first.address && code_rel_pc < seq.end {
+            for row in &seq.rows {
+                if row.address <= code_rel_pc {
+                    mapped_line = row.line;
+                    mapped_file = boom_unit
+                        .files
+                        .get(row.file.saturating_sub(1) as usize)
+                        .cloned()
+                        .unwrap_or_default();
+                }
+            }
+        }
+    }
+    assert_eq!(
+        mapped_file, "tu_a.c",
+        "trap PC 0x{code_rel_pc:x} mapped to wrong file `{mapped_file}`"
+    );
+    assert_eq!(
+        mapped_line, 4,
+        "trap PC 0x{code_rel_pc:x} should map to line 4 (`__builtin_trap()`), got {mapped_line}"
+    );
+
+    // 2. Standalone freestanding `-g` emission also validates and parses cleanly.
+    let standalone_src = "int add1(int a) { return a + 1; }\nint main(void) { return add1(41); }\n";
+    let prog = Compiler::with_options(
+        standalone_src.to_string(),
+        Target::Wasm32,
+        CompileOptions {
+            freestanding: true,
+            source_label: "standalone.c".to_string(),
+            ..Default::default()
+        },
+    )
+    .compile()
+    .expect("compile standalone -g");
+    let emitted = emit_native_reporting(
+        prog,
+        Target::Wasm32,
+        NativeOptions {
+            output_kind: OutputKind::Executable,
+            debug_info: true,
+            ..Default::default()
+        },
+        None,
+    )
+    .expect("emit standalone -g wasm");
+    let (s_secs, _) = parse_wasm_sections(&emitted.image);
+    let s_parsed = dwarf_read::read(
+        &dwarf_read::Sections {
+            info: &s_secs[".debug_info"],
+            abbrev: &s_secs[".debug_abbrev"],
+            str: &s_secs[".debug_str"],
+            line: &s_secs[".debug_line"],
+            line_str: &[],
+        },
+        Machine::X86_64,
+    );
+    assert_eq!(s_parsed.units.len(), 1);
+    assert_eq!(s_parsed.units[0].name, "standalone.c");
+    assert!(s_parsed.units[0].functions.iter().any(|f| f.name == "add1"));
 }
 
 #[test]
@@ -385,7 +667,7 @@ fn wasi_file_io_getenv_and_c4_selfhost() {
             AutoVarInit::default(),
         )
         .expect("compile file_io.c");
-        let wasm = link_wasi_objs(vec![obj]).expect("link file_io.c");
+        let wasm = link_wasi_objs(vec![obj], false).expect("link file_io.c");
         match runner.run(&wasm, &["file_io"], &[], &[(".", &cwd_str)], false) {
             WasiRunResult::Ok { exit, .. } => assert_eq!(exit, 0, "file_io.c opt={opt}"),
             WasiRunResult::Err { kind, msg, .. } => panic!("file_io.c opt={opt}: {kind}: {msg}"),
@@ -403,7 +685,7 @@ fn wasi_file_io_getenv_and_c4_selfhost() {
             AutoVarInit::default(),
         )
         .expect("compile getenv_value.c");
-        let wasm = link_wasi_objs(vec![obj]).expect("link getenv_value.c");
+        let wasm = link_wasi_objs(vec![obj], false).expect("link getenv_value.c");
         match runner.run(
             &wasm,
             &["getenv_value"],
@@ -435,7 +717,7 @@ fn wasi_file_io_getenv_and_c4_selfhost() {
             AutoVarInit::default(),
         )
         .expect("compile c4.c");
-        let wasm = link_wasi_objs(vec![obj]).expect("link c4.c");
+        let wasm = link_wasi_objs(vec![obj], false).expect("link c4.c");
         match runner.run(
             &wasm,
             &["c4", "/fx/c4_selfhost_hello.c"],
@@ -572,7 +854,7 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
                     continue;
                 }
             };
-            let wasm = match link_wasi_objs(vec![obj]) {
+            let wasm = match link_wasi_objs(vec![obj], false) {
                 Ok(w) => w,
                 Err(e) => {
                     if e.diagnostics()
@@ -667,7 +949,7 @@ fn wasi_ldbl_f64_conversions_match_compiler_rt_edge_cases() {
         AutoVarInit::default(),
     )
     .expect("compile plain_printf.c");
-    let plain_wasm = link_wasi_objs(vec![plain_obj]).expect("link plain_printf.c");
+    let plain_wasm = link_wasi_objs(vec![plain_obj], false).expect("link plain_printf.c");
     assert!(
         !plain_wasm.windows(8).any(|w| w == b"__addtf3"),
         "plain printf WASI module should not pull float128.c"
@@ -811,7 +1093,7 @@ int main(void) {
         AutoVarInit::default(),
     )
     .expect("compile ldbl_edge.c");
-    let wasm = link_wasi_objs(vec![obj]).expect("link ldbl_edge.c");
+    let wasm = link_wasi_objs(vec![obj], false).expect("link ldbl_edge.c");
     let Some(mut runner) = NodeWasiRunner::spawn() else {
         return;
     };
@@ -1307,14 +1589,14 @@ fn wasi_libm_matches_the_interpreters_bits() {
         AutoVarInit::default(),
     )
     .expect("compile libm_bits.c");
-    let wasm = link_wasi_objs(vec![obj]).expect("link libm_bits.c");
+    let wasm = link_wasi_objs(vec![obj], false).expect("link libm_bits.c");
     let Some(mut runner) = NodeWasiRunner::spawn() else {
         return;
     };
     let stdout = match runner.run(&wasm, &["libm_bits"], &[], &[], true) {
         WasiRunResult::Ok { exit: 0, stdout } => stdout,
         WasiRunResult::Ok { exit, .. } => panic!("libm_bits exited with {exit}"),
-        WasiRunResult::Err { kind, msg } => panic!("libm_bits V8 {kind}: {msg}"),
+        WasiRunResult::Err { kind, msg, .. } => panic!("libm_bits V8 {kind}: {msg}"),
     };
     let mut lines = stdout.lines();
     let mut report = Vec::new();

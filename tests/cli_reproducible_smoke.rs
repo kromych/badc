@@ -512,7 +512,7 @@ fn multi_tu_wasm32_build_is_byte_for_byte_deterministic() {
 }
 
 #[test]
-fn wasm32_wasi_hosted_builds_are_byte_identical() {
+fn wasm32_wasi_hosted_and_dwarf_builds_are_byte_identical() {
     let dir = tempdir("wasm32-wasi-repro");
     let a = write(
         &dir,
@@ -528,6 +528,7 @@ fn wasm32_wasi_hosted_builds_are_byte_identical() {
                 "-q",
                 "--target=wasm32-wasi",
                 "-O",
+                "-g",
                 jobs,
                 "--gc-sections",
                 a.to_str().unwrap(),
@@ -542,6 +543,6 @@ fn wasm32_wasi_hosted_builds_are_byte_identical() {
     };
     let w1 = build("1", "-j1");
     let w2 = build("2", "-j4");
-    assert_eq!(w1, w2, "wasm32-wasi linked .wasm must be deterministic");
+    assert_eq!(w1, w2, "wasm32-wasi -g linked .wasm must be deterministic");
     let _ = std::fs::remove_dir_all(&dir);
 }

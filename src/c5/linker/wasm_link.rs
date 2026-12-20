@@ -27,10 +27,11 @@ use alloc::vec::Vec;
 use super::link_err;
 use super::wasm_object::{WasmObject, is_wasm_object, parse_wasm_object};
 use crate::c5::codegen::wasm::abi::WasmFuncType;
+use crate::c5::codegen::wasm::debug::WasmRawDwarf;
 use crate::c5::codegen::wasm::encode::{
     ValType, WasmEncoder, desc, op, patch_i32_leb_padded5, patch_u32_leb_padded5,
 };
-use crate::c5::codegen::wasm::reloc::{reloc_type, sym_flag, sym_kind};
+use crate::c5::codegen::wasm::reloc::{WasmReloc, reloc_type, sym_flag, sym_kind};
 use crate::c5::codegen::wasm::{
     DEFAULT_STACK_SIZE, GLOBAL_STACK_POINTER, WASM_PAGE_SIZE, WasmBuild, WasmDataSeg, WasmExport,
     WasmFunc, WasmImport,
@@ -38,7 +39,7 @@ use crate::c5::codegen::wasm::{
 use crate::c5::codegen::{NativeOptions, OutputKind, Target};
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
-use crate::c5::object::wasm::write_wasm_module;
+use crate::c5::object::wasm::{code_section_func_spans, write_wasm_module};
 
 const MODULE: &str = "linker::wasm_link";
 
@@ -64,6 +65,8 @@ pub struct WasmLinkOptions {
     /// Pull bundled WASI Preview 1 libc members on demand (hosted `wasm32-wasi`
     /// without an external `--sysroot` libc).
     pub pull_wasi_libc: bool,
+    /// Omit DWARF `.debug_*` custom sections from the linked module (`--strip-debug`).
+    pub strip_debug: bool,
     /// Undefined symbols forced into the link (`-u <sym>`).
     pub required: Vec<String>,
 }
@@ -84,6 +87,7 @@ impl Default for WasmLinkOptions {
             allow_undefined: false,
             pull_compiler_rt: true,
             pull_wasi_libc: false,
+            strip_debug: false,
             required: Vec::new(),
         }
     }
@@ -161,7 +165,10 @@ pub fn link_wasm_items(
         options,
     )?;
 
-    // 8. Assemble final exports and serialize `.wasm`.
+    // 8. Merge and relocate optional DWARF 4 custom sections (`.debug_*`).
+    let raw_dwarf = merge_debug_sections(&objs, &globals, &plan, &final_funcs, options)?;
+
+    // 9. Assemble final exports and serialize `.wasm`.
     let exports = build_final_exports(&objs, &globals, &live_funcs, &plan, &roots, options);
     let build = WasmBuild {
         types: plan.types,
@@ -183,6 +190,8 @@ pub fn link_wasm_items(
         init_funcs: Vec::new(),
         uses_stack_pointer: false,
         uses_indirect_table: false,
+        debug_unit: None,
+        raw_dwarf,
         diagnostics: Vec::new(),
         ssa_dump: String::new(),
     };
@@ -1678,6 +1687,7 @@ fn patch_and_emit(
                 locals: f.locals.clone(),
                 body,
                 relocs: Vec::new(),
+                debug: None,
             });
         }
     }
@@ -1693,6 +1703,7 @@ fn patch_and_emit(
             locals: Vec::new(),
             body: enc.into_bytes(),
             relocs: Vec::new(),
+            debug: None,
         });
     }
 
@@ -1717,6 +1728,7 @@ fn patch_and_emit(
             locals: Vec::new(),
             body,
             relocs: Vec::new(),
+            debug: None,
         });
     }
 
@@ -1744,6 +1756,7 @@ fn patch_and_emit(
             locals: Vec::new(),
             body: enc.into_bytes(),
             relocs: Vec::new(),
+            debug: None,
         });
     }
 
@@ -1993,4 +2006,129 @@ fn emit_sig_thunk_body(
         }
     }
     enc.into_bytes()
+}
+
+fn merge_debug_sections(
+    objs: &[WasmObject],
+    globals: &BTreeMap<String, GlobalEntry>,
+    plan: &LinkPlan,
+    final_funcs: &[WasmFunc],
+    options: &WasmLinkOptions,
+) -> Result<Option<WasmRawDwarf>, C5Error> {
+    if options.strip_debug || !objs.iter().any(|o| o.debug.is_some()) {
+        return Ok(None);
+    }
+    let final_spans = code_section_func_spans(final_funcs);
+    let import_count = plan.imports.len() as u32;
+    let mut merged = WasmRawDwarf::default();
+
+    for (oi, obj) in objs.iter().enumerate() {
+        let Some(ref dbg) = obj.debug else {
+            continue;
+        };
+        let abbrev_base = merged.debug_abbrev.len() as u32;
+        let str_base = merged.debug_str.len() as u32;
+        let line_base = merged.debug_line.len() as u32;
+        let info_base = merged.debug_info.len() as u32;
+
+        let mut line_bytes = dbg.debug_line.clone();
+        let mut info_bytes = dbg.debug_info.clone();
+
+        let bases = (abbrev_base, str_base, line_base, info_base);
+        apply_debug_relocs(
+            objs,
+            globals,
+            oi,
+            &dbg.line_relocs,
+            &mut line_bytes,
+            plan,
+            &final_spans,
+            import_count,
+            bases,
+            options,
+        )?;
+        apply_debug_relocs(
+            objs,
+            globals,
+            oi,
+            &dbg.info_relocs,
+            &mut info_bytes,
+            plan,
+            &final_spans,
+            import_count,
+            bases,
+            options,
+        )?;
+
+        merged.debug_abbrev.extend_from_slice(&dbg.debug_abbrev);
+        merged.debug_str.extend_from_slice(&dbg.debug_str);
+        merged.debug_line.extend_from_slice(&line_bytes);
+        merged.debug_info.extend_from_slice(&info_bytes);
+    }
+    Ok(Some(merged))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_debug_relocs(
+    objs: &[WasmObject],
+    globals: &BTreeMap<String, GlobalEntry>,
+    oi: usize,
+    relocs: &[WasmReloc],
+    buf: &mut [u8],
+    plan: &LinkPlan,
+    final_spans: &[(u32, u32)],
+    import_count: u32,
+    (abbrev_base, str_base, line_base, info_base): (u32, u32, u32, u32),
+    options: &WasmLinkOptions,
+) -> Result<(), C5Error> {
+    let obj = &objs[oi];
+    for r in relocs {
+        let off = r.offset as usize;
+        if off.checked_add(4).is_none_or(|end| end > buf.len()) {
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
+                MODULE,
+                &format!(
+                    "`{}`: DWARF relocation at offset {off} past end of section",
+                    obj.source
+                ),
+            ));
+        }
+        let val = match r.kind {
+            reloc_type::SECTION_OFFSET_I32 => {
+                let sec_base = obj
+                    .symbols
+                    .get(r.index as usize)
+                    .map(|s| match s.name.as_str() {
+                        ".debug_abbrev" => abbrev_base,
+                        ".debug_str" => str_base,
+                        ".debug_line" => line_base,
+                        ".debug_info" => info_base,
+                        _ => 0,
+                    })
+                    .unwrap_or(0);
+                sec_base.wrapping_add_signed(r.addend)
+            }
+            reloc_type::FUNCTION_OFFSET_I32 => {
+                // Only relocate functions from this TU that survived GC and
+                // were not overridden by a definition in another TU; emit the
+                // standard DWARF tombstone (`u32::MAX`) for discarded bodies.
+                match resolve_sym_ref(objs, globals, oi, r.index as usize, options)? {
+                    ResolvedSym::Func {
+                        obj: target_oi,
+                        func_idx: target_fi,
+                    } if target_oi == oi => plan
+                        .func_remap
+                        .get(&(target_oi, target_fi))
+                        .and_then(|&widx| widx.checked_sub(import_count))
+                        .and_then(|def_i| final_spans.get(def_i as usize))
+                        .map_or(u32::MAX, |&(low, _)| low.wrapping_add_signed(r.addend)),
+                    _ => u32::MAX,
+                }
+            }
+            _ => continue,
+        };
+        buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
+    }
+    Ok(())
 }

@@ -1,6 +1,7 @@
 //! End-to-end CLI tests for hosted `wasm32-wasi` executables, bundled WASI
-//! Preview 1 libc, constructors/destructors/`atexit`, reactor modules, and
-//! external `--sysroot`, validated and executed under Node.js (`node:wasi`).
+//! Preview 1 libc, constructors/destructors/`atexit`, reactor modules,
+//! external `--sysroot`, and `-g` / `--strip-debug` DWARF output, validated
+//! and executed under Node.js (`node:wasi`).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -633,6 +634,76 @@ void _start(void) {
         "expected external sysroot crt1+libc exit 41, stderr={}",
         res.stderr
     );
+}
+
+#[test]
+fn wasi_cli_debug_info_and_strip_debug() {
+    let dir = tempdir("dwarf_cli");
+    write_src(&dir, "a.c", "int twice(int n) { return n + n; }\n");
+    write_src(
+        &dir,
+        "b.c",
+        "#include <stdio.h>\nextern int twice(int n);\nint main(void) { printf(\"%d\\n\", twice(21)); return 0; }\n",
+    );
+    must_badc(
+        &dir,
+        &["--target=wasm32-wasi", "-g", "-o", "dbg.wasm", "a.c", "b.c"],
+    );
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32-wasi",
+            "-g",
+            "--strip-debug",
+            "-o",
+            "stripped.wasm",
+            "a.c",
+            "b.c",
+        ],
+    );
+
+    if !common::requires("node", common::node_runs()) {
+        return;
+    }
+    let res_dbg = run_wasi(&dir.join("dbg.wasm"), &["dbg"], &[], &[], b"");
+    assert_eq!(res_dbg.exit, 0);
+    assert_eq!(res_dbg.stdout.trim(), "42");
+    let res_stripped = run_wasi(&dir.join("stripped.wasm"), &["s"], &[], &[], b"");
+    assert_eq!(res_stripped.exit, 0);
+    assert_eq!(res_stripped.stdout.trim(), "42");
+
+    let check_script = r#"
+        const fs = require('node:fs');
+        const dbg = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
+        const str = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
+        const names = ['.debug_info', '.debug_abbrev', '.debug_line', '.debug_str'];
+        for (const n of names) {
+            if (WebAssembly.Module.customSections(dbg, n).length !== 1) {
+                console.error('missing in dbg:', n); process.exit(2);
+            }
+            if (WebAssembly.Module.customSections(str, n).length !== 0) {
+                console.error('not stripped:', n); process.exit(3);
+            }
+        }
+        if (WebAssembly.Module.customSections(str, 'name').length !== 1) {
+            console.error('name section missing in stripped'); process.exit(4);
+        }
+        console.log('ok');
+    "#;
+    let out = Command::new("node")
+        .arg("--no-warnings")
+        .arg("-e")
+        .arg(check_script)
+        .arg(dir.join("dbg.wasm"))
+        .arg(dir.join("stripped.wasm"))
+        .output()
+        .expect("check custom sections");
+    assert!(
+        out.status.success(),
+        "custom section check failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
 }
 
 #[test]

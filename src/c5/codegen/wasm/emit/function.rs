@@ -17,6 +17,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     /// Emit the complete Wasm bytecode body for `self.func`.
     pub(crate) fn emit_function(&mut self, cfg: &StructuredCfg) -> Result<(), C5Error> {
         self.emit_prologue();
+        self.prologue_end = self.enc.len() as u32;
         match cfg {
             StructuredCfg::Tree(nodes) => self.emit_nodes(nodes)?,
             StructuredCfg::Dispatch {
@@ -172,9 +173,42 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         Ok(())
     }
 
+    fn record_src(&mut self, src: crate::c5::ir::InstSrc) {
+        if !self.emit_debug || src.line == 0 {
+            return;
+        }
+        let off = self.enc.len() as u32;
+        let file = src.file as u16;
+        let line = src.line;
+        let col = src.col as u16;
+        if let Some(prev) = self.line_rows.last_mut() {
+            if prev.file == file && prev.line == line {
+                return;
+            }
+            if prev.offset == off {
+                prev.file = file;
+                prev.line = line;
+                prev.col = col;
+                return;
+            }
+        }
+        self.line_rows.push(super::super::debug::WasmLineRow {
+            offset: off,
+            file,
+            line,
+            col,
+        });
+    }
+
     fn emit_block_insts(&mut self, block: BlockId) -> Result<(), C5Error> {
         let range = self.func.blocks[block as usize].inst_range.clone();
         for v in range {
+            if self.emit_debug
+                && self.layout.live[v as usize]
+                && let Some(&src) = self.func.inst_src.get(v as usize)
+            {
+                self.record_src(src);
+            }
             self.emit_inst(v)?;
         }
         Ok(())
@@ -213,6 +247,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     fn emit_struct_term(&mut self, block: BlockId, term: &StructTerm) -> Result<(), C5Error> {
+        self.record_src(self.func.blocks[block as usize].term_src);
         match term {
             StructTerm::Jmp(action) => self.emit_branch_action(block, action)?,
             StructTerm::Cond {
@@ -331,6 +366,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         state: u32,
         loop_depth: u32,
     ) -> Result<(), C5Error> {
+        self.record_src(self.func.blocks[block as usize].term_src);
         let low_word = self
             .func
             .low_word_tests

@@ -12,14 +12,15 @@
 
 use alloc::vec::Vec;
 
+use crate::c5::codegen::wasm::debug::{WasmDwarfRelocCtx, WasmRawDwarf, emit_wasm_dwarf};
 use crate::c5::codegen::wasm::encode::{
     ValType, desc, section, write_custom_section, write_i32_leb, write_name, write_section,
     write_u32_leb,
 };
 use crate::c5::codegen::wasm::reloc::{
-    LINKING_VERSION, WasmReloc, reloc_has_addend, subsec, sym_flag, sym_kind,
+    LINKING_VERSION, WasmReloc, WasmSym, reloc_has_addend, subsec, sym_flag, sym_kind,
 };
-use crate::c5::codegen::wasm::{WASM_PAGE_SIZE, WasmBuild};
+use crate::c5::codegen::wasm::{WASM_PAGE_SIZE, WasmBuild, WasmFunc};
 
 /// WebAssembly binary magic and version 1 header (`\0asm\x01\0\0\0`).
 const WASM_HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00];
@@ -102,10 +103,18 @@ pub(crate) fn write_wasm_module(build: &WasmBuild) -> Vec<u8> {
     }
 
     // Section 10: Code
-    let _ = write_code_section(&mut out, build);
+    let (_, func_spans) = write_code_section(&mut out, build);
 
     // Section 11: Data (active memory 0 segments)
     let _ = write_data_section(&mut out, build);
+
+    // Optional DWARF 4 custom sections under `-g`.
+    if let Some(ref raw) = build.raw_dwarf {
+        write_raw_dwarf_sections(&mut out, raw);
+    } else if let Some(ref unit) = build.debug_unit {
+        let dwarf = emit_wasm_dwarf(unit, &build.funcs, &func_spans, None);
+        write_raw_dwarf_sections(&mut out, &dwarf.sections);
+    }
 
     // Custom section 0: `name` (function names for readable stack traces)
     write_name_section(&mut out, build);
@@ -191,27 +200,89 @@ pub(crate) fn write_wasm_relocatable(build: &WasmBuild) -> Vec<u8> {
     }
 
     // Section 10: Code
-    let (code_sec_idx, code_relocs) = if !build.funcs.is_empty() {
+    let (code_sec_idx, code_relocs, func_spans) = if !build.funcs.is_empty() {
         let idx = sec_idx;
-        let relocs = write_code_section(&mut out, build);
+        let (relocs, spans) = write_code_section(&mut out, build);
         sec_idx += 1;
-        (Some(idx), relocs)
+        (Some(idx), relocs, spans)
     } else {
-        (None, Vec::new())
+        (None, Vec::new(), Vec::new())
     };
 
     // Section 11: Data
     let (data_sec_idx, data_relocs) = if !build.data_segments.is_empty() {
         let idx = sec_idx;
         let relocs = write_data_section(&mut out, build);
-        let _ = sec_idx;
+        sec_idx += 1;
         (Some(idx), relocs)
     } else {
         (None, Vec::new())
     };
 
+    // Optional DWARF 4 custom sections (emitted ahead of `linking` and `reloc.*`
+    // so `SYMTAB_SECTION` entries and `reloc..debug_*` reference their exact section indices).
+    let mut syms = build.reloc_syms.clone();
+    let mut debug_info_sec_idx: Option<u32> = None;
+    let mut debug_line_sec_idx: Option<u32> = None;
+    let mut debug_info_relocs: Vec<WasmReloc> = Vec::new();
+    let mut debug_line_relocs: Vec<WasmReloc> = Vec::new();
+    if let Some(ref unit) = build.debug_unit {
+        let abbrev_sec_idx = sec_idx;
+        let str_sec_idx = sec_idx + 1;
+        let line_sec_idx = sec_idx + 2;
+        let info_sec_idx = sec_idx + 3;
+        sec_idx += 4;
+
+        let push_sec_sym = |syms: &mut Vec<WasmSym>, target_sec: u32| -> u32 {
+            let id = syms.len() as u32;
+            syms.push(WasmSym {
+                kind: sym_kind::SECTION,
+                flags: sym_flag::BINDING_LOCAL,
+                name: alloc::string::String::new(),
+                elem_index: target_sec,
+                data_seg: 0,
+                data_off: 0,
+                data_size: 0,
+            });
+            id
+        };
+        let abbrev_sec_sym = push_sec_sym(&mut syms, abbrev_sec_idx);
+        let str_sec_sym = push_sec_sym(&mut syms, str_sec_idx);
+        let line_sec_sym = push_sec_sym(&mut syms, line_sec_idx);
+
+        let imp_count = build.imports.len() as u32;
+        let mut func_sym_by_def_idx = alloc::vec![None; build.funcs.len()];
+        for (si, sym) in build.reloc_syms.iter().enumerate() {
+            if sym.kind == sym_kind::FUNCTION
+                && (sym.flags & sym_flag::UNDEFINED) == 0
+                && let Some(def_i) = sym.elem_index.checked_sub(imp_count)
+                && (def_i as usize) < func_sym_by_def_idx.len()
+                && func_sym_by_def_idx[def_i as usize].is_none()
+            {
+                func_sym_by_def_idx[def_i as usize] = Some(si as u32);
+            }
+        }
+
+        let rctx = WasmDwarfRelocCtx {
+            abbrev_sec_sym,
+            str_sec_sym,
+            line_sec_sym,
+            func_sym_by_def_idx: &func_sym_by_def_idx,
+        };
+        let dwarf = emit_wasm_dwarf(unit, &build.funcs, &func_spans, Some(rctx));
+        write_custom_section(&mut out, ".debug_abbrev", &dwarf.sections.debug_abbrev);
+        write_custom_section(&mut out, ".debug_str", &dwarf.sections.debug_str);
+        write_custom_section(&mut out, ".debug_line", &dwarf.sections.debug_line);
+        write_custom_section(&mut out, ".debug_info", &dwarf.sections.debug_info);
+        debug_line_sec_idx = Some(line_sec_idx);
+        debug_info_sec_idx = Some(info_sec_idx);
+        debug_info_relocs = dwarf.info_relocs;
+        debug_line_relocs = dwarf.line_relocs;
+    }
+    let _ = sec_idx;
+
     // Custom section: `linking` v2
-    write_linking_section(&mut out, build);
+    write_linking_section(&mut out, build, &syms);
 
     // Custom section: `reloc.CODE`
     if let Some(target_sec) = code_sec_idx
@@ -225,6 +296,28 @@ pub(crate) fn write_wasm_relocatable(build: &WasmBuild) -> Vec<u8> {
         && !data_relocs.is_empty()
     {
         write_reloc_section(&mut out, "reloc.DATA", target_sec, &data_relocs);
+    }
+
+    // Custom sections: `reloc..debug_line`, `reloc..debug_info`
+    if let Some(target_sec) = debug_line_sec_idx
+        && !debug_line_relocs.is_empty()
+    {
+        write_reloc_section(
+            &mut out,
+            "reloc..debug_line",
+            target_sec,
+            &debug_line_relocs,
+        );
+    }
+    if let Some(target_sec) = debug_info_sec_idx
+        && !debug_info_relocs.is_empty()
+    {
+        write_reloc_section(
+            &mut out,
+            "reloc..debug_info",
+            target_sec,
+            &debug_info_relocs,
+        );
     }
 
     // Custom section: `name`
@@ -296,10 +389,57 @@ fn write_export_section(out: &mut Vec<u8>, build: &WasmBuild) -> bool {
     true
 }
 
-fn write_code_section(out: &mut Vec<u8>, build: &WasmBuild) -> Vec<WasmReloc> {
+/// Compute each function's `(body_start, body_end)` byte range relative to
+/// the start of the `Code` section payload (immediately after each function's
+/// body-size LEB128, matching `linking` v2 `R_WASM_FUNCTION_OFFSET_I32` and
+/// [`write_code_section`]).
+#[cfg_attr(not(feature = "linker"), allow(dead_code))]
+pub(crate) fn code_section_func_spans(funcs: &[WasmFunc]) -> Vec<(u32, u32)> {
+    let mut spans = Vec::with_capacity(funcs.len());
+    if funcs.is_empty() {
+        return spans;
+    }
+    let mut header_buf = Vec::new();
+    write_u32_leb(&mut header_buf, funcs.len() as u32);
+    let mut pos = header_buf.len() as u32;
+    let mut locals_buf = Vec::new();
+    for f in funcs {
+        locals_buf.clear();
+        write_u32_leb(&mut locals_buf, f.locals.len() as u32);
+        for &(count, ty) in &f.locals {
+            write_u32_leb(&mut locals_buf, count);
+            locals_buf.push(ty.byte());
+        }
+        let body_len = (locals_buf.len() + f.body.len() + 1) as u32;
+        header_buf.clear();
+        write_u32_leb(&mut header_buf, body_len);
+        pos += header_buf.len() as u32;
+        spans.push((pos, pos + body_len));
+        pos += body_len;
+    }
+    spans
+}
+
+fn write_raw_dwarf_sections(out: &mut Vec<u8>, raw: &WasmRawDwarf) {
+    if !raw.debug_abbrev.is_empty() {
+        write_custom_section(out, ".debug_abbrev", &raw.debug_abbrev);
+    }
+    if !raw.debug_str.is_empty() {
+        write_custom_section(out, ".debug_str", &raw.debug_str);
+    }
+    if !raw.debug_line.is_empty() {
+        write_custom_section(out, ".debug_line", &raw.debug_line);
+    }
+    if !raw.debug_info.is_empty() {
+        write_custom_section(out, ".debug_info", &raw.debug_info);
+    }
+}
+
+fn write_code_section(out: &mut Vec<u8>, build: &WasmBuild) -> (Vec<WasmReloc>, Vec<(u32, u32)>) {
     let mut relocs = Vec::new();
+    let mut spans = Vec::with_capacity(build.funcs.len());
     if build.funcs.is_empty() {
-        return relocs;
+        return (relocs, spans);
     }
     let mut s = Vec::new();
     write_u32_leb(&mut s, build.funcs.len() as u32);
@@ -317,6 +457,7 @@ fn write_code_section(out: &mut Vec<u8>, build: &WasmBuild) -> Vec<WasmReloc> {
         write_u32_leb(&mut s, body_buf.len() as u32);
         let body_start_in_sec = s.len() as u32;
         let insts_base = body_start_in_sec + insts_start_in_body;
+        spans.push((body_start_in_sec, body_start_in_sec + body_buf.len() as u32));
         for r in &f.relocs {
             relocs.push(WasmReloc {
                 kind: r.kind,
@@ -328,7 +469,7 @@ fn write_code_section(out: &mut Vec<u8>, build: &WasmBuild) -> Vec<WasmReloc> {
         s.extend_from_slice(&body_buf);
     }
     write_section(out, section::CODE, &s);
-    relocs
+    (relocs, spans)
 }
 
 fn write_data_section(out: &mut Vec<u8>, build: &WasmBuild) -> Vec<WasmReloc> {
@@ -359,7 +500,7 @@ fn write_data_section(out: &mut Vec<u8>, build: &WasmBuild) -> Vec<WasmReloc> {
     relocs
 }
 
-fn write_linking_section(out: &mut Vec<u8>, build: &WasmBuild) {
+fn write_linking_section(out: &mut Vec<u8>, build: &WasmBuild, syms: &[WasmSym]) {
     let mut payload = Vec::new();
     write_u32_leb(&mut payload, LINKING_VERSION);
 
@@ -388,10 +529,10 @@ fn write_linking_section(out: &mut Vec<u8>, build: &WasmBuild) {
         payload.extend_from_slice(&sub);
     }
 
-    if !build.reloc_syms.is_empty() {
+    if !syms.is_empty() {
         let mut sub = Vec::new();
-        write_u32_leb(&mut sub, build.reloc_syms.len() as u32);
-        for sym in &build.reloc_syms {
+        write_u32_leb(&mut sub, syms.len() as u32);
+        for sym in syms {
             sub.push(sym.kind);
             write_u32_leb(&mut sub, sym.flags);
             let undef = (sym.flags & sym_flag::UNDEFINED) != 0;
@@ -403,6 +544,8 @@ fn write_linking_section(out: &mut Vec<u8>, build: &WasmBuild) {
                     write_u32_leb(&mut sub, sym.data_off);
                     write_u32_leb(&mut sub, sym.data_size);
                 }
+            } else if sym.kind == sym_kind::SECTION {
+                write_u32_leb(&mut sub, sym.elem_index);
             } else {
                 write_u32_leb(&mut sub, sym.elem_index);
                 if !undef || explicit {

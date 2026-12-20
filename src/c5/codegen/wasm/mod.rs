@@ -15,6 +15,7 @@
 
 pub(crate) mod abi;
 pub(crate) mod cfg;
+pub(crate) mod debug;
 pub(crate) mod emit;
 pub(crate) mod encode;
 pub(crate) mod locals;
@@ -37,6 +38,7 @@ use crate::c5::symbol::Linkage;
 use crate::c5::token::Token;
 use abi::{FuncAbi, WasmFuncType, call_abi, func_abi, scalar_tag_valtype};
 use cfg::StructuredCfg;
+use debug::{WasmDebugVar, WasmFuncDebug, WasmLineRow, WasmRawDwarf, WasmUnitDebug, WasmVarLoc};
 use emit::{FuncEmitter, ModuleCtx, RelocState};
 use encode::{MemArg, ValType, WasmEncoder, desc};
 use reloc::{
@@ -73,6 +75,8 @@ pub(crate) struct WasmFunc {
     pub body: Vec<u8>,
     /// Function-body-relative relocations (populated for relocatable `.o` output).
     pub relocs: Vec<WasmReloc>,
+    /// Optional `-g` DWARF metadata (source lines, variables, types).
+    pub debug: Option<WasmFuncDebug>,
 }
 
 /// One Wasm module export entry (section 7).
@@ -126,6 +130,10 @@ pub(crate) struct WasmBuild {
     pub init_funcs: Vec<WasmInitFunc>,
     pub uses_stack_pointer: bool,
     pub uses_indirect_table: bool,
+    /// Unit debug metadata populated when `-g` is active on single-unit / `.o` lowers.
+    pub debug_unit: Option<WasmUnitDebug>,
+    /// Pre-merged DWARF custom section payloads produced by `wasm_link`.
+    pub raw_dwarf: Option<WasmRawDwarf>,
     /// Diagnostics produced during optimization/lowering.
     pub diagnostics: Vec<Diagnostic>,
     /// Optional SSA dump (when requested via `NativeOptions::dump_ssa`).
@@ -353,11 +361,19 @@ pub(crate) fn lower_unit(
         let is_dispatch = block_to_id.is_some();
         let callee_variadic = |inst: &Inst| -> bool { is_call_variadic(inst, *uid, &ctx) };
         let layout = locals::build_layout(f, abi, is_dispatch, &callee_variadic);
-        let (body, relocs) = {
-            let mut emitter = FuncEmitter::new(&mut ctx, f, abi, &layout, block_to_id);
+        let emit_debug = options.debug_info && *uid == 0;
+        let (body, relocs, prologue_end, line_rows) = {
+            let mut emitter = FuncEmitter::new(&mut ctx, f, abi, &layout, block_to_id, emit_debug);
             emitter.emit_function(&structured)?;
-            (emitter.enc.into_bytes(), emitter.relocs)
+            (
+                emitter.enc.into_bytes(),
+                emitter.relocs,
+                emitter.prologue_end,
+                emitter.line_rows,
+            )
         };
+        let func_debug =
+            emit_debug.then(|| collect_func_debug(program, f, &layout, prologue_end, line_rows));
         wasm_funcs.push(WasmFunc {
             name: f.name.clone(),
             ent_pc: if *uid == 0 { f.ent_pc } else { usize::MAX },
@@ -365,6 +381,7 @@ pub(crate) fn lower_unit(
             locals: layout.decl_locals,
             body,
             relocs,
+            debug: func_debug,
         });
     }
 
@@ -425,6 +442,25 @@ pub(crate) fn lower_unit(
         build_exports(&ctx, program, &wasm_funcs, ctors_idx)
     };
 
+    let debug_unit = options.debug_info.then(|| {
+        let files: Vec<String> = (0..program.source_files.len())
+            .map(|i| String::from(program.source_file_name(i)))
+            .collect();
+        WasmUnitDebug {
+            name: if program.source_path.is_empty() {
+                String::from("<source>")
+            } else {
+                program.source_path.clone()
+            },
+            language: if program.dwarf_language != 0 {
+                u16::from(program.dwarf_language)
+            } else {
+                0x000C
+            },
+            files,
+        }
+    });
+
     Ok(WasmBuild {
         types: ctx.types,
         imports: ctx.imports,
@@ -445,6 +481,8 @@ pub(crate) fn lower_unit(
         init_funcs,
         uses_stack_pointer: ctx.reloc.uses_stack_pointer,
         uses_indirect_table: ctx.reloc.uses_indirect_table,
+        debug_unit,
+        raw_dwarf: None,
         diagnostics: sink.diagnostics().to_vec(),
         ssa_dump: String::new(),
     })
@@ -1074,6 +1112,7 @@ fn synthesize_table_addends(
         locals: Vec::new(),
         body: enc.into_bytes(),
         relocs,
+        debug: None,
     });
     let sym_index = ctx.reloc.syms.len() as u32;
     ctx.reloc.syms.push(WasmSym {
@@ -1158,6 +1197,7 @@ fn synthesize_wasi_dtor_reg(
         locals: Vec::new(),
         body: enc.into_bytes(),
         relocs,
+        debug: None,
     });
     let sym_index = ctx.reloc.syms.len() as u32;
     ctx.reloc.syms.push(WasmSym {
@@ -1215,8 +1255,58 @@ fn synthesize_ctors(
         locals: Vec::new(),
         body: enc.into_bytes(),
         relocs: Vec::new(),
+        debug: None,
     });
     Some(func_idx)
+}
+
+fn collect_func_debug(
+    program: &Program,
+    func: &FunctionSsa,
+    layout: &locals::LocalLayout,
+    prologue_end: u32,
+    lines: Vec<WasmLineRow>,
+) -> WasmFuncDebug {
+    let sym = program.symbols.iter().find(|s| {
+        s.is_fun_entity() && s.defined_here && !s.is_alias && s.val as usize == func.ent_pc
+    });
+    let is_external = sym.is_none_or(|s| s.linkage != Linkage::Internal);
+    let ret_ty_tag = sym.map_or(crate::c5::compiler::types::void_ty(), |s| s.type_);
+    let (decl_file, decl_line) = lines.first().map_or((0, 0), |r| (r.file, r.line));
+
+    let mut vars = Vec::new();
+    for v in &program.variables {
+        if v.function_bc_pc != func.ent_pc as u64 {
+            continue;
+        }
+        let loc = if let Some((idx, _)) = layout.promoted_param(v.fp_slot) {
+            WasmVarLoc::Local(idx)
+        } else if let (Some(fp_local), Some(offset)) =
+            (layout.fp_local, layout.slot_fp_offset(func, v.fp_slot))
+        {
+            WasmVarLoc::FrameOffset { fp_local, offset }
+        } else {
+            continue;
+        };
+        vars.push(WasmDebugVar {
+            name: v.name.clone(),
+            is_param: v.is_parameter,
+            file: v.decl_file as u16,
+            line: v.decl_line,
+            ty_tag: v.type_tag,
+            loc,
+        });
+    }
+
+    WasmFuncDebug {
+        decl_file,
+        decl_line,
+        ret_ty_tag,
+        is_external,
+        prologue_end,
+        lines,
+        vars,
+    }
 }
 
 fn build_data_segments(

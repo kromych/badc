@@ -232,6 +232,10 @@ impl WasmEncoder {
         Self { buf: Vec::new() }
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.buf.len()
+    }
+
     pub(crate) fn into_bytes(self) -> Vec<u8> {
         self.buf
     }

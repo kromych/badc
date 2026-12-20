@@ -14,8 +14,10 @@
 //! target's manifest, `libc/versions/elf-<arch>.txt`, for a library the
 //! target describes with no file behind it. The manifest records the
 //! version at the pinned ABI floor for every name the bundled headers
-//! bind; `scripts/gen_elf_symbol_versions.py` regenerates it. A name in
-//! neither is left unversioned.
+//! bind and every public export of libc.so.6, libm.so.6 and the dynamic
+//! linker, which a hosted link also resolves names no header binds against
+//! ([`c_library_export`]); `scripts/gen_elf_symbol_versions.py`
+//! regenerates it. A name in neither is left unversioned.
 //!
 //! The floor picks among definitions of one interface. Where glibc
 //! gave a name a second definition with a different meaning, the pin
@@ -37,6 +39,10 @@ mod manifest {
     include!(concat!(env!("OUT_DIR"), "/elf_symbol_versions.rs"));
 }
 
+/// An export the manifest lists: the name, its library, and a data
+/// object's size and alignment.
+type Export = (&'static str, &'static str, Option<(u64, u64)>);
+
 /// The version requirement the target's C library manifest records for
 /// `symbol` in `soname`, or `None` where the manifest names no library,
 /// no such symbol, or no requirement for it.
@@ -49,6 +55,23 @@ pub fn manifest_version(machine: Machine, soname: &str, symbol: &str) -> Option<
         .binary_search_by(|(s, n, _)| (*s, *n).cmp(&(soname, symbol)))
         .ok()?;
     Some(table[at].2).filter(|v| !v.is_empty())
+}
+
+/// The library the target's C library exports `name` from, as the manifest
+/// lists every public export of libc.so.6, libm.so.6 and the dynamic
+/// linker, with a data object's size and alignment: libc.so.6 where two
+/// libraries export it, the one the driver's implicit `-lc` names.
+pub fn c_library_export(
+    machine: Machine,
+    name: &str,
+) -> Option<(&'static str, Option<(u64, u64)>)> {
+    let table = match machine {
+        Machine::X86_64 => manifest::EXPORTS_X86_64,
+        Machine::Aarch64 => manifest::EXPORTS_AARCH64,
+    };
+    let at = table.partition_point(|(s, ..)| *s < name);
+    let &(symbol, soname, object) = table.get(at)?;
+    (symbol == name).then_some((soname, object))
 }
 
 /// Whether `soname` is one of the libraries the target's C library manifest
@@ -283,28 +306,81 @@ mod tests {
         }
     }
 
-    /// The reverse: an entry no header binds is stale data the link can
-    /// never reach.
+    /// The reverse: an entry no header binds is an export of libc.so.6,
+    /// libm.so.6 or the dynamic linker with a version, which a link reaches
+    /// through [`c_library_export`]; anything else is stale data.
     #[cfg(feature = "linker")]
     #[test]
-    fn the_manifest_states_nothing_the_headers_do_not_bind() {
-        for (target, table) in [
-            (Target::LinuxX64, manifest::X86_64),
-            (Target::LinuxAarch64, manifest::AARCH64),
+    fn an_entry_no_header_binds_is_a_versioned_export() {
+        for (target, machine, table) in [
+            (Target::LinuxX64, Machine::X86_64, manifest::X86_64),
+            (Target::LinuxAarch64, Machine::Aarch64, manifest::AARCH64),
         ] {
             let bound = library_bindings(target);
             let stale: Vec<&str> = table
                 .iter()
-                .filter(|(s, n, _)| {
+                .filter(|(s, n, v)| {
+                    let exported = c_library_export(machine, n)
+                        .is_some_and(|(e, _)| e == *s || (e == "libc.so.6" && *s == "libm.so.6"));
                     !bound
                         .iter()
                         .any(|(soname, symbol)| soname == s && symbol == n)
+                        && (v.is_empty() || !exported)
                 })
                 .map(|(_, n, _)| *n)
                 .collect();
             assert!(
                 stale.is_empty(),
-                "manifest entries no header binds: {stale:?}"
+                "entries no header binds nor library exports: {stale:?}"
+            );
+        }
+    }
+
+    /// The export list answers for every library's names, libc.so.6's for a
+    /// name it shares with libm.so.6, and carries a data object's shape.
+    #[test]
+    fn the_export_list_names_the_library_and_the_object() {
+        for (machine, ld_so, version, stack_end) in [
+            (
+                Machine::X86_64,
+                "ld-linux-x86-64.so.2",
+                "GLIBC_2.2.5",
+                (8, 8),
+            ),
+            (
+                Machine::Aarch64,
+                "ld-linux-aarch64.so.1",
+                "GLIBC_2.17",
+                (8, 16),
+            ),
+        ] {
+            for (name, soname) in [
+                ("ptrace", "libc.so.6"),
+                ("lseek64", "libc.so.6"),
+                ("dl_iterate_phdr", "libc.so.6"),
+                ("ldexp", "libc.so.6"),
+                ("exp10", "libm.so.6"),
+            ] {
+                assert_eq!(
+                    c_library_export(machine, name),
+                    Some((soname, None)),
+                    "{name}"
+                );
+                assert_eq!(
+                    manifest_version(machine, soname, name),
+                    Some(version),
+                    "{name}"
+                );
+            }
+            let shape = c_library_export(machine, "__libc_stack_end");
+            assert_eq!(shape, Some((ld_so, Some(stack_end))));
+            assert_eq!(
+                c_library_export(machine, "signgam"),
+                Some(("libm.so.6", Some((4, 8))))
+            );
+            assert_eq!(
+                c_library_export(machine, "__libc_version_placeholder"),
+                None
             );
         }
     }

@@ -1459,6 +1459,7 @@ fn select_archive_members(
                     && s.section == badc::NativeSymSection::Undef
                     && !sel.defined.contains(&s.name)
                     && (slot.is_some() || !sel.defined.contains(name))
+                    && !badc::link_resolves_symbol(name)
                     && !lib.admit(name)
                     && !shared_libs.iter().any(|l| l.exports.contains(name))
                 {

@@ -256,7 +256,10 @@ fn reserve_initial_stack() {
 /// `$OUT_DIR/elf_symbol_versions.rs`: one sorted `&[(&str, &str, &str)]`
 /// slice per architecture, keyed on `(soname, symbol)` for binary
 /// search. An empty version string means the symbol carries no
-/// requirement. `libc/versions/minimums.txt` joins it as `MINIMUMS`,
+/// requirement. `EXPORTS_<ARCH>` lists the rows with a version as
+/// `(symbol, soname, object)`, sorted by symbol and then by soname with
+/// libc.so.6 first, `object` holding a data object's size and alignment.
+/// `libc/versions/minimums.txt` joins it as `MINIMUMS`,
 /// `(soname, symbol, minimum, reason)` with an empty minimum where the
 /// review found the floor's pick sound.
 fn emit_elf_symbol_versions() {
@@ -268,6 +271,7 @@ fn emit_elf_symbol_versions() {
         let path = format!("libc/versions/elf-{arch}.txt");
         let body = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
         let mut rows: Vec<(String, String, String)> = Vec::new();
+        let mut exports: Vec<(String, bool, String, String)> = Vec::new();
         let mut soname = String::new();
         for line in body.lines() {
             let line = line.trim();
@@ -285,17 +289,29 @@ fn emit_elf_symbol_versions() {
             if line.is_empty() {
                 continue;
             }
-            let mut fields = line.split_whitespace();
-            let (Some(symbol), Some(version), None) = (fields.next(), fields.next(), fields.next())
-            else {
-                panic!("{path}: malformed entry `{line}`");
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let object = match fields[..] {
+                [_, _] => "None".to_string(),
+                [_, _, "data", size, align] => {
+                    let (size, align) = (size.parse::<u64>(), align.parse::<u64>());
+                    let (Ok(size), Ok(align)) = (size, align) else {
+                        panic!("{path}: malformed object `{line}`");
+                    };
+                    format!("Some(({size}, {align}))")
+                }
+                _ => panic!("{path}: malformed entry `{line}`"),
             };
+            let (symbol, version) = (fields[0], fields[1]);
             assert!(
                 !soname.is_empty(),
                 "{path}: entry `{line}` before any [soname]"
             );
             let version = if version == "-" { "" } else { version };
             rows.push((soname.clone(), symbol.to_string(), version.to_string()));
+            if !version.is_empty() {
+                let c_first = soname != "libc.so.6";
+                exports.push((symbol.to_string(), c_first, soname.clone(), object));
+            }
         }
         rows.sort();
         rows.dedup();
@@ -314,6 +330,14 @@ fn emit_elf_symbol_versions() {
         ));
         for (soname, symbol, version) in &rows {
             out.push_str(&format!("    ({soname:?}, {symbol:?}, {version:?}),\n"));
+        }
+        out.push_str("];\n");
+        exports.sort();
+        out.push_str(&format!(
+            "pub(super) const EXPORTS_{konst}: &[super::Export] = &[\n"
+        ));
+        for (symbol, _, soname, object) in &exports {
+            out.push_str(&format!("    ({symbol:?}, {soname:?}, {object}),\n"));
         }
         out.push_str("];\n");
     }

@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Regenerate `libc/versions/elf-<arch>.txt`, the symbol-version manifest
-the ELF writer stamps into `.gnu.version_r`.
+the ELF writer stamps into `.gnu.version_r` and the export list a hosted
+link resolves a name no bundled header binds against.
 
-The manifest states, for every name the bundled headers bind to a Linux
-shared library, the version requirement badc records for it. It is
-committed data: the link reads it instead of a library on the build
+The manifest states the version requirement badc records for every name
+the bundled headers bind to a Linux shared library, and for every name
+the libraries `-lc` and `-lm` stand for export under a public glibc
+version: libc.so.6, libm.so.6 and the dynamic linker, which GNU ld's
+libc.so script adds. A program may declare such a function itself (C17
+7.1.4p2), so a name no bundled header declares still links. An object
+is marked `data` with its size and the alignment a copy of it takes. It
+is committed data: the link reads it instead of a library on the build
 machine, so the same command emits the same image on every host.
 
 Two inputs decide an entry:
@@ -56,6 +62,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 HEADERS = REPO / "libc" / "include"
 
+# The libraries whose every public export the manifest lists, by
+# architecture: those GNU ld's libc.so and libm.so name.
+EXPORTING = {
+    "x86_64": ["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2"],
+    "aarch64": ["libc.so.6", "libm.so.6", "ld-linux-aarch64.so.1"],
+}
+
 # Where a soname is looked for, ordered as the loader prefers.
 LIB_DIRS = [
     "/lib/{arch}-linux-gnu",
@@ -103,17 +116,23 @@ def readelf(path: str) -> str:
 
 def library_versions(
     path: str,
-) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
-    """`(symbol -> {version: address}, symbol -> default version)` for one
-    library. The address separates a compatibility definition that is a
-    second name for the current one from a distinct implementation."""
+) -> tuple[
+    dict[str, dict[str, str]], dict[str, str], dict[str, dict[str, tuple[int, int]]]
+]:
+    """`(symbol -> {version: address}, symbol -> default version, object ->
+    (size, alignment))` for one library. The address separates a
+    compatibility definition that is a second name for the current one
+    from a distinct implementation. An object's alignment is what its
+    address keeps, capped at max_align_t's 16, the alignment the link
+    reads off a library image for a copy."""
     versions: dict[str, dict[str, str]] = {}
     default: dict[str, str] = {}
+    objects: dict[str, dict[str, tuple[int, int]]] = {}
     for line in readelf(path).splitlines():
         fields = line.split()
         if len(fields) < 8 or not fields[0].endswith(":"):
             continue
-        if fields[6] == "UND":
+        if fields[6] in ("UND", "ABS") or fields[3] == "TLS":
             continue
         token = fields[7]
         if "@@" in token:
@@ -124,7 +143,20 @@ def library_versions(
         else:
             continue
         versions.setdefault(name, {})[version] = fields[1]
-    return versions, default
+        if fields[3] == "OBJECT":
+            value = int(fields[1], 16)
+            align = 16
+            while align > 1 and value % align:
+                align //= 2
+            size = int(fields[2], 0) if fields[2].startswith("0x") else int(fields[2])
+            objects.setdefault(name, {})[version] = (size, max(align, 1))
+    return versions, default, objects
+
+
+def public(versions: dict[str, str]) -> bool:
+    """Whether a symbol has a version a program may bind: a numbered glibc
+    release, not `GLIBC_PRIVATE`."""
+    return any(release(v) is not None for v in versions)
 
 
 GLIBC = re.compile(r"^GLIBC_(\d+(?:\.\d+)*)$")
@@ -216,14 +248,17 @@ def main() -> int:
     minimums = read_minimums()
     unreviewed: list[str] = []
     body: list[str] = []
-    for soname in sorted(bindings):
+    exporting = EXPORTING[args.arch]
+    for soname in sorted(set(bindings) | set(exporting)):
         path = locate(soname, args.arch)
         if path is None:
             sys.exit(f"{soname}: not found for {args.arch}")
-        versions, default = library_versions(path)
+        versions, default, objects = library_versions(path)
+        bound = bindings.get(soname, set())
+        exported = {n for n, v in versions.items() if public(v)} if soname in exporting else set()
         body.append(f"[{soname}]")
-        width = max(len(s) for s in bindings[soname])
-        for symbol in sorted(bindings[soname]):
+        width = max(len(s) for s in bound | exported)
+        for symbol in sorted(bound | exported):
             raised = False
             if symbol in versions:
                 # A version the reference library defines, chosen by the
@@ -250,6 +285,9 @@ def main() -> int:
                 # rather than one this library cannot be checked against.
                 version = None
             entry = f"{symbol:<{width}} {version or '-'}"
+            shape = objects.get(symbol, {}).get(version or "")
+            if shape is not None:
+                entry += f" data {shape[0]} {shape[1]}"
             if raised:
                 entry += "  # minimum from libc/versions/minimums.txt"
             body.append(entry)
@@ -273,12 +311,14 @@ def main() -> int:
         f"# Reference library: {reference or 'unknown'}.",
         "#",
         "# `[soname]` opens a library; each line under it names a symbol the",
-        "# bundled headers bind to it and the version the image requires. `-`",
-        "# is a symbol the reference library does not export, which the floor",
-        "# rule cannot answer for: no requirement is recorded, so a link that",
-        "# resolves the name elsewhere is not held to this library's ABI.",
-        "# Every binding is listed, which is what holds the manifest and the",
-        "# headers in step.",
+        "# bundled headers bind to it or the library exports under a public",
+        "# glibc version, and the version the image requires. `data SIZE",
+        "# ALIGN` marks an object with the size and alignment a copy of it",
+        "# takes. `-` is a symbol the reference library does not export, which",
+        "# the floor rule cannot answer for: no requirement is recorded, so a",
+        "# link that resolves the name elsewhere is not held to this library's",
+        "# ABI. Every binding and every public export is listed, which is what",
+        "# holds the manifest, the headers and the library in step.",
         "",
     ] + body
     out = Path(args.out) if args.out else REPO / "libc" / "versions" / f"elf-{args.arch}.txt"

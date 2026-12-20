@@ -26979,6 +26979,146 @@ fn header_less_c_library_imports_carry_the_manifest_version() {
     }
 }
 
+// Code reading a glibc object in place, as non-PIC code does, gets a copy
+// of it in the image at the size and alignment the export list states.
+#[test]
+fn a_glibc_object_read_in_place_gets_a_copy_of_the_listed_shape() {
+    let dir = tempdir("glibc-copy");
+    write_source(
+        &dir,
+        "read.s",
+        "    .text\n    .globl stack_end_set\nstack_end_set:\n\
+         \x20   movq __libc_stack_end(%rip), %rax\n\
+         \x20   testq %rax, %rax\n    setne %al\n    movzbl %al, %eax\n    ret\n",
+    );
+    write_source(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\nint stack_end_set(void);\n\
+         int main(void) { printf(\"%d\\n\", stack_end_set()); return 0; }\n",
+    );
+    run(
+        Command::new(badc())
+            .args([
+                "-q",
+                "--target=linux-x64",
+                "main.c",
+                "read.s",
+                "-o",
+                "main-x64",
+            ])
+            .current_dir(&dir),
+        "link for linux-x64",
+    );
+    let bytes = std::fs::read(dir.join("main-x64")).unwrap();
+    let dynsym = elf_symbol_table(&bytes, 11).0;
+    let copy = (dynsym.iter().find(|r| r.0 == "__libc_stack_end")).expect("a dynamic symbol");
+    assert_ne!(copy.4, 0, "the image defines the copy");
+    assert_eq!((copy.3, copy.2 % 8), (8, 0), "size and alignment");
+    assert!(
+        elf_needed(&bytes)
+            .iter()
+            .any(|n| n == "ld-linux-x86-64.so.2")
+    );
+    if !(cfg!(target_os = "linux") && cfg!(target_arch = "x86_64")) {
+        return;
+    }
+    run(
+        Command::new(badc())
+            .args(["-q", "main.c", "read.s", "-o", "main"])
+            .current_dir(&dir),
+        "link for the host",
+    );
+    let out = run(&mut Command::new(dir.join("main")), "run the program");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n");
+}
+
+// A name no bundled header declares resolves against glibc's export list,
+// as GNU ld resolves it through the driver's `-lc` (libc.so.6 and the
+// dynamic linker): the import names the library exporting it and the
+// version the target's ABI floor binds. A data object comes through the
+// GOT, or as a copy where code reads it in place.
+#[test]
+fn a_name_only_glibc_exports_is_imported_from_it() {
+    let dir = tempdir("glibc-exports");
+    let src = write_source(
+        &dir,
+        "main.c",
+        "#include <stddef.h>\n#include <stdio.h>\n\
+         struct dl_phdr_info;\n\
+         int dl_iterate_phdr(int (*)(struct dl_phdr_info *, size_t, void *), void *);\n\
+         long lseek64(int, long, int);\n\
+         long ptrace(int, int, void *, void *);\n\
+         extern char __libc_single_threaded;\n\
+         extern char _IO_2_1_stdout_[];\n\
+         extern void *__libc_stack_end;\n\
+         static int count(struct dl_phdr_info *i, size_t n, void *data) {\n\
+         \x20   (void)i;\n\
+         \x20   (void)n;\n\
+         \x20   ++*(int *)data;\n\
+         \x20   return 0;\n\
+         }\n\
+         int main(void) {\n\
+         \x20   int n = 0;\n\
+         \x20   dl_iterate_phdr(count, &n);\n\
+         \x20   printf(\"%d %ld %ld %d %d %d\\n\", n > 0, lseek64(-1, 0, 0), ptrace(-1, 0, 0, 0),\n\
+         \x20          &__libc_single_threaded != 0, (void *)_IO_2_1_stdout_ == (void *)stdout,\n\
+         \x20          __libc_stack_end != 0);\n\
+         \x20   return 0;\n\
+         }\n",
+    );
+    for (target, floor, ld_so) in [
+        ("linux-x64", "GLIBC_2.2.5", "ld-linux-x86-64.so.2"),
+        ("linux-aarch64", "GLIBC_2.17", "ld-linux-aarch64.so.1"),
+    ] {
+        let exe = dir.join(format!("main-{target}"));
+        run(
+            Command::new(badc())
+                .args(["-q", &format!("--target={target}"), "-o"])
+                .arg(&exe)
+                .arg(&src),
+            &format!("link {target}"),
+        );
+        let bytes = std::fs::read(&exe).unwrap();
+        assert_eq!(elf_needed(&bytes), ["libc.so.6", ld_so], "{target}");
+        let versions = elf_import_versions(&bytes);
+        for (name, version) in [
+            ("dl_iterate_phdr", floor),
+            ("lseek64", floor),
+            ("ptrace", floor),
+            ("__libc_stack_end", floor),
+            ("__libc_single_threaded", "GLIBC_2.32"),
+            ("_IO_2_1_stdout_", floor),
+        ] {
+            assert_eq!(
+                versions.get(name).map(String::as_str),
+                Some(version),
+                "{target} {name}"
+            );
+        }
+    }
+    let host = matches!(
+        (std::env::consts::OS, std::env::consts::ARCH),
+        ("linux", "x86_64" | "aarch64")
+    );
+    if !host {
+        return;
+    }
+    let expected = "1 -1 -1 1 1 1\n";
+    let exe = dir.join("main");
+    run(
+        Command::new(badc()).args(["-q", "-o"]).arg(&exe).arg(&src),
+        "link for the host",
+    );
+    let out = run(&mut Command::new(&exe), "run the program");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    let out = run(
+        Command::new(badc()).args(["-q", "--jit"]).arg(&src),
+        "run under the JIT",
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+}
+
 // The same command must emit the same image whatever shared objects sit
 // where the loader would search. The probe calls `pow`, which routes to
 // `libm.so.6`; a decoy under that SONAME on `LD_LIBRARY_PATH` is the

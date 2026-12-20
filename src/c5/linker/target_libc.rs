@@ -26,7 +26,9 @@
 //! `/DEFAULTLIB:kernel32.lib`; a name no other input resolves is looked up
 //! in its description ([`super::system_dlls`]), which no bundled header's
 //! bindings cover in full. On Mach-O such a name is looked up, after the
-//! on-demand sources, in libSystem's exports (`dylibs/libSystem.txt`).
+//! on-demand sources, in libSystem's exports (`dylibs/libSystem.txt`), and
+//! on ELF in glibc's, which the symbol-version manifest lists
+//! (`libc/versions/elf-<arch>.txt`).
 
 #![cfg(feature = "std")]
 
@@ -34,9 +36,10 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 
 use super::object::{NativeMachine, SharedLibrary};
-use crate::c5::codegen::{BinaryFormat, Target};
+use crate::c5::codegen::{BinaryFormat, Machine, Target};
 use crate::c5::headers;
 use crate::c5::mach_o_name;
+use crate::c5::object::so_versions;
 use crate::c5::preprocessor::Preprocessor;
 
 /// The `#pragma dylib` name the bundled headers give the target's C
@@ -196,16 +199,62 @@ impl TargetCLibrary {
         true
     }
 
-    /// [`Self::admit`], else on Mach-O whether libSystem exports `name`,
-    /// admitting it to the C library. ld64 takes `-lSystem` after the archives,
-    /// so a link asks this of what its inputs and on-demand sources leave.
+    /// [`Self::admit`], else whether the platform's C library exports `name`,
+    /// admitting it: on Mach-O libSystem's export list, on ELF glibc's in the
+    /// symbol-version manifest. ld64 takes `-lSystem`, and GNU ld the driver's
+    /// `-lc`, after the archives, so a link asks this of what its inputs and
+    /// on-demand sources leave.
     pub fn admit_system(&mut self, name: &str) -> bool {
         if self.admit(name) {
             return true;
         }
-        if self.target.binary_format() != BinaryFormat::MachO {
-            return false;
+        match self.target.binary_format() {
+            BinaryFormat::MachO => self.admit_libsystem(name),
+            BinaryFormat::Elf => self.admit_glibc(name),
+            BinaryFormat::Pe => false,
         }
+    }
+
+    /// Admit `name` to the part of glibc the manifest lists it under, as the
+    /// object it is where it is one: a copy of it takes the size and
+    /// alignment recorded.
+    fn admit_glibc(&mut self, name: &str) -> bool {
+        let machine = if self.target.is_x86_64() {
+            Machine::X86_64
+        } else {
+            Machine::Aarch64
+        };
+        let Some((soname, object)) = so_versions::c_library_export(machine, name) else {
+            return false;
+        };
+        // The part whose `#pragma dylib` name the soname begins with, and the
+        // dynamic linker, which no header binds, under its soname.
+        let dylib = soname.split('.').next().unwrap_or(soname);
+        let lib = if dylib == self.dylib {
+            &mut self.lib
+        } else if let Some(at) = self
+            .parts
+            .iter()
+            .position(|(d, _)| *d == dylib || *d == soname)
+        {
+            &mut self.parts[at].1
+        } else {
+            self.parts.push((soname, no_exports(soname, self.target)));
+            &mut self.parts.last_mut().unwrap().1
+        };
+        if lib.soname.is_empty() {
+            lib.soname = soname.to_string();
+        }
+        lib.exports.insert(name.to_string());
+        if let Some(shape) = object {
+            lib.data_exports.insert(name.to_string());
+            lib.object_sizes.insert(name.to_string(), shape);
+        }
+        true
+    }
+
+    /// Whether libSystem's export list has `name`, admitting it.
+    fn admit_libsystem(&mut self, name: &str) -> bool {
         let symbol = mach_o_name::spelling(name);
         let list = self.libsystem.get_or_insert_with(|| {
             (LIBSYSTEM_EXPORTS.lines())
@@ -247,13 +296,14 @@ impl TargetCLibrary {
     /// A unit defining each of `names` the library exports as data,
     /// with the type its header declares -- the size and alignment of a
     /// copy of the library's object, which the header's data binding
-    /// makes the image take. `None` when no name is such an object. The
+    /// makes the image take. `None` when no name is such an object; one
+    /// no header declares takes the size the manifest records. The
     /// type is taken while the name still denotes the declaration, or
     /// the macro a header puts in its place.
     pub fn copy_definitions(&self, names: &BTreeSet<String>) -> Option<String> {
         let names: alloc::vec::Vec<&String> = names
             .iter()
-            .filter(|n| self.lib.data_exports.contains(*n))
+            .filter(|n| self.data_headers.contains_key(*n))
             .collect();
         if names.is_empty() {
             return None;
@@ -494,10 +544,52 @@ mod tests {
         assert!(!mac.admit_system("__sincosf_stret_r"));
         let mut linux = TargetCLibrary::new(Target::LinuxX64);
         assert!(!linux.admit_system("__sincosf_stret"));
+        assert!(!TargetCLibrary::new(Target::WindowsX64).admit_system("lseek64"));
         let list: Vec<&str> = (LIBSYSTEM_EXPORTS.lines())
             .filter(|l| !l.starts_with('#'))
             .collect();
         assert!(list.windows(2).all(|w| w[0] < w[1]), "sorted, each once");
+    }
+
+    /// On ELF a name no bundled header binds is admitted from glibc's export
+    /// list to the library exporting it: libc.so.6 ahead of libm.so.6 for a
+    /// name both export, the dynamic linker under its soname, and a data
+    /// object with the size and alignment a copy of it takes.
+    #[test]
+    fn a_name_only_glibc_exports_is_admitted_from_its_export_list() {
+        for (target, ld_so, align) in [
+            (Target::LinuxX64, "ld-linux-x86-64.so.2", 16),
+            (Target::LinuxAarch64, "ld-linux-aarch64.so.1", 8),
+        ] {
+            let mut lib = TargetCLibrary::new(target);
+            let soname = |lib: &TargetCLibrary, name: &str| {
+                (lib.libraries().find(|l| l.exports.contains(name))).map(|l| l.soname.clone())
+            };
+            for (name, want) in [
+                ("lseek64", "libc.so.6"),
+                ("ptrace", "libc.so.6"),
+                ("dl_iterate_phdr", "libc.so.6"),
+                ("finite", "libc.so.6"),
+                ("exp10", "libm.so.6"),
+                ("__libc_stack_end", ld_so),
+                ("__libc_single_threaded", "libc.so.6"),
+            ] {
+                assert!(!lib.admit(name), "{target:?} {name}");
+                assert!(lib.admit_system(name), "{target:?} {name}");
+                assert_eq!(
+                    soname(&lib, name).as_deref(),
+                    Some(want),
+                    "{target:?} {name}"
+                );
+            }
+            let c = lib.library();
+            assert!(!c.data_exports.contains("ptrace"));
+            let shape = c.object_sizes.get("__libc_single_threaded");
+            assert_eq!(shape, Some(&(1, align)), "{target:?}");
+            assert!(!lib.admit_system("__libc_version_placeholder"));
+            let copies = ["__libc_single_threaded".to_string()].into_iter().collect();
+            assert!(lib.copy_definitions(&copies).is_none());
+        }
     }
 
     /// The export list is what the `.tbd` reader takes from the SDK it was

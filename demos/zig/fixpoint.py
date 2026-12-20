@@ -50,28 +50,8 @@ TARBALL_SHA256 = "7b967c32bc38d13d8452049a6d2bc46573e372e82013b9bbe941d8c171d4cc
 REPORT: dict = {"zig": ZIG_VERSION, "source": TARBALL, "steps": [], "builds": [], "comparisons": []}
 
 # bootstrap.c runs $CC as one program. The badc chain's is this wrapper:
-# badc in GNU mode, which zig.h's thread-local storage needs, compiles
-# everything, and the system cc links zig2.
-# TODO(#2991): link zig2 with badc once its link resolves `ptrace`.
+# badc in GNU mode, which zig.h's thread-local storage needs.
 CC_WRAPPER = """#!/bin/sh
-if [ "$1" = -o ] && [ "$2" = zig2 ]; then
-    shift 2
-    cflags= ldflags= objs=
-    for a; do
-        case $a in
-        *.c) ;;
-        -Wl,*) ldflags="$ldflags $a" ;;
-        *) cflags="$cflags $a" ;;
-        esac
-    done
-    for a; do
-        case $a in
-        *.c) {badc} --gnu -c $cflags "$a" -o "${{a%.c}}.o" || exit 1
-             objs="$objs ${{a%.c}}.o" ;;
-        esac
-    done
-    exec {cc} -o zig2 $objs $ldflags -pthread
-fi
 exec {badc} --gnu "$@"
 """
 
@@ -218,8 +198,7 @@ def compare(args: argparse.Namespace) -> int:
     control = args.control_stage3 or bootstrap(work, src, "control", args.cc)
     if args.badc_stage3 is None:
         wrapper = work / "badc-cc"
-        cc = shutil.which(args.cc) or args.cc
-        wrapper.write_text(CC_WRAPPER.format(badc=args.badc.resolve(), cc=cc))
+        wrapper.write_text(CC_WRAPPER.format(badc=args.badc.resolve()))
         wrapper.chmod(0o755)
     badc = args.badc_stage3 or bootstrap(work, src, "badc", str(wrapper))
 

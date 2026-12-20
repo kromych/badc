@@ -35,6 +35,21 @@ list.
 | `zig-clap` | Comptime `@Struct`/`@Tuple` CLI parser, streaming & UTF-8 help | 27/27 | 100% pass |
 | `zalgebra` | Vectors, matrices, quaternions, generic containers | 68/70 (70/70 `--interp`) | the bundled `std.math` calls the C library, and macOS's libm does not give the exact values the two `extractEulerAngles` tests expect |
 
+## Values of control flow against Zig 0.17.1
+
+`result_location.py` compiles 6270 cases: each construct with branches
+(`if`, `switch`, a labeled block, a loop, `catch`, `orelse`, and nestings)
+with each arm value in each result position, from a discarded value to a
+typed `const`, a returned value, and an argument. It compares whether a
+case compiles, its first error, and the values it prints with Zig's
+results, which `result_location.json` holds with the cases where badc is
+known to differ. A new difference fails the run, and so does a listed case
+that now agrees with Zig; `--update` rewrites the list.
+
+```sh
+python3 demos/zig/result_location.py --badc target/release/badc
+```
+
 ## Self-hosting Zig 0.15.2 across all five targets (fixed-point validation)
 
 `bootstrap_zig.py` builds the upstream Zig 0.15.2 compiler (zero LLVM, full

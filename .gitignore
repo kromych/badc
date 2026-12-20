@@ -420,6 +420,8 @@ demos/zig/*
 !demos/zig/smoke.py
 !demos/zig/bootstrap_zig.py
 !demos/zig/fixpoint.py
+!demos/zig/result_location.py
+!demos/zig/result_location.json
 !demos/zig/README.md
 !demos/zig/expected/
 # fortran -- upstream Reference BLAS/LAPACK, MINPACK, FFTPACK, and QUADPACK.

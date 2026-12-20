@@ -230,6 +230,14 @@ errno_t _ctime64_s(char *_Buf, size_t _SizeInBytes, const __time64_t *_Time);
 errno_t _strdate_s(char *_Buf, size_t _SizeInBytes);
 #pragma binding(msvcrt::_strtime_s, "_strtime_s")
 errno_t _strtime_s(char *_Buf, size_t _SizeInBytes);
+#pragma binding(msvcrt::_localtime32_s, "_localtime32_s")
+errno_t _localtime32_s(struct tm *_Tm, const __time32_t *_Time);
+#pragma binding(msvcrt::_localtime64_s, "_localtime64_s")
+errno_t _localtime64_s(struct tm *_Tm, const __time64_t *_Time);
+#pragma binding(msvcrt::_gmtime32_s, "_gmtime32_s")
+errno_t _gmtime32_s(struct tm *_Tm, const __time32_t *_Time);
+#pragma binding(msvcrt::_gmtime64_s, "_gmtime64_s")
+errno_t _gmtime64_s(struct tm *_Tm, const __time64_t *_Time);
 // The UCRT's 64-bit conversions, which msvcrt.dll exports on both targets,
 // and its accessor of `_timezone`, which libc/lib/time_ext.c defines over
 // msvcrt.dll's.

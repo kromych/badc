@@ -2411,6 +2411,27 @@ fn windows_tchar_bounds_checked_names_reach_msvcrt() {
     }
 }
 
+/// msvcrt.dll's bounds-checked `localtime` and `gmtime` forms, which
+/// mingw-w64's `sec_api/time_s.h` declares, resolve for both Windows targets
+/// and import msvcrt.dll's entry points under their own names.
+#[test]
+fn windows_bounds_checked_time_conversions_reach_msvcrt() {
+    const M: &str = "msvcrt.dll";
+    let src = "#include <time.h>\n\
+               int main(void) { __time32_t t32 = 0; __time64_t t64 = 0; struct tm tm;\n\
+               return _localtime32_s(&tm, &t32) + _localtime64_s(&tm, &t64)\n\
+               + _gmtime32_s(&tm, &t32) + _gmtime64_s(&tm, &t64); }\n";
+    let names = [
+        "_localtime32_s",
+        "_localtime64_s",
+        "_gmtime32_s",
+        "_gmtime64_s",
+    ];
+    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+        assert_windows_unit_imports(target, src, &names.map(|n| (n, M)));
+    }
+}
+
 /// The UCRT's `<string.h>`, `<memory.h>` and `<wchar.h>` include `<errno.h>`
 /// through corecrt_memcpy_s.h, so `errno` and its macros follow them on the
 /// Windows targets; glibc's `<string.h>` does not.

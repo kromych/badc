@@ -117,6 +117,7 @@ _getcwd _getcwd
 _getmbcp _getmbcp
 _getwch _getwch
 _getwche _getwche
+_gmtime32_s _gmtime32_s
 _gmtime64_s _gmtime64_s
 _heapchk _heapchk
 _heapmin _heapmin
@@ -206,6 +207,7 @@ _itow_s _itow_s
 _kbhit _kbhit
 _lfind _lfind
 _local_unwind _local_unwind
+_localtime32_s _localtime32_s
 _localtime64_s _localtime64_s
 _locking _locking
 _lsearch _lsearch

@@ -9642,6 +9642,36 @@ fn the_security_cookie_is_set_before_main() {
     assert_eq!(status.code(), Some(0));
 }
 
+/// msvcrt.dll's bounds-checked `_localtime32_s`, `_localtime64_s`,
+/// `_gmtime32_s` and `_gmtime64_s`, as mingw-w64's sec_api/time_s.h
+/// declares them, link and convert a time a day past the epoch.
+#[cfg(windows)]
+#[test]
+fn the_bounds_checked_time_conversions_link_and_convert() {
+    let dir = tempdir("pe-time-s");
+    write_source(
+        &dir,
+        "t.c",
+        "#include <time.h>\n\
+         int main(void) {\n\
+         __time32_t t32 = 86400; __time64_t t64 = 86400; struct tm a, b, c, d;\n\
+         if (_gmtime32_s(&a, &t32) || _gmtime64_s(&b, &t64)) return 1;\n\
+         if (_localtime32_s(&c, &t32) || _localtime64_s(&d, &t64)) return 2;\n\
+         return a.tm_year == 70 && a.tm_mday == 2 && b.tm_mday == 2\n\
+         && c.tm_year == 70 && d.tm_year == 70 ? 0 : 3; }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["t.c", "-o", "t.exe"])
+            .current_dir(&dir),
+        "build the program",
+    );
+    let status = Command::new(dir.join("t.exe"))
+        .status()
+        .expect("run the image");
+    assert_eq!(status.code(), Some(0));
+}
+
 /// MSVC's `#pragma section` declares a section and `__declspec(allocate)`
 /// places an object in it, which the image keeps as its own section under
 /// the name's first eight bytes, as link.exe writes it.

@@ -880,7 +880,7 @@ fn a_match_that_leaves_a_type_unselected_is_reported() {
     let check = |body: &str| check_with(body, None);
     for (body, missing) in [
         (
-            "(p: nullable *int) int = { match (p) { case null => return 0; }; return 1; };",
+            "(p: nullable *int) int = { match (p) { case null => void; }; return 1; };",
             "*int",
         ),
         (
@@ -972,7 +972,7 @@ fn a_match_that_leaves_a_type_unselected_is_reported() {
 #[test]
 fn a_failed_check_keeps_the_warnings_reported_before_it() {
     use crate::diag::Code;
-    let warned = "fn f(p: nullable *int) int = {\n\tmatch (p) {\n\tcase null => return 0;\n\t};\n\treturn 1;\n};\n";
+    let warned = "fn f(p: nullable *int) int = {\n\tmatch (p) {\n\tcase null => void;\n\t};\n\treturn 1;\n};\n";
     let wrong = "export fn main() void = { let x: int = \"s\"; };\n";
     for (src, warning_line, error_line) in [
         (format!("{warned}{wrong}"), 2, 7),
@@ -1107,5 +1107,37 @@ fn a_for_each_refuses_only_mutation_of_its_subject() {
             .map(|_| ())
             .expect_err(bad);
         assert!(format!("{err}").contains(msg), "{bad}: {err}");
+    }
+}
+
+/// Only the last expression of a compound expression or a case body may have
+/// the type never (6.7.50.6); a yield or return there, or a never-typed
+/// branch of an if, is not followed.
+#[test]
+fn an_expression_of_type_never_ends_its_expression_list() {
+    for ok in [
+        "fn f() void = { abort(); };",
+        "fn f(x: int) int = { if (x > 0) return 1; return 0; };",
+        "fn f(x: int) int = { let y = { if (x > 0) yield 1; yield 2; }; return y; };",
+        "fn f(x: int) void = switch (x) { case 1 => abort(); case => void; };",
+    ] {
+        parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for bad in [
+        "fn f() void = { abort(); abort(); };",
+        "fn f() int = { return 1; return 2; };",
+        "fn f(x: int) int = { let y = { yield 1; x; }; return y; };",
+        "fn f(x: int) void = switch (x) { case 1 => abort(); x; case => void; };",
+        "fn f(x: (int | str)) void = match (x) { case let i: int => abort(); i; case str => void; };",
+        "fn f() void = for (true) { break; void; };",
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(
+            format!("{err}").contains("type never may not be followed"),
+            "{bad}: {err}"
+        );
     }
 }

@@ -81,10 +81,36 @@ impl Checker {
         stmts: &[ast::Expr],
         hint: Option<TypeId>,
     ) -> HareResult<HirExpr> {
+        self.check_block(loc, label, stmts, None, hint)
+    }
+
+    /// An expression list (6.7.50): a compound expression, or a switch or
+    /// match case's body with the case's binding in its scope.
+    fn check_block(
+        &mut self,
+        loc: super::super::error::Loc,
+        label: Option<&str>,
+        stmts: &[ast::Expr],
+        local_bind: Option<(&str, TypeId)>,
+        hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
         let scope_id =
             self.push_scope_with_hint(ControlScopeKind::Compound, label.map(String::from), hint);
-        let mut hstmts = Vec::with_capacity(stmts.len());
+        if let Some((name, ty)) = local_bind {
+            let end = stmts.last().map_or(loc.line, end_line);
+            self.scope_ends.push(end);
+            let lid = self.alloc_local(String::from(name), ty, false, Some(loc));
+            self.scope_ends.pop();
+            self.bind_local_item(String::from(name), ScopeItem::Local(lid));
+        }
+        let mut hstmts: Vec<HirExpr> = Vec::with_capacity(stmts.len());
         for s in stmts {
+            if hstmts.last().is_some_and(|e| e.ty == TypeId::NEVER) {
+                return self.err(
+                    s.loc,
+                    "an expression of type never may not be followed by another expression",
+                );
+            }
             let hs = self.check_expr(s, None)?;
             if self.type_contains_error(hs.ty) {
                 return self.err(s.loc, "unhandled error expression");
@@ -852,7 +878,7 @@ impl Checker {
                 }
                 opts.push(cv);
             }
-            let body = self.check_case_body(c.loc, &c.body, None, hint)?;
+            let body = self.check_block(c.loc, None, &c.body, None, hint)?;
             case_tys.push(body.ty);
             hcases.push(HirSwitchCase {
                 options: opts,
@@ -884,52 +910,6 @@ impl Checker {
                 scope: scope_id,
                 value: Box::new(hval),
                 cases: hcases,
-            },
-        })
-    }
-
-    fn check_case_body(
-        &mut self,
-        loc: super::super::error::Loc,
-        stmts: &[ast::Expr],
-        local_bind: Option<(&str, TypeId)>,
-        hint: Option<TypeId>,
-    ) -> HareResult<HirExpr> {
-        let cscope = self.push_scope_with_hint(ControlScopeKind::Compound, None, hint);
-        if let Some((name, ty)) = local_bind {
-            let end = stmts.last().map_or(loc.line, end_line);
-            self.scope_ends.push(end);
-            let lid = self.alloc_local(String::from(name), ty, false, Some(loc));
-            self.scope_ends.pop();
-            self.bind_local_item(String::from(name), ScopeItem::Local(lid));
-        }
-        let mut body_stmts = Vec::with_capacity(stmts.len());
-        for s in stmts {
-            let hs = self.check_expr(s, None)?;
-            if self.type_contains_error(hs.ty) {
-                return self.err(s.loc, "unhandled error expression");
-            }
-            body_stmts.push(hs);
-        }
-        let csc = self.pop_scope();
-        let ends_never = body_stmts.last().is_some_and(|e| e.ty == TypeId::NEVER);
-        let bty = if csc.has_yield_or_break_val {
-            let mut rtypes = csc.result_types;
-            if !ends_never {
-                rtypes.push(TypeId::VOID);
-            }
-            self.merge_result_types(&rtypes, hint, loc)?
-        } else if ends_never {
-            TypeId::NEVER
-        } else {
-            TypeId::VOID
-        };
-        Ok(HirExpr {
-            loc,
-            ty: bty,
-            kind: HirExprKind::Compound {
-                scope: cscope,
-                stmts: body_stmts,
             },
         })
     }
@@ -1002,7 +982,7 @@ impl Checker {
             };
             let next_lid = super::super::hir::LocalId(self.cur_locals.len() as u32);
             let local = local_bind.map(|_| next_lid);
-            let body = self.check_case_body(c.loc, &c.body, local_bind, hint)?;
+            let body = self.check_block(c.loc, None, &c.body, local_bind, hint)?;
             case_tys.push(body.ty);
             hcases.push(HirMatchCase {
                 local,

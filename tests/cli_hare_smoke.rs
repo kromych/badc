@@ -1264,7 +1264,7 @@ fn cli_hare_reports_a_non_exhaustive_match() {
         &main,
         "fn f(p: nullable *int) int = {\n\
          \tmatch (p) {\n\
-         \tcase null => return 0;\n\
+         \tcase null => void;\n\
          \t};\n\
          \treturn 1;\n\
          };\n\
@@ -1330,7 +1330,7 @@ fn cli_hare_reports_the_warnings_of_a_module_that_fails() {
         &main,
         "fn f(p: nullable *int) int = {\n\
          \tmatch (p) {\n\
-         \tcase null => return 0;\n\
+         \tcase null => void;\n\
          \t};\n\
          \treturn 1;\n\
          };\n\

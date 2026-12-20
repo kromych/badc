@@ -4073,6 +4073,8 @@ fn compile_or_get_dispatcher(
     for dir in &cli.link.library_paths {
         h = fnv1a_update(h, dir.as_bytes());
     }
+    let pm_debug_assertions = super::rust::rust_debug_assertions_enabled(cli);
+    h = fnv1a_update(h, &[u8::from(pm_debug_assertions)]);
     for dir in &cli.link.framework_paths {
         h = fnv1a_update(h, dir.as_bytes());
     }
@@ -4154,6 +4156,11 @@ fn compile_or_get_dispatcher(
         .unwrap_or(0)
         + 1;
     cmd.env("BADC_PM_DEPTH", next_depth.to_string());
+    if !pm_debug_assertions {
+        cmd.env("BADC_PM_NO_DEBUG_ASSERTIONS", "1");
+    } else {
+        cmd.env_remove("BADC_PM_NO_DEBUG_ASSERTIONS");
+    }
     let use_rsp = cfg!(windows) || rsp_args.iter().map(String::len).sum::<usize>() > 16_384;
     if use_rsp {
         std::fs::write(&rsp_path, rsp_args.join("\n")).ok()?;
@@ -4284,7 +4291,7 @@ fn crate_cfg_for(cli: &Cli, base_cfg: &CfgContext, owner: Option<&str>) -> CfgCo
         return base_cfg.clone();
     };
     let mut ec = CfgContext::for_target(cli.target);
-    ec.debug_assertions = !cli.front.optimize;
+    ec.debug_assertions = super::rust::rust_debug_assertions_enabled(cli);
     ec.test_mode = false;
     for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
         if target_crate == cname {
@@ -4595,7 +4602,7 @@ fn run_and_splice(
                 .or_insert_with(|| {
                     if let Some(cname) = crate_name {
                         let mut ec = CfgContext::for_target(cli.target);
-                        ec.debug_assertions = !cli.front.optimize;
+                        ec.debug_assertions = super::rust::rust_debug_assertions_enabled(cli);
                         ec.test_mode = false;
                         for (target_crate, k, v) in &cli.front.rust_extern_cfgs {
                             if target_crate == cname {

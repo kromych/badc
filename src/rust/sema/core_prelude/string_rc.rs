@@ -1249,6 +1249,28 @@ pub mod rc {
             }
             Rc { __rc_ptr: raw }
         }
+        pub fn new_cyclic<F: crate::ops::FnOnce(&Weak<T>) -> T>(data_fn: F) -> Rc<T> {
+            let sz = crate::mem::size_of::<RcInner<T>>();
+            let raw = unsafe {
+                if sz == 0 {
+                    crate::alloc::malloc(1)
+                } else {
+                    crate::alloc::alloc(crate::alloc::Layout::new::<RcInner<T>>())
+                }
+            } as *mut RcInner<T>;
+            unsafe {
+                (*raw).strong = 0;
+                (*raw).weak = 2;
+            }
+            let weak = Weak { __rc_ptr: raw };
+            let val = data_fn(&weak);
+            unsafe {
+                crate::ptr::write(&mut (*raw).value as *mut T, val);
+                (*raw).strong = 1;
+            }
+            crate::mem::drop(weak);
+            Rc { __rc_ptr: raw }
+        }
         pub fn into_raw(this: Rc<T>) -> *const T {
             let p = unsafe { &(*this.__rc_ptr).value as *const T };
             crate::mem::forget(this);

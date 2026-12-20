@@ -1518,6 +1518,7 @@ impl<'a> BodyChecker<'a> {
             rpit_inner_fn_sig: None,
             expected_closure_partial_ret: None,
             expected_partial_ty: None,
+            expected_iter_elem_trait_bound: None,
             pending_arg0_hint: None,
             try_ok_hint: None,
             try_err_hint: None,

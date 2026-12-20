@@ -3672,6 +3672,66 @@ fn unrecognized_input_extension_is_rejected() {
     );
 }
 
+// Under GNU make's jobserver, each thread a compile lends past its own job
+// slot takes a token, and every token goes back when the compile ends, a
+// failing one included.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_compile_under_a_make_jobserver_returns_its_tokens() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    unsafe extern "C" {
+        fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32;
+    }
+    const O_NONBLOCK: i32 = if cfg!(target_os = "linux") {
+        0o4000
+    } else {
+        0x4
+    };
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let root = TempDir::new("badc-jobserver");
+    let fifo = root.join("fifo");
+    let path = std::ffi::CString::new(fifo.to_str().expect("utf-8 path")).expect("path");
+    // SAFETY: `path` is NUL-terminated.
+    assert_eq!(unsafe { mkfifo(path.as_ptr(), 0o600) }, 0);
+    let make = (std::fs::OpenOptions::new().read(true).write(true))
+        .open(&fifo)
+        .expect("open fifo");
+    (&make).write_all(b"ab").expect("write tokens");
+    let mut names: Vec<String> = (0..8).map(|i| format!("u{i}.c")).collect();
+    for (i, name) in names.iter().enumerate() {
+        let body = format!("int f{i}(int x) {{ return x * {i} + 1; }}\n");
+        std::fs::write(root.join(name), body).expect("write src");
+    }
+    std::fs::write(root.join("bad.c"), "int g( {\n").expect("write src");
+    for ok in [true, false] {
+        if !ok {
+            names.push("bad.c".to_string());
+        }
+        let status = Command::new(badc)
+            .args(["--target=linux-x64", "-j8", "-c"])
+            .args(&names)
+            .current_dir(&root)
+            .env(
+                "MAKEFLAGS",
+                format!("-j3 --jobserver-auth=fifo:{}", fifo.display()),
+            )
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run badc");
+        assert_eq!(status.success(), ok);
+        let mut back = (std::fs::OpenOptions::new().read(true))
+            .custom_flags(O_NONBLOCK)
+            .open(&fifo)
+            .expect("open fifo");
+        let mut tokens = [0u8; 16];
+        let n = back.read(&mut tokens).unwrap_or(0);
+        tokens[..n].sort_unstable();
+        assert_eq!(&tokens[..n], b"ab", "ok={ok}");
+        (&make).write_all(b"ab").expect("write tokens");
+    }
+}
+
 // `--jobs` must not change emitted bytes. A source compiled alone (one
 // TU, sequential) and the same source compiled inside a parallel `-c`
 // batch produce identical objects, and a parallel batch is stable

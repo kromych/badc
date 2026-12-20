@@ -37,6 +37,8 @@ mod output_file;
 pub(crate) mod preprocessor;
 #[cfg(feature = "zig")]
 pub use preprocessor::aro;
+#[cfg(feature = "std")]
+mod jobserver;
 pub(crate) mod program;
 #[cfg(feature = "linker")]
 mod runtime;
@@ -62,6 +64,8 @@ mod tests;
 // intended public API.
 pub(crate) use ast::expr_depth_limit;
 pub use ast::fit_expr_depth_to_stack;
+#[cfg(feature = "std")]
+pub use jobserver::use_jobserver;
 #[cfg(all(
     test,
     feature = "debuginfo",

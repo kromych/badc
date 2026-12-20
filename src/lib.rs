@@ -152,6 +152,8 @@ pub mod zig;
 
 pub use c5::diag;
 
+#[cfg(feature = "std")]
+pub use c5::use_jobserver;
 #[allow(unused_imports)]
 pub use c5::{
     AUTO_VAR_INIT_PATTERN_BYTE, Aarch64ExtError, Aarch64Features, AllocationStats, AutoInclude,

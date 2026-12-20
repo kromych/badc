@@ -4,19 +4,45 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-/// Threads not lent out.
-#[derive(Debug)]
-struct Budget(AtomicUsize);
+/// Threads not lent out, and where a lent thread's token comes from when
+/// a jobserver bounds them as well.
+struct Budget {
+    free: AtomicUsize,
+    #[cfg(feature = "std")]
+    tokens: std::sync::OnceLock<&'static dyn crate::c5::jobserver::Tokens>,
+}
 
-static BUDGET: Budget = Budget(AtomicUsize::new(0));
+impl Budget {
+    const fn new(free: usize) -> Self {
+        Budget {
+            free: AtomicUsize::new(free),
+            #[cfg(feature = "std")]
+            tokens: std::sync::OnceLock::new(),
+        }
+    }
+}
+
+impl core::fmt::Debug for Budget {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.free.fmt(f)
+    }
+}
+
+static BUDGET: Budget = Budget::new(0);
 static STACK: AtomicUsize = AtomicUsize::new(0);
 static BACKEND: AtomicUsize = AtomicUsize::new(0);
-static UNMETERED: Budget = Budget(AtomicUsize::new(usize::MAX / 2));
+static UNMETERED: Budget = Budget::new(usize::MAX / 2);
 
 /// Lend compiles up to `n` threads beyond the ones that call in. A library
 /// that never sets it runs each compile on the calling thread.
 pub fn set_thread_budget(n: usize) {
-    BUDGET.0.store(n, Ordering::Relaxed);
+    BUDGET.free.store(n, Ordering::Relaxed);
+}
+
+/// Bound the threads [`BUDGET`] lends by `tokens` as well.
+#[cfg(feature = "std")]
+pub(crate) fn set_tokens(tokens: &'static dyn crate::c5::jobserver::Tokens) {
+    let _ = BUDGET.tokens.set(tokens);
 }
 
 /// The stack reservation of a lent thread; 0, the default, is the
@@ -48,11 +74,32 @@ impl Budget {
         } else {
             0
         };
-        let got = take_up_to(&self.0, want);
+        let got = self.with_tokens(take_up_to(&self.free, want));
         LentThreads {
             from: self,
             held: AtomicUsize::new(got),
         }
+    }
+
+    /// Of `got` threads taken, the ones a token is free for now; the rest
+    /// go back at once.
+    fn with_tokens(&self, got: usize) -> usize {
+        #[cfg(feature = "std")]
+        if let Some(tokens) = self.tokens.get() {
+            let n = (0..got).take_while(|_| tokens.try_take()).count();
+            self.free.fetch_add(got - n, Ordering::AcqRel);
+            return n;
+        }
+        got
+    }
+
+    /// Take back `n` lent threads and return their tokens.
+    fn give(&self, n: usize) {
+        #[cfg(feature = "std")]
+        if let Some(tokens) = self.tokens.get() {
+            (0..n).for_each(|_| tokens.give());
+        }
+        self.free.fetch_add(n, Ordering::AcqRel);
     }
 }
 
@@ -96,16 +143,14 @@ impl LentThreads {
     /// Hand one thread back to the budget, if any is held.
     pub fn give_back_one(&self) {
         if take_up_to(&self.held, 1) == 1 {
-            self.from.0.fetch_add(1, Ordering::AcqRel);
+            self.from.give(1);
         }
     }
 }
 
 impl Drop for LentThreads {
     fn drop(&mut self) {
-        self.from
-            .0
-            .fetch_add(*self.held.get_mut(), Ordering::AcqRel);
+        self.from.give(*self.held.get_mut());
     }
 }
 
@@ -171,12 +216,12 @@ mod tests {
     #[test]
     fn lent_threads_come_back_to_the_budget() {
         let budget: &'static Budget =
-            alloc::boxed::Box::leak(alloc::boxed::Box::new(Budget(AtomicUsize::new(3))));
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Budget::new(3)));
         let lent = budget.lend(5);
         assert_eq!(lent.count(), 3);
         assert_eq!(budget.lend(1).count(), 0);
         lent.give_back_one();
-        assert_eq!((lent.count(), budget.0.load(Ordering::Acquire)), (2, 1));
+        assert_eq!((lent.count(), budget.free.load(Ordering::Acquire)), (2, 1));
         drop(lent);
         assert_eq!(budget.lend(8).count(), 3);
     }
@@ -184,7 +229,7 @@ mod tests {
     #[test]
     fn results_keep_the_order_of_the_items() {
         let budget: &'static Budget =
-            alloc::boxed::Box::leak(alloc::boxed::Box::new(Budget(AtomicUsize::new(3))));
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Budget::new(3)));
         let lent = budget.lend(3);
         let out = run_on((0..1000u64).collect(), &lent, |i| {
             std::thread::yield_now();
@@ -196,10 +241,58 @@ mod tests {
         );
     }
 
+    /// A jobserver holding `k` tokens.
+    struct Fake(AtomicUsize);
+
+    impl crate::c5::jobserver::Tokens for Fake {
+        fn try_take(&self) -> bool {
+            take_up_to(&self.0, 1) == 1
+        }
+        fn give(&self) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// `work` run under a jobserver of `k` tokens; the most items it ran at
+    /// once and the tokens free after.
+    fn under_jobserver(k: usize, work: impl Fn(usize) + Sync) -> (usize, usize) {
+        let tokens: &'static Fake = alloc::boxed::Box::leak(alloc::boxed::Box::new(Fake(k.into())));
+        let budget: &'static Budget =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Budget::new(16)));
+        let _ = budget.tokens.set(tokens);
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let lent = budget.lend(15);
+        assert_eq!(lent.count(), k);
+        let _ = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            run_on((0..64usize).collect(), &lent, |i| {
+                most.fetch_max(now.fetch_add(1, Ordering::AcqRel) + 1, Ordering::AcqRel);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                now.fetch_sub(1, Ordering::AcqRel);
+                work(i);
+            })
+        }));
+        drop(lent);
+        assert_eq!(budget.free.load(Ordering::Acquire), 16);
+        (most.into_inner(), tokens.0.load(Ordering::Acquire))
+    }
+
+    /// A lent thread takes a token besides the caller's implicit slot, and
+    /// every token comes back, a panicking item's run included.
+    #[test]
+    fn a_jobserver_bounds_the_threads_and_gets_its_tokens_back() {
+        for k in [0, 1, 3] {
+            let (most, free) = under_jobserver(k, |_| {});
+            assert!(most <= k + 1, "{most} items at once under {k} tokens");
+            assert_eq!(free, k);
+            let (_, free) = under_jobserver(k, |i| assert_ne!(i, 7));
+            assert_eq!(free, k);
+        }
+    }
+
     #[test]
     fn the_lowest_index_panic_is_raised() {
         let budget: &'static Budget =
-            alloc::boxed::Box::leak(alloc::boxed::Box::new(Budget(AtomicUsize::new(3))));
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(Budget::new(3)));
         let lent = budget.lend(3);
         let caught = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             run_on((0..64usize).collect(), &lent, |i| {

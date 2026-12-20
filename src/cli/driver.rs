@@ -24,6 +24,9 @@ pub(crate) fn run() {
         std::process::exit(1)
     });
     super::compile::set_thread_budget(None);
+    if let Ok(flags) = std::env::var("MAKEFLAGS") {
+        badc::use_jobserver(&flags);
+    }
 
     // Linker-driver dispatch: invoked as `ld` (argv[0]) or with a
     // leading `--ld`, the remaining arguments follow GNU ld's

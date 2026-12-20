@@ -1,0 +1,66 @@
+; The exports of msvcrt.dll on Windows 10.0.26300.10253 x64 and 10.0.26300.10251 arm64 that only x64 has (scripts/gen_dll_defs.py).
+LIBRARY "msvcrt.dll"
+EXPORTS
+    ?_Doraise@bad_cast@@MEBAXXZ
+    ?_Doraise@bad_typeid@@MEBAXXZ
+    ?_inconsistency@@YAXXZ
+    ?_is_exception_typeof@@YAHAEBVtype_info@@PEAU_EXCEPTION_POINTERS@@@Z
+    ?_query_new_mode@@YAHXZ
+    ?name@type_info@@QEBAPEBDPEAU__type_info_node@@@Z
+    ?set_new_handler@@YAP6AXXZP6AXXZ@Z
+    __BuildCatchObject
+    __BuildCatchObjectHelper
+    __CxxFrameHandler
+    __CxxFrameHandler2
+    __CxxFrameHandler4
+    __TypeMatch
+    ___setlc_active_func
+    ___unguarded_readlc_active_add_func
+    __initenv DATA
+    __lc_codepage DATA
+    __lc_collate_cp DATA
+    __setlc_active DATA
+    __threadhandle
+    __threadid
+    __unguarded_readlc_active DATA
+    __winitenv DATA
+    _beep
+    _ctype DATA
+    _dstbias DATA
+    _environ DATA
+    _fileinfo DATA
+    _fpclassf
+    _freea_s
+    _freefls
+    _get_heap_handle
+    _get_osplatform
+    _get_osver
+    _get_pgmptr
+    _get_sbh_threshold
+    _get_terminate
+    _get_unexpected
+    _get_winmajor
+    _get_winminor
+    _get_winver
+    _get_wpgmptr
+    _getdrives
+    _getpid
+    _getsystime
+    _getws
+    _heapset
+    _isnanf
+    _nextafterf
+    _osplatform DATA
+    _scalbf
+    _set_sbh_threshold
+    _seterrormode
+    _setjmp
+    _setmaxstdio
+    _setsystime
+    _sleep
+    _ungetc_nolock
+    _wenviron DATA
+    _winver DATA
+    gets
+    setjmp
+    vsnprintf

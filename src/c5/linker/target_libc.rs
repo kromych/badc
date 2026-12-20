@@ -25,10 +25,11 @@
 //! by default, as link.exe does through the C runtime library's
 //! `/DEFAULTLIB:kernel32.lib`; a name no other input resolves is looked up
 //! in its description ([`super::system_dlls`]), which no bundled header's
-//! bindings cover in full. On Mach-O such a name is looked up, after the
-//! on-demand sources, in libSystem's exports (`dylibs/libSystem.txt`), and
-//! on ELF in glibc's, which the symbol-version manifest lists
-//! (`libc/versions/elf-<arch>.txt`).
+//! bindings cover in full. After the on-demand sources a name is looked up
+//! in the C library's own exports: libSystem's on Mach-O
+//! (`dylibs/libSystem.txt`), glibc's on ELF, which the symbol-version
+//! manifest lists (`libc/versions/elf-<arch>.txt`), and msvcrt.dll's, then
+//! ucrtbase.dll's, on PE.
 
 #![cfg(feature = "std")]
 
@@ -63,6 +64,8 @@ const UCRT_DYLIB: &str = "ucrtbase";
 /// The DLL a PE image loading the user-mode C runtime links by default.
 const DEFAULT_DLL: &str = "kernel32.dll";
 const UCRT_DLL: &str = "ucrtbase.dll";
+/// The DLL the bundled headers bind the C library to.
+const MSVCRT_DLL: &str = "msvcrt.dll";
 /// libSystem and its exports to an arm64 image, sorted (gen_libsystem_exports.py).
 const LIBSYSTEM: &str = "/usr/lib/libSystem.B.dylib";
 const LIBSYSTEM_EXPORTS: &str = include_str!("dylibs/libSystem.txt");
@@ -122,6 +125,9 @@ pub struct TargetCLibrary {
     queried: BTreeSet<String>,
     /// [`LIBSYSTEM_EXPORTS`], read on the first name asked of it.
     libsystem: Option<alloc::vec::Vec<&'static str>>,
+    /// msvcrt.dll's and ucrtbase.dll's descriptions, read on the first name
+    /// asked of them.
+    crt: Option<[SharedLibrary; 2]>,
 }
 
 /// A library with no export admitted yet.
@@ -150,6 +156,7 @@ impl TargetCLibrary {
             data_headers: BTreeMap::new(),
             queried: BTreeSet::new(),
             libsystem: None,
+            crt: None,
         }
     }
 
@@ -201,9 +208,10 @@ impl TargetCLibrary {
 
     /// [`Self::admit`], else whether the platform's C library exports `name`,
     /// admitting it: on Mach-O libSystem's export list, on ELF glibc's in the
-    /// symbol-version manifest. ld64 takes `-lSystem`, and GNU ld the driver's
-    /// `-lc`, after the archives, so a link asks this of what its inputs and
-    /// on-demand sources leave.
+    /// symbol-version manifest, on PE msvcrt.dll's and ucrtbase.dll's. ld64
+    /// takes `-lSystem`, GNU ld the driver's `-lc`, and link.exe the default
+    /// libraries after the archives, so a link asks this of what its inputs
+    /// and on-demand sources leave.
     pub fn admit_system(&mut self, name: &str) -> bool {
         if self.admit(name) {
             return true;
@@ -211,8 +219,39 @@ impl TargetCLibrary {
         match self.target.binary_format() {
             BinaryFormat::MachO => self.admit_libsystem(name),
             BinaryFormat::Elf => self.admit_glibc(name),
-            BinaryFormat::Pe => false,
+            BinaryFormat::Pe => self.admit_crt(name),
         }
+    }
+
+    /// Admit `name` from msvcrt.dll's export list, else ucrtbase.dll's. The
+    /// bundled headers take from ucrtbase.dll only what msvcrt.dll lacks or
+    /// implements apart from C99, and link.exe takes a name from the first
+    /// import library on its line that defines it.
+    fn admit_crt(&mut self, name: &str) -> bool {
+        let machine = target_machine(self.target);
+        let crt = self.crt.get_or_insert_with(|| {
+            [MSVCRT_DLL, UCRT_DLL]
+                .map(|d| super::system_dlls::system_dll(d, machine).expect("a bundled C runtime"))
+        });
+        let Some(k) = crt.iter().position(|l| l.exports.contains(name)) else {
+            return false;
+        };
+        let data = crt[k].data_exports.contains(name);
+        let lib = match k {
+            0 => &mut self.lib,
+            _ => match self.parts.iter_mut().find(|(d, _)| *d == UCRT_DYLIB) {
+                Some((_, l)) => l,
+                None => return false,
+            },
+        };
+        if lib.soname.is_empty() {
+            lib.soname = [MSVCRT_DLL, UCRT_DLL][k].to_string();
+        }
+        lib.exports.insert(name.to_string());
+        if data {
+            lib.data_exports.insert(name.to_string());
+        }
+        true
     }
 
     /// Admit `name` to the part of glibc the manifest lists it under, as the
@@ -544,7 +583,6 @@ mod tests {
         assert!(!mac.admit_system("__sincosf_stret_r"));
         let mut linux = TargetCLibrary::new(Target::LinuxX64);
         assert!(!linux.admit_system("__sincosf_stret"));
-        assert!(!TargetCLibrary::new(Target::WindowsX64).admit_system("lseek64"));
         let list: Vec<&str> = (LIBSYSTEM_EXPORTS.lines())
             .filter(|l| !l.starts_with('#'))
             .collect();
@@ -592,7 +630,38 @@ mod tests {
         }
     }
 
-    /// The export list is what the `.tbd` reader takes from the SDK it was
+    /// On PE a name no bundled header binds is admitted from msvcrt.dll's
+    /// export list, else ucrtbase.dll's, a data export as data; a name
+    /// neither exports is not.
+    #[test]
+    fn a_name_only_the_crt_dlls_export_is_admitted_from_their_lists() {
+        for target in [Target::WindowsX64, Target::WindowsAarch64] {
+            let mut lib = TargetCLibrary::new(target);
+            let soname = |lib: &TargetCLibrary, name: &str| {
+                (lib.libraries().find(|l| l.exports.contains(name))).map(|l| l.soname.clone())
+            };
+            for (name, dll) in [
+                ("_getmaxstdio", MSVCRT_DLL),
+                ("_abs64", MSVCRT_DLL),
+                ("__mb_cur_max", MSVCRT_DLL),
+                ("__fpe_flt_rounds", UCRT_DLL),
+                ("_crt_atexit", UCRT_DLL),
+            ] {
+                assert!(!lib.admit(name), "{target:?} {name}");
+                assert!(lib.admit_system(name), "{target:?} {name}");
+                assert_eq!(
+                    soname(&lib, name).as_deref(),
+                    Some(dll),
+                    "{target:?} {name}"
+                );
+            }
+            assert!(lib.library().data_exports.contains("__mb_cur_max"));
+            assert!(!lib.library().data_exports.contains("_getmaxstdio"));
+            assert!(!lib.admit_system("lseek64"));
+        }
+    }
+
+    /// The export list is what the `.tbd` reader takes from the SDK it was    /// The export list is what the `.tbd` reader takes from the SDK it was
     /// written from, less the `$ld$` directives. Skipped where the host has
     /// no SDK of that version.
     #[cfg(target_os = "macos")]

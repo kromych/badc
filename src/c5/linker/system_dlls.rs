@@ -8,7 +8,8 @@
 //! A Windows image that loads the user-mode C runtime also takes
 //! kernel32.dll's functions by default, as link.exe does through the C
 //! runtime library's `/DEFAULTLIB:kernel32.lib` and the MinGW driver through
-//! `-lkernel32` ([`super::target_libc`]).
+//! `-lkernel32`, and what msvcrt.dll or ucrtbase.dll exports that the
+//! runtime sources leave undefined ([`super::target_libc`]).
 
 use super::coff_object::module_definition_library;
 use super::object::{NativeMachine, SharedLibrary};
@@ -32,6 +33,7 @@ const COMMON: &[(&str, &str)] = &[
     dll!("imm32"),
     dll!("iphlpapi"),
     dll!("kernel32"),
+    dll!("msvcrt"),
     dll!("ntdll"),
     dll!("ole32"),
     dll!("oleaut32"),
@@ -41,6 +43,7 @@ const COMMON: &[(&str, &str)] = &[
     dll!("setupapi"),
     dll!("shell32"),
     dll!("shlwapi"),
+    dll!("ucrtbase"),
     dll!("user32"),
     dll!("userenv"),
     dll!("uxtheme"),
@@ -53,10 +56,19 @@ const COMMON: &[(&str, &str)] = &[
 ];
 
 /// The exports only x64's DLL has.
-const X64: &[(&str, &str)] = &[dll!("x64/kernel32"), dll!("x64/ntdll")];
+const X64: &[(&str, &str)] = &[
+    dll!("x64/kernel32"),
+    dll!("x64/msvcrt"),
+    dll!("x64/ntdll"),
+    dll!("x64/ucrtbase"),
+];
 
 /// The exports only arm64's DLL has.
-const ARM64: &[(&str, &str)] = &[dll!("arm64/ntdll")];
+const ARM64: &[(&str, &str)] = &[
+    dll!("arm64/msvcrt"),
+    dll!("arm64/ntdll"),
+    dll!("arm64/ucrtbase"),
+];
 
 /// The system DLL `name` names (`user32`, `user32.dll`, in any case) as it
 /// is on `machine`, when badc describes it.
@@ -142,6 +154,12 @@ mod tests {
                 .exports
                 .contains("__chkstk")
         );
+        for machine in [X86_64, Aarch64] {
+            let m = system_dll("msvcrt", machine).unwrap();
+            assert!(m.exports.contains("_getmaxstdio") && m.data_exports.contains("_iob"));
+            let u = system_dll("ucrtbase.dll", machine).unwrap();
+            assert!(u.exports.contains("__p___argc") && !m.exports.contains("__p___argc"));
+        }
         assert!(system_dll("libfoo", X86_64).is_none());
         assert!(system_dll("user32.drv", X86_64).is_none());
     }

@@ -17,7 +17,13 @@ taken from:
 
     scp 'host:C:/Windows/System32/user32.dll' X64_DIR/
 
+or, in place of an image, the listing `--list` prints on that machine, saved
+as `<dll>.txt`:
+
+    ssh host python scripts/gen_dll_defs.py --list C:/Windows/System32/msvcrt.dll > X64_DIR/msvcrt.dll.txt
+
 Usage: gen_dll_defs.py X64_DIR X64_BUILD ARM64_DIR ARM64_BUILD OUT_DIR
+       gen_dll_defs.py --list DLL
 """
 
 from __future__ import annotations
@@ -77,8 +83,15 @@ def exports(path: Path) -> tuple[str, list[tuple[str, bool]]]:
     return MACHINES[machine], out
 
 
+def listing(path: Path) -> tuple[str, list[tuple[str, bool]]]:
+    """What `exports` gives, from the listing `--list` printed."""
+    head, *body = path.read_text().splitlines()
+    names = [(r.split()[0], r.endswith(" DATA")) for r in body if r.strip()]
+    return head.removeprefix("; machine ").strip(), names
+
+
 def rows(path: Path, label: str) -> set[str]:
-    machine, names = exports(path)
+    machine, names = listing(path) if path.suffix == ".txt" else exports(path)
     if machine != label:
         raise SystemExit(f"{path}: a {machine} image in the {label} directory")
     return {f"{n} DATA" if data else n for n, data in names}
@@ -91,12 +104,17 @@ def write(path: Path, dll: str, what: str, rows: set[str]) -> None:
 
 
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--list":
+        machine, names = exports(Path(sys.argv[2]))
+        print(f"; machine {machine}")
+        print("".join(f"{n} DATA\n" if data else f"{n}\n" for n, data in sorted(names)), end="")
+        return 0
     if len(sys.argv) != 6:
         print(__doc__, file=sys.stderr)
         return 2
     x64_dir, x64_build, arm_dir, arm_build, out = sys.argv[1:]
-    x64 = {p.name.lower(): p for p in Path(x64_dir).iterdir()}
-    arm = {p.name.lower(): p for p in Path(arm_dir).iterdir()}
+    x64 = {p.name.lower().removesuffix(".txt"): p for p in Path(x64_dir).iterdir()}
+    arm = {p.name.lower().removesuffix(".txt"): p for p in Path(arm_dir).iterdir()}
     if x64.keys() != arm.keys():
         raise SystemExit(f"the directories hold different DLLs: {sorted(x64.keys() ^ arm.keys())}")
     builds = f"Windows {x64_build} x64 and {arm_build} arm64"

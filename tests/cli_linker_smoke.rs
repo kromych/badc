@@ -14148,6 +14148,62 @@ fn a_header_less_pe_reference_imports_the_c_library_spelling() {
     }
 }
 
+// A name no bundled header declares resolves against the C runtime DLLs'
+// export lists: msvcrt.dll's, as link.exe takes a name from the first
+// import library on its line, then ucrtbase.dll's. A data export is read
+// through its import slot.
+#[test]
+fn a_name_only_the_crt_dlls_export_is_imported_from_them() {
+    let dir = tempdir("crt-exports");
+    let src = write_source(
+        &dir,
+        "main.c",
+        "#include <stdio.h>\n\
+         int _getmaxstdio(void);\n\
+         int __fpe_flt_rounds(void);\n\
+         long long _abs64(long long);\n\
+         extern int __mb_cur_max;\n\
+         int main(void) {\n\
+         \x20   printf(\"%d %d %lld %d\\n\", _getmaxstdio() >= 512, __fpe_flt_rounds(),\n\
+         \x20          _abs64(-42), __mb_cur_max);\n\
+         \x20   return 0;\n\
+         }\n",
+    );
+    for target in ["windows-x64", "windows-arm64"] {
+        let exe = dir.join(format!("main-{target}.exe"));
+        run(
+            Command::new(badc())
+                .args(["-q", &format!("--target={target}"), "-o"])
+                .arg(&exe)
+                .arg(&src),
+            &format!("link for {target}"),
+        );
+        let imports = pe_imports(&std::fs::read(&exe).unwrap());
+        for (dll, symbol) in [
+            ("msvcrt.dll", "_getmaxstdio"),
+            ("msvcrt.dll", "_abs64"),
+            ("msvcrt.dll", "__mb_cur_max"),
+            ("ucrtbase.dll", "__fpe_flt_rounds"),
+        ] {
+            assert!(
+                imports.iter().any(|(d, s)| d == dll && s == symbol),
+                "{target}: `{symbol}` is not imported from {dll}: {imports:?}"
+            );
+        }
+    }
+    if !cfg!(windows) {
+        return;
+    }
+    let exe = dir.join("main.exe");
+    run(
+        Command::new(badc()).args(["-q", "-o"]).arg(&exe).arg(&src),
+        "link for the host",
+    );
+    let out = run(&mut Command::new(&exe), "run the program");
+    let out = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert_eq!(out, "1 1 42 1\n");
+}
+
 // A name the bundled `<stdio.h>` declares for the Linux targets alone
 // resolves against their C library from any host: `cuserid` is a glibc
 // export that libSystem and msvcrt do not have.

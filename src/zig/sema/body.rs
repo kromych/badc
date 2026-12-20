@@ -672,7 +672,8 @@ impl<'a> FnAnalyzer<'a> {
         let is_tuple =
             |s: &Self, t| matches!(s.sema.types.get(t), TypeKind::Struct(st) if st.is_tuple);
         let tuple = places.iter().all(|&(_, ty, _)| is_tuple(self, ty));
-        let mut fields: Vec<(StructFieldInfo, Option<HirExpr>)> = Vec::new();
+        // An element known at comptime stays a value until its type is known.
+        let mut fields: Vec<(StructFieldInfo, Option<Result<HirExpr, TypedComptime>>)> = Vec::new();
         let (mut elem_ty, mut sentinels, mut by_ptr) = (None, Vec::new(), false);
         for (e, ty, place) in places {
             let tuple_fields = match self.sema.types.get(ty) {
@@ -688,22 +689,18 @@ impl<'a> FnAnalyzer<'a> {
                     f.name = format!("{}", fields.len());
                     let h = match (&place, &vals) {
                         _ if f.is_comptime && tuple => None,
-                        (Err(_), Some(v)) => {
-                            let cv = TypedComptime::new(f.ty, v[i].clone());
-                            Some(self.comptime_to_hir(cv, Some(f.ty), span))
-                        }
-                        _ if f.is_comptime => f.comptime_val_idx.map(|ci| {
-                            let cv = self.sema.comptime_defaults[ci].clone();
-                            self.comptime_to_hir(cv, Some(f.ty), span)
-                        }),
-                        (Ok(local), _) => Some(HirExpr {
+                        (Err(_), Some(v)) => Some(Err(TypedComptime::new(f.ty, v[i].clone()))),
+                        _ if f.is_comptime => f
+                            .comptime_val_idx
+                            .map(|ci| Err(self.sema.comptime_defaults[ci].clone())),
+                        (Ok(local), _) => Some(Ok(HirExpr {
                             kind: HirExprKind::Field {
                                 base: Box::new(local.clone()),
                                 field_idx: i,
                             },
                             ty: f.ty,
                             span,
-                        }),
+                        })),
                         (Err(_), None) => None,
                     };
                     fields.push((f, h));
@@ -711,11 +708,11 @@ impl<'a> FnAnalyzer<'a> {
                 continue;
             }
             let (ety, sentinel, ptr) = self.sema.seq_shape(ty);
-            let elems: Vec<HirExpr> = match &place {
+            let elems: Vec<Result<HirExpr, TypedComptime>> = match &place {
                 Err(cv) => {
                     let vals = self.sema.seq_elems(cv).unwrap_or_default();
                     vals.into_iter()
-                        .map(|v| self.comptime_to_hir(TypedComptime::new(ety, v), Some(ety), span))
+                        .map(|v| Err(TypedComptime::new(ety, v)))
                         .collect()
                 }
                 Ok(local) => {
@@ -746,7 +743,7 @@ impl<'a> FnAnalyzer<'a> {
                                 ty: TypeId::USIZE,
                                 span,
                             };
-                            self.elem_hir(base.clone(), index, a.child, span)
+                            Ok(self.elem_hir(base.clone(), index, a.child, span))
                         })
                         .collect()
                 }
@@ -782,10 +779,11 @@ impl<'a> FnAnalyzer<'a> {
             .collect();
         let (ty, kind) = if tuple {
             let (sfields, inits): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
-            let inits = inits
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, h)| Some((i, h?)))
+            let inits = (inits.into_iter().zip(&sfields).enumerate())
+                .filter_map(|(i, (h, f))| match h? {
+                    Ok(h) => Some((i, h)),
+                    Err(cv) => Some((i, self.comptime_to_hir(cv, Some(f.ty), span))),
+                })
                 .collect();
             (
                 self.sema.intern_tuple(sfields),
@@ -802,7 +800,10 @@ impl<'a> FnAnalyzer<'a> {
             };
             let elems = fields
                 .into_iter()
-                .filter_map(|(_, h)| Some(self.coerce_hir(h?, ety)))
+                .filter_map(|(_, h)| match h? {
+                    Ok(h) => Some(self.coerce_hir(h, ety)),
+                    Err(cv) => Some(self.comptime_to_hir(cv, Some(ety), span)),
+                })
                 .collect::<Vec<_>>();
             let arr = self
                 .sema

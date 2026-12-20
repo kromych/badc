@@ -60,13 +60,11 @@ pub enum EvalFlow {
     Err,
 }
 
-/// The sentinel of `a ++ b`: the right operand's, unless the left one has a
-/// different one.
+/// The sentinel of `a ++ b`: the one either operand has, none when they differ.
 pub(crate) fn cat_sentinel(lhs: Option<Sentinel>, rhs: Option<Sentinel>) -> Option<Sentinel> {
-    if lhs.is_none() || lhs == rhs {
-        rhs
-    } else {
-        None
+    match (lhs, rhs) {
+        (Some(l), Some(r)) => (l == r).then_some(l),
+        (l, r) => l.or(r),
     }
 }
 
@@ -2788,7 +2786,12 @@ impl Sema {
             let (le, ls, lp) = self.seq_shape(lv.ty);
             let (elem_ty, sentinel, by_ptr) = if op == BinaryOp::ArrayCat {
                 let (re, rs, rp) = self.seq_shape(rv.ty);
-                let elem = if le == TypeId::COMPTIME_INT { re } else { le };
+                // A tuple operand takes the other's element type, as Zig's `getArrayCatInfo`.
+                let elem = match (self.is_tuple(lv.ty), self.is_tuple(rv.ty)) {
+                    (true, _) => re,
+                    (_, true) => le,
+                    _ => self.peer_type_at(file, span, (le, None), (re, None)),
+                };
                 (elem, cat_sentinel(ls, rs), lp || rp)
             } else {
                 (le, ls, lp)
@@ -2831,8 +2834,8 @@ impl Sema {
             let elems = match count {
                 Some(k) => (self.seq_elems(&lv))
                     .map(|la| (0..k).flat_map(|_| la.iter().cloned()).collect::<Vec<_>>()),
-                None => (self.seq_elems(&lv))
-                    .zip(self.seq_elems(&rv))
+                None => (self.cat_elems(file, span, &lv, elem_ty))
+                    .zip(self.cat_elems(file, span, &rv, elem_ty))
                     .map(|(la, lb)| [la, lb].concat()),
             };
             if let Some(la) = elems {
@@ -3439,6 +3442,31 @@ impl Sema {
             }
             _ => None,
         }
+    }
+
+    fn is_tuple(&self, ty: TypeId) -> bool {
+        matches!(self.types.get(ty), TypeKind::Struct(s) if s.is_tuple)
+    }
+
+    /// The elements of the `++` operand `v`, each coerced to the result's
+    /// element type `elem_ty`, as Zig's `zirArrayCat` coerces them.
+    fn cat_elems(
+        &mut self,
+        file: FileId,
+        span: Span,
+        v: &TypedComptime,
+        elem_ty: TypeId,
+    ) -> Option<Vec<ComptimeVal>> {
+        let vals = self.seq_elems(v)?;
+        let tys: Vec<TypeId> = match self.types.get(v.ty) {
+            TypeKind::Struct(s) if s.is_tuple => s.fields.iter().map(|f| f.ty).collect(),
+            _ => vec![self.seq_shape(v.ty).0; vals.len()],
+        };
+        let coerce = |(val, ty)| {
+            self.coerce_comptime(file, span, TypedComptime::new(ty, val), elem_ty)
+                .val
+        };
+        Some(vals.into_iter().zip(tys).map(coerce).collect())
     }
 
     /// `a ++ b` of two tuples, or `a ** n` of a tuple: the tuple of their

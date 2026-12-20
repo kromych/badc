@@ -3282,6 +3282,177 @@ pub fn main() u8 {
     );
 }
 
+/// The elements of a tuple concatenated with an array are coerced to the
+/// array's element type, an enum literal to its enum value.
+#[test]
+fn concatenation_coerces_tuple_elements_to_the_array_element_type() {
+    run_zig_both(
+        r#"
+const F = enum(u8) { strp = 0x0e, ref_addr = 0x10, data4 = 0x06 };
+const x = [_]F{.strp} ++ .{.data4};
+const y: [2]struct { F } = [_]struct { F }{.{.strp}} ++ .{.{.data4}};
+const z = .{.ref_addr} ++ [_]F{.strp};
+pub fn main() u8 {
+    var i: usize = 1;
+    _ = &i;
+    return @intFromEnum(x[i]) * 10 + @intFromEnum(y[i][0]) + @intFromEnum(z[i - 1]) - 16;
+}
+"#,
+        66,
+    );
+}
+
+/// The result of `++` has the peer type of the operands' element types and
+/// each element is coerced to it.
+#[test]
+fn concatenation_takes_the_peer_type_of_the_element_types() {
+    run_zig_both(
+        r#"
+const x = [_]u8{1} ++ [_]u16{300};
+const o = [_]?u8{null} ++ .{5};
+pub fn main() u8 {
+    var i: usize = 1;
+    _ = &i;
+    const t: u8 = if (@TypeOf(x) == [2]u16) 0 else 100;
+    return @intCast(x[i] - 300 + x[0] + t + o[i].? + @as(u8, if (o[0] == null) 30 else 60));
+}
+"#,
+        36,
+    );
+}
+
+/// The result of `++` keeps the sentinel either operand has, and none when
+/// the two differ.
+#[test]
+fn concatenation_keeps_the_sentinel_either_operand_has() {
+    run_zig_both(
+        r#"
+const s = "ab" ++ [_]u8{'c'};
+const t = [_:0]u8{ 1, 2 } ++ [_]u8{3};
+const u = [_]u8{3} ++ [_:0]u8{ 1, 2 };
+const v = [_:7]u8{1} ++ [_:7]u16{2};
+const w = [_:0]u8{1} ++ [_:1]u8{2};
+fn sent(comptime T: type) i32 {
+    const info = @typeInfo(switch (@typeInfo(T)) {
+        .pointer => |p| p.child,
+        else => T,
+    }).array;
+    return if (info.sentinel()) |x| x else -1;
+}
+pub fn main() u8 {
+    return @intCast(sent(@TypeOf(s)) + 10 * sent(@TypeOf(t)) + 100 * (sent(@TypeOf(u)) + 1) + sent(@TypeOf(v)) + 3 * (sent(@TypeOf(w)) + 1) + 2);
+}
+"#,
+        109,
+    );
+}
+
+/// With a run-time operand, the comptime-known elements of `++` are coerced
+/// to the element type before they are lowered.
+#[test]
+fn concatenation_with_a_run_time_operand_coerces_known_elements() {
+    run_zig_both(
+        r#"
+const F = enum(u8) { strp = 0x0e, ref_addr = 0x10, data4 = 0x06 };
+pub fn main() u8 {
+    var r: F = .strp;
+    _ = &r;
+    const x = [_]F{r} ++ .{.data4};
+    const o = [_]?u8{null} ++ .{@as(u8, 5)};
+    var i: usize = 1;
+    _ = &i;
+    return @intFromEnum(x[i]) * 10 + o[i].?;
+}
+"#,
+        65,
+    );
+}
+
+/// An array of structs concatenates with a tuple of struct values and with
+/// itself.
+#[test]
+fn concatenation_of_struct_arrays_and_tuples() {
+    run_zig_both(
+        r#"
+const P = struct { a: u8, b: ?u16 };
+const xs = [_]P{.{ .a = 1, .b = null }} ++ .{ P{ .a = 2, .b = 40 }, P{ .a = 3, .b = 7 } };
+const ys = xs ++ xs;
+pub fn main() u8 {
+    var i: usize = 4;
+    _ = &i;
+    return @intCast(ys[i].a + ys[i].b.? + xs[2].a + @as(u16, if (xs[0].b == null) 0 else 50) + ys.len);
+}
+
+"#,
+        51,
+    );
+}
+
+/// Element types with no peer type are rejected, as zig 0.17.1 reports.
+#[test]
+fn concatenation_of_incompatible_element_types_is_rejected() {
+    let errs = compile_errors(
+        r#"
+pub fn main() u8 {
+    const x = [_]u8{1} ++ [_]bool{true};
+    return x[0];
+}
+"#,
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.message == "incompatible types: `u8` and `bool`"),
+        "{errs:?}"
+    );
+}
+
+/// A struct literal in a tuple has its own type, which an array of a
+/// struct type does not take, as zig 0.17.1 reports.
+#[test]
+fn concatenation_does_not_coerce_an_anonymous_struct_to_a_struct_type() {
+    let errs = compile_errors(
+        r#"
+const P = struct { a: u8, b: ?u16 };
+const xs = [_]P{.{ .a = 1, .b = null }} ++ .{ .{ .a = 2, .b = 40 }, P{ .a = 3, .b = 7 } };
+const ys = xs ++ xs;
+pub fn main() u8 {
+    var i: usize = 4;
+    _ = &i;
+    return @intCast(ys[i].a + ys[i].b.? + xs[2].a + @as(u16, if (xs[0].b == null) 0 else 50) + ys.len);
+}
+"#,
+    );
+    assert!(
+        errs.iter().any(|e| e
+            .message
+            .starts_with("expected type `root.P`, found `root.xs__struct_")),
+        "{errs:?}"
+    );
+}
+
+/// A run-time array concatenated with a string keeps the string's sentinel,
+/// and tuples concatenate with their field types kept.
+#[test]
+fn concatenation_with_a_run_time_array_keeps_the_sentinel() {
+    run_zig_both(
+        r#"
+const F = enum(u8) { strp = 0x0e, ref_addr = 0x10, data4 = 0x06 };
+pub fn main() u8 {
+    var b: [1]u8 = .{3};
+    _ = &b;
+    const s = "ab" ++ b;
+    const t = .{ .data4, @as(u8, 1) } ++ .{.ref_addr};
+    const u: struct { F, u8, F } = t;
+    var i: usize = 2;
+    _ = &i;
+    const sent: u8 = if (@typeInfo(@TypeOf(s.*)).array.sentinel()) |z| z + 10 else 20;
+    return s[i] + s[3] + sent + @intFromEnum(u[0]) + @intFromEnum(u[2]) + u[1];
+}
+"#,
+        36,
+    );
+}
+
 /// A root file that declares `panic` receives `@panic` through its `call`
 /// and each safety check through the function of `std.builtin.panic` that
 /// names it: `std.debug.FullPanic` formats the message, and a function of
@@ -7596,7 +7767,8 @@ pub fn main() u8 {
         if (more[2].len != 2 or more[3][0] != 'c') @compileError("value");
         if (@TypeOf(arr) != [4]u8) @compileError("array");
         if (@TypeOf("ab" ++ "c") != *const [3:0]u8) @compileError("both sentinels");
-        if (@TypeOf("ab" ++ [_]u8{1}) != *const [3]u8) @compileError("one sentinel");
+        if (@TypeOf("ab" ++ [_]u8{1}) != *const [3:0]u8) @compileError("one sentinel");
+        if (@TypeOf("ab" ++ [_:1]u8{1}) != *const [3]u8) @compileError("two sentinels");
         if (@TypeOf([_]u8{1} ++ [_]u8{2}) != [2]u8) @compileError("arrays");
         if (@TypeOf("ab" ** 2) != *const [4:0]u8) @compileError("repeat");
     }

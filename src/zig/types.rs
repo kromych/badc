@@ -471,13 +471,13 @@ impl TypeTable {
         reg_int(&mut tt, true, 32, TypeId::I32);
         reg_int(&mut tt, true, 64, TypeId::I64);
         reg_int(&mut tt, true, 128, TypeId::I128);
-        // All badc targets are 64-bit.
+        let ptr_bits = (target.ptr_width_bytes() * 8) as u16;
         assert_eq!(
             push(
                 &mut tt,
                 TypeKind::Int {
                     signed: false,
-                    bits: 64
+                    bits: ptr_bits
                 }
             ),
             TypeId::USIZE
@@ -487,7 +487,7 @@ impl TypeTable {
                 &mut tt,
                 TypeKind::Int {
                     signed: true,
-                    bits: 64
+                    bits: ptr_bits
                 }
             ),
             TypeId::ISIZE
@@ -497,7 +497,7 @@ impl TypeTable {
         assert_eq!(push(&mut tt, TypeKind::Float { bits: 64 }), TypeId::F64);
         assert_eq!(push(&mut tt, TypeKind::Float { bits: 128 }), TypeId::F128);
 
-        let c_long_bits = if target.is_windows() { 32 } else { 64 };
+        let c_long_bits = (target.long_width_bytes() * 8) as u16;
         assert_eq!(
             push(
                 &mut tt,
@@ -1490,10 +1490,13 @@ impl TypeTable {
             TypeKind::Int { bits, .. } => int_byte_size(*bits),
             // An `f80` takes 16 bytes, as on every target Zig supports.
             TypeKind::Float { bits } => u64::from(bits.next_power_of_two()) / 8,
-            TypeKind::Pointer(p) => match p.size {
-                PtrSize::One | PtrSize::Many | PtrSize::C => 8,
-                PtrSize::Slice => 16,
-            },
+            TypeKind::Pointer(p) => {
+                let psz = self.target.ptr_width_bytes() as u64;
+                match p.size {
+                    PtrSize::One | PtrSize::Many | PtrSize::C => psz,
+                    PtrSize::Slice => 2 * psz,
+                }
+            }
             TypeKind::Array(a) => {
                 let total_elems = a.len + if a.sentinel.is_some() { 1 } else { 0 };
                 total_elems.saturating_mul(self.size_of(a.child))
@@ -1567,7 +1570,7 @@ impl TypeTable {
             TypeKind::AnyError | TypeKind::ErrorSet(_) => 2,
             TypeKind::Int { bits, .. } => int_byte_size(*bits).clamp(1, 16),
             TypeKind::Float { bits } => (u64::from(bits.next_power_of_two()) / 8).clamp(1, 16),
-            TypeKind::Pointer(_) => 8,
+            TypeKind::Pointer(_) => self.target.ptr_width_bytes() as u64,
             TypeKind::Array(a) => self.align_of(a.child),
             TypeKind::Vector(v) if self.soft_float(v.child) => self.align_of(v.child),
             TypeKind::Vector(_) => match self.size_of(id) {

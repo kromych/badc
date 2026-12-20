@@ -721,14 +721,6 @@ fn wasm_jit_and_non_c_frontends_reject_target() {
         Some(Code::UNSUPPORTED)
     );
 
-    #[cfg(feature = "zig")]
-    {
-        let opts = crate::zig::CompileOptions {
-            target: Target::Wasm32,
-            ..Default::default()
-        };
-        assert!(crate::zig::compile_source_with_options("pub fn main() void {}", &opts).is_err());
-    }
     #[cfg(feature = "fortran")]
     {
         let opts = crate::fortran::CompileOptions {
@@ -739,7 +731,7 @@ fn wasm_jit_and_non_c_frontends_reject_target() {
     }
 }
 
-#[cfg(any(feature = "c3", feature = "hare", feature = "modula2"))]
+#[cfg(any(feature = "c3", feature = "hare", feature = "modula2", feature = "zig"))]
 #[test]
 fn frontends_compile_wasm_and_check_objects_when_linking() {
     let targets = [
@@ -812,6 +804,19 @@ fn frontends_compile_wasm_and_check_objects_when_linking() {
             )
             .expect("compile modula-2 for wasm");
             emit_obj(prog, tgt, "modula2");
+        }
+        #[cfg(feature = "zig")]
+        {
+            let opts = crate::zig::CompileOptions {
+                target: tgt,
+                ..Default::default()
+            };
+            let prog = crate::zig::compile_source_with_options(
+                "export fn z_add(a: i32, b: i32) i32 { return a + b; }\n",
+                &opts,
+            )
+            .expect("compile zig for wasm");
+            emit_obj(prog, tgt, "zig");
         }
     }
 }

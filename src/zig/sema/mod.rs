@@ -2788,10 +2788,11 @@ impl Sema {
         if let Some(kind) = CallConvKind::from_zig_name(target, &name) {
             return Some((kind, align.map(|a| a as u64)));
         }
-        let arch = if target.is_aarch64() {
-            "aarch64"
-        } else {
-            "x86_64"
+        let arch = match target {
+            Target::Wasm32 | Target::Wasm32Wasi => "wasm32",
+            Target::Wasm64 | Target::Wasm64Wasi => "wasm64",
+            _ if target.is_aarch64() => "aarch64",
+            _ => "x86_64",
         };
         let msg = match self.callconv_archs(file, span, cv, &name) {
             Some(archs) if !archs.iter().any(|a| a == arch) => {
@@ -2825,6 +2826,7 @@ impl Sema {
             "auto" | "async" | "naked" | "inline" => return None,
             _ if name.starts_with("x86_64_") => &["x86_64"],
             _ if name.starts_with("aarch64_") => &["aarch64", "aarch64_be"],
+            _ if name.starts_with("wasm_") => &["wasm32", "wasm64"],
             _ => return None,
         };
         Some(archs.iter().map(|a| String::from(*a)).collect())

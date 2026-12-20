@@ -130,6 +130,9 @@ impl CpuChoice {
 /// name, or the baseline, with the features they turn on added, their
 /// dependencies, and the ones they turn off removed.
 pub(crate) fn upstream_cpu_decl(arch: &str, choice: &CpuChoice) -> String {
+    if arch == "wasm32" || arch == "wasm64" {
+        return format!("pub const cpu: std.Target.Cpu = .baseline(.{arch}, os);\n");
+    }
     let (ns, aarch64) = if arch == "aarch64" {
         ("aarch64", true)
     } else {
@@ -165,8 +168,11 @@ pub(crate) fn upstream_cpu_decl(arch: &str, choice: &CpuChoice) -> String {
 
 /// Which of Zig's features the CPU has, by index: the model's, or the
 /// baseline's, with the chosen ones and their dependencies added and the
-/// ones turned off removed.
+/// ones turned off removed. A Wasm target tracks none.
 fn feature_set(target: Target, choice: &CpuChoice) -> Vec<bool> {
+    if target.is_wasm() {
+        return alloc::vec![false; features_of(false).deps.len()];
+    }
     let aarch64 = target.is_aarch64();
     let (model, on, off) = choice.resolve(aarch64);
     let model = model.unwrap_or_else(|| baseline_of(target));

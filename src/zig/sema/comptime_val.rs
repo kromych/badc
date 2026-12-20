@@ -1321,7 +1321,9 @@ fn write_comptime_at(
                             out,
                             relocs,
                         );
-                        out[off + 8..off + 16].copy_from_slice(&(*len as u64).to_le_bytes());
+                        let psz = types.target.ptr_width_bytes();
+                        let len_b = (*len as u64).to_le_bytes();
+                        out[off + psz..off + 2 * psz].copy_from_slice(&len_b[..psz]);
                     }
                     ComptimeVal::Bytes(b) => {
                         let mut data = b.clone();
@@ -1335,7 +1337,9 @@ fn write_comptime_at(
                             addend: 0,
                             sub_relocs: Vec::new(),
                         });
-                        out[off + 8..off + 16].copy_from_slice(&(b.len() as u64).to_le_bytes());
+                        let psz = types.target.ptr_width_bytes();
+                        let len_b = (b.len() as u64).to_le_bytes();
+                        out[off + psz..off + 2 * psz].copy_from_slice(&len_b[..psz]);
                     }
                     ComptimeVal::Ptr(ComptimePtr::Slot { slot, path, offset }) => {
                         let total = match heap.read_path(types, *slot, path) {
@@ -1370,7 +1374,9 @@ fn write_comptime_at(
                             },
                             _ => 0,
                         };
-                        out[off + 8..off + 16].copy_from_slice(&(len as u64).to_le_bytes());
+                        let psz = types.target.ptr_width_bytes();
+                        let len_b = (len as u64).to_le_bytes();
+                        out[off + psz..off + 2 * psz].copy_from_slice(&len_b[..psz]);
                     }
                     _ => {}
                 }
@@ -1574,7 +1580,9 @@ fn write_slot_slice_at(
             target,
             addend,
         });
-        out[off + 8..off + 16].copy_from_slice(&(len as u64).to_le_bytes());
+        let psz = types.target.ptr_width_bytes();
+        let len_b = (len as u64).to_le_bytes();
+        out[off + psz..off + 2 * psz].copy_from_slice(&len_b[..psz]);
         return;
     }
     let elem_sz = types.size_of(elem_ty) as usize;
@@ -1641,7 +1649,9 @@ fn write_slot_slice_at(
         addend: 0,
         sub_relocs,
     });
-    out[off + 8..off + 16].copy_from_slice(&(len as u64).to_le_bytes());
+    let psz = types.target.ptr_width_bytes();
+    let len_b = (len as u64).to_le_bytes();
+    out[off + psz..off + 2 * psz].copy_from_slice(&len_b[..psz]);
 }
 
 fn write_ptr_at(
@@ -1738,7 +1748,9 @@ fn write_ptr_at(
             }
         }
         ComptimeVal::Int(addr) => {
-            out[off..off + 8].copy_from_slice(&(*addr as u64).to_le_bytes());
+            let psz = types.target.ptr_width_bytes();
+            let ab = (*addr as u64).to_le_bytes();
+            out[off..off + psz].copy_from_slice(&ab[..psz]);
         }
         _ => {}
     }

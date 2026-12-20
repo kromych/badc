@@ -55,6 +55,8 @@ pub(crate) enum CCallee {
         ret: crate::c5::codegen::ReturnExt,
         /// The return type a typed call signature (Wasm) states; `None` on other targets.
         ret_tag: Option<i64>,
+        /// The argument widths of a typed call signature (Wasm).
+        widths: crate::c5::ir::ArgWidths,
     },
 }
 
@@ -77,13 +79,47 @@ impl CCallee {
         });
         let void = crate::c5::compiler::types::void_ty();
         let ret_tag = target.is_wasm().then(|| ret_tag.unwrap_or(void));
+        let widths = crate::c5::ir::ArgWidths::default();
         CCallee::External {
             pc,
             fixed,
             ret,
             ret_tag,
+            widths,
         }
     }
+
+    /// The external function at `pc` of the C prototype `params` and `ret_tag`.
+    /// A typed call signature (Wasm) takes each argument at its parameter's size.
+    #[cfg(any(feature = "zig", feature = "fortran"))]
+    pub(crate) fn prototyped(
+        pc: usize,
+        params: &[i64],
+        ret_tag: i64,
+        variadic: bool,
+        target: crate::c5::codegen::Target,
+    ) -> Self {
+        let fixed = variadic.then_some(params.len());
+        let mut callee = Self::external(pc, fixed, Some(ret_tag), target);
+        if let (true, CCallee::External { widths, .. }) = (target.is_wasm(), &mut callee) {
+            *widths = prototype_arg_widths(params, target);
+        }
+        callee
+    }
+}
+
+/// The argument widths of a call of the C prototype whose parameters are `params`.
+#[cfg(any(feature = "zig", feature = "fortran"))]
+pub(crate) fn prototype_arg_widths(
+    params: &[i64],
+    target: crate::c5::codegen::Target,
+) -> crate::c5::ir::ArgWidths {
+    let mut widths = crate::c5::ir::ArgWidths::default();
+    for (i, &tag) in params.iter().enumerate() {
+        let size = crate::c5::compiler::types::value_size(tag, &[], target);
+        widths.set(i, size as u32);
+    }
+    widths
 }
 
 /// The `Inst::LoadLocal` values a block holds, by slot offset: a
@@ -2252,18 +2288,22 @@ impl SsaBuilder {
         fp_return: bool,
     ) -> ValueId {
         use crate::c5::codegen::ReturnExt;
-        let (pc, fixed, ret, ret_tag) = match callee {
+        let (pc, fixed, ret, ret_tag, widths) = match callee {
             CCallee::Binding(idx) => return self.call_ext(idx, args, fp_arg_mask, fp_return),
             CCallee::External {
                 pc,
                 fixed,
                 ret,
                 ret_tag,
-            } => (pc, fixed, ret, ret_tag),
+                widths,
+            } => (pc, fixed, ret, ret_tag, widths),
         };
         let n = args.len();
         let conv = crate::c5::codegen::CallConv::Target;
         let v = self.call(pc, args, n, fp_return, fp_arg_mask, conv);
+        if widths != crate::c5::ir::ArgWidths::default() {
+            self.set_call_arg_widths(v, widths);
+        }
         if let Some(fixed) = fixed {
             self.set_call_variadic(v, fixed);
         }

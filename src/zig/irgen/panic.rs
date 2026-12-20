@@ -69,9 +69,10 @@ impl ModuleIrGen<'_> {
                 for (v, name) in names {
                     entries[(v - lo) as usize] = [name.as_bytes(), &[0]].concat();
                 }
+                let psz = self.ptr_size();
                 let relocs: Vec<HirReloc> = (entries.into_iter().enumerate())
                     .map(|(i, bytes)| HirReloc::Bytes {
-                        offset: i * 8,
+                        offset: i * psz,
                         bytes,
                         align: 1,
                         addend: 0,
@@ -79,7 +80,7 @@ impl ModuleIrGen<'_> {
                     })
                     .collect();
                 Some((
-                    self.alloc_const_blob(&alloc::vec![0; n * 8], 8, &relocs),
+                    self.alloc_const_blob(&alloc::vec![0; n * psz], psz, &relocs),
                     lo,
                 ))
             }
@@ -140,12 +141,31 @@ impl ModuleIrGen<'_> {
         sym.class = Token::Fun as i64;
         sym.val = pc as i64;
         sym.defined_here = true;
+        sym.type_ = crate::c5::compiler::types::void_ty();
         sym.linkage = Linkage::Internal;
         sym.artificial = true;
         self.symbols.push(sym);
 
+        if matches!(self.target, crate::Target::Wasm32 | crate::Target::Wasm64) {
+            let mut b = SsaBuilder::new(pc, PANIC_ARGS, false);
+            b.set_name(name);
+            let mut widths = ArgWidths::default();
+            for i in 0..PANIC_ARGS {
+                widths.set(i, 8);
+            }
+            b.set_param_widths(widths);
+            b.set_ret_type_tag(crate::c5::compiler::types::void_ty(), self.target);
+            let _ = b.intrinsic(crate::c5::op::Intrinsic::Trap as i64, Vec::new());
+            b.unreachable();
+            b.place_region_members();
+            b.set_end_pc(pc + 1);
+            self.ssa_funcs.push(b.finish());
+            return;
+        }
+
         // Windows takes the bytes through kernel32's `WriteFile`, as Zig's
         // handler does: the C runtime's `_write` turns a newline into CR LF.
+        let is_wasm = self.target.is_wasm();
         let (usize, u32) = (TypeId::USIZE, TypeId::U32);
         let (write, std_handle) = match self.target.is_windows() {
             true => {
@@ -156,7 +176,7 @@ impl ModuleIrGen<'_> {
             }
             false => {
                 let params = [TypeId::I32, usize, usize];
-                let write = self.ensure_c_binding_typed("write", &params, TypeId::I64, false);
+                let write = self.ensure_c_binding_typed("write", &params, TypeId::ISIZE, false);
                 (write, None)
             }
         };
@@ -172,13 +192,20 @@ impl ModuleIrGen<'_> {
             widths.set(i, 8);
         }
         b.set_param_widths(widths);
+        b.set_ret_type_tag(crate::c5::compiler::types::void_ty(), self.target);
         let aggs = [const { None }; PANIC_ARGS];
         let plan =
             plan_param_regs_aggs(PANIC_ARGS, &FpMask::EMPTY, self.target.abi(), &aggs, widths);
         let p: Vec<ValueId> = (0..PANIC_ARGS)
-            .map(|i| match plan.placements.get(i) {
-                Some(ArgPlacement::IntReg(_)) => b.param_ref(i as u32, LoadKind::I64),
-                _ => b.load_local(2 + i as i64, LoadKind::I64),
+            .map(|i| {
+                if is_wasm {
+                    b.param_ref(i as u32, LoadKind::I64)
+                } else {
+                    match plan.placements.get(i) {
+                        Some(ArgPlacement::IntReg(_)) => b.param_ref(i as u32, LoadKind::I64),
+                        _ => b.load_local(2 + i as i64, LoadKind::I64),
+                    }
+                }
             })
             .collect();
         let buf = b.alloc_synthetic_struct(DIGITS, 8);

@@ -85,6 +85,13 @@ pub(crate) fn zig_param_agg_desc(types: &TypeTable, target: Target, ty: TypeId) 
     if !types.is_aggregate(ty) {
         return None;
     }
+    if target.is_wasm() {
+        let desc = build_agg_desc(types, target, ty);
+        return match classify_aggregate(&desc, target.abi(), false) {
+            AggClass::ByRef => None,
+            _ => Some(desc),
+        };
+    }
     let desc = build_agg_desc(types, target, ty);
     if desc.homogeneous.is_none() {
         if target == Target::WindowsX64 {
@@ -101,6 +108,13 @@ pub(crate) fn zig_param_agg_desc(types: &TypeTable, target: Target, ty: TypeId) 
 pub(crate) fn zig_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> ZigReturnAbi {
     if types.is_zero_sized(ty) || !types.is_aggregate(ty) {
         return ZigReturnAbi::Scalar;
+    }
+    if target.is_wasm() {
+        let desc = build_agg_desc(types, target, ty);
+        return match classify_aggregate(&desc, target.abi(), true) {
+            AggClass::ReturnIndirect => ZigReturnAbi::OutPtr,
+            _ => ZigReturnAbi::Regs(desc),
+        };
     }
     let aarch64 = target.is_aarch64();
     let win64 = target == Target::WindowsX64;
@@ -245,18 +259,19 @@ fn flatten_type_fields(
             }
         }
         TypeKind::Pointer(p) if p.size == PtrSize::Slice => {
+            let psz = types.target.ptr_width_bytes() as u32;
             out.push(FlatField {
                 offset: base_off,
-                size: 8,
+                size: psz,
                 kind: ScalarKind::Int,
-                align: bound(8),
+                align: bound(psz),
                 single_fp_vector: false,
             });
             out.push(FlatField {
-                offset: base_off + 8,
-                size: 8,
+                offset: base_off + psz,
+                size: psz,
                 kind: ScalarKind::Int,
-                align: bound(8),
+                align: bound(psz),
                 single_fp_vector: false,
             });
         }
@@ -304,6 +319,34 @@ fn flatten_type_fields(
             }
         }
         TypeKind::Union(u) => {
+            if target.is_wasm() {
+                for f in &u.fields {
+                    if types.is_zero_sized(f.ty) || out.len() >= 64 {
+                        continue;
+                    }
+                    flatten_type_fields(
+                        types,
+                        target,
+                        f.ty,
+                        base_off.saturating_add(u.payload_offset.min(u64::from(u32::MAX)) as u32),
+                        checked,
+                        depth + 1,
+                        out,
+                    );
+                }
+                if let Some(tty) = u.runtime_tag() {
+                    flatten_type_fields(
+                        types,
+                        target,
+                        tty,
+                        base_off.saturating_add(u.tag_offset.min(u64::from(u32::MAX)) as u32),
+                        checked,
+                        depth + 1,
+                        out,
+                    );
+                }
+                return;
+            }
             let sz = u.size as u32;
             let mut off = 0u32;
             while off < sz && out.len() < 64 {
@@ -319,7 +362,18 @@ fn flatten_type_fields(
             }
         }
         TypeKind::Int { bits, .. } if *bits > 64 => {
-            push_words(out, base_off, types.size_of(ty) as u32, bound);
+            let sz = types.size_of(ty) as u32;
+            if target.is_wasm() && sz == 16 {
+                out.push(FlatField {
+                    offset: base_off,
+                    size: 16,
+                    kind: ScalarKind::Int,
+                    align: bound(16),
+                    single_fp_vector: false,
+                });
+            } else {
+                push_words(out, base_off, sz, bound);
+            }
         }
         TypeKind::Enum(e) if types.is_aggregate(e.backing_ty) => {
             flatten_type_fields(

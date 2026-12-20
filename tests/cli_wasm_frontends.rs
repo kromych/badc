@@ -731,6 +731,203 @@ fn int main(String[] args) {
 }
 
 #[test]
+fn zig_wasm_freestanding_wasi_tests_and_c_interop() {
+    let dir = tempdir("zig");
+
+    write_src(
+        &dir,
+        "free.zig",
+        r#"
+const builtin = @import("builtin");
+
+const Tag = union(enum) {
+    num: i32,
+    pair: struct { a: i32, b: i32 },
+};
+
+fn sumSlice(xs: []const i32) i32 {
+    var acc: i32 = 0;
+    for (xs) |v| acc += v;
+    return acc;
+}
+
+export fn z_free_entry(k: i32) i32 {
+    const arr = [_]i32{ k, k + 1, k + 2 };
+    const t: Tag = .{ .pair = .{ .a = 4, .b = 6 } };
+    const tv: i32 = switch (t) {
+        .num => |n| n,
+        .pair => |p| p.a + p.b,
+    };
+    const fma: f64 = @mulAdd(f64, 2.0, 3.0, 4.0);
+    const ra: usize = @returnAddress();
+    const fa_ok: i32 = if (@frameAddress() != 0) 0 else 100;
+    const arch_ok: i32 = if (builtin.cpu.arch == .wasm32) 1 else 0;
+    const sizes: i32 = @intCast(@sizeOf(usize) + @sizeOf(*u8) + @sizeOf([]const u8));
+    return sumSlice(&arr) + tv + @as(i32, @intFromFloat(fma)) + arch_ok + sizes + fa_ok + @as(i32, @intCast(ra));
+}
+"#,
+    );
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32",
+            "--no-entry",
+            "free.zig",
+            "-o",
+            "free.wasm",
+        ],
+    );
+    if !common::requires("node", common::node_runs()) {
+        return;
+    }
+    let free_out = run_node_js(
+        &dir.join("free.wasm"),
+        "console.log(inst.exports.z_free_entry(3));",
+    );
+    assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
+    // sum([3,4,5])=12 + 10 + 10 + 1 + (4+4+8=16) + 0 = 49, with a nonzero frame address
+    assert_eq!(free_out.stdout.trim(), "49");
+
+    write_src(
+        &dir,
+        "c_zig.c",
+        r#"
+typedef struct { int v; } Single;
+typedef struct { int a; int b; } Pair;
+
+extern Pair zig_make_pair(Single s, Pair p);
+extern __int128 zig_add128(__int128 a, __int128 b);
+
+Pair c_zig_roundtrip(Single s, Pair p, long k) {
+    Pair r = zig_make_pair(s, p);
+    r.a += (int)k;
+    r.b += (int)sizeof(long);
+    return r;
+}
+
+long long c_zig_add128(long long a, long long b) {
+    return (long long)zig_add128((__int128)a, (__int128)b);
+}
+"#,
+    );
+    write_src(
+        &dir,
+        "app.zig",
+        r#"
+const std = @import("std");
+const builtin = @import("builtin");
+
+const Single = extern struct { v: i32 };
+const Pair = extern struct { a: i32, b: i32 };
+
+extern fn c_zig_roundtrip(s: Single, p: Pair, k: c_long) Pair;
+extern fn c_zig_add128(a: i64, b: i64) i64;
+extern fn puts(s: [*:0]const u8) c_int;
+
+export fn zig_make_pair(s: Single, p: Pair) Pair {
+    return .{ .a = p.a + s.v, .b = p.b * 3 };
+}
+
+export fn zig_add128(a: i128, b: i128) i128 {
+    return a + b;
+}
+
+pub fn main() !void {
+    const r = c_zig_roundtrip(.{ .v = 5 }, .{ .a = 7, .b = 4 }, 3);
+    const s128 = c_zig_add128(20, 22);
+    const f128_a: f128 = 1.5;
+    const f128_b: f128 = 2.5;
+    const fsum: i32 = @intFromFloat(f128_a + f128_b);
+    var buf: [128]u8 = undefined;
+    const msg = try std.fmt.bufPrintZ(
+        &buf,
+        "zig={d},{d} s128={d} f128={d} ptr={d} long={d} wasi={d}",
+        .{
+            r.a,
+            r.b,
+            s128,
+            fsum,
+            @sizeOf(usize),
+            @sizeOf(c_long),
+            @as(u8, if (builtin.os.tag == .wasi) 1 else 0),
+        },
+    );
+    _ = puts(msg.ptr);
+}
+"#,
+    );
+
+    for (tgt, want_w) in [("wasm32-wasi", 4), ("wasm64-wasi", 8)] {
+        for opt in [false, true] {
+            let tag = format!("{tgt}-{}", if opt { "O" } else { "O0" });
+            let c_o = format!("czig_{tag}.o");
+            let out_wasm = format!("zig_{tag}.wasm");
+            let mut c_args = vec!["-c", "--verify-ssa", "--target", tgt, "c_zig.c", "-o", &c_o];
+            let mut z_args = vec![
+                "--target",
+                tgt,
+                "--verify-ssa",
+                "app.zig",
+                &c_o,
+                "-o",
+                &out_wasm,
+            ];
+            if opt {
+                c_args.push("-O");
+                z_args.push("-O");
+            }
+            must_badc(&dir, &c_args);
+            must_badc(&dir, &z_args);
+            if !common::engine_runs(&dir.join(&out_wasm)) {
+                continue;
+            }
+            let run = run_wasi(&dir.join(&out_wasm), &["zigapp"], &[], &[]);
+            assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
+            assert_eq!(
+                run.stdout.trim(),
+                format!(
+                    "zig=15,{} s128=42 f128=4 ptr={want_w} long={want_w} wasi=1",
+                    12 + want_w
+                ),
+                "{tag} stdout mismatch"
+            );
+        }
+    }
+
+    // Zig `--zig-test` runner compiled to `wasm32-wasi` and executed under Node WASI.
+    write_src(
+        &dir,
+        "unit.zig",
+        r#"
+const std = @import("std");
+test "math" {
+    try std.testing.expectEqual(@as(i32, 42), 20 + 22);
+}
+test "pointer width" {
+    try std.testing.expectEqual(@as(usize, 4), @sizeOf(usize));
+}
+"#,
+    );
+    must_badc(
+        &dir,
+        &[
+            "--zig-test",
+            "--target=wasm32-wasi",
+            "unit.zig",
+            "-o",
+            "unit_test.wasm",
+        ],
+    );
+    let test_run = run_wasi(&dir.join("unit_test.wasm"), &["unit_test"], &[], &[]);
+    assert_eq!(test_run.exit, 0, "zig test stderr: {}", test_run.stderr);
+    assert!(
+        test_run.stdout.contains("2/2 passed"),
+        "expected zig test pass summary, got: {}",
+        test_run.stdout
+    );
+}
+
+#[test]
 fn hare_and_modula2_wasm_globals_unions_fn_pointers_and_c_variadics() {
     let dir = tempdir("hare-m2-edges");
 
@@ -972,12 +1169,349 @@ END M2Adv.
     }
 }
 
+fn run_node_raw(wasm_path: &Path, js_body: &str) -> NodeOut {
+    let script = format!(
+        r#"
+        const fs = require('node:fs');
+        const bytes = fs.readFileSync(process.argv[1]);
+        if (!WebAssembly.validate(bytes)) {{
+            new WebAssembly.Module(bytes);
+            process.exit(2);
+        }}
+        const mod = new WebAssembly.Module(bytes);
+        {js_body}
+        "#
+    );
+    let output = Command::new("node")
+        .arg("--no-warnings")
+        .arg("-e")
+        .arg(&script)
+        .arg(wasm_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run node raw");
+    NodeOut {
+        exit: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+#[test]
+fn c3_and_zig_wasm_dynamic_interfaces_callbacks_initializers_and_wide_arity() {
+    let dir = tempdir("c3-zig-edges");
+
+    write_src(
+        &dir,
+        "c3_cb.c",
+        r#"
+typedef struct { long a; long b; } PairL;
+typedef PairL (*PairCb)(PairL p, int k);
+long c_invoke_cb(PairCb cb, PairL p, int k) {
+    PairL r = cb(p, k);
+    return r.a + r.b;
+}
+"#,
+    );
+    write_src(
+        &dir,
+        "c3_edges.c3",
+        r#"
+module c3edges;
+import std::io;
+import std::io::file;
+import std::core::env;
+import libc;
+
+interface Adder { fn int add_it(int x); }
+struct Bias (Adder) { int k; }
+fn int Bias.add_it(&self, int x) @dynamic => self.k + x;
+
+struct PairL { CLong a; CLong b; }
+alias PairCb = fn PairL(PairL p, int k);
+extern fn CLong c_invoke_cb(PairCb cb, PairL p, int k);
+fn PairL cb_fn(PairL p, int k) => { p.a * (CLong)k, p.b + (CLong)k };
+
+tlocal int tl_acc = 5;
+fn void init_fn() @init { tl_acc += 10; }
+fn void fini_fn() @finalizer { io::printn("c3_fini"); }
+
+fn int many_args(
+    int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7,
+    int a8, int a9, int a10, int a11, int a12, int a13, int a14, int a15,
+    int a16, int a17, int a18, int a19, int a20, int a21, int a22, int a23,
+    int a24, int a25, int a26, int a27, int a28, int a29, int a30, int a31,
+    int a32, int a33, int a34, int a35, int a36, int a37, int a38, int a39,
+    int a40, int a41, int a42, int a43, int a44, int a45, int a46, int a47,
+    int a48, int a49, int a50, int a51, int a52, int a53, int a54, int a55,
+    int a56, int a57, int a58, int a59, int a60, int a61, int a62, int a63,
+    int a64, int a65, long a66
+) => a0 + a63 + a64 + a65 + (int)a66;
+
+fn int main() {
+    Bias b = { 12 };
+    Adder iface = &b;
+    any a = &b;
+    ulong clk = $$sysclock();
+    CLong cb_r = c_invoke_cb(&cb_fn, { 10, 5 }, 3);
+    int[<4>] v = { 1, 2, 3, 4 };
+    int[<4>] v2 = v.wzyx + 1;
+    std::io::File f = file::open("/work/c3.txt", "w")!!;
+    f.write("hello_c3");
+    f.close();
+    char[16] buf;
+    std::io::File f2 = file::open("/work/c3.txt", "r")!!;
+    usz n = f2.read(buf[..]);
+    f2.close();
+    int many = many_args(
+        1,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,2,
+        3, 4, 5
+    );
+    int arch_ok = (((int)$$ARCH_TYPE == 47 && env::ARCH_32_BIT)
+        || ((int)$$ARCH_TYPE == 48 && env::ARCH_64_BIT)) ? 1 : 0;
+    io::printfn(
+        "v1=%d tl=%d any=%d clk=%d cb=%d vec=%d file=%s many=%d arch=%d os=%d",
+        iface.add_it(8), tl_acc, (a.type == Bias.typeid) ? 1 : 0, (clk > 0) ? 1 : 0,
+        (int)cb_r, v2.x, (String)buf[:n], many, arch_ok, (int)$$OS_TYPE
+    );
+    return 0;
+}
+"#,
+    );
+    let c3_work = dir.join("c3work");
+    std::fs::create_dir_all(&c3_work).expect("create c3work");
+    for tgt in ["wasm32-wasi", "wasm64-wasi"] {
+        let co = format!("c3_cb_{tgt}.o");
+        let out = format!("c3_edges_{tgt}.wasm");
+        must_badc(&dir, &["-c", "--target", tgt, "-O", "c3_cb.c", "-o", &co]);
+        must_badc(
+            &dir,
+            &[
+                "--target",
+                tgt,
+                "-O",
+                "--verify-ssa",
+                "c3_edges.c3",
+                &co,
+                "-o",
+                &out,
+            ],
+        );
+        if !common::requires("node", common::node_runs()) {
+            return;
+        }
+        if !common::engine_runs(&dir.join(&out)) {
+            continue;
+        }
+        let run = run_wasi(&dir.join(&out), &["c3_edges"], &[], &[("/work", &c3_work)]);
+        assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
+        assert_eq!(
+            run.stdout.trim(),
+            "v1=20 tl=15 any=1 clk=1 cb=38 vec=5 file=hello_c3 many=15 arch=1 os=34\nc3_fini"
+        );
+    }
+
+    write_src(
+        &dir,
+        "c3_ut.c3",
+        "module c3ut;\nfn void t1() @test { assert(1 + 1 == 2); }\n\
+         fn void t2() @test { assert(usz.sizeof == 4); }\n",
+    );
+    must_badc(
+        &dir,
+        &[
+            "--c3-test",
+            "--target=wasm32-wasi",
+            "c3_ut.c3",
+            "-o",
+            "c3_ut.wasm",
+        ],
+    );
+    let c3_ut = run_wasi(&dir.join("c3_ut.wasm"), &["c3_ut"], &[], &[]);
+    assert_eq!(c3_ut.exit, 0, "c3-test stderr: {}", c3_ut.stderr);
+    assert!(
+        c3_ut.stdout.contains('2'),
+        "c3-test stdout: {}",
+        c3_ut.stdout
+    );
+
+    write_src(&dir, "c3_sys.c3", "fn long f() { return $$syscall(1); }\n");
+    let bad_sys = run_badc(
+        &dir,
+        &["-c", "--target=wasm32-wasi", "c3_sys.c3", "-o", "s.o"],
+    );
+    assert!(
+        !bad_sys.status.success(),
+        "$$syscall must be rejected on Wasm"
+    );
+
+    write_src(
+        &dir,
+        "z_union.c",
+        r#"
+typedef union { int i; double d; } NumU;
+extern NumU zig_flip_u(NumU u, int as_int);
+int c_test_union(void) {
+    NumU u;
+    u.i = 21;
+    NumU r = zig_flip_u(u, 1);
+    return r.i;
+}
+"#,
+    );
+    write_src(
+        &dir,
+        "z_edges.zig",
+        r#"
+const std = @import("std");
+const NumU = extern union { i: i32, d: f64 };
+extern fn c_test_union() c_int;
+extern fn puts(s: [*:0]const u8) c_int;
+
+export fn zig_flip_u(u: NumU, as_int: c_int) NumU {
+    if (as_int != 0) return .{ .i = u.i * 2 };
+    return .{ .d = u.d + 1.0 };
+}
+
+const Color = enum(u8) { red, green, blue };
+const MyErr = error{ BadInput };
+var g_num: i32 = 33;
+const g_ptr: *const i32 = &g_num;
+const g_slice: []const u8 = "zig_global";
+
+fn mightFail(x: i32) MyErr!i32 {
+    if (x < 0) return error.BadInput;
+    return x + 1;
+}
+
+fn manyArgs(
+    a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32, a6: i32, a7: i32,
+    a8: i32, a9: i32, a10: i32, a11: i32, a12: i32, a13: i32, a14: i32, a15: i32,
+    a16: i32, a17: i32, a18: i32, a19: i32, a20: i32, a21: i32, a22: i32, a23: i32,
+    a24: i32, a25: i32, a26: i32, a27: i32, a28: i32, a29: i32, a30: i32, a31: i32,
+    a32: i32, a33: i32, a34: i32, a35: i32, a36: i32, a37: i32, a38: i32, a39: i32,
+    a40: i32, a41: i32, a42: i32, a43: i32, a44: i32, a45: i32, a46: i32, a47: i32,
+    a48: i32, a49: i32, a50: i32, a51: i32, a52: i32, a53: i32, a54: i32, a55: i32,
+    a56: i32, a57: i32, a58: i32, a59: i32, a60: i32, a61: i32, a62: i32, a63: i32,
+    a64: i32, a65: i64,
+) i32 {
+    _ = .{a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15,a16,a17,a18,a19,a20,a21,a22,a23,a24,a25,a26,a27,a28,a29,a30,a31,a32,a33,a34,a35,a36,a37,a38,a39,a40,a41,a42,a43,a44,a45,a46,a47,a48,a49,a50,a51,a52,a53,a54,a55,a56,a57,a58,a59,a60,a61,a62};
+    return a0 + a63 + a64 + @as(i32, @intCast(a65));
+}
+
+pub fn main() !void {
+    const ename = if (mightFail(-1)) |_| "ok" else |e| @errorName(e);
+    var c: Color = .green;
+    _ = &c;
+    const tname = @tagName(c);
+    var map = std.StringHashMap(i32).init(std.heap.c_allocator);
+    defer map.deinit();
+    try map.put("alpha", 100);
+    try map.put("beta", 200);
+    const mval = (map.get("alpha") orelse 0) + (map.get("beta") orelse 0);
+    const many = manyArgs(
+        1,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,2,
+        3, 4
+    );
+    var buf: [128]u8 = undefined;
+    const msg = try std.fmt.bufPrintZ(&buf, "g={d} s={s} err={s} tag={s} map={d} u={d} many={d}", .{
+        g_ptr.*, g_slice, ename, tname, mval, c_test_union(), many
+    });
+    _ = puts(msg.ptr);
+}
+"#,
+    );
+    for tgt in ["wasm32-wasi", "wasm64-wasi"] {
+        let co = format!("zu_{tgt}.o");
+        let out = format!("z_edges_{tgt}.wasm");
+        must_badc(&dir, &["-c", "--target", tgt, "-O", "z_union.c", "-o", &co]);
+        must_badc(
+            &dir,
+            &[
+                "--target",
+                tgt,
+                "-O",
+                "--verify-ssa",
+                "z_edges.zig",
+                &co,
+                "-o",
+                &out,
+            ],
+        );
+        if !common::engine_runs(&dir.join(&out)) {
+            continue;
+        }
+        let run = run_wasi(&dir.join(&out), &["z_edges"], &[], &[]);
+        assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
+        assert_eq!(
+            run.stdout.trim(),
+            "g=33 s=zig_global err=BadInput tag=green map=300 u=42 many=10"
+        );
+    }
+
+    write_src(
+        &dir,
+        "z_imp.zig",
+        "extern \"myhost\" fn host_add(a: i32, b: i32) i32;\n\
+         export fn call_host(x: i32) i32 { return host_add(x, 7); }\n",
+    );
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32",
+            "--no-entry",
+            "z_imp.zig",
+            "-o",
+            "z_imp.wasm",
+        ],
+    );
+    let imp_out = run_node_raw(
+        &dir.join("z_imp.wasm"),
+        "const inst = new WebAssembly.Instance(mod, { myhost: { host_add: (a, b) => a + b } });\n\
+         console.log(inst.exports.call_host(35));",
+    );
+    assert_eq!(imp_out.exit, 0, "stderr: {}", imp_out.stderr);
+    assert_eq!(imp_out.stdout.trim(), "42");
+
+    write_src(
+        &dir,
+        "z_trap.zig",
+        "export fn boom(x: i32) i32 { if (x == 0) @panic(\"zero\"); return x + 1; }\n",
+    );
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32",
+            "--no-entry",
+            "z_trap.zig",
+            "-o",
+            "z_trap.wasm",
+        ],
+    );
+    let trap_out = run_node_raw(
+        &dir.join("z_trap.wasm"),
+        "const inst = new WebAssembly.Instance(mod, {});\n\
+         try { inst.exports.boom(0); process.exit(3); }\n\
+         catch (e) { process.exit(e instanceof WebAssembly.RuntimeError ? 0 : 4); }",
+    );
+    assert_eq!(
+        trap_out.exit, 0,
+        "expected RuntimeError trap, stderr: {}",
+        trap_out.stderr
+    );
+}
+
 #[test]
 fn jit_and_interpreter_refuse_wasm_targets_for_the_frontends() {
     let dir = tempdir("wasm-refusals");
     write_src(&dir, "r.ha", "export fn main() void = void;\n");
     write_src(&dir, "R.mod", "MODULE R; BEGIN END R.\n");
     write_src(&dir, "r.c3", "fn int main() => 0;\n");
+    write_src(&dir, "r.zig", "pub fn main() void {}\n");
     let rejected: &[&[&str]] = &[
         &["--hare", "--jit", "--target=wasm32-wasi", "r.ha"],
         &["--hare", "--interp", "--target=wasm32-wasi", "r.ha"],
@@ -985,6 +1519,8 @@ fn jit_and_interpreter_refuse_wasm_targets_for_the_frontends() {
         &["--interp", "--target=wasm32-wasi", "R.mod"],
         &["--jit", "--target=wasm32-wasi", "r.c3"],
         &["--interp", "--target=wasm32-wasi", "r.c3"],
+        &["--jit", "--target=wasm32-wasi", "r.zig"],
+        &["--interp", "--target=wasm32-wasi", "r.zig"],
     ];
     for args in rejected {
         let out = run_badc(&dir, args);

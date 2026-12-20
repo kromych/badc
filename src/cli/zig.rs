@@ -372,6 +372,7 @@ fn run_zig_in_process(
         ));
         std::process::exit(1);
     }
+    super::native_link::refuse_in_process_wasm_target(cli);
     let program = compile_zig_sources(cli, zig_sources, stdin);
     let mut prog_args: Vec<String> = vec![zig_sources[0].clone()];
     if inputs.prog_args_start < cli.positional.len() {
@@ -557,6 +558,21 @@ fn build_zig_archive(cli: &Cli, zig_sources: &[String], inputs: &Inputs, stdin: 
 
 fn link_zig_image(cli: &Cli, zig_sources: &[String], inputs: Inputs, stdin: &StdinSource) {
     let program = compile_zig_sources(cli, zig_sources, stdin);
+    if cli.target.is_wasm() {
+        let reloc_opts = zig_reloc_options(cli, false);
+        let (bytes, dump) = emit_zig_reloc_bytes(cli, program, reloc_opts);
+        eprint!("{dump}");
+        let first = &zig_sources[0];
+        super::native_link::link_wasm_bytes_with_prebuilt(
+            cli,
+            inputs,
+            stdin,
+            &bytes,
+            first,
+            Some(first),
+        );
+        return;
+    }
     let placed = cli.mode == Mode::NativeExecutable
         && cli.exec_form().placed()
         && cli.target.binary_format() == badc::BinaryFormat::Elf;

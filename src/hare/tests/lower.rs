@@ -553,6 +553,52 @@ export fn probe() i64 = {
     assert_eq!(prog.tls_data.len(), 16, ".tdata (8B) + .tbss (8B) = 16B");
 }
 
+/// A `void` function whose body only returns has no instructions; it lowers
+/// under either alignment mode on every target.
+#[cfg(feature = "full")]
+#[test]
+fn a_function_without_instructions_lowers_under_either_alignment() {
+    use crate::OutputKind;
+
+    let src = "export fn empty() void = void;\nexport fn calls() void = empty();\n";
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+    ] {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        let out = compile(&[("empty.ha", src)], opts).expect("compile");
+        let pc = (out.program.symbols.iter())
+            .find(|s| s.defined_here && s.name == "empty")
+            .expect("`empty`")
+            .val;
+        for strict_align in [false, true] {
+            let native = NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                strict_align,
+                ..NativeOptions::default().with_dump_ssa()
+            };
+            let build = crate::c5::codegen::lower_for(&out.program, target, native)
+                .unwrap_or_else(|e| panic!("{target:?} strict_align={strict_align}: {e}"));
+            let head = format!("fn ent_pc={pc} ");
+            let empty = build
+                .ssa_dump
+                .split_inclusive("\n")
+                .skip_while(|l| !l.starts_with(&head));
+            let empty: String = empty
+                .take_while(|l| !l.starts_with("fn ") || l.starts_with(&head))
+                .collect();
+            assert!(
+                empty.contains("terminator Return") && !empty.contains(" v0 "),
+                "{target:?}: `empty` is not a lone return:\n{}",
+                build.ssa_dump
+            );
+        }
+    }
+}
+
 #[cfg(feature = "full")]
 #[test]
 fn linux_elf_objects_emit_only_hare_init_fini_arrays() {

@@ -387,7 +387,7 @@ pub(crate) fn emit_function(
         lane_mem,
         post_index,
         mem_pairs,
-        flag_steps: flag_steps(func, alloc),
+        flag_steps: flag_steps(func, alloc, abi.strict_align),
         block_offsets: alloc::vec![0; func.blocks.len()],
         branch_fixups: Vec::new(),
         far_cond: alloc::vec![false; func.blocks.len()],

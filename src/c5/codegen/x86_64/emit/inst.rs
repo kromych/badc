@@ -173,7 +173,7 @@ pub(super) fn fused_branch_cc(
     cond: super::super::ir::ValueId,
     negate: bool,
 ) -> Option<FusedBranch> {
-    if alloc.selection.flags(func, cond, true) != super::ssa::selection::FlagEffect::Define(cond) {
+    if !alloc.selection.sets_flags(cond) {
         return None;
     }
     use super::ssa::selection::x86_64::{Condition, condition};

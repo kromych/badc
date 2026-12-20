@@ -2539,6 +2539,7 @@ pub(crate) trait FlagStepTarget {
 pub(crate) fn flag_steps<T: FlagStepTarget>(
     func: &FunctionSsa,
     alloc: &Allocation,
+    strict_align: bool,
 ) -> alloc::vec::Vec<Option<FlagStep<T::Cond>>> {
     use super::super::ir::{BinOp, Terminator};
     let mut out = alloc::vec![None; func.insts.len()];
@@ -2593,7 +2594,7 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
         } else {
             let keeps = |u: ValueId| {
                 silent(u)
-                    || alloc.selection.flags(func, u, T::X86)
+                    || alloc.selection.flags(func, u, T::X86, strict_align)
                         == super::selection::FlagEffect::Preserve
             };
             if !(cond + 1..block.inst_range.end).all(keeps) {
@@ -3782,7 +3783,6 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         #[cfg(feature = "std")]
         let start = timed.then(std::time::Instant::now);
         for (func_ssa, alloc_for) in run.drain(..).zip(allocs) {
-            debug_assert_eq!(alloc_for.selection.strict_align, native.strict_align);
             let entry = super::FunctionEntry::of(&func_ssa, &native);
             place_entry(b, &mut st, &func_ssa, &entry, fn_align, &code_aligns);
             let (extern_data_names, extern_tls_names) = extern_symbol_names(program, &func_ssa);

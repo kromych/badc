@@ -1158,8 +1158,12 @@ impl super::ssa::emit_common::FlagStepTarget for A64Steps {
 
 pub(super) type FlagStep = super::ssa::emit_common::FlagStep<Cond>;
 
-pub(super) fn flag_steps(func: &FunctionSsa, alloc: &Allocation) -> Vec<Option<FlagStep>> {
-    super::ssa::emit_common::flag_steps::<A64Steps>(func, alloc)
+pub(super) fn flag_steps(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+    strict_align: bool,
+) -> Vec<Option<FlagStep>> {
+    super::ssa::emit_common::flag_steps::<A64Steps>(func, alloc, strict_align)
 }
 
 /// The step or comparison [`flag_steps`] marked; `None` for any other

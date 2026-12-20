@@ -46,7 +46,6 @@ impl<'a> Context<'a> {
 /// reads, the comparisons fused into their branch, and the mask tests.
 #[derive(Debug, Clone)]
 pub(crate) struct SelectionPlan {
-    pub strict_align: bool,
     /// For `BinopI(Shr, X, K)` insts the allocator recognized as
     /// the upper half of a sign-narrow `Shl K; Shr K` pair (K in
     /// {32, 48, 56}), the original pre-narrow value (the Shl's
@@ -101,15 +100,28 @@ pub(crate) enum FlagEffect {
 }
 
 impl SelectionPlan {
-    pub(crate) fn flags(&self, func: &FunctionSsa, v: ValueId, is_x86: bool) -> FlagEffect {
+    /// Whether the branch or select reading `v` takes the flags `v` sets.
+    pub(crate) fn sets_flags(&self, v: ValueId) -> bool {
         // A64 TBZ tests the value at the branch and leaves NZCV alone.
+        self.branch_fused.get(v as usize) == Some(&true) && !self.a64_bit_test.contains_key(&v)
+    }
+
+    /// The flags after `v` as emitted under `strict_align`, the emitter's own.
+    pub(crate) fn flags(
+        &self,
+        func: &FunctionSsa,
+        v: ValueId,
+        is_x86: bool,
+        strict_align: bool,
+    ) -> FlagEffect {
         if self.branch_fused.get(v as usize) == Some(&true) {
-            if self.a64_bit_test.contains_key(&v) {
-                return FlagEffect::Preserve;
-            }
-            return FlagEffect::Define(v);
+            return if self.sets_flags(v) {
+                FlagEffect::Define(v)
+            } else {
+                FlagEffect::Preserve
+            };
         }
-        if preserves_flags(&func.insts[v as usize], is_x86, self.strict_align) {
+        if preserves_flags(&func.insts[v as usize], is_x86, strict_align) {
             FlagEffect::Preserve
         } else {
             FlagEffect::Clobber
@@ -119,7 +131,6 @@ impl SelectionPlan {
     /// Nothing folded or fused, for `n` values.
     pub(crate) fn unfolded(n: usize) -> Self {
         SelectionPlan {
-            strict_align: true,
             sxtw_source: alloc::vec![NO_VALUE; n],
             sxtw_k: alloc::vec![0; n],
             branch_fused: alloc::vec![false; n],
@@ -723,7 +734,6 @@ pub(super) fn plan_selection(
         }
     }
     SelectionPlan {
-        strict_align,
         sxtw_source,
         sxtw_k,
         select_inc,

@@ -448,7 +448,7 @@ pub(crate) fn emit_function(
             fp_literals: Vec::new(),
         };
         let entry_mark = out.mark();
-        let steps = flag_steps(func, alloc);
+        let steps = flag_steps(func, alloc, abi.strict_align);
         out.cx.code.windows = match padding {
             super::super::BranchPadding::Off => BranchWindows::default(),
             all_jumps => {

@@ -171,3 +171,18 @@ Run with `-ofmt=c -j1`, the two emit byte-identical C for:
 Compiled with `cc -std=c11 -I lib` and linked with `lib/compiler_rt.zig`
 emitted as C, the behavior tests report 2083 passed, 33 skipped, and 0
 failed.
+
+On Linux this builds a `zig-fe` that `fixpoint.py --zig-fe zig-fe` puts
+in place of the badc chain's stage3:
+
+```sh
+badc --zig-std=lib/std --zig-dep=build_options=config.zig \
+  --zig-mode=release-small src/main.zig -o zig-fe --sysroot=/ -lc
+```
+
+The script then requires `control-stage4` and `badc-stage5` to be
+identical and reports `badc-stage4` without counting it. Zig names its
+`builtin` module's cache directory by a hash that covers the address of
+the target's CPU model, so a compiler with another data layout writes
+another name into `.debug_line_str`; `badc-stage4`'s builder is such a
+compiler, while `badc-stage5`'s has Zig's own layout.

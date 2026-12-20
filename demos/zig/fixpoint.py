@@ -21,8 +21,13 @@ emptied before the build, and an install prefix renamed after it.
   badc-stage5     badc-stage4 builds the compiler
 
 The script exits 0 when control-stage4, badc-stage4 and badc-stage5 are
-identical. `--report` writes each step's exit status and time and each
-build's size and sha256 as JSON, for a failed run as well.
+identical. `--zig-fe` names a Zig compiler badc built from Zig's sources,
+which takes the place of the badc chain's stage3; the script then exits 0
+when control-stage4 and badc-stage5 are identical, as the name Zig gives
+its `builtin` module's cache directory depends on the building compiler's
+data layout (see `BUILTIN_DIR`). `--report` writes each step's exit
+status and time and each build's size and sha256 as JSON, for a failed
+run as well.
 """
 
 from __future__ import annotations
@@ -46,6 +51,13 @@ ZIG_VERSION = "0.17.1"
 ZIG_COMMIT = "be248cc1fdc3cc654f9ec8ba68514bcb93b204fe"
 TARBALL = f"zig-{ZIG_VERSION}-{ZIG_COMMIT[:8]}.tar.gz"
 TARBALL_SHA256 = "7b967c32bc38d13d8452049a6d2bc46573e372e82013b9bbe941d8c171d4cc8a"
+
+# Why a stage a badc-built compiler builds may differ from the control.
+# TODO(#3096): count badc-stage4 once Zig's hash leaves out addresses.
+BUILTIN_DIR = (
+    "Builtin.hash hashes the address of target.cpu.model into the name of the "
+    "`builtin` module's cache directory, and the name reaches .debug_line_str"
+)
 
 REPORT: dict = {"zig": ZIG_VERSION, "source": TARBALL, "steps": [], "builds": [], "comparisons": []}
 
@@ -166,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tarball", type=Path, help=f"a local {TARBALL}")
     ap.add_argument("--control-stage3", type=Path, help="skip the control chain's bootstrap")
     ap.add_argument("--badc-stage3", type=Path, help="skip the badc chain's bootstrap")
+    ap.add_argument("--zig-fe", type=Path, help="a Zig compiler badc built from Zig's sources")
     ap.add_argument("--report", type=Path, help="write the steps' and builds' results as JSON")
     args = ap.parse_args(argv)
     if sys.platform != "linux" or shutil.which("taskset") is None:
@@ -196,6 +209,9 @@ def compare(args: argparse.Namespace) -> int:
     work.mkdir(parents=True, exist_ok=True)
     src = source(work, args.tarball and args.tarball.resolve())
     control = args.control_stage3 or bootstrap(work, src, "control", args.cc)
+    if args.zig_fe:
+        args.badc_stage3 = args.zig_fe
+        REPORT["zig_fe"] = str(args.zig_fe.resolve())
     if args.badc_stage3 is None:
         wrapper = work / "badc-cc"
         wrapper.write_text(CC_WRAPPER.format(badc=args.badc.resolve()))
@@ -210,11 +226,14 @@ def compare(args: argparse.Namespace) -> int:
     b5 = stage(work, tree, b4, "badc-stage5")
     shutil.rmtree(work / "cache", ignore_errors=True)
     same = True
-    for a, b in ((c4, b4), (b4, b5)):
+    for a, b in [(c4, b4), (b4, b5)] + [(c4, b5)] * bool(args.zig_fe):
         eq = filecmp.cmp(a, b, shallow=False)
-        same &= eq
-        REPORT["comparisons"].append({"a": a.parents[1].name, "b": b.parents[1].name, "identical": eq})
-        log(f"fixpoint: {a.parents[1].name} {'==' if eq else '!='} {b.parents[1].name}")
+        counted = not args.zig_fe or (a, b) == (c4, b5)
+        same &= eq or not counted
+        names = {"a": a.parents[1].name, "b": b.parents[1].name}
+        REPORT["comparisons"].append(names | {"identical": eq, "counted": counted})
+        note = "" if counted else f", not counted: {BUILTIN_DIR}"
+        log(f"fixpoint: {names['a']} {'==' if eq else '!='} {names['b']}{note}")
     return 0 if same else 1
 
 

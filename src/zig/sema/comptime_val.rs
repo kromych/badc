@@ -1001,16 +1001,27 @@ pub fn no_possible_value(types: &TypeTable, ty: TypeId) -> bool {
 
 /// The narrowest `(signed, bits)` holding every integer in `from..=to`, as
 /// `std.math.IntFittingRange` gives it.
-pub fn int_fitting_range(from: i128, to: i128) -> (bool, u16) {
-    let signed = from < 0;
+pub fn int_fitting_range(from: &BigInt, to: &BigInt) -> (bool, u16) {
+    let signed = from.is_neg();
+    let one = BigInt::from_i128(1);
     let magnitude = if signed {
-        (-(from + 1)) as u128
+        from.add(&one).neg()
     } else {
-        from as u128
+        from.clone()
     };
-    let largest = magnitude.max(to.max(0) as u128);
-    let bits = (128 - largest.leading_zeros()) as u16;
-    (signed, bits + u16::from(signed))
+    let largest = magnitude.max(if to.is_neg() {
+        BigInt::from_i128(0)
+    } else {
+        to.clone()
+    });
+    (signed, largest.bit_len() as u16 + u16::from(signed))
+}
+
+/// The key that orders integers `v` stored for type `ty` by value: a `u128`
+/// at or above 2^127 is stored as a negative i128, which orders above every
+/// other stored value and in order among the `u128` values stored so.
+pub fn int_key(types: &TypeTable, v: i128, ty: TypeId) -> (bool, i128) {
+    (v < 0 && types.int_info(ty) == Some((false, 128)), v)
 }
 
 /// Mask or sign-extend an integer value to fit `(signed, bits)`.
@@ -1044,20 +1055,13 @@ pub fn cmp_comptime(
     b: &ComptimeVal,
     b_ty: TypeId,
 ) -> Option<Ordering> {
-    // A `u128` value at or above 2^127 is stored as a negative `i128`.
-    let high = |v: i128, ty: TypeId| v < 0 && types.int_info(ty) == Some((false, 128));
     match (a, b) {
         (ComptimeVal::BigInt(_), ComptimeVal::Int(_) | ComptimeVal::BigInt(_))
         | (ComptimeVal::Int(_), ComptimeVal::BigInt(_)) => {
             Some(int_value(types, a, a_ty)?.cmp(&int_value(types, b, b_ty)?))
         }
         (ComptimeVal::Int(x), ComptimeVal::Int(y)) => {
-            Some(match (high(*x, a_ty), high(*y, b_ty)) {
-                (true, true) => (*x as u128).cmp(&(*y as u128)),
-                (true, false) => Ordering::Greater,
-                (false, true) => Ordering::Less,
-                (false, false) => x.cmp(y),
-            })
+            Some(int_key(types, *x, a_ty).cmp(&int_key(types, *y, b_ty)))
         }
         // An integer compares as its value rounded to binary128, as Zig's `order`.
         (ComptimeVal::Float(x), ComptimeVal::Float(y)) => x.compare(*y),

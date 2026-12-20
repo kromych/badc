@@ -3680,16 +3680,15 @@ impl Sema {
     /// The result and operation types of `@min` (`@max` when `is_max`) over
     /// operands of the given types and comptime values, as Zig refines them:
     /// the result type fits every value the result can take, the operation
-    /// type every operand. `None` leaves floats and 128-bit integers to peer
-    /// type resolution.
+    /// type every operand. `None` leaves floats to peer type resolution.
     pub fn min_max_types(
         &mut self,
         ops: &[(TypeId, Option<&ComptimeVal>)],
         is_max: bool,
     ) -> Option<(TypeId, TypeId)> {
         let mut len = None;
-        let (mut all_lo, mut all_hi) = (i128::MAX, i128::MIN);
-        let mut res: Option<(i128, i128)> = None;
+        let mut all: Option<(BigInt, BigInt)> = None;
+        let mut res: Option<(BigInt, BigInt)> = None;
         let mut all_comptime_int = true;
         for &(ty, val) in ops {
             let elem = match self.types.get(ty) {
@@ -3699,26 +3698,26 @@ impl Sema {
                 }
                 _ => ty,
             };
+            let int = |v: &ComptimeVal| comptime_val::int_value(&self.types, v, elem);
             let known = match val {
-                Some(ComptimeVal::Int(v)) => Some((*v, *v)),
                 Some(ComptimeVal::Vector(es)) => {
-                    let vs: Option<Vec<i128>> = es.iter().map(|e| e.as_int()).collect();
-                    vs.and_then(|vs| Some((*vs.iter().min()?, *vs.iter().max()?)))
+                    let vs: Option<Vec<BigInt>> = es.iter().map(int).collect();
+                    vs.and_then(|vs| Some((vs.iter().min()?.clone(), vs.iter().max()?.clone())))
                 }
-                _ => None,
+                Some(v) => int(v).map(|v| (v.clone(), v)),
+                None => None,
             };
             let (lo, hi) = if elem == TypeId::COMPTIME_INT {
                 known?
             } else {
                 all_comptime_int = false;
                 let (signed, bits) = self.types.int_info(elem)?;
-                if bits >= 128 {
-                    return None;
-                }
-                known.unwrap_or(crate::zig::types::int_bounds(signed, bits)?)
+                known.unwrap_or_else(|| BigInt::int_range(signed, bits))
             };
-            all_lo = all_lo.min(lo);
-            all_hi = all_hi.max(hi);
+            all = Some(match all {
+                None => (lo.clone(), hi.clone()),
+                Some((al, ah)) => (al.min(lo.clone()), ah.max(hi.clone())),
+            });
             res = Some(match res {
                 None => (lo, hi),
                 Some((rl, rh)) if is_max => (rl.max(lo), rh.max(hi)),
@@ -3728,13 +3727,13 @@ impl Sema {
         if all_comptime_int {
             return Some((TypeId::COMPTIME_INT, TypeId::COMPTIME_INT));
         }
-        let (rl, rh) = res?;
-        let mut fit = |lo, hi| {
+        let ((rl, rh), (al, ah)) = (res?, all?);
+        let mut fit = |lo: &BigInt, hi: &BigInt| {
             let (signed, bits) = comptime_val::int_fitting_range(lo, hi);
             let t = self.types.intern_int(signed, bits);
             len.map_or(t, |n| self.types.intern_vector(n, t))
         };
-        Some((fit(rl, rh), fit(all_lo, all_hi)))
+        Some((fit(&rl, &rh), fit(&al, &ah)))
     }
 
     /// Whether integer `v` of type `src_ty` is a value of `dst_ty`.
@@ -3835,31 +3834,17 @@ impl Sema {
         None
     }
 
-    /// `-v`, or `-%v` when `wrap`, for integer `v` of type `ty`; `None` once
-    /// an overflow is reported.
-    pub fn negate_int(
-        &mut self,
-        file: FileId,
-        span: Span,
-        v: i128,
-        ty: TypeId,
-        wrap: bool,
-    ) -> Option<i128> {
-        let exact = match self.types.int_info(ty) {
-            Some((false, _)) if !wrap => (v == 0).then_some(0),
-            Some((signed, bits)) if wrap => {
-                Some(comptime_val::wrap_int(v.wrapping_neg(), signed, bits))
-            }
-            Some((_, bits)) => v
-                .checked_neg()
-                .filter(|&r| comptime_val::int_fits(r, true, bits)),
-            None => v.checked_neg(),
-        };
-        if exact.is_none() {
-            let msg = format!("overflow of integer type `{}`", self.types.type_name(ty));
-            self.err(file, span, msg);
-        }
-        exact
+    /// Reports that the integer `v` an operation gives is not a value of
+    /// its type `ty`, Zig's comptime overflow error.
+    pub(crate) fn int_overflow(&mut self, file: FileId, span: Span, ty: TypeId, v: &BigInt) {
+        let name = self.types.type_name(ty);
+        let msg = format!("overflow of integer type `{name}` with value `{v}`");
+        self.err(file, span, msg);
+    }
+
+    /// Reports a comptime division or remainder by zero.
+    pub(crate) fn div_by_zero(&mut self, file: FileId, span: Span) {
+        self.err(file, span, "division by zero here causes illegal behavior");
     }
 
     /// The negative integer literal `-v` given result type `target`.
@@ -4696,5 +4681,7 @@ pub fn collect_decl_map(
     map
 }
 
+#[cfg(test)]
+mod comptime_int_tests;
 #[cfg(test)]
 mod tests;

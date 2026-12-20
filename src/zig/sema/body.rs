@@ -3264,9 +3264,7 @@ impl<'a> FnAnalyzer<'a> {
                     .unwrap_or_else(|| BigInt::from_i128(0));
                 let wrap = hop == HirUnaryOp::NegWrap;
                 let Some(r) = int_of_type(&self.sema.types, &v.neg(), inner.ty, wrap) else {
-                    let tn = self.sema.types.type_name(inner.ty);
-                    self.sema
-                        .err(self.file, span, format!("overflow of integer type `{tn}`"));
+                    self.sema.int_overflow(self.file, span, inner.ty, &v.neg());
                     return HirExpr {
                         kind: HirExprKind::Int(0),
                         ty: inner.ty,
@@ -4703,25 +4701,22 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// Two integer constants compare at comptime; a `u128` above
-    /// `i128::MAX` is held wrapped, so it is left to run time.
+    /// Two integer constants compare at comptime.
     fn cmp_constants(&self, op: HirBinOp, l: &HirExpr, r: &HirExpr) -> Option<bool> {
-        let wide = |t: TypeId| self.sema.types.int_info(t) == Some((false, 128));
-        if let (HirExprKind::Int(a), HirExprKind::Int(b)) = (&l.kind, &r.kind)
-            && !wide(l.ty)
-            && !wide(r.ty)
-        {
-            return Some(match op {
-                HirBinOp::Eq => a == b,
-                HirBinOp::Ne => a != b,
-                HirBinOp::Lt => a < b,
-                HirBinOp::Le => a <= b,
-                HirBinOp::Gt => a > b,
-                HirBinOp::Ge => a >= b,
-                _ => return None,
-            });
-        }
-        None
+        let (HirExprKind::Int(a), HirExprKind::Int(b)) = (&l.kind, &r.kind) else {
+            return None;
+        };
+        let types = &self.sema.types;
+        let ord = int_key(types, *a, l.ty).cmp(&int_key(types, *b, r.ty));
+        Some(match op {
+            HirBinOp::Eq => ord.is_eq(),
+            HirBinOp::Ne => ord.is_ne(),
+            HirBinOp::Lt => ord.is_lt(),
+            HirBinOp::Le => ord.is_le(),
+            HirBinOp::Gt => ord.is_gt(),
+            HirBinOp::Ge => ord.is_ge(),
+            _ => return None,
+        })
     }
 
     /// The result of comparing an integer with a constant that every value

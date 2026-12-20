@@ -2432,26 +2432,14 @@ impl Sema {
                 None => EvalFlow::Err,
             },
             UnaryOp::Neg | UnaryOp::NegWrap => match val.val {
-                ComptimeVal::Int(i)
-                    if self
-                        .types
-                        .int_info(val.ty)
-                        .map_or(i != i128::MIN, |t| t.1 <= 128) =>
-                {
-                    match self.negate_int(file, span, i, val.ty, op == UnaryOp::NegWrap) {
-                        Some(r) => EvalFlow::Value(TypedComptime::new(val.ty, ComptimeVal::Int(r))),
-                        None => EvalFlow::Err,
-                    }
-                }
                 ComptimeVal::Int(_) | ComptimeVal::BigInt(_) => {
-                    let Some(v) = int_value(&self.types, &val.val, val.ty) else {
+                    let Some(v) = int_value(&self.types, &val.val, val.ty).map(|v| v.neg()) else {
                         return EvalFlow::Err;
                     };
-                    match int_of_type(&self.types, &v.neg(), val.ty, op == UnaryOp::NegWrap) {
+                    match int_of_type(&self.types, &v, val.ty, op == UnaryOp::NegWrap) {
                         Some(r) => EvalFlow::Value(TypedComptime::new(val.ty, r)),
                         None => {
-                            let name = self.types.type_name(val.ty);
-                            self.err(file, span, format!("overflow of integer type `{name}`"));
+                            self.int_overflow(file, span, val.ty, &v);
                             EvalFlow::Err
                         }
                     }
@@ -2517,60 +2505,32 @@ impl Sema {
         EvalFlow::Value(TypedComptime::new(ty, ComptimeVal::Vector(out)))
     }
 
-    /// Reports `x op y` for `+`, `-`, `*` or `/` when its value is not one
-    /// of `ty`, Zig's comptime overflow rule.
-    fn check_int_arith(
-        &mut self,
-        file: FileId,
-        span: Span,
-        op: BinaryOp,
-        x: i128,
-        y: i128,
-        ty: TypeId,
-    ) -> bool {
-        let unsigned128 = self.types.int_info(ty) == Some((false, 128));
-        let exact = if unsigned128 {
-            let (a, b) = (x as u128, y as u128);
-            let r = match op {
-                BinaryOp::Add => a.checked_add(b),
-                BinaryOp::Sub => a.checked_sub(b),
-                BinaryOp::Div => a.checked_div(b),
-                _ => a.checked_mul(b),
-            };
-            r.map(|v| v as i128)
-        } else {
-            let r = match op {
-                BinaryOp::Add => x.checked_add(y),
-                BinaryOp::Sub => x.checked_sub(y),
-                BinaryOp::Div => x.checked_div(y),
-                _ => x.checked_mul(y),
-            };
-            r.filter(|&v| self.int_value_fits(v, TypeId::COMPTIME_INT, ty))
-        };
-        if exact.is_some() {
-            return true;
-        }
-        let name = self.types.type_name(ty);
-        self.err(file, span, format!("overflow of integer type `{name}`"));
-        false
-    }
-
     /// Reports a shift Zig rejects at comptime: a negative amount, or an
     /// amount at or above the width of a sized operand.
     fn check_shift(&mut self, file: FileId, span: Span, y: i128, ty: TypeId) -> bool {
-        let msg = if y < 0 {
-            format!("shift by negative amount `{y}`")
-        } else if let Some((_, bits)) = self.types.int_info(ty) {
-            if y < i128::from(bits) {
-                return true;
+        if y < 0 {
+            self.err(file, span, format!("shift by negative amount `{y}`"));
+            return false;
+        }
+        match self.types.int_info(ty) {
+            Some((_, bits)) if y >= i128::from(bits) => {
+                self.shift_too_large(file, span, &y, ty);
+                false
             }
-            let name = self.types.type_name(ty);
-            format!("shift amount `{y}` is too large for operand type `{name}`")
-        } else {
-            return true;
-        };
+            _ => true,
+        }
+    }
+
+    fn shift_too_large(
+        &mut self,
+        file: FileId,
+        span: Span,
+        y: &dyn core::fmt::Display,
+        ty: TypeId,
+    ) {
+        let name = self.types.type_name(ty);
+        let msg = format!("shift amount `{y}` is too large for operand type `{name}`");
         self.err(file, span, msg);
-        false
     }
 
     fn eval_binary_expr(
@@ -2915,93 +2875,8 @@ impl Sema {
             };
             return EvalFlow::Value(TypedComptime::new(pty, ComptimeVal::Float(r)));
         }
-        if let Some(flow) = self.eval_big_int_binary(file, span, op, &mut lv, &mut rv, pty) {
+        if let Some(flow) = self.eval_int_binary(file, span, op, &mut lv, &mut rv, pty) {
             return flow;
-        }
-        if let (Some(x), Some(y)) = (lv.val.as_int(), rv.val.as_int()) {
-            let out_ty = if matches!(op, BinaryOp::Shl | BinaryOp::ShlSat | BinaryOp::Shr) {
-                lv.ty
-            } else {
-                pty
-            };
-            if matches!(op, BinaryOp::Shl | BinaryOp::Shr)
-                && !self.check_shift(file, span, y, out_ty)
-            {
-                return EvalFlow::Err;
-            }
-            let is_sat = matches!(
-                op,
-                BinaryOp::AddSat | BinaryOp::SubSat | BinaryOp::MulSat | BinaryOp::ShlSat
-            );
-            let r = match op {
-                BinaryOp::Add | BinaryOp::AddWrap => x.wrapping_add(y),
-                BinaryOp::AddSat => x.saturating_add(y),
-                BinaryOp::Sub | BinaryOp::SubWrap => x.wrapping_sub(y),
-                BinaryOp::SubSat => x.saturating_sub(y),
-                BinaryOp::Mul | BinaryOp::MulWrap => x.wrapping_mul(y),
-                BinaryOp::MulSat => x.saturating_mul(y),
-                BinaryOp::Div => {
-                    if y == 0 {
-                        self.err(file, span, "division by zero at comptime");
-                        return EvalFlow::Err;
-                    }
-                    if self.types.int_info(out_ty) == Some((false, 128)) {
-                        ((x as u128) / (y as u128)) as i128
-                    } else {
-                        x.wrapping_div(y)
-                    }
-                }
-                BinaryOp::Rem => {
-                    if y == 0 {
-                        self.err(file, span, "remainder by zero at comptime");
-                        return EvalFlow::Err;
-                    }
-                    if self.types.int_info(out_ty) == Some((false, 128)) {
-                        ((x as u128) % (y as u128)) as i128
-                    } else {
-                        x.wrapping_rem(y)
-                    }
-                }
-                BinaryOp::BitAnd => x & y,
-                BinaryOp::BitOr => x | y,
-                BinaryOp::BitXor => x ^ y,
-                BinaryOp::Shl => x.wrapping_shl(y as u32),
-                BinaryOp::Shr if self.types.int_info(out_ty) == Some((false, 128)) => {
-                    ((x as u128) >> y) as i128
-                }
-                BinaryOp::Shr => x >> y.min(127),
-                BinaryOp::ShlSat => {
-                    if !(0..127).contains(&y) {
-                        if x > 0 {
-                            i128::MAX
-                        } else if x < 0 {
-                            i128::MIN
-                        } else {
-                            0
-                        }
-                    } else {
-                        x.saturating_mul(1i128 << (y as u32))
-                    }
-                }
-                _ => 0,
-            };
-            if matches!(
-                op,
-                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
-            ) && !self.check_int_arith(file, span, op, x, y, out_ty)
-            {
-                return EvalFlow::Err;
-            }
-            let r = if let Some((signed, bits)) = self.types.int_info(out_ty) {
-                if is_sat {
-                    saturate_int(r, signed, bits)
-                } else {
-                    wrap_int(r, signed, bits)
-                }
-            } else {
-                r
-            };
-            return EvalFlow::Value(TypedComptime::new(out_ty, ComptimeVal::Int(r)));
         }
 
         EvalFlow::Err
@@ -3055,11 +2930,12 @@ impl Sema {
         )))
     }
 
-    /// `lv op rv` on integers where the i128 arithmetic cannot give it: a
-    /// `comptime_int` operand or result outside the i128 range, or a type
-    /// wider than 128 bits. An operand outside the i128 range of a narrower
-    /// operation is first coerced to that operation's type.
-    fn eval_big_int_binary(
+    /// `lv op rv` on integers: the exact result, computed in i128 when it and
+    /// the operands fit and as a big integer otherwise, then wrapped,
+    /// saturated, or reported as an overflow of the result type; `None` for a
+    /// non-integer operand. A big operand of a sized operation is first
+    /// coerced to the operation's type.
+    fn eval_int_binary(
         &mut self,
         file: FileId,
         span: Span,
@@ -3072,47 +2948,38 @@ impl Sema {
         let shift = matches!(op, Shl | ShlSat | Shr);
         let out_ty = if shift { lv.ty } else { pty };
         let info = self.types.int_info(out_ty);
-        let wide = info.map_or(out_ty == TypeId::COMPTIME_INT, |(_, bits)| bits > 128);
-        let name = self.types.type_name(out_ty);
-        if !wide {
+        if info.is_some_and(|(_, bits)| bits <= 128) {
             if shift && let ComptimeVal::BigInt(y) = &rv.val {
-                let msg = format!("shift amount `{y}` is too large for operand type `{name}`");
-                self.err(file, span, msg);
+                self.shift_too_large(file, span, y, out_ty);
                 return Some(EvalFlow::Err);
             }
-            for v in [lv, rv] {
-                if matches!(v.val, ComptimeVal::BigInt(_)) && info.is_some() {
+            for v in [&mut *lv, &mut *rv] {
+                if matches!(v.val, ComptimeVal::BigInt(_)) {
                     *v = self.coerce_comptime(file, span, v.clone(), out_ty);
                 }
             }
-            return None;
+        }
+        if let (Some(a), Some(b)) = (self.small_int(lv), self.small_int(rv)) {
+            if matches!(op, Shl | Shr) && !self.check_shift(file, span, b, out_ty) {
+                return Some(EvalFlow::Err);
+            }
+            let fits = |r: i128| info.is_none_or(|(signed, bits)| int_fits(r, signed, bits));
+            if let Some(r) = exact_small(op, a, b).filter(|&r| fits(r)) {
+                return Some(EvalFlow::Value(TypedComptime::new(
+                    out_ty,
+                    ComptimeVal::Int(r),
+                )));
+            }
         }
         let x = int_value(&self.types, &lv.val, lv.ty)?;
         let y = int_value(&self.types, &rv.val, rv.ty)?;
-        if info.is_none()
-            && let (Some(a), Some(b)) = (x.to_i128(), y.to_i128())
-        {
-            let exact = match op {
-                Add | AddWrap | AddSat => a.checked_add(b).is_some(),
-                Sub | SubWrap | SubSat => a.checked_sub(b).is_some(),
-                Mul | MulWrap | MulSat => a.checked_mul(b).is_some(),
-                Div => b == 0 || a.checked_div(b).is_some(),
-                Rem => b == 0 || a.checked_rem(b).is_some(),
-                Shl | ShlSat => b < 0 || a == 0 || (b < 127 && (a << b) >> b == a),
-                _ => true,
-            };
-            if exact {
-                return None;
-            }
-        }
         let r = match op {
             Add | AddWrap | AddSat => x.add(&y),
             Sub | SubWrap | SubSat => x.sub(&y),
             Mul | MulWrap | MulSat => x.mul(&y),
             Div | Rem => {
                 let Some((q, r)) = x.div_rem(&y) else {
-                    let what = if op == Div { "division" } else { "remainder" };
-                    self.err(file, span, format!("{what} by zero at comptime"));
+                    self.div_by_zero(file, span);
                     return Some(EvalFlow::Err);
                 };
                 if op == Div { q } else { r }
@@ -3121,18 +2988,21 @@ impl Sema {
             BitOr => x.bitwise(&y, |a, b| a | b),
             BitXor => x.bitwise(&y, |a, b| a ^ b),
             Shl | ShlSat | Shr => {
-                // No integer type is wider than 65535 bits.
-                let limit = info.map_or(i128::from(u16::MAX), |(_, bits)| i128::from(bits) - 1);
+                // No integer type is wider than 65535 bits; a saturating shift
+                // by more than the width saturates as by the width plus one.
+                let limit = info.map_or(i128::from(u16::MAX), |(_, bits)| match op {
+                    ShlSat => i128::from(bits),
+                    _ => i128::from(bits) - 1,
+                });
                 let n = match y.to_i128() {
                     Some(n) if (0..=limit).contains(&n) => n as u64,
+                    Some(_) | None if op == ShlSat && !y.is_neg() => limit as u64 + 1,
                     _ if y.is_neg() => {
                         self.err(file, span, format!("shift by negative amount `{y}`"));
                         return Some(EvalFlow::Err);
                     }
                     _ => {
-                        let msg =
-                            format!("shift amount `{y}` is too large for operand type `{name}`");
-                        self.err(file, span, msg);
+                        self.shift_too_large(file, span, &y, out_ty);
                         return Some(EvalFlow::Err);
                     }
                 };
@@ -3140,27 +3010,30 @@ impl Sema {
             }
             _ => return None,
         };
-        let wraps = !matches!(
-            op,
-            Add | Sub | Mul | Div | AddSat | SubSat | MulSat | ShlSat
-        );
         let r = match info {
-            Some((signed, bits)) if !wraps && !r.fits(signed, bits) => {
-                if !matches!(op, AddSat | SubSat | MulSat | ShlSat) {
-                    self.err(file, span, format!("overflow of integer type `{name}`"));
+            Some((signed, bits)) if !r.fits(signed, bits) => match op {
+                AddSat | SubSat | MulSat | ShlSat => {
+                    let (lo, hi) = BigInt::int_range(signed, bits);
+                    if r.is_neg() { lo } else { hi }
+                }
+                Add | Sub | Mul | Div => {
+                    self.int_overflow(file, span, out_ty, &r);
                     return Some(EvalFlow::Err);
                 }
-                let max = BigInt::from_i128(1).shl(u64::from(bits - u16::from(signed)));
-                match r.is_neg() {
-                    true if signed => max.neg(),
-                    true => BigInt::from_i128(0),
-                    false => max.sub(&BigInt::from_i128(1)),
-                }
-            }
+                _ => r,
+            },
             _ => r,
         };
         let v = int_of_type(&self.types, &r, out_ty, true)?;
         Some(EvalFlow::Value(TypedComptime::new(out_ty, v)))
+    }
+
+    /// The value of the integer `v` when it fits i128.
+    fn small_int(&self, v: &TypedComptime) -> Option<i128> {
+        match v.val {
+            ComptimeVal::Int(i) if !int_key(&self.types, i, v.ty).0 => Some(i),
+            _ => None,
+        }
     }
 
     /// `@abs(v)`: the magnitude of an integer, of the unsigned type of its
@@ -3296,7 +3169,9 @@ impl Sema {
             }
             (ComptimeVal::Type(ta), ComptimeVal::Type(tb)) => ta == tb,
             (ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => x == y,
-            (ComptimeVal::Int(x), ComptimeVal::Int(y)) => x == y,
+            (ComptimeVal::Int(x), ComptimeVal::Int(y)) => {
+                int_key(&self.types, *x, a.ty) == int_key(&self.types, *y, b.ty)
+            }
             (ComptimeVal::Error(x), ComptimeVal::Error(y)) => x == y,
             (ComptimeVal::Error(x), ComptimeVal::ErrorUnion(r))
             | (ComptimeVal::ErrorUnion(r), ComptimeVal::Error(x)) => r.as_ref().err() == Some(x),
@@ -5334,5 +5209,27 @@ impl Sema {
         let res = self.eval_expr_flow(file, cid, frame, prong.body, target_ty);
         frame.pop_scope();
         res
+    }
+}
+
+/// `a op b` exactly when it fits i128; `None` when it does not, or for a
+/// division by zero and a shift by a negative amount.
+fn exact_small(op: BinaryOp, a: i128, b: i128) -> Option<i128> {
+    use BinaryOp::*;
+    match op {
+        Add | AddWrap | AddSat => a.checked_add(b),
+        Sub | SubWrap | SubSat => a.checked_sub(b),
+        Mul | MulWrap | MulSat => a.checked_mul(b),
+        Div => a.checked_div(b),
+        Rem => a.checked_rem(b),
+        BitAnd => Some(a & b),
+        BitOr => Some(a | b),
+        BitXor => Some(a ^ b),
+        Shl | ShlSat => (0..127)
+            .contains(&b)
+            .then(|| a << b)
+            .filter(|&r| r >> b == a),
+        Shr => (b >= 0).then(|| a >> b.min(127)),
+        _ => None,
     }
 }

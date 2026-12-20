@@ -1879,7 +1879,7 @@ impl Sema {
             int_value(&self.types, &b.val, b.ty),
         ) {
             let Some(((q, r), (fq, fr))) = x.div_rem(&y).zip(x.div_mod_floor(&y)) else {
-                self.err(file, span, "division by zero at comptime");
+                self.div_by_zero(file, span);
                 return None;
             };
             let exact = r == BigInt::from_i128(0);
@@ -1896,8 +1896,7 @@ impl Sema {
                 _ => r,
             };
             let Some(v) = int_of_type(&self.types, &r, pty, false) else {
-                let tn = self.types.type_name(pty);
-                self.err(file, span, format!("overflow of integer type `{tn}`"));
+                self.int_overflow(file, span, pty, &r);
                 return None;
             };
             return Some(TypedComptime::new(pty, v));

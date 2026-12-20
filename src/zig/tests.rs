@@ -7187,7 +7187,7 @@ pub fn main() u8 {
 "#,
     );
     let msgs: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
-    assert_eq!(msgs, ["overflow of integer type `i8`"]);
+    assert_eq!(msgs, ["overflow of integer type `i8` with value `128`"]);
 }
 
 /// A comptime pointer cast to a struct that is not laid out yet reads and

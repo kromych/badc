@@ -9,7 +9,7 @@ use crate::zig::{BuildMode, FileId, LineMap, SemaConfig, SourceFile, ZigError, a
 
 extern crate std;
 
-fn analyze_source(src: &str) -> Result<HirProgram, Vec<ZigError>> {
+pub(super) fn analyze_source(src: &str) -> Result<HirProgram, Vec<ZigError>> {
     let file = SourceFile {
         name: "main".into(),
         path: "main.zig".into(),

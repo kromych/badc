@@ -1766,6 +1766,95 @@ pub fn main() u8 {
     );
 }
 
+/// A run-time value coerces only as Zig's `coerceExtra` allows: in memory,
+/// as a number or a payload, between a union and its tag, and element by
+/// element between arrays and vectors of one length.
+#[test]
+fn a_run_time_value_coerces_only_as_zig_allows() {
+    for (src, want) in [
+        (
+            "fn f(x: error{Bad}) u32 { return x; } pub fn main() void { _ = f(error.Bad); }",
+            "expected type `u32`, found `error{Bad}`",
+        ),
+        (
+            "const E = enum { a, b }; const F = enum { a, b }; var e: E = .a;\n\
+             pub fn main() void { const g: F = e; _ = g; }",
+            "expected type `root.F`, found `root.E`",
+        ),
+        (
+            "const U = union(enum) { a: u8 }; const V = union(enum) { a: u8 };\n\
+             var u: U = .{ .a = 1 }; pub fn main() void { const v: V = u; _ = v; }",
+            "expected type `root.V`, found `root.U`",
+        ),
+        (
+            "var s: error{ A, B } = error.A; pub fn main() void { const x: error{A} = s; _ = x; }",
+            "expected type `error{A}`, found `error{A,B}`",
+        ),
+        (
+            "var e: anyerror = error.A; pub fn main() void { const x: error{A} = e; _ = x; }",
+            "expected type `error{A}`, found `anyerror`",
+        ),
+        (
+            "var a: [2]u8 = .{ 1, 2 }; pub fn main() void { const b: [2]u16 = a; _ = b; }",
+            "expected type `[2]u16`, found `[2]u8`",
+        ),
+        (
+            "var v: @Vector(2, u8) = .{ 1, 2 }; pub fn main() void { const w: @Vector(4, u8) = v; _ = w; }",
+            "expected type `@Vector(4, u8)`, found `@Vector(2, u8)`",
+        ),
+        (
+            "var o: ?u8 = 1; pub fn main() void { const p: ?u16 = o; _ = p; }",
+            "expected type `?u16`, found `?u8`",
+        ),
+        (
+            "var n: u32 = 1; pub fn main() void { const x: void = n; _ = x; }",
+            "expected type `void`, found `u32`",
+        ),
+        (
+            "var n: u32 = 1; pub fn main() void { const x: error{E}!void = n; _ = &x; }",
+            "expected type `error{E}!void`, found `u32`",
+        ),
+        (
+            "var x: u32 = 1; pub fn main() void { var p: ?*u32 = &x; _ = &p; const q: ?*u64 = p; _ = q; }",
+            "expected type `?*u64`, found `?*u32`",
+        ),
+    ] {
+        assert_rejects(src, want);
+    }
+    run_zig_both(
+        r#"
+const E = enum { a, b };
+const T = union(E) { a, b };
+const U = union(E) { a: u8, b };
+var a: [2]u8 = .{ 1, 2 };
+var z: [2:0]u8 = .{ 3, 4 };
+var v: @Vector(2, u8) = .{ 5, 6 };
+var e: E = .b;
+var u: U = .{ .a = 1 };
+var x: u32 = 7;
+var o: ?u8 = 8;
+pub fn main() u8 {
+    const w: @Vector(2, u16) = a;
+    const y: [2]u8 = z;
+    const k: [2]u16 = v;
+    const t: T = e;
+    const f: E = u;
+    var p: *u32 = &x;
+    _ = &p;
+    const q: ?*const u32 = p;
+    const c: [*c]u32 = p;
+    const oo: ??u8 = o;
+    const s: anyerror!?u8 = a[0];
+    var r: u32 = w[1] + y[0] + k[1] + q.?.* + c[0] + (oo.?.? - 8) + ((s catch 0).? - 1);
+    if (t == .b) r += 1;
+    if (f == .a) r += 1;
+    return @intCast(r);
+}
+"#,
+        27,
+    );
+}
+
 /// `bool`, numbers, pointers other than C pointers and structs other than
 /// tuples coerce to no other of these kinds, at run time or at comptime.
 #[test]
@@ -2010,25 +2099,10 @@ pub fn main() u8 {
     );
 }
 
-/// An array coerces to an array of the same length by coercing each
-/// element; a different length, or a sentinel the source lacks, is an error.
+/// An array coerces to an array of the same length only when its elements
+/// coerce in memory and its sentinel is kept or dropped.
 #[test]
-fn an_array_coerces_element_by_element() {
-    run_zig_both(
-        r#"
-pub fn main() u8 {
-    var arr = [_]u8{ 1, 2 };
-    var neg = [_]i8{ -3, 4 };
-    _ = .{ &arr, &neg };
-    const w: [2]u16 = arr;
-    const v: [2]i32 = neg;
-    const f: [2]f32 = .{ 1.5, 2.5 };
-    const g: [2]f64 = f;
-    return @intCast(w[1] * 10 + w[0] + @as(i32, @intCast(v[0] + v[1])) * 30 + @as(u16, @intFromFloat(g[0] + g[1])));
-}
-"#,
-        55,
-    );
+fn an_array_coerces_to_an_array_only_in_memory() {
     const SRC: &str = r#"
 var arr = [_]u8{ 1, 2 };
 var wide = [_]u32{ 1, 2 };
@@ -2044,8 +2118,12 @@ fn narrow() void {
     const z: [2]u8 = wide;
     _ = z;
 }
+fn widen() void {
+    const z: [2]u16 = arr;
+    _ = z;
+}
 pub fn main() void {
-    _ = .{ length(), sentinel(), narrow() };
+    _ = .{ length(), sentinel(), narrow(), widen() };
 }
 "#;
     let errs = compile_errors(SRC);
@@ -2054,6 +2132,7 @@ pub fn main() void {
         "expected type `[3]u8`, found `[2]u8`",
         "expected type `[2:0]u8`, found `[2]u8`",
         "expected type `[2]u8`, found `[2]u32`",
+        "expected type `[2]u16`, found `[2]u8`",
     ];
     assert_eq!(msgs, expected, "{}", format_errors(SRC, &errs));
 }

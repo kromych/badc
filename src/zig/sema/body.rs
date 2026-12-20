@@ -12646,7 +12646,8 @@ impl<'a> FnAnalyzer<'a> {
 
     /// Reports the coercion of `value`, analyzed from `src` in the current
     /// scope, to `dst` where Zig rejects it: a run-time number coerces only
-    /// to a type holding all its values, a comptime-known one if it fits.
+    /// to a type holding all its values, a comptime-known one if it fits,
+    /// and another run-time value as `runtime_coercion_ok` decides.
     /// The comptime value coerced to `dst`'s payload, when that decided it.
     fn check_coercion(
         &mut self,
@@ -12680,8 +12681,7 @@ impl<'a> FnAnalyzer<'a> {
         if self.ptr_coercion_notes(value.ty, target).is_empty()
             && !self.sema.pointer_coercion_ok(value.ty, target)
         {
-            self.sema
-                .err_coercion(self.file, value.span, value.ty, target);
+            self.sema.err_coercion(self.file, value.span, value.ty, dst);
             return None;
         }
         match value.kind {
@@ -12709,7 +12709,17 @@ impl<'a> FnAnalyzer<'a> {
                 return known
                     .then(|| (self.sema).coerce_comptime(self.file, value.span, cv, target));
             }
-            _ if self.sema.runtime_coerces(num_src, num_dst) => return None,
+            _ if self.sema.runtime_coerces(num_src, num_dst) => {
+                let t = &self.sema.types;
+                let num = |x: TypeId| t.int_info(x).is_some() || t.float_bits(x).is_some();
+                if !(num(value.ty) && num(dst))
+                    && !self.sema.runtime_coercion_ok(value.ty, dst)
+                    && self.try_eval_comptime(src, None).is_none()
+                {
+                    (self.sema).err_coercion(self.file, value.span, value.ty, dst);
+                }
+                return None;
+            }
             _ => {}
         }
         match self.try_eval_comptime(src, None) {

@@ -2,6 +2,7 @@
 //! coercion (`coerceInMemoryAllowed`) they rest on.
 
 use super::Sema;
+use super::comptime_val::one_possible_value;
 use crate::zig::ast::PtrSize;
 use crate::zig::types::{PtrTypeInfo, TypeId, TypeKind};
 
@@ -264,6 +265,84 @@ impl Sema {
                     && (df.params.iter().zip(&sf.params))
                         .all(|(&dp, &sp)| self.in_memory(sp, dp, dest_is_mut))
             }
+            _ => false,
+        }
+    }
+
+    /// Whether a value of `src` not known at comptime coerces to `dst`, as
+    /// Zig's `coerceExtra` decides: in memory, as a number, as the payload
+    /// of an optional or error union, as a pointer, between a union and its
+    /// tag, and element by element between arrays and vectors. Two pointers
+    /// are left to `pointer_coercion_ok`, which `check_coercion` applies
+    /// with its notes.
+    pub fn runtime_coercion_ok(&mut self, src: TypeId, dst: TypeId) -> bool {
+        if src == dst
+            || matches!(src, TypeId::NORETURN | TypeId::UNDEFINED | TypeId::GENERIC)
+            || dst == TypeId::GENERIC
+            || self.in_memory(dst, src, false)
+        {
+            return true;
+        }
+        let t = &self.types;
+        if [src, dst]
+            .iter()
+            .all(|&x| t.int_info(x).is_some() || t.float_bits(x).is_some())
+        {
+            return self.runtime_coerces(src, dst);
+        }
+        let pointers = self.pointer_of(src).is_some() && self.pointer_of(dst).is_some();
+        match (self.types.get(dst).clone(), self.types.get(src).clone()) {
+            // Values of these types are comptime-known.
+            (
+                _,
+                TypeKind::EnumLiteral
+                | TypeKind::Type
+                | TypeKind::ComptimeInt
+                | TypeKind::ComptimeFloat,
+            ) => true,
+            (TypeKind::Optional(_), TypeKind::Null) => true,
+            (TypeKind::Optional(_), TypeKind::Optional(_)) => {
+                pointers || self.optional_wraps_optional(dst, src)
+            }
+            (TypeKind::Optional(child), _) => self.runtime_coercion_ok(src, child),
+            (TypeKind::ErrorUnion { err, .. }, TypeKind::ErrorSet(_) | TypeKind::AnyError) => {
+                self.in_memory(err, src, false)
+            }
+            (TypeKind::ErrorUnion { payload, .. }, _) => self.runtime_coercion_ok(src, payload),
+            (TypeKind::Pointer(_), TypeKind::Pointer(_)) => true,
+            (TypeKind::Pointer(p), TypeKind::Null) => p.size == PtrSize::C,
+            (TypeKind::Pointer(p), TypeKind::Optional(child)) => {
+                p.size == PtrSize::C
+                    && matches!(self.types.get(child), TypeKind::Pointer(_))
+                    && self.pointer_coerces(child, dst)
+            }
+            (TypeKind::Pointer(p), TypeKind::Int { signed, .. }) if p.size == PtrSize::C => {
+                let addr = if signed { TypeId::ISIZE } else { TypeId::USIZE };
+                self.runtime_coercion_ok(src, addr)
+            }
+            (TypeKind::Enum(_), TypeKind::Union(u)) => u.tag_ty == Some(dst),
+            (TypeKind::Union(u), TypeKind::Enum(_)) => {
+                u.tag_ty == Some(src)
+                    && (u.fields.iter()).all(|f| one_possible_value(&self.types, f.ty).is_some())
+            }
+            (TypeKind::Array(d), TypeKind::Array(s)) => {
+                d.len == s.len
+                    && (d.sentinel.is_none() || d.sentinel == s.sentinel)
+                    && self.in_memory(d.child, s.child, false)
+            }
+            (TypeKind::Array(d), TypeKind::Vector(s)) => {
+                d.len == u64::from(s.len) && self.runtime_coercion_ok(s.child, d.child)
+            }
+            (TypeKind::Vector(d), TypeKind::Array(s)) => {
+                u64::from(d.len) == s.len && self.runtime_coercion_ok(s.child, d.child)
+            }
+            (TypeKind::Vector(d), TypeKind::Vector(s)) => {
+                d.len == s.len && self.runtime_coercion_ok(s.child, d.child)
+            }
+            (
+                TypeKind::Struct(_) | TypeKind::Array(_) | TypeKind::Vector(_),
+                TypeKind::Struct(s),
+            ) => s.is_tuple,
             _ => false,
         }
     }

@@ -313,9 +313,9 @@ fn refuse_unsupported(cli: &Cli, inputs: &Inputs, part: &Partition) {
         );
     }
     if cli.compile_only {
-        if !inputs.archives.is_empty() || cli.link.lib_names().next().is_some() {
+        if !inputs.archives.is_empty() || cli.link.names_libraries() {
             eprintln!(
-                "badc: -c is incompatible with archive inputs / -l flags \
+                "badc: -c is incompatible with archive inputs / -l and -framework flags \
                  (object emit doesn't involve linking)"
             );
             std::process::exit(1);

@@ -704,9 +704,9 @@ fn compile_each_fortran_unit<F>(
 }
 
 fn compile_fortran_objects(cli: &Cli, f_sources: &[String], inputs: &Inputs, stdin: &StdinSource) {
-    if !inputs.archives.is_empty() || cli.link.lib_names().next().is_some() {
+    if !inputs.archives.is_empty() || cli.link.names_libraries() {
         eprintln!(
-            "badc: -c is incompatible with archive inputs / -l flags \
+            "badc: -c is incompatible with archive inputs / -l and -framework flags \
              (object emit doesn't involve linking)"
         );
         std::process::exit(1);
@@ -757,9 +757,9 @@ fn compile_fortran_objects(cli: &Cli, f_sources: &[String], inputs: &Inputs, std
 }
 
 fn build_fortran_archive(cli: &Cli, f_sources: &[String], inputs: &Inputs, stdin: &StdinSource) {
-    if !inputs.archives.is_empty() || cli.link.lib_names().next().is_some() {
+    if !inputs.archives.is_empty() || cli.link.names_libraries() {
         eprintln!(
-            "badc: --ar can't be combined with archive inputs / -l flags \
+            "badc: --ar can't be combined with archive inputs / -l and -framework flags \
              (the archive is an output, not a link target)"
         );
         std::process::exit(1);

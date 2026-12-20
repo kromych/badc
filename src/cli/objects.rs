@@ -12,9 +12,9 @@ pub(crate) fn compile_objects(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
     let Inputs {
         sources, archives, ..
     } = inputs;
-    if !archives.is_empty() || cli.link.lib_names().next().is_some() {
+    if !archives.is_empty() || cli.link.names_libraries() {
         eprintln!(
-            "badc: -c is incompatible with archive inputs / -l flags \
+            "badc: -c is incompatible with archive inputs / -l and -framework flags \
              (object emit doesn't involve linking)"
         );
         std::process::exit(1);
@@ -396,9 +396,9 @@ fn build_archive_inner(
         archives,
         ..
     } = inputs;
-    if !archives.is_empty() || cli.link.lib_names().next().is_some() {
+    if !archives.is_empty() || cli.link.names_libraries() {
         eprintln!(
-            "badc: --ar can't be combined with archive inputs / -l flags \
+            "badc: --ar can't be combined with archive inputs / -l and -framework flags \
              (the archive is an output, not a link target)"
         );
         std::process::exit(1);

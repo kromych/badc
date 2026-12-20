@@ -1698,6 +1698,57 @@ fn a_mach_o_link_under_a_sysroot_takes_its_libsystem() {
     );
 }
 
+// `-framework <name>` links `<name>.framework`'s `.tbd` stub from the first
+// `-F` directory holding one, as ld64 does, and the image loads the
+// framework by the install name the stub declares. A name no directory
+// holds, and a framework named for another format, are errors.
+#[test]
+fn a_framework_links_its_tbd_stub_from_an_f_directory() {
+    let dir = tempdir("mach-o-framework");
+    write_source(
+        &dir,
+        "main.c",
+        "int fw_answer(void);\nint main(void) { return fw_answer(); }\n",
+    );
+    let fw = dir.join("fw/Demo.framework");
+    std::fs::create_dir_all(&fw).expect("create the framework");
+    let stub = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64-macos ]\n\
+                install-name:    '/Library/Frameworks/Demo.framework/Versions/A/Demo'\n\
+                exports:\n\
+                \x20 - targets:         [ arm64-macos ]\n\
+                \x20   symbols:         [ _fw_answer ]\n...\n";
+    std::fs::write(fw.join("Demo.tbd"), stub).expect("write the stub");
+    let link = |args: &[&str]| {
+        Command::new(badc())
+            .args(["-q", "main.c", "-o", "prog"])
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .expect("run badc")
+    };
+    let out = link(&["--target=macos-aarch64", "-Ffw", "-framework", "Demo"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let image = std::fs::read(dir.join("prog")).expect("read the image");
+    let name = b"/Library/Frameworks/Demo.framework/Versions/A/Demo";
+    assert!(image.windows(name.len()).any(|w| w == name));
+    let out = link(&["--target=macos-aarch64", "-F", "fw", "-framework", "Absent"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("cannot find framework `Absent`"),
+        "{err}"
+    );
+    let out = link(&["--target=linux-x64", "-Ffw", "-framework", "Demo"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("names a Mach-O framework"),
+        "{err}"
+    );
+}
+
 // A library's export without the C underscore binds the asm label that
 // spells it, and the image imports each symbol as the library ships it.
 #[test]

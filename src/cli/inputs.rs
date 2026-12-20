@@ -125,6 +125,34 @@ fn pe_library_spellings(name: &str) -> [String; 7] {
     ]
 }
 
+/// The directories `-framework` searches: the `-F` ones, then the SDK's
+/// `System/Library/Frameworks` and `Library/Frameworks` under a declared
+/// sysroot, as ld64 searches them under `-syslibroot`.
+pub(crate) fn framework_dirs(flags: &[String], sysroot: Option<&std::path::Path>) -> Vec<String> {
+    let mut dirs = flags.to_vec();
+    if let Some(root) = sysroot {
+        let std_dirs = [
+            "System/Library/Frameworks".to_string(),
+            "Library/Frameworks".to_string(),
+        ];
+        dirs.extend(super::paths::existing_dirs(root, &std_dirs));
+    }
+    dirs
+}
+
+/// Locate `-framework <name>`: `<name>.framework` in the first directory
+/// holding one, its `.tbd` text stub preferred over its library as ld64
+/// prefers it.
+pub(crate) fn find_framework(name: &str, dirs: &[String]) -> Option<String> {
+    dirs.iter().find_map(|dir| {
+        let fw = std::path::Path::new(dir).join(format!("{name}.framework"));
+        [fw.join(format!("{name}.tbd")), fw.join(name)]
+            .into_iter()
+            .find(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned())
+    })
+}
+
 /// Locate a `-l<name>` library on the search path. Prefers the
 /// unversioned shared library, then a versioned one (shortest match --
 /// the bare SONAME version), then the static archive. ELF spells the
@@ -443,6 +471,8 @@ enum Named {
     },
     /// A shared library given by its path, read as `-l` reads one.
     SharedPath(String),
+    /// `-framework <name>`.
+    Framework(String),
 }
 
 /// The positional inputs classified by extension, the libraries `-l`
@@ -522,6 +552,7 @@ impl Inputs {
                     }),
                     LinkMarker::Group(open) => named.push(Named::Input(LinkInput::Group(*open))),
                     LinkMarker::WholeArchive(on) => *whole = *on,
+                    LinkMarker::Framework(name) => named.push(Named::Framework(name.clone())),
                 }
             }
         };
@@ -657,6 +688,29 @@ impl Inputs {
                     continue;
                 }
                 Named::Lib { name, whole } => (name, whole),
+                Named::Framework(name) if in_process => refuse(format!("`-framework {name}`")),
+                Named::Framework(name) => {
+                    if cli.target.binary_format() != badc::BinaryFormat::MachO {
+                        eprintln!("badc: error: `-framework {name}` names a Mach-O framework");
+                        std::process::exit(1);
+                    }
+                    let dirs = framework_dirs(&cli.link.framework_paths, cli.sysroot.as_deref());
+                    let Some(path) = find_framework(&name, &dirs) else {
+                        eprintln!(
+                            "badc: error: cannot find framework `{name}` ({} directories \
+                             probed; -F<dir> names a directory, --sysroot=<dir> the SDK)",
+                            dirs.len()
+                        );
+                        std::process::exit(1);
+                    };
+                    if let Err(e) =
+                        ingest_linker_input(self, &path, &search_paths, cli.target, false, 0)
+                    {
+                        eprintln!("badc: error: {e}");
+                        std::process::exit(1);
+                    }
+                    continue;
+                }
                 Named::SharedPath(path) if in_process => refuse(format!("`{path}`")),
                 Named::SharedPath(path) => {
                     if let Err(e) =

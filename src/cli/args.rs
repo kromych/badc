@@ -368,6 +368,8 @@ pub(crate) enum LinkMarker {
     Group(bool),
     /// `--whole-archive` when true, `--no-whole-archive` when false.
     WholeArchive(bool),
+    /// `-framework <name>`: a Mach-O framework's library.
+    Framework(String),
 }
 
 /// Options that shape a link.
@@ -387,6 +389,9 @@ pub(crate) struct Link {
     /// ld64's `-bundle_loader`: the executable a bundle binds its imports to.
     pub(crate) bundle_loader: Option<PathBuf>,
     pub(crate) library_paths: Vec<String>,
+    /// `-F<dir>`: the directories `-framework` searches ahead of the
+    /// sysroot's.
+    pub(crate) framework_paths: Vec<String>,
     /// `-T` / `--script`: switches to the per-input-section engine.
     pub(crate) script_path: Option<PathBuf>,
     pub(crate) orphan_handling: badc::OrphanHandling,
@@ -473,6 +478,12 @@ impl Link {
         })
     }
 
+    /// Whether the command names a library to link: `-l` or `-framework`.
+    pub(crate) fn names_libraries(&self) -> bool {
+        (self.markers.iter())
+            .any(|(_, m)| matches!(m, LinkMarker::Lib(_) | LinkMarker::Framework(_)))
+    }
+
     /// Group bounds on the command line pair up without nesting; a group a
     /// linker script opens may sit inside one.
     fn check_groups(&self) -> Result<(), ParseError> {
@@ -507,6 +518,7 @@ impl Default for Link {
             mach_o: badc::MachOImageOptions::default(),
             bundle_loader: None,
             library_paths: Vec::new(),
+            framework_paths: Vec::new(),
             script_path: None,
             orphan_handling: badc::OrphanHandling::Place,
             build_id: badc::BuildId::None,
@@ -1072,7 +1084,11 @@ fn read_args(p: &mut Parser, argv: Vec<String>) -> Result<Option<Parsed>, ParseE
                 continue;
             }
             if a.starts_with('-') && a != "-" {
-                let is_link = linker_group(a) || a.starts_with("-l") || a.starts_with("-L");
+                let is_link = linker_group(a)
+                    || a.starts_with("-l")
+                    || a.starts_with("-L")
+                    || a.starts_with("-F")
+                    || a == "-framework";
                 if saw_positional && !is_link {
                     break;
                 }
@@ -1088,6 +1104,8 @@ fn read_args(p: &mut Parser, argv: Vec<String>) -> Result<Option<Parsed>, ParseE
                         | "-U"
                         | "-L"
                         | "-l"
+                        | "-F"
+                        | "-framework"
                         | "-u"
                         | "-T"
                         | "-e"
@@ -3041,6 +3059,17 @@ impl Parser {
                 .library_paths
                 .push(operand(iter, "badc: error: -L requires a directory")?),
             s if s.starts_with("-L") && s.len() > 2 => link.library_paths.push(s[2..].to_string()),
+            "-F" => link
+                .framework_paths
+                .push(operand(iter, "badc: error: -F requires a directory")?),
+            s if s.starts_with("-F") && s.len() > 2 => {
+                link.framework_paths.push(s[2..].to_string())
+            }
+            "-framework" => {
+                let name = operand(iter, "badc: error: -framework requires a framework name")?;
+                link.markers
+                    .push((self.positional.len(), LinkMarker::Framework(name)));
+            }
             // `--entry=<sym>` fixes the image entry symbol at the link
             // step, so precompiled `.o` inputs need no `#pragma
             // entrypoint` stub. Mirrors the pragma but wins over it.

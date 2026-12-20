@@ -146,6 +146,11 @@ Multi-TU knobs:
                            Searched in the -L directories, then in the
                            standard directories under --sysroot; no
                            other directory is read.
+  -F <dir>                 Framework search path for `-framework`,
+                           ahead of System/Library/Frameworks and
+                           Library/Frameworks under --sysroot.
+  -framework <name>        Link the Mach-O framework `<name>`: its
+                           `.tbd` stub, else its library.
   -u <symbol>, -u<symbol>, --undefined=<symbol>
                            Treat <symbol> as referenced, so the archive
                            member defining it joins the link.

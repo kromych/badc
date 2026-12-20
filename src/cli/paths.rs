@@ -155,7 +155,7 @@ fn target_arch_name(target: Target) -> &'static str {
     }
 }
 
-fn existing_dirs(root: &Path, dirs: &[String]) -> Vec<String> {
+pub(crate) fn existing_dirs(root: &Path, dirs: &[String]) -> Vec<String> {
     dirs.iter()
         .map(|d| root.join(d))
         .filter(|p| p.is_dir())

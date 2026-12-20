@@ -442,6 +442,32 @@ impl<'a> BodyChecker<'a> {
                 self.infer_generic_tuple_ctor_ty(gid, Some(v_idx), eff_ty_args, expected, span)?
             {
                 inferred
+            } else if eff_ty_args.is_empty()
+                && expected.is_none()
+                && let Some(item_ty) = self.rpit_iter_item
+                && self
+                    .sema
+                    .mono_type_origin
+                    .get(&item_ty)
+                    .is_some_and(|(og, _)| *og == gid)
+                && self
+                    .expected_closure_sig
+                    .as_ref()
+                    .is_some_and(|(cparams, _)| {
+                        matches!(
+                            self.sema.types.get(item_ty),
+                            TypeKind::Enum(e)
+                                if e.variants.get(v_idx).is_some_and(|v| {
+                                    v.fields.len() == cparams.len()
+                                        && v.fields
+                                            .iter()
+                                            .zip(cparams.iter())
+                                            .all(|(f, &cpt)| cpt == f.ty)
+                                })
+                        )
+                    })
+            {
+                item_ty
             } else if let Some(defaulted) = {
                 let tpl_gens = self.sema.generic_types[gid.0 as usize].generics.clone();
                 let tpl_mod = self.sema.generic_types[gid.0 as usize].mod_id;
@@ -1313,11 +1339,43 @@ impl<'a> BodyChecker<'a> {
                             (self.sema.resolve_type(p0_te, fn_mod, Some(rt)).ok() == Some(p0))
                                 .then_some(rt)
                         } else {
+                            let mut all_gens = imp_gens.clone();
+                            for gp in &fdecl.generics {
+                                let gname = match gp {
+                                    GenericParam::Type { name, .. }
+                                    | GenericParam::Const { name, .. } => name,
+                                };
+                                if !all_gens.iter().any(|eg| match eg {
+                                    GenericParam::Type { name, .. }
+                                    | GenericParam::Const { name, .. } => name == gname,
+                                }) {
+                                    all_gens.push(gp.clone());
+                                }
+                            }
                             let mut inf_t = BTreeMap::new();
                             let mut inf_c = BTreeMap::new();
                             self.sema.unify_type_expr(
-                                p0_te, p0, &imp_gens, &mut inf_t, &mut inf_c, fn_mod, None,
+                                p0_te, p0, &all_gens, &mut inf_t, &mut inf_c, fn_mod, None,
                             );
+                            for gp in &all_gens {
+                                if let GenericParam::Type {
+                                    name, assoc_bounds, ..
+                                } = gp
+                                    && let Some(&bt) = inf_t.get(name)
+                                {
+                                    for (bp, aname, rhs_te) in assoc_bounds {
+                                        if let Some(btid) = self.sema.resolve_trait_path(bp, fn_mod)
+                                            && let Some(aval) =
+                                                self.sema.resolve_assoc_type(bt, Some(btid), aname)
+                                        {
+                                            self.sema.unify_type_expr(
+                                                rhs_te, aval, &all_gens, &mut inf_t, &mut inf_c,
+                                                fn_mod, None,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
                             self.try_resolve_under(&imp_target, imp_mod, None, None, &inf_t, &inf_c)
                         };
                         if let Some(ct) = cand_ty {
@@ -1360,9 +1418,15 @@ impl<'a> BodyChecker<'a> {
                 .as_ref()
                 .map(|(ps, r)| (ps.clone(), *r))
                 .or_else(|| {
-                    expected.and_then(|et| match self.sema.types.get(et) {
-                        TypeKind::FnPtr(fp) => Some((fp.params.clone(), Some(fp.ret))),
-                        _ => None,
+                    expected.and_then(|et| {
+                        let inner_et = self.sema.types.deref_inner(et).unwrap_or(et);
+                        match self.sema.types.get(inner_et) {
+                            TypeKind::FnPtr(fp) => Some((fp.params.clone(), Some(fp.ret))),
+                            TypeKind::DynTrait(dt) => {
+                                dt.fn_sig.as_ref().map(|(ps, r)| (ps.clone(), Some(*r)))
+                            }
+                            _ => None,
+                        }
                     })
                 });
             if let Some((ps, r)) = fn_hint {

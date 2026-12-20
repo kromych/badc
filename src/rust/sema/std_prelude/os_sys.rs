@@ -2717,7 +2717,7 @@ pub mod panic {
         }
     }
 
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub struct Location {
         file_: &str,
         line_: u32,

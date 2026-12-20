@@ -593,6 +593,32 @@ impl Sema {
                                 }
                             }
                             if next_ty.is_none() {
+                                for (btid, _) in &hints {
+                                    let supers = self.collect_supertraits(*btid);
+                                    for stid in supers {
+                                        if stid == *btid {
+                                            continue;
+                                        }
+                                        if let Some(t) = self.resolve_assoc_type_with_args(
+                                            cur_ty,
+                                            Some(stid),
+                                            &[],
+                                            assoc,
+                                            &[],
+                                            mod_id,
+                                            self_ty,
+                                            Span::DUMMY,
+                                        ) {
+                                            next_ty = Some(t);
+                                            break;
+                                        }
+                                    }
+                                    if next_ty.is_some() {
+                                        break;
+                                    }
+                                }
+                            }
+                            if next_ty.is_none() {
                                 for (_, btargs) in &hints {
                                     if let Some(t) = self.resolve_assoc_type_with_args(
                                         cur_ty,
@@ -881,7 +907,9 @@ impl Sema {
             if let Some(&tid) = self.modules[mod_id].types.get(name) {
                 return Some(tid);
             }
-            if self.modules[mod_id].generic_types.contains_key(name) {
+            if self.modules[mod_id].generic_types.contains_key(name)
+                || self.modules[mod_id].traits.contains_key(name)
+            {
                 return None;
             }
             let mut anon_cur = mod_id;
@@ -892,7 +920,9 @@ impl Sema {
                 if let Some(&tid) = self.modules[parent].types.get(name) {
                     return Some(tid);
                 }
-                if self.modules[parent].generic_types.contains_key(name) {
+                if self.modules[parent].generic_types.contains_key(name)
+                    || self.modules[parent].traits.contains_key(name)
+                {
                     return None;
                 }
                 anon_cur = parent;
@@ -916,7 +946,9 @@ impl Sema {
                 if let Some(&tid) = self.modules[m].types.get(name) {
                     return Some(tid);
                 }
-                if self.modules[m].generic_types.contains_key(name) {
+                if self.modules[m].generic_types.contains_key(name)
+                    || self.modules[m].traits.contains_key(name)
+                {
                     return None;
                 }
                 cur = self.modules[m].parent;

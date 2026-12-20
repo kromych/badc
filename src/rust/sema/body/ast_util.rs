@@ -188,6 +188,30 @@ pub(super) fn is_untyped_float_expr(e: &Expr) -> bool {
             op: UnaryOp::Neg,
             expr,
         } => is_untyped_float_expr(expr),
+        ExprKind::Binary {
+            op: BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div | BinOpKind::Rem,
+            lhs,
+            rhs,
+        } => is_untyped_float_expr(lhs) && is_untyped_float_expr(rhs),
+        ExprKind::Block { block, .. } => block.tail.as_deref().is_some_and(is_untyped_float_expr),
+        ExprKind::If {
+            then_blk,
+            else_expr: Some(ee),
+            ..
+        } => {
+            let then_f = then_blk.tail.as_deref().is_some_and(is_untyped_float_expr);
+            let then_div = then_blk.tail.is_none() && block_diverges(then_blk);
+            let else_f = is_untyped_float_expr(ee);
+            let else_div = expr_diverges_simple(ee);
+            (then_f || else_f) && (then_f || then_div) && (else_f || else_div)
+        }
+        ExprKind::Match { arms, .. } => {
+            !arms.is_empty()
+                && arms.iter().any(|a| is_untyped_float_expr(&a.body))
+                && arms
+                    .iter()
+                    .all(|a| is_untyped_float_expr(&a.body) || expr_diverges_simple(&a.body))
+        }
         _ => false,
     }
 }
@@ -199,9 +223,7 @@ pub(super) fn expr_is_closure_like(e: &Expr) -> bool {
             op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
             expr,
         } => expr_is_closure_like(expr),
-        ExprKind::Block { block, .. } if block.stmts.is_empty() => {
-            block.tail.as_deref().is_some_and(expr_is_closure_like)
-        }
+        ExprKind::Block { block, .. } => block.tail.as_deref().is_some_and(expr_is_closure_like),
         _ => false,
     }
 }
@@ -385,6 +407,10 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
             }
             async_blk_needs_hint(body)
         }
+        ExprKind::ConstBlock(block) => block
+            .tail
+            .as_deref()
+            .is_some_and(expr_needs_inference_hint),
         ExprKind::Array(es) => es.is_empty() || es.iter().any(expr_needs_inference_hint),
         ExprKind::Tuple(es) => es.iter().any(expr_needs_inference_hint),
         ExprKind::ArrayRepeat { value, .. } => {
@@ -396,6 +422,15 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                         parent_ty_args,
                         ..
                     } if segs.len() >= 2 && parent_ty_args.is_empty()
+                )
+                || matches!(
+                    &value.kind,
+                    ExprKind::Call { callee, .. }
+                        if matches!(
+                            &callee.kind,
+                            ExprKind::Path { segs, parent_ty_args, ty_args }
+                                if segs.len() >= 2 && parent_ty_args.is_empty() && ty_args.is_empty()
+                        )
                 )
         }
         ExprKind::If {
@@ -526,12 +561,28 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                     _ => false,
                 }
             }
+            let scrut_needs_hint = expr_needs_inference_hint(scrutinee);
+            let arm_uses_untyped_pat_var = |a: &MatchArm| -> bool {
+                if scrut_needs_hint
+                    && let PatKind::Ident {
+                        name: pn,
+                        subpat: None,
+                        ..
+                    } = &a.pat.kind
+                {
+                    expr_mentions_ident(&a.body, pn)
+                        && !matches!(&a.body.kind, ExprKind::Cast { ty, .. } if !type_expr_has_infer(ty))
+                } else {
+                    false
+                }
+            };
             let has_concrete_arm = arms.iter().any(|a| {
                 !arm_is_diverging(&a.body)
                     && !is_bare_none_path(&a.body)
                     && !is_untyped_int_expr(&a.body)
                     && !is_untyped_float_expr(&a.body)
                     && !expr_needs_inference_hint(&a.body)
+                    && !arm_uses_untyped_pat_var(a)
             });
             if has_concrete_arm {
                 return false;

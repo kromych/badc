@@ -248,7 +248,7 @@ impl Sema {
         trait_arg_tys: &[TypeId],
         depth: usize,
     ) -> bool {
-        if depth > 48 {
+        if depth > 128 {
             self.trait_depth_limit_hit = true;
             return false;
         }
@@ -696,6 +696,21 @@ impl Sema {
         true
     }
 
+    pub(crate) fn peel_fn_wrappers(&self, mut ty: TypeId) -> TypeId {
+        for _ in 0..8 {
+            if let Some(inner) = self
+                .box_inner_ty(ty)
+                .or_else(|| self.rc_inner_ty(ty))
+                .or_else(|| self.types.deref_inner(ty))
+            {
+                ty = inner;
+            } else {
+                break;
+            }
+        }
+        ty
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn satisfies_param_bounds(
         &mut self,
@@ -729,11 +744,7 @@ impl Sema {
             return true;
         };
         if let Some(ref fb) = fn_bound_opt {
-            let fn_inner = self
-                .box_inner_ty(concrete_ty)
-                .or_else(|| self.rc_inner_ty(concrete_ty))
-                .or_else(|| self.types.deref_inner(concrete_ty))
-                .unwrap_or(concrete_ty);
+            let fn_inner = self.peel_fn_wrappers(concrete_ty);
             let actual_params: Option<Vec<TypeId>> = self
                 .closures
                 .get(&concrete_ty)
@@ -883,6 +894,14 @@ impl Sema {
         if !assoc_bounds.is_empty() {
             let mut local_subst = subst.cloned().unwrap_or_default();
             local_subst.types.insert(String::from(pname), concrete_ty);
+            if local_subst.trait_bound_args.is_empty() {
+                self.bind_generic_trait_bound_args(
+                    generics,
+                    mod_id,
+                    self_for_resolve,
+                    &mut local_subst,
+                );
+            }
             for (tpath, aname, rhs_te) in &assoc_bounds {
                 let mentions_unbound = generics.iter().any(|gp| match gp {
                     GenericParam::Type { name, .. } => {
@@ -2888,7 +2907,7 @@ impl Sema {
         call_self_ty: Option<TypeId>,
         span: Span,
     ) -> Option<TypeId> {
-        if self.assoc_type_active.len() >= 32 {
+        if self.assoc_type_active.len() >= 96 {
             return None;
         }
         let top_level = self.assoc_type_active.is_empty() && self.deduce_assoc_depth == 0;
@@ -2953,7 +2972,7 @@ impl Sema {
         call_self_ty: Option<TypeId>,
         span: Span,
     ) -> Option<TypeId> {
-        if self.assoc_type_active.len() >= 32 {
+        if self.assoc_type_active.len() >= 96 {
             return None;
         }
         if let TypeKind::DynTrait(dt) = self.types.get(concrete_ty).clone() {
@@ -2999,11 +3018,7 @@ impl Sema {
                 )
             })
         {
-            let fn_inner = self
-                .box_inner_ty(concrete_ty)
-                .or_else(|| self.rc_inner_ty(concrete_ty))
-                .or_else(|| self.types.deref_inner(concrete_ty))
-                .unwrap_or(concrete_ty);
+            let fn_inner = self.peel_fn_wrappers(concrete_ty);
             let fn_ret = if let Some(ci) = self
                 .closures
                 .get(&concrete_ty)
@@ -3538,13 +3553,18 @@ impl Sema {
             }
         }
         if assoc_name == "Output" {
-            if let Some(cinfo) = self.closures.get(&concrete_ty) {
+            let fn_inner = self.peel_fn_wrappers(concrete_ty);
+            if let Some(cinfo) = self
+                .closures
+                .get(&concrete_ty)
+                .or_else(|| self.closures.get(&fn_inner))
+            {
                 return Some(cinfo.ret);
             }
-            if let TypeKind::FnPtr(fp) = self.types.get(concrete_ty) {
+            if let TypeKind::FnPtr(fp) = self.types.get(fn_inner) {
                 return Some(fp.ret);
             }
-            if let TypeKind::DynTrait(dt) = self.types.get(concrete_ty)
+            if let TypeKind::DynTrait(dt) = self.types.get(fn_inner)
                 && let Some((_, ret)) = dt.fn_sig
             {
                 return Some(ret);

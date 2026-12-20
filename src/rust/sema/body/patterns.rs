@@ -344,6 +344,22 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     let id = self.alloc_local(name.clone(), local_ty, *is_mut, false, span);
                     self.bind_local(name.clone(), id);
+                    {
+                        let base_ty = self.sema.types.deref_inner(local_ty).unwrap_or(local_ty);
+                        if !self.sema.types.is_numeric(base_ty)
+                            && !matches!(
+                                self.sema.types.get(base_ty),
+                                TypeKind::Bool
+                                    | TypeKind::Char
+                                    | TypeKind::Unit
+                                    | TypeKind::Str
+                                    | TypeKind::Slice(_)
+                            )
+                            && self.ty_trait_bound_hints.contains_key(&base_ty)
+                        {
+                            self.type_param_vars.insert(name.clone());
+                        }
+                    }
                     if let Some(or_map) = &mut self.or_pat_bindings {
                         or_map.insert(name.clone(), id);
                     }

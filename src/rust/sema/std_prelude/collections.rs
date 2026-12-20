@@ -4153,6 +4153,10 @@ pub mod collections {
             pub fn len(&self) -> usize { self.data.len() }
             pub fn is_empty(&self) -> bool { self.data.is_empty() }
             pub fn clear(&mut self) { self.data.clear(); }
+            pub fn drain(&mut self) -> crate::vec::IntoIter<T> {
+                let v = crate::mem::replace(&mut self.data, Vec::new());
+                v.into_iter()
+            }
             pub fn peek(&self) -> Option<&T> { self.data.get(0) }
             pub fn into_vec(self) -> Vec<T> { self.data }
             pub fn iter(&self) -> crate::slice::SliceIter<T> { self.data.iter() }

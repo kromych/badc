@@ -403,6 +403,40 @@ impl<'a> BodyChecker<'a> {
         {
             let hr = self.check_expr(rhs, Some(hl.ty))?;
             (hl, hr)
+        } else if is_cmp
+            && let ExprKind::Call { callee, args } = &rhs.kind
+            && args.len() == 1
+            && matches!(
+                &callee.kind,
+                ExprKind::Path { segs, .. } if segs.last().map(String::as_str) == Some("Some")
+            )
+            && self.expr_has_unbound_generic_ret(lhs)
+            && let Some(some_ty) = self.quick_infer_expr_ty(&args[0])
+            && let Some(ogid) = self.sema.core_option_gid()
+            && let Ok(opt_hint) =
+                self.sema
+                    .instantiate_generic_type_mono(ogid, vec![MonoArg::Type(some_ty)], span)
+            && let Ok(hl) = self.check_expr(lhs, Some(opt_hint))
+        {
+            let hr = self.check_expr(rhs, Some(hl.ty))?;
+            (hl, hr)
+        } else if is_cmp
+            && let ExprKind::Call { callee, args } = &lhs.kind
+            && args.len() == 1
+            && matches!(
+                &callee.kind,
+                ExprKind::Path { segs, .. } if segs.last().map(String::as_str) == Some("Some")
+            )
+            && self.expr_has_unbound_generic_ret(rhs)
+            && let Some(some_ty) = self.quick_infer_expr_ty(&args[0])
+            && let Some(ogid) = self.sema.core_option_gid()
+            && let Ok(opt_hint) =
+                self.sema
+                    .instantiate_generic_type_mono(ogid, vec![MonoArg::Type(some_ty)], span)
+            && let Ok(hr) = self.check_expr(rhs, Some(opt_hint))
+        {
+            let hl = self.check_expr(lhs, Some(hr.ty))?;
+            (hl, hr)
         } else if !is_shift && (is_cmp || !exp_is_num_or_bool) && lhs_is_untyped && !rhs_is_untyped
         {
             let mut hr = self.check_expr(rhs, None)?;
@@ -449,38 +483,56 @@ impl<'a> BodyChecker<'a> {
                             let imp_ref = &self.sema.trait_impls[idx];
                             let imp_mod = imp_ref.mod_id;
                             let block = alloc::rc::Rc::clone(&imp_ref.block);
-                            if !block.generics.is_empty() {
-                                continue;
-                            }
                             let Some((_, ref imp_targs)) = block.trait_path else {
                                 continue;
                             };
-                            let Ok(lhs_ty) = self.sema.resolve_type(&block.target, imp_mod, None)
-                            else {
-                                continue;
+                            let (lhs_ty, rhs_matches) = if block.generics.is_empty() {
+                                let Ok(lt) = self.sema.resolve_type(&block.target, imp_mod, None)
+                                else {
+                                    continue;
+                                };
+                                let rt = if let Some(GenericArg::Type(rte)) = imp_targs.first() {
+                                    self.sema.resolve_type(rte, imp_mod, Some(lt)).ok()
+                                } else {
+                                    Some(lt)
+                                };
+                                (lt, rt == Some(hr.ty))
+                            } else {
+                                let Some(GenericArg::Type(rte)) = imp_targs.first() else {
+                                    continue;
+                                };
+                                let Some(subst) = self.sema.match_impl_target(
+                                    &block.generics,
+                                    rte,
+                                    hr.ty,
+                                    imp_mod,
+                                ) else {
+                                    continue;
+                                };
+                                self.sema.push_subst(subst);
+                                let lt_opt =
+                                    self.sema.resolve_type(&block.target, imp_mod, None).ok();
+                                self.sema.pop_subst();
+                                let Some(lt) = lt_opt else {
+                                    continue;
+                                };
+                                (lt, true)
                             };
                             let kind_ok = if want_int {
                                 self.sema.types.is_int(lhs_ty)
                             } else {
                                 self.sema.types.is_float(lhs_ty)
                             };
-                            if !kind_ok {
+                            if !kind_ok || !rhs_matches {
                                 continue;
                             }
-                            let rhs_ty = if let Some(GenericArg::Type(rte)) = imp_targs.first() {
-                                self.sema.resolve_type(rte, imp_mod, Some(lhs_ty)).ok()
-                            } else {
-                                Some(lhs_ty)
-                            };
-                            if rhs_ty == Some(hr.ty) {
-                                if let Some(prev) = uniq_num {
-                                    if prev != lhs_ty {
-                                        multi = true;
-                                        break;
-                                    }
-                                } else {
-                                    uniq_num = Some(lhs_ty);
+                            if let Some(prev) = uniq_num {
+                                if prev != lhs_ty {
+                                    multi = true;
+                                    break;
                                 }
+                            } else {
+                                uniq_num = Some(lhs_ty);
                             }
                         }
                     }
@@ -583,9 +635,17 @@ impl<'a> BodyChecker<'a> {
                 && !self.sema.types.is_numeric(hl.ty)
                 && hl.ty != TY_BOOL
                 && (super::ast_util::is_untyped_int_expr(rhs)
-                    || super::ast_util::is_untyped_float_expr(rhs))
+                    || super::ast_util::is_untyped_float_expr(rhs)
+                    || super::ast_util::expr_needs_inference_hint(rhs)
+                    || self.expr_has_unbound_generic_ret(rhs))
             {
-                let want_int = super::ast_util::is_untyped_int_expr(rhs);
+                let want_int_opt = if super::ast_util::is_untyped_int_expr(rhs) {
+                    Some(true)
+                } else if super::ast_util::is_untyped_float_expr(rhs) {
+                    Some(false)
+                } else {
+                    None
+                };
                 let trait_name = match op {
                     BinOpKind::Add => Some("Add"),
                     BinOpKind::Sub => Some("Sub"),
@@ -597,59 +657,11 @@ impl<'a> BodyChecker<'a> {
                     BinOpKind::BitXor => Some("BitXor"),
                     _ => None,
                 };
-                let mut uniq_num: Option<TypeId> = None;
-                let mut multi = false;
-                if let Some(tname) = trait_name
-                    && let Some(tid) = self.resolve_core_ops_trait(tname)
-                {
-                    self.sema.sync_trait_impl_index();
-                    if let Some(t_impls) = self.sema.trait_impls_by_trait.get(&tid).cloned() {
-                        for idx in t_impls {
-                            let imp_ref = &self.sema.trait_impls[idx];
-                            let imp_mod = imp_ref.mod_id;
-                            let block = alloc::rc::Rc::clone(&imp_ref.block);
-                            let Some((_, ref imp_targs)) = block.trait_path else {
-                                continue;
-                            };
-                            let Some(subst) = self.sema.match_impl_target(
-                                &block.generics,
-                                &block.target,
-                                hl.ty,
-                                imp_mod,
-                            ) else {
-                                continue;
-                            };
-                            self.sema.push_subst(subst);
-                            let rhs_ty = if let Some(GenericArg::Type(rte)) = imp_targs.first() {
-                                self.sema.resolve_type(rte, imp_mod, Some(hl.ty)).ok()
-                            } else {
-                                Some(hl.ty)
-                            };
-                            self.sema.pop_subst();
-                            let kind_ok = rhs_ty.is_some_and(|rt| {
-                                if want_int {
-                                    self.sema.types.is_int(rt)
-                                } else {
-                                    self.sema.types.is_float(rt)
-                                }
-                            });
-                            if let Some(rt) = rhs_ty
-                                && kind_ok
-                            {
-                                if uniq_num.is_some_and(|u| u != rt) {
-                                    multi = true;
-                                    break;
-                                }
-                                uniq_num = Some(rt);
-                            }
-                        }
-                    }
-                }
-                if !multi && uniq_num.is_some() {
-                    uniq_num
-                } else {
-                    Some(hl.ty)
-                }
+                let inferred = trait_name.and_then(|tname| {
+                    let tid = self.resolve_core_ops_trait(tname)?;
+                    self.infer_ops_rhs_for_type(hl.ty, tid, tname, want_int_opt, 0)
+                });
+                inferred.or(Some(hl.ty))
             } else {
                 Some(hl.ty)
             };
@@ -2079,7 +2091,8 @@ impl<'a> BodyChecker<'a> {
                 });
         let idx_hint = map_key_ty
             .filter(|_| super::ast_util::expr_needs_inference_hint(idx_expr))
-            .map(|kt| self.sema.types.intern_ref(false, kt));
+            .map(|kt| self.sema.types.intern_ref(false, kt))
+            .or_else(|| self.infer_unique_index_key_ty(tid, target_ty));
         if let Ok(mut ih) = self
             .check_expr(idx_expr, idx_hint)
             .or_else(|_| self.check_expr(idx_expr, None))
@@ -2885,5 +2898,218 @@ impl<'a> BodyChecker<'a> {
             }
         }
         out
+    }
+
+    pub(super) fn infer_unique_index_key_ty(
+        &mut self,
+        tid: TraitId,
+        target_ty: TypeId,
+    ) -> Option<TypeId> {
+        self.sema.sync_trait_impl_index();
+        let mut unique: Option<TypeId> = None;
+        for imp_idx in self.sema.collect_trait_impl_candidates(tid, target_ty) {
+            let imp_mod = self.sema.trait_impls[imp_idx].mod_id;
+            let imp_blk = alloc::rc::Rc::clone(&self.sema.trait_impls[imp_idx].block);
+            let Some(subst) =
+                self.sema
+                    .match_impl_target(&imp_blk.generics, &imp_blk.target, target_ty, imp_mod)
+            else {
+                continue;
+            };
+            let Some((_, ref imp_targs)) = imp_blk.trait_path else {
+                continue;
+            };
+            let Some(GenericArg::Type(idx_te)) = imp_targs.first() else {
+                continue;
+            };
+            self.sema.push_subst(subst);
+            let idx_ty_opt = self
+                .sema
+                .resolve_type(idx_te, imp_mod, Some(target_ty))
+                .ok();
+            self.sema.pop_subst();
+            let idx_ty = idx_ty_opt?;
+            if let Some(prev) = unique {
+                if prev != idx_ty {
+                    return None;
+                }
+            } else {
+                unique = Some(idx_ty);
+            }
+        }
+        unique
+    }
+
+    fn infer_ops_rhs_for_type(
+        &mut self,
+        lhs_ty: TypeId,
+        tid: TraitId,
+        tname: &str,
+        want_int_opt: Option<bool>,
+        depth: u8,
+    ) -> Option<TypeId> {
+        if depth >= 3 {
+            return None;
+        }
+        let mut uniq_rhs: Option<TypeId> = None;
+        let mut multi = false;
+        self.sema.sync_trait_impl_index();
+        let t_impls = self.sema.collect_trait_impl_candidates(tid, lhs_ty);
+        if t_impls.is_empty() {
+            return None;
+        }
+        for idx in t_impls {
+            let imp_ref = &self.sema.trait_impls[idx];
+            let imp_mod = imp_ref.mod_id;
+            let block = alloc::rc::Rc::clone(&imp_ref.block);
+            let Some((_, ref imp_targs)) = block.trait_path else {
+                continue;
+            };
+            let mut inf_t = alloc::collections::BTreeMap::new();
+            let mut inf_c = alloc::collections::BTreeMap::new();
+            self.sema.unify_type_expr(
+                &block.target,
+                lhs_ty,
+                &block.generics,
+                &mut inf_t,
+                &mut inf_c,
+                imp_mod,
+                None,
+            );
+            if self.try_resolve_under(&block.target, imp_mod, None, None, &inf_t, &inf_c)
+                != Some(lhs_ty)
+            {
+                continue;
+            }
+            let subst = SubstEnv {
+                types: inf_t.clone(),
+                consts: inf_c,
+                ..SubstEnv::default()
+            };
+            self.sema.push_subst(subst);
+            let mut rhs_ty = if let Some(GenericArg::Type(rte)) = imp_targs.first() {
+                self.sema.resolve_type(rte, imp_mod, Some(lhs_ty)).ok()
+            } else {
+                Some(lhs_ty)
+            };
+            let mut recurse_lhs: Option<TypeId> = None;
+            if rhs_ty.is_none()
+                && let Some(GenericArg::Type(TypeExpr {
+                    kind: TypeExprKind::Path { segs, args: pa },
+                    ..
+                })) = imp_targs.first()
+                && segs.len() == 1
+                && pa.is_empty()
+            {
+                let rparam = segs[0].as_str();
+                if let Some(GenericParam::Type {
+                    trait_bound_args, ..
+                }) = block
+                    .generics
+                    .iter()
+                    .find(|gp| matches!(gp, GenericParam::Type { name, .. } if name == rparam))
+                {
+                    for (bp, bargs) in trait_bound_args {
+                        if bp.last().map(String::as_str) == Some("Into")
+                            && let Some(GenericArg::Type(into_te)) = bargs.first()
+                            && let Ok(into_ty) =
+                                self.sema.resolve_type(into_te, imp_mod, Some(lhs_ty))
+                        {
+                            rhs_ty = Some(into_ty);
+                            break;
+                        }
+                    }
+                }
+                if rhs_ty.is_none() {
+                    for gp in &block.generics {
+                        if let GenericParam::Type {
+                            name,
+                            trait_bound_args,
+                            ..
+                        } = gp
+                            && let Some(&inner_lhs) = inf_t.get(name)
+                        {
+                            for (bp, bargs) in trait_bound_args {
+                                if bp.last().map(String::as_str) == Some(tname)
+                                    && matches!(
+                                        bargs.first(),
+                                        Some(GenericArg::Type(TypeExpr {
+                                            kind: TypeExprKind::Path { segs: asg, args: aa },
+                                            ..
+                                        })) if asg.len() == 1 && aa.is_empty() && asg[0] == rparam
+                                    )
+                                {
+                                    if self.sema.types.is_numeric(inner_lhs) {
+                                        rhs_ty = Some(inner_lhs);
+                                    } else if inner_lhs != lhs_ty {
+                                        recurse_lhs = Some(inner_lhs);
+                                    }
+                                    break;
+                                }
+                            }
+                            if rhs_ty.is_some() || recurse_lhs.is_some() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if rhs_ty.is_none() && recurse_lhs.is_none() {
+                    for (w_lhs, w_bp, w_bargs) in &block.where_trait_bounds {
+                        if w_bp.last().map(String::as_str) == Some("Into")
+                            && matches!(
+                                &w_lhs.kind,
+                                TypeExprKind::Path { segs: ws, args: wa }
+                                    if ws.len() == 1 && wa.is_empty() && ws[0] == rparam
+                            )
+                            && let Some(GenericArg::Type(into_te)) = w_bargs.first()
+                            && let Ok(into_ty) =
+                                self.sema.resolve_type(into_te, imp_mod, Some(lhs_ty))
+                        {
+                            rhs_ty = Some(into_ty);
+                            break;
+                        }
+                        if w_bp.last().map(String::as_str) == Some(tname)
+                            && matches!(
+                                w_bargs.first(),
+                                Some(GenericArg::Type(TypeExpr {
+                                    kind: TypeExprKind::Path { segs: asg, args: aa },
+                                    ..
+                                })) if asg.len() == 1 && aa.is_empty() && asg[0] == rparam
+                            )
+                            && let Ok(inner_lhs) =
+                                self.sema.resolve_type(w_lhs, imp_mod, Some(lhs_ty))
+                        {
+                            if self.sema.types.is_numeric(inner_lhs) {
+                                rhs_ty = Some(inner_lhs);
+                            } else if inner_lhs != lhs_ty {
+                                recurse_lhs = Some(inner_lhs);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            self.sema.pop_subst();
+            if rhs_ty.is_none()
+                && let Some(sub_lhs) = recurse_lhs
+            {
+                rhs_ty = self.infer_ops_rhs_for_type(sub_lhs, tid, tname, want_int_opt, depth + 1);
+            }
+            let kind_ok = rhs_ty.is_some_and(|rt| match want_int_opt {
+                Some(true) => self.sema.types.is_int(rt),
+                Some(false) => self.sema.types.is_float(rt),
+                None => true,
+            });
+            if let Some(rt) = rhs_ty
+                && kind_ok
+            {
+                if uniq_rhs.is_some_and(|u| u != rt) {
+                    multi = true;
+                    break;
+                }
+                uniq_rhs = Some(rt);
+            }
+        }
+        (!multi).then_some(uniq_rhs).flatten()
     }
 }

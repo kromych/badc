@@ -954,19 +954,61 @@ impl<'a> BodyChecker<'a> {
             && zip_m == "zip"
             && zip_ta.is_empty()
             && zip_args.len() == 1
-            && matches!(
+            && (matches!(
                 &zip_args[0].kind,
                 ExprKind::Array(es)
                     if !es.is_empty()
                         && es.iter().any(super::ast_util::expr_needs_inference_hint)
-            )
+            ) || matches!(
+                &zip_args[0].kind,
+                ExprKind::Range { start, end, .. }
+                    if start.as_deref().is_some_and(is_untyped_num_lit)
+                        || end.as_deref().is_some_and(is_untyped_num_lit)
+            ))
             && let PatKind::Tuple {
                 elems: pelems,
                 rest_pos: None,
             } = &pat.kind
             && pelems.len() == 2
         {
-            let hrecv = self.check_expr(zip_recv, None)?;
+            let hrecv = if let ExprKind::MethodCall {
+                receiver: arr_e,
+                method: arr_m,
+                ty_args: arr_ta,
+                args: arr_args,
+            } = &zip_recv.kind
+                && matches!(arr_m.as_str(), "iter" | "into_iter")
+                && arr_ta.is_empty()
+                && arr_args.is_empty()
+                && let ExprKind::Array(aes) = &arr_e.kind
+                && !aes.is_empty()
+                && aes.iter().any(super::ast_util::expr_needs_inference_hint)
+                && let Some(e0) = self
+                    .infer_pat_hint_from_block(&pelems[0], &body.stmts, body.tail.as_deref())
+                    .map(|raw| {
+                        if arr_m == "iter" {
+                            self.sema.types.deref_inner(raw).unwrap_or(raw)
+                        } else {
+                            raw
+                        }
+                    })
+                    .filter(|&t| !self.sema.types.is_unsized(t))
+            {
+                let arr_ty = self.sema.types.intern_array(e0, aes.len() as u64);
+                let harr = self.check_expr(arr_e, Some(arr_ty))?;
+                self.check_method_call_on_hir(
+                    harr,
+                    arr_e.span,
+                    arr_m,
+                    arr_ta,
+                    arr_args,
+                    None,
+                    zip_recv.span,
+                    0,
+                )?
+            } else {
+                self.check_expr(zip_recv, None)?
+            };
             let item0 = self
                 .sema
                 .core_trait_id("iter", "Iterator")
@@ -987,7 +1029,31 @@ impl<'a> BodyChecker<'a> {
             self.hint_env.truncate(mark);
             let prev_arg0 = self.pending_arg0_hint.take();
             if let Some(i1) = item1 {
-                self.pending_arg0_hint = Some(super::PendingArgHint::IterItem(i1));
+                if let ExprKind::Range {
+                    start,
+                    end,
+                    inclusive,
+                } = &zip_args[0].kind
+                    && self.sema.types.is_int(i1)
+                    && let Some(rname) = match (start.is_some(), end.is_some(), *inclusive) {
+                        (true, true, true) => Some("RangeInclusive"),
+                        (true, true, false) => Some("Range"),
+                        (true, false, false) => Some("RangeFrom"),
+                        _ => None,
+                    }
+                    && let Some(cm) = self.sema.core_mod_id
+                    && let Some(&ops_mod) = self.sema.modules[cm].submodules.get("ops")
+                    && let Some(&rgid) = self.sema.modules[ops_mod].generic_types.get(rname)
+                    && let Ok(rty) = self.sema.instantiate_generic_type_mono(
+                        rgid,
+                        vec![MonoArg::Type(i1)],
+                        zip_args[0].span,
+                    )
+                {
+                    self.pending_arg0_hint = Some(super::PendingArgHint::Type(rty));
+                } else {
+                    self.pending_arg0_hint = Some(super::PendingArgHint::IterItem(i1));
+                }
             }
             let res = self.check_method_call_on_hir(
                 hrecv,
@@ -2546,6 +2612,7 @@ impl<'a> BodyChecker<'a> {
                 if matches!(
                     method.as_str(),
                     "map_err"
+                        | "or"
                         | "or_else"
                         | "ok_or"
                         | "ok_or_else"

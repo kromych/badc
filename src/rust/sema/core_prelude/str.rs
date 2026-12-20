@@ -852,6 +852,62 @@ pub mod str {
         (bs[index] as i8) >= -64
     }
 
+    pub fn get_bounds(
+        s: &str,
+        bounds: (crate::ops::Bound<usize>, crate::ops::Bound<usize>),
+    ) -> Option<&str> {
+        let len = s.len();
+        let start = match bounds.0 {
+            crate::ops::Bound::Included(n) => n,
+            crate::ops::Bound::Excluded(n) => match n.checked_add(1) {
+                Option::Some(v) => v,
+                Option::None => return Option::None,
+            },
+            crate::ops::Bound::Unbounded => 0,
+        };
+        let end = match bounds.1 {
+            crate::ops::Bound::Included(n) => match n.checked_add(1) {
+                Option::Some(v) => v,
+                Option::None => return Option::None,
+            },
+            crate::ops::Bound::Excluded(n) => n,
+            crate::ops::Bound::Unbounded => len,
+        };
+        if start <= end && end <= len && is_char_boundary(s, start) && is_char_boundary(s, end) {
+            Option::Some(&s[start..end])
+        } else {
+            Option::None
+        }
+    }
+
+    pub fn get_bounds_mut(
+        s: &mut str,
+        bounds: (crate::ops::Bound<usize>, crate::ops::Bound<usize>),
+    ) -> Option<&mut str> {
+        let len = s.len();
+        let start = match bounds.0 {
+            crate::ops::Bound::Included(n) => n,
+            crate::ops::Bound::Excluded(n) => match n.checked_add(1) {
+                Option::Some(v) => v,
+                Option::None => return Option::None,
+            },
+            crate::ops::Bound::Unbounded => 0,
+        };
+        let end = match bounds.1 {
+            crate::ops::Bound::Included(n) => match n.checked_add(1) {
+                Option::Some(v) => v,
+                Option::None => return Option::None,
+            },
+            crate::ops::Bound::Excluded(n) => n,
+            crate::ops::Bound::Unbounded => len,
+        };
+        if start <= end && end <= len && is_char_boundary(s, start) && is_char_boundary(s, end) {
+            Option::Some(&mut s[start..end])
+        } else {
+            Option::None
+        }
+    }
+
     pub fn floor_char_boundary(s: &str, index: usize) -> usize {
         if index >= s.len() {
             return s.len();

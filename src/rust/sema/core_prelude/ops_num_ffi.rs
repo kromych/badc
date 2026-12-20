@@ -253,7 +253,11 @@ pub mod ops {
             !(self.start < self.end)
         }
         #[inline]
-        pub fn contains(&self, item: &Idx) -> bool where Idx: crate::cmp::PartialOrd {
+        pub fn contains<U>(&self, item: &U) -> bool
+        where
+            Idx: crate::cmp::PartialOrd<U>,
+            U: ?Sized + crate::cmp::PartialOrd<Idx>,
+        {
             self.start <= *item && *item < self.end
         }
     }
@@ -278,7 +282,11 @@ pub mod ops {
     }
 
     impl<Idx> RangeFrom<Idx> {
-        pub fn contains(&self, item: &Idx) -> bool where Idx: crate::cmp::PartialOrd {
+        pub fn contains<U>(&self, item: &U) -> bool
+        where
+            Idx: crate::cmp::PartialOrd<U>,
+            U: ?Sized + crate::cmp::PartialOrd<Idx>,
+        {
             self.start <= *item
         }
     }
@@ -295,7 +303,11 @@ pub mod ops {
     }
 
     impl<Idx> RangeTo<Idx> {
-        pub fn contains(&self, item: &Idx) -> bool where Idx: crate::cmp::PartialOrd {
+        pub fn contains<U>(&self, item: &U) -> bool
+        where
+            Idx: crate::cmp::PartialOrd<U>,
+            U: ?Sized + crate::cmp::PartialOrd<Idx>,
+        {
             *item < self.end
         }
     }
@@ -338,7 +350,11 @@ pub mod ops {
         pub fn is_empty(&self) -> bool where Idx: crate::cmp::PartialOrd {
             self.exhausted || !(self.start <= self.end)
         }
-        pub fn contains(&self, item: &Idx) -> bool where Idx: crate::cmp::PartialOrd {
+        pub fn contains<U>(&self, item: &U) -> bool
+        where
+            Idx: crate::cmp::PartialOrd<U>,
+            U: ?Sized + crate::cmp::PartialOrd<Idx>,
+        {
             !self.exhausted && self.start <= *item && *item <= self.end
         }
     }
@@ -355,7 +371,11 @@ pub mod ops {
     }
 
     impl<Idx> RangeToInclusive<Idx> {
-        pub fn contains(&self, item: &Idx) -> bool where Idx: crate::cmp::PartialOrd {
+        pub fn contains<U>(&self, item: &U) -> bool
+        where
+            Idx: crate::cmp::PartialOrd<U>,
+            U: ?Sized + crate::cmp::PartialOrd<Idx>,
+        {
             *item <= self.end
         }
     }
@@ -875,7 +895,11 @@ pub mod ops {
     pub trait RangeBounds<T> {
         fn start_bound(&self) -> Bound<&T>;
         fn end_bound(&self) -> Bound<&T>;
-        fn contains(&self, item: &T) -> bool where T: crate::cmp::PartialOrd {
+        fn contains<U>(&self, item: &U) -> bool
+        where
+            T: crate::cmp::PartialOrd<U>,
+            U: ?Sized + crate::cmp::PartialOrd<T>,
+        {
             let ok_start = match self.start_bound() {
                 Bound::Included(s) => *item >= *s,
                 Bound::Excluded(s) => *item > *s,
@@ -2074,6 +2098,36 @@ impl f32 {
     pub fn from_le_bytes(bytes: [u8; 4]) -> f32 { f32::from_bits(u32::from_le_bytes(bytes)) }
     pub fn from_be_bytes(bytes: [u8; 4]) -> f32 { f32::from_bits(u32::from_be_bytes(bytes)) }
     pub fn from_ne_bytes(bytes: [u8; 4]) -> f32 { f32::from_bits(u32::from_ne_bytes(bytes)) }
+    pub fn next_up(self) -> f32 {
+        let bits = self.to_bits();
+        let abs = bits & 0x7fff_ffffu32;
+        if abs > 0x7f80_0000u32 || bits == 0x7f80_0000u32 {
+            return self;
+        }
+        let next_bits = if abs == 0 {
+            1u32
+        } else if bits == abs {
+            bits + 1
+        } else {
+            bits - 1
+        };
+        f32::from_bits(next_bits)
+    }
+    pub fn next_down(self) -> f32 {
+        let bits = self.to_bits();
+        let abs = bits & 0x7fff_ffffu32;
+        if abs > 0x7f80_0000u32 || bits == 0xff80_0000u32 {
+            return self;
+        }
+        let next_bits = if abs == 0 {
+            0x8000_0001u32
+        } else if bits == abs {
+            bits - 1
+        } else {
+            bits + 1
+        };
+        f32::from_bits(next_bits)
+    }
 }
 impl f64 {
     pub fn copysign(self, sign: f64) -> f64 {
@@ -2101,6 +2155,36 @@ impl f64 {
     pub fn from_le_bytes(bytes: [u8; 8]) -> f64 { f64::from_bits(u64::from_le_bytes(bytes)) }
     pub fn from_be_bytes(bytes: [u8; 8]) -> f64 { f64::from_bits(u64::from_be_bytes(bytes)) }
     pub fn from_ne_bytes(bytes: [u8; 8]) -> f64 { f64::from_bits(u64::from_ne_bytes(bytes)) }
+    pub fn next_up(self) -> f64 {
+        let bits = self.to_bits();
+        let abs = bits & 0x7fff_ffff_ffff_ffffu64;
+        if abs > 0x7ff0_0000_0000_0000u64 || bits == 0x7ff0_0000_0000_0000u64 {
+            return self;
+        }
+        let next_bits = if abs == 0 {
+            1u64
+        } else if bits == abs {
+            bits + 1
+        } else {
+            bits - 1
+        };
+        f64::from_bits(next_bits)
+    }
+    pub fn next_down(self) -> f64 {
+        let bits = self.to_bits();
+        let abs = bits & 0x7fff_ffff_ffff_ffffu64;
+        if abs > 0x7ff0_0000_0000_0000u64 || bits == 0xfff0_0000_0000_0000u64 {
+            return self;
+        }
+        let next_bits = if abs == 0 {
+            0x8000_0000_0000_0001u64
+        } else if bits == abs {
+            bits - 1
+        } else {
+            bits + 1
+        };
+        f64::from_bits(next_bits)
+    }
 }
 
 macro_rules! __impl_neg_prim {

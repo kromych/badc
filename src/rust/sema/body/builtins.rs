@@ -3483,6 +3483,45 @@ impl<'a> BodyChecker<'a> {
         span: Span,
     ) -> Result<Option<HirExpr>, RustError> {
         let is_str = self.sema.types.is_str_ref(sl_expr.ty);
+        if !unchecked
+            && !super::ast_util::is_untyped_int_expr(arg)
+            && let Some(r_ty_hint) = self.quick_infer_expr_ty(arg)
+            && let TypeKind::Tuple(tup) = self.sema.types.get(r_ty_hint).clone()
+            && tup.elems.len() == 2
+            && tup.elems.iter().all(|et| {
+                self.sema
+                    .mono_type_origin
+                    .get(et)
+                    .is_some_and(|(gid, margs)| {
+                        self.sema.generic_types[gid.0 as usize].name == "Bound"
+                            && matches!(margs.as_slice(), [MonoArg::Type(t)] if *t == TY_USIZE)
+                    })
+            })
+        {
+            let fname = if mutable {
+                "get_bounds_mut"
+            } else {
+                "get_bounds"
+            };
+            let (submod, expected_sl) = if is_str {
+                ("str", self.sema.types.intern_ref(mutable, TY_STR))
+            } else {
+                let sl = self.sema.types.intern_slice(elem);
+                ("slice", self.sema.types.intern_ref(mutable, sl))
+            };
+            let sl_arg = self.coerce_expr(sl_expr, expected_sl)?;
+            return self
+                .call_core_helper(
+                    submod,
+                    fname,
+                    &[],
+                    sl_arg,
+                    core::slice::from_ref(arg),
+                    None,
+                    span,
+                )
+                .map(Some);
+        }
         let mut prefix_stmts: Vec<HirStmt> = Vec::new();
         let (hs, he, inclusive) = if let ExprKind::Range {
             start,

@@ -58,6 +58,17 @@ pub mod slice {
         }
     }
 
+    impl<T> crate::default::Default for SliceIter<T> {
+        #[inline]
+        fn default() -> SliceIter<T> {
+            SliceIter {
+                data: &[],
+                idx: 0,
+                end: 0,
+            }
+        }
+    }
+
     impl<T> SliceIter<T> {
         #[inline]
         pub fn next(&mut self) -> Option<&T> {
@@ -204,10 +215,77 @@ pub mod slice {
         }
     }
 
+    pub fn get_bounds<T>(
+        s: &[T],
+        bounds: (crate::ops::Bound<usize>, crate::ops::Bound<usize>),
+    ) -> Option<&[T]> {
+        let len = s.len();
+        let start = match bounds.0 {
+            crate::ops::Bound::Included(n) => n,
+            crate::ops::Bound::Excluded(n) => match n.checked_add(1) {
+                Option::Some(v) => v,
+                Option::None => return Option::None,
+            },
+            crate::ops::Bound::Unbounded => 0,
+        };
+        let end = match bounds.1 {
+            crate::ops::Bound::Included(n) => match n.checked_add(1) {
+                Option::Some(v) => v,
+                Option::None => return Option::None,
+            },
+            crate::ops::Bound::Excluded(n) => n,
+            crate::ops::Bound::Unbounded => len,
+        };
+        if start <= end && end <= len {
+            Option::Some(&s[start..end])
+        } else {
+            Option::None
+        }
+    }
+
+    pub fn get_bounds_mut<T>(
+        s: &mut [T],
+        bounds: (crate::ops::Bound<usize>, crate::ops::Bound<usize>),
+    ) -> Option<&mut [T]> {
+        let len = s.len();
+        let start = match bounds.0 {
+            crate::ops::Bound::Included(n) => n,
+            crate::ops::Bound::Excluded(n) => match n.checked_add(1) {
+                Option::Some(v) => v,
+                Option::None => return Option::None,
+            },
+            crate::ops::Bound::Unbounded => 0,
+        };
+        let end = match bounds.1 {
+            crate::ops::Bound::Included(n) => match n.checked_add(1) {
+                Option::Some(v) => v,
+                Option::None => return Option::None,
+            },
+            crate::ops::Bound::Excluded(n) => n,
+            crate::ops::Bound::Unbounded => len,
+        };
+        if start <= end && end <= len {
+            Option::Some(&mut s[start..end])
+        } else {
+            Option::None
+        }
+    }
+
     pub struct SliceIterMut<T> {
         pub data: &mut [T],
         pub idx: usize,
         pub end: usize,
+    }
+
+    impl<T> crate::default::Default for SliceIterMut<T> {
+        #[inline]
+        fn default() -> SliceIterMut<T> {
+            SliceIterMut {
+                data: &mut [],
+                idx: 0,
+                end: 0,
+            }
+        }
     }
 
     impl<T> SliceIterMut<T> {
@@ -509,7 +587,8 @@ pub mod slice {
 
     impl<T> ChunksExactMut<T> {
         pub fn into_remainder(self) -> &mut [T] {
-            unsafe { from_raw_parts_mut(self.ptr.add(self.end), self.total - self.end) }
+            let rem = if self.size == 0 { 0 } else { self.total % self.size };
+            unsafe { from_raw_parts_mut(self.ptr.add(self.total - rem), rem) }
         }
         pub fn next(&mut self) -> Option<&mut [T]> {
             if self.size == 0 || self.pos + self.size > self.end {
@@ -525,6 +604,16 @@ pub mod slice {
         type Item = &mut [T];
         fn next(&mut self) -> Option<&mut [T]> {
             ChunksExactMut::next(self)
+        }
+    }
+
+    impl<T> crate::iter::DoubleEndedIterator for ChunksExactMut<T> {
+        fn next_back(&mut self) -> Option<&mut [T]> {
+            if self.size == 0 || self.pos + self.size > self.end {
+                return Option::None;
+            }
+            self.end -= self.size;
+            unsafe { Option::Some(from_raw_parts_mut(self.ptr.add(self.end), self.size)) }
         }
     }
 

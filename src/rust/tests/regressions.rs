@@ -8729,3 +8729,184 @@ fn main() -> i32 {
 "#;
     run_rust_both(src, 0);
 }
+
+#[test]
+fn zed_rope_gpui_bringup_regressions() {
+    let src = r#"
+use std::marker::PhantomData;
+use std::mem;
+
+trait BaseCollect {
+    type Item;
+}
+trait SubHomogeneous: BaseCollect {}
+impl<A> BaseCollect for (A, A) {
+    type Item = A;
+}
+impl<A> SubHomogeneous for (A, A) {}
+
+trait UnrelatedPair {
+    type Item;
+}
+impl<A, B> UnrelatedPair for (A, B) {
+    type Item = u8;
+}
+
+struct PairWin<I, T> {
+    iter: I,
+    _t: PhantomData<T>,
+}
+impl<I, T> Iterator for PairWin<I, T>
+where
+    I: Iterator<Item = T::Item>,
+    T: SubHomogeneous + Clone,
+    T::Item: Clone,
+{
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        let _ = self.iter.next()?;
+        None
+    }
+}
+
+trait SeekT<S, D> {
+    fn hit(&self) -> i32;
+}
+struct EndMark<D>(PhantomData<D>);
+impl<D> EndMark<D> {
+    fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+impl<S, D> SeekT<S, D> for EndMark<D> {
+    fn hit(&self) -> i32 {
+        7
+    }
+}
+struct Cur<S, D>(PhantomData<(S, D)>);
+impl<S, D> Cur<S, D> {
+    fn slice<Target>(&mut self, end: &Target) -> i32
+    where
+        Target: SeekT<S, D>,
+    {
+        end.hit()
+    }
+    fn suffix(&mut self) -> i32 {
+        self.slice(&EndMark::new())
+    }
+}
+
+trait Domain {
+    fn ordered() -> i32;
+}
+struct IntSet<T>(PhantomData<T>);
+impl<T: Domain> IntSet<T> {
+    fn iter(&self) -> impl Iterator<Item = T> + '_ {
+        let _ = T::ordered();
+        core::iter::empty()
+    }
+    fn first(&self) -> Option<T> {
+        self.iter().next()
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum SampleFmt {
+    Uint,
+    Float,
+}
+fn sample_from_u16(v: u16) -> SampleFmt {
+    if v == 1 { SampleFmt::Uint } else { SampleFmt::Float }
+}
+fn find_uint_vec<T: TryFrom<u64>>() -> Result<Option<Vec<T>>, ()> {
+    Ok(Some(vec![T::try_from(1u64).ok().unwrap()]))
+}
+fn decode_sample_fmt() -> Result<SampleFmt, ()> {
+    let fmt = match find_uint_vec()? {
+        Some(vals) => {
+            let fmts: Vec<_> = vals.into_iter().map(sample_from_u16).collect();
+            let Some(first) = fmts.first().copied() else {
+                return Err(());
+            };
+            if !fmts.iter().all(|&s| s == first) {
+                return Err(());
+            }
+            first
+        }
+        None => SampleFmt::Uint,
+    };
+    Ok(fmt)
+}
+
+struct M1;
+struct M2;
+struct Prov;
+trait DataProv<M> {
+    type Out;
+    fn load(&self) -> Self::Out;
+}
+impl DataProv<M1> for Prov {
+    type Out = i32;
+    fn load(&self) -> i32 {
+        11
+    }
+}
+impl DataProv<M2> for Prov {
+    type Out = u64;
+    fn load(&self) -> u64 {
+        22
+    }
+}
+
+fn rpit_match_none(inp: Option<i32>) -> Result<Option<impl Fn() -> i32>, ()> {
+    let val = match inp {
+        None => return Ok(None),
+        Some(v) => v,
+    };
+    Ok(Some(move || val + 1))
+}
+
+fn main() -> i32 {
+    // 1. Default for core::slice::Iter and IterMut via mem::take.
+    let arr = [10i32, 20];
+    let mut it = arr.iter();
+    let taken = mem::take(&mut it);
+    assert_eq!(taken.count(), 2);
+    assert_eq!(it.count(), 0);
+    let mut arr_m = [3i32, 4];
+    let mut it_m = arr_m.iter_mut();
+    let taken_m = mem::take(&mut it_m);
+    assert_eq!(taken_m.count(), 2);
+    assert_eq!(it_m.count(), 0);
+
+    // 2. Supertrait assoc type bound in satisfies_param_bounds.
+    let v: Vec<(usize, usize)> = vec![(1, 2)];
+    let pw = PairWin {
+        iter: v.into_iter(),
+        _t: PhantomData::<((usize, usize), (usize, usize))>,
+    };
+    assert_eq!(pw.filter_map(|p| Some(p.0.0)).count(), 0);
+
+    // 3. Ref-wrapped trait-bound-arg ctor inference (&EndMark::new()).
+    let mut c: Cur<u32, u64> = Cur(PhantomData);
+    assert_eq!(c.suffix(), 7);
+
+    // 4. Reverse generic impl method scan respects impl trait bounds.
+    assert!(decode_sample_fmt().unwrap() == SampleFmt::Uint);
+
+    // 5. Multi-impl generic trait disambiguation by expected return type.
+    let p = Prov;
+    let a: i32 = p.load();
+    let b: u64 = p.load();
+    assert_eq!(a, 11);
+    assert_eq!(b, 22);
+
+    // 6. Match arm bare None does not shadow local in hint_env + RPIT closure.
+    assert!(rpit_match_none(None).unwrap().is_none());
+    let f = rpit_match_none(Some(41)).unwrap().unwrap();
+    assert_eq!(f(), 42);
+
+    0
+}
+"#;
+    run_rust_both(src, 0);
+}

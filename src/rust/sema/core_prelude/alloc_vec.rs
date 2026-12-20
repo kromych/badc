@@ -1913,6 +1913,12 @@ pub mod vec {
         }
     }
 
+    impl<T> crate::default::Default for VecIntoIter<T> {
+        fn default() -> VecIntoIter<T> {
+            Vec::<T>::new().into_iter()
+        }
+    }
+
     impl<T> crate::iter::Iterator for VecIntoIter<T> {
         type Item = T;
         #[inline]

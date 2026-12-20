@@ -455,6 +455,16 @@ pub mod io {
             }
         }
     }
+    impl crate::convert::From<crate::alloc::TryReserveError> for Error {
+        fn from(_: crate::alloc::TryReserveError) -> Error {
+            Error {
+                kind_: ErrorKind::OutOfMemory,
+                msg_: String::from("memory allocation failed"),
+                inner_: Option::None,
+                os_code_: Option::None,
+            }
+        }
+    }
     impl crate::fmt::Display for Error {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             if self.msg_.is_empty() {
@@ -699,11 +709,70 @@ pub mod io {
             Take { inner: self, limit }
         }
 
+        fn chain<R: Read>(self, next: R) -> Chain<Self, R>
+        where
+            Self: crate::marker::Sized,
+        {
+            Chain { first: self, second: next, done_first: false }
+        }
+
         fn by_ref(&mut self) -> &mut Self
         where
             Self: crate::marker::Sized,
         {
             self
+        }
+    }
+
+    pub struct Chain<T, U> {
+        first: T,
+        second: U,
+        done_first: bool,
+    }
+
+    impl<T, U> Chain<T, U> {
+        pub fn into_inner(self) -> (T, U) {
+            (self.first, self.second)
+        }
+
+        pub fn get_ref(&self) -> (&T, &U) {
+            (&self.first, &self.second)
+        }
+
+        pub fn get_mut(&mut self) -> (&mut T, &mut U) {
+            (&mut self.first, &mut self.second)
+        }
+    }
+
+    impl<T: Read, U: Read> Read for Chain<T, U> {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+            if !self.done_first {
+                match self.first.read(buf)? {
+                    0 if !buf.is_empty() => self.done_first = true,
+                    n => return CoreResult::Ok(n),
+                }
+            }
+            self.second.read(buf)
+        }
+    }
+
+    impl<T: BufRead, U: BufRead> BufRead for Chain<T, U> {
+        fn fill_buf(&mut self) -> Result<&[u8]> {
+            if !self.done_first {
+                match self.first.fill_buf()? {
+                    buf if buf.is_empty() => self.done_first = true,
+                    buf => return CoreResult::Ok(buf),
+                }
+            }
+            self.second.fill_buf()
+        }
+
+        fn consume(&mut self, amt: usize) {
+            if !self.done_first {
+                self.first.consume(amt);
+            } else {
+                self.second.consume(amt);
+            }
         }
     }
 

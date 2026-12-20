@@ -3,6 +3,9 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "cli_modula2/const_sweep.rs"]
+mod const_sweep;
+
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 struct TempDir {

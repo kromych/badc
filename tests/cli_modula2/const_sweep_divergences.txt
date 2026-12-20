@@ -1,0 +1,973 @@
++e0 | constant accepted, run-time form refused
++e1 | constant accepted, run-time form refused
++e2 | constant accepted, run-time form refused
+-MAX(CARDINAL) | constant accepted, run time traps -O
+-MAX(CARDINAL) | constant accepted, run time traps -O0
+-MAX(LONGCARD) | constant accepted, run time traps -O
+-MAX(LONGCARD) | constant accepted, run time traps -O0
+-MAX(SHORTCARD) | constant accepted, run time traps -O
+-MAX(SHORTCARD) | constant accepted, run time traps -O0
+-MIN(INTEGER) | constant accepted, run time traps -O
+-MIN(INTEGER) | constant accepted, run time traps -O0
+-MIN(LONGINT) | constant accepted, run time traps -O
+-MIN(LONGINT) | constant accepted, run time traps -O0
+-MIN(SHORTINT) | constant accepted, run time traps -O
+-MIN(SHORTINT) | constant accepted, run time traps -O0
+-VAL(CARDINAL, 1) | constant accepted, run time traps -O
+-VAL(CARDINAL, 1) | constant accepted, run time traps -O0
+-VAL(CARDINAL, 2147483648) | constant accepted, run time traps -O
+-VAL(CARDINAL, 2147483648) | constant accepted, run time traps -O0
+-VAL(LONGCARD, 1) | constant accepted, run time traps -O
+-VAL(LONGCARD, 1) | constant accepted, run time traps -O0
+-VAL(LONGCARD, 9223372036854775808) | constant accepted, run time traps -O
+-VAL(LONGCARD, 9223372036854775808) | constant accepted, run time traps -O0
+-VAL(S, 1) | constant accepted, run time traps -O
+-VAL(S, 1) | constant accepted, run time traps -O0
+-VAL(S, 10) | constant accepted, run time traps -O
+-VAL(S, 10) | constant accepted, run time traps -O0
+-VAL(SHORTCARD, 1) | constant accepted, run time traps -O
+-VAL(SHORTCARD, 1) | constant accepted, run time traps -O0
+-e0 | constant accepted, run-time form refused
+-e1 | constant accepted, run-time form refused
+-e2 | constant accepted, run-time form refused
+0C + 0C | constant accepted, run-time form refused
+0C + 101C | constant accepted, run-time form refused
+0C + 177C | constant accepted, run-time form refused
+0C + 200C | constant accepted, run-time form refused
+0C + 377C | constant accepted, run-time form refused
+101C + 0C | constant accepted, run-time form refused
+101C + 101C | constant accepted, run-time form refused
+101C + 177C | constant accepted, run-time form refused
+101C + 200C | constant accepted, run-time form refused
+101C + 377C | constant accepted, run-time form refused
+101C IN BITSET{0..31} | constant accepted, run-time form refused
+177C + 0C | constant accepted, run-time form refused
+177C + 101C | constant accepted, run-time form refused
+177C + 177C | constant accepted, run-time form refused
+177C + 200C | constant accepted, run-time form refused
+177C + 377C | constant accepted, run-time form refused
+200C + 0C | constant accepted, run-time form refused
+200C + 101C | constant accepted, run-time form refused
+200C + 177C | constant accepted, run-time form refused
+200C + 200C | constant accepted, run-time form refused
+200C + 377C | constant accepted, run-time form refused
+377C + 0C | constant accepted, run-time form refused
+377C + 101C | constant accepted, run-time form refused
+377C + 177C | constant accepted, run-time form refused
+377C + 200C | constant accepted, run-time form refused
+377C + 377C | constant accepted, run-time form refused
+ABS(MIN(INTEGER)) | constant accepted, run time traps -O
+ABS(MIN(INTEGER)) | constant accepted, run time traps -O0
+ABS(MIN(LONGINT)) | constant accepted, run time traps -O
+ABS(MIN(LONGINT)) | constant accepted, run time traps -O0
+ABS(MIN(SHORTINT)) | constant accepted, run time traps -O
+ABS(MIN(SHORTINT)) | constant accepted, run time traps -O0
+CAST(BITSET, MAX(REAL)) | constant differs from run time -O
+CAST(BITSET, MAX(REAL)) | constant differs from run time -O0
+CAST(BITSET, VAL(REAL, -1.0)) | constant differs from run time -O
+CAST(BITSET, VAL(REAL, -1.0)) | constant differs from run time -O0
+CAST(BITSET, VAL(REAL, 0.1)) | constant differs from run time -O
+CAST(BITSET, VAL(REAL, 0.1)) | constant differs from run time -O0
+CAST(BITSET, VAL(REAL, 1.0)) | constant differs from run time -O
+CAST(BITSET, VAL(REAL, 1.0)) | constant differs from run time -O0
+CAST(BITSET, VAL(REAL, 16777217.0)) | constant differs from run time -O
+CAST(BITSET, VAL(REAL, 16777217.0)) | constant differs from run time -O0
+CAST(CARDINAL, MAX(REAL)) | constant differs from run time -O
+CAST(CARDINAL, MAX(REAL)) | constant differs from run time -O0
+CAST(CARDINAL, VAL(REAL, -1.0)) | constant differs from run time -O
+CAST(CARDINAL, VAL(REAL, -1.0)) | constant differs from run time -O0
+CAST(CARDINAL, VAL(REAL, 0.1)) | constant differs from run time -O
+CAST(CARDINAL, VAL(REAL, 0.1)) | constant differs from run time -O0
+CAST(CARDINAL, VAL(REAL, 1.0)) | constant differs from run time -O
+CAST(CARDINAL, VAL(REAL, 1.0)) | constant differs from run time -O0
+CAST(CARDINAL, VAL(REAL, 16777217.0)) | constant differs from run time -O
+CAST(CARDINAL, VAL(REAL, 16777217.0)) | constant differs from run time -O0
+CAST(INTEGER, MAX(REAL)) | constant differs from run time -O
+CAST(INTEGER, MAX(REAL)) | constant differs from run time -O0
+CAST(INTEGER, VAL(REAL, -1.0)) | constant differs from run time -O
+CAST(INTEGER, VAL(REAL, -1.0)) | constant differs from run time -O0
+CAST(INTEGER, VAL(REAL, 0.1)) | constant differs from run time -O
+CAST(INTEGER, VAL(REAL, 0.1)) | constant differs from run time -O0
+CAST(INTEGER, VAL(REAL, 1.0)) | constant differs from run time -O
+CAST(INTEGER, VAL(REAL, 1.0)) | constant differs from run time -O0
+CAST(INTEGER, VAL(REAL, 16777217.0)) | constant differs from run time -O
+CAST(INTEGER, VAL(REAL, 16777217.0)) | constant differs from run time -O0
+CAST(LONGCARD, MAX(LONGREAL)) | constant differs from run time -O
+CAST(LONGCARD, MAX(LONGREAL)) | constant differs from run time -O0
+CAST(LONGCARD, VAL(LONGREAL, -1.0)) | constant differs from run time -O
+CAST(LONGCARD, VAL(LONGREAL, -1.0)) | constant differs from run time -O0
+CAST(LONGCARD, VAL(LONGREAL, 0.1)) | constant differs from run time -O
+CAST(LONGCARD, VAL(LONGREAL, 0.1)) | constant differs from run time -O0
+CAST(LONGCARD, VAL(LONGREAL, 1.0)) | constant differs from run time -O
+CAST(LONGCARD, VAL(LONGREAL, 1.0)) | constant differs from run time -O0
+CAST(LONGCARD, VAL(LONGREAL, 1.0E308)) | constant differs from run time -O
+CAST(LONGCARD, VAL(LONGREAL, 1.0E308)) | constant differs from run time -O0
+CAST(LONGINT, MAX(LONGREAL)) | constant differs from run time -O
+CAST(LONGINT, MAX(LONGREAL)) | constant differs from run time -O0
+CAST(LONGINT, VAL(LONGREAL, -1.0)) | constant differs from run time -O
+CAST(LONGINT, VAL(LONGREAL, -1.0)) | constant differs from run time -O0
+CAST(LONGINT, VAL(LONGREAL, 0.1)) | constant differs from run time -O
+CAST(LONGINT, VAL(LONGREAL, 0.1)) | constant differs from run time -O0
+CAST(LONGINT, VAL(LONGREAL, 1.0)) | constant differs from run time -O
+CAST(LONGINT, VAL(LONGREAL, 1.0)) | constant differs from run time -O0
+CAST(LONGINT, VAL(LONGREAL, 1.0E308)) | constant differs from run time -O
+CAST(LONGINT, VAL(LONGREAL, 1.0E308)) | constant differs from run time -O0
+CAST(LONGREAL, MAX(LONGCARD)) | constant differs from run time -O
+CAST(LONGREAL, MAX(LONGCARD)) | constant differs from run time -O0
+CAST(LONGREAL, MAX(LONGINT)) | constant differs from run time -O
+CAST(LONGREAL, MAX(LONGINT)) | constant differs from run time -O0
+CAST(LONGREAL, MIN(LONGINT)) | constant differs from run time -O
+CAST(LONGREAL, MIN(LONGINT)) | constant differs from run time -O0
+CAST(LONGREAL, VAL(LONGCARD, 1)) | constant differs from run time -O
+CAST(LONGREAL, VAL(LONGCARD, 1)) | constant differs from run time -O0
+CAST(LONGREAL, VAL(LONGCARD, 9223372036854775808)) | constant differs from run time -O
+CAST(LONGREAL, VAL(LONGCARD, 9223372036854775808)) | constant differs from run time -O0
+CAST(LONGREAL, VAL(LONGINT, -1)) | constant differs from run time -O
+CAST(LONGREAL, VAL(LONGINT, -1)) | constant differs from run time -O0
+CAST(LONGREAL, VAL(LONGINT, 1)) | constant differs from run time -O
+CAST(LONGREAL, VAL(LONGINT, 1)) | constant differs from run time -O0
+CAST(REAL, MAX(CARDINAL)) | constant differs from run time -O
+CAST(REAL, MAX(CARDINAL)) | constant differs from run time -O0
+CAST(REAL, MAX(INTEGER)) | constant differs from run time -O
+CAST(REAL, MAX(INTEGER)) | constant differs from run time -O0
+CAST(REAL, MIN(INTEGER)) | constant differs from run time -O
+CAST(REAL, MIN(INTEGER)) | constant differs from run time -O0
+CAST(REAL, VAL(CARDINAL, 1)) | constant differs from run time -O
+CAST(REAL, VAL(CARDINAL, 1)) | constant differs from run time -O0
+CAST(REAL, VAL(CARDINAL, 2147483648)) | constant differs from run time -O
+CAST(REAL, VAL(CARDINAL, 2147483648)) | constant differs from run time -O0
+CAST(REAL, VAL(INTEGER, -1)) | constant differs from run time -O
+CAST(REAL, VAL(INTEGER, -1)) | constant differs from run time -O0
+CAST(REAL, VAL(INTEGER, 1)) | constant differs from run time -O
+CAST(REAL, VAL(INTEGER, 1)) | constant differs from run time -O0
+CHR(MAX(CARDINAL)) | constant accepted, run time traps -O
+CHR(MAX(CARDINAL)) | constant accepted, run time traps -O0
+CHR(MAX(INTEGER)) | constant accepted, run time traps -O
+CHR(MAX(INTEGER)) | constant accepted, run time traps -O0
+CHR(MAX(LONGCARD)) | constant accepted, run time traps -O
+CHR(MAX(LONGCARD)) | constant accepted, run time traps -O0
+CHR(MAX(LONGINT)) | constant accepted, run time traps -O
+CHR(MAX(LONGINT)) | constant accepted, run time traps -O0
+CHR(MIN(INTEGER)) | constant accepted, run time traps -O
+CHR(MIN(INTEGER)) | constant accepted, run time traps -O0
+CHR(MIN(LONGINT)) | constant accepted, run time traps -O
+CHR(MIN(LONGINT)) | constant accepted, run time traps -O0
+CHR(MIN(SHORTINT)) | constant accepted, run time traps -O
+CHR(MIN(SHORTINT)) | constant accepted, run time traps -O0
+CHR(VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O
+CHR(VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O0
+CHR(VAL(INTEGER, -1)) | constant accepted, run time traps -O
+CHR(VAL(INTEGER, -1)) | constant accepted, run time traps -O0
+CHR(VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O
+CHR(VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O0
+CHR(VAL(LONGINT, -1)) | constant accepted, run time traps -O
+CHR(VAL(LONGINT, -1)) | constant accepted, run time traps -O0
+CHR(VAL(SHORTINT, -1)) | constant accepted, run time traps -O
+CHR(VAL(SHORTINT, -1)) | constant accepted, run time traps -O0
+FLOAT(MAX(REAL)) | constant refused, run time gives a value -O
+FLOAT(MAX(REAL)) | constant refused, run time gives a value -O0
+FLOAT(VAL(LONGREAL, -1.0)) | constant refused, run time gives a value -O
+FLOAT(VAL(LONGREAL, -1.0)) | constant refused, run time gives a value -O0
+FLOAT(VAL(LONGREAL, 0.0)) | constant refused, run time gives a value -O
+FLOAT(VAL(LONGREAL, 0.0)) | constant refused, run time gives a value -O0
+FLOAT(VAL(LONGREAL, 0.1)) | constant refused, run time gives a value -O
+FLOAT(VAL(LONGREAL, 0.1)) | constant refused, run time gives a value -O0
+FLOAT(VAL(LONGREAL, 1.0)) | constant refused, run time gives a value -O
+FLOAT(VAL(LONGREAL, 1.0)) | constant refused, run time gives a value -O0
+FLOAT(VAL(REAL, -1.0)) | constant refused, run time gives a value -O
+FLOAT(VAL(REAL, -1.0)) | constant refused, run time gives a value -O0
+FLOAT(VAL(REAL, 0.0)) | constant refused, run time gives a value -O
+FLOAT(VAL(REAL, 0.0)) | constant refused, run time gives a value -O0
+FLOAT(VAL(REAL, 0.1)) | constant refused, run time gives a value -O
+FLOAT(VAL(REAL, 0.1)) | constant refused, run time gives a value -O0
+FLOAT(VAL(REAL, 1.0)) | constant refused, run time gives a value -O
+FLOAT(VAL(REAL, 1.0)) | constant refused, run time gives a value -O0
+FLOAT(VAL(REAL, 16777217.0)) | constant refused, run time gives a value -O
+FLOAT(VAL(REAL, 16777217.0)) | constant refused, run time gives a value -O0
+INT(0C) | constant refused, run time gives a value -O
+INT(0C) | constant refused, run time gives a value -O0
+INT(101C) | constant refused, run time gives a value -O
+INT(101C) | constant refused, run time gives a value -O0
+INT(177C) | constant refused, run time gives a value -O
+INT(177C) | constant refused, run time gives a value -O0
+INT(200C) | constant refused, run time gives a value -O
+INT(200C) | constant refused, run time gives a value -O0
+INT(377C) | constant refused, run time gives a value -O
+INT(377C) | constant refused, run time gives a value -O0
+INT(FALSE) | constant refused, run time gives a value -O
+INT(FALSE) | constant refused, run time gives a value -O0
+INT(MAX(CARDINAL)) | constant accepted, run time traps -O
+INT(MAX(CARDINAL)) | constant accepted, run time traps -O0
+INT(MAX(LONGCARD)) | constant accepted, run time traps -O
+INT(MAX(LONGCARD)) | constant accepted, run time traps -O0
+INT(MAX(LONGINT)) | constant accepted, run time traps -O
+INT(MAX(LONGINT)) | constant accepted, run time traps -O0
+INT(MIN(LONGINT)) | constant accepted, run time traps -O
+INT(MIN(LONGINT)) | constant accepted, run time traps -O0
+INT(TRUE) | constant refused, run time gives a value -O
+INT(TRUE) | constant refused, run time gives a value -O0
+INT(VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O
+INT(VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O0
+INT(VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O
+INT(VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O0
+INT(VAL(REAL, 16777217.0)) | constant differs from run time -O
+INT(VAL(REAL, 16777217.0)) | constant differs from run time -O0
+LFLOAT(MAX(LONGREAL)) | constant refused, run time gives a value -O
+LFLOAT(MAX(LONGREAL)) | constant refused, run time gives a value -O0
+LFLOAT(MAX(REAL)) | constant refused, run time gives a value -O
+LFLOAT(MAX(REAL)) | constant refused, run time gives a value -O0
+LFLOAT(VAL(LONGREAL, -1.0)) | constant refused, run time gives a value -O
+LFLOAT(VAL(LONGREAL, -1.0)) | constant refused, run time gives a value -O0
+LFLOAT(VAL(LONGREAL, 0.0)) | constant refused, run time gives a value -O
+LFLOAT(VAL(LONGREAL, 0.0)) | constant refused, run time gives a value -O0
+LFLOAT(VAL(LONGREAL, 0.1)) | constant refused, run time gives a value -O
+LFLOAT(VAL(LONGREAL, 0.1)) | constant refused, run time gives a value -O0
+LFLOAT(VAL(LONGREAL, 1.0)) | constant refused, run time gives a value -O
+LFLOAT(VAL(LONGREAL, 1.0)) | constant refused, run time gives a value -O0
+LFLOAT(VAL(LONGREAL, 1.0E308)) | constant refused, run time gives a value -O
+LFLOAT(VAL(LONGREAL, 1.0E308)) | constant refused, run time gives a value -O0
+LFLOAT(VAL(REAL, -1.0)) | constant refused, run time gives a value -O
+LFLOAT(VAL(REAL, -1.0)) | constant refused, run time gives a value -O0
+LFLOAT(VAL(REAL, 0.0)) | constant refused, run time gives a value -O
+LFLOAT(VAL(REAL, 0.0)) | constant refused, run time gives a value -O0
+LFLOAT(VAL(REAL, 0.1)) | constant refused, run time gives a value -O
+LFLOAT(VAL(REAL, 0.1)) | constant refused, run time gives a value -O0
+LFLOAT(VAL(REAL, 1.0)) | constant refused, run time gives a value -O
+LFLOAT(VAL(REAL, 1.0)) | constant refused, run time gives a value -O0
+LFLOAT(VAL(REAL, 16777217.0)) | constant refused, run time gives a value -O
+LFLOAT(VAL(REAL, 16777217.0)) | constant refused, run time gives a value -O0
+MAX(LONGREAL) * MAX(LONGREAL) | constant accepted, run time traps -O
+MAX(LONGREAL) * MAX(LONGREAL) | constant accepted, run time traps -O0
+MAX(LONGREAL) * VAL(LONGREAL, 1.0E308) | constant accepted, run time traps -O
+MAX(LONGREAL) * VAL(LONGREAL, 1.0E308) | constant accepted, run time traps -O0
+MAX(LONGREAL) + MAX(LONGREAL) | constant accepted, run time traps -O
+MAX(LONGREAL) + MAX(LONGREAL) | constant accepted, run time traps -O0
+MAX(LONGREAL) + VAL(LONGREAL, 1.0E308) | constant accepted, run time traps -O
+MAX(LONGREAL) + VAL(LONGREAL, 1.0E308) | constant accepted, run time traps -O0
+MAX(LONGREAL) / VAL(LONGREAL, 0.0) | constant accepted, run time traps -O
+MAX(LONGREAL) / VAL(LONGREAL, 0.0) | constant accepted, run time traps -O0
+MAX(LONGREAL) / VAL(LONGREAL, 0.1) | constant accepted, run time traps -O
+MAX(LONGREAL) / VAL(LONGREAL, 0.1) | constant accepted, run time traps -O0
+MAX(REAL) * MAX(REAL) | constant accepted, run time traps -O
+MAX(REAL) * MAX(REAL) | constant accepted, run time traps -O0
+MAX(REAL) * VAL(REAL, 16777217.0) | constant accepted, run time traps -O
+MAX(REAL) * VAL(REAL, 16777217.0) | constant accepted, run time traps -O0
+MAX(REAL) + MAX(REAL) | constant accepted, run time traps -O
+MAX(REAL) + MAX(REAL) | constant accepted, run time traps -O0
+MAX(REAL) / VAL(REAL, 0.0) | constant accepted, run time traps -O
+MAX(REAL) / VAL(REAL, 0.0) | constant accepted, run time traps -O0
+MAX(REAL) / VAL(REAL, 0.1) | constant accepted, run time traps -O
+MAX(REAL) / VAL(REAL, 0.1) | constant accepted, run time traps -O0
+MAX(REAL) / VAL(REAL, 16777217.0) | constant differs from run time -O
+MAX(REAL) / VAL(REAL, 16777217.0) | constant differs from run time -O0
+ORD(MAX(LONGCARD)) | constant accepted, run time traps -O
+ORD(MAX(LONGCARD)) | constant accepted, run time traps -O0
+ORD(MAX(LONGINT)) | constant accepted, run time traps -O
+ORD(MAX(LONGINT)) | constant accepted, run time traps -O0
+ORD(MIN(INTEGER)) | constant accepted, run time traps -O
+ORD(MIN(INTEGER)) | constant accepted, run time traps -O0
+ORD(MIN(LONGINT)) | constant accepted, run time traps -O
+ORD(MIN(LONGINT)) | constant accepted, run time traps -O0
+ORD(MIN(SHORTINT)) | constant accepted, run time traps -O
+ORD(MIN(SHORTINT)) | constant accepted, run time traps -O0
+ORD(VAL(INTEGER, -1)) | constant accepted, run time traps -O
+ORD(VAL(INTEGER, -1)) | constant accepted, run time traps -O0
+ORD(VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O
+ORD(VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O0
+ORD(VAL(LONGINT, -1)) | constant accepted, run time traps -O
+ORD(VAL(LONGINT, -1)) | constant accepted, run time traps -O0
+ORD(VAL(SHORTINT, -1)) | constant accepted, run time traps -O
+ORD(VAL(SHORTINT, -1)) | constant accepted, run time traps -O0
+TRUE IN BITSET{0..31} | constant accepted, run-time form refused
+TRUNC(VAL(REAL, 16777217.0)) | constant differs from run time -O
+TRUNC(VAL(REAL, 16777217.0)) | constant differs from run time -O0
+VAL(BOOLEAN, 101C) | constant accepted, run time traps -O
+VAL(BOOLEAN, 101C) | constant accepted, run time traps -O0
+VAL(BOOLEAN, 177C) | constant accepted, run time traps -O
+VAL(BOOLEAN, 177C) | constant accepted, run time traps -O0
+VAL(BOOLEAN, 200C) | constant accepted, run time traps -O
+VAL(BOOLEAN, 200C) | constant accepted, run time traps -O0
+VAL(BOOLEAN, 377C) | constant accepted, run time traps -O
+VAL(BOOLEAN, 377C) | constant accepted, run time traps -O0
+VAL(BOOLEAN, MAX(CARDINAL)) | constant accepted, run time traps -O
+VAL(BOOLEAN, MAX(CARDINAL)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, MAX(INTEGER)) | constant accepted, run time traps -O
+VAL(BOOLEAN, MAX(INTEGER)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, MAX(LONGCARD)) | constant accepted, run time traps -O
+VAL(BOOLEAN, MAX(LONGCARD)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, MAX(LONGINT)) | constant accepted, run time traps -O
+VAL(BOOLEAN, MAX(LONGINT)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, MAX(SHORTCARD)) | constant accepted, run time traps -O
+VAL(BOOLEAN, MAX(SHORTCARD)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, MAX(SHORTINT)) | constant accepted, run time traps -O
+VAL(BOOLEAN, MAX(SHORTINT)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, MIN(INTEGER)) | constant accepted, run time traps -O
+VAL(BOOLEAN, MIN(INTEGER)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, MIN(LONGINT)) | constant accepted, run time traps -O
+VAL(BOOLEAN, MIN(LONGINT)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, MIN(SHORTINT)) | constant accepted, run time traps -O
+VAL(BOOLEAN, MIN(SHORTINT)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O
+VAL(BOOLEAN, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, VAL(INTEGER, -1)) | constant accepted, run time traps -O
+VAL(BOOLEAN, VAL(INTEGER, -1)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O
+VAL(BOOLEAN, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, VAL(LONGINT, -1)) | constant accepted, run time traps -O
+VAL(BOOLEAN, VAL(LONGINT, -1)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, VAL(LONGREAL, 0.0)) | constant refused, run time gives a value -O
+VAL(BOOLEAN, VAL(LONGREAL, 0.0)) | constant refused, run time gives a value -O0
+VAL(BOOLEAN, VAL(LONGREAL, 0.1)) | constant refused, run time gives a value -O
+VAL(BOOLEAN, VAL(LONGREAL, 0.1)) | constant refused, run time gives a value -O0
+VAL(BOOLEAN, VAL(LONGREAL, 1.0)) | constant refused, run time gives a value -O
+VAL(BOOLEAN, VAL(LONGREAL, 1.0)) | constant refused, run time gives a value -O0
+VAL(BOOLEAN, VAL(REAL, 0.0)) | constant refused, run time gives a value -O
+VAL(BOOLEAN, VAL(REAL, 0.0)) | constant refused, run time gives a value -O0
+VAL(BOOLEAN, VAL(REAL, 0.1)) | constant refused, run time gives a value -O
+VAL(BOOLEAN, VAL(REAL, 0.1)) | constant refused, run time gives a value -O0
+VAL(BOOLEAN, VAL(REAL, 1.0)) | constant refused, run time gives a value -O
+VAL(BOOLEAN, VAL(REAL, 1.0)) | constant refused, run time gives a value -O0
+VAL(BOOLEAN, VAL(SHORTINT, -1)) | constant accepted, run time traps -O
+VAL(BOOLEAN, VAL(SHORTINT, -1)) | constant accepted, run time traps -O0
+VAL(BOOLEAN, e2) | constant accepted, run time traps -O
+VAL(BOOLEAN, e2) | constant accepted, run time traps -O0
+VAL(CARDINAL, 1) # e2 | constant accepted, run-time form refused
+VAL(CARDINAL, 1) * e2 | constant accepted, run-time form refused
+VAL(CARDINAL, 1) + e2 | constant accepted, run-time form refused
+VAL(CARDINAL, 1) - e2 | constant accepted, run-time form refused
+VAL(CARDINAL, 1) / e2 | constant accepted, run-time form refused
+VAL(CARDINAL, 1) < e2 | constant accepted, run-time form refused
+VAL(CARDINAL, 1) <= e2 | constant accepted, run-time form refused
+VAL(CARDINAL, 1) = e2 | constant accepted, run-time form refused
+VAL(CARDINAL, 1) > e2 | constant accepted, run-time form refused
+VAL(CARDINAL, 1) >= e2 | constant accepted, run-time form refused
+VAL(CARDINAL, 1) DIV e2 | constant accepted, run-time form refused
+VAL(CARDINAL, 1) MOD e2 | constant accepted, run-time form refused
+VAL(CARDINAL, 1) REM e2 | constant accepted, run-time form refused
+VAL(CARDINAL, MAX(LONGCARD)) | constant accepted, run time traps -O
+VAL(CARDINAL, MAX(LONGCARD)) | constant accepted, run time traps -O0
+VAL(CARDINAL, MAX(LONGINT)) | constant accepted, run time traps -O
+VAL(CARDINAL, MAX(LONGINT)) | constant accepted, run time traps -O0
+VAL(CARDINAL, MAX(LONGREAL)) | constant accepted, run time traps -O
+VAL(CARDINAL, MAX(LONGREAL)) | constant accepted, run time traps -O0
+VAL(CARDINAL, MAX(REAL)) | constant accepted, run time traps -O
+VAL(CARDINAL, MAX(REAL)) | constant accepted, run time traps -O0
+VAL(CARDINAL, MIN(INTEGER)) | constant accepted, run time traps -O
+VAL(CARDINAL, MIN(INTEGER)) | constant accepted, run time traps -O0
+VAL(CARDINAL, MIN(LONGINT)) | constant accepted, run time traps -O
+VAL(CARDINAL, MIN(LONGINT)) | constant accepted, run time traps -O0
+VAL(CARDINAL, MIN(SHORTINT)) | constant accepted, run time traps -O
+VAL(CARDINAL, MIN(SHORTINT)) | constant accepted, run time traps -O0
+VAL(CARDINAL, VAL(INTEGER, -1)) | constant accepted, run time traps -O
+VAL(CARDINAL, VAL(INTEGER, -1)) | constant accepted, run time traps -O0
+VAL(CARDINAL, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O
+VAL(CARDINAL, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O0
+VAL(CARDINAL, VAL(LONGINT, -1)) | constant accepted, run time traps -O
+VAL(CARDINAL, VAL(LONGINT, -1)) | constant accepted, run time traps -O0
+VAL(CARDINAL, VAL(LONGREAL, -1.0)) | constant accepted, run time traps -O
+VAL(CARDINAL, VAL(LONGREAL, -1.0)) | constant accepted, run time traps -O0
+VAL(CARDINAL, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O
+VAL(CARDINAL, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O0
+VAL(CARDINAL, VAL(REAL, -1.0)) | constant accepted, run time traps -O
+VAL(CARDINAL, VAL(REAL, -1.0)) | constant accepted, run time traps -O0
+VAL(CARDINAL, VAL(REAL, 16777217.0)) | constant differs from run time -O
+VAL(CARDINAL, VAL(REAL, 16777217.0)) | constant differs from run time -O0
+VAL(CARDINAL, VAL(SHORTINT, -1)) | constant accepted, run time traps -O
+VAL(CARDINAL, VAL(SHORTINT, -1)) | constant accepted, run time traps -O0
+VAL(CHAR, MAX(CARDINAL)) | constant accepted, run time traps -O
+VAL(CHAR, MAX(CARDINAL)) | constant accepted, run time traps -O0
+VAL(CHAR, MAX(INTEGER)) | constant accepted, run time traps -O
+VAL(CHAR, MAX(INTEGER)) | constant accepted, run time traps -O0
+VAL(CHAR, MAX(LONGCARD)) | constant accepted, run time traps -O
+VAL(CHAR, MAX(LONGCARD)) | constant accepted, run time traps -O0
+VAL(CHAR, MAX(LONGINT)) | constant accepted, run time traps -O
+VAL(CHAR, MAX(LONGINT)) | constant accepted, run time traps -O0
+VAL(CHAR, MIN(INTEGER)) | constant accepted, run time traps -O
+VAL(CHAR, MIN(INTEGER)) | constant accepted, run time traps -O0
+VAL(CHAR, MIN(LONGINT)) | constant accepted, run time traps -O
+VAL(CHAR, MIN(LONGINT)) | constant accepted, run time traps -O0
+VAL(CHAR, MIN(SHORTINT)) | constant accepted, run time traps -O
+VAL(CHAR, MIN(SHORTINT)) | constant accepted, run time traps -O0
+VAL(CHAR, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O
+VAL(CHAR, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O0
+VAL(CHAR, VAL(INTEGER, -1)) | constant accepted, run time traps -O
+VAL(CHAR, VAL(INTEGER, -1)) | constant accepted, run time traps -O0
+VAL(CHAR, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O
+VAL(CHAR, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O0
+VAL(CHAR, VAL(LONGINT, -1)) | constant accepted, run time traps -O
+VAL(CHAR, VAL(LONGINT, -1)) | constant accepted, run time traps -O0
+VAL(CHAR, VAL(LONGREAL, 0.0)) | constant refused, run time gives a value -O
+VAL(CHAR, VAL(LONGREAL, 0.0)) | constant refused, run time gives a value -O0
+VAL(CHAR, VAL(LONGREAL, 0.1)) | constant refused, run time gives a value -O
+VAL(CHAR, VAL(LONGREAL, 0.1)) | constant refused, run time gives a value -O0
+VAL(CHAR, VAL(LONGREAL, 1.0)) | constant refused, run time gives a value -O
+VAL(CHAR, VAL(LONGREAL, 1.0)) | constant refused, run time gives a value -O0
+VAL(CHAR, VAL(REAL, 0.0)) | constant refused, run time gives a value -O
+VAL(CHAR, VAL(REAL, 0.0)) | constant refused, run time gives a value -O0
+VAL(CHAR, VAL(REAL, 0.1)) | constant refused, run time gives a value -O
+VAL(CHAR, VAL(REAL, 0.1)) | constant refused, run time gives a value -O0
+VAL(CHAR, VAL(REAL, 1.0)) | constant refused, run time gives a value -O
+VAL(CHAR, VAL(REAL, 1.0)) | constant refused, run time gives a value -O0
+VAL(CHAR, VAL(SHORTINT, -1)) | constant accepted, run time traps -O
+VAL(CHAR, VAL(SHORTINT, -1)) | constant accepted, run time traps -O0
+VAL(E, 101C) | constant accepted, run time traps -O
+VAL(E, 101C) | constant accepted, run time traps -O0
+VAL(E, 177C) | constant accepted, run time traps -O
+VAL(E, 177C) | constant accepted, run time traps -O0
+VAL(E, 200C) | constant accepted, run time traps -O
+VAL(E, 200C) | constant accepted, run time traps -O0
+VAL(E, 377C) | constant accepted, run time traps -O
+VAL(E, 377C) | constant accepted, run time traps -O0
+VAL(E, MAX(CARDINAL)) | constant accepted, run time traps -O
+VAL(E, MAX(CARDINAL)) | constant accepted, run time traps -O0
+VAL(E, MAX(INTEGER)) | constant accepted, run time traps -O
+VAL(E, MAX(INTEGER)) | constant accepted, run time traps -O0
+VAL(E, MAX(LONGCARD)) | constant accepted, run time traps -O
+VAL(E, MAX(LONGCARD)) | constant accepted, run time traps -O0
+VAL(E, MAX(LONGINT)) | constant accepted, run time traps -O
+VAL(E, MAX(LONGINT)) | constant accepted, run time traps -O0
+VAL(E, MAX(LONGREAL)) | constant accepted, run time traps -O
+VAL(E, MAX(LONGREAL)) | constant accepted, run time traps -O0
+VAL(E, MAX(REAL)) | constant accepted, run time traps -O
+VAL(E, MAX(REAL)) | constant accepted, run time traps -O0
+VAL(E, MAX(SHORTCARD)) | constant accepted, run time traps -O
+VAL(E, MAX(SHORTCARD)) | constant accepted, run time traps -O0
+VAL(E, MAX(SHORTINT)) | constant accepted, run time traps -O
+VAL(E, MAX(SHORTINT)) | constant accepted, run time traps -O0
+VAL(E, MIN(INTEGER)) | constant accepted, run time traps -O
+VAL(E, MIN(INTEGER)) | constant accepted, run time traps -O0
+VAL(E, MIN(LONGINT)) | constant accepted, run time traps -O
+VAL(E, MIN(LONGINT)) | constant accepted, run time traps -O0
+VAL(E, MIN(SHORTINT)) | constant accepted, run time traps -O
+VAL(E, MIN(SHORTINT)) | constant accepted, run time traps -O0
+VAL(E, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O
+VAL(E, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O0
+VAL(E, VAL(INTEGER, -1)) | constant accepted, run time traps -O
+VAL(E, VAL(INTEGER, -1)) | constant accepted, run time traps -O0
+VAL(E, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O
+VAL(E, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O0
+VAL(E, VAL(LONGINT, -1)) | constant accepted, run time traps -O
+VAL(E, VAL(LONGINT, -1)) | constant accepted, run time traps -O0
+VAL(E, VAL(LONGREAL, -1.0)) | constant accepted, run time traps -O
+VAL(E, VAL(LONGREAL, -1.0)) | constant accepted, run time traps -O0
+VAL(E, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O
+VAL(E, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O0
+VAL(E, VAL(REAL, -1.0)) | constant accepted, run time traps -O
+VAL(E, VAL(REAL, -1.0)) | constant accepted, run time traps -O0
+VAL(E, VAL(REAL, 16777217.0)) | constant accepted, run time traps -O
+VAL(E, VAL(REAL, 16777217.0)) | constant accepted, run time traps -O0
+VAL(E, VAL(SHORTINT, -1)) | constant accepted, run time traps -O
+VAL(E, VAL(SHORTINT, -1)) | constant accepted, run time traps -O0
+VAL(INTEGER, -1) # e2 | constant accepted, run-time form refused
+VAL(INTEGER, -1) * e2 | constant accepted, run-time form refused
+VAL(INTEGER, -1) + e2 | constant accepted, run-time form refused
+VAL(INTEGER, -1) - e2 | constant accepted, run-time form refused
+VAL(INTEGER, -1) / e2 | constant accepted, run-time form refused
+VAL(INTEGER, -1) < e2 | constant accepted, run-time form refused
+VAL(INTEGER, -1) <= e2 | constant accepted, run-time form refused
+VAL(INTEGER, -1) = e2 | constant accepted, run-time form refused
+VAL(INTEGER, -1) > e2 | constant accepted, run-time form refused
+VAL(INTEGER, -1) >= e2 | constant accepted, run-time form refused
+VAL(INTEGER, -1) DIV e2 | constant accepted, run-time form refused
+VAL(INTEGER, -1) MOD e2 | constant accepted, run-time form refused
+VAL(INTEGER, -1) REM e2 | constant accepted, run-time form refused
+VAL(INTEGER, MAX(CARDINAL)) | constant accepted, run time traps -O
+VAL(INTEGER, MAX(CARDINAL)) | constant accepted, run time traps -O0
+VAL(INTEGER, MAX(LONGCARD)) | constant accepted, run time traps -O
+VAL(INTEGER, MAX(LONGCARD)) | constant accepted, run time traps -O0
+VAL(INTEGER, MAX(LONGINT)) | constant accepted, run time traps -O
+VAL(INTEGER, MAX(LONGINT)) | constant accepted, run time traps -O0
+VAL(INTEGER, MAX(LONGREAL)) | constant accepted, run time traps -O
+VAL(INTEGER, MAX(LONGREAL)) | constant accepted, run time traps -O0
+VAL(INTEGER, MAX(REAL)) | constant accepted, run time traps -O
+VAL(INTEGER, MAX(REAL)) | constant accepted, run time traps -O0
+VAL(INTEGER, MIN(LONGINT)) | constant accepted, run time traps -O
+VAL(INTEGER, MIN(LONGINT)) | constant accepted, run time traps -O0
+VAL(INTEGER, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O
+VAL(INTEGER, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O0
+VAL(INTEGER, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O
+VAL(INTEGER, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O0
+VAL(INTEGER, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O
+VAL(INTEGER, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O0
+VAL(INTEGER, VAL(REAL, 16777217.0)) | constant differs from run time -O
+VAL(INTEGER, VAL(REAL, 16777217.0)) | constant differs from run time -O0
+VAL(LONGCARD, 1) # e2 | constant accepted, run-time form refused
+VAL(LONGCARD, 1) * e2 | constant accepted, run-time form refused
+VAL(LONGCARD, 1) + e2 | constant accepted, run-time form refused
+VAL(LONGCARD, 1) - e2 | constant accepted, run-time form refused
+VAL(LONGCARD, 1) / e2 | constant accepted, run-time form refused
+VAL(LONGCARD, 1) < e2 | constant accepted, run-time form refused
+VAL(LONGCARD, 1) <= e2 | constant accepted, run-time form refused
+VAL(LONGCARD, 1) = e2 | constant accepted, run-time form refused
+VAL(LONGCARD, 1) > e2 | constant accepted, run-time form refused
+VAL(LONGCARD, 1) >= e2 | constant accepted, run-time form refused
+VAL(LONGCARD, 1) DIV e2 | constant accepted, run-time form refused
+VAL(LONGCARD, 1) MOD e2 | constant accepted, run-time form refused
+VAL(LONGCARD, 1) REM e2 | constant accepted, run-time form refused
+VAL(LONGCARD, MAX(LONGREAL)) | constant accepted, run time traps -O
+VAL(LONGCARD, MAX(LONGREAL)) | constant accepted, run time traps -O0
+VAL(LONGCARD, MAX(REAL)) | constant accepted, run time traps -O
+VAL(LONGCARD, MAX(REAL)) | constant accepted, run time traps -O0
+VAL(LONGCARD, MIN(INTEGER)) | constant accepted, run time traps -O
+VAL(LONGCARD, MIN(INTEGER)) | constant accepted, run time traps -O0
+VAL(LONGCARD, MIN(LONGINT)) | constant accepted, run time traps -O
+VAL(LONGCARD, MIN(LONGINT)) | constant accepted, run time traps -O0
+VAL(LONGCARD, MIN(SHORTINT)) | constant accepted, run time traps -O
+VAL(LONGCARD, MIN(SHORTINT)) | constant accepted, run time traps -O0
+VAL(LONGCARD, VAL(INTEGER, -1)) | constant accepted, run time traps -O
+VAL(LONGCARD, VAL(INTEGER, -1)) | constant accepted, run time traps -O0
+VAL(LONGCARD, VAL(LONGINT, -1)) | constant accepted, run time traps -O
+VAL(LONGCARD, VAL(LONGINT, -1)) | constant accepted, run time traps -O0
+VAL(LONGCARD, VAL(LONGREAL, -1.0)) | constant accepted, run time traps -O
+VAL(LONGCARD, VAL(LONGREAL, -1.0)) | constant accepted, run time traps -O0
+VAL(LONGCARD, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O
+VAL(LONGCARD, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O0
+VAL(LONGCARD, VAL(REAL, -1.0)) | constant accepted, run time traps -O
+VAL(LONGCARD, VAL(REAL, -1.0)) | constant accepted, run time traps -O0
+VAL(LONGCARD, VAL(REAL, 16777217.0)) | constant differs from run time -O
+VAL(LONGCARD, VAL(REAL, 16777217.0)) | constant differs from run time -O0
+VAL(LONGCARD, VAL(SHORTINT, -1)) | constant accepted, run time traps -O
+VAL(LONGCARD, VAL(SHORTINT, -1)) | constant accepted, run time traps -O0
+VAL(LONGINT, -1) # e2 | constant accepted, run-time form refused
+VAL(LONGINT, -1) * e2 | constant accepted, run-time form refused
+VAL(LONGINT, -1) + e2 | constant accepted, run-time form refused
+VAL(LONGINT, -1) - e2 | constant accepted, run-time form refused
+VAL(LONGINT, -1) / e2 | constant accepted, run-time form refused
+VAL(LONGINT, -1) < e2 | constant accepted, run-time form refused
+VAL(LONGINT, -1) <= e2 | constant accepted, run-time form refused
+VAL(LONGINT, -1) = e2 | constant accepted, run-time form refused
+VAL(LONGINT, -1) > e2 | constant accepted, run-time form refused
+VAL(LONGINT, -1) >= e2 | constant accepted, run-time form refused
+VAL(LONGINT, -1) DIV e2 | constant accepted, run-time form refused
+VAL(LONGINT, -1) MOD e2 | constant accepted, run-time form refused
+VAL(LONGINT, -1) REM e2 | constant accepted, run-time form refused
+VAL(LONGINT, MAX(LONGCARD)) | constant accepted, run time traps -O
+VAL(LONGINT, MAX(LONGCARD)) | constant accepted, run time traps -O0
+VAL(LONGINT, MAX(LONGREAL)) | constant accepted, run time traps -O
+VAL(LONGINT, MAX(LONGREAL)) | constant accepted, run time traps -O0
+VAL(LONGINT, MAX(REAL)) | constant accepted, run time traps -O
+VAL(LONGINT, MAX(REAL)) | constant accepted, run time traps -O0
+VAL(LONGINT, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O
+VAL(LONGINT, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O0
+VAL(LONGINT, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O
+VAL(LONGINT, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O0
+VAL(LONGINT, VAL(REAL, 16777217.0)) | constant differs from run time -O
+VAL(LONGINT, VAL(REAL, 16777217.0)) | constant differs from run time -O0
+VAL(LONGREAL, -1.0) / VAL(LONGREAL, 0.0) | constant accepted, run time traps -O
+VAL(LONGREAL, -1.0) / VAL(LONGREAL, 0.0) | constant accepted, run time traps -O0
+VAL(LONGREAL, 0.0) / VAL(LONGREAL, 0.0) | constant accepted, run time traps -O
+VAL(LONGREAL, 0.0) / VAL(LONGREAL, 0.0) | constant accepted, run time traps -O0
+VAL(LONGREAL, 0.1) / VAL(LONGREAL, 0.0) | constant accepted, run time traps -O
+VAL(LONGREAL, 0.1) / VAL(LONGREAL, 0.0) | constant accepted, run time traps -O0
+VAL(LONGREAL, 1.0) / VAL(LONGREAL, 0.0) | constant accepted, run time traps -O
+VAL(LONGREAL, 1.0) / VAL(LONGREAL, 0.0) | constant accepted, run time traps -O0
+VAL(LONGREAL, 1.0E308) * MAX(LONGREAL) | constant accepted, run time traps -O
+VAL(LONGREAL, 1.0E308) * MAX(LONGREAL) | constant accepted, run time traps -O0
+VAL(LONGREAL, 1.0E308) * VAL(LONGREAL, 1.0E308) | constant accepted, run time traps -O
+VAL(LONGREAL, 1.0E308) * VAL(LONGREAL, 1.0E308) | constant accepted, run time traps -O0
+VAL(LONGREAL, 1.0E308) + MAX(LONGREAL) | constant accepted, run time traps -O
+VAL(LONGREAL, 1.0E308) + MAX(LONGREAL) | constant accepted, run time traps -O0
+VAL(LONGREAL, 1.0E308) + VAL(LONGREAL, 1.0E308) | constant accepted, run time traps -O
+VAL(LONGREAL, 1.0E308) + VAL(LONGREAL, 1.0E308) | constant accepted, run time traps -O0
+VAL(LONGREAL, 1.0E308) / VAL(LONGREAL, 0.0) | constant accepted, run time traps -O
+VAL(LONGREAL, 1.0E308) / VAL(LONGREAL, 0.0) | constant accepted, run time traps -O0
+VAL(LONGREAL, 1.0E308) / VAL(LONGREAL, 0.1) | constant accepted, run time traps -O
+VAL(LONGREAL, 1.0E308) / VAL(LONGREAL, 0.1) | constant accepted, run time traps -O0
+VAL(LONGREAL, 101C) | constant differs from run time -O
+VAL(LONGREAL, 101C) | constant differs from run time -O0
+VAL(LONGREAL, 177C) | constant differs from run time -O
+VAL(LONGREAL, 177C) | constant differs from run time -O0
+VAL(LONGREAL, 200C) | constant differs from run time -O
+VAL(LONGREAL, 200C) | constant differs from run time -O0
+VAL(LONGREAL, 377C) | constant differs from run time -O
+VAL(LONGREAL, 377C) | constant differs from run time -O0
+VAL(LONGREAL, TRUE) | constant differs from run time -O
+VAL(LONGREAL, TRUE) | constant differs from run time -O0
+VAL(LONGREAL, VAL(REAL, 0.1)) | constant differs from run time -O
+VAL(LONGREAL, VAL(REAL, 0.1)) | constant differs from run time -O0
+VAL(LONGREAL, VAL(REAL, 16777217.0)) | constant differs from run time -O
+VAL(LONGREAL, VAL(REAL, 16777217.0)) | constant differs from run time -O0
+VAL(REAL, -1.0) + VAL(REAL, 16777217.0) | constant differs from run time -O
+VAL(REAL, -1.0) + VAL(REAL, 16777217.0) | constant differs from run time -O0
+VAL(REAL, -1.0) - VAL(REAL, 16777217.0) | constant differs from run time -O
+VAL(REAL, -1.0) - VAL(REAL, 16777217.0) | constant differs from run time -O0
+VAL(REAL, -1.0) / VAL(REAL, 0.0) | constant accepted, run time traps -O
+VAL(REAL, -1.0) / VAL(REAL, 0.0) | constant accepted, run time traps -O0
+VAL(REAL, -1.0) / VAL(REAL, 16777217.0) | constant differs from run time -O
+VAL(REAL, -1.0) / VAL(REAL, 16777217.0) | constant differs from run time -O0
+VAL(REAL, 0.0) / VAL(REAL, 0.0) | constant accepted, run time traps -O
+VAL(REAL, 0.0) / VAL(REAL, 0.0) | constant accepted, run time traps -O0
+VAL(REAL, 0.1) * VAL(REAL, 0.1) | constant differs from run time -O
+VAL(REAL, 0.1) * VAL(REAL, 0.1) | constant differs from run time -O0
+VAL(REAL, 0.1) * VAL(REAL, 16777217.0) | constant differs from run time -O
+VAL(REAL, 0.1) * VAL(REAL, 16777217.0) | constant differs from run time -O0
+VAL(REAL, 0.1) + VAL(REAL, 16777217.0) | constant differs from run time -O
+VAL(REAL, 0.1) + VAL(REAL, 16777217.0) | constant differs from run time -O0
+VAL(REAL, 0.1) / VAL(REAL, 0.0) | constant accepted, run time traps -O
+VAL(REAL, 0.1) / VAL(REAL, 0.0) | constant accepted, run time traps -O0
+VAL(REAL, 0.1) / VAL(REAL, 16777217.0) | constant differs from run time -O
+VAL(REAL, 0.1) / VAL(REAL, 16777217.0) | constant differs from run time -O0
+VAL(REAL, 1.0) + VAL(REAL, 16777217.0) | constant differs from run time -O
+VAL(REAL, 1.0) + VAL(REAL, 16777217.0) | constant differs from run time -O0
+VAL(REAL, 1.0) - VAL(REAL, 16777217.0) | constant differs from run time -O
+VAL(REAL, 1.0) - VAL(REAL, 16777217.0) | constant differs from run time -O0
+VAL(REAL, 1.0) / VAL(REAL, 0.0) | constant accepted, run time traps -O
+VAL(REAL, 1.0) / VAL(REAL, 0.0) | constant accepted, run time traps -O0
+VAL(REAL, 1.0) / VAL(REAL, 16777217.0) | constant differs from run time -O
+VAL(REAL, 1.0) / VAL(REAL, 16777217.0) | constant differs from run time -O0
+VAL(REAL, 101C) | constant differs from run time -O
+VAL(REAL, 101C) | constant differs from run time -O0
+VAL(REAL, 16777217.0) * MAX(REAL) | constant accepted, run time traps -O
+VAL(REAL, 16777217.0) * MAX(REAL) | constant accepted, run time traps -O0
+VAL(REAL, 16777217.0) * VAL(REAL, 0.1) | constant differs from run time -O
+VAL(REAL, 16777217.0) * VAL(REAL, 0.1) | constant differs from run time -O0
+VAL(REAL, 16777217.0) * VAL(REAL, 16777217.0) | constant differs from run time -O
+VAL(REAL, 16777217.0) * VAL(REAL, 16777217.0) | constant differs from run time -O0
+VAL(REAL, 16777217.0) + VAL(REAL, -1.0) | constant differs from run time -O
+VAL(REAL, 16777217.0) + VAL(REAL, -1.0) | constant differs from run time -O0
+VAL(REAL, 16777217.0) + VAL(REAL, 0.1) | constant differs from run time -O
+VAL(REAL, 16777217.0) + VAL(REAL, 0.1) | constant differs from run time -O0
+VAL(REAL, 16777217.0) + VAL(REAL, 1.0) | constant differs from run time -O
+VAL(REAL, 16777217.0) + VAL(REAL, 1.0) | constant differs from run time -O0
+VAL(REAL, 16777217.0) - VAL(REAL, -1.0) | constant differs from run time -O
+VAL(REAL, 16777217.0) - VAL(REAL, -1.0) | constant differs from run time -O0
+VAL(REAL, 16777217.0) - VAL(REAL, 1.0) | constant differs from run time -O
+VAL(REAL, 16777217.0) - VAL(REAL, 1.0) | constant differs from run time -O0
+VAL(REAL, 16777217.0) / VAL(REAL, 0.0) | constant accepted, run time traps -O
+VAL(REAL, 16777217.0) / VAL(REAL, 0.0) | constant accepted, run time traps -O0
+VAL(REAL, 16777217.0) / VAL(REAL, 0.1) | constant differs from run time -O
+VAL(REAL, 16777217.0) / VAL(REAL, 0.1) | constant differs from run time -O0
+VAL(REAL, 177C) | constant differs from run time -O
+VAL(REAL, 177C) | constant differs from run time -O0
+VAL(REAL, 200C) | constant differs from run time -O
+VAL(REAL, 200C) | constant differs from run time -O0
+VAL(REAL, 377C) | constant differs from run time -O
+VAL(REAL, 377C) | constant differs from run time -O0
+VAL(REAL, MAX(LONGREAL)) | constant accepted, run time traps -O
+VAL(REAL, MAX(LONGREAL)) | constant accepted, run time traps -O0
+VAL(REAL, TRUE) | constant differs from run time -O
+VAL(REAL, TRUE) | constant differs from run time -O0
+VAL(REAL, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O
+VAL(REAL, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O0
+VAL(S, 0C) | constant accepted, run time traps -O
+VAL(S, 0C) | constant accepted, run time traps -O0
+VAL(S, 10) # e2 | constant accepted, run-time form refused
+VAL(S, 10) * e2 | constant accepted, run-time form refused
+VAL(S, 10) + e2 | constant accepted, run-time form refused
+VAL(S, 10) - e2 | constant accepted, run-time form refused
+VAL(S, 10) / e2 | constant accepted, run-time form refused
+VAL(S, 10) < e2 | constant accepted, run-time form refused
+VAL(S, 10) <= e2 | constant accepted, run-time form refused
+VAL(S, 10) = e2 | constant accepted, run-time form refused
+VAL(S, 10) > e2 | constant accepted, run-time form refused
+VAL(S, 10) >= e2 | constant accepted, run-time form refused
+VAL(S, 10) DIV e2 | constant accepted, run-time form refused
+VAL(S, 10) MOD e2 | constant accepted, run-time form refused
+VAL(S, 10) REM e2 | constant accepted, run-time form refused
+VAL(S, 101C) | constant accepted, run time traps -O
+VAL(S, 101C) | constant accepted, run time traps -O0
+VAL(S, 177C) | constant accepted, run time traps -O
+VAL(S, 177C) | constant accepted, run time traps -O0
+VAL(S, 200C) | constant accepted, run time traps -O
+VAL(S, 200C) | constant accepted, run time traps -O0
+VAL(S, 377C) | constant accepted, run time traps -O
+VAL(S, 377C) | constant accepted, run time traps -O0
+VAL(S, FALSE) | constant accepted, run time traps -O
+VAL(S, FALSE) | constant accepted, run time traps -O0
+VAL(S, MAX(CARDINAL)) | constant accepted, run time traps -O
+VAL(S, MAX(CARDINAL)) | constant accepted, run time traps -O0
+VAL(S, MAX(INTEGER)) | constant accepted, run time traps -O
+VAL(S, MAX(INTEGER)) | constant accepted, run time traps -O0
+VAL(S, MAX(LONGCARD)) | constant accepted, run time traps -O
+VAL(S, MAX(LONGCARD)) | constant accepted, run time traps -O0
+VAL(S, MAX(LONGINT)) | constant accepted, run time traps -O
+VAL(S, MAX(LONGINT)) | constant accepted, run time traps -O0
+VAL(S, MAX(LONGREAL)) | constant accepted, run time traps -O
+VAL(S, MAX(LONGREAL)) | constant accepted, run time traps -O0
+VAL(S, MAX(REAL)) | constant accepted, run time traps -O
+VAL(S, MAX(REAL)) | constant accepted, run time traps -O0
+VAL(S, MAX(SHORTCARD)) | constant accepted, run time traps -O
+VAL(S, MAX(SHORTCARD)) | constant accepted, run time traps -O0
+VAL(S, MAX(SHORTINT)) | constant accepted, run time traps -O
+VAL(S, MAX(SHORTINT)) | constant accepted, run time traps -O0
+VAL(S, MIN(CARDINAL)) | constant accepted, run time traps -O
+VAL(S, MIN(CARDINAL)) | constant accepted, run time traps -O0
+VAL(S, MIN(INTEGER)) | constant accepted, run time traps -O
+VAL(S, MIN(INTEGER)) | constant accepted, run time traps -O0
+VAL(S, MIN(LONGCARD)) | constant accepted, run time traps -O
+VAL(S, MIN(LONGCARD)) | constant accepted, run time traps -O0
+VAL(S, MIN(LONGINT)) | constant accepted, run time traps -O
+VAL(S, MIN(LONGINT)) | constant accepted, run time traps -O0
+VAL(S, MIN(SHORTCARD)) | constant accepted, run time traps -O
+VAL(S, MIN(SHORTCARD)) | constant accepted, run time traps -O0
+VAL(S, MIN(SHORTINT)) | constant accepted, run time traps -O
+VAL(S, MIN(SHORTINT)) | constant accepted, run time traps -O0
+VAL(S, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O
+VAL(S, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O0
+VAL(S, VAL(INTEGER, -1)) | constant accepted, run time traps -O
+VAL(S, VAL(INTEGER, -1)) | constant accepted, run time traps -O0
+VAL(S, VAL(INTEGER, 0)) | constant accepted, run time traps -O
+VAL(S, VAL(INTEGER, 0)) | constant accepted, run time traps -O0
+VAL(S, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O
+VAL(S, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O0
+VAL(S, VAL(LONGINT, -1)) | constant accepted, run time traps -O
+VAL(S, VAL(LONGINT, -1)) | constant accepted, run time traps -O0
+VAL(S, VAL(LONGINT, 0)) | constant accepted, run time traps -O
+VAL(S, VAL(LONGINT, 0)) | constant accepted, run time traps -O0
+VAL(S, VAL(LONGREAL, -1.0)) | constant accepted, run time traps -O
+VAL(S, VAL(LONGREAL, -1.0)) | constant accepted, run time traps -O0
+VAL(S, VAL(LONGREAL, 0.0)) | constant accepted, run time traps -O
+VAL(S, VAL(LONGREAL, 0.0)) | constant accepted, run time traps -O0
+VAL(S, VAL(LONGREAL, 0.1)) | constant accepted, run time traps -O
+VAL(S, VAL(LONGREAL, 0.1)) | constant accepted, run time traps -O0
+VAL(S, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O
+VAL(S, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O0
+VAL(S, VAL(REAL, -1.0)) | constant accepted, run time traps -O
+VAL(S, VAL(REAL, -1.0)) | constant accepted, run time traps -O0
+VAL(S, VAL(REAL, 0.0)) | constant accepted, run time traps -O
+VAL(S, VAL(REAL, 0.0)) | constant accepted, run time traps -O0
+VAL(S, VAL(REAL, 0.1)) | constant accepted, run time traps -O
+VAL(S, VAL(REAL, 0.1)) | constant accepted, run time traps -O0
+VAL(S, VAL(REAL, 16777217.0)) | constant accepted, run time traps -O
+VAL(S, VAL(REAL, 16777217.0)) | constant accepted, run time traps -O0
+VAL(S, VAL(SHORTINT, -1)) | constant accepted, run time traps -O
+VAL(S, VAL(SHORTINT, -1)) | constant accepted, run time traps -O0
+VAL(S, VAL(SHORTINT, 0)) | constant accepted, run time traps -O
+VAL(S, VAL(SHORTINT, 0)) | constant accepted, run time traps -O0
+VAL(S, e0) | constant accepted, run time traps -O
+VAL(S, e0) | constant accepted, run time traps -O0
+VAL(SHORTCARD, 1) # e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, 1) * e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, 1) + e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, 1) - e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, 1) / e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, 1) < e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, 1) <= e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, 1) = e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, 1) > e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, 1) >= e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, 1) DIV e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, 1) MOD e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, 1) REM e2 | constant accepted, run-time form refused
+VAL(SHORTCARD, MAX(CARDINAL)) | constant accepted, run time traps -O
+VAL(SHORTCARD, MAX(CARDINAL)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, MAX(INTEGER)) | constant accepted, run time traps -O
+VAL(SHORTCARD, MAX(INTEGER)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, MAX(LONGCARD)) | constant accepted, run time traps -O
+VAL(SHORTCARD, MAX(LONGCARD)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, MAX(LONGINT)) | constant accepted, run time traps -O
+VAL(SHORTCARD, MAX(LONGINT)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, MAX(LONGREAL)) | constant accepted, run time traps -O
+VAL(SHORTCARD, MAX(LONGREAL)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, MAX(REAL)) | constant accepted, run time traps -O
+VAL(SHORTCARD, MAX(REAL)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, MIN(INTEGER)) | constant accepted, run time traps -O
+VAL(SHORTCARD, MIN(INTEGER)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, MIN(LONGINT)) | constant accepted, run time traps -O
+VAL(SHORTCARD, MIN(LONGINT)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, MIN(SHORTINT)) | constant accepted, run time traps -O
+VAL(SHORTCARD, MIN(SHORTINT)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O
+VAL(SHORTCARD, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, VAL(INTEGER, -1)) | constant accepted, run time traps -O
+VAL(SHORTCARD, VAL(INTEGER, -1)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O
+VAL(SHORTCARD, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, VAL(LONGINT, -1)) | constant accepted, run time traps -O
+VAL(SHORTCARD, VAL(LONGINT, -1)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, VAL(LONGREAL, -1.0)) | constant accepted, run time traps -O
+VAL(SHORTCARD, VAL(LONGREAL, -1.0)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O
+VAL(SHORTCARD, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, VAL(REAL, -1.0)) | constant accepted, run time traps -O
+VAL(SHORTCARD, VAL(REAL, -1.0)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, VAL(REAL, 16777217.0)) | constant accepted, run time traps -O
+VAL(SHORTCARD, VAL(REAL, 16777217.0)) | constant accepted, run time traps -O0
+VAL(SHORTCARD, VAL(SHORTINT, -1)) | constant accepted, run time traps -O
+VAL(SHORTCARD, VAL(SHORTINT, -1)) | constant accepted, run time traps -O0
+VAL(SHORTINT, -1) # e2 | constant accepted, run-time form refused
+VAL(SHORTINT, -1) * e2 | constant accepted, run-time form refused
+VAL(SHORTINT, -1) + e2 | constant accepted, run-time form refused
+VAL(SHORTINT, -1) - e2 | constant accepted, run-time form refused
+VAL(SHORTINT, -1) / e2 | constant accepted, run-time form refused
+VAL(SHORTINT, -1) < e2 | constant accepted, run-time form refused
+VAL(SHORTINT, -1) <= e2 | constant accepted, run-time form refused
+VAL(SHORTINT, -1) = e2 | constant accepted, run-time form refused
+VAL(SHORTINT, -1) > e2 | constant accepted, run-time form refused
+VAL(SHORTINT, -1) >= e2 | constant accepted, run-time form refused
+VAL(SHORTINT, -1) DIV e2 | constant accepted, run-time form refused
+VAL(SHORTINT, -1) MOD e2 | constant accepted, run-time form refused
+VAL(SHORTINT, -1) REM e2 | constant accepted, run-time form refused
+VAL(SHORTINT, 200C) | constant accepted, run time traps -O
+VAL(SHORTINT, 200C) | constant accepted, run time traps -O0
+VAL(SHORTINT, 377C) | constant accepted, run time traps -O
+VAL(SHORTINT, 377C) | constant accepted, run time traps -O0
+VAL(SHORTINT, MAX(CARDINAL)) | constant accepted, run time traps -O
+VAL(SHORTINT, MAX(CARDINAL)) | constant accepted, run time traps -O0
+VAL(SHORTINT, MAX(INTEGER)) | constant accepted, run time traps -O
+VAL(SHORTINT, MAX(INTEGER)) | constant accepted, run time traps -O0
+VAL(SHORTINT, MAX(LONGCARD)) | constant accepted, run time traps -O
+VAL(SHORTINT, MAX(LONGCARD)) | constant accepted, run time traps -O0
+VAL(SHORTINT, MAX(LONGINT)) | constant accepted, run time traps -O
+VAL(SHORTINT, MAX(LONGINT)) | constant accepted, run time traps -O0
+VAL(SHORTINT, MAX(LONGREAL)) | constant accepted, run time traps -O
+VAL(SHORTINT, MAX(LONGREAL)) | constant accepted, run time traps -O0
+VAL(SHORTINT, MAX(REAL)) | constant accepted, run time traps -O
+VAL(SHORTINT, MAX(REAL)) | constant accepted, run time traps -O0
+VAL(SHORTINT, MAX(SHORTCARD)) | constant accepted, run time traps -O
+VAL(SHORTINT, MAX(SHORTCARD)) | constant accepted, run time traps -O0
+VAL(SHORTINT, MIN(INTEGER)) | constant accepted, run time traps -O
+VAL(SHORTINT, MIN(INTEGER)) | constant accepted, run time traps -O0
+VAL(SHORTINT, MIN(LONGINT)) | constant accepted, run time traps -O
+VAL(SHORTINT, MIN(LONGINT)) | constant accepted, run time traps -O0
+VAL(SHORTINT, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O
+VAL(SHORTINT, VAL(CARDINAL, 2147483648)) | constant accepted, run time traps -O0
+VAL(SHORTINT, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O
+VAL(SHORTINT, VAL(LONGCARD, 9223372036854775808)) | constant accepted, run time traps -O0
+VAL(SHORTINT, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O
+VAL(SHORTINT, VAL(LONGREAL, 1.0E308)) | constant accepted, run time traps -O0
+VAL(SHORTINT, VAL(REAL, 16777217.0)) | constant accepted, run time traps -O
+VAL(SHORTINT, VAL(REAL, 16777217.0)) | constant accepted, run time traps -O0
+e0 * e0 | constant accepted, run-time form refused
+e0 * e1 | constant accepted, run-time form refused
+e0 * e2 | constant accepted, run-time form refused
+e0 + e0 | constant accepted, run-time form refused
+e0 + e1 | constant accepted, run-time form refused
+e0 + e2 | constant accepted, run-time form refused
+e0 - e0 | constant accepted, run-time form refused
+e0 - e1 | constant accepted, run-time form refused
+e0 - e2 | constant accepted, run-time form refused
+e0 / e1 | constant accepted, run-time form refused
+e0 / e2 | constant accepted, run-time form refused
+e0 DIV e1 | constant accepted, run-time form refused
+e0 DIV e2 | constant accepted, run-time form refused
+e0 MOD e1 | constant accepted, run-time form refused
+e0 MOD e2 | constant accepted, run-time form refused
+e0 REM e1 | constant accepted, run-time form refused
+e0 REM e2 | constant accepted, run-time form refused
+e1 # MAX(CARDINAL) | constant accepted, run-time form refused
+e1 # MAX(INTEGER) | constant accepted, run-time form refused
+e1 # MAX(LONGCARD) | constant accepted, run-time form refused
+e1 # MAX(LONGINT) | constant accepted, run-time form refused
+e1 # MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 # MAX(SHORTINT) | constant accepted, run-time form refused
+e1 # VAL(S, 10) | constant accepted, run-time form refused
+e1 * MAX(CARDINAL) | constant accepted, run-time form refused
+e1 * MAX(INTEGER) | constant accepted, run-time form refused
+e1 * MAX(LONGCARD) | constant accepted, run-time form refused
+e1 * MAX(LONGINT) | constant accepted, run-time form refused
+e1 * MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 * MAX(SHORTINT) | constant accepted, run-time form refused
+e1 * VAL(S, 10) | constant accepted, run-time form refused
+e1 * e0 | constant accepted, run-time form refused
+e1 * e1 | constant accepted, run-time form refused
+e1 * e2 | constant accepted, run-time form refused
+e1 + MAX(CARDINAL) | constant accepted, run-time form refused
+e1 + MAX(INTEGER) | constant accepted, run-time form refused
+e1 + MAX(LONGCARD) | constant accepted, run-time form refused
+e1 + MAX(LONGINT) | constant accepted, run-time form refused
+e1 + MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 + MAX(SHORTINT) | constant accepted, run-time form refused
+e1 + VAL(S, 10) | constant accepted, run-time form refused
+e1 + e0 | constant accepted, run-time form refused
+e1 + e1 | constant accepted, run-time form refused
+e1 + e2 | constant accepted, run-time form refused
+e1 - MAX(CARDINAL) | constant accepted, run-time form refused
+e1 - MAX(INTEGER) | constant accepted, run-time form refused
+e1 - MAX(LONGCARD) | constant accepted, run-time form refused
+e1 - MAX(LONGINT) | constant accepted, run-time form refused
+e1 - MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 - MAX(SHORTINT) | constant accepted, run-time form refused
+e1 - VAL(S, 10) | constant accepted, run-time form refused
+e1 - e0 | constant accepted, run-time form refused
+e1 - e1 | constant accepted, run-time form refused
+e1 - e2 | constant accepted, run-time form refused
+e1 / MAX(CARDINAL) | constant accepted, run-time form refused
+e1 / MAX(INTEGER) | constant accepted, run-time form refused
+e1 / MAX(LONGCARD) | constant accepted, run-time form refused
+e1 / MAX(LONGINT) | constant accepted, run-time form refused
+e1 / MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 / MAX(SHORTINT) | constant accepted, run-time form refused
+e1 / VAL(S, 10) | constant accepted, run-time form refused
+e1 / e1 | constant accepted, run-time form refused
+e1 / e2 | constant accepted, run-time form refused
+e1 < MAX(CARDINAL) | constant accepted, run-time form refused
+e1 < MAX(INTEGER) | constant accepted, run-time form refused
+e1 < MAX(LONGCARD) | constant accepted, run-time form refused
+e1 < MAX(LONGINT) | constant accepted, run-time form refused
+e1 < MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 < MAX(SHORTINT) | constant accepted, run-time form refused
+e1 < VAL(S, 10) | constant accepted, run-time form refused
+e1 <= MAX(CARDINAL) | constant accepted, run-time form refused
+e1 <= MAX(INTEGER) | constant accepted, run-time form refused
+e1 <= MAX(LONGCARD) | constant accepted, run-time form refused
+e1 <= MAX(LONGINT) | constant accepted, run-time form refused
+e1 <= MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 <= MAX(SHORTINT) | constant accepted, run-time form refused
+e1 <= VAL(S, 10) | constant accepted, run-time form refused
+e1 = MAX(CARDINAL) | constant accepted, run-time form refused
+e1 = MAX(INTEGER) | constant accepted, run-time form refused
+e1 = MAX(LONGCARD) | constant accepted, run-time form refused
+e1 = MAX(LONGINT) | constant accepted, run-time form refused
+e1 = MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 = MAX(SHORTINT) | constant accepted, run-time form refused
+e1 = VAL(S, 10) | constant accepted, run-time form refused
+e1 > MAX(CARDINAL) | constant accepted, run-time form refused
+e1 > MAX(INTEGER) | constant accepted, run-time form refused
+e1 > MAX(LONGCARD) | constant accepted, run-time form refused
+e1 > MAX(LONGINT) | constant accepted, run-time form refused
+e1 > MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 > MAX(SHORTINT) | constant accepted, run-time form refused
+e1 > VAL(S, 10) | constant accepted, run-time form refused
+e1 >= MAX(CARDINAL) | constant accepted, run-time form refused
+e1 >= MAX(INTEGER) | constant accepted, run-time form refused
+e1 >= MAX(LONGCARD) | constant accepted, run-time form refused
+e1 >= MAX(LONGINT) | constant accepted, run-time form refused
+e1 >= MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 >= MAX(SHORTINT) | constant accepted, run-time form refused
+e1 >= VAL(S, 10) | constant accepted, run-time form refused
+e1 DIV MAX(CARDINAL) | constant accepted, run-time form refused
+e1 DIV MAX(INTEGER) | constant accepted, run-time form refused
+e1 DIV MAX(LONGCARD) | constant accepted, run-time form refused
+e1 DIV MAX(LONGINT) | constant accepted, run-time form refused
+e1 DIV MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 DIV MAX(SHORTINT) | constant accepted, run-time form refused
+e1 DIV VAL(S, 10) | constant accepted, run-time form refused
+e1 DIV e1 | constant accepted, run-time form refused
+e1 DIV e2 | constant accepted, run-time form refused
+e1 IN BITSET{0..31} | constant accepted, run-time form refused
+e1 MOD MAX(CARDINAL) | constant accepted, run-time form refused
+e1 MOD MAX(INTEGER) | constant accepted, run-time form refused
+e1 MOD MAX(LONGCARD) | constant accepted, run-time form refused
+e1 MOD MAX(LONGINT) | constant accepted, run-time form refused
+e1 MOD MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 MOD MAX(SHORTINT) | constant accepted, run-time form refused
+e1 MOD VAL(S, 10) | constant accepted, run-time form refused
+e1 MOD e1 | constant accepted, run-time form refused
+e1 MOD e2 | constant accepted, run-time form refused
+e1 REM MAX(CARDINAL) | constant accepted, run-time form refused
+e1 REM MAX(INTEGER) | constant accepted, run-time form refused
+e1 REM MAX(LONGCARD) | constant accepted, run-time form refused
+e1 REM MAX(LONGINT) | constant accepted, run-time form refused
+e1 REM MAX(SHORTCARD) | constant accepted, run-time form refused
+e1 REM MAX(SHORTINT) | constant accepted, run-time form refused
+e1 REM VAL(S, 10) | constant accepted, run-time form refused
+e1 REM e1 | constant accepted, run-time form refused
+e1 REM e2 | constant accepted, run-time form refused
+e2 * e0 | constant accepted, run-time form refused
+e2 * e1 | constant accepted, run-time form refused
+e2 * e2 | constant accepted, run-time form refused
+e2 + e0 | constant accepted, run-time form refused
+e2 + e1 | constant accepted, run-time form refused
+e2 + e2 | constant accepted, run-time form refused
+e2 - e0 | constant accepted, run-time form refused
+e2 - e1 | constant accepted, run-time form refused
+e2 - e2 | constant accepted, run-time form refused
+e2 / e1 | constant accepted, run-time form refused
+e2 / e2 | constant accepted, run-time form refused
+e2 DIV e1 | constant accepted, run-time form refused
+e2 DIV e2 | constant accepted, run-time form refused
+e2 MOD e1 | constant accepted, run-time form refused
+e2 MOD e2 | constant accepted, run-time form refused
+e2 REM e1 | constant accepted, run-time form refused
+e2 REM e2 | constant accepted, run-time form refused

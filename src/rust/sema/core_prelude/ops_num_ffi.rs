@@ -106,8 +106,11 @@ pub mod ops {
     }
     impl_prim_assign_ops!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
     impl BitAndAssign<bool> for bool { #[inline] fn bitand_assign(&mut self, rhs: bool) { *self &= rhs; } }
+    impl BitAndAssign<&bool> for bool { #[inline] fn bitand_assign(&mut self, rhs: &bool) { *self &= *rhs; } }
     impl BitOrAssign<bool> for bool { #[inline] fn bitor_assign(&mut self, rhs: bool) { *self |= rhs; } }
+    impl BitOrAssign<&bool> for bool { #[inline] fn bitor_assign(&mut self, rhs: &bool) { *self |= *rhs; } }
     impl BitXorAssign<bool> for bool { #[inline] fn bitxor_assign(&mut self, rhs: bool) { *self ^= rhs; } }
+    impl BitXorAssign<&bool> for bool { #[inline] fn bitxor_assign(&mut self, rhs: &bool) { *self ^= *rhs; } }
 
     macro_rules! impl_prim_bin_ops {
         ($($t:ty),*) => {
@@ -115,18 +118,23 @@ pub mod ops {
                 impl Add<$t> for $t { type Output = $t; #[inline] fn add(self, rhs: $t) -> $t { self + rhs } }
                 impl Add<&$t> for $t { type Output = $t; #[inline] fn add(self, rhs: &$t) -> $t { self + *rhs } }
                 impl Add<$t> for &$t { type Output = $t; #[inline] fn add(self, rhs: $t) -> $t { *self + rhs } }
+                impl Add<&$t> for &$t { type Output = $t; #[inline] fn add(self, rhs: &$t) -> $t { *self + *rhs } }
                 impl Sub<$t> for $t { type Output = $t; #[inline] fn sub(self, rhs: $t) -> $t { self - rhs } }
                 impl Sub<&$t> for $t { type Output = $t; #[inline] fn sub(self, rhs: &$t) -> $t { self - *rhs } }
                 impl Sub<$t> for &$t { type Output = $t; #[inline] fn sub(self, rhs: $t) -> $t { *self - rhs } }
+                impl Sub<&$t> for &$t { type Output = $t; #[inline] fn sub(self, rhs: &$t) -> $t { *self - *rhs } }
                 impl Mul<$t> for $t { type Output = $t; #[inline] fn mul(self, rhs: $t) -> $t { self * rhs } }
                 impl Mul<&$t> for $t { type Output = $t; #[inline] fn mul(self, rhs: &$t) -> $t { self * *rhs } }
                 impl Mul<$t> for &$t { type Output = $t; #[inline] fn mul(self, rhs: $t) -> $t { *self * rhs } }
+                impl Mul<&$t> for &$t { type Output = $t; #[inline] fn mul(self, rhs: &$t) -> $t { *self * *rhs } }
                 impl Div<$t> for $t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { self / rhs } }
                 impl Div<&$t> for $t { type Output = $t; #[inline] fn div(self, rhs: &$t) -> $t { self / *rhs } }
                 impl Div<$t> for &$t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { *self / rhs } }
+                impl Div<&$t> for &$t { type Output = $t; #[inline] fn div(self, rhs: &$t) -> $t { *self / *rhs } }
                 impl Rem<$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { self % rhs } }
                 impl Rem<&$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: &$t) -> $t { self % *rhs } }
                 impl Rem<$t> for &$t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { *self % rhs } }
+                impl Rem<&$t> for &$t { type Output = $t; #[inline] fn rem(self, rhs: &$t) -> $t { *self % *rhs } }
                 impl BitAnd<$t> for $t { type Output = $t; #[inline] fn bitand(self, rhs: $t) -> $t { self & rhs } }
                 impl BitAnd<&$t> for $t { type Output = $t; #[inline] fn bitand(self, rhs: &$t) -> $t { self & *rhs } }
                 impl BitAnd<$t> for &$t { type Output = $t; #[inline] fn bitand(self, rhs: $t) -> $t { *self & rhs } }
@@ -172,18 +180,23 @@ pub mod ops {
                 impl Add<$t> for $t { type Output = $t; #[inline] fn add(self, rhs: $t) -> $t { self + rhs } }
                 impl Add<&$t> for $t { type Output = $t; #[inline] fn add(self, rhs: &$t) -> $t { self + *rhs } }
                 impl Add<$t> for &$t { type Output = $t; #[inline] fn add(self, rhs: $t) -> $t { *self + rhs } }
+                impl Add<&$t> for &$t { type Output = $t; #[inline] fn add(self, rhs: &$t) -> $t { *self + *rhs } }
                 impl Sub<$t> for $t { type Output = $t; #[inline] fn sub(self, rhs: $t) -> $t { self - rhs } }
                 impl Sub<&$t> for $t { type Output = $t; #[inline] fn sub(self, rhs: &$t) -> $t { self - *rhs } }
                 impl Sub<$t> for &$t { type Output = $t; #[inline] fn sub(self, rhs: $t) -> $t { *self - rhs } }
+                impl Sub<&$t> for &$t { type Output = $t; #[inline] fn sub(self, rhs: &$t) -> $t { *self - *rhs } }
                 impl Mul<$t> for $t { type Output = $t; #[inline] fn mul(self, rhs: $t) -> $t { self * rhs } }
                 impl Mul<&$t> for $t { type Output = $t; #[inline] fn mul(self, rhs: &$t) -> $t { self * *rhs } }
                 impl Mul<$t> for &$t { type Output = $t; #[inline] fn mul(self, rhs: $t) -> $t { *self * rhs } }
+                impl Mul<&$t> for &$t { type Output = $t; #[inline] fn mul(self, rhs: &$t) -> $t { *self * *rhs } }
                 impl Div<$t> for $t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { self / rhs } }
                 impl Div<&$t> for $t { type Output = $t; #[inline] fn div(self, rhs: &$t) -> $t { self / *rhs } }
                 impl Div<$t> for &$t { type Output = $t; #[inline] fn div(self, rhs: $t) -> $t { *self / rhs } }
+                impl Div<&$t> for &$t { type Output = $t; #[inline] fn div(self, rhs: &$t) -> $t { *self / *rhs } }
                 impl Rem<$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { self % rhs } }
                 impl Rem<&$t> for $t { type Output = $t; #[inline] fn rem(self, rhs: &$t) -> $t { self % *rhs } }
                 impl Rem<$t> for &$t { type Output = $t; #[inline] fn rem(self, rhs: $t) -> $t { *self % rhs } }
+                impl Rem<&$t> for &$t { type Output = $t; #[inline] fn rem(self, rhs: &$t) -> $t { *self % *rhs } }
                 impl AddAssign<$t> for $t { #[inline] fn add_assign(&mut self, rhs: $t) { *self += rhs; } }
                 impl AddAssign<&$t> for $t { #[inline] fn add_assign(&mut self, rhs: &$t) { *self += *rhs; } }
                 impl SubAssign<$t> for $t { #[inline] fn sub_assign(&mut self, rhs: $t) { *self -= rhs; } }
@@ -208,9 +221,19 @@ pub mod ops {
     }
     impl_prim_neg!(i8, i16, i32, i64, i128, isize, f32, f64);
     impl Not for bool { type Output = bool; #[inline] fn not(self) -> bool { !self } }
+    impl Not for &bool { type Output = bool; #[inline] fn not(self) -> bool { !*self } }
     impl BitAnd<bool> for bool { type Output = bool; #[inline] fn bitand(self, rhs: bool) -> bool { self & rhs } }
+    impl BitAnd<&bool> for bool { type Output = bool; #[inline] fn bitand(self, rhs: &bool) -> bool { self & *rhs } }
+    impl BitAnd<bool> for &bool { type Output = bool; #[inline] fn bitand(self, rhs: bool) -> bool { *self & rhs } }
+    impl BitAnd<&bool> for &bool { type Output = bool; #[inline] fn bitand(self, rhs: &bool) -> bool { *self & *rhs } }
     impl BitOr<bool> for bool { type Output = bool; #[inline] fn bitor(self, rhs: bool) -> bool { self | rhs } }
+    impl BitOr<&bool> for bool { type Output = bool; #[inline] fn bitor(self, rhs: &bool) -> bool { self | *rhs } }
+    impl BitOr<bool> for &bool { type Output = bool; #[inline] fn bitor(self, rhs: bool) -> bool { *self | rhs } }
+    impl BitOr<&bool> for &bool { type Output = bool; #[inline] fn bitor(self, rhs: &bool) -> bool { *self | *rhs } }
     impl BitXor<bool> for bool { type Output = bool; #[inline] fn bitxor(self, rhs: bool) -> bool { self ^ rhs } }
+    impl BitXor<&bool> for bool { type Output = bool; #[inline] fn bitxor(self, rhs: &bool) -> bool { self ^ *rhs } }
+    impl BitXor<bool> for &bool { type Output = bool; #[inline] fn bitxor(self, rhs: bool) -> bool { *self ^ rhs } }
+    impl BitXor<&bool> for &bool { type Output = bool; #[inline] fn bitxor(self, rhs: &bool) -> bool { *self ^ *rhs } }
 
     pub trait Drop {
         fn drop(&mut self);
@@ -367,6 +390,38 @@ pub mod ops {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
             f.write_str("..=")?;
             crate::fmt::Debug::fmt(&self.end, f)
+        }
+    }
+
+    impl<Idx: crate::hash::Hash> crate::hash::Hash for Range<Idx> {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            crate::hash::Hash::hash(&self.start, state);
+            crate::hash::Hash::hash(&self.end, state);
+        }
+    }
+    impl<Idx: crate::hash::Hash> crate::hash::Hash for RangeFrom<Idx> {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            crate::hash::Hash::hash(&self.start, state);
+        }
+    }
+    impl<Idx: crate::hash::Hash> crate::hash::Hash for RangeTo<Idx> {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            crate::hash::Hash::hash(&self.end, state);
+        }
+    }
+    impl crate::hash::Hash for RangeFull {
+        fn hash<H: crate::hash::Hasher>(&self, _state: &mut H) {}
+    }
+    impl<Idx: crate::hash::Hash> crate::hash::Hash for RangeInclusive<Idx> {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            crate::hash::Hash::hash(&self.start, state);
+            crate::hash::Hash::hash(&self.end, state);
+            crate::hash::Hash::hash(&self.exhausted, state);
+        }
+    }
+    impl<Idx: crate::hash::Hash> crate::hash::Hash for RangeToInclusive<Idx> {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            crate::hash::Hash::hash(&self.end, state);
         }
     }
 

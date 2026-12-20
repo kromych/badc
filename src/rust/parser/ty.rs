@@ -1012,6 +1012,21 @@ impl<'a> Parser<'a> {
                     let _ = self.parse_type_generic_args()?;
                 }
             } else {
+                if self.eat(&TokenKind::LParen) {
+                    let (sub_fb, sub_traits, sub_trait_args, sub_assoc_bounds) =
+                        self.parse_bounds()?;
+                    self.expect(&TokenKind::RParen)?;
+                    if found_fn.is_none() {
+                        found_fn = sub_fb;
+                    }
+                    traits.extend(sub_traits);
+                    trait_args.extend(sub_trait_args);
+                    assoc_bounds.extend(sub_assoc_bounds);
+                    if !self.eat(&TokenKind::Plus) {
+                        break;
+                    }
+                    continue;
+                }
                 let is_maybe = self.eat(&TokenKind::Question);
                 if self.eat(&TokenKind::FragOpen(FragGroup::Ty)) {
                     let bty = self.parse_type()?;

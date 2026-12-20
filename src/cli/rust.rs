@@ -1207,6 +1207,7 @@ fn analyze_rust_sources(
                     src_dir,
                     &ec,
                     Some(crate_name.as_str()),
+                    &dep_map,
                     &all_extern_skip,
                     &path_to_id,
                     Some(canon.as_path()),
@@ -1285,6 +1286,7 @@ fn analyze_rust_sources(
                         src_dir,
                         &cfg,
                         Some(cname),
+                        &dep_map,
                         &all_extern_skip,
                         &path_to_id,
                         None,
@@ -1297,6 +1299,7 @@ fn analyze_rust_sources(
                         src_dir,
                         &cfg,
                         None,
+                        &dep_map,
                         &all_extern_skip,
                         &path_to_id,
                         None,
@@ -1369,6 +1372,13 @@ fn analyze_rust_sources(
     }
 
     let parse_ms = t_parse.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+    if let Some(p_ms) = parse_ms {
+        eprintln!(
+            "rust-stats: parse={p_ms:.1}ms files={} extern_macros={}",
+            files.len(),
+            extern_macros.len()
+        );
+    }
     let t_pm = stats.then(std::time::Instant::now);
     let mut extra_file_meta: Vec<(String, String, LineMap)> = Vec::new();
     super::rust_proc_macro::expand_proc_macros(
@@ -1385,13 +1395,22 @@ fn analyze_rust_sources(
         &mut extra_file_meta,
     );
     let pm_ms = t_pm.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+    if let Some(pm) = pm_ms {
+        eprintln!(
+            "rust-stats: proc_macro={pm:.1}ms extra_files={}",
+            extra_file_meta.len()
+        );
+    }
 
-    let mut file_meta: Vec<(String, String, LineMap)> = files
+    let mut file_meta: Vec<(String, Option<String>, LineMap)> = files
         .iter()
         .zip(file_texts)
-        .map(|(f, t)| (f.path.clone(), t, f.line_map.clone()))
+        .map(|(f, t)| {
+            let keep_text = f.path == "-" || f.path.starts_with('<');
+            (f.path.clone(), keep_text.then_some(t), f.line_map.clone())
+        })
         .collect();
-    file_meta.extend(extra_file_meta);
+    file_meta.extend(extra_file_meta.into_iter().map(|(p, t, m)| (p, Some(t), m)));
     drop(file_search_dirs);
     drop(file_own_dirs);
     drop(file_crates);
@@ -1438,11 +1457,25 @@ fn analyze_rust_sources(
     }
 }
 
-fn print_rust_errors(errs: &[RustError], files: &[(String, String, LineMap)]) {
+fn print_rust_errors(errs: &[RustError], files: &[(String, Option<String>, LineMap)]) {
+    let mut disk_cache: BTreeMap<String, String> = BTreeMap::new();
+    let load_src =
+        |p: &str, inline: Option<&str>, cache: &mut BTreeMap<String, String>| -> String {
+            if let Some(s) = inline {
+                return String::from(s);
+            }
+            if let Some(cached) = cache.get(p) {
+                return cached.clone();
+            }
+            let s = std::fs::read_to_string(p).unwrap_or_default();
+            cache.insert(String::from(p), s.clone());
+            s
+        };
     for err in errs {
         if let Some(fname) = err.file.as_deref() {
-            if let Some((p, s, m)) = files.iter().find(|(p, _, _)| p == fname) {
-                eprint_diagnostic(err.render_rich(p, s, m));
+            if let Some((p, s_opt, m)) = files.iter().find(|(p, _, _)| p == fname) {
+                let s = load_src(p, s_opt.as_deref(), &mut disk_cache);
+                eprint_diagnostic(err.render_rich(p, &s, m));
                 continue;
             }
             if let Some(src) = badc::rust::builtin_source(fname) {
@@ -1451,11 +1484,15 @@ fn print_rust_errors(errs: &[RustError], files: &[(String, String, LineMap)]) {
                 continue;
             }
         }
-        let (fname, src, map) = match files.first() {
-            Some((p, s, m)) => (p.as_str(), s.as_str(), m),
-            None => ("<rust>", "", &LineMap::default()),
-        };
-        eprint_diagnostic(err.render_rich(fname, src, map));
+        match files.first() {
+            Some((p, s_opt, m)) => {
+                let s = load_src(p, s_opt.as_deref(), &mut disk_cache);
+                eprint_diagnostic(err.render_rich(p, &s, m));
+            }
+            None => {
+                eprint_diagnostic(err.render_rich("<rust>", "", &LineMap::default()));
+            }
+        }
     }
 }
 
@@ -1693,6 +1730,7 @@ fn prescan_dir_exported_macros(
     dir: &Path,
     cfg: &CfgContext,
     crate_name: Option<&str>,
+    dep_map: &super::rust_proc_macro::DepMap,
     skip_extern: &std::collections::HashSet<PathBuf>,
     skip_loaded: &BTreeMap<PathBuf, FileId>,
     allow_file: Option<&Path>,
@@ -1706,6 +1744,7 @@ fn prescan_dir_exported_macros(
         depth: usize,
         cfg: &CfgContext,
         crate_name: Option<&str>,
+        dep_map: &super::rust_proc_macro::DepMap,
         skip_extern: &std::collections::HashSet<PathBuf>,
         skip_loaded: &BTreeMap<PathBuf, FileId>,
         allow_file: Option<&Path>,
@@ -1713,6 +1752,8 @@ fn prescan_dir_exported_macros(
         known_extern: &BTreeMap<String, BTreeMap<String, MacroDef>>,
         target: &mut BTreeMap<String, MacroDef>,
         reexported: &mut BTreeMap<String, MacroDef>,
+        pub_use_mod_aliases: &mut BTreeMap<String, String>,
+        crate_reexports: &mut Vec<(Vec<String>, String, String)>,
         local_aliases: &mut Vec<(String, String)>,
     ) {
         if depth > 6 {
@@ -1742,6 +1783,7 @@ fn prescan_dir_exported_macros(
                     depth + 1,
                     cfg,
                     crate_name,
+                    dep_map,
                     skip_extern,
                     skip_loaded,
                     allow_file,
@@ -1749,6 +1791,8 @@ fn prescan_dir_exported_macros(
                     known_extern,
                     target,
                     reexported,
+                    pub_use_mod_aliases,
+                    crate_reexports,
                     local_aliases,
                 );
             } else if p.extension().and_then(|s| s.to_str()) == Some("rs")
@@ -1759,25 +1803,25 @@ fn prescan_dir_exported_macros(
                     ))
                 && let Ok(src) = std::fs::read_to_string(&p)
             {
+                let mut mp: Vec<String> = Vec::new();
+                if let Ok(rel) = p.strip_prefix(root_dir) {
+                    for comp in rel.components() {
+                        if let std::path::Component::Normal(os) = comp
+                            && let Some(s) = os.to_str()
+                        {
+                            let s = s.strip_suffix(".rs").unwrap_or(s);
+                            if !matches!(s, "lib" | "main" | "mod") {
+                                mp.push(String::from(s));
+                            }
+                        }
+                    }
+                }
                 if src.contains("macro_export")
                     || (src.contains("macro_rules") && src.contains("use "))
                     || src.contains("pub macro ")
                     || src.contains("pub(crate) macro ")
                     || src.contains("pub(super) macro ")
                 {
-                    let mut mp: Vec<String> = Vec::new();
-                    if let Ok(rel) = p.strip_prefix(root_dir) {
-                        for comp in rel.components() {
-                            if let std::path::Component::Normal(os) = comp
-                                && let Some(s) = os.to_str()
-                            {
-                                let s = s.strip_suffix(".rs").unwrap_or(s);
-                                if !matches!(s, "lib" | "main" | "mod") {
-                                    mp.push(String::from(s));
-                                }
-                            }
-                        }
-                    }
                     let found = prescan_exported_macros(&src, cfg, crate_name);
                     for (k, mut v) in found {
                         canonicalize_macro_def_imports(&mut v, &mp);
@@ -1789,7 +1833,16 @@ fn prescan_dir_exported_macros(
                     }
                 }
                 if src.contains("pub use ") && !known_extern.is_empty() {
-                    prescan_pub_use_extern_macros(&src, known_extern, reexported);
+                    prescan_pub_use_extern_macros(
+                        &src,
+                        &mp,
+                        crate_name,
+                        dep_map,
+                        known_extern,
+                        reexported,
+                        pub_use_mod_aliases,
+                        crate_reexports,
+                    );
                 }
                 if src.contains("use ") && src.contains(" as ") {
                     local_aliases.extend(prescan_local_macro_aliases(&src, cfg, crate_name));
@@ -1800,6 +1853,8 @@ fn prescan_dir_exported_macros(
     let key = crate_name.unwrap_or("").to_string();
     let mut collected = BTreeMap::new();
     let mut reexported = BTreeMap::new();
+    let mut pub_use_mod_aliases = BTreeMap::new();
+    let mut crate_reexports = Vec::new();
     let mut local_aliases = Vec::new();
     walk(
         dir,
@@ -1807,6 +1862,7 @@ fn prescan_dir_exported_macros(
         0,
         cfg,
         crate_name,
+        dep_map,
         skip_extern,
         skip_loaded,
         allow_file,
@@ -1814,8 +1870,53 @@ fn prescan_dir_exported_macros(
         out,
         &mut collected,
         &mut reexported,
+        &mut pub_use_mod_aliases,
+        &mut crate_reexports,
         &mut local_aliases,
     );
+    for (mp, mod_alias, tail) in crate_reexports {
+        if let Some(ext_crate) = pub_use_mod_aliases.get(&mod_alias)
+            && let Some(crate_macros) = out.get(ext_crate)
+        {
+            if let Some(inner) = tail.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                for part in inner.split(',') {
+                    let part = part.trim();
+                    if part.is_empty() || part.contains('{') || part.contains("::") {
+                        continue;
+                    }
+                    let (orig, alias) = match part.split_once(" as ") {
+                        Some((o, a)) => (o.trim(), a.trim()),
+                        None => (part, part),
+                    };
+                    if let Some(def) = crate_macros.get(orig) {
+                        if !mp.is_empty() {
+                            reexported
+                                .entry(format!("{}::{}", mp.join("::"), alias))
+                                .or_insert_with(|| def.clone());
+                        }
+                        reexported
+                            .entry(String::from(alias))
+                            .or_insert_with(|| def.clone());
+                    }
+                }
+            } else if !tail.contains('{') && !tail.contains("::") {
+                let (orig, alias) = match tail.split_once(" as ") {
+                    Some((o, a)) => (o.trim(), a.trim()),
+                    None => (tail.as_str(), tail.as_str()),
+                };
+                if let Some(def) = crate_macros.get(orig) {
+                    if !mp.is_empty() {
+                        reexported
+                            .entry(format!("{}::{}", mp.join("::"), alias))
+                            .or_insert_with(|| def.clone());
+                    }
+                    reexported
+                        .entry(String::from(alias))
+                        .or_insert_with(|| def.clone());
+                }
+            }
+        }
+    }
     for (k, v) in reexported {
         collected.entry(k).or_insert(v);
     }
@@ -1833,10 +1934,16 @@ fn prescan_dir_exported_macros(
 /// Collect `pub use ext_crate::{..., macro_name, ...};` and `pub use ext_crate::macro_name [as alias];`
 /// macro re-exports from a source file so forward references like `$crate::logger::log_enabled!`
 /// resolve before submodules are parsed.
+#[allow(clippy::too_many_arguments)]
 fn prescan_pub_use_extern_macros(
     src: &str,
+    mp: &[String],
+    crate_name: Option<&str>,
+    dep_map: &super::rust_proc_macro::DepMap,
     known_extern: &BTreeMap<String, BTreeMap<String, MacroDef>>,
     out: &mut BTreeMap<String, MacroDef>,
+    pub_use_mod_aliases: &mut BTreeMap<String, String>,
+    crate_reexports: &mut Vec<(Vec<String>, String, String)>,
 ) {
     let mut rest = src;
     while let Some(idx) = rest.find("pub use ") {
@@ -1850,10 +1957,25 @@ fn prescan_pub_use_extern_macros(
             continue;
         };
         let cname = head.trim();
-        let Some(crate_macros) = known_extern.get(cname) else {
+        let tail = tail.trim();
+        if matches!(cname, "crate" | "self")
+            && let Some((mod_seg, rest_tail)) = tail.split_once("::")
+        {
+            crate_reexports.push((
+                mp.to_vec(),
+                String::from(mod_seg.trim()),
+                String::from(rest_tail.trim()),
+            ));
+            continue;
+        }
+        let eff_cname = dep_map
+            .get(&crate_name.map(String::from))
+            .and_then(|m| m.get(cname))
+            .map(String::as_str)
+            .unwrap_or(cname);
+        let Some(crate_macros) = known_extern.get(eff_cname) else {
             continue;
         };
-        let tail = tail.trim();
         if let Some(inner) = tail.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
             for part in inner.split(',') {
                 let part = part.trim();
@@ -1867,6 +1989,10 @@ fn prescan_pub_use_extern_macros(
                 if let Some(def) = crate_macros.get(orig) {
                     out.entry(String::from(alias))
                         .or_insert_with(|| def.clone());
+                } else {
+                    pub_use_mod_aliases
+                        .entry(String::from(alias))
+                        .or_insert_with(|| String::from(eff_cname));
                 }
             }
         } else if !tail.contains('{') && !tail.contains("::") {
@@ -1877,6 +2003,10 @@ fn prescan_pub_use_extern_macros(
             if let Some(def) = crate_macros.get(orig) {
                 out.entry(String::from(alias))
                     .or_insert_with(|| def.clone());
+            } else {
+                pub_use_mod_aliases
+                    .entry(String::from(alias))
+                    .or_insert_with(|| String::from(eff_cname));
             }
         }
     }

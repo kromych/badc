@@ -541,6 +541,11 @@ impl<'a> BodyChecker<'a> {
                 }
             {
                 sty
+            } else if matches!(
+                &cp.pat.kind,
+                PatKind::Tuple { elems, .. } if elems.is_empty()
+            ) {
+                TY_UNIT
             } else if let PatKind::Tuple {
                 elems: pelems,
                 rest_pos: None,
@@ -1159,10 +1164,14 @@ impl<'a> BodyChecker<'a> {
             in_async: false,
             hint_env: super::body::HintEnv::new(),
             hint_target_gid: None,
+            hint_target_seed_types: BTreeMap::new(),
             hint_ctor_chain: Vec::new(),
             hint_partial_idx_ty: None,
             hint_partial_val_ty: None,
+            hint_partial_array_len: None,
             hint_partial_tuple_slots: Vec::new(),
+            hint_call_ret_tuple: None,
+            pending_alias_target_rhs: None,
             hint_option_array_len: None,
             hint_prefer_slice: false,
             hint_prefer_int: false,

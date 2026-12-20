@@ -233,6 +233,13 @@ pub struct EnumType {
     /// `none_idx` is represented by writing `niche_val` at `niche_offset` (type `niche_ty`),
     /// and `some_idx` stores its single non-ZST field directly at offset 0 (no separate tag).
     pub niche: Option<EnumNiche>,
+    /// True only while this enum is an unresolved forward-declaration stub
+    /// (variants not populated yet); never treated as uninhabited while true.
+    pub is_stub: bool,
+    /// True when a compact Rust multi-variant enum has at most one inhabited
+    /// variant and that variant is zero-sized (e.g. `Option<Infallible>`),
+    /// giving total size 0 without mutating `tag_ty`.
+    pub tagless_zst: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -564,7 +571,7 @@ impl TypeTable {
                     }
                 }
                 TypeKind::Enum(et) if et.has_payload && !et.variants.is_empty() => {
-                    let (payload_offset, variants, size, align, niche) =
+                    let (payload_offset, variants, size, align, niche, tagless_zst) =
                         self.layout_enum_variants(et.repr, et.tag_ty, &et.variants);
                     let field_changed = et.variants.iter().zip(variants.iter()).any(|(a, b)| {
                         a.payload_size != b.payload_size
@@ -579,6 +586,7 @@ impl TypeTable {
                             || em.align != align
                             || em.payload_offset != payload_offset
                             || em.niche != niche
+                            || em.tagless_zst != tagless_zst
                             || field_changed)
                     {
                         let em = alloc::rc::Rc::make_mut(em);
@@ -587,6 +595,7 @@ impl TypeTable {
                         em.size = size;
                         em.align = align;
                         em.niche = niche;
+                        em.tagless_zst = tagless_zst;
                         changed = true;
                     }
                 }
@@ -1074,14 +1083,48 @@ impl TypeTable {
         try_pair(0, 1).or_else(|| try_pair(1, 0))
     }
 
-    /// Compute payload offsets, variant layouts, total size, alignment, and niche
-    /// for a payload-carrying enum (shared by initial resolution and fixed-point recompute).
+    pub fn is_uninhabited(&self, id: TypeId) -> bool {
+        self.is_uninhabited_depth(id, 0)
+    }
+
+    fn is_uninhabited_depth(&self, id: TypeId, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match self.get(id) {
+            TypeKind::Never => true,
+            TypeKind::Enum(e) => {
+                !e.is_stub
+                    && (e.variants.is_empty()
+                        || e.variants.iter().all(|v| {
+                            v.fields
+                                .iter()
+                                .any(|f| self.is_uninhabited_depth(f.ty, depth + 1))
+                        }))
+            }
+            TypeKind::Struct(s) => s
+                .fields
+                .iter()
+                .any(|f| self.is_uninhabited_depth(f.ty, depth + 1)),
+            TypeKind::Tuple(t) => t
+                .elems
+                .iter()
+                .any(|&e| self.is_uninhabited_depth(e, depth + 1)),
+            TypeKind::Array { elem, len } => {
+                *len > 0 && self.is_uninhabited_depth(*elem, depth + 1)
+            }
+            _ => false,
+        }
+    }
+
+    /// Compute payload offsets, variant layouts, total size, alignment, niche,
+    /// and tagless-ZST flag for a payload-carrying enum.
     pub fn layout_enum_variants(
         &self,
         repr: Repr,
         tag_ty: TypeId,
         variants_in: &[EnumVariantInfo],
-    ) -> (u64, Vec<EnumVariantInfo>, u64, u64, Option<EnumNiche>) {
+    ) -> (u64, Vec<EnumVariantInfo>, u64, u64, Option<EnumNiche>, bool) {
         if repr.is_transparent && variants_in.len() == 1 {
             let v = &variants_in[0];
             let flist: Vec<(String, TypeId)> =
@@ -1097,7 +1140,7 @@ impl TypeTable {
                 payload_size: psize,
                 payload_align: palign,
             }];
-            return (0, variants, size, al, None);
+            return (0, variants, size, al, None, false);
         }
 
         let tag_size = self.size_of(tag_ty);
@@ -1106,13 +1149,51 @@ impl TypeTable {
             !repr.is_c && !repr.is_transparent && repr.packed.is_none() && repr.int_tag.is_none();
         let repr_int_only = !repr.is_c && !repr.is_transparent && repr.int_tag.is_some();
 
+        if compact_rust && variants_in.len() >= 2 {
+            let mut inhabited_idx: Option<usize> = None;
+            let mut inhabited_count = 0usize;
+            for (vi, v) in variants_in.iter().enumerate() {
+                if !v.fields.iter().any(|f| self.is_uninhabited(f.ty)) {
+                    inhabited_idx = Some(vi);
+                    inhabited_count += 1;
+                }
+            }
+            if inhabited_count == 0
+                || (inhabited_count == 1
+                    && variants_in[inhabited_idx.unwrap()]
+                        .fields
+                        .iter()
+                        .all(|f| self.is_zero_sized(f.ty)))
+            {
+                let mut variants = Vec::with_capacity(variants_in.len());
+                let mut max_al = u64::from(repr.align.unwrap_or(1)).max(1);
+                for v in variants_in {
+                    let flist: Vec<(String, TypeId)> =
+                        v.fields.iter().map(|f| (f.name.clone(), f.ty)).collect();
+                    let (fields, psize, palign) = self.layout_fields(&flist, Repr::default());
+                    if !v.fields.iter().any(|f| self.is_uninhabited(f.ty)) {
+                        max_al = max_al.max(palign);
+                    }
+                    variants.push(EnumVariantInfo {
+                        name: v.name.clone(),
+                        discriminant: v.discriminant,
+                        is_tuple: v.is_tuple,
+                        fields,
+                        payload_size: psize,
+                        payload_align: palign,
+                    });
+                }
+                return (0, variants, 0, max_al, None, true);
+            }
+        }
+
         if compact_rust
             && let Some((niche, variants, psize_some, max_al)) =
                 self.detect_enum_niche_layout(variants_in)
         {
             let al = max_al.max(u64::from(repr.align.unwrap_or(1)));
             let size = align_up(psize_some, al);
-            return (0, variants, size, al, Some(niche));
+            return (0, variants, size, al, Some(niche), false);
         }
 
         let inline_tag = compact_rust || repr_int_only;
@@ -1154,7 +1235,7 @@ impl TypeTable {
             let poff = align_up(tag_size, max_p_align);
             (poff, align_up(poff.saturating_add(max_p_size), al))
         };
-        (poff, variants, size, al, None)
+        (poff, variants, size, al, None, false)
     }
 
     pub fn int_kind(&self, id: TypeId) -> Option<IntKind> {

@@ -8910,3 +8910,212 @@ fn main() -> i32 {
 "#;
     run_rust_both(src, 0);
 }
+
+#[test]
+fn zed_settings_waves_21_to_43_regressions() {
+    let src = r#"
+use core::future::Future;
+use core::mem::ManuallyDrop;
+use core::ops::{Deref, DerefMut};
+use core::pin::Pin;
+use core::sync::atomic::{AtomicI32, Ordering};
+use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use std::borrow::Borrow;
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+
+// 1. `core::mem::transmute` used via fn-item / generic ref-cast wrapper.
+#[repr(transparent)]
+struct WrapU32(u32);
+fn ref_cast_mut(x: &mut u32) -> &mut WrapU32 {
+    let f: unsafe fn(&mut u32) -> &mut WrapU32 = core::mem::transmute;
+    unsafe { f(x) }
+}
+
+// 2. `Arc::new_cyclic` refcount invariant when `T` holds `Weak<T>` and another `Arc`.
+struct CyclicNode {
+    this: Weak<CyclicNode>,
+    payload: Arc<String>,
+}
+
+// 3. Async `if let ... && ...` chains and `let ... else` with `Drop` values.
+struct YieldOnce<T> {
+    yielded: bool,
+    val: Option<T>,
+}
+impl<T> YieldOnce<T> {
+    fn new(v: T) -> Self {
+        Self {
+            yielded: false,
+            val: Some(v),
+        }
+    }
+}
+impl<T> Unpin for YieldOnce<T> {}
+impl<T> Future for YieldOnce<T> {
+    type Output = T;
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<T> {
+        if !self.yielded {
+            self.yielded = true;
+            return Poll::Pending;
+        }
+        Poll::Ready(self.val.take().unwrap())
+    }
+}
+
+fn block_on<F: Future>(fut: F) -> F::Output {
+    fn clone(_: *const ()) -> RawWaker {
+        RawWaker::new(core::ptr::null(), &VTABLE)
+    }
+    fn noop(_: *const ()) {}
+    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+    let waker = unsafe { Waker::from_raw(RawWaker::new(core::ptr::null(), &VTABLE)) };
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = Box::pin(fut);
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+async fn async_let_chains() -> (Vec<String>, Vec<String>, usize, String) {
+    let mut out1 = Vec::new();
+    if let Ok(s) = YieldOnce::new(Ok::<String, ()>(String::from("alpha"))).await
+        && !s.is_empty()
+    {
+        out1.push(s);
+    }
+
+    let mut out2 = Vec::new();
+    if out1.len() == 1
+        && let Ok(s) = YieldOnce::new(Ok::<String, ()>(String::from("beta"))).await
+    {
+        out2.push(s);
+    }
+
+    let mut ref_len = 0usize;
+    if let Ok(ref s) = YieldOnce::new(Ok::<String, ()>(String::from("gamma"))).await
+        && s.starts_with('g')
+    {
+        ref_len = s.len();
+    }
+
+    let Ok(le) = YieldOnce::new(Ok::<String, ()>(String::from("delta"))).await else {
+        return (out1, out2, ref_len, String::new());
+    };
+    (out1, out2, ref_len, le)
+}
+
+// 4. `#[used] #[link_section]` constructor static inside an uncalled function.
+static CTOR_RAN: AtomicI32 = AtomicI32::new(0);
+#[allow(dead_code)]
+fn __uncalled_ctor_holder() {
+    extern "C" fn init_fn() {
+        CTOR_RAN.fetch_add(1, Ordering::SeqCst);
+    }
+    const _: () = {
+        #[cfg(target_os = "macos")]
+        #[used]
+        #[link_section = "__DATA,__mod_init_func"]
+        static CTOR: extern "C" fn() = init_fn;
+
+        #[cfg(target_os = "linux")]
+        #[used]
+        #[link_section = ".init_array"]
+        static CTOR: extern "C" fn() = init_fn;
+
+        #[cfg(target_os = "windows")]
+        #[used]
+        #[link_section = ".CRT$XCU"]
+        static CTOR: extern "C" fn() = init_fn;
+    };
+}
+
+// 5. `Borrow<Q>` through `Deref::Target`, `ManuallyDrop<Box<...>>` tuple struct init.
+#[derive(Hash, PartialEq, Eq)]
+struct KeyInner(u32);
+#[derive(Hash, PartialEq, Eq)]
+struct KeyWrap(KeyInner);
+impl Deref for KeyWrap {
+    type Target = KeyInner;
+    fn deref(&self) -> &KeyInner {
+        &self.0
+    }
+}
+impl Borrow<KeyInner> for KeyWrap {
+    fn borrow(&self) -> &KeyInner {
+        &self.0
+    }
+}
+
+struct StoreInner<T>(T);
+struct Store<T> {
+    inner: ManuallyDrop<Box<StoreInner<T>>>,
+}
+struct StoreCtxMut<'a, T>(&'a mut StoreInner<T>);
+impl<T> Store<T> {
+    fn ctx_mut(&mut self) -> StoreCtxMut<'_, T> {
+        StoreCtxMut(&mut self.inner)
+    }
+}
+
+fn rpit_early_ok(flag: bool) -> Result<impl Iterator<Item = i32>, &'static str> {
+    if flag {
+        return Ok([1, 2].into_iter());
+    }
+    Err("nope")
+}
+
+fn main() -> i32 {
+    // 1. transmute via fn item
+    let mut n = 10u32;
+    let w = ref_cast_mut(&mut n);
+    w.0 += 32;
+    assert_eq!(n, 42);
+
+    // 2. Arc::new_cyclic drop without UAF
+    let shared = Arc::new(String::from("alive"));
+    {
+        let node: Arc<CyclicNode> = Arc::new_cyclic(|w| CyclicNode {
+            this: w.clone(),
+            payload: shared.clone(),
+        });
+        assert!(node.this.upgrade().is_some());
+        assert_eq!(Arc::strong_count(&shared), 2);
+    }
+    assert_eq!(Arc::strong_count(&shared), 1);
+    assert_eq!(shared.as_str(), "alive");
+
+    // 3. Async let-chains & let-else
+    let (o1, o2, rlen, le) = block_on(async_let_chains());
+    assert_eq!(o1, vec![String::from("alpha")]);
+    assert_eq!(o2, vec![String::from("beta")]);
+    assert_eq!(rlen, 5);
+    assert_eq!(le, "delta");
+
+    // 4. Uncalled-fn link_section constructor ran before main
+    assert_eq!(CTOR_RAN.load(Ordering::SeqCst), 1);
+
+    // 5. Deref-through Borrow lookup & ManuallyDrop<Box<...>> tuple struct init & RPIT Ok
+    let mut map: HashMap<KeyWrap, i32> = HashMap::new();
+    map.insert(KeyWrap(KeyInner(7)), 99);
+    let probe = KeyWrap(KeyInner(7));
+    assert_eq!(map.get(&*probe), Some(&99));
+
+    let mut st = Store {
+        inner: ManuallyDrop::new(Box::new(StoreInner(41i32))),
+    };
+    st.ctx_mut().0 .0 += 1;
+    assert_eq!(st.inner.0, 42);
+    unsafe { ManuallyDrop::drop(&mut st.inner) };
+
+    let sum: i32 = rpit_early_ok(true).unwrap().sum();
+    assert_eq!(sum, 3);
+    assert!(rpit_early_ok(false).is_err());
+
+    0
+}
+"#;
+    run_rust_both(src, 0);
+}

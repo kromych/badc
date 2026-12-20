@@ -3086,6 +3086,70 @@ impl Sema {
                 ty_args: expr_ty_args,
                 args,
             } => {
+                if matches!(
+                    method.as_str(),
+                    "make_ascii_lowercase" | "make_ascii_uppercase"
+                ) && args.is_empty()
+                    && let ExprKind::Path { segs, ty_args, .. } = &receiver.kind
+                    && segs.len() == 1
+                    && ty_args.is_empty()
+                {
+                    let to_lower = method == "make_ascii_lowercase";
+                    let mut target_loc: Option<(usize, String)> = None;
+                    for fi in (0..self.const_env.len()).rev() {
+                        if let Some((val, _)) = self.const_env[fi].get(&segs[0]) {
+                            target_loc = match val {
+                                ConstVal::LocalRef { frame, name, .. } => {
+                                    Some((*frame, name.clone()))
+                                }
+                                _ => Some((fi, segs[0].clone())),
+                            };
+                            break;
+                        }
+                    }
+                    if let Some((fi, vname)) = target_loc
+                        && let Some((val, vty)) =
+                            self.const_env.get_mut(fi).and_then(|f| f.get_mut(&vname))
+                    {
+                        let ok = match val {
+                            ConstVal::Bytes(b) => {
+                                if to_lower {
+                                    b.make_ascii_lowercase();
+                                } else {
+                                    b.make_ascii_uppercase();
+                                }
+                                true
+                            }
+                            ConstVal::Aggregate { bytes, .. }
+                                if matches!(
+                                    self.types.get(*vty),
+                                    TypeKind::Array { elem: TY_U8, .. }
+                                ) =>
+                            {
+                                if to_lower {
+                                    bytes.make_ascii_lowercase();
+                                } else {
+                                    bytes.make_ascii_uppercase();
+                                }
+                                true
+                            }
+                            ConstVal::Int(n) if *vty == TY_U8 => {
+                                let mut b = *n as u8;
+                                if to_lower {
+                                    b.make_ascii_lowercase();
+                                } else {
+                                    b.make_ascii_uppercase();
+                                }
+                                *n = i128::from(b);
+                                true
+                            }
+                            _ => false,
+                        };
+                        if ok {
+                            return Ok((ConstVal::Unit, TY_UNIT));
+                        }
+                    }
+                }
                 // Zero-clone fast path for `local.len()` / `local.is_empty()` on large
                 // const/static slices and arrays (e.g. `while i < forms.len()`).
                 if (method == "len" || method == "is_empty")
@@ -3258,37 +3322,21 @@ impl Sema {
                         let elem_sz = self.types.size_of(et) as usize;
                         let elem_al = self.types.align_of(et).max(1) as usize;
                         let make_slice_pair =
-                            |this: &Self,
-                             raw: &[u8],
+                            |l_reloc: HirReloc,
+                             r_reloc: HirReloc,
                              len: usize,
                              mid: usize|
                              -> Result<(ConstVal, TypeId), RustError> {
-                                let split_byte = mid * elem_sz;
-                                let l_bytes = raw[..split_byte].to_vec();
-                                let r_bytes = raw[split_byte..len * elem_sz].to_vec();
                                 let mut bytes = vec![0u8; 32];
                                 bytes[8..16].copy_from_slice(&(mid as u64).to_le_bytes());
                                 bytes[24..32].copy_from_slice(&((len - mid) as u64).to_le_bytes());
-                                let relocs = vec![
-                                    HirReloc::Bytes {
-                                        offset: 0,
-                                        bytes: Rc::new(l_bytes),
-                                        align: elem_al,
-                                        addend: 0,
-                                        mutable: is_mut,
-                                        sub_relocs: Rc::new(Vec::new()),
+                                Ok((
+                                    ConstVal::Aggregate {
+                                        bytes,
+                                        relocs: vec![l_reloc, r_reloc],
                                     },
-                                    HirReloc::Bytes {
-                                        offset: 16,
-                                        bytes: Rc::new(r_bytes),
-                                        align: elem_al,
-                                        addend: 0,
-                                        mutable: is_mut,
-                                        sub_relocs: Rc::new(Vec::new()),
-                                    },
-                                ];
-                                let _ = this;
-                                Ok((ConstVal::Aggregate { bytes, relocs }, tup_ty))
+                                    tup_ty,
+                                ))
                             };
                         match &rv {
                             ConstVal::Bytes(b) if et == TY_U8 => {
@@ -3299,7 +3347,25 @@ impl Sema {
                                         "slice split_at index out of bounds in constant",
                                     ));
                                 }
-                                return make_slice_pair(self, b, b.len(), mid as usize);
+                                let mid_u = mid as usize;
+                                let split_byte = mid_u * elem_sz;
+                                let l_reloc = HirReloc::Bytes {
+                                    offset: 0,
+                                    bytes: Rc::new(b[..split_byte].to_vec()),
+                                    align: elem_al,
+                                    addend: 0,
+                                    mutable: is_mut,
+                                    sub_relocs: Rc::new(Vec::new()),
+                                };
+                                let r_reloc = HirReloc::Bytes {
+                                    offset: 16,
+                                    bytes: Rc::new(b[split_byte..].to_vec()),
+                                    align: elem_al,
+                                    addend: 0,
+                                    mutable: is_mut,
+                                    sub_relocs: Rc::new(Vec::new()),
+                                };
+                                return make_slice_pair(l_reloc, r_reloc, b.len(), mid_u);
                             }
                             ConstVal::Aggregate { bytes, relocs } if bytes.len() >= 16 => {
                                 let mut lb = [0u8; 8];
@@ -3312,19 +3378,51 @@ impl Sema {
                                         "slice split_at index out of bounds in constant",
                                     ));
                                 }
-                                if let Some(HirReloc::Bytes {
-                                    bytes: rb, addend, ..
-                                }) = relocs.first()
-                                {
-                                    let base = (*addend).max(0) as usize;
-                                    if base + len * elem_sz <= rb.len() {
-                                        return make_slice_pair(
-                                            self,
-                                            &rb[base..base + len * elem_sz],
-                                            len,
-                                            mid as usize,
-                                        );
+                                let mid_u = mid as usize;
+                                let split_byte = mid_u * elem_sz;
+                                match relocs.first() {
+                                    Some(HirReloc::Bytes {
+                                        bytes: rb,
+                                        align,
+                                        addend,
+                                        sub_relocs,
+                                        ..
+                                    }) => {
+                                        let base = (*addend).max(0) as usize;
+                                        if base + len * elem_sz <= rb.len() {
+                                            let l_reloc = HirReloc::Bytes {
+                                                offset: 0,
+                                                bytes: Rc::clone(rb),
+                                                align: (*align).max(elem_al),
+                                                addend: *addend,
+                                                mutable: is_mut,
+                                                sub_relocs: Rc::clone(sub_relocs),
+                                            };
+                                            let r_reloc = HirReloc::Bytes {
+                                                offset: 16,
+                                                bytes: Rc::clone(rb),
+                                                align: (*align).max(elem_al),
+                                                addend: *addend + split_byte as i64,
+                                                mutable: is_mut,
+                                                sub_relocs: Rc::clone(sub_relocs),
+                                            };
+                                            return make_slice_pair(l_reloc, r_reloc, len, mid_u);
+                                        }
                                     }
+                                    Some(HirReloc::Global { target, addend, .. }) => {
+                                        let l_reloc = HirReloc::Global {
+                                            offset: 0,
+                                            target: *target,
+                                            addend: *addend,
+                                        };
+                                        let r_reloc = HirReloc::Global {
+                                            offset: 16,
+                                            target: *target,
+                                            addend: *addend + split_byte as i64,
+                                        };
+                                        return make_slice_pair(l_reloc, r_reloc, len, mid_u);
+                                    }
+                                    _ => {}
                                 }
                             }
                             _ => {}

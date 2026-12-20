@@ -533,6 +533,14 @@ pub mod boxed {
     }
 
     impl<T> Box<crate::mem::MaybeUninit<T>> {
+        pub fn write(mut boxed: Box<crate::mem::MaybeUninit<T>>, value: T) -> Box<T> {
+            unsafe {
+                let raw = Box::into_raw(boxed) as *mut T;
+                crate::ptr::write(raw, value);
+                Box::from_raw(raw)
+            }
+        }
+
         pub unsafe fn assume_init(self) -> Box<T> {
             let raw = Box::into_raw(self) as *mut T;
             unsafe { Box::from_raw(raw) }

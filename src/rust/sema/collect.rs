@@ -189,6 +189,8 @@ impl Sema {
                             size: 4,
                             align: 4,
                             niche: None,
+                            is_stub: true,
+                            tagless_zst: false,
                         })));
                         self.modules[mod_id].types.insert(e.name.clone(), ty_id);
                         if matches!(item.vis, Vis::Private) {
@@ -1034,7 +1036,9 @@ impl Sema {
                     && target_mod != mod_id
                 {
                     let src_len = self.modules[target_mod].total_exported_len();
-                    if self.glob_sync_lens.get(&(mod_id, target_mod, is_pub)) == Some(&src_len) {
+                    if !overwrite_glob
+                        && self.glob_sync_lens.get(&(mod_id, target_mod, is_pub)) == Some(&src_len)
+                    {
                         return;
                     }
                     let can_see_priv = self.is_descendant_mod(mod_id, target_mod);
@@ -1049,8 +1053,15 @@ impl Sema {
                         if !can_see_priv && src.private_types.contains(k) {
                             continue;
                         }
-                        if !dst.types.contains_key(k) && !dst.explicit_generic_types.contains(k) {
+                        if overwrite_glob
+                            || (!dst.types.contains_key(k)
+                                && !dst.explicit_generic_types.contains(k))
+                        {
                             dst.types.insert(k.clone(), v);
+                            if overwrite_glob {
+                                dst.generic_types.remove(k);
+                                dst.explicit_generic_types.remove(k);
+                            }
                             if !is_pub {
                                 dst.private_types.insert(k.clone());
                             }
@@ -1058,13 +1069,16 @@ impl Sema {
                         }
                     }
                     for (k, &v) in &src.fns {
-                        if !dst.fns.contains_key(k) {
+                        if overwrite_glob || !dst.fns.contains_key(k) {
                             dst.fns.insert(k.clone(), v);
+                            if overwrite_glob {
+                                dst.generic_fns.remove(k);
+                            }
                             *changed = true;
                         }
                     }
                     for (k, &v) in &src.extern_fns {
-                        if !dst.extern_fns.contains_key(k) {
+                        if overwrite_glob || !dst.extern_fns.contains_key(k) {
                             dst.extern_fns.insert(k.clone(), v);
                             *changed = true;
                         }
@@ -1073,19 +1087,19 @@ impl Sema {
                         if !can_see_priv && src.private_consts.contains(k) {
                             continue;
                         }
-                        if !dst.consts.contains_key(k) {
+                        if overwrite_glob || !dst.consts.contains_key(k) {
                             dst.consts.insert(k.clone(), v.clone());
                             *changed = true;
                         }
                     }
                     for (k, &v) in &src.statics {
-                        if !dst.statics.contains_key(k) {
+                        if overwrite_glob || !dst.statics.contains_key(k) {
                             dst.statics.insert(k.clone(), v);
                             *changed = true;
                         }
                     }
                     for (k, &v) in &src.enum_variants {
-                        if !dst.enum_variants.contains_key(k) {
+                        if overwrite_glob || !dst.enum_variants.contains_key(k) {
                             dst.enum_variants.insert(k.clone(), v);
                             *changed = true;
                         }
@@ -1094,8 +1108,15 @@ impl Sema {
                         if !can_see_priv && src.private_generic_types.contains(k) {
                             continue;
                         }
-                        if !dst.generic_types.contains_key(k) && !dst.explicit_types.contains(k) {
+                        if overwrite_glob
+                            || (!dst.generic_types.contains_key(k)
+                                && !dst.explicit_types.contains(k))
+                        {
                             dst.generic_types.insert(k.clone(), v);
+                            if overwrite_glob {
+                                dst.types.remove(k);
+                                dst.explicit_types.remove(k);
+                            }
                             if !is_pub {
                                 dst.private_generic_types.insert(k.clone());
                             }
@@ -1103,13 +1124,16 @@ impl Sema {
                         }
                     }
                     for (k, &v) in &src.generic_fns {
-                        if !dst.generic_fns.contains_key(k) {
+                        if overwrite_glob || !dst.generic_fns.contains_key(k) {
                             dst.generic_fns.insert(k.clone(), v);
+                            if overwrite_glob {
+                                dst.fns.remove(k);
+                            }
                             *changed = true;
                         }
                     }
                     for (k, &v) in &src.generic_enum_variants {
-                        if !dst.generic_enum_variants.contains_key(k) {
+                        if overwrite_glob || !dst.generic_enum_variants.contains_key(k) {
                             dst.generic_enum_variants.insert(k.clone(), v);
                             *changed = true;
                         }
@@ -1118,7 +1142,7 @@ impl Sema {
                         if !can_see_priv && src.private_submodules.contains(k) {
                             continue;
                         }
-                        if !dst.submodules.contains_key(k) {
+                        if overwrite_glob || !dst.submodules.contains_key(k) {
                             dst.submodules.insert(k.clone(), v);
                             *changed = true;
                         }
@@ -1139,13 +1163,15 @@ impl Sema {
                             }
                             continue;
                         }
-                        if !dst.traits.contains_key(k) {
+                        if overwrite_glob || !dst.traits.contains_key(k) {
                             dst.traits.insert(k.clone(), v);
                             *changed = true;
                         }
                     }
-                    self.glob_sync_lens
-                        .insert((mod_id, target_mod, is_pub), src_len);
+                    if !overwrite_glob {
+                        self.glob_sync_lens
+                            .insert((mod_id, target_mod, is_pub), src_len);
+                    }
                 }
             }
             UseTree::Name { name, alias } => {
@@ -1792,6 +1818,8 @@ impl Sema {
                         et.size = lay.size;
                         et.align = lay.align;
                         et.niche = lay.niche;
+                        et.is_stub = false;
+                        et.tagless_zst = lay.tagless_zst;
                     }
                     self.resolved_layouts.insert(pe.ty_id);
                     enum_variant_lists.push((pe.ty_id, pe.repr, vlist));
@@ -1973,6 +2001,7 @@ impl Sema {
                         || et.variants.len() != lay.variants.len()
                         || et.payload_offset != lay.payload_offset
                         || et.niche != lay.niche
+                        || et.tagless_zst != lay.tagless_zst
                     {
                         changed = true;
                     }
@@ -1983,6 +2012,8 @@ impl Sema {
                     et.size = lay.size;
                     et.align = lay.align;
                     et.niche = lay.niche;
+                    et.is_stub = false;
+                    et.tagless_zst = lay.tagless_zst;
                 }
             }
             if self.types.recompute_all_aggregate_layouts() {

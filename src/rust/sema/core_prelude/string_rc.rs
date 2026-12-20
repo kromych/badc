@@ -1298,15 +1298,23 @@ pub mod rc {
             let a = crate::mem::align_of::<T>();
             let hdr = 2 * crate::mem::size_of::<usize>();
             let off = if a > hdr { a } else { hdr };
-            let raw = ((ptr as usize) - off) as *mut RcInner<T>;
+            let mut raw = ptr as *mut RcInner<T>;
+            unsafe {
+                let data_slot = &mut raw as *mut *mut RcInner<T> as *mut usize;
+                *data_slot = (*data_slot) - off;
+            }
             Rc { __rc_ptr: raw }
         }
         pub unsafe fn increment_strong_count(ptr: *const T) {
             let a = crate::mem::align_of::<T>();
             let hdr = 2 * crate::mem::size_of::<usize>();
             let off = if a > hdr { a } else { hdr };
-            let raw = ((ptr as usize) - off) as *mut RcInner<T>;
-            unsafe { (*raw).strong += 1; }
+            let mut raw = ptr as *mut RcInner<T>;
+            unsafe {
+                let data_slot = &mut raw as *mut *mut RcInner<T> as *mut usize;
+                *data_slot = (*data_slot) - off;
+                (*raw).strong += 1;
+            }
         }
         pub unsafe fn decrement_strong_count(ptr: *const T) {
             let _ = unsafe { Rc::from_raw(ptr) };
@@ -1409,6 +1417,32 @@ pub mod rc {
         #[inline]
         fn deref(&self) -> &T {
             unsafe { &(*self.__rc_ptr).value }
+        }
+    }
+
+    impl<T: crate::hash::Hash + ?Sized> crate::hash::Hash for Rc<T> {
+        fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
+            crate::hash::Hash::hash(unsafe { &(*self.__rc_ptr).value }, state);
+        }
+    }
+
+    impl<T: crate::cmp::PartialEq + ?Sized> crate::cmp::PartialEq for Rc<T> {
+        fn eq(&self, other: &Rc<T>) -> bool {
+            unsafe { crate::cmp::PartialEq::eq(&(*self.__rc_ptr).value, &(*other.__rc_ptr).value) }
+        }
+    }
+
+    impl<T: crate::cmp::Eq + ?Sized> crate::cmp::Eq for Rc<T> {}
+
+    impl<T: crate::cmp::PartialOrd + ?Sized> crate::cmp::PartialOrd for Rc<T> {
+        fn partial_cmp(&self, other: &Rc<T>) -> crate::option::Option<crate::cmp::Ordering> {
+            unsafe { crate::cmp::PartialOrd::partial_cmp(&(*self.__rc_ptr).value, &(*other.__rc_ptr).value) }
+        }
+    }
+
+    impl<T: crate::cmp::Ord + ?Sized> crate::cmp::Ord for Rc<T> {
+        fn cmp(&self, other: &Rc<T>) -> crate::cmp::Ordering {
+            unsafe { crate::cmp::Ord::cmp(&(*self.__rc_ptr).value, &(*other.__rc_ptr).value) }
         }
     }
 

@@ -922,8 +922,10 @@ pub mod mem {
     pub unsafe fn uninitialized<T>() -> T {
         unsafe { zeroed() }
     }
-    pub unsafe fn transmute<T, U>(_e: T) -> U {
-        panic!("transmute intrinsic")
+    pub unsafe fn transmute<T, U>(e: T) -> U {
+        let r = unsafe { crate::ptr::read(&e as *const T as *const U) };
+        crate::mem::forget(e);
+        r
     }
     pub unsafe fn transmute_copy<T, U>(src: &T) -> U {
         unsafe { *(src as *const T as *const U) }

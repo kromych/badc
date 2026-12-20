@@ -218,6 +218,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) binding_map: BTreeMap<String, i64>,
     pub(crate) exports: Vec<ExportedFunction>,
     pub(crate) exported_objects: Vec<String>,
+    pub(crate) init_funcs: Vec<crate::c5::program::InitFunc>,
     pub(crate) entry_pc: usize,
     pub(crate) variables: Vec<VariableInfo>,
     pub(crate) eq_helper_pcs: BTreeMap<TypeId, usize>,
@@ -298,6 +299,7 @@ impl<'a> ModuleIrGen<'a> {
             binding_map: BTreeMap::new(),
             exports: Vec::new(),
             exported_objects: Vec::new(),
+            init_funcs: Vec::new(),
             entry_pc: 0,
             variables: Vec::new(),
             eq_helper_pcs: BTreeMap::new(),
@@ -774,6 +776,35 @@ impl<'a> ModuleIrGen<'a> {
             } else {
                 !g.is_mut && relocs.is_empty() && !self.hir.types.has_interior_mutability(g.ty)
             };
+            let init_fini_kind = (!g.is_thread_local)
+                .then(|| {
+                    g.link_section
+                        .as_deref()
+                        .and_then(classify_init_fini_section)
+                })
+                .flatten();
+            if let Some((is_destructor, priority)) = init_fini_kind {
+                let mut fn_relocs: Vec<(usize, FnId)> = relocs
+                    .iter()
+                    .filter_map(|r| match r {
+                        HirReloc::Fn { offset, target } => Some((*offset, *target)),
+                        _ => None,
+                    })
+                    .collect();
+                fn_relocs.sort_by_key(|&(off, _)| off);
+                for (_, target_fid) in fn_relocs {
+                    if let Some(&pc) = self.fn_ent_pcs.get(&target_fid)
+                        && let Some(hf) = self.hir.fns.get(target_fid.0 as usize)
+                    {
+                        self.init_funcs.push(crate::c5::program::InitFunc {
+                            name: hf.link_name.clone(),
+                            ent_pc: pc,
+                            priority,
+                            is_destructor,
+                        });
+                    }
+                }
+            }
             if g.is_thread_local {
                 let cur = self.tls_data.len();
                 let aligned = cur.next_multiple_of(al);
@@ -818,7 +849,11 @@ impl<'a> ModuleIrGen<'a> {
             sym.has_initializer = true;
             sym.is_thread_local = g.is_thread_local;
             sym.storage_is_const = is_const;
-            sym.section_name = g.link_section.clone();
+            sym.section_name = if init_fini_kind.is_some() {
+                None
+            } else {
+                g.link_section.clone()
+            };
             let export_glo = g.is_exported || self.asm_sym_globals.contains(&g.id);
             sym.linkage = if export_glo {
                 Linkage::External
@@ -1833,10 +1868,38 @@ impl<'a> ModuleIrGen<'a> {
             synthetic_ssa_funcs: Vec::new(),
             user_ssa_funcs: self.ssa_funcs,
             extern_function_imports: self.extern_function_imports,
-            init_funcs: Vec::new(),
+            init_funcs: self.init_funcs,
             function_aliases: Vec::new(),
         }
     }
+}
+
+fn classify_init_fini_section(sec: &str) -> Option<(bool, Option<u32>)> {
+    if sec.contains("__mod_init_func") {
+        return Some((false, None));
+    }
+    if sec.contains("__mod_term_func") {
+        return Some((true, None));
+    }
+    if sec == ".init_array" || sec == ".ctors" {
+        return Some((false, None));
+    }
+    if let Some(rest) = sec.strip_prefix(".init_array.") {
+        return Some((false, rest.parse::<u32>().ok()));
+    }
+    if sec == ".fini_array" || sec == ".dtors" {
+        return Some((true, None));
+    }
+    if let Some(rest) = sec.strip_prefix(".fini_array.") {
+        return Some((true, rest.parse::<u32>().ok()));
+    }
+    if sec.starts_with(".CRT$XC") || sec.starts_with(".CRT$XI") {
+        return Some((false, None));
+    }
+    if sec.starts_with(".CRT$XP") || sec.starts_with(".CRT$XT") {
+        return Some((true, None));
+    }
+    None
 }
 
 fn make_symbol(name: String, token: i64) -> Symbol {

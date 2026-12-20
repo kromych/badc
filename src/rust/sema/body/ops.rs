@@ -2092,7 +2092,38 @@ impl<'a> BodyChecker<'a> {
         let idx_hint = map_key_ty
             .filter(|_| super::ast_util::expr_needs_inference_hint(idx_expr))
             .map(|kt| self.sema.types.intern_ref(false, kt))
-            .or_else(|| self.infer_unique_index_key_ty(tid, target_ty));
+            .or_else(|| self.infer_unique_index_key_ty(tid, target_ty))
+            .or_else(|| {
+                if let ExprKind::Range {
+                    start,
+                    end,
+                    inclusive,
+                } = &idx_expr.kind
+                {
+                    let rname = match (start.is_some(), end.is_some(), *inclusive) {
+                        (true, true, false) => Some("Range"),
+                        (true, false, false) => Some("RangeFrom"),
+                        (false, true, false) => Some("RangeTo"),
+                        (true, true, true) => Some("RangeInclusive"),
+                        (false, true, true) => Some("RangeToInclusive"),
+                        _ => None,
+                    }?;
+                    let rgid = self.sema.resolve_generic_type_path(
+                        &[
+                            String::new(),
+                            String::from("core"),
+                            String::from("ops"),
+                            String::from(rname),
+                        ],
+                        self.mod_id,
+                    )?;
+                    self.sema
+                        .instantiate_generic_type_mono(rgid, vec![MonoArg::Type(TY_USIZE)], span)
+                        .ok()
+                } else {
+                    None
+                }
+            });
         if let Ok(mut ih) = self
             .check_expr(idx_expr, idx_hint)
             .or_else(|_| self.check_expr(idx_expr, None))
@@ -2510,7 +2541,6 @@ impl<'a> BodyChecker<'a> {
             {
                 return Ok(Some((call, deref_target)));
             }
-            return Ok(None);
         }
         if allow_mut
             && let Some(dmtid) = self.sema.core_trait_id("ops", "DerefMut")

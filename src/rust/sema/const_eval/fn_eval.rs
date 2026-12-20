@@ -506,6 +506,8 @@ impl Sema {
                                     size: lay.size,
                                     align: lay.align,
                                     niche: lay.niche,
+                                    is_stub: false,
+                                    tagless_zst: lay.tagless_zst,
                                 })));
                             self.modules[sub_id].types.insert(e.name.clone(), tid);
                             if !it.attrs.is_empty() {

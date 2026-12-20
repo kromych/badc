@@ -537,7 +537,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.types().int_kind(et.tag_ty),
                     Some(IntKind::I128 | IntKind::U128)
                 );
-                let (ltag_pair, tag_eq) = if et.tag_ty == TY_UNIT {
+                let (ltag_pair, tag_eq) = if et.tag_ty == TY_UNIT || et.tagless_zst {
                     ((self.b.imm(0), self.b.imm(0)), self.b.imm(1))
                 } else if tag_is_128 {
                     let (llo, lhi) = load_i128(&mut self.b, la);
@@ -1074,7 +1074,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 let la = self.materialize_addr(lhs, ty);
                 let ra = self.materialize_addr(rhs, ty);
-                let (ltag_pair, t_lt, t_gt, t_eq) = if et.tag_ty == TY_UNIT {
+                let (ltag_pair, t_lt, t_gt, t_eq) = if et.tag_ty == TY_UNIT || et.tagless_zst {
                     let z = self.b.imm(0);
                     ((z, z), z, z, self.b.imm(1))
                 } else if tag_is_128 {

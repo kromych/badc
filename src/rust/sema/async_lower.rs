@@ -1549,10 +1549,14 @@ impl<'a> BodyChecker<'a> {
             in_async: true,
             hint_env: super::body::HintEnv::new(),
             hint_target_gid: None,
+            hint_target_seed_types: BTreeMap::new(),
             hint_ctor_chain: Vec::new(),
             hint_partial_idx_ty: None,
             hint_partial_val_ty: None,
+            hint_partial_array_len: None,
             hint_partial_tuple_slots: Vec::new(),
+            hint_call_ret_tuple: None,
+            pending_alias_target_rhs: None,
             hint_option_array_len: None,
             hint_prefer_slice: false,
             hint_prefer_int: false,
@@ -2279,6 +2283,9 @@ impl<'a> AwaitFlattener<'a> {
                             span,
                         });
                     }
+                } else if is_hir_let_else_match(&e) {
+                    let fe = self.flatten_stmt_expr(e, out);
+                    out.push(HirStmt::Expr { expr: fe, span });
                 } else {
                     let mut stmt_hoist = Vec::new();
                     let fe = self.flatten_stmt_expr(e, &mut stmt_hoist);
@@ -2390,6 +2397,91 @@ impl<'a> AwaitFlattener<'a> {
         }
     }
 
+    fn flatten_if_cond(&mut self, cond: HirExpr) -> HirExpr {
+        if !expr_has_await(&cond) {
+            return cond;
+        }
+        if is_hir_let_chain_match(&cond) {
+            let ty = cond.ty;
+            let span = cond.span;
+            let mut mstmts = Vec::new();
+            let fm = self.flatten_stmt_expr(cond, &mut mstmts);
+            return if mstmts.is_empty() {
+                fm
+            } else {
+                HirExpr {
+                    kind: HirExprKind::Block {
+                        label_id: None,
+                        block: HirBlock {
+                            stmts: mstmts,
+                            tail: Some(Box::new(fm)),
+                            ty,
+                            span,
+                        },
+                    },
+                    ty,
+                    span,
+                }
+            };
+        }
+        let ty = cond.ty;
+        let span = cond.span;
+        match cond.kind {
+            HirExprKind::Binary {
+                op: BinOpKind::LogAnd,
+                lhs,
+                rhs,
+            } => {
+                let fl = self.flatten_if_cond(*lhs);
+                let fr = self.flatten_if_cond(*rhs);
+                HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinOpKind::LogAnd,
+                        lhs: Box::new(fl),
+                        rhs: Box::new(fr),
+                    },
+                    ty,
+                    span,
+                }
+            }
+            HirExprKind::Block {
+                label_id: None,
+                mut block,
+            } if block.stmts.is_empty() && block.tail.is_some() => {
+                let tail = block.tail.take().unwrap();
+                self.flatten_if_cond(*tail)
+            }
+            other => {
+                let mut cstmts = Vec::new();
+                let fc = self.flatten_expr(
+                    HirExpr {
+                        kind: other,
+                        ty,
+                        span,
+                    },
+                    &mut cstmts,
+                );
+                if cstmts.is_empty() {
+                    fc
+                } else {
+                    HirExpr {
+                        kind: HirExprKind::Block {
+                            label_id: None,
+                            block: HirBlock {
+                                stmts: cstmts,
+                                tail: Some(Box::new(fc)),
+                                ty,
+                                span,
+                            },
+                        },
+                        ty,
+                        span,
+                    }
+                }
+            }
+        }
+    }
+
     fn flatten_expr(&mut self, expr: HirExpr, out: &mut Vec<HirStmt>) -> HirExpr {
         let fe = self.flatten_stmt_expr(expr, out);
         if expr_has_await(&fe) {
@@ -2472,7 +2564,7 @@ impl<'a> AwaitFlattener<'a> {
                 then_blk,
                 else_expr,
             } => {
-                let fc = self.flatten_expr(*cond, out);
+                let fc = self.flatten_if_cond(*cond);
                 let ft = self.flatten_block(then_blk);
                 let fe = else_expr.map(|e| {
                     let mut estmts = Vec::new();
@@ -2512,12 +2604,15 @@ impl<'a> AwaitFlattener<'a> {
                 arms,
                 drop_before_else,
             } => {
+                let is_let_chain = is_let_chain_arms(&arms);
+                let is_let_else = is_let_else_arms(&arms, span);
+                let is_place = is_hir_place(self.types, &scrutinee);
                 // Keep place scrutinees (e.g. `if let Some(ref mut stdin) = child.stdin`)
                 // as places so `by_ref` patterns borrow in place instead of bitwise-moving
                 // and double-dropping the field; scope any hoisted scrutinee temporaries
                 // to the `match` itself so they drop when the `match` finishes.
                 let mut scrut_hoist = Vec::new();
-                let fs = if is_hir_place(self.types, &scrutinee) {
+                let fs = if is_place {
                     self.flatten_place(*scrutinee, &mut scrut_hoist)
                 } else {
                     let fs = self.flatten_expr(*scrutinee, &mut scrut_hoist);
@@ -2527,31 +2622,34 @@ impl<'a> AwaitFlattener<'a> {
                         self.bind_tmp(fs, &mut scrut_hoist)
                     }
                 };
+                // For let-chain and let-else matches on non-place scrutinees (which never have
+                // arm guards), keep hoisted `.await` statements inside the scrutinee expression so
+                // no synthetic wrapper block breaks `let-else` outer-scope bindings or `if let`
+                // chain temporary/binding lifetimes in Pass 9 drop elaboration.
+                let fs = if !is_place && (is_let_chain || is_let_else) && !scrut_hoist.is_empty() {
+                    let fs_ty = fs.ty;
+                    let fs_span = fs.span;
+                    let stmts = core::mem::take(&mut scrut_hoist);
+                    HirExpr {
+                        kind: HirExprKind::Block {
+                            label_id: None,
+                            block: HirBlock {
+                                stmts,
+                                tail: Some(Box::new(fs)),
+                                ty: fs_ty,
+                                span: fs_span,
+                            },
+                        },
+                        ty: fs_ty,
+                        span: fs_span,
+                    }
+                } else {
+                    fs
+                };
                 let new_arms = arms
                     .into_iter()
                     .map(|arm| {
-                        let guard = arm.guard.map(|g| {
-                            let mut gstmts = Vec::new();
-                            let gv = self.flatten_expr(g, &mut gstmts);
-                            if gstmts.is_empty() {
-                                gv
-                            } else {
-                                let gv_span = gv.span;
-                                HirExpr {
-                                    kind: HirExprKind::Block {
-                                        label_id: None,
-                                        block: HirBlock {
-                                            stmts: gstmts,
-                                            tail: Some(Box::new(gv)),
-                                            ty: TY_BOOL,
-                                            span: gv_span,
-                                        },
-                                    },
-                                    ty: TY_BOOL,
-                                    span: gv_span,
-                                }
-                            }
-                        });
+                        let guard = arm.guard.map(|g| self.flatten_if_cond(g));
                         let mut bstmts = Vec::new();
                         let bv = self.flatten_stmt_expr(arm.body, &mut bstmts);
                         let body = if bstmts.is_empty() {
@@ -2591,6 +2689,9 @@ impl<'a> AwaitFlattener<'a> {
                     span,
                 };
                 if scrut_hoist.is_empty() {
+                    mexpr
+                } else if is_let_else {
+                    out.extend(scrut_hoist);
                     mexpr
                 } else {
                     HirExpr {
@@ -3300,6 +3401,32 @@ fn expr_may_extend_temps(types: &TypeTable, e: &HirExpr) -> bool {
 
 fn let_init_may_extend_temps(types: &TypeTable, pat: &HirPat, init: &HirExpr) -> bool {
     pat_has_by_ref_binding(pat) || expr_may_extend_temps(types, init)
+}
+
+fn is_let_chain_arms(arms: &[HirMatchArm]) -> bool {
+    arms.len() == 2
+        && arms[0].guard.is_none()
+        && arms[1].guard.is_none()
+        && matches!(arms[0].body.kind, HirExprKind::BoolLit(true))
+        && matches!(arms[1].body.kind, HirExprKind::BoolLit(false))
+}
+
+fn is_let_else_arms(arms: &[HirMatchArm], span: Span) -> bool {
+    arms.len() == 2
+        && matches!(arms[0].body.kind, HirExprKind::Unit)
+        && arms[0].body.span == span
+        && arms[0].guard.is_none()
+        && arms[1].guard.is_none()
+        && matches!(arms[1].pat.kind, HirPatKind::Wildcard)
+        && arms[1].body.ty == TY_NEVER
+}
+
+fn is_hir_let_chain_match(e: &HirExpr) -> bool {
+    matches!(&e.kind, HirExprKind::Match { arms, .. } if is_let_chain_arms(arms))
+}
+
+fn is_hir_let_else_match(e: &HirExpr) -> bool {
+    matches!(&e.kind, HirExprKind::Match { arms, .. } if is_let_else_arms(arms, e.span))
 }
 
 fn is_hir_place(types: &TypeTable, e: &HirExpr) -> bool {

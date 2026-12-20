@@ -2164,6 +2164,34 @@ impl<'a> BodyChecker<'a> {
                 cand_idxs.extend(p0);
                 cand_idxs.extend(p1);
                 cand_idxs.extend(p2);
+                let cur_crate = this.sema.modules[this.mod_id].crate_root;
+                let mut scope_tids: Vec<TraitId> = Vec::new();
+                let mut cm = Some(this.mod_id);
+                while let Some(mid) = cm {
+                    for &tid in this.sema.modules[mid].traits.values() {
+                        if !scope_tids.contains(&tid) {
+                            scope_tids.push(tid);
+                        }
+                    }
+                    cm = this.sema.modules[mid].parent;
+                }
+                cand_idxs.sort_by_key(|&idx| {
+                    let imp = &this.sema.trait_impls[idx];
+                    if let Some(tid) = imp.trait_id {
+                        if scope_tids.contains(&tid) {
+                            0u8
+                        } else if this.sema.modules[this.sema.traits[tid.0 as usize].mod_id]
+                            .crate_root
+                            == cur_crate
+                        {
+                            1u8
+                        } else {
+                            2u8
+                        }
+                    } else {
+                        2u8
+                    }
+                });
                 for idx in cand_idxs {
                     let (imp_gens, imp_target, imp_tid, imp_targs, imp_mod, resolved_t) = {
                         let imp = &this.sema.trait_impls[idx];
@@ -2286,6 +2314,41 @@ impl<'a> BodyChecker<'a> {
                     .copied()
                     .collect();
                 for tid in in_scope {
+                    let cand = if !trait_arg_hint.is_empty() {
+                        this.sema
+                            .find_trait_impl_method_with_trait_args(
+                                concrete,
+                                mname,
+                                Some(tid),
+                                &trait_arg_hint,
+                            )
+                            .or_else(|| {
+                                this.sema.find_trait_impl_method(concrete, mname, Some(tid))
+                            })
+                    } else {
+                        this.sema.find_trait_impl_method(concrete, mname, Some(tid))
+                    };
+                    if let Some(m) = cand {
+                        found = Some(m);
+                        break;
+                    }
+                }
+            }
+            if found.is_none() {
+                let my_crate = this.sema.modules[this.mod_id].crate_root;
+                let same_crate_traits: Vec<TraitId> = (0..this.sema.traits.len())
+                    .filter(|&ti| {
+                        let tr = &this.sema.traits[ti];
+                        this.sema.modules[tr.mod_id].crate_root == my_crate
+                            && tr
+                                .decl
+                                .items
+                                .iter()
+                                .any(|it| matches!(it, TraitItem::Fn(f) if f.name == mname))
+                    })
+                    .map(|ti| TraitId(ti as u32))
+                    .collect();
+                for tid in same_crate_traits {
                     let cand = if !trait_arg_hint.is_empty() {
                         this.sema
                             .find_trait_impl_method_with_trait_args(
@@ -3350,12 +3413,30 @@ impl<'a> BodyChecker<'a> {
                         .values()
                         .copied()
                         .collect();
+                    let my_crate = self.sema.modules[self.mod_id].crate_root;
                     in_scope
                         .into_iter()
                         .find_map(|tid| {
                             self.sema
                                 .find_trait_impl_method(concrete, item, Some(tid))
                                 .filter(|(_, _, fdecl, _, _, _)| fdecl.generics.is_empty())
+                        })
+                        .or_else(|| {
+                            let same_crate: Vec<TraitId> = (0..self.sema.traits.len())
+                                .filter(|&ti| {
+                                    let tr = &self.sema.traits[ti];
+                                    self.sema.modules[tr.mod_id].crate_root == my_crate
+                                        && tr.decl.items.iter().any(
+                                            |it| matches!(it, TraitItem::Fn(f) if f.name == item),
+                                        )
+                                })
+                                .map(|ti| TraitId(ti as u32))
+                                .collect();
+                            same_crate.into_iter().find_map(|tid| {
+                                self.sema
+                                    .find_trait_impl_method(concrete, item, Some(tid))
+                                    .filter(|(_, _, fdecl, _, _, _)| fdecl.generics.is_empty())
+                            })
                         })
                         .or_else(|| self.sema.find_trait_impl_method(concrete, item, None))
                 }

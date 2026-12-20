@@ -223,6 +223,14 @@ pub mod collections {
                 }
             }
 
+            pub fn try_reserve(
+                &mut self,
+                additional: usize,
+            ) -> crate::result::Result<(), crate::alloc::TryReserveError> {
+                self.reserve(additional);
+                crate::result::Result::Ok(())
+            }
+
             pub fn shrink_to_fit(&mut self) {}
 
             fn find_entry<Q: Hash + Eq>(&self, key: &Q) -> Option<(usize, usize)>
@@ -1031,6 +1039,15 @@ pub mod collections {
         }
 
         impl<T: Eq + Hash, S: BuildHasher> HashSet<T, S> {
+            pub fn reserve(&mut self, additional: usize) {
+                self.map.reserve(additional);
+            }
+            pub fn try_reserve(
+                &mut self,
+                additional: usize,
+            ) -> crate::result::Result<(), crate::alloc::TryReserveError> {
+                self.map.try_reserve(additional)
+            }
             pub fn entry(&mut self, value: T) -> Entry<T> {
                 match self.map.entry(value) {
                     super::hash_map::Entry::Occupied(inner) => Entry::Occupied(OccupiedEntry { inner }),

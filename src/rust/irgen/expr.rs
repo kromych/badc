@@ -2797,7 +2797,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         ty: TypeId,
         dst: Option<AggDst>,
     ) -> IrVal {
-        let (has_payload, tag_ty, payload_off, vfields, size, align, niche) =
+        let (has_payload, tag_ty, payload_off, vfields, size, align, niche, tagless_zst) =
             match self.types().get(ty).clone() {
                 TypeKind::Enum(e) => (
                     e.has_payload,
@@ -2807,6 +2807,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     e.size as i64,
                     e.align.max(1) as u32,
                     e.niche,
+                    e.tagless_zst,
                 ),
                 _ => return IrVal::Void,
             };
@@ -2824,6 +2825,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 return IrVal::Addr(addr);
             }
             return IrVal::Scalar(self.b.imm(discriminant as i64));
+        }
+        if tagless_zst {
+            for (_, fe) in fields {
+                let _ = self.eval_expr(fe);
+                if self.terminated {
+                    return IrVal::Void;
+                }
+            }
+            return IrVal::Void;
         }
         if let Some(niche) = niche {
             if variant_idx == niche.none_idx {

@@ -111,6 +111,9 @@ impl Sema {
                 let attr_ty = self.list_elem_ty(attrs.ty);
                 let attrs = self.seq_elems(&attrs).unwrap_or_default();
                 let tag_ty = arg_ty.filter(|_| layout != ContainerLayout::Packed);
+                if let Some(t) = tag_ty {
+                    self.ensure_type_laid_out(t);
+                }
                 let tag_fields = match tag_ty.map(|t| self.types.get(t).clone()) {
                     Some(TypeKind::Enum(e)) => e.fields,
                     _ => Vec::new(),

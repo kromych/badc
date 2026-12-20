@@ -1056,6 +1056,26 @@ pub fn main() u8 {
     assert_eq!(Vm::new(vm_prog).run().expect("inline asm vm run"), 42);
 }
 
+/// `@Union` lays out a declared tag enum before it reads the enum's fields.
+#[test]
+fn union_builtin_lays_out_a_declared_tag_enum() {
+    run_zig_both(
+        r#"
+const E = enum { a, b };
+const U = @Union(.auto, E, &.{ "a", "b" }, &.{ u32, u8 }, &.{ .{}, .{} });
+pub fn main() u8 {
+    var u: U = .{ .b = 7 };
+    _ = &u;
+    return switch (u) {
+        .a => |v| @intCast(v),
+        .b => |v| v,
+    };
+}
+"#,
+        7,
+    );
+}
+
 #[test]
 fn type_builtins_construct_the_types_their_arguments_name() {
     run_zig_opt_verified(

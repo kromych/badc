@@ -664,6 +664,27 @@ fn the_interpreter_copies_a_signaling_nan_float_unchanged() {
     }
 }
 
+/// The interpreter quiets a signaling NaN that `floor`, `ceil`, or `trunc`
+/// rounds, as ROUNDSD and FRINTM, FRINTP, and FRINTZ do.
+#[test]
+#[cfg(feature = "headers")]
+fn the_interpreter_quiets_a_signaling_nan_rounded_to_an_integral_value() {
+    use crate::{Compiler, Target};
+    let src = super::load_fixture("rounding_to_an_integral_value_quiets_a_signaling_nan.c");
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let program = Compiler::with_options(src.clone(), target, Default::default())
+            .compile()
+            .expect("compile");
+        let rc = super::Vm::new(program).run().expect("run");
+        assert_eq!(rc, 0, "{target:?}: failing functions {rc:#x}");
+    }
+}
+
 /// On an AArch64 target the interpreter returns the NaN the Arm ARM ranks
 /// first: a signaling operand before a quiet one, and a fused
 /// multiply-add's addend before its factors.

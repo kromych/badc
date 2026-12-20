@@ -129,6 +129,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("x86_vaes_and_vpclmulqdq_act_per_lane.c", 0),
     row("x86_sha_extensions_match_the_instructions.c", 0),
     row("signaling_nan_float_copy_keeps_its_bits.c", 0),
+    row("rounding_to_an_integral_value_quiets_a_signaling_nan.c", 0),
     row("over_aligned_local_in_an_inlined_function.c", 0),
     row("function_slots_name_weak_and_asm_functions.c", 0),
     row("self_declared_library_names_resolve.c", 0),

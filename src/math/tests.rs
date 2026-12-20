@@ -729,7 +729,13 @@ fn nan_results_are_the_same_on_every_host() {
         assert_eq!(r.to_bits(), qa, "{name}");
     }
     assert_eq!(fma(f64::INFINITY, 0.0, b).to_bits(), b.to_bits());
+    for r in [floor(a), ceil(a), trunc(a), round(a)] {
+        assert_eq!(r.to_bits(), qa);
+    }
     let (af, bf) = (f32::from_bits(0x7f80_0001), -f32::from_bits(0x7fc0_0042));
+    for r in [floorf(af), ceilf(af), truncf(af), roundf(af)] {
+        assert_eq!(r.to_bits(), 0x7fc0_0001);
+    }
     for r in [
         atan2f(af, bf),
         powf(af, bf),

@@ -1,7 +1,8 @@
 //! The operations whose results are exact or correctly rounded: rounding to
 //! an integral value, sign, scaling and decomposition, remainders, square
 //! root and fused multiply-add. An infinity or a NaN takes the path of the
-//! libm crate 0.2.16, under the NaN rule of `super`; the notices are in
+//! libm crate 0.2.16, under the NaN rule of `super`, but rounding to an
+//! integral value quiets a NaN, as ROUNDSD and FRINT do; the notices are in
 //! `src/math/LICENSE`.
 
 use super::{first_nan, first_nanf};
@@ -38,10 +39,19 @@ fn exponentf(x: f32) -> i32 {
     ((x.to_bits() >> 23) & 0xff) as i32 - 127
 }
 
+/// `x`, with no fraction bits, or a NaN quieted.
+fn integral(x: f64) -> f64 {
+    if x.is_nan() { first_nan(x, x) } else { x }
+}
+
+fn integralf(x: f32) -> f32 {
+    if x.is_nan() { first_nanf(x, x) } else { x }
+}
+
 pub fn trunc(x: f64) -> f64 {
     let e = exponent(x);
     if e >= 52 {
-        return x;
+        return integral(x);
     }
     let mask = if e < 0 { SIGN } else { !(FRAC >> e) };
     f64::from_bits(x.to_bits() & mask)
@@ -50,7 +60,7 @@ pub fn trunc(x: f64) -> f64 {
 pub fn truncf(x: f32) -> f32 {
     let e = exponentf(x);
     if e >= 23 {
-        return x;
+        return integralf(x);
     }
     let mask = if e < 0 { SIGN32 } else { !(FRAC32 >> e) };
     f32::from_bits(x.to_bits() & mask)
@@ -59,7 +69,7 @@ pub fn truncf(x: f32) -> f32 {
 pub fn floor(x: f64) -> f64 {
     let (i, e) = (x.to_bits(), exponent(x));
     if e >= 52 {
-        return x;
+        return integral(x);
     }
     if e >= 0 {
         let m = FRAC >> e;
@@ -79,7 +89,7 @@ pub fn floor(x: f64) -> f64 {
 pub fn floorf(x: f32) -> f32 {
     let (i, e) = (x.to_bits(), exponentf(x));
     if e >= 23 {
-        return x;
+        return integralf(x);
     }
     if e >= 0 {
         let m = FRAC32 >> e;
@@ -99,7 +109,7 @@ pub fn floorf(x: f32) -> f32 {
 pub fn ceil(x: f64) -> f64 {
     let (i, e) = (x.to_bits(), exponent(x));
     if e >= 52 {
-        return x;
+        return integral(x);
     }
     if e >= 0 {
         let m = FRAC >> e;
@@ -119,7 +129,7 @@ pub fn ceil(x: f64) -> f64 {
 pub fn ceilf(x: f32) -> f32 {
     let (i, e) = (x.to_bits(), exponentf(x));
     if e >= 23 {
-        return x;
+        return integralf(x);
     }
     if e >= 0 {
         let m = FRAC32 >> e;

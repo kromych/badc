@@ -2603,24 +2603,11 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     total = self.b.binop(BinOp::Mul, total, len);
                 }
                 let count = if info.unit_size > 1 {
-                    if self.module.runtime_checks {
-                        let ok = self.b.binop_imm(BinOp::Uge, total, info.unit_size as i64);
-                        self.emit_guard(ok, 1, "open array smaller than target element size");
-                    }
+                    // Not subject to runtime_checks: an element past the actual is memory.
+                    let ok = self.b.binop_imm(BinOp::Uge, total, info.unit_size as i64);
+                    self.emit_guard(ok, 1, "open array smaller than target element size");
                     let u = self.b.imm(info.unit_size as i64);
-                    let raw = self.b.binop(BinOp::Divu, total, u);
-                    let slot = self.b.alloc_synthetic_local();
-                    self.b.store_local(slot, raw, StoreKind::I64);
-                    let is_zero = self.b.binop_imm(BinOp::Eq, raw, 0);
-                    let fix_blk = self.b.new_block();
-                    let ok_blk = self.b.new_block();
-                    self.b.branch_zero(is_zero, ok_blk, fix_blk);
-                    self.b.switch_to(fix_blk);
-                    let one = self.b.imm(1);
-                    self.b.store_local(slot, one, StoreKind::I64);
-                    self.b.jmp(ok_blk);
-                    self.b.switch_to(ok_blk);
-                    self.b.load_local(slot, LoadKind::I64)
+                    self.b.binop(BinOp::Divu, total, u)
                 } else {
                     total
                 };

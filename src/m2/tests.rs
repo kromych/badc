@@ -1821,3 +1821,23 @@ fn pragmas_name_the_target_through_xds_equations() {
         "DEFINED(TARGET_CPU) OR DEFINED(ENV_TARGET)"
     ));
 }
+
+/// An actual smaller than one element of an `ARRAY OF WORD` formal is refused,
+/// for a variable and a value parameter alike.
+#[test]
+fn an_actual_smaller_than_a_word_is_refused_for_array_of_word() {
+    use super::sema::analyze_unit;
+    let msg = "an argument of 1 byte(s) is smaller than the open array's element of 8 bytes";
+    for (formal, arg) in [("VAR x: ARRAY OF WORD", "r.b"), ("x: ARRAY OF WORD", "r.b")] {
+        let src = format!(
+            "MODULE W; FROM SYSTEM IMPORT WORD; TYPE R = RECORD a, b: CHAR END; VAR r: R;
+PROCEDURE F({formal}); END F;
+BEGIN F({arg}) END W."
+        );
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(formal);
+        assert!(
+            errs.iter().any(|e| e.message == msg),
+            "{formal} {arg}: {errs:?}"
+        );
+    }
+}

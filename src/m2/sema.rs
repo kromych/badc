@@ -5977,40 +5977,10 @@ impl Sema {
                     };
                 }
                 M2TypeKind::Array { .. } => {
-                    let mut cur = lv_ty;
-                    let mut dim_lens = Vec::new();
-                    for _ in 0..expected_dims {
-                        if let M2TypeKind::Array { len, elem, .. } = self.types.get(cur).kind {
-                            dim_lens.push(OpenDimLen::Const(len.saturating_sub(1)));
-                            cur = self.types.resolve_opaque(elem);
-                        } else {
-                            self.error(
-                                ErrorKind::Type,
-                                lv.span,
-                                "array argument has fewer dimensions than open array parameter",
-                            );
-                            dim_lens.push(OpenDimLen::Const(0));
-                            break;
-                        }
-                    }
-                    if !self.types.same_type(cur, expected_elem) {
-                        if expected_dims == 1
-                            && (exp_res == self.types.ty_byte || exp_res == self.types.ty_word)
-                        {
-                            let unit_sz = self.types.get(expected_elem).size.max(1);
-                            let count = (self.types.get(lv_ty).size / unit_sz).max(1);
-                            dim_lens = alloc::vec![OpenDimLen::Const(count - 1)];
-                        } else {
-                            self.error(
-                                ErrorKind::Type,
-                                lv.span,
-                                "array element type does not match open array parameter",
-                            );
-                        }
-                    }
+                    let dims = self.fixed_array_dims(lv_ty, expected_dims, expected_elem, lv.span);
                     return TypedArg::OpenArray {
                         source: OpenArraySource::LValue(lv),
-                        dims: dim_lens,
+                        dims,
                         elem_ty: expected_elem,
                         is_var,
                     };
@@ -6019,11 +5989,10 @@ impl Sema {
                     if expected_dims == 1
                         && (exp_res == self.types.ty_byte || exp_res == self.types.ty_word)
                     {
-                        let unit_sz = self.types.get(expected_elem).size.max(1);
-                        let count = (self.types.get(lv_ty).size / unit_sz).max(1);
+                        let dims = self.storage_unit_dims(lv_ty, expected_elem, lv.span);
                         return TypedArg::OpenArray {
                             source: OpenArraySource::LValue(lv),
-                            dims: alloc::vec![OpenDimLen::Const(count - 1)],
+                            dims,
                             elem_ty: expected_elem,
                             is_var,
                         };
@@ -6060,40 +6029,10 @@ impl Sema {
             }
             match self.types.get(ety).kind.clone() {
                 M2TypeKind::Array { .. } => {
-                    let mut cur = ety;
-                    let mut dim_lens = Vec::new();
-                    for _ in 0..expected_dims {
-                        if let M2TypeKind::Array { len, elem, .. } = self.types.get(cur).kind {
-                            dim_lens.push(OpenDimLen::Const(len.saturating_sub(1)));
-                            cur = self.types.resolve_opaque(elem);
-                        } else {
-                            self.error(
-                                ErrorKind::Type,
-                                expr.span,
-                                "array argument has fewer dimensions than open array parameter",
-                            );
-                            dim_lens.push(OpenDimLen::Const(0));
-                            break;
-                        }
-                    }
-                    if !self.types.same_type(cur, expected_elem) {
-                        if expected_dims == 1
-                            && (exp_res == self.types.ty_byte || exp_res == self.types.ty_word)
-                        {
-                            let unit_sz = self.types.get(expected_elem).size.max(1);
-                            let count = (self.types.get(ety).size / unit_sz).max(1);
-                            dim_lens = alloc::vec![OpenDimLen::Const(count - 1)];
-                        } else {
-                            self.error(
-                                ErrorKind::Type,
-                                expr.span,
-                                "array element type does not match open array parameter",
-                            );
-                        }
-                    }
+                    let dims = self.fixed_array_dims(ety, expected_dims, expected_elem, expr.span);
                     return TypedArg::OpenArray {
                         source: OpenArraySource::TempExpr(Box::new(expr)),
-                        dims: dim_lens,
+                        dims,
                         elem_ty: expected_elem,
                         is_var,
                     };
@@ -6104,11 +6043,10 @@ impl Sema {
                         || (self.types.base_type(expected_elem) == self.types.ty_char
                             && self.types.base_type(ety) == self.types.ty_char)) =>
                 {
-                    let unit_sz = self.types.get(expected_elem).size.max(1);
-                    let count = (self.types.get(ety).size / unit_sz).max(1);
+                    let dims = self.storage_unit_dims(ety, expected_elem, expr.span);
                     return TypedArg::OpenArray {
                         source: OpenArraySource::TempExpr(Box::new(expr)),
-                        dims: alloc::vec![OpenDimLen::Const(count - 1)],
+                        dims,
                         elem_ty: expected_elem,
                         is_var,
                     };
@@ -6127,6 +6065,65 @@ impl Sema {
             elem_ty: expected_elem,
             is_var,
         }
+    }
+
+    /// The HIGH bounds a fixed array of type `ty` passes to an `expected_dims`-dimensional
+    /// open array of `expected_elem`; an `ARRAY OF BYTE` or `WORD` formal sees its storage units.
+    fn fixed_array_dims(
+        &mut self,
+        ty: M2TypeId,
+        expected_dims: u32,
+        expected_elem: M2TypeId,
+        span: Span,
+    ) -> Vec<OpenDimLen> {
+        let mut cur = ty;
+        let mut dim_lens = Vec::new();
+        for _ in 0..expected_dims {
+            if let M2TypeKind::Array { len, elem, .. } = self.types.get(cur).kind {
+                dim_lens.push(OpenDimLen::Const(len.saturating_sub(1)));
+                cur = self.types.resolve_opaque(elem);
+            } else {
+                self.error(
+                    ErrorKind::Type,
+                    span,
+                    "array argument has fewer dimensions than open array parameter",
+                );
+                dim_lens.push(OpenDimLen::Const(0));
+                break;
+            }
+        }
+        if self.types.same_type(cur, expected_elem) {
+            return dim_lens;
+        }
+        let exp_res = self.types.resolve_opaque(expected_elem);
+        if expected_dims == 1 && (exp_res == self.types.ty_byte || exp_res == self.types.ty_word) {
+            return self.storage_unit_dims(ty, expected_elem, span);
+        }
+        self.error(
+            ErrorKind::Type,
+            span,
+            "array element type does not match open array parameter",
+        );
+        dim_lens
+    }
+
+    /// The HIGH bound of a one-dimensional open array of `unit` over an actual of type `ty`:
+    /// the actual holds `SIZE(ty) DIV SIZE(unit)` whole elements, and an actual smaller than
+    /// one element is refused, so no element extends past it.
+    fn storage_unit_dims(&mut self, ty: M2TypeId, unit: M2TypeId, span: Span) -> Vec<OpenDimLen> {
+        let size = self.types.get(self.types.resolve_opaque(ty)).size;
+        let unit_size = self.types.get(unit).size.max(1);
+        if size < unit_size {
+            self.error(
+                ErrorKind::Type,
+                span,
+                format!(
+                    "an argument of {size} byte(s) is smaller than the open array's element of {unit_size} bytes"
+                ),
+            );
+            return alloc::vec![OpenDimLen::Const(0)];
+        }
+        alloc::vec![OpenDimLen::Const(size / unit_size - 1)]
     }
 
     fn open_array_dims_of(&self, lv: &TypedLValue, dims: u32) -> Vec<OpenDimLen> {
@@ -8829,9 +8826,14 @@ impl Sema {
     /// element n is 0C ("Behavior of the high procedure function"; PIM and
     /// ISO leave the question open); an element wider than a byte takes as
     /// many as the bytes and the nul fill.
-    fn string_open_arg(&self, value: String, elem: M2TypeId, is_var: bool) -> TypedArg {
+    /// A string constant with its terminating 0C, padded with 0C to whole elements of `elem`.
+    fn string_open_arg(&self, mut value: String, elem: M2TypeId, is_var: bool) -> TypedArg {
         let unit_sz = self.types.get(elem).size.max(1);
-        let count = ((value.len() as u64 + 1) / unit_sz).max(1);
+        let count = (value.len() as u64 + 1).div_ceil(unit_sz);
+        let padded = (count * unit_sz) as usize - 1;
+        while value.len() < padded {
+            value.push('\0');
+        }
         TypedArg::OpenArray {
             source: OpenArraySource::StringLit(value),
             dims: alloc::vec![OpenDimLen::Const(count - 1)],

@@ -5187,3 +5187,38 @@ fn console_flush_leaves_other_streams() {
     let status = status.expect("the program's end waited on a stream it does not own");
     assert_eq!(status, Ok(0));
 }
+
+/// An `ARRAY OF WORD` formal holds `SIZE(actual) DIV SIZE(WORD)` whole words of
+/// its actual, an open-array actual smaller than a word raises, and a string
+/// constant is padded with 0C to whole words.
+#[test]
+fn exec_array_of_word_covers_whole_words_of_the_actual() {
+    let src = "
+MODULE WordUnits;
+FROM SYSTEM IMPORT WORD;
+TYPE R12 = RECORD a, b, c: INTEGER END;
+     R16 = RECORD a, b, c, d: INTEGER END;
+VAR r12: R12; r16: R16; a3: ARRAY [0..2] OF INTEGER; s: ARRAY [0..2] OF CHAR;
+    score: CARDINAL;
+PROCEDURE HighVar(VAR x: ARRAY OF WORD): CARDINAL;
+BEGIN RETURN HIGH(x) END HighVar;
+PROCEDURE HighVal(x: ARRAY OF WORD): CARDINAL;
+BEGIN RETURN HIGH(x) END HighVal;
+PROCEDURE Pass(VAR c: ARRAY OF CHAR): BOOLEAN;
+BEGIN
+  RETURN HighVar(c) = 0
+EXCEPT
+  RETURN TRUE
+END Pass;
+BEGIN
+  score := 0;
+  IF HighVar(r12) = 0 THEN INC(score) END;
+  IF HighVar(r16) = 1 THEN INC(score) END;
+  IF HighVal(a3) = 0 THEN INC(score) END;
+  IF Pass(s) THEN INC(score) END;
+  IF HighVal('ABCDEFGHI') = 1 THEN INC(score) END;
+  HALT(score)
+END WordUnits.
+";
+    run_all_backends(src, 5);
+}

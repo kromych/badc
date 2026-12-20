@@ -5348,3 +5348,31 @@ END Fold.
 ";
     run_all_backends(src, 7);
 }
+
+/// CASE labels, subrange and array bounds, FOR steps and LEN dimensions
+/// are folded by the rules a CONST declaration is folded by.
+#[test]
+fn exec_constant_sites_fold_as_declarations() {
+    let src = "
+MODULE Sites;
+TYPE Color = (red, green, blue, black, white);
+     Mid = [green..VAL(Color, ORD(white) - 1)];
+     Low = ['a'..CHR(ORD('a') + 2)];
+     Neg = [-(2 * 3)..ABS(-3)];
+VAR a: ARRAY [0..2 * 3 - 1] OF Mid; i, n, score: INTEGER; c: CHAR;
+BEGIN
+  score := 0;
+  IF (ORD(MAX(Mid)) = 3) & (MAX(Low) = 'c') & (MIN(Neg) = -6) THEN INC(score) END;
+  IF (HIGH(a) = 5) & (LEN(a, 2 DIV 2 - 1) = 6) THEN INC(score) END;
+  i := 9;
+  CASE i OF ORD(TRUE): | 3 * 3: INC(score) ELSE END;
+  c := 'b';
+  CASE c OF 'a': | CHR(ORD('a') + 1): INC(score) ELSE END;
+  n := 0;
+  FOR i := 10 TO 1 BY -(2 * 2) DO INC(n) END;
+  IF n = 3 THEN INC(score) END;
+  HALT(score)
+END Sites.
+";
+    run_all_backends(src, 5);
+}

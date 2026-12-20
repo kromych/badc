@@ -1963,3 +1963,92 @@ fn a_constant_is_checked_and_folded_as_at_run_time() {
         assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{decl}");
     }
 }
+
+/// Subrange bounds, CASE labels, FOR steps, array bounds, LEN dimensions
+/// and repetition counts are constant expressions checked and folded as
+/// CONST declarations are; a subrange's bounds are of one ordinal type,
+/// of its host type when one is named and within its range (PIM4 6.3).
+#[test]
+fn every_constant_site_checks_and_folds_as_a_declaration() {
+    use super::sema::analyze_unit;
+    let module = |decl: &str| {
+        format!(
+            "MODULE K;\nTYPE Color = (red, green, blue); Hen = (hen, chick, rooster);\nVAR i: INTEGER; c: CHAR;\n{}{decl};\nEND K.\n",
+            if decl.starts_with("PROCEDURE") {
+                ""
+            } else {
+                "TYPE "
+            }
+        )
+    };
+    for (decl, msg) in [
+        (
+            "T = CARDINAL[-5..5]",
+            "the constant -5 is outside the type's range 0..4294967295",
+        ),
+        (
+            "T = BOOLEAN[0..5]",
+            "the bounds of a subrange are not of its host type",
+        ),
+        (
+            "T = [green..rooster]; VAR t: T;\nPROCEDURE P; BEGIN t := MAX(T); i := ORD(t) END P",
+            "the bounds of a subrange are not of one type",
+        ),
+        (
+            "T = [MIN(INTEGER)..MAX(CARDINAL)]",
+            "the bounds of a subrange are not of one type",
+        ),
+        ("T = REAL[1..2]", "a subrange's host type is not ordinal"),
+        ("T = [1..2.0]", "expected ordinal constant expression"),
+        (
+            "T = [CHR(300)..'z']",
+            "the constant 300 is outside the type's range 0..255",
+        ),
+        (
+            "T = ARRAY [10..1] OF CHAR",
+            "subrange lower bound 10 exceeds upper bound 1",
+        ),
+        (
+            "T = ARRAY [0..MAX(INTEGER) + 1] OF CHAR",
+            "the constant 2147483648 is outside the type's range -2147483648..2147483647",
+        ),
+        (
+            "PROCEDURE P; BEGIN CASE i OF MAX(INTEGER) + 1: END END P",
+            "the constant 2147483648 is outside the type's range -2147483648..2147483647",
+        ),
+        (
+            "PROCEDURE P; BEGIN CASE c OF 'ab': END END P",
+            "a CASE label is not of the selector's type",
+        ),
+        (
+            "PROCEDURE P; BEGIN FOR i := 1 TO 2 BY 1 DIV 0 DO END END P",
+            "division by zero in constant",
+        ),
+        (
+            "PROCEDURE P; BEGIN FOR i := 1 TO 2 BY 1.0 DO END END P",
+            "a FOR step is not a whole-number constant",
+        ),
+        (
+            "PROCEDURE P; BEGIN FOR c := 'a' TO 'z' BY 'b' DO END END P",
+            "a FOR step is not a whole-number constant",
+        ),
+    ] {
+        let src = module(decl);
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(decl);
+        assert_eq!(errs.len(), 1, "{decl}: {errs:?}");
+        assert_eq!(errs[0].message, msg, "{decl}");
+    }
+    for decl in [
+        "T = [-5..5]",
+        "T = CARDINAL[1..10]",
+        "T = [FALSE..TRUE]",
+        "T = Color[green..blue]",
+        "T = ['a'..CHR(ORD('a') + 25)]",
+        "T = ARRAY [0..2 * 3 - 1] OF Color",
+        "PROCEDURE P; BEGIN CASE i OF 2 + 2, 3 * 3: END END P",
+        "PROCEDURE P; BEGIN FOR i := 10 TO 1 BY -(2 * 2) DO END END P",
+    ] {
+        let src = module(decl);
+        assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{decl}");
+    }
+}

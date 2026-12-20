@@ -982,9 +982,7 @@ impl Sema {
         prio: Option<ExprId>,
     ) -> Option<i64> {
         let pexpr = prio?;
-        let span = unit.expr(pexpr).span;
-        let (val, _) = self.eval_const_expr(unit, pexpr);
-        let n = self.const_to_ord(&val, span) as i64;
+        let n = self.const_ordinal(unit, pexpr)? as i64;
         self.uses_protection = true;
         Some(n)
     }
@@ -1480,7 +1478,9 @@ impl Sema {
             self.types.get_mut(tid).size = sz;
             self.types.get_mut(tid).align = al;
             self.layout_done.clear();
-        } else if matches!(unit.ty(ast_ty).kind, TypeKind::Named(_)) && resolved != tid {
+        } else if matches!(unit.ty(ast_ty).kind, TypeKind::Named(_)) && resolved != tid
+            || resolved == self.types.ty_error
+        {
             let sz = self.types.get(resolved).size;
             let al = self.types.get(resolved).align;
             self.types.get_mut(tid).kind = M2TypeKind::Alias(resolved);
@@ -1866,7 +1866,7 @@ impl Sema {
         self.compute_layout(ty, &mut visiting, vd.vars[0].span);
         for spec in &vd.vars {
             let address = spec.address.map(|a| {
-                let (val, _) = self.eval_const_expr(unit, a);
+                let (val, _) = self.const_value(unit, a);
                 match val {
                     ConstVal::Int(n) if n >= 0 => n as u64,
                     _ => {
@@ -2283,56 +2283,7 @@ impl Sema {
                 tid
             }
             TypeKind::Subrange { base, low, high } => {
-                let (lo_val, lo_ty) = self.eval_const_expr(unit, *low);
-                let (hi_val, hi_ty) = self.eval_const_expr(unit, *high);
-                let lo = self.const_to_ord(&lo_val, unit.expr(*low).span);
-                let hi = self.const_to_ord(&hi_val, unit.expr(*high).span);
-                if lo > hi {
-                    self.error(
-                        ErrorKind::Semantic,
-                        ty.span,
-                        format!("subrange lower bound {lo} exceeds upper bound {hi}"),
-                    );
-                }
-                let host = if let Some(q) = base {
-                    self.resolve_named_type(q)
-                } else if self.types.base_type(lo_ty) == self.types.ty_char
-                    || self.types.base_type(hi_ty) == self.types.ty_char
-                    || matches!(lo_val, ConstVal::Char(_))
-                    || matches!(hi_val, ConstVal::Char(_))
-                    || matches!(&lo_val, ConstVal::String(s) if short_string_char(s).is_some())
-                    || matches!(&hi_val, ConstVal::String(s) if short_string_char(s).is_some())
-                {
-                    self.types.ty_char
-                } else if self.types.base_type(lo_ty) == self.types.ty_boolean {
-                    self.types.ty_boolean
-                } else if matches!(
-                    self.types.get(self.types.base_type(lo_ty)).kind,
-                    M2TypeKind::Enum { .. }
-                ) {
-                    self.types.base_type(lo_ty)
-                } else if lo < 0 {
-                    if lo < i32::MIN as i128 || hi > i32::MAX as i128 {
-                        self.types.ty_longint
-                    } else {
-                        self.types.ty_integer
-                    }
-                } else if hi > u32::MAX as i128 {
-                    self.types.ty_longcard
-                } else {
-                    self.types.ty_cardinal
-                };
-                let sz = self.types.get(host).size;
-                let al = self.types.get(host).align;
-                self.types.add(
-                    M2TypeKind::Subrange {
-                        base: host,
-                        low: lo,
-                        high: hi,
-                    },
-                    sz,
-                    al,
-                )
+                self.subrange_type(unit, base.as_ref(), (*low, *high), ty.span)
             }
             TypeKind::Array { indices, elem } => {
                 let mut cur_elem = self.resolve_type(unit, *elem);
@@ -2363,7 +2314,9 @@ impl Sema {
                                 }
                             }
                         }
-                        _ => {
+                        Some((lo, _)) => (lo, 1),
+                        None if idx_ty == self.types.ty_error => (0, 1),
+                        None => {
                             self.error(
                                 ErrorKind::Type,
                                 unit.ty(idx_id).span,
@@ -2708,19 +2661,150 @@ impl Sema {
         (size, align)
     }
 
-    fn const_to_ord(&mut self, val: &ConstVal, span: Span) -> i128 {
+    /// A subrange type (PIM4 6.3): its bounds are constants of one ordinal
+    /// type, of the host type when one is named and within its range, and
+    /// the lower does not exceed the upper.
+    fn subrange_type(
+        &mut self,
+        unit: &CompilationUnit,
+        base: Option<&QualIdent>,
+        (low, high): (ExprId, ExprId),
+        span: Span,
+    ) -> M2TypeId {
+        let named = base.map(|q| self.resolve_named_type(q));
+        let lo = self.subrange_bound(unit, low);
+        let hi = self.subrange_bound(unit, high);
+        let (Some((lo, lo_ty)), Some((hi, hi_ty))) = (lo, hi) else {
+            return self.types.ty_error;
+        };
+        if named == Some(self.types.ty_error) {
+            return self.types.ty_error;
+        }
+        let lit = self.types.ty_int_lit;
+        let bound_ty = match (self.types.base_type(lo_ty), self.types.base_type(hi_ty)) {
+            (a, b) if a == b => a,
+            (a, b) if a == lit && self.types.is_integer(b) => b,
+            (a, b) if b == lit && self.types.is_integer(a) => a,
+            _ => {
+                self.error(
+                    ErrorKind::Type,
+                    span,
+                    "the bounds of a subrange are not of one type",
+                );
+                return self.types.ty_error;
+            }
+        };
+        let mut of_host = true;
+        let host = match named {
+            Some(h) if !self.types.is_ordinal(h) => {
+                self.error(
+                    ErrorKind::Type,
+                    span,
+                    "a subrange's host type is not ordinal",
+                );
+                return self.types.ty_error;
+            }
+            Some(h) => {
+                if self.types.base_type(h) != bound_ty
+                    && !(bound_ty == lit && self.types.is_integer(h))
+                {
+                    self.error(
+                        ErrorKind::Type,
+                        span,
+                        "the bounds of a subrange are not of its host type",
+                    );
+                    of_host = false;
+                }
+                h
+            }
+            None if bound_ty != lit => bound_ty,
+            None if lo < 0 && (lo < i128::from(i32::MIN) || hi > i128::from(i32::MAX)) => {
+                self.types.ty_longint
+            }
+            None if lo < 0 => self.types.ty_integer,
+            None if hi > i128::from(u32::MAX) => self.types.ty_longcard,
+            None => self.types.ty_cardinal,
+        };
+        if of_host && let Some((min, max)) = self.types.ordinal_bounds(host) {
+            for (v, e) in [(lo, low), (hi, high)] {
+                if !(min..=max).contains(&v) {
+                    self.error(
+                        ErrorKind::Semantic,
+                        unit.expr(e).span,
+                        format!("the constant {v} is outside the type's range {min}..{max}"),
+                    );
+                }
+            }
+        }
+        if lo > hi {
+            self.error(
+                ErrorKind::Semantic,
+                span,
+                format!("subrange lower bound {lo} exceeds upper bound {hi}"),
+            );
+        }
+        let (size, align) = (self.types.get(host).size, self.types.get(host).align);
+        self.types.add(
+            M2TypeKind::Subrange {
+                base: host,
+                low: lo,
+                high: hi,
+            },
+            size,
+            align,
+        )
+    }
+
+    /// A subrange bound's value and type, a one-character string being a
+    /// CHAR; `None` for a bound already diagnosed or not ordinal.
+    fn subrange_bound(&mut self, unit: &CompilationUnit, id: ExprId) -> Option<(i128, M2TypeId)> {
+        let (v, ty) = self.const_value(unit, id);
+        if let ConstVal::String(s) = &v
+            && let Some(c) = short_string_char(s)
+        {
+            return Some((i128::from(c), self.types.ty_char));
+        }
+        let n = self.ordinal_of(&v, ty, unit.expr(id).span)?;
+        Some((n, ty))
+    }
+
+    /// A FOR statement's step, a whole-number constant (PIM4 9.8).
+    fn for_step(&mut self, unit: &CompilationUnit, id: ExprId) -> Option<i128> {
+        let (v, ty) = self.const_value(unit, id);
+        if ty != self.types.ty_error && !self.types.is_integer(ty) {
+            self.error(
+                ErrorKind::Type,
+                unit.expr(id).span,
+                "a FOR step is not a whole-number constant",
+            );
+            return None;
+        }
+        self.ordinal_of(&v, ty, unit.expr(id).span)
+    }
+
+    /// The value of a constant expression of ordinal type; `None` once
+    /// diagnosed.
+    fn const_ordinal(&mut self, unit: &CompilationUnit, id: ExprId) -> Option<i128> {
+        let (v, ty) = self.const_value(unit, id);
+        self.ordinal_of(&v, ty, unit.expr(id).span)
+    }
+
+    /// The ordinal number of the constant `val` of type `ty`, a
+    /// one-character string being a CHAR.
+    fn ordinal_of(&mut self, val: &ConstVal, ty: M2TypeId, span: Span) -> Option<i128> {
         match *val {
-            ConstVal::Int(n) => n,
-            ConstVal::Char(c) => c as i128,
-            ConstVal::Bool(b) => i128::from(b),
-            ConstVal::String(ref s) if let Some(c) = short_string_char(s) => c as i128,
+            _ if ty == self.types.ty_error => None,
+            ConstVal::Int(n) => Some(n),
+            ConstVal::Char(c) => Some(i128::from(c)),
+            ConstVal::Bool(b) => Some(i128::from(b)),
+            ConstVal::String(ref s) if let Some(c) = short_string_char(s) => Some(i128::from(c)),
             _ => {
                 self.error(
                     ErrorKind::Type,
                     span,
                     "expected ordinal constant expression",
                 );
-                0
+                None
             }
         }
     }
@@ -2743,160 +2827,6 @@ impl Sema {
         }
     }
 
-    fn eval_const_expr(&mut self, unit: &CompilationUnit, id: ExprId) -> (ConstVal, M2TypeId) {
-        let expr = unit.expr(id);
-        match &expr.kind {
-            ExprKind::Int { value, .. } => match i128::try_from(*value) {
-                Ok(v) => (ConstVal::Int(v), self.types.ty_int_lit),
-                Err(_) => {
-                    self.error(
-                        ErrorKind::Semantic,
-                        expr.span,
-                        "integer literal out of range",
-                    );
-                    (ConstVal::Int(0), self.types.ty_error)
-                }
-            },
-            ExprKind::Real(v) => (ConstVal::Real(*v), self.types.ty_real_lit),
-            ExprKind::Char(c) => (ConstVal::Char(*c), self.types.ty_char),
-            ExprKind::String { value, .. } => {
-                let ty = self.types.add(
-                    M2TypeKind::StringLit {
-                        len: value.len() as u64,
-                    },
-                    value.len() as u64 + 1,
-                    1,
-                );
-                (ConstVal::String(value.clone()), ty)
-            }
-            ExprKind::Paren(inner) => self.eval_const_expr(unit, *inner),
-            ExprKind::Designator(d) => {
-                if let Ok(q) = d.clone().into_qual_ident() {
-                    if let Some(sym) = self.lookup_qual_silent(&q) {
-                        if let Sym::Const { val, ty } = sym {
-                            return (val, ty);
-                        }
-                    } else if let Some(pair) = self.lookup_magic_const(unit, &q, expr.span) {
-                        return pair;
-                    } else {
-                        let _ = self.lookup_qual(&q);
-                        return (ConstVal::Int(0), self.types.ty_error);
-                    }
-                }
-                self.error(
-                    ErrorKind::Semantic,
-                    expr.span,
-                    "expression is not a compile-time constant",
-                );
-                (ConstVal::Int(0), self.types.ty_error)
-            }
-            ExprKind::Unary { op, operand } => {
-                let (v, ty) = self.eval_const_expr(unit, *operand);
-                match (op, v) {
-                    (UnaryOp::Plus, ConstVal::Int(n)) => (ConstVal::Int(n), ty),
-                    (UnaryOp::Plus, ConstVal::Real(r)) => (ConstVal::Real(r), ty),
-                    (UnaryOp::Plus, ConstVal::Complex(re, im)) => (ConstVal::Complex(re, im), ty),
-                    (UnaryOp::Minus, ConstVal::Int(n)) => match n.checked_neg() {
-                        Some(neg) => (ConstVal::Int(neg), ty),
-                        None => {
-                            self.error(
-                                ErrorKind::Semantic,
-                                expr.span,
-                                "integer overflow in constant negation",
-                            );
-                            (ConstVal::Int(0), self.types.ty_error)
-                        }
-                    },
-                    (UnaryOp::Minus, ConstVal::Real(r)) => (ConstVal::Real(-r), ty),
-                    (UnaryOp::Minus, ConstVal::Complex(re, im)) => {
-                        (ConstVal::Complex(-re, -im), ty)
-                    }
-                    (UnaryOp::Minus, ConstVal::Set(bits)) => {
-                        let mask = match self.types.set_info(ty) {
-                            Some((lo, hi, 1)) if (hi - lo + 1) < 64 => {
-                                (1u64 << ((hi - lo + 1) as u32)) - 1
-                            }
-                            _ => u64::MAX,
-                        };
-                        (ConstVal::Set((!bits) & mask), ty)
-                    }
-                    (UnaryOp::Minus, ConstVal::WideSet(words)) => {
-                        let (lo, hi, wcount) = self.types.set_info(ty).unwrap_or((
-                            0,
-                            (words.len() as i128) * 64 - 1,
-                            words.len() as u32,
-                        ));
-                        let nbits = (hi - lo + 1) as u64;
-                        let mut out: Vec<u64> = (0..wcount as usize)
-                            .map(|i| !words.get(i).copied().unwrap_or(0))
-                            .collect();
-                        let rem = (nbits % 64) as u32;
-                        if rem != 0
-                            && let Some(last) = out.last_mut()
-                        {
-                            *last &= (1u64 << rem) - 1;
-                        }
-                        (ConstVal::WideSet(out), ty)
-                    }
-                    (UnaryOp::Not, ConstVal::Bool(b)) => {
-                        (ConstVal::Bool(!b), self.types.ty_boolean)
-                    }
-                    (UnaryOp::BitNot, ConstVal::Int(n)) => {
-                        let res = match self.types.get(self.types.base_type(ty)).kind {
-                            M2TypeKind::Int {
-                                width,
-                                signed: false,
-                            } => {
-                                let bits = width.bytes() * 8;
-                                if bits >= 64 {
-                                    (!(n as u64)) as i128
-                                } else {
-                                    let mask = (1u64 << bits) - 1;
-                                    ((!(n as u64)) & mask) as i128
-                                }
-                            }
-                            // An untyped whole number is complemented in the
-                            // narrowest unsigned word that holds it.
-                            _ if n >= 0 && n <= u64::MAX as i128 => {
-                                let bits = if n <= u32::MAX as i128 { 32 } else { 64 };
-                                !n & ((1i128 << bits) - 1)
-                            }
-                            _ => !n,
-                        };
-                        (ConstVal::Int(res), ty)
-                    }
-                    (UnaryOp::BitNot, ConstVal::Set(bits)) => {
-                        let mask = match self.types.set_info(ty) {
-                            Some((lo, hi, 1)) if (hi - lo + 1) < 64 => {
-                                (1u64 << ((hi - lo + 1) as u32)) - 1
-                            }
-                            _ => u64::MAX,
-                        };
-                        (ConstVal::Set((!bits) & mask), ty)
-                    }
-                    _ => {
-                        self.error(ErrorKind::Type, expr.span, "invalid constant unary operand");
-                        (ConstVal::Int(0), self.types.ty_error)
-                    }
-                }
-            }
-            ExprKind::Binary { op, lhs, rhs } => {
-                let (lv, lt) = self.eval_const_expr(unit, *lhs);
-                let (rv, rt) = self.eval_const_expr(unit, *rhs);
-                self.eval_const_binop(*op, lv, lt, rv, rt, expr.span)
-            }
-            ExprKind::Constructor { ty, elements } => {
-                self.eval_const_ctor(unit, ty.as_ref(), elements, None, expr.span)
-            }
-            ExprKind::OpenArrayCtor { elem_ty, elements } => {
-                let arr_ty =
-                    self.synthesize_open_array_ctor_type(unit, elem_ty, elements, expr.span);
-                self.eval_const_ctor(unit, None, elements, Some(arr_ty), expr.span)
-            }
-            ExprKind::Call { callee, args } => self.eval_const_call(unit, callee, args, expr.span),
-        }
-    }
-
     /// `v`, of type `ty`, when it lies in the type's range; a whole number
     /// outside it is diagnosed rather than wrapped.
     fn in_range(&mut self, v: i128, ty: M2TypeId, span: Span) -> bool {
@@ -2912,436 +2842,6 @@ impl Sema {
             format!("the constant {v} is outside the type's range {lo}..{hi}"),
         );
         false
-    }
-
-    fn eval_const_binop(
-        &mut self,
-        op: BinaryOp,
-        lv: ConstVal,
-        lt: M2TypeId,
-        rv: ConstVal,
-        rt: M2TypeId,
-        span: Span,
-    ) -> (ConstVal, M2TypeId) {
-        match self.eval_const_binop_unranged(op, lv, lt, rv, rt, span) {
-            (ConstVal::Int(v), ty) if !self.in_range(v, ty, span) => {
-                (ConstVal::Int(0), self.types.ty_error)
-            }
-            r => r,
-        }
-    }
-
-    /// The type of a constant operation on `lt` and `rt`: their common type
-    /// when they are expression compatible (ISO/IEC 10514-1 6.4.1), an error
-    /// for two number types that are not, and `lit` for other operands.
-    fn const_operand_type(
-        &mut self,
-        lt: M2TypeId,
-        rt: M2TypeId,
-        lit: M2TypeId,
-        span: Span,
-    ) -> M2TypeId {
-        if let Some(t) = self.types.common_numeric(lt, rt) {
-            return t;
-        }
-        let number = |t| self.types.is_integer(t) || self.types.is_real(t);
-        if number(lt) && number(rt) {
-            self.error(ErrorKind::Type, span, "incompatible constant operand types");
-            return self.types.ty_error;
-        }
-        lit
-    }
-
-    fn eval_const_binop_unranged(
-        &mut self,
-        op: BinaryOp,
-        lv: ConstVal,
-        lt: M2TypeId,
-        rv: ConstVal,
-        rt: M2TypeId,
-        span: Span,
-    ) -> (ConstVal, M2TypeId) {
-        if lt == self.types.ty_error || rt == self.types.ty_error {
-            return (ConstVal::Int(0), self.types.ty_error);
-        }
-        match (lv, rv) {
-            (ConstVal::Int(a), ConstVal::Int(b)) => {
-                let res_ty = self.const_operand_type(lt, rt, self.types.ty_int_lit, span);
-                match op {
-                    BinaryOp::Add => match a.checked_add(b) {
-                        Some(v) => (ConstVal::Int(v), res_ty),
-                        None => {
-                            self.error(
-                                ErrorKind::Semantic,
-                                span,
-                                "integer overflow in constant addition",
-                            );
-                            (ConstVal::Int(0), self.types.ty_error)
-                        }
-                    },
-                    BinaryOp::Sub => match a.checked_sub(b) {
-                        Some(v) => (ConstVal::Int(v), res_ty),
-                        None => {
-                            self.error(
-                                ErrorKind::Semantic,
-                                span,
-                                "integer overflow in constant subtraction",
-                            );
-                            (ConstVal::Int(0), self.types.ty_error)
-                        }
-                    },
-                    BinaryOp::Mul => match a.checked_mul(b) {
-                        Some(v) => (ConstVal::Int(v), res_ty),
-                        None => {
-                            self.error(
-                                ErrorKind::Semantic,
-                                span,
-                                "integer overflow in constant multiplication",
-                            );
-                            (ConstVal::Int(0), self.types.ty_error)
-                        }
-                    },
-                    BinaryOp::IntDiv => match floor_div_mod(a, b) {
-                        Some((q, _)) => (ConstVal::Int(q), res_ty),
-                        None => {
-                            self.error(ErrorKind::Semantic, span, "division by zero in constant");
-                            (ConstVal::Int(0), self.types.ty_error)
-                        }
-                    },
-                    BinaryOp::Mod => match floor_div_mod(a, b) {
-                        Some((_, r)) => (ConstVal::Int(r), res_ty),
-                        None => {
-                            self.error(ErrorKind::Semantic, span, "modulo by zero in constant");
-                            (ConstVal::Int(0), self.types.ty_error)
-                        }
-                    },
-                    BinaryOp::RealDiv => {
-                        if b == 0 {
-                            self.error(ErrorKind::Semantic, span, "division by zero in constant");
-                            (ConstVal::Int(0), self.types.ty_error)
-                        } else if let Some(q) = a.checked_div(b) {
-                            (ConstVal::Int(q), res_ty)
-                        } else {
-                            self.error(
-                                ErrorKind::Semantic,
-                                span,
-                                "integer overflow in constant division",
-                            );
-                            (ConstVal::Int(0), self.types.ty_error)
-                        }
-                    }
-                    BinaryOp::Rem => {
-                        if b == 0 {
-                            self.error(ErrorKind::Semantic, span, "remainder by zero in constant");
-                            (ConstVal::Int(0), self.types.ty_error)
-                        } else if let Some(r) = a.checked_rem(b) {
-                            (ConstVal::Int(r), res_ty)
-                        } else {
-                            self.error(
-                                ErrorKind::Semantic,
-                                span,
-                                "integer overflow in constant remainder",
-                            );
-                            (ConstVal::Int(0), self.types.ty_error)
-                        }
-                    }
-                    BinaryOp::BitAnd => (ConstVal::Int(a & b), res_ty),
-                    BinaryOp::BitOr => (ConstVal::Int(a | b), res_ty),
-                    BinaryOp::BitXor => (ConstVal::Int(a ^ b), res_ty),
-                    BinaryOp::Eq => (ConstVal::Bool(a == b), self.types.ty_boolean),
-                    BinaryOp::Ne => (ConstVal::Bool(a != b), self.types.ty_boolean),
-                    BinaryOp::Lt => (ConstVal::Bool(a < b), self.types.ty_boolean),
-                    BinaryOp::Le => (ConstVal::Bool(a <= b), self.types.ty_boolean),
-                    BinaryOp::Gt => (ConstVal::Bool(a > b), self.types.ty_boolean),
-                    BinaryOp::Ge => (ConstVal::Bool(a >= b), self.types.ty_boolean),
-                    _ => {
-                        self.error(
-                            ErrorKind::Type,
-                            span,
-                            "invalid operator on integer constants",
-                        );
-                        (ConstVal::Int(0), self.types.ty_error)
-                    }
-                }
-            }
-            (ConstVal::Real(a), ConstVal::Real(b)) => {
-                let res_ty = self.const_operand_type(lt, rt, self.types.ty_real_lit, span);
-                match op {
-                    BinaryOp::Add => (ConstVal::Real(a + b), res_ty),
-                    BinaryOp::Sub => (ConstVal::Real(a - b), res_ty),
-                    BinaryOp::Mul => (ConstVal::Real(a * b), res_ty),
-                    BinaryOp::RealDiv => (ConstVal::Real(a / b), res_ty),
-                    BinaryOp::Eq => (ConstVal::Bool(a == b), self.types.ty_boolean),
-                    BinaryOp::Ne => (ConstVal::Bool(a != b), self.types.ty_boolean),
-                    BinaryOp::Lt => (ConstVal::Bool(a < b), self.types.ty_boolean),
-                    BinaryOp::Le => (ConstVal::Bool(a <= b), self.types.ty_boolean),
-                    BinaryOp::Gt => (ConstVal::Bool(a > b), self.types.ty_boolean),
-                    BinaryOp::Ge => (ConstVal::Bool(a >= b), self.types.ty_boolean),
-                    _ => {
-                        self.error(ErrorKind::Type, span, "invalid operator on real constants");
-                        (ConstVal::Int(0), self.types.ty_error)
-                    }
-                }
-            }
-            (ConstVal::Bool(a), ConstVal::Bool(b)) => match op {
-                BinaryOp::And => (ConstVal::Bool(a && b), self.types.ty_boolean),
-                BinaryOp::Or => (ConstVal::Bool(a || b), self.types.ty_boolean),
-                BinaryOp::Eq => (ConstVal::Bool(a == b), self.types.ty_boolean),
-                BinaryOp::Ne => (ConstVal::Bool(a != b), self.types.ty_boolean),
-                BinaryOp::Lt => (ConstVal::Bool(!a && b), self.types.ty_boolean),
-                BinaryOp::Le => (ConstVal::Bool(!a || b), self.types.ty_boolean),
-                BinaryOp::Gt => (ConstVal::Bool(a && !b), self.types.ty_boolean),
-                BinaryOp::Ge => (ConstVal::Bool(a || !b), self.types.ty_boolean),
-                _ => {
-                    self.error(
-                        ErrorKind::Type,
-                        span,
-                        "invalid operator on boolean constants",
-                    );
-                    (ConstVal::Int(0), self.types.ty_error)
-                }
-            },
-            (ConstVal::Complex(ar, ai), ConstVal::Complex(br, bi)) => match op {
-                BinaryOp::Add => (ConstVal::Complex(ar + br, ai + bi), lt),
-                BinaryOp::Sub => (ConstVal::Complex(ar - br, ai - bi), lt),
-                BinaryOp::Mul => (ConstVal::Complex(ar * br - ai * bi, ar * bi + ai * br), lt),
-                BinaryOp::RealDiv => {
-                    let denom = br * br + bi * bi;
-                    (
-                        ConstVal::Complex((ar * br + ai * bi) / denom, (ai * br - ar * bi) / denom),
-                        lt,
-                    )
-                }
-                BinaryOp::Eq => (ConstVal::Bool(ar == br && ai == bi), self.types.ty_boolean),
-                BinaryOp::Ne => (ConstVal::Bool(ar != br || ai != bi), self.types.ty_boolean),
-                _ => {
-                    self.error(
-                        ErrorKind::Type,
-                        span,
-                        "invalid operator on complex constants",
-                    );
-                    (ConstVal::Int(0), self.types.ty_error)
-                }
-            },
-            (ConstVal::Set(a), ConstVal::Set(b)) => match op {
-                BinaryOp::Add | BinaryOp::BitOr => (ConstVal::Set(a | b), lt),
-                BinaryOp::Sub => (ConstVal::Set(a & !b), lt),
-                BinaryOp::Mul | BinaryOp::BitAnd => (ConstVal::Set(a & b), lt),
-                BinaryOp::RealDiv | BinaryOp::BitXor => (ConstVal::Set(a ^ b), lt),
-                BinaryOp::Eq => (ConstVal::Bool(a == b), self.types.ty_boolean),
-                BinaryOp::Ne => (ConstVal::Bool(a != b), self.types.ty_boolean),
-                BinaryOp::Le => (ConstVal::Bool((a & !b) == 0), self.types.ty_boolean),
-                BinaryOp::Ge => (ConstVal::Bool((b & !a) == 0), self.types.ty_boolean),
-                BinaryOp::Lt => (
-                    ConstVal::Bool((a & !b) == 0 && a != b),
-                    self.types.ty_boolean,
-                ),
-                BinaryOp::Gt => (
-                    ConstVal::Bool((b & !a) == 0 && a != b),
-                    self.types.ty_boolean,
-                ),
-                _ => {
-                    self.error(ErrorKind::Type, span, "invalid operator on set constants");
-                    (ConstVal::Int(0), self.types.ty_error)
-                }
-            },
-            (ConstVal::WideSet(a), ConstVal::WideSet(b)) => {
-                let len = a.len().max(b.len());
-                let get = |v: &[u64], i: usize| v.get(i).copied().unwrap_or(0);
-                match op {
-                    BinaryOp::Add | BinaryOp::BitOr => (
-                        ConstVal::WideSet((0..len).map(|i| get(&a, i) | get(&b, i)).collect()),
-                        lt,
-                    ),
-                    BinaryOp::Sub => (
-                        ConstVal::WideSet((0..len).map(|i| get(&a, i) & !get(&b, i)).collect()),
-                        lt,
-                    ),
-                    BinaryOp::Mul | BinaryOp::BitAnd => (
-                        ConstVal::WideSet((0..len).map(|i| get(&a, i) & get(&b, i)).collect()),
-                        lt,
-                    ),
-                    BinaryOp::RealDiv | BinaryOp::BitXor => (
-                        ConstVal::WideSet((0..len).map(|i| get(&a, i) ^ get(&b, i)).collect()),
-                        lt,
-                    ),
-                    BinaryOp::Eq => (
-                        ConstVal::Bool((0..len).all(|i| get(&a, i) == get(&b, i))),
-                        self.types.ty_boolean,
-                    ),
-                    BinaryOp::Ne => (
-                        ConstVal::Bool((0..len).any(|i| get(&a, i) != get(&b, i))),
-                        self.types.ty_boolean,
-                    ),
-                    BinaryOp::Le => (
-                        ConstVal::Bool((0..len).all(|i| (get(&a, i) & !get(&b, i)) == 0)),
-                        self.types.ty_boolean,
-                    ),
-                    BinaryOp::Ge => (
-                        ConstVal::Bool((0..len).all(|i| (get(&b, i) & !get(&a, i)) == 0)),
-                        self.types.ty_boolean,
-                    ),
-                    BinaryOp::Lt => (
-                        ConstVal::Bool(
-                            (0..len).all(|i| (get(&a, i) & !get(&b, i)) == 0)
-                                && (0..len).any(|i| get(&a, i) != get(&b, i)),
-                        ),
-                        self.types.ty_boolean,
-                    ),
-                    BinaryOp::Gt => (
-                        ConstVal::Bool(
-                            (0..len).all(|i| (get(&b, i) & !get(&a, i)) == 0)
-                                && (0..len).any(|i| get(&a, i) != get(&b, i)),
-                        ),
-                        self.types.ty_boolean,
-                    ),
-                    _ => {
-                        self.error(ErrorKind::Type, span, "invalid operator on set constants");
-                        (ConstVal::Int(0), self.types.ty_error)
-                    }
-                }
-            }
-            (lv, ConstVal::Set(bits)) if op == BinaryOp::In => {
-                let ord = self.const_to_ord(&lv, span);
-                let (low, high) = match self.types.get(self.types.resolve_opaque(rt)).kind {
-                    M2TypeKind::Set { low, high, .. } => (low, high),
-                    _ => (0, 63),
-                };
-                let member = ord >= low && ord <= high && ((bits >> (ord - low) as u32) & 1) != 0;
-                (ConstVal::Bool(member), self.types.ty_boolean)
-            }
-            (lv, ConstVal::WideSet(words)) if op == BinaryOp::In => {
-                let ord = self.const_to_ord(&lv, span);
-                let (low, high) = match self.types.get(self.types.resolve_opaque(rt)).kind {
-                    M2TypeKind::Set { low, high, .. } => (low, high),
-                    _ => (0, 63),
-                };
-                let member = if ord >= low && ord <= high {
-                    let idx = (ord - low) as usize;
-                    let w = words.get(idx / 64).copied().unwrap_or(0);
-                    ((w >> (idx % 64)) & 1) != 0
-                } else {
-                    false
-                };
-                (ConstVal::Bool(member), self.types.ty_boolean)
-            }
-            (ConstVal::Char(a), ConstVal::Char(b)) => {
-                if op == BinaryOp::Add {
-                    let s = alloc::vec![a as u8, b as u8];
-                    let ty = self.types.add(
-                        M2TypeKind::StringLit {
-                            len: s.len() as u64,
-                        },
-                        s.len() as u64 + 1,
-                        1,
-                    );
-                    return (ConstVal::String(s), ty);
-                }
-                let res = match op {
-                    BinaryOp::Eq => a == b,
-                    BinaryOp::Ne => a != b,
-                    BinaryOp::Lt => a < b,
-                    BinaryOp::Le => a <= b,
-                    BinaryOp::Gt => a > b,
-                    BinaryOp::Ge => a >= b,
-                    _ => {
-                        self.error(ErrorKind::Type, span, "invalid operator on CHAR constants");
-                        return (ConstVal::Int(0), self.types.ty_error);
-                    }
-                };
-                (ConstVal::Bool(res), self.types.ty_boolean)
-            }
-            (ConstVal::String(a), ConstVal::String(b)) => {
-                if op == BinaryOp::Add {
-                    let mut s = a;
-                    s.extend_from_slice(&b);
-                    let ty = self.types.add(
-                        M2TypeKind::StringLit {
-                            len: s.len() as u64,
-                        },
-                        s.len() as u64 + 1,
-                        1,
-                    );
-                    return (ConstVal::String(s), ty);
-                }
-                let res = match op {
-                    BinaryOp::Eq => a == b,
-                    BinaryOp::Ne => a != b,
-                    BinaryOp::Lt => a < b,
-                    BinaryOp::Le => a <= b,
-                    BinaryOp::Gt => a > b,
-                    BinaryOp::Ge => a >= b,
-                    _ => {
-                        self.error(
-                            ErrorKind::Type,
-                            span,
-                            "invalid operator on string constants",
-                        );
-                        return (ConstVal::Int(0), self.types.ty_error);
-                    }
-                };
-                (ConstVal::Bool(res), self.types.ty_boolean)
-            }
-            (ConstVal::Char(a), ConstVal::String(b)) | (ConstVal::String(b), ConstVal::Char(a))
-                if op == BinaryOp::Add =>
-            {
-                let mut s = Vec::with_capacity(b.len() + 1);
-                let is_char_first = matches!(self.types.get(lt).kind, M2TypeKind::Char);
-                if is_char_first {
-                    s.push(a as u8);
-                    s.extend_from_slice(&b);
-                } else {
-                    s.extend_from_slice(&b);
-                    s.push(a as u8);
-                }
-                let ty = self.types.add(
-                    M2TypeKind::StringLit {
-                        len: s.len() as u64,
-                    },
-                    s.len() as u64 + 1,
-                    1,
-                );
-                (ConstVal::String(s), ty)
-            }
-            (ConstVal::Char(a), ConstVal::String(b)) if let Some(bc) = short_string_char(&b) => {
-                let res = match op {
-                    BinaryOp::Eq => a == bc,
-                    BinaryOp::Ne => a != bc,
-                    BinaryOp::Lt => a < bc,
-                    BinaryOp::Le => a <= bc,
-                    BinaryOp::Gt => a > bc,
-                    BinaryOp::Ge => a >= bc,
-                    _ => {
-                        self.error(ErrorKind::Type, span, "invalid operator on CHAR constants");
-                        return (ConstVal::Int(0), self.types.ty_error);
-                    }
-                };
-                (ConstVal::Bool(res), self.types.ty_boolean)
-            }
-            (ConstVal::String(a), ConstVal::Char(b)) if let Some(ac) = short_string_char(&a) => {
-                let res = match op {
-                    BinaryOp::Eq => ac == b,
-                    BinaryOp::Ne => ac != b,
-                    BinaryOp::Lt => ac < b,
-                    BinaryOp::Le => ac <= b,
-                    BinaryOp::Gt => ac > b,
-                    BinaryOp::Ge => ac >= b,
-                    _ => {
-                        self.error(ErrorKind::Type, span, "invalid operator on CHAR constants");
-                        return (ConstVal::Int(0), self.types.ty_error);
-                    }
-                };
-                (ConstVal::Bool(res), self.types.ty_boolean)
-            }
-            _ => {
-                self.error(
-                    ErrorKind::Type,
-                    span,
-                    "incompatible operand types in constant expression",
-                );
-                (ConstVal::Int(0), self.types.ty_error)
-            }
-        }
     }
 
     fn synthesize_open_array_ctor_type(
@@ -3362,8 +2862,7 @@ impl Sema {
                     total = total.saturating_add(1);
                 }
                 ConstructorElement::Repeated { count, .. } => {
-                    let (cv, _) = self.eval_const_expr(unit, *count);
-                    let n = self.const_to_ord(&cv, unit.expr(*count).span);
+                    let n = self.const_ordinal(unit, *count).unwrap_or(0);
                     if n > 0 {
                         total = total.saturating_add(n as u64);
                     }
@@ -3414,889 +2913,11 @@ impl Sema {
         )
     }
 
-    fn eval_const_ctor(
-        &mut self,
-        unit: &CompilationUnit,
-        ty: Option<&QualIdent>,
-        elements: &[ConstructorElement],
-        expected: Option<M2TypeId>,
-        span: Span,
-    ) -> (ConstVal, M2TypeId) {
-        let target_ty = match ty {
-            Some(q) => self.resolve_named_type(q),
-            None => expected.unwrap_or(self.types.ty_bitset),
-        };
-        let resolved = self.types.resolve_opaque(target_ty);
-        match self.types.get(resolved).kind.clone() {
-            M2TypeKind::Set {
-                low, high, words, ..
-            } => {
-                let mut wbuf = alloc::vec![0u64; words as usize];
-                for el in elements {
-                    match el {
-                        ConstructorElement::Single(e) => {
-                            let (v, _) = self.eval_const_expr(unit, *e);
-                            let ord = self.const_to_ord(&v, unit.expr(*e).span);
-                            if ord < low || ord > high {
-                                self.error(
-                                    ErrorKind::Semantic,
-                                    unit.expr(*e).span,
-                                    format!("set element {ord} outside range {low}..{high}"),
-                                );
-                            } else {
-                                let idx = (ord - low) as usize;
-                                wbuf[idx / 64] |= 1u64 << (idx % 64);
-                            }
-                        }
-                        ConstructorElement::Range {
-                            low: lo_e,
-                            high: hi_e,
-                            span: rspan,
-                        } => {
-                            let (lv, _) = self.eval_const_expr(unit, *lo_e);
-                            let (hv, _) = self.eval_const_expr(unit, *hi_e);
-                            let lo = self.const_to_ord(&lv, *rspan);
-                            let hi = self.const_to_ord(&hv, *rspan);
-                            if lo <= hi {
-                                if lo < low || hi > high {
-                                    self.error(
-                                        ErrorKind::Semantic,
-                                        *rspan,
-                                        format!("set range {lo}..{hi} outside {low}..{high}"),
-                                    );
-                                } else {
-                                    for x in lo..=hi {
-                                        let idx = (x - low) as usize;
-                                        wbuf[idx / 64] |= 1u64 << (idx % 64);
-                                    }
-                                }
-                            }
-                        }
-                        ConstructorElement::Repeated { span: rspan, .. } => {
-                            self.error(
-                                ErrorKind::Type,
-                                *rspan,
-                                "'BY' repetition is not allowed in set constructors",
-                            );
-                        }
-                    }
-                }
-                if words == 1 {
-                    (ConstVal::Set(wbuf[0]), target_ty)
-                } else {
-                    (ConstVal::WideSet(wbuf), target_ty)
-                }
-            }
-            M2TypeKind::Record { fields } => {
-                const MAX_CONST_AGG_BYTES: u64 = 16 * 1024 * 1024;
-                let sz_u64 = self.types.get(resolved).size;
-                if sz_u64 > MAX_CONST_AGG_BYTES {
-                    self.error(
-                        ErrorKind::Semantic,
-                        span,
-                        "constant record constructor exceeds maximum size",
-                    );
-                    return (ConstVal::Int(0), self.types.ty_error);
-                }
-                let sz = sz_u64 as usize;
-                let mut bytes = alloc::vec![0u8; sz];
-                if elements.len() != fields.len() {
-                    self.error(
-                        ErrorKind::Semantic,
-                        span,
-                        format!(
-                            "record constructor expects {} field(s), got {}",
-                            fields.len(),
-                            elements.len()
-                        ),
-                    );
-                }
-                for (el, f) in elements.iter().zip(&fields) {
-                    let ConstructorElement::Single(e) = el else {
-                        self.error(ErrorKind::Type, span, "invalid record constructor element");
-                        continue;
-                    };
-                    let (v, _) = match &unit.expr(*e).kind {
-                        ExprKind::Constructor {
-                            ty: None,
-                            elements: inner,
-                        } => {
-                            self.eval_const_ctor(unit, None, inner, Some(f.ty), unit.expr(*e).span)
-                        }
-                        _ => self.eval_const_expr(unit, *e),
-                    };
-                    self.write_const_bytes(
-                        &mut bytes,
-                        f.offset as usize,
-                        f.ty,
-                        &v,
-                        unit.expr(*e).span,
-                    );
-                }
-                (ConstVal::Aggregate(bytes), target_ty)
-            }
-            M2TypeKind::Array {
-                len,
-                elem,
-                elem_stride,
-                ..
-            } => {
-                const MAX_CONST_AGG_BYTES: u64 = 16 * 1024 * 1024;
-                let sz_u64 = self.types.get(resolved).size;
-                if sz_u64 > MAX_CONST_AGG_BYTES {
-                    self.error(
-                        ErrorKind::Semantic,
-                        span,
-                        "constant array constructor exceeds maximum size",
-                    );
-                    return (ConstVal::Int(0), self.types.ty_error);
-                }
-                let sz = sz_u64 as usize;
-                let mut bytes = alloc::vec![0u8; sz];
-                let is_char_arr = self.types.base_type(elem) == self.types.ty_char;
-                if is_char_arr
-                    && elements.len() == 1
-                    && let ConstructorElement::Single(e_id) = elements[0]
-                {
-                    let (v, _) = self.eval_const_expr(unit, e_id);
-                    if let ConstVal::String(ref s) = v {
-                        if (s.len() as u64) > len {
-                            self.error(
-                                ErrorKind::Semantic,
-                                unit.expr(e_id).span,
-                                format!(
-                                    "string literal length {} exceeds array length {len}",
-                                    s.len()
-                                ),
-                            );
-                        } else {
-                            let n = s.len().min(bytes.len());
-                            bytes[..n].copy_from_slice(&s[..n]);
-                        }
-                        return (ConstVal::Aggregate(bytes), target_ty);
-                    }
-                    self.write_const_bytes(&mut bytes, 0, elem, &v, unit.expr(e_id).span);
-                    return (ConstVal::Aggregate(bytes), target_ty);
-                }
-                let mut idx = 0u64;
-                for el in elements {
-                    let (e_id, count) = match el {
-                        ConstructorElement::Single(e) => (*e, 1u64),
-                        ConstructorElement::Repeated { value, count, .. } => {
-                            let (cv, _) = self.eval_const_expr(unit, *count);
-                            let c = self.const_to_ord(&cv, unit.expr(*count).span);
-                            if c < 0 {
-                                self.error(
-                                    ErrorKind::Semantic,
-                                    unit.expr(*count).span,
-                                    "repetition count cannot be negative",
-                                );
-                                (*value, 0)
-                            } else if let Ok(cu) = u64::try_from(c) {
-                                (*value, cu)
-                            } else {
-                                self.error(
-                                    ErrorKind::Semantic,
-                                    unit.expr(*count).span,
-                                    "repetition count exceeds array length",
-                                );
-                                (*value, 0)
-                            }
-                        }
-                        ConstructorElement::Range { span: rspan, .. } => {
-                            self.error(
-                                ErrorKind::Type,
-                                *rspan,
-                                "range '..' is not allowed in array constructors",
-                            );
-                            continue;
-                        }
-                    };
-                    let (v, _) = match &unit.expr(e_id).kind {
-                        ExprKind::Constructor {
-                            ty: None,
-                            elements: inner,
-                        } => self.eval_const_ctor(
-                            unit,
-                            None,
-                            inner,
-                            Some(elem),
-                            unit.expr(e_id).span,
-                        ),
-                        _ => self.eval_const_expr(unit, e_id),
-                    };
-                    let step = if is_char_arr
-                        && let ConstVal::String(ref s) = v
-                        && !s.is_empty()
-                    {
-                        s.len() as u64
-                    } else {
-                        1
-                    };
-                    let added = count.checked_mul(step);
-                    let remaining = len.saturating_sub(idx);
-                    if added.is_none_or(|a| a > remaining) {
-                        self.error(
-                            ErrorKind::Semantic,
-                            span,
-                            format!("array constructor exceeds expected length {len}"),
-                        );
-                        return (ConstVal::Aggregate(bytes), target_ty);
-                    }
-                    for _ in 0..count {
-                        if is_char_arr
-                            && let ConstVal::String(ref s) = v
-                            && !s.is_empty()
-                        {
-                            for &b in s.iter() {
-                                if idx < len {
-                                    let at = (idx * elem_stride) as usize;
-                                    if at < bytes.len() {
-                                        bytes[at] = b;
-                                    }
-                                }
-                                idx += 1;
-                            }
-                            continue;
-                        }
-                        if idx < len {
-                            self.write_const_bytes(
-                                &mut bytes,
-                                (idx * elem_stride) as usize,
-                                elem,
-                                &v,
-                                unit.expr(e_id).span,
-                            );
-                        }
-                        idx += 1;
-                    }
-                }
-                if idx > len || (!is_char_arr && idx != len) {
-                    self.error(
-                        ErrorKind::Semantic,
-                        span,
-                        format!("array constructor has {idx} element(s), expected {len}"),
-                    );
-                }
-                (ConstVal::Aggregate(bytes), target_ty)
-            }
-            _ => {
-                self.error(
-                    ErrorKind::Type,
-                    span,
-                    "type does not support value constructors",
-                );
-                (ConstVal::Int(0), self.types.ty_error)
-            }
-        }
-    }
-
-    fn write_const_bytes(
-        &mut self,
-        buf: &mut [u8],
-        offset: usize,
-        ty: M2TypeId,
-        val: &ConstVal,
-        span: Span,
-    ) {
-        let base = self.types.base_type(ty);
-        match (self.types.get(base).kind.clone(), val) {
-            (M2TypeKind::Boolean, ConstVal::Bool(b)) => {
-                if offset < buf.len() {
-                    buf[offset] = u8::from(*b);
-                }
-            }
-            (M2TypeKind::Char, ConstVal::Char(c)) => {
-                if offset < buf.len() {
-                    buf[offset] = *c as u8;
-                }
-            }
-            (M2TypeKind::Char, ConstVal::String(s)) if let Some(c) = short_string_char(s) => {
-                if offset < buf.len() {
-                    buf[offset] = c as u8;
-                }
-            }
-            (M2TypeKind::Array { elem, len, .. }, ConstVal::String(s))
-                if self.types.base_type(elem) == self.types.ty_char =>
-            {
-                let copy_len = s
-                    .len()
-                    .min(len as usize)
-                    .min(buf.len().saturating_sub(offset));
-                buf[offset..offset + copy_len].copy_from_slice(&s[..copy_len]);
-                let total_len = (len as usize).min(buf.len().saturating_sub(offset));
-                if copy_len < total_len {
-                    buf[offset + copy_len..offset + total_len].fill(0);
-                }
-            }
-            (M2TypeKind::Int { width, .. } | M2TypeKind::Enum { width, .. }, ConstVal::Int(n)) => {
-                let bytes = (*n as i64).to_le_bytes();
-                let w = width.bytes() as usize;
-                if offset + w <= buf.len() {
-                    buf[offset..offset + w].copy_from_slice(&bytes[..w]);
-                }
-            }
-            (
-                M2TypeKind::Set {
-                    width, words: 1, ..
-                },
-                ConstVal::Set(bits),
-            ) => {
-                let bytes = bits.to_le_bytes();
-                let w = width.bytes() as usize;
-                if offset + w <= buf.len() {
-                    buf[offset..offset + w].copy_from_slice(&bytes[..w]);
-                }
-            }
-            (M2TypeKind::Set { words, .. }, ConstVal::WideSet(ws)) => {
-                for i in 0..(words as usize) {
-                    let bytes = ws.get(i).copied().unwrap_or(0).to_le_bytes();
-                    let at = offset + i * 8;
-                    if at + 8 <= buf.len() {
-                        buf[at..at + 8].copy_from_slice(&bytes);
-                    }
-                }
-            }
-            (M2TypeKind::Real(RealWidth::F32), ConstVal::Real(r)) => {
-                let bytes = (*r as f32).to_le_bytes();
-                if offset + 4 <= buf.len() {
-                    buf[offset..offset + 4].copy_from_slice(&bytes);
-                }
-            }
-            (M2TypeKind::Real(RealWidth::F64), ConstVal::Real(r)) => {
-                let bytes = r.to_le_bytes();
-                if offset + 8 <= buf.len() {
-                    buf[offset..offset + 8].copy_from_slice(&bytes);
-                }
-            }
-            (M2TypeKind::Complex(RealWidth::F32), ConstVal::Complex(re, im)) => {
-                if offset + 8 <= buf.len() {
-                    buf[offset..offset + 4].copy_from_slice(&(*re as f32).to_le_bytes());
-                    buf[offset + 4..offset + 8].copy_from_slice(&(*im as f32).to_le_bytes());
-                }
-            }
-            (M2TypeKind::Complex(RealWidth::F64), ConstVal::Complex(re, im)) => {
-                if offset + 16 <= buf.len() {
-                    buf[offset..offset + 8].copy_from_slice(&re.to_le_bytes());
-                    buf[offset + 8..offset + 16].copy_from_slice(&im.to_le_bytes());
-                }
-            }
-            (
-                M2TypeKind::Pointer { .. } | M2TypeKind::Address | M2TypeKind::Procedure(_),
-                ConstVal::Nil,
-            ) => {
-                let pw = self.types.ptr_width as usize;
-                if offset + pw <= buf.len() {
-                    buf[offset..offset + pw].fill(0);
-                }
-            }
-            (_, ConstVal::Aggregate(src)) => {
-                let n = src.len().min(buf.len().saturating_sub(offset));
-                buf[offset..offset + n].copy_from_slice(&src[..n]);
-            }
-            _ => {
-                self.error(
-                    ErrorKind::Type,
-                    span,
-                    "constant value does not match element type",
-                );
-            }
-        }
-    }
-
-    fn eval_const_call(
-        &mut self,
-        unit: &CompilationUnit,
-        callee: &Designator,
-        args: &[ExprId],
-        span: Span,
-    ) -> (ConstVal, M2TypeId) {
-        let Ok(q) = callee.clone().into_qual_ident() else {
-            self.error(
-                ErrorKind::Semantic,
-                span,
-                "call is not a constant expression",
-            );
-            return (ConstVal::Int(0), self.types.ty_error);
-        };
-        let Some(sym) = self.lookup_qual(&q) else {
-            self.error(
-                ErrorKind::Semantic,
-                span,
-                "call is not a constant expression",
-            );
-            return (ConstVal::Int(0), self.types.ty_error);
-        };
-        if let Sym::Type(dst) = sym {
-            if args.len() != 1 {
-                self.error(
-                    ErrorKind::Semantic,
-                    span,
-                    "type transfer expects 1 argument",
-                );
-                return (ConstVal::Int(0), dst);
-            }
-            let (v, _) = self.eval_const_expr(unit, args[0]);
-            return self.eval_const_cast(dst, v, span);
-        }
-        let Sym::Builtin(b) = sym else {
-            self.error(
-                ErrorKind::Semantic,
-                span,
-                "call is not a constant expression",
-            );
-            return (ConstVal::Int(0), self.types.ty_error);
-        };
-        match b {
-            Builtin::Min | Builtin::Max => {
-                if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "MIN/MAX expects 1 argument");
-                    return (ConstVal::Int(0), self.types.ty_error);
-                }
-                let tid = self.resolve_type_or_var_type(unit, args[0]);
-                self.eval_min_max(tid, b == Builtin::Max, span)
-            }
-            Builtin::High => {
-                if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "HIGH expects 1 argument");
-                    return (ConstVal::Int(0), self.types.ty_cardinal);
-                }
-                let tid = self.resolve_type_or_var_type(unit, args[0]);
-                let resolved = self.types.resolve_opaque(tid);
-                match self.types.get(resolved).kind {
-                    M2TypeKind::Array { len, .. } => {
-                        return (
-                            ConstVal::Int(len.saturating_sub(1) as i128),
-                            self.types.ty_cardinal,
-                        );
-                    }
-                    // A string constant carries the nul GNU Modula-2 appends.
-                    M2TypeKind::StringLit { len } => {
-                        return (ConstVal::Int(len as i128), self.types.ty_cardinal);
-                    }
-                    _ => {}
-                }
-                self.error(
-                    ErrorKind::Type,
-                    span,
-                    "HIGH in constant expression requires fixed-size array",
-                );
-                (ConstVal::Int(0), self.types.ty_cardinal)
-            }
-            Builtin::Size | Builtin::SysTSize | Builtin::SysTBitSize => {
-                if args.len() != 1 {
-                    self.error(
-                        ErrorKind::Semantic,
-                        span,
-                        "SIZE/TSIZE/TBITSIZE expects 1 argument",
-                    );
-                    return (ConstVal::Int(0), self.types.ty_error);
-                }
-                let tid = self.resolve_type_or_var_type(unit, args[0]);
-                let mut sz = self.types.get(tid).size;
-                if sz == 0 {
-                    let mut visiting = BTreeSet::new();
-                    sz = self.compute_layout(tid, &mut visiting, span).0;
-                }
-                let val = if b == Builtin::SysTBitSize {
-                    sz * 8
-                } else {
-                    sz
-                };
-                (ConstVal::Int(val as i128), self.types.ty_cardinal)
-            }
-            Builtin::Ord => {
-                if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "ORD expects 1 argument");
-                    return (ConstVal::Int(0), self.types.ty_error);
-                }
-                let (v, _) = self.eval_const_operand(unit, b, 0, args[0]);
-                let n = self.const_to_ord(&v, span);
-                (ConstVal::Int(n), self.types.ty_cardinal)
-            }
-            Builtin::Chr => {
-                if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "CHR expects 1 argument");
-                    return (ConstVal::Char(0), self.types.ty_char);
-                }
-                let (v, _) = self.eval_const_operand(unit, b, 0, args[0]);
-                let n = self.const_to_ord(&v, span);
-                (ConstVal::Char(n as u32), self.types.ty_char)
-            }
-            Builtin::Cap => {
-                if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "CAP expects 1 argument");
-                    return (ConstVal::Char(0), self.types.ty_char);
-                }
-                let (v, _) = self.eval_const_operand(unit, b, 0, args[0]);
-                let c = self.const_to_ord(&v, span) as u8;
-                let up = if c.is_ascii_lowercase() { c - 32 } else { c };
-                (ConstVal::Char(up as u32), self.types.ty_char)
-            }
-            Builtin::Abs => {
-                if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "ABS expects 1 argument");
-                    return (ConstVal::Int(0), self.types.ty_error);
-                }
-                let (v, ty) = self.eval_const_operand(unit, b, 0, args[0]);
-                match v {
-                    ConstVal::Int(n) => match n.checked_abs() {
-                        Some(v) => (ConstVal::Int(v), ty),
-                        None => {
-                            self.error(
-                                ErrorKind::Semantic,
-                                span,
-                                "integer overflow in constant ABS",
-                            );
-                            (ConstVal::Int(0), self.types.ty_error)
-                        }
-                    },
-                    ConstVal::Real(r) => (ConstVal::Real(r.abs()), ty),
-                    ConstVal::Complex(re, im) => {
-                        let rty = match self.types.complex_width(ty) {
-                            Some(RealWidth::F32) => self.types.ty_real,
-                            _ => self.types.ty_longreal,
-                        };
-                        (ConstVal::Real(crate::math::sqrt(re * re + im * im)), rty)
-                    }
-                    _ => {
-                        self.error(ErrorKind::Type, span, "ABS expects numeric operand");
-                        (ConstVal::Int(0), self.types.ty_error)
-                    }
-                }
-            }
-            Builtin::Cmplx => {
-                let to_f64 = |v: ConstVal| match v {
-                    ConstVal::Real(r) => r,
-                    ConstVal::Int(n) => n as f64,
-                    _ => 0.0,
-                };
-                if args.len() == 2 {
-                    let (rv, rt) = self.eval_const_expr(unit, args[0]);
-                    let (iv, it) = self.eval_const_expr(unit, args[1]);
-                    let r_lit = matches!(
-                        self.types.get(rt).kind,
-                        M2TypeKind::IntLit | M2TypeKind::RealLit
-                    );
-                    let i_lit = matches!(
-                        self.types.get(it).kind,
-                        M2TypeKind::IntLit | M2TypeKind::RealLit
-                    );
-                    let cty = if r_lit && i_lit {
-                        self.types.ty_complex_lit
-                    } else if self.types.real_width(rt) == Some(RealWidth::F32)
-                        || self.types.real_width(it) == Some(RealWidth::F32)
-                    {
-                        self.types.ty_complex
-                    } else {
-                        self.types.ty_longcomplex
-                    };
-                    (ConstVal::Complex(to_f64(rv), to_f64(iv)), cty)
-                } else if args.len() == 3 {
-                    let cty = self.resolve_type_arg(unit, args[0]);
-                    if !self.types.is_complex(cty) {
-                        self.error(
-                            ErrorKind::Type,
-                            unit.expr(args[0]).span,
-                            "first argument of CMPLX must be COMPLEX or LONGCOMPLEX",
-                        );
-                        return (ConstVal::Int(0), self.types.ty_error);
-                    }
-                    let (rv, _) = self.eval_const_expr(unit, args[1]);
-                    let (iv, _) = self.eval_const_expr(unit, args[2]);
-                    (ConstVal::Complex(to_f64(rv), to_f64(iv)), cty)
-                } else {
-                    self.error(ErrorKind::Semantic, span, "CMPLX expects 2 or 3 arguments");
-                    (ConstVal::Int(0), self.types.ty_error)
-                }
-            }
-            Builtin::Re | Builtin::Im => {
-                if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "RE/IM expects 1 argument");
-                    return (ConstVal::Real(0.0), self.types.ty_error);
-                }
-                let (v, ty) = self.eval_const_expr(unit, args[0]);
-                let rty = match self.types.complex_width(ty) {
-                    Some(RealWidth::F32) => self.types.ty_real,
-                    _ => self.types.ty_longreal,
-                };
-                match v {
-                    ConstVal::Complex(re, im) => {
-                        (ConstVal::Real(if b == Builtin::Re { re } else { im }), rty)
-                    }
-                    _ => {
-                        self.error(ErrorKind::Type, span, "RE/IM expects complex operand");
-                        (ConstVal::Real(0.0), self.types.ty_error)
-                    }
-                }
-            }
-            Builtin::Odd => {
-                if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "ODD expects 1 argument");
-                    return (ConstVal::Bool(false), self.types.ty_boolean);
-                }
-                let (v, _) = self.eval_const_operand(unit, b, 0, args[0]);
-                let n = self.const_to_ord(&v, span);
-                (ConstVal::Bool((n & 1) != 0), self.types.ty_boolean)
-            }
-            Builtin::Trunc | Builtin::Int => {
-                if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "TRUNC/INT expects 1 argument");
-                    return (ConstVal::Int(0), self.types.ty_integer);
-                }
-                let (v, _) = self.eval_const_operand(unit, b, 0, args[0]);
-                match v {
-                    ConstVal::Real(r) => {
-                        if !r.is_finite() || r <= -2147483649.0 || r >= 2147483648.0 {
-                            self.error(
-                                ErrorKind::Semantic,
-                                span,
-                                "real constant out of INTEGER range for TRUNC/INT",
-                            );
-                            (ConstVal::Int(0), self.types.ty_error)
-                        } else {
-                            (ConstVal::Int(r as i128), self.types.ty_integer)
-                        }
-                    }
-                    ConstVal::Int(n) => (ConstVal::Int(n), self.types.ty_integer),
-                    _ => {
-                        self.error(ErrorKind::Type, span, "TRUNC/INT expects real operand");
-                        (ConstVal::Int(0), self.types.ty_integer)
-                    }
-                }
-            }
-            Builtin::Float | Builtin::LFloat => {
-                if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "FLOAT/LFLOAT expects 1 argument");
-                    return (ConstVal::Real(0.0), self.types.ty_real);
-                }
-                let (v, _) = self.eval_const_operand(unit, b, 0, args[0]);
-                let n = self.const_to_ord(&v, span);
-                let ty = if b == Builtin::Float {
-                    self.types.ty_real
-                } else {
-                    self.types.ty_longreal
-                };
-                (ConstVal::Real(n as f64), ty)
-            }
-            Builtin::Val | Builtin::SysCast => {
-                if args.len() != 2 {
-                    self.error(ErrorKind::Semantic, span, "VAL/CAST expects 2 arguments");
-                    return (ConstVal::Int(0), self.types.ty_error);
-                }
-                let dst = self.resolve_type_arg(unit, args[0]);
-                let (v, _) = self.eval_const_expr(unit, args[1]);
-                self.eval_const_cast(dst, v, span)
-            }
-            Builtin::Len => {
-                if args.is_empty() || args.len() > 2 {
-                    self.error(ErrorKind::Semantic, span, "LEN expects 1 or 2 arguments");
-                    return (ConstVal::Int(0), self.types.ty_cardinal);
-                }
-                let dim = if let Some(&d_id) = args.get(1) {
-                    let (dv, _) = self.eval_const_expr(unit, d_id);
-                    self.const_to_ord(&dv, unit.expr(d_id).span).max(0) as usize
-                } else {
-                    0
-                };
-                if let ExprKind::Designator(d) = &unit.expr(args[0]).kind
-                    && let Ok(q) = d.clone().into_qual_ident()
-                    && let Some(Sym::Type(tid)) = self.lookup_qual_silent(&q)
-                {
-                    let mut cur = self.types.resolve_opaque(tid);
-                    for _ in 0..dim {
-                        if let M2TypeKind::Array { elem, .. } = self.types.get(cur).kind {
-                            cur = self.types.resolve_opaque(elem);
-                        }
-                    }
-                    if let M2TypeKind::Array { len, .. } = self.types.get(cur).kind {
-                        return (ConstVal::Int(len as i128), self.types.ty_cardinal);
-                    }
-                }
-                let (v, ty) = self.eval_const_expr(unit, args[0]);
-                match v {
-                    ConstVal::String(s) => {
-                        (ConstVal::Int(s.len() as i128 + 1), self.types.ty_cardinal)
-                    }
-                    _ => {
-                        let mut cur = self.types.resolve_opaque(ty);
-                        for _ in 0..dim {
-                            if let M2TypeKind::Array { elem, .. } = self.types.get(cur).kind {
-                                cur = self.types.resolve_opaque(elem);
-                            }
-                        }
-                        if let M2TypeKind::Array { len, .. } = self.types.get(cur).kind {
-                            (ConstVal::Int(len as i128), self.types.ty_cardinal)
-                        } else {
-                            self.error(
-                                ErrorKind::Type,
-                                span,
-                                "LEN requires an array or string argument",
-                            );
-                            (ConstVal::Int(0), self.types.ty_cardinal)
-                        }
-                    }
-                }
-            }
-            Builtin::Length => {
-                if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "LENGTH expects 1 argument");
-                    return (ConstVal::Int(0), self.types.ty_cardinal);
-                }
-                let (v, _) = self.eval_const_expr(unit, args[0]);
-                match v {
-                    ConstVal::String(s) => (ConstVal::Int(s.len() as i128), self.types.ty_cardinal),
-                    ConstVal::Char(c) => (
-                        ConstVal::Int(if c == 0 { 0 } else { 1 }),
-                        self.types.ty_cardinal,
-                    ),
-                    ConstVal::Aggregate(bytes) => {
-                        let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-                        (ConstVal::Int(len as i128), self.types.ty_cardinal)
-                    }
-                    _ => {
-                        self.error(
-                            ErrorKind::Type,
-                            span,
-                            "LENGTH constant requires string literal",
-                        );
-                        (ConstVal::Int(0), self.types.ty_cardinal)
-                    }
-                }
-            }
-            Builtin::SysRotate | Builtin::SysShift => {
-                if args.len() != 2 {
-                    self.error(
-                        ErrorKind::Semantic,
-                        span,
-                        "SYSTEM.ROTATE/SHIFT expects 2 arguments",
-                    );
-                    return (ConstVal::Set(0), self.types.ty_bitset);
-                }
-                let (sv, sty) = self.eval_const_expr(unit, args[0]);
-                let (nv, _) = self.eval_const_expr(unit, args[1]);
-                let shift = self.const_to_ord(&nv, span);
-                let (lo, hi, words) = self.types.set_info(sty).unwrap_or((0, 63, 1));
-                let nbits = (hi - lo + 1).max(1) as usize;
-                let src_words: Vec<u64> = match sv {
-                    ConstVal::Set(w) => alloc::vec![w],
-                    ConstVal::WideSet(ws) => ws,
-                    _ => {
-                        self.error(
-                            ErrorKind::Type,
-                            span,
-                            "SYSTEM.ROTATE/SHIFT expects a SET constant",
-                        );
-                        return (ConstVal::Set(0), sty);
-                    }
-                };
-                let mut out = alloc::vec![0u64; words as usize];
-                let get_bit = |i: usize| -> bool {
-                    ((src_words.get(i / 64).copied().unwrap_or(0) >> (i % 64)) & 1) != 0
-                };
-                let is_rot = b == Builtin::SysRotate;
-                let m = nbits as i128;
-                let rot_shift = shift.rem_euclid(m);
-                for dst_i in 0..nbits {
-                    let src_i = if is_rot {
-                        ((dst_i as i128) - rot_shift).rem_euclid(m) as usize
-                    } else {
-                        let Some(s) = (dst_i as i128).checked_sub(shift) else {
-                            continue;
-                        };
-                        if s < 0 || s >= m {
-                            continue;
-                        }
-                        s as usize
-                    };
-                    if get_bit(src_i) {
-                        out[dst_i / 64] |= 1u64 << (dst_i % 64);
-                    }
-                }
-                if words == 1 {
-                    (ConstVal::Set(out[0]), sty)
-                } else {
-                    (ConstVal::WideSet(out), sty)
-                }
-            }
-            _ => {
-                self.error(
-                    ErrorKind::Semantic,
-                    span,
-                    "builtin is not a constant expression",
-                );
-                (ConstVal::Int(0), self.types.ty_error)
-            }
-        }
-    }
-
-    fn eval_const_cast(&mut self, dst: M2TypeId, v: ConstVal, span: Span) -> (ConstVal, M2TypeId) {
-        if self.types.is_real(dst) {
-            let r = match v {
-                ConstVal::Real(r) => r,
-                ConstVal::Int(n) => n as f64,
-                ConstVal::Set(bits) => {
-                    if self.types.real_width(dst) == Some(RealWidth::F32) {
-                        f32::from_bits(bits as u32) as f64
-                    } else {
-                        f64::from_bits(bits)
-                    }
-                }
-                _ => 0.0,
-            };
-            (ConstVal::Real(r), dst)
-        } else if self.types.base_type(dst) == self.types.ty_char {
-            let n = match v {
-                ConstVal::Set(bits) => bits as i128,
-                other => self.const_to_ord(&other, span),
-            };
-            (ConstVal::Char(n as u32), dst)
-        } else if self.types.base_type(dst) == self.types.ty_boolean {
-            let n = match v {
-                ConstVal::Set(bits) => bits as i128,
-                other => self.const_to_ord(&other, span),
-            };
-            (ConstVal::Bool(n != 0), dst)
-        } else if let Some((lo, hi, words)) = self.types.set_info(dst) {
-            let bits = match v {
-                ConstVal::Set(b) => b,
-                ConstVal::Int(n) => n as u64,
-                ConstVal::Char(c) => c as u64,
-                ConstVal::Bool(b) => u64::from(b),
-                ConstVal::Real(r) => {
-                    if (hi - lo + 1) <= 32 {
-                        (r as f32).to_bits() as u64
-                    } else {
-                        r.to_bits()
-                    }
-                }
-                _ => 0,
-            };
-            if words == 1 {
-                (ConstVal::Set(bits), dst)
-            } else {
-                let mut ws = alloc::vec![0u64; words as usize];
-                ws[0] = bits;
-                (ConstVal::WideSet(ws), dst)
-            }
-        } else if self.types.is_pointer(dst) {
-            match v {
-                ConstVal::Nil => (ConstVal::Nil, dst),
-                ConstVal::Int(n) => (ConstVal::Int(n), dst),
-                other => (ConstVal::Int(self.const_to_ord(&other, span)), dst),
-            }
-        } else {
-            let n = match v {
-                ConstVal::Real(r) => r as i128,
-                ConstVal::Set(bits) => bits as i128,
-                other => self.const_to_ord(&other, span),
-            };
-            (ConstVal::Int(n), dst)
-        }
-    }
-
     fn eval_min_max(&mut self, tid: M2TypeId, is_max: bool, span: Span) -> (ConstVal, M2TypeId) {
         let resolved = self.types.resolve_opaque(tid);
+        if resolved == self.types.ty_error {
+            return (ConstVal::Int(0), resolved);
+        }
         if let Some((lo, hi)) = self.types.ordinal_bounds(resolved) {
             let v = if is_max { hi } else { lo };
             let base = self.types.base_type(resolved);
@@ -4440,6 +3061,7 @@ impl Sema {
                                 let span = unit.expr(*e).span;
                                 let n =
                                     self.case_label_value(unit, *e, sel.ty, is_scalar_set, span);
+                                let Some(n) = n else { continue };
                                 (n, n, span)
                             }
                             CaseLabel::Range { low, high, span } => {
@@ -4452,6 +3074,9 @@ impl Sema {
                                     is_scalar_set,
                                     *span,
                                 );
+                                let (Some(lo), Some(hi)) = (lo, hi) else {
+                                    continue;
+                                };
                                 if lo > hi {
                                     self.error(
                                         ErrorKind::Semantic,
@@ -4532,8 +3157,7 @@ impl Sema {
                 let en = self.check_expr(unit, *end, Some(lval.ty));
                 let en = self.coerce(en, lval.ty);
                 let step_val = if let Some(sp) = step {
-                    let (sv, _) = self.eval_const_expr(unit, *sp);
-                    let n = self.const_to_ord(&sv, unit.expr(*sp).span);
+                    let n = self.for_step(unit, *sp).unwrap_or(1);
                     if n == 0 {
                         self.error(
                             ErrorKind::Semantic,
@@ -4743,7 +3367,7 @@ impl Sema {
         let e = self.check_expr(unit, arg, expected);
         let e = self.scalar_operand(e);
         match b.operand(idx) {
-            Some(class) if !self.operand_fits(class, e.ty) => {
+            Some(class) if e.ty != self.types.ty_error && !self.operand_fits(class, e.ty) => {
                 self.error(
                     ErrorKind::Type,
                     e.span,
@@ -4757,34 +3381,6 @@ impl Sema {
                 }
             }
             _ => e,
-        }
-    }
-
-    /// [`Self::check_operand`] for a constant operand.
-    fn eval_const_operand(
-        &mut self,
-        unit: &CompilationUnit,
-        b: Builtin,
-        idx: usize,
-        arg: ExprId,
-    ) -> (ConstVal, M2TypeId) {
-        let (v, ty) = match self.eval_const_expr(unit, arg) {
-            (ConstVal::String(s), _) if let Some(c) = short_string_char(&s) => {
-                (ConstVal::Char(c), self.types.ty_char)
-            }
-            other => other,
-        };
-        match b.operand(idx) {
-            Some(class) if !self.operand_fits(class, ty) => {
-                let span = unit.expr(arg).span;
-                self.error(
-                    ErrorKind::Type,
-                    span,
-                    format!("{} takes {}", b.name(), class.describe()),
-                );
-                (ConstVal::Int(0), self.types.ty_error)
-            }
-            _ => (v, ty),
         }
     }
 
@@ -4819,12 +3415,12 @@ impl Sema {
         selector: M2TypeId,
         scalar_set: bool,
         span: Span,
-    ) -> i128 {
-        let (v, ty) = self.eval_const_expr(unit, e);
+    ) -> Option<i128> {
+        let (v, ty) = self.const_value(unit, e);
         if let ConstVal::Set(bits) = v
             && scalar_set
         {
-            return bits as i128;
+            return Some(bits as i128);
         }
         if !scalar_set
             && selector != self.types.ty_error
@@ -4836,8 +3432,9 @@ impl Sema {
                 unit.expr(e).span,
                 "a CASE label is not of the selector's type",
             );
+            return None;
         }
-        self.const_to_ord(&v, span)
+        self.ordinal_of(&v, ty, span)
     }
 
     fn check_builtin_stmt(
@@ -7876,8 +6473,7 @@ impl Sema {
             return err(self.types.ty_cardinal);
         }
         let dim = if let Some(&d_id) = args.get(1) {
-            let (dv, _) = self.eval_const_expr(unit, d_id);
-            self.const_to_ord(&dv, unit.expr(d_id).span).max(0) as u32
+            self.const_ordinal(unit, d_id).unwrap_or(0).max(0) as u32
         } else {
             0
         };
@@ -8390,8 +6986,7 @@ impl Sema {
                     let (e_id, count) = match el {
                         ConstructorElement::Single(e) => (*e, 1u64),
                         ConstructorElement::Repeated { value, count, .. } => {
-                            let (cv, _) = self.eval_const_expr(unit, *count);
-                            let c = self.const_to_ord(&cv, unit.expr(*count).span);
+                            let c = self.const_ordinal(unit, *count).unwrap_or(0);
                             if c < 0 {
                                 self.error(
                                     ErrorKind::Semantic,

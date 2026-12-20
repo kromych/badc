@@ -10,10 +10,10 @@ use super::super::intrinsics::lookup_intrinsic_fn;
 use super::super::{body, try_coerce_scalar_const};
 use super::infer::{get_const_arg_expr, infer_expr_type};
 use super::{
-    ConstEnv, MAX_CONST_AC_ELEMS, MAX_CONST_BYTES, const_as_complex, const_val_mem_cost,
-    dim_extent, dims_conform, eval_const_expr, eval_kind_arg, fortran_str_cmp, map_const_elem,
-    max_real_kind, normalize_int_kind, one_based_dims, round_real_kind, trim_end_spaces,
-    trunc_int_kind,
+    ConstEnv, MAX_CONST_AC_ELEMS, MAX_CONST_BYTES, boz_arg, boz_to_const, const_as_complex,
+    const_val_mem_cost, dim_extent, dims_conform, eval_const_expr, eval_kind_arg, fortran_str_cmp,
+    map_const_elem, max_real_kind, normalize_int_kind, one_based_dims, round_real_kind,
+    trim_end_spaces, trunc_int_kind,
 };
 
 pub(crate) fn parse_max_min_kw(kw: &str) -> Option<usize> {
@@ -341,6 +341,34 @@ impl<'a> ConstCall<'a> {
     /// Conversions to INTEGER and REAL.
     fn eval_conversion(&self) -> Option<ConstVal> {
         let (name, args, env) = (self.name, self.args, self.env);
+        if matches!(name, "int" | "real" | "dble")
+            && let Some(bits) = self.arg(0, Some("a")).and_then(boz_arg)
+        {
+            validate_const_args(
+                args,
+                if name == "dble" {
+                    &["a"]
+                } else {
+                    &["a", "kind"]
+                },
+            )?;
+            let target = match name {
+                "int" => BaseType::Integer(self.opt_kind(
+                    1,
+                    Some("kind"),
+                    env.kinds.int,
+                    TypeCategory::Integer,
+                )?),
+                "real" => BaseType::Real(self.opt_kind(
+                    1,
+                    Some("kind"),
+                    env.kinds.real,
+                    TypeCategory::Real,
+                )?),
+                _ => self.specific_ret()?,
+            };
+            return boz_to_const(bits, target);
+        }
         match name {
             "int" | "ifix" | "idint" => {
                 if name == "int" {
@@ -512,19 +540,25 @@ impl<'a> ConstCall<'a> {
                 } else {
                     validate_const_args(args, &["x", "y", "kind"])?;
                 }
-                let re = eval_const_expr(self.arg(0, Some("x"))?, env)?;
+                let k = match self.specific_ret() {
+                    Some(t) => t.kind_value() as u8,
+                    None => {
+                        self.opt_kind(2, Some("kind"), env.kinds.real, TypeCategory::Complex)?
+                    }
+                };
+                // A BOZ part converts as by REAL(part, KIND) (F2018 16.9, CMPLX).
+                let part = |e: &Expr| match boz_arg(e) {
+                    Some(bits) => boz_to_const(bits, BaseType::Real(k)),
+                    None => eval_const_expr(e, env),
+                };
+                let re = part(self.arg(0, Some("x"))?)?;
                 let im_opt = match self.arg(1, Some("y")) {
                     None => None,
-                    Some(e) => Some(eval_const_expr(e, env)?),
+                    Some(e) => Some(part(e)?),
                 };
                 if re.base_type().is_complex() && im_opt.is_some() {
                     return None;
                 }
-                let k = if name == "dcmplx" {
-                    8
-                } else {
-                    self.opt_kind(2, Some("kind"), env.kinds.real, TypeCategory::Complex)?
-                };
                 let to_c = |r_val: &ConstVal, i_val: Option<&ConstVal>| -> Option<ConstVal> {
                     let (r, i_def) = match r_val {
                         ConstVal::Complex(rr, ii, _) => (*rr, *ii),
@@ -840,8 +874,24 @@ impl<'a> ConstCall<'a> {
         match name {
             "iand" | "ior" | "ieor" => {
                 validate_const_args(args, &["i", "j"])?;
-                let a = eval_const_expr(self.arg(0, Some("i"))?, env)?;
-                let b = eval_const_expr(self.arg(1, Some("j"))?, env)?;
+                let (ie, je) = (self.arg(0, Some("i"))?, self.arg(1, Some("j"))?);
+                // A BOZ argument takes the other argument's kind (F2018 16.9, IAND).
+                let (a, b) = match (boz_arg(ie), boz_arg(je)) {
+                    (Some(_), Some(_)) => return None,
+                    (Some(bits), None) => {
+                        let b = eval_const_expr(je, env)?;
+                        (boz_to_const(bits, b.base_type())?, b)
+                    }
+                    (None, Some(bits)) => {
+                        let a = eval_const_expr(ie, env)?;
+                        let b = boz_to_const(bits, a.base_type())?;
+                        (a, b)
+                    }
+                    (None, None) => (eval_const_expr(ie, env)?, eval_const_expr(je, env)?),
+                };
+                if !a.base_type().is_integer() || !b.base_type().is_integer() {
+                    return None;
+                }
                 let k = normalize_int_kind(
                     a.base_type().kind_value().max(b.base_type().kind_value()) as u8,
                 );

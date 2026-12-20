@@ -3,7 +3,7 @@
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
@@ -671,13 +671,9 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
                 let cv = match eval_literal(expr, &env) {
                     Ok(v) => v,
                     Err(e) => {
-                        let msg = e.map_or_else(
-                            || String::from("invalid literal value or KIND specifier"),
-                            |e| e.to_string(),
-                        );
                         self.ctx
                             .errors
-                            .push(FortranError::new(Phase::Sema, span, msg));
+                            .push(FortranError::new(Phase::Sema, span, e.message()));
                         ConstVal::Int(0, self.ctx.opts.kinds.int)
                     }
                 };

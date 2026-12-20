@@ -12,7 +12,7 @@ use super::super::kinds::Kinds;
 use super::super::span::Span;
 use super::super::types::*;
 use super::const_eval::{
-    self, ConstEnv, ConstProcScope, MAX_CONST_BYTES, const_val_mem_cost, eval_const_expr,
+    self, ConstEnv, ConstProcScope, MAX_CONST_BYTES, boz_arg, const_val_mem_cost, eval_const_expr,
     write_const_to_bytes,
 };
 use super::decl_rules::is_null_ast_expr;
@@ -300,6 +300,8 @@ const MAX_CONST_ARRAY_LEN: usize = 65_536;
 pub(crate) struct ExpandedDataVal {
     pub val: ConstVal,
     pub is_null_call: bool,
+    /// `val` holds the bits of a BOZ literal constant as INTEGER(8).
+    pub is_boz: bool,
 }
 
 fn push_unique_bad_span(bad_spans: &mut Vec<Span>, sp: Span) {
@@ -348,7 +350,7 @@ fn walk_data_target_inner<F>(
                 proc_scope,
                 types,
                 kinds,
-                kind_errors: None,
+                const_errors: None,
                 step_budget: None,
                 require_const: false,
             };
@@ -539,7 +541,7 @@ where
                 proc_scope,
                 types,
                 kinds,
-                kind_errors: None,
+                const_errors: None,
                 step_budget: None,
                 require_const: false,
             };
@@ -681,6 +683,18 @@ pub(crate) fn validate_data_scalar_val(
                 Phase::Sema,
                 span,
                 format!("NULL() can only initialize a POINTER in DATA for `{name}`"),
+            ));
+        }
+        return false;
+    }
+    // A BOZ value initializes an INTEGER as by INT (F2018 8.6.7).
+    if edv.is_boz && !elem_base.is_integer() {
+        if !*reported_val_err {
+            *reported_val_err = true;
+            errors.push(FortranError::new(
+                Phase::Sema,
+                span,
+                format!("a BOZ literal constant in DATA cannot initialize non-INTEGER `{name}`"),
             ));
         }
         return false;
@@ -1044,8 +1058,11 @@ fn expand_data_vals_inner(
             None => 1,
         };
         let is_null_call = allow_null_call && is_null_ast_expr(&dv.value, env);
+        let boz = boz_arg(&dv.value).filter(|_| allow_null_call);
         let cv = if is_null_call {
             ConstVal::Null
+        } else if let Some(bits) = boz {
+            ConstVal::Int(bits as i64, 8)
         } else if let Some(v) = eval_const_expr(&dv.value, env) {
             v
         } else {
@@ -1078,6 +1095,7 @@ fn expand_data_vals_inner(
             out.push(ExpandedDataVal {
                 val: cv.clone(),
                 is_null_call,
+                is_boz: boz.is_some(),
             });
         }
     }

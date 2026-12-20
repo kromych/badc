@@ -13,9 +13,10 @@ use crate::fortran::span::Span;
 use crate::fortran::types::*;
 
 use super::super::const_eval::{
-    eval_const_expr, eval_const_intrinsic, eval_type_inquiry, parse_max_min_kw,
+    boz_arg, boz_to_const, eval_const_expr, eval_const_intrinsic, eval_type_inquiry,
+    parse_max_min_kw,
 };
-use super::super::intrinsics::{IntrinsicFnSpec, kind_arg_category};
+use super::super::intrinsics::{IntrinsicFnSpec, boz_arg_slots, kind_arg_category};
 use super::ProcAnalyzer;
 use super::call::{base_types_compatible, char_const_lens_match};
 use super::expr::{
@@ -42,6 +43,8 @@ struct IntrinsicCall<'r> {
 }
 
 impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
+    /// The arguments bound to `keywords` and lowered; a BOZ literal constant where `name`
+    /// takes one is left INTEGER(8) and listed in `boz` for `convert_boz_args`.
     pub(super) fn bind_intrinsic_args(
         &mut self,
         raw_args: &[CallArg],
@@ -49,6 +52,7 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         kind: IntrinsicFnKind,
         name: &str,
         span: Span,
+        boz: &mut Vec<(usize, u64)>,
     ) -> Vec<Option<HirExpr>> {
         if matches!(kind, IntrinsicFnKind::Max | IntrinsicFnKind::Min) {
             let mut out = Vec::with_capacity(raw_args.len());
@@ -147,10 +151,65 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             raw_args
         };
         let raw_slots = self.bind_raw_keyword_args(eff_args, keywords, name, span);
-        raw_slots
-            .into_iter()
-            .map(|opt| opt.map(|e| self.lower_expr(e)))
-            .collect()
+        let boz_slots = boz_arg_slots(name);
+        let mut out = Vec::with_capacity(raw_slots.len());
+        for (slot, opt) in raw_slots.into_iter().enumerate() {
+            out.push(opt.map(|e| match boz_arg(e) {
+                Some(bits) if slot < boz_slots => {
+                    boz.push((slot, bits));
+                    HirExpr::new(
+                        FType::scalar(BaseType::INT8),
+                        HirExprKind::Const(ConstVal::Int(bits as i64, 8)),
+                        e.span,
+                    )
+                }
+                _ => self.lower_expr(e),
+            }));
+        }
+        out
+    }
+
+    /// Replaces each BOZ argument in `hargs` by its value converted to the type its context
+    /// gives (F2018 16.3.3; 16.9, CMPLX, DBLE, IAND, INT, and REAL).
+    fn convert_boz_args(
+        &mut self,
+        name: &str,
+        ispec: IntrinsicFnSpec,
+        result_kind: Option<u8>,
+        span: Span,
+        hargs: &mut [Option<HirExpr>],
+        boz: &[(usize, u64)],
+    ) {
+        use IntrinsicFnKind::*;
+        let kinds = self.ctx.opts.kinds;
+        let target = match ispec.kind {
+            Int => BaseType::Integer(result_kind.unwrap_or(kinds.int)),
+            Real => BaseType::Real(result_kind.unwrap_or(kinds.real)),
+            Dble => BaseType::Real(Kinds::DOUBLE),
+            Cmplx => match (result_kind, ispec.specific_ret) {
+                (Some(k), _) | (None, Some(BaseType::Complex(k))) => BaseType::Real(k),
+                _ => BaseType::Real(kinds.real),
+            },
+            _ if boz.len() > 1 => {
+                self.ctx.errors.push(FortranError::new(
+                    Phase::Sema,
+                    span,
+                    format!("the arguments of `{name}` cannot both be BOZ literal constants"),
+                ));
+                return;
+            }
+            _ => match hargs.get(1 - boz[0].0).and_then(|o| o.as_ref()) {
+                Some(other) if other.ty.base.is_integer() => other.ty.base,
+                _ => BaseType::Integer(kinds.int),
+            },
+        };
+        for &(slot, bits) in boz {
+            if let Some(Some(e)) = hargs.get_mut(slot)
+                && let Some(cv) = boz_to_const(bits, target)
+            {
+                *e = HirExpr::new(FType::scalar(target), HirExprKind::Const(cv), e.span);
+            }
+        }
     }
 
     pub(super) fn eval_inquiry_intrinsic(
@@ -310,7 +369,9 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
         if ispec.kind == Associated {
             return self.lower_associated_intrinsic(ispec, raw_args, span);
         }
-        let hargs = self.bind_intrinsic_args(raw_args, ispec.keywords, ispec.kind, name, span);
+        let mut boz = Vec::new();
+        let mut hargs =
+            self.bind_intrinsic_args(raw_args, ispec.keywords, ispec.kind, name, span, &mut boz);
         for e in hargs.iter().flatten() {
             self.reject_null_expr(e, &format!("intrinsic `{name}`"));
             if e.ty.base == BaseType::Procedure
@@ -369,6 +430,9 @@ impl<'a, 'h, 'hv> ProcAnalyzer<'a, 'h, 'hv> {
             }
         }
 
+        if !boz.is_empty() {
+            self.convert_boz_args(name, ispec, result_kind, span, &mut hargs, &boz);
+        }
         let arg0_ty = hargs.first().and_then(|o| o.as_ref()).map(|e| e.ty.clone());
         let arg1_ty = hargs.get(1).and_then(|o| o.as_ref()).map(|e| e.ty.clone());
 

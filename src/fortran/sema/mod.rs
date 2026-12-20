@@ -181,8 +181,8 @@ pub(crate) struct SemaCtx {
     pub emitted_modules: Vec<String>,
     pub main_proc: Option<ProcId>,
     pub errors: Vec<FortranError>,
-    /// Unsupported kinds that constant evaluation met, moved to `errors` once per unit.
-    pub kind_errors: core::cell::RefCell<Vec<FortranError>>,
+    /// The errors constant evaluation reports itself, moved to `errors` once per unit.
+    pub const_errors: core::cell::RefCell<Vec<FortranError>>,
     pub next_anon_id: u32,
 }
 
@@ -202,7 +202,7 @@ impl SemaCtx {
             emitted_modules: Vec::new(),
             main_proc: None,
             errors: Vec::new(),
-            kind_errors: core::cell::RefCell::new(Vec::new()),
+            const_errors: core::cell::RefCell::new(Vec::new()),
             next_anon_id: 0,
         };
         ctx.register_builtin_modules();
@@ -228,7 +228,7 @@ impl SemaCtx {
             proc_scope: ConstProcScope::default(),
             types: &self.types,
             kinds: self.opts.kinds,
-            kind_errors: Some(&self.kind_errors),
+            const_errors: Some(&self.const_errors),
             step_budget: None,
             require_const: false,
         }
@@ -560,7 +560,7 @@ pub fn analyze_units(
     let ordered_mods = topo_sort_modules(&mod_list);
 
     fn tag_errors(ctx: &mut SemaCtx, start: usize, file: &str) {
-        for e in ctx.kind_errors.take() {
+        for e in ctx.const_errors.take() {
             if !ctx.errors[start..].contains(&e) {
                 ctx.errors.push(e);
             }

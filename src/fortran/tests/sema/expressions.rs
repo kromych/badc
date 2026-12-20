@@ -2113,3 +2113,43 @@ fn a_complex_part_designator_is_rejected_by_name() {
         assert!(errs.iter().any(|e| e.message == want), "{stmt}: {errs:?}");
     }
 }
+
+#[test]
+fn boz_literal_constant_outside_its_contexts_is_diagnosed() {
+    let only = "a BOZ literal constant is allowed only in DATA or as an argument of INT, REAL, \
+                DBLE, CMPLX, IAND, IOR, or IEOR";
+    let cases = [
+        ("i = z'FF'", only),
+        ("i = z'FF' + 1", only),
+        ("print *, o'17'", only),
+        ("i = ishft(z'FF', 1)", only),
+        ("i = max(b'101', 1)", only),
+        ("x = float(z'FF')", only),
+        ("j = sum([z'1', z'2'])", only),
+        ("call s(z'FF')", only),
+        (
+            "i = iand(z'FF', z'0F')",
+            "the arguments of `iand` cannot both be BOZ literal constants",
+        ),
+        (
+            "data x /z'40000000'/",
+            "a BOZ literal constant in DATA cannot initialize non-INTEGER `x`",
+        ),
+    ];
+    for (stmt, msg) in cases {
+        let src = alloc::format!(
+            "program p\n  integer :: i, j\n  real :: x\n  {stmt}\nend program\nsubroutine s(k)\n  integer k\nend\n"
+        );
+        let errs = analyze(&src).expect_err(stmt);
+        assert!(errs.iter().any(|e| e.message == msg), "{stmt}: {errs:?}");
+    }
+    for decl in [
+        "integer, parameter :: k = z'FF'",
+        "integer :: k = o'7'",
+        "integer :: k / z'FF' /",
+    ] {
+        let src = alloc::format!("program p\n  {decl}\nend program\n");
+        let errs = analyze(&src).expect_err(decl);
+        assert!(errs.iter().any(|e| e.message == only), "{decl}: {errs:?}");
+    }
+}

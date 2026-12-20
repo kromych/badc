@@ -44,6 +44,17 @@ pub(crate) fn kind_arg_category(kind: IntrinsicFnKind) -> TypeCategory {
     }
 }
 
+/// How many leading arguments of intrinsic function `name` may be BOZ literal constants
+/// (F2018 16.9): INT, REAL, DBLE, and CMPLX convert one by its bits, IAND, IOR, and IEOR take
+/// it at the other argument's kind, and gfortran's DCMPLX follows CMPLX.
+pub(crate) fn boz_arg_slots(name: &str) -> usize {
+    match name {
+        "int" | "real" | "dble" => 1,
+        "cmplx" | "dcmplx" | "iand" | "ior" | "ieor" => 2,
+        _ => 0,
+    }
+}
+
 /// Descriptor for a resolved intrinsic function name (generic or specific).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct IntrinsicFnSpec {

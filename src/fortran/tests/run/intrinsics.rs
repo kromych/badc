@@ -1993,3 +1993,38 @@ end program
 "#;
     assert_eq!(run_all(src), 78);
 }
+
+#[test]
+#[cfg(feature = "std")]
+fn boz_arguments_convert_by_their_context() {
+    let src = r#"
+program p
+  implicit none
+  integer(1) :: b, a1(3)
+  integer(2) :: h
+  integer(8) :: w
+  real :: x
+  complex :: c
+  complex(8) :: z
+  integer, parameter :: kb = kind(iand(1_1, z'0F')), pi = int(z'FF', 1)
+  real, parameter :: px = real(z'3F800000')
+  real(8), parameter :: pd = dble(z'4000000000000000')
+  data a1 /2*z'FF', o'17'/
+  b = -16
+  h = 3
+  w = 1
+  x = real(z'40400000')
+  c = cmplx(z'3F800000', z'40000000')
+  z = dcmplx(z'3FF0000000000000')
+  if (kb /= 1 .or. pi /= -1 .or. px /= 1.0 .or. pd /= 2d0) stop 1
+  if (any(a1 /= [-1_1, -1_1, 15_1])) stop 2
+  if (iand(b, z'F0') /= -16 .or. ieor(b, z'FF') /= 15 .or. kind(ieor(b, z'FF')) /= 1) stop 3
+  if (ior(z'FF00', h) /= -253 .or. kind(ior(z'FF00', h)) /= 2) stop 4
+  if (ior(w, z'FFFFFFFF00000000') /= -4294967295_8) stop 5
+  if (x /= 3.0 .or. c /= (1.0, 2.0) .or. z /= (1d0, 0d0)) stop 6
+  if (int(o'777', 2) /= 511 .or. int(z'FFFFFFFFFFFFFFFF', 8) /= -1) stop 7
+  stop 79
+end program
+"#;
+    assert_eq!(run_all(src), 79);
+}

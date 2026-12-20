@@ -6,15 +6,15 @@ use alloc::vec::Vec;
 use super::super::super::ast::*;
 use super::super::super::kinds::TypeCategory;
 use super::super::super::types::*;
-use super::super::intrinsics::lookup_intrinsic_fn;
+use super::super::intrinsics::{boz_arg_slots, lookup_intrinsic_fn};
 use super::super::{
     body, const_base_assignable, expanded_default_const_for_type, is_null_ast_expr,
 };
 use super::intrinsics::{parse_max_min_kw, validate_const_args};
 use super::{
-    ConstEnv, MAX_CONST_AC_ELEMS, ac_bases_compatible, binary_result_base, eval_const_expr,
-    eval_kind_arg, loop_var_int_kind, promote_ac_base, resolve_const_loop_var_kind,
-    resolve_type_spec_in_env, triplet_count,
+    ConstEnv, MAX_CONST_AC_ELEMS, ac_bases_compatible, binary_result_base, boz_arg,
+    eval_const_expr, eval_kind_arg, loop_var_int_kind, promote_ac_base,
+    resolve_const_loop_var_kind, resolve_type_spec_in_env, triplet_count,
 };
 
 pub(crate) fn substring_char_len(lo_c: Option<i64>, hi_c: Option<i64>) -> CharLen {
@@ -436,7 +436,12 @@ fn infer_symbolic_intrinsic_type(
     };
     // The result type the intrinsic table gives a specific name.
     let spec_ret = lookup_intrinsic_fn(name, env.kinds).and_then(|s| s.specific_ret);
+    // INTEGER stands for a BOZ argument where one converts by its context.
+    let boz_ok = boz_arg_slots(name) > 0;
     let infer_non_as = |e: &Expr| -> Option<FType> {
+        if boz_ok && boz_arg(e).is_some() {
+            return Some(FType::scalar(BaseType::INT8));
+        }
         let t = infer_expr_type(e, env)?;
         (!t.is_assumed_size()).then_some(t)
     };
@@ -774,8 +779,12 @@ fn infer_symbolic_intrinsic_type(
             if args.len() != 2 {
                 return None;
             }
-            let a = infer_non_as(get_arg_expr(0, Some(kws[0]))?)?;
-            let b = infer_non_as(get_arg_expr(1, Some(kws[1]))?)?;
+            let (ae, be) = (
+                get_arg_expr(0, Some(kws[0]))?,
+                get_arg_expr(1, Some(kws[1]))?,
+            );
+            let a = infer_non_as(ae)?;
+            let b = infer_non_as(be)?;
             if !a.base.is_integer() || !b.base.is_integer() {
                 return None;
             }
@@ -783,7 +792,13 @@ fn infer_symbolic_intrinsic_type(
             let base = if name == "btest" {
                 spec_ret?
             } else if matches!(name, "iand" | "ior" | "ieor") {
-                BaseType::promote_numeric(a.base, b.base)
+                // A BOZ argument takes the other argument's kind (F2018 16.9, IAND).
+                match (boz_arg(ae), boz_arg(be)) {
+                    (Some(_), Some(_)) => return None,
+                    (Some(_), None) => b.base,
+                    (None, Some(_)) => a.base,
+                    (None, None) => BaseType::promote_numeric(a.base, b.base),
+                }
             } else {
                 a.base
             };

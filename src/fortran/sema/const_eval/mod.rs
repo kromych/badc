@@ -56,8 +56,9 @@ pub(crate) struct ConstEnv<'a> {
     pub proc_scope: ConstProcScope<'a>,
     pub types: &'a TypeTable,
     pub kinds: Kinds,
-    /// Receives the kind values literals and KIND= arguments name that are not supported.
-    pub kind_errors: Option<&'a RefCell<Vec<FortranError>>>,
+    /// Receives the errors evaluation finds in a constant whatever its context: an unsupported
+    /// kind and a misplaced BOZ literal constant.
+    pub const_errors: Option<&'a RefCell<Vec<FortranError>>>,
     pub step_budget: Option<&'a core::cell::Cell<usize>>,
     pub require_const: bool,
 }
@@ -125,14 +126,14 @@ impl<'a> ConstEnv<'a> {
     /// The kind `value` names for `category`, reporting an unsupported one at `span`.
     pub fn resolve_kind(&self, category: TypeCategory, value: i64, span: Span) -> Option<u8> {
         Kinds::resolve(category, value)
-            .map_err(|e| self.report_kind(e, span))
+            .map_err(|e| self.report(e.to_string(), span))
             .ok()
     }
 
-    fn report_kind(&self, e: UnsupportedKind, span: Span) {
-        if let Some(sink) = self.kind_errors {
+    fn report(&self, message: String, span: Span) {
+        if let Some(sink) = self.const_errors {
             sink.borrow_mut()
-                .push(FortranError::new(Phase::Sema, span, e.to_string()));
+                .push(FortranError::new(Phase::Sema, span, message));
         }
     }
 
@@ -141,7 +142,7 @@ impl<'a> ConstEnv<'a> {
         &self,
         category: TypeCategory,
         spec: Option<&KindSpec>,
-    ) -> Result<u8, Option<UnsupportedKind>> {
+    ) -> Result<u8, LiteralError> {
         let Some(spec) = spec else {
             return Ok(self.kinds.default_of(category));
         };
@@ -151,9 +152,9 @@ impl<'a> ConstEnv<'a> {
                 .constants
                 .get(name)
                 .and_then(ConstVal::as_i64)
-                .ok_or(None)?,
+                .ok_or(LiteralError::Invalid)?,
         };
-        Kinds::resolve(category, value).map_err(Some)
+        Kinds::resolve(category, value).map_err(LiteralError::Kind)
     }
 }
 
@@ -170,11 +171,60 @@ pub(super) fn eval_kind_arg(
     env.resolve_kind(category, eval_const_expr(e, env)?.as_i64()?, e.span)
 }
 
-/// The value of a literal constant; `Err(Some(_))` when its kind parameter is not supported.
-pub(crate) fn eval_literal(
-    expr: &Expr,
-    env: &ConstEnv<'_>,
-) -> Result<ConstVal, Option<UnsupportedKind>> {
+/// Why a literal constant has no value.
+pub(crate) enum LiteralError {
+    Kind(UnsupportedKind),
+    /// A BOZ literal constant outside DATA and the arguments that take one (F2018 7.7).
+    Boz,
+    Invalid,
+}
+
+impl LiteralError {
+    pub fn message(&self) -> String {
+        match self {
+            LiteralError::Kind(e) => e.to_string(),
+            LiteralError::Boz => String::from(
+                "a BOZ literal constant is allowed only in DATA or as an argument of INT, \
+                 REAL, DBLE, CMPLX, IAND, IOR, or IEOR",
+            ),
+            LiteralError::Invalid => String::from("invalid literal value or KIND specifier"),
+        }
+    }
+}
+
+/// The bits of a BOZ literal constant, truncated on the left to 64 (F2018 16.3.3).
+pub(crate) fn boz_bits(radix: u8, digits: &str) -> Option<u64> {
+    let shift = radix.trailing_zeros();
+    digits
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .try_fold(0u64, |acc, c| {
+            let d = c.to_digit(u32::from(radix))?;
+            Some((acc << shift) | u64::from(d))
+        })
+}
+
+/// The value of a BOZ literal constant `bits` converted to INTEGER or REAL `target` as by INT
+/// or REAL: the bit pattern, padded or truncated on the left (F2018 16.3.3).
+pub(crate) fn boz_to_const(bits: u64, target: BaseType) -> Option<ConstVal> {
+    match target {
+        BaseType::Integer(k) => Some(ConstVal::Int(trunc_int_kind(bits as i64, k), k)),
+        BaseType::Real(4) => Some(ConstVal::Real(f64::from(f32::from_bits(bits as u32)), 4)),
+        BaseType::Real(8) => Some(ConstVal::Real(f64::from_bits(bits), 8)),
+        _ => None,
+    }
+}
+
+/// The bits of `e` when it is a BOZ literal constant.
+pub(crate) fn boz_arg(e: &Expr) -> Option<u64> {
+    match &e.kind {
+        ExprKind::BozLit { radix, digits } => boz_bits(*radix, digits),
+        _ => None,
+    }
+}
+
+/// The value of a literal constant.
+pub(crate) fn eval_literal(expr: &Expr, env: &ConstEnv<'_>) -> Result<ConstVal, LiteralError> {
     match &expr.kind {
         ExprKind::IntLit { value, kind } => {
             let mut k = env.literal_kind(TypeCategory::Integer, kind.as_ref())?;
@@ -193,22 +243,10 @@ pub(crate) fn eval_literal(
             } else {
                 env.literal_kind(TypeCategory::Real, kind.as_ref())?
             };
-            let v = text.parse::<f64>().map_err(|_| None)?;
+            let v = text.parse::<f64>().map_err(|_| LiteralError::Invalid)?;
             Ok(ConstVal::Real(round_real_kind(v, k), k))
         }
-        ExprKind::BozLit { radix, digits } => {
-            let clean: String = digits
-                .chars()
-                .filter(|c| !c.is_ascii_whitespace())
-                .collect();
-            let u = u64::from_str_radix(&clean, u32::from(*radix)).map_err(|_| None)?;
-            let k = if u > i32::MAX as u64 {
-                8
-            } else {
-                env.kinds.int.max(4)
-            };
-            Ok(ConstVal::Int(u as i64, k))
-        }
+        ExprKind::BozLit { .. } => Err(LiteralError::Boz),
         ExprKind::StringLit { value, kind } => {
             env.literal_kind(TypeCategory::Character, kind.as_ref())?;
             Ok(ConstVal::Char(value.as_bytes().to_vec()))
@@ -217,7 +255,7 @@ pub(crate) fn eval_literal(
             let k = env.literal_kind(TypeCategory::Logical, kind.as_ref())?;
             Ok(ConstVal::Logical(*value, k))
         }
-        _ => Err(None),
+        _ => Err(LiteralError::Invalid),
     }
 }
 
@@ -274,10 +312,9 @@ pub(crate) fn eval_const_expr(expr: &Expr, env: &ConstEnv<'_>) -> Option<ConstVa
         | ExprKind::StringLit { .. }
         | ExprKind::LogicalLit { .. } => match eval_literal(expr, env) {
             Ok(v) => Some(v),
+            Err(LiteralError::Invalid) => None,
             Err(e) => {
-                if let Some(e) = e {
-                    env.report_kind(e, expr.span);
-                }
+                env.report(e.message(), expr.span);
                 None
             }
         },

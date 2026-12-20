@@ -992,7 +992,7 @@ impl Parser {
                 None
             };
             let is_splat = self.eat(&TokenKind::Ellipsis);
-            let value = self.parse_expr();
+            let (value, text) = self.parse_expr_with_text();
             let aend = value.span;
             args.push(CallArg {
                 name,
@@ -1000,6 +1000,7 @@ impl Parser {
                 value,
                 is_splat,
                 span: astart.merge(aend),
+                text,
             });
             if !self.eat(&TokenKind::Comma) && *self.peek_kind() != TokenKind::Semi {
                 break;
@@ -1133,10 +1134,24 @@ impl Parser {
                 }
             }
             TokenKind::Fn => self.parse_lambda(tok.span),
+            TokenKind::CtStringify => {
+                self.bump();
+                let open = self.expect(&TokenKind::LParen, "`(`");
+                let e = self.parse_expr();
+                let close = self.expect(&TokenKind::RParen, "`)`");
+                let kind = if matches!(&e.kind, ExprKind::Ident(n) if n.starts_with('#')) {
+                    ExprKind::CtStringify(Box::new(e))
+                } else {
+                    ExprKind::StringLit(self.source_text(open.end, close.start).into_bytes())
+                };
+                Expr {
+                    kind,
+                    span: tok.span.merge(close),
+                }
+            }
             TokenKind::Lengthof
             | TokenKind::CtSizeof
             | TokenKind::CtAlignof
-            | TokenKind::CtStringify
             | TokenKind::CtNameof
             | TokenKind::CtQnameof
             | TokenKind::CtExtNameof
@@ -1150,7 +1165,6 @@ impl Parser {
                     TokenKind::Lengthof => ExprKind::Lengthof(e),
                     TokenKind::CtSizeof => ExprKind::CtSizeof(e),
                     TokenKind::CtAlignof => ExprKind::CtAlignof(e),
-                    TokenKind::CtStringify => ExprKind::CtStringify(e),
                     TokenKind::CtNameof | TokenKind::CtQnameof => ExprKind::CtNameof(e),
                     TokenKind::CtExtNameof => ExprKind::CtExtNameof(e),
                     TokenKind::CtEval => ExprKind::CtEval(e),

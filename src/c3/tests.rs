@@ -198,6 +198,37 @@ fn c_char_signedness_follows_the_target_c_abi() {
     }
 }
 
+#[test]
+#[cfg(feature = "std")]
+fn stringify_returns_the_source_text() {
+    // `$stringify` of an expression is the source text between the
+    // parentheses; of a `#` parameter, the text of the argument bound to it,
+    // through `#` parameters passed on and parameter defaults.
+    let src = r#"
+        macro @inner(#x) => $stringify(#x);
+        macro @outer(#e) => @inner(#e);
+        macro @dflt(#e = 1 +  2) => $stringify(#e);
+        fn bool same(String a, String b) {
+            if (a.len != b.len) return false;
+            for (usz i = 0; i < a.len; i++) {
+                if (a[i] != b[i]) return false;
+            }
+            return true;
+        }
+        fn int main() {
+            int a = 3;
+            if (!same($stringify(abc), "abc")) return 1;
+            if (!same($stringify(  a   +1  ), "  a   +1  ")) return 2;
+            if ($stringify(foo + bar).len != 9) return 3;
+            if (!same(@outer( a  *  (2 + 1) ), "a  *  (2 + 1)")) return 4;
+            if (!same(@dflt(), "1 +  2")) return 5;
+            if (!same(@inner(a/*c*/+ 1), "a/*c*/+ 1")) return 6;
+            return 0;
+        }
+    "#;
+    assert_eq!(run_all(src), 0);
+}
+
 /// Parse `src` as module `main` and analyze it for linux-x64.
 fn analyze(src: &str) -> Result<hir::TypedProgram, Vec<C3Error>> {
     let unit = SourceUnit {

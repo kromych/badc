@@ -393,10 +393,9 @@ impl Analyzer {
             ExprKind::CtDefined(inner) => Some(ConstVal::Bool(
                 inner.iter().all(|e| self.eval_is_defined(e)),
             )),
-            ExprKind::CtStringify(inner) => {
-                let text = format!("{:?}", inner.kind);
-                Some(ConstVal::String(text.into_bytes()))
-            }
+            ExprKind::CtStringify(inner) => self
+                .stringify_hash_param(inner)
+                .map(|t| ConstVal::String(t.into_bytes())),
             ExprKind::CtNameof(inner) => {
                 let text = match &inner.kind {
                     ExprKind::Ident(s) => s.clone(),
@@ -1126,6 +1125,7 @@ impl Analyzer {
             value: receiver.clone(),
             is_splat: false,
             span: receiver.span,
+            text: String::new(),
         });
         full_args.extend_from_slice(args);
         self.eval_ct_macro_call(&mmod, &mdecl, &full_args)
@@ -1286,6 +1286,7 @@ impl Analyzer {
                             mp.name.clone(),
                             Some(super::MacroExprBinding {
                                 expr: a.value.clone(),
+                                text: a.text.clone(),
                                 caller_scope_depth,
                                 caller_ret_depth,
                                 caller_owner_depth,
@@ -1298,6 +1299,7 @@ impl Analyzer {
                             mp.name.clone(),
                             Some(super::MacroExprBinding {
                                 expr: def.clone(),
+                                text: mp.default_text.clone(),
                                 caller_scope_depth: 0,
                                 caller_ret_depth,
                                 caller_owner_depth,

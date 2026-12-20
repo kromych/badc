@@ -216,6 +216,8 @@ pub struct MacroParam {
     pub is_kw_only: bool,
     pub is_optional_ellipsis: bool,
     pub default: Option<Expr>,
+    /// The source text of `default`.
+    pub default_text: String,
     pub span: Span,
 }
 
@@ -690,6 +692,9 @@ pub struct CallArg {
     pub value: Expr,
     pub is_splat: bool,
     pub span: Span,
+    /// The source text of `value`, which `$stringify` of a `#` parameter
+    /// bound to it returns; empty for an argument the analyzer builds.
+    pub text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -833,6 +838,8 @@ pub enum ExprKind {
     CtSizeof(Box<Expr>),
     CtAlignof(Box<Expr>),
     CtDefined(Vec<Expr>),
+    /// `$stringify(#param)`; the parser turns any other operand into its
+    /// source text.
     CtStringify(Box<Expr>),
     CtNameof(Box<Expr>),
     CtExtNameof(Box<Expr>),

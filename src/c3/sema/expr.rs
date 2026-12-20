@@ -960,7 +960,15 @@ impl Analyzer {
                     span,
                 }
             }
-            ExprKind::CtStringify(sub) | ExprKind::CtNameof(sub) => {
+            ExprKind::CtStringify(sub) => {
+                let text = self.stringify_hash_param(sub).unwrap_or_default();
+                let lit = Expr {
+                    kind: ExprKind::StringLit(text.into_bytes()),
+                    span,
+                };
+                self.check_expr(&lit, expected)
+            }
+            ExprKind::CtNameof(sub) => {
                 let cv = self
                     .eval_const_expr(expr)
                     .unwrap_or_else(|| ConstVal::String(format!("{:?}", sub.kind).into_bytes()));
@@ -1337,6 +1345,38 @@ impl Analyzer {
             self.macro_expr_frames.push(ef);
         }
         res
+    }
+
+    /// The source text of the argument bound to the `#` parameter `param`,
+    /// through `#` parameters passed on to other macros.
+    pub(crate) fn stringify_hash_param(&mut self, param: &Expr) -> Option<String> {
+        let ExprKind::Ident(name) = &param.kind else {
+            return None;
+        };
+        let Some(binding) = (self.macro_expr_frames.iter().rev())
+            .find_map(|f| f.get(name))
+            .and_then(|o| o.as_ref())
+            .cloned()
+        else {
+            self.err(
+                param.span,
+                format!("'{name}' could not be found, did you spell it right?"),
+            );
+            return None;
+        };
+        if matches!(&binding.expr.kind, ExprKind::Ident(n) if n.starts_with('#')) {
+            return self.with_macro_binding_context(&binding, |this| {
+                this.stringify_hash_param(&binding.expr)
+            });
+        }
+        if binding.text.is_empty() {
+            self.err(
+                param.span,
+                format!("'{name}' is bound to an expression without source text."),
+            );
+            return None;
+        }
+        Some(binding.text)
     }
 
     pub(crate) fn with_macro_binding_context<R>(
@@ -2741,6 +2781,7 @@ impl Analyzer {
                 is_splat: false,
                 value: first_ast.clone(),
                 span: first_ast.span,
+                text: String::new(),
             },
             CallArg {
                 name: None,
@@ -2748,6 +2789,7 @@ impl Analyzer {
                 is_splat: false,
                 value: second_ast.clone(),
                 span: second_ast.span,
+                text: String::new(),
             },
         ];
         let res = self.expand_macro_call((&mmod, munit), &mdecl, None, &args, None, None, span);
@@ -4221,6 +4263,7 @@ impl Analyzer {
                             is_splat: false,
                             value: rhs.clone(),
                             span: rhs.span,
+                            text: String::new(),
                         };
                         return self.expand_macro_call(
                             (&mmod, munit),
@@ -4295,6 +4338,7 @@ impl Analyzer {
                         is_splat: false,
                         value: rhs.clone(),
                         span: rhs.span,
+                        text: String::new(),
                     };
                     self.expand_macro_call(
                         (&mmod, munit),
@@ -6793,6 +6837,7 @@ impl Analyzer {
                     String::from(bname),
                     Some(super::MacroExprBinding {
                         expr: a.value.clone(),
+                        text: a.text.clone(),
                         caller_scope_depth: macro_scope_depth,
                         caller_ret_depth: macro_ret_depth,
                         caller_owner_depth: macro_owner_depth,
@@ -6938,6 +6983,7 @@ impl Analyzer {
                                 value: e,
                                 is_splat: false,
                                 span: arg.span,
+                                text: String::new(),
                             })
                         })
                         .collect();
@@ -6949,6 +6995,7 @@ impl Analyzer {
                         value: e,
                         is_splat: false,
                         span: arg.span,
+                        text: String::new(),
                     }];
                 }
             }
@@ -6978,6 +7025,7 @@ impl Analyzer {
                     value: arg.value.clone(),
                     is_splat: false,
                     span: arg.span,
+                    text: arg.text.clone(),
                 }];
             }
         }
@@ -6988,6 +7036,7 @@ impl Analyzer {
                 value: arg.value.clone(),
                 is_splat: false,
                 span: arg.span,
+                text: arg.text.clone(),
             }];
         }
         if let ExprKind::InitList(ref elems) = arg.value.kind {
@@ -6999,6 +7048,7 @@ impl Analyzer {
                     value: el.value.clone(),
                     is_splat: false,
                     span: el.span,
+                    text: String::new(),
                 })
                 .collect();
         }
@@ -7055,6 +7105,7 @@ impl Analyzer {
                     },
                     is_splat: false,
                     span: arg.span,
+                    text: String::new(),
                 });
             }
             return out;
@@ -7117,6 +7168,7 @@ impl Analyzer {
                     },
                     is_splat: false,
                     span: arg.span,
+                    text: String::new(),
                 });
             }
             return out;
@@ -7127,6 +7179,7 @@ impl Analyzer {
             value: base_expr,
             is_splat: false,
             span: arg.span,
+            text: String::new(),
         }]
     }
 
@@ -7212,6 +7265,7 @@ impl Analyzer {
                     mp.name.clone(),
                     Some(super::MacroExprBinding {
                         expr: arg.value.clone(),
+                        text: arg.text.clone(),
                         caller_scope_depth,
                         caller_ret_depth: caller_macro_ret_depth,
                         caller_owner_depth,
@@ -7783,6 +7837,7 @@ impl Analyzer {
                                 value: a.value.clone(),
                                 is_splat: false,
                                 span: a.span,
+                                text: a.text.clone(),
                             };
                             self.bind_macro_single_arg(
                                 owner.0,
@@ -8130,6 +8185,7 @@ impl Analyzer {
                             mp.name.clone(),
                             Some(super::MacroExprBinding {
                                 expr: def.clone(),
+                                text: mp.default_text.clone(),
                                 caller_scope_depth: 0,
                                 caller_ret_depth: caller_macro_ret_depth,
                                 caller_owner_depth,
@@ -10919,6 +10975,7 @@ impl Analyzer {
                         },
                         is_splat: false,
                         span: a.span,
+                        text: String::new(),
                     });
                 }
             } else if a.is_splat && resolved_name.is_none() {
@@ -10930,6 +10987,7 @@ impl Analyzer {
                             value: el.value.clone(),
                             is_splat: false,
                             span: el.span,
+                            text: String::new(),
                         });
                     }
                     continue;
@@ -10956,6 +11014,7 @@ impl Analyzer {
                             },
                             is_splat: false,
                             span: a.span,
+                            text: String::new(),
                         });
                     }
                     continue;
@@ -16757,6 +16816,7 @@ impl Analyzer {
                 is_splat: false,
                 value: index.clone(),
                 span: index.span,
+                text: String::new(),
             };
             let rhs_arg = CallArg {
                 name: None,
@@ -16764,6 +16824,7 @@ impl Analyzer {
                 is_splat: false,
                 value: rhs.clone(),
                 span: rhs.span,
+                text: String::new(),
             };
             return Ok(self.expand_macro_call(
                 (&mmod, munit),

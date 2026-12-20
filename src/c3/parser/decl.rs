@@ -615,6 +615,7 @@ impl Parser {
                     is_kw_only: false,
                     is_optional_ellipsis: false,
                     default: None,
+                    default_text: String::new(),
                     span: pstart.merge(pend),
                 });
                 if !self.eat(&TokenKind::Comma) && *self.peek_kind() != TokenKind::Semi {
@@ -680,14 +681,15 @@ impl Parser {
                     self.err(pstart, "Parameters may not be optional.");
                 }
             }
-            let (default, is_optional_ellipsis) = if self.eat(&TokenKind::Eq) {
+            let (default, default_text, is_optional_ellipsis) = if self.eat(&TokenKind::Eq) {
                 if self.eat(&TokenKind::Ellipsis) {
-                    (None, true)
+                    (None, String::new(), true)
                 } else {
-                    (Some(self.parse_expr()), false)
+                    let (e, text) = self.parse_expr_with_text();
+                    (Some(e), text, false)
                 }
             } else {
-                (None, false)
+                (None, String::new(), false)
             };
             let pend = self.prev_span();
             params.push(MacroParam {
@@ -698,6 +700,7 @@ impl Parser {
                 is_kw_only: is_variadic && !is_vararg_typed,
                 is_optional_ellipsis,
                 default,
+                default_text,
                 span: pstart.merge(pend),
             });
             if !self.eat(&TokenKind::Comma) && *self.peek_kind() != TokenKind::Semi {

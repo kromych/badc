@@ -617,6 +617,8 @@ pub(crate) struct MacroContextSnapshot {
 #[derive(Debug, Clone)]
 pub(crate) struct MacroExprBinding {
     pub expr: super::ast::Expr,
+    /// The source text of `expr`, for `$stringify`.
+    pub text: String,
     pub caller_scope_depth: usize,
     pub caller_ret_depth: usize,
     pub caller_owner_depth: usize,
@@ -5401,6 +5403,7 @@ fn subst_attr_expr(
                         value: subst_attr_expr(&a.value, subst),
                         is_splat: a.is_splat,
                         span: a.span,
+                        text: a.text.clone(),
                     })
                     .collect(),
                 trailing_body: None,

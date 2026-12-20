@@ -126,6 +126,21 @@ impl Parser {
         }
     }
 
+    /// The source text from file offset `lo` to `hi`.
+    pub(crate) fn source_text(&self, lo: u32, hi: u32) -> String {
+        let lo = lo.saturating_sub(self.src_base) as usize;
+        let hi = hi.saturating_sub(self.src_base) as usize;
+        self.src.get(lo..hi).map(String::from).unwrap_or_default()
+    }
+
+    /// An expression and its source text.
+    pub(crate) fn parse_expr_with_text(&mut self) -> (super::ast::Expr, String) {
+        let lo = self.peek().span.start;
+        let e = self.parse_expr();
+        let text = self.source_text(lo, self.prev_span().end);
+        (e, text)
+    }
+
     pub(crate) fn count_newlines_between(&self, a: Span, b: Span) -> usize {
         let bytes = self.src.as_bytes();
         let lo = (a.end.saturating_sub(self.src_base) as usize).min(bytes.len());

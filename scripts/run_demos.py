@@ -310,7 +310,11 @@ def main() -> int:
         return 0
 
     phase_start = time.time()
-    failures, costs = run_roster(roster, jobs)
+    # The demos' links take the runtime from sets generated once, into the
+    # run's own directory and under its environment.
+    with tempfile.TemporaryDirectory(prefix="badc-runtime-sets-") as sets:
+        os.environ.setdefault("BADC_RUNTIME_SETS_DIR", sets)
+        failures, costs = run_roster(roster, jobs)
 
     for entry, rc, out in failures:
         lines = out.splitlines()

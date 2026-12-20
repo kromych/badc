@@ -334,6 +334,9 @@ def main() -> int:
         return self_test()
     with tempfile.TemporaryDirectory(prefix="cargo-test-") as tmp:
         log = os.environ.setdefault("BADC_SKIP_LOG", os.path.join(tmp, "skipped.txt"))
+        # The suite's links take the runtime from sets generated once, into
+        # the run's own directory and under its environment.
+        os.environ.setdefault("BADC_RUNTIME_SETS_DIR", os.path.join(tmp, "runtime-sets"))
         status = run_phases()
         report_skips(log, sys.stdout.buffer)
         return status

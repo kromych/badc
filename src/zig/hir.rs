@@ -769,3 +769,137 @@ pub enum HirExprKind {
     /// The end of a naked function's body, as Zig's `zirRetImplicit`.
     NakedEnd,
 }
+
+impl HirBlock {
+    /// Calls `f` on each expression of the block's statements and its result.
+    pub fn for_each_expr(&self, f: &mut dyn FnMut(&HirExpr)) {
+        for stmt in &self.stmts {
+            match stmt {
+                HirStmt::InitLocal { value, .. } => value.iter().for_each(&mut *f),
+                HirStmt::Assign { lhs, rhs, .. } => [lhs, rhs].into_iter().for_each(&mut *f),
+                HirStmt::Expr(e) => f(e),
+                HirStmt::SourceFile(_) => {}
+            }
+        }
+        self.result.iter().for_each(|e| f(e));
+    }
+}
+
+impl HirExpr {
+    /// Calls `f` on each direct subexpression.
+    pub fn for_each_child(&self, f: &mut dyn FnMut(&HirExpr)) {
+        use HirExprKind as K;
+        match &self.kind {
+            K::Void
+            | K::Comptime(_)
+            | K::Undef
+            | K::Null
+            | K::Bool(_)
+            | K::Int(_)
+            | K::WideInt(_)
+            | K::Float(_)
+            | K::ErrorCode(_)
+            | K::EnumLiteral(_)
+            | K::ConstData { .. }
+            | K::ConstAggregate { .. }
+            | K::FnAddr(_)
+            | K::ExternFnAddr(_)
+            | K::Local(_)
+            | K::Global(_)
+            | K::Continue { .. }
+            | K::Unreachable
+            | K::FailedCheck(_)
+            | K::NakedEnd => {}
+            K::AddrOf(e)
+            | K::Deref(e)
+            | K::SlicePtr(e)
+            | K::SliceLen(e)
+            | K::OptionalWrap(e)
+            | K::OptionalIsSome(e)
+            | K::ErrorUnionOk(e)
+            | K::ErrorUnionErr(e)
+            | K::ErrorUnionCode(e)
+            | K::ErrorUnionPayload(e)
+            | K::UnionTag(e)
+            | K::Splat(e)
+            | K::Field { base: e, .. }
+            | K::PtrByteOffset { base: e, .. }
+            | K::OptionalUnwrap { base: e, .. }
+            | K::UnionPayload { base: e, .. }
+            | K::Reduce { val: e, .. }
+            | K::Unary { operand: e, .. }
+            | K::Cast { operand: e, .. }
+            | K::AtomicLoad { ptr: e } => f(e),
+            K::Index { base: a, index: b }
+            | K::SliceInit { ptr: a, len: b }
+            | K::Shuffle { a, b, .. }
+            | K::Binary { lhs: a, rhs: b, .. }
+            | K::OverflowOp { lhs: a, rhs: b, .. }
+            | K::AtomicStore { ptr: a, val: b }
+            | K::AtomicRmw { ptr: a, val: b, .. } => {
+                f(a);
+                f(b);
+            }
+            K::Select { pred, a, b } => [pred, a, b].into_iter().for_each(|e| f(e)),
+            K::Cmpxchg {
+                ptr,
+                expected,
+                desired,
+            } => [ptr, expected, desired].into_iter().for_each(|e| f(e)),
+            K::UnionInit { payload, .. } => payload.iter().for_each(|e| f(e)),
+            K::StructInit(fields) => fields.iter().for_each(|(_, e)| f(e)),
+            K::ArrayInit { elems, sentinel } => {
+                elems.iter().chain(sentinel.as_deref()).for_each(&mut *f)
+            }
+            K::VectorInit(elems)
+            | K::Builtin { args: elems, .. }
+            | K::Call { args: elems, .. }
+            | K::CallExtern { args: elems, .. } => elems.iter().for_each(&mut *f),
+            K::CallIndirect { callee, args, .. } => {
+                f(callee);
+                args.iter().for_each(&mut *f);
+            }
+            K::Block(block) => block.for_each_expr(f),
+            K::If {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                f(cond);
+                f(then_expr);
+                else_expr.iter().for_each(|e| f(e));
+            }
+            K::While {
+                cond,
+                cont,
+                body,
+                else_expr,
+                ..
+            } => {
+                f(cond);
+                cont.iter().chain(else_expr).for_each(|e| f(e));
+                f(body);
+            }
+            K::Switch {
+                cond,
+                cases,
+                else_expr,
+                ..
+            } => {
+                f(cond);
+                cases.iter().for_each(|c| f(&c.body));
+                else_expr.iter().for_each(|e| f(e));
+            }
+            K::Return(e) | K::Break { value: e, .. } => e.iter().for_each(|e| f(e)),
+            K::Asm {
+                outputs, inputs, ..
+            } => {
+                outputs
+                    .iter()
+                    .filter_map(|o| o.target.as_ref())
+                    .for_each(&mut *f);
+                inputs.iter().for_each(|i| f(&i.expr));
+            }
+        }
+    }
+}

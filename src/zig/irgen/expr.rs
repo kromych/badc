@@ -2714,6 +2714,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             {
                 self.soft_to_int(ov, src_ty, dst_ty)
             }
+            HirCastKind::FloatToFloat if self.rt_converts(src_ty, dst_ty) => {
+                self.rt_conversion(ov, src_ty, dst_ty).unwrap_or(ov)
+            }
             HirCastKind::FloatToFloat
                 if self.is_soft_float(src_ty)
                     && matches!(self.types().float_bits(dst_ty), Some(16 | 32)) =>
@@ -4185,9 +4188,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let r = self.b.intrinsic(intr as i64, vec![args[0]]);
                 if is_f32 { self.b.mark_f32(r) } else { r }
             }
-            _ if self.has_float_routine(op, in_ty) => {
+            _ if op.float_routine().is_some() && is_float => {
                 let family = op.float_routine().unwrap_or_default();
-                let r = self.call_float_routine(family, IrVal::Scalar(args[0]), in_ty);
+                let bits = self.types().float_bits(in_ty).unwrap_or(64);
+                let arg = [(IrVal::Scalar(args[0]), in_ty)];
+                let r = self.call_routine(&format!("{family}_f{bits}"), &arg, in_ty);
                 let r = self.as_scalar(r, in_ty);
                 if is_f32 { self.b.mark_f32(r) } else { r }
             }

@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use crate::c5::bigint::BigInt;
-use crate::c5::softfloat::{F128, Format};
+use crate::c5::softfloat::{F128, Format, NanRules};
 use crate::zig::ast::{ContainerLayout, DeclId, PtrSize};
 use crate::zig::hir::{ExternFnId, FnId, GlobalId, HirReloc};
 use crate::zig::types::{
@@ -1891,10 +1891,33 @@ pub fn deserialize_comptime(types: &TypeTable, ty: TypeId, bytes: &[u8]) -> Opti
 /// The format of the float type `ty`, of the element type of a vector `ty`,
 /// or binary128 for `comptime_float`.
 pub fn float_format(types: &TypeTable, ty: TypeId) -> Format {
+    let bits = scalar_float_bits(types, ty);
+    let fmt = Format::of_bits(bits).unwrap_or(Format::F128);
+    match bits {
+        80 if types.target.is_x86_64() => fmt.with_nan_rules(NanRules::X87),
+        80 | 128 => fmt.with_nan_rules(NanRules::CompilerRt),
+        _ => fmt,
+    }
+}
+
+/// The width of the float type `ty`, or of a vector `ty`'s elements; a
+/// `comptime_float` is an `f128`.
+fn scalar_float_bits(types: &TypeTable, ty: TypeId) -> u16 {
     match types.get(ty) {
-        TypeKind::Vector(vt) => float_format(types, vt.child),
-        TypeKind::Float { bits } => Format::of_bits(*bits).unwrap_or(Format::F128),
-        _ => Format::F128,
+        TypeKind::Vector(vt) => scalar_float_bits(types, vt.child),
+        TypeKind::Float { bits } => *bits,
+        _ => 128,
+    }
+}
+
+/// `v` of the float type `from` converted to `to` as Zig's code for the
+/// target converts it: compiler-rt's routines keep a NaN signaling.
+pub fn convert_float(types: &TypeTable, v: F128, from: TypeId, to: TypeId) -> F128 {
+    let (fb, tb) = (scalar_float_bits(types, from), scalar_float_bits(types, to));
+    let (ff, tf) = (float_format(types, from), float_format(types, to));
+    match crate::zig::rt_routines::conversion(fb, tb, types.target) {
+        Some(_) => v.to_format(tf),
+        None => v.convert(ff, tf),
     }
 }
 

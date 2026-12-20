@@ -17,6 +17,7 @@ pub mod lexer;
 mod locals;
 mod number_literal;
 pub mod parser;
+pub mod rt_routines;
 pub mod sema;
 pub mod span;
 pub mod stdlib;

@@ -1,11 +1,14 @@
-//! `f80` and `f128` operations through compiler-rt's x87 extended (XF) and
-//! binary128 (TF) routines, which a link takes from the on-demand runtime
-//! (`libc/lib/float128.c`). A value is its 16-byte image in memory.
+//! `f80` and `f128` operations through the bundled compiler-rt routines
+//! sema instantiates where Zig's code calls them (`crate::zig::rt_routines`),
+//! and otherwise through the x87 extended (XF) and binary128 (TF) routines a
+//! link takes from the on-demand runtime (`libc/lib/float128.c`). A value is
+//! its 16-byte image in memory.
 
 use super::*;
 use crate::c5::softfloat::F128;
 use crate::c5::token::Ty;
 use crate::zig::irgen::c5_type_tag;
+use crate::zig::rt_routines::{RtOp, conversion, routine};
 
 impl FnIrGen<'_, '_> {
     /// Whether a value of `ty` computes through the runtime routines.
@@ -48,24 +51,57 @@ impl FnIrGen<'_, '_> {
         self.call_with_abi(pc, &abi, args, ret)
     }
 
-    /// Whether sema instantiated the compiler-rt routine `op` calls for `ty`.
-    pub(super) fn has_float_routine(&self, op: HirBuiltinOp, ty: TypeId) -> bool {
-        let bits = self.types().float_bits(ty).unwrap_or(128);
-        op.float_routine().is_some_and(|f| {
-            self.m
-                .hir
-                .float_routines
-                .contains_key(&format!("{f}_f{bits}"))
-        })
+    /// A call of the compiler-rt routine `name`, which sema instantiated for
+    /// the operation that calls it.
+    pub(super) fn call_routine(
+        &mut self,
+        name: &str,
+        args: &[(IrVal, TypeId)],
+        ret: TypeId,
+    ) -> IrVal {
+        let fid = self.m.hir.float_routines[name];
+        let (pc, abi) = (self.m.fn_ent_pcs[&fid], self.m.fn_abis[&fid].clone());
+        self.call_with_abi(pc, &abi, args, ret)
     }
 
-    /// The compiler-rt routine of `family` (`sin`) for the `ty` value `arg`,
-    /// which sema instantiated for the builtin that calls it.
-    pub(super) fn call_float_routine(&mut self, family: &str, arg: IrVal, ty: TypeId) -> IrVal {
+    /// `op` over the `ty` values `args`: compiler-rt's routine where Zig's
+    /// code calls it, the runtime's binary128 or XF routine otherwise.
+    fn soft_op(&mut self, op: RtOp, args: &[(IrVal, TypeId)], ty: TypeId) -> IrVal {
         let bits = self.types().float_bits(ty).unwrap_or(128);
-        let fid = self.m.hir.float_routines[&format!("{family}_f{bits}")];
-        let (pc, abi) = (self.m.fn_ent_pcs[&fid], self.m.fn_abis[&fid].clone());
-        self.call_with_abi(pc, &abi, &[(arg, ty)], ty)
+        if let Some(name) = routine(op, bits, self.m.target) {
+            return self.call_routine(&name, args, ty);
+        }
+        let name = match op {
+            RtOp::Add => "__addtf3",
+            RtOp::Sub => "__subtf3",
+            RtOp::Mul => "__multf3",
+            RtOp::Div => "__divtf3",
+            RtOp::Fmod => "fmodq",
+            RtOp::Sqrt => "sqrtq",
+            RtOp::Floor => "floorq",
+            RtOp::Ceil => "ceilq",
+            RtOp::Trunc => "truncq",
+            RtOp::Round => "roundq",
+            RtOp::Fma => "fmaq",
+        };
+        self.call_soft(name, args, ty, ty)
+    }
+
+    /// The compiler-rt routine Zig's code converts `src` floats to `dst` with.
+    fn rt_conversion_name(&self, src: TypeId, dst: TypeId) -> Option<String> {
+        let (sb, db) = (self.types().float_bits(src)?, self.types().float_bits(dst)?);
+        conversion(sb, db, self.m.target)
+    }
+
+    pub(super) fn rt_converts(&self, src: TypeId, dst: TypeId) -> bool {
+        self.rt_conversion_name(src, dst).is_some()
+    }
+
+    /// The `src` float `v` converted to `dst` by compiler-rt's routine, where
+    /// Zig's code calls one.
+    pub(super) fn rt_conversion(&mut self, v: IrVal, src: TypeId, dst: TypeId) -> Option<IrVal> {
+        let name = self.rt_conversion_name(src, dst)?;
+        Some(self.call_routine(&name, &[(v, src)], dst))
     }
 
     /// A call of the function at `pc`, of signature `abi`, with `args`.
@@ -127,18 +163,18 @@ impl FnIrGen<'_, '_> {
         ty: TypeId,
     ) -> Option<IrVal> {
         use HirBinOp as O;
-        let name = match op {
-            O::Add => "__addtf3",
-            O::Sub => "__subtf3",
-            O::Mul => "__multf3",
-            O::Div => "__divtf3",
-            O::Rem => "fmodq",
+        let rt = match op {
+            O::Add => RtOp::Add,
+            O::Sub => RtOp::Sub,
+            O::Mul => RtOp::Mul,
+            O::Div => RtOp::Div,
+            O::Rem => RtOp::Fmod,
             O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge => {
                 return Some(IrVal::Scalar(self.soft_compare(op, a, c, ty)));
             }
             _ => return None,
         };
-        Some(self.call_soft(name, &[(a, ty), (c, ty)], ty, ty))
+        Some(self.soft_op(rt, &[(a, ty), (c, ty)], ty))
     }
 
     /// The comparison `op` of `ty` values as 0 or 1: libgcc's result relates
@@ -269,6 +305,9 @@ impl FnIrGen<'_, '_> {
 
     /// The `src` value `v` rounded once to the other soft float type `dst`.
     pub(super) fn soft_convert(&mut self, v: IrVal, src: TypeId, dst: TypeId) -> IrVal {
+        if let Some(r) = self.rt_conversion(v, src, dst) {
+            return r;
+        }
         let name = match self.soft_format(src) {
             Format::F80 => "__extendxftf2",
             _ => "__trunctfxf2",
@@ -304,39 +343,40 @@ impl FnIrGen<'_, '_> {
     pub(super) fn soft_builtin(&mut self, op: HirBuiltinOp, args: &[IrVal], ty: TypeId) -> IrVal {
         use HirBuiltinOp as B;
         let rounding = match op {
-            B::Sqrt => "sqrtq",
-            B::Floor | B::DivFloor => "floorq",
-            B::Ceil | B::DivCeil => "ceilq",
-            B::Round => "roundq",
-            _ => "truncq",
+            B::Sqrt => RtOp::Sqrt,
+            B::Floor | B::DivFloor => RtOp::Floor,
+            B::Ceil | B::DivCeil => RtOp::Ceil,
+            B::Round => RtOp::Round,
+            _ => RtOp::Trunc,
         };
         if let Some(family) = op.float_routine() {
-            return self.call_float_routine(family, args[0], ty);
+            let bits = self.types().float_bits(ty).unwrap_or(128);
+            return self.call_routine(&format!("{family}_f{bits}"), &[(args[0], ty)], ty);
         }
         match op {
             B::MulAdd => {
                 let a = [(args[0], ty), (args[1], ty), (args[2], ty)];
-                self.call_soft("fmaq", &a, ty, ty)
+                self.soft_op(RtOp::Fma, &a, ty)
             }
-            B::Rem => self.call_soft("fmodq", &[(args[0], ty), (args[1], ty)], ty, ty),
+            B::Rem => self.soft_op(RtOp::Fmod, &[(args[0], ty), (args[1], ty)], ty),
             B::Mod => self.soft_mod(args[0], args[1], ty),
             B::Abs => self.soft_sign(args[0], ty, true),
             B::Min | B::Max => self.soft_min_max(op == B::Min, args, ty),
             B::DivExact | B::DivTrunc | B::DivFloor | B::DivCeil => {
-                let q = self.call_soft("__divtf3", &[(args[0], ty), (args[1], ty)], ty, ty);
-                self.call_soft(rounding, &[(q, ty)], ty, ty)
+                let q = self.soft_op(RtOp::Div, &[(args[0], ty), (args[1], ty)], ty);
+                self.soft_op(rounding, &[(q, ty)], ty)
             }
-            _ => self.call_soft(rounding, &[(args[0], ty)], ty, ty),
+            _ => self.soft_op(rounding, &[(args[0], ty)], ty),
         }
     }
 
     /// `@mod`: the remainder, taken again from its sum with `b` when negative.
     fn soft_mod(&mut self, a: IrVal, c: IrVal, ty: TypeId) -> IrVal {
-        let r = self.call_soft("fmodq", &[(a, ty), (c, ty)], ty, ty);
+        let r = self.soft_op(RtOp::Fmod, &[(a, ty), (c, ty)], ty);
         let zero = self.soft_float_const(F128::ZERO, ty);
         let neg = self.soft_compare(HirBinOp::Lt, r, zero, ty);
-        let sum = self.call_soft("__addtf3", &[(r, ty), (c, ty)], ty, ty);
-        let fixed = self.call_soft("fmodq", &[(sum, ty), (c, ty)], ty, ty);
+        let sum = self.soft_op(RtOp::Add, &[(r, ty), (c, ty)], ty);
+        let fixed = self.soft_op(RtOp::Fmod, &[(sum, ty), (c, ty)], ty);
         let (r, fixed) = (self.as_addr(r, ty), self.as_addr(fixed, ty));
         IrVal::Addr(self.emit_select_scalar(neg, fixed, r, TypeId::USIZE))
     }
@@ -369,14 +409,14 @@ impl FnIrGen<'_, '_> {
         if matches!(op, HirReduceOp::Min | HirReduceOp::Max) {
             return self.soft_min_max(op == HirReduceOp::Min, &lanes, elem);
         }
-        let name = if op == HirReduceOp::Mul {
-            "__multf3"
+        let rt = if op == HirReduceOp::Mul {
+            RtOp::Mul
         } else {
-            "__addtf3"
+            RtOp::Add
         };
         let mut acc = lanes[0];
         for &cur in &lanes[1..] {
-            acc = self.call_soft(name, &[(acc, elem), (cur, elem)], elem, elem);
+            acc = self.soft_op(rt, &[(acc, elem), (cur, elem)], elem);
         }
         acc
     }

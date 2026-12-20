@@ -8022,6 +8022,102 @@ fn bundled_compiler_rt_declares_every_float_routine() {
             );
         }
     }
+    use crate::zig::rt_routines::{RtOp, conversion, routine};
+    use RtOp::*;
+    let target = crate::c5::codegen::Target::LinuxAarch64;
+    let ops = [
+        Add, Sub, Mul, Div, Fmod, Sqrt, Floor, Ceil, Trunc, Round, Fma,
+    ];
+    let names = ops
+        .iter()
+        .flat_map(|&op| [80, 128].map(|b| routine(op, b, target)));
+    let casts = [
+        (16, 128),
+        (32, 128),
+        (64, 128),
+        (80, 128),
+        (16, 80),
+        (64, 80),
+        (128, 80),
+    ];
+    let casts = casts.map(|(f, t)| conversion(f, t, target));
+    for name in names.chain(casts) {
+        let name = name.expect("a routine for every operation and conversion");
+        assert!(src.contains(&format!("pub fn {name}(")), "{name}");
+    }
+}
+
+/// `f80` and `f128` NaN results at run time and at comptime match Zig's:
+/// compiler-rt's routines compute them, but for the x87 instructions that
+/// compute `f80` arithmetic, square roots and widenings on x86-64. A NaN
+/// operand gives the first one quieted (the x87: the greater fraction), an
+/// invalid operation the positive default NaN (the x87: the negative one),
+/// rounding and conversions into `f80` and `f128` keep a signaling NaN.
+#[test]
+#[cfg(feature = "linker")]
+fn wide_float_nans_match_compiler_rt_at_run_time_and_comptime() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const builtin = @import("builtin");
+fn Other(comptime T: type) type {
+    return if (T == f80) f128 else f80;
+}
+fn ops(comptime T: type, qn: T, sn: T, zero: T, one: T, inf: T, d: f64) [17]T {
+    return .{
+        zero / zero, qn + sn, sn + qn, one - qn, @rem(one, zero), @sqrt(sn), @sqrt(-one),
+        @floatCast(d), @floor(sn), @round(sn), @mulAdd(T, qn, sn, one),
+        @mulAdd(T, zero, inf, one), @mulAdd(T, one, one, sn),
+        @floatCast(@as(Other(T), @floatCast(sn))), sn - zero, qn * sn, sn / qn,
+    };
+}
+fn want(comptime T: type, x87: bool) [17]u128 {
+    const fb = std.math.floatFractionalBits(T);
+    const top: u128 = if (T == f80) 0xffff << 63 else 0x7fff << 112;
+    const sign: u128 = 1 << (@bitSizeOf(T) - 1);
+    const quiet: u128 = 1 << (fb - 1);
+    const q = top | quiet | 0x1234 << (fb - 20);
+    const s = top | 0x5678 << (fb - 20);
+    const sq = s | quiet;
+    const def = top | quiet;
+    const d = top | 0x5678 << (fb - 52);
+    if (x87) return .{ def | sign, q, q, q, def | sign, sq, def | sign, d | quiet, s, s, q, def, s, s, sq, q, q };
+    const sqrt_sn = if (T == f128) def else sq;
+    return .{ def, q, sq, q | sign, def, sqrt_sn, def, d, s, s, q, def, s, s, sq, q, sq };
+}
+fn check(comptime T: type) u8 {
+    const U = @Int(.unsigned, @bitSizeOf(T));
+    const fb = std.math.floatFractionalBits(T);
+    const top: U = if (T == f80) 0xffff << 63 else 0x7fff << 112;
+    const qn_c: T = @bitCast(top | 1 << (fb - 1) | 0x1234 << (fb - 20));
+    const sn_c: T = @bitCast(top | 0x5678 << (fb - 20));
+    const d_c: f64 = @bitCast(@as(u64, 0x7ff0000000005678));
+    var qn = qn_c;
+    var sn = sn_c;
+    var zero: T = 0.0;
+    var one: T = 1.0;
+    var inf = std.math.inf(T);
+    var d = d_c;
+    _ = .{ &qn, &sn, &zero, &one, &inf, &d };
+    const rt = ops(T, qn, sn, zero, one, inf, d);
+    const ct = comptime ops(T, qn_c, sn_c, 0.0, 1.0, std.math.inf(T), d_c);
+    const w = want(T, T == f80 and builtin.cpu.arch == .x86_64);
+    for (rt, ct, w, 0..) |r, c, e, i| {
+        if (@as(U, @bitCast(r)) != e) return @intCast(i + 1);
+        if (@as(U, @bitCast(c)) != e) return @intCast(i + 21);
+    }
+    return 0;
+}
+pub fn main() u8 {
+    const a = check(f128);
+    if (a != 0) return a;
+    const b = check(f80);
+    if (b != 0) return b + 50;
+    return 42;
+}
+"#,
+        42,
+    );
 }
 
 #[test]
@@ -9169,7 +9265,8 @@ pub fn main() u8 {
 
 /// A widening store and a narrowing load of `f80` and `f128` agree with
 /// `softfp` bit for bit, through the backend's conversion of the target's
-/// `long double` format and through the integer sequences for the other.
+/// `long double` format, the integer sequences for the other, and
+/// compiler-rt's widenings, which keep a NaN signaling where the x87 does not.
 #[test]
 fn f80_and_f128_images_convert_as_softfp_on_every_target() {
     use crate::c5::softfp;
@@ -9194,6 +9291,10 @@ fn f80_and_f128_images_convert_as_softfp_on_every_target() {
     ];
     let f128_img = |(lo, hi): (u64, u64)| u128::from(hi) << 64 | u128::from(lo);
     let f80_img = |(frac, se): (u64, u16)| u128::from(se) << 64 | u128::from(frac);
+    let snan = |b: u64| b & 0x7ff8 << 48 == 0x7ff << 52 && b & ((1 << 52) - 1) != 0;
+    let widen_128 = |b: u64| f128_img(softfp::f64_to_f128(b)) & !(u128::from(snan(b)) << 111);
+    let widen_80 =
+        |b: u64, x87: bool| f80_img(softfp::f64_to_f80(b)) & !(u128::from(snan(b) && !x87) << 62);
     let mut narrow_128: Vec<u128> = widen_in
         .iter()
         .map(|&b| f128_img(softfp::f64_to_f128(b)))
@@ -9233,8 +9334,9 @@ fn f80_and_f128_images_convert_as_softfp_on_every_target() {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let src = format!(
-        r#"
+    let src_for = |x87: bool| {
+        format!(
+            r#"
 const widen_in = [_]u64{{ {} }};
 const widen_128 = [_]u128{{ {} }};
 const widen_80 = [_]u80{{ {} }};
@@ -9266,32 +9368,34 @@ pub fn main() u8 {{
     return 0;
 }}
 "#,
-        list(&mut widen_in.iter().map(|&b| u128::from(b))),
-        list(&mut widen_in.iter().map(|&b| f128_img(softfp::f64_to_f128(b)))),
-        list(&mut widen_in.iter().map(|&b| f80_img(softfp::f64_to_f80(b)))),
-        list(&mut narrow_128.iter().copied()),
-        list(
-            &mut narrow_128
-                .iter()
-                .map(|&x| u128::from(softfp::f128_to_f64(x as u64, (x >> 64) as u64)))
-        ),
-        list(&mut narrow_80.iter().copied()),
-        list(
-            &mut narrow_80
-                .iter()
-                .map(|&x| u128::from(softfp::f80_to_f64(x as u64, (x >> 64) as u16)))
-        ),
-    );
+            list(&mut widen_in.iter().map(|&b| u128::from(b))),
+            list(&mut widen_in.iter().map(|&b| widen_128(b))),
+            list(&mut widen_in.iter().map(|&b| widen_80(b, x87))),
+            list(&mut narrow_128.iter().copied()),
+            list(
+                &mut narrow_128
+                    .iter()
+                    .map(|&x| u128::from(softfp::f128_to_f64(x as u64, (x >> 64) as u64)))
+            ),
+            list(&mut narrow_80.iter().copied()),
+            list(
+                &mut narrow_80
+                    .iter()
+                    .map(|&x| u128::from(softfp::f80_to_f64(x as u64, (x >> 64) as u16)))
+            ),
+        )
+    };
     for target in [Target::LinuxX64, Target::LinuxAarch64, Target::MacOSAarch64] {
         let opts = CompileOptions {
             target,
             ..CompileOptions::default()
         };
+        let src = src_for(target.is_x86_64());
         let prog = compile_source_with_options(&src, &opts)
             .unwrap_or_else(|errs| panic!("{}", format_errors(&src, &errs)));
         assert_eq!(Vm::new(prog).run().expect("VM failed"), 0, "{target:?}");
     }
-    run_zig_opt_verified(&src, 0);
+    run_zig_opt_verified(&src_for(CompileOptions::default().target.is_x86_64()), 0);
 }
 
 /// `c_longdouble` is a type of its own with the width of the target's C

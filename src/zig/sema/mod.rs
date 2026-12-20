@@ -340,7 +340,9 @@ pub struct Sema {
     panic_ns: Option<Option<ContainerId>>,
     pub panic_handlers: PanicHandlers,
     /// The bundled compiler-rt module once parsed.
-    compiler_rt: Option<Option<FileId>>,
+    compiler_rt: Option<Result<FileId, String>>,
+    /// The functions whose bodies' compiler-rt routines are instantiated.
+    rt_scanned: BTreeSet<FnId>,
     /// The compiler-rt routines run-time operands call, by name.
     float_routines: BTreeMap<String, FnId>,
     export_aliases: Vec<crate::zig::hir::HirExportAlias>,
@@ -461,6 +463,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         panic_ns: None,
         panic_handlers: PanicHandlers::default(),
         compiler_rt: None,
+        rt_scanned: BTreeSet::new(),
         float_routines: BTreeMap::new(),
         export_aliases: Vec::new(),
         container_name_hint: None,
@@ -532,7 +535,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
             if sema.bodies_done.insert(pending.fn_id) {
                 sema.analyze_fn_body(pending);
             }
-        } else {
+        } else if !sema.use_float_routines() {
             break;
         }
     }
@@ -3979,10 +3982,10 @@ impl Sema {
                 let typed = self.types.float_bits(src.ty).is_some();
                 let converted = match (&src.val, int) {
                     (ComptimeVal::Float(fv), _) => {
-                        let from = comptime_val::float_format(&self.types, src.ty);
-                        let r = fv.convert(from, fmt);
-                        // Zig compares the value converted back by its bits: a signaling NaN is lost.
-                        let lost = typed && r.convert(fmt, from) != *fv;
+                        let r = comptime_val::convert_float(&self.types, *fv, src.ty, dst_ty);
+                        // Zig compares the value converted back by its bits.
+                        let back = comptime_val::convert_float(&self.types, r, dst_ty, src.ty);
+                        let lost = typed && back != *fv;
                         let text = if fv.is_nan() {
                             "nan".into()
                         } else {

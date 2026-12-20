@@ -2904,7 +2904,7 @@ impl Sema {
                 BinaryOp::Sub => x.sub(y, fmt),
                 BinaryOp::Mul => x.mul(y, fmt),
                 BinaryOp::Div => x.div(y, fmt),
-                BinaryOp::Rem => x % y,
+                BinaryOp::Rem => x.rem_in(y, fmt),
                 _ => {
                     self.err(file, span, "invalid float operator at comptime");
                     return EvalFlow::Err;
@@ -3243,13 +3243,13 @@ impl Sema {
         let bits = (self.types.float_bits(rty)).or((rty == TypeId::COMPTIME_FLOAT).then_some(128));
         let r = match name {
             "sin" | "cos" | "tan" | "exp" | "exp2" | "log" | "log2" | "log10" => {
-                self.eval_float_routine(name, f, bits?)?
+                self.eval_float_routine(name, f, bits?, file, span)?
             }
             "sqrt" => f.sqrt(fmt),
-            "floor" => f.floor(),
-            "ceil" => f.ceil(),
-            "trunc" => f.trunc(),
-            "round" => f.round(),
+            "floor" => f.integral_in(F128::floor, fmt),
+            "ceil" => f.integral_in(F128::ceil, fmt),
+            "trunc" => f.integral_in(F128::trunc, fmt),
+            "round" => f.integral_in(F128::round, fmt),
             _ => f,
         };
         if let Some(dst) = int_dst {
@@ -3268,7 +3268,7 @@ impl Sema {
     pub(crate) fn float_value(&self, v: &TypedComptime, ty: TypeId) -> Option<F128> {
         let fmt = float_format(&self.types, ty);
         match &v.val {
-            ComptimeVal::Float(f) => Some(f.convert(float_format(&self.types, v.ty), fmt)),
+            ComptimeVal::Float(f) => Some(convert_float(&self.types, *f, v.ty, ty)),
             val => Some(F128::from_big(&int_value(&self.types, val, v.ty)?, fmt)),
         }
     }

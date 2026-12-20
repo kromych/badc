@@ -4,7 +4,8 @@
 //! its exact result and rounds it once, to nearest with ties to even, to the
 //! precision and exponent range of the format it is given. A NaN operand
 //! propagates quieted, the first one when there are several; an invalid
-//! operation gives the default quiet NaN.
+//! operation gives the default quiet NaN. A format's [`NanRules`] can
+//! instead follow the routines or instructions of a target.
 
 use super::bigint::BigInt;
 use core::cmp::Ordering;
@@ -18,26 +19,50 @@ use core::ops::{Neg, Rem};
 pub struct Format {
     prec: u32,
     emax: i32,
+    nan: NanRules,
+}
+
+/// The NaN results where IEEE 754 leaves the choice to the implementation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NanRules {
+    /// The first NaN operand propagates quieted; an invalid operation gives
+    /// the positive default NaN.
+    Ieee,
+    /// Zig's compiler-rt routines: as `Ieee`, except that a subtraction
+    /// negates a NaN subtrahend, the binary128 square root of a NaN is the
+    /// default NaN, and rounding to an integer and the addend of a fused
+    /// multiply-add, which computes in binary128, return a NaN unchanged.
+    CompilerRt,
+    /// The x87: of two NaNs the one with the greater fraction propagates, so
+    /// a quiet one over a signaling one, and the default NaN is negative.
+    /// Rounding to an integer and fused multiply-add are compiler-rt's.
+    X87,
 }
 
 impl Format {
-    pub const F16: Self = Self { prec: 11, emax: 15 };
-    pub const F32: Self = Self {
-        prec: 24,
-        emax: 127,
-    };
-    pub const F64: Self = Self {
-        prec: 53,
-        emax: 1023,
-    };
-    pub const F80: Self = Self {
-        prec: 64,
-        emax: 16383,
-    };
-    pub const F128: Self = Self {
-        prec: 113,
-        emax: 16383,
-    };
+    pub const F16: Self = Self::ieee(11, 15);
+    pub const F32: Self = Self::ieee(24, 127);
+    pub const F64: Self = Self::ieee(53, 1023);
+    pub const F80: Self = Self::ieee(64, 16383);
+    pub const F128: Self = Self::ieee(113, 16383);
+
+    const fn ieee(prec: u32, emax: i32) -> Self {
+        Self {
+            prec,
+            emax,
+            nan: NanRules::Ieee,
+        }
+    }
+
+    /// The format with the NaN results of `nan`.
+    pub const fn with_nan_rules(self, nan: NanRules) -> Self {
+        Self { nan, ..self }
+    }
+
+    /// Whether the formats hold the same values, whatever their NaN rules.
+    pub fn same_layout(self, o: Self) -> bool {
+        (self.prec, self.emax) == (o.prec, o.emax)
+    }
 
     /// The format of a float type `bits` wide.
     pub fn of_bits(bits: u16) -> Option<Self> {
@@ -371,6 +396,29 @@ impl F128 {
             .map_or(Self::NAN, |v| v.quiet())
     }
 
+    /// The NaN result of an operation on `a` and `b` in `fmt`. Of two x87
+    /// NaNs with equal fractions, `b` propagates when `b_on_tie`.
+    fn nan2(a: Self, b: Self, fmt: Format, b_on_tie: bool) -> Self {
+        if fmt.nan != NanRules::X87 || !(a.is_nan() && b.is_nan()) {
+            return Self::nan_of(&[a, b]);
+        }
+        let (fa, fb) = (a.0 & FRAC_MASK, b.0 & FRAC_MASK);
+        if fb > fa || (fb == fa && b_on_tie) {
+            b
+        } else {
+            a
+        }
+        .quiet()
+    }
+
+    /// The result of an invalid operation in `fmt`.
+    fn default_nan(fmt: Format) -> Self {
+        match fmt.nan {
+            NanRules::X87 => Self(SIGN | Self::NAN.0),
+            _ => Self::NAN,
+        }
+    }
+
     fn signed_zero(neg: bool) -> Self {
         Self(if neg { SIGN } else { 0 })
     }
@@ -396,17 +444,22 @@ impl F128 {
     /// The value of format `from` converted to `to`: rounded, and a NaN
     /// quieted when the formats differ, as a conversion instruction does.
     pub fn convert(self, from: Format, to: Format) -> Self {
-        if from == to { self } else { self.quieted() }.to_format(to)
+        if from.same_layout(to) {
+            self
+        } else {
+            self.quieted()
+        }
+        .to_format(to)
     }
 
     /// The value of the storage image `img` of `fmt`. An x87 encoding with a
     /// clear integer bit and a non-zero exponent reads as the indefinite NaN.
     pub fn from_image(img: u128, fmt: Format) -> Self {
-        if fmt == Format::F128 {
+        if fmt.same_layout(Format::F128) {
             return Self(img);
         }
         let fw = fmt.frac_bits();
-        let int_bit = u32::from(fmt == Format::F80);
+        let int_bit = u32::from(fmt.same_layout(Format::F80));
         let ew = fmt.exp_bits();
         let neg = (img >> (fw + int_bit + ew)) & 1 == 1;
         let e = (img >> (fw + int_bit)) & ((1 << ew) - 1);
@@ -431,12 +484,12 @@ impl F128 {
 
     /// The storage image of the value rounded to `fmt`, in the low bits.
     pub fn image(self, fmt: Format) -> u128 {
-        if fmt == Format::F128 {
+        if fmt.same_layout(Format::F128) {
             return self.0;
         }
         let v = self.to_format(fmt);
         let fw = fmt.frac_bits();
-        let int_bit = u32::from(fmt == Format::F80);
+        let int_bit = u32::from(fmt.same_layout(Format::F80));
         let ew = fmt.exp_bits();
         let sign = (v.0 >> 127) << (fw + int_bit + ew);
         let all = ((1 << ew) - 1) << (fw + int_bit);
@@ -574,8 +627,8 @@ impl F128 {
 
     pub fn add(self, o: Self, fmt: Format) -> Self {
         match (self.class(), o.class()) {
-            (Class::Nan, _) | (_, Class::Nan) => Self::nan_of(&[self, o]),
-            (Class::Inf(a), Class::Inf(b)) if a != b => Self::NAN,
+            (Class::Nan, _) | (_, Class::Nan) => Self::nan2(self, o, fmt, false),
+            (Class::Inf(a), Class::Inf(b)) if a != b => Self::default_nan(fmt),
             (Class::Inf(_), _) => self,
             (_, Class::Inf(_)) => o,
             (Class::Zero(a), Class::Zero(b)) => Self::signed_zero(a && b),
@@ -590,8 +643,8 @@ impl F128 {
     }
 
     pub fn sub(self, o: Self, fmt: Format) -> Self {
-        match o.is_nan() {
-            true => Self::nan_of(&[self, o]),
+        match o.is_nan() && fmt.nan != NanRules::CompilerRt {
+            true => Self::nan2(self, o, fmt, true),
             false => self.add(-o, fmt),
         }
     }
@@ -599,8 +652,10 @@ impl F128 {
     pub fn mul(self, o: Self, fmt: Format) -> Self {
         let neg = self.is_sign_negative() != o.is_sign_negative();
         match (self.class(), o.class()) {
-            (Class::Nan, _) | (_, Class::Nan) => Self::nan_of(&[self, o]),
-            (Class::Inf(_), Class::Zero(_)) | (Class::Zero(_), Class::Inf(_)) => Self::NAN,
+            (Class::Nan, _) | (_, Class::Nan) => Self::nan2(self, o, fmt, false),
+            (Class::Inf(_), Class::Zero(_)) | (Class::Zero(_), Class::Inf(_)) => {
+                Self::default_nan(fmt)
+            }
             (Class::Inf(_), _) | (_, Class::Inf(_)) => Self::signed_inf(neg),
             (Class::Zero(_), _) | (_, Class::Zero(_)) => Self::signed_zero(neg),
             (Class::Finite(a), Class::Finite(b)) => {
@@ -612,8 +667,10 @@ impl F128 {
     pub fn div(self, o: Self, fmt: Format) -> Self {
         let neg = self.is_sign_negative() != o.is_sign_negative();
         match (self.class(), o.class()) {
-            (Class::Nan, _) | (_, Class::Nan) => Self::nan_of(&[self, o]),
-            (Class::Inf(_), Class::Inf(_)) | (Class::Zero(_), Class::Zero(_)) => Self::NAN,
+            (Class::Nan, _) | (_, Class::Nan) => Self::nan2(self, o, fmt, true),
+            (Class::Inf(_), Class::Inf(_)) | (Class::Zero(_), Class::Zero(_)) => {
+                Self::default_nan(fmt)
+            }
             (Class::Inf(_), _) | (_, Class::Zero(_)) => Self::signed_inf(neg),
             (_, Class::Inf(_)) | (Class::Zero(_), _) => Self::signed_zero(neg),
             (Class::Finite(a), Class::Finite(b)) => {
@@ -638,6 +695,15 @@ impl F128 {
 
     /// `self * b + c` rounded once to `fmt`.
     pub fn mul_add(self, b: Self, c: Self, fmt: Format) -> Self {
+        if fmt.nan != NanRules::Ieee {
+            let q = Format::F128.with_nan_rules(NanRules::CompilerRt);
+            let r = match (self.is_finite() && b.is_finite(), c.is_finite()) {
+                (false, _) => self.mul(b, q).add(c, q),
+                (true, false) => c,
+                (true, true) => self.mul_add(b, c, Format::F128),
+            };
+            return r.to_format(fmt);
+        }
         let neg = self.is_sign_negative() != b.is_sign_negative();
         match (self.class(), b.class(), c.class()) {
             (Class::Nan, ..) | (_, Class::Nan, _) | (.., Class::Nan) => Self::nan_of(&[self, b, c]),
@@ -658,10 +724,11 @@ impl F128 {
 
     pub fn sqrt(self, fmt: Format) -> Self {
         let f = match self.class() {
+            Class::Nan if fmt.nan == NanRules::CompilerRt && fmt.prec == 113 => return Self::NAN,
             Class::Nan => return self.quiet(),
             Class::Zero(_) | Class::Inf(false) => return self,
-            Class::Inf(true) => return Self::NAN,
-            Class::Finite(f) if f.neg => return Self::NAN,
+            Class::Inf(true) => return Self::default_nan(fmt),
+            Class::Finite(f) if f.neg => return Self::default_nan(fmt),
             Class::Finite(f) => f,
         };
         // The radicand leads at bit 255 or 254, with an even exponent, so its
@@ -738,6 +805,25 @@ impl F128 {
     /// The nearest integer, a half rounded away from zero.
     pub fn round(self) -> Self {
         self.to_int(ToInt::HalfAway)
+    }
+
+    /// `op` (`F128::floor`) of the value in `fmt`, a NaN unchanged by
+    /// compiler-rt's routines.
+    pub fn integral_in(self, op: fn(Self) -> Self, fmt: Format) -> Self {
+        if self.is_nan() && fmt.nan != NanRules::Ieee {
+            self
+        } else {
+            op(self)
+        }
+    }
+
+    /// The remainder of the division truncated toward zero in `fmt`.
+    pub fn rem_in(self, o: Self, fmt: Format) -> Self {
+        match (self.class(), o.class()) {
+            (Class::Nan, _) | (_, Class::Nan) => Self::nan2(self, o, fmt, false),
+            (Class::Inf(_), _) | (_, Class::Zero(_)) => Self::default_nan(fmt),
+            _ => self % o,
+        }
     }
 
     /// The order of the values; `None` when either is a NaN.
@@ -876,6 +962,35 @@ mod tests {
             true => soft.is_nan(),
             false => soft.image(Format::F32) as u32 == hard.to_bits(),
         }
+    }
+
+    #[test]
+    fn compiler_rt_and_x87_nan_rules() {
+        let rt = Format::F128.with_nan_rules(NanRules::CompilerRt);
+        let (one, zero) = (F128::ONE, F128::ZERO);
+        let q = F128::from_image(0x7fff_8123_4000_0000 << 64, rt);
+        let s = F128::from_image(0x7fff_0567_8000_0000 << 64, rt);
+        let bits = |v: F128| v.image(rt) >> 64;
+        assert_eq!(bits(zero.div(zero, rt)), 0x7fff_8000_0000_0000);
+        assert_eq!(bits(s.add(q, rt)), 0x7fff_8567_8000_0000);
+        assert_eq!(bits(one.sub(q, rt)), 0xffff_8123_4000_0000);
+        assert_eq!(bits(s.sqrt(rt)), 0x7fff_8000_0000_0000);
+        assert_eq!(bits(s.integral_in(F128::floor, rt)), 0x7fff_0567_8000_0000);
+        assert_eq!(bits(one.mul_add(one, s, rt)), 0x7fff_0567_8000_0000);
+        assert_eq!(bits(one.rem_in(zero, rt)), 0x7fff_8000_0000_0000);
+        let x87 = Format::F80.with_nan_rules(NanRules::X87);
+        let q = F128::from_image(0x7fff_c091_a000_0000_0000, x87);
+        let s = F128::from_image(0x7fff_82b3_c000_0000_0000, x87);
+        let bits = |v: F128| v.image(x87);
+        assert_eq!(bits(zero.div(zero, x87)), 0xffff_c000_0000_0000_0000);
+        assert_eq!(bits(s.add(q, x87)), 0x7fff_c091_a000_0000_0000);
+        assert_eq!(bits(s.div(q, x87)), 0x7fff_c091_a000_0000_0000);
+        assert_eq!(bits(one.sub(q, x87)), 0x7fff_c091_a000_0000_0000);
+        assert_eq!(bits(s.sqrt(x87)), 0x7fff_c2b3_c000_0000_0000);
+        assert_eq!(
+            bits(zero.mul_add(F128::INFINITY, one, x87)),
+            0x7fff_c000_0000_0000_0000
+        );
     }
 
     #[test]

@@ -1,9 +1,12 @@
 //! Zig 0.17.1 compiler-rt's `f32`, `f64`, `f80` and `f128` sin, cos, tan,
-//! exp, exp2, log, log2 and log10 (`lib/compiler_rt`), with the `std.math`
-//! helpers they use; `compiler_rt.LICENSE` holds their licenses. `@sin` and
-//! the other transcendental builtins call them at run time and evaluate them
-//! at comptime, as Zig does, an `f16` through the `f32` routine. The
-//! statements that only raise IEEE flags are left out.
+//! exp, exp2, log, log2 and log10, and its `f80` and `f128` arithmetic,
+//! remainder, square root, rounding, fused multiply-add and conversions
+//! (`lib/compiler_rt`), with the `std.math` helpers they use;
+//! `compiler_rt.LICENSE` holds their licenses. The transcendental builtins
+//! call them at run time and evaluate them at comptime, as Zig does, an
+//! `f16` through the `f32` routine; `crate::zig::rt_routines` names the
+//! other operations that call them. The statements that only raise IEEE
+//! flags are left out.
 
 const math = struct {
     const pi = 3.14159265358979323846264338327950288419716939937510;
@@ -207,6 +210,101 @@ const math = struct {
         }
 
         return e - exponentBias;
+    }
+
+    const F80 = struct {
+        fraction: u64,
+        exp: u16,
+
+        fn toFloat(self: F80) f80 {
+            const int = (@as(u80, self.exp) << 64) | self.fraction;
+            return @as(f80, @bitCast(int));
+        }
+
+        fn fromFloat(x: f80) F80 {
+            const int = @as(u80, @bitCast(x));
+            return .{ .fraction = @as(u64, @truncate(int)), .exp = @as(u16, @truncate(int >> 64)) };
+        }
+    };
+
+    fn Log2Int(comptime T: type) type {
+        const bits: u16 = @typeInfo(T).int.bits;
+        return @Int(.unsigned, 16 - @clz(bits - 1));
+    }
+
+    fn ceilPowerOfTwoAssert(comptime T: type, value: T) T {
+        var p: T = 1;
+        while (p < value) p <<= 1;
+        return p;
+    }
+
+    fn maxInt(comptime T: type) comptime_int {
+        const info = @typeInfo(T).int;
+        return (1 << (info.bits - @intFromBool(info.signedness == .signed))) - 1;
+    }
+
+    fn floatMin(comptime T: type) T {
+        return reconstruct(T, 1, mantissaOne(T));
+    }
+
+    fn copysign(magnitude: anytype, sign: @TypeOf(magnitude)) @TypeOf(magnitude) {
+        const T = @TypeOf(magnitude);
+        const TBits = @Int(.unsigned, @typeInfo(T).float.bits);
+        const sign_bit_mask = @as(TBits, 1) << (@bitSizeOf(T) - 1);
+        const mag = @as(TBits, @bitCast(magnitude)) & ~sign_bit_mask;
+        const sgn = @as(TBits, @bitCast(sign)) & sign_bit_mask;
+        return @as(T, @bitCast(mag | sgn));
+    }
+
+    fn frexp(x: anytype) Frexp(@TypeOf(x)) {
+        const T: type = @TypeOf(x);
+        const bits: comptime_int = @typeInfo(T).float.bits;
+        const Int: type = @Int(.unsigned, bits);
+        const exp_bits: comptime_int = floatExponentBits(T);
+        const mant_bits: comptime_int = floatMantissaBits(T);
+        const frac_bits: comptime_int = floatFractionalBits(T);
+        const exp_min: comptime_int = 1 - floatExponentMax(T);
+        const ExpInt: type = @Int(.unsigned, exp_bits);
+        const MantInt: type = @Int(.unsigned, mant_bits);
+        const FracInt: type = @Int(.unsigned, frac_bits);
+        const unreal_exponent: comptime_int = (1 << exp_bits) - 1;
+        const bias: comptime_int = (1 << (exp_bits - 1)) - 2;
+        const exp_mask: comptime_int = unreal_exponent << mant_bits;
+        const zero_exponent: comptime_int = bias << mant_bits;
+        const sign_mask: comptime_int = 1 << (bits - 1);
+        const not_exp: comptime_int = ~@as(Int, exp_mask);
+        const ones_place: comptime_int = mant_bits - frac_bits;
+        const extra_denorm_shift: comptime_int = 1 - ones_place;
+
+        var result: Frexp(T) = undefined;
+        var v: Int = @bitCast(x);
+        const m: MantInt = @truncate(v);
+        const e: ExpInt = @truncate(v >> mant_bits);
+        switch (e) {
+            0 => {
+                if (m != 0) {
+                    const offset = @clz(m);
+                    const shift = offset + extra_denorm_shift;
+                    v &= sign_mask;
+                    v |= zero_exponent;
+                    v |= if (shift >= mant_bits) 0 else @as(MantInt, m) << @intCast(shift);
+                    result.exponent = exp_min - @as(i32, offset) + ones_place;
+                } else {
+                    result.exponent = 0;
+                }
+            },
+            unreal_exponent => {
+                result.exponent = undefined;
+                if (@as(FracInt, @truncate(v)) == 0) result.exponent = 0;
+            },
+            else => {
+                v &= not_exp;
+                v |= zero_exponent;
+                result.exponent = @as(i32, e) - bias;
+            },
+        }
+        result.significand = @bitCast(v);
+        return result;
     }
 };
 
@@ -4057,3 +4155,1931 @@ const rem_pio2f_impl = struct {
         return n;
     }
 };
+
+pub inline fn fneg(a: anytype) @TypeOf(a) {
+    const F = @TypeOf(a);
+    const bits = @typeInfo(F).float.bits;
+    const U = @Int(.unsigned, bits);
+    const sign_bit_mask = @as(U, 1) << (bits - 1);
+    const negated = @as(U, @bitCast(a)) ^ sign_bit_mask;
+    return @bitCast(negated);
+}
+
+pub fn normalize(comptime T: type, significand: *@Int(.unsigned, @typeInfo(T).float.bits)) i32 {
+    const Z = @Int(.unsigned, @typeInfo(T).float.bits);
+    const integerBit = @as(Z, 1) << math.floatFractionalBits(T);
+
+    const shift = @clz(significand.*) - @clz(integerBit);
+    significand.* <<= @as(math.Log2Int(Z), @intCast(shift));
+    return @as(i32, 1) - shift;
+}
+
+pub fn wideMultiply(comptime Z: type, a: Z, b: Z, hi: *Z, lo: *Z) void {
+    switch (Z) {
+        u16 => {
+            // 16x16 --> 32 bit multiply
+            const product = @as(u32, a) * @as(u32, b);
+            hi.* = @intCast(product >> 16);
+            lo.* = @truncate(product);
+        },
+        u32 => {
+            // 32x32 --> 64 bit multiply
+            const product = @as(u64, a) * @as(u64, b);
+            hi.* = @truncate(product >> 32);
+            lo.* = @truncate(product);
+        },
+        u64 => {
+            const S = struct {
+                fn loWord(x: u64) u64 {
+                    return @as(u32, @truncate(x));
+                }
+                fn hiWord(x: u64) u64 {
+                    return @as(u32, @truncate(x >> 32));
+                }
+            };
+            // 64x64 -> 128 wide multiply for platforms that don't have such an operation;
+            // many 64-bit platforms have this operation, but they tend to have hardware
+            // floating-point, so we don't bother with a special case for them here.
+            // Each of the component 32x32 -> 64 products
+            const plolo: u64 = S.loWord(a) * S.loWord(b);
+            const plohi: u64 = S.loWord(a) * S.hiWord(b);
+            const philo: u64 = S.hiWord(a) * S.loWord(b);
+            const phihi: u64 = S.hiWord(a) * S.hiWord(b);
+            // Sum terms that contribute to lo in a way that allows us to get the carry
+            const r0: u64 = S.loWord(plolo);
+            const r1: u64 = S.hiWord(plolo) +% S.loWord(plohi) +% S.loWord(philo);
+            lo.* = r0 +% (r1 << 32);
+            // Sum terms contributing to hi with the carry from lo
+            hi.* = S.hiWord(plohi) +% S.hiWord(philo) +% S.hiWord(r1) +% phihi;
+        },
+        u128 => {
+            const Word_LoMask: u64 = 0x00000000ffffffff;
+            const Word_HiMask: u64 = 0xffffffff00000000;
+            const Word_FullMask: u64 = 0xffffffffffffffff;
+            const S = struct {
+                fn Word_1(x: u128) u64 {
+                    return @as(u32, @truncate(x >> 96));
+                }
+                fn Word_2(x: u128) u64 {
+                    return @as(u32, @truncate(x >> 64));
+                }
+                fn Word_3(x: u128) u64 {
+                    return @as(u32, @truncate(x >> 32));
+                }
+                fn Word_4(x: u128) u64 {
+                    return @as(u32, @truncate(x));
+                }
+            };
+            // 128x128 -> 256 wide multiply for platforms that don't have such an operation;
+            // many 64-bit platforms have this operation, but they tend to have hardware
+            // floating-point, so we don't bother with a special case for them here.
+
+            const product11: u64 = S.Word_1(a) * S.Word_1(b);
+            const product12: u64 = S.Word_1(a) * S.Word_2(b);
+            const product13: u64 = S.Word_1(a) * S.Word_3(b);
+            const product14: u64 = S.Word_1(a) * S.Word_4(b);
+            const product21: u64 = S.Word_2(a) * S.Word_1(b);
+            const product22: u64 = S.Word_2(a) * S.Word_2(b);
+            const product23: u64 = S.Word_2(a) * S.Word_3(b);
+            const product24: u64 = S.Word_2(a) * S.Word_4(b);
+            const product31: u64 = S.Word_3(a) * S.Word_1(b);
+            const product32: u64 = S.Word_3(a) * S.Word_2(b);
+            const product33: u64 = S.Word_3(a) * S.Word_3(b);
+            const product34: u64 = S.Word_3(a) * S.Word_4(b);
+            const product41: u64 = S.Word_4(a) * S.Word_1(b);
+            const product42: u64 = S.Word_4(a) * S.Word_2(b);
+            const product43: u64 = S.Word_4(a) * S.Word_3(b);
+            const product44: u64 = S.Word_4(a) * S.Word_4(b);
+
+            const sum0: u128 = @as(u128, product44);
+            const sum1: u128 = @as(u128, product34) +%
+                @as(u128, product43);
+            const sum2: u128 = @as(u128, product24) +%
+                @as(u128, product33) +%
+                @as(u128, product42);
+            const sum3: u128 = @as(u128, product14) +%
+                @as(u128, product23) +%
+                @as(u128, product32) +%
+                @as(u128, product41);
+            const sum4: u128 = @as(u128, product13) +%
+                @as(u128, product22) +%
+                @as(u128, product31);
+            const sum5: u128 = @as(u128, product12) +%
+                @as(u128, product21);
+            const sum6: u128 = @as(u128, product11);
+
+            const r0: u128 = (sum0 & Word_FullMask) +%
+                ((sum1 & Word_LoMask) << 32);
+            const r1: u128 = (sum0 >> 64) +%
+                ((sum1 >> 32) & Word_FullMask) +%
+                (sum2 & Word_FullMask) +%
+                ((sum3 << 32) & Word_HiMask);
+
+            lo.* = r0 +% (r1 << 64);
+            hi.* = (r1 >> 64) +%
+                (sum1 >> 96) +%
+                (sum2 >> 64) +%
+                (sum3 >> 32) +%
+                sum4 +%
+                (sum5 << 32) +%
+                (sum6 << 64);
+        },
+        else => @compileError("unsupported"),
+    }
+}
+
+pub fn add_f128(a: f128, b: f128) f128 {
+    return addf3(f128, a, b);
+}
+
+pub fn add_f80(a: f80, b: f80) f80 {
+    return addf3(f80, a, b);
+}
+
+/// Ported from:
+///
+/// https://github.com/llvm/llvm-project/blob/02d85149a05cb1f6dc49f0ba7a2ceca53718ae17/compiler-rt/lib/builtins/fp_add_impl.inc
+inline fn addf3(comptime T: type, a: T, b: T) T {
+    const bits = @typeInfo(T).float.bits;
+    const Z = @Int(.unsigned, bits);
+
+    const typeWidth = bits;
+    const significandBits = math.floatMantissaBits(T);
+    const fractionalBits = math.floatFractionalBits(T);
+    const exponentBits = math.floatExponentBits(T);
+
+    const signBit = (@as(Z, 1) << (significandBits + exponentBits));
+    const maxExponent = ((1 << exponentBits) - 1);
+
+    const integerBit = (@as(Z, 1) << fractionalBits);
+    const quietBit = integerBit >> 1;
+    const significandMask = (@as(Z, 1) << significandBits) - 1;
+
+    const absMask = signBit - 1;
+    const qnanRep = @as(Z, @bitCast(math.nan(T))) | quietBit;
+
+    var aRep: Z = @bitCast(a);
+    var bRep: Z = @bitCast(b);
+    const aAbs = aRep & absMask;
+    const bAbs = bRep & absMask;
+
+    const infRep: Z = @bitCast(math.inf(T));
+
+    // Detect if a or b is zero, infinity, or NaN.
+    if (aAbs -% @as(Z, 1) >= infRep - @as(Z, 1) or
+        bAbs -% @as(Z, 1) >= infRep - @as(Z, 1))
+    {
+        // NaN + anything = qNaN
+        if (aAbs > infRep) return @bitCast(@as(Z, @bitCast(a)) | quietBit);
+        // anything + NaN = qNaN
+        if (bAbs > infRep) return @bitCast(@as(Z, @bitCast(b)) | quietBit);
+
+        if (aAbs == infRep) {
+            // +/-infinity + -/+infinity = qNaN
+            if ((@as(Z, @bitCast(a)) ^ @as(Z, @bitCast(b))) == signBit) {
+                return @bitCast(qnanRep);
+            }
+            // +/-infinity + anything remaining = +/- infinity
+            else {
+                return a;
+            }
+        }
+
+        // anything remaining + +/-infinity = +/-infinity
+        if (bAbs == infRep) return b;
+
+        // zero + anything = anything
+        if (aAbs == 0) {
+            // but we need to get the sign right for zero + zero
+            if (bAbs == 0) {
+                return @bitCast(@as(Z, @bitCast(a)) & @as(Z, @bitCast(b)));
+            } else {
+                return b;
+            }
+        }
+
+        // anything + zero = anything
+        if (bAbs == 0) return a;
+    }
+
+    // Swap a and b if necessary so that a has the larger absolute value.
+    if (bAbs > aAbs) {
+        const temp = aRep;
+        aRep = bRep;
+        bRep = temp;
+    }
+
+    // Extract the exponent and significand from the (possibly swapped) a and b.
+    var aExponent: i32 = @intCast((aRep >> significandBits) & maxExponent);
+    var bExponent: i32 = @intCast((bRep >> significandBits) & maxExponent);
+    var aSignificand = aRep & significandMask;
+    var bSignificand = bRep & significandMask;
+
+    // Normalize any denormals, and adjust the exponent accordingly.
+    if (aExponent == 0) aExponent = normalize(T, &aSignificand);
+    if (bExponent == 0) bExponent = normalize(T, &bSignificand);
+
+    // The sign of the result is the sign of the larger operand, a.  If they
+    // have opposite signs, we are performing a subtraction; otherwise addition.
+    const resultSign = aRep & signBit;
+    const subtraction = (aRep ^ bRep) & signBit != 0;
+
+    // Shift the significands to give us round, guard and sticky, and or in the
+    // implicit significand bit.  (If we fell through from the denormal path it
+    // was already set by normalize( ), but setting it twice won't hurt
+    // anything.)
+    aSignificand = (aSignificand | integerBit) << 3;
+    bSignificand = (bSignificand | integerBit) << 3;
+
+    // Shift the significand of b by the difference in exponents, with a sticky
+    // bottom bit to get rounding correct.
+    const @"align": u32 = @intCast(aExponent - bExponent);
+    if (@"align" != 0) {
+        if (@"align" < typeWidth) {
+            const sticky = if (bSignificand << @intCast(typeWidth - @"align") != 0) @as(Z, 1) else 0;
+            bSignificand = (bSignificand >> @truncate(@"align")) | sticky;
+        } else {
+            bSignificand = 1; // sticky; b is known to be non-zero.
+        }
+    }
+    if (subtraction) {
+        aSignificand -= bSignificand;
+        // If a == -b, return +zero.
+        if (aSignificand == 0) return @bitCast(@as(Z, 0));
+
+        // If partial cancellation occurred, we need to left-shift the result
+        // and adjust the exponent:
+        if (aSignificand < integerBit << 3) {
+            const shift = @as(i32, @intCast(@clz(aSignificand))) - @as(i32, @intCast(@clz(integerBit << 3)));
+            aSignificand <<= @intCast(shift);
+            aExponent -= shift;
+        }
+    } else { // addition
+        aSignificand += bSignificand;
+
+        // If the addition carried up, we need to right-shift the result and
+        // adjust the exponent:
+        if (aSignificand & (integerBit << 4) != 0) {
+            const sticky = aSignificand & 1;
+            aSignificand = aSignificand >> 1 | sticky;
+            aExponent += 1;
+        }
+    }
+
+    // If we have overflowed the type, return +/- infinity:
+    if (aExponent >= maxExponent) return @bitCast(infRep | resultSign);
+
+    if (aExponent <= 0) {
+        // Result is denormal; the exponent and round/sticky bits are zero.
+        // All we need to do is shift the significand and apply the correct sign.
+        aSignificand >>= @intCast(4 - aExponent);
+        return @bitCast(resultSign | aSignificand);
+    }
+
+    // Low three bits are round, guard, and sticky.
+    const roundGuardSticky = aSignificand & 0x7;
+
+    // Shift the significand into place, and mask off the integer bit, if it's implicit.
+    var result = (aSignificand >> 3) & significandMask;
+
+    // Insert the exponent and sign.
+    result |= @as(Z, @intCast(aExponent)) << significandBits;
+    result |= resultSign;
+
+    // Final rounding.  The result may overflow to infinity, but that is the
+    // correct result in that case.
+    if (roundGuardSticky > 0x4) result += 1;
+    if (roundGuardSticky == 0x4) result += result & 1;
+
+    // Restore any explicit integer bit, if it was rounded off
+    if (significandBits != fractionalBits) {
+        if ((result >> significandBits) != 0) result |= integerBit;
+    }
+
+    return @bitCast(result);
+}
+
+pub fn sub_f128(a: f128, b: f128) f128 {
+    return add_f128(a, fneg(b));
+}
+
+pub fn sub_f80(a: f80, b: f80) f80 {
+    return add_f80(a, fneg(b));
+}
+
+/// Returns a power-of-two integer type that is large enough to contain
+/// the significand of T, including an explicit integer bit
+fn PowerOfTwoSignificandZ(comptime T: type) type {
+    const bits = math.ceilPowerOfTwoAssert(u16, math.floatFractionalBits(T) + 1);
+    return @Int(.unsigned, bits);
+}
+
+pub fn mul_f128(a: f128, b: f128) f128 {
+    return mulf3(f128, a, b);
+}
+
+pub fn mul_f80(a: f80, b: f80) f80 {
+    return mulf3(f80, a, b);
+}
+
+/// Ported from:
+/// https://github.com/llvm/llvm-project/blob/2ffb1b0413efa9a24eb3c49e710e36f92e2cb50b/compiler-rt/lib/builtins/fp_mul_impl.inc
+inline fn mulf3(comptime T: type, a: T, b: T) T {
+    @setRuntimeSafety(false);
+    const typeWidth = @typeInfo(T).float.bits;
+    const significandBits = math.floatMantissaBits(T);
+    const fractionalBits = math.floatFractionalBits(T);
+    const exponentBits = math.floatExponentBits(T);
+
+    const Z = @Int(.unsigned, typeWidth);
+
+    // ZSignificand is large enough to contain the significand, including an explicit integer bit
+    const ZSignificand = PowerOfTwoSignificandZ(T);
+    const ZSignificandBits = @typeInfo(ZSignificand).int.bits;
+
+    const roundBit = (1 << (ZSignificandBits - 1));
+    const signBit = (@as(Z, 1) << (significandBits + exponentBits));
+    const maxExponent = ((1 << exponentBits) - 1);
+    const exponentBias = (maxExponent >> 1);
+
+    const integerBit = (@as(ZSignificand, 1) << fractionalBits);
+    const quietBit = integerBit >> 1;
+    const significandMask = (@as(Z, 1) << significandBits) - 1;
+
+    const absMask = signBit - 1;
+    const qnanRep = @as(Z, @bitCast(math.nan(T))) | quietBit;
+    const infRep: Z = @bitCast(math.inf(T));
+    const minNormalRep: Z = @bitCast(math.floatMin(T));
+
+    const ZExp = if (typeWidth >= 32) u32 else Z;
+    const aExponent: ZExp = @truncate((@as(Z, @bitCast(a)) >> significandBits) & maxExponent);
+    const bExponent: ZExp = @truncate((@as(Z, @bitCast(b)) >> significandBits) & maxExponent);
+    const productSign: Z = (@as(Z, @bitCast(a)) ^ @as(Z, @bitCast(b))) & signBit;
+
+    var aSignificand: ZSignificand = @intCast(@as(Z, @bitCast(a)) & significandMask);
+    var bSignificand: ZSignificand = @intCast(@as(Z, @bitCast(b)) & significandMask);
+    var scale: i32 = 0;
+
+    // Detect if a or b is zero, denormal, infinity, or NaN.
+    if (aExponent -% 1 >= maxExponent - 1 or bExponent -% 1 >= maxExponent - 1) {
+        const aAbs: Z = @as(Z, @bitCast(a)) & absMask;
+        const bAbs: Z = @as(Z, @bitCast(b)) & absMask;
+
+        // NaN * anything = qNaN
+        if (aAbs > infRep) return @bitCast(@as(Z, @bitCast(a)) | quietBit);
+        // anything * NaN = qNaN
+        if (bAbs > infRep) return @bitCast(@as(Z, @bitCast(b)) | quietBit);
+
+        if (aAbs == infRep) {
+            // infinity * non-zero = +/- infinity
+            if (bAbs != 0) {
+                return @bitCast(aAbs | productSign);
+            } else {
+                // infinity * zero = NaN
+                return @bitCast(qnanRep);
+            }
+        }
+
+        if (bAbs == infRep) {
+            //? non-zero * infinity = +/- infinity
+            if (aAbs != 0) {
+                return @bitCast(bAbs | productSign);
+            } else {
+                // zero * infinity = NaN
+                return @bitCast(qnanRep);
+            }
+        }
+
+        // zero * anything = +/- zero
+        if (aAbs == 0) return @bitCast(productSign);
+        // anything * zero = +/- zero
+        if (bAbs == 0) return @bitCast(productSign);
+
+        // one or both of a or b is denormal, the other (if applicable) is a
+        // normal number.  Renormalize one or both of a and b, and set scale to
+        // include the necessary exponent adjustment.
+        if (aAbs < minNormalRep) scale += mulf3_normalize(T, &aSignificand);
+        if (bAbs < minNormalRep) scale += mulf3_normalize(T, &bSignificand);
+    }
+
+    // Or in the implicit significand bit.  (If we fell through from the
+    // denormal path it was already set by mulf3_normalize( ), but setting it twice
+    // won't hurt anything.)
+    aSignificand |= integerBit;
+    bSignificand |= integerBit;
+
+    // Get the significand of a*b.  Before multiplying the significands, shift
+    // one of them left to left-align it in the field.  Thus, the product will
+    // have (exponentBits + 2) integral digits, all but two of which must be
+    // zero.  Normalizing this result is just a conditional left-shift by one
+    // and bumping the exponent accordingly.
+    var productHi: ZSignificand = undefined;
+    var productLo: ZSignificand = undefined;
+    const left_align_shift = ZSignificandBits - fractionalBits - 1;
+    wideMultiply(ZSignificand, aSignificand, bSignificand << left_align_shift, &productHi, &productLo);
+
+    var productExponent: i32 = @as(i32, @intCast(aExponent + bExponent)) - exponentBias + scale;
+
+    // Normalize the significand, adjust exponent if needed.
+    if ((productHi & integerBit) != 0) {
+        productExponent +%= 1;
+    } else {
+        productHi = (productHi << 1) | (productLo >> (ZSignificandBits - 1));
+        productLo = productLo << 1;
+    }
+
+    // If we have overflowed the type, return +/- infinity.
+    if (productExponent >= maxExponent) return @bitCast(infRep | productSign);
+
+    var result: Z = undefined;
+    if (productExponent <= 0) {
+        // Result is denormal before rounding
+        //
+        // If the result is so small that it just underflows to zero, return
+        // a zero of the appropriate sign.  Mathematically there is no need to
+        // handle this case separately, but we make it a special case to
+        // simplify the shift logic.
+        const shift: u32 = @truncate(@as(Z, 1) -% @as(u32, @bitCast(productExponent)));
+        if (shift >= ZSignificandBits) return @bitCast(productSign);
+
+        // Otherwise, shift the significand of the result so that the round
+        // bit is the high bit of productLo.
+        const sticky = wideShrWithTruncation(ZSignificand, &productHi, &productLo, shift);
+        productLo |= @intFromBool(sticky);
+        result = productHi;
+
+        // We include the integer bit so that rounding will carry to the exponent,
+        // but it will be removed later if the result is still denormal
+        if (significandBits != fractionalBits) result |= integerBit;
+    } else {
+        // Result is normal before rounding; insert the exponent.
+        result = productHi & significandMask;
+        result |= @as(Z, @intCast(productExponent)) << significandBits;
+    }
+
+    // Final rounding.  The final result may overflow to infinity, or underflow
+    // to zero, but those are the correct results in those cases.  We use the
+    // default IEEE-754 round-to-nearest, ties-to-even rounding mode.
+    if (productLo > roundBit) result +%= 1;
+    if (productLo == roundBit) result +%= result & 1;
+
+    // Restore any explicit integer bit, if it was rounded off
+    if (significandBits != fractionalBits) {
+        if ((result >> significandBits) != 0) {
+            result |= integerBit;
+        } else {
+            result &= ~integerBit;
+        }
+    }
+
+    // Insert the sign of the result:
+    result |= productSign;
+
+    return @bitCast(result);
+}
+
+fn mulf3_normalize(comptime T: type, significand: *PowerOfTwoSignificandZ(T)) i32 {
+    const Z = PowerOfTwoSignificandZ(T);
+    const integerBit = @as(Z, 1) << math.floatFractionalBits(T);
+
+    const shift = @clz(significand.*) - @clz(integerBit);
+    significand.* <<= @intCast(shift);
+    return @as(i32, 1) - shift;
+}
+
+/// Returns `true` if the right shift is inexact (i.e. any bit shifted out is non-zero)
+///
+/// This is analogous to an shr version of `@shlWithOverflow`
+fn wideShrWithTruncation(comptime Z: type, hi: *Z, lo: *Z, count: u32) bool {
+    @setRuntimeSafety(false);
+    const typeWidth = @typeInfo(Z).int.bits;
+    var inexact = false;
+    if (count < typeWidth) {
+        inexact = (lo.* << @intCast(typeWidth -% count)) != 0;
+        lo.* = (hi.* << @intCast(typeWidth -% count)) | (lo.* >> @intCast(count));
+        hi.* = hi.* >> @intCast(count);
+    } else if (count < 2 * typeWidth) {
+        inexact = (hi.* << @intCast(2 * typeWidth -% count) | lo.*) != 0;
+        lo.* = hi.* >> @intCast(count -% typeWidth);
+        hi.* = 0;
+    } else {
+        inexact = (hi.* | lo.*) != 0;
+        lo.* = 0;
+        hi.* = 0;
+    }
+    return inexact;
+}
+
+pub fn div_f128(a: f128, b: f128) f128 {
+    const Z = @Int(.unsigned, 128);
+
+    const significandBits = math.floatMantissaBits(f128);
+    const exponentBits = math.floatExponentBits(f128);
+
+    const signBit = (@as(Z, 1) << (significandBits + exponentBits));
+    const maxExponent = ((1 << exponentBits) - 1);
+    const exponentBias = (maxExponent >> 1);
+
+    const implicitBit = (@as(Z, 1) << significandBits);
+    const quietBit = implicitBit >> 1;
+    const significandMask = implicitBit - 1;
+
+    const absMask = signBit - 1;
+    const exponentMask = absMask ^ significandMask;
+    const qnanRep = exponentMask | quietBit;
+    const infRep: Z = @bitCast(math.inf(f128));
+
+    const aExponent: u32 = @truncate((@as(Z, @bitCast(a)) >> significandBits) & maxExponent);
+    const bExponent: u32 = @truncate((@as(Z, @bitCast(b)) >> significandBits) & maxExponent);
+    const quotientSign: Z = (@as(Z, @bitCast(a)) ^ @as(Z, @bitCast(b))) & signBit;
+
+    var aSignificand: Z = @as(Z, @bitCast(a)) & significandMask;
+    var bSignificand: Z = @as(Z, @bitCast(b)) & significandMask;
+    var scale: i32 = 0;
+
+    // Detect if a or b is zero, denormal, infinity, or NaN.
+    if (aExponent -% 1 >= maxExponent - 1 or bExponent -% 1 >= maxExponent - 1) {
+        const aAbs: Z = @as(Z, @bitCast(a)) & absMask;
+        const bAbs: Z = @as(Z, @bitCast(b)) & absMask;
+
+        // NaN / anything = qNaN
+        if (aAbs > infRep) return @bitCast(@as(Z, @bitCast(a)) | quietBit);
+        // anything / NaN = qNaN
+        if (bAbs > infRep) return @bitCast(@as(Z, @bitCast(b)) | quietBit);
+
+        if (aAbs == infRep) {
+            // infinity / infinity = NaN
+            if (bAbs == infRep) {
+                return @bitCast(qnanRep);
+            }
+            // infinity / anything else = +/- infinity
+            else {
+                return @bitCast(aAbs | quotientSign);
+            }
+        }
+
+        // anything else / infinity = +/- 0
+        if (bAbs == infRep) return @bitCast(quotientSign);
+
+        if (aAbs == 0) {
+            // zero / zero = NaN
+            if (bAbs == 0) {
+                return @bitCast(qnanRep);
+            }
+            // zero / anything else = +/- zero
+            else {
+                return @bitCast(quotientSign);
+            }
+        }
+        // anything else / zero = +/- infinity
+        if (bAbs == 0) return @bitCast(infRep | quotientSign);
+
+        // one or both of a or b is denormal, the other (if applicable) is a
+        // normal number.  Renormalize one or both of a and b, and set scale to
+        // include the necessary exponent adjustment.
+        if (aAbs < implicitBit) scale +%= normalize(f128, &aSignificand);
+        if (bAbs < implicitBit) scale -%= normalize(f128, &bSignificand);
+    }
+
+    // Set the implicit significand bit.  If we fell through from the
+    // denormal path it was already set by normalize( ), but setting it twice
+    // won't hurt anything.
+    aSignificand |= implicitBit;
+    bSignificand |= implicitBit;
+    var quotientExponent: i32 = @as(i32, @bitCast(aExponent -% bExponent)) +% scale;
+
+    // Align the significand of b as a Q63 fixed-point number in the range
+    // [1, 2.0) and get a Q64 approximate reciprocal using a small minimax
+    // polynomial approximation: reciprocal = 3/4 + 1/sqrt(2) - b/2.  This
+    // is accurate to about 3.5 binary digits.
+    const q63b: u64 = @truncate(bSignificand >> 49);
+    var recip64 = @as(u64, 0x7504f333F9DE6484) -% q63b;
+    // 0x7504f333F9DE6484 / 2^64 + 1 = 3/4 + 1/sqrt(2)
+
+    // Now refine the reciprocal estimate using a Newton-Raphson iteration:
+    //
+    //     x1 = x0 * (2 - x0 * b)
+    //
+    // This doubles the number of correct binary digits in the approximation
+    // with each iteration.
+    var correction64: u64 = undefined;
+    correction64 = @truncate(~(@as(u128, recip64) *% q63b >> 64) +% 1);
+    recip64 = @truncate(@as(u128, recip64) *% correction64 >> 63);
+    correction64 = @truncate(~(@as(u128, recip64) *% q63b >> 64) +% 1);
+    recip64 = @truncate(@as(u128, recip64) *% correction64 >> 63);
+    correction64 = @truncate(~(@as(u128, recip64) *% q63b >> 64) +% 1);
+    recip64 = @truncate(@as(u128, recip64) *% correction64 >> 63);
+    correction64 = @truncate(~(@as(u128, recip64) *% q63b >> 64) +% 1);
+    recip64 = @truncate(@as(u128, recip64) *% correction64 >> 63);
+    correction64 = @truncate(~(@as(u128, recip64) *% q63b >> 64) +% 1);
+    recip64 = @truncate(@as(u128, recip64) *% correction64 >> 63);
+
+    // The reciprocal may have overflowed to zero if the upper half of b is
+    // exactly 1.0.  This would sabatoge the full-width final stage of the
+    // computation that follows, so we adjust the reciprocal down by one bit.
+    recip64 -%= 1;
+
+    // We need to perform one more iteration to get us to 112 binary digits;
+    // The last iteration needs to happen with extra precision.
+    const q127blo: u64 = @truncate(bSignificand << 15);
+    var correction: u128 = undefined;
+    var reciprocal: u128 = undefined;
+
+    // NOTE: This operation is equivalent to __multi3, which is not implemented
+    //       in some architecture
+    var r64q63: u128 = undefined;
+    var r64q127: u128 = undefined;
+    var r64cH: u128 = undefined;
+    var r64cL: u128 = undefined;
+    var dummy: u128 = undefined;
+    wideMultiply(u128, recip64, q63b, &dummy, &r64q63);
+    wideMultiply(u128, recip64, q127blo, &dummy, &r64q127);
+
+    correction = -%(r64q63 + (r64q127 >> 64));
+
+    const cHi: u64 = @truncate(correction >> 64);
+    const cLo: u64 = @truncate(correction);
+
+    wideMultiply(u128, recip64, cHi, &dummy, &r64cH);
+    wideMultiply(u128, recip64, cLo, &dummy, &r64cL);
+
+    reciprocal = r64cH + (r64cL >> 64);
+
+    // Adjust the final 128-bit reciprocal estimate downward to ensure that it
+    // is strictly smaller than the infinitely precise exact reciprocal. Because
+    // the computation of the Newton-Raphson step is truncating at every step,
+    // this adjustment is small; most of the work is already done.
+    reciprocal -%= 2;
+
+    // The numerical reciprocal is accurate to within 2^-112, lies in the
+    // interval [0.5, 1.0), and is strictly smaller than the true reciprocal
+    // of b.  Multiplying a by this reciprocal thus gives a numerical q = a/b
+    // in Q127 with the following properties:
+    //
+    //    1. q < a/b
+    //    2. q is in the interval [0.5, 2.0)
+    //    3. The error in q is bounded away from 2^-113 (actually, we have a
+    //       couple of bits to spare, but this is all we need).
+
+    // We need a 128 x 128 multiply high to compute q.
+    var quotient: u128 = undefined;
+    var quotientLo: u128 = undefined;
+    wideMultiply(u128, aSignificand << 2, reciprocal, &quotient, &quotientLo);
+
+    // Two cases: quotient is in [0.5, 1.0) or quotient is in [1.0, 2.0).
+    // In either case, we are going to compute a residual of the form
+    //
+    //     r = a - q*b
+    //
+    // We know from the construction of q that r satisfies:
+    //
+    //     0 <= r < ulp(q)*b
+    //
+    // If r is greater than 1/2 ulp(q)*b, then q rounds up.  Otherwise, we
+    // already have the correct result.  The exact halfway case cannot occur.
+    // We also take this time to right shift quotient if it falls in the [1,2)
+    // range and adjust the exponent accordingly.
+    var residual: u128 = undefined;
+    var qb: u128 = undefined;
+
+    if (quotient < (implicitBit << 1)) {
+        wideMultiply(u128, quotient, bSignificand, &dummy, &qb);
+        residual = (aSignificand << 113) -% qb;
+        quotientExponent -%= 1;
+    } else {
+        quotient >>= 1;
+        wideMultiply(u128, quotient, bSignificand, &dummy, &qb);
+        residual = (aSignificand << 112) -% qb;
+    }
+
+    const writtenExponent = quotientExponent +% exponentBias;
+
+    if (writtenExponent >= maxExponent) {
+        // If we have overflowed the exponent, return infinity.
+        return @bitCast(infRep | quotientSign);
+    } else if (writtenExponent < 1) {
+        if (writtenExponent == 0) {
+            // Check whether the rounded result is normal.
+            const round = @intFromBool((residual << 1) > bSignificand);
+            // Clear the implicit bit.
+            var absResult = quotient & significandMask;
+            // Round.
+            absResult += round;
+            if ((absResult & ~significandMask) > 0) {
+                // The rounded result is normal; return it.
+                return @bitCast(absResult | quotientSign);
+            }
+            // Result is denormal with exponent 0
+            return @bitCast(absResult | quotientSign);
+        } else {
+            // For denormals with writtenExponent < 0,
+            // the implicit bit must be shifted into the mantissa (IEEE 754)
+            const shiftAmount = @as(u7, @intCast(1 - writtenExponent));
+
+            // Check for underflow
+            if (shiftAmount > significandBits) {
+                return @bitCast(quotientSign);
+            }
+
+            // Round the quotient before pushing
+            const shouldRound = (residual << 1) > bSignificand;
+            const roundedQuotient = quotient +% @as(u113, @intFromBool(shouldRound));
+
+            // Move to the denormal range and apply the mask
+            const denormQuotient = roundedQuotient >> shiftAmount;
+            const absResult = denormQuotient & significandMask;
+
+            //  Add sign to denormal mantissa and return
+            return @bitCast(absResult | quotientSign);
+        }
+    } else {
+        const round = @intFromBool((residual << 1) >= bSignificand);
+        // Clear the implicit bit
+        var absResult = quotient & significandMask;
+        // Insert the exponent
+        absResult |= @as(Z, @intCast(writtenExponent)) << significandBits;
+        // Round
+        absResult +%= round;
+        // Insert the sign and return
+        return @bitCast(absResult | quotientSign);
+    }
+}
+
+pub fn div_f80(a: f80, b: f80) f80 {
+    const T = f80;
+    const Z = @Int(.unsigned, @bitSizeOf(T));
+
+    const significandBits = math.floatMantissaBits(T);
+    const fractionalBits = math.floatFractionalBits(T);
+    const exponentBits = math.floatExponentBits(T);
+
+    const signBit = (@as(Z, 1) << (significandBits + exponentBits));
+    const maxExponent = ((1 << exponentBits) - 1);
+    const exponentBias = (maxExponent >> 1);
+
+    const integerBit = (@as(Z, 1) << fractionalBits);
+    const quietBit = integerBit >> 1;
+    const significandMask = (@as(Z, 1) << significandBits) - 1;
+
+    const absMask = signBit - 1;
+    const qnanRep = @as(Z, @bitCast(math.nan(T))) | quietBit;
+    const infRep: Z = @bitCast(math.inf(T));
+
+    const aExponent: u32 = @truncate((@as(Z, @bitCast(a)) >> significandBits) & maxExponent);
+    const bExponent: u32 = @truncate((@as(Z, @bitCast(b)) >> significandBits) & maxExponent);
+    const quotientSign: Z = (@as(Z, @bitCast(a)) ^ @as(Z, @bitCast(b))) & signBit;
+
+    var aSignificand: Z = @as(Z, @bitCast(a)) & significandMask;
+    var bSignificand: Z = @as(Z, @bitCast(b)) & significandMask;
+    var scale: i32 = 0;
+
+    // Detect if a or b is zero, denormal, infinity, or NaN.
+    if (aExponent -% 1 >= maxExponent - 1 or bExponent -% 1 >= maxExponent - 1) {
+        const aAbs: Z = @as(Z, @bitCast(a)) & absMask;
+        const bAbs: Z = @as(Z, @bitCast(b)) & absMask;
+
+        // NaN / anything = qNaN
+        if (aAbs > infRep) return @bitCast(@as(Z, @bitCast(a)) | quietBit);
+        // anything / NaN = qNaN
+        if (bAbs > infRep) return @bitCast(@as(Z, @bitCast(b)) | quietBit);
+
+        if (aAbs == infRep) {
+            // infinity / infinity = NaN
+            if (bAbs == infRep) {
+                return @bitCast(qnanRep);
+            }
+            // infinity / anything else = +/- infinity
+            else {
+                return @bitCast(aAbs | quotientSign);
+            }
+        }
+
+        // anything else / infinity = +/- 0
+        if (bAbs == infRep) return @bitCast(quotientSign);
+
+        if (aAbs == 0) {
+            // zero / zero = NaN
+            if (bAbs == 0) {
+                return @bitCast(qnanRep);
+            }
+            // zero / anything else = +/- zero
+            else {
+                return @bitCast(quotientSign);
+            }
+        }
+        // anything else / zero = +/- infinity
+        if (bAbs == 0) return @bitCast(infRep | quotientSign);
+
+        // one or both of a or b is denormal, the other (if applicable) is a
+        // normal number.  Renormalize one or both of a and b, and set scale to
+        // include the necessary exponent adjustment.
+        if (aAbs < integerBit) scale +%= normalize(T, &aSignificand);
+        if (bAbs < integerBit) scale -%= normalize(T, &bSignificand);
+    }
+    var quotientExponent: i32 = @as(i32, @bitCast(aExponent -% bExponent)) +% scale;
+
+    // Align the significand of b as a Q63 fixed-point number in the range
+    // [1, 2.0) and get a Q64 approximate reciprocal using a small minimax
+    // polynomial approximation: reciprocal = 3/4 + 1/sqrt(2) - b/2.  This
+    // is accurate to about 3.5 binary digits.
+    const q63b: u64 = @intCast(bSignificand);
+    var recip64 = @as(u64, 0x7504f333F9DE6484) -% q63b;
+    // 0x7504f333F9DE6484 / 2^64 + 1 = 3/4 + 1/sqrt(2)
+
+    // Now refine the reciprocal estimate using a Newton-Raphson iteration:
+    //
+    //     x1 = x0 * (2 - x0 * b)
+    //
+    // This doubles the number of correct binary digits in the approximation
+    // with each iteration.
+    var correction64: u64 = undefined;
+    correction64 = @truncate(~(@as(u128, recip64) *% q63b >> 64) +% 1);
+    recip64 = @truncate(@as(u128, recip64) *% correction64 >> 63);
+    correction64 = @truncate(~(@as(u128, recip64) *% q63b >> 64) +% 1);
+    recip64 = @truncate(@as(u128, recip64) *% correction64 >> 63);
+    correction64 = @truncate(~(@as(u128, recip64) *% q63b >> 64) +% 1);
+    recip64 = @truncate(@as(u128, recip64) *% correction64 >> 63);
+    correction64 = @truncate(~(@as(u128, recip64) *% q63b >> 64) +% 1);
+    recip64 = @truncate(@as(u128, recip64) *% correction64 >> 63);
+    correction64 = @truncate(~(@as(u128, recip64) *% q63b >> 64) +% 1);
+    recip64 = @truncate(@as(u128, recip64) *% correction64 >> 63);
+
+    // The reciprocal may have overflowed to zero if the upper half of b is
+    // exactly 1.0.  This would sabatoge the full-width final stage of the
+    // computation that follows, so we adjust the reciprocal down by one bit.
+    recip64 -%= 1;
+
+    // We need to perform one more iteration to get us to 112 binary digits;
+    // The last iteration needs to happen with extra precision.
+
+    // NOTE: This operation is equivalent to __multi3, which is not implemented
+    //       in some architechures
+    var reciprocal: u128 = undefined;
+    var correction: u128 = undefined;
+    var dummy: u128 = undefined;
+    wideMultiply(u128, recip64, q63b, &dummy, &correction);
+
+    correction = -%correction;
+
+    const cHi: u64 = @truncate(correction >> 64);
+    const cLo: u64 = @truncate(correction);
+
+    var r64cH: u128 = undefined;
+    var r64cL: u128 = undefined;
+    wideMultiply(u128, recip64, cHi, &dummy, &r64cH);
+    wideMultiply(u128, recip64, cLo, &dummy, &r64cL);
+
+    reciprocal = r64cH + (r64cL >> 64);
+
+    // Adjust the final 128-bit reciprocal estimate downward to ensure that it
+    // is strictly smaller than the infinitely precise exact reciprocal. Because
+    // the computation of the Newton-Raphson step is truncating at every step,
+    // this adjustment is small; most of the work is already done.
+    reciprocal -%= 2;
+
+    // The numerical reciprocal is accurate to within 2^-112, lies in the
+    // interval [0.5, 1.0), and is strictly smaller than the true reciprocal
+    // of b.  Multiplying a by this reciprocal thus gives a numerical q = a/b
+    // in Q127 with the following properties:
+    //
+    //    1. q < a/b
+    //    2. q is in the interval [0.5, 2.0)
+    //    3. The error in q is bounded away from 2^-63 (actually, we have
+    //       many bits to spare, but this is all we need).
+
+    // We need a 128 x 128 multiply high to compute q.
+    var quotient128: u128 = undefined;
+    var quotientLo: u128 = undefined;
+    wideMultiply(u128, aSignificand << 2, reciprocal, &quotient128, &quotientLo);
+
+    // Two cases: quotient is in [0.5, 1.0) or quotient is in [1.0, 2.0).
+    // Right shift the quotient if it falls in the [1,2) range and adjust the
+    // exponent accordingly.
+    const quotient: u64 = if (quotient128 < (integerBit << 1)) b: {
+        quotientExponent -= 1;
+        break :b @intCast(quotient128);
+    } else @intCast(quotient128 >> 1);
+
+    // We are going to compute a residual of the form
+    //
+    //     r = a - q*b
+    //
+    // We know from the construction of q that r satisfies:
+    //
+    //     0 <= r < ulp(q)*b
+    //
+    // If r is greater than 1/2 ulp(q)*b, then q rounds up.  Otherwise, we
+    // already have the correct result.  The exact halfway case cannot occur.
+    const residual: u64 = -%(quotient *% q63b);
+
+    const writtenExponent = quotientExponent + exponentBias;
+    if (writtenExponent >= maxExponent) {
+        // If we have overflowed the exponent, return infinity.
+        return @bitCast(infRep | quotientSign);
+    } else if (writtenExponent < 1) {
+        if (writtenExponent == 0) {
+            // Check whether the rounded result is normal.
+            if (residual > (bSignificand >> 1)) { // round
+                if (quotient == (integerBit - 1)) // If the rounded result is normal, return it
+                    return @bitCast(@as(Z, @bitCast(math.floatMin(T))) | quotientSign);
+            }
+        }
+        // Flush denormals to zero.  In the future, it would be nice to add
+        // code to round them correctly.
+        return @bitCast(quotientSign);
+    } else {
+        const round = @intFromBool(residual > (bSignificand >> 1));
+        // Insert the exponent
+        var absResult = quotient | (@as(Z, @intCast(writtenExponent)) << significandBits);
+        // Round
+        absResult +%= round;
+        // Insert the sign and return
+        return @bitCast(absResult | quotientSign | integerBit);
+    }
+}
+
+/// fmodq - floating modulo large, returns the remainder of division for f128 types
+/// Logic and flow heavily inspired by MUSL fmodl for 113 mantissa digits
+pub fn fmod_f128(a: f128, b: f128) f128 {
+    var amod = a;
+    var bmod = b;
+    const aPtr_u64: [*]u64 = @ptrCast(&amod);
+    const bPtr_u64: [*]u64 = @ptrCast(&bmod);
+    const aPtr_u16: [*]u16 = @ptrCast(&amod);
+    const bPtr_u16: [*]u16 = @ptrCast(&bmod);
+
+    const exp_and_sign_index = 7;
+    const low_index = 0;
+    const high_index = 1;
+
+    const signA = aPtr_u16[exp_and_sign_index] & 0x8000;
+    var expA: i32 = @intCast((aPtr_u16[exp_and_sign_index] & 0x7fff));
+    var expB: i32 = @intCast((bPtr_u16[exp_and_sign_index] & 0x7fff));
+
+    // There are 3 cases where the answer is undefined, check for:
+    //   - fmodq(val, 0)
+    //   - fmodq(val, NaN)
+    //   - fmodq(inf, val)
+    // The sign on checked values does not matter.
+    // Doing (a * b) / (a * b) produces undefined results
+    // because the three cases always produce undefined calculations:
+    //   - 0 / 0
+    //   - val * NaN
+    //   - inf / inf
+    if (b == 0 or math.isNan(b) or expA == 0x7fff) {
+        return (a * b) / (a * b);
+    }
+
+    // Remove the sign from both
+    aPtr_u16[exp_and_sign_index] = @bitCast(@as(i16, @intCast(expA)));
+    bPtr_u16[exp_and_sign_index] = @bitCast(@as(i16, @intCast(expB)));
+    if (amod <= bmod) {
+        if (amod == bmod) {
+            return 0 * a;
+        }
+        return a;
+    }
+
+    if (expA == 0) {
+        amod *= 0x1p120;
+        expA = @as(i32, aPtr_u16[exp_and_sign_index]) - 120;
+    }
+
+    if (expB == 0) {
+        bmod *= 0x1p120;
+        expB = @as(i32, bPtr_u16[exp_and_sign_index]) - 120;
+    }
+
+    // OR in extra non-stored mantissa digit
+    var highA: u64 = (aPtr_u64[high_index] & (math.maxInt(u64) >> 16)) | 1 << 48;
+    const highB: u64 = (bPtr_u64[high_index] & (math.maxInt(u64) >> 16)) | 1 << 48;
+    var lowA: u64 = aPtr_u64[low_index];
+    const lowB: u64 = bPtr_u64[low_index];
+
+    while (expA > expB) : (expA -= 1) {
+        var high = highA -% highB;
+        const low = lowA -% lowB;
+        if (lowA < lowB) {
+            high -%= 1;
+        }
+        if (high >> 63 == 0) {
+            if ((high | low) == 0) {
+                return 0 * a;
+            }
+            highA = 2 *% high + (low >> 63);
+            lowA = 2 *% low;
+        } else {
+            highA = 2 *% highA + (lowA >> 63);
+            lowA = 2 *% lowA;
+        }
+    }
+
+    var high = highA -% highB;
+    const low = lowA -% lowB;
+    if (lowA < lowB) {
+        high -= 1;
+    }
+    if (high >> 63 == 0) {
+        if ((high | low) == 0) {
+            return 0 * a;
+        }
+        highA = high;
+        lowA = low;
+    }
+
+    while (highA >> 48 == 0) {
+        highA = 2 *% highA + (lowA >> 63);
+        lowA = 2 *% lowA;
+        expA = expA - 1;
+    }
+
+    // Overwrite the current amod with the values in highA and lowA
+    aPtr_u64[high_index] = highA;
+    aPtr_u64[low_index] = lowA;
+
+    // Combine the exponent with the sign, normalize if happened to be denormalized
+    if (expA <= 0) {
+        aPtr_u16[exp_and_sign_index] = @as(u16, @truncate(@as(u32, @bitCast((expA +% 120))))) | signA;
+        amod *= 0x1p-120;
+    } else {
+        aPtr_u16[exp_and_sign_index] = @as(u16, @truncate(@as(u32, @bitCast(expA)))) | signA;
+    }
+
+    return amod;
+}
+
+/// fmodx - floating modulo large, returns the remainder of division for f80 types
+/// Logic and flow heavily inspired by MUSL fmodl for 113 mantissa digits
+pub fn fmod_f80(a: f80, b: f80) f80 {
+    const T = f80;
+    const Z = @Int(.unsigned, @bitSizeOf(T));
+
+    const significandBits = math.floatMantissaBits(T);
+    const fractionalBits = math.floatFractionalBits(T);
+    const exponentBits = math.floatExponentBits(T);
+
+    const signBit = (@as(Z, 1) << (significandBits + exponentBits));
+    const maxExponent = ((1 << exponentBits) - 1);
+
+    var aRep: Z = @bitCast(a);
+    var bRep: Z = @bitCast(b);
+
+    const signA = aRep & signBit;
+    var expA: i32 = @intCast((@as(Z, @bitCast(a)) >> significandBits) & maxExponent);
+    var expB: i32 = @intCast((@as(Z, @bitCast(b)) >> significandBits) & maxExponent);
+
+    // There are 3 cases where the answer is undefined, check for:
+    //   - fmodx(val, 0)
+    //   - fmodx(val, NaN)
+    //   - fmodx(inf, val)
+    // The sign on checked values does not matter.
+    // Doing (a * b) / (a * b) produces undefined results
+    // because the three cases always produce undefined calculations:
+    //   - 0 / 0
+    //   - val * NaN
+    //   - inf / inf
+    if (b == 0 or math.isNan(b) or expA == maxExponent) {
+        return (a * b) / (a * b);
+    }
+
+    // Remove the sign from both
+    aRep &= ~signBit;
+    bRep &= ~signBit;
+    if (aRep <= bRep) {
+        if (aRep == bRep) {
+            return 0 * a;
+        }
+        return a;
+    }
+
+    if (expA == 0) expA = normalize(f80, &aRep);
+    if (expB == 0) expB = normalize(f80, &bRep);
+
+    var highA: u64 = 0;
+    const highB: u64 = 0;
+    var lowA: u64 = @truncate(aRep);
+    const lowB: u64 = @truncate(bRep);
+
+    while (expA > expB) : (expA -= 1) {
+        var high = highA -% highB;
+        const low = lowA -% lowB;
+        if (lowA < lowB) {
+            high -%= 1;
+        }
+        if (high >> 63 == 0) {
+            if ((high | low) == 0) {
+                return 0 * a;
+            }
+            highA = 2 *% high + (low >> 63);
+            lowA = 2 *% low;
+        } else {
+            highA = 2 *% highA + (lowA >> 63);
+            lowA = 2 *% lowA;
+        }
+    }
+
+    var high = highA -% highB;
+    const low = lowA -% lowB;
+    if (lowA < lowB) {
+        high -%= 1;
+    }
+    if (high >> 63 == 0) {
+        if ((high | low) == 0) {
+            return 0 * a;
+        }
+        highA = high;
+        lowA = low;
+    }
+
+    while ((lowA >> fractionalBits) == 0) {
+        lowA = 2 *% lowA;
+        expA = expA - 1;
+    }
+
+    // Combine the exponent with the sign and significand, normalize if happened to be denormalized
+    if (expA < -fractionalBits) {
+        return @bitCast(signA);
+    } else if (expA <= 0) {
+        return @bitCast((lowA >> @intCast(1 - expA)) | signA);
+    } else {
+        return @bitCast(lowA | (@as(Z, @as(u16, @intCast(expA))) << significandBits) | signA);
+    }
+}
+
+inline fn mul128(a: u128, b: u128) u128 {
+    const ahi = a >> 64;
+    const alo = a & 0xFFFF_FFFF_FFFF_FFFF;
+    const bhi = b >> 64;
+    const blo = b & 0xFFFF_FFFF_FFFF_FFFF;
+    return ahi * bhi + (ahi * blo >> 64) + (alo * bhi >> 64);
+}
+
+inline fn mul32(a: u32, b: u32) u32 {
+    return @intCast(@as(u64, a) * b >> 32);
+}
+
+inline fn mul64(a: u64, b: u64) u64 {
+    return @intCast(@as(u128, a) * b >> 64);
+}
+
+inline fn mul80(a: u80, b: u80) u80 {
+    const ahi = a >> 40;
+    const alo = a & 0xFF_FFFF_FFFF;
+    const bhi = b >> 40;
+    const blo = b & 0xFF_FFFF_FFFF;
+    return ahi * bhi + (ahi * blo >> 40) + (alo * bhi >> 40);
+}
+
+inline fn mul80_tail(a: u80, b: u80) u80 {
+    const ahi = a >> 40;
+    const alo = a & 0xFF_FFFF_FFFF;
+    const bhi = b >> 40;
+    const blo = b & 0xFF_FFFF_FFFF;
+    return alo * blo +% ((ahi * blo) << 40) +% ((alo * bhi) << 40);
+}
+
+const rsqrt_tab: [128]u16 = .{
+    0xB451, 0xB2F0, 0xB196, 0xB044, 0xAEF9, 0xADB6, 0xAC79, 0xAB43,
+    0xAA14, 0xA8EB, 0xA7C8, 0xA6AA, 0xA592, 0xA480, 0xA373, 0xA26B,
+    0xA168, 0xA06A, 0x9F70, 0x9E7B, 0x9D8A, 0x9C9D, 0x9BB5, 0x9AD1,
+    0x99F0, 0x9913, 0x983A, 0x9765, 0x9693, 0x95C4, 0x94F8, 0x9430,
+    0x936B, 0x92A9, 0x91EA, 0x912E, 0x9075, 0x8FBE, 0x8F0A, 0x8E59,
+    0x8DAA, 0x8CFE, 0x8C54, 0x8BAC, 0x8B07, 0x8A64, 0x89C4, 0x8925,
+    0x8889, 0x87EE, 0x8756, 0x86C0, 0x862B, 0x8599, 0x8508, 0x8479,
+    0x83EC, 0x8361, 0x82D8, 0x8250, 0x81C9, 0x8145, 0x80C2, 0x8040,
+    0xFF02, 0xFD0E, 0xFB25, 0xF947, 0xF773, 0xF5AA, 0xF3EA, 0xF234,
+    0xF087, 0xEEE3, 0xED47, 0xEBB3, 0xEA27, 0xE8A3, 0xE727, 0xE5B2,
+    0xE443, 0xE2DC, 0xE17A, 0xE020, 0xDECB, 0xDD7D, 0xDC34, 0xDAF1,
+    0xD9B3, 0xD87B, 0xD748, 0xD61A, 0xD4F1, 0xD3CD, 0xD2AD, 0xD192,
+    0xD07B, 0xCF69, 0xCE5B, 0xCD51, 0xCC4A, 0xCB48, 0xCA4A, 0xC94F,
+    0xC858, 0xC764, 0xC674, 0xC587, 0xC49D, 0xC3B7, 0xC2D4, 0xC1F4,
+    0xC116, 0xC03C, 0xBF65, 0xBE90, 0xBDBE, 0xBCEF, 0xBC23, 0xBB59,
+    0xBA91, 0xB9CC, 0xB90A, 0xB84A, 0xB78C, 0xB6D0, 0xB617, 0xB560,
+};
+
+pub fn sqrt_f128(x: f128) f128 {
+    var ix: u128 = @bitCast(x);
+    var top = ix >> 112;
+
+    // special case handling.
+    if (top -% 0x0001 >= 0x7FFF - 0x0001) {
+        @branchHint(.unlikely);
+        // x < 0x1p-16382 or inf or nan.
+        if (ix & 0x7FFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF == 0) return x;
+        if (ix == 0x7FFF_0000_0000_0000_0000_0000_0000_0000) return x;
+        if (ix > 0x7FFF_0000_0000_0000_0000_0000_0000_0000) return math.nan(f128);
+        // x is subnormal, normalize it.
+        ix = @bitCast(x * 0x1p112);
+        top = (ix >> 112) -% 112;
+    }
+
+    // argument reduction:
+    // x = 4^e m; with integer e, and m in [1, 4)
+    // m: fixed point representation [2.126]
+    // 2^e is the exponent part of the result.
+    const even = (top & 1) != 0;
+    const m = if (even) (ix << 14) & 0x7FFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF else (ix << 15) | 0x8000_0000_0000_0000_0000_0000_0000_0000;
+    top = (top +% 0x3FFF) >> 1;
+
+    // approximate r ~ 1/sqrt(m) and s ~ sqrt(m) when m in [1,4)
+    // the fixed point representations are
+    //   m: 2.30 r: 0.32, s: 2.30, d: 2.30, u: 2.30, three: 2.30
+    // and after switching to 64 bit
+    //   m: 2.62 r: 0.64, s: 2.62, d: 2.62, u: 2.62, three: 2.62
+    // and after switching to 128 bit
+    //   m: 2.126 r: 0.128, s: 2.126, d: 2.126, u: 2.126, three: 2.126
+    const three: struct { u32, u64, u128 } = .{
+        0xC000_0000,
+        0xC000_0000_0000_0000,
+        0xC000_0000_0000_0000_0000_0000_0000_0000,
+    };
+    var r: struct { u32, u64, u128 } = undefined;
+    var s: struct { u32, u64, u128 } = undefined;
+    var d: struct { u32, u64, u128 } = undefined;
+    var u: struct { u32, u64, u128 } = undefined;
+    const i: usize = @intCast((ix >> 106) & 0x7F);
+    r[0] = @intCast(rsqrt_tab[i]);
+    r[0] <<= 16;
+    // |r sqrt(m) - 1| < 0x1p-8
+    s[0] = mul32(@intCast(m >> 96), r[0]);
+    d[0] = mul32(s[0], r[0]);
+    u[0] = three[0] - d[0];
+    r[0] = mul32(u[0], r[0]) << 1;
+    // |r sqrt(m) - 1| < 0x1.7bp-16, switch to 64bit
+    r[1] = @intCast(r[0]);
+    r[1] <<= 32;
+    s[1] = mul64(@intCast(m >> 64), r[1]);
+    d[1] = mul64(s[1], r[1]);
+    u[1] = three[1] - d[1];
+    r[1] = mul64(u[1], r[1]) << 1;
+    // |r sqrt(m) - 1| < 0x1.a5p-31
+    s[1] = mul64(u[1], s[1]) << 1;
+    d[1] = mul64(s[1], r[1]);
+    u[1] = three[1] - d[1];
+    r[1] = mul64(u[1], r[1]) << 1;
+    // |r sqrt(m) - 1| < 0x1.c001p-59, switch to 128bit
+    r[2] = @intCast(r[1]);
+    r[2] <<= 64;
+    s[2] = mul128(m, r[2]);
+    d[2] = mul128(s[2], r[2]);
+    u[2] = three[2] - d[2];
+    s[2] = mul128(u[2], s[2]); // repr: 3.125
+    // -0x1p-116 < s - sqrt(m) < 0x3.8001p-125
+    s[2] = (s[2] - 4) >> 13; // repr: 16.122
+    // s < sqrt(m) < s + 1 ULP + tiny
+
+    // compute nearest rounded result:
+    // the nearest result to 122 bits is either s or s+0x1p-122,
+    // we can decide by comparing (2^122 s + 0.5)^2 to 2^244 m
+    const d0 = (m << 98) -% s[2] *% s[2];
+    const d1 = s[2] -% d0;
+    const d2 = d1 +% s[2] +% 1;
+    s[2] += d1 >> 127;
+    s[2] &= 0x0000_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF_FFFF;
+    s[2] |= top << 112;
+    const y: f128 = @bitCast(s[2]);
+
+    // handle rounding modes and inexact exception:
+    // only (s+1)^2 == 2^98 m case is exact otherwise
+    // add a tiny value to cause the fenv effects.
+    if (d2 != 0) {
+        @branchHint(.likely);
+        var tiny: u128 = 0x0001_0000_0000_0000_0000_0000_0000_0000;
+        tiny |= (d1 ^ d2) & 0x8000_0000_0000_0000_0000_0000_0000_0000;
+        const t: f128 = @bitCast(tiny);
+        return y + t;
+    }
+
+    return y;
+}
+
+pub fn sqrt_f80(x: f80) f80 {
+    var ix: u80 = @bitCast(x);
+    var top = ix >> 64;
+
+    // special case handling.
+    if (top -% 0x0001 >= 0x7FFF - 0x0001) {
+        @branchHint(.unlikely);
+        // x < 0x1p-16382 or inf or nan.
+        if (ix & 0x7FFF_FFFF_FFFF_FFFF_FFFF == 0) return x;
+        if (ix == 0x7FFF_8000_0000_0000_0000) return x;
+        if (ix > 0x7FFF_8000_0000_0000_0000) return (x - x) / 0.0;
+        // x is subnormal, normalize it.
+        ix = @bitCast(x * 0x1p63);
+        top = (ix >> 64) -% 63;
+    }
+
+    // argument reduction:
+    // x = 4^e m; with integer e, and m in [1, 4)
+    // m: fixed point representation [2.78]
+    // 2^e is the exponent part of the result.
+    const even = (top & 1) != 0;
+    const m = if (even) (ix << 15) & 0x7FFF_FFFF_FFFF_FFFF_FFFF else ix << 16;
+    top = (top +% 0x3FFF) >> 1;
+
+    // approximate r ~ 1/sqrt(m) and s ~ sqrt(m) when m in [1,4)
+    // the fixed point representations are
+    //   m: 2.30 r: 0.32, s: 2.30, d: 2.30, u: 2.30, three: 2.30
+    // and after switching to 64 bit
+    //   m: 2.62 r: 0.64, s: 2.62, d: 2.62, u: 2.62, three: 2.62
+    // and after switching to 80 bit
+    //   m: 2.78 r: 0.80, s: 2.78, d: 2.78, u: 2.78, three: 2.78
+    const three: struct { u32, u64, u80 } = .{
+        0xC000_0000,
+        0xC000_0000_0000_0000,
+        0xC000_0000_0000_0000_0000,
+    };
+    var r: struct { u32, u64, u80 } = undefined;
+    var s: struct { u32, u64, u80 } = undefined;
+    var d: struct { u32, u64, u80 } = undefined;
+    var u: struct { u32, u64, u80 } = undefined;
+    var i: usize = @intCast((ix >> 57) & 0x3F);
+    if (even) i += 64;
+    r[0] = @intCast(rsqrt_tab[i]);
+    r[0] <<= 16;
+    // |r sqrt(m) - 1| < 0x1p-8
+    s[0] = mul32(@intCast(m >> 48), r[0]);
+    d[0] = mul32(s[0], r[0]);
+    u[0] = three[0] - d[0];
+    r[0] = mul32(u[0], r[0]) << 1;
+    // |r sqrt(m) - 1| < 0x1.7bp-16, switch to 64bit
+    r[1] = @intCast(r[0]);
+    r[1] <<= 32;
+    s[1] = mul64(@intCast(m >> 16), r[1]);
+    d[1] = mul64(s[1], r[1]);
+    u[1] = three[1] - d[1];
+    r[1] = mul64(u[1], r[1]) << 1;
+    // |r sqrt(m) - 1| < 0x1.a5p-31
+    s[1] = mul64(u[1], s[1]) << 1;
+    d[1] = mul64(s[1], r[1]);
+    u[1] = three[1] - d[1];
+    r[1] = mul64(u[1], r[1]) << 1;
+    // |r sqrt(m) - 1| < 0x1.c001p-59, switch to 80bit
+    r[2] = @intCast(r[1]);
+    r[2] <<= 16;
+    s[2] = mul80(m, r[2]);
+    d[2] = mul80(s[2], r[2]);
+    u[2] = three[2] - d[2];
+    s[2] = mul80(u[2], s[2]); // repr: 3.77
+    s[2] = (s[2] - 4) >> 14; // repr: 17.63
+    // s < sqrt(m) < s + 1 ULP + tiny
+
+    // compute nearest rounded result:
+    // the nearest result to 63 bits is either s or s+0x1p-63,
+    // we can decide by comparing (2^63 s + 0.5)^2 to 2^126 m
+    const d0 = (m << 48) -% mul80_tail(s[2], s[2]);
+    const d1 = s[2] -% d0;
+    const d2 = d1 +% s[2] +% 1;
+    s[2] += d1 >> 79;
+    s[2] &= 0x0000_7FFF_FFFF_FFFF_FFFF;
+    s[2] |= 0x0000_8000_0000_0000_0000;
+    s[2] |= top << 64;
+    const y: f80 = @bitCast(s[2]);
+
+    // handle rounding modes and inexact exception:
+    // only (s+1)^2 == 2^48 m case is exact otherwise
+    // add a tiny value to cause the fenv effects.
+    if (d2 != 0) {
+        @branchHint(.likely);
+        var tiny: u80 = 0x0001_8000_0000_0000_0000;
+        tiny |= (d1 ^ d2) & 0x8000_0000_0000_0000_0000;
+        const t: f80 = @bitCast(tiny);
+        return y + t;
+    }
+
+    return y;
+}
+
+pub fn ceil_f128(x: f128) f128 {
+    return floor_ceil_impl(f128, .ceil, x);
+}
+
+pub fn ceil_f80(x: f80) f80 {
+    return floor_ceil_impl(f80, .ceil, x);
+}
+
+inline fn floor_ceil_impl(comptime T: type, comptime op: enum { floor, ceil }, x: T) T {
+    const C = 1.0 / math.floatEps(T);
+    const mantissa = math.floatMantissaBits(T);
+    const mask = (1 << math.floatExponentBits(T)) - 1;
+    const bias = (1 << (math.floatExponentBits(T) - 1)) - 1;
+
+    const bits = @bitSizeOf(T);
+    const U = @Int(.unsigned, bits);
+    var u: U = @bitCast(x);
+    switch (T) {
+        f16, f32 => {
+            const e = @as(@Int(.signed, bits), @intCast((u >> mantissa) & mask)) - bias;
+            if (e >= mantissa) return x;
+
+            if (e >= 0) {
+                const m = (@as(U, 1) << @intCast(mantissa - e)) - 1;
+                if (u & m == 0) return x;
+                if (u >> bits - 1 == @intFromBool(op == .floor)) u += m;
+                return @bitCast(u & ~m);
+            } else {
+                return switch (op) {
+                    .floor => if (u >> bits - 1 == 0) 0.0 else if (u << 1 != 0) -1.0 else x,
+                    .ceil => if (u >> bits - 1 != 0) -0.0 else if (u << 1 != 0) 1.0 else x,
+                };
+            }
+        },
+        f64, f80, f128 => {
+            const e = (u >> mantissa) & mask;
+            if (e >= bias + math.floatFractionalBits(T) or x == 0) return x;
+
+            const positive = u >> @bitSizeOf(T) - 1 == 0;
+            const y: T = if (positive)
+                x + C - C - x
+            else
+                x - C + C - x;
+
+            if (e <= bias - 1) {
+                return switch (op) {
+                    .floor => if (positive) 0.0 else -1.0,
+                    .ceil => if (positive) 1.0 else -0.0,
+                };
+            }
+            switch (op) {
+                .floor => if (y > 0) return x + y - 1,
+                .ceil => if (y < 0) return x + y + 1,
+            }
+            return x + y;
+        },
+        else => unreachable,
+    }
+}
+
+pub fn floor_f128(x: f128) f128 {
+    return floor_ceil_impl(f128, .floor, x);
+}
+
+pub fn floor_f80(x: f80) f80 {
+    return floor_ceil_impl(f80, .floor, x);
+}
+
+pub fn trunc_f128(x: f128) f128 {
+    const u: u128 = @bitCast(x);
+    var e = @as(i32, @intCast(((u >> 112) & 0x7FFF))) - 0x3FFF + 16;
+    var m: u128 = undefined;
+
+    if (e >= 112 + 16) {
+        return x;
+    }
+    if (e < 16) {
+        e = 1;
+    }
+
+    m = @as(u128, math.maxInt(u128)) >> @intCast(e);
+    if (u & m == 0) {
+        return x;
+    } else {
+        return @bitCast(u & ~m);
+    }
+}
+
+pub fn trunc_f80(x: f80) f80 {
+    // TODO: more efficient implementation
+    return @floatCast(trunc_f128(x));
+}
+
+pub fn round_f128(x_: f128) f128 {
+    const f128_toint = 1.0 / math.floatEps(f128);
+
+    var x = x_;
+    const u: u128 = @bitCast(x);
+    const e = (u >> 112) & 0x7FFF;
+    var y: f128 = undefined;
+
+    if (e >= 0x3FFF + 112) {
+        return x;
+    }
+    if (u >> 127 != 0) {
+        x = -x;
+    }
+    if (e < 0x3FFF - 1) {
+        return 0 * @as(f128, @bitCast(u));
+    }
+
+    y = x + f128_toint - f128_toint - x;
+    if (y > 0.5) {
+        y = y + x - 1;
+    } else if (y <= -0.5) {
+        y = y + x + 1;
+    } else {
+        y = y + x;
+    }
+
+    if (u >> 127 != 0) {
+        return -y;
+    } else {
+        return y;
+    }
+}
+
+pub fn round_f80(x: f80) f80 {
+    // TODO: more efficient implementation
+    return @floatCast(round_f128(x));
+}
+
+/// Compute a+b, with a small tweak:  The least significant bit of the
+/// result is adjusted into a sticky bit summarizing all the bits that
+/// were lost to rounding.  This adjustment negates the effects of double
+/// rounding when the result is added to another number with a higher
+/// exponent.  For an explanation of round and sticky bits, see any reference
+/// on FPU design, e.g.,
+///
+///     J. Coonen.  An Implementation Guide to a Proposed Standard for
+///     Floating-Point Arithmetic.  Computer, vol. 13, no. 1, Jan 1980.
+fn add_adjusted128(a: f128, b: f128) f128 {
+    var sum = dd_add128(a, b);
+    if (sum.lo != 0) {
+        var uhii: u128 = @bitCast(sum.hi);
+        if (uhii & 1 == 0) {
+            // hibits += copysign(1.0, sum.hi, sum.lo)
+            const uloi: u128 = @bitCast(sum.lo);
+            uhii = uhii + 1 - ((uhii ^ uloi) >> 126);
+            sum.hi = @bitCast(uhii);
+        }
+    }
+    return sum.hi;
+}
+
+/// Compute ldexp(a+b, scale) with a single rounding error. It is assumed
+/// that the result will be subnormal, and care is taken to ensure that
+/// double rounding does not occur.
+fn add_and_denorm128(a: f128, b: f128, scale: i32) f128 {
+    var sum = dd_add128(a, b);
+    // If we are losing at least two bits of accuracy to denormalization,
+    // then the first lost bit becomes a round bit, and we adjust the
+    // lowest bit of sum.hi to make it a sticky bit summarizing all the
+    // bits in sum.lo. With the sticky bit adjusted, the hardware will
+    // break any ties in the correct direction.
+    //
+    // If we are losing only one bit to denormalization, however, we must
+    // break the ties manually.
+    if (sum.lo != 0) {
+        var uhii: u128 = @bitCast(sum.hi);
+        const bits_lost = -@as(i32, @intCast((uhii >> 112) & 0x7FFF)) - scale + 1;
+        if ((bits_lost != 1) != (uhii & 1 != 0)) {
+            const uloi: u128 = @bitCast(sum.lo);
+            uhii = uhii + 1 - (((uhii ^ uloi) >> 126) & 2);
+            sum.hi = @bitCast(uhii);
+        }
+    }
+    return math.scalbn(sum.hi, scale);
+}
+
+/// A struct that represents a floating-point number with twice the precision
+/// of f128.  We maintain the invariant that "hi" stores the high-order
+/// bits of the result.
+const dd128 = struct {
+    hi: f128,
+    lo: f128,
+};
+
+/// Compute a+b exactly, returning the exact result in a struct dd.  We assume
+/// that both a and b are finite, but make no assumptions about their relative
+/// magnitudes.
+fn dd_add128(a: f128, b: f128) dd128 {
+    var ret: dd128 = undefined;
+    ret.hi = a + b;
+    const s = ret.hi - a;
+    ret.lo = (a - (ret.hi - s)) + (b - s);
+    return ret;
+}
+
+/// Compute a*b exactly, returning the exact result in a struct dd.  We assume
+/// that both a and b are normalized, so no underflow or overflow will occur.
+/// The current rounding mode must be round-to-nearest.
+fn dd_mul128(a: f128, b: f128) dd128 {
+    var ret: dd128 = undefined;
+    const split: f128 = 0x1.0p57 + 1.0;
+
+    var p = a * split;
+    var ha = a - p;
+    ha += p;
+    const la = a - ha;
+
+    p = b * split;
+    var hb = b - p;
+    hb += p;
+    const lb = b - hb;
+
+    p = ha * hb;
+    const q = ha * lb + la * hb;
+
+    ret.hi = p + q;
+    ret.lo = p - ret.hi + q + la * lb;
+    return ret;
+}
+
+/// Fused multiply-add: Compute x * y + z with a single rounding error.
+///
+/// We use scaling to avoid overflow/underflow, along with the
+/// canonical precision-doubling technique adapted from:
+///
+///      Dekker, T.  A Floating-Point Technique for Extending the
+///      Available Precision.  Numer. Math. 18, 224-242 (1971).
+pub fn fma_f128(x: f128, y: f128, z: f128) f128 {
+    if (!math.isFinite(x) or !math.isFinite(y)) {
+        return x * y + z;
+    }
+    if (!math.isFinite(z)) {
+        return z;
+    }
+    if (x == 0.0 or y == 0.0) {
+        return x * y + z;
+    }
+    if (z == 0.0) {
+        return x * y;
+    }
+
+    const x1 = math.frexp(x);
+    const ex = x1.exponent;
+    const xs = x1.significand;
+    const x2 = math.frexp(y);
+    const ey = x2.exponent;
+    const ys = x2.significand;
+    const x3 = math.frexp(z);
+    const ez = x3.exponent;
+    var zs = x3.significand;
+
+    var spread = ex + ey - ez;
+    if (spread < -113) return z;
+    if (spread <= 113 * 2) {
+        zs = math.scalbn(zs, -spread);
+    } else {
+        zs = math.copysign(math.floatMin(f128), zs);
+    }
+
+    const xy = dd_mul128(xs, ys);
+    const r = dd_add128(xy.hi, zs);
+    spread = ex + ey;
+
+    if (r.hi == 0.0) {
+        return if (xy.lo == 0.0) xy.hi + zs else math.scalbn(xy.lo, spread);
+    }
+
+    const adj = add_adjusted128(r.lo, xy.lo);
+    if (spread + math.ilogb(r.hi) > -16383) {
+        return math.scalbn(r.hi + adj, spread);
+    } else {
+        return add_and_denorm128(r.hi, adj, spread);
+    }
+}
+
+pub fn fma_f80(a: f80, b: f80, c: f80) f80 {
+    // TODO: more efficient implementation
+    return @floatCast(fma_f128(a, b, c));
+}
+
+inline fn extend_f80(comptime src_t: type, f: src_t) f80 {
+    const src_rep_t = @Int(.unsigned, @typeInfo(src_t).float.bits);
+    const src_sig_bits = math.floatMantissaBits(src_t);
+    const dst_int_bit = 0x8000000000000000;
+    const dst_sig_bits = math.floatMantissaBits(f80) - 1; // -1 for the integer bit
+
+    const dst_exp_bias = 16383;
+
+    const src_bits = @bitSizeOf(src_t);
+    const src_exp_bits = src_bits - src_sig_bits - 1;
+    const src_inf_exp = (1 << src_exp_bits) - 1;
+    const src_exp_bias = src_inf_exp >> 1;
+
+    const src_min_normal = 1 << src_sig_bits;
+    const src_inf = src_inf_exp << src_sig_bits;
+    const src_sign_mask = 1 << (src_sig_bits + src_exp_bits);
+    const src_abs_mask = src_sign_mask - 1;
+    const src_qnan = 1 << (src_sig_bits - 1);
+    const src_nan_code = src_qnan - 1;
+
+    var dst: math.F80 = undefined;
+
+    const a: src_rep_t = @bitCast(f);
+    // Break a into a sign and representation of the absolute value
+    const a_abs = a & src_abs_mask;
+    const sign: u16 = if (a & src_sign_mask != 0) 0x8000 else 0;
+
+    if (a_abs -% src_min_normal < src_inf - src_min_normal) {
+        // a is a normal number.
+        // Extend to the destination type by shifting the significand and
+        // exponent into the proper position and rebiasing the exponent.
+        dst.exp = @intCast(a_abs >> src_sig_bits);
+        dst.exp += dst_exp_bias - src_exp_bias;
+        dst.fraction = @as(u64, a_abs) << (dst_sig_bits - src_sig_bits);
+        dst.fraction |= dst_int_bit; // bit 64 is always set for normal numbers
+    } else if (a_abs >= src_inf) {
+        // a is NaN or infinity.
+        // Conjure the result by beginning with infinity, then setting the qNaN
+        // bit (if needed) and right-aligning the rest of the trailing NaN
+        // payload field.
+        dst.exp = 0x7fff;
+        dst.fraction = dst_int_bit;
+        dst.fraction |= @as(u64, a_abs & src_qnan) << (dst_sig_bits - src_sig_bits);
+        dst.fraction |= @as(u64, a_abs & src_nan_code) << (dst_sig_bits - src_sig_bits);
+    } else if (a_abs != 0) {
+        // a is denormal.
+        // renormalize the significand and clear the leading bit, then insert
+        // the correct adjusted exponent in the destination type.
+        const scale: u16 = @clz(a_abs) - @clz(@as(src_rep_t, src_min_normal));
+
+        dst.fraction = @as(u64, a_abs) << @intCast(dst_sig_bits - src_sig_bits + scale);
+        dst.fraction |= dst_int_bit; // bit 64 is always set for normal numbers
+        dst.exp = @truncate(a_abs >> @intCast(src_sig_bits - scale));
+        dst.exp ^= 1;
+        dst.exp |= dst_exp_bias - src_exp_bias - scale + 1;
+    } else {
+        // a is zero.
+        dst.exp = 0;
+        dst.fraction = 0;
+    }
+
+    dst.exp |= sign;
+    return dst.toFloat();
+}
+
+inline fn extendf(comptime dst_t: type, comptime src_t: type, f: src_t) dst_t {
+    const src_rep_t = @Int(.unsigned, @typeInfo(src_t).float.bits);
+    const dst_rep_t = @Int(.unsigned, @typeInfo(dst_t).float.bits);
+    const srcSigBits = math.floatMantissaBits(src_t);
+    const dstSigBits = math.floatMantissaBits(dst_t);
+
+    // Various constants whose values follow from the type parameters.
+    // Any reasonable optimizer will fold and propagate all of these.
+    const srcBits = @bitSizeOf(src_t);
+    const srcExpBits = srcBits - srcSigBits - 1;
+    const srcInfExp = (1 << srcExpBits) - 1;
+    const srcExpBias = srcInfExp >> 1;
+
+    const srcMinNormal = 1 << srcSigBits;
+    const srcInfinity = srcInfExp << srcSigBits;
+    const srcSignMask = 1 << (srcSigBits + srcExpBits);
+    const srcAbsMask = srcSignMask - 1;
+    const srcQNaN = 1 << (srcSigBits - 1);
+    const srcNaNCode = srcQNaN - 1;
+
+    const dstBits = @bitSizeOf(dst_t);
+    const dstExpBits = dstBits - dstSigBits - 1;
+    const dstInfExp = (1 << dstExpBits) - 1;
+    const dstExpBias = dstInfExp >> 1;
+
+    const dstMinNormal: dst_rep_t = @as(dst_rep_t, 1) << dstSigBits;
+
+    const a: src_rep_t = @bitCast(f);
+    // Break a into a sign and representation of the absolute value
+    const aRep: src_rep_t = @bitCast(a);
+    const aAbs: src_rep_t = aRep & srcAbsMask;
+    const sign: src_rep_t = aRep & srcSignMask;
+    var absResult: dst_rep_t = undefined;
+
+    if (aAbs -% srcMinNormal < srcInfinity - srcMinNormal) {
+        // a is a normal number.
+        // Extend to the destination type by shifting the significand and
+        // exponent into the proper position and rebiasing the exponent.
+        absResult = @as(dst_rep_t, aAbs) << (dstSigBits - srcSigBits);
+        absResult += (dstExpBias - srcExpBias) << dstSigBits;
+    } else if (aAbs >= srcInfinity) {
+        // a is NaN or infinity.
+        // Conjure the result by beginning with infinity, then setting the qNaN
+        // bit (if needed) and right-aligning the rest of the trailing NaN
+        // payload field.
+        absResult = dstInfExp << dstSigBits;
+        absResult |= @as(dst_rep_t, aAbs & srcQNaN) << (dstSigBits - srcSigBits);
+        absResult |= @as(dst_rep_t, aAbs & srcNaNCode) << (dstSigBits - srcSigBits);
+    } else if (aAbs != 0) {
+        // a is denormal.
+        // renormalize the significand and clear the leading bit, then insert
+        // the correct adjusted exponent in the destination type.
+        const scale: u32 = @clz(aAbs) - @clz(@as(src_rep_t, srcMinNormal));
+        absResult = @as(dst_rep_t, aAbs) << @intCast(dstSigBits - srcSigBits + scale);
+        absResult ^= dstMinNormal;
+        const resultExponent: u32 = dstExpBias - srcExpBias - scale + 1;
+        absResult |= @as(dst_rep_t, @intCast(resultExponent)) << dstSigBits;
+    } else {
+        // a is zero.
+        absResult = 0;
+    }
+
+    // Apply the signbit to (dst_t)abs(a).
+    const result: dst_rep_t = absResult | @as(dst_rep_t, sign) << (dstBits - srcBits);
+    return @bitCast(result);
+}
+
+pub fn f128_floatCast_f16(a: f16) f128 {
+    return extendf(f128, f16, a);
+}
+
+pub fn f128_floatCast_f32(a: f32) f128 {
+    return extendf(f128, f32, a);
+}
+
+pub fn f128_floatCast_f64(a: f64) f128 {
+    return extendf(f128, f64, a);
+}
+
+pub fn f128_floatCast_f80(a: f80) f128 {
+    const src_int_bit: u64 = 0x8000000000000000;
+    const src_sig_mask = ~src_int_bit;
+    const src_sig_bits = math.floatMantissaBits(f80) - 1; // -1 for the integer bit
+    const dst_sig_bits = math.floatMantissaBits(f128);
+
+    const dst_bits = @bitSizeOf(f128);
+
+    // Break a into a sign and representation of the absolute value
+    var a_rep: math.F80 = .fromFloat(a);
+    const sign = a_rep.exp & 0x8000;
+    a_rep.exp &= 0x7FFF;
+    var abs_result: u128 = undefined;
+
+    if (a_rep.exp == 0 and a_rep.fraction == 0) {
+        // zero
+        abs_result = 0;
+    } else if (a_rep.exp == 0x7FFF) {
+        // a is nan or infinite
+        abs_result = @as(u128, a_rep.fraction) << (dst_sig_bits - src_sig_bits);
+        abs_result |= @as(u128, a_rep.exp) << dst_sig_bits;
+    } else if (a_rep.fraction & src_int_bit != 0) {
+        // a is a normal value
+        abs_result = @as(u128, a_rep.fraction & src_sig_mask) << (dst_sig_bits - src_sig_bits);
+        abs_result |= @as(u128, a_rep.exp) << dst_sig_bits;
+    } else {
+        // a is denormal
+        abs_result = @as(u128, a_rep.fraction) << (dst_sig_bits - src_sig_bits);
+    }
+
+    // Apply the signbit to (dst_t)abs(a).
+    const result: u128 = abs_result | @as(u128, sign) << (dst_bits - 16);
+    return @bitCast(result);
+}
+
+pub fn f80_floatCast_f16(a: f16) f80 {
+    return extend_f80(f16, a);
+}
+
+pub fn f80_floatCast_f32(a: f32) f80 {
+    return extend_f80(f32, a);
+}
+
+pub fn f80_floatCast_f64(a: f64) f80 {
+    return extend_f80(f64, a);
+}
+
+pub fn f80_floatCast_f128(a: f128) f80 {
+    const src_sig_bits = math.floatMantissaBits(f128);
+    const dst_sig_bits = math.floatMantissaBits(f80) - 1; // -1 for the integer bit
+
+    // Various constants whose values follow from the type parameters.
+    // Any reasonable optimizer will fold and propagate all of these.
+    const src_bits = @typeInfo(f128).float.bits;
+    const src_exp_bits = src_bits - src_sig_bits - 1;
+    const src_inf_exp = 0x7FFF;
+
+    const src_inf = src_inf_exp << src_sig_bits;
+    const src_sign_mask = 1 << (src_sig_bits + src_exp_bits);
+    const src_abs_mask = src_sign_mask - 1;
+    const round_mask = (1 << (src_sig_bits - dst_sig_bits)) - 1;
+    const halfway = 1 << (src_sig_bits - dst_sig_bits - 1);
+
+    // Break a into a sign and representation of the absolute value
+    const a_rep: u128 = @bitCast(a);
+    const a_abs = a_rep & src_abs_mask;
+    const sign: u16 = if (a_rep & src_sign_mask != 0) 0x8000 else 0;
+    const integer_bit = 1 << 63;
+
+    var res: math.F80 = undefined;
+
+    if (a_abs > src_inf) {
+        // a is NaN.
+        // Conjure the result by beginning with infinity, setting the qNaN
+        // bit and inserting the (truncated) trailing NaN field.
+        res.exp = 0x7fff;
+        res.fraction = 0x8000000000000000;
+        res.fraction |= @as(u64, @truncate(a_abs >> (src_sig_bits - dst_sig_bits)));
+    } else {
+        // The exponent of a is within the range of normal numbers in the
+        // destination format.  We can convert by simply right-shifting with
+        // rounding, adding the explicit integer bit, and adjusting the exponent
+        res.fraction = @as(u64, @truncate(a_abs >> (src_sig_bits - dst_sig_bits))) | integer_bit;
+        res.exp = @truncate(a_abs >> src_sig_bits);
+
+        const round_bits = a_abs & round_mask;
+        if (round_bits > halfway) {
+            // Round to nearest
+            const ov = @addWithOverflow(res.fraction, 1);
+            res.fraction = ov[0];
+            res.exp += ov[1];
+            res.fraction |= @as(u64, ov[1]) << 63; // Restore integer bit after carry
+        } else if (round_bits == halfway) {
+            // Ties to even
+            const ov = @addWithOverflow(res.fraction, res.fraction & 1);
+            res.fraction = ov[0];
+            res.exp += ov[1];
+            res.fraction |= @as(u64, ov[1]) << 63; // Restore integer bit after carry
+        }
+        if (res.exp == 0) res.fraction &= ~@as(u64, integer_bit); // Remove integer bit for de-normals
+    }
+
+    res.exp |= sign;
+    return res.toFloat();
+}

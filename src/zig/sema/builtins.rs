@@ -1906,14 +1906,14 @@ impl Sema {
             let fmt = float_format(&self.types, pty);
             let negative = x.compare(F128::ZERO) == Some(core::cmp::Ordering::Less);
             let r = match name {
-                "divFloor" => x.div(y, fmt).floor(),
-                "divCeil" => x.div(y, fmt).ceil(),
-                "divTrunc" | "divExact" => x.div(y, fmt).trunc(),
-                "rem" => x % y,
+                "divFloor" => x.div(y, fmt).integral_in(F128::floor, fmt),
+                "divCeil" => x.div(y, fmt).integral_in(F128::ceil, fmt),
+                "divTrunc" | "divExact" => x.div(y, fmt).integral_in(F128::trunc, fmt),
+                "rem" => x.rem_in(y, fmt),
                 // A negative dividend takes the remainder of the sum of its
                 // remainder and the divisor, as Zig lowers the float `@mod`.
-                "mod" if negative => (x % y).add(y, fmt) % y,
-                "mod" => x % y,
+                "mod" if negative => x.rem_in(y, fmt).add(y, fmt).rem_in(y, fmt),
+                "mod" => x.rem_in(y, fmt),
                 _ => F128::ZERO,
             };
             return Some(TypedComptime::new(pty, ComptimeVal::Float(r)));

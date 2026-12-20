@@ -4629,15 +4629,22 @@ pub(crate) fn run(
     // and the devirt sweep admits no edge that reaches stack-pointer asm
     // or closes a cycle.
     let orig_locals: Vec<i64> = funcs.iter().map(|f| f.locals).collect();
-    let own_cells: Vec<i64> = funcs
-        .iter()
-        .map(|f| lasting_cells(f, &live_inst_mask(f), true, 0))
-        .collect();
-    let orig_insts: Vec<usize> = (funcs.iter())
-        .map(|f| {
+    // Each body's lasting cells, and its emitted size where `baseline`
+    // holds none yet, on the backend threads.
+    let sizes = {
+        let baseline = &*baseline;
+        crate::c5::codegen::ssa::pool::map_mut(funcs, |f| {
+            let live = live_inst_mask(f);
+            let emitted = (!baseline.contains_key(&f.ent_pc)).then(|| emitted_over(f, &live));
+            (lasting_cells(f, &live, true, 0), emitted)
+        })
+    };
+    let own_cells: Vec<i64> = sizes.iter().map(|&(cells, _)| cells).collect();
+    let orig_insts: Vec<usize> = (funcs.iter().zip(&sizes))
+        .map(|(f, &(_, emitted))| {
             *baseline
                 .entry(f.ent_pc)
-                .or_insert_with(|| emitted_inst_count(f))
+                .or_insert_with(|| emitted.unwrap_or_else(|| emitted_inst_count(f)))
         })
         .collect();
     let sccs = call_graph_sccs(funcs);
@@ -4717,39 +4724,47 @@ pub(crate) fn run(
             // Shape and own-size verdict first; the expanded-size estimate
             // then declines a body whose own calls this pass will splice
             // into it, which the caller would pay once per site.
-            let shape: Vec<bool> = (funcs.iter().enumerate())
-                .map(|(fi, f)| {
-                    let phase_ok = match phase {
-                        Phase::Size => true,
-                        Phase::CalledOnce => {
-                            f.is_internal
-                                && sites.get(&f.ent_pc) == Some(&1)
-                                && !escaping.contains(&f.ent_pc)
-                                && !cyclic.contains(&f.ent_pc)
-                        }
-                        Phase::Specialized => {
-                            f.is_internal
-                                && sites
-                                    .get(&f.ent_pc)
-                                    .is_some_and(|&n| (2..=SPECIALIZED_MAX_SITES).contains(&n))
-                                && specialized.contains(&f.ent_pc)
-                                && !escaping.contains(&f.ent_pc)
-                                && !cyclic.contains(&f.ent_pc)
-                        }
-                    };
-                    phase_ok
-                        && match verdicts[fi] {
-                            Some((at, admitted)) if at == cap => admitted,
-                            _ => {
-                                let admitted = is_inline_candidate(f, cap, abi, None);
-                                verdicts[fi] = Some((cap, admitted));
-                                admitted
-                            }
-                        }
+            let phase_ok: Vec<bool> = (funcs.iter())
+                .map(|f| match phase {
+                    Phase::Size => true,
+                    Phase::CalledOnce => {
+                        f.is_internal
+                            && sites.get(&f.ent_pc) == Some(&1)
+                            && !escaping.contains(&f.ent_pc)
+                            && !cyclic.contains(&f.ent_pc)
+                    }
+                    Phase::Specialized => {
+                        f.is_internal
+                            && sites
+                                .get(&f.ent_pc)
+                                .is_some_and(|&n| (2..=SPECIALIZED_MAX_SITES).contains(&n))
+                            && specialized.contains(&f.ent_pc)
+                            && !escaping.contains(&f.ent_pc)
+                            && !cyclic.contains(&f.ent_pc)
+                    }
                 })
                 .collect();
+            // The verdicts this round lacks, found on the backend threads.
+            let mut judged: Vec<(&mut FunctionSsa, bool)> = (funcs.iter_mut().enumerate())
+                .map(|(fi, f)| {
+                    let stale = !matches!(verdicts[fi], Some((at, _)) if at == cap);
+                    (f, phase_ok[fi] && stale)
+                })
+                .collect();
+            let fresh = crate::c5::codegen::ssa::pool::map_mut(&mut judged, |(f, judge)| {
+                (*judge).then(|| is_inline_candidate(f, cap, abi, None))
+            });
+            drop(judged);
+            for (verdict, admitted) in verdicts.iter_mut().zip(fresh) {
+                if let Some(admitted) = admitted {
+                    *verdict = Some((cap, admitted));
+                }
+            }
+            let shape: Vec<bool> = (phase_ok.iter().zip(&verdicts))
+                .map(|(&ok, verdict)| ok && verdict.is_some_and(|(_, admitted)| admitted))
+                .collect();
             let est = inlined_inst_counts(funcs, &shape, &sccs, cap);
-            let bodies: Vec<FunctionSsa> = funcs
+            let mut bodies: Vec<FunctionSsa> = funcs
                 .iter()
                 .enumerate()
                 .filter(|(i, f)| shape[*i] && est[*i] <= body_cap(f, cap))
@@ -4761,7 +4776,8 @@ pub(crate) fn run(
             // The candidate bodies are fixed for this iteration, so their
             // splice facts are derived once here rather than per caller and
             // per call site.
-            let facts: FactsMap = bodies.iter().map(|c| (c.ent_pc, callee_facts(c))).collect();
+            let found = crate::c5::codegen::ssa::pool::map_mut(&mut bodies, |c| callee_facts(c));
+            let facts: FactsMap = (bodies.iter().map(|c| c.ent_pc)).zip(found).collect();
             // The two caller gates below are predicates over the candidate
             // body alone, so each combination they select is one shared pool
             // rather than a per-caller copy of the candidate map.

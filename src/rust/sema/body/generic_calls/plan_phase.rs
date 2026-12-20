@@ -663,11 +663,34 @@ impl<'a> BodyChecker<'a> {
                 } = &args[1].kind
                 && cparams.len() == 2
             {
-                if let Some(acc_te) = &cparams[0].ty
-                    && !type_expr_has_infer(acc_te)
-                    && let Ok(acc_ty) = self.sema.resolve_type(acc_te, self.mod_id, self.self_ty)
-                {
-                    state.inf_types.insert(b_segs[0].clone(), acc_ty);
+                if let Some(acc_te) = &cparams[0].ty {
+                    if !type_expr_has_infer(acc_te) {
+                        if let Ok(acc_ty) =
+                            self.sema.resolve_type(acc_te, self.mod_id, self.self_ty)
+                        {
+                            state.inf_types.insert(b_segs[0].clone(), acc_ty);
+                        }
+                    } else if let PatKind::Ident {
+                        name: vn,
+                        subpat: None,
+                        ..
+                    } = &cparams[0].pat.kind
+                    {
+                        let mark = self.hint_env.len();
+                        if let Some(st) = self_ty
+                            && let Some(it_tid) = self.sema.core_trait_id("iter", "Iterator")
+                            && let Some(it_ty) =
+                                self.sema.resolve_assoc_type(st, Some(it_tid), "Item")
+                        {
+                            self.push_pat_hint_bindings(&cparams[1].pat, it_ty, "");
+                        }
+                        let inferred =
+                            self.infer_partial_closure_param_from_body(vn, acc_te, cbody);
+                        self.hint_env.truncate(mark);
+                        if let Some(acc_ty) = inferred {
+                            state.inf_types.insert(b_segs[0].clone(), acc_ty);
+                        }
+                    }
                 } else if decl.name == "fold"
                     && (is_untyped_int_expr(&args[0])
                         || matches!(&args[0].kind, ExprKind::Tuple(es) if es.iter().any(is_untyped_int_expr)))
@@ -745,6 +768,27 @@ impl<'a> BodyChecker<'a> {
                             }),
                         _ => None,
                     };
+                    self.hint_env.truncate(mark);
+                    if let Some(b_ty) = inferred_b {
+                        state.inf_types.insert(b_segs[0].clone(), b_ty);
+                    }
+                } else if let PatKind::Ident {
+                    name: vn,
+                    subpat: None,
+                    ..
+                } = &cparams[0].pat.kind
+                    && let Some(init_gid) = self.extract_unannotated_ctor_gid(&args[0])
+                {
+                    let mark = self.hint_env.len();
+                    if let Some(st) = self_ty
+                        && let Some(it_tid) = self.sema.core_trait_id("iter", "Iterator")
+                        && let Some(it_ty) = self.sema.resolve_assoc_type(st, Some(it_tid), "Item")
+                    {
+                        self.push_pat_hint_bindings(&cparams[1].pat, it_ty, "");
+                    }
+                    let prev_tgid = self.hint_target_gid.replace(init_gid);
+                    let inferred_b = self.scan_expr_for_var_hint(vn, cbody);
+                    self.hint_target_gid = prev_tgid;
                     self.hint_env.truncate(mark);
                     if let Some(b_ty) = inferred_b {
                         state.inf_types.insert(b_segs[0].clone(), b_ty);

@@ -1994,6 +1994,24 @@ impl<'a> BodyChecker<'a> {
                 self.unwrap_var_use(&args[0], name, expected)
                     .or_else(|| self.unwrap_var_use(receiver, name, expected))
             }
+            ExprKind::MethodCall { method, args, .. }
+                if method == "try_fold" && args.len() == 2 =>
+            {
+                let inner_exp = match self.sema.types.get(expected) {
+                    TypeKind::Enum(en) => en
+                        .variants
+                        .iter()
+                        .find(|v| matches!(v.name.as_str(), "Ok" | "Some") && v.fields.len() == 1)
+                        .map(|v| v.fields[0].ty),
+                    _ => None,
+                };
+                if let Some(ie) = inner_exp
+                    && let Some(t) = self.unwrap_var_use(&args[0], name, ie)
+                {
+                    return Some(t);
+                }
+                None
+            }
             ExprKind::MethodCall {
                 receiver,
                 method,

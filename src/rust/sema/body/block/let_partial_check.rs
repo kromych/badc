@@ -365,6 +365,110 @@ impl<'a> BodyChecker<'a> {
             } else {
                 col
             }
+        } else if let ExprKind::Call { callee, args } = &ie_eff.kind
+            && args.len() == 1
+            && let ExprKind::Path { segs, .. } = &callee.kind
+            && segs.len() >= 2
+            && segs.last().map(String::as_str) == Some("from_iter")
+            && let TypeExprKind::Path {
+                segs: pt_segs,
+                args: pt_args,
+            } = &pt_eff.kind
+            && pt_args.len() == 1
+            && let Some(raw_gid) = self.sema.resolve_generic_type_path(pt_segs, self.mod_id)
+            && self
+                .sema
+                .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
+                .map(|g| self.unwrap_generic_type_alias(g))
+                == Some(self.unwrap_generic_type_alias(raw_gid))
+        {
+            let hiter = self.check_expr(&args[0], None)?;
+            let item_ty = self
+                .sema
+                .core_trait_id("iter", "Iterator")
+                .and_then(|tid| self.sema.resolve_assoc_type(hiter.ty, Some(tid), "Item"))
+                .or_else(|| {
+                    self.sema
+                        .core_trait_id("iter", "IntoIterator")
+                        .and_then(|tid| self.sema.resolve_assoc_type(hiter.ty, Some(tid), "Item"))
+                });
+            let target_ty = item_ty.and_then(|it| {
+                if self.sema.types.is_unsized(it) {
+                    return None;
+                }
+                match &pt_args[0] {
+                    GenericArg::Type(TypeExpr {
+                        kind: TypeExprKind::Array(elem_te, len_expr),
+                        ..
+                    }) if matches!(elem_te.kind, TypeExprKind::Infer) => {
+                        let (cv, _) = self
+                            .sema
+                            .eval_const_expr(len_expr, Some(TY_USIZE), self.mod_id, self.self_ty)
+                            .ok()?;
+                        let n = cv.as_i128().filter(|&v| v >= 0)?;
+                        let arr_ty = self.sema.types.intern_array(it, n as u64);
+                        self.sema
+                            .instantiate_generic_type_mono(
+                                raw_gid,
+                                vec![MonoArg::Type(arr_ty)],
+                                ie_eff.span,
+                            )
+                            .ok()
+                    }
+                    GenericArg::Type(te) if matches!(te.kind, TypeExprKind::Infer) => {
+                        self.instantiate_collect_container(raw_gid, it, ie_eff.span)
+                    }
+                    _ => None,
+                }
+            });
+            let col = if let Some(tgt) = target_ty {
+                let iter_hir = if self
+                    .sema
+                    .core_trait_id("iter", "Iterator")
+                    .is_some_and(|tid| {
+                        self.sema
+                            .resolve_assoc_type(hiter.ty, Some(tid), "Item")
+                            .is_some()
+                    }) {
+                    hiter
+                } else {
+                    self.check_method_call_on_hir(
+                        hiter,
+                        args[0].span,
+                        "into_iter",
+                        &[],
+                        &[],
+                        None,
+                        args[0].span,
+                        0,
+                    )?
+                };
+                self.check_method_call_on_hir(
+                    iter_hir,
+                    args[0].span,
+                    "collect",
+                    &[],
+                    &[],
+                    Some(tgt),
+                    ie_eff.span,
+                    0,
+                )?
+            } else {
+                self.check_expr(ie_eff, seed_eff)?
+            };
+            if let Some((pm, op)) = peeled_ref {
+                let rty = self.sema.types.intern_ref(pm, col.ty);
+                HirExpr {
+                    kind: HirExprKind::Unary {
+                        op,
+                        expr: Box::new(col),
+                    },
+                    ty: rty,
+                    span: ie.span,
+                }
+            } else {
+                col
+            }
         } else if let ExprKind::MethodCall {
             receiver,
             method,
@@ -702,6 +806,7 @@ impl<'a> BodyChecker<'a> {
                 self.expected_partial_ty = prev_ep;
                 r?
             } else {
+                let prev_tok = self.try_ok_hint;
                 if merged_seed.is_none() {
                     self.expected_partial_ty = Some((self.mod_id, pt.clone(), None));
                     let (pt_mod, exp_pt) =
@@ -711,19 +816,28 @@ impl<'a> BodyChecker<'a> {
                         args: pargs,
                     } = &exp_pt.kind
                         && pargs.len() == 2
-                        && let GenericArg::Type(err_te) = &pargs[1]
-                        && !type_expr_has_infer(err_te)
                         && self
                             .sema
                             .resolve_generic_type_path(psegs, pt_mod)
                             .map(|g| self.unwrap_generic_type_alias(g))
                             == self.sema.core_result_gid()
-                        && let Ok(err_ty) = self.sema.resolve_type(err_te, pt_mod, self.self_ty)
                     {
-                        self.try_err_hint = Some(err_ty);
+                        if let GenericArg::Type(err_te) = &pargs[1]
+                            && !type_expr_has_infer(err_te)
+                            && let Ok(err_ty) = self.sema.resolve_type(err_te, pt_mod, self.self_ty)
+                        {
+                            self.try_err_hint = Some(err_ty);
+                        }
+                        if let GenericArg::Type(ok_te) = &pargs[0]
+                            && !type_expr_has_infer(ok_te)
+                            && let Ok(ok_ty) = self.sema.resolve_type(ok_te, pt_mod, self.self_ty)
+                        {
+                            self.try_ok_hint = Some(ok_ty);
+                        }
                     }
                 }
                 let r = self.check_expr(ie, merged_seed);
+                self.try_ok_hint = prev_tok;
                 self.try_err_hint = prev_te;
                 self.expected_partial_ty = prev_ep;
                 r?

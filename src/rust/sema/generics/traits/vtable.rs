@@ -287,7 +287,24 @@ impl Sema {
                 }
             };
             if let Some(cinfo) = self.closures.get(&concrete_ty).cloned() {
-                if cinfo.params != *fparams || cinfo.ret != fret {
+                let params_match = cinfo.params.len() == fparams.len()
+                    && cinfo.params.iter().zip(fparams.iter()).enumerate().all(
+                        |(pi, (&cp, &fp))| {
+                            cp == fp
+                                || (pi < 64
+                                    && (cinfo.wildcard_ref_param_mask & (1u64 << pi)) != 0
+                                    && matches!(
+                                        (self.types.get(cp), self.types.get(fp)),
+                                        (
+                                            TypeKind::Ref { mutable: cm, inner: ci },
+                                            TypeKind::Ref { mutable: fm, inner: fi },
+                                        ) if *cm == *fm
+                                            && *ci == TY_UNIT
+                                            && !self.types.is_unsized(*fi)
+                                    ))
+                        },
+                    );
+                if !params_match || cinfo.ret != fret {
                     return Err(RustError::new(
                         Phase::Sema,
                         span,
@@ -354,7 +371,24 @@ impl Sema {
                         self.dyn_trait_supertrait_fn_sig(dyn_ty)
                 {
                     if let Some(cinfo) = self.closures.get(&concrete_ty).cloned() {
-                        if cinfo.params != fparams || cinfo.ret != fret {
+                        let params_match = cinfo.params.len() == fparams.len()
+                            && cinfo.params.iter().zip(fparams.iter()).enumerate().all(
+                                |(pi, (&cp, &fp))| {
+                                    cp == fp
+                                        || (pi < 64
+                                            && (cinfo.wildcard_ref_param_mask & (1u64 << pi)) != 0
+                                            && matches!(
+                                                (self.types.get(cp), self.types.get(fp)),
+                                                (
+                                                    TypeKind::Ref { mutable: cm, inner: ci },
+                                                    TypeKind::Ref { mutable: fm, inner: fi },
+                                                ) if *cm == *fm
+                                                    && *ci == TY_UNIT
+                                                    && !self.types.is_unsized(*fi)
+                                            ))
+                                },
+                            );
+                        if !params_match || cinfo.ret != fret {
                             return Err(RustError::new(
                                 Phase::Sema,
                                 span,

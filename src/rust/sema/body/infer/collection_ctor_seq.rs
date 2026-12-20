@@ -922,6 +922,291 @@ impl<'a> BodyChecker<'a> {
                         }
                         None
                     })
+                    .or_else(|| {
+                        // Partial tuple push (e.g. `options.push((0x00, s.as_bytes()))`) combined
+                        // with `for (kind, val) in options { bytes.push(kind); }` when `default_nums`
+                        // is false, so untyped integer tuple slots inherit their element type
+                        // from the `for` loop before defaulting to `i32`.
+                        if default_nums {
+                            return None;
+                        }
+                        fn collect_push_tuple_args<'a>(
+                            var: &str,
+                            e: &'a Expr,
+                            out: &mut Vec<&'a [Expr]>,
+                        ) {
+                            match &e.kind {
+                                ExprKind::MethodCall {
+                                    receiver,
+                                    method,
+                                    args,
+                                    ..
+                                } => {
+                                    if method == "push"
+                                        && args.len() == 1
+                                        && is_var_path(receiver, var)
+                                        && let ExprKind::Tuple(es) = &args[0].kind
+                                        && !es.is_empty()
+                                    {
+                                        out.push(es.as_slice());
+                                    }
+                                    collect_push_tuple_args(var, receiver, out);
+                                    for a in args {
+                                        collect_push_tuple_args(var, a, out);
+                                    }
+                                }
+                                ExprKind::Block { block: b, .. }
+                                | ExprKind::Loop { body: b, .. }
+                                | ExprKind::While { body: b, .. }
+                                | ExprKind::WhileLet { body: b, .. }
+                                | ExprKind::For { body: b, .. } => {
+                                    collect_push_tuple_stmts(var, &b.stmts, b.tail.as_deref(), out);
+                                }
+                                ExprKind::If {
+                                    then_blk,
+                                    else_expr,
+                                    ..
+                                }
+                                | ExprKind::IfLet {
+                                    then_blk,
+                                    else_expr,
+                                    ..
+                                } => {
+                                    collect_push_tuple_stmts(
+                                        var,
+                                        &then_blk.stmts,
+                                        then_blk.tail.as_deref(),
+                                        out,
+                                    );
+                                    if let Some(el) = else_expr {
+                                        collect_push_tuple_args(var, el, out);
+                                    }
+                                }
+                                ExprKind::Match { arms, .. } => {
+                                    for a in arms {
+                                        collect_push_tuple_args(var, &a.body, out);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        fn collect_push_tuple_stmts<'a>(
+                            var: &str,
+                            stmts: &'a [Stmt],
+                            tail: Option<&'a Expr>,
+                            out: &mut Vec<&'a [Expr]>,
+                        ) {
+                            for st in stmts {
+                                match &st.kind {
+                                    StmtKind::Expr { expr, .. } => {
+                                        collect_push_tuple_args(var, expr, out);
+                                    }
+                                    StmtKind::Let {
+                                        pat,
+                                        init: Some(ie),
+                                        ..
+                                    } => {
+                                        collect_push_tuple_args(var, ie, out);
+                                        if pat_binds_name(pat, var) {
+                                            return;
+                                        }
+                                    }
+                                    StmtKind::Let { pat, .. } if pat_binds_name(pat, var) => {
+                                        return;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if let Some(t) = tail {
+                                collect_push_tuple_args(var, t, out);
+                            }
+                        }
+                        fn find_for_tuple_loops<'a>(
+                            var: &str,
+                            e: &'a Expr,
+                            arity: usize,
+                            out: &mut Vec<(bool, &'a [Pat], &'a Block)>,
+                        ) {
+                            match &e.kind {
+                                ExprKind::For {
+                                    pat, iter, body, ..
+                                } => {
+                                    let iter_is_ref = if is_var_path(iter, var) {
+                                        Some(false)
+                                    } else {
+                                        match &iter.kind {
+                                            ExprKind::Unary {
+                                                op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                                expr: inner,
+                                            } if is_var_path(inner, var) => Some(true),
+                                            ExprKind::MethodCall {
+                                                receiver,
+                                                method,
+                                                args,
+                                                ..
+                                            } if args.is_empty() && is_var_path(receiver, var) => {
+                                                match method.as_str() {
+                                                    "into_iter" => Some(false),
+                                                    "iter" | "iter_mut" => Some(true),
+                                                    _ => None,
+                                                }
+                                            }
+                                            _ => None,
+                                        }
+                                    };
+                                    if let Some(is_ref) = iter_is_ref {
+                                        let inner_pat = match &pat.kind {
+                                            PatKind::Ref { inner, .. } => inner.as_ref(),
+                                            _ => pat,
+                                        };
+                                        if let PatKind::Tuple { elems, .. } = &inner_pat.kind
+                                            && elems.len() == arity
+                                        {
+                                            out.push((is_ref, elems.as_slice(), body));
+                                        }
+                                    } else if !pat_binds_name(pat, var) {
+                                        find_for_tuple_stmts(
+                                            var,
+                                            &body.stmts,
+                                            body.tail.as_deref(),
+                                            arity,
+                                            out,
+                                        );
+                                    }
+                                }
+                                ExprKind::Block { block: b, .. }
+                                | ExprKind::Loop { body: b, .. }
+                                | ExprKind::While { body: b, .. }
+                                | ExprKind::WhileLet { body: b, .. } => {
+                                    find_for_tuple_stmts(
+                                        var,
+                                        &b.stmts,
+                                        b.tail.as_deref(),
+                                        arity,
+                                        out,
+                                    );
+                                }
+                                ExprKind::If {
+                                    then_blk,
+                                    else_expr,
+                                    ..
+                                }
+                                | ExprKind::IfLet {
+                                    then_blk,
+                                    else_expr,
+                                    ..
+                                } => {
+                                    find_for_tuple_stmts(
+                                        var,
+                                        &then_blk.stmts,
+                                        then_blk.tail.as_deref(),
+                                        arity,
+                                        out,
+                                    );
+                                    if let Some(el) = else_expr {
+                                        find_for_tuple_loops(var, el, arity, out);
+                                    }
+                                }
+                                ExprKind::Match { arms, .. } => {
+                                    for a in arms {
+                                        find_for_tuple_loops(var, &a.body, arity, out);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        fn find_for_tuple_stmts<'a>(
+                            var: &str,
+                            stmts: &'a [Stmt],
+                            tail: Option<&'a Expr>,
+                            arity: usize,
+                            out: &mut Vec<(bool, &'a [Pat], &'a Block)>,
+                        ) {
+                            for st in stmts {
+                                match &st.kind {
+                                    StmtKind::Expr { expr, .. } => {
+                                        find_for_tuple_loops(var, expr, arity, out);
+                                    }
+                                    StmtKind::Let {
+                                        pat,
+                                        init: Some(ie),
+                                        ..
+                                    } => {
+                                        find_for_tuple_loops(var, ie, arity, out);
+                                        if pat_binds_name(pat, var) {
+                                            return;
+                                        }
+                                    }
+                                    StmtKind::Let { pat, .. } if pat_binds_name(pat, var) => {
+                                        return;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if let Some(t) = tail {
+                                find_for_tuple_loops(var, t, arity, out);
+                            }
+                        }
+                        let mut push_tups = Vec::new();
+                        collect_push_tuple_stmts(name, rem_stmts, tail, &mut push_tups);
+                        let arity = push_tups.first()?.len();
+                        let mut slots: Vec<Option<TypeId>> = vec![None; arity];
+                        for tup in &push_tups {
+                            if tup.len() != arity {
+                                continue;
+                            }
+                            for (i, e) in tup.iter().enumerate() {
+                                if slots[i].is_none()
+                                    && let Some(t) = self.quick_infer_expr_ty_ex(e, false)
+                                    && !self.sema.types.is_unsized(t)
+                                {
+                                    slots[i] = Some(t);
+                                }
+                            }
+                        }
+                        if slots.iter().any(Option::is_none) {
+                            let mut loops = Vec::new();
+                            find_for_tuple_stmts(name, rem_stmts, tail, arity, &mut loops);
+                            for (is_ref, pats, body) in loops {
+                                for (i, p) in pats.iter().enumerate() {
+                                    if slots[i].is_some() {
+                                        continue;
+                                    }
+                                    if let PatKind::Ident {
+                                        name: pname,
+                                        subpat: None,
+                                        ..
+                                    } = &p.kind
+                                    {
+                                        let prev_tgid = self.hint_target_gid.take();
+                                        let h = self.scan_stmts_for_var_hint(
+                                            pname,
+                                            &body.stmts,
+                                            body.tail.as_deref(),
+                                            None,
+                                        );
+                                        self.hint_target_gid = prev_tgid;
+                                        if let Some(ht) = h {
+                                            let elem_t = if is_ref {
+                                                self.sema.types.deref_inner(ht).unwrap_or(ht)
+                                            } else {
+                                                ht
+                                            };
+                                            if !self.sema.types.is_unsized(elem_t) {
+                                                slots[i] = Some(elem_t);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if slots.iter().all(Option::is_some) {
+                            let concrete: Vec<TypeId> = slots.into_iter().flatten().collect();
+                            Some(self.sema.types.intern_tuple(concrete))
+                        } else {
+                            None
+                        }
+                    })
                     .filter(|&e| !self.sema.types.is_unsized(e))
                 else {
                     return ControlFlow::Break(None);

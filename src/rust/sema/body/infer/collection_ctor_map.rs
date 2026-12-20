@@ -2012,6 +2012,553 @@ impl<'a> BodyChecker<'a> {
                 if k_ty.is_none() || v_ty.is_none() {
                     scan_for_map_kv(self, name, rem_stmts, tail, &mut k_ty, &mut v_ty);
                 }
+                if let Some(kt) = k_ty
+                    && v_ty.is_none()
+                {
+                    // `map.insert(k, Coll::default())` paired with
+                    // `map.get_mut(...).unwrap().insert(elem)` / `.push(elem)`.
+                    fn find_insert_val_ctor(
+                        this: &mut BodyChecker<'_>,
+                        var: &str,
+                        e: &Expr,
+                    ) -> Option<GenericTypeId> {
+                        match &e.kind {
+                            ExprKind::MethodCall {
+                                receiver,
+                                method,
+                                args,
+                                ..
+                            } => {
+                                if method == "insert"
+                                    && args.len() == 2
+                                    && is_var_path(receiver, var)
+                                    && let Some(cgid) = this.extract_unannotated_ctor_gid(&args[1])
+                                {
+                                    return Some(cgid);
+                                }
+                                find_insert_val_ctor(this, var, receiver).or_else(|| {
+                                    args.iter().find_map(|a| find_insert_val_ctor(this, var, a))
+                                })
+                            }
+                            ExprKind::Block { block: b, .. }
+                            | ExprKind::Loop { body: b, .. }
+                            | ExprKind::While { body: b, .. }
+                            | ExprKind::WhileLet { body: b, .. }
+                            | ExprKind::For { body: b, .. } => {
+                                find_insert_val_ctor_stmts(this, var, &b.stmts, b.tail.as_deref())
+                            }
+                            ExprKind::If {
+                                then_blk,
+                                else_expr,
+                                ..
+                            }
+                            | ExprKind::IfLet {
+                                then_blk,
+                                else_expr,
+                                ..
+                            } => find_insert_val_ctor_stmts(
+                                this,
+                                var,
+                                &then_blk.stmts,
+                                then_blk.tail.as_deref(),
+                            )
+                            .or_else(|| {
+                                else_expr
+                                    .as_deref()
+                                    .and_then(|el| find_insert_val_ctor(this, var, el))
+                            }),
+                            ExprKind::Match { arms, .. } => arms
+                                .iter()
+                                .find_map(|a| find_insert_val_ctor(this, var, &a.body)),
+                            _ => None,
+                        }
+                    }
+                    fn find_insert_val_ctor_stmts(
+                        this: &mut BodyChecker<'_>,
+                        var: &str,
+                        stmts: &[Stmt],
+                        tail: Option<&Expr>,
+                    ) -> Option<GenericTypeId> {
+                        for st in stmts {
+                            match &st.kind {
+                                StmtKind::Expr { expr, .. } => {
+                                    if let Some(g) = find_insert_val_ctor(this, var, expr) {
+                                        return Some(g);
+                                    }
+                                }
+                                StmtKind::Let {
+                                    pat,
+                                    init: Some(ie),
+                                    ..
+                                } => {
+                                    if let Some(g) = find_insert_val_ctor(this, var, ie) {
+                                        return Some(g);
+                                    }
+                                    if pat_binds_name(pat, var) {
+                                        return None;
+                                    }
+                                }
+                                StmtKind::Let { pat, .. } if pat_binds_name(pat, var) => {
+                                    return None;
+                                }
+                                _ => {}
+                            }
+                        }
+                        tail.and_then(|t| find_insert_val_ctor(this, var, t))
+                    }
+                    fn find_get_mut_elem_ty(
+                        this: &mut BodyChecker<'_>,
+                        var: &str,
+                        e: &Expr,
+                        default_nums: bool,
+                    ) -> Option<TypeId> {
+                        match &e.kind {
+                            ExprKind::MethodCall {
+                                receiver,
+                                method,
+                                args,
+                                ..
+                            } => {
+                                if matches!(method.as_str(), "insert" | "push")
+                                    && args.len() == 1
+                                    && let ExprKind::MethodCall {
+                                        receiver: ur,
+                                        method: um,
+                                        ..
+                                    } = &receiver.kind
+                                    && matches!(um.as_str(), "unwrap" | "expect")
+                                    && let ExprKind::MethodCall {
+                                        receiver: gr,
+                                        method: gm,
+                                        ..
+                                    } = &ur.kind
+                                    && gm == "get_mut"
+                                    && is_var_path(gr, var)
+                                    && let Some(et) =
+                                        this.quick_infer_expr_ty_ex(&args[0], default_nums)
+                                    && !this.sema.types.is_unsized(et)
+                                {
+                                    return Some(et);
+                                }
+                                find_get_mut_elem_ty(this, var, receiver, default_nums).or_else(
+                                    || {
+                                        args.iter().find_map(|a| {
+                                            find_get_mut_elem_ty(this, var, a, default_nums)
+                                        })
+                                    },
+                                )
+                            }
+                            ExprKind::For {
+                                pat, iter, body, ..
+                            } => {
+                                let mark = this.hint_env.len();
+                                if let Some(it) = this.infer_for_iter_elem_ty(iter, default_nums) {
+                                    this.push_pat_hint_bindings(pat, it, var);
+                                } else {
+                                    this.push_pat_shadow_none(pat, var);
+                                }
+                                let r = find_get_mut_elem_ty_stmts(
+                                    this,
+                                    var,
+                                    &body.stmts,
+                                    body.tail.as_deref(),
+                                    default_nums,
+                                );
+                                this.hint_env.truncate(mark);
+                                r
+                            }
+                            ExprKind::IfLet {
+                                pat,
+                                scrutinee,
+                                then_blk,
+                                else_expr,
+                            } => {
+                                let mark = this.hint_env.len();
+                                if let Some(st) =
+                                    this.quick_infer_expr_ty_ex(scrutinee, default_nums)
+                                {
+                                    this.push_pat_hint_bindings(pat, st, var);
+                                } else {
+                                    this.push_pat_shadow_none(pat, var);
+                                }
+                                let r = find_get_mut_elem_ty_stmts(
+                                    this,
+                                    var,
+                                    &then_blk.stmts,
+                                    then_blk.tail.as_deref(),
+                                    default_nums,
+                                );
+                                this.hint_env.truncate(mark);
+                                r.or_else(|| {
+                                    else_expr.as_deref().and_then(|el| {
+                                        find_get_mut_elem_ty(this, var, el, default_nums)
+                                    })
+                                })
+                            }
+                            ExprKind::If {
+                                then_blk,
+                                else_expr,
+                                ..
+                            } => find_get_mut_elem_ty_stmts(
+                                this,
+                                var,
+                                &then_blk.stmts,
+                                then_blk.tail.as_deref(),
+                                default_nums,
+                            )
+                            .or_else(|| {
+                                else_expr.as_deref().and_then(|el| {
+                                    find_get_mut_elem_ty(this, var, el, default_nums)
+                                })
+                            }),
+                            ExprKind::Block { block: b, .. }
+                            | ExprKind::Loop { body: b, .. }
+                            | ExprKind::While { body: b, .. }
+                            | ExprKind::WhileLet { body: b, .. } => find_get_mut_elem_ty_stmts(
+                                this,
+                                var,
+                                &b.stmts,
+                                b.tail.as_deref(),
+                                default_nums,
+                            ),
+                            ExprKind::Match { arms, .. } => arms.iter().find_map(|a| {
+                                find_get_mut_elem_ty(this, var, &a.body, default_nums)
+                            }),
+                            ExprKind::Try(i) | ExprKind::Unary { expr: i, .. } => {
+                                find_get_mut_elem_ty(this, var, i, default_nums)
+                            }
+                            _ => None,
+                        }
+                    }
+                    fn find_get_mut_elem_ty_stmts(
+                        this: &mut BodyChecker<'_>,
+                        var: &str,
+                        stmts: &[Stmt],
+                        tail: Option<&Expr>,
+                        default_nums: bool,
+                    ) -> Option<TypeId> {
+                        let mark = this.hint_env.len();
+                        let mut out = None;
+                        for st in stmts {
+                            match &st.kind {
+                                StmtKind::Expr { expr, .. } => {
+                                    if let Some(et) =
+                                        find_get_mut_elem_ty(this, var, expr, default_nums)
+                                    {
+                                        out = Some(et);
+                                        break;
+                                    }
+                                }
+                                StmtKind::Let { pat, ty, init, .. } => {
+                                    if let Some(ie) = init
+                                        && let Some(et) =
+                                            find_get_mut_elem_ty(this, var, ie, default_nums)
+                                    {
+                                        out = Some(et);
+                                        break;
+                                    }
+                                    if pat_binds_name(pat, var) {
+                                        break;
+                                    }
+                                    let bty = ty
+                                        .as_ref()
+                                        .filter(|te| !type_expr_has_infer(te))
+                                        .and_then(|te| {
+                                            this.sema
+                                                .resolve_type(te, this.mod_id, this.self_ty)
+                                                .ok()
+                                        })
+                                        .or_else(|| {
+                                            init.as_ref().and_then(|ie| {
+                                                this.quick_infer_expr_ty_ex(ie, default_nums)
+                                            })
+                                        });
+                                    if let Some(bt) = bty {
+                                        this.push_pat_hint_bindings(pat, bt, var);
+                                    } else {
+                                        this.push_pat_shadow_none(pat, var);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if out.is_none()
+                            && let Some(t) = tail
+                        {
+                            out = find_get_mut_elem_ty(this, var, t, default_nums);
+                        }
+                        this.hint_env.truncate(mark);
+                        out
+                    }
+                    if let Some(val_ctor_gid) =
+                        find_insert_val_ctor_stmts(self, name, rem_stmts, tail)
+                        && let Some(elem_ty) =
+                            find_get_mut_elem_ty_stmts(self, name, rem_stmts, tail, default_nums)
+                        && let Some(coll_ty) =
+                            self.instantiate_collect_container(val_ctor_gid, elem_ty, init.span)
+                    {
+                        return Some((kt, coll_ty));
+                    }
+                }
+                if k_ty.is_none() || v_ty.is_none() {
+                    fn scan_get_if_let(
+                        this: &mut BodyChecker<'_>,
+                        var: &str,
+                        e: &Expr,
+                        default_nums: bool,
+                        k_ty: &mut Option<TypeId>,
+                        v_ty: &mut Option<TypeId>,
+                    ) {
+                        if k_ty.is_some() && v_ty.is_some() {
+                            return;
+                        }
+                        match &e.kind {
+                            ExprKind::IfLet {
+                                pat,
+                                scrutinee,
+                                then_blk,
+                                else_expr,
+                            } => {
+                                if let ExprKind::MethodCall {
+                                    receiver,
+                                    method,
+                                    args,
+                                    ..
+                                } = &scrutinee.kind
+                                    && matches!(method.as_str(), "get" | "get_mut" | "remove")
+                                    && args.len() == 1
+                                    && is_var_path(receiver, var)
+                                {
+                                    if k_ty.is_none() {
+                                        let raw_k = match &args[0].kind {
+                                            ExprKind::Unary {
+                                                op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                                                expr,
+                                            } => expr.as_ref(),
+                                            _ => &args[0],
+                                        };
+                                        if let Some(kt) = this
+                                            .quick_infer_expr_ty_ex(raw_k, default_nums)
+                                            .map(|t| this.sema.types.deref_inner(t).unwrap_or(t))
+                                            .filter(|&t| !this.sema.types.is_unsized(t))
+                                        {
+                                            *k_ty = Some(kt);
+                                        }
+                                    }
+                                    if v_ty.is_none()
+                                        && let PatKind::TupleStruct { path, elems, .. } = &pat.kind
+                                        && path.last().map(String::as_str) == Some("Some")
+                                        && elems.len() == 1
+                                        && let PatKind::Ident {
+                                            name: vname,
+                                            subpat: None,
+                                            ..
+                                        } = &elems[0].kind
+                                        && let Some(vt) = this
+                                            .scan_stmts_for_var_hint(
+                                                vname,
+                                                &then_blk.stmts,
+                                                then_blk.tail.as_deref(),
+                                                None,
+                                            )
+                                            .map(|t| {
+                                                if matches!(method.as_str(), "get" | "get_mut") {
+                                                    this.sema.types.deref_inner(t).unwrap_or(t)
+                                                } else {
+                                                    t
+                                                }
+                                            })
+                                            .filter(|&t| !this.sema.types.is_unsized(t))
+                                    {
+                                        *v_ty = Some(vt);
+                                    }
+                                }
+                                let mark = this.hint_env.len();
+                                if let Some(st) =
+                                    this.quick_infer_expr_ty_ex(scrutinee, default_nums)
+                                {
+                                    this.push_pat_hint_bindings(pat, st, var);
+                                } else {
+                                    this.push_pat_shadow_none(pat, var);
+                                }
+                                scan_get_if_let_stmts(
+                                    this,
+                                    var,
+                                    &then_blk.stmts,
+                                    then_blk.tail.as_deref(),
+                                    default_nums,
+                                    k_ty,
+                                    v_ty,
+                                );
+                                this.hint_env.truncate(mark);
+                                if let Some(el) = else_expr {
+                                    scan_get_if_let(this, var, el, default_nums, k_ty, v_ty);
+                                }
+                            }
+                            ExprKind::MethodCall {
+                                receiver,
+                                method,
+                                args,
+                                ..
+                            } => {
+                                scan_get_if_let(this, var, receiver, default_nums, k_ty, v_ty);
+                                let iter_elem = matches!(
+                                    method.as_str(),
+                                    "map"
+                                        | "for_each"
+                                        | "filter"
+                                        | "filter_map"
+                                        | "flat_map"
+                                        | "any"
+                                        | "all"
+                                        | "find"
+                                        | "find_map"
+                                )
+                                .then(|| this.infer_for_iter_elem_ty(receiver, default_nums))
+                                .flatten();
+                                for a in args {
+                                    if let ExprKind::Closure { params, body, .. } = &a.kind {
+                                        let mark = this.hint_env.len();
+                                        if params.len() == 1
+                                            && let Some(it) = iter_elem
+                                        {
+                                            this.push_pat_hint_bindings(&params[0].pat, it, var);
+                                        }
+                                        scan_get_if_let(this, var, body, default_nums, k_ty, v_ty);
+                                        this.hint_env.truncate(mark);
+                                    } else {
+                                        scan_get_if_let(this, var, a, default_nums, k_ty, v_ty);
+                                    }
+                                }
+                            }
+                            ExprKind::Call { callee, args } => {
+                                scan_get_if_let(this, var, callee, default_nums, k_ty, v_ty);
+                                for a in args {
+                                    scan_get_if_let(this, var, a, default_nums, k_ty, v_ty);
+                                }
+                            }
+                            ExprKind::Block { block: b, .. }
+                            | ExprKind::Loop { body: b, .. }
+                            | ExprKind::While { body: b, .. }
+                            | ExprKind::WhileLet { body: b, .. } => {
+                                scan_get_if_let_stmts(
+                                    this,
+                                    var,
+                                    &b.stmts,
+                                    b.tail.as_deref(),
+                                    default_nums,
+                                    k_ty,
+                                    v_ty,
+                                );
+                            }
+                            ExprKind::For {
+                                pat, iter, body, ..
+                            } => {
+                                let mark = this.hint_env.len();
+                                if let Some(it) = this.infer_for_iter_elem_ty(iter, default_nums) {
+                                    this.push_pat_hint_bindings(pat, it, var);
+                                }
+                                scan_get_if_let_stmts(
+                                    this,
+                                    var,
+                                    &body.stmts,
+                                    body.tail.as_deref(),
+                                    default_nums,
+                                    k_ty,
+                                    v_ty,
+                                );
+                                this.hint_env.truncate(mark);
+                            }
+                            ExprKind::If {
+                                then_blk,
+                                else_expr,
+                                ..
+                            } => {
+                                scan_get_if_let_stmts(
+                                    this,
+                                    var,
+                                    &then_blk.stmts,
+                                    then_blk.tail.as_deref(),
+                                    default_nums,
+                                    k_ty,
+                                    v_ty,
+                                );
+                                if let Some(el) = else_expr {
+                                    scan_get_if_let(this, var, el, default_nums, k_ty, v_ty);
+                                }
+                            }
+                            ExprKind::Match { arms, .. } => {
+                                for arm in arms {
+                                    scan_get_if_let(this, var, &arm.body, default_nums, k_ty, v_ty);
+                                }
+                            }
+                            ExprKind::Closure { body, .. } => {
+                                scan_get_if_let(this, var, body, default_nums, k_ty, v_ty);
+                            }
+                            _ => {}
+                        }
+                    }
+                    fn scan_get_if_let_stmts(
+                        this: &mut BodyChecker<'_>,
+                        var: &str,
+                        stmts: &[Stmt],
+                        tail: Option<&Expr>,
+                        default_nums: bool,
+                        k_ty: &mut Option<TypeId>,
+                        v_ty: &mut Option<TypeId>,
+                    ) {
+                        let mark = this.hint_env.len();
+                        for st in stmts {
+                            if k_ty.is_some() && v_ty.is_some() {
+                                break;
+                            }
+                            match &st.kind {
+                                StmtKind::Expr { expr, .. } => {
+                                    scan_get_if_let(this, var, expr, default_nums, k_ty, v_ty);
+                                }
+                                StmtKind::Let { pat, ty, init, .. } => {
+                                    if let Some(ie) = init {
+                                        scan_get_if_let(this, var, ie, default_nums, k_ty, v_ty);
+                                    }
+                                    let bty = ty
+                                        .as_ref()
+                                        .filter(|te| !type_expr_has_infer(te))
+                                        .and_then(|te| {
+                                            this.sema
+                                                .resolve_type(te, this.mod_id, this.self_ty)
+                                                .ok()
+                                        })
+                                        .or_else(|| {
+                                            init.as_ref().and_then(|ie| {
+                                                this.quick_infer_expr_ty_ex(ie, default_nums)
+                                            })
+                                        });
+                                    if let Some(bt) = bty {
+                                        this.push_pat_hint_bindings(pat, bt, var);
+                                    } else {
+                                        this.push_pat_shadow_none(pat, var);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if (k_ty.is_none() || v_ty.is_none())
+                            && let Some(t) = tail
+                        {
+                            scan_get_if_let(this, var, t, default_nums, k_ty, v_ty);
+                        }
+                        this.hint_env.truncate(mark);
+                    }
+                    scan_get_if_let_stmts(
+                        self,
+                        name,
+                        rem_stmts,
+                        tail,
+                        default_nums,
+                        &mut k_ty,
+                        &mut v_ty,
+                    );
+                }
                 Some((k_ty?, v_ty?))
             })?;
         if raw_gid != gid

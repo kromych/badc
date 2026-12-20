@@ -537,8 +537,25 @@ impl<'a> BodyChecker<'a> {
                     in_scope && bound_on_ty_param
                 })
             });
+        let skip_str_parse_for_option_trait = method == "parse"
+            && args.is_empty()
+            && expected.is_some_and(|e| {
+                self.sema
+                    .mono_type_origin
+                    .get(&e)
+                    .is_some_and(|(g, _)| Some(*g) == self.sema.core_option_gid())
+            })
+            && self
+                .sema
+                .find_trait_impl_method(
+                    self.sema.types.deref_inner(hrecv.ty).unwrap_or(hrecv.ty),
+                    "parse",
+                    None,
+                )
+                .is_some();
         if !skip_inherent_for_type_param
             && !skip_slice_builtin_for_by_val_trait
+            && !skip_str_parse_for_option_trait
             && !(matches!(method, "get_unchecked" | "get_unchecked_mut") && args.is_empty())
             && !(method == "parse" && !args.is_empty())
             && (ty_args.is_empty()
@@ -1812,28 +1829,56 @@ impl<'a> BodyChecker<'a> {
                 };
             }
             if let Some(tf_tid) = self.sema.core_trait_id("convert", "TryFrom")
-                && let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
-                    .sema
-                    .find_trait_impl_method_with_trait_args(
-                        target_ok,
-                        "try_from",
-                        Some(tf_tid),
-                        &[hrecv.ty],
-                    )
-                    .or_else(|| {
-                        if self.sema.type_needs_drop(stripped_for_ti.ty)
-                            && stripped_for_ti.ty != hrecv.ty
-                        {
-                            None
-                        } else {
-                            self.sema.find_trait_impl_method_with_trait_args(
-                                target_ok,
-                                "try_from",
-                                Some(tf_tid),
-                                &[stripped_for_ti.ty],
-                            )
-                        }
-                    })
+                && let Some((autoref_mut, (impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file))) =
+                    self.sema
+                        .find_trait_impl_method_with_trait_args(
+                            target_ok,
+                            "try_from",
+                            Some(tf_tid),
+                            &[hrecv.ty],
+                        )
+                        .map(|m| (None, m))
+                        .or_else(|| {
+                            if self.sema.type_needs_drop(stripped_for_ti.ty)
+                                && stripped_for_ti.ty != hrecv.ty
+                            {
+                                None
+                            } else {
+                                self.sema
+                                    .find_trait_impl_method_with_trait_args(
+                                        target_ok,
+                                        "try_from",
+                                        Some(tf_tid),
+                                        &[stripped_for_ti.ty],
+                                    )
+                                    .map(|m| (None, m))
+                            }
+                        })
+                        .or_else(|| {
+                            if matches!(self.sema.types.get(hrecv.ty), TypeKind::Ref { .. }) {
+                                return None;
+                            }
+                            let imm = self.sema.types.intern_ref(false, hrecv.ty);
+                            self.sema
+                                .find_trait_impl_method_with_trait_args(
+                                    target_ok,
+                                    "try_from",
+                                    Some(tf_tid),
+                                    &[imm],
+                                )
+                                .map(|m| (Some(false), m))
+                                .or_else(|| {
+                                    let mutr = self.sema.types.intern_ref(true, hrecv.ty);
+                                    self.sema
+                                        .find_trait_impl_method_with_trait_args(
+                                            target_ok,
+                                            "try_from",
+                                            Some(tf_tid),
+                                            &[mutr],
+                                        )
+                                        .map(|m| (Some(true), m))
+                                })
+                        })
                 && fdecl.params.len() == 1
                 && let Ok(fid) = self.instantiate_trait_method_direct(
                     impl_idx, impl_subst, &fdecl, &fattrs, fn_mod, fn_file, target_ok, "try_from",
@@ -1841,7 +1886,22 @@ impl<'a> BodyChecker<'a> {
                 )
             {
                 let sig = self.sema.fn_sigs[fid.0 as usize].clone();
-                let arg_val = if sig.params[0] == hrecv.ty {
+                let arg_val = if let Some(is_mut) = autoref_mut {
+                    let ref_ty = self.sema.types.intern_ref(is_mut, hrecv.ty);
+                    let r_expr = HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: if is_mut {
+                                UnaryOp::AddrOfMut
+                            } else {
+                                UnaryOp::AddrOf
+                            },
+                            expr: Box::new(hrecv.clone()),
+                        },
+                        ty: ref_ty,
+                        span: recv_span,
+                    };
+                    self.coerce_expr(r_expr, sig.params[0])?
+                } else if sig.params[0] == hrecv.ty {
                     hrecv.clone()
                 } else {
                     self.coerce_expr(stripped_for_ti, sig.params[0])?

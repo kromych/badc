@@ -99,32 +99,49 @@ impl<'a> BodyChecker<'a> {
         } = &iter.kind
         {
             if let Some(hi_ast) = end.as_deref() {
-                let (hlo, hhi, ity) =
-                    if super::is_untyped_int_expr(lo_ast) && !super::is_untyped_int_expr(hi_ast) {
-                        let hhi = self.check_expr(hi_ast, None)?;
-                        let ity = hhi.ty;
-                        let hlo = self.check_expr(lo_ast, Some(ity))?;
-                        let hlo = self.coerce_expr(hlo, ity)?;
-                        (hlo, hhi, ity)
-                    } else if super::is_untyped_int_expr(lo_ast)
-                        && super::is_untyped_int_expr(hi_ast)
-                        && let PatKind::Ident {
-                            name, subpat: None, ..
-                        } = &pat.kind
-                        && let Some(ht) = self
-                            .infer_local_hint(name, &body.stmts, body.tail.as_deref(), None)
-                            .filter(|&t| self.sema.types.is_int(t))
-                    {
-                        let hlo = self.check_expr(lo_ast, Some(ht))?;
-                        let hhi = self.check_expr(hi_ast, Some(ht))?;
-                        (hlo, hhi, ht)
-                    } else {
-                        let hlo = self.check_expr(lo_ast, None)?;
-                        let ity = hlo.ty;
-                        let hhi = self.check_expr(hi_ast, Some(ity))?;
-                        let hhi = self.coerce_expr(hhi, ity)?;
-                        (hlo, hhi, ity)
-                    };
+                let hi_has_untyped_call_arg = match &hi_ast.kind {
+                    ExprKind::MethodCall { args, ty_args, .. } => {
+                        ty_args.is_empty()
+                            && args.iter().any(super::ast_util::expr_has_untyped_num_lit)
+                    }
+                    ExprKind::Call { args, .. } => {
+                        args.iter().any(super::ast_util::expr_has_untyped_num_lit)
+                    }
+                    _ => false,
+                };
+                let hi_needs_hint = super::is_untyped_int_expr(hi_ast)
+                    || (hi_has_untyped_call_arg
+                        && self
+                            .quick_infer_expr_ty_ex(hi_ast, false)
+                            .is_none_or(|t| t == TY_I32))
+                    || (self.expr_has_unbound_generic_ret(hi_ast)
+                        && self.quick_infer_expr_ty_ex(hi_ast, false).is_none());
+                let (hlo, hhi, ity) = if super::is_untyped_int_expr(lo_ast) && !hi_needs_hint {
+                    let hhi = self.check_expr(hi_ast, None)?;
+                    let ity = hhi.ty;
+                    let hlo = self.check_expr(lo_ast, Some(ity))?;
+                    let hlo = self.coerce_expr(hlo, ity)?;
+                    (hlo, hhi, ity)
+                } else if super::is_untyped_int_expr(lo_ast)
+                    && hi_needs_hint
+                    && let PatKind::Ident {
+                        name, subpat: None, ..
+                    } = &pat.kind
+                    && let Some(ht) = self
+                        .infer_local_hint(name, &body.stmts, body.tail.as_deref(), None)
+                        .filter(|&t| self.sema.types.is_int(t))
+                {
+                    let hlo = self.check_expr(lo_ast, Some(ht))?;
+                    let hhi = self.check_expr(hi_ast, Some(ht))?;
+                    let hhi = self.coerce_expr(hhi, ht)?;
+                    (hlo, hhi, ht)
+                } else {
+                    let hlo = self.check_expr(lo_ast, None)?;
+                    let ity = hlo.ty;
+                    let hhi = self.check_expr(hi_ast, Some(ity))?;
+                    let hhi = self.coerce_expr(hhi, ity)?;
+                    (hlo, hhi, ity)
+                };
                 return self.emit_range_for_loop(
                     label,
                     pat,
@@ -221,6 +238,198 @@ impl<'a> BodyChecker<'a> {
                         any_untyped_slot = true;
                         slot_tys.push(ht);
                         continue;
+                    }
+                    return Ok(None);
+                }
+                let is_untyped_range = |e: &Expr| -> bool {
+                    matches!(
+                        &e.kind,
+                        ExprKind::Range {
+                            start: Some(s),
+                            end: Some(en),
+                            inclusive: false,
+                        } if super::is_untyped_int_expr(s) && super::is_untyped_int_expr(en)
+                    )
+                };
+                if es
+                    .iter()
+                    .all(|e| matches!(&e.kind, ExprKind::Tuple(ts) if is_untyped_range(&ts[j])))
+                {
+                    let pname = match &ps[j].kind {
+                        PatKind::Ident {
+                            name, subpat: None, ..
+                        } => Some(name.as_str()),
+                        PatKind::Ref { inner, .. } => match &inner.kind {
+                            PatKind::Ident {
+                                name, subpat: None, ..
+                            } => Some(name.as_str()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(pn) = pname {
+                        let range_ty_opt = self
+                            .infer_local_hint(pn, &body.stmts, body.tail.as_deref(), None)
+                            .map(|t| self.sema.types.deref_inner(t).unwrap_or(t))
+                            .or_else(|| {
+                                // `for (range, repl) in [(0..0, ...)] { buffer.edit([(range, repl)]); }`
+                                let cm = self.sema.core_mod_id?;
+                                let &ops_mod = self.sema.modules[cm].submodules.get("ops")?;
+                                let &rgid =
+                                    self.sema.modules[ops_mod].generic_types.get("Range")?;
+                                let elem_t = body.stmts.iter().find_map(|st| {
+                                    let StmtKind::Expr { expr: se, .. } = &st.kind else {
+                                        return None;
+                                    };
+                                    let ExprKind::MethodCall {
+                                        receiver,
+                                        method,
+                                        args: margs,
+                                        ..
+                                    } = &se.kind
+                                    else {
+                                        return None;
+                                    };
+                                    let rty = self.quick_infer_expr_ty(receiver)?;
+                                    let rinner = self.sema.types.deref_inner(rty).unwrap_or(rty);
+                                    let (_, _, fdecl, _, fn_mod, _) =
+                                        self.sema.find_generic_impl_method(rinner, method)?;
+                                    let arg0 = margs.first()?;
+                                    let ExprKind::Array(aes) = &arg0.kind else {
+                                        return None;
+                                    };
+                                    let uses_pn = aes.iter().any(|ae| {
+                                        matches!(
+                                            &ae.kind,
+                                            ExprKind::Tuple(tes)
+                                                if tes.len() == 2
+                                                    && super::ast_util::is_var_path(&tes[0], pn)
+                                        )
+                                    });
+                                    if !uses_pn {
+                                        return None;
+                                    }
+                                    let iparam = match fdecl.params.get(1)? {
+                                        FnParam::Typed { ty, .. } => match &ty.kind {
+                                            TypeExprKind::Path { segs, args }
+                                                if segs.len() == 1 && args.is_empty() =>
+                                            {
+                                                segs[0].as_str()
+                                            }
+                                            _ => return None,
+                                        },
+                                        _ => return None,
+                                    };
+                                    let find_assoc =
+                                        |param: &str, traits: &[&str], aname_want: &str| {
+                                            fdecl
+                                                .where_assoc_bounds
+                                                .iter()
+                                                .find_map(|(lhs, tp, aname, rhs)| {
+                                                    (matches!(
+                                                        &lhs.kind,
+                                                        TypeExprKind::Path { segs, args }
+                                                            if segs.len() == 1
+                                                                && args.is_empty()
+                                                                && segs[0] == param
+                                                    ) && tp.last().is_some_and(|t| {
+                                                        traits.contains(&t.as_str())
+                                                    }) && aname == aname_want)
+                                                        .then_some(rhs)
+                                                })
+                                                .or_else(|| {
+                                                    fdecl.generics.iter().find_map(|gp| {
+                                                        if let GenericParam::Type {
+                                                            name,
+                                                            assoc_bounds,
+                                                            ..
+                                                        } = gp
+                                                            && name == param
+                                                        {
+                                                            assoc_bounds.iter().find_map(
+                                                                |(tp, aname, rhs)| {
+                                                                    (tp.last().is_some_and(|t| {
+                                                                        traits.contains(&t.as_str())
+                                                                    }) && aname == aname_want)
+                                                                        .then_some(rhs)
+                                                                },
+                                                            )
+                                                        } else {
+                                                            None
+                                                        }
+                                                    })
+                                                })
+                                        };
+                                    let item_te = find_assoc(iparam, &["IntoIterator"], "Item")
+                                        .or_else(|| {
+                                            let iter_te =
+                                                find_assoc(iparam, &["IntoIterator"], "IntoIter")?;
+                                            if let TypeExprKind::Path { segs, args } = &iter_te.kind
+                                                && segs.len() == 1
+                                                && args.is_empty()
+                                            {
+                                                find_assoc(
+                                                    &segs[0],
+                                                    &[
+                                                        "Iterator",
+                                                        "ExactSizeIterator",
+                                                        "DoubleEndedIterator",
+                                                    ],
+                                                    "Item",
+                                                )
+                                            } else {
+                                                None
+                                            }
+                                        })?;
+                                    let TypeExprKind::Tuple(ites) = &item_te.kind else {
+                                        return None;
+                                    };
+                                    let TypeExprKind::Path {
+                                        segs: rsegs,
+                                        args: rargs,
+                                    } = &ites.first()?.kind
+                                    else {
+                                        return None;
+                                    };
+                                    if rsegs.last().map(String::as_str) != Some("Range")
+                                        || rargs.len() != 1
+                                    {
+                                        return None;
+                                    }
+                                    let GenericArg::Type(TypeExpr {
+                                        kind:
+                                            TypeExprKind::Path {
+                                                segs: ssegs,
+                                                args: sargs,
+                                            },
+                                        ..
+                                    }) = &rargs[0]
+                                    else {
+                                        return None;
+                                    };
+                                    if ssegs.len() != 1 || !sargs.is_empty() {
+                                        return None;
+                                    }
+                                    self.unique_int_for_param_bounds_with_where(
+                                        &ssegs[0],
+                                        &fdecl.generics,
+                                        &fdecl.where_trait_bounds,
+                                        fn_mod,
+                                    )
+                                })?;
+                                self.sema
+                                    .instantiate_generic_type_mono(
+                                        rgid,
+                                        vec![MonoArg::Type(elem_t)],
+                                        cur.span,
+                                    )
+                                    .ok()
+                            });
+                        if let Some(rt) = range_ty_opt {
+                            any_untyped_slot = true;
+                            slot_tys.push(rt);
+                            continue;
+                        }
                     }
                     return Ok(None);
                 }

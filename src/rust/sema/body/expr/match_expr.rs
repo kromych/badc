@@ -248,6 +248,7 @@ impl<'a> BodyChecker<'a> {
         {
             scrut_exp = Some(ot2);
         }
+        let mut deferred_assert_pair: Option<(bool, &Expr, &Expr, &Expr, &Expr)> = None;
         if scrut_exp.is_none()
             && let ExprKind::Tuple(es) = &scrutinee.kind
             && es.len() == 2
@@ -328,17 +329,224 @@ impl<'a> BodyChecker<'a> {
                     _ => false,
                 }
             }
-            let l_needs = expr_needs_inference_hint(le)
-                || super::super::ast_util::is_bare_none_path(le)
-                || super::super::ast_util::is_untyped_int_expr(le);
-            let r_needs = expr_needs_inference_hint(re)
-                || super::super::ast_util::is_bare_none_path(re)
-                || super::super::ast_util::is_untyped_int_expr(re);
-            if l_needs != r_needs && body_compares_deref_pair(&arms[0].body, lname, rname) {
-                let known_expr = if r_needs { le } else { re };
+            let is_assert_hint_target = |this: &mut Self, e: &Expr| -> bool {
+                fn has_from_call(e: &Expr) -> bool {
+                    match &e.kind {
+                        ExprKind::Call { callee, args } => {
+                            if let ExprKind::Path {
+                                segs,
+                                parent_ty_args,
+                                ty_args,
+                            } = &callee.kind
+                                && segs.len() >= 2
+                                && parent_ty_args.is_empty()
+                                && ty_args.is_empty()
+                                && matches!(
+                                    segs[segs.len() - 2].as_str(),
+                                    "Arc" | "Rc" | "Box" | "Cow"
+                                )
+                                && segs.last().map(String::as_str) == Some("from")
+                            {
+                                return true;
+                            }
+                            args.iter().any(has_from_call)
+                        }
+                        ExprKind::Array(es) | ExprKind::Tuple(es) => es.iter().any(has_from_call),
+                        ExprKind::Unary { expr, .. } => has_from_call(expr),
+                        ExprKind::Block { block, .. } => {
+                            block.stmts.iter().any(|st| match &st.kind {
+                                StmtKind::Expr { expr, .. } => has_from_call(expr),
+                                StmtKind::Let { init: Some(ie), .. } => has_from_call(ie),
+                                _ => false,
+                            }) || block.tail.as_deref().is_some_and(has_from_call)
+                        }
+                        _ => false,
+                    }
+                }
+                if super::super::ast_util::is_bare_none_path(e)
+                    || super::super::ast_util::is_untyped_int_expr(e)
+                {
+                    return true;
+                }
+                match &e.kind {
+                    ExprKind::Range { start, end, .. } => {
+                        start
+                            .as_deref()
+                            .is_some_and(super::super::ast_util::is_untyped_int_expr)
+                            || end
+                                .as_deref()
+                                .is_some_and(super::super::ast_util::is_untyped_int_expr)
+                    }
+                    ExprKind::Array(es) => {
+                        es.is_empty()
+                            || super::super::ast_util::expr_has_untyped_num_lit(e)
+                            || has_from_call(e)
+                    }
+                    ExprKind::Unary {
+                        op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                        expr: inner,
+                    } => {
+                        if let ExprKind::Array(es) = &inner.kind {
+                            es.is_empty()
+                                || super::super::ast_util::expr_has_untyped_num_lit(inner)
+                                || has_from_call(inner)
+                        } else {
+                            false
+                        }
+                    }
+                    ExprKind::Block { block, .. } => {
+                        let is_vec_lit = block.tail.as_deref().is_some_and(|t| {
+                            super::super::ast_util::is_var_path(t, "__v")
+                                || super::super::ast_util::is_var_path(t, "__vec_lit")
+                                || super::super::ast_util::is_var_path(t, "__vec_buf")
+                        });
+                        if !is_vec_lit {
+                            return false;
+                        }
+                        let has_push = block.stmts.iter().any(|st| {
+                            matches!(
+                                &st.kind,
+                                StmtKind::Expr {
+                                    expr: Expr {
+                                        kind: ExprKind::MethodCall { method, .. },
+                                        ..
+                                    },
+                                    ..
+                                } if method == "push"
+                            )
+                        });
+                        !has_push
+                            || super::super::ast_util::expr_has_untyped_num_lit(e)
+                            || has_from_call(e)
+                    }
+                    ExprKind::Call { callee, args } => {
+                        if let ExprKind::Path {
+                            segs,
+                            parent_ty_args,
+                            ty_args,
+                        } = &callee.kind
+                            && parent_ty_args.is_empty()
+                            && ty_args.is_empty()
+                        {
+                            let last = segs.last().map(String::as_str);
+                            if args.is_empty()
+                                && segs.len() >= 2
+                                && matches!(last, Some("new" | "default"))
+                            {
+                                return true;
+                            }
+                            if args.len() == 1
+                                && matches!(last, Some("Some" | "Ok" | "Err"))
+                                && (super::super::ast_util::is_bare_none_path(&args[0])
+                                    || super::super::ast_util::is_untyped_int_expr(&args[0])
+                                    || expr_needs_inference_hint(&args[0])
+                                    || this.expr_has_unbound_generic_ret(&args[0]))
+                            {
+                                return true;
+                            }
+                        }
+                        false
+                    }
+                    ExprKind::MethodCall {
+                        receiver,
+                        method,
+                        ty_args,
+                        args,
+                    } => {
+                        args.is_empty()
+                            && ((ty_args.is_empty()
+                                && matches!(method.as_str(), "collect" | "into" | "try_into"))
+                                || (method == "collect"
+                                    && ty_args.iter().any(|ga| {
+                                        matches!(ga, GenericArg::Type(te) if type_expr_has_infer(te))
+                                    })
+                                    && super::super::ast_util::expr_has_untyped_num_lit(receiver)))
+                    }
+                    _ => false,
+                }
+            };
+            let l_none = super::super::ast_util::is_bare_none_path(le);
+            let r_none = super::super::ast_util::is_bare_none_path(re);
+            let l_needs = is_assert_hint_target(self, le);
+            let r_needs = is_assert_hint_target(self, re);
+            let pair_side: Option<(bool, &Expr, &Expr)> = if (l_needs != r_needs
+                || l_none != r_none)
+                && body_compares_deref_pair(&arms[0].body, lname, rname)
+            {
+                if r_none && !l_none {
+                    Some((true, le, re))
+                } else if l_none && !r_none {
+                    Some((false, re, le))
+                } else if r_needs && !l_needs {
+                    Some((true, le, re))
+                } else if l_needs && !r_needs {
+                    Some((false, re, le))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some((known_is_left, known_expr, other_expr)) = pair_side {
                 if let Some(kt) = self.quick_infer_expr_ty(known_expr) {
+                    let seq_et = self.sema.vec_elem_ty(kt).or_else(|| {
+                        let inner = self.sema.types.deref_inner(kt).unwrap_or(kt);
+                        self.sema
+                            .vec_elem_ty(inner)
+                            .or_else(|| match self.sema.types.get(inner) {
+                                TypeKind::Slice(e) | TypeKind::Array { elem: e, .. } => Some(*e),
+                                _ => {
+                                    let (ogid, margs) = self.sema.mono_type_origin.get(&inner)?;
+                                    let tn = self.sema.generic_types[ogid.0 as usize].name.as_str();
+                                    if tn == "Cow"
+                                        && let Some(&MonoArg::Type(bt)) = margs.first()
+                                        && let TypeKind::Slice(e) = *self.sema.types.get(bt)
+                                    {
+                                        Some(e)
+                                    } else {
+                                        None
+                                    }
+                                }
+                            })
+                    });
+                    let adapted_other = match &other_expr.kind {
+                        ExprKind::Array(aes)
+                            if !matches!(
+                                self.sema.types.get(kt),
+                                TypeKind::Array { .. } | TypeKind::Slice(_)
+                            ) && let Some(et) = seq_et =>
+                        {
+                            self.sema.types.intern_array(et, aes.len() as u64)
+                        }
+                        ExprKind::Unary {
+                            op: op @ (UnaryOp::AddrOf | UnaryOp::AddrOfMut),
+                            expr: inner,
+                        } if let ExprKind::Array(aes) = &inner.kind
+                            && !matches!(
+                                self.sema.types.get(kt),
+                                TypeKind::Ref { inner: ri, .. }
+                                    if matches!(
+                                        self.sema.types.get(*ri),
+                                        TypeKind::Array { .. } | TypeKind::Slice(_)
+                                    )
+                            )
+                            && let Some(et) = seq_et =>
+                        {
+                            let arr = self.sema.types.intern_array(et, aes.len() as u64);
+                            self.sema.types.intern_ref(*op == UnaryOp::AddrOfMut, arr)
+                        }
+                        _ => kt,
+                    };
                     let ref_kt = self.sema.types.intern_ref(false, kt);
-                    scrut_exp = Some(self.sema.types.intern_tuple(vec![ref_kt, ref_kt]));
+                    let ref_other = self.sema.types.intern_ref(false, adapted_other);
+                    scrut_exp = Some(if known_is_left {
+                        self.sema.types.intern_tuple(vec![ref_kt, ref_other])
+                    } else {
+                        self.sema.types.intern_tuple(vec![ref_other, ref_kt])
+                    });
+                } else {
+                    deferred_assert_pair =
+                        Some((known_is_left, known_expr, other_expr, &es[0], &es[1]));
                 }
             }
         }
@@ -1754,7 +1962,111 @@ impl<'a> BodyChecker<'a> {
                     self.try_err_hint = Some(outer_err);
                 }
             }
-            let res = self.check_expr(scrutinee, scrut_exp);
+            let res = if scrut_exp.is_none()
+                && let Some((known_is_left, known_expr, other_expr, ref_l, ref_r)) =
+                    deferred_assert_pair
+            {
+                let hk_res = self.check_expr(known_expr, None);
+                match hk_res {
+                    Ok(hk) => {
+                        let kt = hk.ty;
+                        let seq_et = self.sema.vec_elem_ty(kt).or_else(|| {
+                            let inner = self.sema.types.deref_inner(kt).unwrap_or(kt);
+                            self.sema.vec_elem_ty(inner).or_else(|| {
+                                match self.sema.types.get(inner) {
+                                    TypeKind::Slice(e) | TypeKind::Array { elem: e, .. } => {
+                                        Some(*e)
+                                    }
+                                    _ => {
+                                        let (ogid, margs) =
+                                            self.sema.mono_type_origin.get(&inner)?;
+                                        let tn =
+                                            self.sema.generic_types[ogid.0 as usize].name.as_str();
+                                        if tn == "Cow"
+                                            && let Some(&MonoArg::Type(bt)) = margs.first()
+                                            && let TypeKind::Slice(e) = *self.sema.types.get(bt)
+                                        {
+                                            Some(e)
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                }
+                            })
+                        });
+                        let adapted_other = match &other_expr.kind {
+                            ExprKind::Array(aes)
+                                if !matches!(
+                                    self.sema.types.get(kt),
+                                    TypeKind::Array { .. } | TypeKind::Slice(_)
+                                ) && let Some(et) = seq_et =>
+                            {
+                                self.sema.types.intern_array(et, aes.len() as u64)
+                            }
+                            ExprKind::Unary {
+                                op: op @ (UnaryOp::AddrOf | UnaryOp::AddrOfMut),
+                                expr: inner,
+                            } if let ExprKind::Array(aes) = &inner.kind
+                                && !matches!(
+                                    self.sema.types.get(kt),
+                                    TypeKind::Ref { inner: ri, .. }
+                                        if matches!(
+                                            self.sema.types.get(*ri),
+                                            TypeKind::Array { .. } | TypeKind::Slice(_)
+                                        )
+                                )
+                                && let Some(et) = seq_et =>
+                            {
+                                let arr = self.sema.types.intern_array(et, aes.len() as u64);
+                                self.sema.types.intern_ref(*op == UnaryOp::AddrOfMut, arr)
+                            }
+                            _ => kt,
+                        };
+                        match self.check_expr(other_expr, Some(adapted_other)) {
+                            Ok(ho) => {
+                                let rk_ty = self.sema.types.intern_ref(false, hk.ty);
+                                let ro_ty = self.sema.types.intern_ref(false, ho.ty);
+                                let (k_span, o_span) = if known_is_left {
+                                    (ref_l.span, ref_r.span)
+                                } else {
+                                    (ref_r.span, ref_l.span)
+                                };
+                                let hrk = HirExpr {
+                                    kind: HirExprKind::Unary {
+                                        op: UnaryOp::AddrOf,
+                                        expr: Box::new(hk),
+                                    },
+                                    ty: rk_ty,
+                                    span: k_span,
+                                };
+                                let hro = HirExpr {
+                                    kind: HirExprKind::Unary {
+                                        op: UnaryOp::AddrOf,
+                                        expr: Box::new(ho),
+                                    },
+                                    ty: ro_ty,
+                                    span: o_span,
+                                };
+                                let (e0, e1, t0, t1) = if known_is_left {
+                                    (hrk, hro, rk_ty, ro_ty)
+                                } else {
+                                    (hro, hrk, ro_ty, rk_ty)
+                                };
+                                let tup_ty = self.sema.types.intern_tuple(vec![t0, t1]);
+                                Ok(HirExpr {
+                                    kind: HirExprKind::TupleInit(vec![e0, e1]),
+                                    ty: tup_ty,
+                                    span: scrutinee.span,
+                                })
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                self.check_expr(scrutinee, scrut_exp)
+            };
             self.provisional_result_err = prev_prov_err;
             self.try_err_hint = prev_try_err;
             res?

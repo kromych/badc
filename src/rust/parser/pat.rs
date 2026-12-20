@@ -48,6 +48,53 @@ impl<'a> Parser<'a> {
             self.expect(&TokenKind::FragClose(FragGroup::Pat))?;
             return Ok(p);
         }
+        if self.eat(&TokenKind::FragOpen(FragGroup::Expr)) {
+            let p = self.parse_pat_no_or()?;
+            self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
+            if let Some(lo_expr) = match &p.kind {
+                PatKind::Lit(lp) => Some(lit_pat_to_expr(lp, p.span)),
+                PatKind::Path(segs) => Some(Expr {
+                    kind: ExprKind::Path {
+                        segs: segs.clone(),
+                        parent_ty_args: Vec::new(),
+                        ty_args: Vec::new(),
+                    },
+                    span: p.span,
+                }),
+                _ => None,
+            } {
+                if self.eat(&TokenKind::DotDotEq) || self.eat(&TokenKind::DotDotDot) {
+                    let hi = self.parse_pat_range_bound()?;
+                    let span = start.merge(hi.span);
+                    return Ok(Pat {
+                        kind: PatKind::Range {
+                            lo: Some(Box::new(lo_expr)),
+                            hi: Some(Box::new(hi)),
+                            inclusive: true,
+                        },
+                        span,
+                    });
+                }
+                if self.eat(&TokenKind::DotDot) {
+                    let (hi, end) = if self.is_pat_range_bound_start() {
+                        let h = self.parse_pat_range_bound()?;
+                        let sp = h.span;
+                        (Some(Box::new(h)), sp)
+                    } else {
+                        (None, self.tokens[self.pos.saturating_sub(1)].span)
+                    };
+                    return Ok(Pat {
+                        kind: PatKind::Range {
+                            lo: Some(Box::new(lo_expr)),
+                            hi,
+                            inclusive: false,
+                        },
+                        span: start.merge(end),
+                    });
+                }
+            }
+            return Ok(p);
+        }
 
         // Open-start range patterns: `..=hi` or `..hi`.
         if self.eat(&TokenKind::DotDotEq) || self.eat(&TokenKind::DotDotDot) {
@@ -732,11 +779,17 @@ impl<'a> Parser<'a> {
                 | TokenKind::Ident(_)
                 | TokenKind::ColonColon
                 | TokenKind::Kw(Kw::Super | Kw::Crate | Kw::SelfLower | Kw::SelfUpper)
+                | TokenKind::FragOpen(FragGroup::Expr)
         )
     }
 
     fn parse_pat_range_bound(&mut self) -> Result<Expr, RustError> {
         let start = self.cur().span;
+        if self.eat(&TokenKind::FragOpen(FragGroup::Expr)) {
+            let e = self.parse_pat_range_bound()?;
+            self.expect(&TokenKind::FragClose(FragGroup::Expr))?;
+            return Ok(e);
+        }
         if let Some(lp) = self.try_parse_lit_pat()? {
             let end = self.tokens[self.pos.saturating_sub(1)].span;
             return Ok(lit_pat_to_expr(&lp, start.merge(end)));

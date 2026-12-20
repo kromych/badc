@@ -402,6 +402,16 @@ pub mod slice {
         pub pos: usize,
     }
 
+    impl<T> crate::clone::Clone for Chunks<T> {
+        fn clone(&self) -> Chunks<T> {
+            Chunks {
+                data: self.data,
+                size: self.size,
+                pos: self.pos,
+            }
+        }
+    }
+
     impl<T> Chunks<T> {
         pub fn next(&mut self) -> Option<&[T]> {
             if self.size == 0 || self.pos >= self.data.len() {

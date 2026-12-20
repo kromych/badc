@@ -514,6 +514,7 @@ struct PendingCall {
 }
 
 const BUILTIN_ATTRS: &[&str] = &[
+    "__badc_origin_file",
     "allow",
     "automatically_derived",
     "cfg",
@@ -597,46 +598,70 @@ pub(crate) fn expand_proc_macros(
         build_lookup_tables(&entries, files, file_crates, extern_crates, dep_map);
 
     // Pass 1: expand `#[proc_macro_attribute]` invocations (replaces item).
-    // Allow proc-macro crates to expand attributes defined in OTHER proc-macro
-    // crates (nested proc-macros), filtering out only self-crate invocations.
-    let mut attr_calls = Vec::new();
-    for fid in 0..files.len() {
-        let owner = file_crates[fid].as_deref();
-        let imported = collect_imported_names(&files[fid].ast.items);
-        let mut ast_path = Vec::new();
-        collect_attr_calls(
-            fid,
-            owner,
-            &files[fid].ast.items,
-            &file_texts[fid],
-            &imported,
-            dep_map,
-            &attr_qual,
-            &attr_short,
-            &mut ast_path,
-            &mut attr_calls,
-        );
-    }
-    attr_calls
-        .retain(|c| file_crates[c.fid].as_deref() != Some(entries[c.entry_idx].pm_crate.as_str()));
+    // Run multiple rounds so stacked attribute macros on the same item (e.g.
+    // multiple `#[optfield::optfield(...)]` on one struct) all expand in order.
     let mut pass1_slices: BTreeMap<(usize, Vec<AstStep>, String), String> = BTreeMap::new();
     let mut pass1_extern_macros: Option<BTreeMap<String, BTreeMap<String, MacroDef>>> = None;
-    if !attr_calls.is_empty() {
-        pass1_extern_macros = run_and_splice(
+    let mut expanded_attrs: BTreeSet<(usize, Vec<AstStep>, usize, String)> = BTreeSet::new();
+    let mut extra_pm_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for _round in 0..4 {
+        let mut attr_calls = Vec::new();
+        for fid in 0..files.len() {
+            let owner = file_crates[fid].as_deref();
+            let imported = collect_imported_names(&files[fid].ast.items);
+            let mut ast_path = Vec::new();
+            collect_attr_calls(
+                fid,
+                owner,
+                &files[fid].ast.items,
+                &file_texts[fid],
+                &imported,
+                dep_map,
+                &attr_qual,
+                &attr_short,
+                &mut ast_path,
+                &mut attr_calls,
+            );
+        }
+        attr_calls.retain(|c| {
+            file_crates[c.fid].as_deref() != Some(entries[c.entry_idx].pm_crate.as_str())
+                && expanded_attrs.insert((
+                    c.fid,
+                    c.ast_path.clone(),
+                    c.entry_idx,
+                    c.attr_src.clone(),
+                ))
+        });
+        if attr_calls.is_empty() {
+            break;
+        }
+        for c in &attr_calls {
+            if let Some(owner) = &file_crates[c.fid] {
+                extra_pm_deps
+                    .entry(owner.clone())
+                    .or_default()
+                    .insert(entries[c.entry_idx].pm_crate.clone());
+            }
+        }
+        let ext_in = pass1_extern_macros.as_ref().unwrap_or(extern_macros);
+        if let Some(updated_ext) = run_and_splice(
             cli,
             cfg,
             files,
             file_crates,
             file_scope_macros,
-            extern_macros,
+            ext_in,
             dep_map,
             func_pm,
             &entries,
             &attr_calls,
             true,
             &mut pass1_slices,
+            &extra_pm_deps,
             extra_file_meta,
-        );
+        ) {
+            pass1_extern_macros = Some(updated_ext);
+        }
     }
 
     // Rewrite any macro-expanded `#[pinned_drop] impl PinnedDrop for ...` items that
@@ -691,6 +716,14 @@ pub(crate) fn expand_proc_macros(
         if derive_calls.is_empty() {
             break;
         }
+        for c in &derive_calls {
+            if let Some(owner) = &file_crates[c.fid] {
+                extra_pm_deps
+                    .entry(owner.clone())
+                    .or_default()
+                    .insert(entries[c.entry_idx].pm_crate.clone());
+            }
+        }
         any_derive_ran = true;
         let _ = run_and_splice(
             cli,
@@ -705,6 +738,7 @@ pub(crate) fn expand_proc_macros(
             &derive_calls,
             false,
             &mut pass1_slices,
+            &extra_pm_deps,
             extra_file_meta,
         );
     }
@@ -761,6 +795,7 @@ pub(crate) fn expand_proc_macros(
                     &post_attr_calls,
                     true,
                     &mut unused2,
+                    &extra_pm_deps,
                     extra_file_meta,
                 );
             }

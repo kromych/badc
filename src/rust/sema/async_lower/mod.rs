@@ -99,33 +99,46 @@ impl Sema {
         Some((ready_idx?, pending_idx?, out_ty?))
     }
 
+    /// Flatten nested `.await` expressions in a single async `poll` function if
+    /// it still has unflattened `.await` expressions (`await_points` is empty).
+    pub(crate) fn flatten_one_async_fn(types: &TypeTable, hfn: &mut HirFn) {
+        if !hfn
+            .async_meta
+            .as_ref()
+            .is_some_and(|m| m.await_points.is_empty())
+        {
+            return;
+        }
+        if !block_has_await(&hfn.body) {
+            return;
+        }
+        let mut flattener = AwaitFlattener {
+            types,
+            locals: &mut hfn.locals,
+            await_points: Vec::new(),
+        };
+        let new_body = flattener.flatten_block(core::mem::replace(
+            &mut hfn.body,
+            HirBlock {
+                stmts: Vec::new(),
+                tail: None,
+                ty: TY_UNIT,
+                span: hfn.span,
+            },
+        ));
+        let points = flattener.await_points;
+        hfn.body = new_body;
+        if let Some(meta) = &mut hfn.async_meta {
+            meta.await_points = points;
+        }
+    }
+
     /// Flatten nested `.await` expressions across all lowered async `poll` functions
     /// so no live SSA register crosses a suspension point, and assign dense `await_idx`s.
     pub(crate) fn flatten_all_async_awaits(&mut self) {
         let mut fns = core::mem::take(&mut self.completed_hir_fns);
         for hfn in &mut fns {
-            if hfn.async_meta.is_none() {
-                continue;
-            }
-            let mut flattener = AwaitFlattener {
-                types: &self.types,
-                locals: &mut hfn.locals,
-                await_points: Vec::new(),
-            };
-            let new_body = flattener.flatten_block(core::mem::replace(
-                &mut hfn.body,
-                HirBlock {
-                    stmts: Vec::new(),
-                    tail: None,
-                    ty: TY_UNIT,
-                    span: hfn.span,
-                },
-            ));
-            let points = flattener.await_points;
-            hfn.body = new_body;
-            if let Some(meta) = &mut hfn.async_meta {
-                meta.await_points = points;
-            }
+            Self::flatten_one_async_fn(&self.types, hfn);
         }
         self.completed_hir_fns = fns;
     }

@@ -21,192 +21,212 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Vec<RustError>> {
 
     let start_offset = ra_ap_rustc_lexer::strip_shebang(source).unwrap_or(0);
     let mut pos = start_offset;
-    let slice = &source[start_offset..];
 
-    for tok in ra_ap_rustc_lexer::tokenize(slice, FrontmatterAllowed::No) {
-        let len = tok.len as usize;
-        let start = pos;
-        let end = pos + len;
-        pos = end;
-        let text = &source[start..end];
-        let span = Span::new(start, end);
+    'lex: while pos < source.len() {
+        let slice = &source[pos..];
+        for tok in ra_ap_rustc_lexer::tokenize(slice, FrontmatterAllowed::No) {
+            let len = tok.len as usize;
+            let start = pos;
+            let end = pos + len;
+            pos = end;
+            let text = &source[start..end];
+            let span = Span::new(start, end);
 
-        match tok.kind {
-            RTok::Whitespace | RTok::Frontmatter { .. } => {}
-            RTok::LineComment { doc_style } => {
-                if let Some(style) = doc_style {
-                    let body = text
-                        .strip_prefix("///")
-                        .or_else(|| text.strip_prefix("//!"))
-                        .unwrap_or("");
-                    push_doc_attr(&mut raw_tokens, style, body, span);
+            match tok.kind {
+                RTok::Whitespace | RTok::Frontmatter { .. } => {}
+                RTok::LineComment { doc_style } => {
+                    if let Some(style) = doc_style {
+                        let body = text
+                            .strip_prefix("///")
+                            .or_else(|| text.strip_prefix("//!"))
+                            .unwrap_or("");
+                        push_doc_attr(&mut raw_tokens, style, body, span);
+                    }
                 }
-            }
-            RTok::BlockComment {
-                doc_style,
-                terminated,
-            } => {
-                if !terminated {
-                    errors.push(RustError::new(
-                        Phase::Lex,
-                        span,
-                        "unterminated block comment",
-                    ));
-                } else if let Some(style) = doc_style {
-                    let inner = text
-                        .strip_prefix("/**")
-                        .or_else(|| text.strip_prefix("/*!"))
-                        .unwrap_or(text);
-                    let body = inner.strip_suffix("*/").unwrap_or(inner);
-                    push_doc_attr(&mut raw_tokens, style, body, span);
+                RTok::BlockComment {
+                    doc_style,
+                    terminated,
+                } => {
+                    if !terminated {
+                        errors.push(RustError::new(
+                            Phase::Lex,
+                            span,
+                            "unterminated block comment",
+                        ));
+                    } else if let Some(style) = doc_style {
+                        let inner = text
+                            .strip_prefix("/**")
+                            .or_else(|| text.strip_prefix("/*!"))
+                            .unwrap_or(text);
+                        let body = inner.strip_suffix("*/").unwrap_or(inner);
+                        push_doc_attr(&mut raw_tokens, style, body, span);
+                    }
                 }
-            }
-            RTok::Ident => {
-                let kind = match Kw::parse(text) {
-                    Some(kw) => TokenKind::Kw(kw),
-                    None => TokenKind::Ident(String::from(text)),
-                };
-                raw_tokens.push((kind, span));
-            }
-            RTok::RawIdent => {
-                let name = text.strip_prefix("r#").unwrap_or(text);
-                raw_indices.push(raw_tokens.len());
-                raw_tokens.push((TokenKind::Ident(String::from(name)), span));
-            }
-            RTok::Lifetime { starts_with_number } => {
-                if starts_with_number {
-                    errors.push(RustError::new(
-                        Phase::Lex,
-                        span,
-                        format!("invalid lifetime `{text}`"),
-                    ));
-                } else {
-                    let name = text.strip_prefix('\'').unwrap_or(text);
+                RTok::Ident => {
+                    let kind = match Kw::parse(text) {
+                        Some(kw) => TokenKind::Kw(kw),
+                        None => TokenKind::Ident(String::from(text)),
+                    };
+                    raw_tokens.push((kind, span));
+                }
+                RTok::RawIdent => {
+                    let name = text.strip_prefix("r#").unwrap_or(text);
+                    raw_indices.push(raw_tokens.len());
+                    raw_tokens.push((TokenKind::Ident(String::from(name)), span));
+                }
+                RTok::Lifetime { starts_with_number } => {
+                    if starts_with_number {
+                        errors.push(RustError::new(
+                            Phase::Lex,
+                            span,
+                            format!("invalid lifetime `{text}`"),
+                        ));
+                    } else {
+                        let name = text.strip_prefix('\'').unwrap_or(text);
+                        raw_tokens.push((TokenKind::Lifetime(String::from(name)), span));
+                    }
+                }
+                RTok::RawLifetime => {
+                    let name = text.strip_prefix("'r#").unwrap_or(text);
+                    raw_indices.push(raw_tokens.len());
                     raw_tokens.push((TokenKind::Lifetime(String::from(name)), span));
                 }
-            }
-            RTok::RawLifetime => {
-                let name = text.strip_prefix("'r#").unwrap_or(text);
-                raw_indices.push(raw_tokens.len());
-                raw_tokens.push((TokenKind::Lifetime(String::from(name)), span));
-            }
-            RTok::Literal { kind, suffix_start } => {
-                let suffix_idx = (suffix_start as usize).min(text.len());
-                let body = &text[..suffix_idx];
-                let suffix = &text[suffix_idx..];
+                RTok::Literal { kind, suffix_start } => {
+                    let suffix_idx = (suffix_start as usize).min(text.len());
+                    let body = &text[..suffix_idx];
+                    let suffix = &text[suffix_idx..];
 
-                // Handle nested tuple indexing such as `t.0.1`, where `rustc_lexer`
-                // lexes `0.1` as a single float literal immediately after `.`.
-                if matches!(
-                    kind,
-                    RLit::Float {
-                        base: Base::Decimal,
-                        ..
-                    }
-                ) && suffix.is_empty()
-                    && raw_tokens
-                        .last()
-                        .is_some_and(|(k, _)| matches!(k, TokenKind::Dot))
-                    && !(raw_tokens.len() >= 2
-                        && matches!(raw_tokens[raw_tokens.len() - 2].0, TokenKind::Dot)
-                        && raw_tokens[raw_tokens.len() - 2].1.end
-                            == raw_tokens[raw_tokens.len() - 1].1.start)
-                    && let Some(dot_idx) = body.find('.')
-                    && !body.contains(['e', 'E'])
-                {
-                    let lhs_str = &body[..dot_idx];
-                    let rhs_str = &body[dot_idx + 1..];
-                    if rhs_str.is_empty()
-                        && let Ok(lhs) = lhs_str.replace('_', "").parse::<u128>()
+                    // Handle nested tuple indexing such as `t.0.1`, where `rustc_lexer`
+                    // lexes `0.1` as a single float literal immediately after `.`.
+                    if matches!(
+                        kind,
+                        RLit::Float {
+                            base: Base::Decimal,
+                            ..
+                        }
+                    ) && suffix.is_empty()
+                        && raw_tokens
+                            .last()
+                            .is_some_and(|(k, _)| matches!(k, TokenKind::Dot))
+                        && !(raw_tokens.len() >= 2
+                            && matches!(raw_tokens[raw_tokens.len() - 2].0, TokenKind::Dot)
+                            && raw_tokens[raw_tokens.len() - 2].1.end
+                                == raw_tokens[raw_tokens.len() - 1].1.start)
+                        && let Some(dot_idx) = body.find('.')
+                        && !body.contains(['e', 'E'])
                     {
-                        // Handle `self.0.$method` inside macros, where `rustc_lexer` lexes `0.`
-                        // as a trailing-dot float literal because `$` is not an ident char.
-                        let dot_pos = start + dot_idx;
-                        raw_tokens.push((
-                            TokenKind::IntLit {
-                                value: lhs,
-                                suffix: None,
-                                leading_zeros: 0,
-                            },
-                            Span::new(start, dot_pos),
-                        ));
-                        raw_tokens.push((TokenKind::Dot, Span::new(dot_pos, end)));
-                        continue;
+                        let lhs_str = &body[..dot_idx];
+                        let rhs_str = &body[dot_idx + 1..];
+                        if rhs_str.is_empty()
+                            && let Ok(lhs) = lhs_str.replace('_', "").parse::<u128>()
+                        {
+                            // Handle `self.0.$method` inside macros, where `rustc_lexer` lexes `0.`
+                            // as a trailing-dot float literal because `$` is not an ident char.
+                            let dot_pos = start + dot_idx;
+                            raw_tokens.push((
+                                TokenKind::IntLit {
+                                    value: lhs,
+                                    suffix: None,
+                                    leading_zeros: 0,
+                                },
+                                Span::new(start, dot_pos),
+                            ));
+                            raw_tokens.push((TokenKind::Dot, Span::new(dot_pos, end)));
+                            continue;
+                        }
+                        if !rhs_str.is_empty()
+                            && let (Ok(lhs), Ok(rhs)) = (
+                                lhs_str.replace('_', "").parse::<u128>(),
+                                rhs_str.replace('_', "").parse::<u128>(),
+                            )
+                        {
+                            let dot_pos = start + dot_idx;
+                            raw_tokens.push((
+                                TokenKind::IntLit {
+                                    value: lhs,
+                                    suffix: None,
+                                    leading_zeros: 0,
+                                },
+                                Span::new(start, dot_pos),
+                            ));
+                            raw_tokens.push((TokenKind::Dot, Span::new(dot_pos, dot_pos + 1)));
+                            raw_tokens.push((
+                                TokenKind::IntLit {
+                                    value: rhs,
+                                    suffix: None,
+                                    leading_zeros: 0,
+                                },
+                                Span::new(dot_pos + 1, end),
+                            ));
+                            continue;
+                        }
                     }
-                    if !rhs_str.is_empty()
-                        && let (Ok(lhs), Ok(rhs)) = (
-                            lhs_str.replace('_', "").parse::<u128>(),
-                            rhs_str.replace('_', "").parse::<u128>(),
-                        )
-                    {
-                        let dot_pos = start + dot_idx;
-                        raw_tokens.push((
-                            TokenKind::IntLit {
-                                value: lhs,
-                                suffix: None,
-                                leading_zeros: 0,
-                            },
-                            Span::new(start, dot_pos),
-                        ));
-                        raw_tokens.push((TokenKind::Dot, Span::new(dot_pos, dot_pos + 1)));
-                        raw_tokens.push((
-                            TokenKind::IntLit {
-                                value: rhs,
-                                suffix: None,
-                                leading_zeros: 0,
-                            },
-                            Span::new(dot_pos + 1, end),
-                        ));
-                        continue;
+
+                    match decode_literal(kind, body, suffix, span) {
+                        Ok(tk) => raw_tokens.push((tk, span)),
+                        Err(e) => errors.push(e),
                     }
                 }
-
-                match decode_literal(kind, body, suffix, span) {
-                    Ok(tk) => raw_tokens.push((tk, span)),
-                    Err(e) => errors.push(e),
+                RTok::Semi => raw_tokens.push((TokenKind::Semi, span)),
+                RTok::Comma => raw_tokens.push((TokenKind::Comma, span)),
+                RTok::Dot => raw_tokens.push((TokenKind::Dot, span)),
+                RTok::OpenParen => raw_tokens.push((TokenKind::LParen, span)),
+                RTok::CloseParen => raw_tokens.push((TokenKind::RParen, span)),
+                RTok::OpenBrace => raw_tokens.push((TokenKind::LBrace, span)),
+                RTok::CloseBrace => raw_tokens.push((TokenKind::RBrace, span)),
+                RTok::OpenBracket => raw_tokens.push((TokenKind::LBracket, span)),
+                RTok::CloseBracket => raw_tokens.push((TokenKind::RBracket, span)),
+                RTok::At => raw_tokens.push((TokenKind::At, span)),
+                RTok::Pound => raw_tokens.push((TokenKind::Pound, span)),
+                RTok::Tilde => raw_tokens.push((TokenKind::Tilde, span)),
+                RTok::Question => raw_tokens.push((TokenKind::Question, span)),
+                RTok::Colon => raw_tokens.push((TokenKind::Colon, span)),
+                RTok::Dollar => raw_tokens.push((TokenKind::Dollar, span)),
+                RTok::Eq => raw_tokens.push((TokenKind::Eq, span)),
+                RTok::Bang => raw_tokens.push((TokenKind::Bang, span)),
+                RTok::Lt => raw_tokens.push((TokenKind::Lt, span)),
+                RTok::Gt => raw_tokens.push((TokenKind::Gt, span)),
+                RTok::Minus => raw_tokens.push((TokenKind::Minus, span)),
+                RTok::And => raw_tokens.push((TokenKind::And, span)),
+                RTok::Or => raw_tokens.push((TokenKind::Or, span)),
+                RTok::Plus => raw_tokens.push((TokenKind::Plus, span)),
+                RTok::Star => raw_tokens.push((TokenKind::Star, span)),
+                RTok::Slash => raw_tokens.push((TokenKind::Slash, span)),
+                RTok::Caret => raw_tokens.push((TokenKind::Caret, span)),
+                RTok::Percent => raw_tokens.push((TokenKind::Percent, span)),
+                RTok::Eof => break 'lex,
+                RTok::GuardedStrPrefix if text.starts_with('#') => {
+                    // In Rust 2015-2021 (e.g. `security-framework-sys` `names! { #"OSX_10_13" ... }`),
+                    // `#` immediately before `"` is separate `#` token(s) followed by a string literal.
+                    let hashes = text.bytes().take_while(|&b| b == b'#').count();
+                    for k in 0..hashes {
+                        raw_tokens.push((TokenKind::Pound, Span::new(start + k, start + k + 1)));
+                    }
+                    pos = start + hashes;
+                    continue 'lex;
                 }
-            }
-            RTok::Semi => raw_tokens.push((TokenKind::Semi, span)),
-            RTok::Comma => raw_tokens.push((TokenKind::Comma, span)),
-            RTok::Dot => raw_tokens.push((TokenKind::Dot, span)),
-            RTok::OpenParen => raw_tokens.push((TokenKind::LParen, span)),
-            RTok::CloseParen => raw_tokens.push((TokenKind::RParen, span)),
-            RTok::OpenBrace => raw_tokens.push((TokenKind::LBrace, span)),
-            RTok::CloseBrace => raw_tokens.push((TokenKind::RBrace, span)),
-            RTok::OpenBracket => raw_tokens.push((TokenKind::LBracket, span)),
-            RTok::CloseBracket => raw_tokens.push((TokenKind::RBracket, span)),
-            RTok::At => raw_tokens.push((TokenKind::At, span)),
-            RTok::Pound => raw_tokens.push((TokenKind::Pound, span)),
-            RTok::Tilde => raw_tokens.push((TokenKind::Tilde, span)),
-            RTok::Question => raw_tokens.push((TokenKind::Question, span)),
-            RTok::Colon => raw_tokens.push((TokenKind::Colon, span)),
-            RTok::Dollar => raw_tokens.push((TokenKind::Dollar, span)),
-            RTok::Eq => raw_tokens.push((TokenKind::Eq, span)),
-            RTok::Bang => raw_tokens.push((TokenKind::Bang, span)),
-            RTok::Lt => raw_tokens.push((TokenKind::Lt, span)),
-            RTok::Gt => raw_tokens.push((TokenKind::Gt, span)),
-            RTok::Minus => raw_tokens.push((TokenKind::Minus, span)),
-            RTok::And => raw_tokens.push((TokenKind::And, span)),
-            RTok::Or => raw_tokens.push((TokenKind::Or, span)),
-            RTok::Plus => raw_tokens.push((TokenKind::Plus, span)),
-            RTok::Star => raw_tokens.push((TokenKind::Star, span)),
-            RTok::Slash => raw_tokens.push((TokenKind::Slash, span)),
-            RTok::Caret => raw_tokens.push((TokenKind::Caret, span)),
-            RTok::Percent => raw_tokens.push((TokenKind::Percent, span)),
-            RTok::Eof => break,
-            RTok::InvalidIdent
-            | RTok::ForcedKeywordIdent
-            | RTok::UnknownPrefix
-            | RTok::UnknownPrefixLifetime
-            | RTok::GuardedStrPrefix
-            | RTok::Unknown => {
-                errors.push(RustError::new(
-                    Phase::Lex,
-                    span,
-                    format!("unexpected token `{text}`"),
-                ));
+                RTok::UnknownPrefix if source.as_bytes().get(end) == Some(&b'#') => {
+                    let kind = match Kw::parse(text) {
+                        Some(kw) => TokenKind::Kw(kw),
+                        None => TokenKind::Ident(String::from(text)),
+                    };
+                    raw_tokens.push((kind, span));
+                }
+                RTok::InvalidIdent
+                | RTok::ForcedKeywordIdent
+                | RTok::UnknownPrefix
+                | RTok::UnknownPrefixLifetime
+                | RTok::GuardedStrPrefix
+                | RTok::Unknown => {
+                    errors.push(RustError::new(
+                        Phase::Lex,
+                        span,
+                        format!("unexpected token `{text}`"),
+                    ));
+                }
             }
         }
+        break;
     }
 
     if !errors.is_empty() {

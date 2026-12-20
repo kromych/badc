@@ -7,6 +7,7 @@ pub(super) fn compute_transitive_externs(
     cli: &Cli,
     files: &[SourceFile],
     file_crates: &[Option<String>],
+    extra_pm_deps: &BTreeMap<String, BTreeSet<String>>,
 ) -> BTreeSet<String> {
     let all_names: BTreeSet<String> = cli
         .front
@@ -38,6 +39,15 @@ pub(super) fn compute_transitive_externs(
         for (owner, _alias, target) in &cli.front.rust_extern_deps {
             if !owner.is_empty() && needed.contains(owner) && !needed.contains(target) {
                 added.push(target.clone());
+            }
+        }
+        for (owner, pms) in extra_pm_deps {
+            if needed.contains(owner) {
+                for pm in pms {
+                    if !needed.contains(pm) {
+                        added.push(pm.clone());
+                    }
+                }
             }
         }
         for (fid, fc) in file_crates.iter().enumerate() {
@@ -107,32 +117,71 @@ pub(super) fn collect_source_macro_crate_refs(
                 i += 1;
             }
             let ident = &src[start..i];
-            if all_names.contains(ident) && !locals.contains(ident) {
-                let mut k = i;
-                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
-                    k += 1;
-                }
-                if k + 1 < bytes.len() && bytes[k] == b':' && bytes[k + 1] == b':' {
-                    let mut p = k;
-                    while p + 1 < bytes.len() && bytes[p] == b':' && bytes[p + 1] == b':' {
-                        p += 2;
+            let mut last_seg = ident;
+            let mut k = i;
+            while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            let mut has_colon_colon = false;
+            let mut p = k;
+            if k + 1 < bytes.len() && bytes[k] == b':' && bytes[k + 1] == b':' {
+                has_colon_colon = true;
+                while p + 1 < bytes.len() && bytes[p] == b':' && bytes[p + 1] == b':' {
+                    p += 2;
+                    while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                        p += 1;
+                    }
+                    if p < bytes.len() && is_id_start(bytes[p]) {
+                        let s0 = p;
+                        p += 1;
+                        while p < bytes.len() && is_id_cont(bytes[p]) {
+                            p += 1;
+                        }
+                        last_seg = &src[s0..p];
                         while p < bytes.len() && bytes[p].is_ascii_whitespace() {
                             p += 1;
                         }
-                        if p < bytes.len() && is_id_start(bytes[p]) {
-                            p += 1;
-                            while p < bytes.len() && is_id_cont(bytes[p]) {
-                                p += 1;
-                            }
-                            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
-                                p += 1;
-                            }
-                        } else {
-                            break;
-                        }
+                    } else {
+                        break;
                     }
-                    if p < bytes.len() && bytes[p] == b'!' {
-                        out.insert(String::from(ident));
+                }
+            }
+            if p < bytes.len() && bytes[p] == b'!' {
+                if has_colon_colon && all_names.contains(ident) && !locals.contains(ident) {
+                    out.insert(String::from(ident));
+                }
+                if matches!(
+                    last_seg,
+                    "quote" | "quote_spanned" | "parse_quote" | "parse_quote_spanned"
+                ) {
+                    let mut q = p + 1;
+                    while q < bytes.len() && bytes[q].is_ascii_whitespace() {
+                        q += 1;
+                    }
+                    if q < bytes.len() && matches!(bytes[q], b'{' | b'(' | b'[') {
+                        let mut depth = 0usize;
+                        while q < bytes.len() {
+                            if let Some(next) = skip_rust_non_code(bytes, q) {
+                                q = next;
+                                continue;
+                            }
+                            match bytes[q] {
+                                b'{' | b'(' | b'[' => {
+                                    depth += 1;
+                                    q += 1;
+                                }
+                                b'}' | b')' | b']' => {
+                                    depth = depth.saturating_sub(1);
+                                    q += 1;
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                }
+                                _ => q += 1,
+                            }
+                        }
+                        i = q;
+                        continue;
                     }
                 }
             }
@@ -713,12 +762,14 @@ pub(super) fn prepare_dispatcher_plan(
     file_crates: &[Option<String>],
     entries: &[ProcMacroEntry],
     used_entries: &BTreeSet<usize>,
+    extra_pm_deps: &BTreeMap<String, BTreeSet<String>>,
 ) -> (BTreeSet<String>, String) {
     let mut seed_crates = BTreeSet::new();
     for &ei in used_entries {
         seed_crates.insert(entries[ei].pm_crate.clone());
     }
-    let dep_crates = compute_transitive_externs(&seed_crates, cli, files, file_crates);
+    let dep_crates =
+        compute_transitive_externs(&seed_crates, cli, files, file_crates, extra_pm_deps);
 
     let mut match_arms = String::new();
     for &ei in used_entries {
@@ -796,8 +847,14 @@ pub(super) fn build_or_get_dispatcher(
     entries: &[ProcMacroEntry],
     used_entries: &BTreeSet<usize>,
 ) -> Option<PathBuf> {
-    let (dep_crates, driver_src) =
-        prepare_dispatcher_plan(cli, files, file_crates, entries, used_entries);
+    let (dep_crates, driver_src) = prepare_dispatcher_plan(
+        cli,
+        files,
+        file_crates,
+        entries,
+        used_entries,
+        &BTreeMap::new(),
+    );
     compile_or_get_dispatcher(cli, &dep_crates, &driver_src, 0)
 }
 
@@ -1340,6 +1397,7 @@ pub(super) fn run_and_splice(
     calls: &[PendingCall],
     replace_item: bool,
     pass1_slices: &mut BTreeMap<(usize, Vec<AstStep>, String), String>,
+    extra_pm_deps: &BTreeMap<String, BTreeSet<String>>,
     extra_file_meta: &mut Vec<(String, String, LineMap)>,
 ) -> Option<BTreeMap<String, BTreeMap<String, MacroDef>>> {
     // Partition calls by proc-macro crate so each proc-macro crate compiles
@@ -1358,8 +1416,14 @@ pub(super) fn run_and_splice(
         .map(|indices| {
             let used_entries: BTreeSet<usize> =
                 indices.iter().map(|&ci| calls[ci].entry_idx).collect();
-            let (dep_crates, driver_src) =
-                prepare_dispatcher_plan(cli, files, file_crates, entries, &used_entries);
+            let (dep_crates, driver_src) = prepare_dispatcher_plan(
+                cli,
+                files,
+                file_crates,
+                entries,
+                &used_entries,
+                extra_pm_deps,
+            );
             let mut by_owner: BTreeMap<Option<String>, (Vec<usize>, Vec<PmRequest>)> =
                 BTreeMap::new();
             for &ci in &indices {
@@ -1685,6 +1749,45 @@ pub(super) fn run_and_splice(
                                 }
                             }
                         }
+                        fn tag_origin_file_items(items: &mut [Item], vpath: &str) {
+                            for it in items.iter_mut() {
+                                if matches!(it.kind, ItemKind::Fn(_))
+                                    && !it.attrs.iter().any(|a| {
+                                        a.path.len() == 1 && a.path[0] == "__badc_origin_file"
+                                    })
+                                {
+                                    it.attrs.push(Attr {
+                                        path: vec![String::from("__badc_origin_file")],
+                                        args: AttrArgs::EqStr(String::from(vpath)),
+                                        span: it.span,
+                                    });
+                                }
+                                match &mut it.kind {
+                                    ItemKind::Mod {
+                                        items: Some(sub), ..
+                                    } => tag_origin_file_items(sub, vpath),
+                                    ItemKind::Impl(imp) => {
+                                        tag_origin_file_items(&mut imp.items, vpath);
+                                    }
+                                    ItemKind::Fn(f) => {
+                                        if let Some(body) = &mut f.body
+                                            && let Some(blk) = std::rc::Rc::get_mut(body)
+                                        {
+                                            for st in &mut blk.stmts {
+                                                if let StmtKind::Item(sub_it) = &mut st.kind {
+                                                    tag_origin_file_items(
+                                                        std::slice::from_mut(sub_it),
+                                                        vpath,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        tag_origin_file_items(&mut parsed.ast.items, &vpath);
                         let owned_src = String::from(out_src);
                         let map = LineMap::new(&owned_src);
                         extra_file_meta.push((vpath, owned_src, map));

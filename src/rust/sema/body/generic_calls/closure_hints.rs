@@ -645,6 +645,7 @@ impl<'a> BodyChecker<'a> {
                 params: sig.params,
                 ret: sig.ret,
                 consumes_env: false,
+                wildcard_ref_param_mask: 0,
             },
         );
         self.sema.fn_def_zst_types.insert(fid, env_ty);

@@ -1235,11 +1235,17 @@ impl<'a> Parser<'a> {
         };
         let mut arg_src = String::new();
         for tok in arg_toks {
-            if matches!(
-                tok.kind,
-                TokenKind::Eof | TokenKind::FragOpen(_) | TokenKind::FragClose(_)
-            ) {
-                continue;
+            match tok.kind {
+                TokenKind::Eof => continue,
+                TokenKind::FragOpen(_) => {
+                    arg_src.push('\x02');
+                    continue;
+                }
+                TokenKind::FragClose(_) => {
+                    arg_src.push('\x03');
+                    continue;
+                }
+                _ => {}
             }
             let s = match &tok.kind {
                 TokenKind::StrLit(lit) => {

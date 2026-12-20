@@ -370,6 +370,25 @@ impl Sema {
                 }
             }
         }
+        // Handle `core::hint::black_box` in const context.
+        if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+            && segs.last().is_some_and(|s| s == "black_box")
+            && args.len() == 1
+        {
+            let hint = if let Some(ga) = ty_args.first()
+                && !matches!(
+                    ga,
+                    GenericArg::Type(TypeExpr {
+                        kind: TypeExprKind::Infer,
+                        ..
+                    })
+                ) {
+                Some(self.eval_generic_type_arg(ga, mod_id, self_ty, expr.span)?)
+            } else {
+                expected_ty
+            };
+            return self.eval_const_expr(&args[0], hint, mod_id, self_ty);
+        }
         // Handle `core::mem::transmute` in const context.
         if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
             && segs.last().is_some_and(|s| s == "transmute")
@@ -1751,11 +1770,74 @@ impl Sema {
                     };
                     return Ok((ConstVal::Str(String::from(trimmed)), TY_STR_REF));
                 }
-                if matches!(method, "split_at" | "split_at_unchecked") && args.len() == 1 {
+                if matches!(
+                    method,
+                    "split_at" | "split_at_unchecked" | "split_at_checked"
+                ) && args.len() == 1
+                {
                     let (mv, _) =
                         self.eval_const_expr(&args[0], Some(TY_USIZE), mod_id, self_ty)?;
                     let mid = mv.as_i128().unwrap_or(-1);
-                    if mid < 0 || (mid as usize) > s.len() || !s.is_char_boundary(mid as usize) {
+                    let in_bounds =
+                        mid >= 0 && (mid as usize) <= s.len() && s.is_char_boundary(mid as usize);
+                    let tup_ty = self.types.intern_tuple(vec![TY_STR_REF, TY_STR_REF]);
+                    if method == "split_at_checked"
+                        && let Some(opt_gid) = self.core_option_gid()
+                        && let Ok(opt_ty) = self.instantiate_generic_type_mono(
+                            opt_gid,
+                            vec![crate::rust::sema::generics::MonoArg::Type(tup_ty)],
+                            expr.span,
+                        )
+                        && let TypeKind::Enum(e) = self.types.get(opt_ty).clone()
+                        && let Some(none_idx) = e.variants.iter().position(|v| v.name == "None")
+                        && let Some(some_idx) = e.variants.iter().position(|v| v.name == "Some")
+                    {
+                        let mut out_bytes = vec![0u8; e.size as usize];
+                        let mut out_relocs = Vec::new();
+                        if !in_bounds {
+                            encode_enum_tag_or_niche(
+                                &self.types,
+                                &e,
+                                none_idx,
+                                0,
+                                &mut out_bytes,
+                                &mut out_relocs,
+                            );
+                        } else if let Some(sf) = e.variants[some_idx].fields.first() {
+                            let (l, r) = s.split_at(mid as usize);
+                            let poff = (e.payload_offset + sf.offset) as usize;
+                            ConstVal::Str(String::from(l)).encode(
+                                &self.types,
+                                TY_STR_REF,
+                                poff,
+                                &mut out_bytes[poff..poff + 16],
+                                &mut out_relocs,
+                            );
+                            ConstVal::Str(String::from(r)).encode(
+                                &self.types,
+                                TY_STR_REF,
+                                poff + 16,
+                                &mut out_bytes[poff + 16..poff + 32],
+                                &mut out_relocs,
+                            );
+                            encode_enum_tag_or_niche(
+                                &self.types,
+                                &e,
+                                some_idx,
+                                0,
+                                &mut out_bytes,
+                                &mut out_relocs,
+                            );
+                        }
+                        return Ok((
+                            ConstVal::Aggregate {
+                                bytes: out_bytes,
+                                relocs: out_relocs,
+                            },
+                            opt_ty,
+                        ));
+                    }
+                    if !in_bounds {
                         return Err(RustError::new(
                             Phase::Sema,
                             expr.span,
@@ -1763,7 +1845,6 @@ impl Sema {
                         ));
                     }
                     let (l, r) = s.split_at(mid as usize);
-                    let tup_ty = self.types.intern_tuple(vec![TY_STR_REF, TY_STR_REF]);
                     let sz = self.types.size_of(tup_ty) as usize;
                     let mut bytes = vec![0u8; sz];
                     let mut relocs = Vec::new();
@@ -1785,8 +1866,12 @@ impl Sema {
                 }
             }
         }
-        // Builtin `.split_at(mid)` / `.split_at_unchecked(mid)` on slices in const.
-        if matches!(method, "split_at" | "split_at_unchecked") && args.len() == 1 {
+        // Builtin `.split_at(mid)` / `.split_at_unchecked(mid)` / `.split_at_checked(mid)` on slices in const.
+        if matches!(
+            method,
+            "split_at" | "split_at_unchecked" | "split_at_checked" | "split_at_mut_checked"
+        ) && args.len() == 1
+        {
             let inner_t = match self.types.get(rty).clone() {
                 TypeKind::Ref { inner, .. } => inner,
                 _ => rty,
@@ -1794,35 +1879,108 @@ impl Sema {
             if let TypeKind::Slice(et) = self.types.get(inner_t).clone() {
                 let (mv, _) = self.eval_const_expr(&args[0], Some(TY_USIZE), mod_id, self_ty)?;
                 let mid = mv.as_i128().unwrap_or(-1);
-                let is_mut = matches!(self.types.get(rty), TypeKind::Ref { mutable: true, .. });
+                let is_mut = method.contains("_mut")
+                    || matches!(self.types.get(rty), TypeKind::Ref { mutable: true, .. });
+                let is_checked = method.ends_with("_checked");
                 let slice_ref_ty = self.types.intern_ref(is_mut, inner_t);
                 let tup_ty = self.types.intern_tuple(vec![slice_ref_ty, slice_ref_ty]);
                 let elem_sz = self.types.size_of(et) as usize;
                 let elem_al = self.types.align_of(et).max(1) as usize;
+                let wrap_checked = |this: &mut Self,
+                                    pair_opt: Option<(ConstVal, TypeId)>|
+                 -> Result<(ConstVal, TypeId), RustError> {
+                    if !is_checked {
+                        return pair_opt.ok_or_else(|| {
+                            RustError::new(
+                                Phase::Sema,
+                                expr.span,
+                                "slice split_at index out of bounds in constant",
+                            )
+                        });
+                    }
+                    let opt_gid = this.core_option_gid().ok_or_else(|| {
+                        RustError::new(Phase::Sema, expr.span, "Option not found in const")
+                    })?;
+                    let opt_ty = this.instantiate_generic_type_mono(
+                        opt_gid,
+                        vec![crate::rust::sema::generics::MonoArg::Type(tup_ty)],
+                        expr.span,
+                    )?;
+                    let TypeKind::Enum(e) = this.types.get(opt_ty).clone() else {
+                        return Err(RustError::new(Phase::Sema, expr.span, "Option not enum"));
+                    };
+                    let none_idx = e
+                        .variants
+                        .iter()
+                        .position(|v| v.name == "None")
+                        .unwrap_or(0);
+                    let some_idx = e
+                        .variants
+                        .iter()
+                        .position(|v| v.name == "Some")
+                        .unwrap_or(1);
+                    let mut out_bytes = vec![0u8; e.size as usize];
+                    let mut out_relocs = Vec::new();
+                    match pair_opt {
+                        None => {
+                            encode_enum_tag_or_niche(
+                                &this.types,
+                                &e,
+                                none_idx,
+                                0,
+                                &mut out_bytes,
+                                &mut out_relocs,
+                            );
+                        }
+                        Some((pair_cv, _)) => {
+                            if let Some(sf) = e.variants[some_idx].fields.first() {
+                                let poff = (e.payload_offset + sf.offset) as usize;
+                                pair_cv.encode(
+                                    &this.types,
+                                    tup_ty,
+                                    poff,
+                                    &mut out_bytes[poff..poff + 32],
+                                    &mut out_relocs,
+                                );
+                                encode_enum_tag_or_niche(
+                                    &this.types,
+                                    &e,
+                                    some_idx,
+                                    0,
+                                    &mut out_bytes,
+                                    &mut out_relocs,
+                                );
+                            }
+                        }
+                    }
+                    Ok((
+                        ConstVal::Aggregate {
+                            bytes: out_bytes,
+                            relocs: out_relocs,
+                        },
+                        opt_ty,
+                    ))
+                };
                 let make_slice_pair = |l_reloc: HirReloc,
                                        r_reloc: HirReloc,
                                        len: usize,
                                        mid: usize|
-                 -> Result<(ConstVal, TypeId), RustError> {
+                 -> (ConstVal, TypeId) {
                     let mut bytes = vec![0u8; 32];
                     bytes[8..16].copy_from_slice(&(mid as u64).to_le_bytes());
                     bytes[24..32].copy_from_slice(&((len - mid) as u64).to_le_bytes());
-                    Ok((
+                    (
                         ConstVal::Aggregate {
                             bytes,
                             relocs: vec![l_reloc, r_reloc],
                         },
                         tup_ty,
-                    ))
+                    )
                 };
                 match &rv {
                     ConstVal::Bytes(b) if et == TY_U8 => {
                         if mid < 0 || (mid as usize) > b.len() {
-                            return Err(RustError::new(
-                                Phase::Sema,
-                                expr.span,
-                                "slice split_at index out of bounds in constant",
-                            ));
+                            return wrap_checked(self, None);
                         }
                         let mid_u = mid as usize;
                         let split_byte = mid_u * elem_sz;
@@ -1842,18 +2000,15 @@ impl Sema {
                             mutable: is_mut,
                             sub_relocs: Rc::new(Vec::new()),
                         };
-                        return make_slice_pair(l_reloc, r_reloc, b.len(), mid_u);
+                        let pair = make_slice_pair(l_reloc, r_reloc, b.len(), mid_u);
+                        return wrap_checked(self, Some(pair));
                     }
                     ConstVal::Aggregate { bytes, relocs } if bytes.len() >= 16 => {
                         let mut lb = [0u8; 8];
                         lb.copy_from_slice(&bytes[8..16]);
                         let len = u64::from_le_bytes(lb) as usize;
                         if mid < 0 || (mid as usize) > len {
-                            return Err(RustError::new(
-                                Phase::Sema,
-                                expr.span,
-                                "slice split_at index out of bounds in constant",
-                            ));
+                            return wrap_checked(self, None);
                         }
                         let mid_u = mid as usize;
                         let split_byte = mid_u * elem_sz;
@@ -1883,7 +2038,8 @@ impl Sema {
                                         mutable: is_mut,
                                         sub_relocs: Rc::clone(sub_relocs),
                                     };
-                                    return make_slice_pair(l_reloc, r_reloc, len, mid_u);
+                                    let pair = make_slice_pair(l_reloc, r_reloc, len, mid_u);
+                                    return wrap_checked(self, Some(pair));
                                 }
                             }
                             Some(HirReloc::Global { target, addend, .. }) => {
@@ -1897,12 +2053,176 @@ impl Sema {
                                     target: *target,
                                     addend: *addend + split_byte as i64,
                                 };
-                                return make_slice_pair(l_reloc, r_reloc, len, mid_u);
+                                let pair = make_slice_pair(l_reloc, r_reloc, len, mid_u);
+                                return wrap_checked(self, Some(pair));
                             }
                             _ => {}
                         }
                     }
                     _ => {}
+                }
+            }
+        }
+        // Builtin `.split_first()` / `.split_first_mut()` / `.split_last()` / `.split_last_mut()`
+        // on slices and arrays in const.
+        if matches!(
+            method,
+            "split_first" | "split_first_mut" | "split_last" | "split_last_mut"
+        ) && args.is_empty()
+        {
+            let inner_t = match self.types.get(rty).clone() {
+                TypeKind::Ref { inner, .. } => inner,
+                _ => rty,
+            };
+            let elem_and_arr_len = match self.types.get(inner_t).clone() {
+                TypeKind::Slice(et) => Some((et, None)),
+                TypeKind::Array { elem, len } => Some((elem, Some(len as usize))),
+                _ => None,
+            };
+            if let Some((et, arr_len_opt)) = elem_and_arr_len
+                && let Some(opt_gid) = self.core_option_gid()
+            {
+                let is_mut = method.ends_with("_mut")
+                    || matches!(self.types.get(rty), TypeKind::Ref { mutable: true, .. });
+                let is_last = method.starts_with("split_last");
+                let slice_ty = self.types.intern_slice(et);
+                let elem_ref_ty = self.types.intern_ref(is_mut, et);
+                let slice_ref_ty = self.types.intern_ref(is_mut, slice_ty);
+                let tup_ty = self.types.intern_tuple(vec![elem_ref_ty, slice_ref_ty]);
+                if let Ok(opt_ty) = self.instantiate_generic_type_mono(
+                    opt_gid,
+                    vec![crate::rust::sema::generics::MonoArg::Type(tup_ty)],
+                    expr.span,
+                ) && let TypeKind::Enum(e) = self.types.get(opt_ty).clone()
+                    && let Some(none_idx) = e.variants.iter().position(|v| v.name == "None")
+                    && let Some(some_idx) = e.variants.iter().position(|v| v.name == "Some")
+                    && let TypeKind::Tuple(tt) = self.types.get(tup_ty).clone()
+                    && tt.offsets.len() == 2
+                {
+                    let elem_sz = self.types.size_of(et) as usize;
+                    let elem_al = self.types.align_of(et).max(1) as usize;
+                    let len_and_reloc: Option<(usize, Option<HirReloc>)> = match &rv {
+                        ConstVal::Bytes(b) if et == TY_U8 => Some((
+                            b.len(),
+                            Some(HirReloc::Bytes {
+                                offset: 0,
+                                bytes: Rc::new(b.clone()),
+                                align: elem_al,
+                                addend: 0,
+                                mutable: is_mut,
+                                sub_relocs: Rc::new(Vec::new()),
+                            }),
+                        )),
+                        ConstVal::Aggregate { bytes, relocs } => {
+                            if let Some(arr_len) = arr_len_opt {
+                                if matches!(self.types.get(rty), TypeKind::Ref { .. }) {
+                                    Some((arr_len, relocs.first().cloned()))
+                                } else {
+                                    Some((
+                                        arr_len,
+                                        Some(HirReloc::Bytes {
+                                            offset: 0,
+                                            bytes: Rc::new(bytes.clone()),
+                                            align: elem_al,
+                                            addend: 0,
+                                            mutable: is_mut,
+                                            sub_relocs: Rc::new(relocs.clone()),
+                                        }),
+                                    ))
+                                }
+                            } else if bytes.len() >= 16 {
+                                let mut lb = [0u8; 8];
+                                lb.copy_from_slice(&bytes[8..16]);
+                                let len = u64::from_le_bytes(lb) as usize;
+                                Some((len, relocs.first().cloned()))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((len, base_reloc)) = len_and_reloc {
+                        let mut out_bytes = vec![0u8; e.size as usize];
+                        let mut out_relocs = Vec::new();
+                        if len == 0 {
+                            encode_enum_tag_or_niche(
+                                &self.types,
+                                &e,
+                                none_idx,
+                                0,
+                                &mut out_bytes,
+                                &mut out_relocs,
+                            );
+                            return Ok((
+                                ConstVal::Aggregate {
+                                    bytes: out_bytes,
+                                    relocs: out_relocs,
+                                },
+                                opt_ty,
+                            ));
+                        }
+                        if let Some(reloc) = base_reloc
+                            && let Some(some_field) = e.variants[some_idx].fields.first()
+                        {
+                            let payload_off = (e.payload_offset + some_field.offset) as usize;
+                            let e_off = payload_off + tt.offsets[0] as usize;
+                            let s_off = payload_off + tt.offsets[1] as usize;
+                            let elem_byte_off = if is_last { (len - 1) * elem_sz } else { 0 };
+                            let rest_byte_off = if is_last { 0 } else { elem_sz };
+                            let rest_len = len - 1;
+                            let shifted =
+                                |base: &HirReloc, off: usize, delta: usize| -> Option<HirReloc> {
+                                    match base {
+                                        HirReloc::Bytes {
+                                            bytes: rb,
+                                            align,
+                                            addend,
+                                            sub_relocs,
+                                            ..
+                                        } => Some(HirReloc::Bytes {
+                                            offset: off,
+                                            bytes: Rc::clone(rb),
+                                            align: (*align).max(elem_al),
+                                            addend: *addend + delta as i64,
+                                            mutable: is_mut,
+                                            sub_relocs: Rc::clone(sub_relocs),
+                                        }),
+                                        HirReloc::Global { target, addend, .. } => {
+                                            Some(HirReloc::Global {
+                                                offset: off,
+                                                target: *target,
+                                                addend: *addend + delta as i64,
+                                            })
+                                        }
+                                        _ => None,
+                                    }
+                                };
+                            if s_off + 16 <= out_bytes.len()
+                                && let Some(elem_reloc) = shifted(&reloc, e_off, elem_byte_off)
+                                && let Some(rest_reloc) = shifted(&reloc, s_off, rest_byte_off)
+                            {
+                                encode_enum_tag_or_niche(
+                                    &self.types,
+                                    &e,
+                                    some_idx,
+                                    0,
+                                    &mut out_bytes,
+                                    &mut out_relocs,
+                                );
+                                out_bytes[s_off + 8..s_off + 16]
+                                    .copy_from_slice(&(rest_len as u64).to_le_bytes());
+                                out_relocs.push(elem_reloc);
+                                out_relocs.push(rest_reloc);
+                                return Ok((
+                                    ConstVal::Aggregate {
+                                        bytes: out_bytes,
+                                        relocs: out_relocs,
+                                    },
+                                    opt_ty,
+                                ));
+                            }
+                        }
+                    }
                 }
             }
         }

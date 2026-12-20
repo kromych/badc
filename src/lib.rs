@@ -185,12 +185,14 @@ pub use c5::is_resource_file;
 #[cfg(feature = "linker")]
 pub use c5::{
     ArchiveMember, Binding, CRT_INTERPOSERS, DylibSpec, EntryShape, IndexedArchive, Linkage,
-    RuntimeVariant, Subsystem, alias_crt_definitions, elf_archive_symbols, embedded_compiler_rt,
-    embedded_libc, embedded_runtime, embedded_source_label, embedded_unit_options,
-    is_arm64x_archive, jit_load_process, jit_run_with_sources, read_archive, rescan_members,
-    write_archive,
+    RUNTIME_ENTRY, RuntimeVariant, Subsystem, alias_crt_definitions, elf_archive_symbols,
+    embedded_compiler_rt, embedded_libc, embedded_runtime, embedded_source_label,
+    embedded_unit_options, is_arm64x_archive, jit_load_process, jit_run_with_sources, read_archive,
+    rescan_members, write_archive,
 };
 
+#[cfg(all(feature = "linker", feature = "std"))]
+pub use c5::bind_runtime_entry;
 #[cfg(all(feature = "linker", feature = "std"))]
 pub use c5::{
     ArchiveInclusion, DataImportSlots, EtRel, ExportForm, ImageOptions, LdsEmit, LdsObject,

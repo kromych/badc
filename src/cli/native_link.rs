@@ -442,7 +442,7 @@ impl EmbeddedSources<'_> {
             ucrt,
             vcrt: vcrt && start.is_some(),
         };
-        let runtime_defines = variant.defines(entry);
+        let runtime_defines = variant.defines();
         let runtime_defines: Vec<(&str, &str)> = (runtime_defines.iter())
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
@@ -483,6 +483,7 @@ impl EmbeddedSources<'_> {
             match badc::parse_native_elf(&bytes) {
                 Ok(mut o) => {
                     o.source = label.clone();
+                    badc::bind_runtime_entry(&mut o, entry);
                     objs.push(o);
                 }
                 Err(e) => {

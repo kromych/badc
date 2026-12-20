@@ -12,9 +12,9 @@
 
 #ifdef __BADC_C5_START__
 
-// The entry symbol `__c5_entry` calls. Defaults to `main`;
-// `#pragma entrypoint(<name>)` / `--entry=<name>` retarget it, and the
-// driver redefines `__BADC_ENTRY__` for the runtime TU to match. The
+// The entry symbol `__c5_entry` calls. The driver defines it as
+// `__badc_entry`, which the link binds to the image's entry: `main`, or the
+// function `#pragma entrypoint(<name>)` / `--entry=<name>` names. The
 // signature is selected by the GUI / wide gating below.
 #ifndef __BADC_ENTRY__
 #define __BADC_ENTRY__ main

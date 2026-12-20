@@ -138,6 +138,21 @@ impl EntryShape {
     }
 }
 
+/// The function an entry stub calls. The link binds it to the image's entry
+/// ([`bind_runtime_entry`]), so one compiled stub serves every entry name.
+pub const RUNTIME_ENTRY: &str = "__badc_entry";
+
+/// Bind the call of `runtime`'s entry stub to `entry`, the function
+/// `#pragma entrypoint` or `--entry` names, `main` by default.
+#[cfg(feature = "std")]
+pub fn bind_runtime_entry(runtime: &mut crate::c5::NativeObject, entry: &str) {
+    for s in &mut runtime.symbols {
+        if s.name == RUNTIME_ENTRY && s.section == crate::c5::NativeSymSection::Undef {
+            s.name = entry.into();
+        }
+    }
+}
+
 /// The body of `runtime.c` an image links, which the macros of
 /// [`RuntimeVariant::defines`] select.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -154,12 +169,13 @@ pub struct RuntimeVariant {
 }
 
 impl RuntimeVariant {
-    /// The macros `runtime.c` compiles under, its entry stub calling `entry`.
-    pub fn defines(&self, entry: &str) -> Vec<(alloc::string::String, alloc::string::String)> {
+    /// The macros `runtime.c` compiles under, its entry stub calling
+    /// [`RUNTIME_ENTRY`].
+    pub fn defines(&self) -> Vec<(alloc::string::String, alloc::string::String)> {
         let mut defines: Vec<(&str, &str)> = Vec::new();
         if let Some(shape) = self.start {
             defines.push(("__BADC_C5_START__", "1"));
-            defines.push(("__BADC_ENTRY__", entry));
+            defines.push(("__BADC_ENTRY__", RUNTIME_ENTRY));
             match shape {
                 EntryShape::Main => {}
                 EntryShape::WideMain => defines.push(("__BADC_WIN_WIDE__", "1")),

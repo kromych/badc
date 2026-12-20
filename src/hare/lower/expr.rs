@@ -1564,10 +1564,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             } else {
                 s
             };
+            // Defined for every operand (6.7.36.11), then wrapped to the type.
             let fk = if self.ts().is_signed(target) {
-                FpCastKind::FpToInt
+                FpCastKind::FpToIntSat
             } else {
-                FpCastKind::UFpToInt
+                FpCastKind::UFpToIntSat
             };
             let iv = self.b.fp_cast(fk, w);
             return EvalVal::Scalar(self.normalize_scalar(iv, target));

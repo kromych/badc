@@ -208,7 +208,14 @@ fn preserves_flags(inst: &Inst, is_x86: bool, strict: bool) -> bool {
         // `bswap` and all AArch64 `rev` forms leave flags intact.
         Inst::Bswap { width, .. } => !is_x86 || *width != 2,
         Inst::FpCast { kind, .. } => {
-            !(is_x86 && matches!(kind, FpCastKind::UFpToInt | FpCastKind::UIntToFp))
+            !(is_x86
+                && matches!(
+                    kind,
+                    FpCastKind::UFpToInt
+                        | FpCastKind::UIntToFp
+                        | FpCastKind::FpToIntSat
+                        | FpCastKind::UFpToIntSat
+                ))
         }
         // x86-64 `neg` sets the flags; the aarch64 `sub Xd,XZR,Xn` it
         // lowers to does not, nor do MADD, MSUB, SBFM, UBFM and a

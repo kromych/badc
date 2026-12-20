@@ -896,7 +896,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     pub(crate) fn emit_fp_cast(&mut self, v: ValueId, kind: FpCastKind, value: ValueId) {
         let src_f32 = self.val_type(value) == ValType::F32;
         match kind {
-            FpCastKind::FpToInt => {
+            FpCastKind::FpToInt | FpCastKind::FpToIntSat => {
                 if src_f32 {
                     self.emit_val_as(value, ValType::F32);
                     self.enc.op_fc(op::FC_I64_TRUNC_SAT_F32_S);
@@ -905,7 +905,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     self.enc.op_fc(op::FC_I64_TRUNC_SAT_F64_S);
                 }
             }
-            FpCastKind::UFpToInt => {
+            FpCastKind::UFpToInt | FpCastKind::UFpToIntSat => {
                 if src_f32 {
                     self.emit_val_as(value, ValType::F32);
                     self.enc.op_fc(op::FC_I64_TRUNC_SAT_F32_U);

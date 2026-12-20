@@ -1986,6 +1986,12 @@ pub(crate) enum FpCastKind {
     /// only, so the lowering subtracts 2^63 when the value is at or
     /// above it, truncates, and sets bit 63; aarch64 uses `FCVTZU`.
     UFpToInt,
+    /// Float to signed i64, defined for every operand by `fp_to_int_sat`.
+    #[cfg_attr(not(feature = "hare"), allow(dead_code))]
+    FpToIntSat,
+    /// Float to unsigned u64, defined for every operand by `fp_to_int_sat`.
+    #[cfg_attr(not(feature = "hare"), allow(dead_code))]
+    UFpToIntSat,
     /// Signed i64 to f64.
     IntToFp,
     /// Unsigned u64 to f64. A separate kind because the unsigned
@@ -2010,6 +2016,12 @@ pub(crate) enum FpCastKind {
     FpBits,
     /// A 64-bit integer's bits as a double, bit for bit.
     BitsFp,
+}
+
+/// `FpToIntSat` (`signed`) or `UFpToIntSat` of `x`: `x` truncated, saturated to
+/// the i64 or u64 range, a NaN giving 0.
+pub(crate) fn fp_to_int_sat(x: f64, signed: bool) -> i64 {
+    if signed { x as i64 } else { x as u64 as i64 }
 }
 
 /// Register-name size for an inline-asm template `%`-reference, from a

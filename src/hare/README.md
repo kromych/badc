@@ -242,6 +242,13 @@ macOS arm64, and Windows x64 and arm64, as the gate runs it on each lane.
   folds a constant shift past the width to 0 while its run time takes the
   amount modulo the width, does not reverse a negative amount, and stops on a
   constant shift by a signed amount.
+- **Float-to-integer conversions**: a float outside the integer type's
+  range converts by truncation saturated to the 64-bit signed or unsigned
+  range, a NaN giving 0, and the result wraps to the type's width, in
+  constant evaluation and at run time alike, badc's implementation-defined
+  result (specification 6.7.36.11): `1.0e300: i32` is -1, `-1.0: u8` is 0.
+  `harec` 0.26.3 gives the target instruction's result, which on aarch64
+  saturates a conversion to `i32` to 32 bits: `1.0e300: i32` is 0x7fffffff.
 - **Language target**: `badc::hare` tracks Hare 0.26.3 (`harec` 0.26.3). Older
   codebases written for Hare 0.24/0.25 that use removed syntax (`@offset`,
   `let @symbol(...)`) or omit `nomem` error handling require upstream updates to

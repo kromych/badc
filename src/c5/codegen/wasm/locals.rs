@@ -279,7 +279,11 @@ pub(crate) fn compute_val_types(func: &FunctionSsa) -> Vec<ValType> {
                     }
                 }
                 FpCastKind::F32ToF64 | FpCastKind::BitsFp => ValType::F64,
-                FpCastKind::FpToInt | FpCastKind::UFpToInt | FpCastKind::FpBits => ValType::I64,
+                FpCastKind::FpToInt
+                | FpCastKind::UFpToInt
+                | FpCastKind::FpToIntSat
+                | FpCastKind::UFpToIntSat
+                | FpCastKind::FpBits => ValType::I64,
             },
             Inst::Copy { is_fp, value } => {
                 if *is_fp {

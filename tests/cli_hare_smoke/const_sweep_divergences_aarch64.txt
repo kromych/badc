@@ -1,8 +1,0 @@
-(1.0e19: f64): i32: i32 | run time 0x7fffffffffffffff -O, def 0xffffffffffffffff, global 0xffffffffffffffff
-(1.0e19: f64): int: int | run time 0x7fffffffffffffff -O, def 0xffffffffffffffff, global 0xffffffffffffffff
-(1.7976931348623157e308: f64): i32: i32 | run time 0x7fffffffffffffff -O, def 0xffffffffffffffff, global 0xffffffffffffffff
-(1.7976931348623157e308: f64): int: int | run time 0x7fffffffffffffff -O, def 0xffffffffffffffff, global 0xffffffffffffffff
-(3.4028234e38: f32): i32: i32 | run time 0x7fffffffffffffff -O, def 0xffffffffffffffff, global 0xffffffffffffffff
-(3.4028234e38: f32): int: int | run time 0x7fffffffffffffff -O, def 0xffffffffffffffff, global 0xffffffffffffffff
-1.0e300: i32: i32 | run time 0x7fffffffffffffff -O, def 0xffffffffffffffff, global 0xffffffffffffffff
-1.0e300: int: int | run time 0x7fffffffffffffff -O, def 0xffffffffffffffff, global 0xffffffffffffffff

@@ -1,3 +1,13 @@
+(-1.0 / 0.0: f32): i32: i32 | harec run time 0xffffffff80000000, badc 0x0
+(-1.0 / 0.0: f32): int: int | harec run time 0xffffffff80000000, badc 0x0
+(-1.0 / 0.0: f32): size: size | harec def 0x8000000000000000, badc 0x0
+(-1.0 / 0.0: f32): u64: u64 | harec def 0x8000000000000000, badc 0x0
+(-1.0 / 0.0: f32): uintptr: uintptr | harec def 0x8000000000000000, badc 0x0
+(-1.0 / 0.0: f64): i32: i32 | harec run time 0xffffffff80000000, badc 0x0
+(-1.0 / 0.0: f64): int: int | harec run time 0xffffffff80000000, badc 0x0
+(-1.0 / 0.0: f64): size: size | harec def 0x8000000000000000, badc 0x0
+(-1.0 / 0.0: f64): u64: u64 | harec def 0x8000000000000000, badc 0x0
+(-1.0 / 0.0: f64): uintptr: uintptr | harec def 0x8000000000000000, badc 0x0
 (-1.0: f32): e: e | harec def 0xff, badc 0x0
 (-1.0: f32): size: size | harec def 0xffffffffffffffff, badc 0x0
 (-1.0: f32): u16: u16 | harec def 0xffff, badc 0x0
@@ -108,6 +118,16 @@
 (-1: int) >> 63: int | harec refuses the constant and accepts the run-time form
 (-1: int) >> 64: int | harec refuses the constant and accepts the run-time form
 (-1: int) >> 8: int | harec refuses the constant and accepts the run-time form
+(1.0 / 0.0: f32): i32: i32 | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f32): int: int | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f32): size: size | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f32): u64: u64 | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f32): uintptr: uintptr | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f64): i32: i32 | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f64): int: int | harec run time 0x7fffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f64): size: size | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f64): u64: u64 | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
+(1.0 / 0.0: f64): uintptr: uintptr | harec def 0x7fffffffffffffff, badc 0xffffffffffffffff
 (1.0e19: f64): e: e | harec def 0xff, badc 0x0
 (1.0e19: f64): e: e | harec run time 0xff, badc 0x0
 (1.0e19: f64): i32: i32 | harec run time 0x7fffffff, badc 0xffffffffffffffff

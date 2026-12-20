@@ -2819,10 +2819,21 @@ pub(super) fn run_inst<H: Host>(
         Inst::FpCast { kind, value } => {
             let raw = frame.regs[*value as usize];
             let f = format_of(frame, v);
+            let src_f = format_of(frame, *value);
             let fp = &mut mem.fp;
             frame.regs[v as usize] = match kind {
                 FpCastKind::FpToInt => fp.float_to_int(raw as u64, true),
                 FpCastKind::UFpToInt => fp.float_to_int(raw as u64, false),
+                FpCastKind::FpToIntSat | FpCastKind::UFpToIntSat => {
+                    let x = if src_f == BINARY32 {
+                        f64::from(f32::from_bits(raw as u32))
+                    } else {
+                        f64::from_bits(raw as u64)
+                    };
+                    let signed = *kind == FpCastKind::FpToIntSat;
+                    fp.float_to_int(x.to_bits(), signed);
+                    crate::c5::ir::fp_to_int_sat(x, signed)
+                }
                 FpCastKind::IntToFp => fp.int_to_float(i128::from(raw), f) as i64,
                 FpCastKind::UIntToFp => fp.int_to_float(i128::from(raw as u64), f) as i64,
                 FpCastKind::F32ToF64 => fp.widen(raw as u64) as i64,

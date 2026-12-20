@@ -1728,7 +1728,10 @@ fn emit_fp_cast(
             store_spilled_fp(code, frame, dst, dd);
             Ok(())
         }
-        FpCastKind::FpToInt | FpCastKind::UFpToInt => {
+        FpCastKind::FpToInt
+        | FpCastKind::UFpToInt
+        | FpCastKind::FpToIntSat
+        | FpCastKind::UFpToIntSat => {
             let src_f32 = func.is_f32(value);
             let dn = if src_f32 {
                 materialize_fp_f32(code, src_place, frame.fp_scratch[0], frame)
@@ -1741,7 +1744,9 @@ fn emit_fp_cast(
             let Some(rd) = int_or_spill_scratch(dst, scratch) else {
                 return fail("FpCast FpToInt / UFpToInt: dst not int reg / spill");
             };
-            let enc = match (matches!(kind, FpCastKind::UFpToInt), src_f32) {
+            // FCVTZS and FCVTZU give `fp_to_int_sat`.
+            let unsigned = matches!(kind, FpCastKind::UFpToInt | FpCastKind::UFpToIntSat);
+            let enc = match (unsigned, src_f32) {
                 (true, true) => enc_fcvtzu_x_s(rd, dn),
                 (true, false) => enc_fcvtzu_x_d(rd, dn),
                 (false, true) => enc_fcvtzs_x_s(rd, dn),

@@ -602,7 +602,11 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
         Inst::FpCast { kind, value } => f(
             *value,
             match kind {
-                FpCastKind::FpToInt | FpCastKind::UFpToInt | FpCastKind::FpBits => true,
+                FpCastKind::FpToInt
+                | FpCastKind::UFpToInt
+                | FpCastKind::FpToIntSat
+                | FpCastKind::UFpToIntSat
+                | FpCastKind::FpBits => true,
                 FpCastKind::F32ToF64 => single(*value),
                 FpCastKind::F64ToF32 => !single(*value),
                 FpCastKind::IntToFp | FpCastKind::UIntToFp | FpCastKind::BitsFp => false,
@@ -5213,7 +5217,11 @@ fn result_kind(inst: &Inst) -> ResultKind {
         Extend { .. } => ResultKind::Int,
         Bswap { .. } | BitCount { .. } => ResultKind::Int,
         FpCast { kind, .. } => match kind {
-            FpCastKind::FpToInt | FpCastKind::UFpToInt | FpCastKind::FpBits => ResultKind::Int,
+            FpCastKind::FpToInt
+            | FpCastKind::UFpToInt
+            | FpCastKind::FpToIntSat
+            | FpCastKind::UFpToIntSat
+            | FpCastKind::FpBits => ResultKind::Int,
             FpCastKind::IntToFp
             | FpCastKind::UIntToFp
             | FpCastKind::F32ToF64

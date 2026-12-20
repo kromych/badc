@@ -689,6 +689,8 @@ fn fmt_fp_cast(k: FpCastKind) -> &'static str {
     match k {
         FpCastKind::FpToInt => "FpToInt",
         FpCastKind::UFpToInt => "UFpToInt",
+        FpCastKind::FpToIntSat => "FpToIntSat",
+        FpCastKind::UFpToIntSat => "UFpToIntSat",
         FpCastKind::IntToFp => "IntToFp",
         FpCastKind::UIntToFp => "UIntToFp",
         FpCastKind::F32ToF64 => "F32ToF64",

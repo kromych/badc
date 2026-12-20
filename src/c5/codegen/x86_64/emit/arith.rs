@@ -820,6 +820,66 @@ pub(super) fn emit_fp_unary(
 /// `IntToFp`, `CVTSI2SD` widens a signed 64-bit GPR into an xmm.
 /// For `FpToInt`, `CVTTSD2SI` rounds-to-zero an xmm into a 64-bit
 /// signed int.
+const TWO_63_BITS: i64 = 0x43E0_0000_0000_0000;
+
+/// `rd` = `dn` in [0, 2^64) truncated: `cvttsd2si` is signed, so at or above
+/// 2^63 subtract 2^63, truncate, and set bit 63. Clobbers `dn`, `k`, and `t`.
+fn emit_fp_to_u64(code: &mut CodeBuf, rd: Reg, dn: Reg, k: Reg, t: Reg) {
+    emit_mov_r_imm64(code, t, TWO_63_BITS);
+    emit_movq_xmm_r(code, k, t);
+    emit_ucomisd(code, dn, k);
+    let to_big = jump_group(code, |c| emit_jcc_rel8(c, Cc::Ae, 0));
+    emit_cvttsd2si(code, rd, dn);
+    let to_done = jump_group(code, |c| emit_jmp_rel8(c, 0));
+    let big = code.len();
+    patch_jump(code, to_big, 1, big);
+    emit_subsd(code, dn, k);
+    emit_cvttsd2si(code, rd, dn);
+    emit_mov_r_imm64(code, t, i64::MIN);
+    emit_rr(code, Mnem::Or, 8, rd, t);
+    let done = code.len();
+    patch_jump(code, to_done, 1, done);
+}
+
+/// `rd` = `fp_to_int_sat(dn, true)`: `cvttsd2si` gives i64::MIN for a NaN and
+/// out of range, so a value at or above 2^63 and a NaN are corrected.
+fn emit_fp_to_i64_sat(code: &mut CodeBuf, rd: Reg, dn: Reg, k: Reg, t: Reg) {
+    emit_cvttsd2si(code, rd, dn);
+    emit_mov_r_imm64(code, t, TWO_63_BITS);
+    emit_movq_xmm_r(code, k, t);
+    emit_ucomisd(code, dn, k);
+    emit_mov_r_imm64(code, t, i64::MAX);
+    emit_cmovcc_rr(code, Cc::Ae, rd, t);
+    emit_rr(code, Mnem::Xor, 4, t, t);
+    emit_ucomisd(code, dn, dn);
+    emit_cmovcc_rr(code, Cc::P, rd, t);
+}
+
+/// `rd` = `fp_to_int_sat(dn, false)`: 0 below 0 and for a NaN, u64::MAX at or
+/// above 2^64.
+fn emit_fp_to_u64_sat(code: &mut CodeBuf, rd: Reg, dn: Reg, k: Reg, t: Reg) {
+    emit_xorpd(code, k, k);
+    emit_ucomisd(code, dn, k);
+    // rel32: the padded jump groups inside can exceed a rel8's reach.
+    let to_zero = jump_group(code, |c| emit_jcc_rel32(c, Cc::B, 0));
+    emit_mov_r_imm64(code, t, 0x43F0_0000_0000_0000);
+    emit_movq_xmm_r(code, k, t);
+    emit_ucomisd(code, dn, k);
+    let to_max = jump_group(code, |c| emit_jcc_rel32(c, Cc::Ae, 0));
+    emit_fp_to_u64(code, rd, dn, k, t);
+    let to_done = jump_group(code, |c| emit_jmp_rel8(c, 0));
+    let zero = code.len();
+    patch_jump(code, to_zero, 4, zero);
+    emit_rr(code, Mnem::Xor, 4, rd, rd);
+    let to_done2 = jump_group(code, |c| emit_jmp_rel8(c, 0));
+    let max = code.len();
+    patch_jump(code, to_max, 4, max);
+    emit_mov_r_imm64(code, rd, -1);
+    let done = code.len();
+    patch_jump(code, to_done, 1, done);
+    patch_jump(code, to_done2, 1, done);
+}
+
 pub(super) fn emit_fp_cast(
     code: &mut CodeBuf,
     dst: Place,
@@ -920,8 +980,6 @@ pub(super) fn emit_fp_cast(
             Ok(())
         }
         FpCastKind::UFpToInt => {
-            // Double to unsigned 64-bit: `cvttsd2si` saturates at 2^63, so at or
-            // above it subtract 2^63, truncate, and set bit 63.
             let Some(src_xmm) = materialize_fp(code, src_place, Reg(frame.fp_scratch[0]), frame)
             else {
                 return fail("FpCast UFpToInt: value not fp reg / spill / int reg");
@@ -929,26 +987,40 @@ pub(super) fn emit_fp_cast(
             let Some(rd) = int_or_spill_dst(code, dst) else {
                 return fail("FpCast UFpToInt: dst not int reg / spill");
             };
-            // Modifiable copy so the `subsd` below cannot clobber a
-            // live source xmm.
+            // A copy, as the conversion modifies its operand.
             let dn = Reg(frame.fp_scratch[0]);
             emit_movapd_xmm_xmm(code, dn, src_xmm);
-            let two63 = Reg(frame.fp_scratch[1]);
             let t = scratch(code, S1);
-            emit_mov_r_imm64(code, t, 0x43E0000000000000u64 as i64);
-            emit_movq_xmm_r(code, two63, t);
-            emit_ucomisd(code, dn, two63);
-            let to_big = jump_group(code, |c| emit_jcc_rel8(c, Cc::Ae, 0));
-            emit_cvttsd2si(code, rd, dn);
-            let to_done = jump_group(code, |c| emit_jmp_rel8(c, 0));
-            let big = code.len();
-            patch_jump(code, to_big, 1, big);
-            emit_subsd(code, dn, two63);
-            emit_cvttsd2si(code, rd, dn);
-            emit_mov_r_imm64(code, t, 0x8000000000000000u64 as i64);
-            emit_rr(code, Mnem::Or, 8, rd, t);
-            let done = code.len();
-            patch_jump(code, to_done, 1, done);
+            emit_fp_to_u64(code, rd, dn, Reg(frame.fp_scratch[1]), t);
+            spill_dst_to_slot(code, dst, rd, frame);
+            Ok(())
+        }
+        FpCastKind::FpToIntSat | FpCastKind::UFpToIntSat => {
+            let Some(src) = materialize_fp(code, src_place, Reg(frame.fp_scratch[0]), frame) else {
+                return fail("FpCast FpToIntSat: value not fp reg / spill / int reg");
+            };
+            let Some(rd) = int_or_spill_dst(code, dst) else {
+                return fail("FpCast FpToIntSat: dst not int reg / spill");
+            };
+            // The unsigned conversion modifies its operand.
+            let dn = Reg(frame.fp_scratch[0]);
+            let x = if func.is_f32(value) {
+                emit_cvtss2sd(code, dn, src);
+                dn
+            } else if kind == FpCastKind::FpToIntSat {
+                src
+            } else {
+                if src != dn {
+                    emit_movapd_xmm_xmm(code, dn, src);
+                }
+                dn
+            };
+            let (k, t) = (Reg(frame.fp_scratch[1]), scratch(code, S1));
+            if kind == FpCastKind::FpToIntSat {
+                emit_fp_to_i64_sat(code, rd, x, k, t);
+            } else {
+                emit_fp_to_u64_sat(code, rd, x, k, t);
+            }
             spill_dst_to_slot(code, dst, rd, frame);
             Ok(())
         }

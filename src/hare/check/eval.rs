@@ -571,10 +571,12 @@ impl Checker {
         if self.types.is_integer(td) {
             let n = match v {
                 ConstVal::Float(f) => {
-                    if self.types.is_signed(td) {
-                        (f as i64) as i128
+                    let signed = self.types.is_signed(td);
+                    let n = crate::c5::ir::fp_to_int_sat(f, signed);
+                    if signed {
+                        i128::from(n)
                     } else {
-                        (f as u64) as i128
+                        i128::from(n as u64)
                     }
                 }
                 ConstVal::Null => 0,

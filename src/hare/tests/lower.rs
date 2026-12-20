@@ -2126,3 +2126,39 @@ export fn main() void = { _ = test_main(); };
 ";
     run_vm_and_jit(src, 0);
 }
+
+/// A float out of the type's range saturates to 64 bits, a NaN giving 0, and
+/// wraps to the type (6.7.36.11), as a constant and at run time.
+#[test]
+fn float_conversions_out_of_range_saturate_to_64_bits_then_wrap() {
+    let src = "\
+def BIG: f64 = 1.0e300;
+def NEG: f64 = -1.0e300;
+def NAN: f64 = 0.0 / 0.0;
+def BIG64: i64 = BIG: i64;
+def BIG32: i32 = BIG: i32;
+def NEG64: i64 = NEG: i64;
+def M1U8: u8 = (-1.0): u8;
+def NAN32: i32 = NAN: i32;
+def HUGEU: u64 = 1.9e19: u64;
+fn chk(x: u64) int = if (x == 0xffffffffffffffff) 0 else 1;
+export fn test_main() int = {
+\tlet big = BIG;
+\tlet neg = NEG;
+\tlet nan = NAN;
+\tlet m1 = -1.0;
+\tlet huge = 1.9e19;
+\tif (BIG64 != 0x7fffffffffffffff || big: i64 != BIG64) return 1;
+\tif (BIG32 != -1 || big: i32 != BIG32) return 2;
+\tif ((NEG64: u64) != 0x8000000000000000 || neg: i64 != NEG64) return 3;
+\tif (M1U8 != 0 || m1: u8 != 0 || m1: u64 != 0) return 4;
+\tif (NAN32 != 0 || nan: i32 != 0 || nan: u64 != 0 || nan: i64 != 0) return 5;
+\tif (HUGEU != 0xffffffffffffffff || huge: u64 != HUGEU) return 6;
+\tlet r: i32 = big: i32;
+\tif (chk(r: i64: u64) != 0) return 7;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}

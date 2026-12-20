@@ -42,7 +42,8 @@
 use crate::c5::codegen::ssa::operands::{for_each_operand, operand_reads};
 use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
 use crate::c5::ir::{
-    BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId, is_comparison_op,
+    BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId, fp_to_int_sat,
+    is_comparison_op,
 };
 use crate::c5::vm::eval;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -1582,7 +1583,7 @@ fn masked_before_shl(func: &FunctionSsa, v: ValueId, k: i64) -> Option<ValueId> 
 /// `src_f32` / `dst_f32` say the operand / result is a `float`, held in the
 /// low word. A NaN keeps its runtime conversion, which quiets a signaling
 /// one, and so does a value out of the integer range, whose conversion is
-/// undefined.
+/// undefined; the saturating conversions are defined for every operand.
 fn eval_fp_cast(kind: FpCastKind, k: i64, src_f32: bool, dst_f32: bool) -> Option<i64> {
     const TWO_63: f64 = 9_223_372_036_854_775_808.0;
     let real = || {
@@ -1607,6 +1608,14 @@ fn eval_fp_cast(kind: FpCastKind, k: i64, src_f32: bool, dst_f32: bool) -> Optio
         FpCastKind::FpToInt if !dst_f32 => real().filter(|x| (-TWO_63..TWO_63).contains(x))? as i64,
         FpCastKind::UFpToInt if !dst_f32 => {
             real().filter(|&x| x > -1.0 && x < 2.0 * TWO_63)? as u64 as i64
+        }
+        FpCastKind::FpToIntSat | FpCastKind::UFpToIntSat if !dst_f32 => {
+            let x = if src_f32 {
+                f64::from(f32::from_bits(k as u32))
+            } else {
+                f64::from_bits(k as u64)
+            };
+            fp_to_int_sat(x, kind == FpCastKind::FpToIntSat)
         }
         _ => return None,
     })
@@ -2725,7 +2734,7 @@ mod tests {
     }
 
     #[test]
-    fn a_conversion_of_a_constant_folds_in_range() {
+    fn a_conversion_of_a_constant_folds_where_defined() {
         let f64b = |x: f64| x.to_bits() as i64;
         let f32b = |x: f32| i64::from(x.to_bits());
         let folds = [
@@ -2784,6 +2793,39 @@ mod tests {
                 None,
             ),
             (FpCastKind::UFpToInt, f64b(-1.0), (false, false), None),
+            // The saturating conversions fold every operand.
+            (
+                FpCastKind::FpToIntSat,
+                f64b(1e300),
+                (false, false),
+                Some(i64::MAX),
+            ),
+            (
+                FpCastKind::FpToIntSat,
+                f64b(f64::NEG_INFINITY),
+                (false, false),
+                Some(i64::MIN),
+            ),
+            (
+                FpCastKind::FpToIntSat,
+                f64b(f64::NAN),
+                (false, false),
+                Some(0),
+            ),
+            (FpCastKind::FpToIntSat, f32b(-2.75), (true, false), Some(-2)),
+            (FpCastKind::UFpToIntSat, f64b(-1.0), (false, false), Some(0)),
+            (
+                FpCastKind::UFpToIntSat,
+                f64b(1.9e19),
+                (false, false),
+                Some(-1),
+            ),
+            (
+                FpCastKind::UFpToIntSat,
+                f64b(f64::NAN),
+                (false, false),
+                Some(0),
+            ),
             (FpCastKind::F32ToF64, f32b(f32::NAN), (true, false), None),
             (FpCastKind::F64ToF32, f64b(f64::NAN), (false, true), None),
             (FpCastKind::F32ToF64, f64b(1.5), (false, false), None),

@@ -3282,6 +3282,202 @@ pub fn main() u8 {
     );
 }
 
+/// An `if` without `else` has an implicit `else {}`: the `if` takes the
+/// result type, or else the peer type of its branch and `void`.
+#[test]
+fn an_if_without_else_joins_void() {
+    run_zig_both(
+        r#"
+const E = error{Bad};
+fn inferred(b: bool) E!void {
+    const r = if (b) error.Bad;
+    return r;
+}
+fn typed(b: bool) E!void {
+    const r: E!void = if (b) error.Bad;
+    return r;
+}
+fn returned(b: bool) E!void {
+    return if (b) error.Bad;
+}
+pub fn main() u8 {
+    var a: u8 = 0;
+    for ([_]bool{ true, false }, 0..) |b, i| {
+        const bit: u8 = @as(u8, 1) << @intCast(i);
+        inferred(b) catch {
+            a += bit;
+        };
+        typed(b) catch {
+            a += bit << 2;
+        };
+        returned(b) catch {
+            a += bit << 4;
+        };
+    }
+    return a;
+}
+"#,
+        21,
+    );
+}
+
+/// An optional `if` without `else` joins `void` as a plain one does.
+#[test]
+fn an_optional_if_without_else_joins_void() {
+    run_zig_both(
+        r#"
+const E = error{Bad};
+fn returned(o: ?u8) E!void {
+    return if (o) |v| (if (v == 3) error.Bad);
+}
+fn typed(o: ?u8) E!void {
+    const r: E!void = if (o) |v| (if (v == 3) error.Bad);
+    return r;
+}
+fn inferred(o: ?u8) E!void {
+    const r = if (o) |v| (if (v == 3) error.Bad);
+    return r;
+}
+fn pointer(o: *?u8) E!void {
+    return if (o.*) |*v| (if (v.* == 3) error.Bad);
+}
+pub fn main() u8 {
+    var a: u8 = 0;
+    for ([_]?u8{ 3, 4, null }, 0..) |o, i| {
+        const bit: u8 = @as(u8, 1) << @intCast(i);
+        returned(o) catch {
+            a += bit;
+        };
+        typed(o) catch {
+            a += bit << 3;
+        };
+        inferred(o) catch {
+            a += bit << 6;
+        };
+        var p = o;
+        pointer(&p) catch {
+            a += 100;
+        };
+    }
+    return a;
+}
+"#,
+        173,
+    );
+}
+
+/// The implicit `else {}` is checked against the result type and the peer
+/// type, as zig 0.17.1 reports, in a statement as well.
+#[test]
+fn an_if_without_else_rejects_a_value_void_does_not_join() {
+    let cases = [
+        (
+            "var c = true;\n_ = &c;\nconst r: ?u32 = if (c) 5;\n_ = r;",
+            "expected type `?u32`, found `void`",
+        ),
+        (
+            "var c = true;\n_ = &c;\nconst r = if (c) @as(u32, 5);\n_ = r;",
+            "incompatible types: `u32` and `void`",
+        ),
+        (
+            "var c = true;\n_ = &c;\nif (c) three();",
+            "incompatible types: `u32` and `void`",
+        ),
+        (
+            "var o: ?u8 = 3;\n_ = &o;\nconst r: ?u8 = if (o) |v| v + 1;\n_ = r;",
+            "expected type `?u8`, found `void`",
+        ),
+    ];
+    for (body, msg) in cases {
+        let src =
+            format!("fn three() u32 {{\n    return 3;\n}}\npub fn main() void {{\n{body}\n}}\n");
+        let errs = compile_errors(&src);
+        assert!(errs.iter().any(|e| e.message == msg), "{body}: {errs:?}");
+    }
+}
+
+/// `_ =` discards the value of each branch of an `if` without `else`, so
+/// no peer type is resolved with the implicit `else {}`.
+#[test]
+fn a_discarded_if_without_else_drops_its_branch_value() {
+    run_zig_both(
+        r#"
+fn pop(n: *u32) ?u32 {
+    if (n.* == 0) return null;
+    n.* -= 1;
+    return n.*;
+}
+fn f(n: *u32, fail: bool) error{Fail}!void {
+    errdefer _ = if (n.* > 1) pop(n);
+    if (fail) return error.Fail;
+}
+pub fn main() u8 {
+    var n: u32 = 9;
+    var c = true;
+    _ = &c;
+    _ = if (c) pop(&n);
+    _ = if (!c) pop(&n);
+    _ = if (c) @as(u32, 1) else {};
+    f(&n, true) catch {};
+    f(&n, false) catch {};
+    return @intCast(n);
+}
+"#,
+        7,
+    );
+}
+
+/// A loop without `else` leaves with `{}` when its condition fails, which
+/// joins the type of its `break`s.
+#[test]
+fn a_loop_without_else_leaves_with_void() {
+    run_zig_both(
+        r#"
+const E = error{Bad};
+fn whileLoop(n: u32) E!void {
+    var i: u32 = 0;
+    return while (i < n) : (i += 1) {
+        if (i == 2) break error.Bad;
+    };
+}
+fn forLoop(xs: []const u8) E!void {
+    return for (xs) |x| {
+        if (x == 3) break error.Bad;
+    };
+}
+fn whileOptional(o: ?u8) E!void {
+    var p = o;
+    return while (p) |v| : (p = null) {
+        if (v == 3) break error.Bad;
+    };
+}
+pub fn main() u8 {
+    var a: u8 = 0;
+    whileLoop(5) catch {
+        a |= 1;
+    };
+    whileLoop(1) catch {
+        a |= 2;
+    };
+    forLoop(&.{ 1, 3 }) catch {
+        a |= 4;
+    };
+    forLoop(&.{1}) catch {
+        a |= 8;
+    };
+    whileOptional(3) catch {
+        a |= 16;
+    };
+    whileOptional(null) catch {
+        a |= 32;
+    };
+    return a;
+}
+"#,
+        21,
+    );
+}
+
 /// The elements of a tuple concatenated with an array are coerced to the
 /// array's element type, an enum literal to its enum value.
 #[test]

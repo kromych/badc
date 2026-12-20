@@ -2516,9 +2516,9 @@ impl<'a> FnAnalyzer<'a> {
         {
             ExprKind::If {
                 then_expr,
-                else_expr: Some(else_expr),
+                else_expr,
                 ..
-            } => vec![then_expr, else_expr],
+            } => [then_expr].into_iter().chain(else_expr).collect(),
             ExprKind::Switch { label, prongs, .. } => {
                 self.block_discard = label.is_some();
                 prongs.iter().map(|p| p.body).collect()
@@ -8003,36 +8003,30 @@ impl<'a> FnAnalyzer<'a> {
                     true => self.unreachable_expr(span),
                     false => self.check_expr(then_expr, target_ty),
                 };
-                let then_body = self.check_branch(then_expr, then_body, else_expr.and(target_ty));
+                let then_body = self.check_branch(then_expr, then_body, target_ty);
                 self.scopes.pop();
 
-                let else_body = else_expr.map(|ee| {
-                    let eb = self.check_expr(ee, target_ty);
-                    self.check_branch(ee, eb, target_ty)
-                });
-                let res_ty = match &else_body {
-                    Some(eb) => {
-                        let then_at = Some(self.expr_span(then_expr));
-                        let else_at = else_expr.map(|e| self.expr_span(e));
-                        let p = self.merge_in(
-                            target_ty,
-                            span,
-                            (then_body.ty, then_at),
-                            (eb.ty, else_at),
-                            self.destructure_results.contains_key(&then_expr),
-                        );
-                        let merged = [then_body.ty, eb.ty].map(|t| t != TypeId::NORETURN);
-                        self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
-                        target_ty.unwrap_or(p)
+                let eb = match else_expr {
+                    Some(ee) => {
+                        let eb = self.check_expr(ee, target_ty);
+                        self.check_branch(ee, eb, target_ty)
                     }
-                    None => TypeId::VOID,
+                    None => self.void_expr(span),
                 };
-                let then_coerced = if else_body.is_some() {
-                    self.coerce_hir(then_body, res_ty)
-                } else {
-                    then_body
-                };
-                let else_coerced = else_body.map(|eb| self.coerce_hir(eb, res_ty));
+                let then_at = Some(self.expr_span(then_expr));
+                let else_at = else_expr.map(|e| self.expr_span(e));
+                let p = self.merge_in(
+                    target_ty,
+                    span,
+                    (then_body.ty, then_at),
+                    (eb.ty, else_at),
+                    self.destructure_results.contains_key(&then_expr),
+                );
+                let merged = [then_body.ty, eb.ty].map(|t| t != TypeId::NORETURN);
+                self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
+                let res_ty = target_ty.unwrap_or(p);
+                let then_coerced = self.coerce_hir(then_body, res_ty);
+                let else_coerced = Some(self.coerce_hir(eb, res_ty));
                 let then_wrapped = HirExpr {
                     kind: HirExprKind::Block(HirBlock {
                         label: None,
@@ -8160,7 +8154,7 @@ impl<'a> FnAnalyzer<'a> {
                     true => self.unreachable_expr(span),
                     false => self.check_expr(then_expr, target_ty),
                 };
-                let then_body = self.check_branch(then_expr, then_body, else_expr.and(target_ty));
+                let then_body = self.check_branch(then_expr, then_body, target_ty);
                 self.scopes.pop();
 
                 let else_body = else_expr.map(|ee| {
@@ -8192,32 +8186,23 @@ impl<'a> FnAnalyzer<'a> {
                     self.scopes.pop();
                     (estmts, eb)
                 });
-                let res_ty = match &else_body {
-                    Some((_, eb)) => {
-                        let then_at = Some(self.expr_span(then_expr));
-                        let else_at = else_expr.map(|e| self.expr_span(e));
-                        let elems = self.destructure_results.contains_key(&then_expr);
-                        let ty = match target_ty {
-                            Some(t) => t,
-                            None => (self.sema).peer_type_in(
-                                self.file,
-                                span,
-                                (then_body.ty, then_at),
-                                (eb.ty, else_at),
-                                elems,
-                            ),
-                        };
-                        let merged = [then_body.ty, eb.ty].map(|t| t != TypeId::NORETURN);
-                        self.check_runtime_merge(ty, merged, cond_expr, span);
-                        ty
-                    }
-                    None => TypeId::VOID,
+                let (estmts, eb) = else_body.unwrap_or_else(|| (Vec::new(), self.void_expr(span)));
+                let then_at = Some(self.expr_span(then_expr));
+                let else_at = else_expr.map(|e| self.expr_span(e));
+                let elems = self.destructure_results.contains_key(&then_expr);
+                let res_ty = match target_ty {
+                    Some(t) => t,
+                    None => (self.sema).peer_type_in(
+                        self.file,
+                        span,
+                        (then_body.ty, then_at),
+                        (eb.ty, else_at),
+                        elems,
+                    ),
                 };
-                let then_c = if else_body.is_some() {
-                    self.coerce_hir(then_body, res_ty)
-                } else {
-                    then_body
-                };
+                let merged = [then_body.ty, eb.ty].map(|t| t != TypeId::NORETURN);
+                self.check_runtime_merge(res_ty, merged, cond_expr, span);
+                let then_c = self.coerce_hir(then_body, res_ty);
                 let then_wrapped = HirExpr {
                     kind: HirExprKind::Block(HirBlock {
                         label: None,
@@ -8229,20 +8214,18 @@ impl<'a> FnAnalyzer<'a> {
                     ty: res_ty,
                     span,
                 };
-                let else_wrapped = else_body.map(|(estmts, eb)| {
-                    let ebc = self.coerce_hir(eb, res_ty);
-                    Box::new(HirExpr {
-                        kind: HirExprKind::Block(HirBlock {
-                            label: None,
-                            stmts: estmts,
-                            result: Some(Box::new(ebc)),
-                            ty: res_ty,
-                            span,
-                        }),
+                let ebc = self.coerce_hir(eb, res_ty);
+                let else_wrapped = Some(Box::new(HirExpr {
+                    kind: HirExprKind::Block(HirBlock {
+                        label: None,
+                        stmts: estmts,
+                        result: Some(Box::new(ebc)),
                         ty: res_ty,
                         span,
-                    })
-                });
+                    }),
+                    ty: res_ty,
+                    span,
+                }));
                 HirExpr {
                     kind: HirExprKind::Block(HirBlock {
                         label: None,
@@ -8272,43 +8255,36 @@ impl<'a> FnAnalyzer<'a> {
                     return self.void_expr(span);
                 }
                 let then_b = self.check_expr(then_expr, target_ty);
-                let then_b = self.check_branch(then_expr, then_b, else_expr.and(target_ty));
-                let else_b = else_expr.map(|ee| {
-                    let eb = self.check_expr(ee, target_ty);
-                    self.check_branch(ee, eb, target_ty)
-                });
-                let res_ty = match &else_b {
-                    Some(eb) => {
-                        let then_at = Some(self.expr_span(then_expr));
-                        let else_at = else_expr.map(|e| self.expr_span(e));
-                        let p = self.merge_in(
-                            target_ty,
-                            span,
-                            (then_b.ty, then_at),
-                            (eb.ty, else_at),
-                            self.destructure_results.contains_key(&then_expr),
-                        );
-                        let merged = [then_b.ty, eb.ty].map(|t| t != TypeId::NORETURN);
-                        self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
-                        if let Some(tt) = target_ty {
-                            if !self.sema.comptime_only(tt) { tt } else { p }
-                        } else {
-                            p
-                        }
+                let then_b = self.check_branch(then_expr, then_b, target_ty);
+                let eb = match else_expr {
+                    Some(ee) => {
+                        let eb = self.check_expr(ee, target_ty);
+                        self.check_branch(ee, eb, target_ty)
                     }
-                    None => TypeId::VOID,
+                    None => self.void_expr(span),
                 };
-                let then_c = if else_b.is_some() {
-                    self.coerce_hir(then_b, res_ty)
-                } else {
-                    then_b
+                let then_at = Some(self.expr_span(then_expr));
+                let else_at = else_expr.map(|e| self.expr_span(e));
+                let p = self.merge_in(
+                    target_ty,
+                    span,
+                    (then_b.ty, then_at),
+                    (eb.ty, else_at),
+                    self.destructure_results.contains_key(&then_expr),
+                );
+                let merged = [then_b.ty, eb.ty].map(|t| t != TypeId::NORETURN);
+                self.check_runtime_merge(target_ty.unwrap_or(p), merged, cond_expr, span);
+                let res_ty = match target_ty {
+                    Some(tt) if !self.sema.comptime_only(tt) => tt,
+                    _ => p,
                 };
-                let else_c = else_b.map(|eb| Box::new(self.coerce_hir(eb, res_ty)));
+                let then_c = self.coerce_hir(then_b, res_ty);
+                let else_c = self.coerce_hir(eb, res_ty);
                 HirExpr {
                     kind: HirExprKind::If {
                         cond: Box::new(cond),
                         then_expr: Box::new(then_c),
-                        else_expr: else_c,
+                        else_expr: Some(Box::new(else_c)),
                     },
                     ty: res_ty,
                     span,

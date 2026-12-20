@@ -1715,6 +1715,28 @@ impl<'a> BodyChecker<'a> {
                 .hint_target_gid
                 .is_none_or(|g| Some(g) == self.sema.core_option_gid())
             && let Some(ogid) = self.sema.core_option_gid()
+            && (stmts[..scan_end].iter().any(|st| match &st.kind {
+                StmtKind::Expr { expr, .. } => {
+                    expr_mentions_ident(expr, "Left") || expr_mentions_ident(expr, "Right")
+                }
+                StmtKind::Let { init, else_blk, .. } => {
+                    init.as_ref().is_some_and(|e| {
+                        expr_mentions_ident(e, "Left") || expr_mentions_ident(e, "Right")
+                    }) || else_blk.as_ref().is_some_and(|eb| {
+                        eb.stmts.iter().any(|s| match &s.kind {
+                            StmtKind::Expr { expr, .. } => {
+                                expr_mentions_ident(expr, "Left")
+                                    || expr_mentions_ident(expr, "Right")
+                            }
+                            _ => false,
+                        })
+                    })
+                }
+                StmtKind::Item(_) => false,
+            }) || (tail_mentions
+                && tail.is_some_and(|t| {
+                    expr_mentions_ident(t, "Left") || expr_mentions_ident(t, "Right")
+                })))
         {
             fn collect_either_assigns(
                 this: &mut BodyChecker<'_>,

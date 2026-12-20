@@ -21,10 +21,26 @@ impl<'a> BodyChecker<'a> {
             param_tes,
             ..
         } = *ctx;
-        let incoming_closure_sig = if matches!(
-            decl.ret.as_ref().map(|r| &r.kind),
-            Some(TypeExprKind::ImplFn(_))
-        ) {
+        fn extract_ret_fn_bound(te: &TypeExpr) -> Option<&FnBound> {
+            match &te.kind {
+                TypeExprKind::ImplFn(fb) => Some(fb),
+                TypeExprKind::DynTrait {
+                    fn_bound: Some(fb), ..
+                } => Some(fb),
+                TypeExprKind::Ref { inner, .. } => extract_ret_fn_bound(inner),
+                TypeExprKind::Path { segs, args }
+                    if matches!(
+                        segs.last().map(String::as_str),
+                        Some("Box" | "Rc" | "Arc" | "Pin")
+                    ) && let Some(GenericArg::Type(inner)) = args.first() =>
+                {
+                    extract_ret_fn_bound(inner)
+                }
+                _ => None,
+            }
+        }
+        let ret_fn_bound = decl.ret.as_ref().and_then(extract_ret_fn_bound);
+        let incoming_closure_sig = if ret_fn_bound.is_some() {
             self.expected_closure_sig.take()
         } else {
             None
@@ -74,10 +90,7 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if let Some((ref ics_params, ics_ret)) = incoming_closure_sig
-            && let Some(TypeExpr {
-                kind: TypeExprKind::ImplFn(fb),
-                ..
-            }) = &decl.ret
+            && let Some(fb) = ret_fn_bound
         {
             if let Some(isub) = impl_subst {
                 self.sema.push_subst(isub.clone());

@@ -626,7 +626,8 @@ impl<'a> BodyChecker<'a> {
                     // Combine 1-param enum wrappers around 2-param enums across arms,
                     // e.g. `Some(Ok(a))` + `Some(Err(e))` + `None` -> `Option<Result<A, E>>`
                     // or `Poll::Ready(Ok(v))` + `Poll::Pending` + `Poll::Ready(Err(e))`.
-                    let mut wrapped_inners: Vec<(&Pat, Option<&Block>, &Expr)> = Vec::new();
+                    type WrappedArm<'b> = (&'b Pat, Option<&'b Block>, &'b Expr);
+                    let mut wrapped_by_vidx: BTreeMap<usize, Vec<WrappedArm<'_>>> = BTreeMap::new();
                     let mut outer_egid: Option<GenericTypeId> = None;
                     let mut all_ok = !unwrapped_arms.is_empty();
                     for &(p, b, e) in &unwrapped_arms {
@@ -679,7 +680,10 @@ impl<'a> BodyChecker<'a> {
                                 && fs.len() == 1
                             {
                                 outer_egid = Some(egid);
-                                wrapped_inners.push((p, b, &args[0]));
+                                wrapped_by_vidx
+                                    .entry(vidx)
+                                    .or_default()
+                                    .push((p, b, &args[0]));
                                 continue;
                             }
                         }
@@ -687,17 +691,90 @@ impl<'a> BodyChecker<'a> {
                         break;
                     }
                     if all_ok
-                        && !wrapped_inners.is_empty()
+                        && !wrapped_by_vidx.is_empty()
                         && let Some(egid) = outer_egid
-                        && let Some(inner_res) = combine_2param_exprs(self, &wrapped_inners)
                     {
-                        self.sema
-                            .instantiate_generic_type_mono(
-                                egid,
-                                vec![MonoArg::Type(inner_res)],
-                                span,
-                            )
-                            .ok()
+                        let tpl = self.sema.generic_types[egid.0 as usize].clone();
+                        if let GenericTypeKind::Enum(ed) = &tpl.kind
+                            && let Some(GenericParam::Type { name: g0, .. }) = tpl.generics.first()
+                        {
+                            let mut inf_t = BTreeMap::new();
+                            let mut inf_c = BTreeMap::new();
+                            for (vidx, group) in &wrapped_by_vidx {
+                                let StructKind::Tuple(fs) = &ed.variants[*vidx].kind else {
+                                    continue;
+                                };
+                                if fs.len() != 1 {
+                                    continue;
+                                }
+                                let inner_opt = combine_2param_exprs(self, group).or_else(|| {
+                                    for &(p, b, arg) in group {
+                                        let mark = self.hint_env.len();
+                                        self.push_pat_hint_bindings(p, sty, "");
+                                        if let Some(blk) = b {
+                                            for st in &blk.stmts {
+                                                if let StmtKind::Let { pat, ty, init, .. } =
+                                                    &st.kind
+                                                {
+                                                    let bty = ty
+                                                        .as_ref()
+                                                        .filter(|t| !type_expr_has_infer(t))
+                                                        .and_then(|t| {
+                                                            self.sema
+                                                                .resolve_type(
+                                                                    t,
+                                                                    self.mod_id,
+                                                                    self.self_ty,
+                                                                )
+                                                                .ok()
+                                                        })
+                                                        .or_else(|| {
+                                                            init.as_ref().and_then(|ie| {
+                                                                self.quick_infer_expr_ty(ie)
+                                                            })
+                                                        });
+                                                    if let Some(bt) = bty {
+                                                        self.push_pat_hint_bindings(pat, bt, "");
+                                                    } else {
+                                                        self.push_pat_shadow_none(pat, "");
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        let r = self.quick_infer_expr_ty(arg);
+                                        self.hint_env.truncate(mark);
+                                        if let Some(rt) = r
+                                            && rt != TY_NEVER
+                                        {
+                                            return Some(rt);
+                                        }
+                                    }
+                                    None
+                                });
+                                if let Some(inner_res) = inner_opt {
+                                    self.sema.unify_type_expr(
+                                        &fs[0].ty,
+                                        inner_res,
+                                        &tpl.generics,
+                                        &mut inf_t,
+                                        &mut inf_c,
+                                        tpl.mod_id,
+                                        None,
+                                    );
+                                }
+                            }
+                            inf_t.get(g0.as_str()).copied().and_then(|t0| {
+                                self.sema
+                                    .instantiate_generic_type_mono(
+                                        egid,
+                                        vec![MonoArg::Type(t0)],
+                                        span,
+                                    )
+                                    .ok()
+                            })
+                        } else {
+                            None
+                        }
                     } else {
                         None
                     }

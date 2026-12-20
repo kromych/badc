@@ -1,5 +1,6 @@
 pub mod collections {
     pub use crate::alloc::TryReserveError;
+    pub use crate::ops::Bound;
 
     pub mod hash_map {
         use crate::borrow::Borrow;

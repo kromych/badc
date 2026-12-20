@@ -1371,8 +1371,25 @@ impl Sema {
                     Some(exp) => coerce_const_val(&self.types, cv, raw_ety, exp),
                     None => (cv, raw_ety),
                 };
-                let (cnt_v, _) = self.eval_const_expr(count, Some(TY_USIZE), mod_id, self_ty)?;
-                let len = cnt_v.as_i128().unwrap_or(0).max(0) as u64;
+                let len = if matches!(
+                    &count.kind,
+                    ExprKind::Path {
+                        segs,
+                        parent_ty_args,
+                        ty_args,
+                    } if segs.len() == 1
+                        && segs[0] == "_"
+                        && parent_ty_args.is_empty()
+                        && ty_args.is_empty()
+                ) && let Some(et) = expected_ty
+                    && let TypeKind::Array { len, .. } = *self.types.get(et)
+                {
+                    len
+                } else {
+                    let (cnt_v, _) =
+                        self.eval_const_expr(count, Some(TY_USIZE), mod_id, self_ty)?;
+                    cnt_v.as_i128().unwrap_or(0).max(0) as u64
+                };
                 let arr_ty = self.types.intern_array(ety, len);
                 let esz = self.types.size_of(ety) as usize;
                 if esz == 0 {
@@ -2024,6 +2041,7 @@ impl Sema {
                     self.mono_worklist.push_back(crate::rust::sema::PendingFn {
                         mod_id,
                         file: crate::rust::FileId(0),
+                        origin_file: None,
                         self_ty,
                         impl_trait_id: None,
                         fn_id: fid,

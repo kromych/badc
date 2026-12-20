@@ -193,12 +193,26 @@ pub(super) struct PendingStatic {
 pub(crate) struct PendingFn {
     pub(super) mod_id: usize,
     pub(super) file: FileId,
+    pub(super) origin_file: Option<String>,
     pub(super) self_ty: Option<TypeId>,
     pub(super) impl_trait_id: Option<TraitId>,
     pub(super) fn_id: FnId,
     pub(super) decl: FnDecl,
     pub(super) subst: Option<SubstEnv>,
     pub(super) enclosing_generics: Vec<GenericParam>,
+}
+
+pub(crate) fn extract_origin_file_attr(attrs: &[Attr]) -> Option<String> {
+    attrs.iter().find_map(|a| {
+        if a.path.len() == 1
+            && a.path[0] == "__badc_origin_file"
+            && let AttrArgs::EqStr(s) = &a.args
+        {
+            Some(s.clone())
+        } else {
+            None
+        }
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -443,7 +457,10 @@ pub(crate) struct Sema {
     pub(crate) trait_impl_method_cache: TraitMethodCache,
     pub(crate) type_impls_trait_cache: TypeImplsTraitCache,
     pub(crate) type_impls_trait_cache_noargs: TypeImplsTraitNoArgsCache,
+    pub(crate) trait_impl_active: Vec<(TypeId, TraitId, Vec<TypeId>)>,
+    pub(crate) trait_impl_active_noargs: Vec<(TypeId, TraitId)>,
     pub(crate) trait_depth_limit_hit: bool,
+    pub(crate) trait_cycle_hit: bool,
     pub(crate) assoc_type_active: Vec<(TypeId, usize, String)>,
     pub(crate) deduce_assoc_depth: u32,
     pub(crate) assoc_type_cache: AssocTypeCache,
@@ -590,7 +607,10 @@ impl Sema {
             trait_impl_method_cache: (0, HashMap::new()),
             type_impls_trait_cache: (0, HashMap::new()),
             type_impls_trait_cache_noargs: (0, HashMap::new()),
+            trait_impl_active: Vec::new(),
+            trait_impl_active_noargs: Vec::new(),
             trait_depth_limit_hit: false,
+            trait_cycle_hit: false,
             assoc_type_active: Vec::new(),
             deduce_assoc_depth: 0,
             assoc_type_cache: (0, HashMap::new()),
@@ -1091,7 +1111,10 @@ impl Sema {
             }
         }
         for pf in eager_pending {
-            let fpath = self.files[pf.file.0 as usize].path.clone();
+            let fpath = pf
+                .origin_file
+                .clone()
+                .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
             match self.check_fn_body(pf) {
                 Ok(hf) => self.completed_hir_fns.push(hf),
                 Err(mut e) => {
@@ -1106,7 +1129,10 @@ impl Sema {
         log_phase("pending_fns", self);
         loop {
             while let Some(pf) = self.mono_worklist.pop_front() {
-                let fpath = self.files[pf.file.0 as usize].path.clone();
+                let fpath = pf
+                    .origin_file
+                    .clone()
+                    .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
                 let subst = pf.subst.clone();
                 let fn_name_for_err = pf.decl.name.clone();
                 let res = if let Some(s) = subst.clone() {
@@ -1169,28 +1195,39 @@ impl Sema {
             return Err(core::mem::take(&mut self.errors));
         }
 
-        // Pass 9.5: finalize async State layouts (fixed-point), vtable sizes, and cancellation Drops.
-        let pre_async_fin_fns = self.completed_hir_fns.len();
-        if let Err(e) = self.finalize_all_async_fns() {
-            self.errors.push(e);
-        }
-        if !self.errors.is_empty() {
-            return Err(core::mem::take(&mut self.errors));
-        }
-        let has_primary_rpit = self
-            .pending_rpit_fns
-            .values()
-            .any(|pf| self.modules[pf.mod_id].crate_root == 0);
-        if !self.mono_worklist.is_empty()
-            || has_primary_rpit
-            || self.resurrect_all_reachable_discarded_fns()
-        {
-            if let Err(e) = self.elaborate_pending_drops_from(pre_async_fin_fns) {
+        // Pass 9.5: finalize async State layouts (fixed-point), vtable sizes, and cancellation Drops,
+        // iterating if drop elaboration or resurrection instantiates additional async functions.
+        for _ in 0..8 {
+            let pre_async_fin_fns = self.completed_hir_fns.len();
+            if let Err(e) = self.finalize_all_async_fns() {
                 self.errors.push(e);
             }
             if !self.errors.is_empty() {
                 return Err(core::mem::take(&mut self.errors));
             }
+            let has_primary_rpit = self
+                .pending_rpit_fns
+                .values()
+                .any(|pf| self.modules[pf.mod_id].crate_root == 0);
+            if !self.mono_worklist.is_empty()
+                || has_primary_rpit
+                || self.resurrect_all_reachable_discarded_fns()
+                || self.completed_hir_fns.len() > pre_async_fin_fns
+            {
+                if let Err(e) = self.elaborate_pending_drops_from(pre_async_fin_fns) {
+                    self.errors.push(e);
+                }
+                if !self.errors.is_empty() {
+                    return Err(core::mem::take(&mut self.errors));
+                }
+                if self.completed_hir_fns[pre_async_fin_fns..]
+                    .iter()
+                    .any(|f| f.async_meta.is_some())
+                {
+                    continue;
+                }
+            }
+            break;
         }
 
         self.flush_discarded_pending_fns();

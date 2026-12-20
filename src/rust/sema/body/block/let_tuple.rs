@@ -63,6 +63,29 @@ impl<'a> BodyChecker<'a> {
                         else {
                             return None;
                         };
+                        let rem = &block.stmts[stmt_idx + 1..];
+                        if ts_elems.len() == 1
+                            && path.last().map(String::as_str) == Some("Some")
+                            && (path.len() == 1 || (path.len() == 2 && path[0] == "Option"))
+                            && let PatKind::Ident {
+                                name: fn_var,
+                                subpat: None,
+                                ..
+                            } = &ts_elems[0].kind
+                            && let Some(ft) =
+                                self.infer_local_hint(fn_var, rem, block.tail.as_deref(), expected)
+                            && !self.sema.types.is_unsized(ft)
+                            && let Some(ogid) = self.sema.core_option_gid()
+                        {
+                            return self
+                                .sema
+                                .instantiate_generic_type_mono(
+                                    ogid,
+                                    vec![MonoArg::Type(ft)],
+                                    pat.span,
+                                )
+                                .ok();
+                        }
                         let gid = self.sema.resolve_generic_type_path(path, self.mod_id)?;
                         let eff_gid = self.unwrap_generic_type_alias(gid);
                         let tpl = self.sema.generic_types[eff_gid.0 as usize].clone();
@@ -75,7 +98,6 @@ impl<'a> BodyChecker<'a> {
                         if tfs.len() != ts_elems.len() {
                             return None;
                         }
-                        let rem = &block.stmts[stmt_idx + 1..];
                         let mut inf_t = BTreeMap::new();
                         let mut inf_c = BTreeMap::new();
                         for (pe, tf) in ts_elems.iter().zip(tfs.iter()) {

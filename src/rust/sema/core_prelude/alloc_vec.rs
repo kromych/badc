@@ -1907,6 +1907,12 @@ pub mod vec {
         }
     }
 
+    impl<T: crate::fmt::Debug> crate::fmt::Debug for VecIntoIter<T> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_tuple("IntoIter").field(&self.as_slice()).finish()
+        }
+    }
+
     impl<T: crate::clone::Clone> crate::clone::Clone for VecIntoIter<T> {
         fn clone(&self) -> VecIntoIter<T> {
             let mut v: Vec<T> = Vec::new();

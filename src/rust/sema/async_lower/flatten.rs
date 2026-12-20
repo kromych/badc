@@ -892,6 +892,17 @@ impl<'a> AwaitFlattener<'a> {
                     span,
                 }
             }
+            HirExprKind::UnionInit { field_idx, value } => {
+                let fv = self.flatten_expr(*value, out);
+                HirExpr {
+                    kind: HirExprKind::UnionInit {
+                        field_idx,
+                        value: Box::new(fv),
+                    },
+                    ty,
+                    span,
+                }
+            }
             HirExprKind::EnumInit {
                 variant_idx,
                 discriminant,
@@ -1420,6 +1431,7 @@ pub(crate) fn expr_has_await(e: &HirExpr) -> bool {
         }
         HirExprKind::Unary { expr, .. }
         | HirExprKind::Cast { expr }
+        | HirExprKind::UnionInit { value: expr, .. }
         | HirExprKind::Field { base: expr, .. }
         | HirExprKind::UnionField { base: expr, .. }
         | HirExprKind::ArrayRepeat { value: expr, .. }

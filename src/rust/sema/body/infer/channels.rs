@@ -229,6 +229,259 @@ impl<'a> BodyChecker<'a> {
                         if fnm == "await" && is_var_path(base, rx)
                 )
             }
+            fn is_rx_select_init(e: &Expr, rx: &str) -> bool {
+                if is_var_path(e, rx) {
+                    return true;
+                }
+                if let ExprKind::MethodCall {
+                    receiver,
+                    method,
+                    args,
+                    ..
+                } = &e.kind
+                    && args.is_empty()
+                    && matches!(method.as_str(), "fuse" | "recv" | "next")
+                {
+                    return is_rx_select_init(receiver, rx);
+                }
+                false
+            }
+            fn find_var_expected_in_expr(
+                e: &Expr,
+                var_name: &str,
+                exp: TypeId,
+                this: &mut BodyChecker<'_>,
+            ) -> Option<TypeId> {
+                if is_var_path(e, var_name) {
+                    return Some(exp);
+                }
+                match &e.kind {
+                    ExprKind::Block { block, .. } => block
+                        .tail
+                        .as_deref()
+                        .and_then(|t| find_var_expected_in_expr(t, var_name, exp, this)),
+                    ExprKind::Call { callee, args } if args.len() == 1 => {
+                        if let ExprKind::Path { segs, .. } = &callee.kind
+                            && let Some(vname) = segs.last()
+                            && let TypeKind::Enum(et) = this.sema.types.get(exp).clone()
+                            && let Some(v) = et
+                                .variants
+                                .iter()
+                                .find(|v| v.name == *vname && v.fields.len() == 1)
+                        {
+                            return find_var_expected_in_expr(
+                                &args[0],
+                                var_name,
+                                v.fields[0].ty,
+                                this,
+                            );
+                        }
+                        None
+                    }
+                    ExprKind::MethodCall {
+                        receiver, method, ..
+                    } if matches!(
+                        method.as_str(),
+                        "unwrap" | "expect" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default"
+                    ) =>
+                    {
+                        if is_var_path(receiver, var_name) {
+                            return Some(exp);
+                        }
+                        None
+                    }
+                    ExprKind::Try(inner) => {
+                        if is_var_path(inner, var_name) {
+                            return Some(exp);
+                        }
+                        None
+                    }
+                    _ => None,
+                }
+            }
+            fn find_select_rx_expected(
+                block: &Block,
+                rx: &str,
+                exp: TypeId,
+                this: &mut BodyChecker<'_>,
+            ) -> Option<TypeId> {
+                let tail = block.tail.as_deref()?;
+                let ExprKind::Match {
+                    scrutinee: m_scrut,
+                    arms: m_arms,
+                } = &tail.kind
+                else {
+                    return None;
+                };
+                let ExprKind::Path { segs: msegs, .. } = &m_scrut.kind else {
+                    return None;
+                };
+                if msegs.len() != 1 {
+                    return None;
+                }
+                let sel_var = &msegs[0];
+                let mut rx_variant: Option<String> = None;
+                for st in &block.stmts {
+                    if let StmtKind::Let {
+                        pat:
+                            Pat {
+                                kind:
+                                    PatKind::Ident {
+                                        name, subpat: None, ..
+                                    },
+                                ..
+                            },
+                        init:
+                            Some(Expr {
+                                kind: ExprKind::Block { block: ib, .. },
+                                ..
+                            }),
+                        ..
+                    } = &st.kind
+                        && name == sel_var
+                    {
+                        for ist in &ib.stmts {
+                            if let StmtKind::Let {
+                                pat:
+                                    Pat {
+                                        kind:
+                                            PatKind::Ident {
+                                                name: vname,
+                                                subpat: None,
+                                                ..
+                                            },
+                                        ..
+                                    },
+                                init: Some(vie),
+                                ..
+                            } = &ist.kind
+                                && is_rx_select_init(vie, rx)
+                            {
+                                rx_variant = Some(vname.clone());
+                                break;
+                            }
+                        }
+                        if rx_variant.is_none() {
+                            // `futures::select!` with bare `rx` (no `let mut _0 = ...`):
+                            // find `let mut _0 = |__cx| { let mut rx = ...; ... }` inside `__poll_fn`.
+                            for ist in &ib.stmts {
+                                if let StmtKind::Let {
+                                    init:
+                                        Some(Expr {
+                                            kind: ExprKind::Closure { body: pf_body, .. },
+                                            ..
+                                        }),
+                                    ..
+                                } = &ist.kind
+                                    && let ExprKind::Block { block: pfb, .. } = &pf_body.kind
+                                {
+                                    for pst in &pfb.stmts {
+                                        if let StmtKind::Let {
+                                            pat:
+                                                Pat {
+                                                    kind:
+                                                        PatKind::Ident {
+                                                            name: vname,
+                                                            subpat: None,
+                                                            ..
+                                                        },
+                                                    ..
+                                                },
+                                            init:
+                                                Some(Expr {
+                                                    kind: ExprKind::Closure { body: cb_body, .. },
+                                                    ..
+                                                }),
+                                            ..
+                                        } = &pst.kind
+                                            && let ExprKind::Block { block: cbb, .. } =
+                                                &cb_body.kind
+                                            && cbb.stmts.iter().any(|cst| {
+                                                matches!(
+                                                    &cst.kind,
+                                                    StmtKind::Let {
+                                                        pat: Pat {
+                                                            kind: PatKind::Ident { name: bn, .. },
+                                                            ..
+                                                        },
+                                                        ..
+                                                    } if bn == rx
+                                                )
+                                            })
+                                        {
+                                            rx_variant = Some(vname.clone());
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let rx_var = rx_variant?;
+                let inner_arms: &[MatchArm] = if let Some(ready_arm) = m_arms.iter().find(|a| {
+                    matches!(
+                        &a.pat.kind,
+                        PatKind::TupleStruct { path, elems, .. }
+                            if path.last().map(String::as_str) == Some("Ready") && elems.len() == 1
+                    )
+                }) && let ExprKind::Match {
+                    arms: sub_arms, ..
+                } = &ready_arm.body.kind
+                {
+                    sub_arms
+                } else {
+                    m_arms
+                };
+                for arm in inner_arms {
+                    if let PatKind::TupleStruct { path, elems, .. } = &arm.pat.kind
+                        && path.last().map(String::as_str) == Some(rx_var.as_str())
+                        && elems.len() == 1
+                        && let PatKind::Ident {
+                            name: resp_name,
+                            subpat: None,
+                            ..
+                        } = &elems[0].kind
+                    {
+                        let mut cur = &arm.body;
+                        while let ExprKind::Block { block: ab, .. } = &cur.kind
+                            && let Some(at) = ab.tail.as_deref()
+                        {
+                            cur = at;
+                        }
+                        if let ExprKind::Match {
+                            scrutinee: r_scrut,
+                            arms: r_arms,
+                        } = &cur.kind
+                            && is_var_path(r_scrut, resp_name)
+                        {
+                            for rarm in r_arms {
+                                if let PatKind::TupleStruct {
+                                    path: rp,
+                                    elems: re,
+                                    ..
+                                } = &rarm.pat.kind
+                                    && matches!(rp.last().map(String::as_str), Some("Ok" | "Some"))
+                                    && re.len() == 1
+                                    && let PatKind::Ident {
+                                        name: inner_v,
+                                        subpat: None,
+                                        ..
+                                    } = &re[0].kind
+                                    && let Some(t) =
+                                        find_var_expected_in_expr(&rarm.body, inner_v, exp, this)
+                                {
+                                    return Some(t);
+                                }
+                            }
+                        }
+                        if let Some(t) = find_var_expected_in_expr(cur, resp_name, exp, this) {
+                            return Some(t);
+                        }
+                    }
+                }
+                None
+            }
             fn find_rx_await_expected(
                 e: &Expr,
                 rx: &str,
@@ -246,14 +499,23 @@ impl<'a> BodyChecker<'a> {
                     };
                 }
                 match &e.kind {
+                    ExprKind::Block { block, .. } => {
+                        if let Some(t) = find_select_rx_expected(block, rx, exp, this) {
+                            return Some(t);
+                        }
+                        block
+                            .tail
+                            .as_deref()
+                            .and_then(|t| find_rx_await_expected(t, rx, exp, this))
+                    }
                     ExprKind::Call { callee, args } if args.len() == 1 => {
                         if let ExprKind::Path { segs, .. } = &callee.kind
-                            && matches!(segs.last().map(String::as_str), Some("Ok" | "Some"))
+                            && let Some(vname) = segs.last()
                             && let TypeKind::Enum(et) = this.sema.types.get(exp).clone()
                             && let Some(v) = et
                                 .variants
                                 .iter()
-                                .find(|v| v.name == *segs.last().unwrap() && v.fields.len() == 1)
+                                .find(|v| v.name == *vname && v.fields.len() == 1)
                         {
                             return find_rx_await_expected(&args[0], rx, v.fields[0].ty, this);
                         }
@@ -281,7 +543,17 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             if let Some(te) = tail {
-                if let ExprKind::Async { body, .. } = &te.kind
+                let async_body_opt = match &te.kind {
+                    ExprKind::Async { body, .. } => Some(body),
+                    ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
+                        args.iter().find_map(|a| match &a.kind {
+                            ExprKind::Async { body, .. } => Some(body),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(body) = async_body_opt
                     && let Some(async_tail) = body.tail.as_deref()
                     && let Some(exp) = self.rpit_future_output
                 {

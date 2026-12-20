@@ -1680,6 +1680,114 @@ pub mod iter {
         pub b_done: bool,
     }
 
+    impl<I: crate::fmt::Debug, F> crate::fmt::Debug for Map<I, F> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Map").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug, P> crate::fmt::Debug for Filter<I, P> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Filter").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug, F> crate::fmt::Debug for FilterMap<I, F> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("FilterMap").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug, P> crate::fmt::Debug for MapWhile<I, P> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("MapWhile").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug, F> crate::fmt::Debug for Inspect<I, F> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Inspect").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug, P> crate::fmt::Debug for TakeWhile<I, P> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("TakeWhile").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug, P> crate::fmt::Debug for SkipWhile<I, P> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("SkipWhile").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug> crate::fmt::Debug for Enumerate<I> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Enumerate").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug> crate::fmt::Debug for Take<I> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Take").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug> crate::fmt::Debug for Skip<I> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Skip").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug> crate::fmt::Debug for Cloned<I> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Cloned").field("it", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug> crate::fmt::Debug for Copied<I> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Copied").field("it", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug> crate::fmt::Debug for Rev<I> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Rev").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug> crate::fmt::Debug for Fuse<I> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Fuse").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug> crate::fmt::Debug for StepBy<I> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("StepBy").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<I: crate::fmt::Debug> crate::fmt::Debug for Cycle<I> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Cycle").field("iter", &self.iter).finish()
+        }
+    }
+
+    impl<A: crate::fmt::Debug, B: crate::fmt::Debug> crate::fmt::Debug for Zip<A, B> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Zip").field("a", &self.a).field("b", &self.b).finish()
+        }
+    }
+
+    impl<I: Iterator + crate::fmt::Debug> crate::fmt::Debug for Peekable<I> {
+        fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
+            f.debug_struct("Peekable").field("iter", &self.iter).finish()
+        }
+    }
+
     impl<A, B> crate::fmt::Debug for Chain<A, B> {
         fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
             f.write_str("Chain")

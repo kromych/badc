@@ -1007,16 +1007,18 @@ pub mod proc_macro {
                 *pos += 1;
                 return Result::Ok(TokenStream { trees });
             }
-            if b == b')' || b == b']' || b == b'}' {
+            if b == b')' || b == b']' || b == b'}' || b == 0x03 {
                 return Result::Err(LexError);
             }
-            if b == b'(' || b == b'[' || b == b'{' {
+            if b == b'(' || b == b'[' || b == b'{' || b == 0x02 {
                 let (delim, expected_close) = if b == b'(' {
                     (Delimiter::Parenthesis, b')')
                 } else if b == b'[' {
                     (Delimiter::Bracket, b']')
-                } else {
+                } else if b == b'{' {
                     (Delimiter::Brace, b'}')
+                } else {
+                    (Delimiter::None, 0x03)
                 };
                 *pos += 1;
                 let inner = __lex_group(src, pos, expected_close)?;

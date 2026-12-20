@@ -1532,12 +1532,31 @@ impl<'a> BodyChecker<'a> {
                     .resolve_trait_path(&segs[..segs.len() - 1], self.mod_id)
             {
                 let mname = segs.last().unwrap();
-                if let Some(arg0_ty) = self.quick_infer_expr_ty(&args[0]) {
-                    let mut self_cands = vec![arg0_ty];
-                    if let Some(inner) = self.sema.types.deref_inner(arg0_ty) {
+                let seed_arg = if !expr_mentions_ident(&args[0], name) {
+                    Some((0usize, &args[0]))
+                } else if args.len() == 2
+                    && matches!(
+                        mname.as_str(),
+                        "cmp" | "partial_cmp" | "eq" | "ne" | "lt" | "le" | "gt" | "ge"
+                    )
+                    && !expr_mentions_ident(&args[1], name)
+                {
+                    Some((1usize, &args[1]))
+                } else {
+                    None
+                };
+                if let Some((seed_idx, seed_expr)) = seed_arg
+                    && let Some(seed_ty) = self.quick_infer_expr_ty(seed_expr)
+                {
+                    let seed_deref = self.sema.types.deref_inner(seed_ty);
+                    let mut self_cands = Vec::new();
+                    if let Some(inner) = seed_deref {
                         self_cands.push(inner);
                     }
-                    if let Some(inner) = self.sema.box_inner_ty(arg0_ty) {
+                    self_cands.push(seed_ty);
+                    if let Some(inner) = self.sema.box_inner_ty(seed_ty)
+                        && !self_cands.contains(&inner)
+                    {
                         self_cands.push(inner);
                     }
                     for self_cand in self_cands {
@@ -1545,6 +1564,16 @@ impl<'a> BodyChecker<'a> {
                             .sema
                             .find_trait_impl_method(self_cand, mname, Some(tid))
                         {
+                            if seed_idx == 0
+                                && matches!(
+                                    fdecl.params.first(),
+                                    Some(FnParam::SelfParam { is_ref: true, .. })
+                                )
+                                && seed_deref.is_some()
+                                && seed_deref != Some(self_cand)
+                            {
+                                continue;
+                            }
                             for (a, fp) in args.iter().zip(fdecl.params.iter()) {
                                 let pt_opt = match fp {
                                     FnParam::SelfParam { is_ref, is_mut, .. } => Some(if *is_ref {

@@ -606,22 +606,53 @@ impl<'a> BodyChecker<'a> {
                     .and_then(|ei| {
                         if let TypeKind::Slice(elem) = self.sema.types.get(ei).clone()
                             && !self.sema.types.is_unsized(elem)
-                            && let ExprKind::Block { block: vb, .. } = &inner.kind
-                            && vb.tail.as_deref().is_some_and(|t| {
-                                super::super::is_var_path(t, "__vec_buf")
-                                    || super::super::is_var_path(t, "__vec_lit")
-                                    || super::super::is_var_path(t, "__v")
-                            })
                             && let Some(vgid) = self.sema.core_vec_gid()
                         {
-                            return self
-                                .sema
-                                .instantiate_generic_type_mono(
-                                    vgid,
-                                    vec![MonoArg::Type(elem)],
-                                    span,
-                                )
-                                .ok();
+                            let is_vec_block = matches!(
+                                &inner.kind,
+                                ExprKind::Block { block: vb, .. }
+                                    if vb.tail.as_deref().is_some_and(|t| {
+                                        super::super::is_var_path(t, "__vec_buf")
+                                            || super::super::is_var_path(t, "__vec_lit")
+                                            || super::super::is_var_path(t, "__v")
+                                    })
+                            );
+                            let is_vec_collect = matches!(
+                                &inner.kind,
+                                ExprKind::MethodCall {
+                                    method,
+                                    ty_args,
+                                    args,
+                                    ..
+                                } if method == "collect"
+                                    && args.is_empty()
+                                    && (ty_args.is_empty()
+                                        || matches!(
+                                            ty_args.first(),
+                                            Some(GenericArg::Type(TypeExpr {
+                                                kind: TypeExprKind::Path { segs, args: pargs },
+                                                ..
+                                            })) if segs.last().map(String::as_str) == Some("Vec")
+                                                && (pargs.is_empty()
+                                                    || pargs.iter().any(|a| {
+                                                        matches!(
+                                                            a,
+                                                            GenericArg::Type(t)
+                                                                if type_expr_has_infer(t)
+                                                        )
+                                                    }))
+                                        ))
+                            );
+                            if is_vec_block || is_vec_collect {
+                                return self
+                                    .sema
+                                    .instantiate_generic_type_mono(
+                                        vgid,
+                                        vec![MonoArg::Type(elem)],
+                                        span,
+                                    )
+                                    .ok();
+                            }
                         }
                         if let Some((egid, emargs)) = self.sema.mono_type_origin.get(&ei).cloned()
                             && self.sema.generic_types[egid.0 as usize].name == "IndexSlice"

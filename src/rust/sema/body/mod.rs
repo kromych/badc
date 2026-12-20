@@ -465,70 +465,226 @@ impl Sema {
         } else {
             None
         };
-        let (rpit_iter_item, rpit_iter_wrapped, rpit_future_output) =
-            if is_rpit && let Some(ret_te) = &pf.decl.ret {
-                let (impl_bounds_opt, wrapped) = match &ret_te.kind {
-                    TypeExprKind::ImplTrait { assoc_bounds, .. } => {
-                        (Some(assoc_bounds.as_slice()), false)
-                    }
-                    TypeExprKind::Tuple(elems) => (
-                        elems.iter().find_map(|el| match &el.kind {
-                            TypeExprKind::ImplTrait { assoc_bounds, .. } => {
-                                Some(assoc_bounds.as_slice())
-                            }
+        let (rpit_iter_item, rpit_iter_wrapped, rpit_future_output) = if is_rpit
+            && let Some(ret_te) = &pf.decl.ret
+        {
+            type ImplTraitParts<'b> = (
+                &'b [Vec<String>],
+                &'b [(Vec<String>, Vec<GenericArg>)],
+                &'b [(Vec<String>, String, TypeExpr)],
+            );
+            let (impl_parts_opt, wrapped): (Option<ImplTraitParts<'_>>, bool) = match &ret_te.kind {
+                TypeExprKind::ImplTrait {
+                    bounds,
+                    bound_args,
+                    assoc_bounds,
+                } => (
+                    Some((
+                        bounds.as_slice(),
+                        bound_args.as_slice(),
+                        assoc_bounds.as_slice(),
+                    )),
+                    false,
+                ),
+                TypeExprKind::Tuple(elems) => (
+                    elems.iter().find_map(|el| match &el.kind {
+                        TypeExprKind::ImplTrait {
+                            bounds,
+                            bound_args,
+                            assoc_bounds,
+                        } => Some((
+                            bounds.as_slice(),
+                            bound_args.as_slice(),
+                            assoc_bounds.as_slice(),
+                        )),
+                        _ => None,
+                    }),
+                    true,
+                ),
+                TypeExprKind::Path { args, .. } => (
+                    args.iter().find_map(|ga| match ga {
+                        GenericArg::Type(TypeExpr {
+                            kind:
+                                TypeExprKind::ImplTrait {
+                                    bounds,
+                                    bound_args,
+                                    assoc_bounds,
+                                },
+                            ..
+                        }) => Some((
+                            bounds.as_slice(),
+                            bound_args.as_slice(),
+                            assoc_bounds.as_slice(),
+                        )),
+                        GenericArg::Type(TypeExpr {
+                            kind: TypeExprKind::Tuple(elems),
+                            ..
+                        }) => elems.iter().find_map(|el| match &el.kind {
+                            TypeExprKind::ImplTrait {
+                                bounds,
+                                bound_args,
+                                assoc_bounds,
+                            } => Some((
+                                bounds.as_slice(),
+                                bound_args.as_slice(),
+                                assoc_bounds.as_slice(),
+                            )),
                             _ => None,
                         }),
-                        true,
-                    ),
-                    TypeExprKind::Path { args, .. } => (
-                        args.iter().find_map(|ga| match ga {
-                            GenericArg::Type(TypeExpr {
-                                kind: TypeExprKind::ImplTrait { assoc_bounds, .. },
-                                ..
-                            }) => Some(assoc_bounds.as_slice()),
-                            GenericArg::Type(TypeExpr {
-                                kind: TypeExprKind::Tuple(elems),
-                                ..
-                            }) => elems.iter().find_map(|el| match &el.kind {
-                                TypeExprKind::ImplTrait { assoc_bounds, .. } => {
-                                    Some(assoc_bounds.as_slice())
-                                }
-                                _ => None,
-                            }),
-                            _ => None,
-                        }),
-                        true,
-                    ),
-                    _ => (None, false),
-                };
-                if let Some(assoc_bounds) = impl_bounds_opt {
-                    if let Some(ref s) = pf.subst {
-                        self.push_subst(s.clone());
-                    }
-                    let item = assoc_bounds.iter().find_map(|(_, aname, ate)| {
-                        if aname == "Item" {
-                            self.resolve_type(ate, pf.mod_id, pf.self_ty).ok()
-                        } else {
-                            None
-                        }
-                    });
-                    let fut_out = assoc_bounds.iter().find_map(|(_, aname, ate)| {
-                        if aname == "Output" {
-                            self.resolve_type(ate, pf.mod_id, pf.self_ty).ok()
-                        } else {
-                            None
-                        }
-                    });
-                    if pf.subst.is_some() {
-                        self.pop_subst();
-                    }
-                    (item, wrapped, fut_out)
-                } else {
-                    (None, false, None)
+                        _ => None,
+                    }),
+                    true,
+                ),
+                _ => (None, false),
+            };
+            if let Some((bounds, bound_args, assoc_bounds)) = impl_parts_opt {
+                if let Some(ref s) = pf.subst {
+                    self.push_subst(s.clone());
                 }
+                let mut item = assoc_bounds.iter().find_map(|(_, aname, ate)| {
+                    if aname == "Item" {
+                        self.resolve_type(ate, pf.mod_id, pf.self_ty).ok()
+                    } else {
+                        None
+                    }
+                });
+                let mut fut_out = assoc_bounds.iter().find_map(|(_, aname, ate)| {
+                    if aname == "Output" {
+                        self.resolve_type(ate, pf.mod_id, pf.self_ty).ok()
+                    } else {
+                        None
+                    }
+                });
+                if item.is_none() || fut_out.is_none() {
+                    fn resolve_supertrait_assoc(
+                        sema: &mut Sema,
+                        tid: TraitId,
+                        type_args: &[TypeId],
+                        target_assoc: &str,
+                        depth: usize,
+                    ) -> Option<TypeId> {
+                        if depth >= 4 {
+                            return None;
+                        }
+                        let tr_mod = sema.traits[tid.0 as usize].mod_id;
+                        let tr_gens = sema.traits[tid.0 as usize].decl.generics.clone();
+                        let tr_assocs = sema.traits[tid.0 as usize].decl.supertrait_assocs.clone();
+                        let tr_sba = sema.traits[tid.0 as usize]
+                            .decl
+                            .supertrait_bound_args
+                            .clone();
+                        let tr_st = sema.traits[tid.0 as usize].decl.supertraits.clone();
+                        let mut subst = SubstEnv::default();
+                        let mut ti = 0usize;
+                        for gp in &tr_gens {
+                            if let GenericParam::Type { name, .. } = gp
+                                && let Some(&ty) = type_args.get(ti)
+                            {
+                                subst.types.insert(name.clone(), ty);
+                                ti += 1;
+                            }
+                        }
+                        let saved = core::mem::take(&mut sema.subst_stack);
+                        sema.subst_stack.push(subst);
+                        let mut found = tr_assocs.iter().find_map(|(aname, ate)| {
+                            if aname == target_assoc {
+                                sema.resolve_type(ate, tr_mod, None).ok()
+                            } else {
+                                None
+                            }
+                        });
+                        if found.is_none() {
+                            for (sp, sargs) in &tr_sba {
+                                if let Some(stid) = sema.resolve_trait_path(sp, tr_mod) {
+                                    let stys: Vec<TypeId> = sargs
+                                        .iter()
+                                        .filter_map(|ga| match ga {
+                                            GenericArg::Type(te) => {
+                                                sema.resolve_type(te, tr_mod, None).ok()
+                                            }
+                                            _ => None,
+                                        })
+                                        .collect();
+                                    if let Some(aty) = resolve_supertrait_assoc(
+                                        sema,
+                                        stid,
+                                        &stys,
+                                        target_assoc,
+                                        depth + 1,
+                                    ) {
+                                        found = Some(aty);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if found.is_none() {
+                            for sp in &tr_st {
+                                if tr_sba.iter().any(|(p, _)| p == sp) {
+                                    continue;
+                                }
+                                if let Some(stid) = sema.resolve_trait_path(sp, tr_mod)
+                                    && let Some(aty) = resolve_supertrait_assoc(
+                                        sema,
+                                        stid,
+                                        &[],
+                                        target_assoc,
+                                        depth + 1,
+                                    )
+                                {
+                                    found = Some(aty);
+                                    break;
+                                }
+                            }
+                        }
+                        sema.subst_stack = saved;
+                        found
+                    }
+                    for (bsegs, bargs) in bound_args {
+                        if let Some(tid) = self.resolve_trait_path(bsegs, pf.mod_id) {
+                            let btys: Vec<TypeId> = bargs
+                                .iter()
+                                .filter_map(|ga| match ga {
+                                    GenericArg::Type(te) => {
+                                        self.resolve_type(te, pf.mod_id, pf.self_ty).ok()
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            if fut_out.is_none() {
+                                fut_out = resolve_supertrait_assoc(self, tid, &btys, "Output", 0);
+                            }
+                            if item.is_none() {
+                                item = resolve_supertrait_assoc(self, tid, &btys, "Item", 0);
+                            }
+                        }
+                    }
+                    if item.is_none() || fut_out.is_none() {
+                        for bsegs in bounds {
+                            if bound_args.iter().any(|(p, _)| p == bsegs) {
+                                continue;
+                            }
+                            if let Some(tid) = self.resolve_trait_path(bsegs, pf.mod_id) {
+                                if fut_out.is_none() {
+                                    fut_out = resolve_supertrait_assoc(self, tid, &[], "Output", 0);
+                                }
+                                if item.is_none() {
+                                    item = resolve_supertrait_assoc(self, tid, &[], "Item", 0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if pf.subst.is_some() {
+                    self.pop_subst();
+                }
+                (item, wrapped, fut_out)
             } else {
                 (None, false, None)
-            };
+            }
+        } else {
+            (None, false, None)
+        };
         let rpit_result_err: Option<TypeId> = if is_rpit
             && let Some(ret_te) = &pf.decl.ret
             && let TypeExprKind::Path { segs, args } = &ret_te.kind

@@ -1059,6 +1059,49 @@ pub mod mem {
             }
         }
     }
+
+    pub struct DropGuard<T, F: crate::ops::FnOnce(T)> {
+        inner: ManuallyDrop<T>,
+        f: ManuallyDrop<F>,
+    }
+    impl<T, F: crate::ops::FnOnce(T)> DropGuard<T, F> {
+        #[inline]
+        pub fn new(inner: T, f: F) -> Self {
+            DropGuard {
+                inner: ManuallyDrop::new(inner),
+                f: ManuallyDrop::new(f),
+            }
+        }
+        #[inline]
+        pub fn dismiss(guard: Self) -> T {
+            let mut guard = ManuallyDrop::new(guard);
+            unsafe {
+                ManuallyDrop::drop(&mut guard.f);
+                ManuallyDrop::take(&mut guard.inner)
+            }
+        }
+    }
+    impl<T, F: crate::ops::FnOnce(T)> crate::ops::Deref for DropGuard<T, F> {
+        type Target = T;
+        #[inline]
+        fn deref(&self) -> &T {
+            &*self.inner
+        }
+    }
+    impl<T, F: crate::ops::FnOnce(T)> crate::ops::DerefMut for DropGuard<T, F> {
+        #[inline]
+        fn deref_mut(&mut self) -> &mut T {
+            &mut *self.inner
+        }
+    }
+    impl<T, F: crate::ops::FnOnce(T)> crate::ops::Drop for DropGuard<T, F> {
+        #[inline]
+        fn drop(&mut self) {
+            let inner = unsafe { ManuallyDrop::take(&mut self.inner) };
+            let f = unsafe { ManuallyDrop::take(&mut self.f) };
+            f(inner);
+        }
+    }
 }
 
 pub mod ptr {
@@ -2203,7 +2246,7 @@ pub mod pin {
 }
 
 pub mod hint {
-    pub fn black_box<T>(dummy: T) -> T {
+    pub const fn black_box<T>(dummy: T) -> T {
         dummy
     }
     #[cold]
@@ -2236,7 +2279,7 @@ pub mod intrinsics {
     #[inline]
     pub const unsafe fn assume(_b: bool) {}
     #[inline]
-    pub fn black_box<T>(dummy: T) -> T { dummy }
+    pub const fn black_box<T>(dummy: T) -> T { dummy }
     #[inline]
     pub fn abort() -> ! {
         panic!("intrinsic abort")

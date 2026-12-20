@@ -941,6 +941,7 @@ impl<'a> BodyChecker<'a> {
                         | "transpose"
                         | "context"
                         | "with_context"
+                        | "log_err"
                         | "read_error"
                 ) && self.expr_has_unbound_generic_ret(receiver)
                 {

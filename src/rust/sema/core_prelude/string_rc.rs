@@ -1663,6 +1663,21 @@ pub mod rc {
         }
     }
 
+    impl crate::convert::From<crate::borrow::Cow<str>> for Rc<str> {
+        fn from(c: crate::borrow::Cow<str>) -> Rc<str> {
+            <Rc<str> as crate::convert::From<&str>>::from(&*c)
+        }
+    }
+
+    impl<T: crate::clone::Clone> crate::convert::From<crate::borrow::Cow<[T]>> for Rc<[T]> {
+        fn from(c: crate::borrow::Cow<[T]>) -> Rc<[T]> {
+            match c {
+                crate::borrow::Cow::Borrowed(s) => <Rc<[T]> as crate::convert::From<&[T]>>::from(s),
+                crate::borrow::Cow::Owned(v) => <Rc<[T]> as crate::convert::From<crate::vec::Vec<T>>>::from(v),
+            }
+        }
+    }
+
     impl<T: ?Sized> crate::ops::Drop for Rc<T> {
         fn drop(&mut self) {
             unsafe {

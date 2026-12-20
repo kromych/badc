@@ -512,6 +512,7 @@ impl<'a> BodyChecker<'a> {
                     .push_back(crate::rust::sema::PendingFn {
                         mod_id: self.mod_id,
                         file: self.file,
+                        origin_file: None,
                         self_ty: None,
                         impl_trait_id: self.impl_trait_id,
                         fn_id: fid,

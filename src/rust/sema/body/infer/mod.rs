@@ -939,6 +939,82 @@ impl<'a> BodyChecker<'a> {
                 }
             }
         }
+        // Unwrap `Option<Inner<_>>` when the closure body binds `let mut x = param.unwrap_or_default();`
+        // (e.g. `try_fold(None, |docs: Option<Vec<_>>, expr| { let mut docs = docs.unwrap_or_default(); docs.push(val); ... })`).
+        if Some(gid) == self.sema.core_option_gid()
+            && args.len() == 1
+            && let GenericArg::Type(inner_arg_te) = &args[0]
+            && type_expr_has_infer(inner_arg_te)
+            && let ExprKind::Block { block, .. } = &body.kind
+        {
+            let mark = self.hint_env.len();
+            let mut resolved_inner: Option<TypeId> = None;
+            for (si, st) in block.stmts.iter().enumerate() {
+                if let StmtKind::Let { pat, ty, init, .. } = &st.kind {
+                    if let PatKind::Ident {
+                        name: inner_name,
+                        subpat: None,
+                        ..
+                    } = &pat.kind
+                        && let Some(Expr {
+                            kind:
+                                ExprKind::MethodCall {
+                                    receiver, method, ..
+                                },
+                            ..
+                        }) = init.as_ref()
+                        && is_var_path(receiver, name)
+                        && matches!(
+                            method.as_str(),
+                            "unwrap_or_default" | "unwrap_or_else" | "unwrap" | "expect"
+                        )
+                    {
+                        let rem_expr = Expr {
+                            kind: ExprKind::Block {
+                                label: None,
+                                block: Block {
+                                    stmts: block.stmts[si + 1..].to_vec(),
+                                    tail: block.tail.clone(),
+                                    span: block.span,
+                                },
+                                is_unsafe: false,
+                            },
+                            span: block.span,
+                        };
+                        resolved_inner = self.infer_partial_closure_param_from_body(
+                            inner_name,
+                            inner_arg_te,
+                            &rem_expr,
+                        );
+                        break;
+                    }
+                    let bty = ty
+                        .as_ref()
+                        .filter(|te| !type_expr_has_infer(te))
+                        .and_then(|te| self.sema.resolve_type(te, self.mod_id, self.self_ty).ok())
+                        .or_else(|| {
+                            init.as_ref()
+                                .and_then(|ie| self.quick_infer_expr_ty_ex(ie, true))
+                        });
+                    if let Some(bt) = bty {
+                        self.push_pat_hint_bindings(pat, bt, name);
+                    }
+                }
+            }
+            self.hint_env.truncate(mark);
+            if let Some(inner_ty) = resolved_inner
+                && let Ok(mut ty) = self.sema.instantiate_generic_type_mono(
+                    gid,
+                    vec![MonoArg::Type(inner_ty)],
+                    te.span,
+                )
+            {
+                for &m in ref_muts.iter().rev() {
+                    ty = self.sema.types.intern_ref(m, ty);
+                }
+                return Some(ty);
+            }
+        }
         let mut impl_methods: Vec<(Vec<GenericParam>, usize, String, Vec<TypeExpr>)> = Vec::new();
         self.sema.sync_generic_impl_index();
         let cand_gis = self

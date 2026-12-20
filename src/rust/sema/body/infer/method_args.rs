@@ -381,6 +381,82 @@ impl<'a> BodyChecker<'a> {
                         found = Some(ts);
                         break;
                     }
+                    // Tuple-destructuring alias forwarding:
+                    // `let (..., alias) = match ... { A => (..., &mut var), B => ... };`
+                    if let PatKind::Tuple {
+                        elems: pat_elems, ..
+                    } = &pat.kind
+                        && let Some(ie) = init
+                    {
+                        fn collect_branch_tuples<'a>(
+                            e: &'a Expr,
+                            arity: usize,
+                            out: &mut Vec<&'a [Expr]>,
+                        ) {
+                            match &e.kind {
+                                ExprKind::Tuple(es) if es.len() == arity => {
+                                    out.push(es.as_slice());
+                                }
+                                ExprKind::Block { block: b, .. } => {
+                                    if let Some(t) = b.tail.as_deref() {
+                                        collect_branch_tuples(t, arity, out);
+                                    }
+                                }
+                                ExprKind::Match { arms, .. } => {
+                                    for a in arms {
+                                        collect_branch_tuples(&a.body, arity, out);
+                                    }
+                                }
+                                ExprKind::If {
+                                    then_blk,
+                                    else_expr,
+                                    ..
+                                }
+                                | ExprKind::IfLet {
+                                    then_blk,
+                                    else_expr,
+                                    ..
+                                } => {
+                                    if let Some(t) = then_blk.tail.as_deref() {
+                                        collect_branch_tuples(t, arity, out);
+                                    }
+                                    if let Some(el) = else_expr {
+                                        collect_branch_tuples(el, arity, out);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        let mut branch_tups = Vec::new();
+                        collect_branch_tuples(ie, pat_elems.len(), &mut branch_tups);
+                        let mut alias_found = None;
+                        for (j, pel) in pat_elems.iter().enumerate() {
+                            if let PatKind::Ident {
+                                name: bname,
+                                subpat: None,
+                                ..
+                            } = &pel.kind
+                                && bname != var
+                                && branch_tups.iter().any(|t| is_var_clone_init(&t[j]))
+                                && let Some(ts) = self.scan_stmts_for_method_args_inner(
+                                    bname,
+                                    methods,
+                                    arity,
+                                    only_arg,
+                                    &stmts[si + 1..],
+                                    tail,
+                                    default_nums,
+                                )
+                            {
+                                alias_found = Some(ts);
+                                break;
+                            }
+                        }
+                        if let Some(ts) = alias_found {
+                            found = Some(ts);
+                            break;
+                        }
+                    }
                     if methods.contains(&"insert")
                         && arity == 2
                         && only_arg.is_none()

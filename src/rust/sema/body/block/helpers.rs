@@ -234,7 +234,10 @@ impl<'a> BodyChecker<'a> {
                 break;
             }
             for pf in batch {
-                let fpath = self.sema.files[pf.file.0 as usize].path.clone();
+                let fpath = pf
+                    .origin_file
+                    .clone()
+                    .unwrap_or_else(|| self.sema.files[pf.file.0 as usize].path.clone());
                 let subst = pf.subst.clone();
                 let fn_name_for_err = pf.decl.name.clone();
                 let res = if let Some(s) = subst.clone() {

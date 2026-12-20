@@ -1596,6 +1596,7 @@ impl<'a> BodyChecker<'a> {
                     });
                 let err_ty = map_and_then_err
                     .or(iter_item_err)
+                    .or_else(|| self.infer_map_fn_path_err(receiver))
                     .or(self.try_err_hint)
                     .or_else(|| {
                         if !self.is_inferring_ret

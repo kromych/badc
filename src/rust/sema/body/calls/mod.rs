@@ -263,6 +263,44 @@ impl<'a> BodyChecker<'a> {
         // Indirect call through a closure, `dyn Fn`, or function pointer expression.
         // For immediately-invoked closures `(|x| ...)(arg)`, seed param types from `args`.
         let prev_csig = self.expected_closure_sig.clone();
+        let adapt_nom_arg0 = |this: &Self, arg_ty: TypeId| -> TypeId {
+            if args.len() == 1
+                && let Some(exp_ty) = expected
+                && let TypeKind::Enum(et) = this.sema.types.get(exp_ty)
+                && let Some(ok_v) = et
+                    .variants
+                    .iter()
+                    .find(|v| v.name == "Ok" && v.fields.len() == 1)
+                && let TypeKind::Tuple(tt) = this.sema.types.get(ok_v.fields[0].ty)
+                && tt.elems.len() == 2
+            {
+                let exp_i = tt.elems[0];
+                if let (
+                    TypeKind::Ref {
+                        mutable: false,
+                        inner: ai,
+                    },
+                    TypeKind::Ref {
+                        mutable: false,
+                        inner: ei,
+                    },
+                ) = (this.sema.types.get(arg_ty), this.sema.types.get(exp_i))
+                {
+                    if this.sema.is_string_ty(*ai)
+                        && matches!(this.sema.types.get(*ei), TypeKind::Str)
+                    {
+                        return exp_i;
+                    }
+                    if let (Some(ve), TypeKind::Slice(se)) =
+                        (this.sema.vec_elem_ty(*ai), this.sema.types.get(*ei))
+                        && ve == *se
+                    {
+                        return exp_i;
+                    }
+                }
+            }
+            arg_ty
+        };
         if let ExprKind::Closure { params, .. } = &callee.kind
             && params.len() == args.len()
             && (params
@@ -279,7 +317,7 @@ impl<'a> BodyChecker<'a> {
                 {
                     inferred.push(t);
                 } else if let Some(t) = self.quick_infer_expr_ty(a) {
-                    inferred.push(t);
+                    inferred.push(adapt_nom_arg0(self, t));
                 } else if is_untyped_int_expr(a) {
                     inferred.push(TY_I32);
                 } else if is_untyped_float_expr(a) {
@@ -292,10 +330,9 @@ impl<'a> BodyChecker<'a> {
             if ok {
                 self.expected_closure_sig = Some((inferred, expected));
             }
-        } else if (matches!(
-            callee.kind,
-            ExprKind::Call { .. } | ExprKind::MethodCall { .. }
-        ) && expected.is_some())
+        } else if (matches!(callee.kind, ExprKind::Call { .. }) && expected.is_some())
+            || (matches!(callee.kind, ExprKind::MethodCall { .. })
+                && (expected.is_some() || !args.is_empty()))
             || matches!(
                 callee.kind,
                 ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block { .. }
@@ -305,7 +342,7 @@ impl<'a> BodyChecker<'a> {
             let mut ok = true;
             for a in args {
                 if let Some(t) = self.quick_infer_expr_ty(a) {
-                    inferred.push(t);
+                    inferred.push(adapt_nom_arg0(self, t));
                 } else {
                     ok = false;
                     break;
@@ -327,7 +364,7 @@ impl<'a> BodyChecker<'a> {
             let mut all_known = true;
             for a in args {
                 if let Some(t) = self.quick_infer_expr_ty(a) {
-                    arg_tys.push(t);
+                    arg_tys.push(adapt_nom_arg0(self, t));
                 } else {
                     all_known = false;
                     break;

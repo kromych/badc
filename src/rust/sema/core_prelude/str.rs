@@ -2562,6 +2562,7 @@ pub mod str {
     pub fn split_inclusive_char(s: &str, ch: char) -> SplitInclusiveChar {
         SplitInclusiveChar { s, ch, pos: 0 }
     }
+    pub type SplitInclusive<P> = SplitInclusiveChar;
 
     pub struct SplitInclusiveStr {
         pub s: &str,

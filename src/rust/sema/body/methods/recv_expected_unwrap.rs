@@ -24,6 +24,9 @@ impl<'a> BodyChecker<'a> {
                     | "expect"
                     | "panic_on_oom"
                     | "ok"
+                    | "log_err"
+                    | "with_context"
+                    | "context"
                     | "optional"
                     | "ok_or"
                     | "ok_or_else"
@@ -36,7 +39,7 @@ impl<'a> BodyChecker<'a> {
                 .or_else(|| {
                     matches!(
                         method,
-                        "ok" | "optional" | "ok_or" | "ok_or_else" | "ok_or_raise"
+                        "ok" | "log_err" | "with_context" | "context" | "optional" | "ok_or" | "ok_or_else" | "ok_or_raise"
                     )
                     .then_some(self.try_ok_hint)
                     .flatten()
@@ -307,7 +310,7 @@ impl<'a> BodyChecker<'a> {
                             ))
                 ))
         {
-            let is_opt_recv = !matches!(method, "ok" | "optional")
+            let is_opt_recv = !matches!(method, "ok" | "log_err" | "with_context" | "context" | "optional")
                 && (self.receiver_is_option_like(receiver)
                     || (method == "unwrap_or_else"
                         && args.len() == 1
@@ -337,7 +340,7 @@ impl<'a> BodyChecker<'a> {
             {
                 recv_exp = Some(ot);
             } else if let Some(res_gid) = self.sema.core_result_gid() {
-                let ok_ty_opt = if method == "ok" {
+                let ok_ty_opt = if matches!(method, "ok" | "log_err") {
                     if expected.is_none() {
                         Some(exp_ty)
                     } else {
@@ -346,6 +349,19 @@ impl<'a> BodyChecker<'a> {
                                 .variants
                                 .iter()
                                 .find(|v| v.name == "Some" && v.fields.len() == 1)
+                                .map(|v| v.fields[0].ty),
+                            _ => None,
+                        }
+                    }
+                } else if matches!(method, "with_context" | "context") {
+                    if expected.is_none() {
+                        Some(exp_ty)
+                    } else {
+                        match self.sema.types.get(exp_ty) {
+                            TypeKind::Enum(et) => et
+                                .variants
+                                .iter()
+                                .find(|v| v.name == "Ok" && v.fields.len() == 1)
                                 .map(|v| v.fields[0].ty),
                             _ => None,
                         }
@@ -394,8 +410,8 @@ impl<'a> BodyChecker<'a> {
                     } else if matches!(
                         &receiver.kind,
                         ExprKind::MethodCall { method: rm, .. }
-                            if matches!(rm.as_str(), "map_err" | "try_collect")
-                    ) || method == "panic_on_oom"
+                            if matches!(rm.as_str(), "map_err" | "try_collect" | "with_context" | "context")
+                    ) || matches!(method, "panic_on_oom" | "with_context" | "context")
                         || (matches!(method, "unwrap" | "expect")
                         && matches!(
                             &receiver.kind,

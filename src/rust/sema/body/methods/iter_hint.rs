@@ -3,6 +3,83 @@
 use super::*;
 
 impl<'a> BodyChecker<'a> {
+    pub(super) fn infer_map_fn_path_err(&mut self, receiver: &Expr) -> Option<TypeId> {
+        let ExprKind::MethodCall {
+            method: rm,
+            args: rargs,
+            ..
+        } = &receiver.kind
+        else {
+            return None;
+        };
+        if rm != "map" || rargs.len() != 1 {
+            return None;
+        }
+        let ExprKind::Path { segs: fsegs, .. } = &rargs[0].kind else {
+            return None;
+        };
+        let mut ret_info: Option<(usize, TypeExpr, Option<TypeId>)> = None;
+        if fsegs.len() >= 2
+            && let Some(parent_ty) =
+                self.sema
+                    .resolve_type_path(&fsegs[..fsegs.len() - 1], self.mod_id, self.self_ty)
+        {
+            let mname = fsegs.last().unwrap().as_str();
+            if let Some((_, _, fdecl, _, fn_mod, _)) =
+                self.sema.find_generic_impl_method(parent_ty, mname)
+                && let Some(rte) = fdecl.ret.clone()
+            {
+                ret_info = Some((fn_mod, rte, Some(parent_ty)));
+            }
+        } else if let Some(gfid) = self.sema.resolve_generic_fn_path(fsegs, self.mod_id) {
+            let gf = &self.sema.generic_fns[gfid.0 as usize];
+            if let Some(rte) = gf.decl.ret.clone() {
+                ret_info = Some((gf.mod_id, rte, None));
+            }
+        }
+        if let Some((rmod, rte, rself)) = ret_info {
+            let (umod, exp_te) = self.expand_type_alias_for_unify(rmod, rte);
+            if let TypeExprKind::Path {
+                segs: rsegs,
+                args: rargs,
+            } = &exp_te.kind
+                && rsegs.last().map(String::as_str) == Some("Result")
+                && let Some(GenericArg::Type(err_te)) = rargs.get(1)
+                && !super::super::ast_util::type_expr_has_infer(err_te)
+            {
+                return self.sema.resolve_type(err_te, umod, rself).ok();
+            }
+            return None;
+        }
+        if fsegs.len() >= 2
+            && let Some(parent_ty) =
+                self.sema
+                    .resolve_type_path(&fsegs[..fsegs.len() - 1], self.mod_id, self.self_ty)
+            && let Some(fid) = self
+                .sema
+                .get_inherent_method(parent_ty, fsegs.last().unwrap().as_str())
+            && let TypeKind::Enum(ret_et) =
+                self.sema.types.get(self.sema.fn_sigs[fid.0 as usize].ret)
+        {
+            return ret_et
+                .variants
+                .iter()
+                .find(|v| v.name == "Err" && v.fields.len() == 1)
+                .map(|v| v.fields[0].ty);
+        }
+        if let Some(fid) = self.sema.resolve_fn_path(fsegs, self.mod_id, self.self_ty)
+            && let TypeKind::Enum(ret_et) =
+                self.sema.types.get(self.sema.fn_sigs[fid.0 as usize].ret)
+        {
+            return ret_et
+                .variants
+                .iter()
+                .find(|v| v.name == "Err" && v.fields.len() == 1)
+                .map(|v| v.fields[0].ty);
+        }
+        None
+    }
+
     pub(in super::super) fn infer_collect_elem_ty(
         &mut self,
         receiver: &Expr,
@@ -130,11 +207,18 @@ impl<'a> BodyChecker<'a> {
                         } else {
                             None
                         };
+                        let map_fn_path_err: Option<TypeId> =
+                            if alias_err.is_none() && map_and_then_err.is_none() {
+                                self.infer_map_fn_path_err(receiver)
+                            } else {
+                                None
+                            };
                         let err_ty = if skip_ret_err_hint {
                             None
                         } else {
                             alias_err
                                 .or(map_and_then_err)
+                                .or(map_fn_path_err)
                                 .or(self.try_err_hint)
                                 .or_else(|| {
                                     if !self.is_inferring_ret

@@ -452,6 +452,7 @@ impl<'a> BodyChecker<'a> {
 
         // 2. Resolve each closure parameter's concrete type.
         let mut param_tys = Vec::with_capacity(params.len());
+        let mut wildcard_ref_param_mask = 0u64;
         let param_hint_mark = self.hint_env.len();
         for (i, cp) in params.iter().enumerate() {
             if let Some(te) = &cp.ty
@@ -504,6 +505,14 @@ impl<'a> BodyChecker<'a> {
                         && matches!(inner.kind, TypeExprKind::Infer)
                     {
                         self.sema.types.intern_ref(true, nom_i)
+                    } else if matches!(cp.pat.kind, PatKind::Wildcard)
+                        && let TypeExprKind::Ref { mutable, inner } = &te.kind
+                        && matches!(inner.kind, TypeExprKind::Infer)
+                    {
+                        if i < 64 {
+                            wildcard_ref_param_mask |= 1u64 << i;
+                        }
+                        self.sema.types.intern_ref(*mutable, TY_UNIT)
                     } else {
                         self.sema.resolve_type(te, self.mod_id, self.self_ty)?
                     }
@@ -1201,6 +1210,12 @@ impl<'a> BodyChecker<'a> {
         // observe the real closure type instead of the placeholder `()`.
         let pre_rpit_closure = if self.is_inferring_ret
             && self.scopes.len() <= 2
+            && self.rpit_iter_item.is_none()
+            && self.rpit_future_output.is_none()
+            && self
+                .partial_rpit_ret
+                .as_ref()
+                .is_none_or(|(_, te, _)| matches!(te.kind, TypeExprKind::Infer))
             && let Some(cur_fid) = self.current_fn_id
             && inner_bc.sema.fn_sigs[cur_fid.0 as usize].is_rpit
             && inner_bc.sema.fn_sigs[cur_fid.0 as usize].ret == TY_UNIT
@@ -1259,6 +1274,7 @@ impl<'a> BodyChecker<'a> {
                     params: param_tys.clone(),
                     ret: known_ret,
                     consumes_env,
+                    wildcard_ref_param_mask,
                 },
             );
             inner_bc.sema.fn_sigs[cur_fid.0 as usize].ret = env_ty;
@@ -2727,6 +2743,7 @@ impl<'a> BodyChecker<'a> {
                 params: param_tys,
                 ret: ret_ty,
                 consumes_env,
+                wildcard_ref_param_mask,
             },
         );
         if !self.deferred_empty_vecs.is_empty() || self.is_inferring_ret {

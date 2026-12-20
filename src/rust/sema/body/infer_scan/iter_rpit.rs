@@ -892,10 +892,29 @@ impl<'a> BodyChecker<'a> {
                         Some(*e)
                     }
                 }
-                _ => self
-                    .sema
-                    .core_trait_id("iter", "IntoIterator")
-                    .and_then(|tid| self.sema.resolve_assoc_type(ity, Some(tid), "Item")),
+                _ => {
+                    if is_ref {
+                        self.sema
+                            .core_trait_id("iter", "IntoIterator")
+                            .and_then(|tid| self.sema.resolve_assoc_type(ity, Some(tid), "Item"))
+                            .or_else(|| {
+                                self.sema.core_trait_id("iter", "Iterator").and_then(|tid| {
+                                    self.sema.resolve_assoc_type(ity, Some(tid), "Item")
+                                })
+                            })
+                    } else {
+                        self.sema
+                            .core_trait_id("iter", "Iterator")
+                            .and_then(|tid| self.sema.resolve_assoc_type(ity, Some(tid), "Item"))
+                            .or_else(|| {
+                                self.sema
+                                    .core_trait_id("iter", "IntoIterator")
+                                    .and_then(|tid| {
+                                        self.sema.resolve_assoc_type(ity, Some(tid), "Item")
+                                    })
+                            })
+                    }
+                }
             }
         })
     }

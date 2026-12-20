@@ -583,6 +583,7 @@ impl Sema {
                     span: Span::DUMMY,
                 };
                 let mut hfn = core::mem::replace(&mut self.completed_hir_fns[idx], placeholder);
+                Self::flatten_one_async_fn(&self.types, &mut hfn);
                 let res = self.elaborate_fn_drops(&mut hfn);
                 self.completed_hir_fns[idx] = hfn;
                 res?;

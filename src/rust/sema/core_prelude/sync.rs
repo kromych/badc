@@ -1383,6 +1383,21 @@ pub mod sync {
         }
     }
 
+    impl crate::convert::From<crate::borrow::Cow<str>> for Arc<str> {
+        fn from(c: crate::borrow::Cow<str>) -> Arc<str> {
+            <Arc<str> as crate::convert::From<&str>>::from(&*c)
+        }
+    }
+
+    impl<T: crate::clone::Clone> crate::convert::From<crate::borrow::Cow<[T]>> for Arc<[T]> {
+        fn from(c: crate::borrow::Cow<[T]>) -> Arc<[T]> {
+            match c {
+                crate::borrow::Cow::Borrowed(s) => <Arc<[T]> as crate::convert::From<&[T]>>::from(s),
+                crate::borrow::Cow::Owned(v) => <Arc<[T]> as crate::convert::From<crate::vec::Vec<T>>>::from(v),
+            }
+        }
+    }
+
     impl crate::default::Default for Arc<str> {
         fn default() -> Arc<str> {
             <Arc<str> as crate::convert::From<&str>>::from("")

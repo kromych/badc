@@ -314,18 +314,32 @@ impl<'a> Parser<'a> {
             let mut params = Vec::new();
             let mut is_variadic = false;
             while !self.at(&TokenKind::RParen) && !self.at_eof() {
+                let pattrs = self.parse_outer_attrs()?;
+                let param_enabled = self.cfg.attrs_enabled(&pattrs);
+                let prev_skip = self.skip_macros;
+                if !param_enabled {
+                    self.skip_macros = true;
+                }
                 if self.eat(&TokenKind::DotDotDot) {
-                    is_variadic = true;
+                    self.skip_macros = prev_skip;
+                    if param_enabled {
+                        is_variadic = true;
+                    }
                     break;
                 }
-                // Optional parameter name `x: T` in fn pointer types.
+                // Optional parameter name `x: T` or `_: T` in fn pointer types.
                 if matches!(self.cur().kind, TokenKind::Ident(_))
                     && self.peek(1).kind == TokenKind::Colon
                 {
                     self.bump();
                     self.bump();
                 }
-                params.push(self.parse_type()?);
+                let pty = self.parse_type();
+                self.skip_macros = prev_skip;
+                let pty = pty?;
+                if param_enabled {
+                    params.push(pty);
+                }
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }

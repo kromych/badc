@@ -120,6 +120,7 @@ pub(crate) struct ClosureInfo {
     pub params: Vec<TypeId>,
     pub ret: TypeId,
     pub consumes_env: bool,
+    pub wildcard_ref_param_mask: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -1903,6 +1904,7 @@ impl Sema {
         let pf = PendingFn {
             mod_id,
             file,
+            origin_file: super::extract_origin_file_attr(attrs),
             self_ty,
             impl_trait_id,
             fn_id: fid,
@@ -1928,7 +1930,11 @@ impl Sema {
         let Some(pf) = self.pending_rpit_fns.remove(&fid) else {
             return Ok(());
         };
-        let fpath = self.files[pf.file.0 as usize].path.clone();
+        let fpath = pf
+            .origin_file
+            .clone()
+            .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
+        let prev_ret = self.fn_sigs[fid.0 as usize].ret;
         let subst = pf.subst.clone().unwrap_or_default();
         self.push_subst(subst);
         let res = self.check_fn_body(pf.clone());
@@ -1939,8 +1945,7 @@ impl Sema {
                 if e.file.is_none() {
                     e.file = Some(fpath);
                 }
-                self.pending_rpit_fns.insert(fid, pf);
-                self.fn_sigs[fid.0 as usize].needs_rpit_body = true;
+                self.fn_sigs[fid.0 as usize].ret = prev_ret;
                 return Err(e);
             }
         };

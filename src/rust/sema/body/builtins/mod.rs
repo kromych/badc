@@ -1992,14 +1992,107 @@ impl<'a> BodyChecker<'a> {
                     let f_res = self.check_expr(&args[0], Some(f_exp));
                     self.expected_closure_sig = saved;
                     let f_hir = f_res?;
-                    let new_addr = if let Some(cinfo) = self.sema.closures.get(&f_hir.ty).cloned() {
-                        HirExpr {
-                            kind: HirExprKind::CallDirect {
-                                callee: cinfo.call_fn,
-                                args: vec![f_hir, addr],
-                            },
-                            ty: TY_USIZE,
-                            span,
+                    let (f_inner_ty, f_already_ref) = match self.sema.types.get(f_hir.ty) {
+                        TypeKind::Ref { inner, .. } => (*inner, true),
+                        _ => (f_hir.ty, false),
+                    };
+                    let new_addr = if let Some(cinfo) = self.sema.closures.get(&f_inner_ty).cloned()
+                    {
+                        let env_ptr_ty = self.sema.types.intern_ref(true, cinfo.env_ty);
+                        if cinfo.consumes_env {
+                            let env_arg = if f_already_ref {
+                                HirExpr {
+                                    kind: HirExprKind::Unary {
+                                        op: UnaryOp::Deref,
+                                        expr: Box::new(f_hir),
+                                    },
+                                    ty: cinfo.env_ty,
+                                    span,
+                                }
+                            } else {
+                                f_hir
+                            };
+                            HirExpr {
+                                kind: HirExprKind::CallDirect {
+                                    callee: cinfo.call_fn,
+                                    args: vec![env_arg, addr],
+                                },
+                                ty: TY_USIZE,
+                                span,
+                            }
+                        } else if f_already_ref {
+                            let env_arg = if f_hir.ty == env_ptr_ty {
+                                f_hir
+                            } else {
+                                HirExpr {
+                                    kind: HirExprKind::Cast {
+                                        expr: Box::new(f_hir),
+                                    },
+                                    ty: env_ptr_ty,
+                                    span,
+                                }
+                            };
+                            HirExpr {
+                                kind: HirExprKind::CallDirect {
+                                    callee: cinfo.call_fn,
+                                    args: vec![env_arg, addr],
+                                },
+                                ty: TY_USIZE,
+                                span,
+                            }
+                        } else {
+                            let tmp_lid = self.alloc_local(
+                                String::from("__closure_tmp"),
+                                cinfo.env_ty,
+                                true,
+                                false,
+                                span,
+                            );
+                            let env_arg = HirExpr {
+                                kind: HirExprKind::Unary {
+                                    op: UnaryOp::AddrOfMut,
+                                    expr: Box::new(HirExpr {
+                                        kind: HirExprKind::Local(tmp_lid),
+                                        ty: cinfo.env_ty,
+                                        span,
+                                    }),
+                                },
+                                ty: env_ptr_ty,
+                                span,
+                            };
+                            let call = HirExpr {
+                                kind: HirExprKind::CallDirect {
+                                    callee: cinfo.call_fn,
+                                    args: vec![env_arg, addr],
+                                },
+                                ty: TY_USIZE,
+                                span,
+                            };
+                            HirExpr {
+                                kind: HirExprKind::Block {
+                                    label_id: None,
+                                    block: HirBlock {
+                                        stmts: vec![HirStmt::Let {
+                                            pat: HirPat {
+                                                kind: HirPatKind::Binding {
+                                                    local: tmp_lid,
+                                                    by_ref: false,
+                                                    subpat: None,
+                                                },
+                                                ty: cinfo.env_ty,
+                                                span,
+                                            },
+                                            init: Some(f_hir),
+                                            span,
+                                        }],
+                                        tail: Some(Box::new(call)),
+                                        ty: TY_USIZE,
+                                        span,
+                                    },
+                                },
+                                ty: TY_USIZE,
+                                span,
+                            }
                         }
                     } else {
                         HirExpr {

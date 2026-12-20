@@ -577,6 +577,85 @@ impl<'a> BodyChecker<'a> {
                 return Some(rt);
             }
         }
+        // `pretty_assertions::assert_eq!(lhs, rhs)` expands to
+        // `match (&lhs, &rhs) { (left_val, right_val) => { if !(*left_val == *right_val) { ... } } }`.
+        if arms.len() == 1
+            && let ExprKind::Tuple(es) = &scrutinee.kind
+            && es.len() == 2
+            && let ExprKind::Unary {
+                op: UnaryOp::AddrOf,
+                expr: lhs,
+            } = &es[0].kind
+            && let ExprKind::Unary {
+                op: UnaryOp::AddrOf,
+                expr: rhs,
+            } = &es[1].kind
+            && let PatKind::Tuple {
+                elems: pelems,
+                rest_pos: None,
+            } = &arms[0].pat.kind
+            && pelems.len() == 2
+            && let PatKind::Ident {
+                name: lname,
+                subpat: None,
+                ..
+            } = &pelems[0].kind
+            && let PatKind::Ident {
+                name: rname,
+                subpat: None,
+                ..
+            } = &pelems[1].kind
+            && expr_mentions_ident(&arms[0].body, lname)
+            && expr_mentions_ident(&arms[0].body, rname)
+        {
+            let lhs_has = expr_mentions_ident(lhs, name);
+            let rhs_has = expr_mentions_ident(rhs, name);
+            let is_untyped_vec = |e: &Expr| -> bool {
+                matches!(
+                    &e.kind,
+                    ExprKind::Block { block, .. }
+                        if block.tail.as_deref().is_some_and(|t| {
+                            is_var_path(t, "__v")
+                                || is_var_path(t, "__vec_lit")
+                                || is_var_path(t, "__vec_buf")
+                        })
+                ) && super::super::ast_util::expr_has_untyped_num_lit(e)
+            };
+            if lhs_has
+                && !rhs_has
+                && !is_untyped_int_expr(rhs)
+                && !is_untyped_vec(rhs)
+                && let Some(rt) = self.quick_infer_expr_ty(rhs)
+            {
+                if let Some(t) = self.unwrap_var_use(lhs, name, rt) {
+                    return Some(t);
+                }
+                if let Some(elem) = self.sema.vec_elem_ty(rt) {
+                    let sl = self.sema.types.intern_slice(elem);
+                    let sl_ref = self.sema.types.intern_ref(false, sl);
+                    if let Some(t) = self.unwrap_var_use(lhs, name, sl_ref) {
+                        return Some(t);
+                    }
+                }
+            }
+            if rhs_has
+                && !lhs_has
+                && !is_untyped_int_expr(lhs)
+                && !is_untyped_vec(lhs)
+                && let Some(lt) = self.quick_infer_expr_ty(lhs)
+            {
+                if let Some(t) = self.unwrap_var_use(rhs, name, lt) {
+                    return Some(t);
+                }
+                if let Some(elem) = self.sema.vec_elem_ty(lt) {
+                    let sl = self.sema.types.intern_slice(elem);
+                    let sl_ref = self.sema.types.intern_ref(false, sl);
+                    if let Some(t) = self.unwrap_var_use(rhs, name, sl_ref) {
+                        return Some(t);
+                    }
+                }
+            }
+        }
         if let Some(t) = self.scan_expr_for_var_hint(name, scrutinee) {
             return Some(t);
         }

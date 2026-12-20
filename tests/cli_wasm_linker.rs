@@ -131,10 +131,9 @@ fn relocatable_object_validates_and_roundtrips() {
             obj.to_str().unwrap(),
         ],
     );
-    if !common::requires("node", common::node_runs()) {
-        return;
+    if common::requires("node", common::node_runs()) {
+        node_validate_only(&obj);
     }
-    node_validate_only(&obj);
 
     let bytes = std::fs::read(&obj).expect("read unit.o");
     assert!(badc::is_wasm_binary(&bytes));
@@ -228,11 +227,11 @@ fn multi_tu_globals_statics_fn_ptr_equality_and_tls() {
             ],
         );
 
-        if !common::requires("node", common::node_runs()) {
-            return;
+        if common::requires("node", common::node_runs()) {
+            // same_fp=1 -> 1000; b_val=42; fp_to_b(5)=18; b_secret=12; secret=7;
+            // counter=100; b_tls=13 -> 1192
+            assert_eq!(node_exec_i32(&out_wasm, "main"), 1192);
         }
-        // same_fp=1 -> 1000; b_val=42; fp_to_b(5)=18; b_secret=12; secret=7; counter=100; b_tls=13 -> 1192
-        assert_eq!(node_exec_i32(&out_wasm, "main"), 1192);
     }
 }
 
@@ -334,11 +333,10 @@ fn archive_indexing_pull_group_and_whole_archive() {
             out_wasm.to_str().unwrap(),
         ],
     );
-    if !common::requires("node", common::node_runs()) {
-        return;
+    if common::requires("node", common::node_runs()) {
+        // my_add(10, 12)=22; grp_a(3)=grp_b(2)+2=(grp_a(1)+4)+2=((grp_b(0)+2)+4)+2=3+8=11 -> 33
+        assert_eq!(node_exec_i32(&out_wasm, "main"), 33);
     }
-    // my_add(10, 12)=22; grp_a(3)=grp_b(2)+2=(grp_a(1)+4)+2=((grp_b(0)+2)+4)+2=3+8=11 -> 33
-    assert_eq!(node_exec_i32(&out_wasm, "main"), 33);
 
     // `--whole-archive` forces `unused.o` in, and without section GC its
     // reference to `never_defined` is fatal, as wasm-ld's is.
@@ -412,11 +410,10 @@ fn weak_override_weak_undef_duplicate_and_undefined_errors() {
             out_wasm.to_str().unwrap(),
         ],
     );
-    if !common::requires("node", common::node_runs()) {
-        return;
+    if common::requires("node", common::node_runs()) {
+        // over_fn()=7 -> 70; over_data=20; *ptr_over_data=20; fn_null=100; data_null=1000 -> 1210
+        assert_eq!(node_exec_i32(&out_wasm, "main"), 1210);
     }
-    // over_fn()=7 -> 70; over_data=20; *ptr_over_data=20; fn_null=100; data_null=1000 -> 1210
-    assert_eq!(node_exec_i32(&out_wasm, "main"), 1210);
 
     // Duplicate strong symbol must fail cleanly.
     let dup1 = write_src(
@@ -612,10 +609,10 @@ fn cli_flags_exports_memory_stack_and_default_path() {
         let mode = std::fs::metadata(&def_wasm).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0, ".wasm output must not have +x bits");
     }
-    if !common::requires("node", common::node_runs()) {
-        return;
+    let engine = common::requires("node", common::node_runs());
+    if engine {
+        assert_eq!(node_exec_i32(&def_wasm, "main"), 7);
     }
-    assert_eq!(node_exec_i32(&def_wasm, "main"), 7);
 
     // 2. `--export`, `--no-entry`, `--export-all`, visibility("hidden"), export_name.
     let lib_c = write_src(
@@ -649,7 +646,9 @@ fn cli_flags_exports_memory_stack_and_default_path() {
         if (keys.includes('hid_fn')) throw new Error('hid_fn must not be exported');
         console.log([inst.exports.pub_fn(5), inst.exports.custom_api(9)].join(','));
     "#;
-    assert_eq!(run_node(check_reactor, &reactor), "15,18");
+    if engine {
+        assert_eq!(run_node(check_reactor, &reactor), "15,18");
+    }
 
     let exp_all = dir.join("exp_all.wasm");
     must_badc(
@@ -671,7 +670,9 @@ fn cli_flags_exports_memory_stack_and_default_path() {
         if (keys.includes('hid_fn')) throw new Error('hidden symbol must not be exported by --export-all');
         console.log('ok');
     "#;
-    assert_eq!(run_node(check_all, &exp_all), "ok");
+    if engine {
+        assert_eq!(run_node(check_all, &exp_all), "ok");
+    }
 
     // 3. `--import-memory`, `--initial-memory`, `--max-memory`, and `--stack-size`
     // or `-Wl,-z,stack-size=`.
@@ -709,7 +710,9 @@ fn cli_flags_exports_memory_stack_and_default_path() {
         if (hb >= 262144) throw new Error('expected smaller stack_size heap_base, got ' + hb);
         console.log(inst.exports.main());
     "#;
-    assert_eq!(run_node(check_imp_mem, &imp_mem), "55");
+    if engine {
+        assert_eq!(run_node(check_imp_mem, &imp_mem), "55");
+    }
 
     // 4. `--allow-undefined` turns unresolved C externs into `env.*` host imports.
     let host_c = write_src(
@@ -735,7 +738,9 @@ fn cli_flags_exports_memory_stack_and_default_path() {
         const inst = new WebAssembly.Instance(mod, { env: { host_mul: (a, b) => (a | 0) * (b | 0) } });
         console.log(inst.exports.main());
     "#;
-    assert_eq!(run_node(check_host, &host_wasm), "42");
+    if engine {
+        assert_eq!(run_node(check_host, &host_wasm), "42");
+    }
 
     // 5. Invalid memory alignment & initial > max are rejected cleanly.
     let bad_align = run_badc(
@@ -929,10 +934,9 @@ fn weak_undefined_calls_conflicting_imports_data_entries_and_malformed_objects()
             out1.to_str().unwrap(),
         ],
     );
-    if !common::requires("node", common::node_runs()) {
-        return;
+    if common::requires("node", common::node_runs()) {
+        assert_eq!(node_exec_i32(&out1, "main"), 42);
     }
-    assert_eq!(node_exec_i32(&out1, "main"), 42);
 
     // 2. Conflicting host import signatures across TUs must fail cleanly.
     let m1 = write_src(

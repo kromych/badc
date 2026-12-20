@@ -185,19 +185,18 @@ fn wasi_main_signatures_and_custom_entry() {
         args.push(&out_name);
         args.push(file);
         must_badc(&dir, &args);
-        if !common::requires("node", common::node_runs()) {
-            return;
-        }
-        let res = run_wasi(
-            &dir.join(&out_name),
-            &["prog", "a", "hi"],
-            &[("K1", "V1"), ("K2", "V2")],
-            &[],
-            b"",
-        );
-        assert_eq!(res.exit, want, "case {file} stderr={}", res.stderr);
-        if file == "void_ret.c" {
-            assert_eq!(res.stdout.trim(), "void-ok");
+        if common::requires("node", common::node_runs()) {
+            let res = run_wasi(
+                &dir.join(&out_name),
+                &["prog", "a", "hi"],
+                &[("K1", "V1"), ("K2", "V2")],
+                &[],
+                b"",
+            );
+            assert_eq!(res.exit, want, "case {file} stderr={}", res.stderr);
+            if file == "void_ret.c" {
+                assert_eq!(res.stdout.trim(), "void-ok");
+            }
         }
     }
 }
@@ -334,19 +333,18 @@ int main(int argc, char **argv) {
             &dir,
             &["--target=wasm32-wasi", opt, "-o", &out_name, "full.c"],
         );
-        if !common::requires("node", common::node_runs()) {
-            return;
+        if common::requires("node", common::node_runs()) {
+            let res = run_wasi(
+                &dir.join(&out_name),
+                &["full", "-v", "-n", "wasi"],
+                &[("INIT_VAR", "hello")],
+                &[("/tmp", &work)],
+                b"ping\n",
+            );
+            assert_eq!(res.exit, 0, "opt={opt} stderr={}", res.stderr);
+            assert_eq!(res.stdout, "OUT:wasi 3.1416 0x1.8p+0\n");
+            assert_eq!(res.stderr, "ERR:ok\n");
         }
-        let res = run_wasi(
-            &dir.join(&out_name),
-            &["full", "-v", "-n", "wasi"],
-            &[("INIT_VAR", "hello")],
-            &[("/tmp", &work)],
-            b"ping\n",
-        );
-        assert_eq!(res.exit, 0, "opt={opt} stderr={}", res.stderr);
-        assert_eq!(res.stdout, "OUT:wasi 3.1416 0x1.8p+0\n");
-        assert_eq!(res.stderr, "ERR:ok\n");
     }
 
     // Verify failing assert() writes diagnostic to stderr and exits 134 (128 + SIGABRT).
@@ -364,6 +362,9 @@ int main(int argc, char **argv) {
             "fail_assert.c",
         ],
     );
+    if !common::requires("node", common::node_runs()) {
+        return;
+    }
     let res = run_wasi(&dir.join("fail_assert.wasm"), &["fail"], &[], &[], b"");
     assert_eq!(res.exit, 134, "assert abort exit code");
     assert!(
@@ -746,13 +747,9 @@ int main(void) {
     );
     for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
         must_badc(&dir, &["-q", target, "sleep.c", "-o", "sleep.wasm"]);
-        if !common::requires("node", common::node_runs()) {
-            return;
+        if common::engine_runs(&dir.join("sleep.wasm")) {
+            let res = run_wasi(&dir.join("sleep.wasm"), &["sleep"], &[], &[], b"");
+            assert_eq!(res.exit, 0, "{target}: {}", res.stderr);
         }
-        if !common::engine_runs(&dir.join("sleep.wasm")) {
-            continue;
-        }
-        let res = run_wasi(&dir.join("sleep.wasm"), &["sleep"], &[], &[], b"");
-        assert_eq!(res.exit, 0, "{target}: {}", res.stderr);
     }
 }

@@ -204,16 +204,15 @@ export @symbol("h_entry") fn entry(k: int) int = {
         &dir,
         &["--target=wasm32", "--no-entry", "free.o", "-o", "free.wasm"],
     );
-    if !common::requires("node", common::node_runs()) {
-        return;
+    if common::requires("node", common::node_runs()) {
+        let free_out = run_node_js(
+            &dir.join("free.wasm"),
+            "console.log(inst.exports.h_entry(2));",
+        );
+        assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
+        // sum([2,3,4])=9 + 10 + 20 + 5 + size(size)=4 => 48
+        assert_eq!(free_out.stdout.trim(), "48");
     }
-    let free_out = run_node_js(
-        &dir.join("free.wasm"),
-        "console.log(inst.exports.h_entry(2));",
-    );
-    assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
-    // sum([2,3,4])=9 + 10 + 20 + 5 + size(size)=4 => 48
-    assert_eq!(free_out.stdout.trim(), "48");
 
     write_src(
         &dir,
@@ -311,16 +310,15 @@ export fn main() void = {
             must_badc(&dir, &c_args);
             must_badc(&dir, &h_args);
             must_badc(&dir, &["--target", tgt, &h_obj, &c_obj, "-o", &out_wasm]);
-            if !common::engine_runs(&dir.join(&out_wasm)) {
-                continue;
+            if common::engine_runs(&dir.join(&out_wasm)) {
+                let run = run_wasi(&dir.join(&out_wasm), &["hare_app"], &[], &[]);
+                assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
+                assert_eq!(
+                    run.stdout.trim(),
+                    format!("hare=45 out=15 sz={want_sz}"),
+                    "{tag} stdout mismatch"
+                );
             }
-            let run = run_wasi(&dir.join(&out_wasm), &["hare_app"], &[], &[]);
-            assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
-            assert_eq!(
-                run.stdout.trim(),
-                format!("hare=45 out=15 sz={want_sz}"),
-                "{tag} stdout mismatch"
-            );
         }
     }
 
@@ -350,9 +348,11 @@ export fn main() void = {
             "direct.wasm",
         ],
     );
-    let direct_run = run_wasi(&dir.join("direct.wasm"), &["direct"], &[], &[]);
-    assert_eq!(direct_run.exit, 0, "stderr: {}", direct_run.stderr);
-    assert_eq!(direct_run.stdout.trim(), "ok");
+    if common::requires("node", common::node_runs()) {
+        let direct_run = run_wasi(&dir.join("direct.wasm"), &["direct"], &[], &[]);
+        assert_eq!(direct_run.exit, 0, "stderr: {}", direct_run.stderr);
+        assert_eq!(direct_run.stdout.trim(), "ok");
+    }
 }
 
 /// The Hare driver passes link options and `-Wl,` / `-Xlinker` groups to the
@@ -426,15 +426,14 @@ END FreeMod.
             "FreeMod.wasm",
         ],
     );
-    if !common::requires("node", common::node_runs()) {
-        return;
+    if common::requires("node", common::node_runs()) {
+        let free_out = run_node_js(
+            &dir.join("FreeMod.wasm"),
+            "console.log(inst.exports.FreeMod__Compute(10));",
+        );
+        assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
+        assert_eq!(free_out.stdout.trim(), "34");
     }
-    let free_out = run_node_js(
-        &dir.join("FreeMod.wasm"),
-        "console.log(inst.exports.FreeMod__Compute(10));",
-    );
-    assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
-    assert_eq!(free_out.stdout.trim(), "34");
 
     write_src(
         &dir,
@@ -555,16 +554,15 @@ END M2App.
             }
             must_badc(&dir, &c_args);
             must_badc(&dir, &m2_args);
-            if !common::engine_runs(&dir.join(&out_wasm)) {
-                continue;
+            if common::engine_runs(&dir.join(&out_wasm)) {
+                let run = run_wasi(&dir.join(&out_wasm), &["m2app", "hello", "world"], &[], &[]);
+                assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
+                assert_eq!(
+                    run.stdout.trim(),
+                    format!("m2=61 ptr={want_ptr} argc=3 arg1=hello"),
+                    "{tag} stdout mismatch"
+                );
             }
-            let run = run_wasi(&dir.join(&out_wasm), &["m2app", "hello", "world"], &[], &[]);
-            assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
-            assert_eq!(
-                run.stdout.trim(),
-                format!("m2=61 ptr={want_ptr} argc=3 arg1=hello"),
-                "{tag} stdout mismatch"
-            );
         }
     }
 }
@@ -607,16 +605,15 @@ fn int c3_free_entry(int x) @export("c3_free_entry") {
             "free.wasm",
         ],
     );
-    if !common::requires("node", common::node_runs()) {
-        return;
+    if common::requires("node", common::node_runs()) {
+        let free_out = run_node_js(
+            &dir.join("free.wasm"),
+            "console.log(inst.exports.c3_free_entry(10));",
+        );
+        assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
+        // 20 + 7 + 6 + usz(4) + any(8) = 45
+        assert_eq!(free_out.stdout.trim(), "45");
     }
-    let free_out = run_node_js(
-        &dir.join("free.wasm"),
-        "console.log(inst.exports.c3_free_entry(10));",
-    );
-    assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
-    // 20 + 7 + 6 + usz(4) + any(8) = 45
-    assert_eq!(free_out.stdout.trim(), "45");
 
     write_src(
         &dir,
@@ -712,20 +709,19 @@ fn int main(String[] args) {
             }
             must_badc(&dir, &c_args);
             must_badc(&dir, &c3_args);
-            if !common::engine_runs(&dir.join(&out_wasm)) {
-                continue;
+            if common::engine_runs(&dir.join(&out_wasm)) {
+                let run = run_wasi(&dir.join(&out_wasm), &["c3app", "wasm_ok"], &[], &[]);
+                assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
+                let want_rb = 8 + want_w;
+                assert_eq!(
+                    run.stdout.trim(),
+                    format!(
+                        "c3=15,{want_rb} sum={} v128=42 ptr={want_w} long={want_w} wasi=1 argc=2 arg1=wasm_ok",
+                        15 + want_rb
+                    ),
+                    "{tag} stdout mismatch"
+                );
             }
-            let run = run_wasi(&dir.join(&out_wasm), &["c3app", "wasm_ok"], &[], &[]);
-            assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
-            let want_rb = 8 + want_w;
-            assert_eq!(
-                run.stdout.trim(),
-                format!(
-                    "c3=15,{want_rb} sum={} v128=42 ptr={want_w} long={want_w} wasi=1 argc=2 arg1=wasm_ok",
-                    15 + want_rb
-                ),
-                "{tag} stdout mismatch"
-            );
         }
     }
 }
@@ -777,16 +773,15 @@ export fn z_free_entry(k: i32) i32 {
             "free.wasm",
         ],
     );
-    if !common::requires("node", common::node_runs()) {
-        return;
+    if common::requires("node", common::node_runs()) {
+        let free_out = run_node_js(
+            &dir.join("free.wasm"),
+            "console.log(inst.exports.z_free_entry(3));",
+        );
+        assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
+        // sum([3,4,5])=12 + 10 + 10 + 1 + (4+4+8=16) + 0 = 49, with a nonzero frame address
+        assert_eq!(free_out.stdout.trim(), "49");
     }
-    let free_out = run_node_js(
-        &dir.join("free.wasm"),
-        "console.log(inst.exports.z_free_entry(3));",
-    );
-    assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
-    // sum([3,4,5])=12 + 10 + 10 + 1 + (4+4+8=16) + 0 = 49, with a nonzero frame address
-    assert_eq!(free_out.stdout.trim(), "49");
 
     write_src(
         &dir,
@@ -878,19 +873,18 @@ pub fn main() !void {
             }
             must_badc(&dir, &c_args);
             must_badc(&dir, &z_args);
-            if !common::engine_runs(&dir.join(&out_wasm)) {
-                continue;
+            if common::engine_runs(&dir.join(&out_wasm)) {
+                let run = run_wasi(&dir.join(&out_wasm), &["zigapp"], &[], &[]);
+                assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
+                assert_eq!(
+                    run.stdout.trim(),
+                    format!(
+                        "zig=15,{} s128=42 f128=4 ptr={want_w} long={want_w} wasi=1",
+                        12 + want_w
+                    ),
+                    "{tag} stdout mismatch"
+                );
             }
-            let run = run_wasi(&dir.join(&out_wasm), &["zigapp"], &[], &[]);
-            assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
-            assert_eq!(
-                run.stdout.trim(),
-                format!(
-                    "zig=15,{} s128=42 f128=4 ptr={want_w} long={want_w} wasi=1",
-                    12 + want_w
-                ),
-                "{tag} stdout mismatch"
-            );
         }
     }
 
@@ -918,13 +912,15 @@ test "pointer width" {
             "unit_test.wasm",
         ],
     );
-    let test_run = run_wasi(&dir.join("unit_test.wasm"), &["unit_test"], &[], &[]);
-    assert_eq!(test_run.exit, 0, "zig test stderr: {}", test_run.stderr);
-    assert!(
-        test_run.stdout.contains("2/2 passed"),
-        "expected zig test pass summary, got: {}",
-        test_run.stdout
-    );
+    if common::requires("node", common::node_runs()) {
+        let test_run = run_wasi(&dir.join("unit_test.wasm"), &["unit_test"], &[], &[]);
+        assert_eq!(test_run.exit, 0, "zig test stderr: {}", test_run.stderr);
+        assert!(
+            test_run.stdout.contains("2/2 passed"),
+            "expected zig test pass summary, got: {}",
+            test_run.stdout
+        );
+    }
 }
 
 #[test]
@@ -953,16 +949,15 @@ end function f_add_free
             "free.wasm",
         ],
     );
-    if !common::requires("node", common::node_runs()) {
-        return;
+    if common::requires("node", common::node_runs()) {
+        let free_out = run_node_js(
+            &dir.join("free.wasm"),
+            "console.log(inst.exports.f_add_free(10, 20));",
+        );
+        assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
+        // 10 + 20 + c_long(4) + c_size_t(4) = 38
+        assert_eq!(free_out.stdout.trim(), "38");
     }
-    let free_out = run_node_js(
-        &dir.join("free.wasm"),
-        "console.log(inst.exports.f_add_free(10, 20));",
-    );
-    assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
-    // 10 + 20 + c_long(4) + c_size_t(4) = 38
-    assert_eq!(free_out.stdout.trim(), "38");
 
     write_src(
         &dir,
@@ -1105,23 +1100,22 @@ end program wasm_app
             }
             must_badc(&dir, &c_args);
             must_badc(&dir, &f_args);
-            if !common::engine_runs(&dir.join(&out_wasm)) {
-                continue;
+            if common::engine_runs(&dir.join(&out_wasm)) {
+                let run = run_wasi(
+                    &dir.join(&out_wasm),
+                    &["f90app", "fort_arg"],
+                    &[("F90_ENV", "hi_wasi")],
+                    &[("/work", &io_dir)],
+                );
+                assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
+                assert_eq!(
+                    run.stdout.trim(),
+                    format!(
+                        "f90=41 arr=20 math=9 z=7 clong={want_w} argc=1 arg1=fort_arg env=hi_wasi io=first/second"
+                    ),
+                    "{tag} stdout mismatch"
+                );
             }
-            let run = run_wasi(
-                &dir.join(&out_wasm),
-                &["f90app", "fort_arg"],
-                &[("F90_ENV", "hi_wasi")],
-                &[("/work", &io_dir)],
-            );
-            assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
-            assert_eq!(
-                run.stdout.trim(),
-                format!(
-                    "f90=41 arr=20 math=9 z=7 clong={want_w} argc=1 arg1=fort_arg env=hi_wasi io=first/second"
-                ),
-                "{tag} stdout mismatch"
-            );
         }
     }
 }
@@ -1271,12 +1265,11 @@ int main(void) {
         ],
     );
 
-    if !common::requires("node", common::node_runs()) {
-        return;
+    if common::requires("node", common::node_runs()) {
+        let run = run_wasi(&dir.join("polyglot.wasm"), &["polyglot"], &[], &[]);
+        assert_eq!(run.exit, 0, "stderr: {}", run.stderr);
+        assert_eq!(run.stdout.trim(), "all5=42");
     }
-    let run = run_wasi(&dir.join("polyglot.wasm"), &["polyglot"], &[], &[]);
-    assert_eq!(run.exit, 0, "stderr: {}", run.stderr);
-    assert_eq!(run.stdout.trim(), "all5=42");
 
     // Verify DWARF debug sections exist in the polyglot Wasm binary.
     let wasm_bytes = std::fs::read(dir.join("polyglot.wasm")).expect("read polyglot.wasm");
@@ -1392,15 +1385,11 @@ export fn main() void = {
                 &out,
             ],
         );
-        if !common::requires("node", common::node_runs()) {
-            return;
+        if common::engine_runs(&dir.join(&out)) {
+            let run = run_wasi(&dir.join(&out), &["h_edges"], &[], &[]);
+            assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
+            assert_eq!(run.stdout.trim(), "tot=87\nfini");
         }
-        if !common::engine_runs(&dir.join(&out)) {
-            continue;
-        }
-        let run = run_wasi(&dir.join(&out), &["h_edges"], &[], &[]);
-        assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
-        assert_eq!(run.stdout.trim(), "tot=87\nfini");
     }
     must_badc(
         &dir,
@@ -1412,8 +1401,10 @@ export fn main() void = {
             "h_mix.wasm",
         ],
     );
-    let mix_run = run_wasi(&dir.join("h_mix.wasm"), &["h_mix"], &[], &[]);
-    assert_eq!(mix_run.exit, 0, "stderr: {}", mix_run.stderr);
+    if common::requires("node", common::node_runs()) {
+        let mix_run = run_wasi(&dir.join("h_mix.wasm"), &["h_mix"], &[], &[]);
+        assert_eq!(mix_run.exit, 0, "stderr: {}", mix_run.stderr);
+    }
 
     write_src(
         &dir,
@@ -1527,12 +1518,11 @@ END M2Adv.
                 &out,
             ],
         );
-        if !common::engine_runs(&dir.join(&out)) {
-            continue;
+        if common::engine_runs(&dir.join(&out)) {
+            let run = run_wasi(&dir.join(&out), &["m2_adv"], &[], &[("/work", &m2_work)]);
+            assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
+            assert_eq!(run.stdout.trim(), "a=30 c=42 m=10 n=14\nm2_finally");
         }
-        let run = run_wasi(&dir.join(&out), &["m2_adv"], &[], &[("/work", &m2_work)]);
-        assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
-        assert_eq!(run.stdout.trim(), "a=30 c=42 m=10 n=14\nm2_finally");
     }
 }
 
@@ -1667,18 +1657,14 @@ fn int main() {
                 &out,
             ],
         );
-        if !common::requires("node", common::node_runs()) {
-            return;
+        if common::engine_runs(&dir.join(&out)) {
+            let run = run_wasi(&dir.join(&out), &["c3_edges"], &[], &[("/work", &c3_work)]);
+            assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
+            assert_eq!(
+                run.stdout.trim(),
+                "v1=20 tl=15 any=1 clk=1 cb=38 vec=5 file=hello_c3 many=15 arch=1 os=34\nc3_fini"
+            );
         }
-        if !common::engine_runs(&dir.join(&out)) {
-            continue;
-        }
-        let run = run_wasi(&dir.join(&out), &["c3_edges"], &[], &[("/work", &c3_work)]);
-        assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
-        assert_eq!(
-            run.stdout.trim(),
-            "v1=20 tl=15 any=1 clk=1 cb=38 vec=5 file=hello_c3 many=15 arch=1 os=34\nc3_fini"
-        );
     }
 
     write_src(
@@ -1697,13 +1683,15 @@ fn int main() {
             "c3_ut.wasm",
         ],
     );
-    let c3_ut = run_wasi(&dir.join("c3_ut.wasm"), &["c3_ut"], &[], &[]);
-    assert_eq!(c3_ut.exit, 0, "c3-test stderr: {}", c3_ut.stderr);
-    assert!(
-        c3_ut.stdout.contains('2'),
-        "c3-test stdout: {}",
-        c3_ut.stdout
-    );
+    if common::requires("node", common::node_runs()) {
+        let c3_ut = run_wasi(&dir.join("c3_ut.wasm"), &["c3_ut"], &[], &[]);
+        assert_eq!(c3_ut.exit, 0, "c3-test stderr: {}", c3_ut.stderr);
+        assert!(
+            c3_ut.stdout.contains('2'),
+            "c3-test stdout: {}",
+            c3_ut.stdout
+        );
+    }
 
     write_src(&dir, "c3_sys.c3", "fn long f() { return $$syscall(1); }\n");
     let bad_sys = run_badc(
@@ -1809,15 +1797,14 @@ pub fn main() !void {
                 &out,
             ],
         );
-        if !common::engine_runs(&dir.join(&out)) {
-            continue;
+        if common::engine_runs(&dir.join(&out)) {
+            let run = run_wasi(&dir.join(&out), &["z_edges"], &[], &[]);
+            assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
+            assert_eq!(
+                run.stdout.trim(),
+                "g=33 s=zig_global err=BadInput tag=green map=300 u=42 many=10"
+            );
         }
-        let run = run_wasi(&dir.join(&out), &["z_edges"], &[], &[]);
-        assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
-        assert_eq!(
-            run.stdout.trim(),
-            "g=33 s=zig_global err=BadInput tag=green map=300 u=42 many=10"
-        );
     }
 
     write_src(
@@ -1836,13 +1823,15 @@ pub fn main() !void {
             "z_imp.wasm",
         ],
     );
-    let imp_out = run_node_raw(
-        &dir.join("z_imp.wasm"),
-        "const inst = new WebAssembly.Instance(mod, { myhost: { host_add: (a, b) => a + b } });\n\
-         console.log(inst.exports.call_host(35));",
-    );
-    assert_eq!(imp_out.exit, 0, "stderr: {}", imp_out.stderr);
-    assert_eq!(imp_out.stdout.trim(), "42");
+    if common::requires("node", common::node_runs()) {
+        let imp_out = run_node_raw(
+            &dir.join("z_imp.wasm"),
+            "const inst = new WebAssembly.Instance(mod, { myhost: { host_add: (a, b) => a + b } });\n\
+             console.log(inst.exports.call_host(35));",
+        );
+        assert_eq!(imp_out.exit, 0, "stderr: {}", imp_out.stderr);
+        assert_eq!(imp_out.stdout.trim(), "42");
+    }
 
     write_src(
         &dir,
@@ -1859,17 +1848,19 @@ pub fn main() !void {
             "z_trap.wasm",
         ],
     );
-    let trap_out = run_node_raw(
-        &dir.join("z_trap.wasm"),
-        "const inst = new WebAssembly.Instance(mod, {});\n\
-         try { inst.exports.boom(0); process.exit(3); }\n\
-         catch (e) { process.exit(e instanceof WebAssembly.RuntimeError ? 0 : 4); }",
-    );
-    assert_eq!(
-        trap_out.exit, 0,
-        "expected RuntimeError trap, stderr: {}",
-        trap_out.stderr
-    );
+    if common::requires("node", common::node_runs()) {
+        let trap_out = run_node_raw(
+            &dir.join("z_trap.wasm"),
+            "const inst = new WebAssembly.Instance(mod, {});\n\
+             try { inst.exports.boom(0); process.exit(3); }\n\
+             catch (e) { process.exit(e instanceof WebAssembly.RuntimeError ? 0 : 4); }",
+        );
+        assert_eq!(
+            trap_out.exit, 0,
+            "expected RuntimeError trap, stderr: {}",
+            trap_out.stderr
+        );
+    }
 }
 
 #[test]
@@ -2017,18 +2008,14 @@ end program f_edges
                 &out,
             ],
         );
-        if !common::requires("node", common::node_runs()) {
-            return;
+        if common::engine_runs(&dir.join(&out)) {
+            let run = run_wasi(&dir.join(&out), &["f_edges"], &[], &[]);
+            assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
+            assert_eq!(
+                run.stdout.trim(),
+                "th=123 tag=POS_TAG c4=36 br=200 cmn=30 eq=7 nml=40 many=10"
+            );
         }
-        if !common::engine_runs(&dir.join(&out)) {
-            continue;
-        }
-        let run = run_wasi(&dir.join(&out), &["f_edges"], &[], &[]);
-        assert_eq!(run.exit, 0, "{tgt} stderr: {}", run.stderr);
-        assert_eq!(
-            run.stdout.trim(),
-            "th=123 tag=POS_TAG c4=36 br=200 cmn=30 eq=7 nml=40 many=10"
-        );
     }
 }
 

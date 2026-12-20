@@ -255,22 +255,22 @@ int main(int argc, char **argv) {
         "--strip-debug must remove .debug_info"
     );
 
-    // Verify DWARF integrity via llvm-dwarfdump when available on the host.
-    let dwarfdump = Command::new("xcrun")
+    let verify = Command::new("xcrun")
         .args(["llvm-dwarfdump", "--verify"])
         .arg(dir.join("app.wasm"))
         .output();
-    if let Ok(out) = dwarfdump
-        && out.status.code().is_some()
-    {
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        if !stderr.contains("unable to find utility") {
-            assert!(
-                out.status.success(),
-                "llvm-dwarfdump --verify failed on wasm64 app.wasm:\n{stdout}\n{stderr}"
-            );
-        }
+    let found = (verify.as_ref()).is_ok_and(|out| {
+        out.status.code().is_some()
+            && !String::from_utf8_lossy(&out.stderr).contains("unable to find utility")
+    });
+    if common::requires("xcrun llvm-dwarfdump", found) {
+        let out = verify.expect("llvm-dwarfdump ran");
+        assert!(
+            out.status.success(),
+            "llvm-dwarfdump --verify failed on wasm64 app.wasm:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     if !common::engine_runs(&dir.join("app.wasm")) {
@@ -410,14 +410,10 @@ int main(void) {
                 "missing memory64 in WAT"
             );
         }
-        if !common::requires("node", common::node_runs()) {
-            return;
+        if common::engine_runs(&dir.join(&out_wasm)) {
+            let res = run_freestanding(&dir.join(&out_wasm));
+            assert_eq!(res.exit, 0, "target={target} stderr={}", res.stderr);
         }
-        if !common::engine_runs(&dir.join(&out_wasm)) {
-            continue;
-        }
-        let res = run_freestanding(&dir.join(&out_wasm));
-        assert_eq!(res.exit, 0, "target={target} stderr={}", res.stderr);
     }
 
     // Extended Wasm flags must be rejected on native targets.
@@ -479,14 +475,10 @@ fn nested_calls_share_the_outgoing_varargs_area() {
                     "nested.wasm",
                 ],
             );
-            if !common::requires("node", common::node_runs()) {
-                return;
+            if common::engine_runs(&dir.join("nested.wasm")) {
+                let out = run_freestanding(&dir.join("nested.wasm"));
+                assert_eq!(out.exit, 0, "{target} {opt} {}", out.stderr);
             }
-            if !common::engine_runs(&dir.join("nested.wasm")) {
-                continue;
-            }
-            let out = run_freestanding(&dir.join("nested.wasm"));
-            assert_eq!(out.exit, 0, "{target} {opt} {}", out.stderr);
         }
     }
 }
@@ -507,11 +499,10 @@ fn large_functions_recycle_locals_across_temporaries() {
             &dir,
             &["--target=wasm32", opt, "large.c", "-o", "large.wasm"],
         );
-        if !common::requires("node", common::node_runs()) {
-            return;
+        if common::requires("node", common::node_runs()) {
+            let out = run_freestanding(&dir.join("large.wasm"));
+            assert_eq!(out.exit, 0, "{opt} {}", out.stderr);
         }
-        let out = run_freestanding(&dir.join("large.wasm"));
-        assert_eq!(out.exit, 0, "{opt} {}", out.stderr);
     }
 }
 

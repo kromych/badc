@@ -99,10 +99,10 @@ Disassembly of section .text:
 
 <text_tbl>:
   <addr>: c0 fe ff ff  	.word	0xfffffec0
-  <addr>: 08 0a 02 00  	.word	0x00020a08
+  <addr>: f8 09 02 00  	.word	0x000209f8
   <addr>: 10 00 00 00  	.word	0x00000010
   <addr>: 00 00 00 00  	.word	0x00000000
-  <addr>: fc 09 02 00  	.word	0x000209fc
+  <addr>: ec 09 02 00  	.word	0x000209ec
   <addr>: 00 00 00 00  	.word	0x00000000
 
 <text_end>:

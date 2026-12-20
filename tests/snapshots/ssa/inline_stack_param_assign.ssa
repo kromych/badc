@@ -262,9 +262,9 @@ fn ent_pc=5 n_params=2 variadic=false locals=0
     v19  Binop { op=add, lhs=v14, rhs=v18 }               -> x0
     v20  BinopI { op=add, lhs=v19, rhs_imm=8 }            -> x15
     v21  Imm(0)                                           -> -
-    v22  ImmData(16)                                      -> -
+    v22  ImmData(0)                                       -> x0
     v23  Imm(0)                                           -> -
-    v24  Store { addr=v22, disp=0, value=v20, kind=I64 pc_rel } -> -
+    v24  Store { addr=v22, disp=0, value=v20, kind=I64 }  -> -
     v25  ImmData(0)                                       -> x0
     v26  ImmData(0)                                       -> x1
     v27  Binop { op=ne, lhs=v25, rhs=v26 }                -> x0

@@ -82,6 +82,7 @@ pub(crate) fn link_image_with_prebuilt(
     let cfg = CompileCfg::new(cli, reloc_opts.clone(), &sources, stdin_src.as_deref());
     let mut embedded = EmbeddedSources {
         cli,
+        own_build: badc::RuntimeAbi::serves(&reloc_opts),
         reloc_opts,
         pool_slot: None,
         efi: false,
@@ -372,6 +373,11 @@ pub(crate) fn embedded_compile_options(cli: &Cli, label: &str) -> badc::CompileO
 struct EmbeddedSources<'a> {
     cli: &'a Cli,
     reloc_opts: badc::NativeOptions,
+    /// The runtime's own build serves the link: its ABI options are the
+    /// build's. The sources then compile as that build does, whatever the
+    /// link tunes, from the installed copy of the bundled headers where the
+    /// link reads one; otherwise under the link's options.
+    own_build: bool,
     /// The slot the pool joined; it is compiled at most once per link.
     pool_slot: Option<usize>,
     /// The image is a UEFI one: the pool compiles with `__BADC_EFI__`.
@@ -392,8 +398,8 @@ impl EmbeddedSources<'_> {
     ) -> Result<(Vec<u8>, String), badc::C5Error> {
         let copts = self.source_options(label, extra);
         let program = Compiler::with_options(src, self.cli.target, copts).compile()?;
-        let mut opts = self.reloc_opts.clone().for_embedded_sources();
-        opts.dump_ssa &= dump;
+        let mut opts = self.emit_options();
+        opts.dump_ssa = self.reloc_opts.dump_ssa && dump;
         badc::emit_native_reporting(program, self.cli.target, opts, None)
             .map(|e| (e.image, e.ssa_dump))
     }
@@ -408,9 +414,27 @@ impl EmbeddedSources<'_> {
     /// VC runtime).
     fn source_options(&self, label: &str, extra: &[(&str, &str)]) -> badc::CompileOptions {
         let defines = (extra.iter()).map(|(k, v)| (k.to_string(), v.to_string()));
-        (embedded_compile_options(self.cli, label))
+        // The sysroot's headers are searched after the bundled ones, which
+        // the runtime's sources never leave, so the own build takes none.
+        let front = if self.own_build {
+            badc::embedded_unit_options(label, self.reloc_opts.optimize)
+                .with_own_header_roots(self.cli.front.own_header_roots.clone())
+        } else {
+            embedded_compile_options(self.cli, label)
+        };
+        front
             .with_defines(defines.collect())
             .with_no_entry_point(true)
+    }
+
+    /// What an embedded source is emitted under: the runtime's own build's
+    /// options when they serve the link, else the link's.
+    fn emit_options(&self) -> badc::NativeOptions {
+        if self.own_build {
+            badc::runtime_emit_options(self.reloc_opts.optimize, self.reloc_opts.debug_info)
+        } else {
+            self.reloc_opts.clone().for_embedded_sources()
+        }
     }
 
     /// Compile the startup runtime for this image and append its
@@ -517,7 +541,7 @@ impl EmbeddedSources<'_> {
         } else {
             &[]
         };
-        let mut emit = self.reloc_opts.clone().for_embedded_sources();
+        let mut emit = self.emit_options();
         emit.dump_ssa = false;
         let emit = std::sync::Arc::new(emit);
         let this = &*self;

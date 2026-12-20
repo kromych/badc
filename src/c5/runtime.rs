@@ -111,6 +111,129 @@ pub fn embedded_unit_options(label: &str, optimize: bool) -> crate::c5::CompileO
         .with_own_source(true)
 }
 
+/// The emitter options of the runtime's own build at a level: code as a
+/// shared library's is, position-independent with no symbol assumed local
+/// to the image, so one build links into an executable, a position-
+/// dependent one and a shared library alike, and debug information at
+/// `-O0` only.
+pub fn runtime_emit_options(optimize: bool, debug_info: bool) -> crate::c5::NativeOptions {
+    let mut opts = crate::c5::NativeOptions::new().with_debug_info(debug_info && !optimize);
+    if optimize {
+        opts = opts.with_optimize();
+    }
+    opts.output_kind = crate::c5::OutputKind::Relocatable;
+    opts.pic = true;
+    opts.pie = false;
+    opts.pic_link = true;
+    opts.for_embedded_sources()
+}
+
+/// The emitter options that decide what the runtime's code may assume of
+/// the image: a link whose options differ from the runtime build's in one
+/// of these compiles the runtime under its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeAbi {
+    no_fp_regs: bool,
+    strict_align: bool,
+    red_zone: bool,
+    fixed_regs: crate::c5::FixedRegs,
+    code_model: crate::c5::CodeModel,
+    elf_class: crate::c5::ElfClass,
+    hardening: crate::c5::Hardening,
+    jump_tables: bool,
+    unwind_tables: bool,
+    omit_frame_pointer: Option<bool>,
+    sibling_calls: bool,
+    zero_init_in_bss: bool,
+    bss_segregate: bool,
+    no_plt: bool,
+    verify_ssa: bool,
+    freed_by_exit: bool,
+    exec_form: crate::c5::ExecForm,
+    mach_o: crate::c5::MachOImageOptions,
+    in_process: bool,
+}
+
+impl RuntimeAbi {
+    /// The ABI options of `opts`. Every field is named, so a new option
+    /// is placed in one of the groups before this compiles.
+    pub fn of(opts: &crate::c5::NativeOptions) -> RuntimeAbi {
+        let crate::c5::NativeOptions {
+            // The level selects the runtime's build.
+            optimize: _,
+            debug_info: _,
+            // The runtime's build sets these itself.
+            output_kind: _,
+            pic: _,
+            pie: _,
+            pic_link: _,
+            stack_protect: _,
+            profiling: _,
+            patchable_function_entry: _,
+            diag: _,
+            dump_ssa: _,
+            listing: _,
+            // Tuning: the runtime is built with the defaults. The x86
+            // features extend a baseline its code already runs on.
+            inline_cap: _,
+            unroll_loops: _,
+            vectorize_loops: _,
+            vectorize_slp: _,
+            min_function_alignment: _,
+            branches_within_32b: _,
+            conserve_stack: _,
+            frame_larger_than: _,
+            keep_local_labels: _,
+            x86_features: _,
+            no_fp_regs,
+            strict_align,
+            red_zone,
+            fixed_regs,
+            code_model,
+            elf_class,
+            hardening,
+            jump_tables,
+            unwind_tables,
+            omit_frame_pointer,
+            sibling_calls,
+            zero_init_in_bss,
+            bss_segregate,
+            no_plt,
+            verify_ssa,
+            freed_by_exit,
+            exec_form,
+            mach_o,
+            in_process,
+        } = opts;
+        RuntimeAbi {
+            no_fp_regs: *no_fp_regs,
+            strict_align: *strict_align,
+            red_zone: *red_zone,
+            fixed_regs: *fixed_regs,
+            code_model: *code_model,
+            elf_class: *elf_class,
+            hardening: *hardening,
+            jump_tables: *jump_tables,
+            unwind_tables: *unwind_tables,
+            omit_frame_pointer: *omit_frame_pointer,
+            sibling_calls: *sibling_calls,
+            zero_init_in_bss: *zero_init_in_bss,
+            bss_segregate: *bss_segregate,
+            no_plt: *no_plt,
+            verify_ssa: *verify_ssa,
+            freed_by_exit: *freed_by_exit,
+            exec_form: *exec_form,
+            mach_o: *mach_o,
+            in_process: *in_process,
+        }
+    }
+
+    /// Whether the runtime's own build serves a link emitting under `opts`.
+    pub fn serves(opts: &crate::c5::NativeOptions) -> bool {
+        Self::of(opts) == Self::of(&runtime_emit_options(opts.optimize, false))
+    }
+}
+
 /// The signature of the function an executable's entry stub calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EntryShape {
@@ -144,7 +267,6 @@ pub const RUNTIME_ENTRY: &str = "__badc_entry";
 
 /// Bind the call of `runtime`'s entry stub to `entry`, the function
 /// `#pragma entrypoint` or `--entry` names, `main` by default.
-#[cfg(feature = "std")]
 pub fn bind_runtime_entry(runtime: &mut crate::c5::NativeObject, entry: &str) {
     for s in &mut runtime.symbols {
         if s.name == RUNTIME_ENTRY && s.section == crate::c5::NativeSymSection::Undef {

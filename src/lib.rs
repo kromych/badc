@@ -192,8 +192,6 @@ pub use c5::{
 };
 
 #[cfg(all(feature = "linker", feature = "std"))]
-pub use c5::bind_runtime_entry;
-#[cfg(all(feature = "linker", feature = "std"))]
 pub use c5::{
     ArchiveInclusion, DataImportSlots, EtRel, ExportForm, ImageOptions, LdsEmit, LdsObject,
     LdsOptions, LdsResult, LinkOptions, LinkerScript, MergedNative, MergedSymbol, NativeMachine,
@@ -216,3 +214,5 @@ pub use c5::{
     write_import_library, write_native_image_and_pdb, write_native_image_from_merged,
     write_native_image_from_merged_ex,
 };
+#[cfg(feature = "linker")]
+pub use c5::{RuntimeAbi, bind_runtime_entry, runtime_emit_options};

@@ -64,7 +64,8 @@ Disassembly of section .text:
                	shlq	$0x3, %rax
                	addq	%r14, %rax
                	leaq	0x8(%rax), %r15
-               	movq	%r15, <rip> # <addr>
+               	leaq	<rip>, %rax # <addr>
+               	movq	%r15, (%rax)
                	leaq	<rip>, %rax # <addr>
                	leaq	<rip>, %rcx # <addr>
                	cmpq	%rcx, %rax
@@ -92,6 +93,7 @@ Disassembly of section .text:
                	popq	%r11
                	jmp	<addr>
 		...
+               	addb	%al, (%rax)
                	addb	%cl, -0x6f3c00b9(%rbp)
 
 <outside>:

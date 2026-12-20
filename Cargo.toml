@@ -51,6 +51,11 @@ path = "tests/cli_linker_smoke.rs"
 required-features = ["full"]
 
 [[test]]
+name = "cli_runtime"
+path = "tests/cli_runtime.rs"
+required-features = ["full"]
+
+[[test]]
 name = "cli_diagnostics"
 path = "tests/cli_diagnostics.rs"
 required-features = ["full"]

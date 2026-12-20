@@ -17,6 +17,7 @@
 
 #![cfg(all(feature = "std", feature = "target-wasm"))]
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::format;
 use alloc::string::String;
@@ -27,7 +28,7 @@ use super::link_err;
 use super::wasm_object::{WasmObject, is_wasm_object, parse_wasm_object};
 use crate::c5::codegen::wasm::abi::WasmFuncType;
 use crate::c5::codegen::wasm::encode::{
-    WasmEncoder, desc, patch_i32_leb_padded5, patch_u32_leb_padded5,
+    ValType, WasmEncoder, desc, op, patch_i32_leb_padded5, patch_u32_leb_padded5,
 };
 use crate::c5::codegen::wasm::reloc::{reloc_type, sym_flag, sym_kind};
 use crate::c5::codegen::wasm::{
@@ -60,6 +61,9 @@ pub struct WasmLinkOptions {
     pub stack_size: u32,
     pub allow_undefined: bool,
     pub pull_compiler_rt: bool,
+    /// Pull bundled WASI Preview 1 libc members on demand (hosted `wasm32-wasi`
+    /// without an external `--sysroot` libc).
+    pub pull_wasi_libc: bool,
     /// Undefined symbols forced into the link (`-u <sym>`).
     pub required: Vec<String>,
 }
@@ -79,6 +83,7 @@ impl Default for WasmLinkOptions {
             stack_size: DEFAULT_STACK_SIZE,
             allow_undefined: false,
             pull_compiler_rt: true,
+            pull_wasi_libc: false,
             required: Vec::new(),
         }
     }
@@ -95,7 +100,7 @@ pub struct WasmArchiveMember {
 /// Positional input item for [`link_wasm_items`], mirroring CLI command order.
 #[derive(Debug, Clone)]
 pub enum WasmLinkItem {
-    Object(WasmObject),
+    Object(Box<WasmObject>),
     Archive {
         path: String,
         members: Vec<WasmArchiveMember>,
@@ -109,7 +114,10 @@ pub fn link_wasm_objects(
     objects: Vec<WasmObject>,
     options: &WasmLinkOptions,
 ) -> Result<Vec<u8>, C5Error> {
-    let items = objects.into_iter().map(WasmLinkItem::Object).collect();
+    let items = objects
+        .into_iter()
+        .map(|obj| WasmLinkItem::Object(Box::new(obj)))
+        .collect();
     link_wasm_items(items, options)
 }
 
@@ -122,10 +130,10 @@ pub fn link_wasm_items(
     validate_options(options)?;
 
     // 1. Ingest objects, pull needed archive members, and pull on-demand compiler-rt.
-    let objs = collect_objects(items, options)?;
+    let (objs, on_demand_start) = collect_objects(items, options)?;
 
     // 2. Build the global symbol table with strong/weak resolution.
-    let globals = resolve_global_defs(&objs)?;
+    let globals = resolve_global_defs(&objs, on_demand_start)?;
 
     // 3. Determine link roots and run `--gc-sections` reachability.
     let liveness = compute_liveness(&objs, &globals, options)?;
@@ -258,7 +266,7 @@ fn record_object_syms(
 fn collect_objects(
     items: Vec<WasmLinkItem>,
     options: &WasmLinkOptions,
-) -> Result<Vec<WasmObject>, C5Error> {
+) -> Result<(Vec<WasmObject>, usize), C5Error> {
     let mut objs: Vec<WasmObject> = Vec::new();
     let mut defined: BTreeSet<String> = BTreeSet::new();
     let mut needed: BTreeSet<String> = BTreeSet::new();
@@ -324,6 +332,7 @@ fn collect_objects(
     for item in items {
         match item {
             WasmLinkItem::Object(obj) => {
+                let obj = *obj;
                 record_object_syms(&obj, &mut defined, &mut needed);
                 objs.push(obj);
             }
@@ -378,50 +387,117 @@ fn collect_objects(
         }
     }
 
-    if options.pull_compiler_rt {
-        pull_compiler_rt_objects(options.target, &mut objs, &mut defined, &mut needed)?;
+    let on_demand_start = objs.len();
+    if options.pull_wasi_libc || options.pull_compiler_rt {
+        pull_on_demand_objects(
+            options.target,
+            options.pull_wasi_libc,
+            &mut objs,
+            &mut defined,
+            &mut needed,
+        )?;
     }
 
-    Ok(objs)
+    Ok((objs, on_demand_start))
 }
 
-fn pull_compiler_rt_objects(
-    target: Target,
-    objs: &mut Vec<WasmObject>,
-    defined: &mut BTreeSet<String>,
-    needed: &mut BTreeSet<String>,
-) -> Result<(), C5Error> {
-    let maybe_rt = needed
-        .iter()
-        .any(|n| n.starts_with("__") || n.ends_with('q'));
-    if !maybe_rt {
-        return Ok(());
+/// The bundled runtime a Wasm link pulls from, kept per thread for its
+/// later links: the pool compiles a source once a name it defines is
+/// wanted, and each pulled member is lowered to an object once.
+struct RuntimePool {
+    sources: super::on_demand::OnDemandSources,
+    objects: core::cell::RefCell<BTreeMap<String, WasmObject>>,
+}
+
+impl RuntimePool {
+    fn new(wasi_libc: bool) -> Self {
+        let (target, mut copts) = (
+            Target::Wasm32Wasi,
+            crate::c5::compiler::CompileOptions::default(),
+        );
+        let target = if wasi_libc {
+            target
+        } else {
+            copts.freestanding = true;
+            Target::Wasm32
+        };
+        Self {
+            sources: super::on_demand::OnDemandSources::new(target, copts),
+            objects: core::cell::RefCell::new(BTreeMap::new()),
+        }
     }
-    let sources = super::on_demand::OnDemandSources::new(
-        target,
-        crate::c5::compiler::CompileOptions::default(),
-    );
-    let reloc_opts = NativeOptions {
-        output_kind: OutputKind::Relocatable,
-        optimize: cfg!(feature = "optimizer"),
-        ..Default::default()
-    };
-    super::on_demand::select(sources.members()?, defined, needed, |m| {
-        let mut prog = m.program.clone();
-        prog.weak_refs_by_name = true;
-        let build = crate::c5::codegen::wasm::lower_unit(&prog, target, &reloc_opts)?;
-        let bytes = crate::c5::object::wasm::write_wasm_relocatable(&build);
+
+    /// The object of member `m`, lowered on first use.
+    fn object(&self, m: &super::on_demand::Member, target: Target) -> Result<WasmObject, C5Error> {
         let label = if m.program.source_path.is_empty() {
             "compiler-rt"
         } else {
             m.program.source_path.as_str()
         };
+        if let Some(obj) = self.objects.borrow().get(label) {
+            return Ok(obj.clone());
+        }
+        let reloc_opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            optimize: cfg!(feature = "optimizer"),
+            ..Default::default()
+        };
+        let mut prog = m.program.clone();
+        prog.weak_refs_by_name = true;
+        let build = crate::c5::codegen::wasm::lower_unit(&prog, target, &reloc_opts)?;
+        let bytes = crate::c5::object::wasm::write_wasm_relocatable(&build);
         let obj = parse_wasm_object(&bytes, label)?;
-        let (mut own, mut left) = (BTreeSet::new(), BTreeSet::new());
-        record_object_syms(&obj, &mut own, &mut left);
-        objs.push(obj);
-        Ok(left.into_iter().collect())
-    })
+        self.objects
+            .borrow_mut()
+            .insert(label.to_string(), obj.clone());
+        Ok(obj)
+    }
+}
+
+/// Join the runtime members, and with `wasi_libc` the WASI C library
+/// members, that define a name `needed` holds, as a link pulls archive
+/// members.
+fn pull_on_demand_objects(
+    target: Target,
+    wasi_libc: bool,
+    objs: &mut Vec<WasmObject>,
+    defined: &mut BTreeSet<String>,
+    needed: &mut BTreeSet<String>,
+) -> Result<(), C5Error> {
+    if needed.is_empty() {
+        return Ok(());
+    }
+    let wasi_libc = wasi_libc && target.is_wasi();
+    if !wasi_libc
+        && !needed
+            .iter()
+            .any(|n| n.starts_with("__") || n.ends_with('q'))
+    {
+        return Ok(());
+    }
+    std::thread_local! {
+        static RT: RuntimePool = RuntimePool::new(false);
+        static WASI: RuntimePool = RuntimePool::new(true);
+    }
+    let pull = |pool: &RuntimePool| {
+        let unit_target = if wasi_libc {
+            Target::Wasm32Wasi
+        } else {
+            Target::Wasm32
+        };
+        super::on_demand::select(pool.sources.members()?, defined, needed, |m| {
+            let obj = pool.object(m, unit_target)?;
+            let (mut own, mut left) = (BTreeSet::new(), BTreeSet::new());
+            record_object_syms(&obj, &mut own, &mut left);
+            objs.push(obj);
+            Ok(left.into_iter().collect())
+        })
+    };
+    if wasi_libc {
+        WASI.with(pull)
+    } else {
+        RT.with(pull)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,7 +523,10 @@ struct GlobalEntry {
     export_names: Vec<String>,
 }
 
-fn resolve_global_defs(objs: &[WasmObject]) -> Result<BTreeMap<String, GlobalEntry>, C5Error> {
+fn resolve_global_defs(
+    objs: &[WasmObject],
+    on_demand_start: usize,
+) -> Result<BTreeMap<String, GlobalEntry>, C5Error> {
     let mut globals: BTreeMap<String, GlobalEntry> = BTreeMap::new();
     for (oi, obj) in objs.iter().enumerate() {
         let imp_count = obj.func_imports.len() as u32;
@@ -506,7 +585,10 @@ fn resolve_global_defs(objs: &[WasmObject]) -> Result<BTreeMap<String, GlobalEnt
                 }
             }
 
-            let is_weak = (sym.flags & sym_flag::BINDING_WEAK) != 0;
+            // Symbols from bundled on-demand libc/compiler-rt pools act as weak
+            // fallbacks so user-defined library names override them cleanly
+            // without requiring one `.o` per function.
+            let is_weak = (sym.flags & sym_flag::BINDING_WEAK) != 0 || oi >= on_demand_start;
             let is_hidden = (sym.flags & sym_flag::VISIBILITY_HIDDEN) != 0;
             let is_exported = (sym.flags & sym_flag::EXPORTED) != 0 || !export_names.is_empty();
             let no_strip = (sym.flags & sym_flag::NO_STRIP) != 0 || is_exported;
@@ -541,6 +623,17 @@ fn resolve_global_defs(objs: &[WasmObject]) -> Result<BTreeMap<String, GlobalEnt
             } else {
                 globals.insert(sym.name.clone(), entry);
             }
+        }
+    }
+    // Compatibility with Clang `--target=wasm32-wasi` objects, which emit
+    // `__main_argc_argv` or `__main_void` instead of `main`.
+    if !globals.contains_key("main") {
+        let alias = globals
+            .get("__main_argc_argv")
+            .or_else(|| globals.get("__main_void"))
+            .cloned();
+        if let Some(entry) = alias {
+            globals.insert(String::from("main"), entry);
         }
     }
     Ok(globals)
@@ -880,6 +973,9 @@ fn compute_liveness(
     for exp in &explicit_exports {
         mark_global(exp, &mut queue);
     }
+    for req in &options.required {
+        mark_global(req, &mut queue);
+    }
     for (name, entry) in globals {
         if entry.no_strip || entry.is_exported || (options.export_all && !entry.is_hidden) {
             mark_global(name, &mut queue);
@@ -960,6 +1056,8 @@ struct LinkPlan {
     import_map: BTreeMap<(String, String), u32>,
     weak_stubs: Vec<(WasmFuncType, u32)>,
     weak_stub_map: BTreeMap<WasmFuncType, u32>,
+    sig_thunks: Vec<(usize, usize, WasmFuncType, u32)>,
+    sig_thunk_map: BTreeMap<(usize, usize, WasmFuncType), u32>,
     func_remap: BTreeMap<(usize, usize), u32>,
     ctors_wasm_idx: Option<u32>,
     ctors_calls: Vec<(u32, usize)>,
@@ -967,6 +1065,20 @@ struct LinkPlan {
     table_elems: Vec<u32>,
     has_indirect_call: bool,
     ctors_needed: bool,
+}
+
+fn import_sig_of_sym(obj: &WasmObject, sym_idx: usize) -> Option<WasmFuncType> {
+    let sym = obj.symbols.get(sym_idx)?;
+    if sym.kind != sym_kind::FUNCTION || (sym.flags & sym_flag::UNDEFINED) == 0 {
+        return None;
+    }
+    let imp = obj.func_imports.get(sym.elem_index as usize)?;
+    obj.types.get(imp.type_idx as usize).cloned()
+}
+
+fn defined_sig_of(objs: &[WasmObject], oi: usize, fi: usize) -> Option<&WasmFuncType> {
+    let f = objs.get(oi)?.funcs.get(fi)?;
+    objs[oi].types.get(f.type_idx as usize)
 }
 
 impl LinkPlan {
@@ -1039,6 +1151,8 @@ fn build_link_plan(
         import_map: BTreeMap::new(),
         weak_stubs: Vec::new(),
         weak_stub_map: BTreeMap::new(),
+        sig_thunks: Vec::new(),
+        sig_thunk_map: BTreeMap::new(),
         func_remap: BTreeMap::new(),
         ctors_wasm_idx: None,
         ctors_calls: Vec::new(),
@@ -1117,6 +1231,25 @@ fn build_link_plan(
                                 plan.weak_stubs.push((sig, ty_idx));
                             }
                         }
+                        ResolvedSym::Func {
+                            obj: target_oi,
+                            func_idx: target_fi,
+                        } if r.kind == reloc_type::FUNCTION_INDEX_LEB => {
+                            if let (Some(caller_sig), Some(callee_sig)) = (
+                                import_sig_of_sym(obj, r.index as usize),
+                                defined_sig_of(objs, target_oi, target_fi),
+                            ) && caller_sig != *callee_sig
+                            {
+                                let key = (target_oi, target_fi, caller_sig.clone());
+                                if !plan.sig_thunk_map.contains_key(&key) {
+                                    let ty_idx = plan.intern_type(caller_sig.clone());
+                                    let ord = plan.sig_thunks.len() as u32;
+                                    plan.sig_thunk_map.insert(key, ord);
+                                    plan.sig_thunks
+                                        .push((target_oi, target_fi, caller_sig, ty_idx));
+                                }
+                            }
+                        }
                         ResolvedSym::SynthCtors => {
                             plan.ctors_needed = true;
                         }
@@ -1184,6 +1317,13 @@ fn assign_indices_and_table(
         *slot += stub_base;
     }
     next_fn_idx += plan.weak_stubs.len() as u32;
+
+    // Remap cross-TU signature-adaptation thunks to final Wasm function indices.
+    let thunk_base = next_fn_idx;
+    for slot in plan.sig_thunk_map.values_mut() {
+        *slot += thunk_base;
+    }
+    next_fn_idx += plan.sig_thunks.len() as u32;
 
     // Gather live constructors sorted by `(priority, obj_idx, order)`.
     let mut ctors: Vec<(u32, usize, usize, u32, usize)> = Vec::new();
@@ -1407,14 +1547,29 @@ fn patch_and_emit(
                     reloc_type::FUNCTION_INDEX_LEB => {
                         let widx =
                             match resolve_sym_ref(objs, globals, oi, r.index as usize, options)? {
-                                ResolvedSym::Func { obj, func_idx } => {
-                                    *plan.func_remap.get(&(obj, func_idx)).ok_or_else(|| {
-                                        link_err(
-                                            Code::RELOCATION,
-                                            MODULE,
-                                            "missing live function remap",
-                                        )
-                                    })?
+                                ResolvedSym::Func {
+                                    obj: target_oi,
+                                    func_idx: target_fi,
+                                } => {
+                                    let adapted = import_sig_of_sym(obj, r.index as usize)
+                                        .and_then(|caller_sig| {
+                                            plan.sig_thunk_map
+                                                .get(&(target_oi, target_fi, caller_sig))
+                                                .copied()
+                                        });
+                                    match adapted {
+                                        Some(tidx) => tidx,
+                                        None => *plan
+                                            .func_remap
+                                            .get(&(target_oi, target_fi))
+                                            .ok_or_else(|| {
+                                                link_err(
+                                                    Code::RELOCATION,
+                                                    MODULE,
+                                                    "missing live function remap",
+                                                )
+                                            })?,
+                                    }
                                 }
                                 ResolvedSym::ImportFunc { module, field, .. } => {
                                     *plan.import_map.get(&(module, field)).ok_or_else(|| {
@@ -1537,6 +1692,30 @@ fn patch_and_emit(
             type_idx: *ty_idx,
             locals: Vec::new(),
             body: enc.into_bytes(),
+            relocs: Vec::new(),
+        });
+    }
+
+    // Emit synthesized cross-TU signature-adaptation thunks.
+    for (i, (target_oi, target_fi, caller_sig, ty_idx)) in plan.sig_thunks.iter().enumerate() {
+        let callee_wasm_idx = *plan
+            .func_remap
+            .get(&(*target_oi, *target_fi))
+            .ok_or_else(|| link_err(Code::RELOCATION, MODULE, "missing thunk target remap"))?;
+        let callee_sig = defined_sig_of(objs, *target_oi, *target_fi).ok_or_else(|| {
+            link_err(
+                Code::MALFORMED_INPUT,
+                MODULE,
+                "missing thunk target signature",
+            )
+        })?;
+        let body = emit_sig_thunk_body(caller_sig, callee_sig, callee_wasm_idx);
+        final_funcs.push(WasmFunc {
+            name: format!("__wasm_sig_thunk_{i}"),
+            ent_pc: usize::MAX,
+            type_idx: *ty_idx,
+            locals: Vec::new(),
+            body,
             relocs: Vec::new(),
         });
     }
@@ -1755,4 +1934,63 @@ fn build_final_exports(
     }
 
     exports
+}
+
+fn push_zero_val(enc: &mut WasmEncoder, ty: ValType) {
+    match ty {
+        ValType::I32 => enc.i32_const(0),
+        ValType::I64 => enc.i64_const(0),
+        ValType::F32 => enc.f32_const_bits(0),
+        ValType::F64 => enc.f64_const_bits(0),
+        ValType::V128 => enc.v128_const_zero(),
+        ValType::FuncRef => enc.unreachable(),
+    }
+}
+
+fn emit_val_convert(enc: &mut WasmEncoder, from: ValType, to: ValType) {
+    if from == to {
+        return;
+    }
+    match (from, to) {
+        (ValType::I32, ValType::I64) => enc.op(op::I64_EXTEND_I32_U),
+        (ValType::I64, ValType::I32) => enc.op(op::I32_WRAP_I64),
+        (ValType::F32, ValType::F64) => enc.op(op::F64_PROMOTE_F32),
+        (ValType::F64, ValType::F32) => enc.op(op::F32_DEMOTE_F64),
+        _ => {
+            enc.drop_();
+            push_zero_val(enc, to);
+        }
+    }
+}
+
+fn emit_sig_thunk_body(
+    caller_sig: &WasmFuncType,
+    callee_sig: &WasmFuncType,
+    callee_wasm_idx: u32,
+) -> Vec<u8> {
+    let mut enc = WasmEncoder::new();
+    for (i, &dst_ty) in callee_sig.params.iter().enumerate() {
+        if let Some(&src_ty) = caller_sig.params.get(i) {
+            enc.local_get(i as u32);
+            emit_val_convert(&mut enc, src_ty, dst_ty);
+        } else {
+            push_zero_val(&mut enc, dst_ty);
+        }
+    }
+    enc.call(callee_wasm_idx);
+    match (callee_sig.results.as_slice(), caller_sig.results.as_slice()) {
+        ([], []) => {}
+        ([_], []) => enc.drop_(),
+        ([], [want]) => push_zero_val(&mut enc, *want),
+        ([got], [want]) => emit_val_convert(&mut enc, *got, *want),
+        (gots, wants) => {
+            for _ in gots {
+                enc.drop_();
+            }
+            for &want in wants {
+                push_zero_val(&mut enc, want);
+            }
+        }
+    }
+    enc.into_bytes()
 }

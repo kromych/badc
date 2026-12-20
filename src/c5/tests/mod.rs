@@ -100,6 +100,8 @@ mod vm_debugger;
 mod vm_debugger_stepping;
 mod vm_debugger_values;
 mod vm_host_ext;
+#[cfg(all(feature = "linker", feature = "target-wasm"))]
+mod wasi;
 mod wasm;
 #[cfg(all(feature = "native-emit", feature = "target-wasm"))]
 mod wasm32;

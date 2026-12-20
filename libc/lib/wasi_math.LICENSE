@@ -1,0 +1,205 @@
+The files libc/lib/wasi_math.c, wasi_math_exp.c, wasi_math_log.c,
+wasi_math_trig.c and wasi_math_special.c are derived from musl libc's
+src/math and src/internal/libm.h, as distributed in Zig 0.15.2's
+lib/libc/musl. Each holds the functions of the musl files listed beside it:
+
+  wasi_math.c          __math_xflow.c, __math_oflow.c, __math_uflow.c,
+                       __math_divzero.c, __math_invalid.c, __math_xflowf.c,
+                       __math_oflowf.c, __math_uflowf.c, __math_divzerof.c,
+                       __math_invalidf.c, frexp.c, frexpf.c, scalbn.c,
+                       scalbnf.c, modf.c, modff.c, round.c, roundf.c,
+                       rint.c, rintf.c, nearbyint.c, nearbyintf.c, lrint.c,
+                       lrintf.c, llrint.c, llrintf.c, lround.c, lroundf.c,
+                       llround.c, llroundf.c, fmin.c, fminf.c, fmax.c,
+                       fmaxf.c, ilogb.c, ilogbf.c, logb.c, logbf.c,
+                       nextafter.c, nextafterf.c, nexttoward.c,
+                       nexttowardf.c, fmod.c, fmodf.c, remquo.c, remquof.c,
+                       remainder.c, remainderf.c, fma.c, fmaf.c, hypot.c,
+                       hypotf.c, cbrtf.c
+  wasi_math_exp.c      expm1.c, __expo2.c, sinh.c, cosh.c, tanh.c, expm1f.c,
+                       __expo2f.c, sinhf.c, coshf.c, tanhf.c
+  wasi_math_log.c      log10.c, log1p.c, asinh.c, acosh.c, atanh.c,
+                       log10f.c, log1pf.c, asinhf.c, acoshf.c, atanhf.c
+  wasi_math_trig.c     __rem_pio2_large.c, __rem_pio2.c, __sin.c, __cos.c,
+                       __tan.c, sin.c, cos.c, tan.c, __rem_pio2f.c,
+                       __sindf.c, __cosdf.c, __tandf.c, sinf.c, cosf.c,
+                       tanf.c, asin.c, acos.c, atan.c, atan2.c, asinf.c,
+                       acosf.c, atanf.c, atan2f.c
+  wasi_math_special.c  erf.c, erff.c, lgamma_r.c, lgammaf_r.c, lgamma.c,
+                       lgammaf.c, tgamma.c, tgammaf.c
+
+That distribution omits sin.c, cos.c, tan.c, sinf.c, cosf.c and tanf.c;
+they are reconstructed from musl's and checked against the libm crate
+0.2.16's transliteration of them. The ports drop the comments other than
+the notices, make the internal functions static unless another of the
+files calls them, and rename a static name two files share. <math.h>
+defines scalbn and scalbnf inline through ldexp and ldexpf, which take the
+bodies of scalbn.c and scalbnf.c. rint and rintf round in the direction
+fesetround last set, which the files keep as software state, and lrint
+takes musl's generic form, which calls rint; nexttoward and nexttowardf
+compare y through its binary128 encoding. The `long double` functions
+round their argument to double and call the double function.
+
+The functions whose results the interpreter computes from src/math come
+from the files src/math ports, the libm crate 0.2.16's: wasi_math.c holds
+cbrt.rs, wasi_math_exp.c holds exp.rs, exp2.rs, pow.rs, expf.rs, exp2f.rs
+and powf.rs, and wasi_math_log.c holds log.rs, log2.rs, logf.rs and
+log2f.rs, in C, so that the two give the same results bit for bit. The
+crate's files port FreeBSD's msun and CORE-MATH; src/math/LICENSE
+identifies the crate.
+
+musl's license follows, its copyright sign written "(c)" and its authors'
+names in ASCII, then its notes on the math library, then the libm crate's
+license. The notices of the files ported are at the top of each of the
+files above.
+
+----------------------------------------------------------------------
+musl as a whole is licensed under the following standard MIT license:
+
+----------------------------------------------------------------------
+Copyright (c) 2005-2020 Rich Felker, et al.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+----------------------------------------------------------------------
+
+Authors/contributors include:
+
+A. Wilcox
+Ada Worcester
+Alex Dowad
+Alex Suykov
+Alexander Monakov
+Andre McCurdy
+Andrew Kelley
+Anthony G. Basile
+Aric Belsito
+Arvid Picciani
+Bartosz Brachaczek
+Benjamin Peterson
+Bobby Bingham
+Boris Brezillon
+Brent Cook
+Chris Spiegel
+Clement Vasseur
+Daniel Micay
+Daniel Sabogal
+Daurnimator
+David Carlier
+David Edelsohn
+Denys Vlasenko
+Dmitry Ivanov
+Dmitry V. Levin
+Drew DeVault
+Emil Renner Berthing
+Fangrui Song
+Felix Fietkau
+Felix Janda
+Gianluca Anzolin
+Hauke Mehrtens
+He X
+Hiltjo Posthuma
+Isaac Dunham
+Jaydeep Patil
+Jens Gustedt
+Jeremy Huntwork
+Jo-Philipp Wich
+Joakim Sindholt
+John Spencer
+Julien Ramseier
+Justin Cormack
+Kaarle Ritvanen
+Khem Raj
+Kylie McClain
+Leah Neukirchen
+Luca Barbato
+Luka Perkov
+M Farkas-Dyck (Strake)
+Mahesh Bodapati
+Markus Wichmann
+Masanori Ogino
+Michael Clark
+Michael Forney
+Mikhail Kremnyov
+Natanael Copa
+Nicholas J. Kain
+orc
+Pascal Cuoq
+Patrick Oppenlander
+Petr Hosek
+Petr Skocik
+Pierre Carrier
+Reini Urban
+Rich Felker
+Richard Pennington
+Ryan Fairfax
+Samuel Holland
+Segev Finer
+Shiz
+sin
+Solar Designer
+Stefan Kristiansson
+Stefan O'Rear
+Szabolcs Nagy
+Timo Teras
+Trutz Behn
+Valentin Ochs
+Will Dietz
+William Haddon
+William Pitcock
+
+Much of the math library code (src/math/* and src/complex/*) is
+Copyright (c) 1993,2004 Sun Microsystems or
+Copyright (c) 2003-2011 David Schultz or
+Copyright (c) 2003-2009 Steven G. Kargl or
+Copyright (c) 2003-2009 Bruce D. Evans or
+Copyright (c) 2008 Stephen L. Moshier or
+Copyright (c) 2017-2018 Arm Limited
+and labelled as such in comments in the individual source files. All
+have been licensed under extremely permissive terms.
+
+All other files which have no copyright comments are original works
+produced specifically for use as part of this library, written either
+by Rich Felker, the main author of the library, or by one or more
+contibutors listed above. Details on authorship of individual files
+can be found in the git version control history of the project. The
+omission of copyright and license comments in each file is in the
+interest of source tree size.
+
+----------------------------------------------------------------------
+rust-lang/libm as a whole is available for use under the MIT license:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+----------------------------------------------------------------------

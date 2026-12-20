@@ -145,7 +145,8 @@ fn arg(name: &str, args: &[i64], i: usize) -> Result<i64, C5Error> {
 
 /// `open`'s `flags` decoded: `O_APPEND`, `O_CREAT`, `O_TRUNC` and `O_EXCL`
 /// as the target's `<fcntl.h>` numbers them, msvcrt's `_O_*` on Windows.
-/// `None` for an access mode other than read, write, or both.
+/// The WASI header numbers them as Linux does. `None` for an access mode
+/// other than read, write, or both.
 fn decode(target: Target, flags: i64) -> Option<OpenHow> {
     let bits: [i64; 4] = match target {
         Target::LinuxX64 | Target::LinuxAarch64 | Target::Wasm32 | Target::Wasm32Wasi => {

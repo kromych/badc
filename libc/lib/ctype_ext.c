@@ -2,7 +2,7 @@
 // not export it. The file compiles to nothing elsewhere; the native-link
 // driver offers it like an archive member.
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__wasi__)
 
 #include <ctype.h>
 

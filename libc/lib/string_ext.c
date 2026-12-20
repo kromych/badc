@@ -2,8 +2,8 @@
 // libraries export: GNU `strchrnul` / `memrchr` / `explicit_bzero`,
 // which neither libSystem nor msvcrt has, BSD `strlcpy` / `strlcat`,
 // which glibc has only above the version floor, and POSIX `strndup`,
-// BSD `strsep`, GNU `memmem` and C99's three-argument `wcstok`, which
-// msvcrt has not. Each
+// BSD `strsep` and GNU `memmem`, which msvcrt and the WASI C library have
+// not, and C99's three-argument `wcstok`, which msvcrt has not. Each
 // block is gated to the targets
 // with no definition
 // to bind, so elsewhere this file compiles to nothing. The native-link
@@ -78,8 +78,7 @@ size_t strlcat(char *restrict dst, const char *restrict src, size_t size) {
 
 #endif
 
-#ifdef _WIN32
-#include <__badc_windows.h>
+#if defined(_WIN32) || defined(__wasi__)
 
 // BSD: split `*stringp` at the first byte of `delim`, which is
 // overwritten with NUL; `*stringp` moves past it, or to null at the end.
@@ -135,6 +134,9 @@ void *memmem(const void *haystack, size_t haystacklen,
     }
     return 0;
 }
+
+#ifdef _WIN32
+#include <__badc_windows.h>
 
 // C99 7.24.4.5.7: the position lives in `*ptr`. msvcrt.dll's `wcstok`
 // export is the two-argument form. As in the UCRT, a null `ptr` takes a
@@ -195,4 +197,5 @@ wchar_t *_wcstok(wchar_t *s, const wchar_t *delim) {
 __typeof__(__c5_wcstok) __c5_weak_wcstok __asm__("wcstok")
     __attribute__((weak, alias("__c5_wcstok")));
 
+#endif
 #endif

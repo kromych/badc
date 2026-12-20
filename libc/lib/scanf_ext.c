@@ -7,7 +7,7 @@
 // and strtold. Elsewhere the file is empty; the link offers it like an
 // archive member.
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__wasi__)
 
 #include <ctype.h>
 #include <limits.h>
@@ -461,6 +461,12 @@ static int scan(struct input *in, const void *format, va_list ap) {
     return assigned;
 }
 
+#ifdef __wasi__
+// A WASI Preview 1 program runs one thread, so a stream takes no lock.
+#define _lock_file(stream) ((void)(stream))
+#define _unlock_file(stream) ((void)(stream))
+#endif
+
 // C11 7.21.2p8: the stream's lock is held across the call.
 static int scan_stream(FILE *stream, int wide, unsigned long long options, const void *format,
                        va_list ap) {
@@ -475,6 +481,7 @@ int vfscanf(FILE *restrict stream, const char *restrict format, va_list ap) {
     return scan_stream(stream, 0, 0, format, ap);
 }
 
+#ifdef _WIN32
 // The UCRT's stream scanners, which an object compiled against its headers
 // calls, scan msvcrt.dll's streams under the caller's options.
 int __stdio_common_vfscanf(unsigned long long options, FILE *stream, const char *format,
@@ -486,6 +493,7 @@ int __stdio_common_vfwscanf(unsigned long long options, FILE *stream, const wcha
                             _locale_t loc, va_list ap) {
     return scan_stream(stream, 1, options, format, ap);
 }
+#endif
 
 int vscanf(const char *restrict format, va_list ap) {
     return vfscanf(stdin, format, ap);

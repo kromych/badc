@@ -36,16 +36,18 @@
 // `*` reached; and under FNM_PATHNAME an escaped `/` still matches a
 // separator that a wildcard expansion has already passed.
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__wasi__)
 
 #include <fnmatch.h>
 #include <regex.h>
 #include <stddef.h>
 
+#ifdef _WIN32
 #pragma dylib(msvcrt, "msvcrt.dll")
 #pragma binding(msvcrt::malloc, "malloc")
 #pragma binding(msvcrt::realloc, "realloc")
 #pragma binding(msvcrt::free, "free")
+#endif
 
 extern void *malloc(size_t size);
 extern void *realloc(void *ptr, size_t size);

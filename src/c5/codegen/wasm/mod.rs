@@ -368,7 +368,8 @@ pub(crate) fn lower_unit(
         });
     }
 
-    // 5. Constructors: record `WASM_INIT_FUNCS` in `.o`, or synthesize `__wasm_call_ctors`.
+    // 5. Constructors and destructors: record `WASM_INIT_FUNCS` in a `.o`, or
+    // synthesize `__wasm_call_ctors`.
     let (ctors_idx, mut init_funcs) = if relocatable {
         let mut inits = Vec::new();
         for f in &program.init_funcs {
@@ -381,6 +382,9 @@ pub(crate) fn lower_unit(
                     sym_index,
                 });
             }
+        }
+        if target.is_wasi() {
+            synthesize_wasi_dtor_reg(&mut ctx, program, &mut wasm_funcs, &mut inits);
         }
         (None, inits)
     } else {
@@ -646,16 +650,13 @@ fn link_name_for_pc(program: &Program, ent_pc: usize) -> Option<&str> {
         .map(|s| s.link_name())
 }
 
-fn default_import_module(target: Target) -> &'static str {
-    if target.is_wasi() {
-        "wasi_snapshot_preview1"
-    } else {
-        "env"
-    }
+fn default_import_module(_target: Target) -> &'static str {
+    "env"
 }
 
 struct PendingImport {
     sig: WasmFuncType,
+    sig_from_call: bool,
     unit_sym: Option<(usize, usize)>,
     bindings: Vec<(usize, i64)>,
     ext_pcs: Vec<(usize, usize)>,
@@ -673,6 +674,7 @@ fn collect_imports(
 
     let mut note_import = |name: &str,
                            sig: WasmFuncType,
+                           sig_from_call: bool,
                            unit_sym: Option<(usize, usize)>,
                            binding: Option<(usize, i64)>,
                            ext_pc: Option<(usize, usize)>| {
@@ -682,11 +684,16 @@ fn collect_imports(
         let entry = wanted_by_name
             .entry(String::from(name))
             .or_insert_with(|| PendingImport {
-                sig,
+                sig: sig.clone(),
+                sig_from_call,
                 unit_sym,
                 bindings: Vec::new(),
                 ext_pcs: Vec::new(),
             });
+        if sig_from_call && !entry.sig_from_call {
+            entry.sig = sig;
+            entry.sig_from_call = true;
+        }
         if entry.unit_sym.is_none() {
             entry.unit_sym = unit_sym;
         }
@@ -735,6 +742,7 @@ fn collect_imports(
                             note_import(
                                 sym.link_name(),
                                 sig,
+                                true,
                                 Some((uid, sym_i as usize)),
                                 None,
                                 Some((uid, *target_pc)),
@@ -752,6 +760,7 @@ fn collect_imports(
                             note_import(
                                 name,
                                 sig,
+                                true,
                                 sym_i.map(|i| (uid, i)),
                                 None,
                                 Some((uid, *target_pc)),
@@ -768,6 +777,7 @@ fn collect_imports(
                             note_import(
                                 sym.link_name(),
                                 sig,
+                                true,
                                 Some((uid, sym_i)),
                                 Some((uid, *binding_idx)),
                                 None,
@@ -782,6 +792,7 @@ fn collect_imports(
                                 note_import(
                                     sym.link_name(),
                                     sig,
+                                    false,
                                     Some((uid, sym_i as usize)),
                                     None,
                                     Some((uid, *ent_pc)),
@@ -804,6 +815,7 @@ fn collect_imports(
                                 note_import(
                                     name,
                                     sig,
+                                    false,
                                     sym_i.map(|i| (uid, i)),
                                     None,
                                     Some((uid, *ent_pc)),
@@ -818,6 +830,7 @@ fn collect_imports(
                             note_import(
                                 sym.link_name(),
                                 sig,
+                                false,
                                 Some((uid, sym_i)),
                                 Some((uid, *binding_idx)),
                                 None,
@@ -836,6 +849,7 @@ fn collect_imports(
                     note_import(
                         sym.link_name(),
                         sig,
+                        false,
                         Some((uid, sym_i)),
                         Some((uid, binding_idx)),
                         None,
@@ -857,6 +871,7 @@ fn collect_imports(
                     note_import(
                         sym.link_name(),
                         sig,
+                        false,
                         Some((uid, sym_i)),
                         Some((uid, binding_idx)),
                         Some((uid, pc)),
@@ -876,7 +891,14 @@ fn collect_imports(
                             params: Vec::new(),
                             results: Vec::new(),
                         });
-                    note_import(name, sig, sym_i.map(|i| (uid, i)), None, Some((uid, pc)));
+                    note_import(
+                        name,
+                        sig,
+                        false,
+                        sym_i.map(|i| (uid, i)),
+                        None,
+                        Some((uid, pc)),
+                    );
                 }
             }
         }
@@ -895,10 +917,21 @@ fn collect_imports(
                 }) {
                     let sym = &program.symbols[sym_i];
                     let sig = sym_fallback_sig(sym, target);
-                    note_import(&r.symbol_name, sig, Some((uid, sym_i)), None, None);
+                    note_import(&r.symbol_name, sig, false, Some((uid, sym_i)), None, None);
                 }
             }
         }
+    }
+
+    if ctx.relocatable
+        && target.is_wasi()
+        && units[0].program.init_funcs.iter().any(|f| f.is_destructor)
+    {
+        let atexit_sig = WasmFuncType {
+            params: vec![encode::ValType::I32],
+            results: vec![encode::ValType::I32],
+        };
+        note_import("atexit", atexit_sig, true, None, None, None);
     }
 
     let def_mod = default_import_module(target);
@@ -967,8 +1000,27 @@ fn resolve_import_names(
 
 fn sym_fallback_sig(sym: &crate::c5::symbol::Symbol, target: Target) -> WasmFuncType {
     let mut params = Vec::new();
+    let is_f128_ret = crate::c5::compiler::types::is_long_double_ty(sym.type_)
+        && target.long_double() == crate::c5::codegen::LongDoubleKind::Binary128;
+    let is_void_ret = crate::c5::compiler::types::is_void_ty(sym.type_);
+    let results = if is_f128_ret {
+        params.push(ValType::I32);
+        Vec::new()
+    } else if is_void_ret {
+        Vec::new()
+    } else if let Some(ty) = scalar_tag_valtype(sym.type_, target) {
+        vec![ty]
+    } else {
+        params.push(ValType::I32);
+        Vec::new()
+    };
     for &ty_tag in sym.params() {
-        if let Some(ty) = scalar_tag_valtype(ty_tag, target) {
+        if crate::c5::compiler::types::is_long_double_ty(ty_tag)
+            && target.long_double() == crate::c5::codegen::LongDoubleKind::Binary128
+        {
+            params.push(ValType::I64);
+            params.push(ValType::I64);
+        } else if let Some(ty) = scalar_tag_valtype(ty_tag, target) {
             params.push(ty);
         } else {
             params.push(ValType::I32);
@@ -977,10 +1029,6 @@ fn sym_fallback_sig(sym: &crate::c5::symbol::Symbol, target: Target) -> WasmFunc
     if sym.is_variadic() {
         params.push(ValType::I32);
     }
-    let results = match scalar_tag_valtype(sym.type_, target) {
-        Some(ty) => vec![ty],
-        None => Vec::new(),
-    };
     WasmFuncType { params, results }
 }
 
@@ -1032,6 +1080,90 @@ fn synthesize_table_addends(
         kind: sym_kind::FUNCTION,
         flags: sym_flag::BINDING_LOCAL,
         name,
+        elem_index: wasm_idx,
+        data_seg: 0,
+        data_off: 0,
+        data_size: 0,
+    });
+    inits.push(WasmInitFunc {
+        priority: 0,
+        sym_index,
+    });
+}
+
+/// Registers the unit's destructors with `atexit`, in priority order, from
+/// an init function, so a WASI module runs them when `exit` does.
+fn synthesize_wasi_dtor_reg(
+    ctx: &mut ModuleCtx<'_>,
+    program: &Program,
+    wasm_funcs: &mut Vec<WasmFunc>,
+    inits: &mut Vec<WasmInitFunc>,
+) {
+    let mut dtors: Vec<(u32, usize, u32)> = Vec::new();
+    for (ord, f) in program.init_funcs.iter().enumerate() {
+        if f.is_destructor
+            && let Some(&wasm_idx) = ctx.func_by_ent_pc.get(&(0, f.ent_pc))
+            && let Some(&sym_idx) = ctx.reloc.fn_sym_by_wasm_idx.get(&wasm_idx)
+        {
+            dtors.push((f.priority.unwrap_or(65535), ord, sym_idx));
+        }
+    }
+    if dtors.is_empty() {
+        return;
+    }
+    let Some(&atexit_sym) = ctx.reloc.fn_sym_by_name.get("atexit") else {
+        return;
+    };
+    dtors.sort_by_key(|&(prio, ord, _)| (prio, ord));
+
+    let mut enc = WasmEncoder::new();
+    let mut relocs = Vec::new();
+    ctx.reloc.ensure_indirect_table_sym();
+    for &(_, _, dtor_sym) in &dtors {
+        let check_off = enc.i32_const_padded5(0);
+        relocs.push(WasmReloc {
+            kind: reloc_type::TABLE_INDEX_SLEB,
+            offset: check_off,
+            index: atexit_sym,
+            addend: 0,
+        });
+        enc.if_(encode::BlockType::Empty);
+        let arg_off = enc.i32_const_padded5(0);
+        relocs.push(WasmReloc {
+            kind: reloc_type::TABLE_INDEX_SLEB,
+            offset: arg_off,
+            index: dtor_sym,
+            addend: 0,
+        });
+        let call_off = enc.call_padded5(0);
+        relocs.push(WasmReloc {
+            kind: reloc_type::FUNCTION_INDEX_LEB,
+            offset: call_off,
+            index: atexit_sym,
+            addend: 0,
+        });
+        enc.drop_();
+        enc.end();
+    }
+
+    let void_ty = ctx.intern_type(WasmFuncType {
+        params: Vec::new(),
+        results: Vec::new(),
+    });
+    let wasm_idx = (ctx.imports.len() + wasm_funcs.len()) as u32;
+    wasm_funcs.push(WasmFunc {
+        name: String::from("__wasm_register_dtors"),
+        ent_pc: usize::MAX,
+        type_idx: void_ty,
+        locals: Vec::new(),
+        body: enc.into_bytes(),
+        relocs,
+    });
+    let sym_index = ctx.reloc.syms.len() as u32;
+    ctx.reloc.syms.push(WasmSym {
+        kind: sym_kind::FUNCTION,
+        flags: sym_flag::BINDING_LOCAL,
+        name: String::from("__wasm_register_dtors"),
         elem_index: wasm_idx,
         data_seg: 0,
         data_off: 0,
@@ -1290,6 +1422,31 @@ fn build_exports(
     exports
 }
 
+fn effective_program_aligns(program: &Program) -> (u32, u32) {
+    let mut d_align = (program.data_align.max(1) as u32).next_power_of_two();
+    let mut t_align = (program.tls_align.max(1) as u32).next_power_of_two();
+    for sym in &program.symbols {
+        if sym.defined_here
+            && !sym.is_extern_decl
+            && sym.class == Token::Glo as i64
+            && sym.data_align > 1
+        {
+            let a = (sym.data_align as u32).next_power_of_two();
+            if sym.is_thread_local {
+                t_align = t_align.max(a);
+            } else {
+                d_align = d_align.max(a);
+            }
+        }
+    }
+    for &(_, a) in &program.data_align_marks {
+        if a > 1 {
+            d_align = d_align.max((a as u32).next_power_of_two());
+        }
+    }
+    (d_align.min(65536), t_align.min(65536))
+}
+
 fn populate_reloc_state(
     ctx: &mut ModuleCtx<'_>,
     program: &Program,
@@ -1297,12 +1454,19 @@ fn populate_reloc_state(
     def_abis: &[(usize, usize, FuncAbi, u32)],
 ) -> Vec<WasmSegInfo> {
     let mut seg_infos = Vec::new();
-    let data_align_log2 = (program.data_align.max(1) as u32)
-        .next_power_of_two()
-        .trailing_zeros();
-    let tls_align_log2 = (program.tls_align.max(1) as u32)
-        .next_power_of_two()
-        .trailing_zeros();
+    let (data_align, tls_align) = effective_program_aligns(program);
+    let data_align_log2 = data_align.trailing_zeros();
+    let tls_align_log2 = tls_align.trailing_zeros();
+    let bss_pad = if data_align > 1 {
+        (program.data.len() as u32) % data_align
+    } else {
+        0
+    };
+    let tbss_pad = if tls_align > 1 {
+        (program.tls_data.len() as u32) % tls_align
+    } else {
+        0
+    };
 
     ctx.reloc.data_init_len = program.data.len() as u32;
     ctx.reloc.tls_init_len = program.tls_data.len() as u32;
@@ -1347,7 +1511,7 @@ fn populate_reloc_state(
             name: String::from(".Lbss_base"),
             elem_index: 0,
             data_seg: seg_idx,
-            data_off: 0,
+            data_off: bss_pad,
             data_size: program.zero_fill_len as u32,
         });
         ctx.reloc.sym_bss_base = Some(id);
@@ -1387,7 +1551,7 @@ fn populate_reloc_state(
             name: String::from(".Ltbss_base"),
             elem_index: 0,
             data_seg: seg_idx,
-            data_off: 0,
+            data_off: tbss_pad,
             data_size: program.tls_zero_fill_len as u32,
         });
         ctx.reloc.sym_tbss_base = Some(id);
@@ -1414,7 +1578,10 @@ fn populate_reloc_state(
         if imp.explicit {
             flags |= sym_flag::EXPLICIT_NAME;
         }
-        if is_weak(&imp.local_name, sym) {
+        let synth_weak_atexit = imp.local_name == "atexit"
+            && sym.is_none()
+            && program.init_funcs.iter().any(|f| f.is_destructor);
+        if is_weak(&imp.local_name, sym) || synth_weak_atexit {
             flags |= sym_flag::BINDING_WEAK;
         }
         if is_hidden(&imp.local_name, sym) {
@@ -1534,14 +1701,14 @@ fn populate_reloc_state(
                 (s, off)
             } else {
                 let Some(s) = seg_tbss else { continue };
-                (s, off - ctx.reloc.tls_init_len)
+                (s, tbss_pad + (off - ctx.reloc.tls_init_len))
             }
         } else if off < ctx.reloc.data_init_len || seg_bss.is_none() {
             let Some(s) = seg_data else { continue };
             (s, off)
         } else {
             let Some(s) = seg_bss else { continue };
-            (s, off - ctx.reloc.data_init_len)
+            (s, bss_pad + (off - ctx.reloc.data_init_len))
         };
         let is_local = sym.linkage == Linkage::Internal || sym.owner_ent_pc.is_some();
         if !is_local && ctx.reloc.data_sym_by_name.contains_key(link_name) {
@@ -1642,12 +1809,24 @@ fn build_reloc_data_segments(
             relocs,
         });
     }
+    let (data_align, tls_align) = effective_program_aligns(program);
+    let bss_pad = if data_align > 1 {
+        (program.data.len() as u32) % data_align
+    } else {
+        0
+    };
+    let tbss_pad = if tls_align > 1 {
+        (program.tls_data.len() as u32) % tls_align
+    } else {
+        0
+    };
     if program.zero_fill_len > 0 {
-        let off = next_offset(program.zero_fill_len as u32, seg_i);
+        let len = bss_pad as usize + program.zero_fill_len;
+        let off = next_offset(len as u32, seg_i);
         seg_i += 1;
         segs.push(WasmDataSeg {
             offset: off,
-            bytes: vec![0u8; program.zero_fill_len],
+            bytes: vec![0u8; len],
             relocs: Vec::new(),
         });
     }
@@ -1671,11 +1850,12 @@ fn build_reloc_data_segments(
         });
     }
     if program.tls_zero_fill_len > 0 {
-        let off = next_offset(program.tls_zero_fill_len as u32, seg_i);
+        let len = tbss_pad as usize + program.tls_zero_fill_len;
+        let off = next_offset(len as u32, seg_i);
         let _ = seg_i;
         segs.push(WasmDataSeg {
             offset: off,
-            bytes: vec![0u8; program.tls_zero_fill_len],
+            bytes: vec![0u8; len],
             relocs: Vec::new(),
         });
     }
@@ -1711,9 +1891,11 @@ fn collect_reloc_data_entries(
                 index: sym_idx,
                 addend,
             });
-        } else if let Some((sym_idx, addend)) =
-            ctx.reloc.local_data_target(r.target_offset as u32, false)
-        {
+        } else if let Some((sym_idx, addend)) = ctx.reloc.local_data_target_anchored(
+            r.target_anchor as u32,
+            r.target_offset as i64,
+            false,
+        ) {
             out.push(WasmReloc {
                 kind: reloc_type::MEMORY_ADDR_I32,
                 offset: at as u32,

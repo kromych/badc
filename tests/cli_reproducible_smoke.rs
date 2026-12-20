@@ -510,3 +510,38 @@ fn multi_tu_wasm32_build_is_byte_for_byte_deterministic() {
     assert_eq!(w1, w2, "wasm32 linked .wasm must be deterministic");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wasm32_wasi_hosted_builds_are_byte_identical() {
+    let dir = tempdir("wasm32-wasi-repro");
+    let a = write(
+        &dir,
+        "a.c",
+        "#include <stdio.h>\nextern int calc(int);\nint main(void) { printf(\"%d\\n\", calc(20)); return 0; }\n",
+    );
+    let b = write(&dir, "b.c", "int calc(int x) { return x * 2 + 2; }\n");
+    let build = |tag: &str, jobs: &str| -> Vec<u8> {
+        let out = dir.join(format!("wasi_{tag}.wasm"));
+        let r = run(
+            &dir,
+            &[
+                "-q",
+                "--target=wasm32-wasi",
+                "-O",
+                jobs,
+                "--gc-sections",
+                a.to_str().unwrap(),
+                b.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+            ],
+            &[("SOURCE_DATE_EPOCH", "0")],
+        );
+        assert!(r.status.success(), "{}", stderr(&r));
+        std::fs::read(&out).expect("read .wasm")
+    };
+    let w1 = build("1", "-j1");
+    let w2 = build("2", "-j4");
+    assert_eq!(w1, w2, "wasm32-wasi linked .wasm must be deterministic");
+    let _ = std::fs::remove_dir_all(&dir);
+}

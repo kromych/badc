@@ -115,18 +115,27 @@ impl RelocState {
     }
 
     pub(crate) fn local_data_target(&self, off: u32, is_tls: bool) -> Option<(u32, i32)> {
+        self.local_data_target_anchored(off, i64::from(off), is_tls)
+    }
+
+    pub(crate) fn local_data_target_anchored(
+        &self,
+        anchor: u32,
+        off: i64,
+        is_tls: bool,
+    ) -> Option<(u32, i32)> {
         if is_tls {
-            if off < self.tls_init_len || self.sym_tbss_base.is_none() {
+            if anchor < self.tls_init_len || self.sym_tbss_base.is_none() {
                 self.sym_tdata_base.map(|s| (s, off as i32))
             } else {
                 self.sym_tbss_base
-                    .map(|s| (s, (off - self.tls_init_len) as i32))
+                    .map(|s| (s, (off - i64::from(self.tls_init_len)) as i32))
             }
-        } else if off < self.data_init_len || self.sym_bss_base.is_none() {
+        } else if anchor < self.data_init_len || self.sym_bss_base.is_none() {
             self.sym_data_base.map(|s| (s, off as i32))
         } else {
             self.sym_bss_base
-                .map(|s| (s, (off - self.data_init_len) as i32))
+                .map(|s| (s, (off - i64::from(self.data_init_len)) as i32))
         }
     }
 }

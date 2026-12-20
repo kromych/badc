@@ -6,7 +6,7 @@
 // option 1, and setting optind to 0 restarts the scan. The file compiles to
 // nothing elsewhere; the native-link driver offers it like an archive member.
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__wasi__)
 
 #include <getopt.h>
 #include <stdio.h>

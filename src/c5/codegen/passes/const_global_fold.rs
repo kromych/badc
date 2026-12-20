@@ -90,6 +90,7 @@ pub(crate) enum ConstValue {
 /// their value, the data-segment offsets a relocation patches with the
 /// address each receives, and the data image itself.
 pub(crate) struct ConstData<'a> {
+    /// Ascending and disjoint: overlapping ranges are merged.
     intervals: Vec<(i64, i64)>,
     /// Every object this unit defines in the data image, `[start, end)`
     /// ascending: the objects `__builtin_object_size` measures.
@@ -133,6 +134,7 @@ impl<'a> ConstData<'a> {
         // `__func__` arrays, and staged local-initializer templates.
         // Nothing can write them; their image is their value.
         intervals.extend(program.const_data_ranges.iter().copied());
+        let intervals = disjoint(intervals);
         let data_len = program.image_len() as i64;
         // A data symbol's address by link name, as the walker resolves a
         // reference: this unit's definition, else the extern declaration.
@@ -239,7 +241,7 @@ impl<'a> ConstData<'a> {
     /// The length of the string at data offset `off` when it and its NUL
     /// lie in one const interval and overlap no relocation slot.
     fn string_len(&self, off: i64) -> Option<i64> {
-        let &(_, hi) = (self.intervals.iter()).find(|&&(lo, hi)| lo <= off && off < hi)?;
+        let hi = self.interval_end(off).filter(|&hi| off < hi)?;
         let image = self.data.len() as i64;
         let len = match self.data.get(off as usize..hi.min(image) as usize) {
             _ if off >= image => 0,
@@ -257,7 +259,13 @@ impl<'a> ConstData<'a> {
     }
 
     pub(crate) fn contains_offset(&self, off: i64) -> bool {
-        self.intervals.iter().any(|&(lo, hi)| off >= lo && off < hi)
+        self.interval_end(off).is_some_and(|hi| off < hi)
+    }
+
+    /// The end of the last const interval starting at or before `off`.
+    fn interval_end(&self, off: i64) -> Option<i64> {
+        let i = self.intervals.partition_point(|&(lo, _)| lo <= off);
+        Some(self.intervals.get(i.checked_sub(1)?)?.1)
     }
 
     /// The value of `[off, off + width)` when the whole read sits inside
@@ -268,11 +276,7 @@ impl<'a> ConstData<'a> {
     /// the `.bss` region, which every writer maps to a zero-filled vaddr
     /// range; its value is zero.
     pub(crate) fn read(&self, off: i64, width: i64) -> Option<ConstValue> {
-        if !self
-            .intervals
-            .iter()
-            .any(|&(lo, hi)| off >= lo && off + width <= hi)
-        {
+        if self.interval_end(off).is_none_or(|hi| off + width > hi) {
             return None;
         }
         // A relocation patches 8 bytes at its offset with a link-time
@@ -292,6 +296,20 @@ impl<'a> ConstData<'a> {
         raw[..width as usize].copy_from_slice(bytes);
         Some(ConstValue::Bytes(raw))
     }
+}
+
+/// `ranges` ascending, with overlapping ones merged; adjacent ones stay
+/// apart, so no read spans two objects.
+fn disjoint(mut ranges: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    ranges.sort_unstable();
+    ranges.dedup_by(|next, kept| {
+        let overlaps = next.0 < kept.1;
+        if overlaps {
+            kept.1 = kept.1.max(next.1);
+        }
+        overlaps
+    });
+    ranges
 }
 
 /// What a folded load becomes.
@@ -1249,6 +1267,35 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read folds when one const range, or overlapping ones, hold all its
+    /// bytes, and not when it spans two adjacent objects or leaves the
+    /// ranges; the ranges arrive in any order.
+    #[test]
+    fn a_read_folds_only_inside_one_const_range() {
+        let data: Vec<u8> = (0..128).collect();
+        let cd = ConstData {
+            intervals: disjoint(alloc::vec![
+                (48, 56),
+                (70, 80),
+                (8, 24),
+                (0, 12),
+                (40, 48),
+                (60, 100)
+            ]),
+            objects: Vec::new(),
+            relocs: Vec::new(),
+            strlen: (None, None),
+            strlen_folds: true,
+            data: &data,
+        };
+        assert_eq!(cd.intervals, [(0, 24), (40, 48), (48, 56), (60, 100)]);
+        let folds = |off, width| cd.read(off, width).is_some();
+        assert!(folds(6, 8) && folds(16, 8) && folds(76, 8) && folds(40, 8));
+        assert!(!folds(44, 8) && !folds(20, 8) && !folds(30, 1) && !folds(96, 8));
+        assert!(cd.contains_offset(0) && cd.contains_offset(99));
+        assert!(!cd.contains_offset(-1) && !cd.contains_offset(24) && !cd.contains_offset(100));
+    }
 
     /// An extern object's `ImmData` holds a placeholder, not an offset of the
     /// unit's data: `__builtin_object_size` past it stays unknown, although a

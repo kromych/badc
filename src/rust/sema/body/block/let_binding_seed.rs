@@ -21,6 +21,7 @@ impl<'a> BodyChecker<'a> {
                                         return None;
                                     }
                                     let prev_tgid = self.hint_target_gid;
+                                    let prev_inner_tgid = self.hint_inner_target_gid.take();
                                     let prev_seed_types =
                                         core::mem::take(&mut self.hint_target_seed_types);
                                     let prev_idx_ty_l = self.hint_partial_idx_ty;
@@ -91,6 +92,12 @@ impl<'a> BodyChecker<'a> {
                                                     peeled_unwrap = true;
                                                     inner_ie = inner.as_ref();
                                                 }
+                                                ExprKind::Unary {
+                                                    op: UnaryOp::Deref,
+                                                    expr: inner,
+                                                } => {
+                                                    inner_ie = inner.as_ref();
+                                                }
                                                 ExprKind::Block { block: b, .. }
                                                     if b.stmts.is_empty()
                                                         && let Some(t) = b.tail.as_deref() =>
@@ -109,6 +116,58 @@ impl<'a> BodyChecker<'a> {
                                                 _ => None,
                                             })
                                             .or_else(|| match &inner_ie.kind {
+                                            ExprKind::MethodCall {
+                                                method,
+                                                args: margs,
+                                                ..
+                                            } if method == "unwrap_or_else"
+                                                && margs.len() == 1
+                                                && let ExprKind::Closure { body: cbody, .. } =
+                                                    &margs[0].kind
+                                                && let ExprKind::Call { callee: ccal, .. } =
+                                                    &match &cbody.kind {
+                                                        ExprKind::Block { block: cb, .. }
+                                                            if cb.stmts.is_empty()
+                                                                && let Some(t) = cb.tail.as_deref() =>
+                                                        {
+                                                            t
+                                                        }
+                                                        _ => cbody.as_ref(),
+                                                    }
+                                                    .kind
+                                                && let ExprKind::Path {
+                                                    segs: csegs,
+                                                    parent_ty_args: cpa,
+                                                    ..
+                                                } = &ccal.kind
+                                                && csegs.len() >= 2
+                                                && cpa.is_empty() =>
+                                            {
+                                                self.sema
+                                                    .resolve_generic_type_path(
+                                                        &csegs[..csegs.len() - 1],
+                                                        self.mod_id,
+                                                    )
+                                                    .map(|g| self.unwrap_generic_type_alias(g))
+                                            }
+                                            ExprKind::MethodCall {
+                                                method,
+                                                ty_args,
+                                                ..
+                                            } if !matches!(method.as_str(), "collect" | "try_collect")
+                                                && ty_args.len() == 1
+                                                && let GenericArg::Type(
+                                                    ta_te @ TypeExpr {
+                                                        kind: TypeExprKind::Path { segs, .. },
+                                                        ..
+                                                    },
+                                                ) = &ty_args[0]
+                                                && type_expr_has_infer(ta_te) =>
+                                            {
+                                                self.sema
+                                                    .resolve_generic_type_path(segs, self.mod_id)
+                                                    .map(|g| self.unwrap_generic_type_alias(g))
+                                            }
                                             ExprKind::MethodCall {
                                                 method,
                                                 ty_args,
@@ -288,7 +347,12 @@ impl<'a> BodyChecker<'a> {
                                                                         .resolve_generic_type_path(rsegs, rmod)
                                                                         .map(|rg| {
                                                                             let u = self.unwrap_generic_type_alias(rg);
-                                                                            if u == gid { pref_gid } else { u }
+                                                                            if u == gid {
+                                                                                pref_gid
+                                                                            } else {
+                                                                                self.hint_inner_target_gid = Some(gid);
+                                                                                u
+                                                                            }
                                                                         });
                                                                 }
                                                                 return None;
@@ -1137,8 +1201,22 @@ impl<'a> BodyChecker<'a> {
                                                 }
                                             }
                                         }
-                                        let h = self
-                                            .infer_local_hint(
+                                        let is_repeat_with_init = matches!(
+                                            &ie.kind,
+                                            ExprKind::Call { callee, args }
+                                                if args.len() == 1
+                                                    && matches!(
+                                                        &callee.kind,
+                                                        ExprKind::Path { segs, parent_ty_args, ty_args }
+                                                            if parent_ty_args.is_empty()
+                                                                && ty_args.is_empty()
+                                                                && segs.last().map(String::as_str) == Some("repeat_with")
+                                                    )
+                                        );
+                                        let h = if is_repeat_with_init {
+                                            None
+                                        } else {
+                                            self.infer_local_hint(
                                                 name,
                                                 rem,
                                                 block.tail.as_deref(),
@@ -1146,7 +1224,8 @@ impl<'a> BodyChecker<'a> {
                                             )
                                             .filter(|&t| {
                                                 !has_untyped_int_br || self.sema.types.is_int(t)
-                                            });
+                                            })
+                                        };
                                         if let Some(old) = prev_arr_init {
                                             match old {
                                                 Some(v) => {
@@ -1420,6 +1499,7 @@ impl<'a> BodyChecker<'a> {
                                         self.hint_prefer_slice = prev_pref_slice;
                                         self.hint_prefer_int = prev_pref_int;
                                         self.hint_target_gid = prev_tgid;
+                                        self.hint_inner_target_gid = prev_inner_tgid;
                                         self.hint_target_seed_types = prev_seed_types;
                                         self.hint_partial_idx_ty = prev_idx_ty_l;
                                         self.hint_call_ret_tuple = prev_crt;

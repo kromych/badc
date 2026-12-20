@@ -110,6 +110,33 @@ pub(crate) fn rust_debug_assertions_enabled(cli: &Cli) -> bool {
     !cli.front.optimize && std::env::var_os("BADC_PM_NO_DEBUG_ASSERTIONS").is_none()
 }
 
+pub(crate) fn crate_recursion_limit(
+    files: &[SourceFile],
+    file_crates: &[Option<String>],
+    owner: Option<&str>,
+) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for (sf, fc) in files.iter().zip(file_crates.iter()) {
+        if fc.as_deref() != owner {
+            continue;
+        }
+        for a in &sf.ast.attrs {
+            if a.path.len() == 1 && a.path[0] == "recursion_limit" {
+                let parsed = match &a.args {
+                    badc::rust::ast::AttrArgs::EqStr(s) => s.trim().parse::<usize>().ok(),
+                    badc::rust::ast::AttrArgs::EqInt(n) if *n > 0 => usize::try_from(*n).ok(),
+                    _ => None,
+                };
+                if let Some(n) = parsed {
+                    let capped = n.min(4096);
+                    best = Some(best.map_or(capped, |prev| prev.max(capped)));
+                }
+            }
+        }
+    }
+    best
+}
+
 fn build_compile_options(cli: &Cli) -> CompileOptions {
     let mut opts = CompileOptions::default()
         .with_target(cli.target)
@@ -446,6 +473,11 @@ fn analyze_rust_sources(
                     .rust_externs
                     .iter()
                     .any(|(n, _)| n == "bitfield_struct" || n.starts_with("bitfield_struct__")),
+                macro_recursion_limit: crate_recursion_limit(
+                    cur_files,
+                    cur_file_crates,
+                    owner_for_deps,
+                ),
             };
             let mut file_cfg = if is_extern {
                 let mut ec = badc::rust::CfgContext::for_target(cli.target);

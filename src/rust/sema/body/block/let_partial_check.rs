@@ -46,8 +46,32 @@ impl<'a> BodyChecker<'a> {
             && pt_segs.last().map(String::as_str) == Some("Result")
             && pt_args.len() == 2
             && let GenericArg::Type(ok_te) = &pt_args[0]
-            && !type_expr_has_infer(ok_te)
-            && let Ok(ok_ty) = self.sema.resolve_type(ok_te, self.mod_id, self.self_ty)
+            && let Some(ok_ty) = if !type_expr_has_infer(ok_te) {
+                self.sema
+                    .resolve_type(ok_te, self.mod_id, self.self_ty)
+                    .ok()
+            } else if let TypeExprKind::Array(elem_te, len_expr) = &ok_te.kind
+                && matches!(elem_te.kind, TypeExprKind::Infer)
+                && let Some(rty) = self.quick_infer_expr_ty(receiver)
+                && let Some(elem_ty) = {
+                    let base = self.sema.types.deref_inner(rty).unwrap_or(rty);
+                    self.sema
+                        .vec_elem_ty(base)
+                        .or_else(|| match self.sema.types.get(base) {
+                            TypeKind::Slice(se) => Some(*se),
+                            TypeKind::Array { elem, .. } => Some(*elem),
+                            _ => None,
+                        })
+                }
+                && let Ok((cv, _)) =
+                    self.sema
+                        .eval_const_expr(len_expr, Some(TY_USIZE), self.mod_id, self.self_ty)
+                && let Some(n) = cv.as_i128().and_then(|v| u64::try_from(v).ok())
+            {
+                Some(self.sema.types.intern_array(elem_ty, n))
+            } else {
+                None
+            }
             && let Some(res_gid) = self.sema.core_result_gid()
             && let Ok(res_hint) = self.sema.instantiate_generic_type_mono(
                 res_gid,

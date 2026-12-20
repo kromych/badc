@@ -947,7 +947,7 @@ pub mod ops {
         }
     }
 
-    pub trait RangeBounds<T> {
+    pub trait RangeBounds<T: ?Sized> {
         fn start_bound(&self) -> Bound<&T>;
         fn end_bound(&self) -> Bound<&T>;
         fn contains<U>(&self, item: &U) -> bool
@@ -985,22 +985,6 @@ pub mod ops {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(&self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Unbounded }
     }
-    impl<T> RangeBounds<T> for (Bound<T>, Bound<T>) {
-        fn start_bound(&self) -> Bound<&T> {
-            match &self.0 {
-                Bound::Included(v) => Bound::Included(v),
-                Bound::Excluded(v) => Bound::Excluded(v),
-                Bound::Unbounded => Bound::Unbounded,
-            }
-        }
-        fn end_bound(&self) -> Bound<&T> {
-            match &self.1 {
-                Bound::Included(v) => Bound::Included(v),
-                Bound::Excluded(v) => Bound::Excluded(v),
-                Bound::Unbounded => Bound::Unbounded,
-            }
-        }
-    }
     impl<T> RangeBounds<T> for RangeTo<T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Excluded(&self.end) }
@@ -1013,35 +997,35 @@ pub mod ops {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Included(&self.end) }
     }
-    impl<T> RangeBounds<T> for RangeFull {
+    impl<T: ?Sized> RangeBounds<T> for RangeFull {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Unbounded }
+    }
+    impl<T: ?Sized> RangeBounds<T> for (Bound<&T>, Bound<&T>) {
+        fn start_bound(&self) -> Bound<&T> { self.0 }
+        fn end_bound(&self) -> Bound<&T> { self.1 }
     }
     impl<T> RangeBounds<T> for (Bound<T>, Bound<T>) {
         fn start_bound(&self) -> Bound<&T> { self.0.as_ref() }
         fn end_bound(&self) -> Bound<&T> { self.1.as_ref() }
     }
-    impl<T> RangeBounds<T> for (Bound<&T>, Bound<&T>) {
-        fn start_bound(&self) -> Bound<&T> { self.0 }
-        fn end_bound(&self) -> Bound<&T> { self.1 }
-    }
-    impl<T> RangeBounds<T> for Range<&T> {
+    impl<T: ?Sized> RangeBounds<T> for Range<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Excluded(self.end) }
     }
-    impl<T> RangeBounds<T> for RangeFrom<&T> {
+    impl<T: ?Sized> RangeBounds<T> for RangeFrom<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Unbounded }
     }
-    impl<T> RangeBounds<T> for RangeTo<&T> {
+    impl<T: ?Sized> RangeBounds<T> for RangeTo<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Excluded(self.end) }
     }
-    impl<T> RangeBounds<T> for RangeInclusive<&T> {
+    impl<T: ?Sized> RangeBounds<T> for RangeInclusive<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) }
         fn end_bound(&self) -> Bound<&T> { Bound::Included(self.end) }
     }
-    impl<T> RangeBounds<T> for RangeToInclusive<&T> {
+    impl<T: ?Sized> RangeBounds<T> for RangeToInclusive<&T> {
         fn start_bound(&self) -> Bound<&T> { Bound::Unbounded }
         fn end_bound(&self) -> Bound<&T> { Bound::Included(self.end) }
     }
@@ -1207,6 +1191,36 @@ pub mod __fmath {
             n >>= 1;
         }
         acc
+    }
+    #[inline] pub fn midpoint_f64(a: f64, b: f64) -> f64 {
+        let lo: f64 = 4.450147717014403e-308;
+        let hi: f64 = 8.988465674311579e+307;
+        let aa = a.abs();
+        let ba = b.abs();
+        if aa <= hi && ba <= hi {
+            (a + b) * 0.5
+        } else if aa < lo {
+            a + (b * 0.5)
+        } else if ba < lo {
+            (a * 0.5) + b
+        } else {
+            (a * 0.5) + (b * 0.5)
+        }
+    }
+    #[inline] pub fn midpoint_f32(a: f32, b: f32) -> f32 {
+        let lo: f32 = 2.3509887e-38;
+        let hi: f32 = 1.7014117e+38;
+        let aa = a.abs();
+        let ba = b.abs();
+        if aa <= hi && ba <= hi {
+            (a + b) * 0.5
+        } else if aa < lo {
+            a + (b * 0.5)
+        } else if ba < lo {
+            (a * 0.5) + b
+        } else {
+            (a * 0.5) + (b * 0.5)
+        }
     }
 }
 
@@ -1563,6 +1577,8 @@ pub mod num {
                 pub const MAX: NonZero<$inner> = NonZero(<$inner>::MAX);
                 pub const fn leading_zeros(self) -> u32 { self.0.leading_zeros() }
                 pub const fn trailing_zeros(self) -> u32 { self.0.trailing_zeros() }
+                pub const fn count_ones(self) -> u32 { self.0.count_ones() }
+                pub const fn ilog2(self) -> u32 { self.0.ilog2() }
                 pub const fn is_power_of_two(self) -> bool { self.0.is_power_of_two() }
                 pub const fn checked_add(self, other: $inner) -> crate::option::Option<NonZero<$inner>> {
                     match self.0.checked_add(other) {

@@ -257,6 +257,53 @@ impl<'a> BodyChecker<'a> {
                     {
                         return self.unwrap_iter_collect_item_use(&args[0], name, v.fields[0].ty);
                     }
+                    if last == Some("new")
+                        && let Some(inner_t) = self
+                            .sema
+                            .box_inner_ty(expected)
+                            .or_else(|| self.sema.rc_inner_ty(expected))
+                            .or_else(|| {
+                                let (gid, margs) = self.sema.mono_type_origin.get(&expected)?;
+                                if self.sema.generic_types[gid.0 as usize].name == "Arc"
+                                    && let Some(MonoArg::Type(t)) = margs.first()
+                                {
+                                    Some(*t)
+                                } else {
+                                    None
+                                }
+                            })
+                    {
+                        return self.unwrap_iter_collect_item_use(&args[0], name, inner_t);
+                    }
+                    if let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id) {
+                        let (gmod, ggens, gp0, gret) = {
+                            let tpl = &self.sema.generic_fns[gfid.0 as usize];
+                            let p0 = match tpl.decl.params.first() {
+                                Some(FnParam::Typed { ty, .. }) if tpl.decl.params.len() == 1 => {
+                                    Some(ty.clone())
+                                }
+                                _ => None,
+                            };
+                            (
+                                tpl.mod_id,
+                                tpl.decl.generics.clone(),
+                                p0,
+                                tpl.decl.ret.clone(),
+                            )
+                        };
+                        if let (Some(p0_te), Some(ret_te)) = (gp0, gret) {
+                            let mut inf_t = BTreeMap::new();
+                            let mut inf_c = BTreeMap::new();
+                            self.sema.unify_type_expr(
+                                &ret_te, expected, &ggens, &mut inf_t, &mut inf_c, gmod, None,
+                            );
+                            if let Some(p0_ty) =
+                                self.try_resolve_under(&p0_te, gmod, None, None, &inf_t, &inf_c)
+                            {
+                                return self.unwrap_iter_collect_item_use(&args[0], name, p0_ty);
+                            }
+                        }
+                    }
                     if let TypeKind::Struct(st) = self.sema.types.get(expected).clone()
                         && st.fields.len() == 1
                     {

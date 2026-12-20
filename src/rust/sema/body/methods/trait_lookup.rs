@@ -821,6 +821,15 @@ impl<'a> BodyChecker<'a> {
                         }
                         continue;
                     }
+                    if bpath.last().map(String::as_str) == Some("From")
+                        && bargs.len() == 1
+                        && let GenericArg::Type(bte) = &bargs[0]
+                    {
+                        self.sema.unify_type_expr(
+                            bte, bound_ty, generics, inf_types, inf_consts, tpl_mod, None,
+                        );
+                        continue;
+                    }
                     if bpath.last().map(String::as_str) == Some("Into")
                         && bargs.len() == 1
                         && let GenericArg::Type(bte) = &bargs[0]
@@ -926,6 +935,7 @@ impl<'a> BodyChecker<'a> {
                     let tr_gens = self.sema.traits[tid.0 as usize].decl.generics.clone();
                     'cand: for cand_ty in cand_tys {
                         let t_impls = self.sema.collect_trait_impl_candidates(tid, cand_ty);
+                        let mut merged_args: Option<Vec<Option<TypeId>>> = None;
                         for &idx in &t_impls {
                             let imp_ref = &self.sema.trait_impls[idx];
                             let Some((_, ref imp_targs)) = imp_ref.block.trait_path else {
@@ -1120,17 +1130,31 @@ impl<'a> BodyChecker<'a> {
                                 if !compat {
                                     continue;
                                 }
-                                let before_u = inf_types.len() + inf_consts.len();
-                                for (ba, ria) in bargs.iter().zip(resolved_imp_args.iter()) {
-                                    if let (GenericArg::Type(bte), Some(ct)) = (ba, *ria) {
-                                        self.sema.unify_type_expr(
-                                            bte, ct, generics, inf_types, inf_consts, tpl_mod, None,
-                                        );
+                                match merged_args {
+                                    None => {
+                                        merged_args = Some(resolved_imp_args);
+                                    }
+                                    Some(ref mut acc) => {
+                                        for (a, c) in acc.iter_mut().zip(resolved_imp_args.iter()) {
+                                            if *a != *c {
+                                                *a = None;
+                                            }
+                                        }
                                     }
                                 }
-                                if inf_types.len() + inf_consts.len() > before_u {
-                                    break 'cand;
+                            }
+                        }
+                        if let Some(agreed) = merged_args {
+                            let before_u = inf_types.len() + inf_consts.len();
+                            for (ba, ria) in bargs.iter().zip(agreed.iter()) {
+                                if let (GenericArg::Type(bte), Some(ct)) = (ba, *ria) {
+                                    self.sema.unify_type_expr(
+                                        bte, ct, generics, inf_types, inf_consts, tpl_mod, None,
+                                    );
                                 }
+                            }
+                            if inf_types.len() + inf_consts.len() > before_u {
+                                break 'cand;
                             }
                         }
                     }
@@ -1142,7 +1166,7 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    pub(super) fn find_trait_method_by_sig(
+    pub(in super::super) fn find_trait_method_by_sig(
         &mut self,
         self_ty: TypeId,
         method: &str,
@@ -1571,31 +1595,99 @@ impl<'a> BodyChecker<'a> {
                 {
                     continue;
                 }
+                let mut deferred_res_err: Option<(TypeExpr, TypeId, usize)> = None;
                 if let (Some(ret_te), Some(exp)) = (&fdecl.ret, expected) {
-                    if has_self_assoc(ret_te) {
-                        let exp_ret = expand_self_assoc(ret_te, &imp, 0);
+                    let eff_ret_mod = if has_self_assoc(ret_te) {
+                        imp.mod_id
+                    } else {
+                        fn_mod
+                    };
+                    let eff_ret = if has_self_assoc(ret_te) {
+                        expand_self_assoc(ret_te, &imp, 0)
+                    } else {
+                        ret_te.clone()
+                    };
+                    let (umod, exp_rt) = self.expand_type_alias_for_unify(eff_ret_mod, eff_ret);
+                    let has_assoc_bounds = all_gens.iter().any(|gp| {
+                        matches!(
+                            gp,
+                            GenericParam::Type { assoc_bounds, .. } if !assoc_bounds.is_empty()
+                        )
+                    });
+                    if has_assoc_bounds
+                        && let TypeExprKind::Path { segs, args: rargs } = &exp_rt.kind
+                        && rargs.len() == 2
+                        && let (GenericArg::Type(ok_te), GenericArg::Type(err_te)) =
+                            (&rargs[0], &rargs[1])
+                        && self
+                            .sema
+                            .resolve_generic_type_path(segs, umod)
+                            .map(|g| self.unwrap_generic_type_alias(g))
+                            == self.sema.core_result_gid()
+                        && let TypeKind::Enum(et) = self.sema.types.get(exp).clone()
+                        && let Some(ok_v) = et
+                            .variants
+                            .iter()
+                            .find(|v| v.name == "Ok" && v.fields.len() == 1)
+                    {
                         self.sema.unify_type_expr(
-                            &exp_ret,
-                            exp,
+                            ok_te,
+                            ok_v.fields[0].ty,
                             &all_gens,
                             &mut inf_types,
                             &mut inf_consts,
-                            imp.mod_id,
+                            umod,
                             Some(self_ty),
                         );
+                        if let Some(err_v) = et
+                            .variants
+                            .iter()
+                            .find(|v| v.name == "Err" && v.fields.len() == 1)
+                        {
+                            let err_from_fn_assoc = ty_args_len > 0
+                                && matches!(
+                                    &err_te.kind,
+                                    TypeExprKind::Path { segs: es, args: ea }
+                                        if es.len() == 1
+                                            && ea.is_empty()
+                                            && fdecl.generics.iter().any(|gp| {
+                                                matches!(
+                                                    gp,
+                                                    GenericParam::Type { assoc_bounds, .. }
+                                                        if assoc_bounds.iter().any(|(_, _, ate)| {
+                                                            super::super::ast_util::type_expr_mentions_ident(ate, &es[0])
+                                                        })
+                                                )
+                                            })
+                                );
+                            if !err_from_fn_assoc {
+                                deferred_res_err = Some((err_te.clone(), err_v.fields[0].ty, umod));
+                            }
+                        }
                     } else {
                         self.sema.unify_type_expr(
-                            ret_te,
+                            &exp_rt,
                             exp,
                             &all_gens,
                             &mut inf_types,
                             &mut inf_consts,
-                            fn_mod,
+                            umod,
                             Some(self_ty),
                         );
                     }
                 }
                 self.propagate_trait_bound_args(&all_gens, &mut inf_types, &mut inf_consts, fn_mod);
+                if let Some((err_te, err_ty, umod)) = deferred_res_err {
+                    self.sema.unify_type_expr(
+                        &err_te,
+                        err_ty,
+                        &all_gens,
+                        &mut inf_types,
+                        &mut inf_consts,
+                        umod,
+                        Some(self_ty),
+                    );
+                }
                 let mut params_match = true;
                 let mut matched_by_arg_gid = false;
                 for (((p, aty_opt), agid_opt), arg_expr) in fdecl

@@ -804,6 +804,26 @@ impl<'a> BodyChecker<'a> {
                     if want_ref_ok {
                         self.sema.ensure_rpit_fn_checked(fid)?;
                         let sig = self.sema.fn_sigs[fid.0 as usize].clone();
+                        // Inside a monomorphized generic function (`subst_stack` non-empty),
+                        // a primitive integer inherent method like `u16::checked_mul(self, u16)`
+                        // must not shadow an in-scope trait method like `ReadNumberHelper::checked_mul(&self, u32)`
+                        // when the argument has a different concrete integer type.
+                        if !self.sema.subst_stack.is_empty()
+                            && self.sema.types.is_int(inh_self)
+                            && args.len() == 1
+                            && sig.params.len() == 2
+                            && sig.params[1] == inh_self
+                            && self.quick_infer_expr_ty(&args[0]).is_some_and(|a0_ty| {
+                                a0_ty != inh_self
+                                    && self.sema.types.is_int(a0_ty)
+                                    && self
+                                        .sema
+                                        .find_trait_impl_method(inh_self, method, None)
+                                        .is_some()
+                            })
+                        {
+                            continue;
+                        }
                         let env_cap_var_name = |e: &HirExpr| -> Option<&str> {
                             let mut cur = e;
                             while let HirExprKind::Unary {
@@ -1062,7 +1082,40 @@ impl<'a> BodyChecker<'a> {
 
                 if let Some((impl_idx, impl_subst, fdecl, fattrs, imp_mod, imp_file)) =
                     self.sema.find_generic_impl_method(inh_self, method)
-                    && matches!(fdecl.params.first(), Some(FnParam::SelfParam { .. }))
+                    && let Some(self_is_ref) = match fdecl.params.first() {
+                        Some(FnParam::SelfParam { is_ref, .. }) => Some(*is_ref),
+                        Some(FnParam::Typed {
+                            pat:
+                                Pat {
+                                    kind: PatKind::Ident { name, .. },
+                                    ..
+                                },
+                            ty: ste,
+                            ..
+                        }) if name == "self" => {
+                            let resolved_self = self.try_resolve_under(
+                                ste,
+                                imp_mod,
+                                Some(inh_self),
+                                Some(&impl_subst),
+                                &BTreeMap::new(),
+                                &BTreeMap::new(),
+                            );
+                            match resolved_self {
+                                Some(t) if t == inh_self => Some(false),
+                                Some(t)
+                                    if matches!(
+                                        self.sema.types.get(t),
+                                        TypeKind::Ref { inner, .. } if *inner == inh_self
+                                    ) =>
+                                {
+                                    Some(true)
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    }
                 {
                     let is_foreign_private = self.sema.modules[self.mod_id].crate_root
                         != self.sema.modules[imp_mod].crate_root
@@ -1077,11 +1130,7 @@ impl<'a> BodyChecker<'a> {
                     if is_foreign_private {
                         continue;
                     }
-                    let want_ref_ok = !require_ref_self
-                        || fdecl
-                            .params
-                            .first()
-                            .is_some_and(|p| matches!(p, FnParam::SelfParam { is_ref: true, .. }));
+                    let want_ref_ok = !require_ref_self || self_is_ref;
                     if want_ref_ok
                         && matches!(method, "as_ref" | "as_mut")
                         && args.is_empty()
@@ -1461,9 +1510,46 @@ impl<'a> BodyChecker<'a> {
                         span,
                     );
                 }
-                if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = self
-                    .sema
-                    .find_trait_impl_method_ex(pin_inner, method, None, &[], false)
+                let local_arb_tr = {
+                    let mut ltids: Vec<TraitId> = Vec::new();
+                    for &tid in self.sema.modules[self.mod_id].traits.values() {
+                        if !ltids.contains(&tid) {
+                            ltids.push(tid);
+                        }
+                    }
+                    if let Some(itid) = self.impl_trait_id {
+                        for tid in self.sema.collect_supertraits(itid) {
+                            if !ltids.contains(&tid) {
+                                ltids.push(tid);
+                            }
+                        }
+                    }
+                    let mut local_found = None;
+                    for tid in ltids {
+                        if let Some(m) = self.sema.find_trait_impl_method_ex(
+                            pin_inner,
+                            method,
+                            Some(tid),
+                            &[],
+                            false,
+                        ) && m.2.params.len() == args.len() + 1
+                            && matches!(
+                                m.2.params.first(),
+                                Some(FnParam::Typed { pat: Pat { kind: PatKind::Ident { name, .. }, .. }, .. })
+                                    if name == "self"
+                            )
+                        {
+                            local_found = Some(m);
+                            break;
+                        }
+                    }
+                    local_found
+                };
+                if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = local_arb_tr
+                    .or_else(|| {
+                        self.sema
+                            .find_trait_impl_method_ex(pin_inner, method, None, &[], false)
+                    })
                     && matches!(
                         fdecl.params.first(),
                         Some(FnParam::Typed { pat: Pat { kind: PatKind::Ident { name, .. }, .. }, .. })

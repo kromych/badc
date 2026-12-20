@@ -1653,7 +1653,73 @@ impl<'a> BodyChecker<'a> {
                         found_tr = matches_found.into_iter().next();
                     }
                 } else if matches_found.len() > 1 {
-                    if let Some(exp_ty) = expected {
+                    let arg_tys: Vec<Option<TypeId>> =
+                        args.iter().map(|a| self.quick_infer_expr_ty(a)).collect();
+                    if arg_tys.iter().any(Option::is_some) {
+                        let arg_matched: Vec<_> = matches_found
+                            .iter()
+                            .filter(|(_, imp_subst, fdecl, _, fn_mod, _)| {
+                                fdecl.params.iter().skip(1).zip(arg_tys.iter()).all(
+                                    |(fp, aty_opt)| {
+                                        let (FnParam::Typed { ty: pte, .. }, Some(aty)) =
+                                            (fp, *aty_opt)
+                                        else {
+                                            return true;
+                                        };
+                                        let Some(rpty) = self.try_resolve_under(
+                                            pte,
+                                            *fn_mod,
+                                            Some(tr_self),
+                                            Some(imp_subst),
+                                            &BTreeMap::new(),
+                                            &BTreeMap::new(),
+                                        ) else {
+                                            return true;
+                                        };
+                                        if rpty == aty {
+                                            return true;
+                                        }
+                                        match (self.sema.types.get(rpty), self.sema.types.get(aty))
+                                        {
+                                            (
+                                                TypeKind::Ref {
+                                                    mutable: rm,
+                                                    inner: ri,
+                                                },
+                                                TypeKind::Ref {
+                                                    mutable: am,
+                                                    inner: ai,
+                                                },
+                                            ) if !rm || *am => {
+                                                ri == ai
+                                                    || matches!(
+                                                        (
+                                                            self.sema.types.get(*ri),
+                                                            self.sema.types.get(*ai)
+                                                        ),
+                                                        (
+                                                            TypeKind::Slice(e1),
+                                                            TypeKind::Array { elem: e2, .. }
+                                                        ) if e1 == e2
+                                                    )
+                                            }
+                                            _ => false,
+                                        }
+                                    },
+                                )
+                            })
+                            .cloned()
+                            .collect();
+                        if arg_matched.len() == 1 {
+                            found_tr = arg_matched.into_iter().next();
+                        } else if !arg_matched.is_empty() && arg_matched.len() < matches_found.len()
+                        {
+                            matches_found = arg_matched;
+                        }
+                    }
+                    if found_tr.is_none()
+                        && let Some(exp_ty) = expected
+                    {
                         for m in &matches_found {
                             let (_, ref imp_subst, ref fdecl, _, fn_mod, _) = *m;
                             if fdecl.generics.is_empty()
@@ -1993,7 +2059,7 @@ impl<'a> BodyChecker<'a> {
                             })
                             .collect();
                         let mut alt_found = None;
-                        for alt_tid in alt_tids {
+                        for &alt_tid in &alt_tids {
                             if let Some(m) = self.sema.find_trait_impl_method_ex(
                                 tr_self,
                                 method,
@@ -2008,19 +2074,39 @@ impl<'a> BodyChecker<'a> {
                         if alt_found.is_some() {
                             found_tr = alt_found;
                         } else {
+                            let later_probe_has_alt =
+                                trait_probes[probe_idx + 1..]
+                                    .iter()
+                                    .any(|&(later_self, _)| {
+                                        alt_tids.iter().any(|&alt_tid| {
+                                            self.sema
+                                                .find_trait_impl_method_ex(
+                                                    later_self,
+                                                    method,
+                                                    Some(alt_tid),
+                                                    &[],
+                                                    true,
+                                                )
+                                                .is_some()
+                                        })
+                                    });
                             let base_deref = self
                                 .sema
                                 .types
                                 .deref_inner(target_self)
                                 .unwrap_or(target_self);
-                            if self
-                                .sema
-                                .core_trait_id("ops", "Deref")
-                                .and_then(|dtid| {
-                                    self.sema
-                                        .resolve_assoc_type(base_deref, Some(dtid), "Target")
-                                })
-                                .is_some()
+                            if later_probe_has_alt
+                                || self
+                                    .sema
+                                    .core_trait_id("ops", "Deref")
+                                    .and_then(|dtid| {
+                                        self.sema.resolve_assoc_type(
+                                            base_deref,
+                                            Some(dtid),
+                                            "Target",
+                                        )
+                                    })
+                                    .is_some()
                             {
                                 found_tr = None;
                             }

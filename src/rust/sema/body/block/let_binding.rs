@@ -366,6 +366,18 @@ impl<'a> BodyChecker<'a> {
             || matches!(
                 &ie.kind,
                 ExprKind::Call { callee, args }
+                    if args.len() == 1
+                        && matches!(
+                            &callee.kind,
+                            ExprKind::Path { segs, parent_ty_args, ty_args }
+                                if parent_ty_args.is_empty()
+                                    && ty_args.is_empty()
+                                    && segs.last().map(String::as_str) == Some("repeat_with")
+                        )
+            )
+            || matches!(
+                &ie.kind,
+                ExprKind::Call { callee, args }
                     if args.is_empty()
                         && matches!(
                             callee.kind,

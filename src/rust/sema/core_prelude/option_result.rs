@@ -405,6 +405,12 @@ pub mod option {
             crate::iter::Iterator::next(self)
         }
     }
+    impl<T> crate::iter::ExactSizeIterator for Iter<T> {
+        #[inline]
+        fn len(&self) -> usize {
+            if (self.ptr as usize) == 0 { 0 } else { 1 }
+        }
+    }
 
     impl<T> crate::convert::From<T> for Option<T> {
         #[inline]

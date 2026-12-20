@@ -173,8 +173,18 @@ impl<'a> BodyChecker<'a> {
                     Some(self.sema.types.intern_ref(false, et))
                 } else if let Some(et) = expected
                     && !self.sema.types.is_unsized(et)
-                    && matches!(inner.kind, ExprKind::Call { .. })
-                    && self.expr_has_unbound_generic_ret(inner)
+                    && matches!(
+                        inner.kind,
+                        ExprKind::Call { .. } | ExprKind::MethodCall { .. }
+                    )
+                    && (self.expr_has_unbound_generic_ret(inner)
+                        || matches!(
+                            &inner.kind,
+                            ExprKind::MethodCall { ty_args, .. }
+                                if ty_args.iter().any(|ga| {
+                                    matches!(ga, GenericArg::Type(t) if type_expr_has_infer(t))
+                                })
+                        ))
                 {
                     Some(self.sema.types.intern_ref(false, et))
                 } else {
@@ -896,7 +906,10 @@ impl<'a> BodyChecker<'a> {
             ) || matches!(
                 &ptr_sub.kind,
                 ExprKind::Cast { ty, .. } if type_expr_has_infer(ty)
-            ))
+            ) || (self.expr_has_unbound_generic_ret(ptr_sub)
+                && !is_bare_none_path(rhs)
+                && !is_untyped_int_expr(rhs)
+                && !is_untyped_float_expr(rhs)))
         {
             let hr = self.check_expr(rhs, None)?;
             let hl = self.check_expr(lhs, Some(hr.ty))?;

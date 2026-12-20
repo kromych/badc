@@ -26,26 +26,24 @@ impl<'a> BodyChecker<'a> {
                 Some(self.sema.types.intern_ref(*op == UnaryOp::AddrOfMut, it))
             }
             ExprKind::Closure {
-                is_move,
-                params,
-                ret,
-                body,
-                ..
+                params, ret, body, ..
             } => {
-                if *is_move {
-                    let mut pnames = Vec::new();
-                    for p in params {
-                        if let PatKind::Ident { name, .. } = &p.pat.kind {
-                            pnames.push(name.as_str());
-                        }
+                let mut pnames = Vec::new();
+                for p in params {
+                    if let PatKind::Ident { name, .. } = &p.pat.kind {
+                        pnames.push(name.as_str());
                     }
-                    let captures_local = self.scopes.iter().any(|sc| {
-                        sc.keys()
-                            .any(|k| !pnames.contains(&k.as_str()) && expr_mentions_ident(body, k))
-                    });
-                    if captures_local {
-                        return None;
-                    }
+                }
+                let captures_local = self.scopes.iter().any(|sc| {
+                    sc.keys()
+                        .any(|k| !pnames.contains(&k.as_str()) && expr_mentions_ident(body, k))
+                }) || self
+                    .hint_env
+                    .map
+                    .keys()
+                    .any(|k| !pnames.contains(&k.as_str()) && expr_mentions_ident(body, k));
+                if captures_local {
+                    return None;
                 }
                 let mut ptys = Vec::with_capacity(params.len());
                 for p in params {
@@ -541,26 +539,24 @@ impl<'a> BodyChecker<'a> {
                     })
             }
             ExprKind::Closure {
-                is_move,
-                params,
-                ret,
-                body,
-                ..
+                params, ret, body, ..
             } => {
-                if *is_move {
-                    let mut pnames = Vec::new();
-                    for p in params {
-                        if let PatKind::Ident { name, .. } = &p.pat.kind {
-                            pnames.push(name.as_str());
-                        }
+                let mut pnames = Vec::new();
+                for p in params {
+                    if let PatKind::Ident { name, .. } = &p.pat.kind {
+                        pnames.push(name.as_str());
                     }
-                    let captures_local = self.scopes.iter().any(|sc| {
-                        sc.keys()
-                            .any(|k| !pnames.contains(&k.as_str()) && expr_mentions_ident(body, k))
-                    });
-                    if captures_local {
-                        return None;
-                    }
+                }
+                let captures_local = self.scopes.iter().any(|sc| {
+                    sc.keys()
+                        .any(|k| !pnames.contains(&k.as_str()) && expr_mentions_ident(body, k))
+                }) || self
+                    .hint_env
+                    .map
+                    .keys()
+                    .any(|k| !pnames.contains(&k.as_str()) && expr_mentions_ident(body, k));
+                if captures_local {
+                    return None;
                 }
                 let mut ptys = Vec::with_capacity(params.len());
                 for p in params {

@@ -1017,6 +1017,7 @@ impl<'a> BodyChecker<'a> {
                         && (!matches!(&rhs.kind, ExprKind::Path { .. }) || is_bare_none_path(rhs)));
                 let check_rhs_first = (is_bare_none_path(lhs) && !is_bare_none_path(rhs))
                     || (lhs_unbound && !rhs_unbound && !rhs_needs)
+                    || (lhs_unbound && !rhs_unbound && self.quick_infer_expr_ty(rhs).is_some())
                     || (lhs_needs && !rhs_needs)
                     || (lhs_untyped && !rhs_untyped && self.quick_infer_expr_ty(rhs).is_some());
                 let strip_mut_hint = |this: &mut Self, ty: TypeId, expr: &Expr| -> TypeId {

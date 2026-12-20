@@ -255,6 +255,12 @@ pub mod thread {
             self.with(|c| c.set(value));
         }
         #[inline]
+        pub fn set(&self, value: T) {
+            self.with(|c| {
+                let _ = c.replace(value);
+            });
+        }
+        #[inline]
         pub fn replace(&self, value: T) -> T {
             self.with(|c| c.replace(value))
         }
@@ -275,6 +281,12 @@ pub mod thread {
         #[inline]
         pub fn with_borrow_mut<F: FnOnce(&mut T) -> R, R>(&self, f: F) -> R {
             self.with(|c| f(&mut *c.borrow_mut()))
+        }
+        #[inline]
+        pub fn set(&self, value: T) {
+            self.with(|c| {
+                let _ = c.replace(value);
+            });
         }
         #[inline]
         pub fn replace(&self, value: T) -> T {
@@ -1184,6 +1196,12 @@ pub mod net {
                 crate::option::Option::None
             }
         }
+        pub const fn to_canonical(&self) -> IpAddr {
+            match self.to_ipv4_mapped() {
+                crate::option::Option::Some(v4) => IpAddr::V4(v4),
+                crate::option::Option::None => IpAddr::V6(*self),
+            }
+        }
     }
     impl crate::fmt::Display for Ipv6Addr {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
@@ -1296,6 +1314,12 @@ pub mod net {
                 IpAddr::V6(a) => a.is_multicast(),
             }
         }
+        pub const fn to_canonical(&self) -> IpAddr {
+            match *self {
+                IpAddr::V4(v4) => IpAddr::V4(v4),
+                IpAddr::V6(v6) => v6.to_canonical(),
+            }
+        }
     }
     impl crate::fmt::Display for IpAddr {
         fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result {
@@ -1331,6 +1355,18 @@ pub mod net {
     }
     impl crate::convert::From<[u16; 8]> for IpAddr {
         fn from(segments: [u16; 8]) -> IpAddr { IpAddr::V6(Ipv6Addr::from(segments)) }
+    }
+    impl crate::convert::From<Ipv4Addr> for u32 {
+        fn from(ip: Ipv4Addr) -> u32 { ip.to_bits() }
+    }
+    impl crate::convert::From<u32> for Ipv4Addr {
+        fn from(bits: u32) -> Ipv4Addr { Ipv4Addr::from_bits(bits) }
+    }
+    impl crate::convert::From<Ipv6Addr> for u128 {
+        fn from(ip: Ipv6Addr) -> u128 { ip.to_bits() }
+    }
+    impl crate::convert::From<u128> for Ipv6Addr {
+        fn from(bits: u128) -> Ipv6Addr { Ipv6Addr::from_bits(bits) }
     }
 
     #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

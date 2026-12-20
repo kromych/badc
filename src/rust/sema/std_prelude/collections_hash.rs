@@ -479,6 +479,31 @@ pub mod collections {
                 }
             }
 
+            fn __vacant_insert_entry(raw: *mut u8, key: K, value: V) -> OccupiedEntry<K, V> {
+                unsafe {
+                    let m = &mut *(raw as *mut HashMap<K, V, S>);
+                    let _ = m.insert(key, value);
+                    let idx = m.entries.len() - 1;
+                    let mut slot: usize = 0;
+                    let bcap = m.buckets.len();
+                    let mut s: usize = 0;
+                    while s < bcap {
+                        if m.buckets[s] == idx + 1 {
+                            slot = s;
+                            break;
+                        }
+                        s += 1;
+                    }
+                    OccupiedEntry {
+                        entries: &mut m.entries as *mut Vec<(K, V)>,
+                        hashes: &mut m.hashes as *mut Vec<u64>,
+                        buckets: &mut m.buckets as *mut Vec<usize>,
+                        idx,
+                        slot,
+                    }
+                }
+            }
+
             pub fn entry(&mut self, key: K) -> Entry<K, V> {
                 match self.find_entry(&key) {
                     Option::Some((idx, slot)) => Entry::Occupied(OccupiedEntry {
@@ -491,6 +516,7 @@ pub mod collections {
                     Option::None => Entry::Vacant(VacantEntry {
                         map: self as *mut HashMap<K, V, S> as *mut u8,
                         insert_fn: HashMap::<K, V, S>::__vacant_insert,
+                        insert_entry_fn: HashMap::<K, V, S>::__vacant_insert_entry,
                         key,
                     }),
                 }
@@ -581,6 +607,7 @@ pub mod collections {
         pub struct VacantEntry<K, V> {
             map: *mut u8,
             insert_fn: fn(*mut u8, K, V) -> &mut V,
+            insert_entry_fn: fn(*mut u8, K, V) -> OccupiedEntry<K, V>,
             key: K,
         }
 
@@ -593,6 +620,9 @@ pub mod collections {
             }
             pub fn insert(self, value: V) -> &mut V {
                 (self.insert_fn)(self.map, self.key, value)
+            }
+            pub fn insert_entry(self, value: V) -> OccupiedEntry<K, V> {
+                (self.insert_entry_fn)(self.map, self.key, value)
             }
         }
 
@@ -648,6 +678,15 @@ pub mod collections {
                 match self {
                     Entry::Occupied(e) => e.key(),
                     Entry::Vacant(e) => e.key(),
+                }
+            }
+            pub fn insert_entry(self, value: V) -> OccupiedEntry<K, V> {
+                match self {
+                    Entry::Occupied(mut e) => {
+                        let _ = e.insert(value);
+                        e
+                    }
+                    Entry::Vacant(e) => e.insert_entry(value),
                 }
             }
         }
@@ -854,6 +893,8 @@ pub mod collections {
                 self.inner.len()
             }
         }
+
+        pub type IntoIter<K, V> = crate::vec::VecIntoIter<(K, V)>;
 
         impl<K, V, S> crate::iter::IntoIterator for HashMap<K, V, S> {
             type Item = (K, V);

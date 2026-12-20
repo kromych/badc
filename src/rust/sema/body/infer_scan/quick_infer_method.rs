@@ -238,6 +238,30 @@ impl<'a> BodyChecker<'a> {
         {
             return Some(self.sema.types.intern_ptr(mutable, target));
         }
+        if method == "as_ref"
+            && args.is_empty()
+            && ty_args.is_empty()
+            && let Some(rty) = self.quick_infer_expr_ty(receiver)
+        {
+            let base_rty = self.sema.types.deref_inner(rty).unwrap_or(rty);
+            let smart_inner = self
+                .sema
+                .box_inner_ty(base_rty)
+                .or_else(|| self.sema.rc_inner_ty(base_rty))
+                .or_else(|| {
+                    let (gid, margs) = self.sema.mono_type_origin.get(&base_rty)?;
+                    if self.sema.generic_types[gid.0 as usize].name == "Arc"
+                        && let Some(MonoArg::Type(inner_t)) = margs.first()
+                    {
+                        Some(*inner_t)
+                    } else {
+                        None
+                    }
+                });
+            if let Some(inner_t) = smart_inner {
+                return Some(self.sema.types.intern_ref(false, inner_t));
+            }
+        }
         if matches!(method, "as_deref" | "as_deref_mut")
             && args.is_empty()
             && ty_args.is_empty()
@@ -343,8 +367,20 @@ impl<'a> BodyChecker<'a> {
         {
             return self.sema.core_string_ty();
         }
-        if method == "as_str" {
-            return Some(TY_STR_REF);
+        if method == "as_str" && args.is_empty() {
+            if let Some(rty) = self.quick_infer_expr_ty(receiver) {
+                let inner = self.sema.types.deref_inner(rty).unwrap_or(rty);
+                if let Some(fid) = self.sema.get_inherent_method(inner, "as_str") {
+                    return Some(self.sema.fn_sigs[fid.0 as usize].ret);
+                }
+                if matches!(self.sema.types.get(inner), TypeKind::Str)
+                    || self.sema.is_string_ty(inner)
+                {
+                    return Some(TY_STR_REF);
+                }
+            } else {
+                return Some(TY_STR_REF);
+            }
         }
         if method == "as_bytes" && args.is_empty() {
             let sl = self.sema.types.intern_slice(TY_U8);
@@ -1504,7 +1540,7 @@ impl<'a> BodyChecker<'a> {
             let inner = self.sema.types.deref_inner(rty).unwrap_or(rty);
             let elem_opt = match self.sema.types.get(inner) {
                 TypeKind::Slice(e) | TypeKind::Array { elem: e, .. } => Some(*e),
-                _ => None,
+                _ => self.sema.vec_elem_ty(inner),
             };
             if let Some(elem) = elem_opt
                 && !self.sema.types.is_unsized(elem)

@@ -1117,6 +1117,48 @@ impl<'a> BodyChecker<'a> {
                 then_blk,
                 else_expr,
             } => {
+                if is_var_path(scrutinee, name)
+                    && let PatKind::TupleStruct {
+                        path,
+                        elems: pelems,
+                        ..
+                    } = &pat.kind
+                    && pelems.len() == 1
+                    && matches!(path.last().map(String::as_str), Some("Some" | "Ok"))
+                    && let PatKind::Ident {
+                        name: bname,
+                        by_ref,
+                        subpat: None,
+                        ..
+                    } = &pelems[0].kind
+                {
+                    let inner_ty = self
+                        .scan_stmts_for_var_hint(
+                            bname,
+                            &then_blk.stmts,
+                            then_blk.tail.as_deref(),
+                            None,
+                        )
+                        .map(|t| {
+                            if *by_ref {
+                                self.sema.types.deref_inner(t).unwrap_or(t)
+                            } else {
+                                t
+                            }
+                        });
+                    if let Some(inner_ty) = inner_ty
+                        && !self.sema.types.is_unsized(inner_ty)
+                        && path.last().map(String::as_str) == Some("Some")
+                        && let Some(ogid) = self.sema.core_option_gid()
+                        && let Ok(ot) = self.sema.instantiate_generic_type_mono(
+                            ogid,
+                            vec![MonoArg::Type(inner_ty)],
+                            scrutinee.span,
+                        )
+                    {
+                        return Some(ot);
+                    }
+                }
                 if let ExprKind::Tuple(scrut_es) = &scrutinee.kind
                     && let PatKind::Tuple {
                         elems: pat_es,

@@ -122,7 +122,6 @@ pub enum ComptimeVal {
     Struct(Vec<ComptimeVal>),
     Union {
         field_idx: usize,
-        tag_val: i128,
         payload: Box<ComptimeVal>,
     },
     Optional(Option<Box<ComptimeVal>>),
@@ -158,7 +157,7 @@ pub enum ComptimeKey {
     Array(Vec<ComptimeKey>),
     Vector(Vec<ComptimeKey>),
     Struct(Vec<ComptimeKey>),
-    Union(usize, i128, Box<ComptimeKey>),
+    Union(usize, Box<ComptimeKey>),
     Optional(Option<Box<ComptimeKey>>),
     ErrorUnion(Result<Box<ComptimeKey>, u16>),
     FnTemplate(FnTemplateKey),
@@ -291,11 +290,9 @@ impl ComptimeVal {
             ComptimeVal::Struct(vs) => {
                 ComptimeKey::Struct(vs.iter().map(ComptimeVal::to_key).collect())
             }
-            ComptimeVal::Union {
-                field_idx,
-                tag_val,
-                payload,
-            } => ComptimeKey::Union(*field_idx, *tag_val, Box::new(payload.to_key())),
+            ComptimeVal::Union { field_idx, payload } => {
+                ComptimeKey::Union(*field_idx, Box::new(payload.to_key()))
+            }
             ComptimeVal::Optional(opt) => {
                 ComptimeKey::Optional(opt.as_ref().map(|v| Box::new(v.to_key())))
             }
@@ -958,7 +955,7 @@ pub fn one_possible_value(types: &TypeTable, ty: TypeId) -> Option<ComptimeVal> 
         TypeKind::Void => Some(ComptimeVal::Void),
         TypeKind::Int { bits: 0, .. } => Some(ComptimeVal::Int(0)),
         TypeKind::Enum(e) if !e.non_exhaustive && e.fields.len() == 1 => {
-            Some(ComptimeVal::Int(e.fields[0].value))
+            Some(e.fields[0].value().clone())
         }
         TypeKind::Array(a) => {
             let elem = if a.len == 0 {
@@ -1106,10 +1103,21 @@ pub fn switch_value(types: &TypeTable, val: &ComptimeVal, ty: TypeId) -> Option<
     }
 }
 
-/// The value of the enum or union tag `v` of type `ty`, which holds a
-/// `u128` tag at or above 2^127 as a negative `i128`.
-pub fn tag_value(types: &TypeTable, ty: TypeId, v: i128) -> BigInt {
-    switch_value(types, &ComptimeVal::Int(v), ty).unwrap_or_else(|| BigInt::from_i128(v))
+/// Whether `a` and `b`, integers of type `ty`, are equal in whichever
+/// encoding each one is held.
+pub fn int_eq(types: &TypeTable, ty: TypeId, a: &ComptimeVal, b: &ComptimeVal) -> bool {
+    match (a, b) {
+        (ComptimeVal::Int(x), ComptimeVal::Int(y)) => x == y,
+        _ => int_value(types, a, ty).is_some_and(|x| int_value(types, b, ty) == Some(x)),
+    }
+}
+
+/// The value of the enum or union tag `v` of type `ty`.
+pub fn tag_value(types: &TypeTable, ty: TypeId, v: &ComptimeVal) -> BigInt {
+    switch_value(types, v, ty).unwrap_or_else(|| match v {
+        ComptimeVal::BigInt(b) => (**b).clone(),
+        _ => BigInt::from_i128(v.as_int().unwrap_or(0)),
+    })
 }
 
 /// The switch value `v` as a comptime value of type `ty`.
@@ -1132,7 +1140,7 @@ pub fn unnamed_enum_ranges(types: &TypeTable, ty: TypeId) -> Option<Vec<(BigInt,
     let (signed, bits) = types.int_info(e.backing_ty)?;
     let (min, max) = BigInt::int_range(signed, bits);
     let mut named: Vec<BigInt> = (e.fields.iter())
-        .map(|f| tag_value(types, ty, f.value))
+        .map(|f| tag_value(types, ty, f.value()))
         .filter(|v| min <= *v && *v <= max)
         .collect();
     named.sort_unstable();
@@ -1513,18 +1521,13 @@ fn write_comptime_at(
             }
         }
         TypeKind::Union(u) => {
-            if let ComptimeVal::Union {
-                field_idx,
-                tag_val,
-                payload,
-            } = val
-            {
-                if let Some(tag_ty) = u.runtime_tag() {
+            if let ComptimeVal::Union { field_idx, payload } = val {
+                if let (Some(tag_ty), Some(f)) = (u.runtime_tag(), u.fields.get(*field_idx)) {
                     write_comptime_at(
                         types,
                         heap,
                         tag_ty,
-                        &ComptimeVal::Int(*tag_val),
+                        f.tag(),
                         off + u.tag_offset as usize,
                         out,
                         relocs,
@@ -1832,11 +1835,9 @@ fn unpack_field_bits(types: &TypeTable, ty: TypeId, bits: u128) -> Option<Compti
             let full = |f: &UnionFieldInfo| types.bit_size_of(f.ty) == width;
             let idx = (u.fields.iter().position(|f| full(f) && types.is_int(f.ty)))
                 .or_else(|| u.fields.iter().position(full))?;
-            let f = &u.fields[idx];
-            let payload = Box::new(unpack_field_bits(types, f.ty, bits)?);
+            let payload = Box::new(unpack_field_bits(types, u.fields[idx].ty, bits)?);
             ComptimeVal::Union {
                 field_idx: idx,
-                tag_val: f.tag_val,
                 payload,
             }
         }
@@ -2001,10 +2002,8 @@ pub fn default_undef_val(types: &TypeTable, ty: TypeId) -> ComptimeVal {
                 .first()
                 .map(|f| default_undef_val(types, f.ty))
                 .unwrap_or(ComptimeVal::Void);
-            let tag = u.fields.first().map(|f| f.tag_val).unwrap_or(0);
             ComptimeVal::Union {
                 field_idx: 0,
-                tag_val: tag,
                 payload: Box::new(payload),
             }
         }

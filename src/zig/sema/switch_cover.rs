@@ -132,7 +132,7 @@ impl FnAnalyzer<'_> {
         match self.sema.types.get(ty).clone() {
             TypeKind::Enum(e) => {
                 let names = (e.fields.iter())
-                    .map(|f| (tag_value(&self.sema.types, ty, f.value), f.name.clone()))
+                    .map(|f| (tag_value(&self.sema.types, ty, f.value()), f.name.clone()))
                     .collect();
                 Domain::Named(names, e.non_exhaustive, "enumeration value")
             }

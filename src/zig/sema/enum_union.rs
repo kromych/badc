@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Sema;
-use super::comptime_val::{ComptimeVal, no_possible_value, one_possible_value};
+use super::comptime_val::{ComptimeVal, int_value, no_possible_value, one_possible_value};
 use crate::zig::span::Span;
 use crate::zig::types::{FileId, TypeId, TypeKind};
 
@@ -57,7 +57,7 @@ impl Sema {
         let tag = match val {
             Some(ComptimeVal::EnumLiteral(name)) => match e.fields.iter().find(|f| &f.name == name)
             {
-                Some(f) => Some(f.value),
+                Some(f) => Some(f.value().clone()),
                 None => {
                     let msg = format!("no field named `{name}` in enum `{tn}`");
                     let note = (tag_ty, None, String::from("enum declared here"));
@@ -65,15 +65,18 @@ impl Sema {
                     return EnumToUnion::Invalid;
                 }
             },
-            Some(ComptimeVal::Int(v)) => Some(*v),
+            Some(v @ (ComptimeVal::Int(_) | ComptimeVal::BigInt(_))) => Some(v.clone()),
             _ => None,
         };
         if let Some(v) = tag {
-            let Some((idx, f)) = u.fields.iter().enumerate().find(|(_, f)| f.tag_val == v) else {
-                let msg = format!("union `{dn}` has no tag with value `@fromBackingInt({v})`");
+            let Some(idx) = u.field_with_tag(&self.types, &v) else {
+                let shown = int_value(&self.types, &v, e.backing_ty).map(|n| format!("{n}"));
+                let shown = shown.unwrap_or_default();
+                let msg = format!("union `{dn}` has no tag with value `@fromBackingInt({shown})`");
                 self.err_with_decl_notes(file, span, &msg, [union_note()]);
                 return EnumToUnion::Invalid;
             };
+            let f = &u.fields[idx];
             if one_possible_value(&self.types, f.ty).is_some() {
                 return EnumToUnion::Field(idx);
             }

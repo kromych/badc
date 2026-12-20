@@ -636,10 +636,7 @@ impl Sema {
             return None;
         }
         let fields: Vec<EnumFieldInfo> = (u.fields.iter())
-            .map(|f| EnumFieldInfo {
-                name: f.name.clone(),
-                value: f.tag_val,
-            })
+            .map(|f| EnumFieldInfo::new(f.name.clone(), f.tag().clone()))
             .collect();
         let backing_ty = self.types.enum_backing_for_count(fields.len());
         Some(self.types.alloc_enum(EnumInfo {
@@ -835,13 +832,7 @@ impl Sema {
     pub(crate) fn enum_tag_name(&self, v: &TypedComptime) -> Option<String> {
         match (self.types.get(v.ty), &v.val) {
             (_, ComptimeVal::EnumLiteral(s)) => Some(s.clone()),
-            (TypeKind::Enum(e), val) => {
-                let iv = val.as_int()?;
-                e.fields
-                    .iter()
-                    .find(|f| f.value == iv)
-                    .map(|f| f.name.clone())
-            }
+            (TypeKind::Enum(e), val) => e.field_with(&self.types, val).map(|f| f.name.clone()),
             _ => None,
         }
     }
@@ -1728,19 +1719,12 @@ impl Sema {
                         } else {
                             0
                         };
-                        let tag_val = match tag_enum_fields {
-                            Some(ref efs) => {
-                                efs.iter().find(|ef| ef.name == fname).map(|ef| ef.value)
-                            }
-                            None => auto_enum_fields.get(fields.len()).map(|ef| ef.value),
-                        }
-                        .unwrap_or(i as i128);
-                        fields.push(UnionFieldInfo {
-                            name: fname,
-                            ty: fty,
-                            align: falign,
-                            tag_val,
-                        });
+                        let tag = match tag_enum_fields {
+                            Some(ref efs) => efs.iter().find(|ef| ef.name == fname),
+                            None => auto_enum_fields.get(fields.len()),
+                        };
+                        let tag = tag.map_or(ComptimeVal::Int(i as i128), |ef| ef.value().clone());
+                        fields.push(UnionFieldInfo::new(fname, fty, falign, tag));
                     }
                 }
                 // Synthesize auto enum if `union(enum)` placeholder (TypeId::ENUM_LITERAL sentinel).
@@ -1796,24 +1780,22 @@ impl Sema {
         defs: &[&FieldDef],
     ) -> Vec<EnumFieldInfo> {
         let mut out: Vec<EnumFieldInfo> = Vec::with_capacity(defs.len());
-        let mut taken: BTreeMap<i128, usize> = BTreeMap::new();
+        let mut taken: BTreeMap<ComptimeKey, usize> = BTreeMap::new();
         let env = BTreeMap::new();
+        let ty = tag_ty.unwrap_or(TypeId::COMPTIME_INT);
         for (i, f) in defs.iter().enumerate() {
             let name = f.name.clone().unwrap_or_default();
-            let ty = tag_ty.unwrap_or(TypeId::COMPTIME_INT);
             let value = match (f.default, out.last()) {
                 (Some(e), _) => {
                     let why = "enum field values must be comptime-known";
-                    self.resolve_comptime_int(file, cid, &env, e, ty, why)
+                    self.resolve_comptime_int_val(file, cid, &env, e, ty, why)
                 }
-                (None, None) => Some(0),
+                (None, None) => Some(ComptimeVal::Int(0)),
                 (None, Some(prev)) => {
-                    let next =
-                        comptime_val::int_value(&self.types, &ComptimeVal::Int(prev.value), ty)
-                            .map(|v| v.add(&BigInt::from_i128(1)));
-                    let fits = next.as_ref().and_then(|n| {
-                        comptime_val::int_of_type(&self.types, n, ty, false)?.as_int()
-                    });
+                    let next = comptime_val::int_value(&self.types, prev.value(), ty)
+                        .map(|v| v.add(&BigInt::from_i128(1)));
+                    let fits = (next.as_ref())
+                        .and_then(|n| comptime_val::int_of_type(&self.types, n, ty, false));
                     if fits.is_none()
                         && let Some(n) = next
                     {
@@ -1824,17 +1806,23 @@ impl Sema {
                     fits
                 }
             };
-            let value = value.unwrap_or(i as i128);
-            if let Some(&j) = taken.get(&value) {
-                let shown = comptime_val::int_value(&self.types, &ComptimeVal::Int(value), ty);
-                let shown = shown.map_or_else(|| format!("{value}"), |v| format!("{v}"));
+            let Some(value) = value else {
+                // The error is reported; the field index stands in for the value.
+                out.push(EnumFieldInfo::new(name, ComptimeVal::Int(i as i128)));
+                continue;
+            };
+            let key = (comptime_val::int_value(&self.types, &value, ty))
+                .map_or_else(|| value.to_key(), |n| ComptimeVal::from_big(n).to_key());
+            if let Some(&j) = taken.get(&key) {
+                let shown = comptime_val::int_value(&self.types, &value, ty)
+                    .map_or_else(String::new, |v| format!("{v}"));
                 let msg = format!("enum tag value `{shown}` for field `{name}` already taken");
                 let note = format!("previous occurrence in field `{}`", out[j].name);
                 self.err_with_notes(file, f.span, &msg, vec![(defs[j].span, note)]);
             } else {
-                taken.insert(value, i);
+                taken.insert(key, i);
             }
-            out.push(EnumFieldInfo { name, value });
+            out.push(EnumFieldInfo::new(name, value));
         }
         out
     }
@@ -2838,13 +2826,13 @@ impl Sema {
         span: Span,
         cv: &TypedComptime,
     ) -> Option<Vec<String>> {
-        let ComptimeVal::Union { tag_val, .. } = cv.val else {
+        let ComptimeVal::Union { field_idx, .. } = cv.val else {
             return None;
         };
         let TypeKind::Union(u) = self.types.get(cv.ty) else {
             return None;
         };
-        let tag = TypedComptime::new(u.tag_ty?, ComptimeVal::Int(tag_val));
+        let tag = TypedComptime::new(u.tag_ty?, u.fields.get(field_idx)?.tag().clone());
         let std_file = *self.config.named_modules.get("std")?;
         let mut cid = self.ensure_file_container(std_file);
         for name in ["Target", "Cpu", "Arch"] {
@@ -4121,13 +4109,15 @@ impl Sema {
                 if let ComptimeVal::EnumLiteral(ref lit) = src.val
                     && let Some(f) = e.fields.iter().find(|f| &f.name == lit)
                 {
-                    return TypedComptime::new(dst_ty, ComptimeVal::Int(f.value));
+                    return TypedComptime::new(dst_ty, f.value().clone());
                 }
-                if let ComptimeVal::Union { tag_val, .. } = src.val {
-                    return TypedComptime::new(dst_ty, ComptimeVal::Int(tag_val));
+                if let ComptimeVal::Union { field_idx, .. } = src.val
+                    && let Some(tag) = self.types.union_field_tag(src.ty, field_idx)
+                {
+                    return TypedComptime::new(dst_ty, tag.clone());
                 }
             }
-            TypeKind::Union(u)
+            TypeKind::Union(_)
                 if matches!(
                     self.types.get(src.ty),
                     TypeKind::Enum(_) | TypeKind::EnumLiteral
@@ -4136,7 +4126,6 @@ impl Sema {
                 let val = match self.enum_to_union(file, span, (src.ty, Some(&src.val)), dst_ty) {
                     enum_union::EnumToUnion::Field(idx) => ComptimeVal::Union {
                         field_idx: idx,
-                        tag_val: u.fields[idx].tag_val,
                         payload: Box::new(ComptimeVal::Void),
                     },
                     enum_union::EnumToUnion::Runtime => src.val,

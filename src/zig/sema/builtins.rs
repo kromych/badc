@@ -338,7 +338,6 @@ impl Sema {
                     uty,
                     ComptimeVal::Union {
                         field_idx: idx,
-                        tag_val: f.tag_val,
                         payload: Box::new(coerced.val),
                     },
                 ))
@@ -741,8 +740,11 @@ impl Sema {
                     return Some(self.comptime_bitcast(val, dst));
                 }
                 let iv = match val.val {
-                    ComptimeVal::Int(i) => i,
-                    ComptimeVal::Union { tag_val, .. } => tag_val,
+                    ref v @ (ComptimeVal::Int(_) | ComptimeVal::BigInt(_)) => v.clone(),
+                    ComptimeVal::Union { field_idx, .. } => {
+                        let tag = self.types.union_field_tag(val.ty, field_idx);
+                        tag.cloned().unwrap_or(ComptimeVal::Undef)
+                    }
                     ComptimeVal::Struct(ref fields) => {
                         // Packed struct backing int.
                         if let TypeKind::Struct(s) = self.types.get(val.ty) {
@@ -758,14 +760,14 @@ impl Sema {
                                 };
                                 acc |= ((fv.as_int().unwrap_or(0) as u128) & mask) << f.bit_offset;
                             }
-                            acc as i128
+                            ComptimeVal::Int(acc as i128)
                         } else {
-                            0
+                            ComptimeVal::Int(0)
                         }
                     }
-                    _ => 0,
+                    _ => ComptimeVal::Int(0),
                 };
-                let v = TypedComptime::new(tag_int.unwrap_or(dst), ComptimeVal::Int(iv));
+                let v = TypedComptime::new(tag_int.unwrap_or(dst), iv);
                 match target_ty {
                     Some(t) if t != v.ty => Some(self.coerce_comptime(file, span, v, t)),
                     _ => Some(v),
@@ -783,10 +785,9 @@ impl Sema {
                 let Some(v) = int_value(&self.types, &val.val, val.ty) else {
                     return Some(TypedComptime::new(dst, val.val));
                 };
-                let image =
-                    int_of_type(&self.types, &v, e.backing_ty, false).and_then(|c| c.as_int());
+                let image = int_of_type(&self.types, &v, e.backing_ty, false);
                 let found =
-                    image.filter(|i| e.non_exhaustive || e.fields.iter().any(|f| f.value == *i));
+                    image.filter(|i| e.non_exhaustive || e.field_with(&self.types, i).is_some());
                 if found.is_none() {
                     let name = self.types.type_name(dst);
                     let msg = match e.non_exhaustive {
@@ -797,7 +798,7 @@ impl Sema {
                     };
                     self.err(file, span, msg);
                 }
-                found.map(|i| TypedComptime::new(dst, ComptimeVal::Int(i)))
+                found.map(|i| TypedComptime::new(dst, i))
             }
             "enumFromInt" | "fromBackingInt" => {
                 if let Some(t) = target_ty {
@@ -1340,10 +1341,8 @@ impl Sema {
         let args = (args.iter())
             .map(|a| match (&a.val, self.types.get(a.ty)) {
                 (ComptimeVal::Type(t), _) => Some(self.types.type_name(*t)),
-                (ComptimeVal::Int(v), TypeKind::Enum(e)) => e
-                    .fields
-                    .iter()
-                    .find(|f| f.value == *v)
+                (ComptimeVal::Int(_) | ComptimeVal::BigInt(_), TypeKind::Enum(e)) => e
+                    .field_with(&self.types, &a.val)
                     .map(|f| format!(".{}", f.name)),
                 (ComptimeVal::Int(v), _) => Some(format!("{v}")),
                 (ComptimeVal::Bool(b), _) => Some(format!("{b}")),
@@ -1472,7 +1471,7 @@ impl Sema {
             match self.types.get(target_t).clone() {
                 TypeKind::Enum(e) => {
                     if let Some(f) = e.fields.iter().find(|f| f.name == fname) {
-                        return Some(TypedComptime::new(target_t, ComptimeVal::Int(f.value)));
+                        return Some(TypedComptime::new(target_t, f.value().clone()));
                     }
                 }
                 TypeKind::Union(u) => {
@@ -1486,13 +1485,12 @@ impl Sema {
                                 target_t,
                                 ComptimeVal::Union {
                                     field_idx: idx,
-                                    tag_val: f.tag_val,
                                     payload: Box::new(ComptimeVal::Void),
                                 },
                             ));
                         }
                         if let Some(tag) = u.tag_ty {
-                            return Some(TypedComptime::new(tag, ComptimeVal::Int(f.tag_val)));
+                            return Some(TypedComptime::new(tag, f.tag().clone()));
                         }
                     }
                 }
@@ -2370,7 +2368,7 @@ impl Sema {
                     _ => None,
                 };
                 match lty.map(|t| self.types.get(t).clone()) {
-                    Some(TypeKind::Enum(e)) => (e.fields.iter().find(|f| f.value == v))
+                    Some(TypeKind::Enum(e)) => (e.field_with(&self.types, &ComptimeVal::Int(v)))
                         .map_or_else(String::new, |f| f.name.clone()),
                     _ => String::new(),
                 }

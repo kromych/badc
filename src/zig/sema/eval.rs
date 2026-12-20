@@ -213,6 +213,22 @@ impl Sema {
         ty: TypeId,
         reason: &str,
     ) -> Option<i128> {
+        debug_assert!(self.types.int_info(ty).is_none_or(|(_, bits)| bits <= 128));
+        self.resolve_comptime_int_val(file, cid, env, expr, ty, reason)?
+            .as_int()
+    }
+
+    /// `expr` as `resolve_comptime_int` takes it, in the encoding of a
+    /// comptime value of `ty`, which holds an integer of any width.
+    pub(crate) fn resolve_comptime_int_val(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        env: &EvalEnv,
+        expr: ExprId,
+        ty: TypeId,
+        reason: &str,
+    ) -> Option<ComptimeVal> {
         let span = self.files[file.0 as usize].ast.expr(expr).span;
         let cp = self.checkpoint();
         let cv = self.full_comptime_scope(|s| s.eval_comptime_expr(file, cid, env, expr, Some(ty)));
@@ -227,7 +243,19 @@ impl Sema {
         if self.reported_since(cp) {
             return None;
         }
-        cv.val.as_int()
+        match cv.val {
+            v @ (ComptimeVal::Int(_) | ComptimeVal::BigInt(_)) => Some(v),
+            ComptimeVal::Undef => {
+                let msg = "use of undefined value here causes illegal behavior";
+                self.err(file, span, msg);
+                None
+            }
+            _ => {
+                let tn = self.types.type_name(cv.ty);
+                self.err(file, span, format!("expected integer, found `{tn}`"));
+                None
+            }
+        }
     }
 
     /// `expr` as an alignment, as Zig's `analyzeAsAlign` takes it: a
@@ -1948,7 +1976,7 @@ impl Sema {
             },
             TypeKind::Union(u) => {
                 let i = u.fields.iter().position(|f| f.name == name)?;
-                let (fty, tag_val, layout) = (u.fields[i].ty, u.fields[i].tag_val, u.layout);
+                let (fty, layout) = (u.fields[i].ty, u.layout);
                 let cur = self.heap.read_path(&self.types, slot, path)?;
                 let ComptimeVal::Union { field_idx, .. } = cur else {
                     return None;
@@ -1966,7 +1994,6 @@ impl Sema {
                 let payload = self.reinterpret_union_field(ty, &cur, i).filter(|_| full)?;
                 let as_field = ComptimeVal::Union {
                     field_idx: i,
-                    tag_val,
                     payload: Box::new(payload),
                 };
                 self.heap
@@ -3195,11 +3222,11 @@ impl Sema {
                 .is_some_and(|y| self.comptime_eq(a, &self.optional_payload(b, y))),
             (ComptimeVal::EnumLiteral(sa), ComptimeVal::EnumLiteral(sb)) => sa == sb,
             // Enum / tagged union compared with `.enum_lit`
-            (ComptimeVal::Int(iv), ComptimeVal::EnumLiteral(lit)) => {
-                self.enum_val_matches_lit(a.ty, *iv, lit)
+            (ComptimeVal::Int(_) | ComptimeVal::BigInt(_), ComptimeVal::EnumLiteral(lit)) => {
+                self.enum_val_matches_lit(a, lit)
             }
-            (ComptimeVal::EnumLiteral(lit), ComptimeVal::Int(iv)) => {
-                self.enum_val_matches_lit(b.ty, *iv, lit)
+            (ComptimeVal::EnumLiteral(lit), ComptimeVal::Int(_) | ComptimeVal::BigInt(_)) => {
+                self.enum_val_matches_lit(b, lit)
             }
             (ComptimeVal::Union { field_idx, .. }, ComptimeVal::EnumLiteral(lit)) => {
                 if let TypeKind::Union(u) = self.types.get(a.ty) {
@@ -3215,8 +3242,27 @@ impl Sema {
                     false
                 }
             }
-            (ComptimeVal::Union { tag_val, .. }, ComptimeVal::Int(iv))
-            | (ComptimeVal::Int(iv), ComptimeVal::Union { tag_val, .. }) => tag_val == iv,
+            (
+                ComptimeVal::Union { field_idx, .. },
+                v @ (ComptimeVal::Int(_) | ComptimeVal::BigInt(_)),
+            )
+            | (
+                v @ (ComptimeVal::Int(_) | ComptimeVal::BigInt(_)),
+                ComptimeVal::Union { field_idx, .. },
+            ) => {
+                let uty = if matches!(a.val, ComptimeVal::Union { .. }) {
+                    a.ty
+                } else {
+                    b.ty
+                };
+                let TypeKind::Union(u) = self.types.get(uty) else {
+                    return false;
+                };
+                let (Some(tag_ty), Some(f)) = (u.tag_ty, u.fields.get(*field_idx)) else {
+                    return false;
+                };
+                int_eq(&self.types, self.types.tag_int_ty(tag_ty), f.tag(), v)
+            }
             _ => a.val.to_key() == b.val.to_key(),
         }
     }
@@ -3229,9 +3275,10 @@ impl Sema {
         TypedComptime::new(ty, payload.clone())
     }
 
-    fn enum_val_matches_lit(&self, ty: TypeId, iv: i128, lit: &str) -> bool {
-        if let TypeKind::Enum(e) = self.types.get(ty) {
-            e.fields.iter().any(|f| f.name == lit && f.value == iv)
+    fn enum_val_matches_lit(&self, v: &TypedComptime, lit: &str) -> bool {
+        if let TypeKind::Enum(e) = self.types.get(v.ty) {
+            e.field_with(&self.types, &v.val)
+                .is_some_and(|f| f.name == lit)
         } else {
             false
         }
@@ -4081,7 +4128,6 @@ impl Sema {
                         ty,
                         ComptimeVal::Union {
                             field_idx: idx,
-                            tag_val: f.tag_val,
                             payload: Box::new(pv),
                         },
                     ));
@@ -4989,8 +5035,7 @@ impl Sema {
             let EvalFlow::Value(tag) = self.eval_expr_flow(file, cid, frame, *ce, u.tag_ty) else {
                 continue;
             };
-            let Some(i) = (u.fields.iter()).position(|f| Some(f.tag_val) == tag.val.as_int())
-            else {
+            let Some(i) = u.field_with_tag(&self.types, &tag.val) else {
                 continue;
             };
             let base = PlaceAttrs {
@@ -5145,11 +5190,7 @@ impl Sema {
                         }
                     }
                     SwitchCase::Unnamed => {
-                        if cur_cond
-                            .val
-                            .as_int()
-                            .is_some_and(|v| self.types.is_unnamed_enum_value(cur_cond.ty, v))
-                        {
+                        if self.types.is_unnamed_enum_value(cur_cond.ty, &cur_cond.val) {
                             matched = Some(p);
                             break;
                         }
@@ -5198,9 +5239,10 @@ impl Sema {
             && tcap != "_"
         {
             let tag_val = match (&cur_cond.val, self.types.get(cur_cond.ty).clone()) {
-                (ComptimeVal::Union { tag_val, .. }, TypeKind::Union(u)) => {
+                (ComptimeVal::Union { field_idx, .. }, TypeKind::Union(u)) => {
                     let tty = u.tag_ty.unwrap_or(TypeId::COMPTIME_INT);
-                    TypedComptime::new(tty, ComptimeVal::Int(*tag_val))
+                    let tag = u.fields.get(*field_idx).map(|f| f.tag().clone());
+                    TypedComptime::new(tty, tag.unwrap_or(ComptimeVal::Undef))
                 }
                 _ => cur_cond.clone(),
             };

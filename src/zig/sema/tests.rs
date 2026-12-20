@@ -339,6 +339,11 @@ fn tag_values_are_values_of_the_tag_type() {
          comptime { if (@as(E, @enumFromInt((1 << 127) + 1)) != E.a) @compileError(\"a\"); }",
         "const E = enum(u8) { a, b, _ };\n\
          comptime { if (@intFromEnum(@as(E, @enumFromInt(200))) != 200) @compileError(\"e\"); }",
+        "const E = enum(u257) { a = ~@as(u257, 0) - 1, b, c = 0 };\n\
+         comptime { if (@intFromEnum(E.b) != ~@as(u257, 0)) @compileError(\"b\"); }\n\
+         comptime { if (@as(E, @enumFromInt(0)) != E.c) @compileError(\"c\"); }",
+        "const U = union(enum(u257)) { a: u8 = ~@as(u257, 0), b: u16 = 0 };\n\
+         comptime { if (@intFromEnum(@as(U, .{ .a = 1 })) != ~@as(u257, 0)) @compileError(\"a\"); }",
     ] {
         if let Err(errs) = analyze_source(src) {
             panic!(
@@ -385,6 +390,22 @@ fn tag_values_are_values_of_the_tag_type() {
         (
             &*format!("{e128} comptime {{ const x: i128 = @intFromEnum(E.a); _ = x; }}"),
             "type `i128` cannot represent integer value `170141183460469231731687303715884105729`",
+        ),
+        (
+            "const E = enum(u257) { a = ~@as(u257, 0), b };",
+            "enum tag value \
+             `231584178474632390847141970017375815706539969331281128078915168015826259279872` \
+             too large for type `u257`",
+        ),
+        (
+            "const E = enum(u257) { a = ~@as(u257, 0), b = 0, c = (1 << 257) - 1 };",
+            "enum tag value \
+             `231584178474632390847141970017375815706539969331281128078915168015826259279871` \
+             for field `c` already taken",
+        ),
+        (
+            "const E = enum(u8) { a = undefined };",
+            "use of undefined value here causes illegal behavior",
         ),
     ] {
         let src = format!("{src}\ncomptime {{ _ = @as(E, undefined); }}");

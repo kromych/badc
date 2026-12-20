@@ -1056,6 +1056,59 @@ pub fn main() u8 {
     assert_eq!(Vm::new(vm_prog).run().expect("inline asm vm run"), 42);
 }
 
+/// Enum and union tags of types wider than 128 bits keep their values: run-time
+/// stores, `@tagName`, `@intFromEnum` and `switch` read them exactly.
+#[test]
+fn tags_wider_than_128_bits_keep_their_values() {
+    run_zig_both(
+        r#"
+fn eql(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (x != y) return false;
+    return true;
+}
+fn check(comptime T: type) u8 {
+    const max = ~@as(T, 0);
+    const E = enum(T) { a = max - 125, b = 125, c = 0, d = max };
+    var r: u8 = 0;
+    var e: E = .a;
+    _ = &e;
+    if (eql(@tagName(e), "a")) r |= 1;
+    e = .c;
+    if (eql(@tagName(e), "c")) r |= 2;
+    e = .d;
+    if (eql(@tagName(e), "d")) r |= 4;
+    if (@intFromEnum(E.d) == max) r |= 8;
+    return r;
+}
+const max257 = ~@as(u257, 0);
+const U = union(enum(u257)) { a: u8 = max257, b: u16 = 3 };
+const S = enum(i257) { a = -(1 << 256), b = -1, c };
+pub fn main() u8 {
+    var r: u8 = 0;
+    if (check(u127) == 15) r |= 1;
+    if (check(u257) == 15) r |= 2;
+    var u: U = .{ .a = 7 };
+    _ = &u;
+    if (@intFromEnum(u) == max257 and u.a == 7 and eql(@tagName(u), "a")) r |= 4;
+    u = .{ .b = 9 };
+    if (@intFromEnum(u) == 3 and eql(@tagName(u), "b")) r |= 8;
+    var s: S = .a;
+    _ = &s;
+    if (eql(@tagName(s), "a") and @intFromEnum(s) == -(1 << 256)) r |= 16;
+    s = .c;
+    if (@intFromEnum(s) == 0 and @intFromEnum(S.b) == -1) r |= 32;
+    switch (s) {
+        .a, .b => {},
+        .c => r |= 64,
+    }
+    return r;
+}
+"#,
+        127,
+    );
+}
+
 /// `@Union` lays out a declared tag enum before it reads the enum's fields.
 #[test]
 fn union_builtin_lays_out_a_declared_tag_enum() {

@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use crate::c5::codegen::{LongDoubleKind, Target};
 
 use super::ast::{ContainerLayout, ExprId, PtrSize};
-use super::sema::comptime_val::{ComptimeKey, ComptimeVal};
+use super::sema::comptime_val::{ComptimeKey, ComptimeVal, int_eq};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TypeId(pub u32);
@@ -238,7 +238,22 @@ pub struct StructInfo {
 #[derive(Debug, Clone)]
 pub struct EnumFieldInfo {
     pub name: String,
-    pub value: i128,
+    value: ComptimeVal,
+}
+
+impl EnumFieldInfo {
+    /// A field whose tag value is `value`, a comptime value of the tag type.
+    pub fn new(name: String, value: ComptimeVal) -> Self {
+        debug_assert!(matches!(
+            value,
+            ComptimeVal::Int(_) | ComptimeVal::BigInt(_)
+        ));
+        Self { name, value }
+    }
+
+    pub fn value(&self) -> &ComptimeVal {
+        &self.value
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -258,7 +273,24 @@ pub struct UnionFieldInfo {
     pub ty: TypeId,
     /// The declared `align(N)`; 0 when the field takes its type's.
     pub align: u64,
-    pub tag_val: i128,
+    tag: ComptimeVal,
+}
+
+impl UnionFieldInfo {
+    /// A field whose tag value is `tag`, a comptime value of the tag type.
+    pub fn new(name: String, ty: TypeId, align: u64, tag: ComptimeVal) -> Self {
+        debug_assert!(matches!(tag, ComptimeVal::Int(_) | ComptimeVal::BigInt(_)));
+        Self {
+            name,
+            ty,
+            align,
+            tag,
+        }
+    }
+
+    pub fn tag(&self) -> &ComptimeVal {
+        &self.tag
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -285,6 +317,19 @@ impl UnionInfo {
     /// The tag stored beside the payload: the declared one or the safety tag.
     pub fn runtime_tag(&self) -> Option<TypeId> {
         self.tag_ty.or(self.safety_tag)
+    }
+
+    /// The field whose tag value is `v`.
+    pub fn field_with_tag(&self, types: &TypeTable, v: &ComptimeVal) -> Option<usize> {
+        let ty = types.tag_int_ty(self.runtime_tag()?);
+        (self.fields.iter()).position(|f| int_eq(types, ty, f.tag(), v))
+    }
+}
+
+impl EnumInfo {
+    /// The field whose value is `v`.
+    pub fn field_with(&self, types: &TypeTable, v: &ComptimeVal) -> Option<&EnumFieldInfo> {
+        (self.fields.iter()).find(|f| int_eq(types, self.backing_ty, f.value(), v))
     }
 }
 
@@ -941,10 +986,13 @@ impl TypeTable {
             (ComptimeVal::Void, _) => String::from("{}"),
             (ComptimeVal::Null | ComptimeVal::Optional(None), _) => String::from("null"),
             (ComptimeVal::Bool(b), _) => format!("{b}"),
-            (ComptimeVal::Int(i), TypeKind::Enum(e)) => {
-                match e.fields.iter().find(|f| f.value == *i) {
+            (ComptimeVal::Int(_) | ComptimeVal::BigInt(_), TypeKind::Enum(e)) => {
+                match e.field_with(self, v) {
                     Some(f) => format!(".{}", f.name),
-                    None => format!("@enumFromInt({i})"),
+                    None => match super::sema::comptime_val::int_value(self, v, e.backing_ty) {
+                        Some(n) => format!("@enumFromInt({n})"),
+                        None => String::from("@enumFromInt(?)"),
+                    },
                 }
             }
             (ComptimeVal::Int(i), _) => format!("{i}"),
@@ -1208,12 +1256,12 @@ impl TypeTable {
 
     /// The values of the enum `id`'s fields, or of a tagged union's tags,
     /// in declaration order; `None` for any other type.
-    pub fn named_tag_values(&self, id: TypeId) -> Option<Vec<i128>> {
+    pub fn named_tag_values(&self, id: TypeId) -> Option<Vec<ComptimeVal>> {
         self.assert_resolved(id);
         match self.get(id) {
-            TypeKind::Enum(e) => Some(e.fields.iter().map(|f| f.value).collect()),
+            TypeKind::Enum(e) => Some(e.fields.iter().map(|f| f.value().clone()).collect()),
             TypeKind::Union(u) if u.tag_ty.is_some() => {
-                Some(u.fields.iter().map(|f| f.tag_val).collect())
+                Some(u.fields.iter().map(|f| f.tag().clone()).collect())
             }
             _ => None,
         }
@@ -1221,9 +1269,25 @@ impl TypeTable {
 
     /// Whether `v` is a value of the non-exhaustive enum `id` that names no
     /// field.
-    pub fn is_unnamed_enum_value(&self, id: TypeId, v: i128) -> bool {
+    pub fn is_unnamed_enum_value(&self, id: TypeId, v: &ComptimeVal) -> bool {
         self.assert_resolved(id);
-        matches!(self.get(id), TypeKind::Enum(e) if e.non_exhaustive && e.fields.iter().all(|f| f.value != v))
+        matches!(self.get(id), TypeKind::Enum(e) if e.non_exhaustive && e.field_with(self, v).is_none())
+    }
+
+    /// The tag value of the union `ty`'s field `idx`.
+    pub fn union_field_tag(&self, ty: TypeId, idx: usize) -> Option<&ComptimeVal> {
+        match self.get(ty) {
+            TypeKind::Union(u) => u.fields.get(idx).map(UnionFieldInfo::tag),
+            _ => None,
+        }
+    }
+
+    /// The integer type of the tag type `ty`: an enum's tag type, else `ty`.
+    pub fn tag_int_ty(&self, ty: TypeId) -> TypeId {
+        match self.get(ty) {
+            TypeKind::Enum(e) => e.backing_ty,
+            _ => ty,
+        }
     }
 
     pub fn int_info(&self, id: TypeId) -> Option<(bool, u16)> {

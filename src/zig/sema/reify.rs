@@ -81,15 +81,17 @@ impl Sema {
                 let names = arg(2)?;
                 let values = arg(3)?;
                 let names = self.extract_string_list(&names)?;
+                let elem_ty = self.list_elem_ty(values.ty).unwrap_or(tag_ty);
                 let values = self.seq_elems(&values)?;
-                let fields = names
-                    .into_iter()
-                    .zip(values)
-                    .map(|(name, v)| EnumFieldInfo {
-                        name,
-                        value: v.as_int().unwrap_or(0),
-                    })
-                    .collect();
+                let mut fields = Vec::with_capacity(names.len());
+                for (name, v) in names.into_iter().zip(values) {
+                    let v = TypedComptime::new(elem_ty, v);
+                    let v = self.coerce_comptime(file, span, v, tag_ty).val;
+                    if !matches!(v, ComptimeVal::Int(_) | ComptimeVal::BigInt(_)) {
+                        return None;
+                    }
+                    fields.push(EnumFieldInfo::new(name, v));
+                }
                 self.types.alloc_enum(EnumInfo {
                     name: format!("Enum_{}", self.types.len()),
                     backing_ty: tag_ty,
@@ -126,16 +128,9 @@ impl Sema {
                         .and_then(|(a, at)| self.named_field(at, a, "align"))
                         .and_then(|v| opt_int(&v))
                         .unwrap_or(0) as u64;
-                    let tag_val = tag_fields
-                        .iter()
-                        .find(|f| f.name == name)
-                        .map_or(i as i128, |f| f.value);
-                    fields.push(UnionFieldInfo {
-                        name,
-                        ty: fty,
-                        align,
-                        tag_val,
-                    });
+                    let tag = (tag_fields.iter().find(|f| f.name == name))
+                        .map_or(ComptimeVal::Int(i as i128), |f| f.value().clone());
+                    fields.push(UnionFieldInfo::new(name, fty, align, tag));
                 }
                 let mut uinfo = UnionInfo {
                     name: format!("Union_{}", self.types.len()),
@@ -332,11 +327,9 @@ impl Sema {
     pub(crate) fn tag_name(&self, v: &TypedComptime) -> Option<String> {
         match (&v.val, self.types.get(v.ty)) {
             (ComptimeVal::EnumLiteral(s), _) => Some(s.clone()),
-            (ComptimeVal::Int(x), TypeKind::Enum(e)) => e
-                .fields
-                .iter()
-                .find(|f| f.value == *x)
-                .map(|f| f.name.clone()),
+            (ComptimeVal::Int(_) | ComptimeVal::BigInt(_), TypeKind::Enum(e)) => {
+                e.field_with(&self.types, &v.val).map(|f| f.name.clone())
+            }
             (ComptimeVal::Union { field_idx, .. }, TypeKind::Union(u)) => {
                 u.fields.get(*field_idx).map(|f| f.name.clone())
             }

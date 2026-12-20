@@ -1249,9 +1249,7 @@ impl<'a> FnAnalyzer<'a> {
                 switch_value(&s.sema.types, &cv.val, cv.ty)
                     .is_some_and(|v| ranges.iter().any(|(lo, hi)| *lo <= v && v <= *hi))
             }
-            SwitchCase::Unnamed => {
-                (cv.val.as_int()).is_some_and(|v| s.sema.types.is_unnamed_enum_value(cv.ty, v))
-            }
+            SwitchCase::Unnamed => s.sema.types.is_unnamed_enum_value(cv.ty, &cv.val),
         };
         for (i, p) in prongs.iter().enumerate() {
             if !p.is_else && p.cases.iter().any(|c| matches(self, c, p.span)) {
@@ -3668,10 +3666,7 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             },
             ComptimeVal::BigInt(v)
-                if self
-                    .sema
-                    .types
-                    .int_info(ty)
+                if (self.sema.types.int_info(self.sema.types.tag_int_ty(ty)))
                     .is_some_and(|(_, bits)| bits > 128) =>
             {
                 HirExpr {
@@ -9860,10 +9855,11 @@ impl<'a> FnAnalyzer<'a> {
                     && tname != "_"
                 {
                     let tag_v = match (&cv.val, self.sema.types.get(cv.ty)) {
-                        (ComptimeVal::Union { tag_val, .. }, TypeKind::Union(u)) => {
+                        (ComptimeVal::Union { field_idx, .. }, TypeKind::Union(u)) => {
+                            let tag = u.fields.get(*field_idx).map(|f| f.tag().clone());
                             TypedComptime::new(
                                 u.tag_ty.unwrap_or(TypeId::COMPTIME_INT),
-                                ComptimeVal::Int(*tag_val),
+                                tag.unwrap_or(ComptimeVal::Undef),
                             )
                         }
                         _ => cv.clone(),
@@ -10230,7 +10226,7 @@ impl<'a> FnAnalyzer<'a> {
             return Some(
                 values
                     .into_iter()
-                    .map(|v| tag_value(types, tag_ty, v))
+                    .map(|v| tag_value(types, tag_ty, &v))
                     .collect(),
             );
         }
@@ -10305,7 +10301,7 @@ impl<'a> FnAnalyzer<'a> {
             return None;
         };
         let tag_ty = u.tag_ty?;
-        let tag = |f: &&UnionFieldInfo| tag_value(types, tag_ty, f.tag_val);
+        let tag = |f: &&UnionFieldInfo| tag_value(types, tag_ty, f.tag());
         ranges
             .iter()
             .filter(|(lo, hi)| lo == hi)
@@ -10331,7 +10327,7 @@ impl<'a> FnAnalyzer<'a> {
             return false;
         };
         let mut fields = u.fields.iter().filter(|f| {
-            let v = tag_value(types, tag_ty, f.tag_val);
+            let v = tag_value(types, tag_ty, f.tag());
             ranges.iter().any(|(lo, hi)| *lo <= v && v <= *hi) != complement
         });
         u.tag_ty.is_some()
@@ -12872,11 +12868,8 @@ impl<'a> FnAnalyzer<'a> {
         let (kind, wrap) = match self.sema.types.get(tt).clone() {
             TypeKind::Enum(e) => match e.fields.iter().find(|f| f.name == name) {
                 Some(f) => {
-                    return HirExpr {
-                        kind: HirExprKind::Int(f.value),
-                        ty: tt,
-                        span,
-                    };
+                    let cv = TypedComptime::new(tt, f.value().clone());
+                    return self.comptime_to_hir(cv, None, span);
                 }
                 None => ("enum", None),
             },

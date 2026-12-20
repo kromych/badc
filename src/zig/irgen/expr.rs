@@ -22,7 +22,7 @@ use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::Format;
 use crate::zig::ast::{ContainerLayout, PtrSize};
 use crate::zig::hir::*;
-use crate::zig::sema::comptime_val::{ComptimeVal, int_value};
+use crate::zig::sema::comptime_val::{ComptimeVal, int_value, tag_value};
 use crate::zig::types::*;
 
 use super::abi::ZigReturnAbi;
@@ -360,6 +360,24 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
 
     /// The constant `v`, reduced to the integer type `ty` wider than 64 bits,
     /// in a new temporary.
+    /// Stores the value `v` of the tag type `ty` at `addr`.
+    fn store_tag(&mut self, addr: ValueId, v: &ComptimeVal, ty: TypeId) {
+        let n = tag_value(self.types(), ty, v);
+        if self.types().wide_int_signed(ty).is_none() {
+            let tv = self.b.imm(n.low_u128() as i64);
+            self.b.store(addr, tv, store_kind_for(self.types(), ty));
+            return;
+        }
+        let bytes = n.to_le_bytes(8 * self.limb_count(ty));
+        let limbs: Limbs = (bytes.chunks(8))
+            .map(|c| {
+                self.b
+                    .imm(i64::from_le_bytes(c.try_into().unwrap_or([0; 8])))
+            })
+            .collect();
+        store_limbs(&mut self.b, addr, &limbs);
+    }
+
     fn store_big_int(&mut self, v: &BigInt, ty: TypeId) -> IrVal {
         let bytes = v.to_le_bytes(8 * self.limb_count(ty));
         let v: Limbs = (bytes.chunks(8))
@@ -1651,14 +1669,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if let TypeKind::Union(u) = self.types().get(ty).clone() {
             let f = &u.fields[field_idx];
             if let Some(tag_ty) = u.runtime_tag() {
-                let tv = self.b.imm(f.tag_val as i64);
                 let taddr = if u.tag_offset == 0 {
                     dst
                 } else {
                     self.b.binop_imm(BinOp::Add, dst, u.tag_offset as i64)
                 };
-                self.b
-                    .store(taddr, tv, store_kind_for(self.types(), tag_ty));
+                self.store_tag(taddr, f.tag(), tag_ty);
             }
             if let Some(pe) = payload {
                 let pv = self.lower_expr(pe);
@@ -2977,10 +2993,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         };
         let taddr = self.b.binop_imm(BinOp::Add, addr, u.tag_offset as i64);
         let tv = self.load_val_from_addr(taddr, tag_ty);
+        let want = tag_value(self.types(), tag_ty, field.tag());
+        let (words, signed) = self.int_words(tv, tag_ty);
+        let same = self.words_match(&words, &want, &want, signed);
+        let other = self.b.binop_imm(BinOp::Eq, same, 0);
         let tag = self.as_scalar(tv, tag_ty);
-        let other = self.b.binop_imm(BinOp::Ne, tag, field.tag_val as i64);
         let text = format!("access of union field '{}' while field '", field.name);
-        let accessed = self.b.imm(field.tag_val as i64);
+        let accessed = self.b.imm(want.low_u128() as i64);
         let handler = (PanicFn::InactiveUnionField, &[tag, accessed], Some(tag_ty));
         self.check_or_panic_with(other, |this| match this.m.tag_name_table(union_ty) {
             _ if this.call_panic_handler(handler.0, handler.1, handler.2) => {}
@@ -3240,9 +3259,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.check_or_panic(out, msg);
     }
 
-    /// Whether `v` is the value of one of the fields of the enum `e`.
+    /// Whether `v` is the value of one of the fields of the enum `e`, whose
+    /// tag type has at most 64 bits.
     fn is_named_enum_value(&mut self, v: ValueId, e: &EnumInfo) -> ValueId {
-        let mut values: Vec<i128> = e.fields.iter().map(|f| f.value).collect();
+        let mut values: Vec<i128> = (e.fields.iter())
+            .filter_map(|f| f.value().as_int())
+            .collect();
         values.sort_unstable();
         values.dedup();
         match (values.first(), values.last()) {
@@ -4010,15 +4032,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     _ => self.int_words(ev, args[0].ty),
                 };
                 self.types().assert_resolved(args[0].ty);
-                let variants: Vec<(i128, String)> = match self.types().get(args[0].ty).clone() {
-                    TypeKind::Enum(e) => {
-                        e.fields.iter().map(|f| (f.value, f.name.clone())).collect()
-                    }
-                    TypeKind::Union(u) => u
-                        .fields
-                        .iter()
-                        .map(|f| (f.tag_val, f.name.clone()))
+                let ety = args[0].ty;
+                let types = self.types();
+                let variants: Vec<(BigInt, String)> = match types.get(ety) {
+                    TypeKind::Enum(e) => (e.fields.iter())
+                        .map(|f| (tag_value(types, ety, f.value()), f.name.clone()))
                         .collect(),
+                    TypeKind::Union(u) => match u.tag_ty {
+                        Some(t) => (u.fields.iter())
+                            .map(|f| (tag_value(types, t, f.tag()), f.name.clone()))
+                            .collect(),
+                        None => Vec::new(),
+                    },
                     _ => Vec::new(),
                 };
                 let dst = self.alloc_temp_addr(ty);
@@ -4026,7 +4051,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let psz = self.m.ptr_size() as i64;
                 let ptr_sk = self.m.ptr_store_kind();
                 for (val, name) in variants {
-                    let val = BigInt::from_i128(val);
                     let eq = self.words_match(&tag, &val, &val, signed);
                     let bb_hit = self.b.new_block();
                     let bb_next = self.b.new_block();

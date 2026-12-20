@@ -215,7 +215,7 @@ impl Sema {
                     "exhaustive"
                 };
                 let names = e.fields.iter().map(|f| str_val(&f.name)).collect();
-                let values = e.fields.iter().map(|f| ComptimeVal::Int(f.value)).collect();
+                let values = e.fields.iter().map(|f| f.value().clone()).collect();
                 let fields = vec![
                     ("tag_type", ComptimeVal::Type(e.backing_ty)),
                     ("mode", self.ti_enum(mode_ty, mode)),
@@ -356,10 +356,9 @@ impl Sema {
         let TypeKind::Union(u) = self.types.get(ty) else {
             return None;
         };
-        let (field_idx, f) = u.fields.iter().enumerate().find(|(_, f)| f.name == name)?;
+        let field_idx = u.fields.iter().position(|f| f.name == name)?;
         Some(ComptimeVal::Union {
             field_idx,
-            tag_val: f.tag_val,
             payload: Box::new(payload),
         })
     }
@@ -370,7 +369,7 @@ impl Sema {
                 .fields
                 .iter()
                 .find(|f| f.name == name)
-                .map_or(ComptimeVal::Undef, |f| ComptimeVal::Int(f.value)),
+                .map_or(ComptimeVal::Undef, |f| f.value().clone()),
             _ => ComptimeVal::EnumLiteral(String::from(name)),
         }
     }

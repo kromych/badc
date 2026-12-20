@@ -14,6 +14,7 @@ use crate::c5::symbol::Linkage;
 use crate::c5::token::Token;
 use crate::zig::diag::{Phase, ZigError, ZigNote};
 use crate::zig::hir::{FnId, HirReloc};
+use crate::zig::sema::comptime_val::tag_value;
 use crate::zig::span::Span;
 use crate::zig::types::{TypeId, TypeKind};
 
@@ -52,12 +53,14 @@ impl ModuleIrGen<'_> {
         if let Some(&t) = self.tag_name_tables.get(&ty) {
             return t;
         }
-        let names: Vec<(i128, String)> = match self.hir.types.get(ty) {
-            TypeKind::Union(u) => u
-                .fields
-                .iter()
-                .map(|f| (f.tag_val, f.name.clone()))
-                .collect(),
+        let types = &self.hir.types;
+        let names: Vec<(i128, String)> = match types.get(ty) {
+            TypeKind::Union(u) => match u.runtime_tag() {
+                Some(t) if types.wide_int_signed(t).is_none() => (u.fields.iter())
+                    .filter_map(|f| Some((tag_value(types, t, f.tag()).to_i128()?, f.name.clone())))
+                    .collect(),
+                _ => Vec::new(),
+            },
             _ => Vec::new(),
         };
         let lo = names.iter().map(|n| n.0).min();

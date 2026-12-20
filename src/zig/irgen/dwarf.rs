@@ -13,6 +13,7 @@ use crate::c5::token::Ty;
 
 use crate::zig::ast::{ContainerLayout, PtrSize};
 use crate::zig::hir::HirFn;
+use crate::zig::sema::comptime_val::tag_value;
 use crate::zig::span::LineMap;
 use crate::zig::types::{TypeId, TypeKind, TypeTable};
 
@@ -122,7 +123,12 @@ impl DwarfBuilder {
                     let constants: Vec<(String, i64)> = e
                         .fields
                         .iter()
-                        .map(|f| (f.name.clone(), f.value as i64))
+                        .map(|f| {
+                            (
+                                f.name.clone(),
+                                tag_value(types, tid, f.value()).low_u128() as i64,
+                            )
+                        })
                         .collect();
                     let underlying = scalar_tag(types, e.backing_ty);
                     let named = !e.name.is_empty();

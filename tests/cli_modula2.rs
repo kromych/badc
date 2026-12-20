@@ -2163,6 +2163,63 @@ fn cli_modula2_new_calls_an_allocate_compiled_separately() {
     assert_eq!(run.status.code(), Some(34));
 }
 
+/// A procedure of a module compiled separately is a procedure value: it is
+/// assigned, passed, and called through the variable and the parameter.
+#[test]
+fn cli_modula2_a_separately_compiled_procedure_is_a_procedure_value() {
+    let dir = TempDir::new("m2-cli-proc-value-separate");
+    dir.write(
+        "Procs.def",
+        "DEFINITION MODULE Procs;\nTYPE P = PROCEDURE (INTEGER): INTEGER;\n\
+         PROCEDURE Twice(x: INTEGER): INTEGER;\nEND Procs.\n",
+    );
+    let procs = dir.write(
+        "Procs.mod",
+        "IMPLEMENTATION MODULE Procs;\n\
+         PROCEDURE Twice(x: INTEGER): INTEGER;\nBEGIN RETURN 2 * x END Twice;\nEND Procs.\n",
+    );
+    let main = dir.write(
+        "UseProcs.mod",
+        "MODULE UseProcs;\nIMPORT Procs;\nVAR p: Procs.P;\n\
+         PROCEDURE Apply(f: Procs.P; x: INTEGER): INTEGER;\nBEGIN RETURN f(x) END Apply;\n\
+         BEGIN\n  p := Procs.Twice;\n  HALT(Apply(p, 10) + Apply(Procs.Twice, 1))\nEND UseProcs.\n",
+    );
+    for opt in [None, Some("-O")] {
+        let mut objs = Vec::new();
+        for src in [&main, &procs] {
+            let obj = src.with_extension("o");
+            let out = Command::new(badc_bin())
+                .args(opt)
+                .args(["-c", src.to_str().unwrap(), "-o", obj.to_str().unwrap()])
+                .output()
+                .expect("run badc -c");
+            assert!(
+                out.status.success(),
+                "-c stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            objs.push(obj);
+        }
+        let exe = dir.path.join(if cfg!(windows) {
+            "use_procs.exe"
+        } else {
+            "use_procs"
+        });
+        let link = Command::new(badc_bin())
+            .args([objs[0].to_str().unwrap(), objs[1].to_str().unwrap()])
+            .args(["-o", exe.to_str().unwrap()])
+            .output()
+            .expect("link");
+        assert!(
+            link.status.success(),
+            "link stderr: {}",
+            String::from_utf8_lossy(&link.stderr)
+        );
+        let run = Command::new(&exe).output().expect("run");
+        assert_eq!(run.status.code(), Some(22), "{opt:?}");
+    }
+}
+
 /// The standard error channel of `StdChans` writes to the standard error
 /// stream, the standard output channel to the standard output stream.
 #[test]

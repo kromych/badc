@@ -404,6 +404,8 @@ pub enum TypedExprKind {
     String(Vec<u8>),
     ConstAggregate(Vec<u8>),
     ProcAddr(ProcId),
+    /// The code address of a procedure a separately compiled module defines.
+    ForeignProcAddr(String),
     Load(Box<TypedLValue>),
     Call {
         callee: Callee,

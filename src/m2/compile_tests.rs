@@ -5432,3 +5432,32 @@ END WordBits.
 ";
     run_all_backends(src, 4);
 }
+
+/// A procedure a separately compiled module defines is a procedure value, in
+/// an assignment, as an argument, and as an operand of `=` and ADR. A
+/// variadic procedure and a C procedure with an open-array parameter are not.
+#[test]
+fn a_separately_compiled_procedure_is_a_procedure_value() {
+    let def = "DEFINITION MODULE Procs;\nTYPE P = PROCEDURE (INTEGER): INTEGER;\n\
+               PROCEDURE Twice(x: INTEGER): INTEGER;\nEND Procs.\n";
+    let main = "MODULE Main;\nFROM SYSTEM IMPORT ADR;\nIMPORT Procs;\nFROM Procs IMPORT Twice;\n\
+                VAR p: Procs.P;\n\
+                PROCEDURE Apply(f: Procs.P; x: INTEGER): INTEGER;\nBEGIN RETURN f(x) END Apply;\n\
+                BEGIN\n  p := Procs.Twice;\n  IF (p = Twice) AND (ADR(Twice) # NIL) THEN\n\
+                    HALT(Apply(p, 10) + Apply(Twice, 1))\n  END\nEND Main.\n";
+    compile_modules(&[def], &[], main, CompileOptions::default()).expect("compiles");
+    let c_def = "DEFINITION MODULE FOR \"C\" CLib;\n\
+                 PROCEDURE printf(f: ARRAY OF CHAR; ...): INTEGER;\n\
+                 PROCEDURE puts(s: ARRAY OF CHAR): INTEGER;\n\
+                 PROCEDURE abs(x: INTEGER): INTEGER;\nEND CLib.\n";
+    let values = "MODULE Main;\nIMPORT CLib;\n\
+                  TYPE S = PROCEDURE (ARRAY OF CHAR): INTEGER;\n\
+                  VAR s: S; a: PROCEDURE (INTEGER): INTEGER;\n\
+                  BEGIN\n  a := CLib.abs;\n  s := CLib.puts;\n  s := CLib.printf\nEND Main.\n";
+    let errs = compile_modules(&[c_def], &[], values, CompileOptions::default()).unwrap_err();
+    assert_eq!(errs.len(), 2, "{errs:?}");
+    assert!(
+        (errs.iter()).all(|e| e.message.contains("cannot be a procedure value")),
+        "{errs:?}"
+    );
+}

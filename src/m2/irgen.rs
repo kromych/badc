@@ -2728,6 +2728,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 self.b.imm_data(off)
             }
             TypedExprKind::ProcAddr(pid) => self.b.imm_code(ModuleIrGen::ent_pc_of(*pid)),
+            TypedExprKind::ForeignProcAddr(symbol) => {
+                let pc = self.module.ensure_foreign_symbol(symbol, false);
+                self.b.imm_code(pc)
+            }
             TypedExprKind::Load(lv) => {
                 if self.types().is_aggregate(lv.ty) {
                     self.emit_lvalue_addr(lv)

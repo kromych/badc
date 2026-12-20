@@ -200,6 +200,7 @@ gm2-libs NumberIO.mod
 gm2-libs SArgs.mod
 gm2-libs SCmdArgs.mod
 gm2-libs SFIO.mod
+gm2-libs StdIO.mod
 gm2-libs Storage.mod
 gm2-libs StrCase.mod
 gm2-libs StrLib.mod
@@ -229,11 +230,14 @@ gm2-libs-iso@gm2 ConvStringShort.mod
 gm2-libs-iso@gm2 ConvTypes.mod
 gm2-libs-iso@gm2 IOConsts.mod
 gm2-libs-iso@gm2 IOResult.mod
+gm2-libs-iso@gm2 LongIO.mod
 gm2-libs-iso@gm2 LongStr.mod
+gm2-libs-iso@gm2 LongWholeIO.mod
 gm2-libs-iso@gm2 M2EXCEPTION.mod
 gm2-libs-iso@gm2 RTdata.mod
 gm2-libs-iso@gm2 RTgenif.mod
 gm2-libs-iso@gm2 RTio.mod
+gm2-libs-iso@gm2 RealIO.mod
 gm2-libs-iso@gm2 RealStr.mod
 gm2-libs-iso@gm2 SIOResult.mod
 gm2-libs-iso@gm2 SLongIO.mod
@@ -247,9 +251,11 @@ gm2-libs-iso@gm2 SWholeIO.mod
 gm2-libs-iso@gm2 Semaphores.mod
 gm2-libs-iso@gm2 ShortIO.mod
 gm2-libs-iso@gm2 ShortStr.mod
+gm2-libs-iso@gm2 ShortWholeIO.mod
 gm2-libs-iso@gm2 StringChan.mod
 gm2-libs-iso@gm2 TextUtil.mod
 gm2-libs-iso@gm2 WholeConv.mod
+gm2-libs-iso@gm2 WholeIO.mod
 gm2-libs-iso@gm2 WholeStr.mod
 gm2-libs@gm2 ASCII.mod
 gm2-libs@gm2 Args.mod
@@ -266,6 +272,7 @@ gm2-libs@gm2 NumberIO.mod
 gm2-libs@gm2 SArgs.mod
 gm2-libs@gm2 SCmdArgs.mod
 gm2-libs@gm2 SFIO.mod
+gm2-libs@gm2 StdIO.mod
 gm2-libs@gm2 Storage.mod
 gm2-libs@gm2 StrCase.mod
 gm2-libs@gm2 StrLib.mod

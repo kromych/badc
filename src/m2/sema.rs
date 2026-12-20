@@ -4251,6 +4251,34 @@ impl Sema {
         }
     }
 
+    /// The procedure type of a separately compiled procedure used as a value.
+    /// A call through a procedure type passes each open array with its HIGH
+    /// and no variadic tail, so a variadic procedure and a C-ABI procedure
+    /// with an open-array parameter have no such type.
+    fn foreign_proc_value_type(
+        &mut self,
+        sig: ProcSig,
+        is_variadic: bool,
+        c_abi: bool,
+        span: Span,
+    ) -> M2TypeId {
+        let open_array = |p: &ParamSig| {
+            let ty = self.types.resolve_opaque(p.ty);
+            matches!(self.types.get(ty).kind, M2TypeKind::OpenArray { .. })
+        };
+        if is_variadic || (c_abi && sig.params.iter().any(open_array)) {
+            self.error(
+                ErrorKind::Semantic,
+                span,
+                "a variadic procedure or a C procedure with an open-array parameter \
+                 cannot be a procedure value",
+            );
+            return self.types.ty_error;
+        }
+        let pw = self.types.ptr_width;
+        self.types.add(M2TypeKind::Procedure(sig), pw, pw)
+    }
+
     /// The callee and signature of a procedure symbol: one declared in this
     /// compilation, called directly, or one a separately compiled module
     /// defines.
@@ -5515,6 +5543,20 @@ impl Sema {
                                 span: d.span,
                             };
                         }
+                        Sym::Foreign {
+                            symbol,
+                            sig,
+                            is_variadic,
+                            c_abi,
+                        } => {
+                            let ty = self.foreign_proc_value_type(sig, is_variadic, c_abi, d.span);
+                            return TypedExpr {
+                                kind: TypedExprKind::ForeignProcAddr(symbol),
+                                ty,
+                                line,
+                                span: d.span,
+                            };
+                        }
                         _ => {}
                     }
                 } else if let Some((val, ty)) = self.lookup_magic_const(unit, &q, d.span) {
@@ -6671,6 +6713,14 @@ impl Sema {
                     Sym::Proc(pid) => {
                         return TypedExpr {
                             kind: TypedExprKind::ProcAddr(pid),
+                            ty: self.types.ty_address,
+                            line,
+                            span,
+                        };
+                    }
+                    Sym::Foreign { symbol, .. } => {
+                        return TypedExpr {
+                            kind: TypedExprKind::ForeignProcAddr(symbol),
                             ty: self.types.ty_address,
                             line,
                             span,

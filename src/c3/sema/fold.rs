@@ -10,7 +10,7 @@ use core::cmp::Ordering;
 use super::Analyzer;
 use crate::c3::ast::{BinaryOp, Expr};
 use crate::c3::float16::{self as fp, FloatKind};
-use crate::c3::hir::{LocalId, TypedExpr, TypedExprKind, TypedStmtKind, TypedUnaryOp};
+use crate::c3::hir::{GlobalInit, LocalId, TypedExpr, TypedExprKind, TypedStmtKind, TypedUnaryOp};
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
 use crate::c5::bigint::BigInt;
 
@@ -31,6 +31,13 @@ enum Num {
     Int(BigInt),
     Float(f64),
     Bool(bool),
+}
+
+/// A constant object a member read projects from: the checked initializer
+/// of a constant, or a folded value.
+enum Obj<'a> {
+    Expr(&'a TypedExpr),
+    Val(ConstVal),
 }
 
 const TWO_64: f64 = 18_446_744_073_709_551_616.0;
@@ -208,18 +215,69 @@ impl Analyzer {
         let value = match &e.kind {
             TypedExprKind::Const(cv) => cv.clone(),
             TypedExprKind::StringLit(b) => ConstVal::String(b.clone()),
+            TypedExprKind::BytesLit(b) => ConstVal::Bytes(b.clone()),
+            TypedExprKind::Global(_)
+            | TypedExprKind::Field { .. }
+            | TypedExprKind::Index { .. }
+            | TypedExprKind::Deref(_) => {
+                let (obj, oty, off) = self.fold_place(e, temps, d)?;
+                self.read_const(&obj, oty, off, e.ty, temps, d)?
+            }
+            TypedExprKind::AddrOf(p) => {
+                let (gid, offset) = self.const_address(p, temps, d)?;
+                ConstVal::GlobalAddr { gid, offset }
+            }
+            TypedExprKind::SliceLen(x) => match self.fold_const_in(x, temps, d)? {
+                ConstVal::String(b) | ConstVal::Bytes(b) => ConstVal::Uint(b.len() as u128),
+                ConstVal::List(items) => ConstVal::Uint(items.len() as u128),
+                ConstVal::GlobalSlice { len, .. } => ConstVal::Uint(u128::from(len)),
+                _ => return None,
+            },
+            TypedExprKind::SliceMake { ptr, len } => {
+                let empty = self.fold_const_in(ptr, temps, d)? == ConstVal::Null
+                    && num_of(&self.fold_const_in(len, temps, d)?).is_some_and(|n| !truthy(&n));
+                if !empty {
+                    return None;
+                }
+                ConstVal::List(Vec::new())
+            }
+            TypedExprKind::ArrayLit(items) => {
+                let mut vals: Vec<ConstVal> = (items.iter())
+                    .map(|x| self.fold_const_in(x, temps, d))
+                    .collect::<Option<_>>()?;
+                if let Some((elem, len)) = self.types.array_info(e.ty) {
+                    vals.resize(len as usize, self.zero_value(elem));
+                }
+                ConstVal::List(vals)
+            }
+            TypedExprKind::StructLit { .. } if self.elem_of(e.ty).is_some() => {
+                self.read_const(&Obj::Expr(e), e.ty, 0, e.ty, temps, d)?
+            }
+            TypedExprKind::VectorSplat(x) => {
+                let (_, len) = self.types.vector_info(e.ty)?;
+                ConstVal::List(vec![self.fold_const_in(x, temps, d)?; len as usize])
+            }
+            TypedExprKind::EnumAssoc {
+                enum_ty,
+                expr,
+                assoc_idx,
+            } => {
+                let Num::Int(ord) = num_of(&self.fold_const_in(expr, temps, d)?)? else {
+                    return None;
+                };
+                let TypeKind::Enum(layout) = &self.types.get(*enum_ty).kind else {
+                    return None;
+                };
+                let variant = layout.variants.get(usize::try_from(ord.to_i128()?).ok()?)?;
+                variant.assoc_values.get(*assoc_idx)?.clone()
+            }
             TypedExprKind::Local(lid) => match temps.get(lid) {
                 Some(cv) => cv.clone(),
                 None => self.local_const_vals.get(lid)?.clone(),
             },
             TypedExprKind::Cast { expr, to, .. } => {
                 let cv = self.fold_const_in(expr, temps, d)?;
-                match (self.scalar(*to), num_of(&cv)) {
-                    (Some(s), Some(n)) => fit(n, s),
-                    (None, None) if self.same_repr(expr.ty, *to) => cv,
-                    (None, None) if cv == ConstVal::Null && self.types.is_ptr(*to) => cv,
-                    _ => return None,
-                }
+                self.cast_const(cv, expr.ty, *to)?
             }
             TypedExprKind::Unary { op, expr } => {
                 let n = num_of(&self.fold_const_in(expr, temps, d)?)?;
@@ -275,19 +333,343 @@ impl Analyzer {
             }
             _ => return None,
         };
-        Some(self.fit_to(value, e.ty))
+        Some(self.lanes_of(self.fit_to(value, e.ty), e.ty))
+    }
+
+    /// `cv` of an array or vector type as a list of its elements.
+    fn lanes_of(&self, cv: ConstVal, ty: TypeId) -> ConstVal {
+        let (ConstVal::Bytes(b), Some((elem, len))) = (
+            &cv,
+            (self.types.array_info(ty)).or_else(|| self.types.vector_info(ty)),
+        ) else {
+            return cv;
+        };
+        let lanes = (0..len as usize).map(|i| self.decode_const_elem(b, i, elem));
+        match lanes.collect::<Option<Vec<_>>>() {
+            Some(items) => {
+                ConstVal::List(items.into_iter().map(|x| self.lanes_of(x, elem)).collect())
+            }
+            None => cv,
+        }
+    }
+
+    fn is_union(&self, ty: TypeId) -> bool {
+        let repr = self.types.underlying_repr(ty);
+        matches!(&self.types.get(repr).kind, TypeKind::Struct(l) if l.is_union)
+    }
+
+    /// Whether the `ty` member at `off` of an `owner` is the only member
+    /// there. TODO(#3183): the HIR names a member by its offset, which
+    /// does not tell the members of a union apart, so none of them is read.
+    fn names_one_member(&self, owner: TypeId, off: u64, ty: TypeId) -> bool {
+        let TypeKind::Struct(l) = &self.types.get(self.types.underlying_repr(owner)).kind else {
+            return true;
+        };
+        let end = off + self.types.size_of(ty);
+        let overlaps = |f: &&crate::c3::types::FieldLayout| {
+            f.offset < end && off < f.offset + self.types.size_of(f.ty)
+        };
+        !l.is_union && l.fields.iter().filter(overlaps).count() == 1
     }
 
     fn same_repr(&self, a: TypeId, b: TypeId) -> bool {
         self.types.underlying_repr(a) == self.types.underlying_repr(b)
     }
 
+    /// The element type of an array, vector or slice type.
+    fn elem_of(&self, ty: TypeId) -> Option<TypeId> {
+        (self
+            .types
+            .array_info(ty)
+            .or_else(|| self.types.vector_info(ty)))
+        .map(|(elem, _)| elem)
+        .or_else(|| self.types.slice_elem(ty))
+    }
+
+    fn cast_const(&self, cv: ConstVal, from: TypeId, to: TypeId) -> Option<ConstVal> {
+        if let (Some(s), Some(n)) = (self.scalar(to), num_of(&cv)) {
+            return Some(fit(n, s));
+        }
+        if self.same_repr(from, to) {
+            return Some(cv);
+        }
+        let to_bool = matches!(self.scalar(to), Some(Scalar::Bool));
+        Some(match cv {
+            ConstVal::Null | ConstVal::GlobalAddr { .. } if self.types.is_ptr(to) => cv,
+            ConstVal::Null if to_bool => ConstVal::Bool(false),
+            ConstVal::GlobalAddr { .. } if to_bool => ConstVal::Bool(true),
+            ConstVal::String(b) if to_bool => ConstVal::Bool(!b.is_empty()),
+            ConstVal::Bytes(b) if to_bool => ConstVal::Bool(b.iter().any(|&x| x != 0)),
+            ConstVal::List(items) if to_bool => ConstVal::Bool(!items.is_empty()),
+            ConstVal::GlobalSlice { len, .. } if to_bool => ConstVal::Bool(len != 0),
+            ConstVal::List(items) if self.types.vector_info(to).is_some() => {
+                let (src, elem) = (self.elem_of(from)?, self.elem_of(to)?);
+                let lanes = items.into_iter().map(|x| self.cast_const(x, src, elem));
+                ConstVal::List(lanes.collect::<Option<_>>()?)
+            }
+            ConstVal::List(_) | ConstVal::String(_) if self.types.is_slice(to) => cv,
+            _ => return None,
+        })
+    }
+
+    /// The zero value of `ty`: a scalar, a null pointer, a list of zero
+    /// elements, or zero bytes.
+    fn zero_value(&self, ty: TypeId) -> ConstVal {
+        if self.types.is_ptr(ty) {
+            return ConstVal::Null;
+        }
+        if let Some(s) = self.scalar(ty) {
+            return fit(Num::Int(BigInt::from_i128(0)), s);
+        }
+        match (self.types.array_info(ty)).or_else(|| self.types.vector_info(ty)) {
+            Some((elem, len)) => ConstVal::List(vec![self.zero_value(elem); len as usize]),
+            None => ConstVal::Bytes(vec![0; self.types.size_of(ty) as usize]),
+        }
+    }
+
+    /// The constant object `e` designates, its type, and the byte offset
+    /// into it: a constant global, a folded local, or a member or element
+    /// of one.
+    fn fold_place<'a>(
+        &'a self,
+        e: &'a TypedExpr,
+        temps: &mut FoldTemps,
+        d: u8,
+    ) -> Option<(Obj<'a>, TypeId, u64)> {
+        if d > MAX_DEPTH {
+            return None;
+        }
+        match &e.kind {
+            TypedExprKind::Global(g) => {
+                let info = self.globals.get(g.0 as usize)?;
+                if !info.is_const {
+                    return None;
+                }
+                if let Some(init) = &info.const_init {
+                    return Some((Obj::Expr(init), info.ty, 0));
+                }
+                let val = match self.global_inits.get(g.0 as usize)?.as_ref()? {
+                    GlobalInit::Bytes(b) => ConstVal::Bytes(b.clone()),
+                    GlobalInit::Zero => {
+                        ConstVal::Bytes(vec![0; self.types.size_of(info.ty) as usize])
+                    }
+                    GlobalInit::StringSlice(b) => ConstVal::String(b.clone()),
+                    _ => return None,
+                };
+                Some((Obj::Val(val), info.ty, 0))
+            }
+            TypedExprKind::Field {
+                base,
+                offset,
+                bitfield,
+            } => {
+                if bitfield.is_some() || !self.names_one_member(base.ty, *offset, e.ty) {
+                    return None;
+                }
+                let (obj, oty, off) = self.fold_place(base, temps, d + 1)?;
+                Some((obj, oty, off.checked_add(*offset)?))
+            }
+            TypedExprKind::Index {
+                base,
+                index,
+                elem_size,
+                bound,
+            } => {
+                let i = match num_of(&self.fold_const_in(index, temps, d + 1)?)? {
+                    Num::Int(v) => u64::try_from(v.to_i128()?).ok()?,
+                    _ => return None,
+                };
+                if bound.is_some_and(|b| i >= b) {
+                    return None;
+                }
+                let step = i.checked_mul(*elem_size)?;
+                let (obj, oty, off) = match &base.kind {
+                    TypedExprKind::AddrOf(p) => self.fold_place(p, temps, d + 1)?,
+                    _ => (
+                        Obj::Val(self.fold_const_in(base, temps, d + 1)?),
+                        base.ty,
+                        0,
+                    ),
+                };
+                Some((obj, oty, off.checked_add(step)?))
+            }
+            TypedExprKind::Deref(p) => match &p.kind {
+                TypedExprKind::AddrOf(x) => self.fold_place(x, temps, d + 1),
+                _ => None,
+            },
+            TypedExprKind::Local(_) => {
+                Some((Obj::Val(self.fold_const_in(e, temps, d + 1)?), e.ty, 0))
+            }
+            _ => Some((Obj::Expr(e), e.ty, 0)),
+        }
+    }
+
+    /// The value of type `ty` at byte offset `off` of the constant object
+    /// `obj` of type `oty`; `None` when that is not a constant, as a union
+    /// member other than the one initialized is not.
+    fn read_const(
+        &self,
+        obj: &Obj,
+        oty: TypeId,
+        off: u64,
+        ty: TypeId,
+        temps: &mut FoldTemps,
+        d: u8,
+    ) -> Option<ConstVal> {
+        if d > MAX_DEPTH {
+            return None;
+        }
+        let d = d + 1;
+        if off == 0 && self.same_repr(oty, ty) {
+            let whole = match obj {
+                Obj::Val(cv) => Some(cv.clone()),
+                Obj::Expr(x) if matches!(x.kind, TypedExprKind::StructLit { .. }) => {
+                    (self.elem_of(x.ty).is_none())
+                        .then(|| self.fold_const_bytes(x, temps, d))
+                        .flatten()
+                        .map(ConstVal::Bytes)
+                }
+                Obj::Expr(x) => self.fold_const_in(x, temps, d),
+            };
+            if whole.is_some() {
+                return whole;
+            }
+        }
+        if let Some((elem, len)) =
+            (self.types.array_info(ty)).or_else(|| self.types.vector_info(ty))
+        {
+            let esz = self.types.size_of(elem);
+            return (0..len)
+                .map(|i| self.read_const(obj, oty, off + i * esz, elem, temps, d))
+                .collect::<Option<_>>()
+                .map(ConstVal::List);
+        }
+        let size = self.types.size_of(ty);
+        let x = match obj {
+            Obj::Expr(x) => x,
+            Obj::Val(ConstVal::Bytes(b) | ConstVal::String(b)) => {
+                let mut chunk = vec![0u8; size as usize];
+                for (i, c) in chunk.iter_mut().enumerate() {
+                    *c = b.get(usize::try_from(off).ok()? + i).copied().unwrap_or(0);
+                }
+                return self.decode_const_elem(&chunk, 0, ty);
+            }
+            Obj::Val(ConstVal::List(items)) => {
+                let elem = self.elem_of(oty)?;
+                let esz = self.types.size_of(elem).max(1);
+                let item = items.get(usize::try_from(off / esz).ok()?)?;
+                return self.read_const(&Obj::Val(item.clone()), elem, off % esz, ty, temps, d);
+            }
+            Obj::Val(_) => return None,
+        };
+        match &x.kind {
+            TypedExprKind::StructLit { .. } if self.is_union(x.ty) => None,
+            TypedExprKind::StructLit { fields } => {
+                for (foff, bf, fx) in fields {
+                    let fsz = self.types.size_of(fx.ty);
+                    if off + size <= *foff || off >= foff + fsz {
+                        continue;
+                    }
+                    if bf.is_some() || off < *foff || off + size > foff + fsz {
+                        return None;
+                    }
+                    return self.read_const(&Obj::Expr(fx), fx.ty, off - foff, ty, temps, d);
+                }
+                Some(self.zero_value(ty))
+            }
+            TypedExprKind::ArrayLit(items) => {
+                let elem = self.elem_of(x.ty)?;
+                let esz = self.types.size_of(elem).max(1);
+                match items.get(usize::try_from(off / esz).ok()?) {
+                    Some(item) => self.read_const(&Obj::Expr(item), elem, off % esz, ty, temps, d),
+                    None => Some(self.zero_value(ty)),
+                }
+            }
+            TypedExprKind::VectorSplat(v) => {
+                let esz = self.types.size_of(v.ty).max(1);
+                self.read_const(&Obj::Expr(v), v.ty, off % esz, ty, temps, d)
+            }
+            TypedExprKind::Cast { expr, to, .. } if self.same_repr(expr.ty, *to) => {
+                self.read_const(&Obj::Expr(expr), expr.ty, off, ty, temps, d)
+            }
+            TypedExprKind::StringLit(b) | TypedExprKind::BytesLit(b) => self.read_const(
+                &Obj::Val(ConstVal::Bytes(b.clone())),
+                x.ty,
+                off,
+                ty,
+                temps,
+                d,
+            ),
+            TypedExprKind::Const(cv @ (ConstVal::Bytes(_) | ConstVal::String(_))) => {
+                self.read_const(&Obj::Val(cv.clone()), x.ty, off, ty, temps, d)
+            }
+            _ => None,
+        }
+    }
+
+    /// The global and byte offset of the constant place `p`.
+    fn const_address(&self, p: &TypedExpr, temps: &mut FoldTemps, d: u8) -> Option<(u32, i64)> {
+        if d > MAX_DEPTH {
+            return None;
+        }
+        match &p.kind {
+            TypedExprKind::Global(g) => {
+                let info = self.globals.get(g.0 as usize)?;
+                (!info.is_tlocal).then_some((g.0, 0))
+            }
+            TypedExprKind::Field {
+                base,
+                offset,
+                bitfield: None,
+            } => {
+                let (g, off) = self.const_address(base, temps, d + 1)?;
+                Some((g, off.checked_add(i64::try_from(*offset).ok()?)?))
+            }
+            TypedExprKind::Index {
+                base,
+                index,
+                elem_size,
+                ..
+            } => {
+                let TypedExprKind::AddrOf(q) = &base.kind else {
+                    return None;
+                };
+                let Num::Int(i) = num_of(&self.fold_const_in(index, temps, d + 1)?)? else {
+                    return None;
+                };
+                let step = i64::try_from(i.to_i128()?)
+                    .ok()?
+                    .checked_mul(i64::try_from(*elem_size).ok()?)?;
+                let (g, off) = self.const_address(q, temps, d + 1)?;
+                Some((g, off.checked_add(step)?))
+            }
+            _ => None,
+        }
+    }
+
     fn fold_binary(&self, op: BinaryOp, l: ConstVal, r: ConstVal, ty: TypeId) -> Option<ConstVal> {
+        let is_eq = matches!(op, BinaryOp::Eq | BinaryOp::Ne);
         let (ln, rn) = match (num_of(&l), num_of(&r)) {
             (Some(a), Some(b)) => (a, b),
-            _ if matches!(op, BinaryOp::Eq | BinaryOp::Ne) => {
-                return Some(ConstVal::Bool((l == r) == (op == BinaryOp::Eq)));
-            }
+            (None, None) => match (l, r) {
+                (ConstVal::List(a), ConstVal::List(b)) if a.len() == b.len() => {
+                    return self.fold_lanes(op, a, b, ty);
+                }
+                (ConstVal::Bytes(a), ConstVal::Bytes(b)) if !is_eq && a.len() == b.len() => {
+                    let f: fn(u8, u8) -> u8 = match op {
+                        BinaryOp::BitAnd => |x, y| x & y,
+                        BinaryOp::BitOr => |x, y| x | y,
+                        BinaryOp::BitXor => |x, y| x ^ y,
+                        _ => return None,
+                    };
+                    return Some(ConstVal::Bytes(
+                        a.iter().zip(&b).map(|(&x, &y)| f(x, y)).collect(),
+                    ));
+                }
+                (l, r) if is_eq => return Some(ConstVal::Bool((l == r) == (op == BinaryOp::Eq))),
+                _ => return None,
+            },
+            _ if is_eq => return Some(ConstVal::Bool((l == r) == (op == BinaryOp::Eq))),
             _ => return None,
         };
         let is_cmp = matches!(
@@ -316,6 +698,34 @@ impl Analyzer {
             (Num::Float(a), Num::Float(b)) => fit(Num::Float(float_binop(op, a, b)?), out),
             _ => return None,
         })
+    }
+
+    /// Lane-wise `op` on two vectors; an equality of type `bool` compares
+    /// all lanes.
+    fn fold_lanes(
+        &self,
+        op: BinaryOp,
+        a: Vec<ConstVal>,
+        b: Vec<ConstVal>,
+        ty: TypeId,
+    ) -> Option<ConstVal> {
+        let lane_ty = self.elem_of(ty);
+        let lanes: Vec<ConstVal> = (a.into_iter().zip(b))
+            .map(|(x, y)| self.fold_binary(op, x, y, lane_ty.unwrap_or(TypeId::BOOL)))
+            .collect::<Option<_>>()?;
+        if lane_ty.is_some() {
+            return Some(ConstVal::List(lanes));
+        }
+        if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            return None;
+        }
+        let all_eq = lanes.iter().all(|v| *v == ConstVal::Bool(true));
+        let any_ne = lanes.contains(&ConstVal::Bool(true));
+        Some(ConstVal::Bool(if op == BinaryOp::Eq {
+            all_eq
+        } else {
+            any_ne
+        }))
     }
 
     /// The bytes of the checked constant `e` of a scalar, array, vector or

@@ -475,6 +475,41 @@ fn constant_shift_counts_and_divisors_are_checked_after_folding() {
     }
 }
 
+/// A member, element, lane, or associated value of a constant is a
+/// constant operand; a member of a variable is not, nor yet a member of a
+/// union (TODO(#3183)).
+#[test]
+fn constant_members_elements_and_lanes_are_constant_operands() {
+    let decls = "union Pun { int a; float f; }\n\
+                 struct Pair { int a; int[2] b; }\n\
+                 enum Wid : (int w) { A { 33 }, B { 0 } }\n\
+                 const Pun P = { .a = 40 };\n\
+                 const Pair[2] TT = { { 1, { 2, 40 } }, {} };\n\
+                 const int[<2>] V = { 7, 0 };\n\
+                 Pair g = { 40, { 0, 3 } };\n";
+    let bitsize = |n: u32| format!("The shift ({n}) is not less than the bitsize of 'int'.");
+    let div = "This expression evaluates to zero and division by zero is not allowed.";
+    for (body, msg) in [
+        ("x << TT[0].b[1]", bitsize(40)),
+        ("x / TT[1].a", String::from(div)),
+        (
+            "x % V[1]",
+            String::from("Cannot perform % with a constant zero."),
+        ),
+        ("x >> Wid.A.w", bitsize(33)),
+        ("x / Wid.B.w", String::from(div)),
+        ("x << (int)\"abcd\".len * 10", bitsize(40)),
+    ] {
+        let src = format!("{decls}fn int f(int x) => {body};\nfn int main() => f(1);\n");
+        let errs = analyze(&src).expect_err(body);
+        assert!(errs.iter().any(|e| e.message == msg), "{body}: {errs:?}");
+    }
+    for body in ["x << (int)P.f", "x << P.a", "x << g.a"] {
+        let src = format!("{decls}fn int f(int x) => {body};\nfn int main() => f(1);\n");
+        analyze(&src).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+    }
+}
+
 #[test]
 fn analysis_accepts_typed_programs_and_refuses_ill_typed_ones() {
     analyze("fn int add(int a, int b) => a + b;\nfn int main() { return add(1, 2); }")

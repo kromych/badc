@@ -100,6 +100,9 @@ pub(crate) struct GlobalInfo {
     pub source_file: u32,
     pub local: Option<crate::c3::hir::StaticLocal>,
     pub artificial: bool,
+    /// The checked initializer of a constant, which constant expressions
+    /// read its members from.
+    pub const_init: Option<TypedExpr>,
 }
 
 pub(crate) fn is_stdlib_module_name(m: &str) -> bool {
@@ -1224,6 +1227,7 @@ impl Analyzer {
             source_file: self.cur_unit_idx as u32,
             local: None,
             artificial: true,
+            const_init: None,
         });
         self.global_inits.push(Some(init));
         gid
@@ -3292,6 +3296,7 @@ impl Analyzer {
                 source_file: uidx as u32,
                 local: None,
                 artificial: false,
+                const_init: None,
             });
             self.global_inits.push(None);
             let is_local = self
@@ -3826,6 +3831,7 @@ impl Analyzer {
                         source_file: self.cur_unit_idx as u32,
                         local: None,
                         artificial: false,
+                        const_init: None,
                     });
                     let gtags: Vec<Attribute> = gv_attrs
                         .iter()
@@ -5141,6 +5147,7 @@ impl Analyzer {
                 source_file: self.cur_unit_idx as u32,
                 local: None,
                 artificial: true,
+                const_init: None,
             });
             self.global_inits.push(Some(GlobalInit::Zero));
             let gref = TypedExpr {

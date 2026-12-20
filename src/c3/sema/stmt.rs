@@ -130,6 +130,9 @@ impl Analyzer {
         }
         self.evaluating_global = prev_eval_gid;
         let locals = core::mem::take(&mut self.cur_locals);
+        if self.errors.len() == err_before && self.globals[gid.0 as usize].is_const {
+            self.globals[gid.0 as usize].const_init = Some(coerced.clone());
+        }
         let folded_cv = if self.errors.len() == err_before {
             self.fold_initializer(&coerced, init_expr, gty)
         } else {
@@ -1762,6 +1765,7 @@ impl Analyzer {
                 scope_end: self.scope_ends.last().copied().unwrap_or(0),
             }),
             artificial: false,
+            const_init: None,
         });
         self.global_inits.push(Some(const_init));
         self.scopes
@@ -1788,6 +1792,7 @@ impl Analyzer {
                 source_file: self.cur_unit_idx as u32,
                 local: None,
                 artificial: true,
+                const_init: None,
             });
             self.global_inits.push(Some(GlobalInit::Zero));
 

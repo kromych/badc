@@ -27,6 +27,7 @@ pub(crate) mod layout;
 mod lexer;
 #[cfg(feature = "linker")]
 mod linker;
+pub mod lz;
 mod mach_o_name;
 mod ms_intrinsic;
 mod object;

@@ -58,6 +58,7 @@ mod libc_layout;
 #[cfg(feature = "linker")]
 mod linker;
 mod loop_idiom;
+mod lz;
 #[cfg(feature = "linker")]
 mod native;
 #[cfg(feature = "linker")]

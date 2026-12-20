@@ -140,3 +140,32 @@ resident:
 With the default thread count and the same paths, two builds of stage4
 from the control chain's stage3 took 9:09 and 9:08 and differ (548,025,666
 and 548,021,570 bytes).
+
+## Zig 0.17.1 built from its Zig sources by badc
+
+badc's Zig frontend compiles the Zig 0.17.1 compiler from `src/main.zig`
+of the source release, with the `config.zig` that `bootstrap.c` writes (no
+LLVM, `dev = .core`) and the stack size Zig's `build.zig` gives the
+compiler:
+
+```sh
+cargo build --release --features "full zig"
+badc -g --zig-std=lib/std --zig-dep=build_options=config.zig \
+  --zig-mode=release-small src/main.zig -o zig-fe -lc \
+  -L"$SDK/usr/lib" -lSystem -Wl,-stack_size,0x2e00000
+```
+
+Measured on macOS arm64 (Apple M1 Ultra, 64 GB, Apple clang 21.0.0) with
+badc 0.6.0, the build took 71 s, peaked at 3.1 GB resident, and reported
+no errors. Run with `-ofmt=c -j1`, `zig-fe` and the official Zig 0.17.1
+then emit byte-identical C for:
+
+| Input | Command |
+|---|---|
+| `hello.zig` | `build-exe hello.zig -ofmt=c` |
+| `test/behavior.zig` | `test test/behavior.zig -ofmt=c --test-no-exec` |
+| `zig2.c`, as `bootstrap.c` builds it | `build-exe -ofmt=c -lc -OReleaseSmall --name zig2 -target x86_64-linux --dep build_options -Mroot=src/main.zig -Mbuild_options=config.zig` |
+
+Compiled with `cc -std=c11 -I lib` and linked with `lib/compiler_rt.zig`
+emitted as C, the behavior tests report 2083 passed, 33 skipped, and 0
+failed.

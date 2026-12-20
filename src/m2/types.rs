@@ -36,6 +36,19 @@ impl IntWidth {
     }
 }
 
+/// How an assignment takes a value of another type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    /// The representation is kept: the types are identical, a subrange and
+    /// its host, NIL, ADDRESS and a pointer, or a constant of a literal type.
+    AsIs,
+    /// The value is converted: whole or real numbers of different types,
+    /// or a CHAR into a character array.
+    Converted,
+    /// The bits are transferred: a SYSTEM storage type and a type of its size.
+    Transferred,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RealWidth {
     F32,
@@ -610,9 +623,6 @@ impl TypeTable {
                         _ => false,
                     }
             }
-            (M2TypeKind::Pointer { target: ta }, M2TypeKind::Pointer { target: tb }) => {
-                self.same_type_rec(*ta, *tb, seen)
-            }
             _ => false,
         }
     }
@@ -638,84 +648,83 @@ impl TypeTable {
     }
 
     pub fn is_assignable(&self, dst: M2TypeId, src: M2TypeId) -> bool {
+        self.assignment(dst, src).is_some()
+    }
+
+    /// How a value of type `src` is stored in a variable of type `dst`, or
+    /// `None` when the types are not assignment compatible (PIM4 9.1 and
+    /// 12; ISO 10514-1, assignment compatibility). Types are equal by name
+    /// except procedure types, which are equal by their parameter lists.
+    pub fn assignment(&self, dst: M2TypeId, src: M2TypeId) -> Option<Taken> {
+        use M2TypeKind as K;
         let dst = self.resolve_opaque(dst);
         let src = self.resolve_opaque(src);
-        if dst == self.ty_error || src == self.ty_error {
-            return true;
+        let (db, sb) = (self.base_type(dst), self.base_type(src));
+        if dst == self.ty_error || src == self.ty_error || self.same_type(db, sb) {
+            return Some(Taken::AsIs);
         }
-        if self.same_type(dst, src) {
-            return true;
-        }
-        let dst_base = self.base_type(dst);
-        let src_base = self.base_type(src);
-        if self.same_type(dst_base, src_base) {
-            return true;
-        }
-        match (&self.get(dst_base).kind, &self.get(src_base).kind) {
-            (M2TypeKind::Boolean, M2TypeKind::Boolean) => true,
-            (M2TypeKind::Int { .. }, M2TypeKind::IntLit) => true,
-            (M2TypeKind::Int { .. }, M2TypeKind::Int { .. }) => true,
-            (M2TypeKind::Real(_), M2TypeKind::RealLit) => true,
-            (M2TypeKind::Real(_), M2TypeKind::Real(_)) => true,
-            (M2TypeKind::Complex(_), M2TypeKind::ComplexLit) => true,
-            (M2TypeKind::Char, M2TypeKind::StringLit { len: 0 | 1 }) => true,
-            (M2TypeKind::Pointer { target }, M2TypeKind::StringLit { .. })
-                if self.base_type(*target) == self.ty_char =>
+        let chars = |elem: M2TypeId| self.base_type(elem) == self.ty_char;
+        let (dsz, ssz) = (self.get(dst).size, self.get(src).size);
+        Some(match (&self.get(db).kind, &self.get(sb).kind) {
+            (K::Boolean, K::Boolean)
+            | (K::Int { .. }, K::IntLit)
+            | (K::Real(_), K::RealLit)
+            | (K::Complex(_), K::ComplexLit)
+            | (K::Char, K::StringLit { len: 0 | 1 })
+            | (K::Pointer { .. } | K::Procedure(_) | K::Address | K::Opaque { .. }, K::Nil)
+            | (K::Address, K::Pointer { .. })
+            | (K::Pointer { .. }, K::Address) => Taken::AsIs,
+            (K::Pointer { target }, K::StringLit { .. }) if chars(*target) => Taken::AsIs,
+            (K::Array { len, elem, .. }, K::StringLit { len: slen })
+                if chars(*elem) && slen <= len =>
             {
-                true
+                Taken::AsIs
             }
-            (
-                M2TypeKind::Array {
-                    low: la,
-                    len: na,
-                    elem: ea,
-                    ..
-                },
-                M2TypeKind::Array {
-                    low: lb,
-                    len: nb,
-                    elem: eb,
-                    ..
-                },
-            ) if la == lb && na == nb && self.same_type(*ea, *eb) => true,
-            (M2TypeKind::Array { len, elem, .. }, M2TypeKind::Char)
-                if self.base_type(*elem) == self.ty_char && *len >= 1 =>
-            {
-                true
+            (K::Int { .. }, K::Int { .. }) | (K::Real(_), K::Real(_)) => Taken::Converted,
+            (K::Array { len, elem, .. }, K::Char) if chars(*elem) && *len >= 1 => Taken::Converted,
+            (K::Word | K::Byte, K::StringLit { .. }) | (K::StringLit { .. }, K::Word | K::Byte) => {
+                return None;
             }
-            (M2TypeKind::Array { len, elem, .. }, M2TypeKind::StringLit { len: slen })
-                if self.base_type(*elem) == self.ty_char && *slen <= *len =>
-            {
-                true
+            (K::Word | K::Byte, _) | (_, K::Word | K::Byte) if dsz == ssz && dsz > 0 => {
+                Taken::Transferred
             }
-            (
-                M2TypeKind::Pointer { .. }
-                | M2TypeKind::Procedure(_)
-                | M2TypeKind::Address
-                | M2TypeKind::Opaque { .. },
-                M2TypeKind::Nil,
-            ) => true,
-            (M2TypeKind::Address, M2TypeKind::Pointer { .. })
-            | (M2TypeKind::Pointer { .. }, M2TypeKind::Address) => true,
-            (M2TypeKind::Word | M2TypeKind::Byte, M2TypeKind::StringLit { .. }) => false,
-            (M2TypeKind::Word, _)
-                if src_base != self.ty_void
-                    && self.get(src).size > 0
-                    && self.get(src).size <= self.ptr_width =>
-            {
-                true
-            }
-            (_, M2TypeKind::Word)
-                if dst_base != self.ty_void
-                    && self.get(dst).size > 0
-                    && self.get(dst).size <= self.ptr_width =>
-            {
-                true
-            }
-            (M2TypeKind::Byte, _) if self.get(src).size == 1 => true,
-            (_, M2TypeKind::Byte) if self.get(dst).size == 1 => true,
-            _ => false,
-        }
+            _ => return None,
+        })
+    }
+
+    /// Whether a variable of type `actual` is passed for a VAR formal of
+    /// type `formal`: the types are identical (PIM4 10.1), or one is a
+    /// SYSTEM storage type and the other of its size, or ADDRESS and a
+    /// pointer type (PIM4 12).
+    pub fn var_parameter(&self, formal: M2TypeId, actual: M2TypeId) -> bool {
+        let formal = self.resolve_opaque(formal);
+        let actual = self.resolve_opaque(actual);
+        let storage = |t: M2TypeId| matches!(self.get(t).kind, M2TypeKind::Word | M2TypeKind::Byte);
+        let pointer = |t: M2TypeId| matches!(self.get(t).kind, M2TypeKind::Pointer { .. });
+        formal == self.ty_error
+            || actual == self.ty_error
+            || self.same_type(formal, actual)
+            || (storage(formal) || storage(actual))
+                && self.get(formal).size == self.get(actual).size
+            || formal == self.ty_address && pointer(actual)
+            || actual == self.ty_address && pointer(formal)
+    }
+
+    /// Whether `=` and `#` compare values of types `a` and `b` that are
+    /// pointers, procedures or SYSTEM storage types: the types are
+    /// identical, or one is NIL, or ADDRESS and the other a pointer.
+    pub fn comparable(&self, a: M2TypeId, b: M2TypeId) -> bool {
+        let a = self.resolve_opaque(a);
+        let b = self.resolve_opaque(b);
+        let reference = |t: M2TypeId| {
+            self.is_pointer(t) || matches!(self.get(t).kind, M2TypeKind::Procedure(_))
+        };
+        let storage = |t: M2TypeId| matches!(self.get(t).kind, M2TypeKind::Word | M2TypeKind::Byte);
+        (reference(a) || storage(a)) && self.same_type(a, b)
+            || reference(a) && b == self.ty_nil
+            || reference(b) && a == self.ty_nil
+            || a == self.ty_address && self.is_pointer(b)
+            || b == self.ty_address && self.is_pointer(a)
     }
 
     pub fn common_numeric(&self, a: M2TypeId, b: M2TypeId) -> Option<M2TypeId> {

@@ -517,11 +517,11 @@ pim/fail unary.mod
 pim/fail undeclared.mod
 pim/fail val.mod
 pim/fail val2.mod
+pim/fail wordconst.mod
 pim/pass ABSBug.mod
 pim/pass TestLong4.mod
 pim/pass TestLong7.mod
 pim/pass TestLong9.mod
-pim/pass another.mod
 pim/pass aochar.mod
 pim/pass array.mod
 pim/pass array2.mod

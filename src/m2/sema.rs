@@ -26,7 +26,7 @@ use crate::c5::Target;
 mod asm;
 mod fold;
 use super::types::{
-    IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, RecordField, TypeTable,
+    IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, RecordField, Taken, TypeTable,
 };
 
 const MAX_SEMA_ERRORS: usize = 64;
@@ -4429,23 +4429,7 @@ impl Sema {
                 ));
             } else if ps.is_var {
                 if let Some(lv) = self.check_arg_lvalue(unit, arg_id) {
-                    let lv_res = self.types.resolve_opaque(lv.ty);
-                    let ps_res = self.types.resolve_opaque(ps.ty);
-                    let lv_base = self.types.base_type(lv_res);
-                    let ps_base = self.types.base_type(ps_res);
-                    let lv_sz = self.types.get(lv_res).size;
-                    let ps_sz = self.types.get(ps_res).size;
-                    let ok = lv_res == self.types.ty_error
-                        || ps_res == self.types.ty_error
-                        || self.types.same_type(lv_res, ps_res)
-                        || (self.types.same_type(lv_base, ps_base) && lv_sz == ps_sz)
-                        || (ps_res == self.types.ty_address && self.types.is_pointer(lv_res))
-                        || (lv_res == self.types.ty_address && self.types.is_pointer(ps_res))
-                        || (ps_res == self.types.ty_word && lv_sz == self.types.ptr_width)
-                        || (lv_res == self.types.ty_word && ps_sz == self.types.ptr_width)
-                        || (ps_res == self.types.ty_byte && lv_sz == 1)
-                        || (lv_res == self.types.ty_byte && ps_sz == 1);
-                    if !ok {
+                    if !self.types.var_parameter(ps.ty, lv.ty) {
                         self.error(
                             ErrorKind::Type,
                             lv.span,
@@ -7197,7 +7181,7 @@ impl Sema {
         if self.types.is_real(lhs.ty) || self.types.is_real(rhs.ty) {
             return self.check_real_binary(op, lhs, rhs, span, line);
         }
-        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && self.identity_comparable(&lhs, &rhs) {
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && self.types.comparable(lhs.ty, rhs.ty) {
             let top = if op == BinaryOp::Eq {
                 TypedBinaryOp::IntEq
             } else {
@@ -7418,29 +7402,6 @@ impl Sema {
             }
         };
         self.binary(top, lhs, rhs, res_ty, span, line)
-    }
-
-    /// Whether `=` and `#` compare the operands by identity: pointers of
-    /// one type or with NIL or ADDRESS, procedures of one type or with NIL,
-    /// and two BYTE or two WORD values.
-    fn identity_comparable(&self, lhs: &TypedExpr, rhs: &TypedExpr) -> bool {
-        let lr = self.types.resolve_opaque(lhs.ty);
-        let rr = self.types.resolve_opaque(rhs.ty);
-        let l_is_proc = matches!(self.types.get(lr).kind, M2TypeKind::Procedure(_));
-        let r_is_proc = matches!(self.types.get(rr).kind, M2TypeKind::Procedure(_));
-        let ptr_compat = self.types.is_pointer(lr)
-            && self.types.is_pointer(rr)
-            && (self.types.same_type(lr, rr)
-                || lr == self.types.ty_nil
-                || rr == self.types.ty_nil
-                || lr == self.types.ty_address
-                || rr == self.types.ty_address);
-        let proc_compat = (l_is_proc && r_is_proc && self.types.same_type(lr, rr))
-            || (l_is_proc && rr == self.types.ty_nil)
-            || (r_is_proc && lr == self.types.ty_nil);
-        let raw_compat = (lr == self.types.ty_byte && rr == self.types.ty_byte)
-            || (lr == self.types.ty_word && rr == self.types.ty_word);
-        ptr_compat || proc_compat || raw_compat
     }
 
     /// A string constant passed for an ARRAY OF parameter. GNU Modula-2
@@ -7765,14 +7726,14 @@ impl Sema {
         if expr.ty == dst || dst == self.types.ty_error || expr.ty == self.types.ty_error {
             return expr;
         }
-        if !self.types.is_assignable(dst, expr.ty) {
+        let Some(taken) = self.types.assignment(dst, expr.ty) else {
             self.error(
                 ErrorKind::Type,
                 expr.span,
                 "expression type is not assignment-compatible with target type",
             );
             return expr;
-        }
+        };
         let dst_base = self.types.base_type(dst);
         if self.types.is_boolean(dst_base)
             && self.types.is_boolean(expr.ty)
@@ -7854,43 +7815,39 @@ impl Sema {
                 ..expr
             };
         }
-        if matches!(
+        let constant = matches!(
             expr.kind,
             TypedExprKind::Int(_) | TypedExprKind::Real(_) | TypedExprKind::Nil
-        ) {
-            return TypedExpr { ty: dst, ..expr };
-        }
-        if self
-            .types
-            .same_type(self.types.base_type(expr.ty), dst_base)
-        {
-            return TypedExpr { ty: dst, ..expr };
-        }
-        if (self.types.is_integer(dst) && self.types.is_integer(expr.ty))
-            || (self.types.is_real(dst)
-                && self.types.is_real(expr.ty)
-                && self.types.real_width(dst) != self.types.real_width(expr.ty))
-            || (self.types.base_type(expr.ty) == self.types.ty_char
-                && matches!(
-                    self.types.get(dst_base).kind,
-                    M2TypeKind::Array { elem, .. } if self.types.base_type(elem) == self.types.ty_char
-                ))
-        {
-            let from = expr.ty;
-            let line = expr.line;
-            let span = expr.span;
-            return TypedExpr {
-                kind: TypedExprKind::Convert {
+        );
+        let (from, line, span) = (expr.ty, expr.line, expr.span);
+        let kind = match taken {
+            Taken::AsIs => return TypedExpr { ty: dst, ..expr },
+            Taken::Transferred
+                if matches!(expr.kind, TypedExprKind::Int(_) | TypedExprKind::Nil) =>
+            {
+                return TypedExpr { ty: dst, ..expr };
+            }
+            Taken::Converted if constant => return TypedExpr { ty: dst, ..expr },
+            Taken::Converted => TypedExprKind::Convert {
+                expr: Box::new(expr),
+                from,
+                to: dst,
+            },
+            Taken::Transferred => {
+                let expr = self.type_literal(expr, None);
+                TypedExprKind::BitCast {
+                    from: expr.ty,
                     expr: Box::new(expr),
-                    from,
                     to: dst,
-                },
-                ty: dst,
-                line,
-                span,
-            };
+                }
+            }
+        };
+        TypedExpr {
+            kind,
+            ty: dst,
+            line,
+            span,
         }
-        TypedExpr { ty: dst, ..expr }
     }
 }
 

@@ -2085,3 +2085,54 @@ fn a_literal_operand_takes_the_type_its_context_expects() {
         "the constant 5000000000 is outside the type's range 0..4294967295"
     );
 }
+
+/// Types are equal by name, procedure types by their parameter lists; a
+/// VAR parameter takes an actual of its own type; a SYSTEM storage type
+/// takes a value of its size (PIM4 9.1, 10.1 and 12).
+#[test]
+fn compatibility_is_by_name_and_storage_types_by_size() {
+    use super::sema::analyze_unit;
+    let module = |body: &str| {
+        format!(
+            "MODULE K; FROM SYSTEM IMPORT WORD, BYTE, ADDRESS;\nTYPE A = ARRAY [0..3] OF INTEGER; D = [0..9];\n  P = POINTER TO INTEGER; Q = POINTER TO INTEGER;\nVAR a: A; a2: ARRAY [0..3] OF INTEGER; p: P; q: Q; ad: ADDRESS;\n  w: WORD; b: BYTE; i: INTEGER; l: LONGINT; d: D; c: CARDINAL; ok: BOOLEAN;\nPROCEDURE SetC(VAR x: CARDINAL); BEGIN x := 100 END SetC;\nPROCEDURE SetW(VAR x: WORD); BEGIN END SetW;\nPROCEDURE SetA(VAR x: ADDRESS); BEGIN END SetA;\nBEGIN\n  {body}\nEND K.\n"
+        )
+    };
+    for (body, msg) in [
+        (
+            "a := a2",
+            "expression type is not assignment-compatible with target type",
+        ),
+        (
+            "p := q",
+            "expression type is not assignment-compatible with target type",
+        ),
+        ("ok := p = q", "incompatible binary operand types"),
+        ("SetC(d)", "VAR argument type does not match parameter type"),
+        ("SetW(i)", "VAR argument type does not match parameter type"),
+        (
+            "w := i",
+            "expression type is not assignment-compatible with target type",
+        ),
+        (
+            "ok := w",
+            "expression type is not assignment-compatible with target type",
+        ),
+        (
+            "b := w",
+            "expression type is not assignment-compatible with target type",
+        ),
+    ] {
+        let src = module(body);
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(body);
+        assert_eq!(errs.len(), 1, "{body}: {errs:?}");
+        assert_eq!(errs[0].message, msg, "{body}");
+    }
+    for body in [
+        "a := a; p := NIL; ok := p = NIL; ad := p; p := ad; ok := ad = q",
+        "SetC(c); SetW(l); SetW(ad); SetA(p)",
+        "w := l; l := w; w := ad; w := 5; b := 'x'; c := d; d := c",
+    ] {
+        let src = module(body);
+        assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{body}");
+    }
+}

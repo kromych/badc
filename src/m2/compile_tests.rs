@@ -2667,12 +2667,13 @@ BEGIN
   IF TrapComplexOverflow() THEN INC(score, 1) END;
   IF TrapConstNullDeref() THEN INC(score, 1) END;
 
-  (* SHORTREAL, REAL -> LONGREAL widening, structural array assign *)
+  (* SHORTREAL, REAL -> LONGREAL widening, element assignment *)
   sr := 2.5;
   lr := sr;
   a2[0] := 1.25;
   a2[1] := 3.75;
-  a1 := a2;
+  a1[0] := a2[0];
+  a1[1] := a2[1];
   IF (lr = 2.5) & (a1[0] = 1.25) & (a1[1] = 3.75) THEN INC(score, 1) END;
 
   (* HIGH(const_str), ADDRESS identity, CASE on scalar BITSET *)
@@ -5284,19 +5285,19 @@ END HighChars.
 
 /// A string constant of length 0 or 1 where a scalar is expected is the
 /// CHAR it holds: VAL, INT, ORD, CAP, a relation, IN, a set element and an
-/// assignment to BYTE or WORD. CAST of a longer string transfers its bytes.
+/// assignment to BYTE. CAST of a longer string transfers its bytes.
 #[test]
 fn exec_a_one_character_string_is_a_char_operand() {
     let src = "
 MODULE OneChar;
-FROM SYSTEM IMPORT BYTE, WORD, CAST;
+FROM SYSTEM IMPORT BYTE, CAST;
 TYPE CS = SET OF CHAR;
 CONST a = 'A'; e = '';
-VAR c: CARDINAL; i: INTEGER; s: CS; score: CARDINAL; b: BYTE; w: WORD;
+VAR c: CARDINAL; i: INTEGER; s: CS; score: CARDINAL; b: BYTE;
 BEGIN
   score := 0;
-  b := 'A'; w := 'B';
-  IF (CAST(CHAR, b) = 'A') & (CAST(CARDINAL, w) = 66) THEN INC(score) END;
+  b := 'A';
+  IF CAST(CHAR, b) = 'A' THEN INC(score) END;
   c := CAST(CARDINAL, 'abc'); IF c = 636261H THEN INC(score) END;
   c := VAL(CARDINAL, 'A'); IF c = 65 THEN INC(score) END;
   c := VAL(CARDINAL, a); IF c = 65 THEN INC(score) END;
@@ -5400,4 +5401,34 @@ BEGIN
 END Lits.
 ";
     run_all_backends(src, 6);
+}
+
+/// A WORD takes a value of its size by a bit transfer, in an assignment and
+/// for a value parameter: a record's bytes, not its address, and a
+/// LONGREAL's bits, at -O as at -O0.
+#[test]
+fn exec_word_compatibility_transfers_the_bits() {
+    let src = "
+MODULE WordBits;
+FROM SYSTEM IMPORT WORD, CAST;
+TYPE R = RECORD a, b: INTEGER END;
+VAR r: R; w: WORD; x: LONGREAL; score: CARDINAL;
+PROCEDURE Bits(v: WORD): LONGCARD;
+BEGIN
+  RETURN CAST(LONGCARD, v)
+END Bits;
+BEGIN
+  score := 0;
+  r.a := 1; r.b := 2;
+  IF Bits(r) = 200000001H THEN INC(score) END;
+  w := r;
+  IF CAST(LONGCARD, w) = 200000001H THEN INC(score) END;
+  x := 1.5;
+  IF Bits(x) = 3FF8000000000000H THEN INC(score) END;
+  w := x; x := 0.0; x := w;
+  IF x = 1.5 THEN INC(score) END;
+  HALT(score)
+END WordBits.
+";
+    run_all_backends(src, 4);
 }

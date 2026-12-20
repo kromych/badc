@@ -715,6 +715,11 @@ time, so an expression gm2 folds in an unbounded type can be refused:
 `MAX(CARDINAL) + MAX(CARDINAL)` in `pim/pass/TestLong8.mod` overflows
 CARDINAL.
 
+Each type constructor introduces a distinct type (PIM4 9.1, ISO 10514-1
+type identity), so two anonymous arrays of the same shape are not
+assignment compatible: `x := y` in `pim/pass/another.mod`, which gm2
+accepts, is refused.
+
 ## Limitations and Unimplemented Features
 
 - **GNU Modula-2 extensions**: optional parameters with a default

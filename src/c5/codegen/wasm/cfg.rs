@@ -9,18 +9,6 @@ use crate::c5::codegen::passes::layout::{is_irreducible, rpo_numbers};
 use crate::c5::codegen::ssa::mem2reg::{SuccGraph, dominators};
 use crate::c5::ir::{BlockId, FunctionSsa, Inst, Terminator, ValueId};
 
-/// Whether `a` dominates `b` under immediate-dominator table `idom`.
-fn dominates(idom: &[BlockId], a: BlockId, mut b: BlockId) -> bool {
-    while b != a {
-        let next = idom[b as usize];
-        if next == b || next == BlockId::MAX {
-            return false;
-        }
-        b = next;
-    }
-    true
-}
-
 /// Structured control-flow tree lowered from a `FunctionSsa` CFG.
 #[derive(Debug, Clone)]
 pub(crate) enum StructuredCfg {
@@ -132,6 +120,8 @@ pub(crate) fn structurize(func: &FunctionSsa, force_dispatch: bool) -> Structure
     let graph = SuccGraph::current(func);
     let preds = graph.preds();
 
+    // Irreducible graphs took the dispatcher above. Every retreating
+    // edge in the remaining graph targets a dominator of its source.
     let mut is_loop_header = vec![false; n];
     let mut forward_preds = vec![0usize; n];
     for (b, ps) in preds.iter().enumerate() {
@@ -142,7 +132,7 @@ pub(crate) fn structurize(func: &FunctionSsa, force_dispatch: bool) -> Structure
             if rpo[p as usize] == usize::MAX {
                 continue;
             }
-            if dominates(&idom, b as BlockId, p) {
+            if rpo[b] <= rpo[p as usize] {
                 is_loop_header[b] = true;
             } else {
                 forward_preds[b] += 1;
@@ -164,7 +154,7 @@ pub(crate) fn structurize(func: &FunctionSsa, force_dispatch: bool) -> Structure
         }
         if let Terminator::JumpTable { table, .. } = blk.terminator {
             for &t in &func.jump_tables[table as usize] {
-                if !dominates(&idom, t, b as BlockId) {
+                if rpo[t as usize] > rpo[b] {
                     is_merge[t as usize] = true;
                 }
             }
@@ -184,7 +174,6 @@ pub(crate) fn structurize(func: &FunctionSsa, force_dispatch: bool) -> Structure
 
     let builder = TreeBuilder {
         func,
-        idom: &idom,
         rpo: &rpo,
         is_loop_header: &is_loop_header,
         is_merge: &is_merge,
@@ -240,7 +229,6 @@ fn build_dispatch(func: &FunctionSsa, rpo: &[usize]) -> StructuredCfg {
 
 struct TreeBuilder<'a> {
     func: &'a FunctionSsa,
-    idom: &'a [BlockId],
     rpo: &'a [usize],
     is_loop_header: &'a [bool],
     is_merge: &'a [bool],
@@ -249,32 +237,43 @@ struct TreeBuilder<'a> {
 
 impl<'a> TreeBuilder<'a> {
     fn do_tree(&self, x: BlockId) -> Vec<StructNode> {
-        let mut merge_children: Vec<BlockId> = self.dom_children[x as usize]
-            .iter()
-            .copied()
-            .filter(|&c| self.is_merge[c as usize])
-            .collect();
-        merge_children.sort_by_key(|&c| self.rpo[c as usize]);
-
-        let body = self.node_within(x, &merge_children);
-        if self.is_loop_header[x as usize] {
-            vec![StructNode::Loop { header: x, body }]
-        } else {
-            body
-        }
+        let mut out = Vec::new();
+        self.tree_into(x, &mut out);
+        out
     }
 
-    fn node_within(&self, x: BlockId, merge_children: &[BlockId]) -> Vec<StructNode> {
-        let Some((&last, rest)) = merge_children.split_last() else {
-            return vec![self.do_body(x)];
-        };
-        let inner = self.node_within(x, rest);
-        let mut out = vec![StructNode::Block {
-            target: last,
-            body: inner,
-        }];
-        out.extend(self.do_tree(last));
-        out
+    // Appends the tree of `x` to `out`. The subtree of the last merge child
+    // follows its block at the same level, so a chain of merges is a loop
+    // here, appending to one vector.
+    fn tree_into(&self, mut x: BlockId, out: &mut Vec<StructNode>) {
+        loop {
+            let mut merge_children: Vec<BlockId> = self.dom_children[x as usize]
+                .iter()
+                .copied()
+                .filter(|&c| self.is_merge[c as usize])
+                .collect();
+            merge_children.sort_by_key(|&c| self.rpo[c as usize]);
+            let mut body = vec![self.do_body(x)];
+            let last = merge_children.pop();
+            for target in merge_children {
+                body = vec![StructNode::Block { target, body }];
+                self.tree_into(target, &mut body);
+            }
+            if self.is_loop_header[x as usize] {
+                if let Some(target) = last {
+                    body = vec![StructNode::Block { target, body }];
+                    self.tree_into(target, &mut body);
+                }
+                out.push(StructNode::Loop { header: x, body });
+                return;
+            }
+            let Some(target) = last else {
+                out.append(&mut body);
+                return;
+            };
+            out.push(StructNode::Block { target, body });
+            x = target;
+        }
     }
 
     fn do_body(&self, x: BlockId) -> StructNode {
@@ -336,7 +335,7 @@ impl<'a> TreeBuilder<'a> {
     }
 
     fn do_branch(&self, from: BlockId, to: BlockId) -> BranchAction {
-        if dominates(self.idom, to, from) || self.is_merge[to as usize] {
+        if self.rpo[to as usize] <= self.rpo[from as usize] || self.is_merge[to as usize] {
             BranchAction::Branch { to }
         } else {
             BranchAction::Inline {
@@ -359,6 +358,25 @@ mod tests {
             start_pc: 0,
             term_src: Default::default(),
         }
+    }
+
+    #[test]
+    fn self_backedge_keeps_a_loop_label() {
+        let f = FunctionSsa {
+            blocks: vec![mk_block(Terminator::Jmp(1)), mk_block(Terminator::Jmp(1))].into(),
+            ..Default::default()
+        };
+        let StructuredCfg::Tree(nodes) = structurize(&f, false) else {
+            panic!("single-entry loop");
+        };
+        let StructNode::BasicBlock {
+            term: StructTerm::Jmp(BranchAction::Inline { body, .. }),
+            ..
+        } = &nodes[0]
+        else {
+            panic!("entry jump")
+        };
+        assert!(matches!(body[0], StructNode::Loop { header: 1, .. }));
     }
 
     #[test]
@@ -390,6 +408,85 @@ mod tests {
             }
             StructuredCfg::Dispatch { .. } => panic!("diamond should be reducible"),
         }
+    }
+
+    fn branch(target: BlockId, fall_through: BlockId) -> Block {
+        Block {
+            inst_range: 0..1,
+            ..mk_block(Terminator::Bnz {
+                cond: 0,
+                target,
+                fall_through,
+            })
+        }
+    }
+
+    #[test]
+    fn consecutive_diamonds_sit_at_one_level() {
+        let mut blocks = Vec::new();
+        for d in 0..3 {
+            let h = 3 * d;
+            blocks.push(branch(h + 1, h + 2));
+            blocks.push(mk_block(Terminator::Jmp(h + 3)));
+            blocks.push(mk_block(Terminator::Jmp(h + 3)));
+        }
+        blocks.push(mk_block(Terminator::Return(Some(0))));
+        let f = FunctionSsa {
+            insts: vec![Inst::Imm(1)].into(),
+            blocks: blocks.into(),
+            ..Default::default()
+        };
+        let StructuredCfg::Tree(nodes) = structurize(&f, false) else {
+            panic!("consecutive diamonds are reducible");
+        };
+        assert_eq!(nodes.len(), 4);
+        for (d, node) in nodes[..3].iter().enumerate() {
+            let StructNode::Block { target, body } = node else {
+                panic!("merge block {d}")
+            };
+            assert_eq!(*target, 3 * d as BlockId + 3);
+            assert!(
+                matches!(body[..], [StructNode::BasicBlock { block, .. }] if block == 3 * d as BlockId)
+            );
+        }
+        assert!(matches!(nodes[3], StructNode::BasicBlock { block: 9, .. }));
+    }
+
+    #[test]
+    fn a_loop_header_keeps_its_merge_inside_the_loop() {
+        let f = FunctionSsa {
+            insts: vec![Inst::Imm(1)].into(),
+            blocks: vec![
+                mk_block(Terminator::Jmp(1)),
+                branch(2, 3),
+                mk_block(Terminator::Jmp(4)),
+                mk_block(Terminator::Jmp(4)),
+                branch(1, 5),
+                mk_block(Terminator::Return(Some(0))),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let StructuredCfg::Tree(nodes) = structurize(&f, false) else {
+            panic!("a single-entry loop is reducible");
+        };
+        let StructNode::BasicBlock {
+            term: StructTerm::Jmp(BranchAction::Inline { body, .. }),
+            ..
+        } = &nodes[0]
+        else {
+            panic!("entry jump")
+        };
+        let [StructNode::Loop { header: 1, body }] = &body[..] else {
+            panic!("loop")
+        };
+        assert!(matches!(
+            body[..],
+            [
+                StructNode::Block { target: 4, .. },
+                StructNode::BasicBlock { block: 4, .. }
+            ]
+        ));
     }
 
     #[test]

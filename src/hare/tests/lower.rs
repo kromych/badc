@@ -1983,6 +1983,45 @@ export fn main() void = {
     }
 }
 
+/// A construct the checker should have refused, here a type test of an
+/// `int`, is reported by lowering as an internal compiler error, not lowered
+/// to a fixed value.
+#[test]
+fn lowering_reports_a_checker_defect_as_an_internal_error() {
+    use crate::hare::ast::CastKind;
+    use crate::hare::error::ErrorKind;
+    use crate::hare::hir::{ConstVal, HirExpr, HirExprKind};
+    use crate::hare::lower::lower_unit;
+    use crate::hare::types::TypeId;
+
+    let src = "fn f(v: (int | str)) bool = v is int;\n";
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    let (mut hir, _) = parse_and_check(&[("d.ha", src)], opts).expect("check");
+    let body = &mut hir.funcs[0].body;
+    let HirExprKind::Cast {
+        kind: CastKind::Test,
+        value,
+        ..
+    } = &mut body.kind
+    else {
+        panic!("type test body: {body:?}");
+    };
+    **value = HirExpr {
+        loc: value.loc,
+        ty: TypeId::INT,
+        kind: HirExprKind::Const(ConstVal::Int(1)),
+    };
+    let err = lower_unit(&hir, Target::LinuxX64)
+        .map(|_| ())
+        .expect_err("lowered");
+    assert_eq!(err.kind, ErrorKind::Internal);
+    assert!(
+        format!("{err}").contains("type test of 'int' for 'int'"),
+        "{err}"
+    );
+}
+
 /// On Mach-O the `@init`, `@fini` and `@test` tables go to the `__DATA`
 /// sections ld64's `section$start$` / `section$end$` symbols bound, which
 /// keep their spelling without the C underscore, and no native initializer

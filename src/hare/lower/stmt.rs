@@ -198,10 +198,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if !self.b.is_block_open() {
             return;
         }
-        let elem_ty = match self.ts().get(self.ts().dealias(targ.ty)).kind {
-            TyKind::Slice(e) => e,
-            _ => TypeId::U8,
-        };
+        let elem_ty = self.slice_elem_of(targ.ty);
         let esz = self.elem_size_of(elem_ty);
         let (dst_ptr, dst_len) = self.load_slice_ptr_len(lhs_addr, 0);
 
@@ -612,7 +609,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 elem,
                 kind: ArrayKind::Bounded(n) | ArrayKind::Expandable(n),
             } => (base_addr, self.b.imm(n as i64), elem, u8::from(packed_src)),
-            _ => (base_addr, self.b.imm(0), TypeId::U8, 0),
+            _ => {
+                let t = self.ts().format_type(src.ty);
+                self.internal_error(format!("for-each over '{t}'"));
+                (base_addr, self.b.imm(0), TypeId::U8, 0)
+            }
         }
     }
 

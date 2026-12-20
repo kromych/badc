@@ -514,7 +514,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 };
                 self.offset_ptr(base, *offset)
             }
-            _ => self.b.imm(0),
+            _ => {
+                let t = self.ts().format_type(ty);
+                self.internal_error(format!("constant {cv:?} of type '{t}'"));
+                self.b.imm(0)
+            }
         };
         EvalVal::Scalar(v)
     }
@@ -700,10 +704,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
     ) -> EvalVal {
         let obj_d = self.ts().dealias(obj.ty);
         let hdr_align = u8::from(self.is_packed_access(obj));
-        let elem_ty = match self.ts().get(self.ts().dealias(slice_ty)).kind {
-            TyKind::Slice(e) => e,
-            _ => TypeId::U8,
-        };
+        let elem_ty = self.slice_elem_of(slice_ty);
         let esz = self.elem_size_of(elem_ty);
         let (base_ptr, cur_len, cur_cap) = match self.ts().get(obj_d).kind {
             TyKind::Slice(_) => {
@@ -932,7 +933,10 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 BinOp::Le => SsaBinOp::Fle,
                 BinOp::Gt => SsaBinOp::Fgt,
                 BinOp::Ge => SsaBinOp::Fge,
-                _ => SsaBinOp::Fadd,
+                _ => {
+                    self.binop_error(op, op_ty);
+                    SsaBinOp::Fadd
+                }
             };
             let r = self.b.binop(fop, ls, rs);
             return if abi::is_f32(self.ts(), res_ty) {
@@ -985,7 +989,10 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     BinOp::Gt => SsaBinOp::Ugt,
                     BinOp::Ge if signed => SsaBinOp::Ge,
                     BinOp::Ge => SsaBinOp::Uge,
-                    _ => SsaBinOp::Add,
+                    _ => {
+                        self.binop_error(op, op_ty);
+                        SsaBinOp::Add
+                    }
                 };
                 self.b.binop(sop, ls, rs)
             }
@@ -1106,8 +1113,12 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 self.emit_tag_matches(addr, value.ty, target)
             }
             _ => {
-                let _ = self.lower_expr(value);
-                self.b.imm(1)
+                let (f, t) = (
+                    self.ts().format_type(value.ty),
+                    self.ts().format_type(target),
+                );
+                self.internal_error(format!("type test of '{f}' for '{t}'"));
+                self.b.imm(0)
             }
         }
     }
@@ -1494,6 +1505,17 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             return EvalVal::Scalar(self.b.imm(0));
         }
         if abi::is_aggregate(self.ts(), to_d) {
+            // A slice converts to a slice of another element type as is.
+            if !matches!(
+                (&self.ts().get(from_d).kind, &self.ts().get(to_d).kind),
+                (TyKind::Slice(_), TyKind::Slice(_))
+            ) {
+                let (f, t) = (
+                    self.ts().format_type(from_ty),
+                    self.ts().format_type(target),
+                );
+                self.internal_error(format!("conversion of '{f}' to '{t}'"));
+            }
             return val;
         }
         let s = self.as_scalar(val);
@@ -1906,10 +1928,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             }
             AllocKind::Copy => {
                 let slice_ty = self.ok_member_of_tagged(res_ty);
-                let elem_ty = match self.ts().get(self.ts().dealias(slice_ty)).kind {
-                    TyKind::Slice(e) => e,
-                    _ => TypeId::U8,
-                };
+                let elem_ty = self.slice_elem_of(slice_ty);
                 let esz = self.elem_size_of(elem_ty);
                 let sv = self.lower_expr(init);
                 if !self.b.is_block_open() {
@@ -1941,10 +1960,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             }
             AllocKind::Cap => {
                 let slice_ty = self.ok_member_of_tagged(res_ty);
-                let elem_ty = match self.ts().get(self.ts().dealias(slice_ty)).kind {
-                    TyKind::Slice(e) => e,
-                    _ => TypeId::U8,
-                };
+                let elem_ty = self.slice_elem_of(slice_ty);
                 let esz = self.elem_size_of(elem_ty);
                 let iv = self.lower_expr(init);
                 if !self.b.is_block_open() {
@@ -2160,10 +2176,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if !self.b.is_block_open() {
             return EvalVal::Void;
         }
-        let elem_ty = match self.ts().get(self.ts().dealias(args.object.ty)).kind {
-            TyKind::Slice(e) => e,
-            _ => TypeId::U8,
-        };
+        let elem_ty = self.slice_elem_of(args.object.ty);
         let esz = self.elem_size_of(elem_ty);
         let psz = self.ptr_size();
         let ptr_lk = self.ptr_load_kind();
@@ -2448,10 +2461,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         } else {
             raw_slice_addr
         };
-        let elem_ty = match self.ts().get(self.ts().dealias(obj.ty)).kind {
-            TyKind::Slice(e) => e,
-            _ => TypeId::U8,
-        };
+        let elem_ty = self.slice_elem_of(obj.ty);
         let esz = self.elem_size_of(elem_ty);
         let (data_ptr, old_len) = self.load_slice_ptr_len(slice_addr, 0);
         let len_addr = self.b.binop_imm(SsaBinOp::Add, slice_addr, psz);
@@ -2633,7 +2643,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 elem,
                 kind: ArrayKind::Bounded(n) | ArrayKind::Expandable(n),
             } => (elem, n),
-            _ => (TypeId::U8, elems.len() as u64),
+            _ => {
+                let t = self.ts().format_type(arr_ty);
+                self.internal_error(format!("array literal of type '{t}'"));
+                return;
+            }
         };
         let esz = self.elem_size_of(elem_ty);
         let eal = self.ts().align_of(elem_ty).max(1) as u32;

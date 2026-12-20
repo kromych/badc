@@ -6,6 +6,7 @@ mod dwarf;
 mod expr;
 mod stmt;
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -18,7 +19,7 @@ use crate::c5::ir::{
 };
 use crate::c5::program::Program;
 
-use super::ast::Variadism;
+use super::ast::{BinOp, Variadism};
 use super::error::{HareResult, Loc};
 use super::hir::{FixedAbort, HirExpr, HirFunc, HirUnit, LocalId, ScopeId, SymKind};
 use super::types::{SIZE_UNDEFINED, TyKind, TypeId, TypeStore};
@@ -936,6 +937,25 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.b.set_call_arg_aggs(call, vec![a_agg, b_agg]);
         }
         self.b.binop_imm(SsaBinOp::And, call, 0xFF)
+    }
+
+    /// The element type of `ty`, a slice type.
+    pub(crate) fn slice_elem_of(&mut self, ty: TypeId) -> TypeId {
+        match self.ts().get(self.ts().dealias(ty)).kind {
+            TyKind::Slice(e) => e,
+            _ => {
+                let t = self.ts().format_type(ty);
+                self.internal_error(format!("'{t}' is not a slice type"));
+                TypeId::U8
+            }
+        }
+    }
+
+    /// Reports an operator the checker accepted for operands of `ty` and
+    /// lowering has no instruction for.
+    pub(crate) fn binop_error(&mut self, op: BinOp, ty: TypeId) {
+        let t = self.ts().format_type(ty);
+        self.internal_error(format!("operator {op:?} on '{t}'"));
     }
 
     pub(crate) fn elem_size_of(&self, ty: TypeId) -> u64 {

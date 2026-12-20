@@ -3,7 +3,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::super::ast::{BinOp, CastKind, Ident, PrimType, UnOp};
-use super::super::error::{HareResult, Loc};
+use super::super::error::HareResult;
 use super::super::hir::{
     ConstArray, ConstVal, HirExpr, HirExprKind, SliceBase, SymId, SymKind, Symbol,
 };
@@ -787,11 +787,15 @@ impl Checker {
                     .map(|e| Some((e.offset, e.ty, part(e.offset, e.ty)?)))
                     .collect::<Option<Vec<_>>>()?,
             )),
-            TyKind::Prim(PrimType::Str) | TyKind::Slice(_) | TyKind::Union { .. }
-                if img.iter().all(|b| *b == 0) =>
-            {
-                self.default_const_val(ty, Loc::default()).ok()
-            }
+            _ if img.iter().any(|b| *b != 0) => None,
+            TyKind::Prim(PrimType::Str) => Some(ConstVal::Str(Vec::new())),
+            TyKind::Slice(_) => Some(ConstVal::Slice {
+                base: SliceBase::Inline(Vec::new()),
+                start: 0,
+                len: 0,
+                cap: 0,
+            }),
+            TyKind::Union { .. } => Some(ConstVal::Struct(Vec::new())),
             _ => None,
         }
     }
@@ -816,53 +820,6 @@ impl Checker {
             }
         }
         None
-    }
-
-    fn default_const_val(&self, ty: TypeId, loc: super::super::error::Loc) -> HareResult<ConstVal> {
-        let d = self.types.dealias(ty);
-        match &self.types.get(d).kind {
-            TyKind::Prim(p) => Ok(match p {
-                super::super::ast::PrimType::Bool => ConstVal::Bool(false),
-                super::super::ast::PrimType::F32 | super::super::ast::PrimType::F64 => {
-                    ConstVal::Float(0.0)
-                }
-                super::super::ast::PrimType::Rune => ConstVal::Rune(0),
-                super::super::ast::PrimType::Str => ConstVal::Str(Vec::new()),
-                super::super::ast::PrimType::Void => ConstVal::Void,
-                super::super::ast::PrimType::Done => ConstVal::Done,
-                super::super::ast::PrimType::Nomem => ConstVal::Nomem,
-                super::super::ast::PrimType::Null => ConstVal::Null,
-                _ if self.types.is_signed(d) => ConstVal::Int(0),
-                _ => ConstVal::Uint(0),
-            }),
-            TyKind::Enum { storage, .. } => self.default_const_val(*storage, loc),
-            TyKind::Pointer { .. } => Ok(ConstVal::Null),
-            TyKind::Slice(_) => Ok(ConstVal::Slice {
-                base: SliceBase::Inline(Vec::new()),
-                start: 0,
-                len: 0,
-                cap: 0,
-            }),
-            TyKind::Array {
-                elem,
-                kind: ArrayKind::Bounded(n),
-            } => {
-                if *n > MAX_CONST_ARRAY_ELEMS {
-                    return self.err(loc, "constant array exceeds maximum size");
-                }
-                let def_el = self.default_const_val(*elem, loc)?;
-                Ok(ConstVal::Array(ConstArray::filled(alloc::vec![def_el], *n)))
-            }
-            TyKind::Tuple(elems) => {
-                let mut out = Vec::with_capacity(elems.len());
-                for e in elems {
-                    out.push((e.offset, e.ty, self.default_const_val(e.ty, loc)?));
-                }
-                Ok(ConstVal::Tuple(out))
-            }
-            TyKind::Struct { .. } | TyKind::Union { .. } => Ok(ConstVal::Struct(Vec::new())),
-            _ => Ok(ConstVal::Int(0)),
-        }
     }
 
     fn eval_const_slice_end(

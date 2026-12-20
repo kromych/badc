@@ -642,7 +642,7 @@ impl Checker {
                         let cty = self.deref_collection_ty(hsrc.ty, it.loc)?;
                         let base_elem = match self.types.get(cty).kind {
                             TyKind::Slice(e) => {
-                                if let Some(sref) = Self::slice_ref_of(&hsrc) {
+                                if let Some(sref) = Self::iter_subject_of(&hsrc) {
                                     self.active_iter_slices.push(sref);
                                     pushed_iter_slice = true;
                                 }

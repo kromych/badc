@@ -2004,16 +2004,17 @@ impl Checker {
         }
     }
 
-    pub(crate) fn slice_ref_of(expr: &super::hir::HirExpr) -> Option<IterSliceRef> {
+    /// The binding a for-each subject or a mutated slice names, directly or
+    /// through dereferences: the cases where the slice mutated
+    /// is proved to be the one iterated (specification 6.7.44.15).
+    pub(crate) fn iter_subject_of(expr: &super::hir::HirExpr) -> Option<IterSliceRef> {
         match &expr.kind {
             super::hir::HirExprKind::LocalRef(lid) => Some(IterSliceRef::Local(*lid)),
             super::hir::HirExprKind::GlobalRef(sym) => Some(IterSliceRef::Global(*sym)),
             super::hir::HirExprKind::Unary {
-                op: ast::UnOp::Addr | ast::UnOp::Deref,
+                op: ast::UnOp::Deref,
                 operand,
-            } => Self::slice_ref_of(operand),
-            super::hir::HirExprKind::Index { obj, .. }
-            | super::hir::HirExprKind::Slice { obj, .. } => Self::slice_ref_of(obj),
+            } => Self::iter_subject_of(operand),
             _ => None,
         }
     }

@@ -1061,3 +1061,51 @@ fn a_constant_read_over_an_address_is_refused() {
         "{err}"
     );
 }
+
+/// Only an append, insert, delete or free of the for-each subject itself is
+/// refused (specification 6.7.44.15): the elements it holds, other slices,
+/// and a subject that is an element may change.
+#[test]
+fn a_for_each_refuses_only_mutation_of_its_subject() {
+    for ok in [
+        "fn f(s: [][]int) void = { for (let r .. s) append(s[0], len(r): int)!; };",
+        "fn f(s: [][]int) void = { for (let r .. s) free(s[0]); };",
+        "fn f(s: [][]int) void = { for (let r .. s) insert(s[0][0], 1)!; };",
+        "fn f(s: [][]int) void = { for (let x .. s[0]) delete(s[1]); };",
+        "fn f(s: [][]int) void = { for (let x .. s[0]) append(s, s[1])!; };",
+    ] {
+        parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for (bad, msg) in [
+        (
+            "fn f(s: []int) void = { for (let x .. s) append(s, x)!; };",
+            "cannot modify slice while iterating over it",
+        ),
+        (
+            "fn f(s: []int) void = { for (let x .. s) insert(s[0], x)!; };",
+            "cannot modify slice while iterating over it",
+        ),
+        (
+            "fn f(s: []int) void = { for (let x .. s) delete(s[0]); };",
+            "cannot delete from slice while iterating over it",
+        ),
+        (
+            "fn f(s: []int) void = { for (let x .. s) delete(s[1..]); };",
+            "cannot delete from slice while iterating over it",
+        ),
+        (
+            "fn f(s: []int) void = { for (let x .. s) free(s); };",
+            "cannot free slice while iterating over it",
+        ),
+        (
+            "fn f(p: *[]int) void = { for (let x .. p) append(p, x)!; };",
+            "cannot modify slice while iterating over it",
+        ),
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(format!("{err}").contains(msg), "{bad}: {err}");
+    }
+}

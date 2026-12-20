@@ -221,10 +221,19 @@ macOS arm64, and Windows x64 and arm64, as the gate runs it on each lane.
   `type fe = (a | b | c)` and a match on `(a | b | fe | str)`, its
   `case (a | b)` takes a `c` held in `fe` (TODO(#3013)) and leaves an `a`
   held directly to no case, which aborts (TODO(#3014)).
+- **Type tests against a member's type**: an `is` test, `as` assertion or
+  `match` case whose type is not a tagged union selects the member equal to
+  it once both are dealiased, and is refused when no member or two members
+  are (specification 6.7.36.14, 6.7.46.3); `harec` 0.26.3 selects the member
+  the type is assignable to, and accepts `x is f32` with `x: (f64 | str)`.
 - **`null` and a non-nullable pointer**: `p == null` with `p` of type `*T`
   is refused (`incompatible pointer comparison`), as the null type promotes
   to nullable pointer types only (specification 6.7.41.6, 6.8.8); `harec`
   0.26.3 accepts it (TODO(#3015)).
+- **Deleting a subslice of a for-each subject**: `delete(s[i..j])` inside
+  `for (let x .. s)` is refused, as using delete on the slice being iterated
+  (specification 6.7.44.15); `harec` 0.26.3 refuses `delete(s[i])` there but
+  not the slicing form.
 - **Language target**: `badc::hare` tracks Hare 0.26.3 (`harec` 0.26.3). Older
   codebases written for Hare 0.24/0.25 that use removed syntax (`@offset`,
   `let @symbol(...)`) or omit `nomem` error handling require upstream updates to

@@ -2006,7 +2006,7 @@ impl Checker {
         ) {
             return self.err(loc, "free() requires a pointer, slice, or string");
         }
-        if let Some(sref) = Self::slice_ref_of(&h)
+        if let Some(sref) = Self::iter_subject_of(&h)
             && self.active_iter_slices.contains(&sref)
         {
             return self.err(loc, "cannot free slice while iterating over it");
@@ -2093,7 +2093,7 @@ impl Checker {
         if self.opts.strict_const && self.is_const_lvalue(&hobj) {
             return self.err(loc, "cannot modify const slice with append/insert");
         }
-        if let Some(sref) = Self::slice_ref_of(&hobj)
+        if let Some(sref) = Self::iter_subject_of(&hobj)
             && self.active_iter_slices.contains(&sref)
         {
             return self.err(loc, "cannot modify slice while iterating over it");
@@ -2196,7 +2196,7 @@ impl Checker {
         if self.opts.strict_const && self.is_const_lvalue(slice_obj) {
             return self.err(loc, "cannot delete from const slice");
         }
-        if let Some(sref) = Self::slice_ref_of(slice_obj)
+        if let Some(sref) = Self::iter_subject_of(slice_obj)
             && self.active_iter_slices.contains(&sref)
         {
             return self.err(loc, "cannot delete from slice while iterating over it");

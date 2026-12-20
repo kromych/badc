@@ -725,11 +725,14 @@ macro overflow_mul(a, b, out) => $$overflow_mul(a, b, out);
 
 const STD_LIBC_SRC: &str = r#"
 module libc;
+import std::core::env;
 
 alias CInt = int;
 alias CUInt = uint;
-alias CLong = long;
-alias CULong = ulong;
+alias CLong @if(env::ARCH_32_BIT || env::WIN32) = int;
+alias CLong @if(!env::ARCH_32_BIT && !env::WIN32) = long;
+alias CULong @if(env::ARCH_32_BIT || env::WIN32) = uint;
+alias CULong @if(!env::ARCH_32_BIT && !env::WIN32) = ulong;
 alias CShort = short;
 alias CUShort = ushort;
 alias CChar = ichar;
@@ -759,9 +762,9 @@ extern fn void* calloc(usz nmemb, usz size);
 extern fn void* realloc(void* ptr, usz size);
 extern fn void free(void* ptr);
 extern fn int atoi(char* s);
-extern fn long atol(char* s);
+extern fn CLong atol(char* s);
 extern fn double atof(char* s);
-extern fn long strtol(char* s, char** end, int base);
+extern fn CLong strtol(char* s, char** end, int base);
 extern fn double strtod(char* s, char** end);
 extern fn void exit(int code) @noreturn;
 extern fn void abort() @noreturn;
@@ -772,8 +775,8 @@ extern fn void* fopen(char* path, char* mode);
 extern fn int fclose(void* f);
 extern fn usz fread(void* ptr, usz size, usz nmemb, void* f);
 extern fn usz fwrite(void* ptr, usz size, usz nmemb, void* f);
-extern fn int fseek(void* f, long offset, int whence);
-extern fn long ftell(void* f);
+extern fn int fseek(void* f, CLong offset, int whence);
+extern fn CLong ftell(void* f);
 extern fn int fflush(void* f);
 extern fn char* getenv(char* name);
 extern fn int system(char* cmd);
@@ -860,6 +863,8 @@ const bool NO_LIBC = $feat(NO_LIBC);
 const bool LINUX = $feat(LINUX);
 const bool DARWIN = $feat(DARWIN);
 const bool WIN32 = $feat(WIN32);
+const bool WASI = $feat(WASI);
+const bool WASM = $feat(WASM);
 const bool POSIX = $feat(POSIX);
 const bool X86 = $feat(X86);
 const bool X86_64 = $feat(X86_64);
@@ -1223,13 +1228,15 @@ fn void HashMap.clear(&self) {
 
 const STD_IO_FILE_SRC: &str = r#"
 module std::io::file;
+import std::core::env;
+import libc;
 
 extern fn void* fopen(char* path, char* mode);
 extern fn int fclose(void* f);
 extern fn usz fread(void* ptr, usz size, usz nmemb, void* f);
 extern fn usz fwrite(void* ptr, usz size, usz nmemb, void* f);
-extern fn int fseek(void* f, long offset, int whence);
-extern fn long ftell(void* f);
+extern fn int fseek(void* f, libc::CLong offset, int whence);
+extern fn libc::CLong ftell(void* f);
 extern fn void* malloc(usz size);
 
 faultdef IO_ERROR;
@@ -1265,7 +1272,7 @@ fn usz File.read(&self, char[] buf) {
 extern fn int __c3_file_fflush(void* f) @cname("fflush");
 extern fn int __c3_file_putchar(int c) @cname("putchar");
 extern void* __c3_file_stdoutp @cname("__stdoutp") @if(env::DARWIN);
-extern void* __c3_file_stdout @cname("stdout") @if(env::LINUX);
+extern void* __c3_file_stdout @cname("stdout") @if(env::LINUX || env::WASI);
 extern fn char* __c3_file_iob() @cname("__iob_func") @if(env::WIN32);
 
 // The C library's `stdout`, which a `File` with no handle writes through:
@@ -1274,12 +1281,13 @@ fn void* __c3_file_stdout_stream() {
     $if env::DARWIN:
         return __c3_file_stdoutp;
     $endif
-    $if env::LINUX:
+    $if env::LINUX || env::WASI:
         return __c3_file_stdout;
     $endif
     $if env::WIN32:
         return __c3_file_iob() + 48;
     $endif
+    return null;
 }
 
 fn void File.flush(&self) {
@@ -1307,7 +1315,7 @@ fn char[]? load_new(char* path) {
     File f = open(path, "rb")!;
     defer f.close();
     fseek(f.handle, 0, 2); // SEEK_END
-    long flen = ftell(f.handle);
+    long flen = (long)ftell(f.handle);
     if (flen < 0) return IO_ERROR?;
     fseek(f.handle, 0, 0); // SEEK_SET
     usz n = (usz)flen;

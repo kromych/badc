@@ -570,6 +570,167 @@ END M2App.
 }
 
 #[test]
+fn c3_wasm_freestanding_wasi_and_c_interop() {
+    let dir = tempdir("c3");
+
+    write_src(
+        &dir,
+        "free.c3",
+        r#"
+module free_mod;
+
+faultdef NEGATIVE;
+
+fn int? safe_double(int x) {
+    if (x < 0) return NEGATIVE?;
+    return x * 2;
+}
+
+fn int c3_free_entry(int x) @export("c3_free_entry") {
+    int a = safe_double(x) ?? 0;
+    int b = safe_double(-1) ?? 7;
+    int[] arr = { 1, 2, 3 };
+    int sum = 0;
+    foreach (v : arr) sum += v;
+    return a + b + sum + (int)usz.sizeof + (int)any.sizeof;
+}
+"#,
+    );
+    must_badc(
+        &dir,
+        &[
+            "--target=wasm32",
+            "--freestanding",
+            "--no-entry",
+            "free.c3",
+            "-o",
+            "free.wasm",
+        ],
+    );
+    if !common::requires("node", common::node_runs()) {
+        return;
+    }
+    let free_out = run_node_js(
+        &dir.join("free.wasm"),
+        "console.log(inst.exports.c3_free_entry(10));",
+    );
+    assert_eq!(free_out.exit, 0, "stderr: {}", free_out.stderr);
+    // 20 + 7 + 6 + usz(4) + any(8) = 45
+    assert_eq!(free_out.stdout.trim(), "45");
+
+    write_src(
+        &dir,
+        "c_c3.c",
+        r#"
+#include <stdint.h>
+
+typedef struct { int v; } Single;
+typedef struct { int a; int b; } Pair;
+
+extern Pair c3_make_pair(Single s, Pair p);
+extern __int128 c3_add128(__int128 a, __int128 b);
+
+Pair c_roundtrip(Single s, Pair p, long k) {
+    Pair r = c3_make_pair(s, p);
+    r.a += (int)k;
+    r.b += (int)(sizeof(long));
+    return r;
+}
+
+long long c_sum128_low(long long lo, long long hi) {
+    __int128 x = ((__int128)hi << 64) | (unsigned long long)lo;
+    __int128 y = c3_add128(x, (__int128)5);
+    return (long long)y;
+}
+"#,
+    );
+    write_src(
+        &dir,
+        "app.c3",
+        r#"
+module app;
+import std::io;
+import std::core::env;
+import libc;
+
+struct Single { int v; }
+struct Pair { int a; int b; }
+
+extern fn Pair c_roundtrip(Single s, Pair p, CLong k);
+extern fn long c_sum128_low(long lo, long hi);
+
+fn Pair c3_make_pair(Single s, Pair p) @export("c3_make_pair") {
+    return { p.a + s.v, p.b * 2 };
+}
+
+fn int128 c3_add128(int128 a, int128 b) @export("c3_add128") {
+    return a + b;
+}
+
+fn int main(String[] args) {
+    Pair r = c_roundtrip({ 3 }, { 10, 4 }, (CLong)2);
+    long v128 = c_sum128_low(37, 0);
+    int* hp = (int*)libc::malloc(int.sizeof);
+    *hp = r.a + r.b;
+    int heap_val = *hp;
+    libc::free(hp);
+    io::printfn(
+        "c3=%d,%d sum=%d v128=%lld ptr=%d long=%d wasi=%d argc=%d arg1=%s",
+        r.a,
+        r.b,
+        heap_val,
+        v128,
+        (int)void*.sizeof,
+        (int)CLong.sizeof,
+        env::WASI ? 1 : 0,
+        (int)args.len,
+        args.len > 1 ? args[1] : ""
+    );
+    return (r.a == 15 && v128 == 42 && env::WASI && args.len == 2) ? 0 : 1;
+}
+"#,
+    );
+
+    for (tgt, want_w) in [("wasm32-wasi", 4), ("wasm64-wasi", 8)] {
+        for opt in [false, true] {
+            let tag = format!("{tgt}-{}", if opt { "O" } else { "O0" });
+            let c_o = format!("cc3_{tag}.o");
+            let out_wasm = format!("c3_{tag}.wasm");
+            let mut c_args = vec!["-c", "--verify-ssa", "--target", tgt, "c_c3.c", "-o", &c_o];
+            let mut c3_args = vec![
+                "--target",
+                tgt,
+                "--verify-ssa",
+                "app.c3",
+                &c_o,
+                "-o",
+                &out_wasm,
+            ];
+            if opt {
+                c_args.push("-O");
+                c3_args.push("-O");
+            }
+            must_badc(&dir, &c_args);
+            must_badc(&dir, &c3_args);
+            if !common::engine_runs(&dir.join(&out_wasm)) {
+                continue;
+            }
+            let run = run_wasi(&dir.join(&out_wasm), &["c3app", "wasm_ok"], &[], &[]);
+            assert_eq!(run.exit, 0, "{tag} stderr: {}", run.stderr);
+            let want_rb = 8 + want_w;
+            assert_eq!(
+                run.stdout.trim(),
+                format!(
+                    "c3=15,{want_rb} sum={} v128=42 ptr={want_w} long={want_w} wasi=1 argc=2 arg1=wasm_ok",
+                    15 + want_rb
+                ),
+                "{tag} stdout mismatch"
+            );
+        }
+    }
+}
+
+#[test]
 fn hare_and_modula2_wasm_globals_unions_fn_pointers_and_c_variadics() {
     let dir = tempdir("hare-m2-edges");
 
@@ -816,11 +977,14 @@ fn jit_and_interpreter_refuse_wasm_targets_for_the_frontends() {
     let dir = tempdir("wasm-refusals");
     write_src(&dir, "r.ha", "export fn main() void = void;\n");
     write_src(&dir, "R.mod", "MODULE R; BEGIN END R.\n");
+    write_src(&dir, "r.c3", "fn int main() => 0;\n");
     let rejected: &[&[&str]] = &[
         &["--hare", "--jit", "--target=wasm32-wasi", "r.ha"],
         &["--hare", "--interp", "--target=wasm32-wasi", "r.ha"],
         &["--jit", "--target=wasm32-wasi", "R.mod"],
         &["--interp", "--target=wasm32-wasi", "R.mod"],
+        &["--jit", "--target=wasm32-wasi", "r.c3"],
+        &["--interp", "--target=wasm32-wasi", "r.c3"],
     ];
     for args in rejected {
         let out = run_badc(&dir, args);

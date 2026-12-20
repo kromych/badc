@@ -193,14 +193,6 @@ pub fn compile_units_with_warnings(
     units: &[SourceUnit],
     opts: &CompileOptions,
 ) -> (Result<Program, Vec<C3Error>>, Vec<crate::diag::Diagnostic>) {
-    if opts.target.is_wasm() {
-        let span = Span { start: 0, end: 0 };
-        let msg = "WebAssembly targets are not supported for C3";
-        return (
-            Err(alloc::vec![C3Error::new(diag::Phase::Lower, span, msg)]),
-            Vec::new(),
-        );
-    }
     let mut all_units = Vec::with_capacity(units.len());
     let mut debug_sources = Vec::new();
     let mut unit_sources = Vec::new();

@@ -178,7 +178,7 @@ impl Analyzer {
             loop {
                 match &cur.kind {
                     TypedExprKind::Cast { expr: sub, to, .. }
-                        if self.types.size_of(*to) == 8
+                        if self.types.size_of(*to) == self.types.ptr_size()
                             && (self.types.is_ptr(*to) || self.types.is_int(*to)) =>
                     {
                         cur = sub;

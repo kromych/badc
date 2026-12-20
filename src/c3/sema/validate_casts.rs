@@ -269,7 +269,7 @@ impl Analyzer {
         let span = expr.span;
         let u = unwrap_inline_numeric(&self.types, expr.ty);
         if let TypeKind::Int { bits, signed } = self.types.get(u).kind {
-            if bits > 64 {
+            if bits > (self.types.ptr_size() * 8) as u8 {
                 self.err(
                     span,
                     if signed {
@@ -328,7 +328,8 @@ impl Analyzer {
             );
             return self.cast_internal(off, TypeId::ISZ);
         };
-        if is_sub && bits > 64 {
+        let ptr_bits = (self.types.ptr_size() * 8) as u8;
+        if is_sub && bits > ptr_bits {
             self.err(
                 span,
                 format!(
@@ -338,7 +339,7 @@ impl Analyzer {
             );
             return self.cast_internal(off, TypeId::ISZ);
         }
-        if is_sub && bits < 64 && !self.typed_expr_is_simple(&off, false) {
+        if is_sub && bits < ptr_bits && !self.typed_expr_is_simple(&off, false) {
             self.err(
                 span,
                 "This conversion requires an explicit cast to 'sz', because the widening of the expression may be done in more than one way.",

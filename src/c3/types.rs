@@ -300,37 +300,39 @@ impl TypeTable {
             16,
             16,
         ); // 11 UINT128
+        let ptr_sz = target.ptr_width_bytes() as u64;
+        let ptr_bits = (ptr_sz * 8) as u8;
         t.push_raw(
             TypeKind::Int {
-                bits: 64,
+                bits: ptr_bits,
                 signed: true,
             },
-            8,
-            8,
+            ptr_sz,
+            ptr_sz,
         ); // 12 ISZ
         t.push_raw(
             TypeKind::Int {
-                bits: 64,
+                bits: ptr_bits,
                 signed: false,
             },
-            8,
-            8,
+            ptr_sz,
+            ptr_sz,
         ); // 13 USZ
         t.push_raw(
             TypeKind::Int {
-                bits: 64,
+                bits: ptr_bits,
                 signed: true,
             },
-            8,
-            8,
+            ptr_sz,
+            ptr_sz,
         ); // 14 IPTR
         t.push_raw(
             TypeKind::Int {
-                bits: 64,
+                bits: ptr_bits,
                 signed: false,
             },
-            8,
-            8,
+            ptr_sz,
+            ptr_sz,
         ); // 15 UPTR
         t.push_raw(
             TypeKind::Float {
@@ -348,14 +350,14 @@ impl TypeTable {
             8,
             8,
         ); // 17 DOUBLE
-        t.push_raw(TypeKind::Fault, 8, 8); // 18 FAULT
-        t.push_raw(TypeKind::Typeid, 8, 8); // 19 TYPEID
-        t.push_raw(TypeKind::Any, 16, 8); // 20 ANY
-        let vp = t.push_raw(TypeKind::Ptr(TypeId::VOID), 8, 8); // 21 VOID_PTR
+        t.push_raw(TypeKind::Fault, ptr_sz, ptr_sz); // 18 FAULT
+        t.push_raw(TypeKind::Typeid, ptr_sz, ptr_sz); // 19 TYPEID
+        t.push_raw(TypeKind::Any, 2 * ptr_sz, ptr_sz); // 20 ANY
+        let vp = t.push_raw(TypeKind::Ptr(TypeId::VOID), ptr_sz, ptr_sz); // 21 VOID_PTR
         t.ptr_cache.insert(TypeId::VOID, vp);
-        let cp = t.push_raw(TypeKind::Ptr(TypeId::CHAR), 8, 8); // 22 CHAR_PTR
+        let cp = t.push_raw(TypeKind::Ptr(TypeId::CHAR), ptr_sz, ptr_sz); // 22 CHAR_PTR
         t.ptr_cache.insert(TypeId::CHAR, cp);
-        let st = t.push_raw(TypeKind::Slice(TypeId::CHAR), 16, 8); // 23 STRING
+        let st = t.push_raw(TypeKind::Slice(TypeId::CHAR), 2 * ptr_sz, ptr_sz); // 23 STRING
         t.slice_cache.insert(TypeId::CHAR, st);
         let f16 = t.push_raw(
             TypeKind::Float {
@@ -440,11 +442,16 @@ impl TypeTable {
         self.entries[id.index()].align.max(1)
     }
 
+    pub fn ptr_size(&self) -> u64 {
+        self.target.ptr_width_bytes() as u64
+    }
+
     pub fn make_ptr(&mut self, elem: TypeId) -> TypeId {
         if let Some(&id) = self.ptr_cache.get(&elem) {
             return id;
         }
-        let id = self.push_raw(TypeKind::Ptr(elem), 8, 8);
+        let psz = self.ptr_size();
+        let id = self.push_raw(TypeKind::Ptr(elem), psz, psz);
         self.ptr_cache.insert(elem, id);
         id
     }
@@ -453,7 +460,8 @@ impl TypeTable {
         if let Some(&id) = self.slice_cache.get(&elem) {
             return id;
         }
-        let id = self.push_raw(TypeKind::Slice(elem), 16, 8);
+        let psz = self.ptr_size();
+        let id = self.push_raw(TypeKind::Slice(elem), 2 * psz, psz);
         self.slice_cache.insert(elem, id);
         id
     }
@@ -517,14 +525,15 @@ impl TypeTable {
         if let Some(&id) = self.opt_cache.get(&inner) {
             return id;
         }
+        let fsz = self.ptr_size();
         let (size, align) = if inner == TypeId::VOID {
-            (8, 8)
+            (fsz, fsz)
         } else {
             let isz = self.size_of(inner);
             let ial = self.align_of(inner);
-            let align = ial.max(8);
-            let fault_off = align_up(isz, 8);
-            (align_up(fault_off + 8, align), align)
+            let align = ial.max(fsz);
+            let fault_off = align_up(isz, fsz);
+            (align_up(fault_off + fsz, align), align)
         };
         let id = self.push_raw(TypeKind::Optional(inner), size, align);
         self.opt_cache.insert(inner, id);
@@ -532,12 +541,13 @@ impl TypeTable {
     }
 
     pub fn optional_fault_offset(&self, opt_ty: TypeId) -> u64 {
+        let fsz = self.ptr_size();
         match self.get(opt_ty).kind {
             TypeKind::Optional(inner) => {
                 if inner == TypeId::VOID {
                     0
                 } else {
-                    align_up(self.size_of(inner), 8)
+                    align_up(self.size_of(inner), fsz)
                 }
             }
             _ => 0,
@@ -549,14 +559,15 @@ impl TypeTable {
         if let Some(&id) = self.fn_ptr_cache.get(&key) {
             return id;
         }
+        let psz = self.ptr_size();
         let id = self.push_raw(
             TypeKind::FnPtr {
                 ret,
                 params,
                 variadic,
             },
-            8,
-            8,
+            psz,
+            psz,
         );
         self.fn_ptr_cache.insert(key, id);
         id
@@ -568,14 +579,15 @@ impl TypeTable {
         params: Vec<TypeId>,
         variadic: bool,
     ) -> TypeId {
+        let psz = self.ptr_size();
         self.push_raw(
             TypeKind::FnPtr {
                 ret,
                 params,
                 variadic,
             },
-            8,
-            8,
+            psz,
+            psz,
         )
     }
 
@@ -700,11 +712,12 @@ impl TypeTable {
                         }
                     }
                     TypeKind::Optional(inner) if inner != TypeId::VOID => {
+                        let fsz = self.ptr_size();
                         let isz = self.entries[inner.index()].size;
                         let ial = self.entries[inner.index()].align.max(1);
-                        let align = ial.max(8);
-                        let fault_off = align_up(isz, 8);
-                        let sz = align_up(fault_off + 8, align);
+                        let align = ial.max(fsz);
+                        let fault_off = align_up(isz, fsz);
+                        let sz = align_up(fault_off + fsz, align);
                         if self.entries[idx].size != sz || self.entries[idx].align != align {
                             self.entries[idx].size = sz;
                             self.entries[idx].align = align;
@@ -784,22 +797,24 @@ impl TypeTable {
     }
 
     pub fn add_interface_placeholder(&mut self, name: String) -> TypeId {
+        let psz = self.ptr_size();
         self.push_raw(
             TypeKind::Interface(InterfaceLayout {
                 name,
                 parents: Vec::new(),
                 methods: Vec::new(),
             }),
-            16,
-            8,
+            2 * psz,
+            psz,
         )
     }
 
     pub fn finish_interface(&mut self, id: TypeId, layout: InterfaceLayout) {
+        let psz = self.ptr_size();
         self.entries[id.index()] = TypeEntry {
             kind: TypeKind::Interface(layout),
-            size: 16,
-            align: 8,
+            size: 2 * psz,
+            align: psz,
         };
     }
 
@@ -1176,13 +1191,13 @@ impl TypeTable {
         }
     }
 
-    /// Deterministic, cross-TU ABI-stable 64-bit non-zero `typeid` derived from the
+    /// Deterministic, cross-TU ABI-stable non-zero `typeid` derived from the
     /// qualified type name C3 reflection reports.
     pub fn stable_typeid(&self, id: TypeId) -> u64 {
         if id == TypeId::VOID {
             return 0;
         }
-        fnv1a_64_nonzero(self.type_name(id).as_bytes())
+        fnv1a_nonzero_for_target(self.target, self.type_name(id).as_bytes())
     }
 
     pub fn type_name(&self, id: TypeId) -> String {
@@ -1324,6 +1339,17 @@ pub fn fnv1a_64_nonzero(bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x100000001b3);
     }
     if h == 0 { 1 } else { h }
+}
+
+/// Target-width non-zero FNV-1a hash (`u32` on 32-bit targets, `u64` on 64-bit).
+pub fn fnv1a_nonzero_for_target(target: Target, bytes: &[u8]) -> u64 {
+    let h = fnv1a_64_nonzero(bytes);
+    if target.is_ilp32() {
+        let folded = (h ^ (h >> 32)) as u32;
+        u64::from(if folded == 0 { 1 } else { folded })
+    } else {
+        h
+    }
 }
 
 /// Mix a `(concrete_typeid, interface_method_hash)` pair into a single 64-bit dispatch key.

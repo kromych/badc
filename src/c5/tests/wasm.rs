@@ -721,14 +721,6 @@ fn wasm_jit_and_non_c_frontends_reject_target() {
         Some(Code::UNSUPPORTED)
     );
 
-    #[cfg(feature = "c3")]
-    {
-        let opts = crate::c3::CompileOptions {
-            target: Target::Wasm32,
-            ..Default::default()
-        };
-        assert!(crate::c3::compile_units(&[], &opts).is_err());
-    }
     #[cfg(feature = "zig")]
     {
         let opts = crate::zig::CompileOptions {
@@ -747,7 +739,7 @@ fn wasm_jit_and_non_c_frontends_reject_target() {
     }
 }
 
-#[cfg(any(feature = "hare", feature = "modula2"))]
+#[cfg(any(feature = "c3", feature = "hare", feature = "modula2"))]
 #[test]
 fn frontends_compile_wasm_and_check_objects_when_linking() {
     let targets = [
@@ -778,6 +770,22 @@ fn frontends_compile_wasm_and_check_objects_when_linking() {
     };
 
     for tgt in targets {
+        #[cfg(feature = "c3")]
+        {
+            let mut opts = crate::c3::CompileOptions {
+                target: tgt,
+                ..Default::default()
+            };
+            if !tgt.is_wasi() {
+                opts = opts.with_feature("NO_LIBC");
+            }
+            let prog = crate::c3::compile_source_with_options(
+                "fn int add(int a, int b) @export(\"c3_add\") => a + b;\n",
+                &opts,
+            )
+            .expect("compile c3 for wasm");
+            emit_obj(prog, tgt, "c3");
+        }
         #[cfg(feature = "hare")]
         {
             let opts = crate::hare::CheckOptions::new(tgt);

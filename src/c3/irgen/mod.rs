@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
 use crate::c5::codegen::{ArgAgg, ArgPlacement, CExport, CallConv, Target, plan_param_regs_aggs};
-use crate::c5::compiler::types::UNSIGNED_BIT;
+use crate::c5::compiler::types::{UNSIGNED_BIT, void_ty};
 use crate::c5::ir::{AggDesc, ArgWidths, BinOp, FpMask, FunctionSsa, LoadKind, StoreKind, ValueId};
 use crate::c5::op::Intrinsic;
 use crate::c5::preprocessor::{Binding, DylibSpec};
@@ -28,7 +28,7 @@ use crate::c5::token::{Token, Ty};
 use self::abi::{C3ReturnAbi, c3_param_agg_desc, c3_return_abi};
 use super::hir::{EntryKind, ExternFnInfo, FnId, GlobalId, GlobalInit, TypedFn, TypedProgram};
 use super::span::LineMap;
-use super::types::{TypeId, TypeKind, TypeTable, fnv1a_64_nonzero, iface_dispatch_key};
+use super::types::{TypeId, TypeKind, TypeTable, fnv1a_nonzero_for_target, iface_dispatch_key};
 
 /// Options controlling C3 SSA lowering.
 #[derive(Debug, Clone)]
@@ -94,6 +94,7 @@ pub(crate) struct AbiSig {
     pub param_agg_descs: Vec<Option<AggDesc>>,
     pub fp_mask: FpMask,
     pub widths: ArgWidths,
+    pub extra_widths: Vec<u8>,
     pub ret_abi: C3ReturnAbi,
     pub ret_is_fp: bool,
     pub ret_c5_tag: Option<i64>,
@@ -197,6 +198,123 @@ impl<'a> ModuleIrGen<'a> {
         }
     }
 
+    pub(crate) fn ptr_size(&self) -> usize {
+        self.target.ptr_width_bytes()
+    }
+
+    pub(crate) fn ptr_load_kind(&self) -> LoadKind {
+        if self.target.is_ilp32() {
+            LoadKind::U32
+        } else {
+            LoadKind::I64
+        }
+    }
+
+    pub(crate) fn ptr_store_kind(&self) -> StoreKind {
+        if self.target.is_ilp32() {
+            StoreKind::I32
+        } else {
+            StoreKind::I64
+        }
+    }
+
+    fn write_ptr_word(&self, buf: &mut [u8], off: usize, val: u64) {
+        let psz = self.ptr_size();
+        let bytes = val.to_le_bytes();
+        buf[off..off + psz].copy_from_slice(&bytes[..psz]);
+    }
+
+    fn push_ptr_word(&self, buf: &mut Vec<u8>, val: u64) {
+        let psz = self.ptr_size();
+        let bytes = val.to_le_bytes();
+        buf.extend_from_slice(&bytes[..psz]);
+    }
+
+    /// The entry of the external function `name`, declared once with its
+    /// prototype, which a typed call signature (Wasm) states.
+    fn extern_c_fn_pc(
+        &mut self,
+        name: &str,
+        params: &[TypeId],
+        ret: TypeId,
+        is_variadic: bool,
+        is_noreturn: bool,
+    ) -> usize {
+        if let Some(&(pc, _)) = self.extern_function_imports.iter().find(|(_, n)| n == name) {
+            return pc;
+        }
+        let placeholder_pc = self.alloc_ent_pc();
+        let abi = compute_abi_sig(&self.typed.types, self.target, params, ret);
+        let mut sym = make_symbol(String::from(name), Token::Id as i64);
+        sym.class = Token::Fun as i64;
+        sym.val = placeholder_pc as i64;
+        sym.defined_here = false;
+        sym.linkage = Linkage::External;
+        sym.type_ = if ret == TypeId::VOID || abi.ret_abi.is_out_ptr() {
+            void_ty()
+        } else {
+            c5_type_tag(&self.typed.types, ret).unwrap_or(Ty::Int as i64)
+        };
+        sym.is_noreturn = is_noreturn;
+        let mut param_tags =
+            Vec::with_capacity(params.len() + usize::from(abi.ret_abi.is_out_ptr()));
+        if abi.ret_abi.is_out_ptr() {
+            param_tags.push((Ty::Char as i64) + (Ty::Ptr as i64));
+        }
+        for &p in params {
+            let tag = if self.typed.types.is_aggregate(p) {
+                (Ty::Char as i64) + (Ty::Ptr as i64)
+            } else {
+                c5_type_tag(&self.typed.types, p).unwrap_or(Ty::LongLong as i64)
+            };
+            param_tags.push(tag);
+        }
+        sym.fn_type.params.types = param_tags;
+        sym.fn_type.params.variadic = is_variadic;
+        sym.fn_type.params.prototyped = true;
+        self.symbols.push(sym);
+        self.extern_function_imports
+            .push((placeholder_pc, String::from(name)));
+        placeholder_pc
+    }
+
+    /// A call of the C library function `name`, of the prototype `params`
+    /// and `ret`. A typed call signature (Wasm) takes each argument at its
+    /// parameter's width.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn emit_named_c_call(
+        &mut self,
+        b: &mut SsaBuilder,
+        name: &str,
+        params: &[TypeId],
+        ret: TypeId,
+        is_variadic: bool,
+        args: Vec<ValueId>,
+        fp_mask: FpMask,
+        widths_override: Option<ArgWidths>,
+    ) -> ValueId {
+        let ret_is_fp = (self.typed.types.float_bits(ret)).is_some_and(|bits| bits >= 32);
+        let nargs = args.len();
+        let callee = self.ensure_named_libc_binding(name, params, ret, is_variadic);
+        let call = b.call_c(callee, args, fp_mask, ret_is_fp);
+        let widths = widths_override.or_else(|| {
+            self.target.is_wasm().then(|| {
+                let mut w = ArgWidths::default();
+                for i in 0..nargs {
+                    let bytes = (params.get(i)).map_or(self.ptr_size() as u32, |&t| {
+                        self.typed.types.size_of(t).clamp(1, 8) as u32
+                    });
+                    w.set(i, bytes);
+                }
+                w
+            })
+        });
+        if let Some(w) = widths {
+            b.set_call_arg_widths(call, w);
+        }
+        call
+    }
+
     pub(crate) fn alloc_ent_pc(&mut self) -> usize {
         // Reserve [pc, pc+1] so every defined function has end_pc > ent_pc
         // and pc_to_native[pc_extent] never collides with the last function's ent_pc.
@@ -246,34 +364,38 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn layout_faults(&mut self) {
-        // Each faultdef gets a deterministic, cross-TU ABI-stable 64-bit non-zero tag.
+        // Each faultdef gets a deterministic, cross-TU ABI-stable non-zero tag.
         for f in &self.typed.faults {
-            let tag = fnv1a_64_nonzero(format!("fault:{}", f.qualified).as_bytes());
+            let tag =
+                fnv1a_nonzero_for_target(self.target, format!("fault:{}", f.qualified).as_bytes());
             self.fault_ids.push(tag);
         }
     }
 
-    /// Return the `.data` offset of an 8-byte pointer cell holding the address of the
+    /// Return the `.data` offset of a pointer cell holding the address of the
     /// linker-merged weak `__c3_iface_head` linked-list head.
     pub(crate) fn ensure_iface_head_ptr_slot(&mut self) -> i64 {
         if let Some(slot) = self.iface_head_ptr_slot {
             return slot;
         }
-        let head_off = self.alloc_data(&[0u8; 8], 8, false);
+        let psz = self.ptr_size();
+        let head_off = self.alloc_data(&alloc::vec![0u8; psz], psz, false);
         let sym_idx = self.symbols.len() as u32;
         let mut sym = make_symbol(String::from("__c3_iface_head"), Token::Id as i64);
         sym.class = Token::Glo as i64;
-        sym.type_ = (Ty::LongLong as i64) | UNSIGNED_BIT;
+        sym.type_ = (Ty::Char as i64) + (Ty::Ptr as i64);
         sym.val = head_off;
-        sym.data_byte_size = 8;
-        sym.data_align = 8;
+        sym.data_byte_size = psz as i64;
+        sym.data_align = psz as i64;
         sym.defined_here = true;
         sym.has_initializer = true;
         sym.linkage = Linkage::External;
         sym.is_weak = true;
         self.symbols.push(sym);
 
-        let ptr_slot = self.alloc_data(&(head_off as u64).to_le_bytes(), 8, false);
+        let mut ptr_buf = alloc::vec![0u8; psz];
+        self.write_ptr_word(&mut ptr_buf, 0, head_off as u64);
+        let ptr_slot = self.alloc_data(&ptr_buf, psz, false);
         self.data_relocs.push(DataReloc {
             data_offset: ptr_slot as u64,
             target_offset: head_off as u64,
@@ -288,6 +410,7 @@ impl<'a> ModuleIrGen<'a> {
         if let Some(info) = self.type_meta_table {
             return info;
         }
+        let psz = self.ptr_size();
         let void_tid = self.typed.types.stable_typeid(TypeId::VOID);
         let count = self.typed.type_meta.len();
         let mut table_buf = Vec::with_capacity((count + 1) * 64);
@@ -301,15 +424,15 @@ impl<'a> ModuleIrGen<'a> {
                 for n in &entry.names {
                     str_offs.push((self.intern_bytes(n.as_bytes(), true), n.len() as u64));
                 }
-                let mut arr_buf = Vec::with_capacity(str_offs.len() * 16);
+                let mut arr_buf = Vec::with_capacity(str_offs.len() * (2 * psz));
                 for &(soff, slen) in &str_offs {
-                    arr_buf.extend_from_slice(&(soff as u64).to_le_bytes());
-                    arr_buf.extend_from_slice(&slen.to_le_bytes());
+                    self.push_ptr_word(&mut arr_buf, soff as u64);
+                    self.push_ptr_word(&mut arr_buf, slen);
                 }
-                let arr_off = self.alloc_data(&arr_buf, 8, false);
+                let arr_off = self.alloc_data(&arr_buf, psz, false);
                 for (j, &(soff, _)) in str_offs.iter().enumerate() {
                     self.data_relocs.push(DataReloc {
-                        data_offset: (arr_off + (j * 16) as i64) as u64,
+                        data_offset: (arr_off + (j * 2 * psz) as i64) as u64,
                         target_offset: soff as u64,
                         target_anchor: soff as u64,
                         target_sym: None,
@@ -465,7 +588,7 @@ impl<'a> ModuleIrGen<'a> {
                 self.symbols.push(sym);
                 self.global_sym_indices[i] = Some(sym_idx);
                 self.global_is_tls[i] = g.is_tlocal;
-                if self.target.names_std_stream(&g.link_name) {
+                if !self.target.is_wasm() && self.target.names_std_stream(&g.link_name) {
                     let name = g.link_name.clone();
                     self.ensure_libc_data_binding(&name);
                 }
@@ -491,6 +614,7 @@ impl<'a> ModuleIrGen<'a> {
                 continue;
             }
 
+            let psz = self.ptr_size();
             let sz = self.typed.types.size_of(g.ty).max(1) as usize;
             let al = self.typed.types.align_of(g.ty).max(1) as usize;
             let is_const = g.is_const;
@@ -503,10 +627,10 @@ impl<'a> ModuleIrGen<'a> {
                 }
                 Some(GlobalInit::StringSlice(sbytes)) => {
                     let str_off = self.intern_bytes(&sbytes, true);
-                    let mut buf = alloc::vec![0u8; sz.max(16)];
-                    buf[0..8].copy_from_slice(&(str_off as u64).to_le_bytes());
-                    buf[8..16].copy_from_slice(&(sbytes.len() as u64).to_le_bytes());
-                    let slice_off = self.alloc_data(&buf, al.max(8), is_const);
+                    let mut buf = alloc::vec![0u8; sz.max(2 * psz)];
+                    self.write_ptr_word(&mut buf, 0, str_off as u64);
+                    self.write_ptr_word(&mut buf, psz, sbytes.len() as u64);
+                    let slice_off = self.alloc_data(&buf, al.max(psz), is_const);
                     self.data_relocs.push(DataReloc {
                         data_offset: slice_off as u64,
                         target_offset: str_off as u64,
@@ -516,15 +640,15 @@ impl<'a> ModuleIrGen<'a> {
                     slice_off
                 }
                 Some(GlobalInit::GlobalAddr { target, offset }) => {
-                    let buf = alloc::vec![0u8; sz.max(8)];
-                    let slot = self.alloc_data(&buf, al.max(8), is_const);
+                    let buf = alloc::vec![0u8; sz.max(psz)];
+                    let slot = self.alloc_data(&buf, al.max(psz), is_const);
                     pending_relocs.push((false, slot, target, offset));
                     slot
                 }
                 Some(GlobalInit::AnyGlobal { target, typeid }) => {
-                    let mut buf = alloc::vec![0u8; sz.max(16)];
-                    buf[8..16].copy_from_slice(&typeid.to_le_bytes());
-                    let slot = self.alloc_data(&buf, al.max(8), is_const);
+                    let mut buf = alloc::vec![0u8; sz.max(2 * psz)];
+                    self.write_ptr_word(&mut buf, psz, typeid);
+                    let slot = self.alloc_data(&buf, al.max(psz), is_const);
                     pending_relocs.push((false, slot, target, 0));
                     slot
                 }
@@ -539,6 +663,7 @@ impl<'a> ModuleIrGen<'a> {
 
         // Emit initialized TLS globals (`.tdata`) before zero/runtime TLS globals (`.tbss`)
         // so `off - tls_init_size` preserves alignment for every `.tbss` symbol.
+        let psz = self.ptr_size();
         for idx in tls_init_indices {
             let g = &self.typed.globals[idx];
             let i = g.id.0 as usize;
@@ -557,9 +682,9 @@ impl<'a> ModuleIrGen<'a> {
                 }
                 Some(GlobalInit::StringSlice(sbytes)) => {
                     let str_off = self.intern_bytes(&sbytes, true);
-                    let mut buf = alloc::vec![0u8; sz.max(16)];
-                    buf[0..8].copy_from_slice(&(str_off as u64).to_le_bytes());
-                    buf[8..16].copy_from_slice(&(sbytes.len() as u64).to_le_bytes());
+                    let mut buf = alloc::vec![0u8; sz.max(2 * psz)];
+                    self.write_ptr_word(&mut buf, 0, str_off as u64);
+                    self.write_ptr_word(&mut buf, psz, sbytes.len() as u64);
                     self.tls_data.extend_from_slice(&buf);
                     self.tls_data_relocs.push(DataReloc {
                         data_offset: off as u64,
@@ -569,12 +694,12 @@ impl<'a> ModuleIrGen<'a> {
                     });
                 }
                 Some(GlobalInit::GlobalAddr { target, offset }) => {
-                    self.tls_data.resize(self.tls_data.len() + sz.max(8), 0);
+                    self.tls_data.resize(self.tls_data.len() + sz.max(psz), 0);
                     pending_relocs.push((true, off, target, offset));
                 }
                 Some(GlobalInit::AnyGlobal { target, typeid }) => {
-                    let mut buf = alloc::vec![0u8; sz.max(16)];
-                    buf[8..16].copy_from_slice(&typeid.to_le_bytes());
+                    let mut buf = alloc::vec![0u8; sz.max(2 * psz)];
+                    self.write_ptr_word(&mut buf, psz, typeid);
                     self.tls_data.extend_from_slice(&buf);
                     pending_relocs.push((true, off, target, 0));
                 }
@@ -618,11 +743,12 @@ impl<'a> ModuleIrGen<'a> {
                 target_sym: None,
             };
             let s = slot_off as usize;
+            let target_bytes = abs_target.to_le_bytes();
             if is_tls {
-                self.tls_data[s..s + 8].copy_from_slice(&abs_target.to_le_bytes());
+                self.tls_data[s..s + psz].copy_from_slice(&target_bytes[..psz]);
                 self.tls_data_relocs.push(reloc);
             } else {
-                self.data[s..s + 8].copy_from_slice(&abs_target.to_le_bytes());
+                self.data[s..s + psz].copy_from_slice(&target_bytes[..psz]);
                 self.data_relocs.push(reloc);
             }
         }
@@ -692,18 +818,14 @@ impl<'a> ModuleIrGen<'a> {
             if let Some(export) = self.target.c_library_binding(&ef.link_name) {
                 self.ensure_libc_binding(ef, export);
             } else {
-                let placeholder_pc = self.alloc_ent_pc();
-                let mut sym = make_symbol(ef.link_name.clone(), Token::Id as i64);
-                sym.class = Token::Fun as i64;
-                sym.val = placeholder_pc as i64;
-                sym.defined_here = false;
-                sym.linkage = Linkage::External;
-                sym.type_ = c5_type_tag(&self.typed.types, ef.ret).unwrap_or(Ty::Int as i64);
-                sym.is_noreturn = ef.is_noreturn;
-                self.symbols.push(sym);
+                let placeholder_pc = self.extern_c_fn_pc(
+                    &ef.link_name,
+                    &ef.params,
+                    ef.ret,
+                    ef.is_variadic,
+                    ef.is_noreturn,
+                );
                 self.extern_fn_pcs.insert(ef.id, placeholder_pc);
-                self.extern_function_imports
-                    .push((placeholder_pc, ef.link_name.clone()));
             }
         }
         for (g_idx, g) in self.typed.globals.iter().enumerate() {
@@ -761,18 +883,8 @@ impl<'a> ModuleIrGen<'a> {
         let Some(export) = self.target.c_library_binding(name) else {
             let ret_tag = c5_type_tag(&self.typed.types, ret);
             let fixed = is_variadic.then_some(params.len());
-            if let Some(&(pc, _)) = self.extern_function_imports.iter().find(|(_, n)| n == name) {
-                return CCallee::external(pc, fixed, ret_tag, self.target);
-            }
-            let pc = self.alloc_ent_pc();
-            let mut sym = make_symbol(String::from(name), Token::Id as i64);
-            sym.class = Token::Fun as i64;
-            sym.val = pc as i64;
-            sym.defined_here = false;
-            sym.linkage = Linkage::External;
-            sym.type_ = ret_tag.unwrap_or(Ty::Int as i64);
-            self.symbols.push(sym);
-            self.extern_function_imports.push((pc, String::from(name)));
+            let noreturn = matches!(name, "exit" | "abort");
+            let pc = self.extern_c_fn_pc(name, params, ret, is_variadic, noreturn);
             return CCallee::external(pc, fixed, ret_tag, self.target);
         };
         let info = ExternFnInfo {
@@ -945,6 +1057,7 @@ impl<'a> ModuleIrGen<'a> {
         let name = String::from("__c3_global_init");
         let mut b = SsaBuilder::new(ent_pc, 0, false);
         b.set_name(name.clone());
+        b.set_ret_type_tag(void_ty(), self.target);
         let _alloca = b.alloca_init(0);
 
         let mut global_init_terminated = false;
@@ -1016,7 +1129,7 @@ impl<'a> ModuleIrGen<'a> {
         sym.class = Token::Fun as i64;
         sym.val = ent_pc as i64;
         sym.defined_here = true;
-        sym.type_ = Ty::Int as i64;
+        sym.type_ = void_ty();
         sym.linkage = Linkage::Internal;
         sym.is_constructor = true;
         self.symbols.push(sym);
@@ -1053,10 +1166,13 @@ impl<'a> ModuleIrGen<'a> {
         let name = String::from("__c3_iface_init");
         let mut b = SsaBuilder::new(ent_pc, 0, false);
         b.set_name(name.clone());
+        b.set_ret_type_tag(void_ty(), self.target);
         let _alloca = b.alloca_init(0);
 
+        let ptr_lk = self.ptr_load_kind();
+        let ptr_sk = self.ptr_store_kind();
         let ptr_cell = b.imm_data(head_ptr_slot);
-        let head_addr = b.load(ptr_cell, LoadKind::I64);
+        let head_addr = b.load(ptr_cell, ptr_lk);
         for (node_off, key, target_pc, offset) in nodes {
             let node = b.imm_data(node_off);
             let kv = b.imm(key as i64);
@@ -1067,10 +1183,10 @@ impl<'a> ModuleIrGen<'a> {
             let off_val = b.imm(offset as i64);
             let off_addr = b.binop_imm(BinOp::Add, node, 16);
             b.store(off_addr, off_val, StoreKind::I64);
-            let old_head = b.load(head_addr, LoadKind::I64);
+            let old_head = b.load(head_addr, ptr_lk);
             let next_addr = b.binop_imm(BinOp::Add, node, 24);
             b.store(next_addr, old_head, StoreKind::I64);
-            b.store(head_addr, node, StoreKind::I64);
+            b.store(head_addr, node, ptr_sk);
         }
         b.return_none();
         b.place_region_members();
@@ -1082,7 +1198,7 @@ impl<'a> ModuleIrGen<'a> {
         sym.class = Token::Fun as i64;
         sym.val = ent_pc as i64;
         sym.defined_here = true;
-        sym.type_ = Ty::Int as i64;
+        sym.type_ = void_ty();
         sym.linkage = Linkage::Internal;
         sym.is_constructor = true;
         self.symbols.push(sym);
@@ -1145,10 +1261,11 @@ impl<'a> ModuleIrGen<'a> {
             body: Vec::new(),
             span: super::span::Span::DUMMY,
         };
+        let ptr_lk = self.ptr_load_kind();
         let ret_is_agg = f.ret != TypeId::VOID && self.typed.types.is_aggregate(f.ret);
         let agg_dst = if ret_is_agg {
             if let Some(ro) = ret_out_slot {
-                Some(b.load_local(ro, LoadKind::I64))
+                Some(b.load_local(ro, ptr_lk))
             } else {
                 let sz = self.typed.types.size_of(f.ret).max(1) as i64;
                 let al = self.typed.types.align_of(f.ret).max(1) as i64;
@@ -1170,7 +1287,7 @@ impl<'a> ModuleIrGen<'a> {
             loop_targets: Vec::new(),
             terminated: false,
         };
-        let sp = fg.b.load_local(self_ptr_slot, LoadKind::I64);
+        let sp = fg.b.load_local(self_ptr_slot, ptr_lk);
         let r = fg.emit_direct_interface_target(fid, sp, &param_slots, f.ret, agg_dst);
         if f.ret == TypeId::VOID {
             fg.b.return_none();
@@ -1188,7 +1305,11 @@ impl<'a> ModuleIrGen<'a> {
         sym.class = Token::Fun as i64;
         sym.val = ent_pc as i64;
         sym.defined_here = true;
-        sym.type_ = c5_type_tag(&self.typed.types, f.ret).unwrap_or(Ty::Int as i64);
+        sym.type_ = if f.ret == TypeId::VOID || abi.ret_abi.is_out_ptr() {
+            void_ty()
+        } else {
+            c5_type_tag(&self.typed.types, f.ret).unwrap_or(Ty::Int as i64)
+        };
         sym.linkage = Linkage::Internal;
         self.symbols.push(sym);
         self.iface_tramp_pcs.insert(fid, ent_pc);
@@ -1206,6 +1327,9 @@ impl<'a> ModuleIrGen<'a> {
         let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
         b.set_name(String::from(name));
         b.set_param_widths(abi.widths);
+        if !abi.extra_widths.is_empty() {
+            b.set_extra_param_widths(abi.extra_widths.clone());
+        }
         for (i, ap) in abi.params.iter().enumerate() {
             if ap.is_fp {
                 b.mark_param_fp(i);
@@ -1268,26 +1392,31 @@ impl<'a> ModuleIrGen<'a> {
                 incoming.push(None);
                 continue;
             }
-            let val = match plan.placements.get(i) {
-                Some(ArgPlacement::IntReg(_)) => {
-                    let rk = match ap.load {
-                        k @ (LoadKind::I8 | LoadKind::I16 | LoadKind::I32) => k,
-                        _ => LoadKind::I64,
-                    };
-                    b.param_ref(i as u32, rk)
+            let val = if self.target.is_wasm() {
+                let v = b.param_ref(i as u32, ap.load);
+                if ap.is_f32 { b.mark_f32(v) } else { v }
+            } else {
+                match plan.placements.get(i) {
+                    Some(ArgPlacement::IntReg(_)) => {
+                        let rk = match ap.load {
+                            k @ (LoadKind::I8 | LoadKind::I16 | LoadKind::I32) => k,
+                            _ => LoadKind::I64,
+                        };
+                        b.param_ref(i as u32, rk)
+                    }
+                    Some(ArgPlacement::FpReg(_)) => {
+                        let v = b.param_ref(i as u32, ap.load);
+                        if ap.is_f32 { b.mark_f32(v) } else { v }
+                    }
+                    _ => b.load_local(2 + i as i64, ap.load),
                 }
-                Some(ArgPlacement::FpReg(_)) => {
-                    let v = b.param_ref(i as u32, ap.load);
-                    if ap.is_f32 { b.mark_f32(v) } else { v }
-                }
-                _ => b.load_local(2 + i as i64, ap.load),
             };
             incoming.push(Some(val));
         }
         if let Some(ro_slot) = ret_out_slot
             && let Some(val) = incoming[0]
         {
-            b.store_local(ro_slot, val, StoreKind::I64);
+            b.store_local(ro_slot, val, self.ptr_store_kind());
         }
         for (p_idx, &pty) in param_tys.iter().enumerate() {
             let abi_idx = shift + p_idx;
@@ -1328,13 +1457,17 @@ impl<'a> ModuleIrGen<'a> {
                 | EntryKind::IntCArgs
                 | EntryKind::VoidCArgs
         );
+        let ptr_w = self.ptr_size() as u32;
+        let ptr_w_i64 = self.ptr_size() as i64;
+        let ptr_lk = self.ptr_load_kind();
+        let ptr_sk = self.ptr_store_kind();
         let nparams = if takes_c_args { 2 } else { 0 };
         let mut b = SsaBuilder::new(ent_pc, nparams, false);
         b.set_name(String::from("main"));
         let mut widths = ArgWidths::default();
         if takes_c_args {
             widths.set(0, 4);
-            widths.set(1, 8);
+            widths.set(1, ptr_w);
         }
         b.set_param_widths(widths);
         b.set_ret_type_tag(Ty::Int as i64, self.target);
@@ -1350,16 +1483,22 @@ impl<'a> ModuleIrGen<'a> {
         };
 
         let (argc_val, argv_val) = if takes_c_args {
-            let plan = plan_param_regs_aggs(2, &FpMask::EMPTY, self.target.abi(), &[], widths);
-            let a0 = match plan.placements.first() {
-                Some(ArgPlacement::IntReg(_)) => b.param_ref(0, LoadKind::I32),
-                _ => b.load_local(2, LoadKind::I32),
-            };
-            let a1 = match plan.placements.get(1) {
-                Some(ArgPlacement::IntReg(_)) => b.param_ref(1, LoadKind::I64),
-                _ => b.load_local(3, LoadKind::I64),
-            };
-            (Some(a0), Some(a1))
+            if self.target.is_wasm() {
+                let a0 = b.param_ref(0, LoadKind::I32);
+                let a1 = b.param_ref(1, ptr_lk);
+                (Some(a0), Some(a1))
+            } else {
+                let plan = plan_param_regs_aggs(2, &FpMask::EMPTY, self.target.abi(), &[], widths);
+                let a0 = match plan.placements.first() {
+                    Some(ArgPlacement::IntReg(_)) => b.param_ref(0, LoadKind::I32),
+                    _ => b.load_local(2, LoadKind::I32),
+                };
+                let a1 = match plan.placements.get(1) {
+                    Some(ArgPlacement::IntReg(_)) => b.param_ref(1, ptr_lk),
+                    _ => b.load_local(3, ptr_lk),
+                };
+                (Some(a0), Some(a1))
+            }
         } else {
             (None, None)
         };
@@ -1368,16 +1507,8 @@ impl<'a> ModuleIrGen<'a> {
         // Call user's `main`.
         let user_pc = self.fn_ent_pcs[&user_main];
         let rc = match self.typed.entry_kind {
-            EntryKind::IntNoArgs => b.call(
-                user_pc,
-                Vec::new(),
-                0,
-                false,
-                FpMask::EMPTY,
-                CallConv::Target,
-            ),
-            EntryKind::VoidNoArgs => {
-                b.call(
+            EntryKind::IntNoArgs => {
+                let r = b.call(
                     user_pc,
                     Vec::new(),
                     0,
@@ -1385,6 +1516,19 @@ impl<'a> ModuleIrGen<'a> {
                     FpMask::EMPTY,
                     CallConv::Target,
                 );
+                b.set_call_ret_type_tag(r, Some(Ty::Int as i64));
+                r
+            }
+            EntryKind::VoidNoArgs => {
+                let r = b.call(
+                    user_pc,
+                    Vec::new(),
+                    0,
+                    false,
+                    FpMask::EMPTY,
+                    CallConv::Target,
+                );
+                b.set_call_ret_type_tag(r, Some(void_ty()));
                 b.imm(0)
             }
             EntryKind::IntCArgs | EntryKind::VoidCArgs => {
@@ -1392,20 +1536,24 @@ impl<'a> ModuleIrGen<'a> {
                 let r = b.call(user_pc, args, 2, false, FpMask::EMPTY, CallConv::Target);
                 let mut widths = ArgWidths::default();
                 widths.set(0, 4);
-                widths.set(1, 8);
+                widths.set(1, ptr_w);
                 b.set_call_arg_widths(r, widths);
-                b.set_call_low_word_args(r, 1);
+                let lw = if ptr_w <= 4 { 3 } else { 1 };
+                b.set_call_low_word_args(r, lw);
                 if self.typed.entry_kind == EntryKind::VoidCArgs {
+                    b.set_call_ret_type_tag(r, Some(void_ty()));
                     b.imm(0)
                 } else {
+                    b.set_call_ret_type_tag(r, Some(Ty::Int as i64));
                     r
                 }
             }
             EntryKind::IntSliceArgs | EntryKind::VoidSliceArgs => {
+                let slice_sz = 2 * ptr_w_i64;
                 let argc = argc_val.unwrap();
                 let argv = argv_val.unwrap();
                 let argc64 = b.extend(argc, LoadKind::I32);
-                let bytes = b.binop_imm(BinOp::Mul, argc64, 16);
+                let bytes = b.binop_imm(BinOp::Mul, argc64, slice_sz);
                 let arr_ptr = b.intrinsic(Intrinsic::Alloca as i64, alloc::vec![bytes]);
                 let strlen_bind = self.ensure_named_libc_binding(
                     "strlen",
@@ -1426,15 +1574,15 @@ impl<'a> ModuleIrGen<'a> {
                 b.branch_nonzero(cmp, body_bb, done_bb);
                 b.switch_to(body_bb);
                 let iv2 = b.load_local(i_slot, LoadKind::I64);
-                let argv_off = b.binop_imm(BinOp::Mul, iv2, 8);
+                let argv_off = b.binop_imm(BinOp::Mul, iv2, ptr_w_i64);
                 let p_cstr = b.binop(BinOp::Add, argv, argv_off);
-                let cstr = b.load(p_cstr, LoadKind::I64);
+                let cstr = b.load(p_cstr, ptr_lk);
                 let slen = b.call_c(strlen_bind, alloc::vec![cstr], FpMask::EMPTY, false);
-                let elem_off = b.binop_imm(BinOp::Mul, iv2, 16);
+                let elem_off = b.binop_imm(BinOp::Mul, iv2, slice_sz);
                 let elem_ptr = b.binop(BinOp::Add, arr_ptr, elem_off);
-                b.store(elem_ptr, cstr, StoreKind::I64);
-                let elem_len = b.binop_imm(BinOp::Add, elem_ptr, 8);
-                b.store(elem_len, slen, StoreKind::I64);
+                b.store(elem_ptr, cstr, ptr_sk);
+                let elem_len = b.binop_imm(BinOp::Add, elem_ptr, ptr_w_i64);
+                b.store(elem_len, slen, ptr_sk);
                 let next_i = b.binop_imm(BinOp::Add, iv2, 1);
                 b.store_local(i_slot, next_i, StoreKind::I64);
                 b.jmp(cond_bb);
@@ -1443,13 +1591,13 @@ impl<'a> ModuleIrGen<'a> {
                 let slice_align = if self.target == Target::WindowsX64 {
                     16
                 } else {
-                    8
+                    ptr_w_i64
                 };
-                let slice_slot = b.alloc_synthetic_struct(16, slice_align);
+                let slice_slot = b.alloc_synthetic_struct(slice_sz, slice_align);
                 let s_addr = b.local_addr(slice_slot);
-                b.store(s_addr, arr_ptr, StoreKind::I64);
-                let s_len = b.binop_imm(BinOp::Add, s_addr, 8);
-                b.store(s_len, argc64, StoreKind::I64);
+                b.store(s_addr, arr_ptr, ptr_sk);
+                let s_len = b.binop_imm(BinOp::Add, s_addr, ptr_w_i64);
+                b.store(s_len, argc64, ptr_sk);
                 let r = b.call(
                     user_pc,
                     alloc::vec![s_addr],
@@ -1458,6 +1606,9 @@ impl<'a> ModuleIrGen<'a> {
                     FpMask::EMPTY,
                     CallConv::Target,
                 );
+                let mut sw = ArgWidths::default();
+                sw.set(0, ptr_w);
+                b.set_call_arg_widths(r, sw);
                 if let Some(desc) = self
                     .fn_abis
                     .get(&user_main)
@@ -1468,8 +1619,10 @@ impl<'a> ModuleIrGen<'a> {
                     b.set_call_arg_aggs(r, alloc::vec![Some(agg_idx)]);
                 }
                 if self.typed.entry_kind == EntryKind::VoidSliceArgs {
+                    b.set_call_ret_type_tag(r, Some(void_ty()));
                     b.imm(0)
                 } else {
+                    b.set_call_ret_type_tag(r, Some(Ty::Int as i64));
                     r
                 }
             }
@@ -1492,6 +1645,9 @@ impl<'a> ModuleIrGen<'a> {
     }
 
     fn emit_test_runner(&mut self) {
+        let ptr_w = self.ptr_size() as u32;
+        let ptr_lk = self.ptr_load_kind();
+        let ptr_sk = self.ptr_store_kind();
         let ent_pc = self.alloc_ent_pc();
         self.entry_pc = ent_pc;
         let mut b = SsaBuilder::new(ent_pc, 0, false);
@@ -1522,7 +1678,7 @@ impl<'a> ModuleIrGen<'a> {
             let ctx_off = self.alloc_data(&alloc::vec![0u8; ctx_sz], ctx_al, false);
             let ctx_addr = b.imm_data(ctx_off);
             let tc_global_addr = b.imm_data(tc_ptr_off);
-            b.store(tc_global_addr, ctx_addr, StoreKind::I64);
+            b.store(tc_global_addr, ctx_addr, ptr_sk);
             let bt_off = self
                 .typed
                 .types
@@ -1570,11 +1726,11 @@ impl<'a> ModuleIrGen<'a> {
                 let zero = b.imm(0);
                 if let Some(off) = setup_off {
                     let faddr = b.binop_imm(BinOp::Add, ctx_addr, off);
-                    b.store(faddr, zero, StoreKind::I64);
+                    b.store(faddr, zero, ptr_sk);
                 }
                 if let Some(off) = td_off {
                     let faddr = b.binop_imm(BinOp::Add, ctx_addr, off);
-                    b.store(faddr, zero, StoreKind::I64);
+                    b.store(faddr, zero, ptr_sk);
                 }
             }
             let pc = self.fn_ent_pcs[&fid];
@@ -1594,6 +1750,10 @@ impl<'a> ModuleIrGen<'a> {
                             FpMask::EMPTY,
                             CallConv::Target,
                         );
+                        let mut ow = ArgWidths::default();
+                        ow.set(0, ptr_w);
+                        b.set_call_arg_widths(c, ow);
+                        b.set_call_ret_type_tag(c, Some(void_ty()));
                         b.set_call_out_slot(c, rslot);
                     } else if let Some(desc) = ret_abi.agg_desc() {
                         let ridx = b.intern_agg_desc(desc.clone());
@@ -1602,9 +1762,13 @@ impl<'a> ModuleIrGen<'a> {
                     }
                     let foff = self.typed.types.optional_fault_offset(ret_ty) as i64;
                     let faddr = b.binop_imm(BinOp::Add, raddr, foff);
-                    Some(b.load(faddr, LoadKind::I64))
+                    Some(b.load(faddr, ptr_lk))
                 } else {
-                    Some(b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target))
+                    let c = b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
+                    if let Some(tag) = c5_type_tag(&self.typed.types, ret_ty) {
+                        b.set_call_ret_type_tag(c, Some(tag));
+                    }
+                    Some(c)
                 }
             } else if ret_abi.is_out_ptr() {
                 let sz = self.typed.types.size_of(ret_ty).max(1) as i64;
@@ -1619,6 +1783,10 @@ impl<'a> ModuleIrGen<'a> {
                     FpMask::EMPTY,
                     CallConv::Target,
                 );
+                let mut ow = ArgWidths::default();
+                ow.set(0, ptr_w);
+                b.set_call_arg_widths(c, ow);
+                b.set_call_ret_type_tag(c, Some(void_ty()));
                 b.set_call_out_slot(c, rslot);
                 None
             } else if let Some(desc) = ret_abi.agg_desc() {
@@ -1631,19 +1799,39 @@ impl<'a> ModuleIrGen<'a> {
                 b.set_call_ret_agg(c, ridx, rslot);
                 None
             } else {
-                b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
+                let ret_is_fp = self
+                    .typed
+                    .types
+                    .float_bits(ret_ty)
+                    .is_some_and(|bits| bits >= 32);
+                let c = b.call(
+                    pc,
+                    Vec::new(),
+                    0,
+                    ret_is_fp,
+                    FpMask::EMPTY,
+                    CallConv::Target,
+                );
+                let tag = if ret_ty == TypeId::VOID {
+                    Some(void_ty())
+                } else {
+                    c5_type_tag(&self.typed.types, ret_ty)
+                };
+                if let Some(t) = tag {
+                    b.set_call_ret_type_tag(c, Some(t));
+                }
                 None
             };
 
             if let Some((ctx_off, _, _, Some(td_off))) = test_ctx {
                 let ctx_addr = b.imm_data(ctx_off);
                 let faddr = b.binop_imm(BinOp::Add, ctx_addr, td_off);
-                let td_fn = b.load(faddr, LoadKind::I64);
+                let td_fn = b.load(faddr, ptr_lk);
                 let run_td_bb = b.new_block();
                 let after_td_bb = b.new_block();
                 b.branch_nonzero(td_fn, run_td_bb, after_td_bb);
                 b.switch_to(run_td_bb);
-                b.call_indirect(
+                let td_call = b.call_indirect(
                     td_fn,
                     Vec::new(),
                     false,
@@ -1652,6 +1840,7 @@ impl<'a> ModuleIrGen<'a> {
                     FpMask::EMPTY,
                     CallConv::Target,
                 );
+                b.set_call_ret_type_tag(td_call, Some(void_ty()));
                 b.jmp(after_td_bb);
                 b.switch_to(after_td_bb);
             }
@@ -1703,7 +1892,7 @@ impl<'a> ModuleIrGen<'a> {
             false,
         );
         let mut sw = ArgWidths::default();
-        sw.set(0, 8);
+        sw.set(0, ptr_w);
         sw.set(1, 8);
         sw.set(2, 8);
         b.set_call_arg_widths(sum_call, sw);
@@ -1864,10 +2053,22 @@ pub(crate) fn compute_abi_sig(
     param_tys: &[TypeId],
     ret_ty: TypeId,
 ) -> AbiSig {
+    let ptr_w = target.ptr_width_bytes() as u32;
+    let ptr_lk = if target.is_ilp32() {
+        LoadKind::U32
+    } else {
+        LoadKind::I64
+    };
+    let ptr_sk = if target.is_ilp32() {
+        StoreKind::I32
+    } else {
+        StoreKind::I64
+    };
     let mut params = Vec::new();
     let mut param_agg_descs = Vec::new();
     let mut fp_mask = FpMask::EMPTY;
     let mut widths = ArgWidths::default();
+    let mut extra_widths = Vec::new();
 
     let mut push = |is_fp: bool,
                     is_f32: bool,
@@ -1879,7 +2080,11 @@ pub(crate) fn compute_abi_sig(
         if is_fp {
             fp_mask.set(idx);
         }
-        widths.set(idx, bytes);
+        if idx < 64 {
+            widths.set(idx, bytes);
+        } else {
+            extra_widths.push(bytes as u8);
+        }
         params.push(AbiParam {
             is_fp,
             is_f32,
@@ -1891,12 +2096,12 @@ pub(crate) fn compute_abi_sig(
 
     let ret_abi = c3_return_abi(types, target, ret_ty);
     if ret_abi.is_out_ptr() {
-        push(false, false, LoadKind::I64, StoreKind::I64, 8, None);
+        push(false, false, ptr_lk, ptr_sk, ptr_w, None);
     }
     for &pty in param_tys {
         if types.is_aggregate(pty) {
             let desc = c3_param_agg_desc(types, target, pty);
-            push(false, false, LoadKind::I64, StoreKind::I64, 8, desc);
+            push(false, false, ptr_lk, ptr_sk, ptr_w, desc);
         } else if let Some(fb) = types.float_bits(pty)
             && fb >= 32
         {
@@ -1915,26 +2120,28 @@ pub(crate) fn compute_abi_sig(
         }
     }
 
-    let (ret_is_fp, ret_c5_tag) =
-        if ret_ty == TypeId::VOID || !matches!(ret_abi, C3ReturnAbi::Scalar) {
-            (false, None)
-        } else if let Some(fb) = types.float_bits(ret_ty)
-            && fb >= 32
-        {
-            if fb == 32 {
-                (true, Some(Ty::Float as i64))
-            } else {
-                (true, Some(Ty::Double as i64))
-            }
+    let (ret_is_fp, ret_c5_tag) = if ret_ty == TypeId::VOID || ret_abi.is_out_ptr() {
+        (false, Some(void_ty()))
+    } else if !matches!(ret_abi, C3ReturnAbi::Scalar) {
+        (false, None)
+    } else if let Some(fb) = types.float_bits(ret_ty)
+        && fb >= 32
+    {
+        if fb == 32 {
+            (true, Some(Ty::Float as i64))
         } else {
-            (false, c5_type_tag(types, ret_ty))
-        };
+            (true, Some(Ty::Double as i64))
+        }
+    } else {
+        (false, c5_type_tag(types, ret_ty))
+    };
 
     AbiSig {
         params,
         param_agg_descs,
         fp_mask,
         widths,
+        extra_widths,
         ret_abi,
         ret_is_fp,
         ret_c5_tag,
@@ -1972,6 +2179,13 @@ pub(crate) fn load_kind_for(types: &TypeTable, ty: TypeId) -> LoadKind {
         TypeKind::Float { bits: 16, .. } => LoadKind::U16,
         TypeKind::Float { bits: 32, .. } => LoadKind::F32,
         TypeKind::Float { bits: 64, .. } => LoadKind::F64,
+        TypeKind::Ptr(_) | TypeKind::FnPtr { .. } | TypeKind::Fault | TypeKind::Typeid => {
+            if types.target.is_ilp32() {
+                LoadKind::U32
+            } else {
+                LoadKind::I64
+            }
+        }
         _ => LoadKind::I64,
     }
 }
@@ -1984,6 +2198,13 @@ pub(crate) fn store_kind_for(types: &TypeTable, ty: TypeId) -> StoreKind {
         TypeKind::Int { bits: 32, .. } => StoreKind::I32,
         TypeKind::Float { bits: 32, .. } => StoreKind::F32,
         TypeKind::Float { bits: 64, .. } => StoreKind::F64,
+        TypeKind::Ptr(_) | TypeKind::FnPtr { .. } | TypeKind::Fault | TypeKind::Typeid => {
+            if types.target.is_ilp32() {
+                StoreKind::I32
+            } else {
+                StoreKind::I64
+            }
+        }
         _ => StoreKind::I64,
     }
 }
@@ -2028,8 +2249,13 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
         TypeKind::Float { bits: 16, .. } => Some((Ty::Short as i64) | UNSIGNED_BIT),
         TypeKind::Float { bits: 32, .. } => Some(Ty::Float as i64),
         TypeKind::Float { bits: 64, .. } => Some(Ty::Double as i64),
-        TypeKind::Ptr(_) | TypeKind::FnPtr { .. } | TypeKind::Fault | TypeKind::Typeid => {
-            Some((Ty::LongLong as i64) | UNSIGNED_BIT)
+        TypeKind::Ptr(_) | TypeKind::FnPtr { .. } => Some((Ty::Char as i64) + (Ty::Ptr as i64)),
+        TypeKind::Fault | TypeKind::Typeid => {
+            if types.target.is_ilp32() {
+                Some((Ty::Int as i64) | UNSIGNED_BIT)
+            } else {
+                Some((Ty::LongLong as i64) | UNSIGNED_BIT)
+            }
         }
         _ => None,
     }
@@ -2037,7 +2263,8 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
 
 /// `(FE_TOWARDZERO, FE_TONEAREST, FE_UPWARD, FE_DOWNWARD)` as the bundled
 /// <fenv.h> defines them for `target`: the UCRT's values on Windows, the
-/// FPCR's encoding on other AArch64 targets, the x87 control word's else.
+/// FPCR's encoding on other AArch64 targets, the x87 control word's else,
+/// which the WASI header shares.
 pub(crate) fn fe_rounding_modes(target: Target) -> (i64, i64, i64, i64) {
     if target.is_windows() {
         (0x0300, 0x0000, 0x0200, 0x0100)

@@ -225,11 +225,21 @@ pub(crate) fn write_custom_section(out: &mut Vec<u8>, name: &str, data: &[u8]) {
 #[derive(Debug, Default)]
 pub(crate) struct WasmEncoder {
     buf: Vec<u8>,
+    /// Tracks a trailing `local.set idx` (`(opcode_off, end_off, idx)`) so an
+    /// immediately following `local.get idx` folds into `local.tee idx`.
+    last_local_set: Option<(usize, usize, u32)>,
 }
 
 impl WasmEncoder {
     pub(crate) fn new() -> Self {
-        Self { buf: Vec::new() }
+        Self {
+            buf: Vec::new(),
+            last_local_set: None,
+        }
+    }
+
+    pub(crate) fn clear_peephole(&mut self) {
+        self.last_local_set = None;
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -353,16 +363,26 @@ impl WasmEncoder {
     // ---- Variable access ----
 
     pub(crate) fn local_get(&mut self, idx: u32) {
+        if let Some((start, end, prev)) = self.last_local_set.take()
+            && end == self.buf.len()
+            && prev == idx
+        {
+            self.buf[start] = 0x22; // local.tee
+            return;
+        }
         self.buf.push(0x20);
         write_u32_leb(&mut self.buf, idx);
     }
 
     pub(crate) fn local_set(&mut self, idx: u32) {
+        let start = self.buf.len();
         self.buf.push(0x21);
         write_u32_leb(&mut self.buf, idx);
+        self.last_local_set = Some((start, self.buf.len(), idx));
     }
 
     pub(crate) fn local_tee(&mut self, idx: u32) {
+        self.last_local_set = None;
         self.buf.push(0x22);
         write_u32_leb(&mut self.buf, idx);
     }
@@ -413,8 +433,18 @@ impl WasmEncoder {
         self.write_memarg(m);
     }
 
+    pub(crate) fn i32_load8_s(&mut self, m: MemArg) {
+        self.buf.push(0x2C);
+        self.write_memarg(m);
+    }
+
     pub(crate) fn i32_load8_u(&mut self, m: MemArg) {
         self.buf.push(0x2D);
+        self.write_memarg(m);
+    }
+
+    pub(crate) fn i32_load16_s(&mut self, m: MemArg) {
+        self.buf.push(0x2E);
         self.write_memarg(m);
     }
 
@@ -534,9 +564,13 @@ impl WasmEncoder {
     }
 
     pub(crate) fn v128_const_zero(&mut self) {
+        self.v128_const([0u8; 16]);
+    }
+
+    pub(crate) fn v128_const(&mut self, bytes: [u8; 16]) {
         self.buf.push(0xFD);
         write_u32_leb(&mut self.buf, 0x0C);
-        self.buf.extend_from_slice(&[0u8; 16]);
+        self.buf.extend_from_slice(&bytes);
     }
 
     // ---- Constants ----

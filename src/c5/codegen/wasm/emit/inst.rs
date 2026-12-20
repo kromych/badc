@@ -7,9 +7,16 @@ use crate::c5::ir::{Inst, LoadKind, ValueId};
 
 impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     pub(crate) fn emit_inst(&mut self, v: ValueId) -> Result<(), C5Error> {
-        if !self.layout.live[v as usize] {
+        let vi = v as usize;
+        if !self.layout.live[vi] || self.layout.tree_inline[vi] || self.layout.direct_param_ref[vi]
+        {
             return Ok(());
         }
+        self.emit_inst_body(v)?;
+        self.take_deferred_err()
+    }
+
+    pub(crate) fn emit_inst_body(&mut self, v: ValueId) -> Result<(), C5Error> {
         match &self.func.insts[v as usize] {
             // Constants, undef, phis, and markers emit no bytecode at def site.
             Inst::Imm(_)
@@ -19,19 +26,21 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             | Inst::LifetimeEnd(_) => {}
 
             Inst::ImmData(off) => {
+                let dst_ty = self.val_type(v);
                 if let Some(&sym_idx) = self.extern_data_map.get(&v) {
-                    self.emit_extern_data_addr(sym_idx, false)?;
+                    self.emit_extern_data_addr(sym_idx, false, dst_ty)?;
                 } else {
-                    self.emit_local_data_addr(*off as u32, false);
+                    self.emit_local_data_addr(*off as u32, false, dst_ty);
                 }
                 self.store_dst(v);
             }
 
             Inst::TlsAddr(off) => {
+                let dst_ty = self.val_type(v);
                 if let Some(&sym_idx) = self.extern_tls_map.get(&v) {
-                    self.emit_extern_data_addr(sym_idx, true)?;
+                    self.emit_extern_data_addr(sym_idx, true, dst_ty)?;
                 } else {
-                    self.emit_local_data_addr(*off as u32, true);
+                    self.emit_local_data_addr(*off as u32, true, dst_ty);
                 }
                 self.store_dst(v);
             }
@@ -42,9 +51,10 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             }
 
             Inst::ImmExtCode(binding_idx) => {
+                let dst_ty = self.val_type(v);
                 let wasm_idx = self.resolve_binding_callee(*binding_idx).map(|(i, _)| i);
                 match wasm_idx {
-                    Some(idx) => self.emit_code_addr_from_wasm_idx(idx),
+                    Some(idx) => self.emit_code_addr_from_wasm_idx(idx, dst_ty),
                     None => {
                         return Err(C5Error::hard(
                             crate::c5::diag::Code::UNDEFINED_SYMBOL,
@@ -60,7 +70,11 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     .block_to_id
                     .and_then(|m| m.get(target_blk).copied())
                     .unwrap_or(0);
-                self.enc.i64_const(i64::from(id as u32));
+                if self.val_type(v) == ValType::I32 {
+                    self.enc.i32_const(id);
+                } else {
+                    self.enc.i64_const(i64::from(id as u32));
+                }
                 self.store_dst(v);
             }
 
@@ -77,35 +91,89 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     self.enc.i32_const(fp_off as i32);
                     self.enc.op(op::I32_ADD);
                 }
-                self.enc.op(op::I64_EXTEND_I32_U);
+                if self.val_type(v) == ValType::I64 {
+                    self.enc.op(op::I64_EXTEND_I32_U);
+                }
                 self.store_dst(v);
             }
 
             Inst::Copy { value, .. } => {
                 let dst_ty = self.val_type(v);
+                if self.is_self_move(v, *value, dst_ty) {
+                    return Ok(());
+                }
                 self.emit_val_as(*value, dst_ty);
                 self.store_dst(v);
             }
 
             Inst::Extend { value, kind, .. } => {
-                self.emit_i64(*value);
-                match kind {
-                    LoadKind::I8 => self.enc.op(op::I64_EXTEND8_S),
-                    LoadKind::I16 => self.enc.op(op::I64_EXTEND16_S),
-                    LoadKind::I32 => self.enc.op(op::I64_EXTEND32_S),
-                    LoadKind::U8 => {
-                        self.enc.i64_const(0xFF);
-                        self.enc.op(op::I64_AND);
+                let dst_ty = self.val_type(v);
+                if dst_ty == ValType::I32 {
+                    if matches!(kind, LoadKind::I32 | LoadKind::U32)
+                        && self.is_self_move(v, *value, ValType::I32)
+                    {
+                        return Ok(());
                     }
-                    LoadKind::U16 => {
-                        self.enc.i64_const(0xFFFF);
-                        self.enc.op(op::I64_AND);
+                    self.emit_i32(*value);
+                    match kind {
+                        LoadKind::I8 => self.enc.op(op::I32_EXTEND8_S),
+                        LoadKind::I16 => self.enc.op(op::I32_EXTEND16_S),
+                        LoadKind::U8 => {
+                            self.enc.i32_const(0xFF);
+                            self.enc.op(op::I32_AND);
+                        }
+                        LoadKind::U16 => {
+                            self.enc.i32_const(0xFFFF);
+                            self.enc.op(op::I32_AND);
+                        }
+                        _ => {}
                     }
-                    LoadKind::U32 => {
-                        self.enc.i64_const(0xFFFF_FFFF);
-                        self.enc.op(op::I64_AND);
+                } else if self.val_type(*value) == ValType::I32
+                    && !matches!(self.func.insts[*value as usize], Inst::Imm(_))
+                {
+                    self.emit_i32(*value);
+                    match kind {
+                        LoadKind::I8 => {
+                            self.enc.op(op::I32_EXTEND8_S);
+                            self.enc.op(op::I64_EXTEND_I32_S);
+                        }
+                        LoadKind::I16 => {
+                            self.enc.op(op::I32_EXTEND16_S);
+                            self.enc.op(op::I64_EXTEND_I32_S);
+                        }
+                        LoadKind::I32 => self.enc.op(op::I64_EXTEND_I32_S),
+                        LoadKind::U8 => {
+                            self.enc.i32_const(0xFF);
+                            self.enc.op(op::I32_AND);
+                            self.enc.op(op::I64_EXTEND_I32_U);
+                        }
+                        LoadKind::U16 => {
+                            self.enc.i32_const(0xFFFF);
+                            self.enc.op(op::I32_AND);
+                            self.enc.op(op::I64_EXTEND_I32_U);
+                        }
+                        _ => self.enc.op(op::I64_EXTEND_I32_U),
                     }
-                    _ => {}
+                } else {
+                    self.emit_i64(*value);
+                    match kind {
+                        LoadKind::I8 => self.enc.op(op::I64_EXTEND8_S),
+                        LoadKind::I16 => self.enc.op(op::I64_EXTEND16_S),
+                        LoadKind::I32 => self.enc.op(op::I64_EXTEND32_S),
+                        LoadKind::U8 => {
+                            self.enc.i64_const(0xFF);
+                            self.enc.op(op::I64_AND);
+                        }
+                        LoadKind::U16 => {
+                            self.enc.i64_const(0xFFFF);
+                            self.enc.op(op::I64_AND);
+                        }
+                        LoadKind::U32 => {
+                            self.enc.i64_const(0xFFFF_FFFF);
+                            self.enc.op(op::I64_AND);
+                        }
+                        _ => {}
+                    }
                 }
                 self.store_dst(v);
             }
@@ -114,7 +182,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 let dst_ty = self.val_type(v);
                 self.emit_val_as(*a, dst_ty);
                 self.emit_val_as(*b, dst_ty);
-                let low_word = self.func.cmp32.get(v as usize).copied().unwrap_or(false);
+                let low_word = self.func.cmp32.get(v as usize).copied().unwrap_or(false)
+                    || self.val_type(*cond) == ValType::I32;
                 if low_word {
                     self.emit_i32(*cond);
                 } else {
@@ -132,13 +201,33 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 match self.abi.params.get(pos).copied() {
                     Some(super::super::abi::ParamLowering::Scalar { wasm_idx, ty }) => {
                         self.enc.local_get(wasm_idx);
-                        self.emit_convert(ty, dst_ty);
-                        if dst_ty == ValType::I64 {
-                            match kind {
-                                LoadKind::I8 => self.enc.op(op::I64_EXTEND8_S),
-                                LoadKind::I16 => self.enc.op(op::I64_EXTEND16_S),
-                                LoadKind::I32 => self.enc.op(op::I64_EXTEND32_S),
+                        match (ty, dst_ty) {
+                            (ValType::I32, ValType::I64) if *kind == LoadKind::I32 => {
+                                self.enc.op(op::I64_EXTEND_I32_S);
+                            }
+                            (ValType::I32, ValType::I32) => match kind {
+                                LoadKind::I8 => self.enc.op(op::I32_EXTEND8_S),
+                                LoadKind::I16 => self.enc.op(op::I32_EXTEND16_S),
+                                LoadKind::U8 => {
+                                    self.enc.i32_const(0xFF);
+                                    self.enc.op(op::I32_AND);
+                                }
+                                LoadKind::U16 => {
+                                    self.enc.i32_const(0xFFFF);
+                                    self.enc.op(op::I32_AND);
+                                }
                                 _ => {}
+                            },
+                            _ => {
+                                self.emit_convert(ty, dst_ty);
+                                if dst_ty == ValType::I64 {
+                                    match kind {
+                                        LoadKind::I8 => self.enc.op(op::I64_EXTEND8_S),
+                                        LoadKind::I16 => self.enc.op(op::I64_EXTEND16_S),
+                                        LoadKind::I32 => self.enc.op(op::I64_EXTEND32_S),
+                                        _ => {}
+                                    }
+                                }
                             }
                         }
                     }
@@ -324,21 +413,35 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         Ok(())
     }
 
+    pub(crate) fn is_self_move(&self, dst: ValueId, src: ValueId, dst_ty: ValType) -> bool {
+        if self.stack_target == Some(dst) || self.layout.tree_inline[src as usize] {
+            return false;
+        }
+        if matches!(self.func.insts[src as usize], Inst::Imm(_) | Inst::Undef) {
+            return false;
+        }
+        let dloc = self.layout.val_locals[dst as usize];
+        dloc != u32::MAX
+            && dloc == self.layout.val_locals[src as usize]
+            && self.val_type(src) == dst_ty
+    }
+
     fn emit_code_addr(&mut self, v: ValueId, ent_pc: usize) -> Result<(), C5Error> {
+        let dst_ty = self.val_type(v);
         if let Some(&sym_idx) = self.extern_code_map.get(&v) {
             let sym = &self.ctx.program.symbols[sym_idx as usize];
             let name = sym.link_name();
             let sym_ov = self.ctx.reloc.fn_sym_by_name.get(name).copied();
             if let Some(&(wasm_idx, _)) = self.ctx.func_by_name.get(name) {
-                self.emit_code_addr_sym(wasm_idx, sym_ov);
+                self.emit_code_addr_sym(wasm_idx, sym_ov, dst_ty);
                 return Ok(());
             }
             if let Some(&(wasm_idx, _)) = self.ctx.import_by_name.get(name) {
-                self.emit_code_addr_sym(wasm_idx, sym_ov);
+                self.emit_code_addr_sym(wasm_idx, sym_ov, dst_ty);
                 return Ok(());
             }
             if sym.is_weak {
-                self.enc.i64_const(0);
+                self.emit_zero(dst_ty);
                 return Ok(());
             }
             return Err(C5Error::hard(
@@ -347,7 +450,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             ));
         }
         if let Some(wasm_idx) = self.ctx.resolve_code_pc(ent_pc) {
-            self.emit_code_addr_from_wasm_idx(wasm_idx);
+            self.emit_code_addr_from_wasm_idx(wasm_idx, dst_ty);
             return Ok(());
         }
         Err(C5Error::hard(

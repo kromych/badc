@@ -346,6 +346,10 @@ impl<'a> ParamEntry<'a> {
     /// True when the plan placed parameter `i` in an FP argument register.
     /// One that overflowed to the host stack reads its c5 cdecl cell.
     fn in_fp_reg(&self, i: usize) -> bool {
+        if self.target.is_wasm() {
+            let bare = strip_unsigned(self.param_tys[i]);
+            return bare == Ty::Float as i64 || bare == Ty::Double as i64;
+        }
         matches!(
             self.plan.placements.get(self.shift + i),
             Some(ArgPlacement::FpReg(_))
@@ -386,13 +390,19 @@ impl<'a> ParamEntry<'a> {
                 // The register of one passed by address holds the address
                 // `emit_entry_copies` reads.
                 if self.aggs.get(self.shift + i).copied().flatten().is_none()
-                    && matches!(
-                        self.plan.placements.get(self.shift + i),
-                        Some(ArgPlacement::IntReg(_))
-                    )
+                    && (self.target.is_wasm()
+                        || matches!(
+                            self.plan.placements.get(self.shift + i),
+                            Some(ArgPlacement::IntReg(_))
+                        ))
                 {
-                    let pr = b.param_ref((self.shift + i) as u32, LoadKind::I64);
-                    b.store_local((i as i64) + self.arg_slot_base, pr, StoreKind::I64);
+                    let (lk, sk) = if self.target.ptr_width_bytes() == 4 {
+                        (LoadKind::U32, StoreKind::I32)
+                    } else {
+                        (LoadKind::I64, StoreKind::I64)
+                    };
+                    let pr = b.param_ref((self.shift + i) as u32, lk);
+                    b.store_local((i as i64) + self.arg_slot_base, pr, sk);
                 }
                 continue;
             }
@@ -419,10 +429,12 @@ impl<'a> ParamEntry<'a> {
             // register: an earlier aggregate can consume several,
             // pushing a later scalar that would fit by position onto the
             // host stack, where it is read through its parameter slot.
-            if !matches!(
-                self.plan.placements.get(self.shift + i),
-                Some(ArgPlacement::IntReg(_))
-            ) {
+            if !self.target.is_wasm()
+                && !matches!(
+                    self.plan.placements.get(self.shift + i),
+                    Some(ArgPlacement::IntReg(_))
+                )
+            {
                 continue;
             }
             // The home is written at the object's width, like the body's
@@ -431,6 +443,7 @@ impl<'a> ParamEntry<'a> {
             // takes the whole register, whose low bytes the loads read.
             let ref_kind = match load_kind_for(pty, self.target) {
                 k @ (LoadKind::I8 | LoadKind::I16 | LoadKind::I32) => k,
+                LoadKind::U32 if self.target.is_wasm() => LoadKind::U32,
                 _ => LoadKind::I64,
             };
             let arg_slot = (i as i64) + self.arg_slot_base;

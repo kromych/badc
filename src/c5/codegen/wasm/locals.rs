@@ -1,14 +1,21 @@
-//! Local variable typing, parameter promotion, and shadow-stack frame layout
-//! for WebAssembly functions.
+//! Local variable typing, `i32` narrowing, expression-tree stackification,
+//! local coalescing, parameter promotion, and shadow-stack frame layout for
+//! WebAssembly functions.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::abi::{FuncAbi, ParamLowering, caller_va_slot_layout};
+use super::abi::{FuncAbi, ParamLowering, ReturnLowering, call_abi, caller_va_slot_layout};
 use super::encode::ValType;
-use crate::c5::compiler::types::strip_unsigned;
-use crate::c5::ir::{FunctionSsa, Inst, LoadKind, StoreKind, is_fp_arith_op};
+use crate::c5::codegen::Target;
+use crate::c5::codegen::passes::narrow::{is_cmp32, is_div32};
+use crate::c5::codegen::ssa::liveness::BlockLiveness;
+use crate::c5::compiler::types::{is_void_ty, strip_unsigned};
+use crate::c5::ir::{
+    BinOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Terminator,
+    ValueId, is_fp_arith_op, is_fp_comparison_op, is_int_comparison_op,
+};
 use crate::c5::op::Intrinsic;
 use crate::c5::token::Ty;
 
@@ -16,7 +23,7 @@ use crate::c5::token::Ty;
 /// is accessed inside the function body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ParamHome {
-    /// Kept in a Wasm local (zero linear-memory traffic).
+    /// Kept in a Wasm local (either the incoming Wasm parameter or a copy).
     Local { idx: u32, ty: ValType },
     /// Stored in the function's shadow-stack frame at `fp + offset`.
     Memory { offset: u32 },
@@ -33,43 +40,40 @@ pub(crate) struct LocalLayout {
     pub val_types: Vec<ValType>,
     /// Whether each SSA instruction is live (dead pure instructions are skipped).
     pub live: Vec<bool>,
-    /// Wasm local index assigned to each SSA instruction (`u32::MAX` if no value / dead).
+    /// Whether `v` is tree-inlined directly onto the Wasm operand stack at its
+    /// single consumer in the same block (skips def-site emission and local).
+    pub tree_inline: Vec<bool>,
+    /// Whether `ParamRef` instruction `v` reads its incoming Wasm parameter
+    /// directly without emitting a copy or allocating a new local.
+    pub direct_param_ref: Vec<bool>,
+    /// Wasm local index assigned to each SSA instruction (`u32::MAX` if none).
     pub val_locals: Vec<u32>,
-    /// Declared non-parameter locals `(count, ValType)` run-length encoded for the
-    /// Wasm Code section.
+    /// Declared non-parameter locals `(count, ValType)` before lazy scratches.
     pub decl_locals: Vec<(u32, ValType)>,
+    /// Next free Wasm local index (for on-demand scratch locals during emission).
+    pub next_local: u32,
     /// Where each SSA parameter `pos in 0..func.n_params` lives.
     pub param_homes: Vec<ParamHome>,
-    /// Shadow-stack frame local `$__fp` (`i32`), present iff `frame_bytes > 0`
-    /// or `has_alloca` or `needs_frame_ptr`.
+    /// Shadow-stack frame local `$__fp` (`i32`), present iff `needs_stack`.
     pub fp_local: Option<u32>,
     /// Saved `$__stack_pointer` local (`i32`) for dynamic-SP / over-aligned frames.
     pub saved_sp_local: Option<u32>,
     /// State local (`i32`) for `StructuredCfg::Dispatch`.
     pub state_local: Option<u32>,
-    /// Reusable scratch locals per value type (for parallel phi cycles,
-    /// struct copies, atomic RMW/CAS, and memops).
-    pub scratch_i32: [u32; 3],
-    pub scratch_i64: [u32; 3],
-    pub scratch_f32: u32,
-    pub scratch_f64: u32,
-    pub scratch_v128: Option<u32>,
     /// Fixed shadow-stack frame size in bytes (16-byte aligned; 0 for leaf fns).
     pub frame_bytes: u32,
     /// Frame alignment requirement (>= 16; > 16 triggers dynamic SP realignment).
     pub frame_align: u32,
     /// Whether `$__stack_pointer` is touched at all (`false` -> zero SP traffic).
     pub needs_stack: bool,
-    /// Byte offset from `$__fp` of each negative slot group (`locals_base`),
-    /// where negative slot `off` (`-locals <= off < 0`) sits at
-    /// `locals_base + (locals + off) * 8`.
+    /// Byte offset from `$__fp` of each negative slot group (`locals_base`).
     pub locals_count: usize,
     pub locals_base: u32,
     /// Byte offset from `$__fp` of the over-aligned region (`over_aligned`).
     pub realign_base: u32,
     /// Byte offset from `$__fp` of the outgoing variadic-args scratch buffer.
     pub va_buf_base: u32,
-    /// Byte offset from `$__fp` of the outgoing `ByRef`/return scratch space.
+    /// Byte offset from `$__fp` of escaped parameter shadow-stack cells.
     pub mem_param_offsets: BTreeMap<usize, u32>,
 }
 
@@ -103,17 +107,6 @@ impl LocalLayout {
         match self.param_homes.get(pos).copied() {
             Some(ParamHome::Local { idx, ty }) => Some((idx, ty)),
             _ => None,
-        }
-    }
-
-    /// Scratch local for breaking parallel phi-copy cycles of type `ty`.
-    pub(crate) fn phi_scratch(&self, ty: ValType) -> u32 {
-        match ty {
-            ValType::I32 => self.scratch_i32[0],
-            ValType::I64 => self.scratch_i64[0],
-            ValType::F32 => self.scratch_f32,
-            ValType::F64 => self.scratch_f64,
-            ValType::V128 | ValType::FuncRef => self.scratch_i64[0],
         }
     }
 }
@@ -156,21 +149,18 @@ pub(crate) fn compute_val_types(func: &FunctionSsa) -> Vec<ValType> {
                     ValType::F64
                 }
             }
-            Inst::FpCast { kind, .. } => {
-                use crate::c5::ir::FpCastKind as K;
-                match kind {
-                    K::F64ToF32 => ValType::F32,
-                    K::IntToFp | K::UIntToFp => {
-                        if is_f32 {
-                            ValType::F32
-                        } else {
-                            ValType::F64
-                        }
+            Inst::FpCast { kind, .. } => match kind {
+                FpCastKind::F64ToF32 => ValType::F32,
+                FpCastKind::IntToFp | FpCastKind::UIntToFp => {
+                    if is_f32 {
+                        ValType::F32
+                    } else {
+                        ValType::F64
                     }
-                    K::F32ToF64 | K::BitsFp => ValType::F64,
-                    K::FpToInt | K::UFpToInt | K::FpBits => ValType::I64,
                 }
-            }
+                FpCastKind::F32ToF64 | FpCastKind::BitsFp => ValType::F64,
+                FpCastKind::FpToInt | FpCastKind::UFpToInt | FpCastKind::FpBits => ValType::I64,
+            },
             Inst::Copy { is_fp, value } => {
                 if *is_fp {
                     if is_f32 {
@@ -180,10 +170,25 @@ pub(crate) fn compute_val_types(func: &FunctionSsa) -> Vec<ValType> {
                     } else {
                         ValType::F64
                     }
+                } else if (*value as usize) < i && types[*value as usize] == ValType::V128 {
+                    ValType::V128
                 } else {
                     ValType::I64
                 }
             }
+            Inst::VecConst { bytes: 8, .. } => ValType::F64,
+            Inst::VecBinop { .. }
+            | Inst::VecInsert { .. }
+            | Inst::VecSplat { .. }
+            | Inst::VecConst { .. } => ValType::V128,
+            Inst::SimdVal { op, .. } => {
+                if crate::c5::simd::get(*op).form.returns_vector() {
+                    ValType::V128
+                } else {
+                    ValType::I64
+                }
+            }
+            Inst::VecExtract { kind, .. } => load_kind_valtype(*kind, is_f32),
             Inst::Intrinsic { kind, .. } => match Intrinsic::from_i64(*kind) {
                 Some(
                     Intrinsic::Sqrtf
@@ -222,6 +227,24 @@ pub(crate) fn compute_val_types(func: &FunctionSsa) -> Vec<ValType> {
             _ => ValType::I64,
         };
     }
+    // Resolve forward `Inst::Copy` chains (e.g. a vector copy whose source was
+    // appended later in the SSA tape).
+    for _ in 0..4 {
+        let mut changed = false;
+        for (i, inst) in func.insts.iter().enumerate() {
+            if let Inst::Copy { value, .. } = *inst
+                && (value as usize) < n
+                && types[value as usize] == ValType::V128
+                && types[i] != ValType::V128
+            {
+                types[i] = ValType::V128;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     types
 }
 
@@ -255,11 +278,8 @@ fn store_kind_valtype(kind: StoreKind, is_f32: bool) -> ValType {
     }
 }
 
-/// Compute `(live, has_use)` for the SSA instructions of `func` via backward
-/// reachability from side-effecting instructions and reachable block
-/// terminators. Pure instructions with `!live[i]` are skipped entirely;
-/// side-effecting instructions with `!has_use[i]` need no Wasm local.
-pub(crate) fn compute_live_insts(func: &FunctionSsa) -> (Vec<bool>, Vec<bool>) {
+/// Compute reachable basic blocks of `func`.
+fn compute_reachable_blocks(func: &FunctionSsa) -> Vec<bool> {
     let n_blocks = func.blocks.len();
     let graph = crate::c5::codegen::ssa::mem2reg::SuccGraph::current(func);
     let mut blk_reach = vec![false; n_blocks];
@@ -285,11 +305,19 @@ pub(crate) fn compute_live_insts(func: &FunctionSsa) -> (Vec<bool>, Vec<bool>) {
                 seed_blk(tb as usize, &mut blk_reach, &mut blk_work);
             }
         }
-        for &tb in graph.of(b as crate::c5::ir::BlockId) {
+        for &tb in graph.of(b as BlockId) {
             seed_blk(tb as usize, &mut blk_reach, &mut blk_work);
         }
     }
+    blk_reach
+}
 
+/// Compute `(live, has_use)` for the SSA instructions of `func` via backward
+/// reachability from side-effecting instructions and reachable block
+/// terminators. Pure instructions with `!live[i]` are skipped entirely;
+/// side-effecting instructions with `!has_use[i]` need no Wasm local.
+pub(crate) fn compute_live_insts(func: &FunctionSsa) -> (Vec<bool>, Vec<bool>) {
+    let blk_reach = compute_reachable_blocks(func);
     let n = func.insts.len();
     let mut live = vec![false; n];
     let mut has_use = vec![false; n];
@@ -345,20 +373,1119 @@ pub(crate) fn inst_has_value(inst: &Inst) -> bool {
     )
 }
 
+/// Wasm32-aware backward dataflow computing whether any consumer observes bits
+/// 32..63 of each SSA integer value. Unlike native 64-bit targets, Wasm32
+/// linear memory addresses, table indices, and `size_t` operands only observe
+/// the low 32 bits, so pointers and 32-bit integer arithmetic narrow together.
+fn compute_wasm_high_observed(
+    func: &FunctionSsa,
+    abi: &FuncAbi,
+    live: &[bool],
+    blk_reach: &[bool],
+    callee_variadic: &impl Fn(&Inst) -> bool,
+) -> Vec<bool> {
+    let n = func.insts.len();
+    let mut hi = vec![false; n];
+    let mut work: Vec<ValueId> = Vec::new();
+    let mark = |v: ValueId, hi: &mut [bool], work: &mut Vec<ValueId>| {
+        let vi = v as usize;
+        if vi < hi.len() && !hi[vi] {
+            hi[vi] = true;
+            work.push(v);
+        }
+    };
+
+    for (b, block) in func.blocks.iter().enumerate() {
+        if !blk_reach[b] {
+            continue;
+        }
+        for i in block.inst_range.clone() {
+            let idx = i as usize;
+            if !live[idx] {
+                continue;
+            }
+            let inst = &func.insts[idx];
+            match inst {
+                Inst::Store { value, kind, .. }
+                | Inst::StoreLocal { value, kind, .. }
+                | Inst::StoreIndexed { value, kind, .. } => {
+                    if *kind == StoreKind::I64 {
+                        mark(*value, &mut hi, &mut work);
+                    }
+                }
+                Inst::AtomicStore { value, width, .. } | Inst::AtomicRmw { value, width, .. } => {
+                    if *width > 4 {
+                        mark(*value, &mut hi, &mut work);
+                    }
+                }
+                Inst::AtomicCas {
+                    expected,
+                    desired,
+                    width,
+                    ..
+                } => {
+                    if *width > 4 {
+                        mark(*expected, &mut hi, &mut work);
+                        mark(*desired, &mut hi, &mut work);
+                    }
+                }
+                Inst::Binop { op, lhs, rhs } => {
+                    let obs = if is_int_comparison_op(*op) {
+                        !is_cmp32(&func.cmp32, i)
+                    } else if matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu) {
+                        !is_div32(&func.div32, i)
+                    } else {
+                        matches!(
+                            op,
+                            BinOp::Shl
+                                | BinOp::Shr
+                                | BinOp::Shru
+                                | BinOp::Ror
+                                | BinOp::Mulh
+                                | BinOp::Mulhu
+                        )
+                    };
+                    if obs {
+                        mark(*lhs, &mut hi, &mut work);
+                        mark(*rhs, &mut hi, &mut work);
+                    }
+                }
+                Inst::BinopI { op, lhs, rhs_imm } => {
+                    let obs = if is_int_comparison_op(*op) {
+                        !is_cmp32(&func.cmp32, i)
+                    } else if matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu) {
+                        !is_div32(&func.div32, i)
+                    } else if *op == BinOp::Shl {
+                        !(0..32).contains(rhs_imm)
+                    } else {
+                        matches!(
+                            op,
+                            BinOp::Shr | BinOp::Shru | BinOp::Ror | BinOp::Mulh | BinOp::Mulhu
+                        )
+                    };
+                    if obs {
+                        mark(*lhs, &mut hi, &mut work);
+                    }
+                }
+                Inst::ShiftOp {
+                    op,
+                    lhs,
+                    rhs,
+                    shift,
+                    amount,
+                } => {
+                    let low_only = matches!(
+                        op,
+                        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
+                    ) && *shift == BinOp::Shl
+                        && *amount < 32;
+                    if !low_only {
+                        mark(*lhs, &mut hi, &mut work);
+                        mark(*rhs, &mut hi, &mut work);
+                    }
+                }
+                Inst::BitField {
+                    value, lsb, width, ..
+                } => {
+                    if u16::from(*lsb) + u16::from(*width) > 32 {
+                        mark(*value, &mut hi, &mut work);
+                    }
+                }
+                Inst::Udiv128 { hi: h, lo, divisor } => {
+                    mark(*h, &mut hi, &mut work);
+                    mark(*lo, &mut hi, &mut work);
+                    mark(*divisor, &mut hi, &mut work);
+                }
+                Inst::BitCount { value, width, .. } | Inst::Bswap { value, width } => {
+                    if *width > 4 {
+                        mark(*value, &mut hi, &mut work);
+                    }
+                }
+                Inst::FpCast { kind, value } => {
+                    if matches!(
+                        kind,
+                        FpCastKind::IntToFp | FpCastKind::UIntToFp | FpCastKind::BitsFp
+                    ) {
+                        mark(*value, &mut hi, &mut work);
+                    }
+                }
+                Inst::Select { cond, .. } => {
+                    if !is_cmp32(&func.cmp32, i) {
+                        mark(*cond, &mut hi, &mut work);
+                    }
+                }
+                Inst::Call { call, .. }
+                | Inst::CallIndirect { call, .. }
+                | Inst::CallExt { call, .. } => {
+                    let variadic = callee_variadic(inst);
+                    let site = call_abi(call, &func.agg_descs, Target::Wasm32, variadic);
+                    for (pos, &pl) in site.fixed_params.iter().enumerate() {
+                        if matches!(
+                            pl,
+                            ParamLowering::Scalar {
+                                ty: ValType::I64,
+                                ..
+                            }
+                        ) && let Some(&arg) = call.args.get(pos)
+                        {
+                            mark(arg, &mut hi, &mut work);
+                        }
+                    }
+                    if variadic {
+                        let fixed = call.fixed_args.min(call.args.len());
+                        for pos in fixed..call.args.len() {
+                            if !call.fp_arg_mask.has(pos)
+                                && call.arg_aggs.get(pos).copied().flatten().is_none()
+                            {
+                                let (_, size) = caller_va_slot_layout(call, pos, &func.agg_descs);
+                                if size >= 8 {
+                                    mark(call.args[pos], &mut hi, &mut work);
+                                }
+                            }
+                        }
+                    }
+                }
+                Inst::Intrinsic { kind, args } => {
+                    let low_only = matches!(
+                        Intrinsic::from_i64(*kind),
+                        Some(
+                            Intrinsic::Alloca
+                                | Intrinsic::AllocaSave
+                                | Intrinsic::AllocaRestore
+                                | Intrinsic::VaStart
+                                | Intrinsic::VaEnd
+                                | Intrinsic::VaCopy
+                                | Intrinsic::VaArg
+                                | Intrinsic::Trap
+                                | Intrinsic::Sqrt
+                                | Intrinsic::Sqrtf
+                                | Intrinsic::Fabs
+                                | Intrinsic::Fabsf
+                                | Intrinsic::Floor
+                                | Intrinsic::Floorf
+                                | Intrinsic::Ceil
+                                | Intrinsic::Ceilf
+                                | Intrinsic::Trunc
+                                | Intrinsic::Truncf
+                                | Intrinsic::FrameAddress
+                                | Intrinsic::StackPointer
+                                | Intrinsic::WasmMemorySize
+                                | Intrinsic::WasmMemoryGrow
+                                | Intrinsic::CpuRelax
+                                | Intrinsic::AtomicThreadFence
+                                | Intrinsic::AtomicAcquireFence
+                                | Intrinsic::AtomicReleaseFence
+                                | Intrinsic::AtomicSignalFence
+                        )
+                    );
+                    if !low_only {
+                        for &a in args {
+                            mark(a, &mut hi, &mut work);
+                        }
+                    }
+                }
+                Inst::VecSplat { kind, value, .. } | Inst::VecInsert { kind, value, .. } => {
+                    if *kind == StoreKind::I64 {
+                        mark(*value, &mut hi, &mut work);
+                    }
+                }
+                Inst::Simd { args, .. } | Inst::SimdVal { args, .. } => {
+                    for &a in args {
+                        mark(a, &mut hi, &mut work);
+                    }
+                }
+                _ => {}
+            }
+        }
+        match block.terminator {
+            Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } => {
+                if !func.low_word_tests.get(b).copied().unwrap_or(false) {
+                    mark(cond, &mut hi, &mut work);
+                }
+            }
+            Terminator::Return(Some(rv)) => {
+                if matches!(abi.ret, ReturnLowering::Scalar(ValType::I64)) {
+                    mark(rv, &mut hi, &mut work);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Backward propagation through low-32-transparent instructions.
+    while let Some(v) = work.pop() {
+        match &func.insts[v as usize] {
+            Inst::Binop { op, lhs, rhs } => {
+                if matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
+                ) {
+                    mark(*lhs, &mut hi, &mut work);
+                    mark(*rhs, &mut hi, &mut work);
+                }
+            }
+            Inst::BinopI { op, lhs, rhs_imm } => {
+                let prop = match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Or | BinOp::Xor => true,
+                    BinOp::Shl => (0..32).contains(rhs_imm),
+                    BinOp::And => (*rhs_imm as u64) > 0xFFFF_FFFF,
+                    _ => false,
+                };
+                if prop {
+                    mark(*lhs, &mut hi, &mut work);
+                }
+            }
+            Inst::Neg(src) => mark(*src, &mut hi, &mut work),
+            Inst::MulAdd { a, b, c, .. } => {
+                mark(*a, &mut hi, &mut work);
+                mark(*b, &mut hi, &mut work);
+                mark(*c, &mut hi, &mut work);
+            }
+            Inst::ShiftOp { lhs, rhs, .. } => {
+                mark(*lhs, &mut hi, &mut work);
+                mark(*rhs, &mut hi, &mut work);
+            }
+            Inst::BitField { value, .. } => mark(*value, &mut hi, &mut work),
+            Inst::Select { a, b, .. } => {
+                mark(*a, &mut hi, &mut work);
+                mark(*b, &mut hi, &mut work);
+            }
+            Inst::Copy {
+                is_fp: false,
+                value,
+            } => mark(*value, &mut hi, &mut work),
+            Inst::Phi { incoming, .. } => {
+                for &(_, iv) in incoming {
+                    if iv != NO_VALUE {
+                        mark(iv, &mut hi, &mut work);
+                    }
+                }
+            }
+            Inst::Store { value, .. }
+            | Inst::StoreLocal { value, .. }
+            | Inst::StoreIndexed { value, .. } => mark(*value, &mut hi, &mut work),
+            _ => {}
+        }
+    }
+    hi
+}
+
+/// Narrow non-high-observed integer/pointer SSA values from `I64` to `I32`,
+/// along with inherently unsigned 32-bit producers (comparisons producing 0/1
+/// and unsigned-32 incoming `i32` parameters) that zero-extend identically.
+fn narrow_val_types_wasm32(
+    func: &FunctionSsa,
+    abi: &FuncAbi,
+    hi_obs: &[bool],
+    val_types: &mut [ValType],
+) {
+    for (i, inst) in func.insts.iter().enumerate() {
+        if val_types[i] != ValType::I64 {
+            continue;
+        }
+        let always_u32 = match inst {
+            Inst::Binop { op, .. } | Inst::BinopI { op, .. } => {
+                is_int_comparison_op(*op) || is_fp_comparison_op(*op)
+            }
+            Inst::ParamRef {
+                idx,
+                kind: LoadKind::U32,
+            } => matches!(
+                abi.params.get(*idx as usize),
+                Some(ParamLowering::Scalar {
+                    ty: ValType::I32,
+                    ..
+                })
+            ),
+            _ => false,
+        };
+        if always_u32 {
+            val_types[i] = ValType::I32;
+            continue;
+        }
+        if hi_obs[i] {
+            continue;
+        }
+        let v = i as ValueId;
+        let can_narrow = match inst {
+            Inst::Imm(_)
+            | Inst::ImmData(_)
+            | Inst::TlsAddr(_)
+            | Inst::ImmCode(_)
+            | Inst::ImmExtCode(_)
+            | Inst::BlockAddr(_)
+            | Inst::LocalAddr(_)
+            | Inst::Neg(_)
+            | Inst::MulAdd { .. }
+            | Inst::Call { .. }
+            | Inst::CallIndirect { .. }
+            | Inst::CallExt { .. } => true,
+            Inst::Copy { is_fp: false, .. } => true,
+            Inst::Phi { kind, .. } | Inst::Select { kind, .. } | Inst::ParamRef { kind, .. } => {
+                kind.int_bytes().is_some()
+            }
+            Inst::Extend { kind, .. }
+            | Inst::Load { kind, .. }
+            | Inst::LoadLocal { kind, .. }
+            | Inst::LoadIndexed { kind, .. } => {
+                kind.int_bytes().is_some() && *kind != LoadKind::I64
+            }
+            Inst::Store { kind, .. }
+            | Inst::StoreLocal { kind, .. }
+            | Inst::StoreIndexed { kind, .. } => {
+                matches!(kind, StoreKind::I8 | StoreKind::I16 | StoreKind::I32)
+            }
+            Inst::Binop { op, .. } => {
+                is_int_comparison_op(*op)
+                    || is_fp_comparison_op(*op)
+                    || matches!(
+                        op,
+                        BinOp::Add
+                            | BinOp::Sub
+                            | BinOp::Mul
+                            | BinOp::And
+                            | BinOp::Or
+                            | BinOp::Xor
+                            | BinOp::Ror32
+                    )
+                    || (matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu)
+                        && is_div32(&func.div32, v))
+            }
+            Inst::BinopI { op, rhs_imm, .. } => {
+                is_int_comparison_op(*op)
+                    || is_fp_comparison_op(*op)
+                    || matches!(
+                        op,
+                        BinOp::Add
+                            | BinOp::Sub
+                            | BinOp::Mul
+                            | BinOp::And
+                            | BinOp::Or
+                            | BinOp::Xor
+                            | BinOp::Ror32
+                    )
+                    || (*op == BinOp::Shl && (0..32).contains(rhs_imm))
+                    || (matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu)
+                        && is_div32(&func.div32, v))
+            }
+            Inst::ShiftOp {
+                op, shift, amount, ..
+            } => {
+                matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
+                ) && *shift == BinOp::Shl
+                    && *amount < 32
+            }
+            Inst::BitField { lsb, width, .. } => u16::from(*lsb) + u16::from(*width) <= 32,
+            Inst::BitCount { width, .. } | Inst::Bswap { width, .. } => *width <= 4,
+            Inst::VecExtract { kind, .. } => kind.int_bytes().is_some() && *kind != LoadKind::I64,
+            Inst::Intrinsic { kind, .. } => matches!(
+                Intrinsic::from_i64(*kind),
+                Some(
+                    Intrinsic::Alloca
+                        | Intrinsic::AllocaSave
+                        | Intrinsic::VaArg
+                        | Intrinsic::FrameAddress
+                        | Intrinsic::StackPointer
+                        | Intrinsic::WasmMemorySize
+                        | Intrinsic::WasmMemoryGrow
+                )
+            ),
+            _ => false,
+        };
+        if can_narrow {
+            val_types[i] = ValType::I32;
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EffectClass {
+    Pure = 0,
+    ReadsMem = 1,
+    Effect = 2,
+    Never = 3,
+}
+
+fn inst_effect_class(inst: &Inst, direct_param_ref: bool) -> EffectClass {
+    if direct_param_ref {
+        return EffectClass::Never;
+    }
+    match inst {
+        Inst::Imm(_)
+        | Inst::Undef
+        | Inst::Phi { .. }
+        | Inst::Store { .. }
+        | Inst::StoreLocal { .. }
+        | Inst::StoreIndexed { .. }
+        | Inst::Mzero { .. }
+        | Inst::Mcpy { .. }
+        | Inst::AtomicStore { .. }
+        | Inst::AllocaInit(_)
+        | Inst::LifetimeEnd(_)
+        | Inst::InlineAsm { .. }
+        | Inst::Fma { .. }
+        | Inst::SegLoad { .. }
+        | Inst::SegStore { .. }
+        | Inst::ExceptionCode
+        | Inst::ParentLocalAddr { .. }
+        | Inst::ParamPart { .. }
+        | Inst::RetPart { .. }
+        | Inst::AggParts { .. }
+        | Inst::AsmOut { .. }
+        | Inst::Simd { .. } => EffectClass::Never,
+
+        Inst::ImmData(_)
+        | Inst::TlsAddr(_)
+        | Inst::ImmCode(_)
+        | Inst::ImmExtCode(_)
+        | Inst::BlockAddr(_)
+        | Inst::LocalAddr(_)
+        | Inst::Copy { .. }
+        | Inst::Extend { .. }
+        | Inst::Select { .. }
+        | Inst::ParamRef { .. }
+        | Inst::Neg(_)
+        | Inst::Fneg(_)
+        | Inst::MulAdd { .. }
+        | Inst::ShiftOp { .. }
+        | Inst::BitField { .. }
+        | Inst::Bswap { .. }
+        | Inst::BitCount { .. }
+        | Inst::FpCast { .. }
+        | Inst::VecBinop { .. }
+        | Inst::VecInsert { .. }
+        | Inst::VecSplat { .. }
+        | Inst::VecConst { .. }
+        | Inst::VecExtract { .. }
+        | Inst::SimdVal { .. } => EffectClass::Pure,
+
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => {
+            if matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu) {
+                EffectClass::Effect
+            } else {
+                EffectClass::Pure
+            }
+        }
+        Inst::Udiv128 { .. } => EffectClass::Effect,
+
+        Inst::Load { volatile, kind, .. } | Inst::LoadLocal { volatile, kind, .. } => {
+            if *volatile
+                || matches!(
+                    kind,
+                    LoadKind::F80
+                        | LoadKind::F128
+                        | LoadKind::V256
+                        | LoadKind::V512
+                        | LoadKind::SveVector
+                        | LoadKind::SvePredicate
+                )
+            {
+                EffectClass::Never
+            } else {
+                EffectClass::ReadsMem
+            }
+        }
+        Inst::LoadIndexed { kind, .. } => {
+            if matches!(
+                kind,
+                LoadKind::F80
+                    | LoadKind::F128
+                    | LoadKind::V256
+                    | LoadKind::V512
+                    | LoadKind::SveVector
+                    | LoadKind::SvePredicate
+            ) {
+                EffectClass::Never
+            } else {
+                EffectClass::ReadsMem
+            }
+        }
+        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
+            // A nested call must finish using the shared outgoing varargs
+            // area before the outer call starts filling it.
+            if call.fixed_args < call.args.len()
+                || call.ret_agg.is_some()
+                || call.ret_type_tag.is_some_and(is_void_ty)
+            {
+                EffectClass::Never
+            } else {
+                EffectClass::Effect
+            }
+        }
+        Inst::AtomicLoad { .. }
+        | Inst::AtomicRmw { .. }
+        | Inst::AtomicCas { .. }
+        | Inst::AtomicCas16 { .. } => EffectClass::Effect,
+
+        Inst::Intrinsic { kind, .. } => match Intrinsic::from_i64(*kind) {
+            Some(
+                Intrinsic::Sqrt
+                | Intrinsic::Sqrtf
+                | Intrinsic::Fabs
+                | Intrinsic::Fabsf
+                | Intrinsic::Floor
+                | Intrinsic::Floorf
+                | Intrinsic::Ceil
+                | Intrinsic::Ceilf
+                | Intrinsic::Trunc
+                | Intrinsic::Truncf
+                | Intrinsic::FrameAddress,
+            ) => EffectClass::Pure,
+            Some(Intrinsic::StackPointer | Intrinsic::WasmMemorySize) => EffectClass::ReadsMem,
+            Some(
+                Intrinsic::Alloca
+                | Intrinsic::AllocaSave
+                | Intrinsic::VaArg
+                | Intrinsic::WasmMemoryGrow,
+            ) => EffectClass::Effect,
+            _ => EffectClass::Never,
+        },
+    }
+}
+
+fn inst_writes_mem_or_traps(inst: &Inst) -> bool {
+    match inst {
+        Inst::Store { .. }
+        | Inst::StoreLocal { .. }
+        | Inst::StoreIndexed { .. }
+        | Inst::Mzero { .. }
+        | Inst::Mcpy { .. }
+        | Inst::Call { .. }
+        | Inst::CallIndirect { .. }
+        | Inst::CallExt { .. }
+        | Inst::AtomicLoad { .. }
+        | Inst::AtomicStore { .. }
+        | Inst::AtomicRmw { .. }
+        | Inst::AtomicCas { .. }
+        | Inst::AtomicCas16 { .. }
+        | Inst::Udiv128 { .. }
+        | Inst::InlineAsm { .. } => true,
+        Inst::Load { volatile, .. } | Inst::LoadLocal { volatile, .. } => *volatile,
+        Inst::Binop { op, .. } | Inst::BinopI { op, .. } => {
+            matches!(op, BinOp::Div | BinOp::Mod | BinOp::Divu | BinOp::Modu)
+        }
+        Inst::Intrinsic { kind, .. } => !matches!(
+            Intrinsic::from_i64(*kind),
+            Some(
+                Intrinsic::Sqrt
+                    | Intrinsic::Sqrtf
+                    | Intrinsic::Fabs
+                    | Intrinsic::Fabsf
+                    | Intrinsic::Floor
+                    | Intrinsic::Floorf
+                    | Intrinsic::Ceil
+                    | Intrinsic::Ceilf
+                    | Intrinsic::Trunc
+                    | Intrinsic::Truncf
+                    | Intrinsic::FrameAddress
+                    | Intrinsic::StackPointer
+                    | Intrinsic::WasmMemorySize
+                    | Intrinsic::VaEnd
+                    | Intrinsic::CpuRelax
+                    | Intrinsic::AtomicThreadFence
+                    | Intrinsic::AtomicAcquireFence
+                    | Intrinsic::AtomicReleaseFence
+                    | Intrinsic::AtomicSignalFence
+            )
+        ),
+        _ => false,
+    }
+}
+
+/// Sentinel consumer index representing a block's terminator.
+const TERM_USE: u32 = u32::MAX;
+
+/// Identify single-use same-block SSA values that can be emitted directly on
+/// the Wasm operand stack at their consumer without allocating a local.
+/// Returns `(tree_inline, root_consumer)` where `root_consumer[v]` gives the
+/// non-inlined instruction (or `TERM_USE`) in `v`'s block that emits `v`.
+fn compute_tree_inline(
+    func: &FunctionSsa,
+    live: &[bool],
+    blk_reach: &[bool],
+    direct_param_ref: &[bool],
+) -> (Vec<bool>, Vec<u32>) {
+    const MAX_TREE_DEPTH: u8 = 16;
+    let n = func.insts.len();
+    let mut use_count = vec![0u32; n];
+    let mut single_use: Vec<Option<(BlockId, u32)>> = vec![None; n];
+    let mut blocked = vec![false; n];
+
+    for (b, block) in func.blocks.iter().enumerate() {
+        if !blk_reach[b] {
+            continue;
+        }
+        let bid = b as BlockId;
+        for i in block.inst_range.clone() {
+            if !live[i as usize] {
+                continue;
+            }
+            let inst = &func.insts[i as usize];
+            if let Inst::Phi { incoming, .. } = inst {
+                for &(_, iv) in incoming {
+                    if iv != NO_VALUE && (iv as usize) < n {
+                        use_count[iv as usize] += 1;
+                        blocked[iv as usize] = true;
+                    }
+                }
+                continue;
+            }
+            let multi_eval = matches!(
+                inst,
+                Inst::Binop {
+                    op: BinOp::Fone | BinOp::Funo,
+                    ..
+                } | Inst::BinopI {
+                    op: BinOp::Fone | BinOp::Funo,
+                    ..
+                }
+            );
+            inst.for_each_operand(|u| {
+                if u != NO_VALUE && (u as usize) < n {
+                    use_count[u as usize] += 1;
+                    if multi_eval {
+                        blocked[u as usize] = true;
+                    }
+                    if single_use[u as usize].is_none() {
+                        single_use[u as usize] = Some((bid, i));
+                    }
+                }
+            });
+        }
+        block.terminator.for_each_operand(|u| {
+            if u != NO_VALUE && (u as usize) < n {
+                use_count[u as usize] += 1;
+                if single_use[u as usize].is_none() {
+                    single_use[u as usize] = Some((bid, TERM_USE));
+                }
+            }
+        });
+    }
+
+    let mut tree_inline = vec![false; n];
+    let mut subtree_eff = vec![EffectClass::Pure; n];
+    let mut tree_depth = vec![0u8; n];
+    let mut consumer_impure = vec![false; n];
+    let mut term_impure = vec![false; func.blocks.len()];
+    let mut root_consumer = vec![u32::MAX; n];
+
+    for (b, block) in func.blocks.iter().enumerate() {
+        if !blk_reach[b] {
+            continue;
+        }
+        let bid = b as BlockId;
+        let end = block.inst_range.end;
+        for i in block.inst_range.clone() {
+            let vi = i as usize;
+            if !live[vi] {
+                continue;
+            }
+            let own_eff = inst_effect_class(&func.insts[vi], direct_param_ref[vi]);
+            let mut eff = own_eff;
+            let mut max_d = 0u8;
+            func.insts[vi].for_each_operand(|u| {
+                let ui = u as usize;
+                if ui < n && tree_inline[ui] {
+                    eff = eff.max(subtree_eff[ui]);
+                    max_d = max_d.max(tree_depth[ui].saturating_add(1));
+                }
+            });
+            subtree_eff[vi] = eff;
+            tree_depth[vi] = max_d;
+
+            if eff == EffectClass::Never
+                || max_d >= MAX_TREE_DEPTH
+                || blocked[vi]
+                || use_count[vi] != 1
+            {
+                continue;
+            }
+            let Some((use_blk, use_at)) = single_use[vi] else {
+                continue;
+            };
+            if use_blk != bid {
+                continue;
+            }
+            let scan_end = if use_at == TERM_USE { end } else { use_at };
+            if scan_end <= i {
+                continue;
+            }
+            // Enforce at most one non-Pure tree-inlined child per consumer so
+            // operand emission order never reorders traps or memory effects.
+            let c_impure = if use_at == TERM_USE {
+                term_impure[b]
+            } else {
+                consumer_impure[use_at as usize]
+            };
+            if eff != EffectClass::Pure && c_impure {
+                continue;
+            }
+            let ok = match eff {
+                EffectClass::Pure => true,
+                EffectClass::ReadsMem => !(i + 1..scan_end).any(|w| {
+                    let wi = w as usize;
+                    live[wi] && !tree_inline[wi] && inst_writes_mem_or_traps(&func.insts[wi])
+                }),
+                EffectClass::Effect => {
+                    // Only inline an effectful instruction when nothing live
+                    // remains emitted between `i` and `use_at`.
+                    !(i + 1..scan_end).any(|w| {
+                        let wi = w as usize;
+                        live[wi] && !tree_inline[wi]
+                    })
+                }
+                EffectClass::Never => false,
+            };
+            if ok {
+                tree_inline[vi] = true;
+                if eff != EffectClass::Pure {
+                    if use_at == TERM_USE {
+                        term_impure[b] = true;
+                    } else {
+                        consumer_impure[use_at as usize] = true;
+                    }
+                }
+            }
+        }
+        // Resolve transitive `root_consumer[v]` for liveness extension.
+        for i in block.inst_range.clone().rev() {
+            let vi = i as usize;
+            if !tree_inline[vi] {
+                continue;
+            }
+            if let Some((_, use_at)) = single_use[vi] {
+                root_consumer[vi] = if use_at == TERM_USE {
+                    TERM_USE
+                } else if tree_inline[use_at as usize] {
+                    root_consumer[use_at as usize]
+                } else {
+                    use_at
+                };
+            }
+        }
+    }
+    (tree_inline, root_consumer)
+}
+
+/// Allocate Wasm locals for all materialized SSA values using `BlockLiveness`
+/// interference graphs per `ValType` with phi-edge coalescing.
+#[allow(clippy::too_many_arguments)]
+fn allocate_coalesced_locals(
+    func: &FunctionSsa,
+    live: &[bool],
+    has_use: &[bool],
+    blk_reach: &[bool],
+    val_types: &[ValType],
+    tree_inline: &[bool],
+    direct_param_ref: &[bool],
+    root_consumer: &[u32],
+    val_locals: &mut [u32],
+    alloc: &mut LocalAlloc,
+) {
+    let n = func.insts.len();
+    let mut node_of = vec![u32::MAX; n];
+    let mut nodes: Vec<ValueId> = Vec::new();
+    for (i, inst) in func.insts.iter().enumerate() {
+        if live[i] && has_use[i] && inst_has_value(inst) && !tree_inline[i] && !direct_param_ref[i]
+        {
+            node_of[i] = nodes.len() as u32;
+            nodes.push(i as ValueId);
+        }
+    }
+    let m = nodes.len();
+    if m == 0 {
+        return;
+    }
+    // Cap quadratic adjacency storage on giant generated functions.
+    const MAX_COLOR_NODES: usize = 3072;
+    if m > MAX_COLOR_NODES {
+        for &v in &nodes {
+            val_locals[v as usize] = alloc.push(val_types[v as usize]);
+        }
+        return;
+    }
+
+    // Collect effective materialized operands read at each emitted instruction
+    // (pulling operands of any tree-inlined subexpressions up to their root).
+    let mut extra_uses: BTreeMap<(BlockId, u32), Vec<u32>> = BTreeMap::new();
+    for (b, block) in func.blocks.iter().enumerate() {
+        if !blk_reach[b] {
+            continue;
+        }
+        let bid = b as BlockId;
+        for i in block.inst_range.clone() {
+            let vi = i as usize;
+            if !tree_inline[vi] {
+                continue;
+            }
+            let root = root_consumer[vi];
+            let entry = extra_uses.entry((bid, root)).or_default();
+            func.insts[vi].for_each_operand(|u| {
+                let ui = u as usize;
+                if ui < n && node_of[ui] != u32::MAX {
+                    entry.push(node_of[ui]);
+                }
+            });
+        }
+    }
+
+    let block_live = BlockLiveness::compute_reading(func, live);
+    let words = m.div_ceil(64);
+    let mut adj = vec![0u64; m * words];
+    let add_edge = |adj: &mut [u64], a: usize, b: usize| {
+        if a != b {
+            adj[a * words + (b >> 6)] |= 1u64 << (b & 63);
+            adj[b * words + (a >> 6)] |= 1u64 << (a & 63);
+        }
+    };
+
+    let mut live_now: Vec<u32> = Vec::new();
+    let mut in_live = vec![false; m];
+    let add_live = |nd: u32, live_now: &mut Vec<u32>, in_live: &mut [bool]| {
+        if !in_live[nd as usize] {
+            in_live[nd as usize] = true;
+            live_now.push(nd);
+        }
+    };
+
+    for (b, block) in func.blocks.iter().enumerate() {
+        if !blk_reach[b] {
+            continue;
+        }
+        let bid = b as BlockId;
+        for &nd in &live_now {
+            in_live[nd as usize] = false;
+        }
+        live_now.clear();
+
+        block_live.for_each_live_out(bid, |v| {
+            let vi = v as usize;
+            if vi < n && node_of[vi] != u32::MAX {
+                add_live(node_of[vi], &mut live_now, &mut in_live);
+            }
+        });
+        block.terminator.for_each_operand(|u| {
+            let ui = u as usize;
+            if ui < n && node_of[ui] != u32::MAX {
+                add_live(node_of[ui], &mut live_now, &mut in_live);
+            }
+        });
+        if let Some(extras) = extra_uses.get(&(bid, TERM_USE)) {
+            for &nd in extras {
+                add_live(nd, &mut live_now, &mut in_live);
+            }
+        }
+
+        let mut block_phis: Vec<u32> = Vec::new();
+        for i in block.inst_range.clone().rev() {
+            let vi = i as usize;
+            if !live[vi] || tree_inline[vi] {
+                continue;
+            }
+            if matches!(func.insts[vi], Inst::Phi { .. }) {
+                if node_of[vi] != u32::MAX {
+                    block_phis.push(node_of[vi]);
+                }
+                continue;
+            }
+            let def_nd = node_of[vi];
+            if def_nd != u32::MAX {
+                let def_ty = val_types[vi];
+                for &other in &live_now {
+                    if val_types[nodes[other as usize] as usize] == def_ty {
+                        add_edge(&mut adj, def_nd as usize, other as usize);
+                    }
+                }
+                if in_live[def_nd as usize] {
+                    in_live[def_nd as usize] = false;
+                    if let Some(pos) = live_now.iter().position(|&x| x == def_nd) {
+                        live_now.swap_remove(pos);
+                    }
+                }
+            }
+            func.insts[vi].for_each_operand(|u| {
+                let ui = u as usize;
+                if ui < n && node_of[ui] != u32::MAX {
+                    add_live(node_of[ui], &mut live_now, &mut in_live);
+                }
+            });
+            if let Some(extras) = extra_uses.get(&(bid, i)) {
+                for &nd in extras {
+                    add_live(nd, &mut live_now, &mut in_live);
+                }
+            }
+        }
+
+        // All phis at the head of `block` are defined simultaneously and
+        // interfere with each other and with every value live into `block`.
+        for (pi, &pnd) in block_phis.iter().enumerate() {
+            let pty = val_types[nodes[pnd as usize] as usize];
+            for &qnd in &block_phis[pi + 1..] {
+                if val_types[nodes[qnd as usize] as usize] == pty {
+                    add_edge(&mut adj, pnd as usize, qnd as usize);
+                }
+            }
+            for &other in &live_now {
+                if other != pnd && val_types[nodes[other as usize] as usize] == pty {
+                    add_edge(&mut adj, pnd as usize, other as usize);
+                }
+            }
+        }
+    }
+
+    // Union-find coalescing: merge non-interfering `(phi, incoming)` pairs
+    // and same-type `(copy/noop-extend, src)` pairs to eliminate move traffic.
+    let mut parent: Vec<usize> = (0..m).collect();
+    let find = |parent: &mut [usize], mut x: usize| -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    };
+    let mut try_coalesce = |a_v: usize, b_v: usize, adj: &mut [u64]| {
+        if a_v >= n || b_v >= n || node_of[a_v] == u32::MAX || node_of[b_v] == u32::MAX {
+            return;
+        }
+        if val_types[a_v] != val_types[b_v] {
+            return;
+        }
+        let ra = find(&mut parent, node_of[a_v] as usize);
+        let rb = find(&mut parent, node_of[b_v] as usize);
+        if ra == rb {
+            return;
+        }
+        if (adj[ra * words + (rb >> 6)] >> (rb & 63)) & 1 != 0 {
+            return;
+        }
+        parent[rb] = ra;
+        for w in 0..words {
+            let bits = adj[rb * words + w];
+            if bits != 0 {
+                adj[ra * words + w] |= bits;
+            }
+        }
+        for u in 0..m {
+            if (adj[u * words + (rb >> 6)] >> (rb & 63)) & 1 != 0 {
+                adj[u * words + (ra >> 6)] |= 1u64 << (ra & 63);
+            }
+        }
+    };
+    for (b, block) in func.blocks.iter().enumerate() {
+        if !blk_reach[b] {
+            continue;
+        }
+        for i in block.inst_range.clone() {
+            let vi = i as usize;
+            if node_of[vi] == u32::MAX {
+                continue;
+            }
+            match &func.insts[vi] {
+                Inst::Phi { incoming, .. } => {
+                    for &(_, iv) in incoming {
+                        if iv != NO_VALUE {
+                            try_coalesce(vi, iv as usize, &mut adj);
+                        }
+                    }
+                }
+                Inst::Copy { value, .. } => {
+                    try_coalesce(vi, *value as usize, &mut adj);
+                }
+                Inst::Extend { value, kind, .. }
+                    if val_types[vi] == ValType::I32
+                        && matches!(kind, LoadKind::I32 | LoadKind::U32) =>
+                {
+                    try_coalesce(vi, *value as usize, &mut adj);
+                }
+                Inst::BinopI {
+                    op: BinOp::And,
+                    lhs,
+                    rhs_imm,
+                } if val_types[vi] == ValType::I32 && (*rhs_imm as u32) == u32::MAX => {
+                    try_coalesce(vi, *lhs as usize, &mut adj);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Greedy graph coloring per `ValType` over coalesced equivalence classes.
+    let mut class_local: Vec<u32> = vec![u32::MAX; m];
+    let mut pool_by_type: [Vec<u32>; 5] = Default::default();
+    let type_slot = |ty: ValType| -> usize {
+        match ty {
+            ValType::I32 => 0,
+            ValType::I64 => 1,
+            ValType::F32 => 2,
+            ValType::F64 => 3,
+            ValType::V128 | ValType::FuncRef => 4,
+        }
+    };
+    let mut used_color = Vec::new();
+    for c in 0..m {
+        if find(&mut parent, c) != c {
+            continue;
+        }
+        let ty = val_types[nodes[c] as usize];
+        let pool = &mut pool_by_type[type_slot(ty)];
+        used_color.clear();
+        used_color.resize(pool.len(), false);
+        for w in 0..words {
+            let mut bits = adj[c * words + w];
+            while bits != 0 {
+                let tz = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let nb = (w << 6) + tz;
+                if nb < m {
+                    let r = find(&mut parent, nb);
+                    let loc = class_local[r];
+                    if loc != u32::MAX
+                        && let Some(pos) = pool.iter().position(|&l| l == loc)
+                    {
+                        used_color[pos] = true;
+                    }
+                }
+            }
+        }
+        let chosen = if let Some(pos) = used_color.iter().position(|&u| !u) {
+            pool[pos]
+        } else {
+            let loc = alloc.push(ty);
+            pool.push(loc);
+            loc
+        };
+        class_local[c] = chosen;
+    }
+
+    for (nd, &v) in nodes.iter().enumerate() {
+        let r = find(&mut parent, nd);
+        val_locals[v as usize] = class_local[r];
+    }
+}
+
 /// Build the complete local and shadow-stack layout for `func`.
 pub(crate) fn build_layout(
     func: &FunctionSsa,
     abi: &FuncAbi,
     needs_dispatch: bool,
+    optimize: bool,
     callee_variadic: &impl Fn(&Inst) -> bool,
 ) -> LocalLayout {
-    let val_types = compute_val_types(func);
+    let mut val_types = compute_val_types(func);
+    let blk_reach = compute_reachable_blocks(func);
     let (live, has_use) = compute_live_insts(func);
+    if optimize {
+        let hi_obs = compute_wasm_high_observed(func, abi, &live, &blk_reach, callee_variadic);
+        narrow_val_types_wasm32(func, abi, &hi_obs, &mut val_types);
+    }
     let mut alloc = LocalAlloc::new(abi.sig.params.len() as u32);
 
     // 1. Scan slot usage, frame needs, and outgoing variadic buffer max size.
     let mut max_neg_slot: usize = 0;
     let mut escaped_params: BTreeSet<usize> = BTreeSet::new();
+    let mut param_has_store: BTreeSet<usize> = BTreeSet::new();
     let mut param_load_max: BTreeMap<usize, u8> = BTreeMap::new();
     let mut param_store_min: BTreeMap<usize, u8> = BTreeMap::new();
     let mut param_bad_bank: BTreeSet<usize> = BTreeSet::new();
@@ -437,6 +1564,7 @@ pub(crate) fn build_layout(
                     note_neg(*off);
                 } else if *off >= 2 {
                     let pos = (*off - 2) as usize;
+                    param_has_store.insert(pos);
                     if *disp != 0 || *volatile {
                         escaped_params.insert(pos);
                     } else if let Some(pl) = abi.params.get(pos) {
@@ -485,7 +1613,7 @@ pub(crate) fn build_layout(
         }
     }
 
-    // 2. Decide each parameter's home (promoted Wasm local vs shadow-stack slot).
+    // 2. Decide each parameter's home (incoming Wasm param, local copy, or frame slot).
     let mut param_homes = Vec::with_capacity(func.n_params);
     let mut mem_params = Vec::new();
     for (pos, &pl) in abi.params.iter().enumerate().take(func.n_params) {
@@ -501,7 +1629,7 @@ pub(crate) fn build_layout(
                     param_homes.push(ParamHome::Memory { offset: 0 });
                 }
             }
-            ParamLowering::Scalar { ty, .. } => {
+            ParamLowering::Scalar { wasm_idx, ty } => {
                 let partial_store = param_store_min
                     .get(&pos)
                     .zip(param_load_max.get(&pos))
@@ -510,14 +1638,16 @@ pub(crate) fn build_layout(
                     && !param_bad_bank.contains(&pos)
                     && !partial_store;
                 if can_promote {
-                    let local_ty = match ty {
-                        ValType::I32 | ValType::I64 => ValType::I64,
-                        ValType::F32 => ValType::F32,
-                        ValType::F64 => ValType::F64,
-                        other => other,
-                    };
-                    let idx = alloc.push(local_ty);
-                    param_homes.push(ParamHome::Local { idx, ty: local_ty });
+                    if optimize && !param_has_store.contains(&pos) {
+                        param_homes.push(ParamHome::Local { idx: wasm_idx, ty });
+                    } else {
+                        let local_ty = match ty {
+                            ValType::I32 | ValType::I64 => ValType::I64,
+                            other => other,
+                        };
+                        let idx = alloc.push(local_ty);
+                        param_homes.push(ParamHome::Local { idx, ty: local_ty });
+                    }
                 } else {
                     mem_params.push(pos);
                     param_homes.push(ParamHome::Memory { offset: 0 });
@@ -527,10 +1657,6 @@ pub(crate) fn build_layout(
     }
 
     // 3. Lay out the shadow-stack frame (all offsets >= 0 relative to `$__fp`).
-    // Order: [over-aligned region (at offset 0 so `$__fp` alignment guarantees it)]
-    //        [outgoing varargs buffer (16-aligned)]
-    //        [negative locals (8-aligned)]
-    //        [escaped parameter cells (8-aligned)]
     let mut cursor: u32 = 0;
     let realign_base = cursor;
     let realign_bytes = func.realign_region_bytes.max(0) as u32;
@@ -562,46 +1688,97 @@ pub(crate) fn build_layout(
     let needs_stack = frame_bytes > 0 || has_alloca || needs_frame_ptr;
     let dynamic_sp = has_alloca || frame_align > 16;
 
-    // 4. Allocate frame/state/scratch locals and per-SSA-value locals.
+    // 4. Allocate frame/state locals and per-SSA-value locals.
     let fp_local = needs_stack.then(|| alloc.push(ValType::I32));
     let saved_sp_local = dynamic_sp.then(|| alloc.push(ValType::I32));
     let state_local = needs_dispatch.then(|| alloc.push(ValType::I32));
-    let scratch_i32 = [
-        alloc.push(ValType::I32),
-        alloc.push(ValType::I32),
-        alloc.push(ValType::I32),
-    ];
-    let scratch_i64 = [
-        alloc.push(ValType::I64),
-        alloc.push(ValType::I64),
-        alloc.push(ValType::I64),
-    ];
-    let scratch_f32 = alloc.push(ValType::F32);
-    let scratch_f64 = alloc.push(ValType::F64);
-    let needs_v128_scratch = func.agg_descs.iter().any(|d| d.vector && d.size == 16);
-    let scratch_v128 = needs_v128_scratch.then(|| alloc.push(ValType::V128));
 
-    let mut val_locals = vec![u32::MAX; func.insts.len()];
-    for (i, inst) in func.insts.iter().enumerate() {
-        if live[i] && has_use[i] && inst_has_value(inst) {
-            val_locals[i] = alloc.push(val_types[i]);
+    let n = func.insts.len();
+    let mut val_locals = vec![u32::MAX; n];
+    let mut direct_param_ref = vec![false; n];
+    if optimize {
+        for (i, inst) in func.insts.iter().enumerate() {
+            if !live[i] || !has_use[i] {
+                continue;
+            }
+            if let Inst::ParamRef { idx, kind } = *inst {
+                let pos = idx as usize;
+                if !param_has_store.contains(&pos)
+                    && !escaped_params.contains(&pos)
+                    && let Some(ParamLowering::Scalar { wasm_idx, ty }) = abi.params.get(pos)
+                    && val_types[i] == *ty
+                {
+                    let exact = match ty {
+                        ValType::I32 => {
+                            matches!(kind, LoadKind::I32 | LoadKind::U32 | LoadKind::I64)
+                        }
+                        ValType::I64 => kind == LoadKind::I64,
+                        ValType::F32 => kind == LoadKind::F32,
+                        ValType::F64 => kind == LoadKind::F64,
+                        ValType::V128 => kind == LoadKind::V128,
+                        ValType::FuncRef => false,
+                    };
+                    if exact {
+                        direct_param_ref[i] = true;
+                        val_locals[i] = *wasm_idx;
+                    }
+                }
+            } else if let Inst::Copy { value, .. } = *inst {
+                let sv = value as usize;
+                if sv < i && direct_param_ref[sv] && val_types[i] == val_types[sv] {
+                    direct_param_ref[i] = true;
+                    val_locals[i] = val_locals[sv];
+                }
+            } else if let Inst::Extend { value, kind, .. } = *inst
+                && val_types[i] == ValType::I32
+                && matches!(kind, LoadKind::I32 | LoadKind::U32)
+            {
+                let sv = value as usize;
+                if sv < i && direct_param_ref[sv] && val_types[sv] == ValType::I32 {
+                    direct_param_ref[i] = true;
+                    val_locals[i] = val_locals[sv];
+                }
+            }
         }
     }
 
+    let tree_inline = if optimize {
+        let (ti, root_consumer) = compute_tree_inline(func, &live, &blk_reach, &direct_param_ref);
+        allocate_coalesced_locals(
+            func,
+            &live,
+            &has_use,
+            &blk_reach,
+            &val_types,
+            &ti,
+            &direct_param_ref,
+            &root_consumer,
+            &mut val_locals,
+            &mut alloc,
+        );
+        ti
+    } else {
+        for (i, inst) in func.insts.iter().enumerate() {
+            if live[i] && has_use[i] && inst_has_value(inst) {
+                val_locals[i] = alloc.push(val_types[i]);
+            }
+        }
+        vec![false; n]
+    };
+
+    let (next_local, decl_locals) = alloc.finish();
     LocalLayout {
         val_types,
         live,
+        tree_inline,
+        direct_param_ref,
         val_locals,
-        decl_locals: alloc.finish(),
+        decl_locals,
+        next_local,
         param_homes,
         fp_local,
         saved_sp_local,
         state_local,
-        scratch_i32,
-        scratch_i64,
-        scratch_f32,
-        scratch_f64,
-        scratch_v128,
         frame_bytes,
         frame_align,
         needs_stack,
@@ -625,6 +1802,7 @@ fn check_param_access_kind(
             ValType::I32 | ValType::I64 => access_is_int,
             ValType::F32 => !access_is_int && access_bytes == 4,
             ValType::F64 => !access_is_int && access_bytes == 8,
+            ValType::V128 => !access_is_int && access_bytes == 16,
             _ => false,
         };
         if !ok {
@@ -659,7 +1837,7 @@ impl LocalAlloc {
         idx
     }
 
-    fn finish(self) -> Vec<(u32, ValType)> {
-        self.runs
+    fn finish(self) -> (u32, Vec<(u32, ValType)>) {
+        (self.next, self.runs)
     }
 }

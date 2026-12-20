@@ -682,6 +682,8 @@ pub(crate) static O: &[Pass] = &[
         name: "passes::inline::inline_self",
         when: walked,
         run: |cx, funcs| {
+            // TODO(#3075): ipsccp's evaluation charges every level spliced
+            // here, so a constant call it folds at fewer levels stays a call.
             let callee_gprs = match cx.target.is_wasm() {
                 true => super::reg_alloc::WASM_BANKS.callee[0] as usize,
                 false => (super::reg_alloc::RegBanks::for_target(cx.target).callee_gprs).len(),

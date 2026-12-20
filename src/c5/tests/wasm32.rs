@@ -289,6 +289,48 @@ fn run_wasm_src(runner: &mut NodeRunner, src: &str, optimize: bool) -> i32 {
     }
 }
 
+/// A variadic call nested in another call's arguments finishes with the
+/// shared outgoing area before the outer call fills it.
+#[test]
+fn nested_calls_share_the_outgoing_varargs_area() {
+    let src = r#"
+        #include <stdarg.h>
+        __attribute__((noinline)) int sum(int n, ...) {
+            va_list ap;
+            va_start(ap, n);
+            int s = 0;
+            while (n--) s += va_arg(ap, int);
+            va_end(ap);
+            return s;
+        }
+        __attribute__((noinline)) long long wide(int n, ...) {
+            va_list ap;
+            va_start(ap, n);
+            long long s = 0;
+            while (n--) s += va_arg(ap, long long);
+            va_end(ap);
+            return s;
+        }
+        int main(void) {
+            int (*volatile indirect)(int, ...) = sum;
+            if (sum(2, 7, sum(1, 42)) != 49) return 1;
+            if (sum(3, 7, 16, 2 * indirect(1, 42)) != 107) return 2;
+            if (wide(2, 10LL, wide(2, 15LL, 19LL)) != 44) return 3;
+            return 0;
+        }
+    "#;
+    let Some(mut runner) = NodeRunner::spawn() else {
+        return;
+    };
+    for optimize in [false, true] {
+        assert_eq!(
+            run_wasm_src(&mut runner, src, optimize),
+            0,
+            "opt={optimize}"
+        );
+    }
+}
+
 #[test]
 fn wasm32_smoke_leaf_zero_stack_pointer_and_determinism() {
     let src = r#"

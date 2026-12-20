@@ -360,13 +360,14 @@ pub(crate) fn lower_unit(
         };
         let is_dispatch = block_to_id.is_some();
         let callee_variadic = |inst: &Inst| -> bool { is_call_variadic(inst, *uid, &ctx) };
-        let layout = locals::build_layout(f, abi, is_dispatch, &callee_variadic);
+        let layout = locals::build_layout(f, abi, is_dispatch, options.optimize, &callee_variadic);
         let emit_debug = options.debug_info && *uid == 0;
-        let (body, relocs, prologue_end, line_rows) = {
+        let (body, decl_locals, relocs, prologue_end, line_rows) = {
             let mut emitter = FuncEmitter::new(&mut ctx, f, abi, &layout, block_to_id, emit_debug);
             emitter.emit_function(&structured)?;
             (
                 emitter.enc.into_bytes(),
+                emitter.decl_locals,
                 emitter.relocs,
                 emitter.prologue_end,
                 emitter.line_rows,
@@ -378,7 +379,7 @@ pub(crate) fn lower_unit(
             name: f.name.clone(),
             ent_pc: if *uid == 0 { f.ent_pc } else { usize::MAX },
             type_idx: *type_idx,
-            locals: layout.decl_locals,
+            locals: decl_locals,
             body,
             relocs,
             debug: func_debug,

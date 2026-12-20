@@ -28,7 +28,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         }
         if is_fp_comparison_op(bop) {
             let is_f32 = self.val_type(lhs) == ValType::F32 && self.val_type(rhs) == ValType::F32;
-            self.emit_fp_cmp(bop, lhs, rhs, is_f32);
+            self.emit_fp_cmp(bop, lhs, rhs, is_f32, self.val_type(v));
             self.store_dst(v);
             return Ok(());
         }
@@ -42,7 +42,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.emit_i64(rhs);
                 self.emit_int_cmp_op_i64(bop);
             }
-            self.enc.op(op::I64_EXTEND_I32_U);
+            if self.val_type(v) == ValType::I64 {
+                self.enc.op(op::I64_EXTEND_I32_U);
+            }
             self.store_dst(v);
             return Ok(());
         }
@@ -56,7 +58,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         {
             self.emit_i32(lhs);
             self.emit_i32(rhs);
-            self.emit_div32_op(bop);
+            self.emit_div32_op(bop, self.val_type(v));
             self.store_dst(v);
             return Ok(());
         }
@@ -64,13 +66,21 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             self.emit_i32(lhs);
             self.emit_i32(rhs);
             self.enc.op(op::I32_ROTR);
-            self.enc.op(op::I64_EXTEND_I32_U);
+            if self.val_type(v) == ValType::I64 {
+                self.enc.op(op::I64_EXTEND_I32_U);
+            }
             self.store_dst(v);
             return Ok(());
         }
-        self.emit_i64(lhs);
-        self.emit_i64(rhs);
-        self.emit_int_arith_op_i64(bop);
+        if self.val_type(v) == ValType::I32 {
+            self.emit_i32(lhs);
+            self.emit_i32(rhs);
+            self.emit_int_arith_op_i32(bop);
+        } else {
+            self.emit_i64(lhs);
+            self.emit_i64(rhs);
+            self.emit_int_arith_op_i64(bop);
+        }
         self.store_dst(v);
         Ok(())
     }
@@ -97,29 +107,38 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         }
         if is_fp_comparison_op(bop) {
             let is_f32 = self.val_type(lhs) == ValType::F32;
-            self.emit_fp_cmp_imm(bop, lhs, rhs_imm, is_f32);
+            self.emit_fp_cmp_imm(bop, lhs, rhs_imm, is_f32, self.val_type(v));
             self.store_dst(v);
             return Ok(());
         }
         if is_int_comparison_op(bop) {
             if is_cmp32(&self.func.cmp32, v) {
                 self.emit_i32(lhs);
-                self.enc.i32_const(rhs_imm as i32);
-                self.emit_int_cmp_op_i32(bop);
+                if bop == BinOp::Eq && rhs_imm as i32 == 0 {
+                    self.enc.op(op::I32_EQZ);
+                } else {
+                    self.enc.i32_const(rhs_imm as i32);
+                    self.emit_int_cmp_op_i32(bop);
+                }
             } else {
                 self.emit_i64(lhs);
-                self.enc.i64_const(rhs_imm);
-                self.emit_int_cmp_op_i64(bop);
+                if bop == BinOp::Eq && rhs_imm == 0 {
+                    self.enc.op(op::I64_EQZ);
+                } else {
+                    self.enc.i64_const(rhs_imm);
+                    self.emit_int_cmp_op_i64(bop);
+                }
             }
-            self.enc.op(op::I64_EXTEND_I32_U);
+            if self.val_type(v) == ValType::I64 {
+                self.enc.op(op::I64_EXTEND_I32_U);
+            }
             self.store_dst(v);
             return Ok(());
         }
         if matches!(bop, BinOp::Mulh | BinOp::Mulhu) {
-            let tmp = self.layout.scratch_i64[2];
+            self.emit_i64(lhs);
             self.enc.i64_const(rhs_imm);
-            self.enc.local_set(tmp);
-            self.emit_mulh64_local(lhs, tmp, bop == BinOp::Mulh);
+            self.emit_mulh64_top(bop == BinOp::Mulh);
             self.store_dst(v);
             return Ok(());
         }
@@ -128,7 +147,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         {
             self.emit_i32(lhs);
             self.enc.i32_const(rhs_imm as i32);
-            self.emit_div32_op(bop);
+            self.emit_div32_op(bop, self.val_type(v));
             self.store_dst(v);
             return Ok(());
         }
@@ -136,18 +155,44 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             self.emit_i32(lhs);
             self.enc.i32_const(rhs_imm as i32);
             self.enc.op(op::I32_ROTR);
-            self.enc.op(op::I64_EXTEND_I32_U);
+            if self.val_type(v) == ValType::I64 {
+                self.enc.op(op::I64_EXTEND_I32_U);
+            }
             self.store_dst(v);
             return Ok(());
         }
-        self.emit_i64(lhs);
-        self.enc.i64_const(rhs_imm);
-        self.emit_int_arith_op_i64(bop);
+        if self.val_type(v) == ValType::I32 {
+            if bop == BinOp::And && (rhs_imm as u32) == u32::MAX {
+                if self.is_self_move(v, lhs, ValType::I32) {
+                    return Ok(());
+                }
+                self.emit_i32(lhs);
+                self.store_dst(v);
+                return Ok(());
+            }
+            self.emit_i32(lhs);
+            self.enc.i32_const(rhs_imm as i32);
+            self.emit_int_arith_op_i32(bop);
+        } else if bop == BinOp::And
+            && (rhs_imm as u64) <= 0xFFFF_FFFF
+            && self.val_type(lhs) == ValType::I32
+        {
+            self.emit_i32(lhs);
+            if rhs_imm as u64 != 0xFFFF_FFFF {
+                self.enc.i32_const(rhs_imm as i32);
+                self.enc.op(op::I32_AND);
+            }
+            self.enc.op(op::I64_EXTEND_I32_U);
+        } else {
+            self.emit_i64(lhs);
+            self.enc.i64_const(rhs_imm);
+            self.emit_int_arith_op_i64(bop);
+        }
         self.store_dst(v);
         Ok(())
     }
 
-    fn emit_div32_op(&mut self, bop: BinOp) {
+    fn emit_div32_op(&mut self, bop: BinOp, dst_ty: ValType) {
         let opcode = match bop {
             BinOp::Div => op::I32_DIV_S,
             BinOp::Mod => op::I32_REM_S,
@@ -156,11 +201,34 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             _ => unreachable!("non-div32 binop {bop:?}"),
         };
         self.enc.op(opcode);
-        self.enc.op(if matches!(bop, BinOp::Div | BinOp::Mod) {
-            op::I64_EXTEND_I32_S
-        } else {
-            op::I64_EXTEND_I32_U
-        });
+        if dst_ty == ValType::I64 {
+            self.enc.op(if matches!(bop, BinOp::Div | BinOp::Mod) {
+                op::I64_EXTEND_I32_S
+            } else {
+                op::I64_EXTEND_I32_U
+            });
+        }
+    }
+
+    fn emit_int_arith_op_i32(&mut self, bop: BinOp) {
+        let code = match bop {
+            BinOp::Add => op::I32_ADD,
+            BinOp::Sub => op::I32_SUB,
+            BinOp::Mul => op::I32_MUL,
+            BinOp::Div => op::I32_DIV_S,
+            BinOp::Mod => op::I32_REM_S,
+            BinOp::Divu => op::I32_DIV_U,
+            BinOp::Modu => op::I32_REM_U,
+            BinOp::And => op::I32_AND,
+            BinOp::Or => op::I32_OR,
+            BinOp::Xor => op::I32_XOR,
+            BinOp::Shl => op::I32_SHL,
+            BinOp::Shr => op::I32_SHR_S,
+            BinOp::Shru => op::I32_SHR_U,
+            BinOp::Ror | BinOp::Ror32 => op::I32_ROTR,
+            _ => unreachable!("non-int binop {bop:?}"),
+        };
+        self.enc.op(code);
     }
 
     fn emit_int_arith_op_i64(&mut self, bop: BinOp) {
@@ -184,7 +252,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.enc.op(code);
     }
 
-    fn emit_int_cmp_op_i64(&mut self, bop: BinOp) {
+    pub(crate) fn emit_int_cmp_op_i64(&mut self, bop: BinOp) {
         let code = match bop {
             BinOp::Eq => op::I64_EQ,
             BinOp::Ne => op::I64_NE,
@@ -201,7 +269,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.enc.op(code);
     }
 
-    fn emit_int_cmp_op_i32(&mut self, bop: BinOp) {
+    pub(crate) fn emit_int_cmp_op_i32(&mut self, bop: BinOp) {
         let code = match bop {
             BinOp::Eq => op::I32_EQ,
             BinOp::Ne => op::I32_NE,
@@ -233,7 +301,14 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         self.enc.op(code);
     }
 
-    fn emit_fp_cmp(&mut self, bop: BinOp, lhs: ValueId, rhs: ValueId, is_f32: bool) {
+    fn emit_fp_cmp(
+        &mut self,
+        bop: BinOp,
+        lhs: ValueId,
+        rhs: ValueId,
+        is_f32: bool,
+        dst_ty: ValType,
+    ) {
         let ty = if is_f32 { ValType::F32 } else { ValType::F64 };
         match bop {
             BinOp::Fone => {
@@ -260,10 +335,19 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.emit_fp_cmp_op(bop, is_f32);
             }
         }
-        self.enc.op(op::I64_EXTEND_I32_U);
+        if dst_ty == ValType::I64 {
+            self.enc.op(op::I64_EXTEND_I32_U);
+        }
     }
 
-    fn emit_fp_cmp_imm(&mut self, bop: BinOp, lhs: ValueId, rhs_imm: i64, is_f32: bool) {
+    fn emit_fp_cmp_imm(
+        &mut self,
+        bop: BinOp,
+        lhs: ValueId,
+        rhs_imm: i64,
+        is_f32: bool,
+        dst_ty: ValType,
+    ) {
         let ty = if is_f32 { ValType::F32 } else { ValType::F64 };
         let push_rhs = |e: &mut Self| {
             if is_f32 {
@@ -297,7 +381,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.emit_fp_cmp_op(bop, is_f32);
             }
         }
-        self.enc.op(op::I64_EXTEND_I32_U);
+        if dst_ty == ValType::I64 {
+            self.enc.op(op::I64_EXTEND_I32_U);
+        }
     }
 
     fn emit_fp_cmp_op(&mut self, bop: BinOp, is_f32: bool) {
@@ -320,9 +406,15 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     }
 
     pub(crate) fn emit_neg(&mut self, v: ValueId, src: ValueId) {
-        self.enc.i64_const(0);
-        self.emit_i64(src);
-        self.enc.op(op::I64_SUB);
+        if self.val_type(v) == ValType::I32 {
+            self.enc.i32_const(0);
+            self.emit_i32(src);
+            self.enc.op(op::I32_SUB);
+        } else {
+            self.enc.i64_const(0);
+            self.emit_i64(src);
+            self.enc.op(op::I64_SUB);
+        }
         self.store_dst(v);
     }
 
@@ -346,15 +438,27 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         c: ValueId,
         neg_product: bool,
     ) {
-        self.emit_i64(c);
-        self.emit_i64(a);
-        self.emit_i64(b);
-        self.enc.op(op::I64_MUL);
-        self.enc.op(if neg_product {
-            op::I64_SUB
+        if self.val_type(v) == ValType::I32 {
+            self.emit_i32(c);
+            self.emit_i32(a);
+            self.emit_i32(b);
+            self.enc.op(op::I32_MUL);
+            self.enc.op(if neg_product {
+                op::I32_SUB
+            } else {
+                op::I32_ADD
+            });
         } else {
-            op::I64_ADD
-        });
+            self.emit_i64(c);
+            self.emit_i64(a);
+            self.emit_i64(b);
+            self.enc.op(op::I64_MUL);
+            self.enc.op(if neg_product {
+                op::I64_SUB
+            } else {
+                op::I64_ADD
+            });
+        }
         self.store_dst(v);
     }
 
@@ -367,11 +471,19 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         shift: BinOp,
         amount: u8,
     ) {
-        self.emit_i64(lhs);
-        self.emit_i64(rhs);
-        self.enc.i64_const(i64::from(amount));
-        self.emit_int_arith_op_i64(shift);
-        self.emit_int_arith_op_i64(sop);
+        if self.val_type(v) == ValType::I32 {
+            self.emit_i32(lhs);
+            self.emit_i32(rhs);
+            self.enc.i32_const(i32::from(amount));
+            self.emit_int_arith_op_i32(shift);
+            self.emit_int_arith_op_i32(sop);
+        } else {
+            self.emit_i64(lhs);
+            self.emit_i64(rhs);
+            self.enc.i64_const(i64::from(amount));
+            self.emit_int_arith_op_i64(shift);
+            self.emit_int_arith_op_i64(sop);
+        }
         self.store_dst(v);
     }
 
@@ -383,8 +495,36 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         width: u8,
         signed: bool,
     ) {
+        let is_i32 = self.val_type(v) == ValType::I32;
         if width == 0 {
-            self.enc.i64_const(0);
+            self.emit_zero(if is_i32 { ValType::I32 } else { ValType::I64 });
+            self.store_dst(v);
+            return;
+        }
+        if is_i32 {
+            self.emit_i32(value);
+            if signed {
+                let left = 32 - i32::from(lsb) - i32::from(width);
+                if left > 0 {
+                    self.enc.i32_const(left);
+                    self.enc.op(op::I32_SHL);
+                }
+                let right = 32 - i32::from(width);
+                if right > 0 {
+                    self.enc.i32_const(right);
+                    self.enc.op(op::I32_SHR_S);
+                }
+            } else {
+                if lsb > 0 {
+                    self.enc.i32_const(i32::from(lsb));
+                    self.enc.op(op::I32_SHR_U);
+                }
+                if width < 32 {
+                    let mask = ((1u32 << width) - 1) as i32;
+                    self.enc.i32_const(mask);
+                    self.enc.op(op::I32_AND);
+                }
+            }
             self.store_dst(v);
             return;
         }
@@ -416,16 +556,18 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
 
     /// 64x64 -> high-64 multiply via 32-bit limbs (fallback if `Mulh`/`Mulhu` appears).
     fn emit_mulh64(&mut self, lhs: ValueId, rhs: ValueId, signed: bool) {
-        let b = self.layout.scratch_i64[2];
+        // Evaluate both operands onto the Wasm operand stack before writing
+        // scratch locals so nested tree-inlined subexpressions cannot clobber them.
+        self.emit_i64(lhs);
         self.emit_i64(rhs);
-        self.enc.local_set(b);
-        self.emit_mulh64_local(lhs, b, signed);
+        self.emit_mulh64_top(signed);
     }
 
-    fn emit_mulh64_local(&mut self, lhs: ValueId, b: u32, signed: bool) {
-        let a = self.layout.scratch_i64[0];
-        let mid = self.layout.scratch_i64[1];
-        self.emit_i64(lhs);
+    fn emit_mulh64_top(&mut self, signed: bool) {
+        let a = self.scratch_i64(0);
+        let mid = self.scratch_i64(1);
+        let b = self.scratch_i64(2);
+        self.enc.local_set(b);
         self.enc.local_set(a);
 
         // Unsigned hi64(a * b) via 32-bit partial products:
@@ -502,18 +644,19 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
 
     pub(crate) fn emit_udiv128(&mut self, v: ValueId, hi: ValueId, lo: ValueId, divisor: ValueId) {
         // Software restoring 64-step 128/64 -> 64 quotient (`hi < divisor`).
-        let rem = self.layout.scratch_i64[0];
-        let quo = self.layout.scratch_i64[1];
-        let div = self.layout.scratch_i64[2];
-        let cnt = self.layout.scratch_i32[0];
-        let carry = self.layout.scratch_i32[1];
+        let rem = self.scratch_i64(0);
+        let quo = self.scratch_i64(1);
+        let div = self.scratch_i64(2);
+        let cnt = self.scratch_i32(0);
+        let carry = self.scratch_i32(1);
 
+        // Evaluate all three operands onto the stack before writing scratches.
         self.emit_i64(hi);
-        self.enc.local_set(rem);
         self.emit_i64(lo);
-        self.enc.local_set(quo);
         self.emit_i64(divisor);
         self.enc.local_set(div);
+        self.enc.local_set(quo);
+        self.enc.local_set(rem);
         self.enc.i32_const(64);
         self.enc.local_set(cnt);
 
@@ -590,7 +733,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     self.enc.op(op::I32_POPCNT);
                 }
                 BitCountOp::Clrsb => {
-                    let s = self.layout.scratch_i32[0];
+                    let s = self.scratch_i32(0);
                     self.emit_i32(value);
                     self.enc.local_tee(s);
                     self.enc.local_get(s);
@@ -602,7 +745,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     self.enc.op(op::I32_CLZ);
                 }
             }
-            self.enc.op(op::I64_EXTEND_I32_U);
+            if self.val_type(v) == ValType::I64 {
+                self.enc.op(op::I64_EXTEND_I32_U);
+            }
         } else {
             match cop {
                 BitCountOp::Clz => {
@@ -618,7 +763,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     self.enc.op(op::I64_POPCNT);
                 }
                 BitCountOp::Clrsb => {
-                    let s = self.layout.scratch_i64[0];
+                    let s = self.scratch_i64(0);
                     self.emit_i64(value);
                     self.enc.local_tee(s);
                     self.enc.local_get(s);
@@ -637,7 +782,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
     pub(crate) fn emit_bswap(&mut self, v: ValueId, value: ValueId, width: u8) {
         match width {
             2 => {
-                let s = self.layout.scratch_i32[0];
+                let s = self.scratch_i32(0);
                 self.emit_i32(value);
                 self.enc.local_tee(s);
                 self.enc.i32_const(0xFF);
@@ -650,10 +795,12 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.enc.i32_const(0xFF);
                 self.enc.op(op::I32_AND);
                 self.enc.op(op::I32_OR);
-                self.enc.op(op::I64_EXTEND_I32_U);
+                if self.val_type(v) == ValType::I64 {
+                    self.enc.op(op::I64_EXTEND_I32_U);
+                }
             }
             4 => {
-                let s = self.layout.scratch_i32[0];
+                let s = self.scratch_i32(0);
                 self.emit_i32(value);
                 self.enc.local_tee(s);
                 self.enc.i32_const(0x00FF_00FF);
@@ -666,11 +813,13 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 self.enc.i32_const(8);
                 self.enc.op(op::I32_ROTL);
                 self.enc.op(op::I32_OR);
-                self.enc.op(op::I64_EXTEND_I32_U);
+                if self.val_type(v) == ValType::I64 {
+                    self.enc.op(op::I64_EXTEND_I32_U);
+                }
             }
             _ => {
-                let s = self.layout.scratch_i64[0];
-                // Swap the 32-bit halves,
+                let s = self.scratch_i64(0);
+                // Stage 1: swap 32-bit halves
                 self.emit_i64(value);
                 self.enc.i64_const(32);
                 self.enc.op(op::I64_ROTR);

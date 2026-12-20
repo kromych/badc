@@ -1,5 +1,6 @@
 //! Expression lowering from Hare HIR to `badc` SSA.
 
+use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -1113,8 +1114,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if let Some(wanted) = self.ts().union_case_members(tagged_ty, target) {
             return self.emit_tag_in(addr, tagged_ty, &wanted);
         }
+        let Some(sel) = self.tagged_select(tagged_ty, target) else {
+            return self.b.imm(0);
+        };
         let tag_val = self.b.load(addr, LoadKind::U32);
-        let matched = match self.ts().tagged_case_select(tagged_ty, target) {
+        let matched = match sel {
             TagSelect::Member(m) => {
                 let hv = self.b.imm(self.ts().hash_of(m) as i64);
                 return self.b.binop(SsaBinOp::Eq, tag_val, hv);
@@ -1253,16 +1257,27 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
     }
 
+    /// What `target` selects in `tagged`; the checker rejected the test,
+    /// case or conversion when it selects nothing.
+    fn tagged_select(&mut self, tagged: TypeId, target: TypeId) -> Option<TagSelect> {
+        let sel = self.ts().tagged_case_select(tagged, target);
+        if sel.is_none() {
+            let (t, u) = (self.ts().format_type(target), self.ts().format_type(tagged));
+            self.internal_error(format!("'{t}' selects no member of '{u}'"));
+        }
+        sel
+    }
+
     pub(crate) fn tagged_member_ptr(
         &mut self,
         addr: ValueId,
         from_tagged: TypeId,
         want: TypeId,
     ) -> ValueId {
-        let (m, within) = match self.ts().tagged_case_select(from_tagged, want) {
-            TagSelect::Member(m) => (m, false),
-            TagSelect::Subset(_) => return addr,
-            TagSelect::Within(m) => (m, true),
+        let (m, within) = match self.tagged_select(from_tagged, want) {
+            Some(TagSelect::Member(m)) => (m, false),
+            Some(TagSelect::Subset(_)) | None => return addr,
+            Some(TagSelect::Within(m)) => (m, true),
         };
         let poff = self.ts().tagged_payload_offset(m) as i64;
         let paddr = self.b.binop_imm(SsaBinOp::Add, addr, poff);
@@ -1302,10 +1317,13 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.b.switch_to(done_bb);
             return EvalVal::Addr(dst);
         }
-        let (matched, within) = match self.ts().tagged_case_select(from_tagged, target) {
-            TagSelect::Member(m) => (m, false),
-            TagSelect::Subset(_) => return self.copy_tagged_to_tagged(addr, from_tagged, target),
-            TagSelect::Within(m) => (m, true),
+        let (matched, within) = match self.tagged_select(from_tagged, target) {
+            Some(TagSelect::Member(m)) => (m, false),
+            Some(TagSelect::Subset(_)) => {
+                return self.copy_tagged_to_tagged(addr, from_tagged, target);
+            }
+            Some(TagSelect::Within(m)) => (m, true),
+            None => return EvalVal::Void,
         };
         let poff = self.ts().tagged_payload_offset(matched);
         let paddr = self.b.binop_imm(SsaBinOp::Add, addr, poff as i64);
@@ -1392,6 +1410,13 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
         if matches!(self.ts().get(from_d).kind, TyKind::Tagged(_)) {
             let addr = self.materialize_addr(val, from_ty);
+            // A cast takes the member `target` is assignable to (spec 6.7.36.7).
+            if let Some(m) = self.ts().tagged_select_subtype(from_ty, target)
+                && self.ts().dealias(m) != to_d
+            {
+                let v = self.extract_tagged_value(addr, from_ty, m);
+                return self.convert_eval_val(v, m, target);
+            }
             return self.extract_tagged_value(addr, from_ty, target);
         }
         if matches!(self.ts().get(to_d).kind, TyKind::Slice(_)) {
@@ -1544,7 +1569,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 return self.copy_tagged_to_tagged(addr, from_ty, target);
             }
             let matched = direct_member
-                .or_else(|| self.ts().tagged_select_subtype(target, from_ty, true))
+                .or_else(|| self.ts().tagged_select_subtype(target, from_ty))
                 .unwrap_or(from_ty);
             let v = if self.ts().dealias(matched) != from_d {
                 self.lower_value_cast(value, matched)

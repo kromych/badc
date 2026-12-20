@@ -2332,7 +2332,7 @@ impl Checker {
         if self.types.is_flexible(expr.ty) {
             let td = self.types.dealias(target);
             if matches!(self.types.get(td).kind, TyKind::Tagged(_))
-                && let Some(sub) = self.types.tagged_select_subtype(target, expr.ty, true)
+                && let Some(sub) = self.types.tagged_select_subtype(target, expr.ty)
             {
                 if matches!(
                     self.types.get(self.types.dealias(sub)).kind,

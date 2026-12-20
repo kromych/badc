@@ -231,7 +231,17 @@ impl Checker {
     }
 
     pub(crate) fn err<T>(&self, loc: Loc, msg: impl Into<String>) -> HareResult<T> {
-        let mut e = HareError::new(ErrorKind::Check, loc, msg);
+        self.err_of(ErrorKind::Check, loc, msg)
+    }
+
+    /// A broken invariant of the checker's own, such as a constant whose
+    /// shape does not fit its type.
+    pub(crate) fn internal_err<T>(&self, loc: Loc, msg: impl Into<String>) -> HareResult<T> {
+        self.err_of(ErrorKind::Internal, loc, msg)
+    }
+
+    fn err_of<T>(&self, kind: ErrorKind, loc: Loc, msg: impl Into<String>) -> HareResult<T> {
+        let mut e = HareError::new(kind, loc, msg);
         if let Some(name) = self.source_files.get(loc.file) {
             e = e.with_file(name.clone());
         }
@@ -954,7 +964,7 @@ impl Checker {
                         ) {
                             let tag = self
                                 .types
-                                .tagged_select_subtype(final_ty, def_ty, true)
+                                .tagged_select_subtype(final_ty, def_ty)
                                 .unwrap_or(promoted);
                             let inner = self.cast_const_val(def_val, def_ty, tag, decl.loc)?;
                             val = ConstVal::Tagged {
@@ -1935,7 +1945,7 @@ impl Checker {
         }
         let from_d = self.types.dealias(from_ty);
         match self.types.get(from_d).kind {
-            TyKind::Tagged(_) => self.types.tagged_matches_target(from_ty, target),
+            TyKind::Tagged(_) => self.types.tagged_case_select(from_ty, target).is_some(),
             TyKind::Pointer {
                 nullable: true,
                 referent,

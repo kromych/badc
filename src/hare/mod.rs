@@ -113,7 +113,7 @@ pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareO
     let target = opts.target;
     let fallback = opts.runtime_fallback.then(|| opts.clone());
     let (mut hir, mut typedefs) = parse_and_check(sources, opts)?;
-    let mut program = lower::lower_unit(&hir, target);
+    let mut program = lower::lower_unit(&hir, target)?;
     if let Some(opts) = fallback {
         // The lowering names a runtime function in the program only where it
         // calls it, so an image without a C library, which calls none, takes
@@ -139,7 +139,7 @@ pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareO
             let mut all = sources.to_vec();
             all.push(("<badc_rt_fallback>", &src));
             (hir, typedefs) = parse_and_check(&all, opts)?;
-            program = lower::lower_unit(&hir, target);
+            program = lower::lower_unit(&hir, target)?;
         }
     }
     program.warnings = core::mem::take(&mut hir.warnings);

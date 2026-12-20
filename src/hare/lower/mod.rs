@@ -6,6 +6,7 @@ mod dwarf;
 mod expr;
 mod stmt;
 
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -16,7 +17,7 @@ use crate::c5::ir::{ArgWidths, BinOp as SsaBinOp, FpMask, FunctionSsa, LoadKind,
 use crate::c5::program::Program;
 
 use super::ast::Variadism;
-use super::error::Loc;
+use super::error::{HareResult, Loc};
 use super::hir::{FixedAbort, HirExpr, HirFunc, HirUnit, LocalId, ScopeId, SymKind};
 use super::types::{SIZE_UNDEFINED, TyKind, TypeId, TypeStore};
 use abi::{ParamAbi, ReturnAbi};
@@ -25,17 +26,22 @@ use data::DataBuilder;
 /// Lower a checked Hare HIR unit into a `badc` [`Program`] populated with
 /// `FunctionSsa` entries ready for the middle-end optimizer, native codegen,
 /// JIT, or VM.
-pub fn lower_unit(unit: &HirUnit, target: Target) -> Program {
+pub fn lower_unit(unit: &HirUnit, target: Target) -> HareResult<Program> {
     let mut db = DataBuilder::new(unit, target);
     let mut ssa_funcs = Vec::with_capacity(unit.funcs.len());
     for hf in &unit.funcs {
         let f = lower_function(&mut db, hf, target);
         ssa_funcs.push(f);
     }
+    let mut errors = core::mem::take(&mut db.errors).into_iter();
+    if let Some(mut first) = errors.next() {
+        first.extra = errors.collect();
+        return Err(first);
+    }
     db.program.structs = core::mem::take(&mut db.dwarf.structs);
     db.program.enums = core::mem::take(&mut db.dwarf.enums);
     db.program.user_ssa_funcs = ssa_funcs;
-    db.program
+    Ok(db.program)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -80,6 +86,8 @@ pub(crate) struct FuncLowerer<'a, 'b> {
     pub locals: Vec<LocalStorage>,
     pub scopes: Vec<ScopeLower>,
     pub last_param_slot: Option<i64>,
+    /// The location of the expression being lowered.
+    pub loc: Loc,
 }
 
 fn configure_return_abi(b: &mut SsaBuilder, ret_abi: &ReturnAbi) {
@@ -312,6 +320,7 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
         locals,
         scopes: Vec::new(),
         last_param_slot,
+        loc: hf.body.loc,
     };
 
     fl.scopes.push(ScopeLower {
@@ -335,6 +344,7 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
 
 impl<'a, 'b> FuncLowerer<'a, 'b> {
     pub(crate) fn set_loc(&mut self, loc: Loc) {
+        self.loc = loc;
         if loc.line > 0 {
             self.b.set_src(crate::c5::ir::InstSrc {
                 line: loc.line,
@@ -347,6 +357,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
 
     pub(crate) fn ts(&self) -> &TypeStore {
         self.db.types()
+    }
+
+    /// Reports a decision the checker should have made or rejected.
+    pub(crate) fn internal_error(&mut self, message: impl Into<String>) {
+        self.db.internal_error(self.loc, message);
     }
 
     pub(crate) fn alloc_temp_for(&mut self, ty: TypeId) -> Option<i64> {

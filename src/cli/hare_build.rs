@@ -899,7 +899,7 @@ fn compile_hare_module(
         .filter(|n| defines_fn(n))
         .collect();
 
-    let program = lower_unit(&hir, cli.target);
+    let program = lower_unit(&hir, cli.target).map_err(|e| hare_error_text(&e, &refs))?;
     let nopts = NativeOptions {
         optimize: cli.optimize,
         debug_info: cli.debug_info,

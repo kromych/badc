@@ -975,7 +975,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 return;
             }
             let matched = direct_member
-                .or_else(|| self.ts().tagged_select_subtype(to_ty, from_ty, true))
+                .or_else(|| self.ts().tagged_select_subtype(to_ty, from_ty))
                 .unwrap_or(from_ty);
             let dst = self.b.local_addr(slot);
             let tag = self.b.imm(self.ts().hash_of(matched) as i64);

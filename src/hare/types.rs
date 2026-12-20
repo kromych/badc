@@ -984,49 +984,11 @@ impl TypeStore {
         found
     }
 
-    /// True if `target` is a valid type-test/match target against `tagged`:
-    /// a direct member, an alias of a member (same underlying type), a subset
-    /// tagged union, or recursively a member of a nested tagged-union alias.
-    pub fn tagged_matches_target(&self, tagged: TypeId, target: TypeId) -> bool {
-        self.tagged_matches_target_rec(tagged, target, 0)
-    }
-
-    fn tagged_matches_target_rec(&self, tagged: TypeId, target: TypeId, depth: u32) -> bool {
-        if depth > crate::hare::parse::depth_limit() {
-            return false;
-        }
-        if self.tagged_direct_member(tagged, target).is_some()
-            || self.tagged_subset_compat(tagged, target)
-        {
-            return true;
-        }
-        let TyKind::Tagged(members) = &self.get(self.dealias(tagged)).kind else {
-            return false;
-        };
-        let td = self.dealias(target);
-        for &m in members {
-            let md = self.dealias(m);
-            if md == td
-                && (self.strip_error(m) != TypeId::VOID
-                    || self.is_error(m) == self.is_error(target))
-            {
-                return true;
-            }
-            if matches!(self.get(md).kind, TyKind::Tagged(_))
-                && self.tagged_matches_target_rec(m, target, depth + 1)
-            {
-                return true;
-            }
-        }
-        false
-    }
-
-    pub fn tagged_select_subtype(
-        &self,
-        tagged: TypeId,
-        subtype: TypeId,
-        strip: bool,
-    ) -> Option<TypeId> {
+    /// The member of `tagged` a value of type `subtype` is stored as: the
+    /// member itself, the member equal to it without the error flag, or the
+    /// one member it is assignable to (spec 6.7.47.9), for a flexible
+    /// constant assignable to several the one its default type selects.
+    pub fn tagged_select_subtype(&self, tagged: TypeId, subtype: TypeId) -> Option<TypeId> {
         let TyKind::Tagged(members) = &self.get(self.dealias(tagged)).kind else {
             return None;
         };
@@ -1041,14 +1003,12 @@ impl TypeStore {
                 nassign += 1;
             }
         }
-        if strip {
-            let stripped = self.strip_error(subtype);
-            for &m in members {
-                if self.strip_error(m) == stripped
-                    && (stripped != TypeId::VOID || self.is_error(m) == self.is_error(subtype))
-                {
-                    return Some(m);
-                }
+        let stripped = self.strip_error(subtype);
+        for &m in members {
+            if self.strip_error(m) == stripped
+                && (stripped != TypeId::VOID || self.is_error(m) == self.is_error(subtype))
+            {
+                return Some(m);
             }
         }
         if nassign == 1 {
@@ -1056,34 +1016,59 @@ impl TypeStore {
         }
         if nassign > 1 && self.is_flexible(subtype) {
             let def = self.default_concrete(subtype);
-            return self.tagged_select_subtype(tagged, def, strip);
+            return self.tagged_select_subtype(tagged, def);
         }
         None
     }
 
-    /// What `target` selects in `tagged`: a direct member, a subset tagged
-    /// union, or else the member it is assignable to, entered when that member
-    /// is a tagged union other than `target`.
-    pub fn tagged_case_select(&self, tagged: TypeId, target: TypeId) -> TagSelect {
+    /// What the type test or match case `target` selects in `tagged`
+    /// (specification 6.7.36.14, 6.7.46.3): a direct member, a subset tagged
+    /// union, the member `target` equals when both are dealiased, or the
+    /// member that is a tagged union within which `target` selects. `None`
+    /// when it selects no member or two, which makes the test invalid.
+    pub fn tagged_case_select(&self, tagged: TypeId, target: TypeId) -> Option<TagSelect> {
+        self.tagged_case_select_rec(tagged, target, 0)
+    }
+
+    fn tagged_case_select_rec(
+        &self,
+        tagged: TypeId,
+        target: TypeId,
+        depth: u32,
+    ) -> Option<TagSelect> {
+        if depth > crate::hare::parse::depth_limit() {
+            return None;
+        }
         if let Some(m) = self.tagged_direct_member(tagged, target) {
-            return TagSelect::Member(m);
+            return Some(TagSelect::Member(m));
         }
         let td = self.dealias(target);
         if self.tagged_subset_compat(tagged, target)
             && let TyKind::Tagged(members) = &self.get(td).kind
         {
-            return TagSelect::Subset(members.clone());
+            return Some(TagSelect::Subset(members.clone()));
         }
-        let m = self
-            .tagged_select_subtype(tagged, target, false)
-            .or_else(|| self.tagged_select_subtype(tagged, target, true))
-            .unwrap_or(target);
-        let md = self.dealias(m);
-        if md != td && matches!(self.get(md).kind, TyKind::Tagged(_)) {
-            TagSelect::Within(m)
-        } else {
-            TagSelect::Member(m)
+        let TyKind::Tagged(members) = &self.get(self.dealias(tagged)).kind else {
+            return None;
+        };
+        let mut found = None;
+        for &m in members {
+            let md = self.dealias(m);
+            let hit = if md == td {
+                let void_err = self.strip_error(m) == TypeId::VOID
+                    && self.is_error(m) != self.is_error(target);
+                (!void_err).then_some(TagSelect::Member(m))
+            } else {
+                let nested = matches!(self.get(md).kind, TyKind::Tagged(_));
+                (nested && self.tagged_case_select_rec(m, target, depth + 1).is_some())
+                    .then_some(TagSelect::Within(m))
+            };
+            if hit.is_some() && found.is_some() {
+                return None;
+            }
+            found = found.or(hit);
         }
+        found
     }
 
     /// The first type of `tagged` that no type in `cases` selects: a member,
@@ -1097,10 +1082,10 @@ impl TypeStore {
             let mut whole = false;
             for &c in cases {
                 match self.tagged_case_select(tagged, c) {
-                    TagSelect::Member(s) => whole |= s == m,
-                    TagSelect::Subset(ss) => whole |= ss.contains(&m),
-                    TagSelect::Within(s) if s == m => within.push(c),
-                    TagSelect::Within(_) => {}
+                    Some(TagSelect::Member(s)) => whole |= s == m,
+                    Some(TagSelect::Subset(ss)) => whole |= ss.contains(&m),
+                    Some(TagSelect::Within(s)) if s == m => within.push(c),
+                    Some(TagSelect::Within(_)) | None => {}
                 }
             }
             if whole {
@@ -1188,8 +1173,7 @@ impl TypeStore {
                 kind: to_kind,
             } => self.array_assignable(to_elem, to_kind, from),
             TyKind::Tagged(_) => {
-                self.tagged_select_subtype(to_orig, from_orig, true)
-                    .is_some()
+                self.tagged_select_subtype(to_orig, from_orig).is_some()
                     || self.tagged_subset_compat(to_orig, from_orig)
             }
             TyKind::Alias {
@@ -1288,7 +1272,7 @@ impl TypeStore {
     pub fn flexible_fits(&self, target: TypeId, flex: TypeId) -> bool {
         let td = self.dealias(target);
         if matches!(self.get(td).kind, TyKind::Tagged(_)) {
-            return self.tagged_select_subtype(target, flex, true).is_some();
+            return self.tagged_select_subtype(target, flex).is_some();
         }
         match self.get(flex).kind {
             TyKind::IconConst { min, max } => {
@@ -1351,12 +1335,12 @@ impl TypeStore {
                 return Some(to_orig);
             }
             if matches!(self.get(to_d).kind, TyKind::Tagged(_))
-                && let Some(sub) = self.tagged_select_subtype(to_orig, from_orig, true)
+                && let Some(sub) = self.tagged_select_subtype(to_orig, from_orig)
             {
                 return Some(sub);
             }
             if matches!(self.get(from_d).kind, TyKind::Tagged(_))
-                && let Some(sub) = self.tagged_select_subtype(from_orig, to_orig, true)
+                && let Some(sub) = self.tagged_select_subtype(from_orig, to_orig)
             {
                 return Some(sub);
             }

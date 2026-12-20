@@ -11,6 +11,7 @@ use crate::c5::symbol::{Linkage, Symbol as C5Symbol};
 use crate::c5::token::Token as C5Token;
 
 use super::super::ast::Variadism;
+use super::super::error::{ErrorKind, HareError, Loc};
 use super::super::hir::{ConstVal, HirUnit, SliceBase, SymId, SymKind};
 use super::super::types::{SIZE_UNDEFINED, TyKind, TypeId, TypeStore, align_up};
 use super::abi;
@@ -38,6 +39,7 @@ pub(crate) struct DataBuilder<'a> {
     pub next_extern_pc: usize,
     str_cache: BTreeMap<Vec<u8>, u64>,
     path_str_cache: BTreeMap<usize, u64>,
+    pub errors: Vec<HareError>,
 }
 
 impl<'a> DataBuilder<'a> {
@@ -83,6 +85,7 @@ impl<'a> DataBuilder<'a> {
             next_extern_pc,
             str_cache: BTreeMap::new(),
             path_str_cache: BTreeMap::new(),
+            errors: Vec::new(),
         };
         db.register_functions();
         db.register_typedefs();
@@ -760,6 +763,12 @@ impl<'a> DataBuilder<'a> {
 
     pub(crate) fn types(&self) -> &TypeStore {
         &self.unit.types
+    }
+
+    pub(crate) fn internal_error(&mut self, loc: Loc, message: impl Into<String>) {
+        let file = self.unit.source_files.get(loc.file).cloned();
+        let err = HareError::new(ErrorKind::Internal, loc, message);
+        self.errors.push(err.with_file(file.unwrap_or_default()));
     }
 }
 

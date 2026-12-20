@@ -1014,3 +1014,33 @@ fn null_compares_with_a_nullable_pointer_only() {
         );
     }
 }
+
+/// A type test or match case selects the member its type equals when both
+/// are dealiased (specification 6.7.36.14, 6.7.46.3): `int` against two
+/// aliases of `int` selects two and is refused, and against one it selects
+/// that alias.
+#[test]
+fn a_type_test_equal_to_two_members_is_refused() {
+    let ok = "type myint = int;\n\
+              fn f(v: (myint | str)) bool = v is int;\n\
+              fn g(v: (myint | str)) int = match (v) { case int => yield 1; case => yield 2; };\n";
+    parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let two = "type myint = int;\ntype yourint = int;\n";
+    for (bad, msg) in [
+        (
+            "fn f(v: (myint | yourint | str)) bool = v is int;\n",
+            "invalid type test",
+        ),
+        (
+            "fn f(v: (myint | yourint | str)) int = match (v) { case int => yield 1; case => yield 2; };\n",
+            "invalid match case type",
+        ),
+    ] {
+        let src = format!("{two}{bad}");
+        let err = parse_and_check(&[("bad.ha", &src)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(format!("{err}").contains(msg), "{err}");
+    }
+}

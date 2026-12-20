@@ -536,7 +536,7 @@ export fn probe() i64 = {
         .expect("stack_buf sym");
     assert_eq!(sym.link_name, "pkg.stack_buf");
 
-    let prog = crate::hare::lower::lower_unit(&hir, Target::LinuxAarch64);
+    let prog = crate::hare::lower::lower_unit(&hir, Target::LinuxAarch64).expect("lower");
     let tbl_sym = prog
         .symbols
         .iter()
@@ -750,7 +750,7 @@ export fn main() void = { _ = test_main(); };
         #[cfg(feature = "full")]
         {
             use crate::{OutputKind, emit_native_with_options};
-            let prog = crate::hare::lower::lower_unit(&hir, target);
+            let prog = crate::hare::lower::lower_unit(&hir, target).expect("lower");
             for opt in [false, true] {
                 let bytes = emit_native_with_options(
                     &prog,
@@ -894,7 +894,7 @@ export fn main() void = {
         hir.full_source_files,
         vec![String::from("/repo/root/pkg/mod.ha")]
     );
-    let prog = crate::hare::lower::lower_unit(&hir, Target::LinuxX64);
+    let prog = crate::hare::lower::lower_unit(&hir, Target::LinuxX64).expect("lower");
     let data = &prog.data;
     assert!(
         data.windows(b"pkg/mod.ha".len())
@@ -1244,7 +1244,7 @@ export fn read_emb(o: *outer_emb) i64 = {
     }
 
     // Embedded @packed fields and packed array iteration must emit align=1 loads.
-    let prog_emb = crate::hare::lower::lower_unit(&hir_x64, Target::LinuxX64);
+    let prog_emb = crate::hare::lower::lower_unit(&hir_x64, Target::LinuxX64).expect("lower");
     let read_emb_fn = prog_emb
         .user_ssa_funcs
         .iter()
@@ -1272,7 +1272,7 @@ export fn probe_tls() i64 = (t_byte: i64) + (len(t_zero_slice): i64) + t_tbss[0]
     let mut tls_opts = CheckOptions::new(Target::LinuxX64);
     tls_opts.read_env_tds = false;
     let (tls_hir, _) = parse_and_check(&[("tls.ha", tls_src)], tls_opts).expect("check tls");
-    let tls_prog = crate::hare::lower::lower_unit(&tls_hir, Target::LinuxX64);
+    let tls_prog = crate::hare::lower::lower_unit(&tls_hir, Target::LinuxX64).expect("lower");
     assert_eq!(
         tls_prog.tls_init_size % tls_prog.tls_align.max(8),
         0,
@@ -1747,6 +1747,33 @@ export fn test_main() int = {
 \tif (val(pick(0)) != 7 || val(pick(1)) != 9 || val(pick(2)) != 100) return 1;
 \tif (val(pick(3)) != 1 || val(pick(4)) != 200) return 2;
 \tif (!(pick(1) is (a | b)) || pick(2) is (a | b)) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A type test and a type assertion on a constant select as at run time:
+/// `u8` is found within the `bc` member of a `t` constant, and `as` yields
+/// the inner value or the member.
+#[test]
+fn constant_type_tests_select_within_nested_members() {
+    let src = "\
+type bc = (u8 | u16);
+type t = (str | bc);
+def W: bc = 5u8;
+def V: t = W;
+def T: bool = V is u8;
+def U: bool = V is u16;
+def A: u8 = V as u8;
+def B: bc = V as bc;
+fn rt(v: t) bool = v is u8;
+export fn test_main() int = {
+\tif (!T || U || !rt(V)) return 1;
+\tif (A != 5 || !(B is u8) || (B as u8) != 5) return 2;
+\tlet g: t = V;
+\tif (!(g is u8) || (g as u8) != 5) return 3;
 \treturn 0;
 };
 export fn main() void = { _ = test_main(); };

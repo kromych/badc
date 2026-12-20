@@ -7,7 +7,7 @@ use super::super::error::HareResult;
 use super::super::hir::{
     ConstArray, ConstVal, HirExpr, HirExprKind, SliceBase, SymId, SymKind, Symbol,
 };
-use super::super::types::{ArrayKind, TyKind, TypeId};
+use super::super::types::{ArrayKind, TagSelect, TyKind, TypeId};
 use super::Checker;
 
 const MAX_CONST_ARRAY_ELEMS: u64 = 1_048_576;
@@ -440,7 +440,7 @@ impl Checker {
             }
             let tag = self
                 .types
-                .tagged_select_subtype(target, value.ty, true)
+                .tagged_select_subtype(target, value.ty)
                 .unwrap_or(value.ty);
             let inner = if tag != value.ty {
                 self.cast_const_val(v, value.ty, tag, expr.loc)?
@@ -595,17 +595,33 @@ impl Checker {
         Ok(v)
     }
 
-    fn const_tag_matches(&self, tag: TypeId, target: TypeId) -> bool {
-        if tag == target {
-            return true;
+    /// The value of type `target` that the constant `v` of tagged type
+    /// `tagged` holds, by the selection the run-time test and assertion take
+    /// (`emit_tag_matches`, `extract_tagged_value`); `None` when `v` holds
+    /// another member.
+    fn const_tag_select(
+        &self,
+        tagged: TypeId,
+        v: &ConstVal,
+        target: TypeId,
+        loc: super::super::error::Loc,
+    ) -> HareResult<Option<ConstVal>> {
+        let ConstVal::Tagged { tag, val } = v else {
+            return self.internal_err(loc, "tagged constant without a tag");
+        };
+        if let Some(wanted) = self.types.union_case_members(tagged, target) {
+            return Ok(const_holding(v, &wanted).cloned());
         }
-        if matches!(
-            self.types.get(self.types.dealias(target)).kind,
-            TyKind::Tagged(_)
-        ) {
-            return self.types.tagged_matches_target(target, tag);
+        let Some(sel) = self.types.tagged_case_select(tagged, target) else {
+            return self.internal_err(loc, "type test selects no member");
+        };
+        match sel {
+            // A selected member is the target up to aliases and the error flag.
+            TagSelect::Member(m) if *tag == m => Ok(Some((**val).clone())),
+            TagSelect::Subset(ms) if ms.contains(tag) => Ok(Some(v.clone())),
+            TagSelect::Within(m) if *tag == m => self.const_tag_select(m, val, target, loc),
+            _ => Ok(None),
         }
-        false
     }
 
     fn eval_type_test(
@@ -615,10 +631,11 @@ impl Checker {
         target: TypeId,
     ) -> HareResult<ConstVal> {
         let v = self.eval_const(value)?;
-        match v {
-            ConstVal::Tagged { tag, .. } => Ok(ConstVal::Bool(self.const_tag_matches(tag, target))),
-            _ => self.err(expr.loc, "cannot evaluate 'is' at compile time"),
+        if !matches!(v, ConstVal::Tagged { .. }) {
+            return self.err(expr.loc, "cannot evaluate 'is' at compile time");
         }
+        let held = self.const_tag_select(value.ty, &v, target, expr.loc)?;
+        Ok(ConstVal::Bool(held.is_some()))
     }
 
     fn eval_type_assert(
@@ -628,20 +645,12 @@ impl Checker {
         target: TypeId,
     ) -> HareResult<ConstVal> {
         let v = self.eval_const(value)?;
-        let td = self.types.dealias(target);
-        match v {
-            ConstVal::Tagged { tag, val } => {
-                if self.const_tag_matches(tag, target) {
-                    if matches!(self.types.get(td).kind, TyKind::Tagged(_)) {
-                        Ok(ConstVal::Tagged { tag, val })
-                    } else {
-                        Ok(*val)
-                    }
-                } else {
-                    self.err(expr.loc, "constant type assertion failed")
-                }
-            }
-            _ => self.err(expr.loc, "cannot evaluate 'as' at compile time"),
+        if !matches!(v, ConstVal::Tagged { .. }) {
+            return self.err(expr.loc, "cannot evaluate 'as' at compile time");
+        }
+        match self.const_tag_select(value.ty, &v, target, expr.loc)? {
+            Some(held) => Ok(held),
+            None => self.err(expr.loc, "constant type assertion failed"),
         }
     }
 
@@ -924,5 +933,15 @@ impl Checker {
             };
             ConstVal::Uint(masked)
         }
+    }
+}
+
+/// The level of the tagged constant `v` whose tag is one of `wanted`, at any
+/// depth, as `for_each_case_member` finds it at run time.
+fn const_holding<'v>(v: &'v ConstVal, wanted: &[TypeId]) -> Option<&'v ConstVal> {
+    match v {
+        ConstVal::Tagged { tag, .. } if wanted.contains(tag) => Some(v),
+        ConstVal::Tagged { val, .. } => const_holding(val, wanted),
+        _ => None,
     }
 }

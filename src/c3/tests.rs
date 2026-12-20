@@ -173,6 +173,31 @@ fn struct_members_after_inner_aggregates_follow_their_padded_size() {
         .expect("no padding");
 }
 
+#[test]
+fn c_char_signedness_follows_the_target_c_abi() {
+    use crate::c5::codegen::Target;
+    // Plain `char` is unsigned under AAPCS64 on Linux and signed on Apple
+    // arm64 and Windows arm64, as the C frontend has it.
+    for (target, signed) in [
+        (Target::LinuxX64, true),
+        (Target::LinuxAarch64, false),
+        (Target::MacOSAarch64, true),
+        (Target::WindowsX64, true),
+        (Target::WindowsAarch64, true),
+    ] {
+        let src = alloc::format!(
+            "fn int main() {{ $assert($$C_CHAR_IS_SIGNED == {signed}); return 0; }}"
+        );
+        let unit = SourceUnit {
+            default_module: String::from("main"),
+            file_name: String::from("main.c3"),
+            external_only: false,
+            file: parse(&src).expect("parses"),
+        };
+        assert!(analyze_units(&[unit], target).is_ok(), "{target:?}");
+    }
+}
+
 /// Parse `src` as module `main` and analyze it for linux-x64.
 fn analyze(src: &str) -> Result<hir::TypedProgram, Vec<C3Error>> {
     let unit = SourceUnit {

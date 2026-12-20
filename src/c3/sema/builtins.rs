@@ -75,10 +75,7 @@ impl Analyzer {
                 return Some(ConstVal::Int(bits));
             }
             "C_LONG_LONG_SIZE" => return Some(ConstVal::Int(64)),
-            "C_CHAR_IS_SIGNED" => {
-                let signed = !matches!(self.target, Target::LinuxAarch64 | Target::WindowsAarch64);
-                return Some(ConstVal::Bool(signed));
-            }
+            "C_CHAR_IS_SIGNED" => return Some(ConstVal::Bool(self.target.plain_char_signed())),
             "REGISTER_SIZE" => return Some(ConstVal::Int(64)),
             "MAX_VECTOR_SIZE" => return Some(ConstVal::Int(512)),
             "COMPILER_OPT_LEVEL" => return Some(ConstVal::Int(0)),

@@ -5,11 +5,12 @@
 
 use crate::c5::object::elf_abi::{
     ELFOSABI_GNU, EM_386, EM_AARCH64, EM_X86_64, ET_REL, GRP_COMDAT, NT_GNU_PROPERTY_TYPE_0,
-    SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHF_INFO_LINK, SHF_LINK_ORDER, SHF_MERGE, SHF_STRINGS,
-    SHF_TLS, SHF_WRITE, SHN_LORESERVE, SHN_XINDEX, SHT_FINI_ARRAY, SHT_GROUP, SHT_INIT_ARRAY,
-    SHT_LLVM_DEPENDENT_LIBRARIES, SHT_NOBITS, SHT_NOTE, SHT_PREINIT_ARRAY, SHT_PROGBITS, SHT_REL,
-    SHT_RELA, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX, STB_GLOBAL, STB_GNU_UNIQUE, STB_LOCAL,
-    STB_WEAK, STT_FILE, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION, STT_TLS, STV_DEFAULT,
+    SHF_ALLOC, SHF_EXECINSTR, SHF_GNU_RETAIN, SHF_GROUP, SHF_INFO_LINK, SHF_LINK_ORDER, SHF_MERGE,
+    SHF_STRINGS, SHF_TLS, SHF_WRITE, SHN_LORESERVE, SHN_XINDEX, SHT_FINI_ARRAY, SHT_GROUP,
+    SHT_INIT_ARRAY, SHT_LLVM_DEPENDENT_LIBRARIES, SHT_NOBITS, SHT_NOTE, SHT_PREINIT_ARRAY,
+    SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX, STB_GLOBAL,
+    STB_GNU_UNIQUE, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION,
+    STT_TLS, STV_DEFAULT,
 };
 
 use crate::c5::diag::Code;
@@ -172,6 +173,7 @@ fn asm_section_flags(name: &str, letters: &str, pe: bool) -> Result<(u64, bool),
             'o' => SHF_LINK_ORDER,
             'G' => SHF_GROUP,
             'T' => SHF_TLS,
+            'R' if !pe => SHF_GNU_RETAIN,
             'd' | 'b' | 'r' | 'n' | 'e' if pe => 0,
             'y' if pe && (has('n') || has('e')) => 0,
             _ => return Err(asm_section_err(name, &alloc::format!("section flag `{c}`"))),
@@ -5527,12 +5529,14 @@ impl<'a> RelocWriter<'a> {
         e_ident[4] = class.ei_class();
         e_ident[5] = ELF_DATA_LSB;
         e_ident[6] = ELF_VERSION_CURRENT;
-        // An object holding a GNU extension binding takes `ELFOSABI_GNU`.
+        // An object holding a GNU extension binding or a retained section
+        // takes `ELFOSABI_GNU`, as GNU as and LLVM's assembler give it.
         if self
             .syms
             .symbols
             .iter()
             .any(|s| s.st_info >> 4 == STB_GNU_UNIQUE)
+            || sh.iter().any(|s| s.sh_flags & SHF_GNU_RETAIN != 0)
         {
             e_ident[7] = ELFOSABI_GNU;
         }

@@ -4072,6 +4072,32 @@ fn a_gnu_unique_object_is_bound_stb_gnu_unique() {
     }
 }
 
+/// The `R` flag retains a section from a link's garbage collection
+/// (`SHF_GNU_RETAIN`), and the object takes the OS/ABI GNU, which defines the
+/// flag, as GNU as and LLVM's assembler give it; an object without it keeps
+/// the OS/ABI none.
+#[test]
+fn a_retained_section_takes_shf_gnu_retain() {
+    const SHF_GNU_RETAIN: u64 = 0x20_0000;
+    let src = "\t.section .keep,\"aR\",@progbits\n\t.byte 1\n\t.section .plain,\"a\"\n\t.byte 2\n";
+    for target in ["linux-x64", "linux-aarch64"] {
+        let bytes = object_for("retain", src, target);
+        let flags = |name: &str| {
+            let h = section_headers(&bytes);
+            h.iter().find(|s| s.0 == name).expect(name).2
+        };
+        assert_eq!(flags(".keep"), 0x2 | SHF_GNU_RETAIN, "{target}");
+        assert_eq!(flags(".plain"), 0x2, "{target}");
+        assert_eq!(bytes[7], 3, "{target}: ELFOSABI_GNU");
+        let plain = object_for(
+            "retain-none",
+            "\t.section .plain,\"a\"\n\t.byte 2\n",
+            target,
+        );
+        assert_eq!(plain[7], 0, "{target}: ELFOSABI_NONE");
+    }
+}
+
 /// `.comm` defines a common symbol in any section, its value the alignment;
 /// `.lcomm`, and `.comm` after `.local`, allocate a local object in `.bss`.
 #[test]

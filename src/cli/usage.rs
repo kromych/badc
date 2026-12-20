@@ -891,7 +891,9 @@ Zig options (the `zig` feature; `.zig` inputs are Zig sources):
                            --zig-std, Zig's `compiler/test_runner.zig` is the
                            default.
   --zig-mode=<mode>        Build mode (`debug`, `release-safe`, `release-fast`,
-                           `release-small`) exposed via `@import(\"builtin\")`."
+                           `release-small`) exposed via `@import(\"builtin\")`;
+                           a release mode implies -O unless an -O option
+                           names the level."
     };
 }
 

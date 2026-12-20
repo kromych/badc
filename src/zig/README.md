@@ -103,6 +103,7 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 - `--zig-no-stdlib`: leave the bundled `std` out.
 - `--zig-mode=debug|release-safe|release-fast|release-small`: the mode
   `@import("builtin").mode` reports; Debug by default, ReleaseFast with `-O`.
+  A release mode implies `-O` unless an `-O` option names the level.
 
 `@embedFile` reads a file relative to the source that embeds it.
 

@@ -849,6 +849,8 @@ struct Parser {
     backend_threads: Option<usize>,
     track_pointers: bool,
     trace: bool,
+    /// An `-O` option named the optimization level.
+    optimize_given: bool,
     positional: Vec<String>,
     /// The language the last `-x` gave the inputs after it; `None` before
     /// any and after `-x none`.
@@ -2463,9 +2465,9 @@ impl Parser {
             // explicitly disables it (and overrides an earlier `-O` on
             // the same command line).
             "--optimize" | "-O" | "-O1" | "-O2" | "-O3" | "-Os" | "-Oz" | "-Ofast" | "-Og" => {
-                self.front.optimize = true;
+                (self.front.optimize, self.optimize_given) = (true, true);
             }
-            "-O0" => self.front.optimize = false,
+            "-O0" => (self.front.optimize, self.optimize_given) = (false, true),
             s if s.starts_with("--target=") => {
                 self.target_spec = Some(s["--target=".len()..].to_string());
             }
@@ -3365,6 +3367,12 @@ impl Parser {
     /// Resolve the target, check every flag combination the argument
     /// vector alone decides, and hand back the parsed command line.
     fn finish(mut self) -> Result<Parsed, ParseError> {
+        // A Zig release mode selects the optimizer unless an `-O` option names a level.
+        #[cfg(feature = "zig")]
+        let release = self.front.zig_translate_mode() != badc::c5::aro::Mode::Debug;
+        #[cfg(not(feature = "zig"))]
+        let release = false;
+        self.front.optimize |= release && !self.optimize_given;
         if let Some(name) = self.print_file_name.take() {
             return Ok(Parsed::PrintFileName(name));
         }
@@ -4643,6 +4651,53 @@ mod tests {
         }
         assert!(!parse(&["-O2", "-O0", "a.c"]).front.optimize);
         assert!(parse(&["-O0", "-O2", "a.c"]).front.optimize);
+    }
+
+    /// Whether `--zig-mode=<mode>`, with the `-O` options `extra`, selects the optimizer.
+    #[cfg(feature = "zig")]
+    fn zig_mode_optimizes(mode: &str, extra: &[&str]) -> bool {
+        let flag = format!("--zig-mode={mode}");
+        parse(&[&[flag.as_str()][..], extra, &["a.zig"]].concat())
+            .front
+            .optimize
+    }
+
+    #[cfg(feature = "zig")]
+    #[test]
+    fn the_zig_debug_mode_leaves_the_optimizer_off() {
+        assert!(!zig_mode_optimizes("debug", &[]));
+        assert!(zig_mode_optimizes("debug", &["-O"]));
+    }
+
+    #[cfg(feature = "zig")]
+    #[test]
+    fn the_zig_release_safe_mode_selects_the_optimizer() {
+        assert!(zig_mode_optimizes("release-safe", &[]));
+    }
+
+    #[cfg(feature = "zig")]
+    #[test]
+    fn the_zig_release_fast_mode_selects_the_optimizer() {
+        assert!(zig_mode_optimizes("release-fast", &[]));
+    }
+
+    #[cfg(feature = "zig")]
+    #[test]
+    fn the_zig_release_small_mode_selects_the_optimizer() {
+        assert!(zig_mode_optimizes("release-small", &[]));
+    }
+
+    /// An `-O0` on the command line, before or after the mode, keeps the
+    /// optimizer off under a release mode.
+    #[cfg(feature = "zig")]
+    #[test]
+    fn an_explicit_o0_overrides_a_zig_release_mode() {
+        assert!(!zig_mode_optimizes("release-fast", &["-O0"]));
+        assert!(
+            !parse(&["-O0", "--zig-mode=release-small", "a.zig"])
+                .front
+                .optimize
+        );
     }
 
     #[test]

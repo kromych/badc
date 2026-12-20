@@ -68,7 +68,8 @@ Each frontend adds options of its own:
   and a `.h` `<path>` binds the C header's translation, which
   `--zig-translate-c` prints; `--zig-std=<dir>` replaces the bundled `std`,
   `--zig-no-stdlib` leaves it out, and `--zig-mode` sets the build mode
-  `@import("builtin").mode` reports.
+  `@import("builtin").mode` reports; a release mode implies `-O` unless an
+  `-O` option names the level.
 * Fortran: `-ffree-form`, `-ffixed-form` and `--fortran-form=free|fixed`
   override the source form, `-ffixed-line-length-<N|none>` sets the
   fixed-form line width, `-fdefault-real-8` and `-fdefault-integer-8` widen

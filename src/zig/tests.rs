@@ -1855,6 +1855,92 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime-known value coerces by the run-time rule but for its value:
+/// a number coerces to a type that holds it, and an enum to a union whose
+/// selected field has one possible value. A vector coerced to an array
+/// coerces each element, so a `u128` at or above 2^127 keeps its value.
+#[test]
+fn a_comptime_known_value_coerces_by_the_run_time_rule() {
+    for (src, want) in [
+        (
+            "pub fn main() void { const e: error{ A, B } = error.A; const x: error{A} = e; _ = x; }",
+            "expected type `error{A}`, found `error{A,B}`",
+        ),
+        (
+            "pub fn main() void { const o: ?u8 = 1; const p: ?u16 = o; _ = p; }",
+            "expected type `?u16`, found `?u8`",
+        ),
+        (
+            "const E = error{Bad};\n\
+             pub fn main() void { const x: E!u8 = 1; const y: E!u16 = x; _ = &y; }",
+            "expected type `error{Bad}!u16`, found `error{Bad}!u8`",
+        ),
+        (
+            "pub fn main() void { const a: [2]u8 = .{ 1, 2 }; const b: [2]u16 = a; _ = b; }",
+            "expected type `[2]u16`, found `[2]u8`",
+        ),
+        (
+            "pub fn main() void { const n: u32 = 1; const x: void = n; _ = x; }",
+            "expected type `void`, found `u32`",
+        ),
+        (
+            "const E = enum { a, b }; const F = enum { a, b };\n\
+             pub fn main() void { const e: E = .a; const f: F = e; _ = f; }",
+            "expected type `root.F`, found `root.E`",
+        ),
+        (
+            "pub fn main() void { const n: u32 = 300; const q: ?u8 = n; _ = q; }",
+            "expected type `?u8`, found `u32`",
+        ),
+        (
+            "pub fn main() void { const v: @Vector(2, u32) = .{ 1, 300 }; const a: [2]u8 = v; _ = a; }",
+            "type `u8` cannot represent integer value `300`",
+        ),
+        (
+            "pub fn main() void { const x: void = 7; _ = x; }",
+            "expected type `void`, found `comptime_int`",
+        ),
+        (
+            "pub fn main() void { const x: u32 = error.Bad; _ = x; }",
+            "expected type `u32`, found `error{Bad}`",
+        ),
+        (
+            "var c = true; pub fn main() void { const x: u32 = if (c) null else 5; _ = x; }",
+            "expected type `u32`, found `@TypeOf(null)`",
+        ),
+    ] {
+        assert_rejects(src, want);
+    }
+    run_zig_both(
+        r#"
+const E = enum { a, b };
+const U = union(E) { a: u8, b };
+fn g() u8 {
+    return 3;
+}
+pub fn main() u8 {
+    const n: u32 = 5;
+    const q: ?u8 = n;
+    const f: f64 = 2.0;
+    const i: u8 = f;
+    const v: @Vector(2, u32) = .{ 1, 4 };
+    const a: [2]u8 = v;
+    const e: E = .b;
+    const u: U = e;
+    const w: U = .b;
+    const p: *const fn () u8 = g;
+    const wv: @Vector(1, u128) = .{(1 << 127) + 5};
+    const wa: [1]u256 = wv;
+    var r: u8 = q.? + i + a[0] + a[1] + p();
+    if (u == .b and w == .b) r += 1;
+    if (wa[0] >> 128 == 0 and wa[0] == (1 << 127) + 5) r += 1;
+    return r;
+}
+"#,
+        17,
+    );
+}
+
 /// `bool`, numbers, pointers other than C pointers and structs other than
 /// tuples coerce to no other of these kinds, at run time or at comptime.
 #[test]

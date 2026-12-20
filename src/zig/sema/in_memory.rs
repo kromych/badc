@@ -269,13 +269,16 @@ impl Sema {
         }
     }
 
-    /// Whether a value of `src` not known at comptime coerces to `dst`, as
-    /// Zig's `coerceExtra` decides: in memory, as a number, as the payload
-    /// of an optional or error union, as a pointer, between a union and its
-    /// tag, and element by element between arrays and vectors. Two pointers
-    /// are left to `pointer_coercion_ok`, which `check_coercion` applies
-    /// with its notes.
-    pub fn runtime_coercion_ok(&mut self, src: TypeId, dst: TypeId) -> bool {
+    /// Whether a value of `src` coerces to `dst`, as Zig's `coerceExtra`
+    /// decides: in memory, as a number, as the payload of an optional or
+    /// error union, as a pointer, between a union and its tag, and element
+    /// by element between arrays and vectors. A comptime-known value
+    /// (`known`) also coerces to a number it may not fit, which
+    /// `coerce_comptime` checks, and from an enum to a union, which
+    /// `enum_to_union` decides.
+    /// Two pointers are left to `pointer_coercion_ok`, which
+    /// `check_coercion` applies with its notes.
+    pub fn coercion_ok(&mut self, src: TypeId, dst: TypeId, known: bool) -> bool {
         if src == dst
             || matches!(src, TypeId::NORETURN | TypeId::UNDEFINED | TypeId::GENERIC)
             || dst == TypeId::GENERIC
@@ -284,31 +287,25 @@ impl Sema {
             return true;
         }
         let t = &self.types;
-        if [src, dst]
-            .iter()
-            .all(|&x| t.int_info(x).is_some() || t.float_bits(x).is_some())
-        {
-            return self.runtime_coerces(src, dst);
+        let number = |x: TypeId| {
+            t.int_info(x).is_some()
+                || t.float_bits(x).is_some()
+                || matches!(x, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT)
+        };
+        if number(src) && number(dst) {
+            return known || self.runtime_coerces(src, dst);
         }
         let pointers = self.pointer_of(src).is_some() && self.pointer_of(dst).is_some();
         match (self.types.get(dst).clone(), self.types.get(src).clone()) {
-            // Values of these types are comptime-known.
-            (
-                _,
-                TypeKind::EnumLiteral
-                | TypeKind::Type
-                | TypeKind::ComptimeInt
-                | TypeKind::ComptimeFloat,
-            ) => true,
             (TypeKind::Optional(_), TypeKind::Null) => true,
             (TypeKind::Optional(_), TypeKind::Optional(_)) => {
                 pointers || self.optional_wraps_optional(dst, src)
             }
-            (TypeKind::Optional(child), _) => self.runtime_coercion_ok(src, child),
+            (TypeKind::Optional(child), _) => self.coercion_ok(src, child, known),
             (TypeKind::ErrorUnion { err, .. }, TypeKind::ErrorSet(_) | TypeKind::AnyError) => {
                 self.in_memory(err, src, false)
             }
-            (TypeKind::ErrorUnion { payload, .. }, _) => self.runtime_coercion_ok(src, payload),
+            (TypeKind::ErrorUnion { payload, .. }, _) => self.coercion_ok(src, payload, known),
             (TypeKind::Pointer(_), TypeKind::Pointer(_)) => true,
             (TypeKind::Pointer(p), TypeKind::Null) => p.size == PtrSize::C,
             (TypeKind::Pointer(p), TypeKind::Optional(child)) => {
@@ -318,26 +315,32 @@ impl Sema {
             }
             (TypeKind::Pointer(p), TypeKind::Int { signed, .. }) if p.size == PtrSize::C => {
                 let addr = if signed { TypeId::ISIZE } else { TypeId::USIZE };
-                self.runtime_coercion_ok(src, addr)
+                self.coercion_ok(src, addr, known)
             }
             (TypeKind::Enum(_), TypeKind::Union(u)) => u.tag_ty == Some(dst),
             (TypeKind::Union(u), TypeKind::Enum(_)) => {
-                u.tag_ty == Some(src)
-                    && (u.fields.iter()).all(|f| one_possible_value(&self.types, f.ty).is_some())
+                known
+                    || u.tag_ty == Some(src)
+                        && (u.fields.iter())
+                            .all(|f| one_possible_value(&self.types, f.ty).is_some())
             }
+            (TypeKind::Enum(_) | TypeKind::Union(_), TypeKind::EnumLiteral) => true,
+            (TypeKind::Pointer(p), TypeKind::ComptimeInt) => p.size == PtrSize::C,
+            // A function's body coerces as a pointer to it.
+            (TypeKind::Pointer(_), TypeKind::Fn(_)) => true,
             (TypeKind::Array(d), TypeKind::Array(s)) => {
                 d.len == s.len
                     && (d.sentinel.is_none() || d.sentinel == s.sentinel)
                     && self.in_memory(d.child, s.child, false)
             }
             (TypeKind::Array(d), TypeKind::Vector(s)) => {
-                d.len == u64::from(s.len) && self.runtime_coercion_ok(s.child, d.child)
+                d.len == u64::from(s.len) && self.coercion_ok(s.child, d.child, known)
             }
             (TypeKind::Vector(d), TypeKind::Array(s)) => {
-                u64::from(d.len) == s.len && self.runtime_coercion_ok(s.child, d.child)
+                u64::from(d.len) == s.len && self.coercion_ok(s.child, d.child, known)
             }
             (TypeKind::Vector(d), TypeKind::Vector(s)) => {
-                d.len == s.len && self.runtime_coercion_ok(s.child, d.child)
+                d.len == s.len && self.coercion_ok(s.child, d.child, known)
             }
             (
                 TypeKind::Struct(_) | TypeKind::Array(_) | TypeKind::Vector(_),

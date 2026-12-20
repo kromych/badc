@@ -1006,7 +1006,7 @@ fn zig_driver_rules() {
     let in_std = dir.join("in_std.zig");
     std::fs::write(
         &in_std,
-        "const std = @import(\"std\");\npub fn main() u8 { return std.math.maxInt(5); }\n",
+        "const std = @import(\"std\");\npub fn main() u8 { return std.math.maxInt(f32); }\n",
     )
     .unwrap();
     let out = badc().arg("-fsyntax-only").arg(&in_std).output().unwrap();

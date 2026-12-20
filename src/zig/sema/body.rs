@@ -12647,7 +12647,7 @@ impl<'a> FnAnalyzer<'a> {
     /// Reports the coercion of `value`, analyzed from `src` in the current
     /// scope, to `dst` where Zig rejects it: a run-time number coerces only
     /// to a type holding all its values, a comptime-known one if it fits,
-    /// and another run-time value as `runtime_coercion_ok` decides.
+    /// and any other value as `coercion_ok` decides.
     /// The comptime value coerced to `dst`'s payload, when that decided it.
     fn check_coercion(
         &mut self,
@@ -12699,7 +12699,12 @@ impl<'a> FnAnalyzer<'a> {
                 _ = (self.sema).coerce_comptime(self.file, value.span, cv, target);
                 return None;
             }
-            HirExprKind::Int(_) | HirExprKind::Float(_) => return None,
+            HirExprKind::Int(_) | HirExprKind::Float(_) => {
+                if !self.sema.coercion_ok(value.ty, dst, true) {
+                    (self.sema).err_coercion(self.file, value.span, value.ty, dst);
+                }
+                return None;
+            }
             _ if matches!(self.sema.types.get(value.ty), TypeKind::Enum(_))
                 && matches!(self.sema.types.get(target), TypeKind::Union(_)) =>
             {
@@ -12710,11 +12715,9 @@ impl<'a> FnAnalyzer<'a> {
                     .then(|| (self.sema).coerce_comptime(self.file, value.span, cv, target));
             }
             _ if self.sema.runtime_coerces(num_src, num_dst) => {
-                let t = &self.sema.types;
-                let num = |x: TypeId| t.int_info(x).is_some() || t.float_bits(x).is_some();
-                if !(num(value.ty) && num(dst))
-                    && !self.sema.runtime_coercion_ok(value.ty, dst)
-                    && self.try_eval_comptime(src, None).is_none()
+                if !self.sema.coercion_ok(value.ty, dst, false)
+                    && !(self.try_eval_comptime(src, None).is_some()
+                        && self.sema.coercion_ok(value.ty, dst, true))
                 {
                     (self.sema).err_coercion(self.file, value.span, value.ty, dst);
                 }
@@ -12723,6 +12726,15 @@ impl<'a> FnAnalyzer<'a> {
             _ => {}
         }
         match self.try_eval_comptime(src, None) {
+            Some(_) if !self.sema.coercion_ok(value.ty, dst, true) => {
+                (self.sema).err_coercion(self.file, value.span, value.ty, dst);
+                None
+            }
+            Some(cv) if target != dst => {
+                let c =
+                    (self.sema).coerce_comptime_payload(self.file, value.span, cv, (target, dst));
+                Some(c)
+            }
             Some(cv) => Some(self.sema.coerce_comptime(self.file, value.span, cv, target)),
             None => {
                 let (s, d) = if elementwise {

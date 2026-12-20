@@ -2730,10 +2730,11 @@ pub const meta = struct {
     fn IndexEnum(comptime names: []const [:0]const u8) type {
         comptime var bits: u16 = 0;
         while ((@as(usize, 1) << bits) < names.len) bits += 1;
-        comptime var values: [names.len]comptime_int = undefined;
-        for (0..names.len) |i| values[i] = i;
+        const IntTag = @Int(.unsigned, bits);
+        comptime var values: [names.len]IntTag = undefined;
+        for (0..names.len) |i| values[i] = @intCast(i);
         const final = values;
-        return @Enum(@Int(.unsigned, bits), .exhaustive, names, &final);
+        return @Enum(IntTag, .exhaustive, names, &final);
     }
 
     pub fn ArgsTuple(comptime Function: type) type {

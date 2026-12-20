@@ -3960,7 +3960,7 @@ impl Sema {
                 _ => src,
             };
         }
-        if self.kinds_never_coerce(src.ty, dst_ty) {
+        if !self.coercion_ok(src.ty, dst_ty, true) {
             self.err_coercion(file, span, src.ty, dst_ty);
             return TypedComptime::new(dst_ty, ComptimeVal::Undef);
         }
@@ -4313,7 +4313,10 @@ impl Sema {
                 }
             }
             TypeKind::Array(a) => {
-                if let ComptimeVal::Array(elems) | ComptimeVal::Struct(elems) = src.val {
+                if let ComptimeVal::Array(elems)
+                | ComptimeVal::Struct(elems)
+                | ComptimeVal::Vector(elems) = src.val
+                {
                     let src_kind = self.types.get(src.ty).clone();
                     let coerced: Vec<ComptimeVal> = elems
                         .into_iter()
@@ -4334,9 +4337,6 @@ impl Sema {
                         })
                         .collect();
                     return TypedComptime::new(dst_ty, ComptimeVal::Array(coerced));
-                }
-                if let ComptimeVal::Vector(elems) = src.val {
-                    return TypedComptime::new(dst_ty, ComptimeVal::Array(elems));
                 }
             }
             TypeKind::Vector(v) => {

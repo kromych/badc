@@ -671,6 +671,7 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 | "finish"
         ) && ty_args.is_empty()
             && args.is_empty())
+            || (method == "partition" && ty_args.is_empty() && args.len() == 1)
             || (method == "collect"
                 && args.is_empty()
                 && ty_args.iter().any(|ga| {

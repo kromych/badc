@@ -1070,6 +1070,14 @@ fn match_fragment(
             }
             return None;
         }
+        if fg == FragGroup::Expr && frag == FragSpec::Literal {
+            let inner = &tokens[pos + 1..end - 1];
+            if !inner.is_empty()
+                && match_fragment(inner, 0, FragSpec::Literal, probe) == Some(inner.len())
+            {
+                return Some(end);
+            }
+        }
     }
     match frag {
         FragSpec::Ident => match &tokens[pos].kind {
@@ -2663,7 +2671,8 @@ fn transcribe_seq(
                 };
                 let (toks, frag) = lookup_binding(b, indices, name, *mspan)?;
                 if let Some(group) = frag.group_tag()
-                    && (toks.len() > 1 || group == FragGroup::Ty)
+                    && !toks.is_empty()
+                    && (toks.len() > 1 || matches!(group, FragGroup::Ty | FragGroup::Expr))
                     && !matches!(toks.first().map(|t| &t.kind), Some(TokenKind::FragOpen(g)) if *g == group)
                 {
                     out.push(Token::new(TokenKind::FragOpen(group), call_span));

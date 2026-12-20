@@ -98,12 +98,39 @@ impl<'a> BodyChecker<'a> {
         generics: &[GenericParam],
         tpl_mod: usize,
     ) -> Option<TypeId> {
-        let bounds = generics.iter().find_map(|g| match g {
-            GenericParam::Type {
-                name, trait_bounds, ..
-            } if name == pname && !trait_bounds.is_empty() => Some(trait_bounds.clone()),
-            _ => None,
-        })?;
+        self.unique_int_for_param_bounds_with_where(pname, generics, &[], tpl_mod)
+    }
+
+    pub(in super::super) fn unique_int_for_param_bounds_with_where(
+        &mut self,
+        pname: &str,
+        generics: &[GenericParam],
+        where_trait_bounds: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],
+        tpl_mod: usize,
+    ) -> Option<TypeId> {
+        let mut bounds: Vec<Vec<String>> = generics
+            .iter()
+            .find_map(|g| match g {
+                GenericParam::Type {
+                    name, trait_bounds, ..
+                } if name == pname => Some(trait_bounds.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        for (lhs, bp, bargs) in where_trait_bounds {
+            if bargs.is_empty()
+                && matches!(
+                    &lhs.kind,
+                    TypeExprKind::Path { segs, args }
+                        if segs.len() == 1 && args.is_empty() && segs[0] == pname
+                )
+            {
+                bounds.push(bp.clone());
+            }
+        }
+        if bounds.is_empty() {
+            return None;
+        }
         let mut req_tids = Vec::new();
         for bp in &bounds {
             if let Some(last) = bp.last()

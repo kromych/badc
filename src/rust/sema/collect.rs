@@ -794,6 +794,7 @@ impl Sema {
         self.pending_fns.push(PendingFn {
             mod_id,
             file,
+            origin_file: super::extract_origin_file_attr(attrs),
             self_ty,
             impl_trait_id: None,
             fn_id: fid,
@@ -912,6 +913,7 @@ impl Sema {
         let pf = PendingFn {
             mod_id,
             file,
+            origin_file: super::extract_origin_file_attr(attrs),
             self_ty,
             impl_trait_id: None,
             fn_id: fid,

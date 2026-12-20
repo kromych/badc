@@ -1087,7 +1087,15 @@ impl<'a> BodyChecker<'a> {
                         // Already registered in the block pre-pass above.
                     }
                     StmtKind::Expr { expr, has_semi } => {
-                        let e = match self.check_expr(expr, None) {
+                        let stmt_exp = if *has_semi
+                            && let ExprKind::Try(inner) = &expr.kind
+                            && self.expr_has_unbound_generic_ret(inner)
+                        {
+                            Some(TY_UNIT)
+                        } else {
+                            None
+                        };
+                        let e = match self.check_expr(expr, stmt_exp) {
                             Ok(e) => e,
                             Err(err) => {
                                 if !did_recheck {

@@ -250,7 +250,7 @@ impl Sema {
         trait_arg_tys: &[TypeId],
         depth: usize,
     ) -> bool {
-        if depth > 128 {
+        if depth > 64 {
             self.trait_depth_limit_hit = true;
             return false;
         }
@@ -274,17 +274,31 @@ impl Sema {
             {
                 return cached;
             }
+            if self.trait_impl_active_noargs.contains(&key) {
+                self.trait_cycle_hit = true;
+                return false;
+            }
             let prev_hit = self.trait_depth_limit_hit;
+            let prev_cycle = self.trait_cycle_hit;
             self.trait_depth_limit_hit = false;
+            self.trait_cycle_hit = false;
+            self.trait_impl_active_noargs.push(key);
             let res = self.type_implements_trait_depth_uncached(
                 concrete_ty,
                 trait_id,
                 trait_arg_tys,
                 depth,
             );
+            self.trait_impl_active_noargs.pop();
             let hit = self.trait_depth_limit_hit;
-            self.trait_depth_limit_hit = prev_hit || hit;
-            if self.trait_impls.len() == cur_len && (res || (!hit && can_cache_neg)) {
+            let cycle = self.trait_cycle_hit;
+            self.trait_depth_limit_hit = if res { prev_hit } else { prev_hit || hit };
+            self.trait_cycle_hit = if res { prev_cycle } else { prev_cycle || cycle };
+            let at_root =
+                self.trait_impl_active_noargs.is_empty() && self.trait_impl_active.is_empty();
+            if self.trait_impls.len() == cur_len
+                && (res || (!hit && (!cycle || at_root) && can_cache_neg))
+            {
                 self.type_impls_trait_cache_noargs.1.insert(key, res);
             }
             return res;
@@ -305,13 +319,29 @@ impl Sema {
         {
             return cached;
         }
+        if self.trait_impl_active.iter().any(|(t, tr, args)| {
+            *t == concrete_ty && *tr == trait_id && args.as_slice() == trait_arg_tys
+        }) {
+            self.trait_cycle_hit = true;
+            return false;
+        }
         let prev_hit = self.trait_depth_limit_hit;
+        let prev_cycle = self.trait_cycle_hit;
         self.trait_depth_limit_hit = false;
+        self.trait_cycle_hit = false;
+        self.trait_impl_active
+            .push((concrete_ty, trait_id, trait_arg_tys.to_vec()));
         let res =
             self.type_implements_trait_depth_uncached(concrete_ty, trait_id, trait_arg_tys, depth);
+        self.trait_impl_active.pop();
         let hit = self.trait_depth_limit_hit;
-        self.trait_depth_limit_hit = prev_hit || hit;
-        if self.trait_impls.len() == cur_len && (res || (!hit && can_cache_neg)) {
+        let cycle = self.trait_cycle_hit;
+        self.trait_depth_limit_hit = if res { prev_hit } else { prev_hit || hit };
+        self.trait_cycle_hit = if res { prev_cycle } else { prev_cycle || cycle };
+        let at_root = self.trait_impl_active_noargs.is_empty() && self.trait_impl_active.is_empty();
+        if self.trait_impls.len() == cur_len
+            && (res || (!hit && (!cycle || at_root) && can_cache_neg))
+        {
             self.type_impls_trait_cache
                 .1
                 .insert((concrete_ty, trait_id, trait_arg_tys.to_vec()), res);

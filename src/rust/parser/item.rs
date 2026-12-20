@@ -2485,12 +2485,19 @@ impl<'a> Parser<'a> {
                                     self.define_macro(d);
                                 }
                                 if is_pub {
+                                    let full_mp = self.full_mod_prefix();
                                     let exp = alloc::rc::Rc::make_mut(&mut self.exported_macros);
-                                    exp.entry(String::from(leaf)).or_insert_with(|| {
+                                    let make_def = || {
                                         let mut d = def.clone();
                                         d.name = String::from(leaf);
                                         d
-                                    });
+                                    };
+                                    if full_mp.is_empty() {
+                                        exp.entry(String::from(leaf)).or_insert_with(make_def);
+                                    } else {
+                                        let qkey = alloc::format!("{}::{leaf}", full_mp.join("::"));
+                                        exp.entry(qkey).or_insert_with(make_def);
+                                    }
                                 }
                             }
                             return matched;
@@ -2505,14 +2512,21 @@ impl<'a> Parser<'a> {
                     if let Some(ext) = self.extern_macros
                         && let Some(crate_macros) = ext.get(cname)
                     {
+                        let full_mp = self.full_mod_prefix();
                         for (k, def) in crate_macros {
                             if k.contains("::") {
                                 continue;
                             }
                             self.define_macro(def.clone());
                             if is_pub {
-                                alloc::rc::Rc::make_mut(&mut self.exported_macros)
-                                    .insert(def.name.clone(), def.clone());
+                                let exp = alloc::rc::Rc::make_mut(&mut self.exported_macros);
+                                if full_mp.is_empty() {
+                                    exp.entry(def.name.clone()).or_insert_with(|| def.clone());
+                                } else {
+                                    let qkey =
+                                        alloc::format!("{}::{}", full_mp.join("::"), def.name);
+                                    exp.entry(qkey).or_insert_with(|| def.clone());
+                                }
                             }
                         }
                         return true;

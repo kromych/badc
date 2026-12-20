@@ -1074,25 +1074,63 @@ impl<'a> BodyChecker<'a> {
                         .instantiate_generic_type_mono(opt_gid, vec![MonoArg::Type(pt)], span)
             {
                 recv_exp = Some(ot);
-            } else if !self.receiver_is_option_like(receiver)
-                && !cbody_is_option
-                && let Some(et) = expected
-                && let Some(err_ty) = match self.sema.types.get(et) {
-                    TypeKind::Enum(en) => en
-                        .variants
-                        .iter()
-                        .find(|v| v.name == "Err" && v.fields.len() == 1)
-                        .map(|v| v.fields[0].ty),
-                    _ => None,
+            } else if !self.receiver_is_option_like(receiver) && !cbody_is_option {
+                let err_ty_opt = expected
+                    .and_then(|et| match self.sema.types.get(et) {
+                        TypeKind::Enum(en) => en
+                            .variants
+                            .iter()
+                            .find(|v| v.name == "Err" && v.fields.len() == 1)
+                            .map(|v| v.fields[0].ty),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        let ExprKind::Call { callee, .. } = &receiver.kind else {
+                            return None;
+                        };
+                        let ExprKind::Path { segs, .. } = &callee.kind else {
+                            return None;
+                        };
+                        let gfid = self.sema.resolve_generic_fn_path(segs, self.mod_id)?;
+                        let tpl = self.sema.generic_fns[gfid.0 as usize].clone();
+                        let ret_te = tpl.decl.ret.as_ref()?;
+                        let (umod, exp_rt) =
+                            self.expand_type_alias_for_unify(tpl.mod_id, ret_te.clone());
+                        let TypeExprKind::Path {
+                            segs: rsegs,
+                            args: rargs,
+                        } = &exp_rt.kind
+                        else {
+                            return None;
+                        };
+                        if rargs.len() != 2
+                            || self
+                                .sema
+                                .resolve_generic_type_path(rsegs, umod)
+                                .map(|g| self.unwrap_generic_type_alias(g))
+                                != self.sema.core_result_gid()
+                        {
+                            return None;
+                        }
+                        if let GenericArg::Type(err_te) = &rargs[1] {
+                            self.sema.resolve_type(err_te, umod, None).ok()
+                        } else {
+                            None
+                        }
+                    });
+                if let Some(err_ty) = err_ty_opt
+                    && let Some(res_gid) = self.sema.core_result_gid()
+                    && let Ok(rt) = self.sema.instantiate_generic_type_mono(
+                        res_gid,
+                        vec![MonoArg::Type(pt), MonoArg::Type(err_ty)],
+                        span,
+                    )
+                {
+                    recv_exp = Some(rt);
+                    if map_recv_try_ok.is_none() {
+                        map_recv_try_ok = Some(pt);
+                    }
                 }
-                && let Some(res_gid) = self.sema.core_result_gid()
-                && let Ok(rt) = self.sema.instantiate_generic_type_mono(
-                    res_gid,
-                    vec![MonoArg::Type(pt), MonoArg::Type(err_ty)],
-                    span,
-                )
-            {
-                recv_exp = Some(rt);
             }
         }
         if recv_exp.is_none()

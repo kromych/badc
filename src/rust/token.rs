@@ -387,14 +387,60 @@ impl TokenKind {
             }
             TokenKind::UnknownSuffixedLit(raw) => raw.clone(),
             TokenKind::CharLit(c) => format!("{c:?}"),
-            TokenKind::ByteLit(b) => format!("b'{}'", *b as char),
+            TokenKind::ByteLit(b) => {
+                let mut out = String::from("b'");
+                match *b {
+                    b'\\' => out.push_str("\\\\"),
+                    b'\'' => out.push_str("\\'"),
+                    b'\n' => out.push_str("\\n"),
+                    b'\r' => out.push_str("\\r"),
+                    b'\t' => out.push_str("\\t"),
+                    b'\0' => out.push_str("\\0"),
+                    0x20..=0x7e => out.push(*b as char),
+                    other => out.push_str(&format!("\\x{other:02x}")),
+                }
+                out.push('\'');
+                out
+            }
             TokenKind::StrLit(s) => format!("{s:?}"),
             TokenKind::RawStrLit(s, hashes) => {
                 let h = "#".repeat(*hashes as usize);
                 format!("r{h}\"{s}\"{h}")
             }
-            TokenKind::ByteStrLit(bytes) => format!("b\"{}\"", String::from_utf8_lossy(bytes)),
-            TokenKind::CStrLit(bytes) => format!("c\"{}\"", String::from_utf8_lossy(bytes)),
+            TokenKind::ByteStrLit(bytes) => {
+                let mut out = String::from("b\"");
+                for &b in bytes {
+                    match b {
+                        b'\\' => out.push_str("\\\\"),
+                        b'"' => out.push_str("\\\""),
+                        b'\n' => out.push_str("\\n"),
+                        b'\r' => out.push_str("\\r"),
+                        b'\t' => out.push_str("\\t"),
+                        b'\0' => out.push_str("\\0"),
+                        0x20..=0x7e => out.push(b as char),
+                        other => out.push_str(&format!("\\x{other:02x}")),
+                    }
+                }
+                out.push('"');
+                out
+            }
+            TokenKind::CStrLit(bytes) => {
+                let mut out = String::from("c\"");
+                for &b in bytes {
+                    match b {
+                        b'\\' => out.push_str("\\\\"),
+                        b'"' => out.push_str("\\\""),
+                        b'\n' => out.push_str("\\n"),
+                        b'\r' => out.push_str("\\r"),
+                        b'\t' => out.push_str("\\t"),
+                        b'\0' => out.push_str("\\0"),
+                        0x20..=0x7e => out.push(b as char),
+                        other => out.push_str(&format!("\\x{other:02x}")),
+                    }
+                }
+                out.push('"');
+                out
+            }
             TokenKind::LParen => String::from("("),
             TokenKind::RParen => String::from(")"),
             TokenKind::LBracket => String::from("["),

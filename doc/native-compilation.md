@@ -1,7 +1,8 @@
 # Native compilation
 
-badc compiles and links for five targets from any host. It carries its own
-assembler and linker, so a build needs no `ld`, `lld`, or `link.exe`. This page
+badc compiles and links for nine targets from any host. It carries its own
+assembler and linker, so a build needs no `ld`, `lld`, `wasm-ld`, or
+`link.exe`. This page
 covers the targets, object and image formats, the linker, the bundled headers
 and their library bindings, the instruction-set baseline, optimization, and the
 code-generation options for kernel and firmware builds.
@@ -14,6 +15,7 @@ code-generation options for kernel and firmware builds.
 - [Linking](#linking)
   - [Undefined and weak references](#undefined-and-weak-references)
   - [Unwind tables](#unwind-tables)
+- [WebAssembly and WASI](#webassembly-and-wasi)
 - [Language and predefined macros](#language-and-predefined-macros)
 - [Headers and bindings](#headers-and-bindings)
   - [The Windows C runtime](#the-windows-c-runtime)
@@ -40,6 +42,10 @@ code-generation options for kernel and firmware builds.
 | `linux-x64`     | `linux-x86-64`, `x86_64-unknown-linux-gnu`                      | ELF    | LP64       |
 | `windows-x64`   | `windows-x86-64`, `x86_64-pc-windows-gnu`, `x86_64-pc-windows-msvc` | PE32+  | LLP64      |
 | `windows-arm64` | `windows-aarch64`, `aarch64-pc-windows-gnullvm`, `aarch64-pc-windows-msvc` | PE32+  | LLP64      |
+| `wasm32`        | `wasm32-unknown-unknown`                                        | WebAssembly | ILP32 |
+| `wasm32-wasi`   | `wasm32-wasip1`                                                 | WebAssembly | ILP32 |
+| `wasm64`        | `wasm64-unknown-unknown`                                        | WebAssembly | LP64  |
+| `wasm64-wasi`   | `wasm64-wasip1`                                                 | WebAssembly | LP64  |
 
 The default is the host. `-target <spec>` and `--target <spec>` are the same
 as `--target=<spec>`. On `linux-x64`, `-m16` and `-m32` assemble an
@@ -84,6 +90,38 @@ ARMv8.4-A with FP16, DotProd, FHM, AES, PMULL, SHA3, and SHA512, plus FRINTTS,
 FlagM2, SB, and SSBS from ARMv8.5-A, without BTI, BF16, or I8MM. The emitted
 code may use any instruction of the set at any optimization level. A processor
 that lacks one is not a target.
+
+The WebAssembly targets (`wasm32`, `wasm32-wasi`, `wasm64`, and
+`wasm64-wasi`) use the WebAssembly 2.0 core instruction set: the
+sign-extension operators, bulk memory (`memory.copy` and `memory.fill`), and
+the non-trapping float-to-int conversions, predefining `__wasm_sign_ext__`,
+`__wasm_bulk_memory__`, and `__wasm_nontrapping_fptoint__`. `wasm64` and
+`wasm64-wasi` use 64-bit memory and tables (`memory64` and `table64`): the
+memory, and the function table a module declares when it takes a function's
+address, carry the 64-bit index limits flag, and an engine runs the module
+only if it accepts both. Node.js 22 accepts the 64-bit memory and rejects the
+64-bit table. The test suites probe the engine for each with
+`WebAssembly.validate` and record as a skip each module that declares one the
+engine lacks; the fuzz scripts refuse a wasm64 target on such an engine. Each
+proposal below is off by default, so a module uses only WebAssembly 2.0
+unless a flag turns one on:
+
+- `-msimd128`: 128-bit SIMD. GNU vectors of 16 bytes and the vectorizer's
+  loops and SLP groups under `-O` lower to `v128` instructions. Defines
+  `__wasm_simd128__`.
+- `-mtail-call`: a call in tail position is a `return_call` or
+  `return_call_indirect`. Defines `__wasm_tail_call__`.
+- `-fwasm-exceptions`: `setjmp` and `longjmp` lower to the exception-handling
+  instructions (`try_table` and `throw`) and a tag section. Defines
+  `__wasm_exception_handling__` and `__WASM_EXCEPTIONS__`.
+- `-matomics`: the threads proposal. Atomic operations lower to the atomic
+  instructions and `atomic.fence`, memory is shared with a bounded maximum,
+  thread-local storage is a passive `.tdata` segment that
+  `__wasm_init_tls(ptr)` copies to the block `__tls_base` points at, and
+  `__tls_size` and `__tls_align` describe it. Defines `__wasm_atomics__`.
+
+`-mno-simd128`, `-mno-tail-call`, `-fno-wasm-exceptions`, and `-mno-atomics`
+turn a proposal off again.
 
 `-mno-sse` and `-mgeneral-regs-only` take the floating-point and vector
 registers out of the set ([Hardening and code-model
@@ -153,10 +191,15 @@ badc -o app main.c -L. -lfoo      # links against libfoo.a
 ```
 
 `-c` writes one object per source; `-o` names it only when there is one
-source. For every target the object is an ELF64 `ET_REL` file: machine code in
+source. For native targets the object is an ELF64 `ET_REL` file: machine code in
 `.text`, static storage in `.data` and `.bss`, a symbol table, `.rela.*`
-relocations, and a `.note.badc` section of records badc's linker reads. The
-target is fixed at compile time. A Linux object also links with GNU ld or lld.
+relocations, and a `.note.badc` section of records badc's linker reads. On
+the WebAssembly targets the object is a relocatable WebAssembly module in the
+Tool Conventions' format: a `linking` section of version 2 and `reloc.CODE`
+and `reloc.DATA` sections over padded LEB128 fields of 5 bytes, or 10 on
+`wasm64`. badc's linker also reads the objects and `ar` archives clang
+writes for `--target=wasm32` and `--target=wasm64`. The target is fixed at
+compile time. A Linux object also links with GNU ld or lld.
 The address of an external symbol, and a data load from one, go through the
 GOT, so the object links into a PIE the system toolchain builds. Under
 `-fno-plt` (`-fplt` restores the default), a call to a library binding or to
@@ -278,6 +321,7 @@ itself, with no `lib` prefix or suffix added, as GNU ld does:
 | ELF    | `usr/lib64`, `lib64`, `usr/lib`, `lib`, `usr/lib/<arch>-linux-gnu`, `lib/<arch>-linux-gnu` |
 | Mach-O | `usr/lib`, `usr/local/lib`                                                  |
 | PE     | `lib`, `usr/lib`                                                            |
+| Wasm   | `lib/<arch>-wasi`, `lib/<arch>-wasip1`, `lib`, with `<arch>` `wasm32` or `wasm64` |
 
 On PE, `-l<name>` that no directory resolves and that names one of the
 Windows system DLLs badc describes (`kernel32`, `user32`, `gdi32`,
@@ -447,6 +491,60 @@ the main executable, which no load command names.
   is given. A `-g` image also carries the CFI in `.debug_frame`. An input's
   `.eh_frame` is kept, and the `ld` persona's `--eh-frame-hdr` indexes it.
 
+## WebAssembly and WASI
+
+`wasm32` and `wasm64` build a freestanding module: no startup code and no C
+library, only the compiler-rt routines that `__int128` and binary128
+`long double` operations call. `wasm32-wasi` and `wasm64-wasi` build a WASI
+Preview 1 command module. Its `_start` calls the constructors, `main` and
+`exit`, and badc's C library provides the C17 library and the POSIX file,
+directory, time, `<regex.h>`, and `<getopt.h>` interfaces over the
+`wasi_snapshot_preview1` imports, with `malloc` growing memory from
+`__heap_base`. With `--sysroot=<dir>`, a link takes `crt1-command.o` or
+`crt1.o` and `libc.a` from `lib/<arch>-wasi` instead. WASI Preview 1 passes
+32-bit addresses, so `wasm64-wasi` calls it through thunks and caps memory at
+4 GiB (65536 pages).
+
+Calls follow the Tool Conventions' Basic C ABI: a struct or union of one
+scalar is passed as that scalar, any other aggregate by reference, and a
+variadic call passes its arguments in a buffer. Memory holds the shadow stack
+first, which `__stack_pointer` addresses, then the read-only data, the data,
+the zero-filled data, and the heap from `__heap_base`. Slot 0 of the function
+table is empty, so a call through a null pointer traps. A link builds
+`__wasm_call_ctors` from the objects' constructors in priority order, and a
+WASI module registers the destructors with `atexit`.
+
+`__attribute__((import_module("m")))` and `__attribute__((import_name("n")))`
+name a host import, `__attribute__((export_name("n")))` an export, and so do
+`#pragma dylib`, `#pragma binding`, and `#pragma export`.
+`__builtin_wasm_memory_size(0)` and `__builtin_wasm_memory_grow(0, n)` are
+`memory.size` and `memory.grow`.
+
+The WebAssembly link options:
+
+| option | effect |
+|--------|--------|
+| `--export=<sym>` | export `<sym>` (repeatable) |
+| `--export-all` | export every defined global symbol that is not `visibility("hidden")` |
+| `--no-entry` | a module with no `_start`, whose exports a host calls |
+| `--no-gc-sections` | keep the functions and data no export, entry, or constructor reaches; a link drops them by default, as `wasm-ld` does |
+| `--import-memory` | import memory as `env.memory` instead of defining it |
+| `--initial-memory=<n>`, `--max-memory=<n>` | the initial and maximum memory in bytes, a multiple of 64 KiB |
+| `--stack-size=<n>`, `-Wl,-z,stack-size=<n>` | the shadow stack in bytes, 64 KiB by default |
+| `--allow-undefined` | an undefined function is an import from `env` |
+| `--strip-debug` | no `.debug_*` sections |
+
+`-S` writes the module as WAT. `-g` writes DWARF 4 in custom sections
+(`.debug_info`, `.debug_abbrev`, `.debug_line`, and `.debug_str`) with
+offsets relative to the code section, 32-bit on `wasm32` and 64-bit on
+`wasm64`, and `DW_OP_WASM_location` for variables in Wasm locals. The
+Modula-2, Hare, C3, Zig, and Fortran frontends build for the four targets,
+and their objects link with C objects and archives. `--jit` does not run a
+WebAssembly target. `--interp` runs a C program for one: the linker-defined
+`__heap_base` and the `memory.size` and `memory.grow` built-ins are not
+defined there, and the other frontends refuse `--interp` on `wasm32` and
+`wasm32-wasi`.
+
 ## Language and predefined macros
 
 badc compiles C17 by default, with part of C23 and much of the GNU C extension
@@ -464,6 +562,12 @@ Target macros:
 | `_WIN32`, `_WIN64`, `__BADC_WINDOWS__`     | Windows targets                   |
 | `__APPLE__`, `__MACH__`, `__APPLE_CC__` 1  | macOS                             |
 | `__linux__`, `__ELF__`                     | Linux                             |
+| `__wasm__`, `__wasm`                       | WebAssembly                       |
+| `__wasm32__`, `__wasm32`, `__ILP32__`, `_ILP32` | `wasm32`, `wasm32-wasi`      |
+| `__wasm64__`, `__wasm64`, `__wasm_memory64__`, `__LP64__` | `wasm64`, `wasm64-wasi` |
+| `__wasi__`                                 | `wasm32-wasi`, `wasm64-wasi`      |
+| `__wasm_sign_ext__`, `__wasm_bulk_memory__`, `__wasm_nontrapping_fptoint__` | WebAssembly |
+| `__wasm_simd128__`, `__wasm_tail_call__`, `__wasm_exception_handling__`, `__WASM_EXCEPTIONS__`, `__wasm_atomics__` | WebAssembly, under the proposal's flag |
 | `__USER_LABEL_PREFIX__`                    | every target: `_` on macOS, empty elsewhere, a C identifier's assembler prefix |
 | `__BADC_JIT__`, `__BADC_INTERP__`          | 1 for every unit `--jit` / `--interp` runs |
 
@@ -790,6 +894,10 @@ implement is refused, so a configure-time probe gets a true answer.
 | `-mcmodel=tiny` | `linux-aarch64` only |
 | `-mno-sse`, `-mgeneral-regs-only` | keep the code off the floating-point and vector registers: a `float` or `double` only copied moves through a general register, and any other floating-point value, an aggregate passed or returned in a floating-point register included, is an error (B4006) |
 | `-mstrict-align` | each generated access at most as wide as its operand's alignment |
+| `-msimd128`, `-mno-simd128` | WebAssembly only: 128-bit SIMD on or off ([WebAssembly and WASI](#webassembly-and-wasi)) |
+| `-mtail-call`, `-mno-tail-call` | WebAssembly only: tail calls on or off |
+| `-fwasm-exceptions`, `-fno-wasm-exceptions` | WebAssembly only: `setjmp` and `longjmp` over the exception-handling instructions, or not |
+| `-matomics`, `-mno-atomics` | WebAssembly only: atomic instructions, shared memory, and per-thread storage on or off |
 | `-fPIC`, `-fpic`, `-fPIE`, `-fpie` | position-independent `-c` object |
 | `-mindirect-branch=keep\|thunk-extern\|thunk-inline` | retpoline thunks for indirect branches (x86-64) |
 | `-mfunction-return=keep\|thunk-extern` | return thunk (x86-64) |

@@ -4,9 +4,11 @@ Besides C, badc compiles Modula-2, Hare, C3, Zig and Fortran. Each frontend
 lowers its language straight onto badc's SSA IR (`Program`), with no C
 intermediate, so a program in any of them takes the same path as a C program:
 the optimizer (`-O`, `--verify-ssa`), the interpreter (`--interp`), the JIT
-(`--jit`), the assembler and linker, `-g` debug information, and the five native
+(`--jit`), the assembler and linker, `-g` debug information, the five native
 targets (`linux-x64`, `linux-aarch64`, `macos-aarch64`, `windows-x64`,
-`windows-aarch64`).
+`windows-aarch64`), and the WebAssembly targets (`wasm32`, `wasm32-wasi`,
+`wasm64`, `wasm64-wasi`). `--jit` runs no WebAssembly target, and `--interp`
+runs none of `wasm32` and `wasm32-wasi`.
 
 Each frontend is an opt-in Cargo feature that is part of neither `default` nor
 `full`. Without it, its source files are unrecognized inputs and its options
@@ -41,6 +43,7 @@ badc -O hello.mod -o hello && ./hello          # native executable
 badc --jit hello.c3                            # run in the host JIT
 badc --interp hello.ha                         # run in the interpreter
 badc -O --target=windows-x64 hello.mod -o hello.exe
+badc -O --target=wasm32-wasi hello.zig -o hello.wasm
 ```
 
 The [playground](https://badc.dev/playground/) compiles, runs and links them
@@ -113,7 +116,8 @@ function: on Windows, the C99 `printf` family and `fflush` and `fclose`.
 Each frontend has its unit tests
 (`cargo test --features "full modula2 hare c3 zig fortran" --lib -- m2:: hare:: c3:: zig:: fortran::`)
 and CLI tests (`tests/cli_modula2.rs`, `tests/cli_hare_smoke.rs`,
-`tests/cli_c3.rs`, `tests/cli_zig.rs`, `tests/cli_fortran.rs`), and a demo
+`tests/cli_c3.rs`, `tests/cli_zig.rs`, `tests/cli_fortran.rs`, and, for the
+WebAssembly targets, `tests/cli_wasm_frontends.rs`), and a demo
 that runs a body of upstream code through it and fails when a file or test
 it expects to pass on the host does not: the Modula-2, Hare, C3 and Zig
 demos list those in `demos/<language>/expected/<host>.txt`, and the Fortran
@@ -153,7 +157,8 @@ All these demos fetch the upstream sources from the vendor-deps mirror.
   that uses it targets macOS and Windows with the ports in
   `demos/hare/patches` applied, where Windows leaves out `unix::passwd`,
   `unix::signal` and `wordexp` and `net::unix` passes no descriptors; a
-  standalone Hare program runs on all five targets.
+  standalone Hare program runs on all five native targets and the
+  WebAssembly targets.
 * C3: on Windows, a program that imports `lib/std` does not link yet; on
   macOS, such a program stops under `--interp` and `--jit`.
 * Zig: the bundled `std` is a subset.

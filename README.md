@@ -27,13 +27,14 @@ real-world software needs. The other languages are opt-in features (see
 [Languages](#languages)).
 
 From any host, `badc` builds native images for macOS on ARM64, Linux on ARM64
-and x86-64, and Windows on ARM64 and x86-64. CI runs more than 90 jobs and
-about 7,000 tests on every pull request and every push to `master`. The tests
-run a second time with the register allocator held to two registers per bank.
-Each test program must give the same result in the interpreter and natively. The
-SSA and the x86-64 and ARM64 assembly of every test fixture are kept as
-snapshots, so each change shows its effect on the code as a diff. Daily csmith
-jobs compare `badc -O` against `-O0` and against the reference compilers.
+and x86-64, and Windows on ARM64 and x86-64, and WebAssembly modules,
+freestanding or for WASI, with 32-bit or 64-bit memory. CI runs more than 90
+jobs and about 7,000 tests on every pull request and every push to `master`.
+The tests run a second time with the register allocator held to two registers
+per bank. Each test program must give the same result in the interpreter and
+natively. The SSA and the x86-64 and ARM64 assembly of every test fixture are
+kept as snapshots, so each change shows its effect on the code as a diff. Daily
+csmith jobs compare `badc -O` against `-O0` and against the reference compilers.
 
 Each release ships two single-binary compilers per target. `badc` compiles C,
 and `badc-x` compiles all six languages. The project can also be used as a
@@ -71,9 +72,9 @@ Rust library.
 
 A program in any of them takes the path a C program takes: the optimizer
 (`-O`), the interpreter (`--interp`), the JIT (`--jit`), `-g` debug
-information, and the five native targets. Modula-2, C3, Zig, and Fortran
-sources share a command line with C and call it, and are called from it, under
-the C ABI; Hare modules compile to objects that badc's linker links.
+information, the five native targets, and WebAssembly. Modula-2, C3, Zig, and
+Fortran sources share a command line with C and call it, and are called from
+it, under the C ABI; Hare modules compile to objects that badc's linker links.
 [Languages](./doc/languages.md) says how to enable and run each one, how they
 mix with C, what is checked, and the limits.
 

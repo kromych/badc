@@ -40,12 +40,17 @@ M1's ARMv8.4-A ([baseline](./native-compilation.md#instruction-set-baseline)).
 A macOS image carries the ad-hoc code signature Apple's linker writes, so one
 built on Linux or Windows runs on a Mac as written.
 
+It also writes WebAssembly modules: freestanding (`wasm32`, `wasm64`) or WASI
+Preview 1 commands with a bundled C library (`wasm32-wasi`, `wasm64-wasi`),
+and relocatable objects its linker joins with clang's
+([WebAssembly and WASI](./native-compilation.md#webassembly-and-wasi)).
+
 ## Ship as one binary
 
 The headers and the C runtime are built into the binary; `--install` writes
-them to disk for editing. badc needs no `ld`, `lld`, or `link.exe`, and its
-linker can stand in for `LD=` in an existing build. It assembles `.s` and `.S`
-files and inline `asm`.
+them to disk for editing. badc needs no `ld`, `lld`, `wasm-ld`, or `link.exe`,
+and its linker can stand in for `LD=` in an existing build. It assembles `.s`
+and `.S` files and inline `asm`.
 
 ## Optimize
 
@@ -91,9 +96,10 @@ interpreter that keeps code apart from data and can check every heap access
 
 Opt-in frontends lower Modula-2 (ISO, PIM and gm2's dialects), Hare 0.26.3,
 C3, Zig and Fortran onto the same SSA IR as C, so programs in them run under
-`--interp` and `--jit`, are optimized, and are emitted for the five targets.
-Modula-2, C3, Zig and Fortran sources share a command line with C and call
-it, and are called from it, under the C ABI ([languages](./languages.md)).
+`--interp` and `--jit`, are optimized, and are emitted for the five targets
+and WebAssembly. Modula-2, C3, Zig and Fortran sources share a command line
+with C and call it, and are called from it, under the C ABI
+([languages](./languages.md)).
 
 ## Be a library
 

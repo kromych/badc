@@ -182,6 +182,14 @@ enum Sym {
     Module(usize),
     SelfModule,
     Builtin(Builtin),
+    /// A field of the record a WITH statement opens, addressed through the
+    /// statement's saved designator address.
+    WithField {
+        base_local: LocalId,
+        rec_ty: M2TypeId,
+        offset: u64,
+        ty: M2TypeId,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -193,12 +201,6 @@ struct ModuleExports {
 }
 
 #[derive(Debug, Clone)]
-struct WithScope {
-    base_local: LocalId,
-    rec_ty: M2TypeId,
-}
-
-#[derive(Debug, Clone)]
 struct ProcCtx {
     id: ProcId,
     depth: u32,
@@ -206,7 +208,6 @@ struct ProcCtx {
     is_main: bool,
     in_except: bool,
     loop_depth: u32,
-    with_scopes: Vec<WithScope>,
 }
 
 pub fn analyze_unit(unit: &CompilationUnit) -> Result<TypedProgram, Vec<ParseError>> {
@@ -1101,7 +1102,6 @@ impl Sema {
                 is_main: true,
                 in_except: false,
                 loop_depth: 0,
-                with_scopes: Vec::new(),
             });
             let (body, except_body) = match &block.init {
                 Some(init) => {
@@ -1170,7 +1170,6 @@ impl Sema {
             is_main: false,
             in_except: false,
             loop_depth: 0,
-            with_scopes: Vec::new(),
         });
         let stmts = self.check_stmts(unit, &body.normal);
         let except_body = body.except.as_ref().map(|ex_stmts| {
@@ -2138,7 +2137,6 @@ impl Sema {
             is_main: false,
             in_except: false,
             loop_depth: 0,
-            with_scopes: Vec::new(),
         });
 
         for (i, p) in params.iter().enumerate() {
@@ -4549,13 +4547,21 @@ impl Sema {
                     captured: false,
                     span: target.span,
                 });
-                self.proc_stack
-                    .last_mut()
-                    .unwrap()
-                    .with_scopes
-                    .push(WithScope { base_local, rec_ty });
+                self.push_scope();
+                if let M2TypeKind::Record { fields } = &self.types.get(rec_ty).kind {
+                    let scope = self.scopes.last_mut().expect("WITH scope");
+                    for f in fields {
+                        let sym = Sym::WithField {
+                            base_local,
+                            rec_ty,
+                            offset: f.offset,
+                            ty: f.ty,
+                        };
+                        scope.insert(f.name.clone(), sym);
+                    }
+                }
                 let b = self.check_stmts(unit, body);
-                self.proc_stack.last_mut().unwrap().with_scopes.pop();
+                self.pop_scope();
                 TypedStmtKind::With {
                     target: lval,
                     base_local,
@@ -6185,34 +6191,8 @@ impl Sema {
     fn check_lvalue(&mut self, unit: &CompilationUnit, d: &Designator) -> Option<TypedLValue> {
         let line = Self::line_of(&unit.line_map, d.span);
         let mut sel_start = 0usize;
-        let mut base_lv: Option<TypedLValue> = None;
-
-        if let Some(ctx) = self.proc_stack.last() {
-            for ws in ctx.with_scopes.iter().rev() {
-                if let M2TypeKind::Record { fields } = &self.types.get(ws.rec_ty).kind
-                    && let Some(f) = fields.iter().find(|f| f.name == d.base.name)
-                {
-                    let wb = TypedLValue {
-                        kind: TypedLValueKind::WithBase(ws.base_local),
-                        ty: ws.rec_ty,
-                        line,
-                        span: d.base.span,
-                    };
-                    base_lv = Some(TypedLValue {
-                        kind: TypedLValueKind::Field {
-                            base: Box::new(wb),
-                            offset: f.offset,
-                        },
-                        ty: f.ty,
-                        line,
-                        span: d.base.span,
-                    });
-                    break;
-                }
-            }
-        }
-
-        if base_lv.is_none() {
+        let base_lv: Option<TypedLValue>;
+        {
             let mut sym = match self.lookup(&d.base.name) {
                 Some(s) => s,
                 None => {
@@ -6303,6 +6283,28 @@ impl Sema {
 
     fn sym_to_lvalue(&mut self, sym: Sym, span: Span, line: u32) -> Option<TypedLValue> {
         match sym {
+            Sym::WithField {
+                base_local,
+                rec_ty,
+                offset,
+                ty,
+            } => {
+                let base = TypedLValue {
+                    kind: TypedLValueKind::WithBase(base_local),
+                    ty: rec_ty,
+                    line,
+                    span,
+                };
+                Some(TypedLValue {
+                    kind: TypedLValueKind::Field {
+                        base: Box::new(base),
+                        offset,
+                    },
+                    ty,
+                    line,
+                    span,
+                })
+            }
             Sym::Global { id, ty } => Some(TypedLValue {
                 kind: TypedLValueKind::Global(id),
                 ty,
@@ -6834,12 +6836,7 @@ impl Sema {
         d: &Designator,
         line: u32,
     ) -> TypedExpr {
-        let in_with = self.proc_stack.last().is_some_and(|ctx| {
-            ctx.with_scopes.iter().any(|ws| {
-                matches!(&self.types.get(ws.rec_ty).kind, M2TypeKind::Record { fields } if fields.iter().any(|f| f.name == d.base.name))
-            })
-        });
-        if !in_with {
+        {
             if let Ok(q) = d.clone().into_qual_ident() {
                 if let Some(sym) = self.lookup_qual_silent(&q) {
                     match sym {

@@ -5222,3 +5222,36 @@ END WordUnits.
 ";
     run_all_backends(src, 5);
 }
+
+/// A WITH statement's field identifiers hide outer names of the same
+/// spelling in its body: in calls as statements and in expressions, in
+/// reads and writes, and an inner WITH's fields hide an outer one's.
+#[test]
+fn exec_with_fields_hide_outer_names() {
+    let src = "
+MODULE WithScope;
+TYPE Act = PROCEDURE (): CARDINAL;
+     Run = PROCEDURE;
+     R = RECORD act: Act; run: Run; v: CARDINAL END;
+     S = RECORD v: CARDINAL END;
+VAR r: R; s: S; v, score: CARDINAL;
+PROCEDURE act(): CARDINAL; BEGIN RETURN 1 END act;
+PROCEDURE run; BEGIN score := 1000 END run;
+PROCEDURE Field(): CARDINAL; BEGIN RETURN 10 END Field;
+PROCEDURE FieldRun; BEGIN INC(score, 100) END FieldRun;
+BEGIN
+  score := 0; v := 7; s.v := 3;
+  r.act := Field; r.run := FieldRun; r.v := 0;
+  WITH r DO
+    INC(score, act());
+    run;
+    v := 20;
+    WITH s DO INC(score, v) END;
+    INC(score, v)
+  END;
+  IF (v = 7) & (r.v = 20) THEN INC(score, 1) END;
+  HALT(score)
+END WithScope.
+";
+    run_all_backends(src, 134);
+}

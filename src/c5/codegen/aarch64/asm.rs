@@ -2049,6 +2049,12 @@ pub(crate) fn parse_template_piece(text: &str, names: &[&str]) -> Result<Vec<Asm
         {
             continue;
         }
+        // `.cfi_*` directives describe unwind state to a DWARF consumer and
+        // carry no code bytes. badc emits no unwind info for asm bodies, so
+        // they are accepted and ignored.
+        if piece.starts_with(".cfi_") {
+            continue;
+        }
         // An alignment, space-and-fill or `.org` directive moves the location
         // counter; the section engine's parse gives the form the emitter lays
         // down.

@@ -98,6 +98,7 @@ type OwnerBatch = (Vec<usize>, Vec<PmRequest>, Vec<(String, String)>);
 pub(crate) struct FuncProcMacroRegistry {
     entries: Vec<ProcMacroEntry>,
     qual: BTreeMap<(String, String), usize>,
+    mod_qual: BTreeMap<(String, String, String), usize>,
     short: BTreeMap<String, usize>,
     crate_reexports: BTreeMap<(String, String), String>,
     dollar_crate: BTreeMap<usize, String>,
@@ -111,6 +112,7 @@ impl FuncProcMacroRegistry {
         Self {
             entries: Vec::new(),
             qual: BTreeMap::new(),
+            mod_qual: BTreeMap::new(),
             short: BTreeMap::new(),
             crate_reexports: BTreeMap::new(),
             dollar_crate: BTreeMap::new(),
@@ -163,13 +165,18 @@ impl FuncProcMacroRegistry {
             }
         }
         // Propagate `pub use other_crate::pm;` / `pub use other_crate::*;` across all crate modules.
-        let mut reexports: Vec<(String, String, Option<String>)> = Vec::new();
+        let mut reexports: Vec<(Option<String>, String, String, Option<String>)> = Vec::new();
         let mut hack_reexports: Vec<(String, String, Option<String>)> = Vec::new();
         for (fid, fc) in file_crates.iter().enumerate() {
             if fc.as_deref() == Some(cname)
                 && let Some(csf) = files.get(fid)
             {
-                collect_pub_use_reexports_in_items(&csf.ast.items, &mut reexports);
+                let cur_mod = file_mod_name(&csf.name, fid == root_fid.0 as usize);
+                collect_pub_use_reexports_with_mod(
+                    &csf.ast.items,
+                    cur_mod.as_deref(),
+                    &mut reexports,
+                );
                 collect_proc_macro_hack_reexports_in_items(&csf.ast.items, &mut hack_reexports);
             }
         }
@@ -183,7 +190,7 @@ impl FuncProcMacroRegistry {
                 self.short.entry(exported).or_insert(idx);
             }
         }
-        for (src_crate, src_item, alias) in reexports {
+        for (mod_name, src_crate, src_item, alias) in reexports {
             if src_crate.is_empty() {
                 if let Some(al) = alias {
                     let target = resolve_dep_alias(Some(cname), &src_item, &self.dep_map);
@@ -198,15 +205,32 @@ impl FuncProcMacroRegistry {
                     .qual
                     .iter()
                     .filter(|((c, _), _)| c == resolved_src)
-                    .map(|((_, n), &idx)| ((String::from(cname), n.clone()), idx))
+                    .map(|((_, n), &idx)| (n.clone(), idx))
                     .collect();
-                for (k, v) in adds {
-                    self.qual.entry(k).or_insert(v);
+                for (n, v) in adds {
+                    if let Some(ref m) = mod_name {
+                        self.mod_qual
+                            .entry((String::from(cname), m.clone(), n.clone()))
+                            .or_insert(v);
+                    }
+                    self.qual.entry((String::from(cname), n)).or_insert(v);
                 }
             } else {
+                let is_aliased = alias.is_some();
                 let exported = alias.unwrap_or_else(|| src_item.clone());
                 if let Some(&idx) = self.qual.get(&(String::from(resolved_src), src_item)) {
-                    self.qual.insert((String::from(cname), exported), idx);
+                    if let Some(m) = mod_name {
+                        self.mod_qual
+                            .entry((String::from(cname), m, exported.clone()))
+                            .or_insert(idx);
+                    }
+                    if is_aliased {
+                        self.qual
+                            .entry((String::from(cname), exported))
+                            .or_insert(idx);
+                    } else {
+                        self.qual.insert((String::from(cname), exported), idx);
+                    }
                 }
             }
         }
@@ -222,15 +246,21 @@ impl FuncProcMacroRegistry {
             return;
         }
         for _ in 0..3 {
-            let before = self.qual.len() + self.crate_reexports.len();
-            for cname in extern_crates.keys() {
-                let mut reexports: Vec<(String, String, Option<String>)> = Vec::new();
+            let before = self.qual.len() + self.mod_qual.len() + self.crate_reexports.len();
+            for (cname, root_fid) in extern_crates {
+                let mut reexports: Vec<(Option<String>, String, String, Option<String>)> =
+                    Vec::new();
                 let mut hack_reexports: Vec<(String, String, Option<String>)> = Vec::new();
                 for (fid, fc) in file_crates.iter().enumerate() {
                     if fc.as_deref() == Some(cname.as_str())
                         && let Some(csf) = files.get(fid)
                     {
-                        collect_pub_use_reexports_in_items(&csf.ast.items, &mut reexports);
+                        let cur_mod = file_mod_name(&csf.name, fid == root_fid.0 as usize);
+                        collect_pub_use_reexports_with_mod(
+                            &csf.ast.items,
+                            cur_mod.as_deref(),
+                            &mut reexports,
+                        );
                         collect_proc_macro_hack_reexports_in_items(
                             &csf.ast.items,
                             &mut hack_reexports,
@@ -250,7 +280,7 @@ impl FuncProcMacroRegistry {
                         self.short.entry(exported).or_insert(idx);
                     }
                 }
-                for (src_crate, src_item, alias) in reexports {
+                for (mod_name, src_crate, src_item, alias) in reexports {
                     if src_crate.is_empty() {
                         if let Some(al) = alias {
                             let target = resolve_dep_alias(Some(cname), &src_item, &self.dep_map);
@@ -266,23 +296,38 @@ impl FuncProcMacroRegistry {
                             .qual
                             .iter()
                             .filter(|((c, _), _)| c == resolved_src)
-                            .map(|((_, n), &idx)| ((cname.clone(), n.clone()), idx))
+                            .map(|((_, n), &idx)| (n.clone(), idx))
                             .collect();
-                        for (k, v) in adds {
-                            self.qual.entry(k).or_insert(v);
+                        for (n, v) in adds {
+                            if let Some(ref m) = mod_name {
+                                self.mod_qual
+                                    .entry((cname.clone(), m.clone(), n.clone()))
+                                    .or_insert(v);
+                            }
+                            self.qual.entry((cname.clone(), n)).or_insert(v);
                         }
                     } else {
+                        let is_aliased = alias.is_some();
                         let exported = alias.unwrap_or_else(|| src_item.clone());
                         if let Some(&idx) = self.qual.get(&(String::from(resolved_src), src_item)) {
-                            self.qual
-                                .entry((cname.clone(), exported.clone()))
-                                .or_insert(idx);
+                            if let Some(m) = mod_name {
+                                self.mod_qual
+                                    .entry((cname.clone(), m, exported.clone()))
+                                    .or_insert(idx);
+                            }
+                            if is_aliased {
+                                self.qual
+                                    .entry((cname.clone(), exported.clone()))
+                                    .or_insert(idx);
+                            } else {
+                                self.qual.insert((cname.clone(), exported.clone()), idx);
+                            }
                             self.short.entry(exported).or_insert(idx);
                         }
                     }
                 }
             }
-            if self.qual.len() + self.crate_reexports.len() == before {
+            if self.qual.len() + self.mod_qual.len() + self.crate_reexports.len() == before {
                 break;
             }
         }
@@ -312,6 +357,16 @@ impl FuncProcMacroRegistry {
             let last = eff_segs.last()?.as_str();
             owner
                 .and_then(|own| {
+                    if eff_segs.len() >= 3
+                        && let Some(prev) = eff_segs.get(eff_segs.len() - 2)
+                        && let Some(&idx) = self.mod_qual.get(&(
+                            String::from(own),
+                            prev.clone(),
+                            String::from(last),
+                        ))
+                    {
+                        return Some(idx);
+                    }
                     self.qual
                         .get(&(String::from(own), String::from(last)))
                         .copied()
@@ -321,9 +376,21 @@ impl FuncProcMacroRegistry {
         } else {
             let first = resolve_dep_alias(owner, eff_segs.first()?, &self.dep_map);
             let last = eff_segs.last()?.as_str();
-            self.qual
-                .get(&(String::from(first), String::from(last)))
-                .copied()
+            let mod_hit = if eff_segs.len() >= 3
+                && let Some(prev) = eff_segs.get(eff_segs.len() - 2)
+            {
+                self.mod_qual
+                    .get(&(String::from(first), prev.clone(), String::from(last)))
+                    .copied()
+            } else {
+                None
+            };
+            mod_hit
+                .or_else(|| {
+                    self.qual
+                        .get(&(String::from(first), String::from(last)))
+                        .copied()
+                })
                 .or_else(|| {
                     let prev = eff_segs.get(eff_segs.len().checked_sub(2)?)?;
                     if let Some(target_crate) = self
@@ -396,6 +463,7 @@ enum AstStep {
     Const(usize),
     Fn(usize),
     Impl(usize),
+    ExternBlock(usize),
     TraitFn(usize, usize),
     StmtExpr(usize),
     StmtLetInit(usize),
@@ -578,32 +646,45 @@ pub(crate) fn expand_proc_macros(
     }
 
     // Pass 2: expand `#[proc_macro_derive]` invocations (appends items).
-    // Include proc-macro crates invoking derives from OTHER proc-macro crates
-    // (e.g. `serde_with_macros` deriving `darling::FromMeta`).
-    let mut derive_calls = Vec::new();
-    for fid in 0..files.len() {
-        let owner = file_crates[fid].as_deref();
-        let imported = collect_imported_names(&files[fid].ast.items);
-        let mut ast_path = Vec::new();
-        collect_derive_calls(
-            fid,
-            owner,
-            &files[fid].ast.items,
-            &file_texts[fid],
-            &pass1_slices,
-            &imported,
-            dep_map,
-            &derive_qual,
-            &derive_short,
-            &mut ast_path,
-            &mut derive_calls,
-        );
-    }
-    derive_calls
-        .retain(|c| file_crates[c.fid].as_deref() != Some(entries[c.entry_idx].pm_crate.as_str()));
-    if !derive_calls.is_empty() {
-        let mut unused_slices = BTreeMap::new();
-        let pass2_ext = pass1_extern_macros.as_ref().unwrap_or(extern_macros);
+    // Run up to 2 rounds so derives on structs/enums generated by another derive
+    // (e.g. `#[derive(Refineable)]` emitting `#[derive(serde::Deserialize)] struct *Refinement`)
+    // also expand.
+    let mut any_derive_ran = false;
+    let mut expanded_derives: BTreeSet<(usize, Vec<String>, String, u32, u32, usize)> =
+        BTreeSet::new();
+    let pass2_ext = pass1_extern_macros.as_ref().unwrap_or(extern_macros);
+    for _round in 0..2 {
+        let mut derive_calls = Vec::new();
+        for fid in 0..files.len() {
+            let owner = file_crates[fid].as_deref();
+            let imported = collect_imported_names(&files[fid].ast.items);
+            let mut ast_path = Vec::new();
+            collect_derive_calls(
+                fid,
+                owner,
+                &files[fid].ast.items,
+                &file_texts[fid],
+                &pass1_slices,
+                &imported,
+                dep_map,
+                &derive_qual,
+                &derive_short,
+                &mut ast_path,
+                &mut derive_calls,
+            );
+        }
+        derive_calls.retain(|c| {
+            file_crates[c.fid].as_deref() != Some(entries[c.entry_idx].pm_crate.as_str())
+        });
+        derive_calls.retain(|c| {
+            let (scope, nm, sp_s, sp_e) =
+                stable_derive_key(&files[c.fid].ast.items, &c.ast_path, c.item_idx);
+            expanded_derives.insert((c.fid, scope, nm, sp_s, sp_e, c.entry_idx))
+        });
+        if derive_calls.is_empty() {
+            break;
+        }
+        any_derive_ran = true;
         let _ = run_and_splice(
             cli,
             cfg,
@@ -616,10 +697,11 @@ pub(crate) fn expand_proc_macros(
             &entries,
             &derive_calls,
             false,
-            &mut unused_slices,
+            &mut pass1_slices,
             extra_file_meta,
         );
-
+    }
+    if any_derive_ran {
         // Pass 3: expand `distributed_slice` attributes emitted inside `#[derive]` expansions
         // (e.g. `#[derive(SavedStateRoot)]` -> `const _: () = { #[linkme::distributed_slice(...)] static ... };`).
         let mut post_attr_calls = Vec::new();
@@ -895,6 +977,47 @@ fn collect_proc_macro_hack_reexports_in_items(
     }
 }
 
+fn file_mod_name(path: &str, is_root: bool) -> Option<String> {
+    if is_root {
+        return None;
+    }
+    let p = Path::new(path);
+    let stem = p.file_stem()?.to_str()?;
+    if stem == "mod" {
+        p.parent()?.file_name()?.to_str().map(String::from)
+    } else if stem == "lib" || stem == "main" {
+        None
+    } else {
+        Some(String::from(stem))
+    }
+}
+
+fn collect_pub_use_reexports_with_mod(
+    items: &[Item],
+    cur_mod: Option<&str>,
+    out: &mut Vec<(Option<String>, String, String, Option<String>)>,
+) {
+    for item in items {
+        match &item.kind {
+            ItemKind::Use(tree) if !matches!(item.vis, Vis::Private) => {
+                let mut raw = Vec::new();
+                collect_use_reexports(&[], tree, &mut raw);
+                for (sc, si, al) in raw {
+                    out.push((cur_mod.map(String::from), sc, si, al));
+                }
+            }
+            ItemKind::Mod {
+                name,
+                items: Some(inner),
+                ..
+            } => {
+                collect_pub_use_reexports_with_mod(inner, Some(name.as_str()), out);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn collect_pub_use_reexports_in_items(
     items: &[Item],
     out: &mut Vec<(String, String, Option<String>)>,
@@ -990,6 +1113,202 @@ fn item_type_name(item: &Item) -> Option<&str> {
         ItemKind::Union(u) => Some(u.name.as_str()),
         _ => None,
     }
+}
+
+fn stable_derive_key(
+    items: &[Item],
+    ast_path: &[AstStep],
+    item_idx: usize,
+) -> (Vec<String>, String, u32, u32) {
+    enum RefCursor<'a> {
+        Items(&'a [Item]),
+        Block(&'a Block),
+        Expr(&'a Expr),
+    }
+    let mut scope = Vec::with_capacity(ast_path.len());
+    let mut cur = RefCursor::Items(items);
+    for step in ast_path {
+        cur = match (cur, step) {
+            (RefCursor::Items(list), AstStep::Mod(i)) => match list.get(*i) {
+                Some(Item {
+                    kind:
+                        ItemKind::Mod {
+                            name,
+                            items: Some(inner),
+                            ..
+                        },
+                    ..
+                }) => {
+                    scope.push(format!("mod:{name}"));
+                    RefCursor::Items(inner)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Items(list), AstStep::Const(i)) => match list.get(*i) {
+                Some(Item {
+                    kind: ItemKind::Const(c),
+                    span,
+                    ..
+                }) => {
+                    scope.push(format!("const:{}:{}:{}", c.name, span.start, span.end));
+                    RefCursor::Expr(&c.init)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Items(list), AstStep::Fn(i)) => match list.get(*i) {
+                Some(Item {
+                    kind: ItemKind::Fn(f),
+                    ..
+                }) => match f.body.as_ref() {
+                    Some(b) => {
+                        scope.push(format!("fn:{}", f.name));
+                        RefCursor::Block(b)
+                    }
+                    None => return (scope, String::new(), 0, 0),
+                },
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Items(list), AstStep::Impl(i)) => match list.get(*i) {
+                Some(Item {
+                    kind: ItemKind::Impl(imp),
+                    span,
+                    ..
+                }) => {
+                    scope.push(format!("impl:{}:{}", span.start, span.end));
+                    RefCursor::Items(&imp.items)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Items(list), AstStep::ExternBlock(i)) => match list.get(*i) {
+                Some(Item {
+                    kind: ItemKind::ExternBlock(eb),
+                    span,
+                    ..
+                }) => {
+                    scope.push(format!("extern:{}:{}", span.start, span.end));
+                    RefCursor::Items(&eb.items)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Items(list), AstStep::TraitFn(ti, fi)) => match list.get(*ti) {
+                Some(Item {
+                    kind: ItemKind::Trait(tr),
+                    ..
+                }) => match tr.items.get(*fi) {
+                    Some(TraitItem::Fn(f)) => match f.body.as_ref() {
+                        Some(b) => {
+                            scope.push(format!("trait_fn:{}::{}", tr.name, f.name));
+                            RefCursor::Block(b)
+                        }
+                        None => return (scope, String::new(), 0, 0),
+                    },
+                    _ => return (scope, String::new(), 0, 0),
+                },
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Block(blk), AstStep::StmtExpr(si)) => match blk.stmts.get(*si) {
+                Some(Stmt {
+                    kind: StmtKind::Expr { expr, .. },
+                    ..
+                }) => {
+                    scope.push(format!("se:{si}"));
+                    RefCursor::Expr(expr)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Block(blk), AstStep::StmtLetInit(si)) => match blk.stmts.get(*si) {
+                Some(Stmt {
+                    kind: StmtKind::Let { init: Some(e), .. },
+                    ..
+                }) => {
+                    scope.push(format!("sli:{si}"));
+                    RefCursor::Expr(e)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Block(blk), AstStep::StmtLetElse(si)) => match blk.stmts.get(*si) {
+                Some(Stmt {
+                    kind:
+                        StmtKind::Let {
+                            else_blk: Some(b), ..
+                        },
+                    ..
+                }) => {
+                    scope.push(format!("sle:{si}"));
+                    RefCursor::Block(b)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Block(blk), AstStep::StmtItem(si)) => match blk.stmts.get(*si) {
+                Some(Stmt {
+                    kind: StmtKind::Item(item),
+                    span,
+                    ..
+                }) => match &item.kind {
+                    ItemKind::Mod {
+                        name,
+                        items: Some(inner),
+                        ..
+                    } => {
+                        scope.push(format!("smod:{name}"));
+                        RefCursor::Items(inner)
+                    }
+                    ItemKind::Const(c) => {
+                        scope.push(format!("sconst:{}:{}:{}", c.name, span.start, span.end));
+                        RefCursor::Expr(&c.init)
+                    }
+                    ItemKind::Fn(f) => match f.body.as_ref() {
+                        Some(b) => {
+                            scope.push(format!("sfn:{}", f.name));
+                            RefCursor::Block(b)
+                        }
+                        None => return (scope, String::new(), 0, 0),
+                    },
+                    ItemKind::Impl(imp) => {
+                        scope.push(format!("simpl:{}:{}", span.start, span.end));
+                        RefCursor::Items(&imp.items)
+                    }
+                    ItemKind::ExternBlock(eb) => {
+                        scope.push(format!("sextern:{}:{}", span.start, span.end));
+                        RefCursor::Items(&eb.items)
+                    }
+                    _ => return (scope, String::new(), 0, 0),
+                },
+                _ => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Block(blk), AstStep::BlockTail) => match blk.tail.as_deref() {
+                Some(t) => {
+                    scope.push(String::from("tail"));
+                    RefCursor::Expr(t)
+                }
+                None => return (scope, String::new(), 0, 0),
+            },
+            (RefCursor::Expr(e), AstStep::ExprBlock) => match &e.kind {
+                ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => {
+                    scope.push(String::from("eblk"));
+                    RefCursor::Block(block)
+                }
+                _ => return (scope, String::new(), 0, 0),
+            },
+            _ => return (scope, String::new(), 0, 0),
+        };
+    }
+    let item = match cur {
+        RefCursor::Items(list) => match list.get(item_idx) {
+            Some(it) => it,
+            None => return (scope, String::new(), 0, 0),
+        },
+        RefCursor::Block(blk) => match blk.stmts.get(item_idx) {
+            Some(Stmt {
+                kind: StmtKind::Item(it),
+                ..
+            }) => it,
+            _ => return (scope, String::new(), 0, 0),
+        },
+        RefCursor::Expr(_) => return (scope, String::new(), 0, 0),
+    };
+    let nm = item_type_name(item).map(String::from).unwrap_or_default();
+    (scope, nm, item.span.start, item.span.end)
 }
 
 fn extract_preceding_doc_comments(src: &str, item_start: usize) -> String {
@@ -1269,6 +1588,17 @@ fn collect_attr_calls_in_item_children(
             collect_attr_calls(
                 fid, owner, &imp.items, src, imported, dep_map, attr_qual, attr_short, ast_path,
                 out,
+            );
+            ast_path.pop();
+        }
+        ItemKind::ExternBlock(eb) => {
+            ast_path.push(if in_stmt {
+                AstStep::StmtItem(idx)
+            } else {
+                AstStep::ExternBlock(idx)
+            });
+            collect_attr_calls(
+                fid, owner, &eb.items, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
             );
             ast_path.pop();
         }
@@ -3121,6 +3451,54 @@ fn render_adt_for_derive(item: &Item) -> Option<String> {
             s.push(';');
             Some(s)
         }
+        ItemKind::Fn(fd) if fd.body.is_none() => {
+            let mut s = format!(
+                "{}{}fn {}{}(",
+                fmt_vis(item.vis),
+                if fd.is_unsafe { "unsafe " } else { "" },
+                fmt_ident(&fd.name),
+                fmt_generics(&fd.generics)
+            );
+            for (pi, p) in fd.params.iter().enumerate() {
+                if pi > 0 {
+                    s.push_str(", ");
+                }
+                match p {
+                    FnParam::Typed { pat, ty, .. } => {
+                        match &pat.kind {
+                            badc::rust::ast::PatKind::Ident { name, .. } => {
+                                s.push_str(&fmt_ident(name))
+                            }
+                            _ => s.push('_'),
+                        }
+                        s.push_str(": ");
+                        s.push_str(&fmt_ty(ty));
+                    }
+                    FnParam::SelfParam { is_ref, is_mut, .. } => {
+                        if *is_ref {
+                            s.push('&');
+                        }
+                        if *is_mut {
+                            s.push_str("mut ");
+                        }
+                        s.push_str("self");
+                    }
+                }
+            }
+            if fd.is_variadic {
+                if !fd.params.is_empty() {
+                    s.push_str(", ");
+                }
+                s.push_str("...");
+            }
+            s.push(')');
+            if let Some(ret) = &fd.ret {
+                s.push_str(" -> ");
+                s.push_str(&fmt_ty(ret));
+            }
+            s.push(';');
+            Some(s)
+        }
         _ => None,
     }
 }
@@ -4090,6 +4468,53 @@ fn compile_or_get_dispatcher(
         return Some(bin_path);
     }
 
+    // Serialize compilation of the same proc-macro hash across threads and
+    // nested child `badc` processes so identical helpers are never built twice.
+    struct BuildLockGuard(Option<PathBuf>);
+    impl Drop for BuildLockGuard {
+        fn drop(&mut self) {
+            if let Some(p) = self.0.take() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    let lock_path = cache_dir.join(format!("pm_{h:016x}.lock"));
+    let mut lock_guard = BuildLockGuard(None);
+    for attempt in 0..3600 {
+        if bin_path.is_file() {
+            return Some(bin_path);
+        }
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(_) => {
+                lock_guard.0 = Some(lock_path.clone());
+                if bin_path.is_file() {
+                    return Some(bin_path);
+                }
+                break;
+            }
+            Err(_) => {
+                if attempt > 0
+                    && attempt % 1200 == 0
+                    && let Ok(meta) = std::fs::metadata(&lock_path)
+                    && let Ok(age) = meta
+                        .modified()
+                        .and_then(|m| m.elapsed().map_err(std::io::Error::other))
+                    && age.as_secs() > 180
+                {
+                    let _ = std::fs::remove_file(&lock_path);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+    if bin_path.is_file() {
+        return Some(bin_path);
+    }
+
     let pid = std::process::id();
     let src_path = cache_dir.join(format!("pm_{h:016x}_{pid}_{job_idx}.rs"));
     let tmp_bin = cache_dir.join(format!("pm_{h:016x}_{pid}_{job_idx}.tmp{exe_ext}"));
@@ -4156,6 +4581,7 @@ fn compile_or_get_dispatcher(
         .unwrap_or(0)
         + 1;
     cmd.env("BADC_PM_DEPTH", next_depth.to_string());
+    cmd.env("BADC_THREADS", "1");
     if !pm_debug_assertions {
         cmd.env("BADC_PM_NO_DEBUG_ASSERTIONS", "1");
     } else {
@@ -4530,7 +4956,22 @@ fn run_and_splice(
                 .map(|(idxs, reqs, envs)| (idxs.clone(), invoke_dispatcher(bin, reqs, envs)))
                 .collect()
         };
-    let batch_results: Vec<(Vec<usize>, Option<Vec<String>>)> = if jobs.len() <= 1 {
+    let cur_pm_depth = std::env::var("BADC_PM_DEPTH")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    let max_workers = if cur_pm_depth > 0 {
+        1
+    } else {
+        std::env::var("BADC_PM_JOBS")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(2)
+            .clamp(1, 8)
+    };
+    let batch_results: Vec<(Vec<usize>, Option<Vec<String>>)> = if jobs.len() <= 1
+        || max_workers <= 1
+    {
         jobs.into_iter()
             .enumerate()
             .flat_map(|(job_idx, (dep_crates, driver_src, owner_batches))| {
@@ -4543,27 +4984,48 @@ fn run_and_splice(
             })
             .collect()
     } else {
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let worker_count = max_workers.min(jobs.len());
+        let jobs_ref = &jobs;
+        let run_ref = &run_owner_batches;
+        let next_ref = &next_idx;
+        type BatchExpansionResult = (Vec<usize>, Option<Vec<String>>);
+        let mut per_job: Vec<Vec<BatchExpansionResult>> =
+            (0..jobs.len()).map(|_| Vec::new()).collect();
+        let per_job_mu: Vec<std::sync::Mutex<Vec<BatchExpansionResult>>> =
+            per_job.drain(..).map(std::sync::Mutex::new).collect();
+        let per_job_ref = &per_job_mu;
         std::thread::scope(|scope| {
-            let handles: Vec<_> = jobs
-                .into_iter()
-                .enumerate()
-                .map(|(job_idx, (dep_crates, driver_src, owner_batches))| {
+            let handles: Vec<_> = (0..worker_count)
+                .map(|_| {
                     scope.spawn(move || {
-                        if let Some(bin) =
-                            compile_or_get_dispatcher(cli, &dep_crates, &driver_src, job_idx)
-                        {
-                            run_owner_batches(&bin, &owner_batches)
-                        } else {
-                            Vec::new()
+                        loop {
+                            let job_idx =
+                                next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if job_idx >= jobs_ref.len() {
+                                break;
+                            }
+                            let (dep_crates, driver_src, owner_batches) = &jobs_ref[job_idx];
+                            let res = if let Some(bin) =
+                                compile_or_get_dispatcher(cli, dep_crates, driver_src, job_idx)
+                            {
+                                run_ref(&bin, owner_batches)
+                            } else {
+                                Vec::new()
+                            };
+                            *per_job_ref[job_idx].lock().unwrap() = res;
                         }
                     })
                 })
                 .collect();
-            handles
-                .into_iter()
-                .flat_map(|h| h.join().expect("proc-macro dispatcher thread panicked"))
-                .collect()
-        })
+            for h in handles {
+                h.join().expect("proc-macro dispatcher thread panicked");
+            }
+        });
+        per_job_mu
+            .into_iter()
+            .flat_map(|m| m.into_inner().unwrap())
+            .collect()
     };
     for (indices, crate_outs) in batch_results {
         if let Some(crate_outs) = crate_outs {
@@ -4721,8 +5183,27 @@ fn run_and_splice(
             };
             let e = &entries[call.entry_idx];
             let vpath = format!("<proc-macro {}::{} #{ci}>", e.pm_crate, e.fn_name);
-            match parse_with_env(out_src, &vpath, &file_cfg, &penv) {
-                Ok(parsed) => {
+            let in_extern_blk = is_path_in_extern_block(&files[call.fid].ast.items, &call.ast_path);
+            let wrapped_extern;
+            let parse_src = if in_extern_blk {
+                wrapped_extern = format!("extern \"C\" {{\n{out_src}\n}}");
+                wrapped_extern.as_str()
+            } else {
+                out_src
+            };
+            match parse_with_env(parse_src, &vpath, &file_cfg, &penv) {
+                Ok(mut parsed) => {
+                    if in_extern_blk {
+                        let mut unwrapped = Vec::new();
+                        for it in parsed.ast.items {
+                            if let ItemKind::ExternBlock(eb) = it.kind {
+                                unwrapped.extend(eb.items);
+                            } else {
+                                unwrapped.push(it);
+                            }
+                        }
+                        parsed.ast.items = unwrapped;
+                    }
                     let crate_key = file_crates[call.fid].clone();
                     for (k, v) in &parsed.scope_macros {
                         let entry = extra_local_macros.entry(crate_key.clone()).or_default();
@@ -4750,15 +5231,15 @@ fn run_and_splice(
                         }
                     }
                     if !parsed.ast.items.is_empty() {
-                        if replace_item {
-                            for it in &parsed.ast.items {
-                                if let Some(nm) = item_type_name(it)
-                                    && let Some(sl) = valid_item_slice(out_src, it)
-                                {
-                                    pass1_slices.insert(
-                                        (call.fid, call.ast_path.clone(), String::from(nm)),
-                                        String::from(sl),
-                                    );
+                        for it in &parsed.ast.items {
+                            if let Some(nm) = item_type_name(it)
+                                && let Some(sl) = valid_item_slice(out_src, it)
+                            {
+                                let key = (call.fid, call.ast_path.clone(), String::from(nm));
+                                if replace_item {
+                                    pass1_slices.insert(key, String::from(sl));
+                                } else {
+                                    pass1_slices.entry(key).or_insert_with(|| String::from(sl));
                                 }
                             }
                         }
@@ -4844,6 +5325,148 @@ enum TargetList<'a> {
     Stmts(&'a mut Vec<Stmt>),
 }
 
+fn is_path_in_extern_block(root_items: &[Item], ast_path: &[AstStep]) -> bool {
+    let Some(last) = ast_path.last() else {
+        return false;
+    };
+    if matches!(last, AstStep::ExternBlock(_)) {
+        return true;
+    }
+    let AstStep::StmtItem(last_si) = *last else {
+        return false;
+    };
+    enum RefCur<'a> {
+        Items(&'a [Item]),
+        Block(&'a Block),
+        Expr(&'a Expr),
+    }
+    let mut cur = RefCur::Items(root_items);
+    for step in &ast_path[..ast_path.len() - 1] {
+        cur = match (cur, step) {
+            (RefCur::Items(list), AstStep::Mod(i)) => match &list.get(*i) {
+                Some(Item {
+                    kind:
+                        ItemKind::Mod {
+                            items: Some(inner), ..
+                        },
+                    ..
+                }) => RefCur::Items(inner),
+                _ => return false,
+            },
+            (RefCur::Items(list), AstStep::Const(i)) => match &list.get(*i) {
+                Some(Item {
+                    kind: ItemKind::Const(c),
+                    ..
+                }) => RefCur::Expr(&c.init),
+                _ => return false,
+            },
+            (RefCur::Items(list), AstStep::Fn(i)) => match &list.get(*i) {
+                Some(Item {
+                    kind: ItemKind::Fn(f),
+                    ..
+                }) => match f.body.as_deref() {
+                    Some(b) => RefCur::Block(b),
+                    None => return false,
+                },
+                _ => return false,
+            },
+            (RefCur::Items(list), AstStep::Impl(i)) => match &list.get(*i) {
+                Some(Item {
+                    kind: ItemKind::Impl(imp),
+                    ..
+                }) => RefCur::Items(&imp.items),
+                _ => return false,
+            },
+            (RefCur::Items(list), AstStep::ExternBlock(i)) => match &list.get(*i) {
+                Some(Item {
+                    kind: ItemKind::ExternBlock(eb),
+                    ..
+                }) => RefCur::Items(&eb.items),
+                _ => return false,
+            },
+            (RefCur::Items(list), AstStep::TraitFn(ti, fi)) => match &list.get(*ti) {
+                Some(Item {
+                    kind: ItemKind::Trait(tr),
+                    ..
+                }) => match tr.items.get(*fi) {
+                    Some(TraitItem::Fn(f)) => match f.body.as_deref() {
+                        Some(b) => RefCur::Block(b),
+                        None => return false,
+                    },
+                    _ => return false,
+                },
+                _ => return false,
+            },
+            (RefCur::Block(blk), AstStep::StmtItem(si)) => match blk.stmts.get(*si) {
+                Some(Stmt {
+                    kind: StmtKind::Item(it),
+                    ..
+                }) => match &it.kind {
+                    ItemKind::Mod {
+                        items: Some(inner), ..
+                    } => RefCur::Items(inner),
+                    ItemKind::Const(c) => RefCur::Expr(&c.init),
+                    ItemKind::Fn(f) => match f.body.as_deref() {
+                        Some(b) => RefCur::Block(b),
+                        None => return false,
+                    },
+                    ItemKind::Impl(imp) => RefCur::Items(&imp.items),
+                    ItemKind::ExternBlock(eb) => RefCur::Items(&eb.items),
+                    _ => return false,
+                },
+                _ => return false,
+            },
+            (RefCur::Block(blk), AstStep::StmtExpr(si)) => match blk.stmts.get(*si) {
+                Some(Stmt {
+                    kind: StmtKind::Expr { expr, .. },
+                    ..
+                }) => RefCur::Expr(expr),
+                _ => return false,
+            },
+            (RefCur::Block(blk), AstStep::StmtLetInit(si)) => match blk.stmts.get(*si) {
+                Some(Stmt {
+                    kind: StmtKind::Let { init: Some(e), .. },
+                    ..
+                }) => RefCur::Expr(e),
+                _ => return false,
+            },
+            (RefCur::Block(blk), AstStep::StmtLetElse(si)) => match blk.stmts.get(*si) {
+                Some(Stmt {
+                    kind:
+                        StmtKind::Let {
+                            else_blk: Some(b), ..
+                        },
+                    ..
+                }) => RefCur::Block(b),
+                _ => return false,
+            },
+            (RefCur::Block(blk), AstStep::BlockTail) => match blk.tail.as_deref() {
+                Some(t) => RefCur::Expr(t),
+                None => return false,
+            },
+            (RefCur::Expr(e), AstStep::ExprBlock) => match &e.kind {
+                ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => RefCur::Block(block),
+                _ => return false,
+            },
+            _ => return false,
+        };
+    }
+    matches!(
+        cur,
+        RefCur::Block(blk)
+            if matches!(
+                blk.stmts.get(last_si),
+                Some(Stmt {
+                    kind: StmtKind::Item(Item {
+                        kind: ItemKind::ExternBlock(_),
+                        ..
+                    }),
+                    ..
+                })
+            )
+    )
+}
+
 fn resolve_target_mut<'a>(
     root_items: &'a mut Vec<Item>,
     ast_path: &[AstStep],
@@ -4874,6 +5497,12 @@ fn resolve_target_mut<'a>(
                 ItemKind::Impl(imp) => Cursor::Items(&mut imp.items),
                 _ => return None,
             },
+            (Cursor::Items(items), AstStep::ExternBlock(idx)) => {
+                match &mut items.get_mut(*idx)?.kind {
+                    ItemKind::ExternBlock(eb) => Cursor::Items(&mut eb.items),
+                    _ => return None,
+                }
+            }
             (Cursor::Items(items), AstStep::TraitFn(idx, ti)) => {
                 match &mut items.get_mut(*idx)?.kind {
                     ItemKind::Trait(tr) => match tr.items.get_mut(*ti)? {
@@ -4892,6 +5521,7 @@ fn resolve_target_mut<'a>(
                         ItemKind::Const(c) => Cursor::Expr(&mut c.init),
                         ItemKind::Fn(f) => Cursor::Block(std::rc::Rc::make_mut(f.body.as_mut()?)),
                         ItemKind::Impl(imp) => Cursor::Items(&mut imp.items),
+                        ItemKind::ExternBlock(eb) => Cursor::Items(&mut eb.items),
                         _ => return None,
                     },
                     _ => return None,

@@ -716,6 +716,8 @@ impl Sema {
                     size: 4,
                     align: 4,
                     niche: None,
+                    is_stub: true,
+                    tagless_zst: false,
                 })));
                 self.mono_types.insert(cache_key.clone(), ty_id);
                 self.mono_type_origin.insert(ty_id, (gid, mono_args));
@@ -775,6 +777,8 @@ impl Sema {
                     et.size = lay.size;
                     et.align = lay.align;
                     et.niche = lay.niche;
+                    et.is_stub = false;
+                    et.tagless_zst = lay.tagless_zst;
                 }
                 if self.types.len() > (ty_id.0 as usize) + 1 {
                     let mut layout_changed = false;
@@ -1808,6 +1812,22 @@ impl Sema {
                 imp_mod,
                 false,
             ) {
+                if !self.satisfies_subst_bounds_for_self(
+                    &subst,
+                    &block.generics,
+                    imp_mod,
+                    Some(target_ty),
+                    1,
+                ) || !self.satisfies_where_trait_bounds(
+                    &subst,
+                    &block.generics,
+                    &block.where_trait_bounds,
+                    imp_mod,
+                    Some(target_ty),
+                    1,
+                ) {
+                    continue;
+                }
                 self.bind_generic_trait_bound_args(
                     &block.generics,
                     imp_mod,
@@ -2936,7 +2956,17 @@ impl Sema {
         fn_name: &str,
         prefilled: &[Option<MonoArg>],
     ) -> Option<(usize, GenericImplTemplate, FnDecl, Vec<Attr>)> {
-        if prefilled.iter().all(Option::is_none) {
+        self.find_generic_impl_for_type_template_prefilled_ex(gid, fn_name, prefilled, &[])
+    }
+
+    pub(crate) fn find_generic_impl_for_type_template_prefilled_ex(
+        &mut self,
+        gid: GenericTypeId,
+        fn_name: &str,
+        prefilled: &[Option<MonoArg>],
+        arg_heads: &[Option<GenericTypeId>],
+    ) -> Option<(usize, GenericImplTemplate, FnDecl, Vec<Attr>)> {
+        if prefilled.iter().all(Option::is_none) && arg_heads.iter().all(Option::is_none) {
             return self.find_generic_impl_for_type_template(gid, fn_name);
         }
         self.sync_generic_impl_index();
@@ -2960,8 +2990,10 @@ impl Sema {
             };
             let mut compat = true;
             let saved = core::mem::take(&mut self.subst_stack);
-            for (targ, pf) in targs.iter().zip(prefilled.iter()) {
-                if let (GenericArg::Type(te), Some(MonoArg::Type(expected_t))) = (targ, pf) {
+            for (i, targ) in targs.iter().enumerate() {
+                let pf = prefilled.get(i).and_then(Option::as_ref);
+                let ah = arg_heads.get(i).copied().flatten();
+                if let GenericArg::Type(te) = targ {
                     let is_param = match &te.kind {
                         TypeExprKind::Path { segs, args } if segs.len() == 1 && args.is_empty() => {
                             imp.block.generics.iter().any(|gp| {
@@ -2970,12 +3002,44 @@ impl Sema {
                         }
                         _ => false,
                     };
-                    if !is_param
-                        && let Ok(resolved_t) = self.resolve_type(te, imp.mod_id, None)
-                        && resolved_t != *expected_t
-                    {
-                        compat = false;
-                        break;
+                    if !is_param {
+                        if let Some(MonoArg::Type(expected_t)) = pf
+                            && let Ok(resolved_t) = self.resolve_type(te, imp.mod_id, None)
+                            && resolved_t != *expected_t
+                        {
+                            compat = false;
+                            break;
+                        }
+                        if let Some(expected_head) = ah
+                            && let TypeExprKind::Path { segs: tsegs, .. } = &te.kind
+                            && let Some(actual_raw) =
+                                self.resolve_generic_type_path(tsegs, imp.mod_id)
+                        {
+                            let mut actual_head = actual_raw;
+                            for _ in 0..8 {
+                                let tpl = &self.generic_types[actual_head.0 as usize];
+                                let GenericTypeKind::Alias(TypeExpr {
+                                    kind: TypeExprKind::Path { segs: asegs, .. },
+                                    ..
+                                }) = &tpl.kind
+                                else {
+                                    break;
+                                };
+                                let Some(next_g) =
+                                    self.resolve_generic_type_path(asegs, tpl.mod_id)
+                                else {
+                                    break;
+                                };
+                                if next_g == actual_head {
+                                    break;
+                                }
+                                actual_head = next_g;
+                            }
+                            if actual_head != expected_head {
+                                compat = false;
+                                break;
+                            }
+                        }
                     }
                 }
             }

@@ -505,7 +505,11 @@ impl Sema {
                     }
                 }
             }
-            let next_rpit = self.pending_rpit_fns.keys().next().copied();
+            let next_rpit = self
+                .pending_rpit_fns
+                .iter()
+                .find(|(_, pf)| self.modules[pf.mod_id].crate_root == 0)
+                .map(|(&fid, _)| fid);
             if let Some(fid) = next_rpit {
                 if let Err(e) = self.ensure_rpit_fn_checked(fid) {
                     self.pending_rpit_fns.remove(&fid);
@@ -519,14 +523,28 @@ impl Sema {
     }
 
     pub(crate) fn elaborate_all_drops(&mut self) -> Result<(), RustError> {
-        let vt_count = self.vtables.len();
-        for i in 0..vt_count {
-            let cty = self.vtable_concrete_tys[i];
-            if let Some(df) = self.get_or_create_drop_glue(cty, Span::DUMMY)? {
-                self.vtables[i].drop_fn = Some(df);
+        let mut vt_done = 0usize;
+        let mut fn_done = 0usize;
+        loop {
+            let vt_count = self.vtables.len();
+            for i in vt_done..vt_count {
+                let cty = self.vtable_concrete_tys[i];
+                if let Some(df) = self.get_or_create_drop_glue(cty, Span::DUMMY)? {
+                    self.vtables[i].drop_fn = Some(df);
+                }
+            }
+            vt_done = vt_count;
+            let pre = fn_done;
+            self.elaborate_pending_drops_from(pre)?;
+            fn_done = self.completed_hir_fns.len();
+            if self.vtables.len() == vt_done
+                && self.mono_worklist.is_empty()
+                && !self.resurrect_all_reachable_discarded_fns()
+            {
+                break;
             }
         }
-        self.elaborate_pending_drops_from(0)
+        Ok(())
     }
 
     pub(crate) fn elaborate_pending_drops_from(

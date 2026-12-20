@@ -563,6 +563,15 @@ fn prescan_exported_macros_tokens(
             }
             continue;
         }
+        if matches!(&p.cur().kind, TokenKind::Ident(s) if s == "macro_rules")
+            && p.peek(1).kind == TokenKind::Bang
+        {
+            p.bump();
+            p.bump();
+            let _ = p.expect_ident();
+            let _ = p.parse_delim_group();
+            continue;
+        }
         p.bump();
     }
     out

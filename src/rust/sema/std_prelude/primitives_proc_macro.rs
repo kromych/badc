@@ -251,13 +251,37 @@ pub mod char {
     impl ToLowercase {
         pub fn new(c: char) -> ToLowercase {
             let b = c as u32;
-            let mapped = if b >= 65 && b <= 90 {
-                unsafe { crate::mem::transmute::<u32, char>(b + 32) }
+            if b == 0x0130 {
+                return ToLowercase { buf: ['i', '\u{0307}', '\0'], idx: 0, end: 2 };
+            }
+            let mapped_u32 = if b >= 65 && b <= 90 {
+                b + 32
             } else if (b >= 0xC0 && b <= 0xD6) || (b >= 0xD8 && b <= 0xDE) {
-                unsafe { crate::mem::transmute::<u32, char>(b + 32) }
+                b + 32
+            } else if b == 0x0178 {
+                0x00FF
+            } else if (b >= 0x0100 && b <= 0x012E && (b & 1) == 0)
+                || (b >= 0x0132 && b <= 0x0136 && (b & 1) == 0)
+                || (b >= 0x0139 && b <= 0x0147 && (b & 1) == 1)
+                || (b >= 0x014A && b <= 0x0176 && (b & 1) == 0)
+                || (b >= 0x0179 && b <= 0x017D && (b & 1) == 1)
+            {
+                b + 1
+            } else if (b >= 0x0391 && b <= 0x03A1) || (b >= 0x03A3 && b <= 0x03AB) {
+                b + 32
+            } else if b >= 0x0410 && b <= 0x042F {
+                b + 32
+            } else if b >= 0x0400 && b <= 0x040F {
+                b + 0x50
+            } else if (b >= 0x0460 && b <= 0x0480 && (b & 1) == 0)
+                || (b >= 0x048A && b <= 0x04BE && (b & 1) == 0)
+                || (b >= 0x04D0 && b <= 0x04FE && (b & 1) == 0)
+            {
+                b + 1
             } else {
-                c
+                b
             };
+            let mapped = unsafe { crate::mem::transmute::<u32, char>(mapped_u32) };
             ToLowercase { buf: [mapped, '\0', '\0'], idx: 0, end: 1 }
         }
     }

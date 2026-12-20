@@ -413,7 +413,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 discriminant,
                 fields,
             } => {
-                let (has_payload, tag_ty, payload_off, vfields, niche) =
+                let (has_payload, tag_ty, payload_off, vfields, niche, tagless_zst) =
                     match self.types().get(ty).clone() {
                         TypeKind::Enum(e) => (
                             e.has_payload,
@@ -421,6 +421,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                             e.payload_offset,
                             e.variants[*variant_idx].fields.clone(),
                             e.niche,
+                            e.tagless_zst,
                         ),
                         _ => return,
                     };
@@ -475,6 +476,20 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                                 );
                             }
                         }
+                    }
+                    return;
+                }
+                if tagless_zst {
+                    if vfields.iter().any(|f| self.types().is_uninhabited(f.ty))
+                        && let Some(fb) = fail_bb
+                    {
+                        self.b.jmp(fb);
+                        self.terminated = true;
+                        return;
+                    }
+                    for (fidx, fpat) in fields {
+                        let fi = &vfields[*fidx];
+                        self.emit_pat_with_addr(IrVal::Void, src_addr, fi.ty, fpat, fail_bb);
                     }
                     return;
                 }

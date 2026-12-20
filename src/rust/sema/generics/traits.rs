@@ -525,6 +525,7 @@ impl Sema {
                     )
                     && self.satisfies_where_trait_bounds(
                         &subst,
+                        imp_gens,
                         &block.where_trait_bounds,
                         imp_mod,
                         Some(concrete_ty),
@@ -544,20 +545,26 @@ impl Sema {
                 &block.where_trait_bounds,
                 imp_mod,
                 trait_arg_tys.is_empty() && !imp_targs.is_empty(),
-            ) && self.satisfies_subst_bounds_for_self(
-                &subst,
-                imp_gens,
-                imp_mod,
-                Some(concrete_ty),
-                depth + 1,
-            ) && self.satisfies_where_trait_bounds(
-                &subst,
-                &block.where_trait_bounds,
-                imp_mod,
-                Some(concrete_ty),
-                depth + 1,
             ) {
-                return true;
+                let sb_ok = self.satisfies_subst_bounds_for_self(
+                    &subst,
+                    imp_gens,
+                    imp_mod,
+                    Some(concrete_ty),
+                    depth + 1,
+                );
+                let wb_ok = sb_ok
+                    && self.satisfies_where_trait_bounds(
+                        &subst,
+                        imp_gens,
+                        &block.where_trait_bounds,
+                        imp_mod,
+                        Some(concrete_ty),
+                        depth + 1,
+                    );
+                if wb_ok {
+                    return true;
+                }
             }
         }
         if let Some(&underlying) = self.opaque_alias_underlying.get(&concrete_ty)
@@ -602,9 +609,63 @@ impl Sema {
         true
     }
 
+    fn type_expr_has_assoc_proj(te: &TypeExpr) -> bool {
+        match &te.kind {
+            TypeExprKind::Qualified { .. } => true,
+            TypeExprKind::Path { segs, args } => {
+                segs.len() >= 2
+                    || args.iter().any(
+                        |ga| matches!(ga, GenericArg::Type(t) if Self::type_expr_has_assoc_proj(t)),
+                    )
+            }
+            TypeExprKind::Ref { inner, .. }
+            | TypeExprKind::Ptr { inner, .. }
+            | TypeExprKind::Slice(inner)
+            | TypeExprKind::Array(inner, _) => Self::type_expr_has_assoc_proj(inner),
+            TypeExprKind::Tuple(elems) => elems.iter().any(Self::type_expr_has_assoc_proj),
+            TypeExprKind::FnPtr { params, ret, .. } => {
+                params.iter().any(Self::type_expr_has_assoc_proj)
+                    || ret.as_deref().is_some_and(Self::type_expr_has_assoc_proj)
+            }
+            TypeExprKind::DynTrait {
+                args,
+                assoc_bindings,
+                ..
+            } => {
+                args.iter().any(
+                    |ga| matches!(ga, GenericArg::Type(t) if Self::type_expr_has_assoc_proj(t)),
+                ) || assoc_bindings
+                    .iter()
+                    .any(|(_, t)| Self::type_expr_has_assoc_proj(t))
+            }
+            TypeExprKind::ImplTrait {
+                bound_args,
+                assoc_bounds,
+                ..
+            } => {
+                bound_args.iter().any(|(_, args)| {
+                    args.iter().any(
+                        |ga| matches!(ga, GenericArg::Type(t) if Self::type_expr_has_assoc_proj(t)),
+                    )
+                }) || assoc_bounds
+                    .iter()
+                    .any(|(_, _, t)| Self::type_expr_has_assoc_proj(t))
+            }
+            TypeExprKind::ImplFn(fb) => {
+                fb.params.iter().any(Self::type_expr_has_assoc_proj)
+                    || fb
+                        .ret
+                        .as_deref()
+                        .is_some_and(Self::type_expr_has_assoc_proj)
+            }
+            TypeExprKind::Never | TypeExprKind::Infer => false,
+        }
+    }
+
     pub(crate) fn satisfies_where_trait_bounds(
         &mut self,
         subst: &SubstEnv,
+        generics: &[GenericParam],
         where_bounds: &[(TypeExpr, Vec<String>, Vec<GenericArg>)],
         mod_id: usize,
         self_ty: Option<TypeId>,
@@ -613,6 +674,21 @@ impl Sema {
         if where_bounds.is_empty() || depth > 44 {
             return true;
         }
+        let mut bound_subst_opt: Option<SubstEnv> = None;
+        if subst.trait_bound_args.is_empty()
+            && !generics.is_empty()
+            && where_bounds.iter().any(|(lhs, _, args)| {
+                Self::type_expr_has_assoc_proj(lhs)
+                    || args.iter().any(
+                        |ga| matches!(ga, GenericArg::Type(t) if Self::type_expr_has_assoc_proj(t)),
+                    )
+            })
+        {
+            let mut bs = subst.clone();
+            self.bind_generic_trait_bound_args(generics, mod_id, self_ty, &mut bs);
+            bound_subst_opt = Some(bs);
+        }
+        let eff_subst = bound_subst_opt.as_ref().unwrap_or(subst);
         for (lhs_te, bpath, explicit_args) in where_bounds {
             if let Some(last) = bpath.last()
                 && matches!(
@@ -659,7 +735,7 @@ impl Sema {
                 continue;
             }
             let saved = core::mem::take(&mut self.subst_stack);
-            self.subst_stack.push(subst.clone());
+            self.subst_stack.push(eff_subst.clone());
             let lhs_res = self.resolve_type(lhs_te, mod_id, self_ty);
             let tr_gens = self.traits[btid.0 as usize].decl.generics.clone();
             let mut arg_tys = Vec::new();
@@ -712,7 +788,7 @@ impl Sema {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn satisfies_param_bounds(
+    pub(crate) fn satisfies_param_bounds(
         &mut self,
         concrete_ty: TypeId,
         pname: &str,
@@ -861,7 +937,23 @@ impl Sema {
             let mut arg_tys = Vec::new();
             if !explicit_args.is_empty() {
                 if let Some(s) = subst {
-                    self.push_subst(s.clone());
+                    let needs_bounds = s.trait_bound_args.is_empty()
+                        && !generics.is_empty()
+                        && explicit_args.iter().any(|ga| {
+                            matches!(ga, GenericArg::Type(t) if Self::type_expr_has_assoc_proj(t))
+                        });
+                    if needs_bounds {
+                        let mut bs = s.clone();
+                        self.bind_generic_trait_bound_args(
+                            generics,
+                            mod_id,
+                            self_for_resolve,
+                            &mut bs,
+                        );
+                        self.push_subst(bs);
+                    } else {
+                        self.push_subst(s.clone());
+                    }
                 }
                 let mut ok_all = true;
                 for (gidx, ga) in explicit_args.iter().enumerate() {
@@ -1362,6 +1454,7 @@ impl Sema {
                     1,
                 ) && self.satisfies_where_trait_bounds(
                     &subst,
+                    imp_gens,
                     &block.where_trait_bounds,
                     imp_mod,
                     Some(target_ty),
@@ -1391,6 +1484,7 @@ impl Sema {
                     )
                     && self.satisfies_where_trait_bounds(
                         &subst,
+                        imp_gens,
                         &block.where_trait_bounds,
                         imp_mod,
                         Some(target_ty),
@@ -1478,6 +1572,7 @@ impl Sema {
                 if !self.satisfies_subst_bounds_for_self(&s, imp_gens, imp_mod, Some(target_ty), 1)
                     || !self.satisfies_where_trait_bounds(
                         &s,
+                        imp_gens,
                         &block.where_trait_bounds,
                         imp_mod,
                         Some(target_ty),
@@ -1544,6 +1639,7 @@ impl Sema {
                     )
                     || !self.satisfies_where_trait_bounds(
                         &s,
+                        imp_gens,
                         &block.where_trait_bounds,
                         imp_mod,
                         Some(target_ty),
@@ -2277,18 +2373,37 @@ impl Sema {
                     methods.push(Some(fid));
                     continue;
                 }
-                let found =
-                    if slot_tid == Some(TraitId(dt.trait_id as u32)) && !dt.type_args.is_empty() {
-                        self.find_trait_impl_method_with_trait_args(
-                            concrete_ty,
-                            &mname,
-                            slot_tid,
+                let slot_trait_args: Vec<TypeId> = if let Some(stid) = slot_tid
+                    && !dt.type_args.is_empty()
+                {
+                    if stid == TraitId(dt.trait_id as u32) {
+                        dt.type_args.clone()
+                    } else if dt.trait_id < self.traits.len() {
+                        self.expand_supertrait_bound_args_for_self(
+                            TraitId(dt.trait_id as u32),
                             &dt.type_args,
+                            Some(concrete_ty),
                         )
-                        .or_else(|| self.find_trait_impl_method(concrete_ty, &mname, slot_tid))
+                        .into_iter()
+                        .find_map(|(t, a)| (t == stid && !a.is_empty()).then_some(a))
+                        .unwrap_or_default()
                     } else {
-                        self.find_trait_impl_method(concrete_ty, &mname, slot_tid)
-                    };
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                };
+                let found = if !slot_trait_args.is_empty() {
+                    self.find_trait_impl_method_with_trait_args(
+                        concrete_ty,
+                        &mname,
+                        slot_tid,
+                        &slot_trait_args,
+                    )
+                    .or_else(|| self.find_trait_impl_method(concrete_ty, &mname, slot_tid))
+                } else {
+                    self.find_trait_impl_method(concrete_ty, &mname, slot_tid)
+                };
                 let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = found else {
                     if matches!(self.types.get(concrete_ty), TypeKind::FnPtr(_))
                         && (slot_tid == self.core_trait_id("fmt", "Debug")
@@ -2346,12 +2461,25 @@ impl Sema {
         let mut super_vtables: Vec<Option<VtableId>> = Vec::new();
         if dt.fn_sig.is_none() && dt.trait_id < self.traits.len() {
             let upcast_tids = self.dyn_vtable_upcast_supertraits(TraitId(dt.trait_id as u32));
+            let expanded_supers = if !dt.type_args.is_empty() {
+                self.expand_supertrait_bound_args_for_self(
+                    TraitId(dt.trait_id as u32),
+                    &dt.type_args,
+                    Some(concrete_ty),
+                )
+            } else {
+                Vec::new()
+            };
             for stid in upcast_tids {
                 let sname = self.traits[stid.0 as usize].decl.name.clone();
+                let st_args = expanded_supers
+                    .iter()
+                    .find_map(|(t, a)| (*t == stid && !a.is_empty()).then(|| a.clone()))
+                    .unwrap_or_default();
                 let super_dyn_ty = self.types.intern_dyn_trait(DynTraitType {
                     trait_id: stid.0 as usize,
                     name: sname,
-                    type_args: Vec::new(),
+                    type_args: st_args,
                     assoc_bindings: Vec::new(),
                     fn_sig: None,
                 });

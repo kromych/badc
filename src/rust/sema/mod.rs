@@ -899,6 +899,29 @@ impl Sema {
             }
         }
 
+        #[cfg(feature = "std")]
+        let stats_start = std::env::var_os("BADC_RUST_STATS")
+            .is_some()
+            .then(std::time::Instant::now);
+        #[cfg(feature = "std")]
+        let log_phase = |name: &str, sema: &Sema| {
+            if let Some(t0) = stats_start {
+                std::eprintln!(
+                    "rust-sema-phase: {name} t={:.1}ms mods={} types={} traits={} timpls={} gimpls={} gfns={} pfns={} mono_fns={} hir_fns={}",
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    sema.modules.len(),
+                    sema.types.len(),
+                    sema.traits.len(),
+                    sema.trait_impls.len(),
+                    sema.generic_impls.len(),
+                    sema.generic_fns.len(),
+                    sema.pending_fns.len(),
+                    sema.mono_fns.len(),
+                    sema.completed_hir_fns.len(),
+                );
+            }
+        };
+
         for (ext_mod_id, fid) in ext_roots_to_collect {
             let ext_items = core::mem::take(&mut self.files[fid.0 as usize].ast.items);
             self.collect_module_items(ext_mod_id, fid, &ext_items);
@@ -906,6 +929,8 @@ impl Sema {
 
         let root_items = core::mem::take(&mut self.files[0].ast.items);
         self.collect_module_items(0, FileId(0), &root_items);
+        #[cfg(feature = "std")]
+        log_phase("collect", self);
 
         // Pass 1: resolve `use` imports (iterative fixed-point for chained uses).
         self.resolve_uses();
@@ -933,10 +958,14 @@ impl Sema {
             self.resolve_consts_prelim();
             self.resolve_uses();
         }
+        #[cfg(feature = "std")]
+        log_phase("pass1-2", self);
 
         // Pass 3: resolve struct, union, and enum layouts (iterative to support
         // structs/enums containing other value structs/enums in any declaration order).
         self.resolve_type_layouts();
+        #[cfg(feature = "std")]
+        log_phase("layouts", self);
         self.layouts_resolved = true;
         self.needs_drop_cache.clear();
         self.assoc_type_cache.1.clear();
@@ -980,6 +1009,8 @@ impl Sema {
         // Pass 4: resolve `impl` targets and register inherent & trait methods/consts.
         self.resolve_impl_headers();
         self.resolve_concrete_trait_impl_targets();
+        #[cfg(feature = "std")]
+        log_phase("impl_headers", self);
 
         // Pass 4b: preliminarily evaluate inherent associated consts (e.g.
         // `Group::WIDTH = size_of::<Self>()`) before Pass 5 resolves fn signatures.
@@ -988,21 +1019,29 @@ impl Sema {
 
         // Synthesize `#[derive(...)]` trait impls for derived structs/enums.
         self.synthesize_all_derived_impls();
+        #[cfg(feature = "std")]
+        log_phase("derives", self);
 
         // Pass 5: resolve function & extern function signatures.
         self.resolve_fn_sigs();
+        #[cfg(feature = "std")]
+        log_phase("fn_sigs", self);
 
         // Pass 6: evaluate `const` items (iterative for consts referencing consts).
         self.resolve_consts();
 
         // Re-run `use` imports so imported `const` values propagate.
         self.resolve_uses();
+        #[cfg(feature = "std")]
+        log_phase("consts", self);
 
         // Pass 7: resolve and evaluate `static` items.
         self.resolve_statics();
 
         // Re-run `use` imports so imported `static` items get their resolved types.
         self.resolve_uses();
+        #[cfg(feature = "std")]
+        log_phase("statics", self);
         if self.entry_fn.is_none()
             && let Some(&fid) = self.modules[0].fns.get("main")
             && self.fn_sigs[fid.0 as usize].params.is_empty()
@@ -1018,9 +1057,40 @@ impl Sema {
             return Err(core::mem::take(&mut self.errors));
         }
 
-        // Pass 8: type-check all concrete, monomorphized, RPIT, and closure bodies into HIR.
+        // Pass 8: type-check primary-crate and root concrete bodies eagerly; defer
+        // non-exported `<core>`/`<std>`/`--extern` concrete bodies to demand-driven
+        // resurrection so unused dependency code is never type-checked or monomorphized.
         let pending_fns = core::mem::take(&mut self.pending_fns);
+        let mut eager_pending = Vec::new();
         for pf in pending_fns {
+            let is_primary = self.modules[pf.mod_id].crate_root == 0;
+            let fpath = self.files[pf.file.0 as usize].path.as_str();
+            let is_builtin_rt = fpath == "<core>" || fpath == "<std>";
+            let is_root = is_primary
+                || is_builtin_rt
+                || self.entry_fn == Some(pf.fn_id)
+                || self.panic_handler == Some(pf.fn_id)
+                || self.tests.iter().any(|t| t.fn_id == pf.fn_id)
+                || self
+                    .global_allocator
+                    .is_some_and(|ga| ga.alloc_fn == pf.fn_id || ga.dealloc_fn == pf.fn_id)
+                || self
+                    .file_asm
+                    .iter()
+                    .any(|ga| ga.sym_fns.contains(&pf.fn_id))
+                || self.fn_sigs[pf.fn_id.0 as usize].is_exported
+                || pf
+                    .decl
+                    .body
+                    .as_deref()
+                    .is_some_and(block_has_used_or_link_section_static);
+            if is_root {
+                eager_pending.push(pf);
+            } else {
+                self.discarded_pending_fns.insert(pf.fn_id, pf);
+            }
+        }
+        for pf in eager_pending {
             let fpath = self.files[pf.file.0 as usize].path.clone();
             match self.check_fn_body(pf) {
                 Ok(hf) => self.completed_hir_fns.push(hf),
@@ -1032,6 +1102,8 @@ impl Sema {
                 }
             }
         }
+        #[cfg(feature = "std")]
+        log_phase("pending_fns", self);
         loop {
             while let Some(pf) = self.mono_worklist.pop_front() {
                 let fpath = self.files[pf.file.0 as usize].path.clone();
@@ -1056,7 +1128,11 @@ impl Sema {
                     }
                 }
             }
-            let next_rpit = self.pending_rpit_fns.keys().next().copied();
+            let next_rpit = self
+                .pending_rpit_fns
+                .iter()
+                .find(|(_, pf)| self.modules[pf.mod_id].crate_root == 0)
+                .map(|(&fid, _)| fid);
             if let Some(fid) = next_rpit {
                 if let Err(e) = self.ensure_rpit_fn_checked(fid) {
                     self.pending_rpit_fns.remove(&fid);
@@ -1069,11 +1145,12 @@ impl Sema {
                 break;
             }
         }
+        #[cfg(feature = "std")]
+        log_phase("mono", self);
 
         if !self.errors.is_empty() {
             return Err(core::mem::take(&mut self.errors));
         }
-        self.flush_discarded_pending_fns();
 
         // Release raw parsed AST items before drop elaboration and async finalization.
         for sf in &mut self.files {
@@ -1100,7 +1177,14 @@ impl Sema {
         if !self.errors.is_empty() {
             return Err(core::mem::take(&mut self.errors));
         }
-        if !self.mono_worklist.is_empty() || !self.pending_rpit_fns.is_empty() {
+        let has_primary_rpit = self
+            .pending_rpit_fns
+            .values()
+            .any(|pf| self.modules[pf.mod_id].crate_root == 0);
+        if !self.mono_worklist.is_empty()
+            || has_primary_rpit
+            || self.resurrect_all_reachable_discarded_fns()
+        {
             if let Err(e) = self.elaborate_pending_drops_from(pre_async_fin_fns) {
                 self.errors.push(e);
             }
@@ -1366,7 +1450,7 @@ impl Sema {
         &mut self,
         block: Option<(&[HirStmt], Option<&HirExpr>)>,
     ) -> bool {
-        if self.discarded_pending_fns.is_empty() {
+        if self.discarded_pending_fns.is_empty() && self.pending_rpit_fns.is_empty() {
             return false;
         }
         let future_tid = self.core_future_trait_id();
@@ -1376,22 +1460,35 @@ impl Sema {
             sema: &'a Sema,
             future_tid: Option<TraitId>,
             drop_tid: Option<TraitId>,
-            visited_tys: BTreeSet<TypeId>,
-            visited_vtables: BTreeSet<VtableId>,
-            visited_globals: BTreeSet<GlobalId>,
-            visited_fns: BTreeSet<FnId>,
+            visited_tys: Vec<bool>,
+            visited_vtables: Vec<bool>,
+            visited_globals: Vec<bool>,
+            visited_fns: Vec<bool>,
             fn_queue: VecDeque<FnId>,
         }
 
         impl<'a> Resurrector<'a> {
+            #[inline]
+            fn mark(bits: &mut Vec<bool>, idx: usize) -> bool {
+                if idx >= bits.len() {
+                    bits.resize(idx + 1, false);
+                }
+                if bits[idx] {
+                    false
+                } else {
+                    bits[idx] = true;
+                    true
+                }
+            }
+
             fn enqueue_fn(&mut self, fid: FnId) {
-                if self.visited_fns.insert(fid) {
+                if Self::mark(&mut self.visited_fns, fid.0 as usize) {
                     self.fn_queue.push_back(fid);
                 }
             }
 
             fn visit_type(&mut self, ty: TypeId) {
-                if !self.visited_tys.insert(ty) {
+                if !Self::mark(&mut self.visited_tys, ty.0 as usize) {
                     return;
                 }
                 if let Some(cinfo) = self.sema.closures.get(&ty) {
@@ -1469,7 +1566,7 @@ impl Sema {
             }
 
             fn visit_vtable(&mut self, vid: VtableId) {
-                if !self.visited_vtables.insert(vid) {
+                if !Self::mark(&mut self.visited_vtables, vid.0 as usize) {
                     return;
                 }
                 if let Some(&cty) = self.sema.vtable_concrete_tys.get(vid.0 as usize) {
@@ -1505,7 +1602,7 @@ impl Sema {
             }
 
             fn visit_global(&mut self, gid: GlobalId) {
-                if !self.visited_globals.insert(gid) {
+                if !Self::mark(&mut self.visited_globals, gid.0 as usize) {
                     return;
                 }
                 if let Some(g) = self.sema.globals.get(gid.0 as usize) {
@@ -1818,15 +1915,28 @@ impl Sema {
             hir_by_id.insert(hf.id, idx);
         }
 
-        let to_resurrect: Vec<FnId> = {
+        let (to_resurrect, rpit_to_check): (Vec<FnId>, Vec<FnId>) = {
+            let mut primary_files: BTreeSet<FileId> = BTreeSet::new();
+            if block.is_none() {
+                let mut fstack = vec![FileId(0)];
+                while let Some(fid) = fstack.pop() {
+                    if primary_files.insert(fid) {
+                        for (&(parent, _), &child) in &self.config.child_files {
+                            if parent == fid && !primary_files.contains(&child) {
+                                fstack.push(child);
+                            }
+                        }
+                    }
+                }
+            }
             let mut r = Resurrector {
                 sema: self,
                 future_tid,
                 drop_tid,
-                visited_tys: BTreeSet::new(),
-                visited_vtables: BTreeSet::new(),
-                visited_globals: BTreeSet::new(),
-                visited_fns: BTreeSet::new(),
+                visited_tys: vec![false; self.types.len()],
+                visited_vtables: vec![false; self.vtables.len()],
+                visited_globals: vec![false; self.globals.len()],
+                visited_fns: vec![false; self.fn_sigs.len()],
                 fn_queue: VecDeque::new(),
             };
             if let Some((stmts, tail)) = block {
@@ -1840,20 +1950,45 @@ impl Sema {
                 for hf in &self.completed_hir_fns {
                     r.enqueue_fn(hf.id);
                 }
-                for gid in 0..self.globals.len() {
-                    r.visit_global(GlobalId(gid as u32));
+                if let Some(ef) = self.entry_fn {
+                    r.enqueue_fn(ef);
                 }
-                for vid in 0..self.vtables.len() {
-                    r.visit_vtable(VtableId(vid as u32));
+                if let Some(ph) = self.panic_handler {
+                    r.enqueue_fn(ph);
                 }
-                for &cty in self.closures.keys() {
-                    r.visit_type(cty);
+                for t in &self.tests {
+                    r.enqueue_fn(t.fn_id);
+                }
+                if let Some(ga) = self.global_allocator {
+                    r.visit_global(ga.global);
+                    r.enqueue_fn(ga.alloc_fn);
+                    r.enqueue_fn(ga.dealloc_fn);
+                }
+                for ga in &self.file_asm {
+                    for &fid in &ga.sym_fns {
+                        r.enqueue_fn(fid);
+                    }
+                    for &gid in &ga.sym_globals {
+                        r.visit_global(gid);
+                    }
+                }
+                for (gid, g) in self.globals.iter().enumerate() {
+                    if g.is_exported
+                        || g.is_used
+                        || g.link_section.is_some()
+                        || primary_files.contains(&g.file)
+                    {
+                        r.visit_global(GlobalId(gid as u32));
+                    }
                 }
             }
             let mut resurrected = Vec::new();
+            let mut rpits = Vec::new();
             while let Some(fid) = r.fn_queue.pop_front() {
                 if self.discarded_pending_fns.contains_key(&fid) {
                     resurrected.push(fid);
+                } else if self.pending_rpit_fns.contains_key(&fid) {
+                    rpits.push(fid);
                 } else if let Some(&idx) = hir_by_id.get(&fid) {
                     let hf = &self.completed_hir_fns[idx];
                     r.visit_type(hf.ret);
@@ -1875,13 +2010,23 @@ impl Sema {
                     r.visit_block(&hf.body);
                 }
             }
-            resurrected
+            (resurrected, rpits)
         };
 
-        let any = !to_resurrect.is_empty();
+        let mut any = !to_resurrect.is_empty();
         for fid in to_resurrect {
             if let Some(pf) = self.discarded_pending_fns.remove(&fid) {
                 self.mono_worklist.push_back(pf);
+            }
+        }
+        for fid in rpit_to_check {
+            if self.pending_rpit_fns.contains_key(&fid) {
+                any = true;
+                if let Err(e) = self.ensure_rpit_fn_checked(fid) {
+                    self.pending_rpit_fns.remove(&fid);
+                    self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
+                    self.errors.push(e);
+                }
             }
         }
         any
@@ -2124,4 +2269,81 @@ fn strip_non_semantic_attrs(items: &mut [Item]) {
             _ => {}
         }
     }
+}
+
+fn attr_is_used_or_link_section(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| {
+        a.path.last().is_some_and(|s| {
+            matches!(
+                s.as_str(),
+                "used" | "link_section" | "export_name" | "no_mangle"
+            )
+        })
+    })
+}
+
+fn item_has_used_or_link_section_static(item: &Item) -> bool {
+    match &item.kind {
+        ItemKind::Static(_) => attr_is_used_or_link_section(&item.attrs),
+        ItemKind::Const(c) => expr_has_used_or_link_section_static(&c.init),
+        ItemKind::Fn(f) => {
+            attr_is_used_or_link_section(&item.attrs)
+                || f.body
+                    .as_deref()
+                    .is_some_and(block_has_used_or_link_section_static)
+        }
+        ItemKind::Mod {
+            items: Some(sub), ..
+        } => sub.iter().any(item_has_used_or_link_section_static),
+        ItemKind::Impl(imp) => imp.items.iter().any(item_has_used_or_link_section_static),
+        _ => false,
+    }
+}
+
+fn expr_has_used_or_link_section_static(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Block { block, .. } | ExprKind::ConstBlock(block) => {
+            block_has_used_or_link_section_static(block)
+        }
+        ExprKind::If {
+            then_blk,
+            else_expr,
+            ..
+        }
+        | ExprKind::IfLet {
+            then_blk,
+            else_expr,
+            ..
+        } => {
+            block_has_used_or_link_section_static(then_blk)
+                || else_expr
+                    .as_deref()
+                    .is_some_and(expr_has_used_or_link_section_static)
+        }
+        ExprKind::Loop { body, .. }
+        | ExprKind::While { body, .. }
+        | ExprKind::WhileLet { body, .. }
+        | ExprKind::For { body, .. } => block_has_used_or_link_section_static(body),
+        ExprKind::Match { arms, .. } => arms
+            .iter()
+            .any(|a| expr_has_used_or_link_section_static(&a.body)),
+        _ => false,
+    }
+}
+
+fn block_has_used_or_link_section_static(block: &Block) -> bool {
+    block.stmts.iter().any(|st| match &st.kind {
+        StmtKind::Item(it) => item_has_used_or_link_section_static(it),
+        StmtKind::Expr { expr, .. } => expr_has_used_or_link_section_static(expr),
+        StmtKind::Let { init, else_blk, .. } => {
+            init.as_ref()
+                .is_some_and(expr_has_used_or_link_section_static)
+                || else_blk
+                    .as_ref()
+                    .is_some_and(block_has_used_or_link_section_static)
+        }
+    }) || block
+        .tail
+        .as_deref()
+        .is_some_and(expr_has_used_or_link_section_static)
 }

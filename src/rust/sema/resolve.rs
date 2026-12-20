@@ -1436,6 +1436,7 @@ pub(super) struct EnumLayout {
     pub size: u64,
     pub align: u64,
     pub niche: Option<EnumNiche>,
+    pub tagless_zst: bool,
 }
 
 impl Sema {
@@ -1462,6 +1463,7 @@ impl Sema {
                 size: 0,
                 align: 1,
                 niche: None,
+                tagless_zst: false,
             };
         }
 
@@ -1496,12 +1498,13 @@ impl Sema {
                 size: align_up(tag_size, al),
                 align: al,
                 niche: None,
+                tagless_zst: false,
             };
         }
 
-        let (payload_offset, variants, size, align, niche) =
-            self.types
-                .layout_enum_variants(repr, tag_ty, &seed_variants);
+        let (payload_offset, variants, size, align, niche, tagless_zst) = self
+            .types
+            .layout_enum_variants(repr, tag_ty, &seed_variants);
 
         EnumLayout {
             tag_ty,
@@ -1511,6 +1514,7 @@ impl Sema {
             size,
             align,
             niche,
+            tagless_zst,
         }
     }
 }

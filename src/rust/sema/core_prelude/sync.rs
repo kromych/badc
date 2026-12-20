@@ -915,6 +915,23 @@ pub mod sync {
             }
             Arc { __arc_ptr: raw }
         }
+        pub fn new_cyclic<F: crate::ops::FnOnce(&Weak<T>) -> T>(data_fn: F) -> Arc<T> {
+            let raw = unsafe {
+                crate::alloc::alloc(crate::alloc::Layout::new::<ArcInner<T>>()) as *mut ArcInner<T>
+            };
+            unsafe {
+                crate::ptr::write(&mut (*raw).strong, atomic::AtomicUsize::new(0));
+                crate::ptr::write(&mut (*raw).weak, atomic::AtomicUsize::new(2));
+            }
+            let weak: Weak<T> = Weak { __arc_ptr: raw };
+            let value = data_fn(&weak);
+            unsafe {
+                crate::ptr::write(&mut (*raw).value, value);
+                (*raw).strong.store(1, atomic::Ordering::Release);
+            }
+            crate::mem::drop(weak);
+            Arc { __arc_ptr: raw }
+        }
         pub fn new_uninit() -> Arc<crate::mem::MaybeUninit<T>> {
             Arc::new(crate::mem::MaybeUninit::uninit())
         }
@@ -958,31 +975,6 @@ pub mod sync {
         }
         pub fn pin(value: T) -> crate::pin::Pin<Arc<T>> {
             crate::pin::Pin { pointer: Arc::new(value) }
-        }
-        pub fn into_raw(this: Arc<T>) -> *const T {
-            let p = unsafe { &(*this.__arc_ptr).value as *const T };
-            crate::mem::forget(this);
-            p
-        }
-        pub fn as_ptr(this: &Arc<T>) -> *const T {
-            unsafe { &(*this.__arc_ptr).value as *const T }
-        }
-        pub unsafe fn from_raw(ptr: *const T) -> Arc<T> {
-            let a = crate::mem::align_of::<T>();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let off = if a > hdr { a } else { hdr };
-            let raw = ((ptr as usize) - off) as *mut ArcInner<T>;
-            Arc { __arc_ptr: raw }
-        }
-        pub unsafe fn increment_strong_count(ptr: *const T) {
-            let a = crate::mem::align_of::<T>();
-            let hdr = 2 * crate::mem::size_of::<usize>();
-            let off = if a > hdr { a } else { hdr };
-            let raw = ((ptr as usize) - off) as *mut ArcInner<T>;
-            unsafe { (*raw).strong.fetch_add(1, atomic::Ordering::Relaxed); }
-        }
-        pub unsafe fn decrement_strong_count(ptr: *const T) {
-            let _ = unsafe { Arc::from_raw(ptr) };
         }
         pub fn make_mut(this: &mut Arc<T>) -> &mut T where T: crate::clone::Clone {
             unsafe {
@@ -1030,6 +1022,39 @@ pub mod sync {
     }
 
     impl<T: ?Sized> Arc<T> {
+        pub fn into_raw(this: Arc<T>) -> *const T {
+            let p = unsafe { &(*this.__arc_ptr).value as *const T };
+            crate::mem::forget(this);
+            p
+        }
+        pub fn as_ptr(this: &Arc<T>) -> *const T {
+            unsafe { &(*this.__arc_ptr).value as *const T }
+        }
+        pub unsafe fn from_raw(ptr: *const T) -> Arc<T> {
+            let a = crate::mem::align_of::<T>();
+            let hdr = 2 * crate::mem::size_of::<usize>();
+            let off = if a > hdr { a } else { hdr };
+            let mut raw = ptr as *mut ArcInner<T>;
+            unsafe {
+                let data_slot = &mut raw as *mut *mut ArcInner<T> as *mut usize;
+                *data_slot = (*data_slot) - off;
+            }
+            Arc { __arc_ptr: raw }
+        }
+        pub unsafe fn increment_strong_count(ptr: *const T) {
+            let a = crate::mem::align_of::<T>();
+            let hdr = 2 * crate::mem::size_of::<usize>();
+            let off = if a > hdr { a } else { hdr };
+            let mut raw = ptr as *mut ArcInner<T>;
+            unsafe {
+                let data_slot = &mut raw as *mut *mut ArcInner<T> as *mut usize;
+                *data_slot = (*data_slot) - off;
+                (*raw).strong.fetch_add(1, atomic::Ordering::Relaxed);
+            }
+        }
+        pub unsafe fn decrement_strong_count(ptr: *const T) {
+            let _ = unsafe { Arc::from_raw(ptr) };
+        }
         #[inline]
         pub fn strong_count(this: &Arc<T>) -> usize {
             unsafe { (*this.__arc_ptr).strong.load(atomic::Ordering::Acquire) as usize }
@@ -1089,6 +1114,26 @@ pub mod sync {
     impl<T: crate::hash::Hash + ?Sized> crate::hash::Hash for Arc<T> {
         fn hash<H: crate::hash::Hasher>(&self, state: &mut H) {
             crate::hash::Hash::hash(unsafe { &(*self.__arc_ptr).value }, state);
+        }
+    }
+
+    impl<T: crate::cmp::PartialEq + ?Sized> crate::cmp::PartialEq for Arc<T> {
+        fn eq(&self, other: &Arc<T>) -> bool {
+            unsafe { crate::cmp::PartialEq::eq(&(*self.__arc_ptr).value, &(*other.__arc_ptr).value) }
+        }
+    }
+
+    impl<T: crate::cmp::Eq + ?Sized> crate::cmp::Eq for Arc<T> {}
+
+    impl<T: crate::cmp::PartialOrd + ?Sized> crate::cmp::PartialOrd for Arc<T> {
+        fn partial_cmp(&self, other: &Arc<T>) -> crate::option::Option<crate::cmp::Ordering> {
+            unsafe { crate::cmp::PartialOrd::partial_cmp(&(*self.__arc_ptr).value, &(*other.__arc_ptr).value) }
+        }
+    }
+
+    impl<T: crate::cmp::Ord + ?Sized> crate::cmp::Ord for Arc<T> {
+        fn cmp(&self, other: &Arc<T>) -> crate::cmp::Ordering {
+            unsafe { crate::cmp::Ord::cmp(&(*self.__arc_ptr).value, &(*other.__arc_ptr).value) }
         }
     }
 

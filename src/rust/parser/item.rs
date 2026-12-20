@@ -2451,22 +2451,72 @@ impl<'a> Parser<'a> {
                 } else {
                     &prefix[..]
                 };
-                if let Some(first) = trimmed.first()
-                    && let Some(ext) = self.extern_macros
-                    && let Some(crate_macros) =
-                        ext.get(self.crate_aliases.get(first).unwrap_or(first))
-                {
-                    for (k, def) in crate_macros {
-                        if k.contains("::") {
-                            continue;
+                if let Some(first) = trimmed.first() {
+                    if first == "crate" {
+                        if let Some(cname) = self.crate_name
+                            && let Some(ext) = self.extern_macros
+                            && let Some(crate_macros) = ext.get(cname)
+                        {
+                            let mod_prefix = if trimmed.len() >= 2 {
+                                Some(alloc::format!("{}::", trimmed[1..].join("::")))
+                            } else {
+                                None
+                            };
+                            let mut matched = false;
+                            for (k, def) in crate_macros {
+                                let leaf = if let Some(ref mp) = mod_prefix {
+                                    let Some(rest) = k.strip_prefix(mp.as_str()) else {
+                                        continue;
+                                    };
+                                    if rest.contains("::") {
+                                        continue;
+                                    }
+                                    rest
+                                } else {
+                                    if k.contains("::") {
+                                        continue;
+                                    }
+                                    k.as_str()
+                                };
+                                matched = true;
+                                if self.lookup_macro(leaf).is_none() {
+                                    let mut d = def.clone();
+                                    d.name = String::from(leaf);
+                                    self.define_macro(d);
+                                }
+                                if is_pub {
+                                    let exp = alloc::rc::Rc::make_mut(&mut self.exported_macros);
+                                    exp.entry(String::from(leaf)).or_insert_with(|| {
+                                        let mut d = def.clone();
+                                        d.name = String::from(leaf);
+                                        d
+                                    });
+                                }
+                            }
+                            return matched;
                         }
-                        self.define_macro(def.clone());
-                        if is_pub {
-                            alloc::rc::Rc::make_mut(&mut self.exported_macros)
-                                .insert(def.name.clone(), def.clone());
-                        }
+                        return false;
                     }
-                    return true;
+                    let cname = self
+                        .crate_aliases
+                        .get(first)
+                        .map(String::as_str)
+                        .unwrap_or(first.as_str());
+                    if let Some(ext) = self.extern_macros
+                        && let Some(crate_macros) = ext.get(cname)
+                    {
+                        for (k, def) in crate_macros {
+                            if k.contains("::") {
+                                continue;
+                            }
+                            self.define_macro(def.clone());
+                            if is_pub {
+                                alloc::rc::Rc::make_mut(&mut self.exported_macros)
+                                    .insert(def.name.clone(), def.clone());
+                            }
+                        }
+                        return true;
+                    }
                 }
                 false
             }

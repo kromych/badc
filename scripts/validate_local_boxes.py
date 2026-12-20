@@ -599,6 +599,18 @@ def frontend_commands(python: str) -> list[str]:
     ]
 
 
+def frontend_debug_cli(python: str) -> str:
+    """The frontends' CLI tests in a debug build, where `debug_assert!`
+    holds, as CI's `frontends` job runs them on macOS."""
+    import run_demos
+
+    return (
+        f"{python} scripts/cargo_test.py --locked --target-dir {run_demos.FRONTENDS_TARGET} "
+        f'--features "{FRONTEND_FEATURES}" '
+        "--test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig"
+    )
+
+
 def kernel_steps(nested: bool = False) -> list[str]:
     """Compile, link and boot the pinned defconfig kernel with badc.
 
@@ -725,6 +737,8 @@ def posix_steps(
         # the lane's own compiler: 200 programs, under two minutes.
         "step python3 scripts/shape_fuzz.py --count 20",
     ]
+    if box.kind == "macos":
+        steps.append(f"step {frontend_debug_cli('python3')}")
     if box.kind == "linux":
         # CI additionally runs the suite under register-pressure caps
         # (BADC_MAX_GPR / BADC_MAX_FPR over several N); N=2 is the value
@@ -1164,6 +1178,9 @@ def self_test() -> int:
               "demos/zig/smoke.py", "demos/fortran/smoke.py"):
         assert run_demos.DEMO_ENV[d] == run_demos.FRONTENDS, d
     assert any("--target-dir target/frontends" in s for s in posix_steps(boxes[0], False, False, False, 1))
+    debug_cli = f"step {frontend_debug_cli('python3')}"
+    assert debug_cli in posix_steps(boxes[2], False, False, False, 1)
+    assert debug_cli not in posix_steps(boxes[0], False, False, False, 1)
     assert "--target-dir target/frontends" in windows_inner(boxes[1], True, DEMO_JOBS)
     # `run_demos.py --lane KIND` schedules this roster, `--openssl` one
     # configuration of it.

@@ -510,7 +510,7 @@ fn is_definite_int(func: &FunctionSsa, v: ValueId, depth: u32) -> bool {
             | Inst::LoadLocal { kind, .. }
             | Inst::LoadIndexed { kind, .. }
             | Inst::ParamRef { kind, .. },
-        ) => !matches!(kind, LoadKind::I64),
+        ) => !matches!(kind, LoadKind::I64 | LoadKind::U32),
         _ => false,
     }
 }

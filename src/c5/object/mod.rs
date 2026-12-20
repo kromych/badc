@@ -1092,6 +1092,7 @@ pub(crate) mod test_support {
             freestanding: false,
             x86_features: crate::c5::X86Features::NONE,
             no_fp_regs: false,
+            wasm_simd128: false,
             strlen_folds: false,
             data_align: 8,
             image_align_error: None,

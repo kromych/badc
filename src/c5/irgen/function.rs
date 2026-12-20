@@ -23,7 +23,7 @@ pub(crate) fn walk_function(
     jump_tables: bool,
     named_refs: super::NamedRefs,
     freestanding: bool,
-    (x86, no_fp_regs): (crate::c5::X86Features, bool),
+    (x86, no_fp_regs, wasm_simd128): (crate::c5::X86Features, bool, bool),
 ) -> Result<(FunctionSsa, alloc::vec::Vec<FunctionSsa>), WalkError> {
     let ast = &fun.ast;
     let mut b = SsaBuilder::new(fun.ent_pc, fun.n_params, fun.is_variadic);
@@ -97,6 +97,7 @@ pub(crate) fn walk_function(
         freestanding,
         x86,
         no_fp_regs,
+        wasm_simd128,
     };
     if !fun.is_naked {
         ctx.release_param_lock_words(&mut b);

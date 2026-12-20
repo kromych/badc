@@ -934,6 +934,9 @@ pub struct CompileOptions {
     pub aro_args: crate::c5::preprocessor::aro::Args,
     /// An option chose the x86 extensions in [`Self::x86_features`].
     pub x86_isa_chosen: bool,
+    /// `-msimd128` on WebAssembly targets: define `__wasm_simd128__` and
+    /// enable 128-bit Wasm SIMD lowering.
+    pub wasm_simd128: bool,
     /// `-fsigned-char` / `-funsigned-char`, which C99 6.2.5p15 leaves to
     /// the implementation. `None` keeps the target ABI's own choice; see
     /// [`Self::plain_char_signed`], the sole resolution of the pair.
@@ -1137,6 +1140,12 @@ impl CompileOptions {
     /// See [`Self::cpu_name`] and [`Self::x86_isa_chosen`].
     pub fn with_cpu_choice(mut self, cpu_name: Option<String>, x86_isa_chosen: bool) -> Self {
         (self.cpu_name, self.x86_isa_chosen) = (cpu_name, x86_isa_chosen);
+        self
+    }
+
+    /// Enable or disable WebAssembly 128-bit SIMD (`-msimd128`).
+    pub fn with_wasm_simd128(mut self, on: bool) -> Self {
+        self.wasm_simd128 = on;
         self
     }
     /// Initialize the automatic objects the program leaves
@@ -3196,6 +3205,9 @@ pub struct Compiler {
     /// Mirror of [`CompileOptions::no_fp_regs`], which the program carries.
     @[keep Unit]
     no_fp_regs: bool,
+    /// Mirror of [`CompileOptions::wasm_simd128`], which the program carries.
+    @[keep Unit]
+    wasm_simd128: bool,
     /// The `_Atomic` object types the unit forms, for
     /// [`Self::declare_atomic_libcalls`].
     @[keep Keyed]
@@ -3666,6 +3678,9 @@ impl Compiler {
         }
         if target.is_x86_64() {
             pp.set_x86_features(opts.x86_features);
+        }
+        if target.is_wasm() {
+            pp.set_wasm_simd128(opts.wasm_simd128);
         }
         if target.is_aarch64() {
             let features = opts.aarch64_features.unwrap_or_else(|| {
@@ -4161,6 +4176,7 @@ impl Compiler {
             static_storage_limit: opts.static_storage_limit,
             x86_features: opts.x86_features,
             no_fp_regs: opts.no_fp_regs,
+            wasm_simd128: opts.wasm_simd128,
             atomic_types_formed: Vec::new(),
             atomic_generic_libcalls: false,
             preprocessed: opts.preprocessed,
@@ -5066,6 +5082,7 @@ impl Compiler {
             freestanding: self.freestanding,
             x86_features: self.x86_features,
             no_fp_regs: self.no_fp_regs,
+            wasm_simd128: self.wasm_simd128,
             strlen_folds,
             subsystem: self.pp_subsystem,
             // Compile output is pre-optimizer; only the explicit

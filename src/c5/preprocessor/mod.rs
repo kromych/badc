@@ -1528,6 +1528,15 @@ impl Preprocessor {
         }
     }
 
+    /// Define or clear `__wasm_simd128__` for `-msimd128` / `-mno-simd128`.
+    pub fn set_wasm_simd128(&mut self, on: bool) {
+        if on {
+            self.macros.insert("__wasm_simd128__".into(), "1".into());
+        } else {
+            self.macros.remove("__wasm_simd128__");
+        }
+    }
+
     /// Select plain `char`'s signedness for this unit (`-fsigned-char` /
     /// `-funsigned-char`), moving `__CHAR_UNSIGNED__` with it so a
     /// header cannot read one answer while the front end uses another.

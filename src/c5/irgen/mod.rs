@@ -373,6 +373,8 @@ struct Walker<'a> {
     /// `-mno-sse` / `-mgeneral-regs-only`: vector operations stay lane by
     /// lane in the integer registers.
     no_fp_regs: bool,
+    /// `-msimd128` on WebAssembly targets: lower 16-byte vector ops to `v128`.
+    wasm_simd128: bool,
     /// The aggregate result temporaries of the calls walked so far whose
     /// full expression has not ended (C17 6.2.4p8).
     call_temps: alloc::vec::Vec<i64>,

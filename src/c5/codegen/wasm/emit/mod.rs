@@ -6,6 +6,7 @@ pub(super) mod function;
 pub(super) mod inst;
 pub(super) mod intrinsic;
 pub(super) mod mem;
+pub(super) mod simd;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -749,6 +750,10 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
 
     pub(crate) fn emit_addr(&mut self, v: ValueId) {
         self.emit_val_as(v, ValType::I32);
+    }
+
+    pub(crate) fn emit_v128(&mut self, v: ValueId) {
+        self.emit_val_as(v, ValType::V128);
     }
 
     /// Store the top-of-stack value (already of `val_types[v]`) into `v`'s local,

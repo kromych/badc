@@ -25,7 +25,7 @@ pub(crate) fn vec_store_kind(bytes: u8) -> Option<StoreKind> {
 }
 
 pub(crate) fn slp_widths(target: Target, x86: X86Features, lane: VecLane) -> &'static [u8] {
-    if target.is_aarch64() {
+    if target.is_aarch64() || target.is_wasm() {
         return &[16];
     }
     if target.is_x86_64() {
@@ -359,7 +359,7 @@ pub(crate) fn lower_int32_to_fp(
             let row = simd::find(target, x86, Sem::Convert(Cvt::IntToSingle), Form::V, 32)?;
             Some(Int32ToFpPlan::SingleRow(row))
         }
-        (VecLane::F64, 16 | 32) if target.is_x86_64() => {
+        (VecLane::F64, 16 | 32) if target.is_x86_64() || (target.is_wasm() && dst_bytes == 16) => {
             let row = simd::find(
                 target,
                 x86,
@@ -427,7 +427,7 @@ pub(crate) fn lower_cmp_mask(
                 xor_sign_bias: false,
             });
         }
-        if target.is_aarch64() {
+        if target.is_aarch64() || target.is_wasm() {
             let (pred, swap, invert) = match op {
                 BinOp::Feq => (0, false, false),
                 BinOp::Fne => (0, false, true),
@@ -533,7 +533,7 @@ pub(crate) fn lower_blend(
     lane: VecLane,
     bytes: u8,
 ) -> Option<BlendPlan> {
-    if target.is_aarch64() {
+    if target.is_aarch64() || target.is_wasm() {
         let row = simd::find(target, x86, Sem::BitSelect, Form::Vvv, bytes)?;
         return Some(BlendPlan::A64BitSelect(row));
     }
@@ -636,7 +636,7 @@ pub(crate) fn lower_byte_widen_acc(
         let add_i64 = lower_binop(target, x86, VecLane::I64, bytes, BinOp::Add)?;
         return Some(ByteWidenAccPlan::X86Sad { psadbw, add_i64 });
     }
-    if target.is_aarch64() && bytes == 16 {
+    if (target.is_aarch64() || target.is_wasm()) && bytes == 16 {
         let uaddlp_8 = simd::find(target, x86, Sem::PairAddLong(1, false), Form::V, 16)?;
         let uaddlp_16 = simd::find(target, x86, Sem::PairAddLong(2, false), Form::V, 16)?;
         let uadalp_32 = simd::find(target, x86, Sem::PairAddLongAcc(4, false), Form::Vv, 16)?;

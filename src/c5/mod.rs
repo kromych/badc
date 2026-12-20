@@ -52,6 +52,7 @@ pub(crate) mod symbol;
 pub(crate) mod threads;
 pub(crate) mod token;
 mod vm;
+mod wasm_simd;
 mod x86_isa;
 mod x86_simd;
 

@@ -5252,6 +5252,8 @@ pub struct NativeOptions {
     /// The x86 extensions `-m<ext>` and `-march=` select; under AVX the
     /// 32-byte vectors are values in ymm registers.
     pub x86_features: crate::c5::X86Features,
+    /// Enable WebAssembly 128-bit SIMD (`-msimd128`).
+    pub wasm_simd128: bool,
     /// Keep every compiler-generated memory access naturally aligned for
     /// its width (`-mstrict-align`). Code that runs with the MMU off maps
     /// memory as Device type, where an unaligned access raises an
@@ -5891,6 +5893,7 @@ impl NativeOptions {
             zero_init_in_bss: true,
             no_fp_regs: false,
             x86_features: crate::c5::X86Features::NONE,
+            wasm_simd128: false,
             strict_align: false,
             jump_tables: true,
             conserve_stack: false,
@@ -5956,6 +5959,12 @@ impl NativeOptions {
     /// Set [`Self::optimize`] = true and return self.
     pub const fn with_optimize(mut self) -> Self {
         self.optimize = true;
+        self
+    }
+
+    /// Enable or disable WebAssembly 128-bit SIMD (`-msimd128`).
+    pub const fn with_wasm_simd128(mut self, on: bool) -> Self {
+        self.wasm_simd128 = on;
         self
     }
 

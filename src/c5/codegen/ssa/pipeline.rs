@@ -161,6 +161,17 @@ impl<'a> Cx<'a> {
         );
     }
 
+    fn wasm_simd128(&self) -> bool {
+        self.native.wasm_simd128 || self.program.wasm_simd128
+    }
+
+    /// Whether the vector slot rewrite runs, and if so whether it admits
+    /// 8-byte vectors, which Wasm SIMD has no registers for.
+    fn vector_slots(&self) -> Option<bool> {
+        let wasm = self.target.is_wasm();
+        (!wasm || self.wasm_simd128()).then_some(!wasm)
+    }
+
     fn vec_opts(&self) -> passes::vectorize::Options {
         let (native, program) = (self.native, self.program);
         let x86_features = if native.x86_features != crate::c5::X86Features::NONE {
@@ -171,6 +182,7 @@ impl<'a> Cx<'a> {
         passes::vectorize::Options {
             target: self.target,
             x86_features,
+            wasm_simd128: self.wasm_simd128(),
             fixed_regs: native.fixed_regs,
             strict_align: native.strict_align,
             no_fp_regs: native.no_fp_regs || program.no_fp_regs,
@@ -409,10 +421,11 @@ fn unrolls(cx: &Cx<'_>, _: &[FunctionSsa]) -> bool {
 }
 
 /// mem2reg over `f`, after the asm-output slot rewrite and, where the
-/// target has vector registers, the vector one it promotes.
-fn promote(f: &mut FunctionSsa, vectors: bool) -> Vec<i64> {
-    if vectors {
-        super::vector_slots::run(f);
+/// target has vector registers, the vector one it promotes;
+/// [`Cx::vector_slots`] gives `vectors`.
+fn promote(f: &mut FunctionSsa, vectors: Option<bool>) -> Vec<i64> {
+    if let Some(allow_8byte) = vectors {
+        super::vector_slots::run_for_target(f, allow_8byte);
     }
     super::asm_outputs::run(f);
     super::mem2reg::run(f)
@@ -569,11 +582,11 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::vector_slots::run",
         when: walked,
         run: |cx, funcs| {
-            let vectors = !cx.target.is_wasm();
+            let vectors = cx.vector_slots();
             super::pool::for_each_mut(funcs, |f| {
                 if !f.has_seh() {
-                    if vectors {
-                        super::vector_slots::run(f);
+                    if let Some(allow_8byte) = vectors {
+                        super::vector_slots::run_for_target(f, allow_8byte);
                     }
                     super::asm_outputs::run(f);
                 }
@@ -734,7 +747,7 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::mem2reg::run post-inline",
         when: walked,
         run: |cx, funcs| {
-            let vectors = !cx.target.is_wasm();
+            let vectors = cx.vector_slots();
             free_from_each(cx, funcs, |f| {
                 if f.did_inline {
                     promote(f, vectors)
@@ -757,7 +770,7 @@ pub(crate) static O: &[Pass] = &[
         name: "ssa::mem2reg::run vector parts",
         when: walked,
         run: |cx, funcs| {
-            let vectors = !cx.target.is_wasm();
+            let vectors = cx.vector_slots();
             free_from_each(cx, funcs, |f| {
                 if !f.has_seh() && carries_vector_parts(f) {
                     promote(f, vectors)
@@ -771,7 +784,7 @@ pub(crate) static O: &[Pass] = &[
     // wide vector's inserts still name it whole.
     Pass {
         name: "ssa::vector_slots::form_splats",
-        when: |cx, _| cx.walked && !cx.target.is_wasm(),
+        when: |cx, _| cx.walked && (!cx.target.is_wasm() || cx.wasm_simd128()),
         run: |cx, funcs| {
             let max = if cx.target.is_x86_64() { 32 } else { 16 };
             super::pool::for_each_mut(funcs, |f| {
@@ -1242,7 +1255,7 @@ fn ipsccp(cx: &mut Cx<'_>, funcs: &mut Funcs) {
                 .map(|f| f.ent_pc)
                 .collect();
             if !inlined.is_empty() {
-                let vectors = !cx.target.is_wasm();
+                let vectors = cx.vector_slots();
                 free_from_each(cx, funcs, |f| {
                     if !inlined.contains(&f.ent_pc) || f.has_seh() {
                         return Vec::new();

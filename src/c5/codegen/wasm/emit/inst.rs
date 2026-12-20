@@ -392,14 +392,50 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             Inst::ExceptionCode | Inst::ParentLocalAddr { .. } => {
                 return Err(self.unsupported("structured exception handling"));
             }
-            Inst::Simd { .. }
-            | Inst::SimdVal { .. }
-            | Inst::VecBinop { .. }
-            | Inst::VecInsert { .. }
-            | Inst::VecSplat { .. }
-            | Inst::VecConst { .. }
-            | Inst::VecExtract { .. } => {
-                return Err(self.unsupported("SIMD vector instruction"));
+            // 128-bit WebAssembly SIMD
+            Inst::VecConst { imm, kind, bytes } => self.emit_vec_const(v, *imm, *kind, *bytes)?,
+            Inst::VecSplat { value, kind, bytes } => {
+                self.emit_vec_splat(v, *value, *kind, *bytes)?
+            }
+            Inst::VecInsert {
+                vec,
+                value,
+                off,
+                kind,
+                bytes,
+            } => self.emit_vec_insert(v, *vec, *value, *off, *kind, *bytes)?,
+            Inst::VecExtract {
+                vec,
+                off,
+                kind,
+                bytes,
+            } => self.emit_vec_extract(v, *vec, *off, *kind, *bytes)?,
+            Inst::VecBinop {
+                op: bop,
+                lane,
+                bytes,
+                lhs,
+                rhs,
+            } => self.emit_vec_binop(v, *bop, *lane, *bytes, *lhs, *rhs)?,
+            Inst::SimdVal {
+                op: op_id,
+                imm,
+                args,
+            } => {
+                let op_id = *op_id;
+                let imm = *imm;
+                let args = args.clone();
+                self.emit_simd_val(v, op_id, imm, &args)?;
+            }
+            Inst::Simd {
+                op: op_id,
+                imm,
+                args,
+            } => {
+                let op_id = *op_id;
+                let imm = *imm;
+                let args = args.clone();
+                self.emit_simd_mem(op_id, imm, &args)?;
             }
             Inst::ParamPart { .. }
             | Inst::RetPart { .. }

@@ -819,7 +819,7 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             }
             _ => {
                 let s = self.scratch_i64(0);
-                // Stage 1: swap 32-bit halves
+                // Swap the 32-bit halves,
                 self.emit_i64(value);
                 self.enc.i64_const(32);
                 self.enc.op(op::I64_ROTR);

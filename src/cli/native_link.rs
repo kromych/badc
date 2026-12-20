@@ -373,6 +373,7 @@ pub(crate) fn embedded_compile_options(cli: &Cli, label: &str) -> badc::CompileO
         .with_translation_time(cli.front.translation_time)
         .with_no_fp_regs(cli.codegen.no_fp_regs)
         .with_x86_features(cli.codegen.x86_features)
+        .with_wasm_simd128(cli.codegen.wasm_simd128)
         .with_elf_class(cli.codegen.elf_class)
         .with_code_model(cli.codegen.code_model)
 }

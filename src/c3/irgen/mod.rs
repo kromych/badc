@@ -1844,6 +1844,7 @@ impl<'a> ModuleIrGen<'a> {
             freestanding: false,
             x86_features: crate::c5::X86Features::NONE,
             no_fp_regs: false,
+            wasm_simd128: false,
             strlen_folds: false,
             subsystem: None,
             finished_functions: Vec::new(),

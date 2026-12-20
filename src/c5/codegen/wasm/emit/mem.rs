@@ -295,8 +295,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             LoadKind::F80 | LoadKind::F128 => {
                 return Err(self.unsupported("narrowed F80/F128 scalar load"));
             }
-            LoadKind::V128 | LoadKind::V256 | LoadKind::V512 => {
-                return Err(self.unsupported("SIMD vector load"));
+            LoadKind::V128 => self.enc.v128_load(MemArg::aligned(align, 16, offset)),
+            LoadKind::V256 | LoadKind::V512 => {
+                return Err(self.unsupported("vector load wider than 128 bits"));
             }
             LoadKind::SveVector | LoadKind::SvePredicate => {
                 return Err(self.unsupported("SVE load"));
@@ -354,8 +355,12 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             StoreKind::F80 | StoreKind::F128 => {
                 return Err(self.unsupported("narrowed F80/F128 scalar store"));
             }
-            StoreKind::V128 | StoreKind::V256 | StoreKind::V512 => {
-                return Err(self.unsupported("SIMD vector store"));
+            StoreKind::V128 => {
+                self.emit_v128(value);
+                self.enc.v128_store(MemArg::aligned(align, 16, offset));
+            }
+            StoreKind::V256 | StoreKind::V512 => {
+                return Err(self.unsupported("vector store wider than 128 bits"));
             }
         }
         Ok(())

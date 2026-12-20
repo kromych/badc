@@ -212,8 +212,16 @@ pub(crate) fn covered_bottom(func: &FunctionSsa, uses: &[u32], inst: &Inst) -> O
     }
 }
 
-/// Rewrite the eligible slots of `func`; returns them.
+/// [`run_for_target`] with 8-byte vector cells promoted.
+#[cfg(test)]
 pub(crate) fn run(func: &mut FunctionSsa) -> BTreeSet<i64> {
+    run_for_target(func, true)
+}
+
+/// Rewrite the eligible slots of `func`; returns them. Without `allow_8byte` no
+/// 8-byte `F64` vector cell is promoted, for a SIMD instruction set that is
+/// 128-bit only.
+pub(crate) fn run_for_target(func: &mut FunctionSsa, allow_8byte: bool) -> BTreeSet<i64> {
     if !applies(func) {
         return BTreeSet::new();
     }
@@ -225,11 +233,13 @@ pub(crate) fn run(func: &mut FunctionSsa) -> BTreeSet<i64> {
             slots.extend(s);
         }
     }
-    let (cells, int_reads) = cell_slots(func);
-    if !cells.is_empty() {
-        retype_cells(func, &cells, &int_reads);
-        rewrite(func, &cells, DOUBLE);
-        slots.extend(cells);
+    if allow_8byte {
+        let (cells, int_reads) = cell_slots(func);
+        if !cells.is_empty() {
+            retype_cells(func, &cells, &int_reads);
+            rewrite(func, &cells, DOUBLE);
+            slots.extend(cells);
+        }
     }
     slots
 }
@@ -764,7 +774,7 @@ pub(crate) fn applies(func: &FunctionSsa) -> bool {
     !(func.is_naked || func.has_returns_twice_call || func.has_sp_asm())
 }
 
-/// [`run`]'s slots once `callee` is spliced: its aggregate parameters are
+/// [`run_for_target`]'s slots once `callee` is spliced: its aggregate parameters are
 /// ordinary objects there, and a vector return is read back whole.
 pub(crate) fn spliced_slots(callee: &FunctionSsa) -> BTreeSet<i64> {
     let mut slots = BTreeSet::new();

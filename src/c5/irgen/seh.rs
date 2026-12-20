@@ -252,6 +252,7 @@ impl<'a> Walker<'a> {
             freestanding: self.freestanding,
             x86: self.x86,
             no_fp_regs: self.no_fp_regs,
+            wasm_simd128: self.wasm_simd128,
         };
         match body {
             FuncletBody::Filter(e) => {

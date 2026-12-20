@@ -416,6 +416,7 @@ demos/zig/*
 !demos/zig/setup.py
 !demos/zig/smoke.py
 !demos/zig/bootstrap_zig.py
+!demos/zig/fixpoint.py
 !demos/zig/README.md
 # fortran -- upstream Reference BLAS/LAPACK, MINPACK, FFTPACK, and QUADPACK.
 # `setup.py` clones the upstream repos under `src/` and `smoke.py` builds into

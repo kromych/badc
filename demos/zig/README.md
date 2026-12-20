@@ -73,3 +73,62 @@ Verified fixed-point artifacts (Stage 3 == Stage 4, `-OReleaseSmall -fsingle-thr
 | `linux-x64` | ELF 64-bit PIE x86-64 | 1,076,521 B (`8e2632aa3d21`) | 269,493,415 B (`ba5eded13413`) | 42,566,600 B (`962d25615375`) | Bit-identical |
 | `windows-x64` | PE32+ console x86-64 | 1,079,208 B (`37e0544ed03d`) | 275,661,019 B (`9eda08c22c61`) | 40,082,511 B (`cb35a9805829`) | Bit-identical |
 | `windows-arm64` | PE32+ console AArch64 | 1,078,814 B (`a1c7eaec5f3e`) | 275,707,248 B (`b95126faaff7`) | 32,154,232 B (`b7b174e8cf6c`) | Bit-identical |
+
+
+## Zig 0.17.1 through badc: a byte-identical compiler (Linux)
+
+`fixpoint.py` runs Zig 0.17.1's no-LLVM bootstrap twice, from the
+`zig-0.17.1.tar.xz` source release (sha256 checked): once with the system
+`cc` as the C compiler (the control chain) and once with badc (the badc
+chain). In each, `bootstrap.c` builds `zig1` from `zig1.wasm`, `zig1` emits
+`zig2.c` and `compiler_rt.c`, the C compiler builds `zig2`, and `zig2`
+builds stage3. Each chain keeps its Zig caches in its own copy of the source,
+so neither reuses the other's artifacts.
+
+```sh
+cargo build --release --features full
+python3 demos/zig/fixpoint.py                   # or --tarball zig-0.17.1.tar.xz
+```
+
+It needs Linux with `taskset`, a system `cc`, the source release
+(downloaded and checked unless `--tarball` names a copy), about 11 GB of
+memory, and over an hour; the measured run below left 5.4 GB in its work
+directory, `demos/zig/build_fixpoint` unless `--work` names another. No
+gate or smoke run starts it.
+
+The comparison builds then run one at a time in the control chain's copy,
+each with the same paths: `ZIG_LIB_DIR`, a cache directory emptied before
+the build, and an install prefix renamed after it. Each runs under
+`taskset -c 0`: the compiler sizes its thread pool by the CPUs it may run
+on, and with several threads the order in which they finish reaches the
+output, so two builds from the same compiler and paths differ.
+
+| Build | Built by |
+|---|---|
+| `control-stage4` | the control chain's stage3 |
+| `badc-stage4` | the badc chain's stage3 |
+| `badc-stage5` | `badc-stage4` |
+
+The script exits 0 when the three are identical. `badc` compiles every C
+file of its chain; the system `cc` links `zig2`, as badc's own link leaves
+`ptrace` undefined.
+
+Measured on Linux x86-64 (12 CPUs, gcc 16.2.1) with badc 0.6.0, one run of
+`fixpoint.py` took 1:08:37, and its largest process peaked at 10.5 GB
+resident:
+
+| Step | Control chain | badc chain |
+|---|---|---|
+| `./bootstrap` | 584 s | 509 s |
+| `zig2` | 22,441,064 bytes | 38,544,328 bytes |
+| `zig2 build`, stage3 | 124 s | 199 s |
+
+| Build | Time, one CPU | Bytes | sha256 |
+|---|---|---|---|
+| `control-stage4` | 897 s | 547,677,506 | `e266b91c6714480572795c584092320032bf88adf01a08467e92adef3a20d9af` |
+| `badc-stage4` | 896 s | 547,677,506 | `e266b91c6714480572795c584092320032bf88adf01a08467e92adef3a20d9af` |
+| `badc-stage5` | 896 s | 547,677,506 | `e266b91c6714480572795c584092320032bf88adf01a08467e92adef3a20d9af` |
+
+With the default thread count and the same paths, two builds of stage4
+from the control chain's stage3 took 9:09 and 9:08 and differ (548,025,666
+and 548,021,570 bytes).

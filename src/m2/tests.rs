@@ -2052,3 +2052,36 @@ fn every_constant_site_checks_and_folds_as_a_declaration() {
         assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{decl}");
     }
 }
+
+/// A whole-number literal operand of ABS stays a literal, as ABS keeps
+/// its operand's type; one of BNOT or MAKEADR takes the expected type as in
+/// an assignment, and one of CAST or a type transfer takes the target type
+/// when it holds the value, else the narrowest standard type that does.
+#[test]
+fn a_literal_operand_takes_the_type_its_context_expects() {
+    use super::sema::analyze_unit;
+    let module = |body: &str| {
+        format!(
+            "MODULE K; FROM SYSTEM IMPORT CAST, MAKEADR, ADDRESS;\nVAR l: LONGINT; c: CARDINAL; a: ADDRESS;\nBEGIN\n  {body}\nEND K.\n"
+        )
+    };
+    for body in [
+        "l := ABS(-3000000000)",
+        "l := BNOT 3000000000",
+        "c := BNOT 0",
+        "l := CAST(LONGINT, 18446744073709551615)",
+        "c := CAST(CARDINAL, -1)",
+        "l := LONGINT(3000000000)",
+        "a := MAKEADR(0FFFFFFFFFFH)",
+    ] {
+        let src = module(body);
+        assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{body}");
+    }
+    let src = module("c := BNOT 5000000000");
+    let errs = analyze_unit(&parse_ok(&src)).expect_err("BNOT");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(
+        errs[0].message,
+        "the constant 5000000000 is outside the type's range 0..4294967295"
+    );
+}

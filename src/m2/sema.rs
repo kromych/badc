@@ -2782,6 +2782,50 @@ impl Sema {
         self.ordinal_of(&v, ty, unit.expr(id).span)
     }
 
+    /// `e` with a literal type replaced: by `expected` when it is of the
+    /// literal's class, as in an assignment; otherwise a whole number by the
+    /// narrowest of INTEGER, CARDINAL, LONGINT and LONGCARD that holds it,
+    /// and a real or complex number by its long type.
+    fn type_literal(&mut self, e: TypedExpr, expected: Option<M2TypeId>) -> TypedExpr {
+        let lit = self.types.get(e.ty).kind.clone();
+        let ty = match (lit, expected) {
+            (M2TypeKind::IntLit, Some(t)) if self.types.is_integer(t) => t,
+            (M2TypeKind::RealLit, Some(t)) if self.types.is_real(t) => t,
+            (M2TypeKind::ComplexLit, Some(t)) if self.types.is_complex(t) => t,
+            (M2TypeKind::IntLit, _) => {
+                let n = if let TypedExprKind::Int(n) = e.kind {
+                    n
+                } else {
+                    0
+                };
+                let t = &self.types;
+                [t.ty_integer, t.ty_cardinal, t.ty_longint, t.ty_longcard]
+                    .into_iter()
+                    .find(|&w| {
+                        t.ordinal_bounds(w)
+                            .is_some_and(|(lo, hi)| (lo..=hi).contains(&n))
+                    })
+                    .unwrap_or(t.ty_longcard)
+            }
+            (M2TypeKind::RealLit | M2TypeKind::ComplexLit, _) => self.types.materialize_lit(e.ty),
+            _ => return e,
+        };
+        self.coerce(e, ty)
+    }
+
+    /// The operand of a type transfer to `to`: a whole-number literal takes
+    /// `to` when it holds the value, so the bits of a wider literal transfer.
+    fn transfer_operand(&mut self, e: TypedExpr, to: M2TypeId) -> TypedExpr {
+        let holds = match e.kind {
+            TypedExprKind::Int(n) if e.ty == self.types.ty_int_lit => self
+                .types
+                .ordinal_bounds(to)
+                .is_some_and(|(lo, hi)| (lo..=hi).contains(&n)),
+            _ => true,
+        };
+        self.type_literal(e, holds.then_some(to))
+    }
+
     /// The value of a constant expression of ordinal type; `None` once
     /// diagnosed.
     fn const_ordinal(&mut self, unit: &CompilationUnit, id: ExprId) -> Option<i128> {
@@ -4641,8 +4685,7 @@ impl Sema {
             }
         } else if !is_var {
             let expr = self.check_expr(unit, arg_id, None);
-            let mat_ty = self.types.materialize_lit(expr.ty);
-            let expr = self.coerce(expr, mat_ty);
+            let expr = self.type_literal(expr, None);
             let ety = self.types.resolve_opaque(expr.ty);
             if expected_dims == 1
                 && (self.types.base_type(expected_elem) == self.types.ty_char
@@ -5400,7 +5443,8 @@ impl Sema {
                     }
                     UnaryOp::BitNot => {
                         if self.types.is_integer(inner.ty) {
-                            let ty = self.types.materialize_lit(inner.ty);
+                            let inner = self.type_literal(inner, expected);
+                            let ty = inner.ty;
                             TypedExpr {
                                 kind: TypedExprKind::Unary {
                                     op: TypedUnaryOp::BitNot,
@@ -5745,8 +5789,8 @@ impl Sema {
                 Some(Sym::Type(to)) if args.len() == 1 => {
                     // PIM type-transfer function `T(x)`.
                     let e = self.check_expr(unit, args[0], None);
-                    let from = self.types.materialize_lit(e.ty);
-                    let e = self.coerce(e, from);
+                    let e = self.transfer_operand(e, to);
+                    let from = e.ty;
                     let to_res = self.types.resolve_opaque(to);
                     let from_res = self.types.resolve_opaque(from);
                     let same_size = self.types.get(to_res).size == self.types.get(from_res).size;
@@ -5920,8 +5964,7 @@ impl Sema {
                 span,
             };
         }
-        let ty = self.types.materialize_lit(e.ty);
-        let e = self.coerce(e, ty);
+        let ty = e.ty;
         TypedExpr {
             kind: TypedExprKind::Abs(Box::new(e)),
             ty,
@@ -6710,8 +6753,8 @@ impl Sema {
         let to = self.resolve_type_arg(unit, args[0]);
         let e = self.check_expr(unit, args[1], None);
         let e = self.scalar_operand(e);
-        let from = self.types.materialize_lit(e.ty);
-        let e = self.coerce(e, from);
+        let e = self.transfer_operand(e, to);
+        let from = e.ty;
         TypedExpr {
             kind: TypedExprKind::BitCast {
                 expr: Box::new(e),
@@ -6814,8 +6857,8 @@ impl Sema {
             return err(self.types.ty_address);
         }
         let e = self.check_expr(unit, args[0], Some(self.types.ty_longcard));
-        let from = self.types.materialize_lit(e.ty);
-        let e = self.coerce(e, from);
+        let e = self.type_literal(e, Some(self.types.ty_longcard));
+        let from = e.ty;
         TypedExpr {
             kind: TypedExprKind::Convert {
                 expr: Box::new(e),

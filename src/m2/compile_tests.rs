@@ -5376,3 +5376,28 @@ END Sites.
 ";
     run_all_backends(src, 5);
 }
+
+/// A literal operand of ABS, BNOT, CAST and a type transfer gives the same
+/// value declared as a constant and written inline.
+#[test]
+fn exec_a_literal_operand_takes_its_context_type() {
+    let src = "
+MODULE Lits;
+FROM SYSTEM IMPORT CAST;
+CONST k = ABS(-3000000000);
+      m = CAST(LONGCARD, 18446744073709551615);
+      n = LONGINT(3000000000);
+VAR l: LONGINT; c: CARDINAL; lc: LONGCARD; i: INTEGER; score: CARDINAL;
+BEGIN
+  score := 0;
+  l := ABS(-3000000000); IF l = k THEN INC(score) END;
+  i := CAST(INTEGER, 0FFFFFFFFH); IF i = -1 THEN INC(score) END;
+  c := BNOT 0; IF c = MAX(CARDINAL) THEN INC(score) END;
+  l := BNOT 0; IF l = -1 THEN INC(score) END;
+  lc := CAST(LONGCARD, 18446744073709551615); IF lc = m THEN INC(score) END;
+  l := LONGINT(3000000000); IF l = n THEN INC(score) END;
+  HALT(score)
+END Lits.
+";
+    run_all_backends(src, 6);
+}

@@ -2,7 +2,6 @@
 //! the pass on such a state again returns without walking the body.
 
 use alloc::vec::Vec;
-use core::cell::RefCell;
 use core::fmt;
 
 use crate::c5::codegen::passes::value_range::Range;
@@ -11,17 +10,16 @@ use crate::c5::ir::{BodyKey, FunctionSsa};
 /// Per pass, the body state and the parameter ranges at which it last
 /// changed nothing.
 #[derive(Clone, Default)]
-pub(crate) struct Settled(RefCell<Vec<(&'static str, BodyKey, Vec<Range>)>>);
+pub(crate) struct Settled(Vec<(&'static str, BodyKey, Vec<Range>)>);
 
 impl Settled {
     pub(crate) fn holds(&self, pass: &'static str, key: BodyKey, params: &[Range]) -> bool {
-        (self.0.borrow().iter()).any(|(p, k, r)| *p == pass && *k == key && r == params)
+        (self.0.iter()).any(|(p, k, r)| *p == pass && *k == key && r == params)
     }
 
-    pub(crate) fn note(&self, pass: &'static str, key: BodyKey, params: &[Range]) {
-        let mut held = self.0.borrow_mut();
-        held.retain(|(p, ..)| *p != pass);
-        held.push((pass, key, params.to_vec()));
+    pub(crate) fn note(&mut self, pass: &'static str, key: BodyKey, params: &[Range]) {
+        self.0.retain(|(p, ..)| *p != pass);
+        self.0.push((pass, key, params.to_vec()));
     }
 }
 

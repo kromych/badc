@@ -5,11 +5,13 @@
 #[cfg(feature = "std")]
 use core::cell::Cell;
 
-// What a lowering hands to another thread.
+// What a lowering hands to another thread, and what threads share.
 const _: () = {
     const fn send<T: Send>() {}
+    const fn sync<T: Sync>() {}
     send::<crate::c5::ir::FunctionSsa>();
     send::<super::reg_alloc::Allocation>();
+    sync::<crate::c5::ir::FunctionSsa>();
 };
 
 /// The settings a test makes for the passes on its thread.

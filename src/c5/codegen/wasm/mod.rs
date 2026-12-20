@@ -395,6 +395,23 @@ pub(crate) fn lower_unit(
         Vec::new()
     };
 
+    #[cfg(feature = "std")]
+    let ssa_dump = if options.dump_ssa {
+        let mut out = String::new();
+        for f in &units[0].funcs {
+            out.push_str(&format!(
+                "; --- SSA dump (wasm) ent_pc={} ---\n; name={}\n",
+                f.ent_pc, f.name
+            ));
+            out.push_str(&crate::c5::codegen::ssa::dump::dump_ssa(f, None));
+        }
+        out
+    } else {
+        String::new()
+    };
+    #[cfg(not(feature = "std"))]
+    let ssa_dump = String::new();
+
     // 4. Lower every defined function body across all units.
     let mut wasm_funcs: Vec<WasmFunc> = Vec::with_capacity(total_funcs + 1);
     for (uid, fi, abi, type_idx) in &def_abis {
@@ -646,7 +663,7 @@ pub(crate) fn lower_unit(
         debug_unit,
         raw_dwarf: None,
         diagnostics: sink.diagnostics().to_vec(),
-        ssa_dump: String::new(),
+        ssa_dump,
     })
 }
 

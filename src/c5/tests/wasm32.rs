@@ -629,6 +629,38 @@ fn wasm32_variadic_structs_and_wide_arity_calls() {
     assert_eq!(run_wasm_src(&mut runner, src, true), 0);
 }
 
+/// `--dump-ssa` prints each function of a Wasm unit under the header the
+/// native targets print, and nothing without the flag.
+#[test]
+fn wasm32_dump_ssa_prints_each_function() {
+    let src = "static int twice(int x) { return 2 * x; }\nint main(void) { return twice(3); }\n";
+    for optimize in [false, true] {
+        let prog = Compiler::with_options(
+            src.to_string(),
+            Target::Wasm32,
+            CompileOptions {
+                freestanding: true,
+                ..Default::default()
+            },
+        )
+        .compile()
+        .expect("compile the dump test");
+        let native = NativeOptions {
+            output_kind: OutputKind::Executable,
+            optimize,
+            dump_ssa: true,
+            ..Default::default()
+        };
+        let dump = emit_native_reporting(prog, Target::Wasm32, native, None)
+            .expect("emit wasm32")
+            .ssa_dump;
+        assert!(dump.contains("; --- SSA dump (wasm) ent_pc="), "{dump}");
+        assert!(dump.contains("; name=main\n"), "{dump}");
+        assert!(optimize || dump.contains("; name=twice\n"), "{dump}");
+    }
+    assert!(emit_wasm(src, true, false).ssa_dump.is_empty());
+}
+
 /// `__builtin_wasm_memory_size` and `__builtin_wasm_memory_grow` lower to
 /// `memory.size` and `memory.grow`: the size in 64 KiB pages, and the size
 /// before a grow.

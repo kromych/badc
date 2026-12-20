@@ -67,6 +67,11 @@ is spent in the system.
 
 `--check` fails when any is over its committed ceiling.
 
+The two costs of a ratio are taken back to back, so load that starts or
+stops between them does not cancel: struct returns read 1.57 to 3.40 in
+one VM lane while its host's load average went from 24 to 56. The
+measurement holds the load lock exclusively (`host_load.py`).
+
 The corpus defaults to the eight QuickJS units `demos/quickjs/smoke.py`
 builds, on the defines it uses. They are gitignored -- `demos/quickjs/
 setup.py` fetches them -- so the check belongs in a job that has already
@@ -91,6 +96,8 @@ try:
     import resource
 except ImportError:  # Windows reports no child's CPU time.
     resource = None
+
+import host_load
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 QJS = REPO_ROOT / "demos" / "quickjs"
@@ -584,7 +591,9 @@ def main() -> int:
 
     import tempfile
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, host_load.held(exclusive=True) as waited:
+        if waited > 1:
+            print(f"[throughput] waited {waited:.0f} s for the load lock", file=sys.stderr)
         out = Path(tmp) / "unit.o"
         o0, o1 = measure(badc, corpus, args.reps, out)
         scale = scaling(badc, args.reps, Path(tmp), SCALING_FUNCTIONS, scaling_source, True)

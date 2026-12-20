@@ -1107,13 +1107,20 @@ impl<'a> BodyChecker<'a> {
                 (!struct_bound_subst.trait_bound_args.is_empty()).then_some(&struct_bound_subst);
 
             let mut checked_fields: BTreeMap<String, HirExpr> = BTreeMap::new();
-            for pass_deferred in [false, true] {
-                if pass_deferred
+            for pass_stage in 0u8..3u8 {
+                let pass_deferred = pass_stage > 0;
+                if pass_stage == 1
                     && !inf_types.is_empty()
                     && tpl.generics.iter().any(|gp| {
                         matches!(gp, GenericParam::Type { name, .. } if !inf_types.contains_key(name))
                     })
                 {
+                    self.propagate_trait_bound_args(
+                        &tpl.generics,
+                        &mut inf_types,
+                        &mut inf_consts,
+                        tpl.mod_id,
+                    );
                     // Propagate struct generic params (e.g. `E` in `Delegate<VisitFn, E, Objects>`)
                     // from `impl<VisitFn: FnMut(...) -> Result<Action, E>, E, ...> Trait for Struct<...>`
                     // when `VisitFn` is already bound to a closure/fn-ptr.
@@ -1224,6 +1231,27 @@ impl<'a> BodyChecker<'a> {
                                 }
                             }
                         }
+                        self.propagate_trait_bound_args(
+                            &imp_blk.generics,
+                            &mut imp_inf_t,
+                            &mut imp_inf_c,
+                            imp_mod,
+                        );
+                        if !imp_blk.where_assoc_bounds.is_empty()
+                            || !imp_blk.where_trait_bounds.is_empty()
+                        {
+                            self.propagate_where_bounds(
+                                &imp_blk.where_assoc_bounds,
+                                &imp_blk.where_trait_bounds,
+                                &imp_blk.generics,
+                                imp_mod,
+                                None,
+                                None,
+                                &mut imp_inf_t,
+                                &mut imp_inf_c,
+                                true,
+                            );
+                        }
                         for (gp, ga) in tpl.generics.iter().zip(targs.iter()) {
                             if let (GenericParam::Type { name, .. }, GenericArg::Type(ate)) =
                                 (gp, ga)
@@ -1243,17 +1271,45 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 for (fname, fexpr) in fields {
+                    let is_bare_phantom = matches!(
+                        &fexpr.kind,
+                        ExprKind::Path { segs, parent_ty_args, ty_args }
+                            if parent_ty_args.is_empty()
+                                && ty_args.is_empty()
+                                && segs.last().map(String::as_str) == Some("PhantomData")
+                    );
+                    let is_bare_none = super::ast_util::is_bare_none_path(fexpr);
+                    let is_concrete_arg_ctor_call = matches!(
+                        &fexpr.kind,
+                        ExprKind::Call { args, .. }
+                            if !args.is_empty()
+                                && args.iter().all(|a| {
+                                    !is_untyped_num_lit(a)
+                                        && !expr_needs_inference_hint(a)
+                                        && !super::ast_util::is_bare_none_path(a)
+                                        && !matches!(a.kind, ExprKind::Closure { .. })
+                                })
+                    );
                     let is_deferred = is_untyped_num_lit(fexpr)
-                        || expr_needs_inference_hint(fexpr)
+                        || (expr_needs_inference_hint(fexpr) && !is_concrete_arg_ctor_call)
                         || matches!(fexpr.kind, ExprKind::Closure { .. })
+                        || is_bare_phantom
                         || matches!(
                             &fexpr.kind,
                             ExprKind::StructLit { fields: ifs, .. }
                                 if ifs.iter().any(|(_, ie)| expr_needs_inference_hint(ie))
                         );
-                    if is_deferred != pass_deferred {
+                    let field_stage: u8 = if is_bare_none || is_bare_phantom {
+                        2
+                    } else if is_deferred {
+                        1
+                    } else {
+                        0
+                    };
+                    if field_stage != pass_stage {
                         continue;
                     }
+                    let _ = pass_deferred;
                     let Some(nf) = decl_fields.iter().find(|f| f.name == *fname) else {
                         return Err(RustError::new(
                             Phase::Sema,

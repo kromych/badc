@@ -715,6 +715,8 @@ impl<'a> BodyChecker<'a> {
                             size: lay.size,
                             align: lay.align,
                             niche: lay.niche,
+                            is_stub: false,
+                            tagless_zst: lay.tagless_zst,
                         })));
                     self.sema.local_item_types.insert(
                         (

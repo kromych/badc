@@ -2475,6 +2475,9 @@ pub mod arch {
         pub unsafe fn vuzp2q_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
             uint32x4_t([a.0[1], a.0[3], b.0[1], b.0[3]])
         }
+        pub unsafe fn vuzpq_u32(a: uint32x4_t, b: uint32x4_t) -> uint32x4x2_t {
+            uint32x4x2_t(vuzp1q_u32(a, b), vuzp2q_u32(a, b))
+        }
         pub unsafe fn vmov_n_u32(val: u32) -> uint32x2_t {
             uint32x2_t([val, val])
         }
@@ -3607,11 +3610,17 @@ pub mod arch {
         pub unsafe fn vdup_n_s32(val: i32) -> int32x2_t {
             int32x2_t([val, val])
         }
+        pub unsafe fn vdup_n_u32(val: u32) -> uint32x2_t {
+            uint32x2_t([val, val])
+        }
         pub unsafe fn vdupq_n_s8(val: i8) -> int8x16_t {
             int8x16_t([val; 16])
         }
         pub unsafe fn vdupq_n_u16(val: u16) -> uint16x8_t {
             uint16x8_t([val; 8])
+        }
+        pub unsafe fn vdupq_n_u64(val: u64) -> uint64x2_t {
+            uint64x2_t([val, val])
         }
         pub unsafe fn vcreate_u64(a: u64) -> uint64x1_t {
             uint64x1_t([a])

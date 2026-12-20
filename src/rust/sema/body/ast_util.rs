@@ -131,7 +131,7 @@ pub(super) fn is_untyped_int_expr(e: &Expr) -> bool {
                                 body,
                                 ret: None,
                                 ..
-                            } if is_untyped_int_expr(body)
+                            } if is_untyped_int_expr(body) || expr_needs_inference_hint(body)
                         )
                 ))
                 || (method == "map_or"
@@ -537,6 +537,7 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                                         && segs.last().map(String::as_str) == Some(vname)
                             )
                             && !expr_needs_inference_hint(&args[0])
+                            && !expr_has_untyped_num_lit(&args[0])
                 )
             };
             let has_concrete_some_arm = arms.iter().any(|a| is_concrete_ctor(&a.body, "Some"));
@@ -705,6 +706,7 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 method.as_str(),
                 "unwrap"
                     | "expect"
+                    | "panic_on_oom"
                     | "ok"
                     | "unwrap_or"
                     | "unwrap_or_default"
@@ -731,6 +733,9 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                             } if parent_ty_args.is_empty()
                                 && ty_args.is_empty()
                                 && matches!(segs.last().map(String::as_str), Some("into" | "from"))
+                        ) || matches!(
+                            &a.kind,
+                            ExprKind::Closure { body, .. } if expr_needs_inference_hint(body)
                         )
                     }))))
             || (matches!(
@@ -847,6 +852,20 @@ pub(super) fn expr_needs_inference_hint(e: &Expr) -> bool {
                 {
                     return true;
                 }
+            }
+            if let ExprKind::Path {
+                segs,
+                parent_ty_args,
+                ty_args,
+            } = &callee.kind
+                && parent_ty_args.is_empty()
+                && ty_args.is_empty()
+                && segs.last().map(String::as_str) == Some("Some")
+                && args.len() == 1
+                && matches!(args[0].kind, ExprKind::Tuple(_))
+                && expr_has_untyped_num_lit(&args[0])
+            {
+                return true;
             }
             args.iter().any(expr_needs_inference_hint)
         }

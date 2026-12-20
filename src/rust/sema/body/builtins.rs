@@ -1570,6 +1570,109 @@ impl<'a> BodyChecker<'a> {
                         span,
                     }));
                 }
+                "byte_add"
+                | "byte_sub"
+                | "byte_offset"
+                | "wrapping_byte_add"
+                | "wrapping_byte_sub"
+                | "wrapping_byte_offset"
+                    if args.len() == 1
+                        && matches!(self.sema.types.get(inner), TypeKind::Slice(_)) =>
+                {
+                    let TypeKind::Slice(elem_ty) = *self.sema.types.get(inner) else {
+                        unreachable!()
+                    };
+                    let is_signed_idx = method.ends_with("offset");
+                    let idx_ty = if is_signed_idx { TY_ISIZE } else { TY_USIZE };
+                    let idx = self.check_expr(&args[0], Some(idx_ty))?;
+                    let idx = self.coerce_expr(idx, idx_ty)?;
+                    let bin = if method.ends_with("sub") {
+                        BinOpKind::Sub
+                    } else {
+                        BinOpKind::Add
+                    };
+                    let pid =
+                        self.alloc_local(String::from("__fat_ptr"), ptr_rty, false, false, span);
+                    let pref = HirExpr {
+                        kind: HirExprKind::Local(pid),
+                        ty: ptr_rty,
+                        span,
+                    };
+                    let thin_elem_ptr = self.sema.types.intern_ptr(mutable, elem_ty);
+                    let raw_ptr = HirExpr {
+                        kind: HirExprKind::SlicePtr(Box::new(pref.clone())),
+                        ty: thin_elem_ptr,
+                        span,
+                    };
+                    let base_int = HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(raw_ptr),
+                        },
+                        ty: TY_ISIZE,
+                        span,
+                    };
+                    let off_int = HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(idx),
+                        },
+                        ty: TY_ISIZE,
+                        span,
+                    };
+                    let next_int = HirExpr {
+                        kind: HirExprKind::Binary {
+                            op: bin,
+                            lhs: Box::new(base_int),
+                            rhs: Box::new(off_int),
+                        },
+                        ty: TY_ISIZE,
+                        span,
+                    };
+                    let new_thin = HirExpr {
+                        kind: HirExprKind::Cast {
+                            expr: Box::new(next_int),
+                        },
+                        ty: thin_elem_ptr,
+                        span,
+                    };
+                    let len = HirExpr {
+                        kind: HirExprKind::SliceLen(Box::new(pref)),
+                        ty: TY_USIZE,
+                        span,
+                    };
+                    let fat = HirExpr {
+                        kind: HirExprKind::MakeSlice {
+                            ptr: Box::new(new_thin),
+                            len: Box::new(len),
+                        },
+                        ty: ptr_rty,
+                        span,
+                    };
+                    return Ok(Some(HirExpr {
+                        kind: HirExprKind::Block {
+                            label_id: None,
+                            block: HirBlock {
+                                stmts: vec![HirStmt::Let {
+                                    pat: HirPat {
+                                        kind: HirPatKind::Binding {
+                                            local: pid,
+                                            by_ref: false,
+                                            subpat: None,
+                                        },
+                                        ty: ptr_rty,
+                                        span,
+                                    },
+                                    init: Some(recv),
+                                    span,
+                                }],
+                                tail: Some(Box::new(fat)),
+                                ty: ptr_rty,
+                                span,
+                            },
+                        },
+                        ty: ptr_rty,
+                        span,
+                    }));
+                }
                 "is_aligned" if args.is_empty() => {
                     let addr = HirExpr {
                         kind: HirExprKind::Cast {

@@ -1,0 +1,95 @@
+name: zig-fixpoint
+
+# Zig 0.17.1 built through badc against Zig 0.17.1 built through the system
+# cc. demos/zig/fixpoint.py runs Zig's no-LLVM bootstrap once with each C
+# compiler -- badc compiles every C file of its chain, bootstrap.c, zig1's C
+# and zig2.c, and the system cc links zig2 -- then builds the compiler on one
+# CPU with each chain's stage3 and with the badc chain's stage4. It passes
+# when the three builds are byte-identical. The source is the GitHub archive
+# of Zig 0.17.1's tagged commit, a vendor-deps release asset checked against
+# its pinned sha256.
+#
+# Not on the push path, and no schedule: a run takes about an hour, and its
+# result changes only with a commit that changes badc's C compilation, which
+# ci.yml's per-push jobs gate. It runs when someone asks for it. Measured on
+# the Linux x86_64 box (i7-8700, 12 CPUs, 31 GB, gcc 16.2.1), with this
+# workflow's flags:
+#
+#                         control (cc)   badc
+#   ./bootstrap                486 s      425 s
+#   zig2 build, stage3         112 s      180 s
+#   stage4, one CPU            765 s      764 s; stage5 765 s
+#   whole run 58:27
+#
+# Its largest process peaked at 10.7 GB resident, the work directory at
+# 5.7 GB (sampled every 30 s), and target/release took 0.61 GB. ci.yml's
+# build of the same badc took 3:17 on ubuntu-24.04 with a warm cache. A
+# GitHub-hosted runner has 4 cores, 16 GB, and about 14 GB of free disk, so
+# the run fits without removing the preinstalled toolchains. The stage builds
+# run under `taskset -c 0` and the bootstrap compiles one file at a time, so
+# the runner's core count matters little. The caps below are estimates, not
+# measurements: the fixpoint step's is the box's whole run scaled by 1.5 for
+# a slower runner core, then doubled; the build's allows for a cold cache;
+# the job's adds the two and the setup.
+#
+# No aarch64 lane: on the Linux arm64 VM (8 CPUs, 16 GB, 16 GB of swap) the
+# control chain's `zig2 build` of stage3 was killed after 1447 s, at 15.7 GB
+# resident with the swap full, before the badc chain started. An
+# ubuntu-24.04-arm runner has the same 16 GB.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    # Opt-in per pull request: add the `zig-fixpoint` label to run it.
+    types: [labeled]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fixpoint:
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.label.name == 'zig-fixpoint'
+    name: x86_64 (Zig 0.17.1 through badc, byte-identical)
+    runs-on: ubuntu-24.04
+    # Estimated at about an hour and a half on a runner, under the
+    # platform's 6-hour limit; the build and the fixpoint steps carry their
+    # own caps.
+    timeout-minutes: 225
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: zig-fixpoint
+      - name: build badc
+        timeout-minutes: 30
+        run: cargo build --release --locked --features full --bin badc
+      - name: bootstrap Zig 0.17.1 through badc and through cc, and compare
+        # Fails when a step of either chain exits nonzero or when the three
+        # builds differ. The report holds each step's exit status and time
+        # and each build's size and sha256, for a failed run as well.
+        timeout-minutes: 180
+        run: |
+          python demos/zig/fixpoint.py --work "$RUNNER_TEMP/zfp" \
+            --report "$RUNNER_TEMP/zfp/report.json"
+      - name: publish the report
+        # The report and the chains' logs, not the compilers (548 MB each).
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zig-fixpoint-x86_64
+          path: |
+            ${{ runner.temp }}/zfp/report.json
+            ${{ runner.temp }}/zfp/control/fixpoint.log
+            ${{ runner.temp }}/zfp/badc/fixpoint.log
+          if-no-files-found: ignore
+          retention-days: 30

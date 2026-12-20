@@ -77,24 +77,32 @@ Verified fixed-point artifacts (Stage 3 == Stage 4, `-OReleaseSmall -fsingle-thr
 
 ## Zig 0.17.1 through badc: a byte-identical compiler (Linux)
 
-`fixpoint.py` runs Zig 0.17.1's no-LLVM bootstrap twice, from the
-`zig-0.17.1.tar.xz` source release (sha256 checked): once with the system
-`cc` as the C compiler (the control chain) and once with badc (the badc
-chain). In each, `bootstrap.c` builds `zig1` from `zig1.wasm`, `zig1` emits
+`fixpoint.py` runs Zig 0.17.1's no-LLVM bootstrap twice, from the GitHub
+archive of Zig 0.17.1's tagged commit on the vendor-deps release (sha256
+checked): once with the system `cc` as the C compiler (the control chain)
+and once with badc (the badc chain). The archive differs from the
+`zig-0.17.1.tar.xz` source release by the repository's own files and by
+the version `bootstrap.c` builds `zig2` with, `0.17.1-bootstrap` rather
+than `0.17.1`. A Zig compiler writes its builder's version into the
+`.comment` section of what it links, so `fixpoint.py` writes the release's
+version into `bootstrap.c`; otherwise stage4 and stage5 differ there. In
+each chain, `bootstrap.c` builds `zig1` from `zig1.wasm`, `zig1` emits
 `zig2.c` and `compiler_rt.c`, the C compiler builds `zig2`, and `zig2`
 builds stage3. Each chain keeps its Zig caches in its own copy of the source,
 so neither reuses the other's artifacts.
 
 ```sh
 cargo build --release --features full
-python3 demos/zig/fixpoint.py                   # or --tarball zig-0.17.1.tar.xz
+python3 demos/zig/fixpoint.py --report report.json  # or --tarball <archive>
 ```
 
-It needs Linux with `taskset`, a system `cc`, the source release
-(downloaded and checked unless `--tarball` names a copy), about 11 GB of
-memory, and over an hour; the measured run below left 5.4 GB in its work
+It needs Linux with `taskset`, a system `cc`, the archive (downloaded and
+checked unless `--tarball` names a copy), about 11 GB of
+memory, and about an hour; the measured run below left 5.7 GB in its work
 directory, `demos/zig/build_fixpoint` unless `--work` names another. No
-gate or smoke run starts it.
+gate or smoke run starts it; `.github/workflows/zig-fixpoint.yml` runs it
+on a GitHub runner on demand. `--report` writes each step's exit status
+and time and each build's size and sha256 as JSON.
 
 The comparison builds then run one at a time in the control chain's copy,
 each with the same paths: `ZIG_LIB_DIR`, a cache directory emptied before
@@ -114,20 +122,20 @@ file of its chain; the system `cc` links `zig2`, as badc's own link leaves
 `ptrace` undefined.
 
 Measured on Linux x86-64 (12 CPUs, gcc 16.2.1) with badc 0.6.0, one run of
-`fixpoint.py` took 1:08:37, and its largest process peaked at 10.5 GB
+`fixpoint.py` took 58:27, and its largest process peaked at 10.7 GB
 resident:
 
 | Step | Control chain | badc chain |
 |---|---|---|
-| `./bootstrap` | 584 s | 509 s |
+| `./bootstrap` | 486 s | 425 s |
 | `zig2` | 22,441,064 bytes | 38,544,328 bytes |
-| `zig2 build`, stage3 | 124 s | 199 s |
+| `zig2 build`, stage3 | 112 s | 180 s |
 
 | Build | Time, one CPU | Bytes | sha256 |
 |---|---|---|---|
-| `control-stage4` | 897 s | 547,677,506 | `e266b91c6714480572795c584092320032bf88adf01a08467e92adef3a20d9af` |
-| `badc-stage4` | 896 s | 547,677,506 | `e266b91c6714480572795c584092320032bf88adf01a08467e92adef3a20d9af` |
-| `badc-stage5` | 896 s | 547,677,506 | `e266b91c6714480572795c584092320032bf88adf01a08467e92adef3a20d9af` |
+| `control-stage4` | 765 s | 547,677,506 | `0016abd4e59d74e10935f6d6e187336916d1c321b4f209258789390a1c4dff8e` |
+| `badc-stage4` | 764 s | 547,677,506 | `0016abd4e59d74e10935f6d6e187336916d1c321b4f209258789390a1c4dff8e` |
+| `badc-stage5` | 765 s | 547,677,506 | `0016abd4e59d74e10935f6d6e187336916d1c321b4f209258789390a1c4dff8e` |
 
 With the default thread count and the same paths, two builds of stage4
 from the control chain's stage3 took 9:09 and 9:08 and differ (548,025,666

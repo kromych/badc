@@ -342,6 +342,11 @@ and `perf records of the verified tree` files that run's perf records under
 the pushed commit. A merge onto a `master` that moved since the pull request's
 last run gives another tree, and the full run follows.
 
+`.github/workflows/zig-fixpoint.yml` runs `demos/zig/fixpoint.py` on Linux
+x86-64 on demand and on a pull request labeled `zig-fixpoint`: Zig 0.17.1
+bootstrapped through badc and through the system `cc` must build
+byte-identical compilers. Its header gives the measured times and sizes.
+
 ## Before a push
 
 ### Git hooks

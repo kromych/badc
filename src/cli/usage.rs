@@ -100,7 +100,10 @@ Output mode -- pick at most one (defaults to a native binary):
                            then exit. A link takes them from the directory
                            $BADC_RUNTIME_SETS_DIR names, writing a missing
                            one there, instead of compiling those sources,
-                           unless $BADC_RUNTIME_SOURCE is set.
+                           unless $BADC_RUNTIME_SOURCE is set. A release
+                           binary embeds them and takes those first.
+  --verify-runtime-sets    Compile the runtime sets the binary embeds again
+                           and check they match, then exit.
   --dump-pp, -E            Run the preprocessor on the input and
                            write the expanded source to `-o`'s path,
                            or to stdout when `-o` is absent or names

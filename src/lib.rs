@@ -216,6 +216,6 @@ pub use c5::{
 };
 #[cfg(feature = "linker")]
 pub use c5::{
-    RuntimeAbi, RuntimeSet, SOURCE_FINGERPRINT, bind_runtime_entry, generate_runtime_set,
-    runtime_emit_options, runtime_variants,
+    RuntimeAbi, RuntimeSet, SOURCE_FINGERPRINT, bind_runtime_entry, embedded_runtime_set,
+    generate_runtime_set, runtime_emit_options, runtime_variants,
 };

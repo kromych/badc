@@ -467,3 +467,25 @@ fn a_runtime_set_keeps_the_runtime_in_the_ssa_dump() {
     );
     assert_eq!(dump(Some(&sets)), source);
 }
+
+/// `--verify-runtime-sets` passes a binary whose embedded sets its own
+/// build reproduces, and refuses one that embeds none.
+#[test]
+fn the_embedded_sets_check_names_what_the_binary_holds() {
+    let out = Command::new(badc())
+        .arg("--verify-runtime-sets")
+        .output()
+        .expect("run badc");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    if out.status.success() {
+        assert!(
+            stdout.contains("10 embedded runtime sets match"),
+            "{stdout}"
+        );
+    } else {
+        assert!(stderr.contains("not embedded"), "{stderr}");
+    }
+}

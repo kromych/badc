@@ -83,6 +83,18 @@ jobs:
           python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3 zig fortran" --lib -- m2:: hare:: c3:: zig:: fortran::
           python scripts/cargo_test.py --locked --target-dir target/x --features "full modula2 hare c3 zig fortran" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran
 
+      # The runtime and the on-demand C library compiled ahead for every
+      # target and level by the test build of each dist build's features,
+      # so each binary embeds the units its pool holds.
+      - name: Runtime sets
+        shell: bash
+        run: |
+          set -euo pipefail
+          ext=""
+          if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+          "target/debug/badc$ext" --emit-runtime-sets "$RUNNER_TEMP/runtime-sets"
+          "target/x/debug/badc$ext" --emit-runtime-sets "$RUNNER_TEMP/runtime-sets-x"
+
       # `--features full` is required: the `badc` binary declares
       # `required-features = ["std", "full"]`, so without it the bin
       # is skipped (the crate default is the slim host-JIT library) and
@@ -91,12 +103,16 @@ jobs:
       # cross-TU linker); the test-only `codegen_test` pressure knobs
       # stay out of the released binary.
       - name: cargo build --profile dist
+        env:
+          BADC_RUNTIME_SETS: ${{ runner.temp }}/runtime-sets
         run: cargo build --locked --profile dist --features full --target ${{ matrix.target }} --verbose
 
       # `badc-x`: the same compiler with the optional Modula-2, Hare, C3, Zig
       # and Fortran frontends. Features are crate-wide, so it is a second build of the
       # `badc` binary, into its own target directory, shipped renamed.
       - name: cargo build --profile dist (badc-x)
+        env:
+          BADC_RUNTIME_SETS: ${{ runner.temp }}/runtime-sets-x
         run: cargo build --locked --profile dist --features "full modula2 hare c3 zig fortran" --target ${{ matrix.target }} --target-dir target/x --verbose
 
       - name: Collect binaries
@@ -108,6 +124,9 @@ jobs:
           mkdir -p out
           cp "target/${{ matrix.target }}/dist/badc$ext" "out/badc$ext"
           cp "target/x/${{ matrix.target }}/dist/badc$ext" "out/badc-x$ext"
+          # Each binary compiles the sets again and checks they match the
+          # ones it embeds.
+          for bin in badc badc-x; do "out/$bin$ext" --verify-runtime-sets; done
 
       # Developer ID signature with the hardened runtime, then notarization.
       # The entitlements keep `--jit` working under the hardened runtime,

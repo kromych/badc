@@ -90,6 +90,9 @@ pub(crate) enum Parsed {
     /// `--emit-runtime-sets <dir>`: write the runtime's own build for every
     /// target and level under `<dir>`.
     EmitRuntimeSets(PathBuf),
+    /// `--verify-runtime-sets`: generate the embedded sets again and
+    /// compare.
+    VerifyRuntimeSets,
 }
 
 /// Front-end options every translation unit preprocesses and compiles
@@ -865,6 +868,7 @@ struct Parser {
     print_file_name: Option<String>,
     /// The `--emit-runtime-sets` directory.
     emit_runtime_sets: Option<PathBuf>,
+    verify_runtime_sets: bool,
     target_spec: Option<String>,
     /// `-arch <name>`, checked against the target once it is known.
     arch: Option<String>,
@@ -1766,6 +1770,7 @@ impl Parser {
                     "badc: error: --emit-runtime-sets requires a directory",
                 )?));
             }
+            "--verify-runtime-sets" => self.verify_runtime_sets = true,
             s if s.starts_with("--emit-runtime-sets=") => {
                 self.emit_runtime_sets = Some(PathBuf::from(&s["--emit-runtime-sets=".len()..]));
             }
@@ -3366,6 +3371,9 @@ impl Parser {
         if let Some(dir) = self.emit_runtime_sets.take() {
             return Ok(Parsed::EmitRuntimeSets(dir));
         }
+        if self.verify_runtime_sets {
+            return Ok(Parsed::VerifyRuntimeSets);
+        }
         let mode = self.mode.map(|(m, _)| m).unwrap_or(Mode::NativeExecutable);
         if mode == Mode::Install {
             return Ok(Parsed::Install {
@@ -4437,6 +4445,7 @@ mod tests {
             Ok(Parsed::Diagnostics(_)) => "catalog text".to_string(),
             Ok(Parsed::PrintFileName(_)) => "a file name".to_string(),
             Ok(Parsed::EmitRuntimeSets(_)) => "runtime sets".to_string(),
+            Ok(Parsed::VerifyRuntimeSets) => "a runtime set check".to_string(),
             Err(e) => format!("a rejection: {}", e.message),
         }
     }

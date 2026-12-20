@@ -73,6 +73,16 @@ pub(crate) fn run() {
             outln!("{}", print_file_name(&name));
             return;
         }
+        Ok(Parsed::VerifyRuntimeSets) => match super::runtime_sets::verify_runtime_sets() {
+            Ok(n) => {
+                outln!("badc: {n} embedded runtime sets match this binary's build");
+                return;
+            }
+            Err(e) => {
+                eprint_diagnostic(format!("badc: error: --verify-runtime-sets: {e}"));
+                std::process::exit(1);
+            }
+        },
         Ok(Parsed::EmitRuntimeSets(dir)) => {
             if let Err(e) = super::runtime_sets::emit_runtime_sets(&dir) {
                 eprint_diagnostic(format!("badc: error: --emit-runtime-sets: {e}"));

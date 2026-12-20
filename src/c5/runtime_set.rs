@@ -166,7 +166,17 @@ pub fn generate_runtime_set(target: Target, optimize: bool) -> Result<Vec<u8>, C
     Ok(crate::c5::write_archive(&members, &index))
 }
 
+/// The sets the binary embeds: target, `-O`, and the set compressed.
+const EMBEDDED: &[(&str, bool, &[u8])] = include!(concat!(env!("OUT_DIR"), "/runtime_sets.rs"));
+
+/// The set of `target` at `optimize` the binary embeds, decompressed.
+pub fn embedded_runtime_set(target: Target, optimize: bool) -> Option<Vec<u8>> {
+    let (_, _, packed) = (EMBEDDED.iter()).find(|e| e.0 == target.id_str() && e.1 == optimize)?;
+    crate::c5::lz::decompress(packed)
+}
+
 /// A runtime set, read.
+#[derive(PartialEq)]
 pub struct RuntimeSet {
     /// The pool's members: label, object and the names it defines.
     pub pool: Vec<(String, Vec<u8>, Vec<String>)>,

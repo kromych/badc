@@ -167,7 +167,9 @@ pub use runtime::{
 #[cfg(feature = "linker")]
 pub use runtime::{RuntimeAbi, bind_runtime_entry, runtime_emit_options};
 #[cfg(feature = "linker")]
-pub use runtime_set::{RuntimeSet, SOURCE_FINGERPRINT, generate_runtime_set, runtime_variants};
+pub use runtime_set::{
+    RuntimeSet, SOURCE_FINGERPRINT, embedded_runtime_set, generate_runtime_set, runtime_variants,
+};
 #[cfg(feature = "linker")]
 pub use symbol::Linkage;
 

@@ -49,6 +49,8 @@ pub struct CheckOptions {
     /// joins [`crate::hare::runtime_fallback_source`] for the
     /// [`crate::hare::RUNTIME_ENTRY_POINTS`] the module does not define.
     pub runtime_fallback: bool,
+    /// The number of errors reported before checking stops.
+    pub max_errors: usize,
 }
 
 impl CheckOptions {
@@ -67,6 +69,7 @@ impl CheckOptions {
             diag: crate::diag::Config::new(),
             mod_path: None,
             runtime_fallback: false,
+            max_errors: 20,
         }
     }
 }
@@ -344,7 +347,7 @@ impl Checker {
         self.resolve_cli_defines()?;
         self.register_top_decls(&unit.subunits)?;
 
-        const MAX_ERRORS: usize = 20;
+        let max_errors = self.opts.max_errors;
         let mut collected: Vec<HareError> = Vec::new();
 
         // Reject `-D` defines shadowing non-`def` declarations (e.g. `const`, `let`, `fn`, `type`).
@@ -360,7 +363,7 @@ impl Checker {
                     format!("declaration '{name}' cannot be shadowed by -D define"),
                 ) {
                     collected.push(e);
-                    if collected.len() >= MAX_ERRORS {
+                    if collected.len() >= max_errors {
                         break;
                     }
                 }
@@ -385,12 +388,12 @@ impl Checker {
             if let Err(e) = self.resolve_pending(i) {
                 self.reset_fn_state();
                 collected.push(e);
-                if collected.len() >= MAX_ERRORS {
+                if collected.len() >= max_errors {
                     break;
                 }
             }
         }
-        if collected.len() < MAX_ERRORS
+        if collected.len() < max_errors
             && let Err(e) = self.resolve_all_pending_enums()
         {
             self.reset_fn_state();
@@ -404,7 +407,7 @@ impl Checker {
         }
 
         // Check static asserts at unit scope, recovering across independent assertions.
-        if collected.len() < MAX_ERRORS {
+        if collected.len() < max_errors {
             'sa: for sub in &unit.subunits {
                 self.cur_subunit = sub.file;
                 for decl in &sub.decls {
@@ -414,7 +417,7 @@ impl Checker {
                     {
                         self.reset_fn_state();
                         collected.push(e);
-                        if collected.len() >= MAX_ERRORS {
+                        if collected.len() >= max_errors {
                             break 'sa;
                         }
                     }
@@ -423,7 +426,7 @@ impl Checker {
         }
 
         // Check all function bodies, recovering across independent function definitions.
-        if collected.len() < MAX_ERRORS {
+        if collected.len() < max_errors {
             for i in 0..n_pending {
                 let is_fn = matches!(
                     self.pending[i].decl.kind,
@@ -455,7 +458,7 @@ impl Checker {
                     Err(e) => {
                         self.reset_fn_state();
                         collected.push(e);
-                        if collected.len() >= MAX_ERRORS {
+                        if collected.len() >= max_errors {
                             break;
                         }
                     }

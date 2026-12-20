@@ -4,6 +4,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[path = "cli_hare_smoke/const_sweep.rs"]
+mod const_sweep;
+
 fn badc_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_badc"))
 }

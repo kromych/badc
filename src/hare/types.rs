@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::Target;
 
-use super::ast::{Ident, PrimType, Variadism};
+use super::ast::{BinOp, Ident, PrimType, Variadism};
 use super::hir::ConstVal;
 
 pub const SIZE_UNDEFINED: u64 = u64::MAX;
@@ -868,6 +868,20 @@ impl TypeStore {
 
     pub fn is_numeric(&self, ty: TypeId) -> bool {
         self.is_integer(ty) || self.is_float(ty)
+    }
+
+    /// Whether the arithmetic or logical `op` applies to `ty`: a logical one to
+    /// bool, `%`, a bitwise one, or a shift to an integer, and `+ - * /` to a
+    /// number (6.7.37-6.7.43); a comparison is not one of them.
+    pub(crate) fn arith_applies(&self, op: BinOp, ty: TypeId) -> bool {
+        match op {
+            BinOp::Land | BinOp::Lor | BinOp::Lxor => self.dealias(ty) == TypeId::BOOL,
+            BinOp::Mod | BinOp::Band | BinOp::Bor | BinOp::Bxor | BinOp::Shl | BinOp::Shr => {
+                self.is_integer(ty)
+            }
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => self.is_numeric(ty),
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => false,
+        }
     }
 
     pub fn is_enum(&self, ty: TypeId) -> bool {

@@ -1359,19 +1359,15 @@ impl Checker {
             );
         };
         let cd = self.types.dealias(common);
-        let is_int_op = matches!(
-            op,
-            BinOp::Mod | BinOp::Band | BinOp::Bor | BinOp::Bxor | BinOp::Shl | BinOp::Shr
-        );
-        let c_ok = if is_int_op {
-            self.types.is_integer(cd)
-        } else {
+        let c_ok = if is_cmp {
             self.types.is_numeric(cd)
                 || (matches!(op, BinOp::Eq | BinOp::Ne)
                     && matches!(
                         self.types.get(cd).kind,
                         TyKind::Prim(ast::PrimType::Rune) | TyKind::Rconst(_)
                     ))
+        } else {
+            self.types.arith_applies(op, cd)
         };
         if !c_ok {
             return self.err(

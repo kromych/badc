@@ -365,54 +365,17 @@ impl Checker {
             if matches!(htarg.kind, HirExprKind::Slice { .. }) {
                 return self.err(loc, "cannot use compound assignment on slice");
             }
-            let td = self.types.dealias(htarg.ty);
-            let vd = self.types.dealias(hval.ty);
-            let op_ok = if vd == TypeId::NEVER {
-                match bop {
-                    BinOp::Land | BinOp::Lor | BinOp::Lxor => td == TypeId::BOOL,
-                    BinOp::Mod
-                    | BinOp::Band
-                    | BinOp::Bor
-                    | BinOp::Bxor
-                    | BinOp::Shl
-                    | BinOp::Shr => self.types.is_integer(td),
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => self.types.is_numeric(td),
-                    _ => false,
-                }
-            } else {
-                match bop {
-                    BinOp::Land | BinOp::Lor | BinOp::Lxor => {
-                        td == TypeId::BOOL && vd == TypeId::BOOL
-                    }
-                    BinOp::Mod
-                    | BinOp::Band
-                    | BinOp::Bor
-                    | BinOp::Bxor
-                    | BinOp::Shl
-                    | BinOp::Shr => self.types.is_integer(td) && self.types.is_integer(vd),
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-                        self.types.is_numeric(td) && self.types.is_numeric(vd)
-                    }
-                    _ => false,
-                }
-            };
-            if !op_ok {
+            // `e1 op= e2` is `e1 = e1 op e2`, `e2` assignable to `e1` (6.7.47).
+            if !self.types.arith_applies(bop, htarg.ty) {
                 return self.err(
                     loc,
                     format!(
-                        "invalid operand types '{}' and '{}' for compound assignment",
-                        self.types.format_type(htarg.ty),
-                        self.types.format_type(hval.ty)
+                        "invalid type '{}' for compound assignment",
+                        self.types.format_type(htarg.ty)
                     ),
                 );
             }
-            if matches!(bop, BinOp::Shl | BinOp::Shr) {
-                self.lower_flexible_expr(&mut hval);
-            } else if self.types.promote_numeric(htarg.ty, hval.ty) == Some(htarg.ty) {
-                self.promote_operand_in_place(&mut hval, htarg.ty)?;
-            } else {
-                self.coerce_in_place(&mut hval, htarg.ty)?;
-            }
+            self.coerce_in_place(&mut hval, htarg.ty)?;
         } else {
             // Preserve expandable array literal `[v...]` when slice-assigning (`s[..] = [0.0...]`)
             // so lowering fills `0..len(s)` instead of coercing to a 1-element slice.
@@ -824,7 +787,6 @@ impl Checker {
             && !matches!(
                 self.types.get(vd).kind,
                 TyKind::Prim(ast::PrimType::Bool | ast::PrimType::Rune | ast::PrimType::Str)
-                    | TyKind::Pointer { .. }
             )
         {
             return self.err(
@@ -869,9 +831,10 @@ impl Checker {
                         }
                     }
                     _ => {
-                        if let Some(iv) = super::const_to_i128(&cv)
-                            && !seen_ints.insert(iv)
-                        {
+                        let Some(iv) = super::const_to_i128(&cv) else {
+                            return self.internal_err(o.loc, "switch case value not scalar");
+                        };
+                        if !seen_ints.insert(iv) {
                             return self.err(o.loc, "duplicate case value in switch");
                         }
                     }

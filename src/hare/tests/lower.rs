@@ -1365,23 +1365,6 @@ fn def_sliced(s: []int = [10, 20, 30, 40][1..3]) int = {
     return out;
 };
 
-let sw_g1: int = 11;
-let sw_g2: int = 22;
-fn sw_fa() int = 1;
-fn sw_fb() int = 2;
-
-fn switch_ptr(p: *int) int = switch (p) {
-case &sw_g1 => yield 10;
-case &sw_g2 => yield 20;
-case => yield 30;
-};
-
-fn switch_fn(fp: *fn() int) int = switch (fp) {
-case &sw_fa => yield 100;
-case &sw_fb => yield 200;
-case => yield 300;
-};
-
 fn die() never = abort("boom");
 
 fn guarded_never(x: int) int = {
@@ -1509,8 +1492,6 @@ export fn test_main() int = {
     assert(mb[0] + mb[1] + mb[2] == 60);
 
     // switch on global and function pointers.
-    assert(switch_ptr(&sw_g1) == 10 && switch_ptr(&sw_g2) == 20);
-    assert(switch_fn(&sw_fa) == 100 && switch_fn(&sw_fb) == 200);
 
     // never-returning helper.
     assert(guarded_never(41) == 42);

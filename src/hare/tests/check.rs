@@ -1141,3 +1141,55 @@ fn an_expression_of_type_never_ends_its_expression_list() {
         );
     }
 }
+
+/// `e1 op= e2` is `e1 = e1 op e2` with `e2` assignable to `e1` (6.7.47); a
+/// switch value is an integer, str, bool, or rune (6.7.45.2).
+#[test]
+fn a_compound_assignment_takes_a_value_assignable_to_the_object() {
+    for ok in [
+        "fn f(y: i8) i64 = { let x: i64 = 1; x += y; return x; };",
+        "fn f(g: f32) f64 = { let x = 0.5; x += g; return x; };",
+        "fn f(b: bool) int = { let x = 1; if (b) x += return 7; return x; };",
+        "type e = enum uint { A = 1, B = 2 }; fn f() e = { let x = e::A; x |= e::B; return x; };",
+        "fn f() u32 = { let x: u32 = 8; x <<= -1; return x; };",
+        "fn f(n: u8) u64 = { let x: u64 = 1; x <<= n; return x; };",
+    ] {
+        parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for (bad, msg) in [
+        (
+            "fn f(n: u64) void = { let x: u8 = 1; x <<= n; };",
+            "not assignable",
+        ),
+        (
+            "fn f(n: i32) void = { let x: u32 = 1; x <<= n; };",
+            "not assignable",
+        ),
+        (
+            "fn f(y: i64) void = { let x: i32 = 1; x += y; };",
+            "not assignable",
+        ),
+        (
+            "fn f() void = { let b = true; b &&= 1; };",
+            "not assignable",
+        ),
+        (
+            "fn f() void = { let x = 0.5; x %= 2.0; };",
+            "invalid type 'f64'",
+        ),
+        (
+            "fn f() void = { let x = 1; x &&= true; };",
+            "invalid type 'int'",
+        ),
+        (
+            "fn f(p: nullable *int) int = switch (p) { case null => yield 1; case => yield 2; };",
+            "cannot switch on type",
+        ),
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(format!("{err}").contains(msg), "{bad}: {err}");
+    }
+}

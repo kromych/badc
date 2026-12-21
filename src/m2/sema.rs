@@ -3489,7 +3489,21 @@ impl Sema {
             );
             return None;
         }
-        self.ordinal_of(&v, ty, span)
+        let n = self.ordinal_of(&v, ty, span)?;
+        if !scalar_set
+            && let Some((lo, hi)) = self
+                .types
+                .ordinal_bounds(self.types.resolve_opaque(selector))
+            && !(lo..=hi).contains(&n)
+        {
+            self.error(
+                ErrorKind::Semantic,
+                unit.expr(e).span,
+                format!("the constant {n} is outside the type's range {lo}..{hi}"),
+            );
+            return None;
+        }
+        Some(n)
     }
 
     fn check_builtin_stmt(

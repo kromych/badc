@@ -5556,3 +5556,38 @@ END DifAdr.
 ";
     run_all_backends(src, 32);
 }
+
+/// A case label is a constant of the selector's type and so lies in its
+/// range, in a CASE statement and in a variant part, as an out-of-range
+/// constant is refused in an assignment.
+#[test]
+fn a_case_label_lies_in_the_selector_range() {
+    let ok = "MODULE L;\nTYPE C = (red, green, blue); G = [green..blue]; D = ['0'..'9'];\n\
+              R = RECORD CASE g: G OF green: a: CHAR | blue: b: INTEGER END END;\n\
+              VAR g: G; d: D; s: [1..5]; r: R;\nBEGIN\n\
+              g := blue; d := '7'; s := 5;\n\
+              CASE g OF green: | blue: END;\n\
+              CASE d OF '0'..'4': | '5'..'9': END;\n\
+              CASE s OF 1..3: | 4, 5: END\nEND L.\n";
+    compile_modules(&[], &[], ok, CompileOptions::default()).expect("compiles");
+    let bad = "MODULE L;\nTYPE C = (red, green, blue); G = [green..blue]; Digit = [0..9];\n\
+               R = RECORD CASE t: Digit OF 0: a: CHAR | 10: b: INTEGER END END;\n\
+               VAR c: CARDINAL; g: G; d: ['0'..'9']; s: [1..5];\nBEGIN\n\
+               CASE c OF -1: | 1: END;\n\
+               CASE g OF red: | blue: END;\n\
+               CASE d OF 'a': | '0': END;\n\
+               CASE s OF 3..7: END\nEND L.\n";
+    let errs = compile_modules(&[], &[], bad, CompileOptions::default()).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "the constant 10 is outside the type's range 0..9",
+            "the constant -1 is outside the type's range 0..4294967295",
+            "the constant 0 is outside the type's range 1..2",
+            "the constant 97 is outside the type's range 48..57",
+            "the constant 7 is outside the type's range 1..5",
+        ],
+        "{errs:?}"
+    );
+}

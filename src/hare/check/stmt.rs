@@ -120,25 +120,39 @@ impl Checker {
         }
         let sc = self.pop_scope();
         let ends_never = hstmts.last().is_some_and(|e| e.ty == TypeId::NEVER);
+        // A block reduces its yields' types; its hint only types them (6.7.50.2, 6.7.50.8).
         let ty = if sc.has_yield_or_break_val {
             let mut rtypes = sc.result_types;
             if !ends_never {
                 rtypes.push(TypeId::VOID);
             }
-            self.merge_result_types(&rtypes, hint, loc)?
+            self.merge_result_types(&rtypes, None, loc)?
         } else if ends_never {
             TypeId::NEVER
         } else {
             TypeId::VOID
         };
-        Ok(HirExpr {
+        // The `yield void` ending a block that falls through (6.7.50.7).
+        if !ends_never && self.types.dealias(ty) != TypeId::VOID {
+            hstmts.push(HirExpr {
+                loc,
+                ty: TypeId::NEVER,
+                kind: HirExprKind::Yield {
+                    target: scope_id,
+                    value: None,
+                },
+            });
+        }
+        let mut block = HirExpr {
             loc,
             ty,
             kind: HirExprKind::Compound {
                 scope: scope_id,
                 stmts: hstmts,
             },
-        })
+        };
+        self.coerce_yields(&mut block, scope_id, ty)?;
+        Ok(block)
     }
 
     pub(crate) fn check_binding(
@@ -411,19 +425,19 @@ impl Checker {
         else_br: Option<&ast::Expr>,
         hint: Option<TypeId>,
     ) -> HareResult<(TypeId, Option<Box<HirExpr>>)> {
-        if let Some(else_ast) = else_br {
-            let mut he = self.check_expr(else_ast, hint)?;
-            let ty = self.merge_two_types(hthen, &mut he, hint, loc)?;
-            Ok((ty, Some(Box::new(he))))
-        } else {
-            let mut void_else = HirExpr {
+        let mut he = match else_br {
+            Some(e) => self.check_expr(e, hint)?,
+            None => HirExpr {
                 loc,
                 ty: TypeId::VOID,
                 kind: HirExprKind::Const(ConstVal::Void),
-            };
-            let ty = self.merge_two_types(hthen, &mut void_else, hint, loc)?;
-            Ok((ty, None))
-        }
+            },
+        };
+        let ty = self.merge_result_types(&[hthen.ty, he.ty], hint, loc)?;
+        self.coerce_result(hthen, ty)?;
+        self.coerce_result(&mut he, ty)?;
+        let implicit = else_br.is_none() && self.types.dealias(ty) == TypeId::VOID;
+        Ok((ty, (!implicit).then(|| Box::new(he))))
     }
 
     pub(crate) fn check_if(
@@ -711,12 +725,30 @@ impl Checker {
                     }
                     None => elem_ty,
                 };
-                let dest =
+                let mut dest =
                     self.bind_pattern(&it.pattern, bind_ty, *bkind == BindingKind::Const, it.loc)?;
+                // A declared type other than the element's binds it to a local, converted.
+                let mut bind = None;
+                if self.types.dealias(bind_ty) != self.types.dealias(elem_ty) {
+                    let lid = self.alloc_local(String::new(), elem_ty, false, None);
+                    let mut init = HirExpr {
+                        loc: it.loc,
+                        ty: elem_ty,
+                        kind: HirExprKind::LocalRef(lid),
+                    };
+                    self.coerce_in_place(&mut init, bind_ty)?;
+                    let dest = core::mem::replace(&mut dest, HirBindDest::Local(lid));
+                    bind = Some(Box::new(HirExpr {
+                        loc: it.loc,
+                        ty: TypeId::VOID,
+                        kind: HirExprKind::Binding(alloc::vec![HirBinding { dest, init }]),
+                    }));
+                }
                 iter_target = Some(HirIterTarget {
                     dest,
                     elem_ty,
                     source: Box::new(hsrc),
+                    bind,
                 });
             }
         }
@@ -757,7 +789,18 @@ impl Checker {
         } else {
             TypeId::VOID
         };
-        Ok(HirExpr {
+        // A loop that may end has the value of its else branch, void if absent.
+        let mut helse = helse;
+        if !is_infinite && self.types.dealias(ty) != TypeId::VOID {
+            helse = Some(Box::new(match helse {
+                Some(mut he) => {
+                    self.coerce_result(&mut he, ty)?;
+                    *he
+                }
+                None => self.void_as(loc, ty)?,
+            }));
+        }
+        let mut lp = HirExpr {
             loc,
             ty,
             kind: HirExprKind::For {
@@ -770,7 +813,9 @@ impl Checker {
                 else_br: helse,
                 iter_target,
             },
-        })
+        };
+        self.coerce_yields(&mut lp, scope_id, ty)?;
+        Ok(lp)
     }
 
     pub(crate) fn check_switch(
@@ -868,7 +913,10 @@ impl Checker {
         let mut all_tys = sc.result_types;
         all_tys.extend(case_tys);
         let ty = self.merge_result_types(&all_tys, hint, loc)?;
-        Ok(HirExpr {
+        for c in &mut hcases {
+            self.coerce_result(&mut c.body, ty)?;
+        }
+        let mut sw = HirExpr {
             loc,
             ty,
             kind: HirExprKind::Switch {
@@ -876,7 +924,9 @@ impl Checker {
                 value: Box::new(hval),
                 cases: hcases,
             },
-        })
+        };
+        self.coerce_yields(&mut sw, scope_id, ty)?;
+        Ok(sw)
     }
 
     pub(crate) fn check_match(
@@ -973,7 +1023,10 @@ impl Checker {
         let mut all_tys = sc.result_types;
         all_tys.extend(case_tys);
         let ty = self.merge_result_types(&all_tys, hint, loc)?;
-        Ok(HirExpr {
+        for c in &mut hcases {
+            self.coerce_result(&mut c.body, ty)?;
+        }
+        let mut m = HirExpr {
             loc,
             ty,
             kind: HirExprKind::Match {
@@ -981,7 +1034,9 @@ impl Checker {
                 value: Box::new(hval),
                 cases: hcases,
             },
-        })
+        };
+        self.coerce_yields(&mut m, scope_id, ty)?;
+        Ok(m)
     }
 
     /// The first type of the matching expression's type `ty` that none of
@@ -1022,13 +1077,8 @@ impl Checker {
         let scope_hint = self.scopes[idx].hint;
         let hval = match value {
             Some(v) => {
-                let mut hv = self.check_expr(v, scope_hint)?;
-                // A flexible value keeps its type for the scope's result type.
-                if let Some(h) = scope_hint
-                    && self.types.is_assignable(h, hv.ty)
-                {
-                    self.coerce_in_place(&mut hv, h)?;
-                }
+                // The hint types the value; the scope's result type converts it (6.7.50.2).
+                let hv = self.check_expr(v, scope_hint)?;
                 self.scopes[idx].result_types.push(hv.ty);
                 self.scopes[idx].has_yield_or_break_val = true;
                 Some(Box::new(hv))
@@ -1218,41 +1268,6 @@ impl Checker {
             }
         }
         self.err(loc, "no matching enclosing scope for break/continue/yield")
-    }
-
-    fn merge_two_types(
-        &mut self,
-        a: &mut HirExpr,
-        b: &mut HirExpr,
-        hint: Option<TypeId>,
-        loc: super::super::error::Loc,
-    ) -> HareResult<TypeId> {
-        if a.ty == TypeId::NEVER {
-            return Ok(b.ty);
-        }
-        if b.ty == TypeId::NEVER {
-            return Ok(a.ty);
-        }
-        if a.ty == b.ty {
-            return Ok(a.ty);
-        }
-        if let Some(h) = hint
-            && self.types.is_assignable(h, a.ty)
-            && self.types.is_assignable(h, b.ty)
-        {
-            self.coerce_in_place(a, h)?;
-            self.coerce_in_place(b, h)?;
-            return Ok(h);
-        }
-        let Some(reduced) = self.types.reduce_result(&[a.ty, b.ty]) else {
-            return self.err(loc, "incompatible branch result types (ambiguous null)");
-        };
-        if self.types.layout_overflows(reduced) {
-            return self.err(loc, "type is too big");
-        }
-        self.coerce_in_place(a, reduced)?;
-        self.coerce_in_place(b, reduced)?;
-        Ok(reduced)
     }
 
     fn merge_result_types(

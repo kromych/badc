@@ -2243,27 +2243,56 @@ impl Checker {
         e.for_each_child_mut(&mut |c| self.default_flexible(c));
     }
 
-    /// Retypes the values yielded to or breaking `scope` within `e` to `target`.
-    fn retype_yields(&mut self, e: &mut HirExpr, scope: ScopeId, target: TypeId) -> HareResult<()> {
-        if let HirExprKind::Yield {
-            target: t,
-            value: Some(v),
-        }
-        | HirExprKind::Break {
-            target: t,
-            value: Some(v),
-        } = &mut e.kind
+    /// Converts the values yielded to or breaking `scope` to `target`; a bare one gives void.
+    pub(crate) fn coerce_yields(
+        &mut self,
+        e: &mut HirExpr,
+        scope: ScopeId,
+        target: TypeId,
+    ) -> HareResult<()> {
+        if let HirExprKind::Yield { target: t, value } | HirExprKind::Break { target: t, value } =
+            &mut e.kind
             && *t == scope
         {
-            self.retype_flexible(v, target)?;
+            match value {
+                Some(v) => self.coerce_result(v, target)?,
+                None if self.types.dealias(target) != TypeId::VOID => {
+                    *value = Some(Box::new(self.void_as(e.loc, target)?));
+                }
+                None => {}
+            }
         }
         let mut res = Ok(());
         e.for_each_child_mut(&mut |c| {
             if res.is_ok() {
-                res = self.retype_yields(c, scope, target);
+                res = self.coerce_yields(c, scope, target);
             }
         });
         res
+    }
+
+    /// Converts a value a construct produces to its result type `target`. A tagged
+    /// value whose own reduction (6.10) is one type, as for `(*T | nullable *T)`,
+    /// is cast to that type first.
+    pub(crate) fn coerce_result(&mut self, v: &mut HirExpr, target: TypeId) -> HareResult<()> {
+        if self.types.is_tagged(v.ty) && !self.types.is_assignable(target, v.ty) {
+            let r = self.types.reduce_result(&[v.ty]);
+            if let Some(r) = r.filter(|&r| !self.types.is_tagged(r)) {
+                Self::wrap_cast_in_place(v, r);
+            }
+        }
+        self.coerce_in_place(v, target)
+    }
+
+    /// The value void, converted to `ty`.
+    pub(crate) fn void_as(&mut self, loc: Loc, ty: TypeId) -> HareResult<HirExpr> {
+        let mut v = HirExpr {
+            loc,
+            ty: TypeId::VOID,
+            kind: HirExprKind::Const(ConstVal::Void),
+        };
+        self.coerce_in_place(&mut v, ty)?;
+        Ok(v)
     }
 
     fn retype_flexible(&mut self, expr: &mut HirExpr, target: TypeId) -> HareResult<()> {
@@ -2281,9 +2310,7 @@ impl Checker {
         }
         match &mut expr.kind {
             HirExprKind::Const(cv) => {
-                if let Ok(new_cv) = self.cast_const_val(cv.clone(), expr.ty, target, expr.loc) {
-                    *cv = new_cv;
-                }
+                *cv = self.cast_const_val(cv.clone(), expr.ty, target, expr.loc)?;
             }
             HirExprKind::Unary { operand, .. } => {
                 self.retype_flexible(operand, target)?;
@@ -2301,28 +2328,28 @@ impl Checker {
             // for loop's else branch have it.
             HirExprKind::Compound { scope, .. } => {
                 let scope = *scope;
-                self.retype_yields(expr, scope, target)?;
+                self.coerce_yields(expr, scope, target)?;
             }
             HirExprKind::For { scope, else_br, .. } => {
                 let scope = *scope;
                 if let Some(e) = else_br {
                     self.retype_flexible(e, target)?;
                 }
-                self.retype_yields(expr, scope, target)?;
+                self.coerce_yields(expr, scope, target)?;
             }
             HirExprKind::Switch { scope, cases, .. } => {
                 let scope = *scope;
                 for c in cases {
                     self.retype_flexible(&mut c.body, target)?;
                 }
-                self.retype_yields(expr, scope, target)?;
+                self.coerce_yields(expr, scope, target)?;
             }
             HirExprKind::Match { scope, cases, .. } => {
                 let scope = *scope;
                 for c in cases {
                     self.retype_flexible(&mut c.body, target)?;
                 }
-                self.retype_yields(expr, scope, target)?;
+                self.coerce_yields(expr, scope, target)?;
             }
             _ => {}
         }

@@ -888,6 +888,10 @@ impl TypeStore {
         matches!(self.get(self.dealias(ty)).kind, TyKind::Enum { .. })
     }
 
+    pub fn is_tagged(&self, ty: TypeId) -> bool {
+        matches!(self.get(self.dealias(ty)).kind, TyKind::Tagged(_))
+    }
+
     pub fn enum_storage(&self, ty: TypeId) -> TypeId {
         match self.get(self.dealias(ty)).kind {
             TyKind::Enum { storage, .. } => storage,

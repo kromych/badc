@@ -2215,3 +2215,54 @@ export fn main() void = { _ = test_main(); };
 ";
     run_vm_and_jit(src, 0);
 }
+
+/// Each value a construct can produce is converted to its result type: an
+/// else branch, a break value, a bare yield, and the void a block that falls
+/// through yields.
+#[test]
+fn every_branch_value_converts_to_its_construct_type() {
+    let src = "\
+fn t(x: (u8 | str)) int = match (x) {
+case let v: u8 => yield v: int;
+case str => yield 100;
+};
+fn v(x: (u8 | void)) int = match (x) {
+case let y: u8 => yield y: int;
+case void => yield 200;
+};
+fn np(x: (*int | nullable *int | void)) int = {
+\tlet y = match (x) { case let p: (*int | nullable *int) => yield p; case void => yield; };
+\tmatch (y) {
+\tcase let p: nullable *int =>
+\t\tmatch (p) { case null => return 1; case let q: *int => return *q; };
+\tcase void => return 2;
+\t};
+};
+fn nr(x: (*int | nullable *int | void)) int = {
+\tlet y = match (x) { case let p: (*int | nullable *int) => yield p; case void => abort(); };
+\tmatch (y) { case null => return 1; case let q: *int => return *q; };
+};
+export fn test_main() int = {
+\tlet c = true;
+\tlet n = false;
+\tlet a: (u8 | str) = for (false) { if (c) break 3; break \"a\"; } else 7;
+\tlet b: (u8 | str) = for (let i = 0; i < 2; i += 1) { if (n) break \"a\"; } else 8;
+\tif (t(a) != 7 || t(b) != 8) return 1;
+\tlet d: (u8 | void) = { if (c) yield 4u8; };
+\tlet e: (u8 | void) = { if (n) yield 4u8; };
+\tlet f: (u8 | void) = { if (n) yield 4u8; yield; };
+\tlet g: (u8 | void) = for (let i = 0; i < 2; i += 1) { if (n) break 5u8; };
+\tlet h: (u8 | void) = for (let i = 0; i < 2; i += 1) { if (c) break 6u8; };
+\tif (v(d) != 4 || v(e) != 200 || v(f) != 200 || v(g) != 200 || v(h) != 6) return 2;
+\tlet k: (u8 | void) = if (c) 9u8;
+\tlet m: (u8 | str) = switch (2) { case 2 => yield 10; case => yield \"a\"; };
+\tif (v(k) != 9 || t(m) != 10) return 3;
+\tlet i = 8;
+\tif (np(&i) != 8 || np(null: nullable *int) != 1 || np(void) != 2) return 4;
+\tif (nr(&i) != 8 || nr(null: nullable *int) != 1) return 5;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}

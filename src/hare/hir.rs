@@ -396,6 +396,7 @@ impl HirExpr {
                 opt(bindings, f);
                 if let Some(t) = iter_target {
                     f(&mut t.source);
+                    opt(&mut t.bind, f);
                 }
                 opt(cond, f);
                 opt(afterthought, f);
@@ -621,6 +622,8 @@ pub struct HirIterTarget {
     pub dest: HirBindDest,
     pub elem_ty: TypeId,
     pub source: Box<HirExpr>,
+    /// The pattern's binding from `dest`, converted to a declared type not the element's.
+    pub bind: Option<Box<HirExpr>>,
 }
 
 #[derive(Debug, Clone)]

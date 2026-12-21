@@ -1353,6 +1353,7 @@ fn the_hir_walker_visits_every_child_of_every_variant() {
                 dest: HirBindDest::Discard,
                 elem_ty: TypeId::INT,
                 source: b(),
+                bind: Some(b()),
             }),
             cond: Some(b()),
             afterthought: Some(b()),
@@ -1533,4 +1534,37 @@ fn f(l: int) void = {
 };
 ";
     parse_and_check(&[("d.ha", src)], opts).expect("check");
+}
+
+/// A block's type reduces the types of the values yielded to it; its type
+/// hint types those values but is not its result type (6.7.50.2, 6.7.50.8),
+/// unlike that of an if, for, switch, or match.
+#[test]
+fn a_block_type_reduces_its_yields_without_its_hint() {
+    let opts = || {
+        let mut o = CheckOptions::new(Target::LinuxX64);
+        o.read_env_tds = false;
+        o
+    };
+    for ok in [
+        "fn f(c: bool) void = { let x: (u8 | str) = { if (c) yield 3u8; yield \"a\"; }; };",
+        "fn f() void = { let x: (u8 | str) = { yield 3; }; };",
+        "fn f() void = { let x: []u8 = { yield []; }; };",
+        "fn f() void = { let x: u16 = { yield 5u8; }; };",
+        "fn f(c: bool) void = { let x: (u8 | str) = if (c) { yield 3; } else { yield \"a\"; }; };",
+        "fn f(c: bool) void = { let x: (u8 | str) = for (true) { if (c) break 3; break \"a\"; }; };",
+    ] {
+        parse_and_check(&[("ok.ha", ok)], opts()).unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for bad in [
+        "fn f(c: bool) void = { let x: (u8 | str) = { if (c) yield 3; yield \"a\"; }; };",
+        "fn f(c: bool) void = { let x: u16 = { if (c) yield 1u8; yield 2u16; }; };",
+        "fn f(c: bool) void = { let x: (u8 | str) = :o { if (c) { yield :o, 3; }; yield :o, \"a\"; }; };",
+        "fn r(c: bool) (u8 | str) = { if (c) yield 3; yield \"a\"; };",
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], opts())
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(format!("{err}").contains("not assignable"), "{bad}: {err}");
+    }
 }

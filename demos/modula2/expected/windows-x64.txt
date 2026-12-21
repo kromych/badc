@@ -295,6 +295,7 @@ iso/fail case3.mod
 iso/fail const1.mod
 iso/fail constarray.mod
 iso/fail constarray2.mod
+iso/fail constprocedure.mod
 iso/fail constrecord.mod
 iso/fail constrecord2.mod
 iso/fail constrecord3.mod

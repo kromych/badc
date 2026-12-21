@@ -1577,12 +1577,7 @@ impl Sema {
                                         .into_qual_ident()
                                         .ok()
                                         .and_then(|q| self.lookup_qual_silent(&q)),
-                                    Some(
-                                        Sym::Proc(_)
-                                            | Sym::Foreign { .. }
-                                            | Sym::Extern(_)
-                                            | Sym::Builtin(_)
-                                    )
+                                    Some(Sym::Proc(_) | Sym::Foreign { .. } | Sym::Extern(_))
                                 )
                         }
                         _ => false,
@@ -1742,9 +1737,8 @@ impl Sema {
             if let DeclKind::Const(cd) = &unit.decl(did).kind
                 && let ExprKind::Designator(d) = &unit.expr(cd.value).kind
                 && let Ok(q) = d.clone().into_qual_ident()
-                && let Some(
-                    sym @ (Sym::Proc(_) | Sym::Foreign { .. } | Sym::Extern(_) | Sym::Builtin(_)),
-                ) = self.lookup_qual(&q)
+                && let Some(sym @ (Sym::Proc(_) | Sym::Foreign { .. } | Sym::Extern(_))) =
+                    self.lookup_qual(&q)
             {
                 self.define(cd.name.name.clone(), sym, cd.name.span);
             }
@@ -4391,6 +4385,16 @@ impl Sema {
                 Some(sym @ (Sym::Foreign { .. } | Sym::Proc(_))) => {
                     return self.callee_of_sym(sym);
                 }
+                Some(Sym::Const { ty, .. }) => {
+                    if ty != self.types.ty_error {
+                        self.error(
+                            ErrorKind::Type,
+                            callee.span,
+                            "a constant is not a procedure",
+                        );
+                    }
+                    return None;
+                }
                 _ => {}
             }
         }
@@ -5559,6 +5563,14 @@ impl Sema {
                                 line,
                                 span: d.span,
                             };
+                        }
+                        Sym::Builtin(_) => {
+                            self.error(
+                                ErrorKind::Semantic,
+                                d.span,
+                                "a standard procedure cannot be a procedure value",
+                            );
+                            return self.error_expr(d.span, line);
                         }
                         Sym::Foreign {
                             symbol,

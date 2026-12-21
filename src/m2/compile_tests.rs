@@ -5491,3 +5491,34 @@ fn variant_labels_are_checked_as_case_labels() {
         );
     }
 }
+
+/// A standard procedure has no procedure value: a constant naming one, an
+/// assignment of one, and one passed as an argument are refused, while a
+/// constant naming a library procedure stays its alias. A call of a refused
+/// constant adds no diagnostic; a call of another constant is refused.
+#[test]
+fn a_standard_procedure_is_not_a_procedure_value() {
+    let ok = "MODULE P;\nIMPORT STextIO;\nCONST ws = STextIO.WriteString;\n\
+              BEGIN ws('x')\nEND P.\n";
+    compile_modules(&[], &[], ok, CompileOptions::default()).expect("compiles");
+    let bad = "MODULE P;\nFROM SYSTEM IMPORT ADR;\nTYPE F = PROCEDURE (CHAR): CHAR;\n\
+               CONST myfunc = CAP;\nVAR f: F;\n\
+               PROCEDURE Take(g: F); BEGIN END Take;\n\
+               CONST five = 5;\n\
+               BEGIN\n  f := CAP;\n  Take(CAP);\n  IF ADR = NIL THEN END;\n\
+               IF myfunc('a') = 'A' THEN END;\n  five(1)\nEND P.\n";
+    let errs = compile_modules(&[], &[], bad, CompileOptions::default()).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let refused = "a standard procedure cannot be a procedure value";
+    assert_eq!(
+        messages,
+        [
+            refused,
+            refused,
+            refused,
+            refused,
+            "a constant is not a procedure"
+        ],
+        "{errs:?}"
+    );
+}

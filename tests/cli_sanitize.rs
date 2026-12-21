@@ -954,6 +954,50 @@ fn a_floating_value_out_of_an_integer_range_is_reported() {
     }
 }
 
+/// A `long double` converted to an integer type it lies outside the range
+/// of reports as a `double` does, also where the type is wider than
+/// binary64; one whose discarded fraction leaves it in range does not.
+#[test]
+fn a_long_double_out_of_an_integer_range_is_reported() {
+    let dir = TempDir::new("badc-sanitize-long-double-cast");
+    let src = dir.join("overflow.c");
+    std::fs::write(
+        &src,
+        "volatile long double big = 1e30L, fits = -2147483648.5L;\n\
+         volatile int sink;\n\
+         int main(void) {\n\
+         \x20   sink = (int)fits;\n\
+         \x20   sink = (int)big;\n\
+         \x20   return 0;\n\
+         }\n",
+    )
+    .unwrap();
+    for opt in ["-O0", "-O"] {
+        let exe = dir.join(format!("wide{opt}"));
+        let built = Command::new(env!("CARGO_BIN_EXE_badc"))
+            .args(["-q", "-w", opt, "-fsanitize=float-cast-overflow", "-o"])
+            .arg(&exe)
+            .arg(&src)
+            .output()
+            .expect("run badc");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let o = run(&exe, &[]);
+        assert!(o.status.success(), "{opt}: {o:?}");
+        assert_eq!(
+            reports(&o),
+            [
+                "5:12: runtime error: 1e+30 is outside the range of representable values of type \
+              'int'"
+            ],
+            "{opt}"
+        );
+    }
+}
+
 const ACCESSES: &str = "#include <stdint.h>
 #include <stdio.h>
 struct S { int a; long long b; };

@@ -1235,12 +1235,14 @@ pub(crate) enum ValueTest {
     NonZero { site: Option<i64> },
     /// A floating value converted to an integer type: above `lo` (or at it,
     /// `lo_inclusive`) and below `hi`, the bounds `f64` bit patterns; a
-    /// `float` value (`single`) compared as the `double` it widens to.
+    /// `float` value (`single`) compared as the `double` it widens to, a
+    /// `long double` held as its image (`wide`) through the routines.
     FloatRange {
         lo: u64,
         hi: u64,
         lo_inclusive: bool,
         single: bool,
+        wide: bool,
     },
     /// An address accessed: not null where `null`, and with no bit of
     /// `align_mask` set; never where `short`, the object it designates

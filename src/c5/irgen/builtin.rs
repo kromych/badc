@@ -501,20 +501,29 @@ impl<'a> Walker<'a> {
                 hi,
                 lo_inclusive,
                 single,
+                wide,
             } => {
-                let v = if single {
-                    b.fp_widen_to_f64(value)
-                } else {
-                    value
-                };
-                let (lo, hi) = (b.imm(lo as i64), b.imm(hi as i64));
                 let above_op = if lo_inclusive {
                     BinOp::FgeQuiet
                 } else {
                     BinOp::FgtQuiet
                 };
-                let above = b.binop(above_op, v, lo);
-                let below = b.binop(BinOp::FltQuiet, v, hi);
+                let (above, below) = if wide {
+                    use crate::c5::softfloat::F128;
+                    let lo = self.ld_const(b, F128::from_f64(f64::from_bits(lo)));
+                    let hi = self.ld_const(b, F128::from_f64(f64::from_bits(hi)));
+                    let above = self.ld_binop(b, above_op, value, lo);
+                    (above, self.ld_binop(b, BinOp::FltQuiet, value, hi))
+                } else {
+                    let v = if single {
+                        b.fp_widen_to_f64(value)
+                    } else {
+                        value
+                    };
+                    let (lo, hi) = (b.imm(lo as i64), b.imm(hi as i64));
+                    let above = b.binop(above_op, v, lo);
+                    (above, b.binop(BinOp::FltQuiet, v, hi))
+                };
                 let fits = b.binop(BinOp::And, above, below);
                 let zero = b.imm(0);
                 let flag = b.binop(BinOp::Eq, fits, zero);

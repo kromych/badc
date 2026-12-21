@@ -8,7 +8,8 @@ use alloc::string::String;
 
 use super::Compiler;
 use super::types::{
-    is_bool_ty, is_float_ty, is_floating_scalar, is_integer_scalar_ty, is_unsigned_ty,
+    is_bool_ty, is_float_ty, is_floating_scalar, is_integer_scalar_ty, is_long_double_scalar,
+    is_unsigned_ty,
 };
 use crate::c5::ast::{Expr, ExprId, SanitizeCheck, ValueCheck, ValueTest};
 use crate::c5::ir::BinOp;
@@ -912,6 +913,7 @@ impl Compiler {
             hi: f64::to_bits(hi),
             lo_inclusive,
             single: is_float_ty(from),
+            wide: is_long_double_scalar(from) && self.lex.long_double.computes_wide(),
         };
         Some(ValueCheck { check, test })
     }
@@ -1164,12 +1166,11 @@ impl Compiler {
 
     /// A `TypeDescriptor`'s kind and `info` word for `ty`. An integer type's
     /// `info` is its width's log2 shifted left by one with the signedness in
-    /// bit 0; a floating type's is the width of the value a check passes,
-    /// `float`'s 32 bits and 64 for the others, as badc computes in
-    /// `double` precision; any other type's kind is unknown.
+    /// bit 0; a floating type's is its size in bits, a value wider than 64
+    /// bits passing by address; any other type's kind is unknown.
     fn descriptor_kind(&self, ty: i64) -> (u16, u16) {
         if is_floating_scalar(ty) {
-            (TK_FLOAT, if is_float_ty(ty) { 32 } else { 64 })
+            (TK_FLOAT, 8 * self.size_of_type(ty) as u16)
         } else if !is_integer_scalar_ty(ty) {
             (TK_UNKNOWN, 0)
         } else {

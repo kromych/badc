@@ -11050,10 +11050,23 @@ impl<'a> FnAnalyzer<'a> {
             true => None,
             false => self.sema.cast_dest(name, target_ty),
         };
-        let inner_target = if matches!(name, "alignCast" | "constCast" | "volatileCast") {
-            dst_raw
-        } else {
-            None
+        // As AstGen's `ptrCast`, the chain's innermost operand takes no
+        // result type; a cast in the chain takes the chain's.
+        let chained = match &self.sema.files[self.file.0 as usize].ast.expr(args[0]).kind {
+            ExprKind::BuiltinCall { name, .. } => matches!(
+                name.as_str(),
+                "ptrCast"
+                    | "alignCast"
+                    | "constCast"
+                    | "volatileCast"
+                    | "addrSpaceCast"
+                    | "fieldParentPtr"
+            ),
+            _ => false,
+        };
+        let inner_target = match matches!(name, "alignCast" | "constCast" | "volatileCast") {
+            true => dst_raw.filter(|_| chained),
+            false => None,
         };
         let v = self.check_expr(args[0], inner_target);
         // With no result type, `@constCast` and `@volatileCast` drop their qualifier.

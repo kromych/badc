@@ -8112,6 +8112,29 @@ pub fn main() u8 {
     );
 }
 
+/// The operand of a chain of pointer casts takes no result type, as
+/// AstGen's `ptrCast`: only a cast of the chain takes its destination.
+#[test]
+fn a_pointer_cast_operand_takes_no_result_type() {
+    run_zig_both(
+        r#"
+var buf: [32]u8 align(16) = undefined;
+pub fn main() u8 {
+    var c = true;
+    _ = &c;
+    const a: [*]u8 = &buf;
+    const b: [*]u8 = buf[16..];
+    const p: [*]align(16) u8 = @alignCast(if (c) a else b);
+    p[0] = 40;
+    const q: *align(16) [2]u8 = @constCast(@alignCast(if (c) a[0..2] else b[0..2]));
+    q[1] = 2;
+    return buf[0] + buf[1];
+}
+"#,
+        42,
+    );
+}
+
 /// A loop passes its result location to its `break` operands and `else`:
 /// under `&` each yields a pointer to its place, a destructuring joins them
 /// element by element, and under `_ =` they join no peer type.

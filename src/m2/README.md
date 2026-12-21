@@ -406,6 +406,14 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
 - Optional results, `: [T]`, in procedure headings and procedure types. A
   call statement discards the result; the mark does not take part in type
   compatibility.
+- An optional last parameter, `[x: T = v]`, in a procedure heading: one value
+  parameter, not an open array, whose default `v` is a constant of type `T`
+  folded where the procedure is declared. A call that omits it passes the
+  default, so the callee always receives every argument; a call through a
+  procedure value passes them all. An implementation module repeats the
+  heading's `[x: T = v]` or writes only `[x: T]`. The bundled modules are
+  parsed with this notation, which ISO's `COROUTINES.NEWCOROUTINE` uses for
+  its protection.
 - `PROCEDURE __BUILTIN__ name` and `__INLINE__` in a definition module and
   `PROCEDURE __ATTRIBUTE__ __BUILTIN__ ((name)) name` in an implementation
   module. The mark is skipped: the procedure is declared and called as
@@ -745,7 +753,6 @@ accepts, is refused.
 These GNU Modula-2 and ACK extensions are not implemented; each line counts
 the smoke's files whose first diagnostic is the construct:
 
-- Optional parameters with a default, `[x: T = v]`, in a heading: 47.
 - The pervasive type `SHORTCOMPLEX`: 13.
 - gm2's additions to bundled modules: `InOut.OpenInput`, `MathLib0.pi`,
   `RndFile.IOChan`, `Processes.SIGNAL`, and `ASCII.eof`: 8.
@@ -767,17 +774,17 @@ the smoke's files whose first diagnostic is the construct:
 - A pervasive `CONVERT`: 1.
 - The binary literal suffix `A`, as in `0101A`: 1.
 
-Under the strict `iso` and `pim` dialects, 55 library files stop at the gm2
+Under the strict `iso` and `pim` dialects, 78 library files stop at the gm2
 constructs listed under [Dialects](#dialects): an `EXPORT` list in a
-`DEFINITION MODULE` (39), the `__BUILTIN__` procedure marks (14), and a PIM
-module body's `FINALLY` (2).
+`DEFINITION MODULE` (39), an optional parameter (23), the `__BUILTIN__`
+procedure marks (14), and a PIM module body's `FINALLY` (2).
 
 ## Limitations and Unimplemented Features
 
-- **GNU Modula-2 extensions**: optional parameters with a default
-  (`[exitcode: INTEGER = -1]`) are not implemented. Of gm2's own
-  implementation modules, 41 of the 75 in `gm2-libs-iso` compile under
-  `gm2-iso`, and 33 of the 44 in `gm2-libs` under `gm2-pim`.
+- **GNU Modula-2 extensions**: of gm2's own implementation modules, 48 of
+  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 37 of the 44 in
+  `gm2-libs` under `gm2-pim`; the extensions listed under
+  [Other Modula-2 Sources](#other-modula-2-sources) stop the others.
 
 - **Cooperative `IOTRANSFER` and `LISTEN`**: `IOTRANSFER` performs a cooperative
   transfer and `LISTEN` inspects/yields cooperatively; hardware interrupt

@@ -256,6 +256,11 @@ pub struct ParamSection {
     pub allow_nil: bool,
     pub names: Vec<Ident>,
     pub ty: FormalType,
+    /// GNU Modula-2's optional parameter, `[x: T = v]`, or `[x: T]` where
+    /// a prior declaration gives the default `v` that a call omitting it
+    /// passes.
+    pub optional: bool,
+    pub default: Option<ExprId>,
     pub span: Span,
 }
 

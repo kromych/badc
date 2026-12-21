@@ -41,7 +41,7 @@ impl ParamId {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ConstVal {
     Int(i128),
     Real(f64),
@@ -95,6 +95,8 @@ pub struct TypedProc {
     pub return_type: Option<M2TypeId>,
     /// The result is written `: [T]`; see `ProcSig::optional_result`.
     pub optional_result: bool,
+    /// The value a call that omits the optional last parameter passes.
+    pub default_arg: Option<ConstVal>,
     pub locals: Vec<LocalVar>,
     pub body: Vec<TypedStmt>,
     pub except_body: Option<Vec<TypedStmt>>,

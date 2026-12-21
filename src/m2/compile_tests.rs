@@ -5769,3 +5769,122 @@ END Throw.
 ";
     run_all_backends(src, 12);
 }
+
+/// gm2's optional last parameter: a call that omits it passes the default,
+/// a constant of the parameter's type; a call through a procedure value
+/// passes every argument.
+#[test]
+fn exec_an_omitted_optional_parameter_takes_its_default() {
+    let src = "
+MODULE Opt;
+CONST Two = 2;
+TYPE P2 = PROCEDURE (CARDINAL, CARDINAL): CARDINAL;
+VAR pv: P2; last: CHAR; score: CARDINAL;
+PROCEDURE Add(a: CARDINAL; [b: CARDINAL = Two * 3]): CARDINAL;
+BEGIN
+  RETURN a + b
+END Add;
+PROCEDURE Note([c: CHAR = 'x']);
+BEGIN
+  last := c
+END Note;
+BEGIN
+  score := Add(1) + Add(1, 2);
+  Note;
+  IF last = 'x' THEN INC(score) END;
+  Note('y');
+  IF last = 'y' THEN INC(score) END;
+  pv := Add;
+  HALT(score + pv(10, 10))
+END Opt.
+";
+    run_all_backends_in(Dialect::Gm2Pim, src, 32);
+}
+
+/// The default of a definition module's optional parameter serves its
+/// importers; the implementation repeats it or writes only the mark.
+#[test]
+fn exec_an_optional_parameter_default_comes_from_the_definition() {
+    let def = "DEFINITION MODULE Opt;\nPROCEDURE Scale(a: INTEGER; [k: INTEGER = -1]): INTEGER;\n\
+               PROCEDURE Shift(a: INTEGER; [k: INTEGER = 3]): INTEGER;\nEND Opt.\n";
+    let imp = "IMPLEMENTATION MODULE Opt;\n\
+               PROCEDURE Scale(a: INTEGER; [k: INTEGER]): INTEGER;\nBEGIN RETURN a * k END Scale;\n\
+               PROCEDURE Shift(a: INTEGER; [k: INTEGER = 3]): INTEGER;\nBEGIN RETURN a + k END Shift;\n\
+               END Opt.\n";
+    let main = "MODULE Main;\nFROM Opt IMPORT Scale, Shift;\n\
+                BEGIN\n  HALT(Scale(5) + Scale(5, 3) + Shift(10) + Shift(10, 7))\nEND Main.\n";
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
+    let prog = compile_modules(&[def], &[imp], main, opts.clone())
+        .unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    run_program(prog, 40);
+    compile_modules(&[def], &[], main, opts.clone()).expect("a separately compiled module");
+    let other = imp.replace("[k: INTEGER = 3]", "[k: INTEGER = 4]");
+    let plain = imp.replace("[k: INTEGER])", "k: INTEGER)");
+    for bad in [other, plain] {
+        let errs = compile_modules(&[def], &[&bad], main, opts.clone()).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("parameter default does not match")),
+            "{errs:?}"
+        );
+    }
+}
+
+/// An optional parameter is a value parameter, not an open array, with a
+/// constant default in range; GNU Modula-2's dialects alone accept it.
+#[test]
+fn an_optional_parameter_has_a_constant_default() {
+    let bad = "MODULE E;\nTYPE Digit = [0..9];\nVAR v: INTEGER; p: PROCEDURE (INTEGER, INTEGER);\n\
+               PROCEDURE A(a: INTEGER; [b: INTEGER = 1]); BEGIN END A;\n\
+               PROCEDURE B([s: ARRAY OF CHAR = \"x\"]); BEGIN END B;\n\
+               PROCEDURE C([c: Digit = 10]); BEGIN END C;\n\
+               PROCEDURE D([c: INTEGER = v]); BEGIN END D;\n\
+               PROCEDURE F([c: INTEGER]); BEGIN END F;\n\
+               BEGIN\n  A(); A(1, 2, 3); p := A; p(1)\nEND E.\n";
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
+    let errs = compile_modules(&[], &[], bad, opts).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "an optional parameter cannot be an open array",
+            "the constant 10 is outside the type's range 0..9",
+            "expression is not a compile-time constant",
+            "the optional parameter of procedure 'F' has no default",
+            "expected 1 or 2 argument(s), found 0",
+            "expected 1 or 2 argument(s), found 3",
+            "expected 2 argument(s), found 1",
+        ],
+        "{errs:?}"
+    );
+    let strict = "MODULE S;\nPROCEDURE A([b: INTEGER = 1]); BEGIN END A;\nEND S.\n";
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        assert!(compile_modules(&[], &[], strict, opts).is_err());
+    }
+}
+
+/// ISO's COROUTINES.NEWCOROUTINE takes its protection as an optional last
+/// parameter.
+#[test]
+fn exec_newcoroutine_takes_an_optional_protection() {
+    let src = "
+MODULE Coro;
+FROM COROUTINES IMPORT COROUTINE, NEWCOROUTINE, TRANSFER;
+FROM SYSTEM IMPORT ADR;
+VAR main, co: COROUTINE; ws: ARRAY [0..16383] OF CARDINAL; n: CARDINAL;
+PROCEDURE Body;
+BEGIN
+  INC(n); TRANSFER(co, main)
+END Body;
+BEGIN
+  n := 0;
+  NEWCOROUTINE(Body, ADR(ws), SIZE(ws), co);
+  TRANSFER(main, co);
+  NEWCOROUTINE(Body, ADR(ws), SIZE(ws), co, 0);
+  TRANSFER(main, co);
+  HALT(n)
+END Coro.
+";
+    run_all_backends_in(Dialect::Iso, src, 2);
+}

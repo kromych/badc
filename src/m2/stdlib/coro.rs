@@ -9,7 +9,7 @@ TYPE
 
 PROCEDURE NEWCOROUTINE(procBody: PROC; workspace: SYSTEM.ADDRESS;
                        size: CARDINAL; VAR cr: COROUTINE;
-                       initProtection: PROTECTION);
+                       [initProtection: PROTECTION = 0]);
 
 PROCEDURE TRANSFER(VAR from: COROUTINE; to: COROUTINE);
 
@@ -98,7 +98,7 @@ END CoroTrampoline;
 
 PROCEDURE NEWCOROUTINE(procBody: PROC; workspace: SYSTEM.ADDRESS;
                        size: CARDINAL; VAR cr: COROUTINE;
-                       initProtection: PROTECTION);
+                       [initProtection: PROTECTION = 0]);
   VAR
     raw, aligned, descRaw, descSize, stackStart, endAddr, stackSize: LONGCARD;
     desc: COROUTINE;

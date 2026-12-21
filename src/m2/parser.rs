@@ -997,6 +997,10 @@ impl<'a> Parser<'a> {
                         is_variadic = true;
                         break;
                     }
+                    if self.options.dialect.gm2() && self.at(TokenKind::LBracket) {
+                        params.push(self.parse_optional_section()?);
+                        break;
+                    }
                     params.push(self.parse_fp_section()?);
                     if self.eat(TokenKind::Semicolon).is_none() {
                         break;
@@ -1090,7 +1094,32 @@ impl<'a> Parser<'a> {
             allow_nil,
             names,
             ty,
+            optional: false,
+            default: None,
             span,
+        })
+    }
+
+    /// GNU Modula-2's optional parameter, `[x: T = v]` or `[x: T]`, the
+    /// last of a heading's sections: one value parameter and its default.
+    fn parse_optional_section(&mut self) -> Result<ParamSection, ()> {
+        let start = self.expect(TokenKind::LBracket)?.span;
+        let name = self.expect_ident()?;
+        self.expect(TokenKind::Colon)?;
+        let ty = self.parse_formal_type()?;
+        let default = match self.eat(TokenKind::Eq) {
+            Some(_) => Some(self.parse_expr()?),
+            None => None,
+        };
+        let end = self.expect(TokenKind::RBracket)?.span;
+        Ok(ParamSection {
+            is_var: false,
+            allow_nil: false,
+            names: alloc::vec![name],
+            ty,
+            optional: true,
+            default,
+            span: start.merge(end),
         })
     }
 

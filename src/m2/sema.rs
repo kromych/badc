@@ -179,6 +179,7 @@ enum Sym {
         sig: ProcSig,
         is_variadic: bool,
         c_abi: bool,
+        default_arg: Option<ConstVal>,
     },
     Module(usize),
     SelfModule,
@@ -1103,6 +1104,7 @@ impl Sema {
                 module_priority: self.current_module_priority,
                 span: block.span,
                 optional_result: false,
+                default_arg: None,
             });
             self.proc_stack.push(ProcCtx {
                 id: main_id,
@@ -1171,6 +1173,7 @@ impl Sema {
             module_priority: self.current_module_priority,
             span,
             optional_result: false,
+            default_arg: None,
         });
         self.proc_stack.push(ProcCtx {
             id: pid,
@@ -1921,6 +1924,9 @@ impl Sema {
         def_items: Option<&BTreeMap<String, Sym>>,
     ) {
         let sig = self.resolve_proc_sig(unit, &pd.heading);
+        let written_default = self.param_default(unit, &pd.heading, &sig);
+        let optional = pd.heading.params.last().is_some_and(|s| s.optional);
+        let mut default_arg = written_default.clone().ok().flatten();
         let mut params = Vec::new();
         for sec in &pd.heading.params {
             let fty = self.resolve_formal_type(unit, &sec.ty);
@@ -1984,12 +1990,27 @@ impl Sema {
                     },
                 )
             };
+            // An implementation may repeat the mark, `[x: T]`, without the
+            // default its definition gives.
+            let prev_default = self.procs[pid.index()].default_arg.clone();
+            if optional && matches!(written_default, Ok(None)) {
+                default_arg = prev_default.clone();
+            }
             if !self.sigs_match(&prev_sig, &sig) {
                 self.error(
                     ErrorKind::Type,
                     pd.heading.span,
                     format!(
                         "procedure '{}' signature does not match prior declaration",
+                        pd.heading.name.name
+                    ),
+                );
+            } else if prev_default != default_arg && written_default.is_ok() {
+                self.error(
+                    ErrorKind::Type,
+                    pd.heading.span,
+                    format!(
+                        "procedure '{}' parameter default does not match prior declaration",
                         pd.heading.name.name
                     ),
                 );
@@ -2025,6 +2046,16 @@ impl Sema {
             return;
         }
 
+        if optional && matches!(written_default, Ok(None)) {
+            self.error(
+                ErrorKind::Semantic,
+                pd.heading.span,
+                format!(
+                    "the optional parameter of procedure '{}' has no default",
+                    pd.heading.name.name
+                ),
+            );
+        }
         if is_def && self.def_binding_mode != DefBindingMode::Local {
             let c_abi = self.def_binding_mode == DefBindingMode::ForeignC;
             let symbol = if c_abi {
@@ -2039,6 +2070,7 @@ impl Sema {
                     sig,
                     is_variadic: c_abi && pd.heading.is_variadic,
                     c_abi,
+                    default_arg,
                 },
                 pd.heading.name.span,
             );
@@ -2066,12 +2098,52 @@ impl Sema {
             module_priority: self.current_module_priority,
             span: pd.heading.span,
             optional_result: sig.optional_result,
+            default_arg,
         });
         self.define(
             pd.heading.name.name.clone(),
             Sym::Proc(pid),
             pd.heading.name.span,
         );
+    }
+
+    /// The default written for a heading's optional last parameter, a
+    /// constant of the parameter's type folded in the declaring scope;
+    /// `Err` when it was refused.
+    fn param_default(
+        &mut self,
+        unit: &CompilationUnit,
+        h: &ProcHeading,
+        sig: &ProcSig,
+    ) -> Result<Option<ConstVal>, ()> {
+        let (Some(sec), Some(ps)) = (h.params.last(), sig.params.last()) else {
+            return Ok(None);
+        };
+        if sec.optional && sec.ty.open_array_dims > 0 {
+            self.error(
+                ErrorKind::Type,
+                sec.span,
+                "an optional parameter cannot be an open array",
+            );
+            return Err(());
+        }
+        let Some(id) = sec.default else {
+            return Ok(None);
+        };
+        let e = self.check_expr(unit, id, Some(ps.ty));
+        let e = self.coerce(e, ps.ty);
+        match self.fold(&e) {
+            Ok(v) => Ok(Some(v)),
+            Err(fold::NoConst::Reported) => Err(()),
+            Err(fold::NoConst::Operand) => {
+                self.error(
+                    ErrorKind::Semantic,
+                    e.span,
+                    "expression is not a compile-time constant",
+                );
+                Err(())
+            }
+        }
     }
 
     fn sigs_match(&self, a: &ProcSig, b: &ProcSig) -> bool {
@@ -3317,7 +3389,7 @@ impl Sema {
         {
             return self.check_builtin_stmt(unit, b, args, span, line);
         }
-        let (call_target, sig) = self.resolve_callee(unit, callee)?;
+        let (call_target, sig, default_arg) = self.resolve_callee(unit, callee)?;
         let is_c_foreign = matches!(call_target, Callee::Foreign { c_abi: true, .. });
         if sig.return_type.is_some() && !discard_result && !is_c_foreign && !sig.optional_result {
             self.error(
@@ -3333,7 +3405,15 @@ impl Sema {
                 ..
             }
         );
-        let targs = self.check_call_args(unit, &sig.params, is_variadic, is_c_foreign, args, span);
+        let targs = self.check_call_args(
+            unit,
+            &sig.params,
+            default_arg,
+            is_variadic,
+            is_c_foreign,
+            args,
+            span,
+        );
         Some(TypedStmt {
             kind: TypedStmtKind::Call {
                 callee: call_target,
@@ -3740,7 +3820,7 @@ impl Sema {
                 return None;
             }
             let target_size = self.types.get(target_ty).size;
-            let Some((helper, sig)) = self
+            let Some((helper, sig, _)) = self
                 .lookup(helper_name)
                 .and_then(|sym| self.callee_of_sym(sym))
             else {
@@ -3863,16 +3943,17 @@ impl Sema {
             let n_expr = self.check_expr(unit, args[2], Some(self.types.ty_cardinal));
             let n_expr = self.coerce(n_expr, self.types.ty_cardinal);
             let cr_lval = self.check_arg_lvalue(unit, args[3])?;
-            let prot_ty = self.procs[pid.index()]
-                .params
-                .get(4)
-                .map_or(self.types.ty_cardinal, |p| p.ty);
-            let zero_prot = TypedExpr {
-                kind: TypedExprKind::Int(0),
-                ty: prot_ty,
-                line,
-                span,
+            let proc = &self.procs[pid.index()];
+            let (Some(prot), Some(prot_param)) = (proc.default_arg.clone(), proc.params.get(4))
+            else {
+                self.error(
+                    ErrorKind::Semantic,
+                    span,
+                    "SYSTEM.NEWPROCESS requires COROUTINES.NEWCOROUTINE's optional protection",
+                );
+                return None;
             };
+            let prot = self.const_to_expr(prot, prot_param.ty, span, line);
             TypedStmtKind::Call {
                 callee: Callee::Direct {
                     proc: pid,
@@ -3883,7 +3964,7 @@ impl Sema {
                     TypedArg::Value(a_expr),
                     TypedArg::Value(n_expr),
                     TypedArg::Var(cr_lval),
-                    TypedArg::Value(zero_prot),
+                    TypedArg::Value(prot),
                 ],
                 return_ty: self.types.ty_void,
             }
@@ -4323,13 +4404,16 @@ impl Sema {
     /// The callee and signature of a procedure symbol: one declared in this
     /// compilation, called directly, or one a separately compiled module
     /// defines.
-    fn callee_of_sym(&self, sym: Sym) -> Option<(Callee, ProcSig)> {
+    /// The call target `sym` names, its signature, and its optional
+    /// parameter's default.
+    fn callee_of_sym(&self, sym: Sym) -> Option<(Callee, ProcSig, Option<ConstVal>)> {
         match sym {
             Sym::Foreign {
                 symbol,
                 sig,
                 is_variadic,
                 c_abi,
+                default_arg,
             } => Some((
                 Callee::Foreign {
                     symbol,
@@ -4338,6 +4422,7 @@ impl Sema {
                     c_abi,
                 },
                 sig,
+                default_arg,
             )),
             Sym::Proc(pid) => {
                 let p = &self.procs[pid.index()];
@@ -4373,6 +4458,7 @@ impl Sema {
                         static_link,
                     },
                     sig,
+                    self.procs[pid.index()].default_arg.clone(),
                 ))
             }
             _ => None,
@@ -4383,7 +4469,7 @@ impl Sema {
         &mut self,
         unit: &CompilationUnit,
         callee: &Designator,
-    ) -> Option<(Callee, ProcSig)> {
+    ) -> Option<(Callee, ProcSig, Option<ConstVal>)> {
         if let Ok(q) = callee.clone().into_qual_ident() {
             match self.lookup_qual_silent(&q) {
                 Some(Sym::Extern(prim)) => {
@@ -4411,7 +4497,7 @@ impl Sema {
                     ) {
                         self.uses_termination = true;
                     }
-                    return Some((Callee::Extern(prim), self.extern_prim_sig(prim)));
+                    return Some((Callee::Extern(prim), self.extern_prim_sig(prim), None));
                 }
                 Some(sym @ (Sym::Foreign { .. } | Sym::Proc(_))) => {
                     return self.callee_of_sym(sym);
@@ -4439,36 +4525,41 @@ impl Sema {
                 ty: lval.ty,
                 kind: TypedExprKind::Load(Box::new(lval)),
             };
-            Some((Callee::Indirect(Box::new(expr)), sig))
+            Some((Callee::Indirect(Box::new(expr)), sig, None))
         } else {
             self.error(ErrorKind::Type, callee.span, "callee is not a procedure");
             None
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_call_args(
         &mut self,
         unit: &CompilationUnit,
         params: &[ParamSig],
+        default_arg: Option<ConstVal>,
         is_variadic: bool,
         is_c_foreign: bool,
         args: &[ExprId],
         span: Span,
     ) -> Vec<TypedArg> {
+        let has_default = default_arg.is_some();
+        let omitted = default_arg.filter(|_| args.len() + 1 == params.len());
         let count_ok = if is_variadic {
             args.len() >= params.len()
         } else {
-            args.len() == params.len()
+            args.len() == params.len() || omitted.is_some()
         };
         if !count_ok {
+            let expected = if has_default {
+                format!("{} or {}", params.len() - 1, params.len())
+            } else {
+                format!("{}", params.len())
+            };
             self.error(
                 ErrorKind::Semantic,
                 span,
-                format!(
-                    "expected {} argument(s), found {}",
-                    params.len(),
-                    args.len()
-                ),
+                format!("expected {expected} argument(s), found {}", args.len()),
             );
         }
         let mut out = Vec::with_capacity(args.len());
@@ -4574,6 +4665,10 @@ impl Sema {
                 };
                 out.push(TypedArg::Value(expr));
             }
+        }
+        if let (Some(v), Some(ps)) = (omitted, params.last()) {
+            let line = Self::line_of(&unit.line_map, span);
+            out.push(TypedArg::Value(self.const_to_expr(v, ps.ty, span, line)));
         }
         out
     }
@@ -5608,6 +5703,7 @@ impl Sema {
                             sig,
                             is_variadic,
                             c_abi,
+                            ..
                         } => {
                             let ty = self.foreign_proc_value_type(sig, is_variadic, c_abi, d.span);
                             return TypedExpr {
@@ -5926,7 +6022,7 @@ impl Sema {
                 _ => {}
             }
         }
-        let Some((call_target, sig)) = self.resolve_callee(unit, callee) else {
+        let Some((call_target, sig, default_arg)) = self.resolve_callee(unit, callee) else {
             return TypedExpr {
                 kind: TypedExprKind::Int(0),
                 ty: self.types.ty_error,
@@ -5953,7 +6049,15 @@ impl Sema {
                 ..
             }
         );
-        let targs = self.check_call_args(unit, &sig.params, is_variadic, is_c_foreign, args, span);
+        let targs = self.check_call_args(
+            unit,
+            &sig.params,
+            default_arg,
+            is_variadic,
+            is_c_foreign,
+            args,
+            span,
+        );
         TypedExpr {
             kind: TypedExprKind::Call {
                 callee: call_target,

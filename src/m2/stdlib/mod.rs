@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use super::ast::{CompilationUnit, DeclKind, Import, Selector, StmtKind, UnitKind};
 use super::diag::ParseError;
 use super::parser::{ParseOptions, parse_with_options};
+use super::token::Dialect;
 
 /// The unit number of the bundled library's sources.
 pub const STDLIB_UNIT: u32 = u32::MAX;
@@ -334,20 +335,20 @@ pub fn resolve_stdlib_modules_for_target(
         let Some(std_mod) = find_std_module(&name) else {
             continue;
         };
-        let def_unit = parse_with_options(
-            std_mod.def,
-            ParseOptions::iso()
-                .with_unit(STDLIB_UNIT)
-                .with_target(target),
-        )?;
+        // The bundled modules are ISO Modula-2 with gm2's optional parameters,
+        // the notation ISO's own COROUTINES definition uses.
+        let opts = || {
+            ParseOptions {
+                dialect: Dialect::Gm2Iso,
+                ..ParseOptions::iso()
+            }
+            .with_unit(STDLIB_UNIT)
+            .with_target(target)
+        };
+        let def_unit = parse_with_options(std_mod.def, opts())?;
         collect_unit_imports(&def_unit, &mut queue);
         let imp_unit = if !std_mod.imp.is_empty() && !provided_impls.contains(&name) {
-            let iu = parse_with_options(
-                std_mod.imp,
-                ParseOptions::iso()
-                    .with_unit(STDLIB_UNIT)
-                    .with_target(target),
-            )?;
+            let iu = parse_with_options(std_mod.imp, opts())?;
             collect_unit_imports(&iu, &mut queue);
             Some(iu)
         } else {

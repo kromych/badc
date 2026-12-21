@@ -167,6 +167,8 @@ extensions/pass align.mod
 extensions/pass align2.mod
 extensions/pass hello.mod
 extensions/pass intsize8.mod
+extensions/pass optparam.mod
+extensions/pass optparam2.mod
 extensions/pass set8.mod
 extensions/pass set8a.mod
 extensions/pass set8b.mod
@@ -237,12 +239,17 @@ gm2-libs-iso@gm2 ConvStringLong.mod
 gm2-libs-iso@gm2 ConvStringReal.mod
 gm2-libs-iso@gm2 ConvStringShort.mod
 gm2-libs-iso@gm2 ConvTypes.mod
+gm2-libs-iso@gm2 EXCEPTIONS.mod
+gm2-libs-iso@gm2 GeneralUserExceptions.mod
+gm2-libs-iso@gm2 IOChan.mod
 gm2-libs-iso@gm2 IOConsts.mod
 gm2-libs-iso@gm2 IOResult.mod
 gm2-libs-iso@gm2 LongIO.mod
 gm2-libs-iso@gm2 LongStr.mod
 gm2-libs-iso@gm2 LongWholeIO.mod
 gm2-libs-iso@gm2 M2EXCEPTION.mod
+gm2-libs-iso@gm2 M2RTS.mod
+gm2-libs-iso@gm2 Preemptive.mod
 gm2-libs-iso@gm2 RTdata.mod
 gm2-libs-iso@gm2 RTgenif.mod
 gm2-libs-iso@gm2 RTio.mod
@@ -264,8 +271,10 @@ gm2-libs-iso@gm2 Semaphores.mod
 gm2-libs-iso@gm2 ShortIO.mod
 gm2-libs-iso@gm2 ShortStr.mod
 gm2-libs-iso@gm2 ShortWholeIO.mod
+gm2-libs-iso@gm2 Storage.mod
 gm2-libs-iso@gm2 StringChan.mod
 gm2-libs-iso@gm2 Strings.mod
+gm2-libs-iso@gm2 TERMINATION.mod
 gm2-libs-iso@gm2 TextIO.mod
 gm2-libs-iso@gm2 TextUtil.mod
 gm2-libs-iso@gm2 WholeConv.mod
@@ -278,7 +287,9 @@ gm2-libs@gm2 Break.mod
 gm2-libs@gm2 COROUTINES.mod
 gm2-libs@gm2 CmdArgs.mod
 gm2-libs@gm2 Debug.mod
+gm2-libs@gm2 DynamicStrings.mod
 gm2-libs@gm2 Environment.mod
+gm2-libs@gm2 FIO.mod
 gm2-libs@gm2 FormatStrings.mod
 gm2-libs@gm2 FpuIO.mod
 gm2-libs@gm2 IO.mod
@@ -286,6 +297,7 @@ gm2-libs@gm2 Indexing.mod
 gm2-libs@gm2 LegacyReal.mod
 gm2-libs@gm2 M2Dependent.mod
 gm2-libs@gm2 M2EXCEPTION.mod
+gm2-libs@gm2 M2RTS.mod
 gm2-libs@gm2 MemUtils.mod
 gm2-libs@gm2 NumberIO.mod
 gm2-libs@gm2 OptLib.mod
@@ -301,6 +313,7 @@ gm2-libs@gm2 Storage.mod
 gm2-libs@gm2 StrCase.mod
 gm2-libs@gm2 StrIO.mod
 gm2-libs@gm2 StrLib.mod
+gm2-libs@gm2 StringConvert.mod
 gm2-libs@gm2 SysStorage.mod
 gm2-libs@gm2 TimeString.mod
 gm2-libs@gm2 gdbif.mod

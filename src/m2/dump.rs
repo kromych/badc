@@ -243,6 +243,9 @@ impl<'a> Dumper<'a> {
             if sec.is_var {
                 self.out.push_str("VAR ");
             }
+            if sec.optional {
+                self.out.push('[');
+            }
             for (j, n) in sec.names.iter().enumerate() {
                 if j > 0 {
                     self.out.push_str(", ");
@@ -251,6 +254,13 @@ impl<'a> Dumper<'a> {
             }
             self.out.push_str(": ");
             self.dump_formal_type(&sec.ty);
+            if let Some(d) = sec.default {
+                self.out.push_str(" = ");
+                self.dump_expr(d);
+            }
+            if sec.optional {
+                self.out.push(']');
+            }
         }
         if h.is_variadic {
             if !h.params.is_empty() {

@@ -19,9 +19,11 @@ complex/pass consts3.mod
 complex/pass tinycabs.mod
 complex/pass var1.mod
 complex/pass var2.mod
+complex/pass var3.mod
 complex/pass var4.mod
 complex/pass var5.mod
 complex/pass var6.mod
+complex/pass var7.mod
 complex/pass var8.mod
 complex/run/pass arith6.mod
 complex/run/pass arith7.mod
@@ -237,6 +239,7 @@ gm2-libs-iso WholeConv.mod
 gm2-libs-iso@gm2 ChanConsts.mod
 gm2-libs-iso@gm2 CharClass.mod
 gm2-libs-iso@gm2 ClientSocket.mod
+gm2-libs-iso@gm2 ComplexMath.mod
 gm2-libs-iso@gm2 ConvStringLong.mod
 gm2-libs-iso@gm2 ConvStringReal.mod
 gm2-libs-iso@gm2 ConvStringShort.mod
@@ -246,11 +249,14 @@ gm2-libs-iso@gm2 GeneralUserExceptions.mod
 gm2-libs-iso@gm2 IOChan.mod
 gm2-libs-iso@gm2 IOConsts.mod
 gm2-libs-iso@gm2 IOResult.mod
+gm2-libs-iso@gm2 LongComplexMath.mod
 gm2-libs-iso@gm2 LongIO.mod
+gm2-libs-iso@gm2 LongMath.mod
 gm2-libs-iso@gm2 LongStr.mod
 gm2-libs-iso@gm2 LongWholeIO.mod
 gm2-libs-iso@gm2 M2EXCEPTION.mod
 gm2-libs-iso@gm2 M2RTS.mod
+gm2-libs-iso@gm2 MemStream.mod
 gm2-libs-iso@gm2 Preemptive.mod
 gm2-libs-iso@gm2 RTdata.mod
 gm2-libs-iso@gm2 RTgenif.mod
@@ -258,6 +264,7 @@ gm2-libs-iso@gm2 RTio.mod
 gm2-libs-iso@gm2 RandomNumber.mod
 gm2-libs-iso@gm2 RawIO.mod
 gm2-libs-iso@gm2 RealIO.mod
+gm2-libs-iso@gm2 RealMath.mod
 gm2-libs-iso@gm2 RealStr.mod
 gm2-libs-iso@gm2 SIOResult.mod
 gm2-libs-iso@gm2 SLongIO.mod
@@ -270,7 +277,9 @@ gm2-libs-iso@gm2 STextIO.mod
 gm2-libs-iso@gm2 SWholeIO.mod
 gm2-libs-iso@gm2 SYSTEM.mod
 gm2-libs-iso@gm2 Semaphores.mod
+gm2-libs-iso@gm2 ShortComplexMath.mod
 gm2-libs-iso@gm2 ShortIO.mod
+gm2-libs-iso@gm2 ShortMath.mod
 gm2-libs-iso@gm2 ShortStr.mod
 gm2-libs-iso@gm2 ShortWholeIO.mod
 gm2-libs-iso@gm2 Storage.mod
@@ -286,6 +295,7 @@ gm2-libs@gm2 ASCII.mod
 gm2-libs@gm2 Args.mod
 gm2-libs@gm2 Assertion.mod
 gm2-libs@gm2 Break.mod
+gm2-libs@gm2 Builtins.mod
 gm2-libs@gm2 COROUTINES.mod
 gm2-libs@gm2 CmdArgs.mod
 gm2-libs@gm2 Debug.mod
@@ -296,10 +306,12 @@ gm2-libs@gm2 FormatStrings.mod
 gm2-libs@gm2 FpuIO.mod
 gm2-libs@gm2 IO.mod
 gm2-libs@gm2 Indexing.mod
+gm2-libs@gm2 LMathLib0.mod
 gm2-libs@gm2 LegacyReal.mod
 gm2-libs@gm2 M2Dependent.mod
 gm2-libs@gm2 M2EXCEPTION.mod
 gm2-libs@gm2 M2RTS.mod
+gm2-libs@gm2 MathLib0.mod
 gm2-libs@gm2 MemUtils.mod
 gm2-libs@gm2 NumberIO.mod
 gm2-libs@gm2 OptLib.mod
@@ -309,6 +321,7 @@ gm2-libs@gm2 SArgs.mod
 gm2-libs@gm2 SCmdArgs.mod
 gm2-libs@gm2 SEnvironment.mod
 gm2-libs@gm2 SFIO.mod
+gm2-libs@gm2 SMathLib0.mod
 gm2-libs@gm2 SYSTEM.mod
 gm2-libs@gm2 Scan.mod
 gm2-libs@gm2 StdIO.mod

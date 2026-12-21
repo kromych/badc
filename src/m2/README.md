@@ -514,7 +514,7 @@ END Add;
 | `LONGCARD`, `CARDINAL64`, `SYSTEM.CARDINAL64` | 8 | 8 | Unsigned 64-bit (`u64`) |
 | `REAL`, `SHORTREAL`, `SYSTEM.REAL32` | 4 | 4 | IEEE-754 binary32 (`f32`) |
 | `LONGREAL`, `SYSTEM.REAL64` | 8 | 8 | IEEE-754 binary64 (`f64`) |
-| `COMPLEX`, `SYSTEM.COMPLEX32` | 8 | 4 | ISO pair of `REAL` (`re`, `im`) |
+| `COMPLEX`, `SHORTCOMPLEX`, `SYSTEM.COMPLEX32` | 8 | 4 | ISO pair of `REAL` (`re`, `im`); gm2's `SHORTCOMPLEX` is the pair of `SHORTREAL` |
 | `LONGCOMPLEX`, `SYSTEM.COMPLEX64` | 16 | 8 | ISO pair of `LONGREAL` (`re`, `im`) |
 | `BITSET`, `SYSTEM.BITSET64` | 8 | 8 | 64-bit bitmask (`SET OF [0..63]`) |
 | `SYSTEM.BITSET8` / `16` / `32` | 1 / 2 / 4 | 1 / 2 / 4 | Fixed-width packed bitsets (`[0..7]`..`[0..31]`) |
@@ -753,7 +753,6 @@ accepts, is refused.
 These GNU Modula-2 and ACK extensions are not implemented; each line counts
 the smoke's files whose first diagnostic is the construct:
 
-- The pervasive type `SHORTCOMPLEX`: 13.
 - gm2's additions to bundled modules: `InOut.OpenInput`, `MathLib0.pi`,
   `RndFile.IOChan`, `Processes.SIGNAL`, and `ASCII.eof`: 8.
 - An implementation module run as the program: 8.
@@ -781,8 +780,8 @@ procedure marks (14), and a PIM module body's `FINALLY` (2).
 
 ## Limitations and Unimplemented Features
 
-- **GNU Modula-2 extensions**: of gm2's own implementation modules, 48 of
-  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 38 of the 44 in
+- **GNU Modula-2 extensions**: of gm2's own implementation modules, 55 of
+  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 42 of the 44 in
   `gm2-libs` under `gm2-pim`; the extensions listed under
   [Other Modula-2 Sources](#other-modula-2-sources) stop the others.
 

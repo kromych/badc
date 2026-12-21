@@ -418,6 +418,7 @@ impl Sema {
         universe.insert(String::from("SHORTREAL"), Sym::Type(types.ty_real));
         universe.insert(String::from("REAL"), Sym::Type(types.ty_real));
         universe.insert(String::from("LONGREAL"), Sym::Type(types.ty_longreal));
+        universe.insert(String::from("SHORTCOMPLEX"), Sym::Type(types.ty_complex));
         universe.insert(String::from("COMPLEX"), Sym::Type(types.ty_complex));
         universe.insert(String::from("LONGCOMPLEX"), Sym::Type(types.ty_longcomplex));
         universe.insert(String::from("BITSET"), Sym::Type(types.ty_bitset));

@@ -5914,3 +5914,18 @@ fn exec_an_implementation_sees_unexported_definitions() {
         "{errs:?}"
     );
 }
+
+/// gm2's SHORTCOMPLEX is the complex type of SHORTREAL components.
+#[test]
+fn exec_shortcomplex_is_a_pair_of_shortreal() {
+    let src = "MODULE C;\nFROM SYSTEM IMPORT TSIZE;\n\
+               VAR z, w: SHORTCOMPLEX; x: SHORTREAL;\nBEGIN\n\
+               x := 1.5; z := CMPLX(x, 2.0); w := z * z; x := RE(w);\n\
+               HALT(VAL(INTEGER, TSIZE(SHORTCOMPLEX)) * 10 + TRUNC(IM(w)) + TRUNC(x + 1.75))\n\
+               END C.\n";
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let prog = compile_modules(&[], &[], src, opts).unwrap_or_else(|e| panic!("{e:?}"));
+        run_program(prog, 86);
+    }
+}

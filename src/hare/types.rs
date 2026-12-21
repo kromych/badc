@@ -832,7 +832,7 @@ impl TypeStore {
                 | PrimType::Uintptr,
             )
             | TyKind::IconConst { .. } => true,
-            TyKind::Enum { storage, .. } => storage != TypeId::RUNE,
+            TyKind::Enum { storage, .. } => self.is_integer(storage),
             _ => false,
         }
     }
@@ -1216,13 +1216,7 @@ impl TypeStore {
                     && self.size_of(to) >= self.size_of(from)
             }
             TyKind::Prim(PrimType::F64) => self.is_float(from),
-            TyKind::Prim(PrimType::Rune) => matches!(
-                self.get(from).kind,
-                TyKind::Enum {
-                    storage: TypeId::RUNE,
-                    ..
-                }
-            ),
+            TyKind::Prim(PrimType::Rune) => self.enum_storage(from) == TypeId::RUNE,
             TyKind::Prim(PrimType::Void) => {
                 to == from && self.is_error(to_orig) == self.is_error(from_orig)
             }
@@ -1357,15 +1351,8 @@ impl TypeStore {
             }
             TyKind::Fconst => self.is_float(td),
             TyKind::Rconst(ch) => {
-                if td == TypeId::RUNE
+                if self.enum_storage(td) == TypeId::RUNE
                     || matches!(self.get(td).kind, TyKind::Rconst(_))
-                    || matches!(
-                        self.get(td).kind,
-                        TyKind::Enum {
-                            storage: TypeId::RUNE,
-                            ..
-                        }
-                    )
                 {
                     return true;
                 }

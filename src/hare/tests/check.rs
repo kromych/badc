@@ -1145,6 +1145,33 @@ fn an_expression_of_type_never_ends_its_expression_list() {
 /// `e1 op= e2` is `e1 = e1 op e2` with `e2` assignable to `e1` (6.7.47); a
 /// switch value is an integer, str, bool, or rune (6.7.45.2).
 #[test]
+fn an_enum_value_is_assignable_as_its_storage_type() {
+    let r = "type r = enum rune { A = 'a', B = 'b' };";
+    let u = "type u = enum u8 { A = 7, B = 9 };";
+    for ok in [
+        format!("{r} fn f() rune = {{ let x: rune = r::A; return x; }};"),
+        format!("{r} fn f() r = {{ let x: r = 'b'; return x; }};"),
+        format!("{u} fn f() u16 = {{ let x: u16 = u::A; return x; }};"),
+        format!("{u} fn f() u = {{ let x: u = 9; return x; }};"),
+        "type i = enum { A = 5 }; fn f() i64 = { let x: i64 = i::A; return x; };".into(),
+    ] {
+        parse_and_check(&[("ok.ha", &ok)], CheckOptions::new(Target::LinuxX64))
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for bad in [
+        format!("{r} fn f() u32 = {{ let x: u32 = r::A; return x; }};"),
+        format!("{r} fn f(c: rune) r = {{ let x: r = c; return x; }};"),
+        format!("{u} fn f() i8 = {{ let x: i8 = u::A; return x; }};"),
+        "type i = enum { A = 5 }; fn f(n: int) i = { let x: i = n; return x; };".into(),
+    ] {
+        let err = parse_and_check(&[("bad.ha", &bad)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(&bad);
+        assert!(format!("{err}").contains("not assignable"), "{bad}: {err}");
+    }
+}
+
+#[test]
 fn a_compound_assignment_takes_a_value_assignable_to_the_object() {
     for ok in [
         "fn f(y: i8) i64 = { let x: i64 = 1; x += y; return x; };",

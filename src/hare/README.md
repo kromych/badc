@@ -255,6 +255,14 @@ macOS arm64, and Windows x64 and arm64, as the gate runs it on each lane.
   The specification's text admits a cast of a flexible value only if its
   promotion succeeds (6.7.36.7), which takes a flexible integer to integer
   types only and a flexible float to float types only (6.11.7, 6.11.9).
+- **Enums and their storage**: an enum type is an alias of its storage type
+  (specification 6.12.6.1), so an enum value is assignable to what its
+  storage type is assignable to (the alias rows of the table in 6.7.47): a
+  `rune` enum to `rune` and not to `u32`. `harec` 0.26.3 counts every enum
+  as an integer, so it accepts a `rune` enum as `u32` and refuses it as
+  `rune`. A value of the storage type that is not a constant is not
+  assignable to the enum, as in `harec`, although the table's alias row
+  admits it.
 - **Language target**: `badc::hare` tracks Hare 0.26.3 (`harec` 0.26.3). Older
   codebases written for Hare 0.24/0.25 that use removed syntax (`@offset`,
   `let @symbol(...)`) or omit `nomem` error handling require upstream updates to

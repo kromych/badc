@@ -2192,3 +2192,26 @@ export fn main() void = { _ = test_main(); };
 ";
     run_vm_and_jit(src, 0);
 }
+
+/// A for loop whose condition is always true ends only by a break; its break
+/// values fill a tagged union, and its else branch is never reached.
+#[test]
+fn a_loop_that_never_ends_yields_its_break_values() {
+    let src = "\
+fn t(x: (u8 | str)) int = match (x) {
+case let v: u8 => yield v: int;
+case str => yield 100;
+};
+export fn test_main() int = {
+\tlet c = true;
+\tlet a: (u8 | str) = for (true) { if (c) break 3; break \"a\"; };
+\tlet b: (u8 | str) = for (!false) { if (c) break 4u8; break \"a\"; } else 5;
+\tlet d: (u8 | str) = for (let i = 0; true; i += 1) { if (!c) break 9; break \"a\"; };
+\tlet e: (u8 | str) = for (let i = 0z; i < 2; i += 1) { if (!c) break 9; } else \"e\";
+\tif (t(a) != 3 || t(b) != 4 || t(d) != 100 || t(e) != 100) return 1;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}

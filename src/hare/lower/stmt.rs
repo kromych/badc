@@ -554,8 +554,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.b.jmp(cond_bb);
         }
 
-        // Else branch (normal loop termination without `break`).
+        // Else branch (normal termination), unreachable for a loop without a condition.
         self.b.switch_to(else_bb);
+        if args.kind == ForKind::Accumulator && args.cond.is_none() {
+            self.b.unreachable();
+        }
         self.run_defers_down_to(outer_sc_idx);
         if self.b.is_block_open() {
             if let Some(eb) = args.else_br {

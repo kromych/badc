@@ -736,12 +736,13 @@ impl Checker {
             None => None,
         };
         let mut rtypes = sc.result_types;
-        // A condition that evaluates to true makes the loop never end.
+        // A condition that evaluates to true makes the loop never end; it is dropped.
         let is_infinite = kind == ForKind::Accumulator
             && match &hcond {
                 None => true,
                 Some(c) => matches!(self.eval_const(c), Ok(ConstVal::Bool(true))),
             };
+        let hcond = hcond.filter(|_| !is_infinite);
         if !is_infinite {
             if let Some(ref he) = helse {
                 rtypes.push(he.ty);

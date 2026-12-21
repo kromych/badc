@@ -10,8 +10,8 @@
 //! This pass gives such a value a second, shorter range the allocator
 //! places on its own. It finds maximal runs of uses separated by no call
 //! (and by no other instruction with register machinery of its own),
-//! inserts an `Inst::Copy` of the value ahead of the run's first use,
-//! and points the run's uses at the copy. The copy's range spans the run
+//! inserts an `Inst::Copy` of the value ahead of the run's first use --
+//! of a constant, the constant again -- and points the run's uses at it. The copy's range spans the run
 //! only: it crosses no call, so it is not forced into a callee-saved
 //! register, and the allocator can hand it a caller-saved one the rest
 //! of the value's range could not have taken.
@@ -189,6 +189,15 @@ fn close_run(
     touched.clear();
 }
 
+/// What takes `src`'s range past a split: the constant again, whose
+/// register file follows its own readers, or a copy in `src`'s file.
+fn split_inst(func: &FunctionSsa, src: ValueId, is_fp: bool) -> Inst {
+    match func.insts[src as usize] {
+        Inst::Imm(k) => Inst::Imm(k),
+        _ => Inst::Copy { value: src, is_fp },
+    }
+}
+
 /// Insert one `Inst::Copy` per run ahead of the run's first use and
 /// point the run's uses at it. [`super::tape::insert`] carries the
 /// renumbering the copies force.
@@ -203,10 +212,7 @@ fn apply(func: &mut FunctionSsa, runs: &[Run]) -> Undo {
             let r = &runs[k as usize];
             Insertion {
                 at: At::Before(r.first),
-                inst: Inst::Copy {
-                    value: r.src,
-                    is_fp: r.is_fp,
-                },
+                inst: split_inst(func, r.src, r.is_fp),
                 is_f32: func.is_f32(r.src),
                 copy_of: None,
             }
@@ -361,10 +367,7 @@ fn apply_heads(func: &mut FunctionSsa, heads: &[Head]) -> Undo {
         .iter()
         .map(|h| Insertion {
             at: At::Before(h.at),
-            inst: Inst::Copy {
-                value: h.src,
-                is_fp: h.is_fp,
-            },
+            inst: split_inst(func, h.src, h.is_fp),
             is_f32: func.is_f32(h.src),
             copy_of: None,
         })
@@ -768,6 +771,27 @@ mod tests {
             plan(&joined, &alloc_spilling_v0(3)).is_empty(),
             "a block with two predecessors does not join the run"
         );
+    }
+
+    /// A spilled constant's run reads the constant again rather than a copy,
+    /// so an FP reader of the run reads an `Imm`, a bit pattern.
+    #[test]
+    fn a_constant_run_reads_the_constant_again() {
+        let div = Inst::Binop {
+            op: crate::c5::ir::BinOp::Fdiv,
+            lhs: 0,
+            rhs: 0,
+        };
+        let mut f = func_with(
+            vec![Inst::Imm(0), div, store_of(0), store_of(1)],
+            vec![block(0..4, Terminator::Return(None))],
+        );
+        let runs = plan(&f, &alloc_spilling_v0(4));
+        assert_eq!(runs.len(), 1);
+        apply(&mut f, &runs);
+        assert!(copies(&f).is_empty());
+        assert!(matches!(f.insts[1], Inst::Imm(0)));
+        assert!(matches!(f.insts[2], Inst::Binop { lhs: 1, rhs: 1, .. }));
     }
 
     /// A phi operand is a use on the edge, not at the phi, so a run that

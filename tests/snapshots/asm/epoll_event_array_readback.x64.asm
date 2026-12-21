@@ -56,7 +56,8 @@ Disassembly of section .text:
                	movl	%esi, 0x48(%rsp)
                	movq	%rax, 0x4c(%rsp)
                	movl	0x38(%rsp), %edx
-               	movq	%rax, 0x18(%rsp)
+               	movabsq	$0x1122334455667788, %r10 # imm = 0x1122334455667788
+               	movq	%r10, 0x18(%rsp)
                	movq	0x28(%rsp), %rdi
                	leaq	0x48(%rsp), %rcx
                	callq	<addr>
@@ -118,7 +119,7 @@ Disassembly of section .text:
                	jne	<addr>
                	orl	$0x1, %ebx
                	jmp	<addr>
-               	leaq	%cs:0x58(%rsp), %rdx
+               	leaq	0x58(%rsp), %rdx
                	addq	%rdx, %rcx
                	movq	0x4(%rcx), %rcx
                	cmpq	0x20(%rsp), %rcx

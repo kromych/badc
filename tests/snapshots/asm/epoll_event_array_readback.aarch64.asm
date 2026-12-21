@@ -48,7 +48,11 @@ Disassembly of section .text:
                	str	w1, [sp, #0x40]
                	str	x0, [sp, #0x48]
                	ldrsw	x2, [sp, #0x30]
-               	str	x0, [sp, #0x20]
+               	mov	x16, #0x7788            // =30600
+               	movk	x16, #0x5566, lsl #16
+               	movk	x16, #0x3344, lsl #32
+               	movk	x16, #0x1122, lsl #48
+               	str	x16, [sp, #0x20]
                	mov	x0, x20
                	add	x3, sp, #0x40
                	bl	<addr>

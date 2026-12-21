@@ -170,6 +170,8 @@ extensions/pass intsize8.mod
 extensions/pass set8.mod
 extensions/pass set8a.mod
 extensions/run/pass callingc.mod
+extensions/run/pass callingc10.mod
+extensions/run/pass callingc11.mod
 extensions/run/pass callingc2.mod
 extensions/run/pass callingc3.mod
 extensions/run/pass callingc4.mod
@@ -185,6 +187,9 @@ extensions/run/pass int8field.mod
 extensions/run/pass real32a.mod
 extensions/run/pass record.mod
 extensions/run/pass testopen.mod
+extensions/run/pass vararg.mod
+extensions/run/pass vararg2.mod
+extensions/run/pass vararg3.mod
 gm2-libs ASCII.mod
 gm2-libs Args.mod
 gm2-libs Assertion.mod
@@ -441,6 +446,8 @@ isolib/run/pass seqappend.mod
 isolib/run/pass skiplinetest.mod
 isolib/run/pass testappend.mod
 isolib/run/pass testdelete.mod
+isolib/run/pass testio.mod
+isolib/run/pass testio2.mod
 isolib/run/pass testreadint.mod
 isolib/run/pass tiny.mod
 isolib/run/pass tiny2.mod
@@ -468,6 +475,7 @@ pim/fail badprocbool.mod
 pim/fail badproccard.mod
 pim/fail badprocint.mod
 pim/fail badprocint2.mod
+pim/fail badproctype.mod
 pim/fail badset1.mod
 pim/fail badset2.mod
 pim/fail badset3.mod

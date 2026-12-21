@@ -13398,7 +13398,7 @@ fn the_upstream_std_panic_handles_a_root_without_one() {
         let discards: String = (params.split(", ").filter(|p| !p.is_empty()))
             .map(|p| p.split(':').next().unwrap())
             .filter(|n| !params.contains(&format!("@TypeOf({n})")))
-            .map(|n| format!("_ = {n}; "))
+            .map(|n| format!("_ = &{n}; "))
             .collect();
         handlers += &format!(
             "        pub fn {name}({params}) noreturn {{ {discards}exit({}); }}\n",
@@ -14348,6 +14348,92 @@ pub fn main() u8 {
 }
 "#,
         20,
+    );
+}
+
+/// The line and message of each error compiling `src`, in line order.
+fn error_lines(src: &str) -> Vec<(u32, String)> {
+    let map = LineMap::new(src);
+    let mut errs: Vec<(u32, String)> = (compile_errors(src).iter())
+        .map(|e| (map.line_col(e.span.start).line, e.message.clone()))
+        .collect();
+    errs.sort();
+    errs
+}
+
+/// A value assigned to `_` is not an error set or error union, in a
+/// function lowered or called at comptime, and in each branch the discard
+/// reaches.
+#[test]
+fn a_discarded_value_must_not_be_an_error() {
+    let src = r#"
+const E = error{Bad};
+var c: bool = true;
+fn g(b: bool) E!u8 {
+    if (b) return error.Bad;
+    return 1;
+}
+fn discardErrorUnion() void {
+    _ = g(c);
+}
+fn discardErrorSet() void {
+    _ = E.Bad;
+}
+fn discardBranch() void {
+    _ = if (c) g(c) else 0;
+}
+fn discardHandled() void {
+    _ = g(c) catch 0;
+    _ = if (c) 1 else g(c) catch 0;
+}
+fn comptimeDiscards(comptime b: bool) u8 {
+    if (b) _ = g(false);
+    return 2;
+}
+const y = comptimeDiscards(true);
+fn useY() u8 {
+    return y + comptimeDiscards(false);
+}
+pub fn main() u8 {
+    discardErrorUnion();
+    discardErrorSet();
+    discardBranch();
+    discardHandled();
+    return useY();
+}
+"#;
+    let (eu, es) = ("error union is discarded", "error set is discarded");
+    let want = [(9, eu), (12, es), (15, eu), (22, eu)];
+    let want: Vec<(u32, String)> = want.map(|(l, m)| (l, String::from(m))).to_vec();
+    assert_eq!(error_lines(src), want);
+}
+
+/// Values a statement, a loop, or a discard leaves unused that are `void`,
+/// or handled errors, compile at comptime and at run time.
+#[test]
+fn unused_void_values_and_handled_errors_compile() {
+    run_zig_both(
+        r#"
+fn g(b: bool) !u8 {
+    if (b) return error.Bad;
+    return 1;
+}
+fn ok() u8 {
+    _ = g(false) catch 0;
+    const r = if (g(true)) |v| v else |_| 5;
+    var i: u8 = 0;
+    while (i < 2) : (i += 1) {
+        _ = &i;
+    }
+    for (0..2) |_| {}
+    return r + i;
+}
+const x = ok();
+pub fn main() u8 {
+    return x + ok();
+}
+"#,
+        14,
     );
 }
 

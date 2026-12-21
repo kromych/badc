@@ -4449,7 +4449,11 @@ impl Sema {
                     ExprKind::Ident(n) if n == "_"
                 ) {
                     return match self.eval_expr_flow(file, cid, frame, *rhs, None) {
-                        EvalFlow::Value(_) => {
+                        EvalFlow::Value(v) => {
+                            let span = self.files[file.0 as usize].ast.expr(*rhs).span;
+                            if !self.ensure_result_non_error(file, span, v.ty) {
+                                return EvalFlow::Err;
+                            }
                             EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
                         }
                         other => other,

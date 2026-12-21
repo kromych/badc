@@ -401,6 +401,9 @@ const DEFAULT_EVAL_QUOTA: usize = 500_000;
 /// The most callers an error lists before summarizing the rest.
 const MAX_CALL_NOTES: usize = 6;
 
+/// The note on an error union that is ignored or discarded.
+const TRY_NOTE: &str = "consider using 'try', 'catch', or 'if'";
+
 pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram, Vec<ZigError>> {
     let target = config.target;
     let mut sema = Sema {
@@ -990,6 +993,22 @@ impl Sema {
                 );
             }
         }
+    }
+
+    /// Zig's `ensure_result_non_error`: a value assigned to `_` is not an
+    /// error set or error union. Returns whether it is not.
+    pub(crate) fn ensure_result_non_error(&mut self, file: FileId, span: Span, ty: TypeId) -> bool {
+        match self.types.get(ty) {
+            TypeKind::ErrorSet(_) | TypeKind::AnyError => {
+                self.err(file, span, "error set is discarded")
+            }
+            TypeKind::ErrorUnion { .. } => {
+                let note = vec![(span, String::from(TRY_NOTE))];
+                self.err_with_notes(file, span, "error union is discarded", note);
+            }
+            _ => return true,
+        }
+        false
     }
 
     /// Reports `msg` with notes at the declaration of a container type, or

@@ -2493,9 +2493,14 @@ impl<'a> FnAnalyzer<'a> {
         }
         match rl {
             ResultLoc::Destructure(tys) if !passes => self.check_destructured(expr_id, tys),
+            ResultLoc::Discard if passes => {
+                let h = self.check_expr_kind(expr_id, rl);
+                self.discard_value(h)
+            }
             ResultLoc::Discard => {
-                let inner = if passes { rl } else { &ResultLoc::None };
-                let h = self.check_expr_kind(expr_id, inner);
+                let h = self.check_expr_kind(expr_id, &ResultLoc::None);
+                let span = self.expr_span(expr_id);
+                self.sema.ensure_result_non_error(self.file, span, h.ty);
                 self.discard_value(h)
             }
             _ => self.check_expr_kind(expr_id, rl),

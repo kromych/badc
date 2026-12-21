@@ -514,6 +514,8 @@ END Add;
 | `SYSTEM.ADDRESS`, `SYSTEM.PROCESS` | 8 | 8 | 64-bit untyped / coroutine pointer |
 | `SYSTEM.WORD`, `SYSTEM.WORD64` | 8 | 8 | 64-bit raw word |
 | `SYSTEM.WORD32` | 4 | 4 | 32-bit raw word |
+| `SYSTEM.WORD16` | 2 | 2 | 16-bit raw word |
+| `SYSTEM.CSIZE_T`, `SYSTEM.CSSIZE_T` | 8 | 8 | C `size_t` and `ssize_t`; see below |
 | `SYSTEM.BYTE`, `SYSTEM.LOC` | 1 | 1 | 8-bit raw storage unit |
 
 Composite and user-defined types:
@@ -667,17 +669,37 @@ Composite and user-defined types:
   constant is n.
 - `SYSTEM` pseudo-module:
   - Constants: `BITSPERLOC`, `LOCSPERWORD`, `LOCSPERBYTE`.
-  - Types: `ADDRESS`, `WORD`, `WORD32`, `WORD64`, `BYTE`, `LOC`, `PROCESS`,
-    `INTEGER8`, `INTEGER16`, `INTEGER32`, `INTEGER64`, `CARDINAL8`,
+  - Types: `ADDRESS`, `WORD`, `WORD16`, `WORD32`, `WORD64`, `BYTE`, `LOC`,
+    `PROCESS`, `INTEGER8`, `INTEGER16`, `INTEGER32`, `INTEGER64`, `CARDINAL8`,
     `CARDINAL16`, `CARDINAL32`, `CARDINAL64`, `BITSET8`, `BITSET16`,
     `BITSET32`, `BITSET64`, `REAL32`, `REAL64`, `COMPLEX32`, `COMPLEX64`, plus
-    XDS C-interop aliases `int`, `unsigned`, `size_t`, `INT8`/`16`/`32`/`64`,
-    `CARD8`/`16`/`32`/`64`, `SET8`/`16`/`32`, and `BOOL8`/`16`/`32`.
+    gm2's `CSIZE_T` and `CSSIZE_T` and the XDS C-interop aliases `int`,
+    `unsigned`, `size_t`, `INT8`/`16`/`32`/`64`, `CARD8`/`16`/`32`/`64`,
+    `SET8`/`16`/`32`, and `BOOL8`/`16`/`32`.
+  - gm2's `CSIZE_T` and `CSSIZE_T` are unsigned and signed whole-number types
+    of their own, expression compatible with every whole-number type, as gm2
+    16 compiles them: an operation with one takes the other operand's type,
+    so `n + i` is an `INTEGER` and `(n + i) = l` with `l: LONGINT` is
+    refused, as `i = l` is. A VAR parameter of either takes a whole-number
+    variable of its size, and the other way round. gm2 goes further in four
+    ways that badc does not follow: it mixes either type with `REAL`,
+    `CHAR`, `BOOLEAN`, enumeration, `BITSET`, and `ADDRESS` operands; it
+    passes a whole-number variable of any size to a VAR parameter of either,
+    storing 8 bytes over a 4-byte one; it refuses `MAX` and `MIN` of them;
+    and it takes a negative constant for `CSIZE_T` with a warning, which
+    badc refuses as for every unsigned type.
+  - The storage types `WORD`, `WORD16`, `WORD32`, `WORD64`, `BYTE`, and `LOC`
+    take a value of any type of their size, whose bits are transferred, and a
+    whole-number constant whose two's complement or unsigned representation
+    fits in their size.
   - Builtins: `ADR` (variables, procedures, string literals, and `CONST`
     aggregates), `CAST`, `SIZE`, `TSIZE`, `TBITSIZE`, `VAL`, `ADDADR`,
     `SUBADR`, `DIFADR`, `MAKEADR`, `ROTATE` (scalar and wide sets), `SHIFT`
     (scalar and wide sets), `FILL`, `FUNC`, `NEWPROCESS`, `TRANSFER`,
-    `IOTRANSFER`, `LISTEN`.
+    `IOTRANSFER`, `LISTEN`, and gm2's `THROW(n)`, which raises an exception
+    that an `EXCEPT` part handles, of a source of its own: neither
+    `M2EXCEPTION.IsM2Exception` nor `EXCEPTIONS.IsCurrentSource` of an
+    allocated source holds for it.
 
 ### Program Entry, `HALT`, and Target Output
 
@@ -724,7 +746,6 @@ These GNU Modula-2 and ACK extensions are not implemented; each line counts
 the smoke's files whose first diagnostic is the construct:
 
 - Optional parameters with a default, `[x: T = v]`, in a heading: 47.
-- The `SYSTEM` names `CSIZE_T` (24), `WORD16` (16), and `THROW` (3): 43.
 - The pervasive type `SHORTCOMPLEX`: 13.
 - gm2's additions to bundled modules: `InOut.OpenInput`, `MathLib0.pi`,
   `RndFile.IOChan`, `Processes.SIGNAL`, and `ASCII.eof`: 8.
@@ -744,7 +765,6 @@ the smoke's files whose first diagnostic is the construct:
   `gm2-pim`: 2.
 - A library function called in a constant expression: 1.
 - A pervasive `CONVERT`: 1.
-- A whole-number constant assigned to `BYTE`: 1.
 - The binary literal suffix `A`, as in `0101A`: 1.
 
 Under the strict `iso` and `pim` dialects, 55 library files stop at the gm2
@@ -755,10 +775,9 @@ module body's `FINALLY` (2).
 ## Limitations and Unimplemented Features
 
 - **GNU Modula-2 extensions**: optional parameters with a default
-  (`[exitcode: INTEGER = -1]`) and the `SYSTEM` types `CSIZE_T` and
-  `CSSIZE_T` are not implemented. Of gm2's own implementation modules, 33 of
-  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 20 of the 44 in
-  `gm2-libs` under `gm2-pim`.
+  (`[exitcode: INTEGER = -1]`) are not implemented. Of gm2's own
+  implementation modules, 41 of the 75 in `gm2-libs-iso` compile under
+  `gm2-iso`, and 33 of the 44 in `gm2-libs` under `gm2-pim`.
 
 - **Cooperative `IOTRANSFER` and `LISTEN`**: `IOTRANSFER` performs a cooperative
   transfer and `LISTEN` inspects/yields cooperatively; hardware interrupt

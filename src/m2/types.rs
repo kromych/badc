@@ -34,6 +34,16 @@ impl IntWidth {
     pub const fn bits(self) -> u32 {
         (self.bytes() * 8) as u32
     }
+
+    pub const fn from_size(bytes: u64) -> Option<Self> {
+        match bytes {
+            1 => Some(IntWidth::I8),
+            2 => Some(IntWidth::I16),
+            4 => Some(IntWidth::I32),
+            8 => Some(IntWidth::I64),
+            _ => None,
+        }
+    }
 }
 
 /// How an assignment takes a value of another type.
@@ -184,6 +194,8 @@ pub struct TypeTable {
     pub ty_card16: M2TypeId,
     pub ty_cardinal: M2TypeId,
     pub ty_longcard: M2TypeId,
+    pub ty_csize: M2TypeId,
+    pub ty_cssize: M2TypeId,
     pub ty_real: M2TypeId,
     pub ty_longreal: M2TypeId,
     pub ty_complex: M2TypeId,
@@ -193,6 +205,7 @@ pub struct TypeTable {
     pub ptr_width: u64,
     pub ty_address: M2TypeId,
     pub ty_word: M2TypeId,
+    pub ty_word16: M2TypeId,
     pub ty_word32: M2TypeId,
     pub ty_word64: M2TypeId,
     pub ty_byte: M2TypeId,
@@ -301,6 +314,23 @@ impl TypeTable {
             8,
             8,
         );
+        let size_width = IntWidth::from_size(ptr_width).unwrap_or(IntWidth::I64);
+        let ty_csize = push(
+            M2TypeKind::Int {
+                width: size_width,
+                signed: false,
+            },
+            ptr_width,
+            ptr_width,
+        );
+        let ty_cssize = push(
+            M2TypeKind::Int {
+                width: size_width,
+                signed: true,
+            },
+            ptr_width,
+            ptr_width,
+        );
         let ty_real = push(M2TypeKind::Real(RealWidth::F32), 4, 4);
         let ty_longreal = push(M2TypeKind::Real(RealWidth::F64), 8, 8);
         let ty_complex = push(M2TypeKind::Complex(RealWidth::F32), 8, 4);
@@ -338,28 +368,22 @@ impl TypeTable {
         );
         let ty_address = push(M2TypeKind::Address, ptr_width, ptr_width);
         let ty_word = push(M2TypeKind::Word, ptr_width, ptr_width);
-        let ty_word32 = push(
-            M2TypeKind::Int {
-                width: IntWidth::I32,
-                signed: false,
-            },
-            4,
-            4,
-        );
-        let ty_word64 = push(
-            M2TypeKind::Int {
-                width: IntWidth::I64,
-                signed: false,
-            },
-            8,
-            8,
-        );
+        let ty_word16 = push(M2TypeKind::Word, 2, 2);
+        let ty_word32 = push(M2TypeKind::Word, 4, 4);
+        let ty_word64 = if ptr_width == 8 {
+            ty_word
+        } else {
+            push(M2TypeKind::Word, 8, 8)
+        };
         let ty_byte = push(M2TypeKind::Byte, 1, 1);
 
         Self {
             ptr_width,
             types,
-            names: BTreeMap::new(),
+            names: BTreeMap::from([
+                (ty_csize, String::from("CSIZE_T")),
+                (ty_cssize, String::from("CSSIZE_T")),
+            ]),
             ty_error,
             ty_void,
             ty_nil,
@@ -378,6 +402,8 @@ impl TypeTable {
             ty_card16,
             ty_cardinal,
             ty_longcard,
+            ty_csize,
+            ty_cssize,
             ty_real,
             ty_longreal,
             ty_complex,
@@ -386,6 +412,7 @@ impl TypeTable {
             ty_proc,
             ty_address,
             ty_word,
+            ty_word16,
             ty_word32,
             ty_word64,
             ty_byte,
@@ -440,6 +467,13 @@ impl TypeTable {
             }
         }
         cur
+    }
+
+    /// Whether `id` is gm2's CSIZE_T or CSSIZE_T, whole-number types of C's
+    /// size_t and ssize_t that are compatible with every whole-number type.
+    pub fn is_c_size(&self, id: M2TypeId) -> bool {
+        let b = self.base_type(self.resolve_opaque(id));
+        b == self.ty_csize || b == self.ty_cssize
     }
 
     pub fn base_type(&self, id: M2TypeId) -> M2TypeId {
@@ -685,6 +719,7 @@ impl TypeTable {
             (K::Word | K::Byte, K::StringLit { .. }) | (K::StringLit { .. }, K::Word | K::Byte) => {
                 return None;
             }
+            (K::Word | K::Byte, K::IntLit) => Taken::Transferred,
             (K::Word | K::Byte, _) | (_, K::Word | K::Byte) if dsz == ssz && dsz > 0 => {
                 Taken::Transferred
             }
@@ -694,8 +729,9 @@ impl TypeTable {
 
     /// Whether a variable of type `actual` is passed for a VAR formal of
     /// type `formal`: the types are identical (PIM4 10.1), or one is a
-    /// SYSTEM storage type and the other of its size, or ADDRESS and a
-    /// pointer type (PIM4 12).
+    /// SYSTEM storage type and the other of its size, or one is CSIZE_T or
+    /// CSSIZE_T and the other a whole-number type of its size, or ADDRESS
+    /// and a pointer type (PIM4 12).
     pub fn var_parameter(&self, formal: M2TypeId, actual: M2TypeId) -> bool {
         let formal = self.resolve_opaque(formal);
         let actual = self.resolve_opaque(actual);
@@ -705,6 +741,10 @@ impl TypeTable {
             || actual == self.ty_error
             || self.same_type(formal, actual)
             || (storage(formal) || storage(actual))
+                && self.get(formal).size == self.get(actual).size
+            || (self.is_c_size(formal) || self.is_c_size(actual))
+                && self.is_integer(formal)
+                && self.is_integer(actual)
                 && self.get(formal).size == self.get(actual).size
             || formal == self.ty_address && pointer(actual)
             || actual == self.ty_address && pointer(formal)
@@ -736,6 +776,14 @@ impl TypeTable {
         if a == b && (self.is_integer(a) || self.is_real(a)) {
             return Some(a);
         }
+        // An operation with CSIZE_T or CSSIZE_T takes the other operand's type.
+        let whole = |t: M2TypeId| matches!(self.get(t).kind, M2TypeKind::Int { .. });
+        if self.is_c_size(a) && whole(b) {
+            return Some(b);
+        }
+        if self.is_c_size(b) && whole(a) {
+            return Some(a);
+        }
         match (&self.get(a).kind, &self.get(b).kind) {
             (M2TypeKind::IntLit, M2TypeKind::Int { .. }) => Some(b),
             (M2TypeKind::Int { .. }, M2TypeKind::IntLit) => Some(a),
@@ -757,19 +805,26 @@ impl TypeTable {
         }
     }
 
+    /// The whole numbers a SYSTEM storage type holds: those whose two's
+    /// complement or unsigned representation fits in its size.
+    pub fn storage_bounds(&self, id: M2TypeId) -> Option<(i128, i128)> {
+        let t = self.get(self.resolve_opaque(id));
+        let bits = match t.kind {
+            M2TypeKind::Word | M2TypeKind::Byte => (t.size * 8) as u32,
+            _ => return None,
+        };
+        Some((-(1i128 << (bits - 1)), (1i128 << bits) - 1))
+    }
+
     pub fn load_width(&self, id: M2TypeId) -> Option<(IntWidth, bool)> {
         let base = self.base_type(id);
         match self.get(base).kind {
-            M2TypeKind::Boolean => {
-                let w = match self.get(base).size {
-                    2 => IntWidth::I16,
-                    4 => IntWidth::I32,
-                    8 => IntWidth::I64,
-                    _ => IntWidth::I8,
-                };
-                Some((w, false))
-            }
+            M2TypeKind::Boolean => Some((
+                IntWidth::from_size(self.get(base).size).unwrap_or(IntWidth::I8),
+                false,
+            )),
             M2TypeKind::Char | M2TypeKind::Byte => Some((IntWidth::I8, false)),
+            M2TypeKind::Word => Some((IntWidth::from_size(self.get(base).size)?, false)),
             M2TypeKind::Int { width, signed } => Some((width, signed)),
             M2TypeKind::Enum { width, .. } => Some((width, false)),
             M2TypeKind::Set {
@@ -778,7 +833,6 @@ impl TypeTable {
             M2TypeKind::Pointer { .. }
             | M2TypeKind::Procedure(_)
             | M2TypeKind::Address
-            | M2TypeKind::Word
             | M2TypeKind::Nil
             | M2TypeKind::Opaque { concrete: None, .. } => Some((self.ptr_int_width(), false)),
             M2TypeKind::IntLit => Some((IntWidth::I64, true)),

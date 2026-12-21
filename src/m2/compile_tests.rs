@@ -5634,3 +5634,138 @@ END Components.
 ";
     run_all_backends(src, 2);
 }
+
+/// WORD16 and WORD32 are storage types of their size: they take a value of a
+/// type of that size bit for bit, and a whole-number constant that fits.
+/// CSIZE_T and CSSIZE_T are C's size_t and ssize_t.
+#[test]
+fn exec_sized_words_transfer_their_bits() {
+    let src = "
+MODULE Words;
+FROM SYSTEM IMPORT WORD16, WORD32, BYTE, CSIZE_T, CSSIZE_T, TSIZE;
+VAR w16: WORD16; w32: WORD32; b: BYTE; c16: CARDINAL16; i16: INTEGER16;
+    c: CARDINAL; n: CSIZE_T; m: CSSIZE_T; score: CARDINAL;
+PROCEDURE Less(k: CSIZE_T): CSSIZE_T;
+BEGIN
+  RETURN VAL(CSSIZE_T, k) - 11
+END Less;
+BEGIN
+  score := 0;
+  IF (TSIZE(WORD16) = 2) & (TSIZE(WORD32) = 4) & (TSIZE(CSIZE_T) = 8) THEN INC(score) END;
+  c16 := 65535; w16 := c16; i16 := w16;
+  IF i16 = -1 THEN INC(score) END;
+  w16 := -2; c16 := w16;
+  IF c16 = 65534 THEN INC(score) END;
+  w32 := 1; c := w32;
+  IF c = 1 THEN INC(score) END;
+  b := 255; w32 := 4294967295; c := w32;
+  IF c = 4294967295 THEN INC(score) END;
+  n := 10; m := Less(n);
+  IF m = -1 THEN INC(score) END;
+  HALT(score)
+END Words.
+";
+    run_all_backends(src, 6);
+}
+
+/// A constant taken by a storage type fits in its size, and a storage type
+/// has no arithmetic.
+#[test]
+fn a_constant_fits_its_storage_type() {
+    let bad = "MODULE S;\nFROM SYSTEM IMPORT WORD16, WORD32, BYTE;\n\
+               VAR w: WORD16; v: WORD32; b: BYTE; c: CARDINAL;\nBEGIN\n\
+               w := 65536; b := 256; b := -129; v := v + v; w := c\nEND S.\n";
+    let errs = compile_modules(&[], &[], bad, CompileOptions::default()).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "the constant 65536 is outside the type's range -32768..65535",
+            "the constant 256 is outside the type's range -128..255",
+            "the constant -129 is outside the type's range -128..255",
+            "incompatible binary operand types",
+            "expression type is not assignment-compatible with target type",
+        ],
+        "{errs:?}"
+    );
+}
+
+/// gm2's CSIZE_T and CSSIZE_T are whole-number types of their own: an
+/// operation with one takes the other operand's type, and a VAR parameter of
+/// either takes a whole-number variable of its size.
+#[test]
+fn c_size_types_are_compatible_with_whole_numbers() {
+    let decls = "MODULE S;\nFROM SYSTEM IMPORT CSIZE_T, CSSIZE_T;\n\
+                 VAR i: INTEGER; c: CARDINAL; l: LONGINT; lc: LONGCARD; sc: SHORTCARD;\n\
+                 n: CSIZE_T; s: CSSIZE_T; b: BOOLEAN;\n\
+                 PROCEDURE V(VAR x: CSIZE_T); BEGIN END V;\n\
+                 PROCEDURE VS(VAR x: CSSIZE_T); BEGIN END VS;\n\
+                 PROCEDURE X(x: INTEGER); BEGIN END X;\nBEGIN\n";
+    let accepted = "i := n; n := i; c := n; n := c; l := s; s := l; lc := n; i := s;\n\
+                    s := n; n := s; lc := s; b := n = i; b := n = c; b := n = lc;\n\
+                    b := n = l; b := s = i; b := s = c; b := s = l; b := n = s;\n\
+                    b := n < i; b := n = sc; i := n + i; l := n + i; n := n + i;\n\
+                    c := s * c; i := s DIV i; n := n + 1; lc := n + lc; i := i + n;\n\
+                    s := s + n; b := (n + n) = i; b := (s + n) = i; b := (n + c) = c;\n\
+                    V(lc); V(n); VS(n); VS(l); X(n); X(s); INC(n, i); INC(i, n);\n\
+                    FOR n := 1 TO 10 DO END; CASE n OF 1: | 2: ELSE END\nEND S.\n";
+    let refused = "b := i = l; b := c = lc; b := i = c; b := (n + i) = l;\n\
+                   b := (n + c) = lc; V(c); VS(i)\nEND S.\n";
+    for dialect in [Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let src = format!("{decls}{accepted}");
+        if let Err(errs) = compile_modules(&[], &[], &src, opts.clone()) {
+            panic!("{dialect:?}: {errs:?}");
+        }
+        let src = format!("{decls}{refused}");
+        let errs = compile_modules(&[], &[], &src, opts).unwrap_err();
+        let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+        let binary = "incompatible binary operand types";
+        let var = "VAR argument type does not match parameter type";
+        assert_eq!(
+            messages,
+            [binary, binary, binary, binary, binary, var, var],
+            "{errs:?}"
+        );
+    }
+}
+
+/// An operation with CSIZE_T or CSSIZE_T runs in the other operand's type.
+#[test]
+fn exec_c_size_operations_take_the_other_operand_type() {
+    let src = "MODULE S;\nFROM SYSTEM IMPORT CSIZE_T, CSSIZE_T;\n\
+               VAR n: CSIZE_T; s: CSSIZE_T; i: INTEGER; c: CARDINAL; l: LONGINT;\nBEGIN\n\
+               n := 5; i := -7; l := VAL(LONGINT, n + i);\n\
+               s := -7; i := 2; i := s DIV i;\n\
+               s := 9; c := 2; c := s DIV c;\n\
+               HALT((VAL(INTEGER, l) + 3) * 100 + (i + 5) * 10 + VAL(INTEGER, c))\nEND S.\n";
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
+    let prog = compile_modules(&[], &[], src, opts).unwrap_or_else(|e| panic!("{e:?}"));
+    run_program(prog, 114);
+}
+
+/// SYSTEM.THROW raises an exception that an EXCEPT part handles and RETRY
+/// resumes from; it is not a language exception.
+#[test]
+fn exec_throw_raises_an_exception() {
+    let src = "
+MODULE Throw;
+IMPORT M2EXCEPTION, EXCEPTIONS;
+FROM SYSTEM IMPORT THROW;
+VAR tries, score: CARDINAL;
+PROCEDURE Fly;
+BEGIN
+  IF tries < 2 THEN INC(tries); THROW(7) END;
+  INC(score, 10)
+EXCEPT
+  IF EXCEPTIONS.IsExceptionalExecution() & ~M2EXCEPTION.IsM2Exception() THEN INC(score) END;
+  RETRY
+END Fly;
+BEGIN
+  tries := 0; score := 0;
+  Fly;
+  HALT(score)
+END Throw.
+";
+    run_all_backends(src, 12);
+}

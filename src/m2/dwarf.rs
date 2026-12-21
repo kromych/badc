@@ -301,6 +301,7 @@ fn spell(types: &TypeTable, tid: M2TypeId, depth: u32) -> String {
         M2TypeKind::Complex(RealWidth::F32) => String::from("COMPLEX"),
         M2TypeKind::Complex(RealWidth::F64) => String::from("LONGCOMPLEX"),
         M2TypeKind::Address => String::from("ADDRESS"),
+        M2TypeKind::Word if t.size < 8 => format!("WORD{}", t.size * 8),
         M2TypeKind::Word => String::from("WORD"),
         M2TypeKind::Byte => String::from("BYTE"),
         M2TypeKind::Enum { variants, .. } => format!("({})", variants.join(", ")),

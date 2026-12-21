@@ -504,6 +504,7 @@ impl Sema {
         items.insert(String::from("ADDRESS"), Sym::Type(self.types.ty_address));
         items.insert(String::from("PROCESS"), Sym::Type(self.types.ty_address));
         items.insert(String::from("WORD"), Sym::Type(self.types.ty_word));
+        items.insert(String::from("WORD16"), Sym::Type(self.types.ty_word16));
         items.insert(String::from("WORD32"), Sym::Type(self.types.ty_word32));
         items.insert(String::from("WORD64"), Sym::Type(self.types.ty_word64));
         items.insert(String::from("BYTE"), Sym::Type(self.types.ty_byte));
@@ -575,6 +576,8 @@ impl Sema {
                 self.types.ty_longcard
             }),
         );
+        items.insert(String::from("CSIZE_T"), Sym::Type(self.types.ty_csize));
+        items.insert(String::from("CSSIZE_T"), Sym::Type(self.types.ty_cssize));
         items.insert(String::from("INT8"), Sym::Type(self.types.ty_shortint));
         items.insert(String::from("INT16"), Sym::Type(self.types.ty_int16));
         items.insert(String::from("INT32"), Sym::Type(self.types.ty_integer));
@@ -631,6 +634,7 @@ impl Sema {
         items.insert(String::from("FILL"), Sym::Builtin(Builtin::SysFill));
         items.insert(String::from("FUNC"), Sym::Builtin(Builtin::SysFunc));
         items.insert(String::from("VAL"), Sym::Builtin(Builtin::Val));
+        items.insert(String::from("THROW"), Sym::Extern(ExternPrim::ExcThrow));
         self.modules[mid].items = items;
     }
 
@@ -2877,10 +2881,17 @@ impl Sema {
     /// `v`, of type `ty`, when it lies in the type's range; a whole number
     /// outside it is diagnosed rather than wrapped.
     fn in_range(&mut self, v: i128, ty: M2TypeId, span: Span) -> bool {
-        let Some((lo, hi)) = self.types.ordinal_bounds(self.types.resolve_opaque(ty)) else {
+        let bounds = match self.types.storage_bounds(ty) {
+            Some(b) => Some(b),
+            None if self.types.is_integer(ty) => {
+                self.types.ordinal_bounds(self.types.resolve_opaque(ty))
+            }
+            None => None,
+        };
+        let Some((lo, hi)) = bounds else {
             return true;
         };
-        if !self.types.is_integer(ty) || (lo..=hi).contains(&v) {
+        if (lo..=hi).contains(&v) {
             return true;
         }
         self.error(
@@ -4190,6 +4201,11 @@ impl Sema {
                 return_type: Some(self.types.ty_boolean),
                 optional_result: false,
             },
+            ExternPrim::ExcThrow => ProcSig {
+                params: alloc::vec![vp(self.types.ty_integer)],
+                return_type: None,
+                optional_result: false,
+            },
             ExternPrim::ExcRaise => ProcSig {
                 params: alloc::vec![
                     vp(self.types.ty_cardinal),
@@ -4375,6 +4391,7 @@ impl Sema {
                         prim,
                         ExternPrim::ExcAllocSource
                             | ExternPrim::ExcRaise
+                            | ExternPrim::ExcThrow
                             | ExternPrim::ExcCurrentNumber
                             | ExternPrim::ExcCurrentSource
                             | ExternPrim::ExcIsHandling

@@ -53,6 +53,12 @@ struct AbiSig {
     ret_c5_tag: Option<i64>,
 }
 
+/// The exception sources: M2EXCEPTION's, SYSTEM.THROW's, and the first that
+/// EXCEPTIONS.AllocateSource hands out.
+const M2_EXC_SOURCE: u32 = 1;
+const THROW_EXC_SOURCE: u32 = 2;
+const FIRST_ALLOCATED_EXC_SOURCE: u32 = 3;
+
 #[derive(Debug, Clone, Copy)]
 struct ExcStateOffsets {
     active: i64,
@@ -213,7 +219,7 @@ impl<'a> ModuleIrGen<'a> {
             let source = self.alloc_data(&[0u8; 8], 8, false);
             let number = self.alloc_data(&[0u8; 8], 8, false);
             let mut next_init = [0u8; 8];
-            next_init[..4].copy_from_slice(&2u32.to_le_bytes());
+            next_init[..4].copy_from_slice(&FIRST_ALLOCATED_EXC_SOURCE.to_le_bytes());
             let next_src = self.alloc_data(&next_init, 8, false);
             let msg = self.alloc_data(&[0u8; 256], 8, false);
             self.exc_state = Some(ExcStateOffsets {
@@ -1498,6 +1504,32 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         }
     }
 
+    /// Raises exception `num` of source `src` with the message of `msg_len`
+    /// bytes at `msg_ptr`, as EXCEPTIONS.RAISE does.
+    fn emit_exc_raise(
+        &mut self,
+        src: ValueId,
+        num: ValueId,
+        msg_ptr: ValueId,
+        msg_len: ValueId,
+    ) -> ValueId {
+        let es = self.module.exc_state.expect("exc state");
+        let one = self.b.imm(1);
+        let zero = self.b.imm(0);
+        let act_addr = self.b.imm_data(es.active);
+        self.b.store(act_addr, one, StoreKind::I8);
+        let h_addr = self.b.imm_data(es.handling);
+        self.b.store(h_addr, zero, StoreKind::I8);
+        let s_addr = self.b.imm_data(es.source);
+        self.b.store(s_addr, src, StoreKind::I32);
+        let n_addr = self.b.imm_data(es.number);
+        self.b.store(n_addr, num, StoreKind::I32);
+        let dst_msg = self.b.imm_data(es.msg);
+        self.emit_copy_cstr_bounded(dst_msg, msg_ptr, msg_len, 256);
+        self.emit_exc_check();
+        self.b.imm(0)
+    }
+
     fn emit_runtime_trap(&mut self, m2_exc_num: u32, msg: &str) {
         if let (Some(es), Some(target)) = (self.module.exc_state, self.unwind_target()) {
             let one = self.b.imm(1);
@@ -1507,7 +1539,8 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             let h_addr = self.b.imm_data(es.handling);
             self.b.store(h_addr, zero, StoreKind::I8);
             let src_addr = self.b.imm_data(es.source);
-            self.b.store(src_addr, one, StoreKind::I32);
+            let src = self.b.imm(M2_EXC_SOURCE as i64);
+            self.b.store(src_addr, src, StoreKind::I32);
             let num_val = self.b.imm(m2_exc_num as i64);
             let num_addr = self.b.imm_data(es.number);
             self.b.store(num_addr, num_val, StoreKind::I32);
@@ -4711,26 +4744,16 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 let addr = self.b.imm_data(es.handling);
                 return self.b.load(addr, LoadKind::U8);
             }
+            ExternPrim::ExcThrow => {
+                let src = self.b.imm(THROW_EXC_SOURCE as i64);
+                let text = "SYSTEM.THROW";
+                let msg_ptr = self.module.intern_string(text);
+                let msg_ptr = self.b.imm_data(msg_ptr);
+                let msg_len = self.b.imm(text.len() as i64 + 1);
+                return self.emit_exc_raise(src, arg_vals[0], msg_ptr, msg_len);
+            }
             ExternPrim::ExcRaise => {
-                let es = self.module.exc_state.expect("exc state");
-                let src = arg_vals[0];
-                let num = arg_vals[1];
-                let msg_ptr = arg_vals[2];
-                let msg_len = arg_vals[3];
-                let one = self.b.imm(1);
-                let zero = self.b.imm(0);
-                let act_addr = self.b.imm_data(es.active);
-                self.b.store(act_addr, one, StoreKind::I8);
-                let h_addr = self.b.imm_data(es.handling);
-                self.b.store(h_addr, zero, StoreKind::I8);
-                let s_addr = self.b.imm_data(es.source);
-                self.b.store(s_addr, src, StoreKind::I32);
-                let n_addr = self.b.imm_data(es.number);
-                self.b.store(n_addr, num, StoreKind::I32);
-                let dst_msg = self.b.imm_data(es.msg);
-                self.emit_copy_cstr_bounded(dst_msg, msg_ptr, msg_len, 256);
-                self.emit_exc_check();
-                return self.b.imm(0);
+                return self.emit_exc_raise(arg_vals[0], arg_vals[1], arg_vals[2], arg_vals[3]);
             }
             ExternPrim::ExcGetMessage => {
                 let es = self.module.exc_state.expect("exc state");

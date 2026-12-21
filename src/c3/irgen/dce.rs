@@ -61,9 +61,10 @@ impl ReachableSet {
                 ctx.enqueue_fn(f.id);
             }
         }
-        // 2. Seed root globals (all non-stdlib globals and exported globals).
+        // 2. Seed root globals: the named non-stdlib globals and the exported
+        // ones. A compiler-made global is live only through a reference.
         for g in &typed.globals {
-            if !g.is_stdlib || g.is_exported {
+            if (!g.is_stdlib && !g.artificial) || g.is_exported {
                 ctx.enqueue_glob(g.id);
             }
         }

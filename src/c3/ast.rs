@@ -371,6 +371,7 @@ pub struct InterfaceDecl {
 pub struct ConstDecl {
     pub ty: Option<TypeExpr>,
     pub name: String,
+    pub name_span: Span,
     pub generic_params: Vec<GenericParam>,
     pub value: Expr,
     pub attrs: Vec<Attribute>,

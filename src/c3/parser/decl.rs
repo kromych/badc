@@ -1519,6 +1519,7 @@ impl Parser {
         ConstDecl {
             ty,
             name,
+            name_span: nsp,
             generic_params,
             value,
             attrs,

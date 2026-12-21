@@ -1134,13 +1134,11 @@ impl Analyzer {
                 }
                 self.const_slice_len_rec(sub, temp_locals, depth + 1)
             }
-            TypedExprKind::SliceMake { len, .. } => {
-                match self.fold_const_in(len, temp_locals, depth + 1)? {
-                    ConstVal::Int(v) if v >= 0 => Some(v as u64),
-                    ConstVal::Uint(u) => Some(u as u64),
-                    _ => None,
-                }
-            }
+            TypedExprKind::SliceMake { len, .. } => match self.fold_const_in(len, temp_locals)? {
+                ConstVal::Int(v) if v >= 0 => Some(v as u64),
+                ConstVal::Uint(u) => Some(u as u64),
+                _ => None,
+            },
             TypedExprKind::BlockExpr { stmts, value } => {
                 for st in stmts {
                     if let TypedStmtKind::VarInit {
@@ -1148,7 +1146,7 @@ impl Analyzer {
                         init: Some(ie),
                         ..
                     } = &st.kind
-                        && let Some(n) = self.fold_const_in(ie, temp_locals, depth + 1)
+                        && let Some(n) = self.fold_const_in(ie, temp_locals)
                     {
                         temp_locals.insert(*local, n);
                     }

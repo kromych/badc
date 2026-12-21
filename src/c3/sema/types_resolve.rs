@@ -2733,7 +2733,7 @@ impl Analyzer {
             ExprKind::Ident(name) => {
                 if !name.starts_with('$')
                     && self.lookup_scope(name).is_none()
-                    && self.lookup_const_in_scope(name).is_none()
+                    && self.find_const_in_scope(name).is_none()
                     && self.lookup_global_in_scope(name).is_none()
                     && !self.generic_const_env.contains_key(name)
                 {

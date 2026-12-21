@@ -561,23 +561,113 @@ fn constant_union_reads_take_the_initialized_member() {
     }
 }
 
-/// A constant read through a member or element of another constant that
-/// reads it back is circular, and the fold stops at the cycle.
+/// A constant whose initializer uses, directly or through other constants,
+/// the constant being resolved is circular. As c3c does, it is reported once:
+/// at the use that closes the cycle when the constant has a declared type,
+/// and at the constant's name otherwise. Taking an address is not a use.
 #[test]
-fn constant_member_cycles_are_refused() {
+fn constant_cycles_are_reported_at_the_first_revisit() {
     let circular = "This looks like the initialization of the variable was circular.";
-    for src in [
-        "struct Abc { int a; int b; }\nconst Abc X = { 2, Y };\nconst Y = X.b;\n",
-        "alias Fp = fn int();\nfn int z() => 0;\nstruct Abc { Fp f; int[4] b; }\n\
-         const Abc X = { &z, { Y[0], Y[1], Y[2], Y[3] } };\nconst int[4] Y = X.b;\n",
+    for (src, line, col, msg) in [
+        (
+            "struct Abc { int a; int b; }\nconst Abc X = { 2, Y };\nconst Y = X.b;\n",
+            3,
+            11,
+            circular,
+        ),
+        (
+            "alias Fp = fn int();\nfn int z() => 0;\nstruct Abc { Fp f; int[4] b; }\n\
+             const Abc X = { &z, { Y[0], Y[1], Y[2], Y[3] } };\nconst int[4] Y = X.b;\n",
+            5,
+            18,
+            circular,
+        ),
+        (
+            "const A = B + 1;\nconst B = C * 2;\nconst C = A;\n",
+            1,
+            7,
+            "Recursive definition of 'A'.",
+        ),
+        (
+            "const Y = X;\nconst X = Y;\n",
+            1,
+            7,
+            "Recursive definition of 'Y'.",
+        ),
     ] {
         let src = format!("{src}fn int main() => 0;\n");
         let errs = analyze(&src).expect_err(&src);
-        assert!(
-            errs.iter().any(|e| e.message == circular),
-            "{src}: {errs:?}"
-        );
+        assert_eq!(errs.len(), 1, "{src}: {errs:?}");
+        assert_eq!(errs[0].message, msg, "{src}");
+        let at = LineMap::new(&src).line_col(errs[0].span.start);
+        assert_eq!((at.line, at.col), (line, col), "{src}");
     }
+    for src in [
+        "struct Node { void* p; }\nconst Node A = { &B };\nconst Node B = { &A };\n",
+        "const void* P = &P;\n",
+    ] {
+        let src = format!("{src}fn int main() => 0;\n");
+        analyze(&src).expect(&src);
+    }
+}
+
+/// A constant is resolved on its first use, wherever it is declared: from
+/// another constant, an array length, or an `$assert`. A constant naming an
+/// aggregate constant has the value converted to its own type.
+#[test]
+fn constants_resolve_on_first_use() {
+    let src = "const int A = B * 2;\nint[A] arr;\nconst B = C + 1;\nconst C = 3;\n\
+               struct IntW { inline int v; int z; }\nconst int CII = CI;\n\
+               const IntW CI = { 9, 10 };\n\
+               fn int main() { $assert A == 8; $assert CII == 9; return arr.len; }\n";
+    analyze(src).expect(src);
+}
+
+/// A constant first used inside `$defined` is checked again after the
+/// probe, so its own error is reported, once.
+#[test]
+fn a_constant_first_used_in_a_probe_reports_its_errors() {
+    let src = "fn int z() => 0;\nbool g = $defined(F + 1);\n\
+               const int F = (int)(iptr)&z + missing;\nfn int main() => (int)g;\n";
+    let errs = analyze(src).expect_err(src);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(LineMap::new(src).line_col(errs[0].span.start).line, 3);
+}
+
+/// A constant naming a `@weak` constant has the value of the declaration
+/// that replaces it, in either order of the two and when an `@if` reads it.
+#[test]
+fn a_weak_constant_is_replaced_before_its_first_use() {
+    for src in [
+        "module m;\nconst X @weak = 0;\nconst Y = X;\n\
+         fn int main() { $assert Y == 5; return g(); }\n\
+         module m @if(Y == 5);\nfn int g() => 5;\nmodule m;\nconst X = 5;\n",
+        "module m;\nconst X = 5;\nmodule m;\nconst X @weak = 0;\nconst Y = X;\n\
+         fn int main() { $assert Y == 5; return g(); }\n\
+         module m @if(Y == 5);\nfn int g() => 5;\n",
+    ] {
+        analyze(src).expect(src);
+    }
+}
+
+/// A compiler-made global is live only through a reference: the storage an
+/// attempt to evaluate a constant made and dropped is not emitted.
+#[test]
+fn unreferenced_compiler_made_globals_are_not_emitted() {
+    let src = "struct Abc { int a; int b; }\nconst Abc X = { 2, (int)(iptr)Z };\n\
+               const Z = &X.b;\nfn int main() => X.a;\n";
+    let typed = analyze(src).expect("analysis");
+    let reach = crate::c3::irgen::dce::ReachableSet::compute(&typed, false);
+    let live: Vec<&str> = typed
+        .globals
+        .iter()
+        .filter(|g| reach.globals.contains(&g.id))
+        .map(|g| g.link_name.as_str())
+        .collect();
+    assert!(
+        live.iter().all(|n| !n.starts_with("__c3_const_tmp")),
+        "{live:?}"
+    );
 }
 
 #[test]

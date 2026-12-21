@@ -1560,7 +1560,7 @@ impl Analyzer {
             && !self.types.array_info(t).is_some_and(|(_, n)| n == 0)
             && self.lookup_scope(&vd.name).is_none()
             && self.lookup_global_in_scope(&vd.name).is_none()
-            && self.lookup_const_in_scope(&vd.name).is_none()
+            && self.find_const_in_scope(&vd.name).is_none()
         {
             let lid = self.alloc_local(vd.name.clone(), t, false);
             self.bind_local(vd.name.clone(), lid);

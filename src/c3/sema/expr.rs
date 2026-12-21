@@ -1551,12 +1551,7 @@ impl Analyzer {
             };
         }
         if let Some((owner, gid)) = self.lookup_global_in_scope_with_mod(name) {
-            if self.evaluating_global == Some(gid) && self.in_addr_of_operand == 0 {
-                self.err(
-                    span,
-                    "This looks like the initialization of the variable was circular.",
-                );
-            }
+            self.use_named_global(gid, span);
             self.check_visibility(&owner, name, span);
             self.check_pure_global(gid, span);
             let ty = self.globals[gid.0 as usize].ty;
@@ -1680,11 +1675,12 @@ impl Analyzer {
                     {
                         return self.fn_ref_expr(fid, span);
                     }
-                    if let Some((_, (ty, cv))) = self
+                    if let Some(id) = self
                         .modules
                         .get(&inst)
                         .and_then(|m| m.consts.get(&item_name))
-                        .map(|v| (inst.clone(), v.clone()))
+                        .copied()
+                        && let Some((ty, cv)) = self.resolve_const(id)
                     {
                         return self.materialize_named_const(&inst, &item_name, ty, cv, span);
                     }
@@ -1774,6 +1770,7 @@ impl Analyzer {
                         .and_then(|m| m.globals.get(leaf))
                         .copied()
                     {
+                        self.use_named_global(gid, span);
                         self.check_visibility(&inst, leaf, span);
                         self.check_pure_global(gid, span);
                         let ty = self.globals[gid.0 as usize].ty;
@@ -1783,11 +1780,12 @@ impl Analyzer {
                             span,
                         };
                     }
-                    if let Some((_, (ty, cv))) = self
+                    if let Some(id) = self
                         .modules
                         .get(&inst)
                         .and_then(|m| m.consts.get(leaf))
-                        .map(|v| (inst.clone(), v.clone()))
+                        .copied()
+                        && let Some((ty, cv)) = self.resolve_const(id)
                     {
                         return TypedExpr {
                             kind: TypedExprKind::Const(cv),
@@ -1816,6 +1814,7 @@ impl Analyzer {
                 return self.fn_ref_expr(fid, span);
             }
             if let Some((owner, gid)) = self.lookup_global_qualified_with_mod(&prefix, leaf) {
+                self.use_named_global(gid, span);
                 self.check_visibility(&owner, leaf, span);
                 self.check_pure_global(gid, span);
                 let ty = self.globals[gid.0 as usize].ty;
@@ -7020,7 +7019,7 @@ impl Analyzer {
             }
             let defined = self.lookup_scope(name).is_some()
                 || self.lookup_global_in_scope(name).is_some()
-                || self.lookup_const_in_scope(name).is_some()
+                || self.find_const_in_scope(name).is_some()
                 || self.ct_var_env.contains_key(name)
                 || self
                     .macro_expr_frames
@@ -7837,7 +7836,7 @@ impl Analyzer {
                             !self.macro_unbound_ellipsis_params.contains(name)
                                 && (self.lookup_scope(name).is_some()
                                     || self.lookup_global_in_scope(name).is_some()
-                                    || self.lookup_const_in_scope(name).is_some()
+                                    || self.find_const_in_scope(name).is_some()
                                     || self.ct_var_env.contains_key(name)
                                     || self
                                         .macro_expr_frames
@@ -15649,7 +15648,7 @@ impl Analyzer {
                 !id.starts_with('$')
                     && (self.lookup_scope(id).is_some()
                         || self.lookup_global_in_scope(id).is_some()
-                        || self.lookup_const_in_scope(id).is_some())
+                        || self.find_const_in_scope(id).is_some())
             }
             ExprKind::Field { .. }
             | ExprKind::Index { .. }

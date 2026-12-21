@@ -6,6 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Analyzer;
+use super::consts::ConstId;
 use crate::c3::ast::{BinaryOp, Expr, ExprKind, UnaryOp};
 use crate::c3::hir::{FieldInit, UnionPick};
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
@@ -783,8 +784,8 @@ impl Analyzer {
                         self.instantiate_generic_item(&owner_mod, &item_name, generic_args, span)
                     && let Some(m) = self.modules.get(&inst)
                 {
-                    if let Some((_, cv)) = m.consts.get(&item_name) {
-                        return Some(cv.clone());
+                    if let Some(&id) = m.consts.get(&item_name) {
+                        return self.resolve_const(id).map(|(_, v)| v);
                     }
                     if let Some(&tid) = m.types.get(&item_name) {
                         return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
@@ -802,8 +803,8 @@ impl Analyzer {
                         self.instantiate_generic_item(&owner_mod, &item_name, generic_args, span)
                     && let Some(m) = self.modules.get(&inst)
                 {
-                    if let Some((_, cv)) = m.consts.get(&item_name) {
-                        return Some(cv.clone());
+                    if let Some(&id) = m.consts.get(&item_name) {
+                        return self.resolve_const(id).map(|(_, v)| v);
                     }
                     if let Some(&tid) = m.types.get(&item_name) {
                         return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
@@ -821,8 +822,8 @@ impl Analyzer {
                     )
                     && let Some(m) = self.modules.get(&inst)
                 {
-                    if let Some((_, cv)) = m.consts.get(leaf) {
-                        return Some(cv.clone());
+                    if let Some(&id) = m.consts.get(leaf) {
+                        return self.resolve_const(id).map(|(_, v)| v);
                     }
                     if let Some(&tid) = m.types.get(leaf) {
                         return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
@@ -1191,7 +1192,7 @@ impl Analyzer {
             !this.macro_unbound_ellipsis_params.contains(name)
                 && (this.lookup_scope(name).is_some()
                     || this.lookup_global_in_scope(name).is_some()
-                    || this.lookup_const_in_scope(name).is_some()
+                    || this.find_const_in_scope(name).is_some()
                     || this.ct_var_env.contains_key(name)
                     || this
                         .macro_expr_frames
@@ -3198,7 +3199,7 @@ impl Analyzer {
                     return false;
                 }
                 return self.lookup_scope(n).is_some()
-                    || self.lookup_const_in_scope(n).is_some()
+                    || self.find_const_in_scope(n).is_some()
                     || self.lookup_type_in_scope(n).is_some()
                     || self.lookup_fn_in_scope(n).is_some()
                     || self.lookup_global_in_scope(n).is_some()
@@ -5672,33 +5673,35 @@ impl Analyzer {
         Some((lo, hi))
     }
 
-    pub(crate) fn lookup_const_in_scope(&self, name: &str) -> Option<(TypeId, ConstVal)> {
+    pub(crate) fn lookup_const_in_scope(&mut self, name: &str) -> Option<(TypeId, ConstVal)> {
         self.lookup_const_in_scope_with_mod(name).map(|(_, v)| v)
     }
 
     pub(crate) fn lookup_const_in_scope_with_mod(
-        &self,
+        &mut self,
         name: &str,
     ) -> Option<(String, (TypeId, ConstVal))> {
-        self.lookup_const_in_scope_with_mod_rec(name, 0)
+        let (owner, id) = self.find_const_in_scope(name)?;
+        Some((owner, self.resolve_const(id)?))
     }
 
-    fn lookup_const_in_scope_with_mod_rec(
-        &self,
-        name: &str,
-        depth: u32,
-    ) -> Option<(String, (TypeId, ConstVal))> {
+    /// The constant `name` names in the current scope, resolved or not.
+    pub(crate) fn find_const_in_scope(&self, name: &str) -> Option<(String, ConstId)> {
+        self.find_const_in_scope_rec(name, 0)
+    }
+
+    fn find_const_in_scope_rec(&self, name: &str, depth: u32) -> Option<(String, ConstId)> {
         if depth >= 32 {
             return None;
         }
-        let mut fallback: Option<(String, (TypeId, ConstVal))> = None;
+        let mut fallback: Option<(String, ConstId)> = None;
         let eff_unit = self.eff_unit_idx();
         let allowed = self.allowed_unqualified_symbol_modules();
         if let Some(m) = self.modules.get(&self.cur_mod)
             && !m.local_consts.is_empty()
             && let Some(v) = m.local_consts.get(&(eff_unit, String::from(name)))
         {
-            return Some((self.cur_mod.clone(), v.clone()));
+            return Some((self.cur_mod.clone(), *v));
         }
         for amod in &allowed {
             let Some(im) = self.modules.get(amod) else {
@@ -5706,10 +5709,10 @@ impl Analyzer {
             };
             if let Some(v) = im.consts.get(name) {
                 if amod == "__prelude__" || self.is_item_accessible(amod, name) {
-                    return Some((amod.clone(), v.clone()));
+                    return Some((amod.clone(), *v));
                 }
                 if fallback.is_none() {
-                    fallback = Some((amod.clone(), v.clone()));
+                    fallback = Some((amod.clone(), *v));
                 }
             } else if let Some((alias_path, alias_gargs)) = im.fn_aliases.get(name)
                 && alias_gargs.is_empty()
@@ -5718,22 +5721,20 @@ impl Analyzer {
                 if alias_path.len() == 1 {
                     if alias_path[0] != name {
                         if let Some(v) = im.consts.get(&alias_path[0]) {
-                            return Some((amod.clone(), v.clone()));
+                            return Some((amod.clone(), *v));
                         }
                         if amod == &self.cur_mod
                             && let Some(res) =
-                                self.lookup_const_in_scope_with_mod_rec(&alias_path[0], depth + 1)
+                                self.find_const_in_scope_rec(&alias_path[0], depth + 1)
                         {
                             return Some(res);
                         }
                     }
                 } else {
                     let p = alias_path[..alias_path.len() - 1].join("::");
-                    if let Some(res) = self.lookup_const_qualified_with_mod_inner(
-                        &p,
-                        alias_path.last().unwrap(),
-                        false,
-                    ) {
+                    if let Some(res) =
+                        self.find_const_qualified_inner(&p, alias_path.last().unwrap(), false)
+                    {
                         return Some(res);
                     }
                 }
@@ -5743,7 +5744,7 @@ impl Analyzer {
     }
 
     pub(crate) fn lookup_const_qualified(
-        &self,
+        &mut self,
         prefix: &str,
         name: &str,
     ) -> Option<(TypeId, ConstVal)> {
@@ -5752,19 +5753,20 @@ impl Analyzer {
     }
 
     pub(crate) fn lookup_const_qualified_with_mod(
-        &self,
+        &mut self,
         prefix: &str,
         name: &str,
     ) -> Option<(String, (TypeId, ConstVal))> {
-        self.lookup_const_qualified_with_mod_inner(prefix, name, true)
+        let (owner, id) = self.find_const_qualified_inner(prefix, name, true)?;
+        Some((owner, self.resolve_const(id)?))
     }
 
-    fn lookup_const_qualified_with_mod_inner(
+    fn find_const_qualified_inner(
         &self,
         raw_prefix: &str,
         name: &str,
         check_vis: bool,
-    ) -> Option<(String, (TypeId, ConstVal))> {
+    ) -> Option<(String, ConstId)> {
         let aliased = if check_vis {
             self.resolve_module_alias_prefix(raw_prefix)
         } else {
@@ -5778,9 +5780,9 @@ impl Analyzer {
                 .get(&self.cur_mod)
                 .and_then(|m| m.consts.get(name))
         {
-            return Some((self.cur_mod.clone(), v.clone()));
+            return Some((self.cur_mod.clone(), *v));
         }
-        let mut fallback: Option<(String, (TypeId, ConstVal))> = None;
+        let mut fallback: Option<(String, ConstId)> = None;
         if let Some(cur) = self.modules.get(&self.cur_mod) {
             for imp in &cur.imports {
                 if (imp == prefix || imp.ends_with(&suffix))
@@ -5788,10 +5790,10 @@ impl Analyzer {
                     && (!check_vis || self.is_module_visible_from_current_unit(imp, false))
                 {
                     if self.is_item_accessible(imp, name) {
-                        return Some((imp.clone(), v.clone()));
+                        return Some((imp.clone(), *v));
                     }
                     if fallback.is_none() {
-                        fallback = Some((imp.clone(), v.clone()));
+                        fallback = Some((imp.clone(), *v));
                     }
                 }
             }
@@ -5799,16 +5801,16 @@ impl Analyzer {
         if let Some(gmod) = self.generic_infer_mod_matching(prefix, &suffix)
             && let Some(v) = self.modules.get(gmod).and_then(|m| m.consts.get(name))
         {
-            return Some((String::from(gmod), v.clone()));
+            return Some((String::from(gmod), *v));
         }
         if let Some(v) = self.modules.get(prefix).and_then(|m| m.consts.get(name))
             && (!check_vis || self.is_module_visible_from_current_unit(prefix, false))
         {
             if self.is_item_accessible(prefix, name) {
-                return Some((String::from(prefix), v.clone()));
+                return Some((String::from(prefix), *v));
             }
             if fallback.is_none() {
-                fallback = Some((String::from(prefix), v.clone()));
+                fallback = Some((String::from(prefix), *v));
             }
         }
         for (mname, m) in &self.modules {
@@ -5817,10 +5819,10 @@ impl Analyzer {
                 && (!check_vis || self.is_module_visible_from_current_unit(mname, false))
             {
                 if self.is_item_accessible(mname, name) {
-                    return Some((mname.clone(), v.clone()));
+                    return Some((mname.clone(), *v));
                 }
                 if fallback.is_none() {
-                    fallback = Some((mname.clone(), v.clone()));
+                    fallback = Some((mname.clone(), *v));
                 }
             }
         }

@@ -2,7 +2,7 @@
 
 mod abi;
 mod builtins;
-mod dce;
+pub(crate) mod dce;
 mod dwarf;
 mod expr;
 mod float16;

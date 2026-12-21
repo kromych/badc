@@ -5591,3 +5591,46 @@ fn a_case_label_lies_in_the_selector_range() {
         "{errs:?}"
     );
 }
+
+/// A set constructor without a type identifier is a BITSET in an expression,
+/// whatever set its context expects; as a component of a typed constructor
+/// it is a value of the component's type.
+#[test]
+fn an_untyped_set_constructor_is_a_bitset() {
+    let bad = "MODULE U;\nTYPE Small = SET OF [0..31];\nVAR s: Small; b: BITSET;\n\
+               BEGIN\n  b := {1, 3};\n  s := {1, 3};\n  IF s = {} THEN END\nEND U.\n";
+    let errs = compile_modules(&[], &[], bad, CompileOptions::default()).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "expression type is not assignment-compatible with target type",
+            "incompatible SET operand types",
+        ],
+        "{errs:?}"
+    );
+}
+
+/// Components of typed array and record constructors that are untyped set
+/// constructors take the component's set type, in a constant and at run
+/// time.
+#[test]
+fn exec_an_untyped_component_takes_the_component_type() {
+    let src = "
+MODULE Components;
+TYPE S = SET OF [0..7]; A = ARRAY [0..1] OF S; R = RECORD s: S; n: INTEGER END;
+CONST c = A{{1}, {2}}; r = R{{3}, 4};
+VAR a: A; x: R; k: INTEGER; score: CARDINAL;
+BEGIN
+  score := 0;
+  a := c; x := r;
+  IF (1 IN a[0]) AND (2 IN a[1]) AND (3 IN x.s) AND (x.n = 4) THEN INC(score) END;
+  k := 5;
+  a := A{{k}, {}};
+  x := R{{k, 6}, k};
+  IF (a[0] = S{5}) AND (a[1] = S{}) AND (x.s = S{5, 6}) AND (x.n = 5) THEN INC(score) END;
+  HALT(score)
+END Components.
+";
+    run_all_backends(src, 2);
+}

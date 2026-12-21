@@ -7015,6 +7015,8 @@ impl Sema {
         span: Span,
         line: u32,
     ) -> TypedExpr {
+        // A set constructor without a type identifier is a BITSET (PIM4)
+        // whatever set its context expects.
         let target_ty = match ty {
             Some(q) => self.resolve_named_type(q),
             None => expected
@@ -7022,13 +7024,34 @@ impl Sema {
                     let r = self.types.resolve_opaque(e);
                     matches!(
                         self.types.get(r).kind,
-                        M2TypeKind::Set { .. }
-                            | M2TypeKind::Array { .. }
-                            | M2TypeKind::Record { .. }
+                        M2TypeKind::Array { .. } | M2TypeKind::Record { .. }
                     )
                 })
                 .unwrap_or(self.types.ty_bitset),
         };
+        self.check_constructor_of(unit, target_ty, elements, span, line)
+    }
+
+    /// A component of a structured constructor; a constructor without a type
+    /// identifier there is a value of the component's type.
+    fn check_component(&mut self, unit: &CompilationUnit, id: ExprId, ty: M2TypeId) -> TypedExpr {
+        let expr = unit.expr(id);
+        if let ExprKind::Constructor { ty: None, elements } = &expr.kind {
+            let line = Self::line_of(&unit.line_map, expr.span);
+            let e = self.check_constructor_of(unit, ty, elements, expr.span, line);
+            return self.fold_expr(e);
+        }
+        self.check_expr(unit, id, Some(ty))
+    }
+
+    fn check_constructor_of(
+        &mut self,
+        unit: &CompilationUnit,
+        target_ty: M2TypeId,
+        elements: &[ConstructorElement],
+        span: Span,
+        line: u32,
+    ) -> TypedExpr {
         let resolved = self.types.resolve_opaque(target_ty);
         match self.types.get(resolved).kind.clone() {
             M2TypeKind::Set { base, low, .. } => {
@@ -7085,7 +7108,7 @@ impl Sema {
                         self.error(ErrorKind::Type, span, "invalid record constructor element");
                         continue;
                     };
-                    let val = self.check_expr(unit, *e, Some(f.ty));
+                    let val = self.check_component(unit, *e, f.ty);
                     let val = self.coerce(val, f.ty);
                     tfields.push((f.offset, f.ty, val));
                 }
@@ -7146,7 +7169,7 @@ impl Sema {
                             continue;
                         }
                     };
-                    let val = self.check_expr(unit, e_id, Some(elem));
+                    let val = self.check_component(unit, e_id, elem);
                     if is_char_arr
                         && let TypedExprKind::String(ref s) = val.kind
                         && !s.is_empty()

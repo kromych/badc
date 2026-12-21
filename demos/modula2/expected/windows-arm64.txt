@@ -511,6 +511,7 @@ pim/fail longtypes3.mod
 pim/fail missingquote.mod
 pim/fail missingtsize.mod
 pim/fail missingtsize2.mod
+pim/fail multisetf.mod
 pim/fail nested3.mod
 pim/fail opaque.mod
 pim/fail opaque2.mod
@@ -518,6 +519,7 @@ pim/fail opasfail.mod
 pim/fail opcpfail.mod
 pim/fail procmod.mod
 pim/fail setbec.mod
+pim/fail setsnulf.mod
 pim/fail settype.mod
 pim/fail setunknown.mod
 pim/fail setunknown2.mod

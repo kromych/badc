@@ -985,6 +985,11 @@ impl SsaBuilder {
         self.func.is_f32(v)
     }
 
+    /// True when value `v` is in the FP register file.
+    pub(crate) fn is_fp(&self, v: ValueId) -> bool {
+        super::reg_alloc::produces_fp_result(&self.func.insts[v as usize])
+    }
+
     /// Set the source position stamped on every subsequent [`Self::push`]
     /// until the next call. Used by the walker to drive per-statement
     /// DWARF rows and to place the lowering's diagnostics.

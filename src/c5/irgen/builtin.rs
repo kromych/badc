@@ -517,7 +517,16 @@ impl<'a> Walker<'a> {
                 let below = b.binop(BinOp::FltQuiet, v, hi);
                 let fits = b.binop(BinOp::And, above, below);
                 let zero = b.imm(0);
-                b.binop(BinOp::Eq, fits, zero)
+                let flag = b.binop(BinOp::Eq, fits, zero);
+                // The handler takes a scalar's bits as an integer, a wider
+                // value's address as it is.
+                self.report_failed_check_with(b, check.check, flag, |b| {
+                    alloc::vec![match b.is_fp(value) {
+                        true => b.fp_cast(crate::c5::ir::FpCastKind::FpBits, value),
+                        false => value,
+                    }]
+                });
+                return;
             }
             ValueTest::Pointer { short: true, .. } => b.imm(1),
             ValueTest::Pointer {
@@ -589,6 +598,18 @@ impl<'a> Walker<'a> {
         flag: ValueId,
         values: &[ValueId],
     ) {
+        self.report_failed_check_with(b, check, flag, |_| values.to_vec());
+    }
+
+    /// [`Self::report_failed_check`] with the values `values` builds on the
+    /// failing path.
+    pub(super) fn report_failed_check_with(
+        &self,
+        b: &mut SsaBuilder,
+        check: crate::c5::ast::SanitizeCheck,
+        flag: ValueId,
+        values: impl FnOnce(&mut SsaBuilder) -> alloc::vec::Vec<ValueId>,
+    ) {
         // A check its constant operands pass at translation time (C17 6.6)
         // has no failing path to emit.
         if b.peek_const(flag, FLAG_FOLD_DEPTH) == Some(0) {
@@ -599,7 +620,8 @@ impl<'a> Walker<'a> {
         b.branch_zero(flag, join, failed);
         b.expect(None);
         b.switch_to(failed);
-        if self.fail_check(b, check, values) {
+        let values = values(b);
+        if self.fail_check(b, check, &values) {
             b.jmp(join);
         }
         b.switch_to(join);

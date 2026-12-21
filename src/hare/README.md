@@ -249,6 +249,12 @@ macOS arm64, and Windows x64 and arm64, as the gate runs it on each lane.
   result (specification 6.7.36.11): `1.0e300: i32` is -1, `-1.0: u8` is 0.
   `harec` 0.26.3 gives the target instruction's result, which on aarch64
   saturates a conversion to `i32` to 32 bits: `1.0e300: i32` is 0x7fffffff.
+- **Casts of flexible constants**: a flexible integer cast to a float or
+  `rune`, and a flexible float cast to an integer, convert from the value's
+  default type, as `harec` 0.26.3 does and the standard library relies on.
+  The specification's text admits a cast of a flexible value only if its
+  promotion succeeds (6.7.36.7), which takes a flexible integer to integer
+  types only and a flexible float to float types only (6.11.7, 6.11.9).
 - **Language target**: `badc::hare` tracks Hare 0.26.3 (`harec` 0.26.3). Older
   codebases written for Hare 0.24/0.25 that use removed syntax (`@offset`,
   `let @symbol(...)`) or omit `nomem` error handling require upstream updates to

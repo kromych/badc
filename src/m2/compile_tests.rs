@@ -5929,3 +5929,28 @@ fn exec_shortcomplex_is_a_pair_of_shortreal() {
         run_program(prog, 86);
     }
 }
+
+/// Each complex type has its own real component type: RE, IM, and ABS
+/// yield it, and CMPLX without an expected complex type takes the
+/// lower-ranked of its operands' real types.
+#[test]
+fn complex_types_pair_with_their_component_types() {
+    let decls = "MODULE P;\nTYPE C = COMPLEX; R = REAL;\n\
+                 VAR z: C; lz: LONGCOMPLEX; r: R; l: LONGREAL; b: BOOLEAN;\nBEGIN\n";
+    let accepted = "b := RE(z) = r; b := IM(z) = r; b := ABS(z) = r; b := RE(lz) = l;\n\
+                    b := ABS(lz) = l; b := ABS(CMPLX(r, r)) = r; b := ABS(CMPLX(r, l)) = r;\n\
+                    b := ABS(CMPLX(l, 1.0)) = l; lz := lz + CMPLX(r, r); z := CMPLX(1.0, 2.0)\n\
+                    END P.\n";
+    let refused = "b := RE(lz) = r; b := ABS(z) = l; b := ABS(CMPLX(r, r)) = l;\n\
+                   b := ABS(CMPLX(l, r)) = l\nEND P.\n";
+    let opts = CompileOptions::default().with_dialect(Dialect::Iso);
+    let src = format!("{decls}{accepted}");
+    if let Err(errs) = compile_modules(&[], &[], &src, opts.clone()) {
+        panic!("{errs:?}");
+    }
+    let src = format!("{decls}{refused}");
+    let errs = compile_modules(&[], &[], &src, opts).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    let real = "incompatible real operand types";
+    assert_eq!(messages, [real, real, real, real], "{errs:?}");
+}

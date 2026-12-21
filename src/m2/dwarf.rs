@@ -283,6 +283,9 @@ fn spell(types: &TypeTable, tid: M2TypeId, depth: u32) -> String {
     if depth >= MAX_SPELLING_DEPTH {
         return String::from("...");
     }
+    if let Some(name) = types.real_type_name(base) {
+        return String::from(name);
+    }
     let inner = |id| spell(types, id, depth + 1);
     let t = types.get(base);
     match &t.kind {
@@ -296,10 +299,6 @@ fn spell(types: &TypeTable, tid: M2TypeId, depth: u32) -> String {
             (w, true) => return format!("INTEGER{}", w.bits()),
             (w, false) => return format!("CARDINAL{}", w.bits()),
         }),
-        M2TypeKind::Real(RealWidth::F32) => String::from("REAL"),
-        M2TypeKind::Real(RealWidth::F64) => String::from("LONGREAL"),
-        M2TypeKind::Complex(RealWidth::F32) => String::from("COMPLEX"),
-        M2TypeKind::Complex(RealWidth::F64) => String::from("LONGCOMPLEX"),
         M2TypeKind::Address => String::from("ADDRESS"),
         M2TypeKind::Word if t.size < 8 => format!("WORD{}", t.size * 8),
         M2TypeKind::Word => String::from("WORD"),

@@ -551,6 +551,54 @@ impl TypeTable {
         )
     }
 
+    /// The rank of a pervasive real type, lowest for the least precise.
+    pub fn real_rank(&self, id: M2TypeId) -> Option<usize> {
+        let t = self.base_type(id);
+        [self.ty_real, self.ty_longreal]
+            .iter()
+            .position(|&r| r == t)
+    }
+
+    /// Each complex type and its component type.
+    fn complex_pairs(&self) -> [(M2TypeId, M2TypeId); 3] {
+        [
+            (self.ty_complex, self.ty_real),
+            (self.ty_longcomplex, self.ty_longreal),
+            (self.ty_complex_lit, self.ty_longreal),
+        ]
+    }
+
+    /// The component type of complex type `id`, which RE and IM yield.
+    pub fn complex_component(&self, id: M2TypeId) -> Option<M2TypeId> {
+        let t = self.resolve_opaque(id);
+        self.complex_pairs()
+            .into_iter()
+            .find(|&(c, _)| c == t)
+            .map(|(_, r)| r)
+    }
+
+    /// The complex type whose components are of real type `id`.
+    pub fn complex_of(&self, id: M2TypeId) -> Option<M2TypeId> {
+        let t = self.base_type(id);
+        self.complex_pairs()
+            .into_iter()
+            .find(|&(c, r)| r == t && c != self.ty_complex_lit)
+            .map(|(c, _)| c)
+    }
+
+    /// The name of a pervasive real or complex type.
+    pub fn real_type_name(&self, id: M2TypeId) -> Option<&'static str> {
+        [
+            (self.ty_real, "REAL"),
+            (self.ty_longreal, "LONGREAL"),
+            (self.ty_complex, "COMPLEX"),
+            (self.ty_longcomplex, "LONGCOMPLEX"),
+        ]
+        .into_iter()
+        .find(|&(t, _)| t == id)
+        .map(|(_, n)| n)
+    }
+
     pub fn complex_width(&self, id: M2TypeId) -> Option<RealWidth> {
         match self.get(self.resolve_opaque(id)).kind {
             M2TypeKind::Complex(w) => Some(w),

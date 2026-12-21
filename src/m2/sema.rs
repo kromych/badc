@@ -4665,6 +4665,7 @@ impl Sema {
                         ..expr
                     }
                 } else if self.types.real_width(expr.ty) == Some(RealWidth::F32) {
+                    // C's default argument promotion is by size: a float passes as a double.
                     let from = expr.ty;
                     TypedExpr {
                         line: expr.line,
@@ -5936,6 +5937,7 @@ impl Sema {
                     };
                 }
                 let mut bytes = Vec::new();
+                // The components are stored at the type's width.
                 match self.types.complex_width(ty) {
                     Some(RealWidth::F32) => {
                         bytes.extend_from_slice(&(re as f32).to_le_bytes());
@@ -6158,11 +6160,7 @@ impl Sema {
             return err(self.types.ty_error);
         }
         let e = self.check_operand(unit, b, 0, args[0], None);
-        if let Some(rw) = self.types.complex_width(e.ty) {
-            let rty = match rw {
-                RealWidth::F32 => self.types.ty_real,
-                RealWidth::F64 => self.types.ty_longreal,
-            };
+        if let Some(rty) = self.types.complex_component(e.ty) {
             return TypedExpr {
                 kind: TypedExprKind::Abs(Box::new(e)),
                 ty: rty,
@@ -6190,17 +6188,12 @@ impl Sema {
         } = call;
         let err = |ty: M2TypeId| BuiltinCall::fail(ty, span, line);
         let (cty, comp_ty, re_arg, im_arg) = if args.len() == 2 {
-            let exp_concrete =
-                expected.and_then(
-                    |t| match self.types.get(self.types.resolve_opaque(t)).kind {
-                        M2TypeKind::Complex(w) => Some(w),
-                        _ => None,
-                    },
-                );
-            let hint = exp_concrete.map(|w| match w {
-                RealWidth::F32 => self.types.ty_real,
-                RealWidth::F64 => self.types.ty_longreal,
-            });
+            let hint = expected
+                .filter(|&t| {
+                    let t = self.types.resolve_opaque(t);
+                    matches!(self.types.get(t).kind, M2TypeKind::Complex(_))
+                })
+                .and_then(|t| self.types.complex_component(t));
             let re0 = self.check_expr(unit, args[0], hint);
             let im0 = self.check_expr(unit, args[1], hint);
             let r_lit = matches!(
@@ -6211,7 +6204,7 @@ impl Sema {
                 self.types.get(im0.ty).kind,
                 M2TypeKind::IntLit | M2TypeKind::RealLit
             );
-            if exp_concrete.is_none() && r_lit && i_lit {
+            if hint.is_none() && r_lit && i_lit {
                 return TypedExpr {
                     kind: TypedExprKind::ComplexCtor {
                         re: Box::new(re0),
@@ -6222,19 +6215,20 @@ impl Sema {
                     span,
                 };
             }
-            let w = if let Some(w) = exp_concrete {
-                w
-            } else if self.types.real_width(re0.ty) == Some(RealWidth::F32)
-                || self.types.real_width(im0.ty) == Some(RealWidth::F32)
-            {
-                RealWidth::F32
-            } else {
-                RealWidth::F64
-            };
-            let (cty, comp_ty) = match w {
-                RealWidth::F32 => (self.types.ty_complex, self.types.ty_real),
-                RealWidth::F64 => (self.types.ty_longcomplex, self.types.ty_longreal),
-            };
+            // Without a complex result type, the lower-ranked real operand
+            // type gives the components.
+            let comp_ty = hint.unwrap_or_else(|| {
+                [re0.ty, im0.ty]
+                    .into_iter()
+                    .map(|t| self.types.base_type(t))
+                    .filter_map(|t| Some((self.types.real_rank(t)?, t)))
+                    .min()
+                    .map_or(self.types.ty_longreal, |(_, t)| t)
+            });
+            let cty = self
+                .types
+                .complex_of(comp_ty)
+                .unwrap_or(self.types.ty_error);
             let re = self.coerce(re0, comp_ty);
             let im = self.coerce(im0, comp_ty);
             return TypedExpr {
@@ -6248,9 +6242,8 @@ impl Sema {
             };
         } else if args.len() == 3 {
             let cty = self.resolve_type_arg(unit, args[0]);
-            let comp_ty = match self.types.complex_width(cty) {
-                Some(RealWidth::F32) => self.types.ty_real,
-                Some(RealWidth::F64) => self.types.ty_longreal,
+            let comp_ty = match self.types.complex_component(cty) {
+                Some(t) => t,
                 None => {
                     self.error(
                         ErrorKind::Type,
@@ -6295,9 +6288,8 @@ impl Sema {
             return err(self.types.ty_error);
         }
         let e = self.check_expr(unit, args[0], None);
-        let rty = match self.types.complex_width(e.ty) {
-            Some(RealWidth::F32) => self.types.ty_real,
-            Some(RealWidth::F64) => self.types.ty_longreal,
+        let rty = match self.types.complex_component(e.ty) {
+            Some(t) => t,
             None => {
                 self.error(ErrorKind::Type, e.span, "RE/IM expects complex operand");
                 return err(self.types.ty_error);
@@ -8024,12 +8016,8 @@ impl Sema {
             };
         }
         if expr.ty == self.types.ty_complex_lit
-            && let Some(rw) = self.types.complex_width(dst)
+            && let Some(comp_ty) = self.types.complex_component(dst)
         {
-            let comp_ty = match rw {
-                RealWidth::F32 => self.types.ty_real,
-                RealWidth::F64 => self.types.ty_longreal,
-            };
             let line = expr.line;
             let span = expr.span;
             return match expr.kind {

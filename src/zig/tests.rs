@@ -8112,6 +8112,67 @@ pub fn main() u8 {
     );
 }
 
+/// A loop passes its result location to its `break` operands and `else`:
+/// under `&` each yields a pointer to its place, a destructuring joins them
+/// element by element, and under `_ =` they join no peer type.
+#[test]
+fn a_loop_passes_its_result_location_to_breaks_and_else() {
+    run_zig_both(
+        r#"
+const assert = @import("std").debug.assert;
+var c: bool = true;
+pub fn main() u8 {
+    var v: u32 = 1;
+    var w: u32 = 2;
+    var n: u32 = 0;
+    const p = &(while (n < 3) : (n += 1) {
+        if (n == 1 and c) break v;
+    } else w);
+    comptime assert(@TypeOf(p) == *u32);
+    p.* = 5;
+    const q = &(for (0..2) |i| {
+        if (i == 7) break v;
+    } else w);
+    q.* = 9;
+    const a, const b = while (n < 9) : (n += 1) {
+        if (n == 4) break .{ @as(u8, 200), 2 };
+    } else .{ 3, @as(u16, 400) };
+    comptime assert(@TypeOf(a) == u8 and @TypeOf(b) == u16);
+    _ = while (n < 20) : (n += 1) {
+        if (c) break @as(u8, 7);
+    } else true;
+    _ = for (0..2) |_| {
+        if (c) break null;
+    } else 7;
+    return @intCast(v + w + a / 100 + b);
+}
+"#,
+        18,
+    );
+    // A store to the place after `&` is seen through the pointer.
+    run_zig_both(
+        r#"
+var c: bool = true;
+pub fn main() u8 {
+    var v: u32 = 1;
+    const w: u32 = 2;
+    var n: u32 = 0;
+    const p = &(while (n < 3) : (n += 1) {
+        if (n == 1 and c) break v;
+    } else w);
+    v = 40;
+    var k: u32 = 0;
+    const q = &(for (0..2) |i| {
+        if (i == 1 and c) break k;
+    } else w);
+    k = 2;
+    return @intCast(p.* + q.*);
+}
+"#,
+        42,
+    );
+}
+
 #[test]
 fn overlapping_array_assignment_reads_the_source_first() {
     run_zig_both(

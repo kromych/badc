@@ -2507,24 +2507,22 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// Whether `expr_id` passes the result location `rl` to its branches:
-    /// an `if` with an `else`, a `switch`, and a labeled block pass any; a
-    /// `catch`, `orelse`, and an `if` with no `else` pass a result type or a
-    /// discard; a loop passes a result type.
+    /// an `if` with an `else`, a `switch`, a labeled block, and a loop pass
+    /// any; a `catch`, `orelse`, and an `if` with no `else` pass a result
+    /// type or a discard.
     fn passes_result(&self, expr_id: ExprId, rl: &ResultLoc) -> bool {
-        let (ty, discard) = match rl {
-            ResultLoc::None | ResultLoc::Ty(_) => (true, true),
-            ResultLoc::Discard => (false, true),
-            ResultLoc::Ref(_) | ResultLoc::Destructure(_) => (false, false),
-        };
+        let discard = !matches!(rl, ResultLoc::Ref(_) | ResultLoc::Destructure(_));
         match &self.sema.files[self.file.0 as usize].ast.expr(expr_id).kind {
             ExprKind::If { else_expr, .. } => discard || else_expr.is_some(),
-            ExprKind::Switch { .. } | ExprKind::Block { label: Some(_), .. } => true,
+            ExprKind::Switch { .. }
+            | ExprKind::Block { label: Some(_), .. }
+            | ExprKind::While { .. }
+            | ExprKind::For { .. } => true,
             ExprKind::Catch { .. } => discard,
             ExprKind::Binary {
                 op: BinaryOp::Orelse,
                 ..
             } => discard,
-            ExprKind::While { .. } | ExprKind::For { .. } => ty,
             _ => false,
         }
     }

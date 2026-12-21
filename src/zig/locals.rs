@@ -82,6 +82,9 @@ struct Target<'a> {
     label: Option<&'a Label>,
     kind: Kind,
     used: bool,
+    /// An unlabeled `break` or `continue` reaches it: a loop's body, not its
+    /// `else`.
+    unlabeled: bool,
     rl: Rl,
     cont: Rl,
 }
@@ -332,7 +335,7 @@ impl<'a> Walker<'a> {
                 Frame::Target(t) => {
                     let hit = match label {
                         Some(name) => t.label.is_some_and(|l| l.name == name),
-                        None => matches!(t.kind, Kind::While | Kind::For),
+                        None => t.unlabeled,
                     };
                     if hit {
                         t.used |= label.is_some();
@@ -360,6 +363,7 @@ impl<'a> Walker<'a> {
         }
         self.frames.push(Frame::Target(Target {
             label: label.as_ref(),
+            unlabeled: matches!(kind, Kind::While | Kind::For),
             kind,
             used: false,
             rl,
@@ -474,12 +478,15 @@ impl<'a> Walker<'a> {
                 self.expr(*cond, if by_ref { Rl::Ref } else { Rl::Val });
                 let mark = self.frames.len();
                 self.target(label, Kind::While, rl.place(), Rl::Val);
+                let inner = self.frames.len();
                 self.capture(capture, Cat::Capture);
                 self.exprs([*cont, Some(*body)]);
-                self.close(mark);
+                self.close(inner);
                 if let Some(e) = else_expr {
+                    self.loop_else(mark);
                     self.branch(else_capture, *e, rl);
                 }
+                self.close(mark);
             }
             ExprKind::For {
                 label,
@@ -497,14 +504,17 @@ impl<'a> Walker<'a> {
                 }
                 let mark = self.frames.len();
                 self.target(label, Kind::For, rl.place(), Rl::Val);
+                let inner = self.frames.len();
                 for c in captures {
                     self.declare(&c.name, c.span, Cat::Capture);
                 }
                 self.expr(*body, Rl::Val);
-                self.close(mark);
+                self.close(inner);
                 if let Some(e) = else_expr {
+                    self.loop_else(mark);
                     self.expr(*e, rl.place());
                 }
+                self.close(mark);
             }
             ExprKind::Switch {
                 label,
@@ -579,6 +589,15 @@ impl<'a> Walker<'a> {
     }
 
     /// A branch of an `if`, a `while`'s `else`, with its capture in scope.
+    /// The loop target at `mark` while its `else` is analyzed: a `break` to
+    /// its label reaches it, an unlabeled one the loop around it, as
+    /// AstGen's `whileExpr` and `forExpr` scope the `else`.
+    fn loop_else(&mut self, mark: usize) {
+        if let Some(Frame::Target(t)) = self.frames.get_mut(mark) {
+            t.unlabeled = false;
+        }
+    }
+
     fn branch(&mut self, capture: &'a Option<Capture>, body: ExprId, rl: Rl) {
         let mark = self.frames.len();
         self.frames.push(Frame::Scope);
@@ -1076,6 +1095,10 @@ fn f() void {
     g: switch (x) { else => continue :g 1 }
     h: {
         break :h;
+    }
+    i: while (true) {} else break :i;
+    j: for (xs) |_| {} else {
+        break :j;
     }
 }
 fn r() void {

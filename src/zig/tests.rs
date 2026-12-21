@@ -14298,6 +14298,28 @@ pub fn main() u8 {
     );
 }
 
+/// A loop's label is in scope in its `else`: a `break` there to the label
+/// uses it and leaves the loop.
+#[test]
+fn a_loop_label_used_only_in_its_else_is_used() {
+    run_zig_both(
+        r#"
+var c: bool = true;
+var rt: u8 = 4;
+pub fn main() u8 {
+    var n: u32 = 0;
+    const t = outer: while (n < 2) : (n += 1) {
+        if (!c) break rt;
+    } else {
+        break :outer rt + 39;
+    };
+    return t;
+}
+"#,
+        43,
+    );
+}
+
 /// A C pointer joins a single-item, many-item, or optional pointer to a
 /// child it coerces with in memory as a C pointer with the qualifiers of
 /// both, as Zig's `c_ptr` peer strategy.

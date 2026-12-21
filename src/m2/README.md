@@ -782,7 +782,7 @@ procedure marks (14), and a PIM module body's `FINALLY` (2).
 ## Limitations and Unimplemented Features
 
 - **GNU Modula-2 extensions**: of gm2's own implementation modules, 48 of
-  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 37 of the 44 in
+  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 38 of the 44 in
   `gm2-libs` under `gm2-pim`; the extensions listed under
   [Other Modula-2 Sources](#other-modula-2-sources) stop the others.
 

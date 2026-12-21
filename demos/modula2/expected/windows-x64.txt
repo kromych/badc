@@ -165,6 +165,7 @@ dynamic/pass testzero.mod
 dynamic/pass wc.mod
 extensions/pass align.mod
 extensions/pass align2.mod
+extensions/pass co.mod
 extensions/pass hello.mod
 extensions/pass intsize8.mod
 extensions/pass optparam.mod
@@ -172,6 +173,7 @@ extensions/pass optparam2.mod
 extensions/pass set8.mod
 extensions/pass set8a.mod
 extensions/pass set8b.mod
+extensions/pass testco.mod
 extensions/run/pass callingc.mod
 extensions/run/pass callingc10.mod
 extensions/run/pass callingc11.mod
@@ -302,6 +304,7 @@ gm2-libs@gm2 MemUtils.mod
 gm2-libs@gm2 NumberIO.mod
 gm2-libs@gm2 OptLib.mod
 gm2-libs@gm2 PushBackInput.mod
+gm2-libs@gm2 RTExceptions.mod
 gm2-libs@gm2 SArgs.mod
 gm2-libs@gm2 SCmdArgs.mod
 gm2-libs@gm2 SEnvironment.mod

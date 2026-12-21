@@ -198,6 +198,9 @@ enum Sym {
 struct ModuleExports {
     name: String,
     items: BTreeMap<String, Sym>,
+    /// Every declaration of a definition module, exported or not, which its
+    /// implementation module sees.
+    def_decls: BTreeMap<String, Sym>,
     /// A definition module's imports, which its implementation module sees.
     def_imports: Vec<Import>,
 }
@@ -689,6 +692,7 @@ impl Sema {
         self.modules.push(ModuleExports {
             name: name.clone(),
             items: BTreeMap::new(),
+            def_decls: BTreeMap::new(),
             def_imports: Vec::new(),
         });
         self.module_by_name.insert(name, id);
@@ -934,6 +938,13 @@ impl Sema {
         self.resolve_decl_types_and_sigs(unit, &dm.decls, true, true, None);
 
         let scope = self.pop_scope();
+        let mut decls = BTreeMap::new();
+        for name in &declared_names {
+            if let Some(sym) = scope.get(name) {
+                decls.insert(name.clone(), sym.clone());
+                self.export_enum_variants(sym, &scope, &mut decls);
+            }
+        }
         let mut exports = BTreeMap::new();
         if let Some(exp) = &dm.export {
             for n in &exp.names {
@@ -949,14 +960,10 @@ impl Sema {
                 }
             }
         } else {
-            for name in declared_names {
-                if let Some(sym) = scope.get(&name) {
-                    exports.insert(name, sym.clone());
-                    self.export_enum_variants(sym, &scope, &mut exports);
-                }
-            }
+            exports = decls.clone();
         }
         self.modules[mid].items = exports;
+        self.modules[mid].def_decls = decls;
         self.modules[mid].def_imports = dm.imports.clone();
         self.prefix_stack.pop();
     }
@@ -1004,7 +1011,15 @@ impl Sema {
             );
             return;
         };
-        let def_items = self.modules[def_mid].items.clone();
+        // A pseudo-module such as SYSTEM has no definition module; its
+        // declarations are its exports.
+        let m = &self.modules[def_mid];
+        let def_items = if m.def_decls.is_empty() {
+            &m.items
+        } else {
+            &m.def_decls
+        }
+        .clone();
         let def_imports = self.modules[def_mid].def_imports.clone();
         self.prefix_stack.push(im.name.name.clone());
         self.push_scope();

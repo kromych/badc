@@ -5888,3 +5888,29 @@ END Coro.
 ";
     run_all_backends_in(Dialect::Iso, src, 2);
 }
+
+/// An implementation module sees every declaration of its definition
+/// module; the definition's EXPORT list governs only its importers.
+#[test]
+fn exec_an_implementation_sees_unexported_definitions() {
+    let def = "DEFINITION MODULE D;\nEXPORT QUALIFIED Run;\n\
+               TYPE Handler = PROCEDURE (): INTEGER; Colour = (red, green);\n\
+               CONST Base = 30;\nPROCEDURE Run(h: Handler): INTEGER;\nEND D.\n";
+    let imp = "IMPLEMENTATION MODULE D;\n\
+               PROCEDURE Run(h: Handler): INTEGER;\nVAR c: Colour;\n\
+               BEGIN\n  c := green;\n  RETURN h() + Base + VAL(INTEGER, ORD(c))\nEND Run;\nEND D.\n";
+    let main = "MODULE Main;\nIMPORT D;\nPROCEDURE Ten(): INTEGER;\nBEGIN RETURN 10 END Ten;\n\
+                BEGIN\n  HALT(D.Run(Ten))\nEND Main.\n";
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
+    let prog = compile_modules(&[def], &[imp], main, opts.clone())
+        .unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    run_program(prog, 41);
+    let outside = "MODULE Main;\nIMPORT D;\nVAR h: D.Handler;\nEND Main.\n";
+    let errs = compile_modules(&[def], &[imp], outside, opts).unwrap_err();
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["module 'D' does not export 'Handler'"],
+        "{errs:?}"
+    );
+}

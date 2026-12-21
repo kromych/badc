@@ -1193,3 +1193,22 @@ fn a_compound_assignment_takes_a_value_assignable_to_the_object() {
         assert!(format!("{err}").contains(msg), "{bad}: {err}");
     }
 }
+
+/// A for loop whose condition evaluates to true as a constant has type never
+/// unless it breaks.
+#[test]
+fn a_loop_whose_condition_is_constant_true_never_ends() {
+    for ok in [
+        "fn f(n: int) int = { for (!false) { if (n > 3) return n; }; };",
+        "def T = true; fn f(n: int) int = { for (T && 1 < 2) { if (n > 3) return n; }; };",
+        "fn f(n: int) int = { let i = 0; for (!false) { i += 1; if (i > n) break; }; return i; };",
+    ] {
+        parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    let bad = "fn f(n: int) int = { for (!false) { if (n > 3) break; }; };";
+    let err = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+        .map(|_| ())
+        .expect_err(bad);
+    assert!(format!("{err}").contains("not assignable"), "{bad}: {err}");
+}

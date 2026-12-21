@@ -3970,7 +3970,15 @@ impl<'a> FnAnalyzer<'a> {
                 }
             };
             let tmp = self.alloc_local(String::from("__orelse"), l.ty, false, None, span);
+            let held = HirExpr {
+                kind: HirExprKind::Local(tmp),
+                ty: l.ty,
+                span,
+            };
+            let unwrapped = self.payload_hir(held.clone(), inner_ty, c_ptr, span);
+            self.check_payload(&unwrapped, rl);
             let r = self.check_expr_rl(rhs_expr, rl);
+            let r = self.check_branch(rhs_expr, r, rl.ty());
             let discard = *rl == ResultLoc::Discard;
             let res_ty = if discard {
                 TypeId::VOID
@@ -3981,12 +3989,6 @@ impl<'a> FnAnalyzer<'a> {
                 let r_at = Some(self.expr_span(rhs_expr));
                 self.merge_type(target_ty, span, (inner_ty, l_at), (r.ty, r_at))
             };
-            let held = HirExpr {
-                kind: HirExprKind::Local(tmp),
-                ty: l.ty,
-                span,
-            };
-            let unwrapped = self.payload_hir(held.clone(), inner_ty, c_ptr, span);
             let unwrap = match discard {
                 true => self.discard_value(unwrapped),
                 false => self.coerce_hir(unwrapped, res_ty),
@@ -5318,6 +5320,16 @@ impl<'a> FnAnalyzer<'a> {
             };
         }
         let tmp = self.alloc_local(String::from("__catch"), lhs.ty, false, None, span);
+        let payload = HirExpr {
+            kind: HirExprKind::ErrorUnionPayload(Box::new(HirExpr {
+                kind: HirExprKind::Local(tmp),
+                ty: lhs.ty,
+                span,
+            })),
+            ty: payload_ty,
+            span,
+        };
+        self.check_payload(&payload, rl);
         let err_local = self.alloc_local(
             capture.unwrap_or("__catch_err").into(),
             err_ty,
@@ -5355,7 +5367,10 @@ impl<'a> FnAnalyzer<'a> {
                 ty: TypeId::NORETURN,
                 span,
             },
-            _ => self.check_expr_rl(rhs_expr, rl),
+            _ => {
+                let r = self.check_expr_rl(rhs_expr, rl);
+                self.check_branch(rhs_expr, r, rl.ty())
+            }
         };
         self.scopes.pop();
 
@@ -5368,15 +5383,6 @@ impl<'a> FnAnalyzer<'a> {
             let l_at = Some(self.expr_span(lhs_expr));
             let r_at = Some(self.expr_span(rhs_expr));
             self.merge_type(target_ty, span, (payload_ty, l_at), (rhs.ty, r_at))
-        };
-        let payload = HirExpr {
-            kind: HirExprKind::ErrorUnionPayload(Box::new(HirExpr {
-                kind: HirExprKind::Local(tmp),
-                ty: lhs.ty,
-                span,
-            })),
-            ty: payload_ty,
-            span,
         };
         let ok_val = match discard {
             true => self.discard_value(payload),
@@ -7281,7 +7287,8 @@ impl<'a> FnAnalyzer<'a> {
         break_ty: Option<TypeId>,
     ) -> (HirExpr, Option<(u32, LabelBreaks)>) {
         let Some(name) = label else {
-            return (self.check_expr_rl(e, rl), None);
+            let h = self.check_expr_rl(e, rl);
+            return (self.check_branch(e, h, rl.ty()), None);
         };
         let id = self.sema.fresh_label();
         let mut sc = Scope::new();
@@ -7289,6 +7296,7 @@ impl<'a> FnAnalyzer<'a> {
         (sc.break_rl, sc.break_ty) = (rl.clone(), break_ty);
         self.scopes.push(sc);
         let h = self.check_expr_rl(e, rl);
+        let h = self.check_branch(e, h, rl.ty());
         let sc = self.scopes.pop().unwrap();
         (
             h,
@@ -10408,6 +10416,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
         let b = self.check_expr_rl(p.body, rl);
+        let b = self.check_branch(p.body, b, rl.ty());
         self.scopes.pop();
         if stmts.is_empty() {
             return b;
@@ -10780,7 +10789,7 @@ impl<'a> FnAnalyzer<'a> {
             // Without a result type, the operand is coerced once, to the peer
             // type of all the `break`s, where its block or loop ends.
             Box::new(match self.result_type(target_ty) {
-                Some(t) => self.coerce_hir(h, t),
+                Some(t) => self.coerce_value(ve, h, t),
                 None => h,
             })
         });
@@ -12555,13 +12564,14 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// Reports the coercion of `value`, analyzed from `src` in the current
-    /// scope, to `dst` where Zig rejects it: a run-time number coerces only
-    /// to a type holding all its values, a comptime-known one if it fits,
-    /// and any other value as `coercion_ok` decides.
+    /// scope or a run-time value with no source, to `dst` where Zig rejects
+    /// it: a run-time number coerces only to a type holding all its values,
+    /// a comptime-known one if it fits, and any other value as
+    /// `coercion_ok` decides.
     /// The comptime value coerced to `dst`'s payload, when that decided it.
     fn check_coercion(
         &mut self,
-        src: ExprId,
+        src: Option<ExprId>,
         value: &HirExpr,
         dst: TypeId,
     ) -> Option<TypedComptime> {
@@ -12619,14 +12629,14 @@ impl<'a> FnAnalyzer<'a> {
                 && matches!(self.sema.types.get(target), TypeKind::Union(_)) =>
             {
                 self.const_value(value).is_none().then_some(())?;
-                let cv = self.try_eval_comptime(src, None)?;
+                let cv = self.try_eval_comptime(src?, None)?;
                 let known = !matches!(cv.val, ComptimeVal::RuntimeValue);
                 return known
                     .then(|| (self.sema).coerce_comptime(self.file, value.span, cv, target));
             }
             _ if self.sema.runtime_coerces(num_src, num_dst) => {
                 if !self.sema.coercion_ok(value.ty, dst, false)
-                    && !(self.try_eval_comptime(src, None).is_some()
+                    && !(src.and_then(|s| self.try_eval_comptime(s, None)).is_some()
                         && self.sema.coercion_ok(value.ty, dst, true))
                 {
                     (self.sema).err_coercion(self.file, value.span, value.ty, dst);
@@ -12635,7 +12645,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             _ => {}
         }
-        match self.try_eval_comptime(src, None) {
+        match src.and_then(|s| self.try_eval_comptime(s, None)) {
             Some(_) if !self.sema.coercion_ok(value.ty, dst, true) => {
                 (self.sema).err_coercion(self.file, value.span, value.ty, dst);
                 None
@@ -12658,12 +12668,22 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// A branch of an `if` with the result type `result`: its value is
-    /// coerced to it, in the scope of the branch's capture.
+    /// A branch value, a prong, a handler, an `else`, or a `break` operand,
+    /// with its coercion to the result type `result` checked where it is
+    /// analyzed, in the scope of its capture, as Zig's `rvalue` coerces it.
     fn check_branch(&mut self, src: ExprId, value: HirExpr, result: Option<TypeId>) -> HirExpr {
         match result {
             Some(t) => self.checked_value(src, value, t),
             None => value,
+        }
+    }
+
+    /// The payload `value` a `catch` or `orelse` yields with its operand at
+    /// run time, checked against the result type of `rl` ahead of the
+    /// handler, as Zig's `orelseCatchExpr` coerces it.
+    fn check_payload(&mut self, value: &HirExpr, rl: &ResultLoc) {
+        if let Some(t) = self.result_type(rl.ty()) {
+            self.check_coercion(None, value, t);
         }
     }
 
@@ -12678,7 +12698,7 @@ impl<'a> FnAnalyzer<'a> {
     /// has no such coercion: a float's to an integer, an enum's to a union.
     /// A `value` with effects is still evaluated, for them.
     fn checked_value(&mut self, src: ExprId, value: HirExpr, dst: TypeId) -> HirExpr {
-        let known = self.check_coercion(src, &value, dst);
+        let known = self.check_coercion(Some(src), &value, dst);
         let t = &self.sema.types;
         let enum_union = |c: &TypedComptime| {
             matches!(t.get(value.ty), TypeKind::Enum(_))

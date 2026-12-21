@@ -15348,6 +15348,47 @@ fn assert_rejects(src: &str, want: &str) {
     );
 }
 
+/// A `switch` prong, a `catch` or `orelse` payload and handler, a loop's
+/// `else`, and a `break` operand are each checked against the result type
+/// where they are analyzed, as an `if` branch is.
+#[test]
+fn every_branch_value_is_checked_against_the_result_type() {
+    let pre = "var c: bool = true;\nvar rt_u: u32 = 5;\n\
+               fn eu(x: bool) !u32 { return if (x) 1 else error.Bad; }\n";
+    for (body, want) in [
+        (
+            "const b: void = switch (@intFromBool(c)) { 0 => {}, else => rt_u }; _ = b;",
+            "expected type `void`, found `u32`",
+        ),
+        (
+            "const d: void = eu(c) catch {}; _ = d;",
+            "expected type `void`, found `u32`",
+        ),
+        (
+            "const d: u8 = eu(c) catch rt_u; _ = d;",
+            "expected type `u8`, found `u32`",
+        ),
+        (
+            "var o: ?u8 = null; _ = &o; const e: u8 = o orelse rt_u; _ = e;",
+            "expected type `u8`, found `u32`",
+        ),
+        (
+            "const f: void = while (c) { break; } else rt_u; _ = f;",
+            "expected type `void`, found `u32`",
+        ),
+        (
+            "const f: void = for (0..2) |_| { if (c) break rt_u; }; _ = f;",
+            "expected type `void`, found `u32`",
+        ),
+        (
+            "const a: void = blk: { if (c) break :blk {}; break :blk rt_u; }; _ = a;",
+            "expected type `void`, found `u32`",
+        ),
+    ] {
+        assert_rejects(&format!("{pre}pub fn main() void {{ {body} }}"), want);
+    }
+}
+
 /// As Zig's `resolveAnalyzedBlock`, values of a comptime-only type merged
 /// by run-time control flow -- the `break`s of a block, loop, or labeled
 /// switch, or the `return`s of an inline call -- are rejected.

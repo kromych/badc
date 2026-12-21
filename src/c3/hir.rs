@@ -379,6 +379,36 @@ pub struct TypedExpr {
     pub span: Span,
 }
 
+/// A union a member access or initializer passes through: its offset in
+/// the object accessed and the direct member taken, `None` for an access
+/// into an anonymous struct or union member of the union.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnionPick {
+    pub offset: u64,
+    pub member: Option<u32>,
+}
+
+/// An initializer of a struct or union literal: the place it writes, the
+/// unions its designator passes through in order, and the value.
+#[derive(Debug, Clone)]
+pub struct FieldInit {
+    pub offset: u64,
+    pub bitfield: Option<BitFieldInfo>,
+    pub unions: Box<[UnionPick]>,
+    pub value: TypedExpr,
+}
+
+impl FieldInit {
+    pub fn new(offset: u64, bitfield: Option<BitFieldInfo>, value: TypedExpr) -> Self {
+        Self {
+            offset,
+            bitfield,
+            unions: Box::default(),
+            value,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TypedExprKind {
     Const(ConstVal),
@@ -391,10 +421,14 @@ pub enum TypedExprKind {
     ExternFnRef(FnId),
     Deref(Box<TypedExpr>),
     AddrOf(Box<TypedExpr>),
+    /// A member: `member` indexes the flattened fields of the struct or
+    /// union `base` names it in, `None` for a member found through an
+    /// `inline` one or a part of a built-in aggregate.
     Field {
         base: Box<TypedExpr>,
         offset: u64,
         bitfield: Option<BitFieldInfo>,
+        member: Option<u32>,
     },
     Index {
         base: Box<TypedExpr>,
@@ -457,7 +491,7 @@ pub enum TypedExprKind {
         on_miss: Option<Box<TypedStmt>>,
     },
     StructLit {
-        fields: Vec<(u64, Option<BitFieldInfo>, TypedExpr)>,
+        fields: Vec<FieldInit>,
     },
     ArrayLit(Vec<TypedExpr>),
     VectorSplat(Box<TypedExpr>),

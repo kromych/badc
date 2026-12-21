@@ -10,7 +10,9 @@ use core::cmp::Ordering;
 use super::Analyzer;
 use crate::c3::ast::{BinaryOp, Expr};
 use crate::c3::float16::{self as fp, FloatKind};
-use crate::c3::hir::{GlobalInit, LocalId, TypedExpr, TypedExprKind, TypedStmtKind, TypedUnaryOp};
+use crate::c3::hir::{
+    GlobalInit, LocalId, TypedExpr, TypedExprKind, TypedStmtKind, TypedUnaryOp, UnionPick,
+};
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
 use crate::c5::bigint::BigInt;
 
@@ -37,7 +39,7 @@ enum Num {
 /// of a constant, or a folded value.
 enum Obj<'a> {
     Expr(&'a TypedExpr),
-    Val(ConstVal),
+    Val(ConstVal, TypeId),
 }
 
 const TWO_64: f64 = 18_446_744_073_709_551_616.0;
@@ -220,8 +222,8 @@ impl Analyzer {
             | TypedExprKind::Field { .. }
             | TypedExprKind::Index { .. }
             | TypedExprKind::Deref(_) => {
-                let (obj, oty, off) = self.fold_place(e, temps, d)?;
-                self.read_const(&obj, oty, off, e.ty, temps, d)?
+                let (obj, off, picks) = self.fold_place(e, temps, d)?;
+                self.read_const(&obj, off, e.ty, &picks, temps, d)?
             }
             TypedExprKind::AddrOf(p) => {
                 let (gid, offset) = self.const_address(p, temps, d)?;
@@ -251,7 +253,7 @@ impl Analyzer {
                 ConstVal::List(vals)
             }
             TypedExprKind::StructLit { .. } if self.elem_of(e.ty).is_some() => {
-                self.read_const(&Obj::Expr(e), e.ty, 0, e.ty, temps, d)?
+                self.read_const(&Obj::Expr(e), 0, e.ty, &[], temps, d)?
             }
             TypedExprKind::VectorSplat(x) => {
                 let (_, len) = self.types.vector_info(e.ty)?;
@@ -358,18 +360,55 @@ impl Analyzer {
         matches!(&self.types.get(repr).kind, TypeKind::Struct(l) if l.is_union)
     }
 
-    /// Whether the `ty` member at `off` of an `owner` is the only member
-    /// there. TODO(#3183): the HIR names a member by its offset, which
-    /// does not tell the members of a union apart, so none of them is read.
-    fn names_one_member(&self, owner: TypeId, off: u64, ty: TypeId) -> bool {
-        let TypeKind::Struct(l) = &self.types.get(self.types.underlying_repr(owner)).kind else {
-            return true;
+    /// Appends the unions the member `name` of `owner` lies in, in path
+    /// order at offsets from `base`; false when `owner` has no such member.
+    /// A read takes no member of a union when it reaches into an anonymous
+    /// member of it, as c3c reads a union constant only through the direct
+    /// member it was initialized through; an initializer takes the direct
+    /// member holding the one it sets.
+    pub(crate) fn union_picks(
+        &self,
+        owner: TypeId,
+        name: &str,
+        base: u64,
+        write: bool,
+        out: &mut Vec<UnionPick>,
+    ) -> bool {
+        let ty = self.types.unwrap_distinct(owner);
+        let TypeKind::Struct(l) = &self.types.get(ty).kind else {
+            return false;
         };
-        let end = off + self.types.size_of(ty);
-        let overlaps = |f: &&crate::c3::types::FieldLayout| {
-            f.offset < end && off < f.offset + self.types.size_of(f.ty)
+        let Some(direct) = self.struct_direct_members.get(&ty) else {
+            return false;
         };
-        !l.is_union && l.fields.iter().filter(overlaps).count() == 1
+        let is_inline = |m: &str| l.fields.iter().any(|f| f.is_inline && f.name == m);
+        for pass in 0..2 {
+            for (i, m) in direct.iter().enumerate() {
+                let named = pass == 0 && !m.is_anonymous && m.name == name;
+                let inner = if pass == 0 {
+                    m.is_anonymous
+                } else {
+                    is_inline(&m.name)
+                };
+                if !named && !inner {
+                    continue;
+                }
+                let mark = out.len();
+                if l.is_union {
+                    let taken = named || write || !m.is_anonymous;
+                    let member = taken.then(|| u32::try_from(i).ok()).flatten();
+                    out.push(UnionPick {
+                        offset: base,
+                        member,
+                    });
+                }
+                if named || self.union_picks(m.ty, name, base + m.offset, write, out) {
+                    return true;
+                }
+                out.truncate(mark);
+            }
+        }
+        false
     }
 
     fn same_repr(&self, a: TypeId, b: TypeId) -> bool {
@@ -427,15 +466,15 @@ impl Analyzer {
         }
     }
 
-    /// The constant object `e` designates, its type, and the byte offset
-    /// into it: a constant global, a folded local, or a member or element
-    /// of one.
+    /// The constant object `e` designates, the byte offset into it, and
+    /// the unions the path to it takes: a constant global, a folded local,
+    /// or a member or element of one.
     fn fold_place<'a>(
         &'a self,
         e: &'a TypedExpr,
         temps: &mut FoldTemps,
         d: u8,
-    ) -> Option<(Obj<'a>, TypeId, u64)> {
+    ) -> Option<(Obj<'a>, u64, Vec<UnionPick>)> {
         if d > MAX_DEPTH {
             return None;
         }
@@ -446,7 +485,7 @@ impl Analyzer {
                     return None;
                 }
                 if let Some(init) = &info.const_init {
-                    return Some((Obj::Expr(init), info.ty, 0));
+                    return Some((Obj::Expr(init), 0, Vec::new()));
                 }
                 let val = match self.global_inits.get(g.0 as usize)?.as_ref()? {
                     GlobalInit::Bytes(b) => ConstVal::Bytes(b.clone()),
@@ -456,18 +495,28 @@ impl Analyzer {
                     GlobalInit::StringSlice(b) => ConstVal::String(b.clone()),
                     _ => return None,
                 };
-                Some((Obj::Val(val), info.ty, 0))
+                Some((Obj::Val(val, info.ty), 0, Vec::new()))
             }
             TypedExprKind::Field {
                 base,
                 offset,
                 bitfield,
+                member,
             } => {
-                if bitfield.is_some() || !self.names_one_member(base.ty, *offset, e.ty) {
+                let (obj, off, mut picks) = self.fold_place(base, temps, d + 1)?;
+                let name = match &self.types.get(self.types.unwrap_distinct(base.ty)).kind {
+                    TypeKind::Struct(l) => member.and_then(|m| l.fields.get(m as usize)),
+                    _ => None,
+                }
+                .map(|f| f.name.as_str());
+                let known = match name {
+                    Some(n) => self.union_picks(base.ty, n, off, false, &mut picks),
+                    None => !self.is_union(base.ty),
+                };
+                if bitfield.is_some() || !known {
                     return None;
                 }
-                let (obj, oty, off) = self.fold_place(base, temps, d + 1)?;
-                Some((obj, oty, off.checked_add(*offset)?))
+                Some((obj, off.checked_add(*offset)?, picks))
             }
             TypedExprKind::Index {
                 base,
@@ -483,36 +532,36 @@ impl Analyzer {
                     return None;
                 }
                 let step = i.checked_mul(*elem_size)?;
-                let (obj, oty, off) = match &base.kind {
+                let (obj, off, picks) = match &base.kind {
                     TypedExprKind::AddrOf(p) => self.fold_place(p, temps, d + 1)?,
-                    _ => (
-                        Obj::Val(self.fold_const_in(base, temps, d + 1)?),
-                        base.ty,
-                        0,
-                    ),
+                    _ => {
+                        let cv = self.fold_const_in(base, temps, d + 1)?;
+                        (Obj::Val(cv, base.ty), 0, Vec::new())
+                    }
                 };
-                Some((obj, oty, off.checked_add(step)?))
+                Some((obj, off.checked_add(step)?, picks))
             }
             TypedExprKind::Deref(p) => match &p.kind {
                 TypedExprKind::AddrOf(x) => self.fold_place(x, temps, d + 1),
                 _ => None,
             },
             TypedExprKind::Local(_) => {
-                Some((Obj::Val(self.fold_const_in(e, temps, d + 1)?), e.ty, 0))
+                let cv = self.fold_const_in(e, temps, d + 1)?;
+                Some((Obj::Val(cv, e.ty), 0, Vec::new()))
             }
-            _ => Some((Obj::Expr(e), e.ty, 0)),
+            _ => Some((Obj::Expr(e), 0, Vec::new())),
         }
     }
 
     /// The value of type `ty` at byte offset `off` of the constant object
-    /// `obj` of type `oty`; `None` when that is not a constant, as a union
-    /// member other than the one initialized is not.
+    /// `obj`, reached through the unions `picks`; `None` when that is not a
+    /// constant, as a union member other than the one initialized is not.
     fn read_const(
         &self,
         obj: &Obj,
-        oty: TypeId,
         off: u64,
         ty: TypeId,
+        picks: &[UnionPick],
         temps: &mut FoldTemps,
         d: u8,
     ) -> Option<ConstVal> {
@@ -520,19 +569,38 @@ impl Analyzer {
             return None;
         }
         let d = d + 1;
-        if off == 0 && self.same_repr(oty, ty) {
-            let whole = match obj {
-                Obj::Val(cv) => Some(cv.clone()),
-                Obj::Expr(x) if matches!(x.kind, TypedExprKind::StructLit { .. }) => {
-                    (self.elem_of(x.ty).is_none())
-                        .then(|| self.fold_const_bytes(x, temps, d))
-                        .flatten()
-                        .map(ConstVal::Bytes)
-                }
-                Obj::Expr(x) => self.fold_const_in(x, temps, d),
-            };
-            if whole.is_some() {
-                return whole;
+        let oty = match obj {
+            Obj::Expr(x) => x.ty,
+            Obj::Val(_, t) => *t,
+        };
+        if let Obj::Expr(x) = obj
+            && matches!(
+                x.kind,
+                TypedExprKind::Global(_)
+                    | TypedExprKind::Field { .. }
+                    | TypedExprKind::Index { .. }
+                    | TypedExprKind::Deref(_)
+                    | TypedExprKind::Local(_)
+            )
+        {
+            let (inner, at, mut path) = self.fold_place(x, temps, d)?;
+            path.extend(picks.iter().map(|p| UnionPick {
+                offset: p.offset + at,
+                ..*p
+            }));
+            return self.read_const(&inner, at + off, ty, &path, temps, d);
+        }
+        if off == 0 && picks.is_empty() && self.same_repr(oty, ty) {
+            match obj {
+                Obj::Val(cv, _) => return Some(cv.clone()),
+                Obj::Expr(x) => match &x.kind {
+                    TypedExprKind::StructLit { .. } if self.elem_of(x.ty).is_some() => {}
+                    TypedExprKind::StructLit { .. } => {
+                        return self.fold_const_bytes(x, temps, d).map(ConstVal::Bytes);
+                    }
+                    TypedExprKind::Cast { expr, to, .. } if self.same_repr(expr.ty, *to) => {}
+                    _ => return self.fold_const_in(x, temps, d),
+                },
             }
         }
         if let Some((elem, len)) =
@@ -540,68 +608,88 @@ impl Analyzer {
         {
             let esz = self.types.size_of(elem);
             return (0..len)
-                .map(|i| self.read_const(obj, oty, off + i * esz, elem, temps, d))
+                .map(|i| self.read_const(obj, off + i * esz, elem, picks, temps, d))
                 .collect::<Option<_>>()
                 .map(ConstVal::List);
         }
         let size = self.types.size_of(ty);
         let x = match obj {
             Obj::Expr(x) => x,
-            Obj::Val(ConstVal::Bytes(b) | ConstVal::String(b)) => {
+            Obj::Val(..) if !picks.is_empty() => return None,
+            Obj::Val(ConstVal::Bytes(b) | ConstVal::String(b), _) => {
                 let mut chunk = vec![0u8; size as usize];
                 for (i, c) in chunk.iter_mut().enumerate() {
                     *c = b.get(usize::try_from(off).ok()? + i).copied().unwrap_or(0);
                 }
                 return self.decode_const_elem(&chunk, 0, ty);
             }
-            Obj::Val(ConstVal::List(items)) => {
+            Obj::Val(ConstVal::List(items), _) => {
                 let elem = self.elem_of(oty)?;
                 let esz = self.types.size_of(elem).max(1);
                 let item = items.get(usize::try_from(off / esz).ok()?)?;
-                return self.read_const(&Obj::Val(item.clone()), elem, off % esz, ty, temps, d);
+                let obj = Obj::Val(item.clone(), elem);
+                return self.read_const(&obj, off % esz, ty, picks, temps, d);
             }
-            Obj::Val(_) => return None,
+            Obj::Val(..) => return None,
+        };
+        let shift = |by: u64, from: usize| -> Option<Vec<UnionPick>> {
+            (picks.get(from..)?.iter())
+                .map(|p| {
+                    Some(UnionPick {
+                        offset: p.offset.checked_sub(by)?,
+                        ..*p
+                    })
+                })
+                .collect()
         };
         match &x.kind {
-            TypedExprKind::StructLit { .. } if self.is_union(x.ty) => None,
             TypedExprKind::StructLit { fields } => {
-                for (foff, bf, fx) in fields {
-                    let fsz = self.types.size_of(fx.ty);
-                    if off + size <= *foff || off >= foff + fsz {
-                        continue;
-                    }
-                    if bf.is_some() || off < *foff || off + size > foff + fsz {
-                        return None;
-                    }
-                    return self.read_const(&Obj::Expr(fx), fx.ty, off - foff, ty, temps, d);
+                let covering = fields.iter().rev().find(|fi| {
+                    let fsz = self.types.size_of(fi.value.ty);
+                    off < fi.offset + fsz && fi.offset < off + size
+                });
+                let Some(fi) = covering else {
+                    return Some(self.zero_value(ty));
+                };
+                let (n, fsz) = (fi.unions.len(), self.types.size_of(fi.value.ty));
+                let contained = off >= fi.offset && off + size <= fi.offset + fsz;
+                let same_member = picks.get(..n) == Some(&fi.unions[..]);
+                if fi.bitfield.is_some() || !contained || !same_member {
+                    return None;
                 }
-                Some(self.zero_value(ty))
+                if self.is_union(x.ty) && n == 0 {
+                    return None;
+                }
+                let obj = Obj::Expr(&fi.value);
+                self.read_const(&obj, off - fi.offset, ty, &shift(fi.offset, n)?, temps, d)
             }
             TypedExprKind::ArrayLit(items) => {
                 let elem = self.elem_of(x.ty)?;
                 let esz = self.types.size_of(elem).max(1);
+                let at = off / esz * esz;
                 match items.get(usize::try_from(off / esz).ok()?) {
-                    Some(item) => self.read_const(&Obj::Expr(item), elem, off % esz, ty, temps, d),
+                    Some(item) => {
+                        self.read_const(&Obj::Expr(item), off - at, ty, &shift(at, 0)?, temps, d)
+                    }
                     None => Some(self.zero_value(ty)),
                 }
             }
             TypedExprKind::VectorSplat(v) => {
                 let esz = self.types.size_of(v.ty).max(1);
-                self.read_const(&Obj::Expr(v), v.ty, off % esz, ty, temps, d)
+                let at = off / esz * esz;
+                self.read_const(&Obj::Expr(v), off - at, ty, &shift(at, 0)?, temps, d)
             }
             TypedExprKind::Cast { expr, to, .. } if self.same_repr(expr.ty, *to) => {
-                self.read_const(&Obj::Expr(expr), expr.ty, off, ty, temps, d)
+                self.read_const(&Obj::Expr(expr), off, ty, picks, temps, d)
             }
-            TypedExprKind::StringLit(b) | TypedExprKind::BytesLit(b) => self.read_const(
-                &Obj::Val(ConstVal::Bytes(b.clone())),
-                x.ty,
-                off,
-                ty,
-                temps,
-                d,
-            ),
-            TypedExprKind::Const(cv @ (ConstVal::Bytes(_) | ConstVal::String(_))) => {
-                self.read_const(&Obj::Val(cv.clone()), x.ty, off, ty, temps, d)
+            TypedExprKind::StringLit(b) | TypedExprKind::BytesLit(b) if picks.is_empty() => {
+                let obj = Obj::Val(ConstVal::Bytes(b.clone()), x.ty);
+                self.read_const(&obj, off, ty, picks, temps, d)
+            }
+            TypedExprKind::Const(cv @ (ConstVal::Bytes(_) | ConstVal::String(_)))
+                if picks.is_empty() =>
+            {
+                self.read_const(&Obj::Val(cv.clone(), x.ty), off, ty, picks, temps, d)
             }
             _ => None,
         }
@@ -621,6 +709,7 @@ impl Analyzer {
                 base,
                 offset,
                 bitfield: None,
+                member: _,
             } => {
                 let (g, off) = self.const_address(base, temps, d + 1)?;
                 Some((g, off.checked_add(i64::try_from(*offset).ok()?)?))
@@ -753,7 +842,13 @@ impl Analyzer {
         };
         match &e.kind {
             TypedExprKind::StructLit { fields } => {
-                for (off, bf, x) in fields {
+                for crate::c3::hir::FieldInit {
+                    offset: off,
+                    bitfield: bf,
+                    value: x,
+                    ..
+                } in fields
+                {
                     let off = usize::try_from(*off).ok()?;
                     match bf {
                         Some(bf) => {

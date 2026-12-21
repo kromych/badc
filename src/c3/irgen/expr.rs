@@ -78,6 +78,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 base,
                 offset,
                 bitfield,
+                member: _,
             } => {
                 let base_addr = self.emit_lvalue_addr(base);
                 if self.terminated {
@@ -149,6 +150,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     base,
                     offset,
                     bitfield: Some(bf),
+                    member: _,
                 } = &lhs.kind
                 {
                     // C3 plain assignment evaluates RHS before LHS.
@@ -356,7 +358,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
 
     fn emit_struct_lit_to_addr(
         &mut self,
-        fields: &[(u64, Option<BitFieldInfo>, TypedExpr)],
+        fields: &[crate::c3::hir::FieldInit],
         dst: ValueId,
         sz: i64,
         al: u32,
@@ -364,7 +366,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if sz > 0 {
             self.b.mzero(dst, sz, al);
         }
-        for (off, bf, fexpr) in fields {
+        for crate::c3::hir::FieldInit {
+            offset: off,
+            bitfield: bf,
+            value: fexpr,
+            ..
+        } in fields
+        {
             if self.terminated {
                 return;
             }
@@ -596,6 +604,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     base,
                     offset,
                     bitfield: Some(bf),
+                    member: _,
                 } = &lhs.kind
                     && self.m.typed.types.is_int128(ty)
                 {
@@ -841,6 +850,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 base,
                 offset,
                 bitfield: Some(bf),
+                member: _,
             } if self.m.typed.types.is_int128(ty) => {
                 let base_addr = self.emit_lvalue_addr(base);
                 if self.terminated {
@@ -2435,6 +2445,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             base,
             offset,
             bitfield: Some(bf),
+            member: _,
         } = &target.kind
         {
             let base_addr = self.emit_lvalue_addr(base);

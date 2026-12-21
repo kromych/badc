@@ -7,7 +7,17 @@ use alloc::vec::Vec;
 
 use super::Analyzer;
 use crate::c3::ast::{BinaryOp, Expr, ExprKind, UnaryOp};
+use crate::c3::hir::{FieldInit, UnionPick};
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
+
+/// A place a designator names: its offset, type and bit-field, and the
+/// unions the designator passes through.
+pub(crate) type DesignatedPlace = (
+    u64,
+    TypeId,
+    Option<crate::c3::types::BitFieldInfo>,
+    Vec<UnionPick>,
+);
 
 impl Analyzer {
     pub(crate) fn resolve_type_or_expr_type(&mut self, expr: &Expr) -> TypeId {
@@ -5190,10 +5200,13 @@ impl Analyzer {
                         if targets.is_empty() {
                             return None;
                         }
-                        for (off, fty, bf_opt) in targets {
+                        for (off, fty, bf_opt, picks) in targets {
                             let cv = self.eval_const_for_type(&elem.value, fty)?;
                             let fexpr = self.const_val_to_init_expr(cv, fty, span);
-                            fields.push((off, bf_opt, fexpr));
+                            fields.push(FieldInit {
+                                unions: picks.into(),
+                                ..FieldInit::new(off, bf_opt, fexpr)
+                            });
                         }
                         continue;
                     }
@@ -5201,7 +5214,12 @@ impl Analyzer {
                     pos += 1;
                     let cv = self.eval_const_for_type(&elem.value, f.ty)?;
                     let fexpr = self.const_val_to_init_expr(cv, f.ty, span);
-                    fields.push((f.offset, f.bitfield, fexpr));
+                    let mut picks = Vec::new();
+                    self.union_picks(ty, &f.name, 0, true, &mut picks);
+                    fields.push(FieldInit {
+                        unions: picks.into(),
+                        ..FieldInit::new(f.offset, f.bitfield, fexpr)
+                    });
                 }
                 let gid = self.alloc_static_const_global(
                     ty,
@@ -5302,7 +5320,7 @@ impl Analyzer {
                         if targets.is_empty() {
                             return None;
                         }
-                        for (o, fty, bf_opt) in targets {
+                        for (o, fty, bf_opt, _) in targets {
                             let off = o as usize;
                             let cv = self.eval_const_for_type(&elem.value, fty)?;
                             if let Some(bf) = bf_opt {
@@ -5409,7 +5427,7 @@ impl Analyzer {
                         if targets.is_empty() {
                             return None;
                         }
-                        for (o, fty, bf_opt) in targets {
+                        for (o, fty, bf_opt, _) in targets {
                             let off = o as usize;
                             let cv = self.eval_const_for_type(&item.value, fty)?;
                             if let Some(bf) = bf_opt {
@@ -5480,17 +5498,17 @@ impl Analyzer {
         &mut self,
         root_ty: TypeId,
         des: &crate::c3::ast::Designator,
-    ) -> Vec<(u64, TypeId, Option<crate::c3::types::BitFieldInfo>)> {
+    ) -> Vec<DesignatedPlace> {
         use crate::c3::ast::Designator;
         let parts: &[Designator] = match des {
             Designator::Nested(ps) => ps.as_slice(),
             single => core::slice::from_ref(single),
         };
-        let mut states: Vec<(u64, TypeId, Option<crate::c3::types::BitFieldInfo>)> =
-            alloc::vec![(0u64, self.types.unwrap_distinct(root_ty), None)];
+        let mut states: Vec<DesignatedPlace> =
+            alloc::vec![(0u64, self.types.unwrap_distinct(root_ty), None, Vec::new())];
         for part in parts {
             let mut next_states = Vec::new();
-            for (cur_off, cur_ty, _) in states {
+            for (cur_off, cur_ty, _, picks) in states {
                 let cur_ty = self.types.unwrap_distinct(cur_ty);
                 match part {
                     Designator::Field(name) => {
@@ -5502,7 +5520,7 @@ impl Analyzer {
                                     bit_width: *w,
                                     is_bigendian: b.is_bigendian,
                                 };
-                                next_states.push((cur_off, *fty, Some(bf)));
+                                next_states.push((cur_off, *fty, Some(bf), picks.clone()));
                             }
                         } else if let TypeKind::Vector { elem, len } = self.types.get(cur_ty).kind
                             && let Some(lanes) =
@@ -5511,11 +5529,23 @@ impl Analyzer {
                             let esz = self.types.size_of(elem);
                             for l in lanes {
                                 if u64::from(l) < len {
-                                    next_states.push((cur_off + u64::from(l) * esz, elem, None));
+                                    next_states.push((
+                                        cur_off + u64::from(l) * esz,
+                                        elem,
+                                        None,
+                                        picks.clone(),
+                                    ));
                                 }
                             }
                         } else if let Some((off, fty, bf)) = self.types.lookup_field(cur_ty, name) {
-                            next_states.push((cur_off + off, fty, bf));
+                            let mut picks = picks.clone();
+                            if !self.union_picks(cur_ty, name, cur_off, true, &mut picks) {
+                                picks.push(UnionPick {
+                                    offset: cur_off,
+                                    member: None,
+                                });
+                            }
+                            next_states.push((cur_off + off, fty, bf, picks));
                         }
                     }
                     Designator::FieldEval(fe) => {
@@ -5529,12 +5559,19 @@ impl Analyzer {
                                         bit_width: *w,
                                         is_bigendian: b.is_bigendian,
                                     };
-                                    next_states.push((cur_off, *fty, Some(bf)));
+                                    next_states.push((cur_off, *fty, Some(bf), picks.clone()));
                                 }
                             } else if let Some((off, fty, bf)) =
                                 self.types.lookup_field(cur_ty, &name)
                             {
-                                next_states.push((cur_off + off, fty, bf));
+                                let mut picks = picks.clone();
+                                if !self.union_picks(cur_ty, &name, cur_off, true, &mut picks) {
+                                    picks.push(UnionPick {
+                                        offset: cur_off,
+                                        member: None,
+                                    });
+                                }
+                                next_states.push((cur_off + off, fty, bf, picks));
                             }
                         }
                     }
@@ -5549,7 +5586,7 @@ impl Analyzer {
                             if let Some(byte_off) = (idx as u64).checked_mul(esz)
                                 && let Some(next_off) = cur_off.checked_add(byte_off)
                             {
-                                next_states.push((next_off, elem, None));
+                                next_states.push((next_off, elem, None, picks.clone()));
                             }
                         }
                     }
@@ -5569,7 +5606,7 @@ impl Analyzer {
                                 if let Some(byte_off) = i.checked_mul(esz)
                                     && let Some(next_off) = cur_off.checked_add(byte_off)
                                 {
-                                    next_states.push((next_off, elem, None));
+                                    next_states.push((next_off, elem, None, picks.clone()));
                                 }
                                 if next_states.len() >= 4096 {
                                     break;

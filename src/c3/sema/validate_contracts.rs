@@ -1193,7 +1193,7 @@ impl Analyzer {
                 .all(|it| self.is_runtime_const_typed_expr(it, owner_gid)),
             TypedExprKind::StructLit { fields } => fields
                 .iter()
-                .all(|(_, _, fe)| self.is_runtime_const_typed_expr(fe, owner_gid)),
+                .all(|fi| self.is_runtime_const_typed_expr(&fi.value, owner_gid)),
             TypedExprKind::Field { base, .. } => self.is_runtime_const_typed_expr(base, owner_gid),
             TypedExprKind::Index { base, index, .. } => {
                 self.is_runtime_const_typed_expr(index, owner_gid)

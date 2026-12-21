@@ -12,8 +12,8 @@ use crate::c3::ast::{
     MacroDecl, MacroParamKind, Param, UnaryOp,
 };
 use crate::c3::hir::{
-    C3Builtin, Callee, FnId, GlobalId, TypedExpr, TypedExprKind, TypedStmt, TypedStmtKind,
-    TypedUnaryOp,
+    C3Builtin, Callee, FieldInit, FnId, GlobalId, TypedExpr, TypedExprKind, TypedStmt,
+    TypedStmtKind, TypedUnaryOp,
 };
 use crate::c3::span::Span;
 use crate::c3::token::{FloatSuffix, IntSuffix};
@@ -28,6 +28,16 @@ enum MacroArgStep {
         span: Span,
     },
 }
+
+/// A member initializer before coercion: its offset, bit-field, member
+/// type, value, and the unions its designator passes through.
+type MemberInit = (
+    u64,
+    Option<crate::c3::types::BitFieldInfo>,
+    TypeId,
+    TypedExpr,
+    Vec<crate::c3::hir::UnionPick>,
+);
 
 impl Analyzer {
     pub(crate) fn check_expr(&mut self, expr: &Expr, expected: Option<TypeId>) -> TypedExpr {
@@ -4112,6 +4122,7 @@ impl Analyzer {
                                         base: Box::new(bobj),
                                         offset: inline_off,
                                         bitfield: None,
+                                        member: None,
                                     },
                                     ty: anc_ty,
                                     span,
@@ -4447,6 +4458,7 @@ impl Analyzer {
                 base,
                 offset,
                 bitfield: Some(bf),
+                member: _,
             } => {
                 let (setup, base_once) = self.stabilize_lvalue(*base, span);
                 (
@@ -4456,6 +4468,7 @@ impl Analyzer {
                             base: Box::new(base_once),
                             offset,
                             bitfield: Some(bf),
+                            member: None,
                         },
                         ty: lval.ty,
                         span: lval.span,
@@ -5622,6 +5635,7 @@ impl Analyzer {
                         base: Box::new(obj),
                         offset,
                         bitfield: None,
+                        member: None,
                     },
                     ty: anc_ty,
                     span,
@@ -5764,6 +5778,7 @@ impl Analyzer {
                         base: Box::new(base_obj),
                         offset: off,
                         bitfield: None,
+                        member: None,
                     },
                     ty: fty,
                     span,
@@ -9241,6 +9256,7 @@ impl Analyzer {
                         base: Box::new(obj),
                         offset: off,
                         bitfield: bf,
+                        member: None,
                     },
                     ty: fty,
                     span,
@@ -9597,11 +9613,13 @@ impl Analyzer {
             .lookup_field(oty, name)
             .or_else(|| self.types.lookup_field(inline_unw_oty, name))
         {
+            let member = self.types.member_index(oty, name);
             return TypedExpr {
                 kind: TypedExprKind::Field {
                     base: Box::new(obj),
                     offset,
                     bitfield,
+                    member,
                 },
                 ty: fty,
                 span,
@@ -9615,6 +9633,7 @@ impl Analyzer {
                         base: Box::new(obj),
                         offset: inline_off,
                         bitfield: None,
+                        member: None,
                     },
                     ty: anc_ty,
                     span,
@@ -9641,6 +9660,7 @@ impl Analyzer {
                         base: Box::new(obj),
                         offset,
                         bitfield: None,
+                        member: None,
                     },
                     ty: anc_ty,
                     span,
@@ -10134,6 +10154,7 @@ impl Analyzer {
                     base: Box::new(obj),
                     offset: f_off,
                     bitfield: None,
+                    member: None,
                 },
                 ty: f_ty,
                 span,
@@ -10149,6 +10170,7 @@ impl Analyzer {
                     base: Box::new(obj),
                     offset: e_off,
                     bitfield: None,
+                    member: None,
                 },
                 ty: e_ty,
                 span,
@@ -10465,6 +10487,7 @@ impl Analyzer {
                             base: Box::new(obj),
                             offset: inline_off,
                             bitfield: None,
+                            member: None,
                         },
                         ty: anc_ty,
                         span: base_span,
@@ -11111,6 +11134,7 @@ impl Analyzer {
                         }),
                         offset: f.offset,
                         bitfield: f.bitfield,
+                        member: None,
                     },
                     ty: f.ty,
                     span: a.span,
@@ -11384,6 +11408,7 @@ impl Analyzer {
                                 base: Box::new(tmp_ref.clone()),
                                 offset: f.offset,
                                 bitfield: f.bitfield,
+                                member: None,
                             },
                             ty: f.ty,
                             span: el.span,
@@ -11563,19 +11588,19 @@ impl Analyzer {
                                 span: el.span,
                             };
                             let coerced = self.coerce_expr(lane, f.ty);
-                            out_fields.push((f.offset, f.bitfield, coerced));
+                            out_fields.push(FieldInit::new(f.offset, f.bitfield, coerced));
                             field_idx += 1;
                         }
                     }
                 } else if let Some(f) = struct_fields.get(field_idx) {
                     let coerced = self.coerce_expr(sv, f.ty);
-                    out_fields.push((f.offset, f.bitfield, coerced));
+                    out_fields.push(FieldInit::new(f.offset, f.bitfield, coerced));
                     field_idx += 1;
                 }
             } else if let Some(f) = struct_fields.get(field_idx) {
                 let ce = self.check_expr(&el.value, Some(f.ty));
                 let coerced = self.coerce_expr(ce, f.ty);
-                out_fields.push((f.offset, f.bitfield, coerced));
+                out_fields.push(FieldInit::new(f.offset, f.bitfield, coerced));
                 field_idx += 1;
             }
         }
@@ -11657,12 +11682,7 @@ impl Analyzer {
 
     fn lift_opt_struct_init(
         &mut self,
-        fields: Vec<(
-            u64,
-            Option<crate::c3::types::BitFieldInfo>,
-            TypeId,
-            TypedExpr,
-        )>,
+        fields: Vec<MemberInit>,
         target_ty: TypeId,
         span: Span,
     ) -> TypedExpr {
@@ -11681,7 +11701,7 @@ impl Analyzer {
             span,
         };
         let mut inner = Vec::new();
-        for (off, bf, fty, ce) in fields {
+        for (off, bf, fty, ce, _) in fields {
             let fspan = ce.span;
             let rhs = if self.types.is_optional(ce.ty) && !self.types.is_optional(fty) {
                 let ce_ty = ce.ty;
@@ -11778,6 +11798,7 @@ impl Analyzer {
                     base: Box::new(val_ref.clone()),
                     offset: off,
                     bitfield: bf,
+                    member: None,
                 },
                 ty: fty,
                 span: fspan,
@@ -12103,7 +12124,11 @@ impl Analyzer {
                     let inner_init = self.check_seq_splat_init(elems, first_f.ty, first_f.ty, span);
                     return TypedExpr {
                         kind: TypedExprKind::StructLit {
-                            fields: alloc::vec![(first_f.offset, first_f.bitfield, inner_init)],
+                            fields: alloc::vec![FieldInit::new(
+                                first_f.offset,
+                                first_f.bitfield,
+                                inner_init
+                            )],
                         },
                         ty: target_ty,
                         span,
@@ -12142,6 +12167,7 @@ impl Analyzer {
                                 base: Box::new(base_lval.clone()),
                                 offset: off,
                                 bitfield: None,
+                                member: None,
                             },
                             ty: sv_ty,
                             span: el.span,
@@ -12172,7 +12198,7 @@ impl Analyzer {
                         });
                     }
                 } else if let Some(ref des) = el.designator {
-                    for (off, fty, bf) in self.resolve_designator_paths(base, des) {
+                    for (off, fty, bf, _) in self.resolve_designator_paths(base, des) {
                         let ce = self.check_expr(&el.value, Some(fty));
                         let coerced = self.coerce_expr(ce, fty);
                         let lhs = TypedExpr {
@@ -12180,6 +12206,7 @@ impl Analyzer {
                                 base: Box::new(base_lval.clone()),
                                 offset: off,
                                 bitfield: bf,
+                                member: None,
                             },
                             ty: fty,
                             span: el.span,
@@ -12233,7 +12260,7 @@ impl Analyzer {
                         if targets.is_empty() {
                             self.err(el.span, "invalid field designator");
                         } else {
-                            for (off, fty, bf) in targets {
+                            for (off, fty, bf, picks) in targets {
                                 let ce = self.check_expr(&el.value, Some(fty));
                                 if let Some(binfo) = bf {
                                     self.check_bitfield_const_overflow(
@@ -12246,7 +12273,7 @@ impl Analyzer {
                                 if self.types.is_optional(ce.ty) && !self.types.is_optional(fty) {
                                     has_opt = true;
                                 }
-                                raw_fields.push((off, bf, fty, ce));
+                                raw_fields.push((off, bf, fty, ce, picks));
                             }
                         }
                     } else {
@@ -12265,7 +12292,9 @@ impl Analyzer {
                             if self.types.is_optional(ce.ty) && !self.types.is_optional(f.ty) {
                                 has_opt = true;
                             }
-                            raw_fields.push((f.offset, f.bitfield, f.ty, ce));
+                            let mut picks = Vec::new();
+                            self.union_picks(base, &f.name, 0, true, &mut picks);
+                            raw_fields.push((f.offset, f.bitfield, f.ty, ce, picks));
                         }
                     }
                 }
@@ -12274,7 +12303,10 @@ impl Analyzer {
                 }
                 let fields = raw_fields
                     .into_iter()
-                    .map(|(off, bf, fty, ce)| (off, bf, self.coerce_expr(ce, fty)))
+                    .map(|(off, bf, fty, ce, picks)| FieldInit {
+                        unions: picks.into(),
+                        ..FieldInit::new(off, bf, self.coerce_expr(ce, fty))
+                    })
                     .collect();
                 TypedExpr {
                     kind: TypedExprKind::StructLit { fields },
@@ -12339,7 +12371,7 @@ impl Analyzer {
                             bit_width: w,
                             is_bigendian: b.is_bigendian,
                         };
-                        fields.push((0u64, Some(bf), coerced));
+                        fields.push(FieldInit::new(0, Some(bf), coerced));
                     }
                 }
                 TypedExpr {
@@ -12768,7 +12800,7 @@ impl Analyzer {
                             bit_width: *w,
                             is_bigendian: b.is_bigendian,
                         };
-                        fields.push((0u64, Some(bf), coerced));
+                        fields.push(FieldInit::new(0, Some(bf), coerced));
                     }
                 }
                 Some(TypedExpr {
@@ -12883,7 +12915,7 @@ impl Analyzer {
                     if let Some(f) = s.fields.get(idx) {
                         let ce = self.materialize_const_val(item, None, Some(f.ty), span);
                         let coerced = self.coerce_expr(ce, f.ty);
-                        fields.push((f.offset, f.bitfield, coerced));
+                        fields.push(FieldInit::new(f.offset, f.bitfield, coerced));
                     }
                 }
                 Some(TypedExpr {
@@ -13174,6 +13206,7 @@ impl Analyzer {
                     base: Box::new(obj.clone()),
                     offset,
                     bitfield: None,
+                    member: None,
                 },
                 ty: anc_ty,
                 span,
@@ -16178,6 +16211,7 @@ impl Analyzer {
                     base: Box::new(obj),
                     offset: f_off,
                     bitfield: None,
+                    member: None,
                 },
                 ty: f_ty,
                 span,
@@ -17142,7 +17176,7 @@ impl Analyzer {
                                     has_opt = true;
                                 }
                                 if let Some(off) = i.checked_mul(esz) {
-                                    raw_fields.push((off, None, elem, ce));
+                                    raw_fields.push((off, None, elem, ce, Vec::new()));
                                 }
                             }
                             idx = hi_u.saturating_add(1);
@@ -17165,19 +17199,19 @@ impl Analyzer {
                                 has_opt = true;
                             }
                             if let Some(off) = iu.checked_mul(esz) {
-                                raw_fields.push((off, None, elem, ce));
+                                raw_fields.push((off, None, elem, ce, Vec::new()));
                             }
                             idx = iu.saturating_add(1);
                         }
                     }
                 }
                 Some(des) => {
-                    for (off, fty, bf) in self.resolve_designator_paths(base, des) {
+                    for (off, fty, bf, picks) in self.resolve_designator_paths(base, des) {
                         let ce = self.check_expr(&el.value, Some(fty));
                         if self.types.is_optional(ce.ty) && !self.types.is_optional(fty) {
                             has_opt = true;
                         }
-                        raw_fields.push((off, bf, fty, ce));
+                        raw_fields.push((off, bf, fty, ce, picks));
                     }
                 }
                 None => {
@@ -17186,7 +17220,7 @@ impl Analyzer {
                         if self.types.is_optional(ce.ty) && !self.types.is_optional(elem) {
                             has_opt = true;
                         }
-                        raw_fields.push((idx * esz, None, elem, ce));
+                        raw_fields.push((idx * esz, None, elem, ce, Vec::new()));
                         idx += 1;
                     }
                 }
@@ -17197,7 +17231,10 @@ impl Analyzer {
         }
         let fields = raw_fields
             .into_iter()
-            .map(|(off, bf, fty, ce)| (off, bf, self.coerce_expr(ce, fty)))
+            .map(|(off, bf, fty, ce, picks)| FieldInit {
+                unions: picks.into(),
+                ..FieldInit::new(off, bf, self.coerce_expr(ce, fty))
+            })
             .collect();
         TypedExpr {
             kind: TypedExprKind::StructLit { fields },

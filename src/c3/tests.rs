@@ -510,6 +510,76 @@ fn constant_members_elements_and_lanes_are_constant_operands() {
     }
 }
 
+/// A union member of a constant folds only when it is the direct member
+/// the initializer set, by designator or position; an unset union reads
+/// as zero. Outcomes as c3c 0.8.7 gives them.
+#[test]
+fn constant_union_reads_take_the_initialized_member() {
+    let decls = "alias Fp = fn int(int);\n\
+                 fn int id(int x) => x;\n\
+                 union Un { struct { int a; int b; } int x; }\n\
+                 union Ar { int[2] arr; int y; }\n\
+                 union Same { int p; int r; }\n\
+                 struct Wk { int q; union { int m; int k; } }\n\
+                 union Zero { char i; struct { char a; } }\n\
+                 struct Wf { Fp f; union { int m; int k; } }\n\
+                 const Wf WF = { .f = &id, .m = 40 };\n\
+                 const Wf WG = { &id, 40 };\n";
+    let folded = [
+        "x << ((Ar){ .arr = { 40, 1 } }).arr[0]",
+        "x << ((Same){ .p = 40 }).p",
+        "x << ((Wk){ .q = 40, .m = 40 }).q",
+        "x << ((Wk){ .q = 1, .m = 40 }).m",
+        "x / ((Zero){}).a",
+        "x << ((Wk){ 1, 40 }).m",
+        "x << ((Same){ 40 }).p",
+        "x << WF.m",
+        "x << WG.m",
+    ];
+    let not_folded = [
+        "x << ((Un){ .a = 40 }).a",
+        "x << ((Un){ .a = 40 }).x",
+        "x << ((Ar){ .arr = { 40, 1 } }).y",
+        "x << ((Same){ .p = 40 }).r",
+        "x << ((Wk){ .q = 1, .m = 40 }).k",
+        "x << ((Same){ 40 }).r",
+        "x << WF.k",
+        "x << WG.k",
+    ];
+    let checked = |body: &str| {
+        let src = format!("{decls}fn int f(int x) => {body};\nfn int main() => f(1);\n");
+        let errs = analyze(&src).err().unwrap_or_default();
+        errs.iter().any(|e| {
+            e.message.starts_with("The shift (40)") || e.message.starts_with("This expression")
+        })
+    };
+    for body in folded {
+        assert!(checked(body), "{body} folds");
+    }
+    for body in not_folded {
+        assert!(!checked(body), "{body} does not fold");
+    }
+}
+
+/// A constant read through a member or element of another constant that
+/// reads it back is circular, and the fold stops at the cycle.
+#[test]
+fn constant_member_cycles_are_refused() {
+    let circular = "This looks like the initialization of the variable was circular.";
+    for src in [
+        "struct Abc { int a; int b; }\nconst Abc X = { 2, Y };\nconst Y = X.b;\n",
+        "alias Fp = fn int();\nfn int z() => 0;\nstruct Abc { Fp f; int[4] b; }\n\
+         const Abc X = { &z, { Y[0], Y[1], Y[2], Y[3] } };\nconst int[4] Y = X.b;\n",
+    ] {
+        let src = format!("{src}fn int main() => 0;\n");
+        let errs = analyze(&src).expect_err(&src);
+        assert!(
+            errs.iter().any(|e| e.message == circular),
+            "{src}: {errs:?}"
+        );
+    }
+}
+
 #[test]
 fn analysis_accepts_typed_programs_and_refuses_ill_typed_ones() {
     analyze("fn int add(int a, int b) => a + b;\nfn int main() { return add(1, 2); }")

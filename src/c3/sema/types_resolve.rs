@@ -1475,6 +1475,7 @@ impl Analyzer {
                     base: Box::new(expr),
                     offset: off,
                     bitfield: None,
+                    member: None,
                 },
                 ty: target_ty,
                 span,

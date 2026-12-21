@@ -1135,6 +1135,17 @@ impl TypeTable {
 
     /// Look up field `name` in a struct (including recursively in `inline` fields)
     /// or bitstruct. Returns `(byte_offset, field_ty, bitfield_info)`.
+    /// The index of the member `name` in the flattened fields of the struct
+    /// or union `id`.
+    pub fn member_index(&self, id: TypeId, name: &str) -> Option<u32> {
+        match &self.get(self.unwrap_distinct(id)).kind {
+            TypeKind::Struct(s) => (s.fields.iter())
+                .position(|f| f.name == name)
+                .and_then(|i| u32::try_from(i).ok()),
+            _ => None,
+        }
+    }
+
     pub fn lookup_field(
         &self,
         id: TypeId,

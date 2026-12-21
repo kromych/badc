@@ -1011,9 +1011,9 @@ impl Analyzer {
             | TypedExprKind::Unary { expr: sub, .. }
             | TypedExprKind::Field { base: sub, .. } => self.expr_always_exits_fn(sub),
             TypedExprKind::ArrayLit(items) => items.iter().any(|it| self.expr_always_exits_fn(it)),
-            TypedExprKind::StructLit { fields } => fields
-                .iter()
-                .any(|(_, _, fe)| self.expr_always_exits_fn(fe)),
+            TypedExprKind::StructLit { fields } => {
+                fields.iter().any(|fi| self.expr_always_exits_fn(&fi.value))
+            }
             TypedExprKind::SliceMake { ptr, len } => {
                 self.expr_always_exits_fn(ptr) || self.expr_always_exits_fn(len)
             }
@@ -1463,7 +1463,7 @@ fn expr_any_jump(expr: &TypedExpr, mut on_stmt: impl FnMut(&TypedStmt) -> bool) 
             TypedExprKind::InterfaceCall { receiver, args, .. } => {
                 rec(receiver, on_stmt) || args.iter().any(|a| rec(a, on_stmt))
             }
-            TypedExprKind::StructLit { fields } => fields.iter().any(|(_, _, fe)| rec(fe, on_stmt)),
+            TypedExprKind::StructLit { fields } => fields.iter().any(|fi| rec(&fi.value, on_stmt)),
             TypedExprKind::ArrayLit(es) | TypedExprKind::Builtin { args: es, .. } => {
                 es.iter().any(|e| rec(e, on_stmt))
             }

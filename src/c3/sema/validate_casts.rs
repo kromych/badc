@@ -333,7 +333,13 @@ impl Analyzer {
             TypedExprKind::StructLit { fields } => {
                 let esz = self.types.size_of(elem).max(1);
                 let mut lanes = alloc::vec![EvalNum::Signed(0); len as usize];
-                for (off, bits, x) in fields {
+                for crate::c3::hir::FieldInit {
+                    offset: off,
+                    bitfield: bits,
+                    value: x,
+                    ..
+                } in fields
+                {
                     let lane = lanes
                         .get_mut((off / esz) as usize)
                         .filter(|_| bits.is_none())?;

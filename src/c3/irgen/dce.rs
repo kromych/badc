@@ -374,8 +374,8 @@ impl DceCtx<'_> {
                 }
             }
             TypedExprKind::StructLit { fields } => {
-                for (_, _, fe) in fields {
-                    self.walk_expr(fe);
+                for fi in fields {
+                    self.walk_expr(&fi.value);
                 }
             }
             TypedExprKind::ArrayLit(elems) | TypedExprKind::Builtin { args: elems, .. } => {

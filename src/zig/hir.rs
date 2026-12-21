@@ -770,26 +770,34 @@ pub enum HirExprKind {
     NakedEnd,
 }
 
-impl HirBlock {
-    /// Calls `f` on each expression of the block's statements and its result.
-    pub fn for_each_expr(&self, f: &mut dyn FnMut(&HirExpr)) {
-        for stmt in &self.stmts {
+/// Calls `$f` on each expression of the statements and result of the block
+/// `$b`, borrowed as `$b` is, with `$iter` its iterator method.
+macro_rules! each_block_expr {
+    ($b:expr, $f:expr, $iter:ident) => {{
+        let (b, f) = ($b, $f);
+        for stmt in b.stmts.$iter() {
             match stmt {
-                HirStmt::InitLocal { value, .. } => value.iter().for_each(&mut *f),
-                HirStmt::Assign { lhs, rhs, .. } => [lhs, rhs].into_iter().for_each(&mut *f),
+                HirStmt::InitLocal { value, .. } => value.$iter().for_each(&mut *f),
+                HirStmt::Assign { lhs, rhs, .. } => {
+                    f(lhs);
+                    f(rhs);
+                }
                 HirStmt::Expr(e) => f(e),
                 HirStmt::SourceFile(_) => {}
             }
         }
-        self.result.iter().for_each(|e| f(e));
-    }
+        b.result.$iter().for_each(|e| f(e));
+    }};
 }
 
-impl HirExpr {
-    /// Calls `f` on each direct subexpression.
-    pub fn for_each_child(&self, f: &mut dyn FnMut(&HirExpr)) {
+/// Calls `$f` on each direct subexpression of the expression kind `$e`,
+/// borrowed as `$e` is: `iter` and `as_ref` for `&`, `iter_mut` and
+/// `as_mut` for `&mut`.
+macro_rules! each_child {
+    ($e:expr, $f:expr, $iter:ident, $as_ref:ident) => {{
         use HirExprKind as K;
-        match &self.kind {
+        let f = $f;
+        match $e {
             K::Void
             | K::Comptime(_)
             | K::Undef
@@ -840,26 +848,35 @@ impl HirExpr {
                 f(a);
                 f(b);
             }
-            K::Select { pred, a, b } => [pred, a, b].into_iter().for_each(|e| f(e)),
+            K::Select { pred, a, b } => {
+                f(pred);
+                f(a);
+                f(b);
+            }
             K::Cmpxchg {
                 ptr,
                 expected,
                 desired,
-            } => [ptr, expected, desired].into_iter().for_each(|e| f(e)),
-            K::UnionInit { payload, .. } => payload.iter().for_each(|e| f(e)),
-            K::StructInit(fields) => fields.iter().for_each(|(_, e)| f(e)),
+            } => {
+                f(ptr);
+                f(expected);
+                f(desired);
+            }
+            K::UnionInit { payload, .. } => payload.$iter().for_each(|e| f(e)),
+            K::StructInit(fields) => fields.$iter().for_each(|(_, e)| f(e)),
             K::ArrayInit { elems, sentinel } => {
-                elems.iter().chain(sentinel.as_deref()).for_each(&mut *f)
+                elems.$iter().for_each(&mut *f);
+                sentinel.$iter().for_each(|e| f(e));
             }
             K::VectorInit(elems)
             | K::Builtin { args: elems, .. }
             | K::Call { args: elems, .. }
-            | K::CallExtern { args: elems, .. } => elems.iter().for_each(&mut *f),
+            | K::CallExtern { args: elems, .. } => elems.$iter().for_each(&mut *f),
             K::CallIndirect { callee, args, .. } => {
                 f(callee);
-                args.iter().for_each(&mut *f);
+                args.$iter().for_each(&mut *f);
             }
-            K::Block(block) => block.for_each_expr(f),
+            K::Block(block) => each_block_expr!(block, f, $iter),
             K::If {
                 cond,
                 then_expr,
@@ -867,7 +884,7 @@ impl HirExpr {
             } => {
                 f(cond);
                 f(then_expr);
-                else_expr.iter().for_each(|e| f(e));
+                else_expr.$iter().for_each(|e| f(e));
             }
             K::While {
                 cond,
@@ -877,7 +894,7 @@ impl HirExpr {
                 ..
             } => {
                 f(cond);
-                cont.iter().chain(else_expr).for_each(|e| f(e));
+                cont.$iter().chain(else_expr.$iter()).for_each(|e| f(e));
                 f(body);
             }
             K::Switch {
@@ -887,19 +904,42 @@ impl HirExpr {
                 ..
             } => {
                 f(cond);
-                cases.iter().for_each(|c| f(&c.body));
-                else_expr.iter().for_each(|e| f(e));
+                cases.$iter().for_each(|HirSwitchCase { body, .. }| f(body));
+                else_expr.$iter().for_each(|e| f(e));
             }
-            K::Return(e) | K::Break { value: e, .. } => e.iter().for_each(|e| f(e)),
+            K::Return(e) | K::Break { value: e, .. } => e.$iter().for_each(|e| f(e)),
             K::Asm {
                 outputs, inputs, ..
             } => {
-                outputs
-                    .iter()
-                    .filter_map(|o| o.target.as_ref())
+                (outputs.$iter())
+                    .filter_map(|o| o.target.$as_ref())
                     .for_each(&mut *f);
-                inputs.iter().for_each(|i| f(&i.expr));
+                inputs.$iter().for_each(|HirAsmInput { expr, .. }| f(expr));
             }
         }
+    }};
+}
+
+impl HirBlock {
+    /// Calls `f` on each expression of the block's statements and its result.
+    pub fn for_each_expr(&self, f: &mut dyn FnMut(&HirExpr)) {
+        each_block_expr!(self, f, iter)
+    }
+
+    /// `for_each_expr`, with each expression borrowed mutably.
+    pub fn for_each_expr_mut(&mut self, f: &mut dyn FnMut(&mut HirExpr)) {
+        each_block_expr!(self, f, iter_mut)
+    }
+}
+
+impl HirExpr {
+    /// Calls `f` on each direct subexpression.
+    pub fn for_each_child(&self, f: &mut dyn FnMut(&HirExpr)) {
+        each_child!(&self.kind, f, iter, as_ref)
+    }
+
+    /// `for_each_child`, with each subexpression borrowed mutably.
+    pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut HirExpr)) {
+        each_child!(&mut self.kind, f, iter_mut, as_mut)
     }
 }

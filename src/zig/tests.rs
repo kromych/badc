@@ -14225,6 +14225,79 @@ pub fn main() u8 {
     );
 }
 
+/// A `break` is coerced to its block's type wherever it sits: in an
+/// operand of an operator, an initializer, a call, an index, or a cast,
+/// and in a loop's `else` breaking to the loop's label.
+#[test]
+fn a_break_in_any_operand_is_coerced_to_its_block_type() {
+    run_zig_both(
+        r#"
+var c: bool = true;
+var rt: u8 = 200;
+const T = struct { u8, u16 };
+fn id(x: anytype) @TypeOf(x) {
+    return x;
+}
+fn val(t: anytype) u32 {
+    return @as(u32, t[0]) * 10 + t[1] / 100;
+}
+fn loopElse() u32 {
+    var n: u32 = 0;
+    const t = outer: while (n < 2) : (n += 1) {
+        if (!c) break :outer .{ rt, @as(u16, 9) };
+    } else {
+        break :outer .{ @as(u8, 4), @as(u16, 300) };
+    };
+    return val(t);
+}
+fn inBinary() u32 {
+    const t = blk: {
+        const x = @as(u8, 1) + (if (c) break :blk .{ @as(u8, 4), @as(u16, 300) } else @as(u8, 2));
+        _ = x;
+        break :blk .{ rt, @as(u16, 9) };
+    };
+    return val(t);
+}
+fn inInit() u32 {
+    const t = blk: {
+        const s = .{ rt, if (c) break :blk .{ @as(u8, 4), @as(u16, 300) } else rt };
+        _ = s;
+        break :blk .{ rt, @as(u16, 9) };
+    };
+    return val(t);
+}
+fn inCall() u32 {
+    const t = blk: {
+        _ = id(if (c) break :blk .{ @as(u8, 4), @as(u16, 300) } else rt);
+        break :blk .{ rt, @as(u16, 9) };
+    };
+    return val(t);
+}
+fn inIndex() u32 {
+    const t = blk: {
+        var a: [2]u8 = .{ rt, rt };
+        a[if (c) break :blk .{ @as(u8, 4), @as(u16, 300) } else 0] = 1;
+        break :blk .{ rt, @as(u16, 9) };
+    };
+    return val(t);
+}
+fn inCast() u32 {
+    const t = blk: {
+        const v = @as(u16, if (c) break :blk .{ @as(u8, 4), @as(u16, 300) } else rt);
+        _ = v;
+        break :blk .{ rt, @as(u16, 9) };
+    };
+    return val(t);
+}
+pub fn main() u8 {
+    const sum = loopElse() + inBinary() + inInit() + inCall() + inIndex() + inCast();
+    return @intCast(sum - 215);
+}
+"#,
+        43,
+    );
+}
+
 /// A C pointer joins a single-item, many-item, or optional pointer to a
 /// child it coerces with in memory as a C pointer with the qualifiers of
 /// both, as Zig's `c_ptr` peer strategy.

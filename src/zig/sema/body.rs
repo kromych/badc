@@ -7543,70 +7543,22 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// `map_breaks_in_stmts` over the expression `expr`.
+    /// `map_breaks_in_stmts` over the expression `expr`, through every
+    /// subexpression: a `break` may sit in any operand, and an operand of a
+    /// `break` may hold `break`s to the same label, as the loop `else` that
+    /// `labeled_value` puts a block around does.
     fn map_breaks_in_expr(
         &mut self,
         expr: &mut HirExpr,
         target_lid: u32,
         f: &mut BreakOperandFn<'a, '_>,
     ) {
+        expr.for_each_child_mut(&mut |e| self.map_breaks_in_expr(e, target_lid, f));
         let span = expr.span;
-        match &mut expr.kind {
-            HirExprKind::Break { label, value } => {
-                if *label == target_lid {
-                    *value = f(self, value.take().map(|v| *v), span).map(Box::new);
-                } else if let Some(v) = value.as_mut() {
-                    self.map_breaks_in_expr(v, target_lid, f);
-                }
-            }
-            HirExprKind::Block(blk) => {
-                self.map_breaks_in_stmts(&mut blk.stmts, target_lid, f);
-                if let Some(res) = blk.result.as_mut() {
-                    self.map_breaks_in_expr(res, target_lid, f);
-                }
-            }
-            HirExprKind::If {
-                cond,
-                then_expr,
-                else_expr,
-            } => {
-                self.map_breaks_in_expr(cond, target_lid, f);
-                self.map_breaks_in_expr(then_expr, target_lid, f);
-                if let Some(ee) = else_expr.as_mut() {
-                    self.map_breaks_in_expr(ee, target_lid, f);
-                }
-            }
-            HirExprKind::While {
-                cond,
-                cont,
-                body,
-                else_expr,
-                ..
-            } => {
-                self.map_breaks_in_expr(cond, target_lid, f);
-                if let Some(c) = cont.as_mut() {
-                    self.map_breaks_in_expr(c, target_lid, f);
-                }
-                self.map_breaks_in_expr(body, target_lid, f);
-                if let Some(ee) = else_expr.as_mut() {
-                    self.map_breaks_in_expr(ee, target_lid, f);
-                }
-            }
-            HirExprKind::Switch {
-                cond,
-                cases,
-                else_expr,
-                ..
-            } => {
-                self.map_breaks_in_expr(cond, target_lid, f);
-                for c in cases {
-                    self.map_breaks_in_expr(&mut c.body, target_lid, f);
-                }
-                if let Some(ee) = else_expr.as_mut() {
-                    self.map_breaks_in_expr(ee, target_lid, f);
-                }
-            }
-            _ => {}
+        if let HirExprKind::Break { label, value } = &mut expr.kind
+            && *label == target_lid
+        {
+            *value = f(self, value.take().map(|v| *v), span).map(Box::new);
         }
     }
 

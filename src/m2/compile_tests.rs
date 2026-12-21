@@ -5522,3 +5522,37 @@ fn a_standard_procedure_is_not_a_procedure_value() {
         "{errs:?}"
     );
 }
+
+/// SYSTEM.DIFADR is an INTEGER: it compares with and assigns to INTEGER, and a
+/// difference outside INTEGER raises the conversion's exception.
+#[test]
+fn exec_difadr_is_an_integer_difference() {
+    let src = "
+MODULE DifAdr;
+IMPORT M2EXCEPTION;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+FROM SYSTEM IMPORT ADDRESS, ADR, ADDADR, DIFADR, MAKEADR, TSIZE, LOC;
+VAR a: ARRAY [0..3] OF INTEGER; p, q: ADDRESS; n: INTEGER; score: CARDINAL;
+PROCEDURE Far(x, y: ADDRESS): CARDINAL;
+VAR d: INTEGER;
+BEGIN
+  d := DIFADR(x, y);
+  RETURN 0
+EXCEPT
+  IF M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = rangeException) THEN RETURN 2 END;
+  IF M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException) THEN RETURN 3 END;
+  RETURN 4
+END Far;
+BEGIN
+  score := 0;
+  p := ADR(a[0]); q := ADR(a[1]);
+  IF DIFADR(q, p) = INTEGER(TSIZE(INTEGER)) THEN INC(score) END;
+  n := DIFADR(p, q);
+  IF n = -4 THEN INC(score) END;
+  q := ADDADR(p, 100000000H);
+  INC(score, 10 * Far(q, p));
+  HALT(score)
+END DifAdr.
+";
+    run_all_backends(src, 32);
+}

@@ -6884,19 +6884,31 @@ impl Sema {
                 span,
                 "SYSTEM.DIFADR expects 2 arguments",
             );
-            return err(self.types.ty_longint);
+            return err(self.types.ty_integer);
         }
         let a = self.check_expr(unit, args[0], Some(self.types.ty_address));
         let a = self.coerce(a, self.types.ty_address);
         let rhs = self.check_expr(unit, args[1], Some(self.types.ty_address));
         let rhs = self.coerce(rhs, self.types.ty_address);
-        TypedExpr {
+        let difference = TypedExpr {
             kind: TypedExprKind::Binary {
                 op: TypedBinaryOp::IntSub,
                 lhs: Box::new(a),
                 rhs: Box::new(rhs),
             },
             ty: self.types.ty_longint,
+            line,
+            span,
+        };
+        // ISO 10514-1 SYSTEM declares the result INTEGER; a difference
+        // outside it fails the conversion's range check.
+        TypedExpr {
+            kind: TypedExprKind::Convert {
+                expr: Box::new(difference),
+                from: self.types.ty_longint,
+                to: self.types.ty_integer,
+            },
+            ty: self.types.ty_integer,
             line,
             span,
         }

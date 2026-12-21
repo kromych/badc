@@ -5343,7 +5343,7 @@ fn result_kind(inst: &Inst) -> ResultKind {
             // trunc, C99 7.12.7 / 7.12.9) produce an FP value; the rest
             // yield an integer / pointer, but for the SVE accesses.
             match I::from_i64(*kind) {
-                Some(i) if i.is_fp_unary() => ResultKind::Fp,
+                Some(i) if i.is_fp_unary() || i == I::BuiltinArgFp => ResultKind::Fp,
                 Some(i) => match i.sve_result() {
                     Some(LoadKind::SveVector) => ResultKind::Fp,
                     Some(_) => ResultKind::Pred,

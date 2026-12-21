@@ -5883,7 +5883,8 @@ fn run_intrinsic(
         Intrinsic::ConstantP
         | Intrinsic::ObjectSize
         | Intrinsic::SubobjectBound
-        | Intrinsic::BuiltinArg => Err(C5Error::Runtime(
+        | Intrinsic::BuiltinArg
+        | Intrinsic::BuiltinArgFp => Err(C5Error::Runtime(
             "vm_ssa: a deferred builtin is resolved before execution".to_string(),
         )),
         Intrinsic::Sqrt | Intrinsic::Sqrtf => {

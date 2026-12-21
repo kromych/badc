@@ -900,7 +900,7 @@ impl<'a> Solver<'a> {
             }
             Inst::Intrinsic { kind, args }
                 if (*kind == Intrinsic::SubobjectBound as i64
-                    || *kind == Intrinsic::BuiltinArg as i64)
+                    || Intrinsic::is_builtin_arg(*kind))
                     && !args.is_empty() =>
             {
                 self.states[fi].value(args[0])

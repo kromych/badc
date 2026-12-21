@@ -483,18 +483,17 @@ fn data_addr_folded(
 }
 
 const SUBOBJECT_BOUND: i64 = crate::c5::op::Intrinsic::SubobjectBound as i64;
-const BUILTIN_ARG: i64 = crate::c5::op::Intrinsic::BuiltinArg as i64;
 
 /// A marker the walk sees through to the pointer it wraps.
 fn is_wrapper(kind: i64) -> bool {
-    kind == SUBOBJECT_BOUND || kind == BUILTIN_ARG
+    kind == SUBOBJECT_BOUND || crate::c5::op::Intrinsic::is_builtin_arg(kind)
 }
 
 /// Whether a library call on `arg` folds: the unit lets the library name
 /// fold, or the call was spelled as the builtin.
 fn folds_as_builtin(func: &FunctionSsa, arg: ValueId, library_folds: bool) -> bool {
     library_folds
-        || matches!(func.insts.get(arg as usize), Some(Inst::Intrinsic { kind, .. }) if *kind == BUILTIN_ARG)
+        || matches!(func.insts.get(arg as usize), Some(Inst::Intrinsic { kind, .. }) if crate::c5::op::Intrinsic::is_builtin_arg(*kind))
 }
 
 /// The bytes left in the subobject `v` points into by its call-site bound:

@@ -985,6 +985,20 @@ impl SsaBuilder {
         self.func.is_f32(v)
     }
 
+    /// `Intrinsic::BuiltinArg` of `v`, in `v`'s register file.
+    pub(crate) fn builtin_arg(&mut self, v: ValueId) -> ValueId {
+        use crate::c5::op::Intrinsic;
+        let kind = match self.is_fp(v) {
+            true => Intrinsic::BuiltinArgFp,
+            false => Intrinsic::BuiltinArg,
+        };
+        let id = self.intrinsic(kind as i64, alloc::vec![v]);
+        match self.is_f32(v) {
+            true => self.mark_f32(id),
+            false => id,
+        }
+    }
+
     /// True when value `v` is in the FP register file.
     pub(crate) fn is_fp(&self, v: ValueId) -> bool {
         super::reg_alloc::produces_fp_result(&self.func.insts[v as usize])

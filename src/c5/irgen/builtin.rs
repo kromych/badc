@@ -873,7 +873,7 @@ impl<'a> Walker<'a> {
         if kind == Intrinsic::BuiltinArg as i64 {
             let v = self.walk_expr_rvalue(b, args[0])?;
             return Ok(match self.optimize {
-                true => b.intrinsic(kind, alloc::vec![v]),
+                true => b.builtin_arg(v),
                 false => v,
             });
         }

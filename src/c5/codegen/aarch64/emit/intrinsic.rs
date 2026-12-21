@@ -20,7 +20,7 @@ pub(super) fn emit_intrinsic(
     match intrinsic {
         // Resolved to an `Imm` before lowering; reaching here is a
         // pass-ordering bug.
-        I::ConstantP | I::ObjectSize | I::SubobjectBound | I::BuiltinArg => {
+        I::ConstantP | I::ObjectSize | I::SubobjectBound | I::BuiltinArg | I::BuiltinArgFp => {
             fail("a deferred builtin must be resolved before lowering")
         }
         I::VaArgPack | I::VaArgPackLen => fail("an argument pack must be resolved by inlining"),
@@ -254,6 +254,7 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::ObjectSize
         | I::SubobjectBound
         | I::BuiltinArg
+        | I::BuiltinArgFp
         | I::Fma
         | I::Fmaf
         | I::Clz

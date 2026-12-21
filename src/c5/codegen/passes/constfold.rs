@@ -1330,7 +1330,7 @@ pub(crate) fn has_deferred_queries(func: &FunctionSsa) -> bool {
                 if *kind == Intrinsic::ConstantP as i64
                     || *kind == Intrinsic::ObjectSize as i64
                     || *kind == Intrinsic::SubobjectBound as i64
-                    || *kind == Intrinsic::BuiltinArg as i64
+                    || Intrinsic::is_builtin_arg(*kind)
         )
     })
 }
@@ -1359,7 +1359,7 @@ pub(crate) fn resolve_constant_p(
             // forwarding uses preserves every bank and width.
             Inst::Intrinsic { kind, args }
                 if *kind == Intrinsic::SubobjectBound as i64
-                    || *kind == Intrinsic::BuiltinArg as i64 =>
+                    || Intrinsic::is_builtin_arg(*kind) =>
             {
                 redirect[i] = Some(args[0]);
                 Inst::Imm(0)

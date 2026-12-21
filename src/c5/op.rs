@@ -274,6 +274,8 @@ pub enum Intrinsic {
     /// `__builtin_wasm_memory_grow(mem, delta)`: `memory.grow`, the previous
     /// size, or `(size_t)-1` when the memory cannot grow.
     WasmMemoryGrow = 111,
+    /// [`Self::BuiltinArg`] of an argument in the FP register file.
+    BuiltinArgFp = 112,
 }
 
 /// The low half of [`Intrinsic::FunctionPrefix`] for a function that
@@ -352,6 +354,11 @@ impl Intrinsic {
         kind == Intrinsic::Trap as i64 || kind == Intrinsic::LongjmpAArch64 as i64
     }
 
+    /// A [`Self::BuiltinArg`] of either register file.
+    pub fn is_builtin_arg(kind: i64) -> bool {
+        kind == Self::BuiltinArg as i64 || kind == Self::BuiltinArgFp as i64
+    }
+
     /// A deferred query the SSA folds resolve before lowering: it emits no
     /// code, so it accesses no memory.
     pub fn is_deferred_query(kind: i64) -> bool {
@@ -360,6 +367,7 @@ impl Intrinsic {
             Self::ObjectSize,
             Self::SubobjectBound,
             Self::BuiltinArg,
+            Self::BuiltinArgFp,
         ]
         .iter()
         .any(|&k| k as i64 == kind)
@@ -442,6 +450,7 @@ impl Intrinsic {
             109 => Some(Intrinsic::CycleCounter),
             110 => Some(Intrinsic::WasmMemorySize),
             111 => Some(Intrinsic::WasmMemoryGrow),
+            112 => Some(Intrinsic::BuiltinArgFp),
             _ => None,
         }
     }

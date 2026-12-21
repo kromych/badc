@@ -231,7 +231,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
             Intrinsic::ConstantP
             | Intrinsic::ObjectSize
             | Intrinsic::SubobjectBound
-            | Intrinsic::BuiltinArg => {
+            | Intrinsic::BuiltinArg
+            | Intrinsic::BuiltinArgFp => {
                 return Err(C5Error::internal(
                     "wasm: unresolved deferred query intrinsic reached emitter",
                 ));

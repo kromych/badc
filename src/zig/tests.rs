@@ -14320,6 +14320,37 @@ pub fn main() u8 {
     );
 }
 
+/// A destructured loop joins its `else` with its `break` operands element
+/// by element, as a labeled block joins its `break`s, and so does a `break`
+/// to the loop's label from its `else`.
+#[test]
+fn a_destructured_loop_joins_its_else_and_breaks_by_element() {
+    run_zig_both(
+        r#"
+var c: bool = true;
+var rt: u8 = 200;
+pub fn main() u8 {
+    var n: u32 = 0;
+    const a, const b = while (n < 9) : (n += 1) {
+        if (n == 4 and c) break .{ rt, 2 };
+    } else .{ 3, @as(u16, 400) };
+    const x, const y = for (0..3) |i| {
+        if (i == 2 and c) break .{ rt, @as(u16, 7) };
+    } else .{ 1, 5 };
+    n = 0;
+    const u, const v = outer: while (n < 2) : (n += 1) {
+        if (!c) break .{ rt, 9 };
+    } else {
+        if (c) break :outer .{ 4, @as(u16, 300) };
+        break :outer .{ rt, 1 };
+    };
+    return @intCast(a / 100 + b + x / 100 + y + u + v / 100);
+}
+"#,
+        20,
+    );
+}
+
 /// A C pointer joins a single-item, many-item, or optional pointer to a
 /// child it coerces with in memory as a C pointer with the qualifiers of
 /// both, as Zig's `c_ptr` peer strategy.

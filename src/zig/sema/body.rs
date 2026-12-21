@@ -120,6 +120,11 @@ impl ResultLoc {
             _ => None,
         }
     }
+
+    /// Whether branch values join element by element.
+    fn elems(&self) -> bool {
+        matches!(self, Self::Destructure(_))
+    }
 }
 
 /// The operand of a `try`, or of a `catch` or `orelse` with its capture
@@ -7308,26 +7313,32 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         res: HirExpr,
         brk: Option<(u32, LabelBreaks)>,
+        elems: bool,
         span: Span,
     ) -> HirExpr {
         match brk {
-            Some((id, ty)) => self.labeled_value(id, ty, res, span),
+            Some((id, ty)) => self.labeled_value(id, ty, res, elems, span),
             None => res,
         }
     }
 
     /// The block labeled `id` that yields `res` and the values of the breaks
-    /// to it, which have the type `break_ty`.
+    /// to it, which have the type `break_ty`, joined element by element when
+    /// `elems`.
     fn labeled_value(
         &mut self,
         id: u32,
         (break_ty, break_at): LabelBreaks,
         res: HirExpr,
+        elems: bool,
         span: Span,
     ) -> HirExpr {
         let diverges = res.ty == TypeId::NORETURN;
+        let (file, at) = (self.file, Some(res.span));
         let ty = match break_ty {
-            Some(b) if !diverges => self.peer(span, (b, break_at), (res.ty, Some(res.span))),
+            Some(b) if !diverges => {
+                (self.sema).peer_type_in(file, span, (b, break_at), (res.ty, at), elems)
+            }
             Some(b) => b,
             None if diverges => TypeId::VOID,
             None => res.ty,
@@ -7384,8 +7395,13 @@ impl<'a> FnAnalyzer<'a> {
             };
         };
         let value = else_hir.filter(|e| e.ty != TypeId::NORETURN);
-        let at = sc.break_at;
-        let ty = value.map_or(bt, |e| self.peer(e.span, (bt, at), (e.ty, Some(e.span))));
+        let (file, at, elems) = (self.file, sc.break_at, sc.break_rl.elems());
+        let ty = match value {
+            Some(e) => {
+                (self.sema).peer_type_in(file, e.span, (bt, at), (e.ty, Some(e.span)), elems)
+            }
+            None => bt,
+        };
         if sc.breaks + u32::from(value.is_some()) > 1 && self.sema.comptime_only(ty) {
             self.err_runtime_merge(ty, span, None);
         }
@@ -7397,7 +7413,7 @@ impl<'a> FnAnalyzer<'a> {
             None => rt,
             Some(e) => {
                 let et = self.runtime_type_of(e);
-                self.peer(e.span, (rt, at), (et, Some(e.span)))
+                (self.sema).peer_type_in(file, e.span, (rt, at), (et, Some(e.span)), elems)
             }
         }
     }
@@ -7763,7 +7779,7 @@ impl<'a> FnAnalyzer<'a> {
         ) {
             return h;
         }
-        let (target_ty, elems) = (rl.ty(), matches!(rl, ResultLoc::Destructure(_)));
+        let (target_ty, elems) = (rl.ty(), rl.elems());
 
         let cond = self.check_expr(cond_expr, None);
         // A condition analysis folded, such as an `and` its comptime-known
@@ -8331,7 +8347,7 @@ impl<'a> FnAnalyzer<'a> {
                 ty: bty,
                 span,
             };
-            return self.loop_with_else_breaks(res, else_brk, span);
+            return self.loop_with_else_breaks(res, else_brk, rl.elems(), span);
         }
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
@@ -8670,7 +8686,7 @@ impl<'a> FnAnalyzer<'a> {
         if let Some(v) = value {
             return followed_by(res, v, span);
         }
-        self.loop_with_else_breaks(res, else_brk, span)
+        self.loop_with_else_breaks(res, else_brk, rl.elems(), span)
     }
 
     /// The comptime-known length of the range `start..end`.
@@ -9151,7 +9167,7 @@ impl<'a> FnAnalyzer<'a> {
             ty: res_ty,
             span,
         };
-        self.loop_with_else_breaks(res, else_brk, span)
+        self.loop_with_else_breaks(res, else_brk, rl.elems(), span)
     }
 
     /// The statements binding each capture of a run-time `for` loop to its
@@ -9675,7 +9691,7 @@ impl<'a> FnAnalyzer<'a> {
             ty: res_ty,
             span,
         };
-        self.loop_with_else_breaks(res, else_brk, span)
+        self.loop_with_else_breaks(res, else_brk, rl.elems(), span)
     }
 
     fn check_switch(
@@ -9750,7 +9766,8 @@ impl<'a> FnAnalyzer<'a> {
                 let popped = self.scopes.pop().unwrap();
                 return match lid.filter(|_| popped.breaks > 0) {
                     Some(id) => {
-                        self.labeled_value(id, (popped.break_ty, popped.break_at), res, span)
+                        let brk = (popped.break_ty, popped.break_at);
+                        self.labeled_value(id, brk, res, rl.elems(), span)
                     }
                     None => res,
                 };
@@ -9815,7 +9832,7 @@ impl<'a> FnAnalyzer<'a> {
         };
 
         // A destructuring passes on its prongs' and `break`s' values.
-        let elems = matches!(rl, ResultLoc::Destructure(_));
+        let elems = rl.elems();
         let sw_label = label.map(|_| self.sema.fresh_label());
         if let (Some(name), Some(id)) = (label, sw_label) {
             let mut sc = Scope::new();
@@ -10718,7 +10735,7 @@ impl<'a> FnAnalyzer<'a> {
         let val = value.map(|ve| {
             let h = self.check_operand(ve, &rl, comptime);
             let (prev_at, at) = (self.scopes[sidx].break_at, Some(self.expr_span(ve)));
-            let elems = matches!(rl, ResultLoc::Destructure(_));
+            let elems = rl.elems();
             let rty = match self.scopes[sidx].break_runtime_ty {
                 Some(prev) => self.merge_in(target_ty, span, (prev, prev_at), (h.ty, at), elems),
                 None => self.runtime_type_of(&h),

@@ -51,7 +51,7 @@ impl Checker {
                 ty: hint.unwrap_or(TypeId::UNDEFINED),
                 kind: HirExprKind::Const(ConstVal::Undefined),
             }),
-            ExprKind::Int { val, suffix } => self.check_int_lit(loc, *val, *suffix, hint),
+            ExprKind::Int { val, suffix } => self.check_int_lit(loc, *val, *suffix),
             ExprKind::Float { val, suffix } => self.check_float_lit(loc, *val, *suffix, hint),
             ExprKind::Rune(ch) => {
                 let ty = match hint {
@@ -225,36 +225,15 @@ impl Checker {
         }
     }
 
-    fn check_int_lit(
-        &mut self,
-        loc: Loc,
-        val: u64,
-        suffix: NumSuffix,
-        hint: Option<TypeId>,
-    ) -> HareResult<HirExpr> {
+    fn check_int_lit(&mut self, loc: Loc, val: u64, suffix: NumSuffix) -> HareResult<HirExpr> {
         let ty = match suffix {
+            // A flexible integer of the literal's value, up to u64::MAX (6.6.10.3).
             NumSuffix::None => {
-                if val > i64::MAX as u64 {
-                    TypeId::U64
-                } else {
-                    let v = val as i128;
-                    if let Some(h) = hint {
-                        let hd = self.types.dealias(h);
-                        if self.types.is_integer(hd)
-                            && !self.types.is_flexible(hd)
-                            && self
-                                .types
-                                .int_bounds(hd)
-                                .is_some_and(|(lo, hi)| v >= lo && v <= hi)
-                        {
-                            h
-                        } else {
-                            self.types.mk_iconst(v, v)
-                        }
-                    } else {
-                        self.types.mk_iconst(v, v)
-                    }
-                }
+                return Ok(HirExpr {
+                    loc,
+                    ty: self.types.mk_iconst(val.into(), val.into()),
+                    kind: HirExprKind::Const(ConstVal::Int(val.into())),
+                });
             }
             NumSuffix::I => TypeId::INT,
             NumSuffix::U => TypeId::UINT,
@@ -278,8 +257,6 @@ impl Checker {
                 _ => (val as i64) as i128,
             };
             ConstVal::Int(sv)
-        } else if matches!(self.types.get(ty).kind, TyKind::IconConst { .. }) {
-            ConstVal::Int(val as i128)
         } else {
             let sz = self.types.size_of(ty);
             let uv = match sz {
@@ -1114,66 +1091,34 @@ impl Checker {
                 })
             }
             UnOp::Neg => {
-                // Handle `-128i8`, `-9223372036854775808i64`, `-42` directly on constant literals.
-                if let ExprKind::Int { val, suffix } = operand.kind {
-                    if suffix == NumSuffix::None && val <= (i64::MAX as u64) + 1 {
-                        let neg = -(val as i128);
-                        let ty = match hint {
-                            Some(h)
-                                if self.types.is_integer(self.types.dealias(h))
-                                    && !self.types.is_flexible(self.types.dealias(h))
-                                    && self
-                                        .types
-                                        .int_bounds(h)
-                                        .is_some_and(|(lo, hi)| neg >= lo && neg <= hi) =>
-                            {
-                                h
-                            }
-                            _ => self.types.mk_iconst(neg, neg),
-                        };
-                        return Ok(HirExpr {
-                            loc,
-                            ty,
-                            kind: HirExprKind::Const(ConstVal::Int(neg)),
-                        });
-                    }
-                    let signed_ty = match suffix {
-                        NumSuffix::I => Some(TypeId::INT),
-                        NumSuffix::I8 => Some(TypeId::I8),
-                        NumSuffix::I16 => Some(TypeId::I16),
-                        NumSuffix::I32 => Some(TypeId::I32),
-                        NumSuffix::I64 => Some(TypeId::I64),
-                        _ => None,
-                    };
-                    if let Some(ty) = signed_ty {
-                        let neg = -(val as i128);
-                        let sz = self.types.size_of(ty);
-                        let sv = match sz {
-                            1 => (neg as i8) as i128,
-                            2 => (neg as i16) as i128,
-                            4 => (neg as i32) as i128,
-                            _ => (neg as i64) as i128,
-                        };
-                        return Ok(HirExpr {
-                            loc,
-                            ty,
-                            kind: HirExprKind::Const(ConstVal::Int(sv)),
-                        });
-                    }
-                }
                 let hop = self.check_expr(operand, hint)?;
                 let d = self.types.dealias(hop.ty);
                 if !self.types.is_numeric(d) {
                     return self.err(loc, "unary '-' requires numeric operand");
                 }
-                let res_ty = if let TyKind::IconConst { min, max } = self.types.get(d).kind {
-                    let (Some(nmin), Some(nmax)) = (max.checked_neg(), min.checked_neg()) else {
+                // A flexible integer negates its range (6.7.35.3); a constant folds.
+                if let TyKind::IconConst { min, max } = self.types.get(d).kind {
+                    if -max < i128::from(i64::MIN) {
                         return self.err(loc, "integer negation overflow");
-                    };
-                    self.types.mk_iconst(nmin, nmax)
-                } else {
-                    hop.ty
-                };
+                    }
+                    let ty = self.types.mk_iconst(-max, -min);
+                    if let HirExprKind::Const(ConstVal::Int(v)) = hop.kind {
+                        return Ok(HirExpr {
+                            loc,
+                            ty,
+                            kind: HirExprKind::Const(ConstVal::Int(-v)),
+                        });
+                    }
+                    return Ok(HirExpr {
+                        loc,
+                        ty,
+                        kind: HirExprKind::Unary {
+                            op: UnOp::Neg,
+                            operand: Box::new(hop),
+                        },
+                    });
+                }
+                let res_ty = hop.ty;
                 Ok(HirExpr {
                     loc,
                     ty: res_ty,
@@ -1430,6 +1375,24 @@ impl Checker {
             if kind == CastKind::Cast && self.types.flexible_fits(target, hval.ty) {
                 self.coerce_in_place(&mut hval, target)?;
                 return Ok(hval);
+            }
+            // A flexible value casts as its promotion (6.7.36.7); to a float, rune,
+            // or tagged union, and a flexible float to an integer, by its default type.
+            let td = self.types.dealias(target);
+            let via_default = match self.types.get(hval.ty).kind {
+                TyKind::IconConst { .. } => self.types.is_float(td) || td == TypeId::RUNE,
+                TyKind::Fconst => self.types.is_integer(td),
+                _ => false,
+            } || matches!(self.types.get(td).kind, TyKind::Tagged(_));
+            if kind == CastKind::Cast && !via_default {
+                return self.err(
+                    loc,
+                    format!(
+                        "cannot cast '{}' to '{}'",
+                        self.types.format_type(hval.ty),
+                        self.types.format_type(target)
+                    ),
+                );
             }
             self.lower_flexible_expr(&mut hval);
         }

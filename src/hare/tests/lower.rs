@@ -2170,3 +2170,25 @@ export fn main() void = { _ = test_main(); };
 ";
     run_vm_and_jit(src, 0);
 }
+
+/// Negation folds by the operand's type, parenthesized or not: a flexible
+/// integer negates its range, a typed one wraps.
+#[test]
+fn negation_folds_by_type_not_by_syntax() {
+    let src = "\
+export fn test_main() int = {
+\tlet a = -9223372036854775808;
+\tlet b = -(9223372036854775808);
+\tif (a >= 0 || b != a) return 1;
+\tlet c = 18446744073709551615;
+\tif (c >> 60 != 15) return 2;
+\tlet d = -128i8;
+\tlet e = -(128i8);
+\tlet f = -5u8;
+\tif (d != -128 || e != d || f != 251) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}

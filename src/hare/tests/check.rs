@@ -1472,3 +1472,38 @@ fn a_loop_whose_condition_is_constant_true_never_ends() {
         .expect_err(bad);
     assert!(format!("{err}").contains("not assignable"), "{bad}: {err}");
 }
+
+/// A flexible constant casts as its promotion to the target (6.7.36.7), a
+/// flexible integer to a float or rune and a flexible float to an integer
+/// through its default type; a negated flexible integer stays within a
+/// flexible integer's range (6.7.35.3).
+#[test]
+fn a_flexible_constant_casts_as_its_promotion() {
+    for ok in [
+        "fn f() u32 = -1: u32;",
+        "fn f() f64 = 1: f64;",
+        "fn f() rune = 65: rune;",
+        "fn f() int = 2.5: int;",
+        "fn f() (u8 | str) = 5: (u8 | str);",
+        "fn f() u64 = 18446744073709551615: u64;",
+        "fn f() i64 = -(9223372036854775808);",
+    ] {
+        parse_and_check(&[("ok.ha", ok)], CheckOptions::new(Target::LinuxX64))
+            .unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for (bad, msg) in [
+        ("fn f() u32 = 5000000001: u32;", "cannot cast"),
+        ("fn f() u8 = 256: u8;", "cannot cast"),
+        ("fn f() i64 = 9223372036854775808: i64;", "cannot cast"),
+        ("fn f() u8 = '\\u1234': u8;", "cannot cast"),
+        (
+            "fn f() void = { let x = -18446744073709551615; };",
+            "negation overflow",
+        ),
+    ] {
+        let err = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(bad);
+        assert!(format!("{err}").contains(msg), "{bad}: {err}");
+    }
+}

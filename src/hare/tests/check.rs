@@ -1507,3 +1507,30 @@ fn a_flexible_constant_casts_as_its_promotion() {
         assert!(format!("{err}").contains(msg), "{bad}: {err}");
     }
 }
+
+/// `@defined` and an access search the same scopes, command-line definitions
+/// included, and `@defined` resolves no declaration: a definition that the
+/// type it tests depends on is not a cycle.
+#[test]
+fn defined_and_access_search_the_same_scopes() {
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    opts.defines = vec![String::from("foo::X: int = 3"), String::from("Y: int = 4")];
+    let src = "\
+def D: [2]bool = [@defined(T::P), @defined(B::Q)];
+type T = [len(D)]int;
+type B = A;
+type A = E;
+type E = enum { P = 2, Q };
+def G: [3]bool = [@defined(F::R), @defined(F::S), @defined(T)];
+type F = enum { R = len(G): int };
+fn f(l: int) void = {
+\tstatic assert(@defined(l) && @defined(f) && @defined(E::P) && E::P: int == 2);
+\tstatic assert(@defined(B::Q) && B::Q: int == 3 && !@defined(B::Z));
+\tstatic assert(@defined(foo::X) && foo::X == 3 && @defined(Y) && Y == 4);
+\tstatic assert(!D[0] && D[1] && G[0] && !G[1] && G[2] && F::R: int == 3);
+\tstatic assert(!@defined(nothing) && !@defined(foo::nothing) && !@defined(T::P));
+};
+";
+    parse_and_check(&[("d.ha", src)], opts).expect("check");
+}

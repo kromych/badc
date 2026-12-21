@@ -82,6 +82,18 @@ pub(crate) enum ScopeItem {
     Module(BTreeMap<String, SymId>),
 }
 
+/// What a name denotes, found by `find_name`.
+enum Named {
+    /// A local, import, module member, variant value, or command-line definition.
+    Item(ScopeItem),
+    /// A declaration of the unit, resolved on access.
+    Decl(usize),
+    /// Variant `vidx` of an enum whose variant values are being resolved.
+    PendingVariant(TypeId, usize),
+    /// A variant of the enum a unit declaration names, perhaps through aliases.
+    DeclVariant(usize, String),
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PendingDecl {
     pub subunit_idx: usize,
@@ -1537,280 +1549,202 @@ impl Checker {
         }
     }
 
+    /// Resolves what `ident` names in the current scope.
     pub(crate) fn lookup_ident(&mut self, ident: &Ident, loc: Loc) -> HareResult<ScopeItem> {
-        // 1. Single-segment identifier: check enclosing enum -> local scopes -> unit decls -> subunit imports.
-        if ident.is_single() {
-            let name = &ident.0[0];
-            if let Some(&cur_et) = self.cur_enum_stack.last()
-                && let Some((vidx, storage)) = self
-                    .pending_enums
-                    .get(&cur_et)
-                    .and_then(|pe| pe.by_name.get(name).map(|&i| (i, pe.storage)))
-            {
-                let v = self.resolve_enum_variant(cur_et, vidx)?;
-                return Ok(ScopeItem::Const {
-                    ty: cur_et,
-                    val: self.enum_const_val(storage, v),
-                });
-            }
-            for sc in self.scopes.iter().rev() {
-                if let Some(item) = sc.locals.get(name) {
-                    return Ok(item.clone());
-                }
-            }
-            if let Some(&pidx) = self.unit_decls.get(name) {
-                if self.pending[pidx].state == ResolveState::Resolving
-                    && matches!(self.pending[pidx].decl.kind, DeclKind::Const { .. })
-                    && let Some((ty, val)) = self.lookup_cli_define(&self.pending[pidx].decl.kind)
-                {
-                    return Ok(ScopeItem::Const { ty, val });
-                }
-                let Some(sym) = self.resolve_pending(pidx)? else {
-                    return self.err(loc, format!("undefined identifier '{name}'"));
-                };
-                return Ok(ScopeItem::Sym(sym));
-            }
-            if let Some(item) = self
-                .subunit_imports
-                .get(self.cur_subunit)
-                .and_then(|m| m.get(name))
-            {
-                return Ok(item.clone());
-            }
-            if !self.scan_only {
-                let full_key = self.qualify_ident(ident).unparse();
-                if let Some((ty, val)) = self.resolved_defines.get(&full_key).cloned() {
-                    return Ok(ScopeItem::Const { ty, val });
-                }
-            }
-            return self.err(loc, format!("undefined identifier '{name}'"));
-        }
-
-        // 2. Multi-segment identifier:
-        //    - Could be `EnumType::VARIANT` (2 segments where first is an enum in scope)
-        //    - Could be `mod::member` or `mod::EnumType::VARIANT`
-        //    - Could be a direct qualified declaration in a `.td` file (like `rt::malloc`)
-        let full = ident.unparse();
-        if let Some(&pidx) = self.unit_decls.get(&full) {
-            let Some(sym) = self.resolve_pending(pidx)? else {
-                return self.err(loc, format!("undefined identifier '{full}'"));
-            };
-            return Ok(ScopeItem::Sym(sym));
-        }
-
-        let head = &ident.0[0];
-        // Check enum access `E::V` (skip local variables, which cannot be namespaces).
-        if ident.0.len() == 2 {
-            let sym_opt = if let Some(&pidx) = self.unit_decls.get(head)
-                && self.pending[pidx].state != ResolveState::Resolving
-                && matches!(self.pending[pidx].decl.kind, DeclKind::Type { .. })
-            {
-                self.resolve_pending(pidx)?
-            } else if let Some(ScopeItem::Sym(s)) = self
-                .subunit_imports
-                .get(self.cur_subunit)
-                .and_then(|m| m.get(head))
-                .cloned()
-            {
-                Some(s)
-            } else {
-                None
-            };
-            if let Some(sym_id) = sym_opt
-                && let SymKind::Type(tid) = self.symbols[sym_id.0 as usize].kind
-            {
-                let deal = self.types.dealias(tid);
-                let vname = &ident.0[1];
-                if let Some((vidx, storage)) = self
-                    .pending_enums
-                    .get(&deal)
-                    .and_then(|pe| pe.by_name.get(vname).map(|&i| (i, pe.storage)))
-                {
-                    let v = self.resolve_enum_variant(deal, vidx)?;
-                    return Ok(ScopeItem::Const {
-                        ty: deal,
-                        val: self.enum_const_val(storage, v),
-                    });
-                }
-                if let TyKind::Enum {
-                    storage, variants, ..
-                } = &self.types.get(deal).kind
-                {
-                    if let Some(&v) = variants.get(vname) {
-                        return Ok(ScopeItem::Const {
-                            ty: deal,
-                            val: self.enum_const_val(*storage, v),
-                        });
-                    }
-                    return self.err(loc, format!("enum '{}' has no variant '{vname}'", head));
-                }
-            }
-        }
-
-        // Check multi-segment imported module path (e.g. `use a::b;` -> `a::b::fn`).
-        if ident.0.len() >= 3 {
-            for split in (2..ident.0.len()).rev() {
-                let mod_key = ident.0[..split].join("::");
-                if let Some(ScopeItem::Module(exports)) = self
-                    .subunit_imports
-                    .get(self.cur_subunit)
-                    .and_then(|m| m.get(&mod_key))
-                    .cloned()
-                {
-                    return self.lookup_in_module(&exports, &ident.0[split..], loc);
-                }
-            }
-        }
-
-        // Check full-path cached module first when scanning `.td` files with length >= 3
-        // (e.g. `types::c::char` inside a `.td` file that imports both `types` and `types::c`).
-        if self.scan_only && ident.0.len() >= 3 {
-            for split in (2..ident.0.len()).rev() {
-                let mod_key = ident.0[..split].join("::");
-                if let Some(exports) = self.mod_cache.get(&mod_key).cloned() {
-                    return self.lookup_in_module(&exports, &ident.0[split..], loc);
-                }
-            }
-        }
-
-        // Check imported module `mod::member` or `mod::Enum::VARIANT`
-        let mod_entry = self
-            .subunit_imports
-            .get(self.cur_subunit)
-            .and_then(|m| m.get(head))
-            .cloned();
-        if let Some(ScopeItem::Module(exports)) = mod_entry {
-            return self.lookup_in_module(&exports, &ident.0[1..], loc);
-        }
-
-        // Check full-path cached module (only inside `.td` files referencing `foo::bar`).
-        if self.scan_only {
-            for split in (1..ident.0.len()).rev() {
-                let mod_key = ident.0[..split].join("::");
-                if let Some(exports) = self.mod_cache.get(&mod_key).cloned() {
-                    return self.lookup_in_module(&exports, &ident.0[split..], loc);
-                }
-            }
-        }
-
-        self.err(loc, format!("undefined identifier '{full}'"))
-    }
-
-    /// Side-effect-free lookup for `@defined(ident)`. Never triggers declaration
-    /// resolution or mutates checker state.
-    pub(crate) fn is_ident_defined(&self, ident: &Ident) -> bool {
-        if ident.is_single() {
-            let name = &ident.0[0];
-            if let Some(&cur_et) = self.cur_enum_stack.last()
-                && self
-                    .pending_enums
-                    .get(&cur_et)
-                    .is_some_and(|pe| pe.by_name.contains_key(name))
-            {
-                return true;
-            }
-            if self
-                .scopes
-                .iter()
-                .rev()
-                .any(|sc| sc.locals.contains_key(name))
-            {
-                return true;
-            }
-            if self.unit_decls.contains_key(name) {
-                return true;
-            }
-            if self
-                .subunit_imports
-                .get(self.cur_subunit)
-                .is_some_and(|m| m.contains_key(name))
-            {
-                return true;
-            }
-            if !self.scan_only {
-                let full_key = self.qualify_ident(ident).unparse();
-                if self.resolved_defines.contains_key(&full_key) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        let full = ident.unparse();
-        if self.unit_decls.contains_key(&full) {
-            return true;
-        }
-        if !self.scan_only && self.resolved_defines.contains_key(&full) {
-            return true;
-        }
-        let head = &ident.0[0];
-        if ident.0.len() == 2 {
-            let vname = &ident.0[1];
-            if let Some(&pidx) = self.unit_decls.get(head) {
-                if let DeclKind::Type { ty, .. } = &self.pending[pidx].decl.kind
-                    && let ast::TypeKind::Enum { variants, .. } = &ty.kind
-                    && variants.iter().any(|v| v.name == *vname)
-                {
-                    return true;
-                }
-                if let Some(sym_id) = self.pending[pidx].sym
-                    && self.sym_is_enum_with_variant(sym_id, vname)
-                {
-                    return true;
-                }
-            }
-            if let Some(ScopeItem::Sym(sym_id)) = self
-                .subunit_imports
-                .get(self.cur_subunit)
-                .and_then(|m| m.get(head))
-                && self.sym_is_enum_with_variant(*sym_id, vname)
-            {
-                return true;
-            }
-        }
-        if ident.0.len() >= 3 {
-            for split in (2..ident.0.len()).rev() {
-                let mod_key = ident.0[..split].join("::");
-                if let Some(ScopeItem::Module(exports)) = self
-                    .subunit_imports
-                    .get(self.cur_subunit)
-                    .and_then(|m| m.get(&mod_key))
-                    && self
-                        .lookup_in_module(exports, &ident.0[split..], Loc::default())
-                        .is_ok()
-                {
-                    return true;
-                }
-            }
-        }
-        if let Some(ScopeItem::Module(exports)) = self
-            .subunit_imports
-            .get(self.cur_subunit)
-            .and_then(|m| m.get(head))
-            && self
-                .lookup_in_module(exports, &ident.0[1..], Loc::default())
-                .is_ok()
-        {
-            return true;
-        }
-        false
-    }
-
-    fn sym_is_enum_with_variant(&self, sym_id: SymId, vname: &str) -> bool {
-        let SymKind::Type(tid) = self.symbols[sym_id.0 as usize].kind else {
-            return false;
+        let found = match self.find_name(ident) {
+            Ok(Named::Item(item)) => return Ok(item),
+            Ok(Named::PendingVariant(ty, vidx)) => return self.pending_variant(ty, vidx),
+            Ok(found) => found,
+            Err(msg) => return self.err(loc, msg),
         };
-        let deal = self.types.dealias(tid);
-        if self
-            .pending_enums
-            .get(&deal)
-            .is_some_and(|pe| pe.by_name.contains_key(vname))
+        let (Named::Decl(pidx) | Named::DeclVariant(pidx, _)) = found else {
+            return self.internal_err(loc, "name lookup result not handled");
+        };
+        let pending = &self.pending[pidx];
+        if matches!(found, Named::Decl(_))
+            && pending.state == ResolveState::Resolving
+            && matches!(pending.decl.kind, DeclKind::Const { .. })
+            && let Some((ty, val)) = self.lookup_cli_define(&pending.decl.kind)
         {
-            return true;
+            return Ok(ScopeItem::Const { ty, val });
         }
-        matches!(
-            &self.types.get(deal).kind,
-            TyKind::Enum { variants, .. } if variants.contains_key(vname)
+        let Some(sym) = self.resolve_pending(pidx)? else {
+            return self.err(loc, format!("undefined identifier '{}'", ident.unparse()));
+        };
+        let Named::DeclVariant(_, vname) = found else {
+            return Ok(ScopeItem::Sym(sym));
+        };
+        match self.sym_variant(sym, &vname) {
+            Some(Ok(Named::Item(item))) => Ok(item),
+            Some(Ok(Named::PendingVariant(ty, vidx))) => self.pending_variant(ty, vidx),
+            _ => self.internal_err(loc, "declared enum variant missing from its type"),
+        }
+    }
+
+    /// Whether `ident` names anything (`@defined`), resolving no declaration.
+    pub(crate) fn is_ident_defined(&self, ident: &Ident) -> bool {
+        self.find_name(ident).is_ok()
+    }
+
+    /// What `ident` names: a variant of the enum being declared, a local, a unit
+    /// declaration, an import, or a command-line definition, the outermost scope.
+    fn find_name(&self, ident: &Ident) -> Result<Named, String> {
+        let full = ident.unparse();
+        let imports = self.subunit_imports.get(self.cur_subunit);
+        if let [name] = &ident.0[..] {
+            if let Some(&ty) = self.cur_enum_stack.last()
+                && let Some(&vidx) = self
+                    .pending_enums
+                    .get(&ty)
+                    .and_then(|pe| pe.by_name.get(name))
+            {
+                return Ok(Named::PendingVariant(ty, vidx));
+            }
+            if let Some(item) = self.scopes.iter().rev().find_map(|sc| sc.locals.get(name)) {
+                return Ok(Named::Item(item.clone()));
+            }
+        }
+        if let Some(&pidx) = self.unit_decls.get(&full) {
+            return Ok(Named::Decl(pidx));
+        }
+        let found = match &ident.0[..] {
+            [_] => imports
+                .and_then(|m| m.get(&full))
+                .map(|item| Ok(Named::Item(item.clone()))),
+            [head, vname] => self
+                .find_variant(core::slice::from_ref(head), vname, self.cur_subunit, 0)
+                .or_else(|| self.find_module_member(ident, imports)),
+            _ => self.find_module_member(ident, imports),
+        };
+        if let Some(found) = found {
+            return found;
+        }
+        if !self.scan_only
+            && let Some((ty, val)) = self
+                .resolved_defines
+                .get(&self.qualify_ident(ident).unparse())
+        {
+            return Ok(Named::Item(ScopeItem::Const {
+                ty: *ty,
+                val: val.clone(),
+            }));
+        }
+        Err(format!("undefined identifier '{full}'"))
+    }
+
+    /// `head::vname` as a variant of the enum `head` names in subunit `su`, or None
+    /// if it names no enum. An unresolved declaration is followed through its
+    /// aliases unresolved, as an enum's variants are in scope from its declaration.
+    fn find_variant(
+        &self,
+        head: &[String],
+        vname: &str,
+        su: usize,
+        depth: usize,
+    ) -> Option<Result<Named, String>> {
+        let full = head.join("::");
+        let no_variant = || format!("enum '{full}' has no variant '{vname}'");
+        if let Some(&pidx) = self.unit_decls.get(&full)
+            && let DeclKind::Type { ty, .. } = &self.pending[pidx].decl.kind
+        {
+            if let Some(sym) = self.pending[pidx].sym {
+                return self
+                    .sym_variant(sym, vname)
+                    .map(|r| r.map_err(|()| no_variant()));
+            }
+            let has = match &ty.kind {
+                ast::TypeKind::Enum { variants, .. } => variants.iter().any(|v| v.name == vname),
+                ast::TypeKind::Alias(target) if depth < self.pending.len() => {
+                    let su = self.pending[pidx].subunit_idx;
+                    self.find_variant(&target.0, vname, su, depth + 1)?.is_ok()
+                }
+                _ => return None,
+            };
+            return Some(if has {
+                Ok(Named::DeclVariant(pidx, String::from(vname)))
+            } else {
+                Err(no_variant())
+            });
+        }
+        let imports = self.subunit_imports.get(su);
+        let sym = match imports.and_then(|m| m.get(&full)) {
+            Some(ScopeItem::Sym(sym)) => *sym,
+            _ if head.len() > 1 => match self.find_module_member(&Ident(head.to_vec()), imports)? {
+                Ok(Named::Item(ScopeItem::Sym(sym))) => sym,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.sym_variant(sym, vname)
+            .map(|r| r.map_err(|()| no_variant()))
+    }
+
+    /// Variant `vname` of the enum `sym` names, dealiased; None if it is no enum.
+    fn sym_variant(&self, sym: SymId, vname: &str) -> Option<Result<Named, ()>> {
+        let SymKind::Type(tid) = self.symbols[sym.0 as usize].kind else {
+            return None;
+        };
+        let ty = self.types.dealias(tid);
+        if let Some(&vidx) = self
+            .pending_enums
+            .get(&ty)
+            .and_then(|pe| pe.by_name.get(vname))
+        {
+            return Some(Ok(Named::PendingVariant(ty, vidx)));
+        }
+        let TyKind::Enum {
+            storage, variants, ..
+        } = &self.types.get(ty).kind
+        else {
+            return None;
+        };
+        Some(
+            variants
+                .get(vname)
+                .map(|&v| {
+                    Named::Item(ScopeItem::Const {
+                        ty,
+                        val: self.enum_const_val(*storage, v),
+                    })
+                })
+                .ok_or(()),
         )
+    }
+
+    /// `ident` as a member of an imported or, in a typedef file, loaded module.
+    fn find_module_member(
+        &self,
+        ident: &Ident,
+        imports: Option<&BTreeMap<String, ScopeItem>>,
+    ) -> Option<Result<Named, String>> {
+        let mut miss = None;
+        for split in (1..ident.0.len()).rev() {
+            let key = ident.0[..split].join("::");
+            let exports = match imports.and_then(|m| m.get(&key)) {
+                Some(ScopeItem::Module(exports)) => exports,
+                _ => match self.mod_cache.get(&key) {
+                    Some(exports) if self.scan_only => exports,
+                    _ => continue,
+                },
+            };
+            match self.lookup_in_module(exports, &ident.0[split..]) {
+                Ok(item) => return Some(Ok(Named::Item(item))),
+                Err(msg) => {
+                    miss.get_or_insert(msg);
+                }
+            }
+        }
+        miss.map(Err)
+    }
+
+    /// The value of variant `vidx` of the enum `ty` whose variants are being resolved.
+    fn pending_variant(&mut self, ty: TypeId, vidx: usize) -> HareResult<ScopeItem> {
+        let storage = self.pending_enums[&ty].storage;
+        let v = self.resolve_enum_variant(ty, vidx)?;
+        Ok(ScopeItem::Const {
+            ty,
+            val: self.enum_const_val(storage, v),
+        })
     }
 
     fn enum_const_val(&self, storage: TypeId, v: i128) -> ConstVal {
@@ -1827,13 +1761,12 @@ impl Checker {
         &self,
         exports: &BTreeMap<String, SymId>,
         rest: &[String],
-        loc: Loc,
-    ) -> HareResult<ScopeItem> {
+    ) -> Result<ScopeItem, String> {
         let Some(first) = rest.first() else {
-            return self.err(loc, "expected member after module name");
+            return Err(String::from("expected member after module name"));
         };
         let Some(&sym_id) = exports.get(first) else {
-            return self.err(loc, format!("no exported member '{first}'"));
+            return Err(format!("no exported member '{first}'"));
         };
         if rest.len() == 1 {
             return Ok(ScopeItem::Sym(sym_id));
@@ -1855,7 +1788,7 @@ impl Checker {
                 }
             }
         }
-        self.err(loc, format!("undefined member '{}'", rest.join("::")))
+        Err(format!("undefined member '{}'", rest.join("::")))
     }
 
     pub(crate) fn check_static_assert(

@@ -1194,6 +1194,266 @@ fn a_compound_assignment_takes_a_value_assignable_to_the_object() {
     }
 }
 
+/// `HirExpr::for_each_child_mut` visits each child of each variant once, in
+/// order: every child of the samples is a distinct constant, and `variant`
+/// has no wildcard arm, so a new variant does not compile until it is added.
+#[test]
+fn the_hir_walker_visits_every_child_of_every_variant() {
+    use crate::hare::ast::{AllocKind, BinOp, CastKind, ForKind, UnOp};
+    use crate::hare::hir::{
+        ConstVal, FixedAbort, HirBindDest, HirBinding, HirExpr, HirExprKind as K, HirIterTarget,
+        HirMatchCase, HirSwitchCase, LocalId, ScopeId, SymId,
+    };
+    use crate::hare::types::TypeId;
+    use alloc::boxed::Box;
+    use alloc::vec::Vec;
+
+    fn variant(k: &K) -> usize {
+        match k {
+            K::Const(_) => 0,
+            K::GlobalRef(_) => 1,
+            K::FuncRef(_) => 2,
+            K::LocalRef(_) => 3,
+            K::Field { .. } => 4,
+            K::TupleIndex { .. } => 5,
+            K::Index { .. } => 6,
+            K::Slice { .. } => 7,
+            K::Unary { .. } => 8,
+            K::Binary { .. } => 9,
+            K::Cast { .. } => 10,
+            K::Assign { .. } => 11,
+            K::Call { .. } => 12,
+            K::ArrayLit { .. } => 13,
+            K::TupleLit(_) => 14,
+            K::StructLit { .. } => 15,
+            K::Compound { .. } => 16,
+            K::Binding(_) => 17,
+            K::If { .. } => 18,
+            K::IfLet { .. } => 19,
+            K::For { .. } => 20,
+            K::Switch { .. } => 21,
+            K::Match { .. } => 22,
+            K::Break { .. } => 23,
+            K::Continue { .. } => 24,
+            K::Yield { .. } => 25,
+            K::Return { .. } => 26,
+            K::Defer(_) => 27,
+            K::Assert { .. } => 28,
+            K::Alloc { .. } => 29,
+            K::Free(_) => 30,
+            K::Append { .. } => 31,
+            K::Insert { .. } => 32,
+            K::Delete { .. } => 33,
+            K::Len(_) => 34,
+            K::VaStart => 35,
+            K::VaArg { .. } => 36,
+            K::VaEnd(_) => 37,
+        }
+    }
+    let next = core::cell::Cell::new(0i128);
+    let e = || {
+        next.set(next.get() + 1);
+        HirExpr {
+            loc: Default::default(),
+            ty: TypeId::INT,
+            kind: K::Const(ConstVal::Int(next.get())),
+        }
+    };
+    let b = || Box::new(e());
+    let s = ScopeId(0);
+    let samples: Vec<K> = vec![
+        K::Const(ConstVal::Void),
+        K::GlobalRef(SymId(0)),
+        K::FuncRef(SymId(0)),
+        K::LocalRef(LocalId(0)),
+        K::Field {
+            obj: b(),
+            offset: 0,
+            auto_deref: false,
+        },
+        K::TupleIndex {
+            obj: b(),
+            offset: 0,
+            auto_deref: false,
+        },
+        K::Index {
+            obj: b(),
+            index: b(),
+            bounds_checked: false,
+        },
+        K::Slice {
+            obj: b(),
+            start: Some(b()),
+            end: Some(b()),
+            bounds_checked: false,
+        },
+        K::Unary {
+            op: UnOp::Neg,
+            operand: b(),
+        },
+        K::Binary {
+            op: BinOp::Add,
+            lhs: b(),
+            rhs: b(),
+        },
+        K::Cast {
+            kind: CastKind::Cast,
+            value: b(),
+            target: TypeId::INT,
+        },
+        K::Assign {
+            op: None,
+            target: Some(b()),
+            value: b(),
+        },
+        K::Call {
+            callee: b(),
+            args: vec![e(), e()],
+        },
+        K::ArrayLit {
+            elems: vec![e(), e()],
+            expand: false,
+        },
+        K::TupleLit(vec![(0, e()), (8, e())]),
+        K::StructLit {
+            fields: vec![(0, e()), (8, e())],
+            autofill_zero: false,
+        },
+        K::Compound {
+            scope: s,
+            stmts: vec![e(), e()],
+        },
+        K::Binding(vec![
+            HirBinding {
+                dest: HirBindDest::Discard,
+                init: e(),
+            },
+            HirBinding {
+                dest: HirBindDest::Discard,
+                init: e(),
+            },
+        ]),
+        K::If {
+            cond: b(),
+            then_br: b(),
+            else_br: Some(b()),
+        },
+        K::IfLet {
+            local: None,
+            expected_ty: TypeId::INT,
+            init: b(),
+            then_br: b(),
+            else_br: Some(b()),
+        },
+        K::For {
+            scope: s,
+            kind: ForKind::EachValue,
+            bindings: Some(b()),
+            iter_target: Some(HirIterTarget {
+                dest: HirBindDest::Discard,
+                elem_ty: TypeId::INT,
+                source: b(),
+            }),
+            cond: Some(b()),
+            afterthought: Some(b()),
+            body: b(),
+            else_br: Some(b()),
+        },
+        K::Switch {
+            scope: s,
+            value: b(),
+            cases: vec![
+                HirSwitchCase {
+                    options: Vec::new(),
+                    body: e(),
+                },
+                HirSwitchCase {
+                    options: Vec::new(),
+                    body: e(),
+                },
+            ],
+        },
+        K::Match {
+            scope: s,
+            value: b(),
+            cases: vec![
+                HirMatchCase {
+                    local: None,
+                    ty: None,
+                    body: e(),
+                },
+                HirMatchCase {
+                    local: None,
+                    ty: None,
+                    body: e(),
+                },
+            ],
+        },
+        K::Break {
+            target: s,
+            value: Some(b()),
+        },
+        K::Continue { target: s },
+        K::Yield {
+            target: s,
+            value: Some(b()),
+        },
+        K::Return { value: Some(b()) },
+        K::Defer(b()),
+        K::Assert {
+            cond: Some(b()),
+            message: Some(b()),
+            fixed: FixedAbort::Unreachable,
+        },
+        K::Alloc {
+            kind: AllocKind::Object,
+            init: b(),
+            cap: Some(b()),
+            expand_len: false,
+        },
+        K::Free(b()),
+        K::Append {
+            object: b(),
+            value: b(),
+            length: Some(b()),
+            is_static: false,
+            is_multi: false,
+        },
+        K::Insert {
+            object: b(),
+            index: b(),
+            value: b(),
+            length: Some(b()),
+            is_static: false,
+            is_multi: false,
+        },
+        K::Delete {
+            expr: b(),
+            is_static: false,
+        },
+        K::Len(b()),
+        K::VaStart,
+        K::VaArg { ap: b() },
+        K::VaEnd(b()),
+    ];
+    let mut covered = [false; 38];
+    let mut seen = Vec::new();
+    for kind in samples {
+        covered[variant(&kind)] = true;
+        let mut node = HirExpr {
+            loc: Default::default(),
+            ty: TypeId::INT,
+            kind,
+        };
+        node.for_each_child_mut(&mut |c| match c.kind {
+            K::Const(ConstVal::Int(n)) => seen.push(n),
+            _ => panic!("a child that is not a sample constant"),
+        });
+    }
+    assert!(covered.iter().all(|&c| c), "a variant has no sample");
+    assert_eq!(seen, (1..=next.get()).collect::<Vec<_>>());
+}
+
 /// A for loop whose condition evaluates to true as a constant has type never
 /// unless it breaks.
 #[test]

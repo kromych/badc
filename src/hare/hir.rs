@@ -313,6 +313,138 @@ pub struct HirExpr {
     pub kind: HirExprKind,
 }
 
+impl HirExpr {
+    /// Calls `f` on each expression `self` holds directly.
+    pub(crate) fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut HirExpr)) {
+        fn opt(e: &mut Option<Box<HirExpr>>, f: &mut dyn FnMut(&mut HirExpr)) {
+            if let Some(e) = e {
+                f(e);
+            }
+        }
+        use HirExprKind as K;
+        match &mut self.kind {
+            K::Const(_)
+            | K::GlobalRef(_)
+            | K::FuncRef(_)
+            | K::LocalRef(_)
+            | K::Continue { .. }
+            | K::VaStart => {}
+            K::Field { obj: e, .. }
+            | K::TupleIndex { obj: e, .. }
+            | K::Unary { operand: e, .. }
+            | K::Cast { value: e, .. }
+            | K::Defer(e)
+            | K::Free(e)
+            | K::Len(e)
+            | K::VaEnd(e)
+            | K::VaArg { ap: e }
+            | K::Delete { expr: e, .. } => f(e),
+            K::Index { obj, index, .. } => {
+                f(obj);
+                f(index);
+            }
+            K::Slice {
+                obj, start, end, ..
+            } => {
+                f(obj);
+                opt(start, f);
+                opt(end, f);
+            }
+            K::Binary { lhs, rhs, .. } => {
+                f(lhs);
+                f(rhs);
+            }
+            K::Assign { target, value, .. } => {
+                opt(target, f);
+                f(value);
+            }
+            K::Call { callee, args } => {
+                f(callee);
+                args.iter_mut().for_each(f);
+            }
+            K::ArrayLit { elems: es, .. } | K::Compound { stmts: es, .. } => {
+                es.iter_mut().for_each(f);
+            }
+            K::TupleLit(fields) | K::StructLit { fields, .. } => {
+                fields.iter_mut().for_each(|(_, e)| f(e));
+            }
+            K::Binding(bindings) => bindings.iter_mut().for_each(|b| f(&mut b.init)),
+            K::If {
+                cond: c,
+                then_br,
+                else_br,
+            }
+            | K::IfLet {
+                init: c,
+                then_br,
+                else_br,
+                ..
+            } => {
+                f(c);
+                f(then_br);
+                opt(else_br, f);
+            }
+            K::For {
+                bindings,
+                cond,
+                afterthought,
+                body,
+                else_br,
+                iter_target,
+                ..
+            } => {
+                opt(bindings, f);
+                if let Some(t) = iter_target {
+                    f(&mut t.source);
+                }
+                opt(cond, f);
+                opt(afterthought, f);
+                f(body);
+                opt(else_br, f);
+            }
+            K::Switch { value, cases, .. } => {
+                f(value);
+                cases.iter_mut().for_each(|c| f(&mut c.body));
+            }
+            K::Match { value, cases, .. } => {
+                f(value);
+                cases.iter_mut().for_each(|c| f(&mut c.body));
+            }
+            K::Break { value, .. } | K::Yield { value, .. } | K::Return { value } => opt(value, f),
+            K::Assert { cond, message, .. } => {
+                opt(cond, f);
+                opt(message, f);
+            }
+            K::Alloc { init, cap, .. } => {
+                f(init);
+                opt(cap, f);
+            }
+            K::Append {
+                object,
+                value,
+                length,
+                ..
+            } => {
+                f(object);
+                f(value);
+                opt(length, f);
+            }
+            K::Insert {
+                object,
+                index,
+                value,
+                length,
+                ..
+            } => {
+                f(object);
+                f(index);
+                f(value);
+                opt(length, f);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum HirExprKind {
     Const(ConstVal),

@@ -6,7 +6,9 @@ use alloc::vec::Vec;
 
 use super::super::ast::{self, AllocKind, BinOp, CastKind, ExprKind, UnOp, Variadism};
 use super::super::error::{ErrorKind, HareError, HareResult, Loc};
-use super::super::hir::{ConstVal, FixedAbort, HirExpr, HirExprKind, HirMatchCase, SymKind};
+use super::super::hir::{
+    ConstVal, FixedAbort, HirExpr, HirExprKind, HirMatchCase, ScopeId, SymKind,
+};
 use super::super::token::NumSuffix;
 use super::super::types::{ArrayKind, SIZE_UNDEFINED, TaggedCast, TyKind, TypeId};
 use super::{Checker, ScopeItem};
@@ -2271,6 +2273,36 @@ impl Checker {
         expr.ty
     }
 
+    /// Lowers each expression of `e` still of a flexible type to its default
+    /// type (6.6.10.5).
+    pub(crate) fn default_flexible(&mut self, e: &mut HirExpr) {
+        self.lower_flexible_expr(e);
+        e.for_each_child_mut(&mut |c| self.default_flexible(c));
+    }
+
+    /// Retypes the values yielded to or breaking `scope` within `e` to `target`.
+    fn retype_yields(&mut self, e: &mut HirExpr, scope: ScopeId, target: TypeId) -> HareResult<()> {
+        if let HirExprKind::Yield {
+            target: t,
+            value: Some(v),
+        }
+        | HirExprKind::Break {
+            target: t,
+            value: Some(v),
+        } = &mut e.kind
+            && *t == scope
+        {
+            self.retype_flexible(v, target)?;
+        }
+        let mut res = Ok(());
+        e.for_each_child_mut(&mut |c| {
+            if res.is_ok() {
+                res = self.retype_yields(c, scope, target);
+            }
+        });
+        res
+    }
+
     fn retype_flexible(&mut self, expr: &mut HirExpr, target: TypeId) -> HareResult<()> {
         if !self.types.is_flexible(expr.ty) {
             return Ok(());
@@ -2301,6 +2333,33 @@ impl Checker {
             {
                 self.retype_flexible(lhs, target)?;
                 self.retype_flexible(rhs, target)?;
+            }
+            // A scope of a flexible type yields it; a switch or match case and a
+            // for loop's else branch have it.
+            HirExprKind::Compound { scope, .. } => {
+                let scope = *scope;
+                self.retype_yields(expr, scope, target)?;
+            }
+            HirExprKind::For { scope, else_br, .. } => {
+                let scope = *scope;
+                if let Some(e) = else_br {
+                    self.retype_flexible(e, target)?;
+                }
+                self.retype_yields(expr, scope, target)?;
+            }
+            HirExprKind::Switch { scope, cases, .. } => {
+                let scope = *scope;
+                for c in cases {
+                    self.retype_flexible(&mut c.body, target)?;
+                }
+                self.retype_yields(expr, scope, target)?;
+            }
+            HirExprKind::Match { scope, cases, .. } => {
+                let scope = *scope;
+                for c in cases {
+                    self.retype_flexible(&mut c.body, target)?;
+                }
+                self.retype_yields(expr, scope, target)?;
             }
             _ => {}
         }

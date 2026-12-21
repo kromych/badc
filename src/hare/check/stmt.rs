@@ -61,6 +61,7 @@ impl Checker {
             if body.ty != TypeId::NEVER {
                 self.coerce_in_place(&mut body, sig.result)?;
             }
+            self.default_flexible(&mut body);
             self.pop_scope();
             let locals = core::mem::take(&mut self.cur_locals);
             Ok(HirFunc {
@@ -325,8 +326,7 @@ impl Checker {
         value: &ast::Expr,
     ) -> HareResult<HirExpr> {
         let Some(targ_ast) = target else {
-            let mut hval = self.check_expr(value, None)?;
-            self.lower_flexible_expr(&mut hval);
+            let hval = self.check_expr(value, None)?;
             return Ok(HirExpr {
                 loc,
                 ty: TypeId::VOID,
@@ -1022,14 +1022,11 @@ impl Checker {
         let hval = match value {
             Some(v) => {
                 let mut hv = self.check_expr(v, scope_hint)?;
-                if let Some(h) = scope_hint {
-                    if self.types.is_assignable(h, hv.ty) {
-                        self.coerce_in_place(&mut hv, h)?;
-                    } else {
-                        self.lower_flexible_expr(&mut hv);
-                    }
-                } else {
-                    self.lower_flexible_expr(&mut hv);
+                // A flexible value keeps its type for the scope's result type.
+                if let Some(h) = scope_hint
+                    && self.types.is_assignable(h, hv.ty)
+                {
+                    self.coerce_in_place(&mut hv, h)?;
                 }
                 self.scopes[idx].result_types.push(hv.ty);
                 self.scopes[idx].has_yield_or_break_val = true;
@@ -1270,6 +1267,12 @@ impl Checker {
             .collect();
         if live.is_empty() {
             return Ok(TypeId::NEVER);
+        }
+        // A single type is the result unchanged, a flexible one included (6.10).
+        if let [t] = live[..]
+            && self.types.is_flexible(t)
+        {
+            return Ok(t);
         }
         if let Some(h) = hint
             && live.iter().all(|&t| self.types.is_assignable(h, t))

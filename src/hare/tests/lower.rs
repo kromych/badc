@@ -2143,3 +2143,30 @@ export fn main() void = { _ = test_main(); };
 ";
     run_vm_and_jit(src, 0);
 }
+
+/// A block, switch, match, or loop whose only result is a flexible constant
+/// keeps the flexible type for promotion (6.10); a flexible value left
+/// unlowered is lowered to its default type (6.6.10.5), a for loop's else
+/// branch included.
+#[test]
+fn a_flexible_result_is_promoted_or_lowered_to_its_default() {
+    let src = "\
+fn blk() u8 = 5u8 + { yield 1; };
+fn sw(c: bool) u16 = 1000u16 + switch (c) { case => yield 2; };
+fn mt(x: (int | str)) u8 = 1u8 + match (x) { case => yield 9; };
+fn nested() u8 = { let x = { yield 7; }; return x: u8; };
+fn for_else(n: int) int = {
+\tlet x = for (let i = 0; i < n; i += 1) { if (i == 10) yield 3; } else 5;
+\treturn x;
+};
+fn brk() u8 = 1u8 + { yield for (true) { break 4; }; };
+export fn test_main() int = {
+\t{ yield 5; };
+\tif (blk() != 6 || sw(false) != 1002 || mt(1) != 10) return 1;
+\tif (nested() != 7 || for_else(2) != 5 || brk() != 5) return 2;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}

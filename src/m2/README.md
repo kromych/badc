@@ -720,12 +720,44 @@ type identity), so two anonymous arrays of the same shape are not
 assignment compatible: `x := y` in `pim/pass/another.mod`, which gm2
 accepts, is refused.
 
+These GNU Modula-2 and ACK extensions are not implemented; each line counts
+the smoke's files whose first diagnostic is the construct:
+
+- Optional parameters with a default, `[x: T = v]`, in a heading: 47.
+- The `SYSTEM` names `CSIZE_T` (24), `WORD16` (16), and `THROW` (3): 43.
+- The pervasive type `SHORTCOMPLEX`: 13.
+- gm2's additions to bundled modules: `InOut.OpenInput`, `MathLib0.pi`,
+  `RndFile.IOChan`, `Processes.SIGNAL`, and `ASCII.eof`: 8.
+- An implementation module run as the program: 8.
+- The `<* bytealignment(n) *>` pragma: 8.
+- An opaque type passed where another opaque type or `ADDRESS` is expected,
+  and a procedure whose parameter is a pointer passed for a procedure type
+  whose parameter is `ADDRESS`: 8.
+- ACK's `D` suffix on whole-number and real literals: 6.
+- `__ATTRIBUTE__ __BUILTIN__ ((<T, name>))` as a constant's value: 3.
+- `DISPOSE` of a variable of an imported opaque type: 2.
+- A `VAR WORD` parameter given a variable smaller than a word: 2.
+- A set base range of more than 65,536 elements: 2.
+- `CASE T OF`, an untagged variant without `:`, under `gm2-iso`: 2.
+- C preprocessor lines: 2.
+- Arithmetic on `CHAR` operands, including `+` on character constants under
+  `gm2-pim`: 2.
+- A library function called in a constant expression: 1.
+- A pervasive `CONVERT`: 1.
+- A whole-number constant assigned to `BYTE`: 1.
+- The binary literal suffix `A`, as in `0101A`: 1.
+
+Under the strict `iso` and `pim` dialects, 55 library files stop at the gm2
+constructs listed under [Dialects](#dialects): an `EXPORT` list in a
+`DEFINITION MODULE` (39), the `__BUILTIN__` procedure marks (14), and a PIM
+module body's `FINALLY` (2).
+
 ## Limitations and Unimplemented Features
 
 - **GNU Modula-2 extensions**: optional parameters with a default
   (`[exitcode: INTEGER = -1]`) and the `SYSTEM` types `CSIZE_T` and
-  `CSSIZE_T` are not implemented. Of gm2's own implementation modules, 28 of
-  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 19 of the 44 in
+  `CSSIZE_T` are not implemented. Of gm2's own implementation modules, 33 of
+  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 20 of the 44 in
   `gm2-libs` under `gm2-pim`.
 
 - **Cooperative `IOTRANSFER` and `LISTEN`**: `IOTRANSFER` performs a cooperative

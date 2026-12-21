@@ -552,7 +552,7 @@ pub(crate) fn fp_constants(func: &FunctionSsa, target: Target, reads: &[bool]) -
     };
     for (i, inst) in func.insts.iter().enumerate() {
         if reads.get(i).copied().unwrap_or(true) {
-            operand_files(func, inst, &mut note);
+            operand_files(func, inst, &mut |v, file| note(v, file.fp_reg()));
         }
     }
     let fp_return = func.ret_is_fp && func.ret_agg.is_none();
@@ -565,39 +565,70 @@ pub(crate) fn fp_constants(func: &FunctionSsa, target: Target, reads: &[bool]) -
     seen.iter().map(|&(fp, int)| fp && !int).collect()
 }
 
-/// `f(v, fp)` per operand `v` of `inst`: `fp` when the lowering reads
-/// `v` in an FP register at `v`'s precision. Rebuilt phi incomes are skipped.
-fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bool)) {
+/// The register file an operand position takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OperandFile {
+    /// An integer value: an address or an integer operation's operand.
+    Int,
+    /// An FP value, or an `Imm` as the constant's bit pattern.
+    Fp,
+    /// Either, the bits moved as they are; `fp` when the lowering reads the
+    /// operand in an FP register.
+    Either { fp: bool },
+}
+
+impl OperandFile {
+    /// Whether the lowering reads the operand in an FP register.
+    pub(crate) fn fp_reg(self) -> bool {
+        matches!(self, Self::Fp | Self::Either { fp: true })
+    }
+}
+
+/// `f(v, file)` per operand `v` of `inst`, `file` the one its position
+/// takes, an FP register at `v`'s precision. Rebuilt phi incomes are skipped.
+pub(crate) fn operand_files(
+    func: &FunctionSsa,
+    inst: &Inst,
+    f: &mut impl FnMut(ValueId, OperandFile),
+) {
+    use OperandFile::{Either, Fp, Int};
     let single = |v: ValueId| func.is_f32(v);
-    // A float store takes either precision; a wider store a double.
-    let fp_store = |kind: StoreKind, v: ValueId| match kind {
-        StoreKind::F32 => true,
-        StoreKind::F64 | StoreKind::F128 => !single(v),
-        _ => false,
+    // A narrow store writes an integer's low bits; a float store takes
+    // either precision, a wider one a double.
+    let stored = |kind: StoreKind, v: ValueId| match kind {
+        StoreKind::I8 | StoreKind::I16 | StoreKind::I32 => Int,
+        StoreKind::F32 => Either { fp: true },
+        StoreKind::F64 | StoreKind::F128 => Either { fp: !single(v) },
+        _ => Either { fp: false },
     };
-    fn fp_args(
-        args: &[ValueId],
-        mask: &super::super::ir::FpMask,
-        aggs: &[Option<u32>],
-        f: &mut impl FnMut(ValueId, bool),
-    ) {
-        for (i, &a) in args.iter().enumerate() {
-            f(a, mask.has(i) && aggs.get(i).copied().flatten().is_none());
+    fn fp_args(func: &FunctionSsa, call: &CallOperands, f: &mut impl FnMut(ValueId, OperandFile)) {
+        for (i, &a) in call.args.iter().enumerate() {
+            let fp = call.fp_arg_mask.has(i) && call.arg_aggs.get(i).copied().flatten().is_none();
+            let whole = func
+                .insts
+                .get(a as usize)
+                .is_some_and(|d| !matches!(d, Inst::AggParts { .. }) && d.sve_kind().is_none());
+            f(a, if whole { by_fp(fp) } else { Either { fp } });
+        }
+    }
+    fn by_fp(fp: bool) -> OperandFile {
+        if fp {
+            OperandFile::Fp
+        } else {
+            OperandFile::Int
         }
     }
     match inst {
         Inst::Binop { op, lhs, rhs } => {
-            let fp =
-                super::super::ir::is_fp_comparison_op(*op) || crate::c5::ir::is_fp_arith_op(*op);
-            f(*lhs, fp);
-            f(*rhs, fp);
+            let file = by_fp(super::super::ir::is_fp_op(*op));
+            f(*lhs, file);
+            f(*rhs, file);
         }
-        Inst::Neg(v) => f(*v, false),
-        Inst::Fneg(v) => f(*v, true),
+        Inst::Fneg(v) => f(*v, Fp),
         Inst::Fma { a, b, c, .. } => {
-            f(*a, true);
-            f(*b, true);
-            f(*c, true);
+            f(*a, Fp);
+            f(*b, Fp);
+            f(*c, Fp);
         }
         Inst::FpCast { kind, value } => f(
             *value,
@@ -606,10 +637,12 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
                 | FpCastKind::UFpToInt
                 | FpCastKind::FpToIntSat
                 | FpCastKind::UFpToIntSat
-                | FpCastKind::FpBits => true,
-                FpCastKind::F32ToF64 => single(*value),
-                FpCastKind::F64ToF32 => !single(*value),
-                FpCastKind::IntToFp | FpCastKind::UIntToFp | FpCastKind::BitsFp => false,
+                | FpCastKind::FpBits => Fp,
+                FpCastKind::F32ToF64 => Either { fp: single(*value) },
+                FpCastKind::F64ToF32 => Either {
+                    fp: !single(*value),
+                },
+                FpCastKind::IntToFp | FpCastKind::UIntToFp | FpCastKind::BitsFp => Int,
             },
         ),
         Inst::Store {
@@ -627,53 +660,64 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
             ..
         } => {
             if !pc_rel {
-                f(*addr, false);
+                f(*addr, Int);
             }
-            f(*value, fp_store(*kind, *value));
+            f(*value, stored(*kind, *value));
         }
-        Inst::StoreLocal { value, kind, .. } => f(*value, fp_store(*kind, *value)),
-        Inst::Copy { value, is_fp } => f(*value, *is_fp),
-        Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
-            let CallOperands {
-                arg_aggs,
-                args,
-                fp_arg_mask,
-                ..
-            } = &**call;
-            fp_args(args, fp_arg_mask, arg_aggs, f)
+        Inst::StoreLocal { value, kind, .. } => f(*value, stored(*kind, *value)),
+        Inst::StoreIndexed {
+            base,
+            index,
+            value,
+            kind,
+            ..
+        } => {
+            f(*base, Int);
+            f(*index, Int);
+            let narrow = matches!(kind, StoreKind::I8 | StoreKind::I16 | StoreKind::I32);
+            f(*value, if narrow { Int } else { Either { fp: false } });
         }
+        Inst::Copy { value, is_fp } => f(*value, Either { fp: *is_fp }),
+        Inst::Call { call, .. } | Inst::CallExt { call, .. } => fp_args(func, call, f),
         Inst::CallIndirect { target, call, .. } => {
-            let CallOperands {
-                arg_aggs,
-                args,
-                fp_arg_mask,
-                ..
-            } = &**call;
-            f(*target, false);
-            fp_args(args, fp_arg_mask, arg_aggs, f);
+            f(*target, Int);
+            fp_args(func, call, f);
         }
         Inst::Intrinsic { kind, args }
             if super::super::op::Intrinsic::from_i64(*kind).is_some_and(|i| i.is_fp_unary()) =>
         {
-            args.iter().for_each(|&a| f(a, true));
+            args.iter().for_each(|&a| f(a, Fp));
         }
         Inst::Phi { incoming, kind } => {
             for &(_, v) in incoming {
                 if !super::emit_common::phi_income_reads_no_place(func, *kind, v) {
-                    f(v, produces_fp_result(inst));
+                    f(
+                        v,
+                        Either {
+                            fp: produces_fp_result(inst),
+                        },
+                    );
                 }
             }
         }
         Inst::AggParts { parts, fp_mask, .. } => {
             for (k, &p) in parts.iter().enumerate() {
-                f(p, fp_mask >> k & 1 != 0);
+                f(
+                    p,
+                    Either {
+                        fp: fp_mask >> k & 1 != 0,
+                    },
+                );
             }
         }
         Inst::Select { cond, a, b, kind } => {
-            let fp = matches!(kind, LoadKind::F32 | LoadKind::F64);
-            f(*cond, false);
-            f(*a, fp);
-            f(*b, fp);
+            let file = match kind {
+                LoadKind::F32 | LoadKind::F64 => Fp,
+                _ => Either { fp: false },
+            };
+            f(*cond, Int);
+            f(*a, file);
+            f(*b, file);
         }
         Inst::VecSplat { value, kind, .. } => {
             let fp = match *kind {
@@ -681,7 +725,7 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
                 StoreKind::F64 => !single(*value),
                 _ => false,
             };
-            f(*value, fp);
+            f(*value, Either { fp });
         }
         Inst::SimdVal { op, args, .. } => match crate::c5::simd::get(*op).sem {
             crate::c5::simd::Sem::ByElement(
@@ -690,14 +734,51 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
             ) if !args.is_empty() => {
                 let last = args.len() - 1;
                 for &a in &args[..last] {
-                    f(a, false);
+                    f(a, Either { fp: false });
                 }
                 let e = args[last];
-                f(e, if *w == 4 { single(e) } else { !single(e) });
+                let fp = if *w == 4 { single(e) } else { !single(e) };
+                f(e, Either { fp });
             }
-            _ => for_each_operand(inst, |v| f(v, false)),
+            _ => for_each_operand(inst, |v| f(v, Either { fp: false })),
         },
-        _ => for_each_operand(inst, |v| f(v, false)),
+        Inst::Load { .. }
+        | Inst::SegLoad { .. }
+        | Inst::LoadIndexed { .. }
+        | Inst::AtomicLoad { .. }
+        | Inst::Mcpy { .. }
+        | Inst::Mzero { .. }
+        | Inst::BinopI { .. }
+        | Inst::ShiftOp { .. }
+        | Inst::MulAdd { .. }
+        | Inst::Udiv128 { .. }
+        | Inst::Neg(_)
+        | Inst::Extend { .. }
+        | Inst::Bswap { .. }
+        | Inst::BitCount { .. }
+        | Inst::BitField { .. }
+        | Inst::ParentLocalAddr { .. } => for_each_operand(inst, |v| f(v, Int)),
+        Inst::AtomicRmw { addr, value, .. } | Inst::AtomicStore { addr, value, .. } => {
+            f(*addr, Int);
+            f(*value, Either { fp: false });
+        }
+        Inst::AtomicCas {
+            addr,
+            expected,
+            desired,
+            ..
+        }
+        | Inst::AtomicCas16 {
+            addr,
+            expected,
+            desired,
+            ..
+        } => {
+            f(*addr, Int);
+            f(*expected, Either { fp: false });
+            f(*desired, Either { fp: false });
+        }
+        _ => for_each_operand(inst, |v| f(v, Either { fp: false })),
     }
 }
 

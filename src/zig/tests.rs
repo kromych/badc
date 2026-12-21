@@ -15389,6 +15389,35 @@ fn every_branch_value_is_checked_against_the_result_type() {
     }
 }
 
+/// An error literal coerces to its result type as any value does: an
+/// optional or a non-error type is rejected where the literal is.
+#[test]
+fn an_error_literal_coerces_to_its_result_type_checked() {
+    let pre = "var c: bool = true;\n\
+               fn eu(x: bool) !u32 { return if (x) 1 else error.Bad; }\n";
+    for (decl, want) in [
+        (
+            "fn f() ?u32 { return error.Bad; }",
+            "expected type `?u32`, found `error{Bad}`",
+        ),
+        (
+            "fn f() ?u32 { return eu(c) catch error.Bad; }",
+            "expected type `?u32`, found `error{Bad}`",
+        ),
+        (
+            "fn f() ?u32 { var n: u32 = 0; return while (n < 2) : (n += 1) { if (c) break error.Bad; } else {}; }",
+            "expected type `?u32`, found `error{Bad}`",
+        ),
+        (
+            "fn f() u32 { return if (c) 1 else error.Bad; }",
+            "expected type `u32`, found `error{Bad}`",
+        ),
+    ] {
+        let src = format!("{pre}{decl}\npub fn main() void {{ _ = f(); }}");
+        assert_rejects(&src, want);
+    }
+}
+
 /// As Zig's `resolveAnalyzedBlock`, values of a comptime-only type merged
 /// by run-time control flow -- the `break`s of a block, loop, or labeled
 /// switch, or the `return`s of an inline call -- are rejected.

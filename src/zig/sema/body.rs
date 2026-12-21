@@ -2670,10 +2670,9 @@ impl<'a> FnAnalyzer<'a> {
                     ty: es,
                     span,
                 };
-                if let Some(tt) = target_ty {
-                    self.coerce_hir(raw, tt)
-                } else {
-                    raw
+                match target_ty {
+                    Some(tt) => self.coerce_value(expr_id, raw, tt),
+                    None => raw,
                 }
             }
             ExprKind::Ident(name) => {

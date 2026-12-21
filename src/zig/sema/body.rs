@@ -1745,16 +1745,10 @@ impl<'a> FnAnalyzer<'a> {
                 self.check_anon_init(&fields, &elem_tys, span)
             }
             _ => {
-                let all: Option<Vec<TypeId>> = tys.iter().copied().collect();
-                match all.map(|tys| self.sema.tuple_of(&tys)) {
-                    Some(tuple) => self.check_expr(value, Some(tuple)),
-                    None => {
-                        let rl = ResultLoc::Destructure(elem_tys.clone());
-                        match self.passes_result(value, &rl) {
-                            true => self.check_expr_kind(value, &rl),
-                            false => self.check_expr_kind(value, &ResultLoc::None),
-                        }
-                    }
+                let rl = ResultLoc::Destructure(elem_tys.clone());
+                match self.passes_result(value, &rl) {
+                    true => self.check_expr_kind(value, &rl),
+                    false => self.check_expr_kind(value, &ResultLoc::None),
                 }
             }
         };
@@ -2493,10 +2487,7 @@ impl<'a> FnAnalyzer<'a> {
             return self.decl_place_hir(slot, span);
         }
         match rl {
-            ResultLoc::Destructure(tys) if !passes => {
-                let h = self.check_destructured(expr_id, tys);
-                self.destructure_elems(h, tys.len())
-            }
+            ResultLoc::Destructure(tys) if !passes => self.check_destructured(expr_id, tys),
             ResultLoc::Discard => {
                 let inner = if passes { rl } else { &ResultLoc::None };
                 let h = self.check_expr_kind(expr_id, inner);
@@ -2547,17 +2538,30 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// `value` with the element result types `tys` of a destructuring: a
-    /// tuple literal takes them.
+    /// The branch value or `break` operand `value` of a destructuring with
+    /// the element result types `tys`, as a tuple: a tuple literal takes
+    /// them, and with every target typed each element has its target's
+    /// type, as Zig stores it to the target.
     fn check_destructured(&mut self, value: ExprId, tys: &[Option<TypeId>]) -> HirExpr {
         let expr = self.sema.files[self.file.0 as usize].ast.expr(value);
-        if let ExprKind::Init { ty: None, fields } = expr.kind.clone()
-            && fields.len() == tys.len()
-            && fields.iter().all(|f| matches!(f, InitField::Positional(_)))
-        {
-            return self.check_anon_init(&fields, tys, expr.span);
+        let h = match expr.kind.clone() {
+            ExprKind::Init { ty: None, fields }
+                if fields.len() == tys.len()
+                    && fields.iter().all(|f| matches!(f, InitField::Positional(_))) =>
+            {
+                self.check_anon_init(&fields, tys, expr.span)
+            }
+            _ => self.check_expr_kind(value, &ResultLoc::None),
+        };
+        let h = self.destructure_elems(h, tys.len());
+        let tuple = |k: &TypeKind| matches!(k, TypeKind::Struct(s) if s.is_tuple && s.fields.len() == tys.len());
+        match tys.iter().copied().collect::<Option<Vec<_>>>() {
+            Some(all) if tuple(self.sema.types.get(h.ty)) => {
+                let t = self.sema.tuple_of(&all);
+                self.coerce_hir(h, t)
+            }
+            _ => h,
         }
-        self.check_expr_kind(value, &ResultLoc::None)
     }
 
     fn check_expr_kind(&mut self, expr_id: ExprId, rl: &ResultLoc) -> HirExpr {

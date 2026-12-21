@@ -14155,7 +14155,8 @@ pub fn main() u8 {
 
 /// The `break` operands and branches of a destructured value are stored
 /// element by element: a typed target takes each, and an untyped one
-/// joins them, so an array and a tuple of its length meet.
+/// joins them, so an array and a tuple of its length meet, and comptime
+/// elements of different values meet in a typed target.
 #[test]
 fn a_destructured_merge_joins_element_by_element() {
     run_zig_both(
@@ -14182,11 +14183,18 @@ noinline fn sw(k: u8, s: []const u32) u32 {
     };
     return a + b;
 }
+noinline fn sized(k: u1, s: []const u32) u32 {
+    const size: u32, const ent: u32 = switch (k) {
+        inline else => |kk| .{ s[kk], @sizeOf(if (kk == 0) u32 else u64) },
+    };
+    return size / ent;
+}
 pub fn main() u8 {
     const s = [_]u32{ 10, 11, 12 };
     if (typed(true, &s) != 0 or typed(false, &s) != 33) return 1;
     if (untyped(true, &s) != 3 or untyped(false, &s) != 21) return 2;
     if (sw(0, &s) != 3 or sw(1, &s) != 21) return 3;
+    if (sized(0, &s) != 2 or sized(1, &s) != 1) return 4;
     return 42;
 }
 "#,

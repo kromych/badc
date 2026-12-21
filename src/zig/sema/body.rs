@@ -1477,6 +1477,66 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
+    /// `e`, whose value is not used: a loop body or continue expression, or
+    /// a `defer` body, as AstGen's `unusedResultExpr` and `addEnsureResult`.
+    fn check_unused(&mut self, e: ExprId) -> HirExpr {
+        let h = self.check_expr(e, None);
+        let span = self.expr_span(e);
+        self.sema.ensure_result_used(self.file, span, h.ty);
+        h
+    }
+
+    /// The expression statement `e`, as AstGen's `blockExprStmts`: its
+    /// value is not used, nor is the value of a loop's `else`.
+    fn check_stmt_expr(&mut self, e: ExprId) -> HirExpr {
+        let expr = self.sema.files[self.file.0 as usize].ast.expr(e).clone();
+        let h = match expr.kind {
+            ExprKind::While {
+                label,
+                is_inline,
+                cond,
+                capture,
+                cont,
+                body,
+                else_capture,
+                else_expr,
+            } => self.check_while(
+                Label::name_of(&label),
+                is_inline,
+                cond,
+                capture.as_ref(),
+                cont,
+                body,
+                else_capture.as_ref(),
+                else_expr,
+                &ResultLoc::None,
+                true,
+                expr.span,
+            ),
+            ExprKind::For {
+                label,
+                is_inline,
+                inputs,
+                captures,
+                body,
+                else_expr,
+            } => self.check_for(
+                Label::name_of(&label),
+                is_inline,
+                &inputs,
+                &captures,
+                body,
+                else_expr,
+                &ResultLoc::None,
+                true,
+                expr.span,
+            ),
+            _ => self.check_expr(e, None),
+        };
+        self.sema.ensure_result_used(self.file, expr.span, h.ty);
+        h
+    }
+
     fn emit_defers_from(&mut self, from_scope: usize, out: &mut Vec<HirStmt>) {
         let mut to_run = Vec::new();
         for s in self.scopes[from_scope..].iter().rev() {
@@ -1487,7 +1547,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
         for d in to_run {
-            let e = self.check_expr(d, None);
+            let e = self.check_unused(d);
             out.push(HirStmt::Expr(e));
         }
     }
@@ -1509,7 +1569,7 @@ impl<'a> FnAnalyzer<'a> {
         for item in items {
             match item {
                 DeferItem::Defer(d) => {
-                    let e = self.check_expr(d, None);
+                    let e = self.check_unused(d);
                     out.push(HirStmt::Expr(e));
                 }
                 DeferItem::ErrDefer { capture, body } => {
@@ -1527,7 +1587,7 @@ impl<'a> FnAnalyzer<'a> {
                             },
                         );
                     }
-                    let e = self.check_expr(body, None);
+                    let e = self.check_unused(body);
                     self.scopes.pop();
                     if conditional_err {
                         out.push(HirStmt::Expr(HirExpr {
@@ -2166,7 +2226,7 @@ impl<'a> FnAnalyzer<'a> {
                 });
             }
             StmtKind::Expr(e) | StmtKind::NoSuspend(e) => {
-                let h = self.check_expr(*e, None);
+                let h = self.check_stmt_expr(*e);
                 out.push(HirStmt::Expr(h));
             }
             StmtKind::Comptime(e) => match self.check_comptime_transfer(*e) {
@@ -2982,6 +3042,7 @@ impl<'a> FnAnalyzer<'a> {
                 else_capture.as_ref(),
                 else_expr,
                 rl,
+                false,
                 span,
             ),
             ExprKind::For {
@@ -2999,6 +3060,7 @@ impl<'a> FnAnalyzer<'a> {
                 body,
                 else_expr,
                 rl,
+                false,
                 span,
             ),
             ExprKind::Switch {
@@ -7293,24 +7355,34 @@ impl<'a> FnAnalyzer<'a> {
         label: Option<&str>,
         e: ExprId,
         rl: &ResultLoc,
+        is_statement: bool,
         break_ty: Option<TypeId>,
     ) -> (HirExpr, Option<(u32, LabelBreaks)>) {
         let Some(name) = label else {
-            let h = self.check_expr_rl(e, rl);
-            return (self.check_branch(e, h, rl.ty()), None);
+            return (self.check_loop_else_value(e, rl, is_statement), None);
         };
         let id = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.label = Some((String::from(name), id));
         (sc.break_rl, sc.break_ty) = (rl.clone(), break_ty);
         self.scopes.push(sc);
-        let h = self.check_expr_rl(e, rl);
-        let h = self.check_branch(e, h, rl.ty());
+        let h = self.check_loop_else_value(e, rl, is_statement);
         let sc = self.scopes.pop().unwrap();
         (
             h,
             (sc.breaks > 0).then_some((id, (sc.break_ty, sc.break_at))),
         )
+    }
+
+    /// The value of a loop's `else` branch `e`, which a loop statement does
+    /// not use.
+    fn check_loop_else_value(&mut self, e: ExprId, rl: &ResultLoc, is_statement: bool) -> HirExpr {
+        let h = self.check_expr_rl(e, rl);
+        if is_statement {
+            let span = self.expr_span(e);
+            self.sema.ensure_result_used(self.file, span, h.ty);
+        }
+        self.check_branch(e, h, rl.ty())
     }
 
     /// `res`, the loop the `else` branch of which breaks as `brk` says.
@@ -8200,8 +8272,8 @@ impl<'a> FnAnalyzer<'a> {
             *cont = cont_expr.map(|_| Box::new(self.unreachable_expr(span)));
             return self.unreachable_expr(span);
         }
-        let body = self.check_expr(body_expr, None);
-        *cont = cont_expr.map(|ce| Box::new(self.check_expr(ce, None)));
+        let body = self.check_unused(body_expr);
+        *cont = cont_expr.map(|ce| Box::new(self.check_unused(ce)));
         body
     }
 
@@ -8217,6 +8289,7 @@ impl<'a> FnAnalyzer<'a> {
         else_capture: Option<&Capture>,
         else_expr: Option<ExprId>,
         rl: &ResultLoc,
+        is_statement: bool,
         span: Span,
     ) -> HirExpr {
         let target_ty = rl.ty();
@@ -8278,7 +8351,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 let mut iter_stmts = Vec::new();
                 let conts = self.scopes[outer_scope_idx].continues;
-                let bh = self.check_expr(body_expr, None);
+                let bh = self.check_unused(body_expr);
                 exited = self.leaves_iteration(&bh, iter_lid, outer_scope_idx, conts);
                 if bh.ty != TypeId::VOID || !matches!(bh.kind, HirExprKind::Void) {
                     iter_stmts.push(HirStmt::Expr(bh));
@@ -8309,7 +8382,7 @@ impl<'a> FnAnalyzer<'a> {
                     {
                         self.bind_local(cap.name.clone(), LocalEntry::Comptime(val));
                     }
-                    let ch = self.check_expr(ce, None);
+                    let ch = self.check_unused(ce);
                     self.scopes.pop();
                     if !matches!(ch.kind, HirExprKind::Void) {
                         stmts.push(HirStmt::Expr(ch));
@@ -8322,7 +8395,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             let mut else_brk = None;
             let else_hir = else_expr.filter(|_| !exited).map(|ee| {
-                let (h, brk) = self.check_loop_else(label, ee, rl, popped.break_ty);
+                let (h, brk) = self.check_loop_else(label, ee, rl, is_statement, popped.break_ty);
                 else_brk = brk;
                 h
             });
@@ -8627,12 +8700,12 @@ impl<'a> FnAnalyzer<'a> {
                     self.scopes.pop();
                     return self.void_expr(span);
                 }
-                let body = self.check_expr(body_expr, None);
+                let body = self.check_unused(body_expr);
                 (cond_raw, body)
             }
         };
 
-        let cont = cont.or_else(|| cont_expr.map(|ce| Box::new(self.check_expr(ce, None))));
+        let cont = cont.or_else(|| cont_expr.map(|ce| Box::new(self.check_unused(ce))));
         let popped = self.scopes.pop().unwrap();
         let mut else_brk = None;
         let else_hir = else_expr.map(|ee| {
@@ -8647,7 +8720,7 @@ impl<'a> FnAnalyzer<'a> {
                 };
                 self.bind_local(ec.name.clone(), entry);
             }
-            let (eb, brk) = self.check_loop_else(label, ee, rl, popped.break_ty);
+            let (eb, brk) = self.check_loop_else(label, ee, rl, is_statement, popped.break_ty);
             if capture.is_some() {
                 self.scopes.pop();
             }
@@ -8785,11 +8858,21 @@ impl<'a> FnAnalyzer<'a> {
         body_expr: ExprId,
         else_expr: Option<ExprId>,
         rl: &ResultLoc,
+        is_statement: bool,
         span: Span,
     ) -> HirExpr {
         // Handle `inline for` by unrolling at compile time
         if is_inline {
-            return self.unroll_inline_for(label, inputs, captures, body_expr, else_expr, rl, span);
+            return self.unroll_inline_for(
+                label,
+                inputs,
+                captures,
+                body_expr,
+                else_expr,
+                rl,
+                is_statement,
+                span,
+            );
         }
         let target_ty = rl.ty();
 
@@ -9075,7 +9158,7 @@ impl<'a> FnAnalyzer<'a> {
         self.scopes.push(sc);
 
         let mut body_stmts = self.bind_for_captures(&sources, captures, idx_loc, span);
-        let body = self.check_expr(body_expr, None);
+        let body = self.check_unused(body_expr);
         body_stmts.push(HirStmt::Expr(body));
         let popped = self.scopes.pop().unwrap();
 
@@ -9133,7 +9216,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut else_brk = None;
         let else_hir = else_expr.map(|ee| {
-            let (h, brk) = self.check_loop_else(label, ee, rl, popped.break_ty);
+            let (h, brk) = self.check_loop_else(label, ee, rl, is_statement, popped.break_ty);
             else_brk = brk;
             Box::new(h)
         });
@@ -9263,6 +9346,7 @@ impl<'a> FnAnalyzer<'a> {
         body_expr: ExprId,
         else_expr: Option<ExprId>,
         rl: &ResultLoc,
+        is_statement: bool,
         span: Span,
     ) -> HirExpr {
         let target_ty = rl.ty();
@@ -9644,7 +9728,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             let conts = self.scopes[outer_scope_idx].continues;
-            let h = self.check_expr(body_expr, None);
+            let h = self.check_unused(body_expr);
             exited = self.leaves_iteration(&h, iter_lid, outer_scope_idx, conts);
             let mut defer_stmts = Vec::new();
             self.emit_defers_from(self.scopes.len() - 1, &mut defer_stmts);
@@ -9669,7 +9753,7 @@ impl<'a> FnAnalyzer<'a> {
         }
         let mut else_brk = None;
         let else_hir = else_expr.filter(|_| !exited).map(|ee| {
-            let (h, brk) = self.check_loop_else(label, ee, rl, popped.break_ty);
+            let (h, brk) = self.check_loop_else(label, ee, rl, is_statement, popped.break_ty);
             else_brk = brk;
             Box::new(h)
         });

@@ -995,6 +995,37 @@ impl Sema {
         }
     }
 
+    /// Zig's `ensure_result_used`: the value of a statement, of a loop
+    /// body or continue expression, and of a `defer` body is `void` or
+    /// `noreturn`. Returns whether it is.
+    pub(crate) fn ensure_result_used(&mut self, file: FileId, span: Span, ty: TypeId) -> bool {
+        let tn = self.types.type_name(ty);
+        match self.types.get(ty) {
+            TypeKind::Void | TypeKind::NoReturn => return true,
+            TypeKind::ErrorSet(_) | TypeKind::AnyError => {
+                self.err(file, span, format!("error set of type `{tn}` is ignored"))
+            }
+            TypeKind::ErrorUnion { .. } => {
+                let msg = format!("error union of type `{tn}` is ignored");
+                self.err_with_notes(file, span, &msg, vec![(span, String::from(TRY_NOTE))]);
+            }
+            _ => {
+                let msg = format!("value of type `{tn}` ignored");
+                let notes = [
+                    "all non-void values must be used",
+                    "to discard the value, assign it to '_'",
+                ];
+                self.err_with_notes(
+                    file,
+                    span,
+                    &msg,
+                    notes.map(|n| (span, String::from(n))).to_vec(),
+                );
+            }
+        }
+        false
+    }
+
     /// Zig's `ensure_result_non_error`: a value assigned to `_` is not an
     /// error set or error union. Returns whether it is not.
     pub(crate) fn ensure_result_non_error(&mut self, file: FileId, span: Span, ty: TypeId) -> bool {

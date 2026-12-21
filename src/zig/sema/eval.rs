@@ -707,8 +707,23 @@ impl Sema {
         expr_id: ExprId,
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
+        self.eval_flow_in(file, cid, frame, expr_id, target_ty, false)
+    }
+
+    /// `eval_expr_flow`, where `is_statement` marks an expression statement:
+    /// a loop there does not use the value of its `else`, as in AstGen's
+    /// `whileExpr`.
+    fn eval_flow_in(
+        &mut self,
+        file: FileId,
+        cid: ContainerId,
+        frame: &mut EvalFrame,
+        expr_id: ExprId,
+        target_ty: Option<TypeId>,
+        is_statement: bool,
+    ) -> EvalFlow {
         let outer = self.comptime_stop.take();
-        let flow = self.eval_expr_kind(file, cid, frame, expr_id, target_ty);
+        let flow = self.eval_expr_kind(file, cid, frame, expr_id, target_ty, is_statement);
         match flow {
             EvalFlow::Err if self.comptime_stop.is_none() => {
                 let span = self.files[file.0 as usize].ast.expr(expr_id).span;
@@ -806,6 +821,7 @@ impl Sema {
         frame: &mut EvalFrame,
         expr_id: ExprId,
         target_ty: Option<TypeId>,
+        is_statement: bool,
     ) -> EvalFlow {
         let expr = self.files[file.0 as usize].ast.expr(expr_id).clone();
         let span = expr.span;
@@ -1124,6 +1140,7 @@ impl Sema {
                     else_capture.as_ref(),
                     else_expr,
                     target_ty,
+                    is_statement,
                 );
                 loop_flow(flow, Label::name_of(&label))
             }
@@ -1145,6 +1162,7 @@ impl Sema {
                     body,
                     else_expr,
                     target_ty,
+                    is_statement,
                 );
                 loop_flow(flow, Label::name_of(&label))
             }
@@ -4279,10 +4297,8 @@ impl Sema {
         for item in cleanups.into_iter().rev() {
             match item {
                 DeferItem::Defer(d) => {
-                    if matches!(
-                        self.eval_expr_flow(file, cid, frame, d, None),
-                        EvalFlow::Err
-                    ) {
+                    let r = self.eval_expr_flow(file, cid, frame, d, None);
+                    if matches!(self.used_result(file, d, r), EvalFlow::Err) {
                         failed = true;
                         break;
                     }
@@ -4301,7 +4317,7 @@ impl Sema {
                         }
                         let r = self.eval_expr_flow(file, cid, frame, body, None);
                         frame.pop_scope();
-                        if matches!(r, EvalFlow::Err) {
+                        if matches!(self.used_result(file, body, r), EvalFlow::Err) {
                             failed = true;
                             break;
                         }
@@ -4487,7 +4503,8 @@ impl Sema {
                 self.full_comptime_scope(|s| s.eval_expr_flow(file, cid, frame, *e, None))
             }
             StmtKind::Expr(e) | StmtKind::NoSuspend(e) => {
-                self.eval_expr_flow(file, cid, frame, *e, None)
+                let flow = self.eval_flow_in(file, cid, frame, *e, None, true);
+                self.used_result(file, *e, flow)
             }
             StmtKind::Defer { body } => {
                 if let Some(c) = frame.cleanups.last_mut() {
@@ -4707,6 +4724,7 @@ impl Sema {
         else_capture: Option<&Capture>,
         else_expr: Option<ExprId>,
         target_ty: Option<TypeId>,
+        is_statement: bool,
     ) -> EvalFlow {
         loop {
             self.eval_steps += 1;
@@ -4755,7 +4773,7 @@ impl Sema {
                     }
                     let r = self.eval_expr_flow(file, cid, frame, ee, target_ty);
                     frame.pop_scope();
-                    return r;
+                    return self.else_result(file, ee, r, is_statement);
                 }
                 return EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void));
             }
@@ -4764,6 +4782,7 @@ impl Sema {
                 frame.insert(cap.name.clone(), LocalSlot::Const(val));
             }
             let bf = self.eval_expr_flow(file, cid, frame, body, None);
+            let bf = self.used_result(file, body, bf);
             frame.pop_scope();
             match bf {
                 EvalFlow::Value(_) => {}
@@ -4784,7 +4803,8 @@ impl Sema {
                 other => return other,
             }
             if let Some(ce) = cont {
-                match self.eval_expr_flow(file, cid, frame, ce, None) {
+                let cf = self.eval_expr_flow(file, cid, frame, ce, None);
+                match self.used_result(file, ce, cf) {
                     EvalFlow::Value(_) => {}
                     other => return other,
                 }
@@ -4804,6 +4824,7 @@ impl Sema {
         body: ExprId,
         else_expr: Option<ExprId>,
         target_ty: Option<TypeId>,
+        is_statement: bool,
     ) -> EvalFlow {
         enum IterSrc {
             List {
@@ -4917,6 +4938,7 @@ impl Sema {
                 frame.insert(cap.name.clone(), LocalSlot::Const(val));
             }
             let bf = self.eval_expr_flow(file, cid, frame, body, None);
+            let bf = self.used_result(file, body, bf);
             frame.pop_scope();
             match bf {
                 EvalFlow::Value(_) => {}
@@ -4938,9 +4960,41 @@ impl Sema {
             }
         }
         if let Some(ee) = else_expr {
-            self.eval_expr_flow(file, cid, frame, ee, target_ty)
+            let r = self.eval_expr_flow(file, cid, frame, ee, target_ty);
+            self.else_result(file, ee, r, is_statement)
         } else {
             EvalFlow::Value(TypedComptime::new(TypeId::VOID, ComptimeVal::Void))
+        }
+    }
+
+    /// The flow of a loop's `else` branch `e`, whose value a loop statement
+    /// does not use.
+    fn else_result(
+        &mut self,
+        file: FileId,
+        e: ExprId,
+        r: EvalFlow,
+        is_statement: bool,
+    ) -> EvalFlow {
+        match is_statement {
+            true => self.used_result(file, e, r),
+            false => r,
+        }
+    }
+
+    /// `flow`, failed when it is the value of `e` and not `void` or
+    /// `noreturn`: `e` is a statement, a loop body or continue expression,
+    /// or a `defer` body, whose value is not used.
+    fn used_result(&mut self, file: FileId, e: ExprId, flow: EvalFlow) -> EvalFlow {
+        match flow {
+            EvalFlow::Value(v) => {
+                let span = self.files[file.0 as usize].ast.expr(e).span;
+                match self.ensure_result_used(file, span, v.ty) {
+                    true => EvalFlow::Value(v),
+                    false => EvalFlow::Err,
+                }
+            }
+            other => other,
         }
     }
 

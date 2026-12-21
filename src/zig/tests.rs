@@ -14408,6 +14408,94 @@ pub fn main() u8 {
     assert_eq!(error_lines(src), want);
 }
 
+/// A value that is not used is `void` or `noreturn`, in a function lowered
+/// or called at comptime: a statement, a loop body or continue expression,
+/// a loop statement and its `else`, and a `defer` body.
+#[test]
+fn an_unused_value_must_be_void() {
+    let src = r#"
+const E = error{Bad};
+var c: bool = true;
+var n: u8 = 0;
+fn f() u8 {
+    return 1;
+}
+fn g(b: bool) E!u8 {
+    if (b) return error.Bad;
+    return 1;
+}
+fn stmt() void {
+    f();
+}
+fn stmtErrorUnion() void {
+    g(c);
+}
+fn stmtErrorSet() void {
+    E.Bad;
+}
+fn stmtIf() void {
+    if (c) f() else f();
+}
+fn deferBody() void {
+    defer f();
+}
+fn loopBody() void {
+    while (n < 2) : (n += 1) f();
+}
+fn loopContinue() void {
+    while (n < 2) : (f()) {
+        n += 1;
+    }
+}
+fn loopElse() void {
+    while (n < 2) : (n += 1) {} else f();
+}
+fn forBody() void {
+    for (0..2) |_| f();
+}
+fn forElse() void {
+    for (0..2) |_| {} else f();
+}
+fn loopValue() void {
+    for (0..2) |_| {
+        if (c) break null;
+    }
+}
+fn comptimeIgnores(comptime b: bool) u8 {
+    if (b) f();
+    return 2;
+}
+const x = comptimeIgnores(true);
+fn useX() u8 {
+    return x + comptimeIgnores(false);
+}
+pub fn main() u8 {
+    stmt();
+    stmtErrorUnion();
+    stmtErrorSet();
+    stmtIf();
+    deferBody();
+    loopBody();
+    loopContinue();
+    loopElse();
+    forBody();
+    forElse();
+    loopValue();
+    return useX();
+}
+"#;
+    let value = "value of type `u8` ignored";
+    let (eu, es) = (
+        "error union of type `error{Bad}!u8` is ignored",
+        "error set of type `error{Bad}` is ignored",
+    );
+    let lines = [13, 16, 19, 22, 25, 28, 31, 36, 39, 42, 45, 50];
+    let mut msgs = [value; 12];
+    (msgs[1], msgs[2], msgs[10]) = (eu, es, "value of type `?void` ignored");
+    let want: Vec<(u32, String)> = lines.into_iter().zip(msgs.map(String::from)).collect();
+    assert_eq!(error_lines(src), want);
+}
+
 /// Values a statement, a loop, or a discard leaves unused that are `void`,
 /// or handled errors, compile at comptime and at run time.
 #[test]

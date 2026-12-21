@@ -663,6 +663,7 @@ pub(crate) fn fp_lane_loads(func: &mut FunctionSsa) {
             _ => None,
         })
         .collect();
+    quiet_int_readers(func, &sites, &uses);
     for (v, value) in sites {
         let pair = bits_of_pair(func, value);
         if let Inst::VecInsert { kind, value: x, .. } = &mut func.insts[v] {
@@ -677,6 +678,31 @@ pub(crate) fn fp_lane_loads(func: &mut FunctionSsa) {
             }
             _ => {}
         }
+    }
+}
+
+/// Make `Undef` of each instruction that reads the value of one of `sites`
+/// in an integer position. The insert is the value's one live reader, so
+/// each such reader is a dead pure value; left in place it would read a
+/// load re-kinded to a double as an integer.
+fn quiet_int_readers(func: &mut FunctionSsa, sites: &[(usize, ValueId)], uses: &[u32]) {
+    use super::reg_alloc::{OperandFile, operand_files};
+    let mut loads = alloc::vec![false; func.insts.len()];
+    for &(_, value) in sites {
+        loads[value as usize] = true;
+    }
+    let readers: Vec<usize> = (0..func.insts.len())
+        .filter(|&r| {
+            let mut int = false;
+            operand_files(func, &func.insts[r], &mut |v, file| {
+                int |= file == OperandFile::Int && loads.get(v as usize) == Some(&true);
+            });
+            int
+        })
+        .collect();
+    for r in readers {
+        debug_assert_eq!(uses[r], 0, "v{r} reads a lane load and is live");
+        func.insts[r] = Inst::Undef;
     }
 }
 
@@ -1996,5 +2022,57 @@ mod tests {
         assert!(same_value(&f, 1, 2, 3));
         f.cmp32 = alloc::vec![false, true, false].into();
         assert!(!same_value(&f, 1, 2, 3));
+    }
+
+    /// A lane load an insert takes as a double is read by no instruction as
+    /// an integer: a dead reader that took it so is gone.
+    #[test]
+    fn a_lane_load_taken_as_a_double_keeps_no_integer_reader() {
+        use crate::c5::ir::{Block, Terminator};
+        let load = Inst::LoadLocal {
+            disp: 0,
+            off: 2,
+            kind: LoadKind::I64,
+            volatile: false,
+        };
+        let dead = Inst::BinopI {
+            op: BinOp::Or,
+            lhs: 1,
+            rhs_imm: 0,
+        };
+        let insert = Inst::VecInsert {
+            vec: 0,
+            value: 1,
+            off: 0,
+            kind: StoreKind::I64,
+            bytes: 16,
+        };
+        let mut f = FunctionSsa {
+            insts: alloc::vec![Inst::Undef, load, dead, insert].into(),
+            blocks: alloc::vec![Block {
+                start_pc: 0,
+                term_src: Default::default(),
+                inst_range: 0..4,
+                terminator: Terminator::Return(Some(3)),
+            }]
+            .into(),
+            ..Default::default()
+        };
+        fp_lane_loads(&mut f);
+        assert!(matches!(
+            f.insts[1],
+            Inst::LoadLocal {
+                kind: LoadKind::F64,
+                ..
+            }
+        ));
+        assert!(matches!(f.insts[2], Inst::Undef));
+        assert!(matches!(
+            f.insts[3],
+            Inst::VecInsert {
+                kind: StoreKind::F64,
+                ..
+            }
+        ));
     }
 }

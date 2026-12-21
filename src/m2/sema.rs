@@ -2544,10 +2544,19 @@ impl Sema {
                         cur += tsz;
                     }
 
+                    if !self.types.is_ordinal(tag_ty) && tag_ty != self.types.ty_error {
+                        self.error(
+                            ErrorKind::Type,
+                            tag_type.span,
+                            "a variant tag must have ordinal type",
+                        );
+                    }
                     let mut arm_layouts: Vec<(Vec<RecordField>, u64, u64)> = Vec::new();
                     let mut union_align = 1u64;
                     let mut union_size = 0u64;
+                    let mut seen_labels = BTreeMap::new();
                     for v in variants {
+                        self.check_case_labels(unit, &v.labels, tag_ty, false, &mut seen_labels);
                         let (af, asz, aal) = self.layout_field_lists(unit, &v.fields, 0, seen);
                         union_align = union_align.max(aal);
                         union_size = union_size.max(asz);
@@ -3094,58 +3103,10 @@ impl Sema {
                     );
                 }
                 let mut tbranches = Vec::new();
-                // The labels so far, as disjoint ranges by their low bound: a
-                // value labels at most one branch (ISO 10514-1, case statements).
-                let mut seen: BTreeMap<i128, i128> = BTreeMap::new();
+                let mut seen = BTreeMap::new();
                 for br in branches {
-                    let mut labels = Vec::new();
-                    for lbl in &br.labels {
-                        let (lo, hi, span) = match lbl {
-                            CaseLabel::Single(e) => {
-                                let span = unit.expr(*e).span;
-                                let n =
-                                    self.case_label_value(unit, *e, sel.ty, is_scalar_set, span);
-                                let Some(n) = n else { continue };
-                                (n, n, span)
-                            }
-                            CaseLabel::Range { low, high, span } => {
-                                let lo =
-                                    self.case_label_value(unit, *low, sel.ty, is_scalar_set, *span);
-                                let hi = self.case_label_value(
-                                    unit,
-                                    *high,
-                                    sel.ty,
-                                    is_scalar_set,
-                                    *span,
-                                );
-                                let (Some(lo), Some(hi)) = (lo, hi) else {
-                                    continue;
-                                };
-                                if lo > hi {
-                                    self.error(
-                                        ErrorKind::Semantic,
-                                        *span,
-                                        "CASE label range lower bound exceeds upper bound",
-                                    );
-                                }
-                                (lo, hi, *span)
-                            }
-                        };
-                        if seen
-                            .range(..=hi)
-                            .next_back()
-                            .is_some_and(|(_, &end)| end >= lo)
-                        {
-                            self.error(
-                                ErrorKind::Semantic,
-                                span,
-                                "a CASE label repeats a value of an earlier label",
-                            );
-                        } else if lo <= hi {
-                            seen.insert(lo, hi);
-                        }
-                        labels.push((lo, hi));
-                    }
+                    let labels =
+                        self.check_case_labels(unit, &br.labels, sel.ty, is_scalar_set, &mut seen);
                     let body = self.check_stmts(unit, &br.body);
                     tbranches.push(TypedCaseBranch { labels, body });
                 }
@@ -3448,6 +3409,62 @@ impl Sema {
             );
         }
         te
+    }
+
+    /// The ranges of a case label list over `selector`: each label a constant
+    /// of the selector's type and each range nonempty. `seen` holds the
+    /// earlier labels of the same statement or variant part as disjoint
+    /// ranges by their low bound, so a value labels at most one branch or
+    /// variant (ISO 10514-1, case statements).
+    fn check_case_labels(
+        &mut self,
+        unit: &CompilationUnit,
+        case_labels: &[CaseLabel],
+        selector: M2TypeId,
+        scalar_set: bool,
+        seen: &mut BTreeMap<i128, i128>,
+    ) -> Vec<(i128, i128)> {
+        let mut labels = Vec::new();
+        for lbl in case_labels {
+            let (lo, hi, span) = match lbl {
+                CaseLabel::Single(e) => {
+                    let span = unit.expr(*e).span;
+                    let n = self.case_label_value(unit, *e, selector, scalar_set, span);
+                    let Some(n) = n else { continue };
+                    (n, n, span)
+                }
+                CaseLabel::Range { low, high, span } => {
+                    let lo = self.case_label_value(unit, *low, selector, scalar_set, *span);
+                    let hi = self.case_label_value(unit, *high, selector, scalar_set, *span);
+                    let (Some(lo), Some(hi)) = (lo, hi) else {
+                        continue;
+                    };
+                    if lo > hi {
+                        self.error(
+                            ErrorKind::Semantic,
+                            *span,
+                            "CASE label range lower bound exceeds upper bound",
+                        );
+                    }
+                    (lo, hi, *span)
+                }
+            };
+            if seen
+                .range(..=hi)
+                .next_back()
+                .is_some_and(|(_, &end)| end >= lo)
+            {
+                self.error(
+                    ErrorKind::Semantic,
+                    span,
+                    "a CASE label repeats a value of an earlier label",
+                );
+            } else if lo <= hi {
+                seen.insert(lo, hi);
+            }
+            labels.push((lo, hi));
+        }
+        labels
     }
 
     /// A CASE label's value, checked against the selector's type; `None`

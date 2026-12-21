@@ -5461,3 +5461,33 @@ fn a_separately_compiled_procedure_is_a_procedure_value() {
         "{errs:?}"
     );
 }
+
+/// A variant part's labels are case labels of its tag type: constants of
+/// that type, nonempty ranges, and no value labeling two variants. The tag
+/// type is ordinal.
+#[test]
+fn variant_labels_are_checked_as_case_labels() {
+    let ok = "MODULE V;\nTYPE C = (red, green, blue);\n\
+              R = RECORD CASE c: C OF red: a: CHAR | green..blue: b: INTEGER END END;\n\
+              S = RECORD CASE : CARDINAL OF 0, 2..4: x: CHAR | 1, 5: y: REAL\n\
+              ELSE z: BOOLEAN END END;\n\
+              VAR r: R; s: S;\nBEGIN r.c := red; s.x := 'a'\nEND V.\n";
+    compile_modules(&[], &[], ok, CompileOptions::default()).expect("compiles");
+    let bad = "MODULE V;\nTYPE R = RECORD CASE t: CARDINAL OF\n\
+               'x': a: CHAR\n| undeclared: b: INTEGER\n| 5..2: c: REAL\n\
+               | 1: d: BOOLEAN\n| 0..1: e: CHAR\nEND END;\n\
+               Q = RECORD CASE u: REAL OF 1: f: CHAR END END;\nBEGIN\nEND V.\n";
+    let errs = compile_modules(&[], &[], bad, CompileOptions::default()).unwrap_err();
+    for want in [
+        "a CASE label is not of the selector's type",
+        "undeclared identifier 'undeclared'",
+        "CASE label range lower bound exceeds upper bound",
+        "a CASE label repeats a value of an earlier label",
+        "a variant tag must have ordinal type",
+    ] {
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{want}: {errs:?}"
+        );
+    }
+}

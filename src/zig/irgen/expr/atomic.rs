@@ -178,9 +178,8 @@ impl FnIrGen<'_, '_> {
         desired: &HirExpr,
         ty: TypeId,
     ) -> IrVal {
-        let pv = self.lower_expr(ptr);
-        let ev = self.lower_expr(expected);
-        let dv = self.lower_expr(desired);
+        let v = self.lower_operands(&[ptr, expected, desired]);
+        let (pv, ev, dv) = (v[0], v[1], v[2]);
         let addr = self.as_scalar(pv, ptr.ty);
         let child = expected.ty;
         let w = self.atomic_width(child);

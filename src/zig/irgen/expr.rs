@@ -311,6 +311,65 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         self.b.local_addr(slot)
     }
 
+    /// The value of the operand `e` of an operation whose operands `later`
+    /// are evaluated after it. An operand held in memory is copied unless
+    /// evaluating `later` is known to leave memory unchanged.
+    fn lower_operand(&mut self, e: &HirExpr, later: &[&HirExpr]) -> IrVal {
+        let v = self.lower_expr(e);
+        match v {
+            IrVal::Addr(_) if !self.terminated && !later.iter().all(|l| self.writes_nothing(l)) => {
+                let tmp = self.alloc_temp_addr(e.ty);
+                self.copy_val_to_addr(v, tmp, e.ty);
+                IrVal::Addr(tmp)
+            }
+            _ => v,
+        }
+    }
+
+    /// The values of the operands `es`, evaluated in order.
+    fn lower_operands(&mut self, es: &[&HirExpr]) -> Vec<IrVal> {
+        (0..es.len())
+            .map(|i| self.lower_operand(es[i], &es[i + 1..]))
+            .collect()
+    }
+
+    /// Whether evaluating `e` writes no memory: a constant, a read of a
+    /// variable, of a field or element, or through a pointer that is not
+    /// volatile, or arithmetic of those. A safety check counts as writing
+    /// nothing: when it fails it does not return, so no operand is read after.
+    fn writes_nothing(&self, e: &HirExpr) -> bool {
+        use HirExprKind as K;
+        match &e.kind {
+            K::Void | K::Comptime(_) | K::Undef | K::Null | K::Bool(_) | K::Int(_) => true,
+            K::WideInt(_) | K::Float(_) | K::ErrorCode(_) | K::EnumLiteral(_) => true,
+            K::ConstData { .. } | K::ConstAggregate { .. } | K::FnAddr(_) => true,
+            K::ExternFnAddr(_) | K::Local(_) | K::Global(_) => true,
+            K::Deref(p) => {
+                let volatile =
+                    matches!(self.types().get(p.ty), TypeKind::Pointer(i) if i.is_volatile);
+                !volatile && self.writes_nothing(p)
+            }
+            K::AddrOf(x) | K::SlicePtr(x) | K::SliceLen(x) | K::OptionalIsSome(x) => {
+                self.writes_nothing(x)
+            }
+            K::ErrorUnionOk(x) | K::ErrorUnionErr(x) | K::ErrorUnionCode(x) => {
+                self.writes_nothing(x)
+            }
+            K::ErrorUnionPayload(x) | K::UnionTag(x) => self.writes_nothing(x),
+            K::Field { base, .. } | K::PtrByteOffset { base, .. } => self.writes_nothing(base),
+            K::OptionalUnwrap { base, .. } | K::UnionPayload { base, .. } => {
+                self.writes_nothing(base)
+            }
+            K::Unary { operand, .. } | K::Cast { operand, .. } => self.writes_nothing(operand),
+            K::Index { base: a, index: b }
+            | K::Binary { lhs: a, rhs: b, .. }
+            | K::OverflowOp { lhs: a, rhs: b, .. } => {
+                self.writes_nothing(a) && self.writes_nothing(b)
+            }
+            _ => false,
+        }
+    }
+
     fn copy_val_to_addr(&mut self, val: IrVal, dst_addr: ValueId, ty: TypeId) {
         let sz = self.types().size_of(ty);
         if sz == 0 {
@@ -1859,7 +1918,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     fn lower_shuffle(&mut self, a: &HirExpr, vb: &HirExpr, mask: &[i32], ty: TypeId) -> IrVal {
-        let va = self.lower_expr(a);
+        let va = self.lower_operand(a, &[vb]);
         let a_addr = self.as_addr(va, a.ty);
         let vb_val = if matches!(vb.kind, HirExprKind::Undef) {
             a_addr
@@ -1884,9 +1943,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     }
 
     fn lower_select(&mut self, pred: &HirExpr, a: &HirExpr, vb: &HirExpr, ty: TypeId) -> IrVal {
-        let vp = self.lower_expr(pred);
-        let va = self.lower_expr(a);
-        let vb_v = self.lower_expr(vb);
+        let v = self.lower_operands(&[pred, a, vb]);
+        let (vp, va, vb_v) = (v[0], v[1], v[2]);
         let p_addr = self.as_addr(vp, pred.ty);
         let a_addr = self.as_addr(va, a.ty);
         let b_addr = self.as_addr(vb_v, vb.ty);
@@ -2161,7 +2219,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Scalar(self.b.load_local(slot, LoadKind::U8));
         }
 
-        let lv = self.lower_expr(lhs);
+        let lv = self.lower_operand(lhs, &[rhs]);
         if self.terminated {
             return IrVal::Void;
         }
@@ -3569,7 +3627,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let b_child = lane(self, rhs.ty);
             let b_vector = b_child != rhs.ty;
             let (signed, bits) = self.types().int_info(vi.child).unwrap_or((false, 64));
-            let lv = self.lower_expr(lhs);
+            let lv = self.lower_operand(lhs, &[rhs]);
             let rv = self.lower_expr(rhs);
             let (aa, ba) = (self.as_addr(lv, lhs.ty), self.as_addr(rv, rhs.ty));
             let dst = self.alloc_temp_addr(tuple_ty);
@@ -3695,9 +3753,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         // Vector math/abs/min/max/mulAdd: lower lane-by-lane
         if let TypeKind::Vector(vi) = self.types().get(ty).clone() {
             // An operand's lanes need not have the result's type (`@popCount`).
+            let refs: Vec<&HirExpr> = args.iter().collect();
+            let vals = self.lower_operands(&refs);
             let mut arg_lanes = Vec::with_capacity(args.len());
-            for a in args {
-                let v = self.lower_expr(a);
+            for (a, v) in args.iter().zip(vals) {
                 arg_lanes.push((self.as_addr(v, a.ty), a.ty, self.lane_ty(a.ty)));
             }
             let in_child = arg_lanes.first().map_or(vi.child, |l| l.2);
@@ -4138,7 +4197,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             _ if Self::soft_builtin_covers(op)
                 && args.first().is_some_and(|a| self.is_soft_float(a.ty)) =>
             {
-                let vals: Vec<IrVal> = args.iter().map(|a| self.lower_expr(a)).collect();
+                let refs: Vec<&HirExpr> = args.iter().collect();
+                let vals = self.lower_operands(&refs);
                 self.soft_builtin(op, &vals, args[0].ty)
             }
             _ => {

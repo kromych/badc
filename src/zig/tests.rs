@@ -2401,6 +2401,114 @@ pub fn main() u8 {
     );
 }
 
+/// Each operand of an operation is read when it is evaluated: a later
+/// operand that writes an earlier one's variable does not change the value
+/// the operation takes. Indexing and slicing read the element after the
+/// index, as Zig does.
+#[test]
+fn an_operand_is_read_when_it_is_evaluated() {
+    run_zig_both(
+        r#"
+const V = @Vector(2, u32);
+const VF = @Vector(2, f32);
+const P = packed struct { a: u16, b: u16 };
+const S = struct { a: u128, b: u128 };
+fn bump(p: *u128) u128 {
+    p.* = 100;
+    return 1;
+}
+fn bumpv(p: *V) V {
+    p.* = .{ 100, 100 };
+    return .{ 1, 2 };
+}
+fn bumpvf(p: *VF) VF {
+    p.* = .{ 100, 100 };
+    return .{ 1, 2 };
+}
+fn bumpf(p: *f128) f128 {
+    p.* = 100;
+    return 1;
+}
+fn bumpo(p: *?u128) ?u128 {
+    p.* = 100;
+    return 5;
+}
+fn bumpp(p: *P) P {
+    p.* = .{ .a = 100, .b = 100 };
+    return .{ .a = 5, .b = 6 };
+}
+fn bumpe(p: *anyerror!u128) u128 {
+    p.* = 100;
+    return 7;
+}
+fn bumpa(p: *[2]u64) usize {
+    p.* = .{ 100, 100 };
+    return 1;
+}
+fn bumpa2(p: *[2]u64) [2]u64 {
+    p.* = .{ 100, 100 };
+    return .{ 1, 2 };
+}
+fn bumpb(p: *V) @Vector(2, bool) {
+    p.* = .{ 100, 100 };
+    return .{ true, false };
+}
+fn add2(a: u128, b: u128) u128 {
+    return a + b;
+}
+fn addv(a: V, b: V) V {
+    return a + b;
+}
+fn eqv(a: V, b: V) bool {
+    return @reduce(.And, a == b);
+}
+pub fn main() u8 {
+    var bad: u8 = 0;
+    { var x: u128 = 5; if (x + bump(&x) != 6) bad += 1; }
+    { var x: u128 = 5; if (!(x < bump(&x) + 9)) bad += 1; }
+    { var x: u128 = 5; if (x *| bump(&x) != 5) bad += 1; }
+    { var v: V = .{ 5, 6 }; if (!eqv(v + bumpv(&v), .{ 6, 8 })) bad += 1; }
+    { var v: V = .{ 1, 2 }; if (!@reduce(.And, v == bumpv(&v))) bad += 1; }
+    { var f: f128 = 5; if (f + bumpf(&f) != 6) bad += 1; }
+    { var f: f128 = 5; if (!(f < bumpf(&f) + 9)) bad += 1; }
+    { var o: ?u128 = 5; if (o != bumpo(&o)) bad += 1; }
+    { var p: P = .{ .a = 5, .b = 6 }; if (p != bumpp(&p)) bad += 1; }
+    { var o: ?u128 = null; if ((o orelse bump2(&o)) != 7) bad += 1; }
+    { var e: anyerror!u128 = error.X; if ((e catch bumpe(&e)) != 7) bad += 1; }
+    { var v: V = .{ 5, 6 }; var p: @Vector(2, bool) = .{ true, true }; _ = &p; if (!eqv(@select(u32, p, v, bumpv(&v)), .{ 5, 6 })) bad += 1; }
+    { var v: V = .{ 5, 6 }; if (!eqv(@select(u32, bumpb(&v), v, V{ 9, 9 }), .{ 100, 9 })) bad += 1; }
+    { var a: VF = .{ 5, 6 }; if (@reduce(.Add, @mulAdd(VF, a, VF{ 2, 2 }, bumpvf(&a))) != 25) bad += 1; }
+    { var f: f128 = 5; if (@mulAdd(f128, f, 2, bumpf(&f)) != 11) bad += 1; }
+    { var v: V = .{ 5, 6 }; if (!eqv(@shuffle(u32, v, bumpv(&v), [2]i32{ 0, -1 }), .{ 5, 1 })) bad += 1; }
+    { var x: u128 = 5; if (@addWithOverflow(x, bump(&x))[0] != 6) bad += 1; }
+    { var v: V = .{ 5, 6 }; if (!eqv(@addWithOverflow(v, bumpv(&v))[0], .{ 6, 8 })) bad += 1; }
+    { var x: u128 = 50; if (@divTrunc(x, bump(&x)) != 50) bad += 1; }
+    { var x: u128 = 5; if (@min(x, bump(&x) + 9) != 5) bad += 1; }
+    { var v: V = .{ 5, 6 }; if (!eqv(@max(v, bumpv(&v)), .{ 5, 6 })) bad += 1; }
+    { var a: [2]u64 = .{ 5, 6 }; if (a[bumpa(&a)] != 100) bad += 1; }
+    { var a: [2]u64 = .{ 5, 6 }; if (a[0..bumpa(&a)][0] != 100) bad += 1; }
+    { var a: [2]u64 = .{ 5, 6 }; const c = a ++ bumpa2(&a); if (c[0] != 5 or c[2] != 1) bad += 1; }
+    { var x: u128 = 5; const t = .{ x, bump(&x) }; if (t[0] != 5) bad += 1; }
+    { var x: u128 = 5; const t = [2]u128{ x, bump(&x) }; if (t[0] != 5) bad += 1; }
+    { var x: u128 = 5; const t = S{ .a = x, .b = bump(&x) }; if (t.a != 5) bad += 1; }
+    { var x: u128 = 5; if (add2(x, bump(&x)) != 6) bad += 1; }
+    { var v: V = .{ 5, 6 }; if (!eqv(addv(v, bumpv(&v)), .{ 6, 8 })) bad += 1; }
+    { var x: u128 = 5; x += bump(&x); if (x != 6) bad += 1; }
+    { var v: V = .{ 5, 6 }; v += bumpv(&v); if (!eqv(v, .{ 6, 8 })) bad += 1; }
+    { var f: f128 = 5; f += bumpf(&f); if (f != 6) bad += 1; }
+    { var x: u128 = 5; x <<= @intCast(bump(&x)); if (x != 10) bad += 1; }
+    { var y: P = .{ .a = 5, .b = 6 }; var p: P = .{ .a = 5, .b = 6 }; if (@cmpxchgStrong(P, &y, p, bumpp(&p), .seq_cst, .seq_cst) != null) bad += 1; }
+    return bad;
+}
+fn bump2(p: *?u128) u128 {
+    p.* = 100;
+    return 7;
+}
+"#,
+        0,
+    );
+}
+
 /// `@shlExact` and `@shrExact` on an integer wider than 64 bits shift
 /// across its limbs, and shifting back restores the operand.
 #[test]

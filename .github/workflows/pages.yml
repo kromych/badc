@@ -13,6 +13,8 @@ name: pages
 # performance page from `.github/pages/` at `/performance/`, and the
 # playground -- `playground/site/` with the module `playground/build.py`
 # builds from this tree -- at `/playground/`.
+# A deployment replaces the whole site, so each one also carries the newest
+# development playground (playground-dev.yml) at `/playground-dev/`.
 # The build is the Jekyll one Pages runs itself, so the relative links between
 # these files resolve as they do on GitHub, and the markdown is copied in
 # beside the rendered pages because the links spell the `.md` names. The custom
@@ -38,9 +40,15 @@ on:
       - build.rs
       - Cargo.toml
       - Cargo.lock
+  # A branch's build of the playground is ready: publish the site again, from
+  # master, with that build at `/playground-dev/`.
+  workflow_run:
+    workflows: [playground-dev]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -53,6 +61,11 @@ concurrency:
 
 jobs:
   build:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -161,6 +174,18 @@ jobs:
           # Copied after the Jekyll build, so the module is not scanned as
           # a page.
           cp -R playground/site _site/playground
+      - name: add the development playground
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow playground-dev.yml \
+                 --event push --status success --limit 1 \
+                 --json databaseId --jq '.[0].databaseId // empty' || true)
+          if [ -z "$id" ] || ! gh run download "$id" -R "$GITHUB_REPOSITORY" \
+               -n playground-dev -D _site/playground-dev; then
+            rm -rf _site/playground-dev
+            echo "::notice::no development playground to publish"
+          fi
       - uses: actions/upload-pages-artifact@v3
 
   deploy:

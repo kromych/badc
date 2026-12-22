@@ -234,6 +234,12 @@ clipboard need.
 The pages workflow builds the module, runs the checks, and publishes `site/`
 at `/playground/`.
 
+The branch of this repository pushed last, other than `master`, is published at
+<https://badc.dev/playground-dev/> (`.github/workflows/playground-dev.yml`). The
+page shows its branch and commit. `stage_dev.py` gives it storage keys of its
+own, since both pages are served from one origin. A fork's branches are not
+published.
+
 ## Checks
 
 `check_examples.mjs`, `check_gfx.mjs` and `check_program.mjs` run programs as

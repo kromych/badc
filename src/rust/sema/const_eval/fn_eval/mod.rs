@@ -303,9 +303,9 @@ impl Sema {
         });
         let item_rank = |k: &ItemKind| -> u8 {
             match k {
-                ItemKind::Use(_) | ItemKind::ExternCrate { .. } => 0,
-                ItemKind::Mod { .. } => 1,
-                ItemKind::TypeAlias { .. } => 2,
+                ItemKind::Use(_) | ItemKind::ExternCrate(_) => 0,
+                ItemKind::Mod(_) => 1,
+                ItemKind::TypeAlias(_) => 2,
                 ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Union(_) => 3,
                 ItemKind::Trait(_) => 4,
                 ItemKind::Impl(imp) if imp.trait_path.is_some() => 5,
@@ -325,20 +325,24 @@ impl Sema {
                     ItemKind::Use(tree) => {
                         self.apply_use_tree(sub_id, &[], tree);
                     }
-                    ItemKind::Mod {
-                        name: child_name,
-                        items: Some(child_items),
-                    } => {
+                    ItemKind::Mod(__md)
+                        if let ModDecl {
+                            name: child_name,
+                            items: Some(child_items),
+                        } = __md.as_ref() =>
+                    {
                         let cid =
                             self.populate_inline_local_mod(sub_id, file, child_name, child_items)?;
                         self.modules[sub_id]
                             .submodules
                             .insert(child_name.clone(), cid);
                     }
-                    ItemKind::Mod {
-                        name: child_name,
-                        items: None,
-                    } => {
+                    ItemKind::Mod(__md)
+                        if let ModDecl {
+                            name: child_name,
+                            items: None,
+                        } = __md.as_ref() =>
+                    {
                         let path_attr = it.attrs.iter().find_map(|a| {
                             if a.path.len() == 1
                                 && a.path[0] == "path"
@@ -371,11 +375,12 @@ impl Sema {
                                 .insert(child_name.clone(), cid);
                         }
                     }
-                    ItemKind::TypeAlias {
-                        name: aname,
-                        generics,
-                        ty,
-                    } => {
+                    ItemKind::TypeAlias(__ta) => {
+                        let TypeAliasDecl {
+                            name: aname,
+                            generics,
+                            ty,
+                        } = __ta.as_ref();
                         if generics.is_empty() {
                             let tid = self.resolve_type(ty, sub_id, None)?;
                             self.modules[sub_id].types.insert(aname.clone(), tid);
@@ -435,7 +440,9 @@ impl Sema {
                                     sub_id,
                                     file,
                                     &it.attrs,
-                                    &crate::rust::sema::derive::DeriveDecl::Struct(s.clone()),
+                                    &crate::rust::sema::derive::DeriveDecl::Struct(
+                                        s.as_ref().clone(),
+                                    ),
                                     Some(tid),
                                 );
                             }
@@ -450,7 +457,7 @@ impl Sema {
                                     generics: s.generics.clone(),
                                     repr,
                                     kind: crate::rust::sema::generics::GenericTypeKind::Struct(
-                                        s.clone(),
+                                        s.as_ref().clone(),
                                     ),
                                 },
                             );
@@ -517,7 +524,9 @@ impl Sema {
                                     sub_id,
                                     file,
                                     &it.attrs,
-                                    &crate::rust::sema::derive::DeriveDecl::Enum(e.clone()),
+                                    &crate::rust::sema::derive::DeriveDecl::Enum(
+                                        e.as_ref().clone(),
+                                    ),
                                     Some(tid),
                                 );
                             }
@@ -532,7 +541,7 @@ impl Sema {
                                     generics: e.generics.clone(),
                                     repr,
                                     kind: crate::rust::sema::generics::GenericTypeKind::Enum(
-                                        e.clone(),
+                                        e.as_ref().clone(),
                                     ),
                                 },
                             );
@@ -547,7 +556,7 @@ impl Sema {
                             .push(crate::rust::sema::generics::TraitTemplate {
                                 mod_id: sub_id,
                                 file,
-                                decl: alloc::rc::Rc::new(t.clone()),
+                                decl: alloc::rc::Rc::new(t.as_ref().clone()),
                             });
                         self.modules[sub_id].traits.insert(t.name.clone(), tid);
                     }
@@ -568,14 +577,14 @@ impl Sema {
                                     file,
                                     trait_id,
                                     resolved_target,
-                                    block: alloc::rc::Rc::new(imp.clone()),
+                                    block: alloc::rc::Rc::new(imp.as_ref().clone()),
                                 });
                         } else if !imp.generics.is_empty() {
                             self.generic_impls.push(
                                 crate::rust::sema::generics::GenericImplTemplate {
                                     mod_id: sub_id,
                                     file,
-                                    block: alloc::rc::Rc::new(imp.clone()),
+                                    block: alloc::rc::Rc::new(imp.as_ref().clone()),
                                 },
                             );
                         } else if let Ok(target_ty) = self.resolve_type(&imp.target, sub_id, None) {
@@ -608,7 +617,7 @@ impl Sema {
                                     mod_id: sub_id,
                                     file,
                                     name: f.name.clone(),
-                                    decl: f.clone(),
+                                    decl: f.as_ref().clone(),
                                     attrs: it.attrs.clone(),
                                 });
                             self.modules[sub_id]
@@ -667,7 +676,7 @@ impl Sema {
                 let mut pending_consts: Vec<(&ConstDecl, bool)> = items
                     .iter()
                     .filter_map(|it| match &it.kind {
-                        ItemKind::Const(c) => Some((c, matches!(it.vis, Vis::Private))),
+                        ItemKind::Const(c) => Some((c.as_ref(), matches!(it.vis, Vis::Private))),
                         _ => None,
                     })
                     .collect();
@@ -1281,13 +1290,15 @@ impl Sema {
         let mut inf_consts = initial_subst.consts;
         for (gp, ga) in decl.generics.iter().zip(ty_args.iter()) {
             match (gp, ga) {
-                (GenericParam::Type { name, .. }, GenericArg::Type(te)) => {
+                (GenericParam::Type(__tp), GenericArg::Type(te)) => {
+                    let TypeGenericParam { name, .. } = __tp.as_ref();
                     if !matches!(te.kind, TypeExprKind::Infer) {
                         let tid = self.resolve_type(te, caller_mod, caller_self)?;
                         inf_types.insert(name.clone(), tid);
                     }
                 }
-                (GenericParam::Const { name, ty, .. }, arg) => {
+                (GenericParam::Const(__cp), arg) => {
+                    let ConstGenericParam { name, ty, .. } = __cp.as_ref();
                     let cty = self.resolve_type(ty, callee_mod, callee_self)?;
                     let val =
                         self.eval_generic_const_arg(arg, cty, caller_mod, caller_self, span)?;
@@ -1571,18 +1582,25 @@ impl Sema {
         for _ in 0..3 {
             let before = inf_types.len() + inf_consts.len();
             if all_generics.iter().all(|gp| match gp {
-                GenericParam::Type { name, .. } => inf_types.contains_key(name),
-                GenericParam::Const { name, .. } => inf_consts.contains_key(name),
+                GenericParam::Type(__tp) => {
+                    let TypeGenericParam { name, .. } = __tp.as_ref();
+                    inf_types.contains_key(name)
+                }
+                GenericParam::Const(__cp) => {
+                    let ConstGenericParam { name, .. } = __cp.as_ref();
+                    inf_consts.contains_key(name)
+                }
             }) {
                 break;
             }
             for gp in all_generics {
-                if let GenericParam::Type {
-                    name,
-                    trait_bound_args,
-                    assoc_bounds,
-                    ..
-                } = gp
+                if let GenericParam::Type(__tp) = gp
+                    && let TypeGenericParam {
+                        name,
+                        trait_bound_args,
+                        assoc_bounds,
+                        ..
+                    } = __tp.as_ref()
                     && let Some(&lhs_ty) = inf_types.get(name)
                 {
                     for (tpath, targs) in trait_bound_args {
@@ -1606,7 +1624,7 @@ impl Sema {
                             self.push_subst(partial);
                             let mut ok_all = true;
                             for (gidx, ga) in targs.iter().enumerate() {
-                                if matches!(tr_gens.get(gidx), Some(GenericParam::Const { .. })) {
+                                if matches!(tr_gens.get(gidx), Some(GenericParam::Const(_))) {
                                     continue;
                                 }
                                 if let GenericArg::Type(te) = ga {
@@ -2054,15 +2072,27 @@ impl Sema {
                 ));
             }
             match &st.kind {
-                StmtKind::Let {
-                    pat,
-                    ty,
-                    init,
-                    else_blk,
-                } => {
+                StmtKind::Let(__ls) => {
+                    let LetStmt {
+                        pat,
+                        ty,
+                        init,
+                        else_blk,
+                    } = __ls.as_ref();
                     let ann = match ty {
-                        Some(t) if !matches!(t.kind, TypeExprKind::Infer) => {
+                        Some(t) if !crate::rust::sema::body::ast_util::type_expr_has_infer(t) => {
                             Some(self.resolve_type(t, active_mod, self_ty)?)
+                        }
+                        _ => None,
+                    };
+                    let infer_slice_ref_mut = match ty {
+                        Some(TypeExpr {
+                            kind: TypeExprKind::Ref { mutable, inner },
+                            ..
+                        }) if matches!(inner.kind, TypeExprKind::Slice(_))
+                            && crate::rust::sema::body::ast_util::type_expr_has_infer(inner) =>
+                        {
+                            Some(*mutable)
                         }
                         _ => None,
                     };
@@ -2078,9 +2108,9 @@ impl Sema {
                             && (matches!(&eff_ie.kind, ExprKind::Call { .. })
                                 || matches!(
                                     &eff_ie.kind,
-                                    ExprKind::MethodCall { method, .. }
-                                        if matches!(method.as_str(), "unwrap" | "expect")
-                                )) {
+                                    ExprKind::MethodCall(__mc)
+                                        if { let MethodCallExpr { method, .. } = __mc.as_ref(); matches!(method.as_str(), "unwrap" | "expect") }))
+                        {
                             self.infer_const_let_hint_from_usage(
                                 pat,
                                 &block.stmts[stmt_idx + 1..],
@@ -2103,7 +2133,20 @@ impl Sema {
                         };
                         let (v, eff_ty) = match ann {
                             Some(ann_ty) => (coerce_const_val(&self.types, v, t, ann_ty).0, ann_ty),
-                            None => (v, t),
+                            None => {
+                                if let Some(is_mut) = infer_slice_ref_mut
+                                    && let TypeKind::Ref { inner: r_in, .. } =
+                                        self.types.get(t).clone()
+                                    && let TypeKind::Array { elem, .. } =
+                                        self.types.get(r_in).clone()
+                                {
+                                    let sl_ty = self.types.intern_slice(elem);
+                                    let target_ty = self.types.intern_ref(is_mut, sl_ty);
+                                    self.coerce_const_unsized(v, t, target_ty, ie.span)?
+                                } else {
+                                    (v, t)
+                                }
+                            }
                         };
                         let is_untyped_int_arr = ann.is_none()
                             && matches!(
@@ -2168,10 +2211,12 @@ impl Sema {
                     }
                 }
                 StmtKind::Item(it) => match &it.kind {
-                    ItemKind::Mod {
-                        name,
-                        items: Some(inner),
-                    } => {
+                    ItemKind::Mod(__md)
+                        if let ModDecl {
+                            name,
+                            items: Some(inner),
+                        } = __md.as_ref() =>
+                    {
                         let cid = self.populate_inline_local_mod(
                             active_mod,
                             crate::rust::FileId(0),
@@ -2318,12 +2363,12 @@ impl Sema {
                                 tail: Some(alloc::boxed::Box::new(crate::rust::hir::HirExpr {
                                     kind: crate::rust::hir::HirExprKind::Loop {
                                         label_id: 0,
-                                        body: crate::rust::hir::HirBlock {
+                                        body: alloc::boxed::Box::new(crate::rust::hir::HirBlock {
                                             stmts: Vec::new(),
                                             tail: None,
                                             ty: TY_UNIT,
                                             span: f.span,
-                                        },
+                                        }),
                                     },
                                     ty: TY_NEVER,
                                     span: f.span,
@@ -2335,8 +2380,10 @@ impl Sema {
                             file: core_fid,
                             span: f.span,
                         });
-                        self.const_fns
-                            .insert(fid, (active_mod, self_ty, alloc::rc::Rc::new(f.clone())));
+                        self.const_fns.insert(
+                            fid,
+                            (active_mod, self_ty, alloc::rc::Rc::new(f.as_ref().clone())),
+                        );
                         self.modules[active_mod].fns.insert(f.name.clone(), fid);
                     }
                     ItemKind::Fn(f) if !f.generics.is_empty() => {
@@ -2347,7 +2394,7 @@ impl Sema {
                                 mod_id: active_mod,
                                 file: crate::rust::FileId(0),
                                 name: f.name.clone(),
-                                decl: f.clone(),
+                                decl: f.as_ref().clone(),
                                 attrs: it.attrs.clone(),
                             });
                         self.modules[active_mod]
@@ -2395,7 +2442,10 @@ impl Sema {
                                 })));
                         self.modules[active_mod].types.insert(s.name.clone(), tid);
                     }
-                    ItemKind::TypeAlias { name, generics, ty } if generics.is_empty() => {
+                    ItemKind::TypeAlias(__ta)
+                        if let TypeAliasDecl { name, generics, ty } = __ta.as_ref()
+                            && generics.is_empty() =>
+                    {
                         let tid = self.resolve_type(ty, active_mod, self_ty)?;
                         self.modules[active_mod].types.insert(name.clone(), tid);
                     }
@@ -2408,7 +2458,7 @@ impl Sema {
                             .push(crate::rust::sema::generics::TraitTemplate {
                                 mod_id: active_mod,
                                 file: crate::rust::FileId(0),
-                                decl: alloc::rc::Rc::new(t.clone()),
+                                decl: alloc::rc::Rc::new(t.as_ref().clone()),
                             });
                         self.modules[active_mod].traits.insert(t.name.clone(), tid);
                     }
@@ -2429,14 +2479,14 @@ impl Sema {
                                     file: crate::rust::FileId(0),
                                     trait_id,
                                     resolved_target,
-                                    block: alloc::rc::Rc::new(imp.clone()),
+                                    block: alloc::rc::Rc::new(imp.as_ref().clone()),
                                 });
                         } else if !imp.generics.is_empty() {
                             self.generic_impls.push(
                                 crate::rust::sema::generics::GenericImplTemplate {
                                     mod_id: active_mod,
                                     file: crate::rust::FileId(0),
-                                    block: alloc::rc::Rc::new(imp.clone()),
+                                    block: alloc::rc::Rc::new(imp.as_ref().clone()),
                                 },
                             );
                         }
@@ -2475,33 +2525,26 @@ impl Sema {
         let is_var = |e: &Expr| {
             matches!(
                 &e.kind,
-                ExprKind::Path {
-                    segs,
-                    parent_ty_args,
-                    ty_args,
-                } if segs.len() == 1
+                ExprKind::Path { segs, args: __pa } if segs.len() == 1
                     && segs[0] == var_name
-                    && parent_ty_args.is_empty()
-                    && ty_args.is_empty()
+                    && __pa.parent_ty_args().is_empty()
+                    && __pa.ty_args().is_empty()
             )
         };
         match &expr.kind {
-            ExprKind::StructLit {
-                path,
-                ty_args,
-                fields,
-                base,
-            } => {
+            ExprKind::StructLit(__sl) => {
+                let StructLitExpr {
+                    path,
+                    ty_args,
+                    fields,
+                    base,
+                } = __sl.as_ref();
                 for (fname, fexpr) in fields {
-                    if let ExprKind::Path {
-                        segs,
-                        parent_ty_args,
-                        ty_args: fta,
-                    } = &fexpr.kind
+                    if let ExprKind::Path { segs, args: __pa } = &fexpr.kind
                         && segs.len() == 1
                         && segs[0] == var_name
-                        && parent_ty_args.is_empty()
-                        && fta.is_empty()
+                        && __pa.parent_ty_args().is_empty()
+                        && __pa.ty_args().is_empty()
                     {
                         let st_ty = if !ty_args.is_empty() {
                             self.resolve_generic_type_path(path, mod_id)
@@ -2535,24 +2578,20 @@ impl Sema {
             ExprKind::Assign { lhs, rhs } => {
                 if is_var(rhs) {
                     match &lhs.kind {
-                        ExprKind::Path {
-                            segs,
-                            parent_ty_args,
-                            ty_args,
-                        } if segs.len() == 1 && parent_ty_args.is_empty() && ty_args.is_empty() => {
+                        ExprKind::Path { segs, args: __pa }
+                            if segs.len() == 1
+                                && __pa.parent_ty_args().is_empty()
+                                && __pa.ty_args().is_empty() =>
+                        {
                             if let Some((_, lty)) = self.lookup_const_local(&segs[0]) {
                                 return Some(lty);
                             }
                         }
                         ExprKind::Index { base, .. } => {
-                            if let ExprKind::Path {
-                                segs,
-                                parent_ty_args,
-                                ty_args,
-                            } = &base.kind
+                            if let ExprKind::Path { segs, args: __pa } = &base.kind
                                 && segs.len() == 1
-                                && parent_ty_args.is_empty()
-                                && ty_args.is_empty()
+                                && __pa.parent_ty_args().is_empty()
+                                && __pa.ty_args().is_empty()
                                 && let Some((_, bty)) = self.lookup_const_local(&segs[0])
                             {
                                 let inner = self.types.deref_inner(bty).unwrap_or(bty);
@@ -2593,14 +2632,23 @@ impl Sema {
                         self.infer_const_var_ty_in_expr(var_name, ee, mod_id, self_ty)
                     })
                 }),
-            ExprKind::While { body, .. } | ExprKind::Loop { body, .. } => self
-                .infer_const_var_ty_in_stmts(
+            ExprKind::Loop { body, .. } => self.infer_const_var_ty_in_stmts(
+                var_name,
+                &body.stmts,
+                body.tail.as_deref(),
+                mod_id,
+                self_ty,
+            ),
+            ExprKind::While(__wh) => {
+                let WhileExpr { body, .. } = __wh.as_ref();
+                self.infer_const_var_ty_in_stmts(
                     var_name,
                     &body.stmts,
                     body.tail.as_deref(),
                     mod_id,
                     self_ty,
-                ),
+                )
+            }
             ExprKind::Tuple(es) | ExprKind::Array(es) => es
                 .iter()
                 .find_map(|e| self.infer_const_var_ty_in_expr(var_name, e, mod_id, self_ty)),
@@ -2645,9 +2693,11 @@ impl Sema {
                 args.iter()
                     .find_map(|e| self.infer_const_var_ty_in_expr(var_name, e, mod_id, self_ty))
             }
-            ExprKind::MethodCall { args, .. } => args
-                .iter()
-                .find_map(|e| self.infer_const_var_ty_in_expr(var_name, e, mod_id, self_ty)),
+            ExprKind::MethodCall(__mc) => {
+                let MethodCallExpr { args, .. } = __mc.as_ref();
+                args.iter()
+                    .find_map(|e| self.infer_const_var_ty_in_expr(var_name, e, mod_id, self_ty))
+            }
             _ => None,
         }
     }
@@ -2669,7 +2719,7 @@ impl Sema {
                         return Some(t);
                     }
                 }
-                StmtKind::Let { init: Some(ie), .. } => {
+                StmtKind::Let(__ls) if let LetStmt { init: Some(ie), .. } = __ls.as_ref() => {
                     if let Some(t) = self.infer_const_var_ty_in_expr(var_name, ie, mod_id, self_ty)
                     {
                         return Some(t);
@@ -2721,8 +2771,10 @@ impl Sema {
                     None
                 }
             }
-            PatKind::TupleStruct { path, elems, .. }
-                if elems.len() == 1 && path.last().map(String::as_str) == Some("Some") =>
+            PatKind::TupleStruct(__ts)
+                if let TupleStructPat { path, elems, .. } = __ts.as_ref()
+                    && elems.len() == 1
+                    && path.last().map(String::as_str) == Some("Some") =>
             {
                 if let PatKind::Ident {
                     name, subpat: None, ..

@@ -21,13 +21,12 @@ impl<'a> BodyChecker<'a> {
             && self.pending_arg0_hint.is_none()
             && matches!(
                 &args[0].kind,
-                ExprKind::MethodCall { method: am, .. }
-                    if matches!(
+                ExprKind::MethodCall(__mc)
+                    if { let MethodCallExpr { method: am, .. } = __mc.as_ref(); matches!(
                         am.as_str(),
                         "map" | "filter_map" | "flat_map" | "chain" | "into_iter" | "iter"
                             | "cloned" | "copied" | "rev" | "flatten"
-                    )
-            )
+                    ) })
             && let Some(iter_tid) = self.sema.core_trait_id("iter", "Iterator")
             && let Some(item_ty) = self
                 .sema
@@ -106,13 +105,9 @@ impl<'a> BodyChecker<'a> {
                 args: cargs,
             } = &args[0].kind
             && cargs.len() <= 1
-            && let ExprKind::Path {
-                segs,
-                parent_ty_args,
-                ty_args: cta,
-            } = &callee.kind
-            && parent_ty_args.is_empty()
-            && cta.is_empty()
+            && let ExprKind::Path { segs, args: __pa } = &callee.kind
+            && __pa.parent_ty_args().is_empty()
+            && __pa.ty_args().is_empty()
             && let Some(iter_fn) = segs.last().map(String::as_str)
             && matches!(iter_fn, "once" | "repeat" | "empty")
             && let Some(iter_tid) = self.sema.core_trait_id("iter", "Iterator")
@@ -1242,9 +1237,8 @@ impl<'a> BodyChecker<'a> {
                                     fdecl.generics.iter().any(|gp| {
                                         matches!(
                                             gp,
-                                            GenericParam::Type { name, fn_bound: Some(_), .. }
-                                                if name == &segs[0]
-                                        )
+                                            GenericParam::Type(__tp)
+                                                if matches!(__tp.as_ref(), TypeGenericParam { name, fn_bound: Some(_), .. } if name == &segs[0]))
                                     })
                                 }
                                 _ => false,
@@ -1524,7 +1518,7 @@ impl<'a> BodyChecker<'a> {
                             }
                         }
                     }
-                    let mut local_found = None;
+                    let mut local_cands = Vec::new();
                     for tid in ltids {
                         if let Some(m) = self.sema.find_trait_impl_method_ex(
                             pin_inner,
@@ -1539,11 +1533,104 @@ impl<'a> BodyChecker<'a> {
                                     if name == "self"
                             )
                         {
-                            local_found = Some(m);
-                            break;
+                            local_cands.push(m);
                         }
                     }
-                    local_found
+                    if local_cands.len() > 1 && !args.is_empty() {
+                        let arg_tys: Vec<Option<TypeId>> =
+                            args.iter().map(|a| self.quick_infer_expr_ty(a)).collect();
+                        if arg_tys.iter().any(Option::is_some) {
+                            let arg_matched: Vec<_> = local_cands
+                                .iter()
+                                .filter(|(_, imp_subst, fdecl, _, fn_mod, _)| {
+                                    fdecl.params.iter().skip(1).zip(arg_tys.iter()).all(
+                                        |(fp, aty_opt)| {
+                                            let (FnParam::Typed { ty: pte, .. }, Some(aty)) =
+                                                (fp, *aty_opt)
+                                            else {
+                                                return true;
+                                            };
+                                            let Some(rpty) = self.try_resolve_under(
+                                                pte,
+                                                *fn_mod,
+                                                Some(pin_inner),
+                                                Some(imp_subst),
+                                                &BTreeMap::new(),
+                                                &BTreeMap::new(),
+                                            ) else {
+                                                return true;
+                                            };
+                                            if rpty == aty {
+                                                return true;
+                                            }
+                                            match (
+                                                self.sema.types.get(rpty),
+                                                self.sema.types.get(aty),
+                                            ) {
+                                                (
+                                                    TypeKind::Ref {
+                                                        mutable: rm,
+                                                        inner: ri,
+                                                    },
+                                                    TypeKind::Ref {
+                                                        mutable: am,
+                                                        inner: ai,
+                                                    },
+                                                ) if !rm || *am => ri == ai,
+                                                _ => false,
+                                            }
+                                        },
+                                    )
+                                })
+                                .cloned()
+                                .collect();
+                            if !arg_matched.is_empty() {
+                                local_cands = arg_matched;
+                            }
+                        }
+                    }
+                    if local_cands.len() > 1
+                        && let Some(exp_ty) = expected
+                    {
+                        let ret_matched: Vec<_> = local_cands
+                            .iter()
+                            .filter(|(_, imp_subst, fdecl, _, fn_mod, _)| {
+                                fdecl.ret.as_ref().is_some_and(|ret_te| {
+                                    self.try_resolve_under(
+                                        ret_te,
+                                        *fn_mod,
+                                        Some(pin_inner),
+                                        Some(imp_subst),
+                                        &BTreeMap::new(),
+                                        &BTreeMap::new(),
+                                    ) == Some(exp_ty)
+                                })
+                            })
+                            .cloned()
+                            .collect();
+                        if !ret_matched.is_empty() {
+                            local_cands = ret_matched;
+                        }
+                    }
+                    if local_cands.len() > 1 {
+                        let non_blanket: Vec<_> = local_cands
+                            .iter()
+                            .filter(|(imp_idx, ..)| {
+                                let imp = &self.sema.trait_impls[*imp_idx];
+                                imp.resolved_target.is_some()
+                                    || !matches!(
+                                        &imp.block.target.kind,
+                                        TypeExprKind::Path { segs, args: pa }
+                                            if segs.len() == 1 && pa.is_empty()
+                                    )
+                            })
+                            .cloned()
+                            .collect();
+                        if !non_blanket.is_empty() {
+                            local_cands = non_blanket;
+                        }
+                    }
+                    local_cands.into_iter().next()
                 };
                 if let Some((impl_idx, impl_subst, fdecl, fattrs, fn_mod, fn_file)) = local_arb_tr
                     .or_else(|| {

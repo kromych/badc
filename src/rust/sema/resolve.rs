@@ -87,12 +87,13 @@ impl Sema {
                 let it = self.resolve_type(inner, mod_id, self_ty)?;
                 Ok(self.types.intern_ref(*mutable, it))
             }
-            TypeExprKind::FnPtr {
-                params,
-                ret,
-                abi,
-                is_variadic,
-            } => {
+            TypeExprKind::FnPtr(__fp) => {
+                let FnPtrTypeExpr {
+                    params,
+                    ret,
+                    abi,
+                    is_variadic,
+                } = __fp.as_ref();
                 let mut ptys = Vec::with_capacity(params.len());
                 for p in params {
                     ptys.push(self.resolve_type(p, mod_id, self_ty)?);
@@ -149,11 +150,14 @@ impl Sema {
                 self.tait_types.insert(box_ty);
                 Ok(box_ty)
             }
-            TypeExprKind::ImplTrait {
-                bounds,
-                bound_args,
-                assoc_bounds,
-            } if self.allow_tait => {
+            TypeExprKind::ImplTrait(__it)
+                if let ImplTraitTypeExpr {
+                    bounds,
+                    bound_args,
+                    assoc_bounds,
+                } = __it.as_ref()
+                    && self.allow_tait =>
+            {
                 let is_marker = |p: &[String]| {
                     matches!(
                         p.last().map(String::as_str),
@@ -212,17 +216,18 @@ impl Sema {
                 self.tait_types.insert(box_ty);
                 Ok(box_ty)
             }
-            TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait { .. } => Err(RustError::new(
+            TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait(_) => Err(RustError::new(
                 Phase::Sema,
                 ty.span,
                 "`impl Trait` is only allowed in function parameter or return type positions",
             )),
-            TypeExprKind::DynTrait {
-                path,
-                args,
-                assoc_bindings,
-                fn_bound,
-            } => {
+            TypeExprKind::DynTrait(__dt) => {
+                let DynTraitTypeExpr {
+                    path,
+                    args,
+                    assoc_bindings,
+                    fn_bound,
+                } = __dt.as_ref();
                 if let Some(fb) = fn_bound {
                     let mut ptys = Vec::with_capacity(fb.params.len());
                     for p in &fb.params {
@@ -256,7 +261,9 @@ impl Sema {
                     let mut subst = SubstEnv::default();
                     let mut ti = 0usize;
                     for gp in &tr_gens {
-                        if let GenericParam::Type { name, default, .. } = gp {
+                        if let GenericParam::Type(__tp) = gp
+                            && let TypeGenericParam { name, default, .. } = __tp.as_ref()
+                        {
                             if let Some(&tid) = type_args.get(ti) {
                                 subst.types.insert(name.clone(), tid);
                                 ti += 1;
@@ -287,7 +294,8 @@ impl Sema {
                     let mut subst = SubstEnv::default();
                     let mut ti = 0usize;
                     for gp in &tr_gens {
-                        if let GenericParam::Type { name, .. } = gp
+                        if let GenericParam::Type(__tp) = gp
+                            && let TypeGenericParam { name, .. } = __tp.as_ref()
                             && let Some(&tid) = type_args.get(ti)
                         {
                             subst.types.insert(name.clone(), tid);
@@ -317,13 +325,14 @@ impl Sema {
                     fn_sig: None,
                 }))
             }
-            TypeExprKind::Qualified {
-                self_ty: qself,
-                trait_path,
-                trait_args,
-                assoc,
-                args,
-            } => {
+            TypeExprKind::Qualified(__qt) => {
+                let QualifiedTypeExpr {
+                    self_ty: qself,
+                    trait_path,
+                    trait_args,
+                    assoc,
+                    args,
+                } = __qt.as_ref();
                 let concrete = self.resolve_type(qself, mod_id, self_ty)?;
                 let req_trait = trait_path
                     .as_ref()
@@ -333,8 +342,9 @@ impl Sema {
                 let mut trait_arg_tys = Vec::new();
                 let mut trait_const_args: Vec<(usize, i128)> = Vec::new();
                 for (gidx, ga) in trait_args.iter().enumerate() {
-                    if let Some(GenericParam::Const { ty: cty_te, .. }) =
+                    if let Some(GenericParam::Const(__cp)) =
                         tr_gens.as_ref().and_then(|gs| gs.get(gidx))
+                        && let ConstGenericParam { ty: cty_te, .. } = __cp.as_ref()
                     {
                         let tr_mod =
                             req_trait.map_or(mod_id, |btid| self.traits[btid.0 as usize].mod_id);
@@ -380,11 +390,12 @@ impl Sema {
                             let Some(imp_ga) = imp_targs.get(gidx) else {
                                 return false;
                             };
-                            let Some(GenericParam::Const { ty: cty_te, .. }) =
+                            let Some(GenericParam::Const(__cp)) =
                                 tr_gens.as_ref().and_then(|gs| gs.get(gidx))
                             else {
                                 return false;
                             };
+                            let ConstGenericParam { ty: cty_te, .. } = __cp.as_ref();
                             let Ok(cty) = self.resolve_type(cty_te, tr_mod, None) else {
                                 return false;
                             };
@@ -479,12 +490,12 @@ impl Sema {
                     if !is_pending_local_alias && self.resolve_trait_path(segs, mod_id).is_some() {
                         return self.resolve_type(
                             &TypeExpr {
-                                kind: TypeExprKind::DynTrait {
+                                kind: TypeExprKind::DynTrait(Box::new(DynTraitTypeExpr {
                                     path: segs.clone(),
-                                    args: args.clone(),
+                                    args: args.to_vec(),
                                     assoc_bindings: Vec::new(),
                                     fn_bound: None,
-                                },
+                                })),
                                 span: ty.span,
                             },
                             mod_id,
@@ -522,12 +533,12 @@ impl Sema {
                 if !is_pending_local_alias && self.resolve_trait_path(segs, mod_id).is_some() {
                     return self.resolve_type(
                         &TypeExpr {
-                            kind: TypeExprKind::DynTrait {
+                            kind: TypeExprKind::DynTrait(Box::new(DynTraitTypeExpr {
                                 path: segs.clone(),
                                 args: Vec::new(),
                                 assoc_bindings: Vec::new(),
                                 fn_bound: None,
-                            },
+                            })),
                             span: ty.span,
                         },
                         mod_id,
@@ -1748,7 +1759,7 @@ pub(super) fn normalize_extern_link_name(raw: String) -> String {
 
 pub(crate) fn type_expr_has_impl_trait(te: &TypeExpr) -> bool {
     match &te.kind {
-        TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait { .. } => true,
+        TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait(_) => true,
         TypeExprKind::Ref { inner, .. }
         | TypeExprKind::Ptr { inner, .. }
         | TypeExprKind::Slice(inner)
@@ -1757,11 +1768,15 @@ pub(crate) fn type_expr_has_impl_trait(te: &TypeExpr) -> bool {
         TypeExprKind::Path { args, .. } => args
             .iter()
             .any(|a| matches!(a, GenericArg::Type(t) if type_expr_has_impl_trait(t))),
-        TypeExprKind::FnPtr { params, ret, .. } => {
+        TypeExprKind::FnPtr(__fp) => {
+            let FnPtrTypeExpr { params, ret, .. } = __fp.as_ref();
             params.iter().any(type_expr_has_impl_trait)
                 || ret.as_deref().is_some_and(type_expr_has_impl_trait)
         }
-        TypeExprKind::Qualified { self_ty, .. } => type_expr_has_impl_trait(self_ty),
+        TypeExprKind::Qualified(__qt) => {
+            let QualifiedTypeExpr { self_ty, .. } = __qt.as_ref();
+            type_expr_has_impl_trait(self_ty)
+        }
         _ => false,
     }
 }
@@ -1769,7 +1784,7 @@ pub(crate) fn type_expr_has_impl_trait(te: &TypeExpr) -> bool {
 pub(crate) fn strip_impl_trait_to_infer(te: &TypeExpr) -> TypeExpr {
     let span = te.span;
     let kind = match &te.kind {
-        TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait { .. } => TypeExprKind::Infer,
+        TypeExprKind::ImplFn(_) | TypeExprKind::ImplTrait(_) => TypeExprKind::Infer,
         TypeExprKind::Ref { mutable, inner } => TypeExprKind::Ref {
             mutable: *mutable,
             inner: alloc::boxed::Box::new(strip_impl_trait_to_infer(inner)),

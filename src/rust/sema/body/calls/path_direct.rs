@@ -103,7 +103,7 @@ impl<'a> BodyChecker<'a> {
                                     inner: Box::new(TypeExpr {
                                         kind: TypeExprKind::Path {
                                             segs: vec![String::from("u8")],
-                                            args: Vec::new(),
+                                            args: ThinVec::new(),
                                         },
                                         span: inner.span,
                                     }),
@@ -329,8 +329,7 @@ impl<'a> BodyChecker<'a> {
                 }) if cargs.is_empty() => Some(Expr {
                     kind: ExprKind::Path {
                         segs: csegs.clone(),
-                        parent_ty_args: Vec::new(),
-                        ty_args: Vec::new(),
+                        args: PathArgs::EMPTY,
                     },
                     span: *csp,
                 }),
@@ -394,6 +393,7 @@ impl<'a> BodyChecker<'a> {
             }
             let eff_pending_targs;
             let pass_ty_args = if expected.is_none()
+                && self.arg_future_output.is_none()
                 && ty_args.is_empty()
                 && args.is_empty()
                 && tpl.decl.name == "pending"
@@ -477,12 +477,11 @@ impl<'a> BodyChecker<'a> {
                 .iter()
                 .all(|gp| {
                     matches!(
-                        gp,
-                        GenericParam::Type {
-                            default: Some(_),
-                            ..
-                        }
-                    )
+                    gp,
+                    GenericParam::Type(__tp) if matches!(__tp.as_ref(), TypeGenericParam {
+                        default: Some(_),
+                        ..
+                    }))
                 }) {
             let eff_g = self.unwrap_generic_type_alias(raw_gid);
             let hint_ty = expected.or(self.try_ok_hint);
@@ -584,6 +583,22 @@ impl<'a> BodyChecker<'a> {
                     return self.call_concrete_fn(fid, args, span).map(Some);
                 }
                 let hrecv = self.check_expr(&args[0], None)?;
+                let hrecv = if matches!(
+                    fn_name.as_str(),
+                    "eq" | "ne" | "partial_cmp" | "cmp" | "lt" | "le" | "gt" | "ge" | "hash"
+                ) && let Ok(str_ref) = self.coerce_expr(hrecv.clone(), TY_STR_REF)
+                {
+                    HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: UnaryOp::Deref,
+                            expr: Box::new(str_ref),
+                        },
+                        ty: TY_STR,
+                        span: args[0].span,
+                    }
+                } else {
+                    hrecv
+                };
                 return self
                     .check_method_call_on_hir(
                         hrecv,
@@ -679,18 +694,18 @@ impl<'a> BodyChecker<'a> {
                 let from_vec_hint = if fn_name == "from" && args.len() == 1 {
                     let is_vec_like = matches!(
                         &args[0].kind,
-                        ExprKind::MethodCall { method, args: ma, .. }
-                            if method == "to_vec" && ma.is_empty()
-                    ) || matches!(
-                        &args[0].kind,
-                        ExprKind::Block { block, .. }
-                            if block.tail.as_deref().is_some_and(|t| {
-                                is_var_path(t, "__v")
-                                    || is_var_path(t, "__vec_lit")
-                                    || is_var_path(t, "__vec_buf")
-                            })
-                    ) || self.extract_unannotated_ctor_gid(&args[0])
-                        == self.sema.core_vec_gid();
+                        ExprKind::MethodCall(__mc)
+                            if { let MethodCallExpr { method, args: ma, .. } = __mc.as_ref(); method == "to_vec" && ma.is_empty() })
+                        || matches!(
+                            &args[0].kind,
+                            ExprKind::Block { block, .. }
+                                if block.tail.as_deref().is_some_and(|t| {
+                                    is_var_path(t, "__v")
+                                        || is_var_path(t, "__vec_lit")
+                                        || is_var_path(t, "__vec_buf")
+                                })
+                        )
+                        || self.extract_unannotated_ctor_gid(&args[0]) == self.sema.core_vec_gid();
                     if is_vec_like
                         && let Some(from_tid) = self.sema.core_trait_id("convert", "From")
                         && let Some(vgid) = self.sema.core_vec_gid()
@@ -1079,10 +1094,12 @@ impl<'a> BodyChecker<'a> {
                                 .generics
                                 .iter()
                                 .all(|gp| match gp {
-                                    GenericParam::Type { name, default, .. } => {
+                                    GenericParam::Type(__tp) => {
+                                        let TypeGenericParam { name, default, .. } = __tp.as_ref();
                                         subst.types.contains_key(name) || default.is_some()
                                     }
-                                    GenericParam::Const { name, default, .. } => {
+                                    GenericParam::Const(__cp) => {
+                                        let ConstGenericParam { name, default, .. } = __cp.as_ref();
                                         subst.consts.contains_key(name) || default.is_some()
                                     }
                                 })

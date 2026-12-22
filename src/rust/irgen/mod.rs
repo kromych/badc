@@ -57,15 +57,30 @@ impl Default for LowerOptions {
     }
 }
 
-pub fn prune_unreachable_bodies(hir: &mut HirProgram, test_mode: bool, freestanding: bool) {
+pub fn prune_unreachable_bodies(
+    hir: &mut HirProgram,
+    test_mode: bool,
+    freestanding: bool,
+) -> (usize, usize) {
     let reach = compute_reachability(hir, test_mode, freestanding);
+    let mut kept = 0usize;
+    let total = hir.fns.len();
     for f in &mut hir.fns {
-        if !reach.fns[f.id.0 as usize] {
+        if reach.fns[f.id.0 as usize] {
+            kept += 1;
+        } else {
             f.body.stmts = Vec::new();
             f.body.tail = None;
             f.locals = Vec::new();
+            f.async_meta = None;
         }
     }
+    for g in &mut hir.globals {
+        if !g.is_extern && !reach.globals[g.id.0 as usize] {
+            g.init = HirGlobalInit::Zero;
+        }
+    }
+    (kept, total)
 }
 
 pub fn lower_to_program(hir: &HirProgram, target: Target, opts: LowerOptions) -> Program {
@@ -2310,7 +2325,7 @@ impl ReachState {
             HirExprKind::FnRef(fid) => self.mark_fn(*fid),
             HirExprKind::ExternFnRef(eid) => self.mark_ext(*eid),
             HirExprKind::Global(gid) => self.mark_glo(*gid),
-            HirExprKind::ConstBytes { relocs, .. } => self.visit_relocs(relocs),
+            HirExprKind::ConstBytes(cb) => self.visit_relocs(&cb.relocs),
             HirExprKind::Block { block, .. } | HirExprKind::Loop { body: block, .. } => {
                 self.visit_block(block);
             }
@@ -2325,11 +2340,9 @@ impl ReachState {
                     self.visit_expr(ee);
                 }
             }
-            HirExprKind::Match {
-                scrutinee, arms, ..
-            } => {
-                self.visit_expr(scrutinee);
-                for a in arms {
+            HirExprKind::Match(m) => {
+                self.visit_expr(&m.scrutinee);
+                for a in &m.arms {
                     if let Some(g) = &a.guard {
                         self.visit_expr(g);
                     }
@@ -2369,19 +2382,22 @@ impl ReachState {
             | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
             | HirExprKind::PtrWrite {
                 dst: lhs, val: rhs, ..
-            }
-            | HirExprKind::AssertEq { lhs, rhs, .. } => {
+            } => {
                 self.visit_expr(lhs);
                 self.visit_expr(rhs);
             }
-            HirExprKind::AtomicOp { ptr, val, val2, .. } => {
-                if let Some(p) = ptr {
+            HirExprKind::AssertEq(ae) => {
+                self.visit_expr(&ae.lhs);
+                self.visit_expr(&ae.rhs);
+            }
+            HirExprKind::AtomicOp(ao) => {
+                if let Some(p) = &ao.ptr {
                     self.visit_expr(p);
                 }
-                if let Some(v) = val {
+                if let Some(v) = &ao.val {
                     self.visit_expr(v);
                 }
-                if let Some(v2) = val2 {
+                if let Some(v2) = &ao.val2 {
                     self.visit_expr(v2);
                 }
             }
@@ -2397,28 +2413,40 @@ impl ReachState {
                     self.visit_expr(a);
                 }
             }
-            HirExprKind::CallIndirect { callee, args } => {
-                self.visit_expr(callee);
-                for a in args {
+            HirExprKind::CallIndirect(ci) => {
+                self.visit_expr(&ci.callee);
+                for a in &ci.args {
                     self.visit_expr(a);
                 }
             }
-            HirExprKind::DynMethodCall { receiver, args, .. } => {
-                self.visit_expr(receiver);
-                for a in args {
+            HirExprKind::DynMethodCall(dmc) => {
+                self.visit_expr(&dmc.receiver);
+                for a in &dmc.args {
                     self.visit_expr(a);
                 }
             }
-            HirExprKind::StructInit { fields } | HirExprKind::EnumInit { fields, .. } => {
+            HirExprKind::StructInit { fields } => {
                 for (_, fe) in fields {
                     self.visit_expr(fe);
                 }
             }
-            HirExprKind::TupleInit(es)
-            | HirExprKind::ArrayInit(es)
-            | HirExprKind::FormatPrint { args: es, .. }
-            | HirExprKind::Panic { args: es, .. } => {
+            HirExprKind::EnumInit(ei) => {
+                for (_, fe) in &ei.fields {
+                    self.visit_expr(fe);
+                }
+            }
+            HirExprKind::TupleInit(es) | HirExprKind::ArrayInit(es) => {
                 for x in es {
+                    self.visit_expr(x);
+                }
+            }
+            HirExprKind::FormatPrint(fp) => {
+                for x in &fp.args {
+                    self.visit_expr(x);
+                }
+            }
+            HirExprKind::Panic(p) => {
+                for x in &p.args {
                     self.visit_expr(x);
                 }
             }
@@ -2440,22 +2468,14 @@ impl ReachState {
                     self.visit_expr(r);
                 }
             }
-            HirExprKind::Await {
-                into_fut, poll_fn, ..
-            } => {
-                self.visit_expr(into_fut);
-                if let Some(fid) = poll_fn {
+            HirExprKind::Await(aw) => {
+                self.visit_expr(&aw.into_fut);
+                if let Some(fid) = &aw.poll_fn {
                     self.mark_fn(*fid);
                 }
             }
-            HirExprKind::InlineAsm {
-                operands,
-                labels,
-                sym_fns,
-                sym_globals,
-                ..
-            } => {
-                for op in operands {
+            HirExprKind::InlineAsm(asm) => {
+                for op in &asm.operands {
                     match op {
                         HirAsmOperand::In { expr, .. } => self.visit_expr(expr),
                         HirAsmOperand::Out { place: Some(p), .. } => self.visit_expr(p),
@@ -2470,28 +2490,24 @@ impl ReachState {
                         }
                     }
                 }
-                for blk in labels {
+                for blk in &asm.labels {
                     self.visit_block(blk);
                 }
-                for &fid in sym_fns {
+                for &fid in &asm.sym_fns {
                     self.asm_sym_fns.insert(fid);
                     self.mark_fn(fid);
                 }
-                for &gid in sym_globals {
+                for &gid in &asm.sym_globals {
                     self.asm_sym_globals.insert(gid);
                     self.mark_glo(gid);
                 }
             }
-            HirExprKind::NakedAsm {
-                sym_fns,
-                sym_globals,
-                ..
-            } => {
-                for &fid in sym_fns {
+            HirExprKind::NakedAsm(na) => {
+                for &fid in &na.sym_fns {
                     self.asm_sym_fns.insert(fid);
                     self.mark_fn(fid);
                 }
-                for &gid in sym_globals {
+                for &gid in &na.sym_globals {
                     self.asm_sym_globals.insert(gid);
                     self.mark_glo(gid);
                 }

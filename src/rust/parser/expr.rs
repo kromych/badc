@@ -122,7 +122,7 @@ impl<'a> Parser<'a> {
                     for it in items {
                         let sp = it.span;
                         stmts.push(Stmt {
-                            kind: StmtKind::Item(it),
+                            kind: StmtKind::Item(Box::new(it)),
                             span: sp,
                         });
                     }
@@ -201,7 +201,7 @@ impl<'a> Parser<'a> {
                             for it in items {
                                 let sp = it.span;
                                 stmts.push(Stmt {
-                                    kind: StmtKind::Item(it),
+                                    kind: StmtKind::Item(Box::new(it)),
                                     span: sp,
                                 });
                             }
@@ -383,7 +383,7 @@ impl<'a> Parser<'a> {
             let it = self.parse_item()?;
             let sp = it.span;
             return Ok(Stmt {
-                kind: StmtKind::Item(it),
+                kind: StmtKind::Item(Box::new(it)),
                 span: sp,
             });
         }
@@ -423,12 +423,12 @@ impl<'a> Parser<'a> {
             self.tokens[self.pos.saturating_sub(1)].span
         };
         Ok(Stmt {
-            kind: StmtKind::Let {
+            kind: StmtKind::Let(Box::new(LetStmt {
                 pat,
                 ty,
                 init,
                 else_blk,
-            },
+            })),
             span: start.merge(end),
         })
     }
@@ -678,7 +678,7 @@ impl<'a> Parser<'a> {
                 lhs = Expr {
                     kind: ExprKind::Cast {
                         expr: Box::new(lhs),
-                        ty,
+                        ty: Box::new(ty),
                     },
                     span,
                 };
@@ -1004,12 +1004,12 @@ impl<'a> Parser<'a> {
                     let end = self.expect(&TokenKind::RParen)?;
                     let span = base.span.merge(end);
                     base = Expr {
-                        kind: ExprKind::MethodCall {
+                        kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                             receiver: Box::new(base),
                             method: name,
                             ty_args,
                             args,
-                        },
+                        })),
                         span,
                     };
                     continue;
@@ -1152,13 +1152,13 @@ impl<'a> Parser<'a> {
                     end = self.tokens[self.pos.saturating_sub(1)].span;
                 }
                 let mut expr = Expr {
-                    kind: ExprKind::QualifiedPath {
+                    kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
                         self_ty: Box::new(ty),
                         trait_path: None,
                         trait_args: Vec::new(),
                         item,
                         ty_args,
-                    },
+                    })),
                     span: start.merge(end),
                 };
                 while self.at(&TokenKind::ColonColon)
@@ -1176,64 +1176,72 @@ impl<'a> Parser<'a> {
                     }
                     let prev_span = expr.span;
                     let prev_as_ty = match expr.kind {
-                        ExprKind::QualifiedPath {
-                            self_ty,
-                            trait_path,
-                            trait_args,
-                            item: assoc,
-                            ty_args,
-                        } => TypeExpr {
-                            kind: TypeExprKind::Qualified {
+                        ExprKind::QualifiedPath(__qe) => {
+                            let QualifiedPathExpr {
                                 self_ty,
                                 trait_path,
                                 trait_args,
-                                assoc,
-                                args: ty_args,
-                            },
-                            span: prev_span,
-                        },
+                                item: assoc,
+                                ty_args,
+                            } = *__qe;
+                            TypeExpr {
+                                kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                                    self_ty,
+                                    trait_path,
+                                    trait_args,
+                                    assoc,
+                                    args: ty_args,
+                                })),
+                                span: prev_span,
+                            }
+                        }
                         _ => unreachable!(),
                     };
                     expr = Expr {
-                        kind: ExprKind::QualifiedPath {
+                        kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
                             self_ty: Box::new(prev_as_ty),
                             trait_path: None,
                             trait_args: Vec::new(),
                             item: next_item,
                             ty_args: next_ty_args,
-                        },
+                        })),
                         span: start.merge(end),
                     };
                 }
                 if allow_struct
                     && self.at(&TokenKind::LBrace)
                     && self.looks_like_struct_lit()
-                    && let ExprKind::QualifiedPath {
+                    && let ExprKind::QualifiedPath(__qe) = &expr.kind
+                    && let QualifiedPathExpr {
                         self_ty,
                         trait_path: None,
                         item,
                         ty_args,
                         ..
-                    } = &expr.kind
+                    } = __qe.as_ref()
                     && let TypeExprKind::Path { segs, args } = &self_ty.kind
                     && ty_args.is_empty()
                 {
                     let mut path = segs.clone();
                     path.push(item.clone());
-                    let s_ty_args = args.clone();
+                    let s_ty_args = args.to_vec();
                     return self.parse_struct_lit_after_path(path, s_ty_args, Vec::new(), start);
                 }
                 return Ok(expr);
             }
             if let TypeExprKind::Path { segs, args } = ty.kind {
                 if allow_struct && self.at(&TokenKind::LBrace) && self.looks_like_struct_lit() {
-                    return self.parse_struct_lit_after_path(segs, args, Vec::new(), start);
+                    return self.parse_struct_lit_after_path(
+                        segs,
+                        args.into_vec(),
+                        Vec::new(),
+                        start,
+                    );
                 }
                 return Ok(Expr {
                     kind: ExprKind::Path {
                         segs,
-                        parent_ty_args: Vec::new(),
-                        ty_args: args,
+                        args: PathArgs::new(Vec::new(), args.into_vec()),
                     },
                     span: start.merge(close_sp),
                 });
@@ -1283,13 +1291,13 @@ impl<'a> Parser<'a> {
                 end = self.tokens[self.pos.saturating_sub(1)].span;
             }
             let mut expr = Expr {
-                kind: ExprKind::QualifiedPath {
+                kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
                     self_ty: Box::new(self_ty),
                     trait_path,
                     trait_args,
                     item,
                     ty_args,
-                },
+                })),
                 span: start.merge(end),
             };
             while self.at(&TokenKind::ColonColon)
@@ -1307,32 +1315,35 @@ impl<'a> Parser<'a> {
                 }
                 let prev_span = expr.span;
                 let prev_as_ty = match expr.kind {
-                    ExprKind::QualifiedPath {
-                        self_ty,
-                        trait_path,
-                        trait_args,
-                        item: assoc,
-                        ty_args,
-                    } => TypeExpr {
-                        kind: TypeExprKind::Qualified {
+                    ExprKind::QualifiedPath(__qe) => {
+                        let QualifiedPathExpr {
                             self_ty,
                             trait_path,
                             trait_args,
-                            assoc,
-                            args: ty_args,
-                        },
-                        span: prev_span,
-                    },
+                            item: assoc,
+                            ty_args,
+                        } = *__qe;
+                        TypeExpr {
+                            kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
+                                self_ty,
+                                trait_path,
+                                trait_args,
+                                assoc,
+                                args: ty_args,
+                            })),
+                            span: prev_span,
+                        }
+                    }
                     _ => unreachable!(),
                 };
                 expr = Expr {
-                    kind: ExprKind::QualifiedPath {
+                    kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
                         self_ty: Box::new(prev_as_ty),
                         trait_path: None,
                         trait_args: Vec::new(),
                         item: next_item,
                         ty_args: next_ty_args,
-                    },
+                    })),
                     span: start.merge(end),
                 };
             }
@@ -1354,7 +1365,7 @@ impl<'a> Parser<'a> {
             let body = self.parse_block()?;
             let sp = start.merge(body.span);
             return Ok(Expr {
-                kind: ExprKind::TryBlock { ty, body },
+                kind: ExprKind::TryBlock(Box::new(TryBlockExpr { ty, body })),
                 span: sp,
             });
         }
@@ -1385,11 +1396,13 @@ impl<'a> Parser<'a> {
                                 String::from("Option"),
                                 String::from("None"),
                             ],
-                            parent_ty_args: alloc::vec![GenericArg::Type(TypeExpr {
-                                kind: TypeExprKind::Tuple(Vec::new()),
-                                span: sp,
-                            })],
-                            ty_args: Vec::new(),
+                            args: PathArgs::new(
+                                alloc::vec![GenericArg::Type(TypeExpr {
+                                    kind: TypeExprKind::Tuple(Vec::new()),
+                                    span: sp,
+                                })],
+                                Vec::new(),
+                            ),
                         },
                         span: sp,
                     })),
@@ -1410,8 +1423,7 @@ impl<'a> Parser<'a> {
                                     String::from("Result"),
                                     String::from("Err"),
                                 ],
-                                parent_ty_args: Vec::new(),
-                                ty_args: Vec::new(),
+                                args: PathArgs::EMPTY,
                             },
                             span: sp,
                         }),
@@ -1468,19 +1480,18 @@ impl<'a> Parser<'a> {
             };
             let sp = start.merge(val.span);
             return Ok(Expr {
-                kind: ExprKind::MethodCall {
+                kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                     receiver: Box::new(Expr {
                         kind: ExprKind::Path {
                             segs: vec![buf_name],
-                            parent_ty_args: Vec::new(),
-                            ty_args: Vec::new(),
+                            args: PathArgs::EMPTY,
                         },
                         span: start,
                     }),
                     method: String::from("push"),
                     ty_args: Vec::new(),
                     args: vec![val],
-                },
+                })),
                 span: sp,
             });
         }
@@ -1497,12 +1508,12 @@ impl<'a> Parser<'a> {
             let blk = self.parse_block()?;
             let sp = start.merge(blk.span);
             return Ok(Expr {
-                kind: ExprKind::Async {
+                kind: ExprKind::Async(Box::new(AsyncExpr {
                     is_move,
                     ret: None,
                     body: blk,
                     capture_all_locals: false,
-                },
+                })),
                 span: sp,
             });
         }
@@ -1523,7 +1534,7 @@ impl<'a> Parser<'a> {
             {
                 let bspan = body.span;
                 let async_body = match body.kind {
-                    ExprKind::Block { block, .. } => block,
+                    ExprKind::Block { block, .. } => *block,
                     _ => Block {
                         stmts: Vec::new(),
                         tail: Some(body),
@@ -1531,12 +1542,12 @@ impl<'a> Parser<'a> {
                     },
                 };
                 let async_expr = Expr {
-                    kind: ExprKind::Async {
+                    kind: ExprKind::Async(Box::new(AsyncExpr {
                         is_move: cl_move,
                         ret,
                         body: async_body,
                         capture_all_locals: true,
-                    },
+                    })),
                     span: bspan,
                 };
                 cl = Expr {
@@ -1565,14 +1576,17 @@ impl<'a> Parser<'a> {
             TokenKind::IntLit { value, suffix, .. } => {
                 self.bump();
                 Ok(Expr {
-                    kind: ExprKind::IntLit { value, suffix },
+                    kind: ExprKind::IntLit {
+                        value: IntLitVal::new(value),
+                        suffix,
+                    },
                     span: start,
                 })
             }
             TokenKind::FloatLit { value, suffix, raw } => {
                 self.bump();
                 Ok(Expr {
-                    kind: ExprKind::FloatLit { value, suffix, raw },
+                    kind: ExprKind::FloatLit(Box::new(FloatLitExpr { value, suffix, raw })),
                     span: start,
                 })
             }
@@ -1733,7 +1747,7 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Block {
                         label: None,
                         is_unsafe: false,
-                        block: blk,
+                        block: Box::new(blk),
                     },
                     span: sp,
                 })
@@ -1743,7 +1757,7 @@ impl<'a> Parser<'a> {
                 let blk = self.parse_block()?;
                 let sp = start.merge(blk.span);
                 Ok(Expr {
-                    kind: ExprKind::ConstBlock(blk),
+                    kind: ExprKind::ConstBlock(Box::new(blk)),
                     span: sp,
                 })
             }
@@ -1755,7 +1769,7 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Block {
                         label: None,
                         is_unsafe: true,
-                        block: blk,
+                        block: Box::new(blk),
                     },
                     span: sp,
                 })
@@ -1767,7 +1781,10 @@ impl<'a> Parser<'a> {
                 let body = self.parse_block()?;
                 let sp = start.merge(body.span);
                 Ok(Expr {
-                    kind: ExprKind::Loop { label: None, body },
+                    kind: ExprKind::Loop {
+                        label: None,
+                        body: Box::new(body),
+                    },
                     span: sp,
                 })
             }
@@ -1848,7 +1865,7 @@ impl<'a> Parser<'a> {
             Ok(Expr {
                 kind: ExprKind::Loop {
                     label: Some(label),
-                    body,
+                    body: Box::new(body),
                 },
                 span: sp,
             })
@@ -1863,7 +1880,7 @@ impl<'a> Parser<'a> {
                 kind: ExprKind::Block {
                     label: Some(label),
                     is_unsafe: false,
-                    block,
+                    block: Box::new(block),
                 },
                 span: sp,
             })
@@ -1904,7 +1921,7 @@ impl<'a> Parser<'a> {
                             kind: ExprKind::Block {
                                 label: None,
                                 is_unsafe: false,
-                                block: b,
+                                block: Box::new(b),
                             },
                             span: sp,
                         }
@@ -1917,7 +1934,7 @@ impl<'a> Parser<'a> {
                 return Ok(Expr {
                     kind: ExprKind::If {
                         cond: Box::new(cond),
-                        then_blk,
+                        then_blk: Box::new(then_blk),
                         else_expr,
                     },
                     span: start.merge(end),
@@ -1935,7 +1952,7 @@ impl<'a> Parser<'a> {
                         kind: ExprKind::Block {
                             label: None,
                             is_unsafe: false,
-                            block: b,
+                            block: Box::new(b),
                         },
                         span: sp,
                     }
@@ -1946,12 +1963,12 @@ impl<'a> Parser<'a> {
                 None
             };
             return Ok(Expr {
-                kind: ExprKind::IfLet {
+                kind: ExprKind::IfLet(Box::new(IfLetExpr {
                     pat,
                     scrutinee: Box::new(scrutinee),
                     then_blk,
                     else_expr,
-                },
+                })),
                 span: start.merge(end),
             });
         }
@@ -1969,7 +1986,7 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Block {
                         label: None,
                         is_unsafe: false,
-                        block: b,
+                        block: Box::new(b),
                     },
                     span: sp,
                 }
@@ -1982,7 +1999,7 @@ impl<'a> Parser<'a> {
         Ok(Expr {
             kind: ExprKind::If {
                 cond: Box::new(cond),
-                then_blk,
+                then_blk: Box::new(then_blk),
                 else_expr,
             },
             span: start.merge(end),
@@ -2008,23 +2025,23 @@ impl<'a> Parser<'a> {
                 let body = self.parse_block()?;
                 let sp = start.merge(body.span);
                 return Ok(Expr {
-                    kind: ExprKind::While {
+                    kind: ExprKind::While(Box::new(WhileExpr {
                         label,
                         cond: Box::new(cond),
                         body,
-                    },
+                    })),
                     span: sp,
                 });
             }
             let body = self.parse_block()?;
             let sp = start.merge(body.span);
             return Ok(Expr {
-                kind: ExprKind::WhileLet {
+                kind: ExprKind::WhileLet(Box::new(WhileLetExpr {
                     label,
                     pat,
                     scrutinee: Box::new(scrutinee),
                     body,
-                },
+                })),
                 span: sp,
             });
         }
@@ -2032,11 +2049,11 @@ impl<'a> Parser<'a> {
         let body = self.parse_block()?;
         let sp = start.merge(body.span);
         Ok(Expr {
-            kind: ExprKind::While {
+            kind: ExprKind::While(Box::new(WhileExpr {
                 label,
                 cond: Box::new(cond),
                 body,
-            },
+            })),
             span: sp,
         })
     }
@@ -2049,12 +2066,12 @@ impl<'a> Parser<'a> {
         let body = self.parse_block()?;
         let sp = start.merge(body.span);
         Ok(Expr {
-            kind: ExprKind::For {
+            kind: ExprKind::For(Box::new(ForExpr {
                 label,
                 pat,
                 iter: Box::new(iter),
                 body,
-            },
+            })),
             span: sp,
         })
     }
@@ -2153,7 +2170,7 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Block {
                         label: None,
                         is_unsafe: false,
-                        block: blk,
+                        block: Box::new(blk),
                     },
                     span: bspan,
                 },
@@ -2165,7 +2182,7 @@ impl<'a> Parser<'a> {
         Ok(Expr {
             kind: ExprKind::Closure {
                 is_move,
-                params,
+                params: params.into(),
                 ret,
                 body: Box::new(body),
             },
@@ -2221,12 +2238,8 @@ impl<'a> Parser<'a> {
             if let Some(mut builtin) =
                 self.eval_builtin_macro_expr(mname, arg_toks.clone(), full_span)?
             {
-                if let ExprKind::InlineAsm {
-                    ref mut brace_delim,
-                    ..
-                } = builtin.kind
-                {
-                    *brace_delim = delim == Delim::Brace;
+                if let ExprKind::InlineAsm(ia) = &mut builtin.kind {
+                    ia.brace_delim = delim == Delim::Brace;
                 }
                 return Ok(builtin);
             }
@@ -2291,8 +2304,7 @@ impl<'a> Parser<'a> {
         Ok(Expr {
             kind: ExprKind::Path {
                 segs,
-                parent_ty_args,
-                ty_args,
+                args: PathArgs::new(parent_ty_args, ty_args),
             },
             span: pspan,
         })
@@ -2335,8 +2347,7 @@ impl<'a> Parser<'a> {
                 Expr {
                     kind: ExprKind::Path {
                         segs: vec![fname.clone()],
-                        parent_ty_args: Vec::new(),
-                        ty_args: Vec::new(),
+                        args: PathArgs::EMPTY,
                     },
                     span: fspan,
                 }
@@ -2355,12 +2366,12 @@ impl<'a> Parser<'a> {
             ty_args
         };
         Ok(Expr {
-            kind: ExprKind::StructLit {
+            kind: ExprKind::StructLit(Box::new(StructLitExpr {
                 path: segs,
                 ty_args: lit_ty_args,
                 fields,
                 base,
-            },
+            })),
             span: pspan.merge(end),
         })
     }
@@ -2458,8 +2469,7 @@ impl<'a> Parser<'a> {
                             String::from("Vec"),
                             String::from("new"),
                         ],
-                        parent_ty_args: Vec::new(),
-                        ty_args: Vec::new(),
+                        args: PathArgs::EMPTY,
                     },
                     span,
                 }),
@@ -2468,7 +2478,7 @@ impl<'a> Parser<'a> {
             span,
         };
         let let_stmt = Stmt {
-            kind: StmtKind::Let {
+            kind: StmtKind::Let(Box::new(LetStmt {
                 pat: Pat {
                     kind: PatKind::Ident {
                         is_mut: true,
@@ -2481,7 +2491,7 @@ impl<'a> Parser<'a> {
                 ty: None,
                 init: Some(init_buf),
                 else_blk: None,
-            },
+            })),
             span,
         };
         let run_stmt = Stmt {
@@ -2490,7 +2500,7 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Block {
                         label: None,
                         is_unsafe: false,
-                        block: blk,
+                        block: Box::new(blk),
                     },
                     span,
                 },
@@ -2499,30 +2509,29 @@ impl<'a> Parser<'a> {
             span,
         };
         let tail = Expr {
-            kind: ExprKind::MethodCall {
+            kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                 receiver: Box::new(Expr {
                     kind: ExprKind::Path {
                         segs: vec![buf_name],
-                        parent_ty_args: Vec::new(),
-                        ty_args: Vec::new(),
+                        args: PathArgs::EMPTY,
                     },
                     span,
                 }),
                 method: String::from("into_iter"),
                 ty_args: Vec::new(),
                 args: Vec::new(),
-            },
+            })),
             span,
         };
         Expr {
             kind: ExprKind::Block {
                 label: None,
                 is_unsafe: false,
-                block: Block {
+                block: Box::new(Block {
                     stmts: vec![let_stmt, run_stmt],
                     tail: Some(Box::new(tail)),
                     span,
-                },
+                }),
             },
             span,
         }
@@ -2530,20 +2539,17 @@ impl<'a> Parser<'a> {
 }
 
 fn is_block_like_expr(e: &Expr) -> bool {
-    matches!(
-        e.kind,
+    match &e.kind {
         ExprKind::Block { .. }
-            | ExprKind::ConstBlock(_)
-            | ExprKind::If { .. }
-            | ExprKind::IfLet { .. }
-            | ExprKind::Match { .. }
-            | ExprKind::Loop { .. }
-            | ExprKind::While { .. }
-            | ExprKind::WhileLet { .. }
-            | ExprKind::For { .. }
-            | ExprKind::InlineAsm {
-                brace_delim: true,
-                ..
-            }
-    )
+        | ExprKind::ConstBlock(_)
+        | ExprKind::If { .. }
+        | ExprKind::IfLet(_)
+        | ExprKind::Match { .. }
+        | ExprKind::Loop { .. }
+        | ExprKind::While(_)
+        | ExprKind::WhileLet(_)
+        | ExprKind::For(_) => true,
+        ExprKind::InlineAsm(ia) => ia.brace_delim,
+        _ => false,
+    }
 }

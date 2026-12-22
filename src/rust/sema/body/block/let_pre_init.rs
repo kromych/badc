@@ -16,6 +16,80 @@ impl<'a> BodyChecker<'a> {
         mut set_prov_try: bool,
     ) -> (Option<TypeId>, bool) {
         let st = &block.stmts[stmt_idx];
+        if self.provisional_result_err.is_none()
+            && let Some(ie) = init
+            && let ExprKind::Call { callee, args } = &ie.kind
+            && args.len() == 1
+            && let ExprKind::Path { segs, .. } = &callee.kind
+            && segs.last().map(String::as_str) == Some("maybe_done")
+        {
+            let err_from_ty = |this: &Self, ty: TypeId| -> Option<TypeId> {
+                if let TypeKind::Enum(et) = this.sema.types.get(ty) {
+                    et.variants
+                        .iter()
+                        .find(|v| v.name == "Err" && v.fields.len() == 1)
+                        .map(|v| v.fields[0].ty)
+                } else {
+                    None
+                }
+            };
+            let inferred_err = expected
+                .and_then(|et| err_from_ty(self, et))
+                .or(self.try_err_hint)
+                .or_else(|| {
+                    let fut_tid = self.sema.core_future_trait_id()?;
+                    let fut_lids: Vec<LocalId> = self
+                        .scopes
+                        .last()?
+                        .iter()
+                        .filter_map(|(vname, &lid)| vname.starts_with("_fut").then_some(lid))
+                        .collect();
+                    for lid in fut_lids {
+                        let mut fty = self.locals[lid.0 as usize].ty;
+                        if let Some((pg, pm)) = self.sema.mono_type_origin.get(&fty)
+                            && Some(*pg) == self.sema.core_pin_gid()
+                            && let Some(MonoArg::Type(inner_ref)) = pm.first()
+                        {
+                            fty = self
+                                .sema
+                                .types
+                                .deref_inner(*inner_ref)
+                                .unwrap_or(*inner_ref);
+                        }
+                        let maybe_fut_ty =
+                            self.sema.mono_type_origin.get(&fty).and_then(|(mg, mm)| {
+                                (self.sema.generic_types
+                                    [self.unwrap_generic_type_alias(*mg).0 as usize]
+                                    .name
+                                    == "MaybeDone")
+                                    .then(|| match mm.first() {
+                                        Some(MonoArg::Type(ft)) => Some(*ft),
+                                        _ => None,
+                                    })
+                                    .flatten()
+                            });
+                        if let Some(fut_ty) = maybe_fut_ty
+                            && let Some(out_ty) = self
+                                .sema
+                                .async_futures
+                                .get(&fut_ty)
+                                .map(|af| af.output_ty)
+                                .or_else(|| {
+                                    self.sema
+                                        .resolve_assoc_type(fut_ty, Some(fut_tid), "Output")
+                                })
+                            && let Some(et) = err_from_ty(self, out_ty)
+                        {
+                            return Some(et);
+                        }
+                    }
+                    None
+                });
+            if let Some(et) = inferred_err {
+                self.provisional_result_err = Some(et);
+                set_prov_try = true;
+            }
+        }
         if init
             .as_ref()
             .is_some_and(|ie| matches!(ie.kind, ExprKind::Closure { .. }))
@@ -27,11 +101,12 @@ impl<'a> BodyChecker<'a> {
         }
         if ann_ty.is_none()
             && hint_ty.is_none()
-            && let PatKind::TupleStruct {
+            && let PatKind::TupleStruct(__ts) = &pat.kind
+            && let TupleStructPat {
                 path: tsp,
                 elems: tse,
                 ..
-            } = &pat.kind
+            } = __ts.as_ref()
             && tse.len() == 1
             && let PatKind::Ident {
                 name: inner_name,
@@ -59,9 +134,8 @@ impl<'a> BodyChecker<'a> {
                 } else if vname == Some("Ok")
                     && matches!(
                         &ie.kind,
-                        ExprKind::MethodCall { method, .. }
-                            if matches!(method.as_str(), "try_into" | "parse")
-                    )
+                        ExprKind::MethodCall(__mc)
+                            if { let MethodCallExpr { method, .. } = __mc.as_ref(); matches!(method.as_str(), "try_into" | "parse") })
                     && let Some(res_gid) = self.sema.core_result_gid()
                 {
                     let err_ty = self
@@ -89,18 +163,20 @@ impl<'a> BodyChecker<'a> {
         }
         if ann_ty.is_none()
             && hint_ty.is_none()
-            && let PatKind::TupleStruct {
+            && let PatKind::TupleStruct(__ts) = &pat.kind
+            && let TupleStructPat {
                 path: tsp,
                 elems: tse,
                 ..
-            } = &pat.kind
+            } = __ts.as_ref()
             && tsp.last().map(String::as_str) == Some("Some")
             && tse.len() == 1
-            && let PatKind::TupleStruct {
+            && let PatKind::TupleStruct(__ts) = &tse[0].kind
+            && let TupleStructPat {
                 path: tsp2,
                 elems: tse2,
                 ..
-            } = &tse[0].kind
+            } = __ts.as_ref()
             && tsp2.last().map(String::as_str) == Some("Ok")
             && tse2.len() == 1
             && let PatKind::Ident {
@@ -119,28 +195,28 @@ impl<'a> BodyChecker<'a> {
                 && !self.sema.types.is_unsized(inner_ty)
             {
                 let err_ty = (|| {
-                    let ExprKind::MethodCall {
+                    let ExprKind::MethodCall(__mc) = &ie.kind else {
+                        return None;
+                    };
+                    let MethodCallExpr {
                         method,
                         args: margs,
                         ..
-                    } = &ie.kind
-                    else {
-                        return None;
-                    };
+                    } = __mc.as_ref();
                     if method != "map" || margs.len() != 1 {
                         return None;
                     }
                     let ExprKind::Closure { body, .. } = &margs[0].kind else {
                         return None;
                     };
-                    let ExprKind::MethodCall {
+                    let ExprKind::MethodCall(__mc) = &body.kind else {
+                        return None;
+                    };
+                    let MethodCallExpr {
                         receiver: br,
                         method: bm,
                         ..
-                    } = &body.kind
-                    else {
-                        return None;
-                    };
+                    } = __mc.as_ref();
                     let rty_raw = self.quick_infer_expr_ty(br)?;
                     let rty = self.sema.types.deref_inner(rty_raw).unwrap_or(rty_raw);
                     let (_, imp_subst, fdecl, _, fn_mod, _) = self
@@ -180,30 +256,28 @@ impl<'a> BodyChecker<'a> {
         }
         if ann_ty.is_none()
             && hint_ty.is_none()
-            && let PatKind::TupleStruct {
+            && let PatKind::TupleStruct(__ts) = &pat.kind
+            && let TupleStructPat {
                 path: tsp,
                 elems: tse,
                 ..
-            } = &pat.kind
+            } = __ts.as_ref()
             && tse.len() == 1
             && matches!(tsp.last().map(String::as_str), Some("Ok" | "Some"))
-            && let PatKind::Slice {
+            && let PatKind::Slice(__sl) = &tse[0].kind
+            && let SlicePat {
                 prefix,
                 rest: None,
                 suffix,
-            } = &tse[0].kind
+            } = __sl.as_ref()
             && let Some(ie) = init.as_ref()
             && let ExprKind::Call {
                 callee,
                 args: cargs,
             } = &ie.kind
-            && let ExprKind::Path {
-                segs,
-                parent_ty_args,
-                ty_args,
-            } = &callee.kind
-            && parent_ty_args.is_empty()
-            && ty_args.is_empty()
+            && let ExprKind::Path { segs, args: __pa } = &callee.kind
+            && __pa.parent_ty_args().is_empty()
+            && __pa.ty_args().is_empty()
             && let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id)
         {
             let arr_len = (prefix.len() + suffix.len()) as i128;
@@ -214,19 +288,14 @@ impl<'a> BodyChecker<'a> {
                     kind: TypeExprKind::Array(_, len_e),
                     ..
                 })) = rargs.first()
-                && let ExprKind::Path {
-                    segs: lsegs,
-                    parent_ty_args: lpta,
-                    ty_args: lta,
-                } = &len_e.kind
+                && let ExprKind::Path { segs: lsegs, args: __pa } = &len_e.kind
                 && lsegs.len() == 1
-                && lpta.is_empty()
-                && lta.is_empty()
+                && __pa.parent_ty_args().is_empty()
+                && __pa.ty_args().is_empty()
                 && tpl.decl.generics.iter().any(|gp| {
                     matches!(
                         gp,
-                        GenericParam::Const { name, .. } if name == &lsegs[0]
-                    )
+                        GenericParam::Const(__cp) if { let ConstGenericParam { name, .. } = __cp.as_ref(); name == &lsegs[0] })
                 })
             {
                 let mut inf_t = BTreeMap::new();
@@ -396,32 +465,34 @@ impl<'a> BodyChecker<'a> {
                 for (si, st) in stmts.iter().enumerate() {
                     let sub_rem = &stmts[si + 1..];
                     match &st.kind {
-                        StmtKind::Let {
-                            pat:
-                                Pat {
-                                    kind:
-                                        PatKind::Tuple {
-                                            elems: pelems,
-                                            rest_pos: None,
-                                        },
+                        StmtKind::Let(__ls)
+                            if let LetStmt {
+                                pat:
+                                    Pat {
+                                        kind:
+                                            PatKind::Tuple {
+                                                elems: pelems,
+                                                rest_pos: None,
+                                            },
+                                        ..
+                                    },
+                                init:
+                                    Some(Expr {
+                                        kind: ExprKind::MethodCall(__mc),
+                                        ..
+                                    }),
+                                ..
+                            } = __ls.as_ref()
+                                && let MethodCallExpr {
+                                    receiver,
+                                    method,
+                                    args,
                                     ..
-                                },
-                            init:
-                                Some(Expr {
-                                    kind:
-                                        ExprKind::MethodCall {
-                                            receiver,
-                                            method,
-                                            args,
-                                            ..
-                                        },
-                                    ..
-                                }),
-                            ..
-                        } if pelems.len() == slot_tys.len()
-                            && args.is_empty()
-                            && matches!(method.as_str(), "unwrap" | "expect")
-                            && is_var_path(receiver, opt_var) =>
+                                } = __mc.as_ref()
+                                && pelems.len() == slot_tys.len()
+                                && args.is_empty()
+                                && matches!(method.as_str(), "unwrap" | "expect")
+                                && is_var_path(receiver, opt_var) =>
                         {
                             for (pi, pe) in pelems.iter().enumerate() {
                                 if slot_tys[pi].is_none()
@@ -462,16 +533,18 @@ impl<'a> BodyChecker<'a> {
                                         slot_tys,
                                     );
                                 }
-                            } else if let ExprKind::IfLet {
-                                pat:
-                                    Pat {
-                                        kind: PatKind::TupleStruct { path, elems, .. },
-                                        ..
-                                    },
-                                scrutinee,
-                                then_blk,
-                                ..
-                            } = &expr.kind
+                            } else if let ExprKind::IfLet(__il) = &expr.kind
+                                && let IfLetExpr {
+                                    pat:
+                                        Pat {
+                                            kind: PatKind::TupleStruct(__ts),
+                                            ..
+                                        },
+                                    scrutinee,
+                                    then_blk,
+                                    ..
+                                } = __il.as_ref()
+                                && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                                 && path.last().map(String::as_str) == Some("Some")
                                 && elems.len() == 1
                                 && is_var_path(scrutinee, opt_var)
@@ -560,14 +633,10 @@ impl<'a> BodyChecker<'a> {
             && !pelems.is_empty()
             && let Some(ie) = init.as_ref()
             && let ExprKind::Call { callee, args } = &ie.kind
-            && let ExprKind::Path {
-                segs,
-                parent_ty_args,
-                ty_args,
-            } = &callee.kind
+            && let ExprKind::Path { segs, args: __pa } = &callee.kind
             && segs.len() >= 2
-            && parent_ty_args.is_empty()
-            && ty_args.is_empty()
+            && __pa.parent_ty_args().is_empty()
+            && __pa.ty_args().is_empty()
             && let Some(raw_gid) = self
                 .sema
                 .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
@@ -677,14 +746,13 @@ impl<'a> BodyChecker<'a> {
                     } if is_var_path(inner, name)
                 ) || matches!(
                     &rs.kind,
-                    StmtKind::Let {
+                    StmtKind::Let(__ls) if matches!(__ls.as_ref(), LetStmt {
                         init: Some(Expr {
                             kind: ExprKind::Try(inner),
                             ..
                         }),
                         ..
-                    } if is_var_path(inner, name)
-                )
+                    } if is_var_path(inner, name)))
             }) || block.tail.as_deref().is_some_and(
                 |t| matches!(&t.kind, ExprKind::Try(inner) if is_var_path(inner, name)),
             );
@@ -702,9 +770,10 @@ impl<'a> BodyChecker<'a> {
                 set_prov_try = true;
             } else if self.try_err_hint.is_none()
                 && let Some(Expr {
-                    kind: ExprKind::StructLit { fields, .. },
+                    kind: ExprKind::StructLit(__sl),
                     ..
                 }) = init.as_ref()
+                && let StructLitExpr { fields, .. } = __sl.as_ref()
             {
                 let is_tried_field = |e: &Expr| -> bool {
                     matches!(
@@ -722,7 +791,9 @@ impl<'a> BodyChecker<'a> {
                 };
                 let has_field_try = rem.iter().any(|rs| match &rs.kind {
                     StmtKind::Expr { expr, .. } => is_tried_field(expr),
-                    StmtKind::Let { init: Some(e), .. } => is_tried_field(e),
+                    StmtKind::Let(__ls) if let LetStmt { init: Some(e), .. } = __ls.as_ref() => {
+                        is_tried_field(e)
+                    }
                     _ => false,
                 }) || block.tail.as_deref().is_some_and(is_tried_field);
                 if has_field_try
@@ -741,14 +812,10 @@ impl<'a> BodyChecker<'a> {
                 && args
                     .iter()
                     .any(|a| matches!(a.kind, ExprKind::Closure { .. }))
-                && let ExprKind::Path {
-                    segs,
-                    parent_ty_args,
-                    ty_args,
-                } = &callee.kind
+                && let ExprKind::Path { segs, args: __pa } = &callee.kind
                 && segs.len() >= 2
-                && parent_ty_args.is_empty()
-                && ty_args.is_empty()
+                && __pa.parent_ty_args().is_empty()
+                && __pa.ty_args().is_empty()
                 && let Some(raw_gid) = self
                     .sema
                     .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
@@ -764,18 +831,22 @@ impl<'a> BodyChecker<'a> {
                 let tried_method = rem.iter().find_map(|rs| {
                     let e = match &rs.kind {
                         StmtKind::Expr { expr, .. } => expr,
-                        StmtKind::Let { init: Some(e), .. } => e,
+                        StmtKind::Let(__ls)
+                            if let LetStmt { init: Some(e), .. } = __ls.as_ref() =>
+                        {
+                            e
+                        }
                         _ => return None,
                     };
                     let ExprKind::Try(inner) = &e.kind else {
                         return None;
                     };
-                    let ExprKind::MethodCall {
-                        receiver, method, ..
-                    } = &inner.kind
-                    else {
+                    let ExprKind::MethodCall(__mc) = &inner.kind else {
                         return None;
                     };
+                    let MethodCallExpr {
+                        receiver, method, ..
+                    } = __mc.as_ref();
                     is_var_path(receiver, name).then(|| method.clone())
                 });
                 if let Some(tmeth) = tried_method
@@ -882,10 +953,15 @@ impl<'a> BodyChecker<'a> {
             let mut cur = e;
             loop {
                 match &cur.kind {
-                    ExprKind::Async { .. } => return true,
-                    ExprKind::MethodCall {
-                        receiver, method, ..
-                    } if method == "fuse" => cur = receiver,
+                    ExprKind::Async(_) => return true,
+                    ExprKind::MethodCall(__mc)
+                        if let MethodCallExpr {
+                            receiver, method, ..
+                        } = __mc.as_ref()
+                            && method == "fuse" =>
+                    {
+                        cur = receiver
+                    }
                     ExprKind::Call { callee, args }
                         if args.len() == 1
                             && matches!(
@@ -896,8 +972,9 @@ impl<'a> BodyChecker<'a> {
                     {
                         cur = &args[0];
                     }
-                    ExprKind::StructLit { path, fields, .. }
-                        if path.last().map(String::as_str) == Some("Pin")
+                    ExprKind::StructLit(__sl)
+                        if let StructLitExpr { path, fields, .. } = __sl.as_ref()
+                            && path.last().map(String::as_str) == Some("Pin")
                             && fields.len() == 1
                             && fields[0].0 == "pointer" =>
                     {
@@ -919,12 +996,11 @@ impl<'a> BodyChecker<'a> {
         let is_fut_map_path = matches!(
             &init,
             Some(Expr {
-                kind: ExprKind::MethodCall { method, args, .. },
+                kind: ExprKind::MethodCall(__mc),
                 ..
-            }) if method == "map"
+            }) if { let MethodCallExpr { method, args, .. } = __mc.as_ref(); method == "map"
                 && args.len() == 1
-                && matches!(&args[0].kind, ExprKind::Path { .. })
-        );
+                && matches!(&args[0].kind, ExprKind::Path { .. }) });
         if ann_ty.is_none()
             && hint_ty.is_none()
             && self.provisional_result_err.is_none()
@@ -946,7 +1022,8 @@ impl<'a> BodyChecker<'a> {
                         return peel_pin_var(t);
                     }
                     for st in &block.stmts {
-                        if let StmtKind::Let { init: Some(ie), .. } = &st.kind
+                        if let StmtKind::Let(__ls) = &st.kind
+                            && let LetStmt { init: Some(ie), .. } = __ls.as_ref()
                             && matches!(ie.kind, ExprKind::Path { .. })
                         {
                             return Some(ie);
@@ -970,7 +1047,8 @@ impl<'a> BodyChecker<'a> {
                     };
                     return peel_pin_var(inner);
                 }
-                if let ExprKind::StructLit { path, fields, .. } = &e.kind
+                if let ExprKind::StructLit(__sl) = &e.kind
+                    && let StructLitExpr { path, fields, .. } = __sl.as_ref()
                     && path.last().map(String::as_str) == Some("Pin")
                     && fields.len() == 1
                     && fields[0].0 == "pointer"
@@ -1028,8 +1106,8 @@ impl<'a> BodyChecker<'a> {
                     ExprKind::Match { scrutinee, arms } => {
                         let has_either_or = arms.iter().any(|arm| {
                                             matches!(&arm.pat.kind, PatKind::Or(ps)
-                                                if ps.iter().any(|p| matches!(&p.kind, PatKind::TupleStruct { path, .. } if path.last().map(String::as_str) == Some("Left")))
-                                                    && ps.iter().any(|p| matches!(&p.kind, PatKind::TupleStruct { path, .. } if path.last().map(String::as_str) == Some("Right"))))
+                                                if ps.iter().any(|p| matches!(&p.kind, PatKind::TupleStruct(__ts) if { let TupleStructPat { path, .. } = __ts.as_ref(); path.last().map(String::as_str) == Some("Left") }))
+                                                    && ps.iter().any(|p| matches!(&p.kind, PatKind::TupleStruct(__ts) if { let TupleStructPat { path, .. } = __ts.as_ref(); path.last().map(String::as_str) == Some("Right") })))
                                         });
                         find_try_join_peer(scrutinee, name, has_either_or, false)
                     }
@@ -1040,12 +1118,13 @@ impl<'a> BodyChecker<'a> {
                     ExprKind::Field { base, .. } | ExprKind::Unary { expr: base, .. } => {
                         find_try_join_peer(base, name, in_or_select_match, in_try)
                     }
-                    ExprKind::MethodCall {
-                        receiver,
-                        method,
-                        args,
-                        ..
-                    } => {
+                    ExprKind::MethodCall(__mc) => {
+                        let MethodCallExpr {
+                            receiver,
+                            method,
+                            args,
+                            ..
+                        } = __mc.as_ref();
                         if matches!(method.as_str(), "try_join" | "race")
                             && args.is_empty()
                             && let ExprKind::Tuple(es) = &receiver.kind
@@ -1077,7 +1156,7 @@ impl<'a> BodyChecker<'a> {
                 .iter()
                 .find_map(|rs| match &rs.kind {
                     StmtKind::Expr { expr, .. } => find_try_join_peer(expr, name, false, false),
-                    StmtKind::Let { init: Some(e), .. } => {
+                    StmtKind::Let(__ls) if let LetStmt { init: Some(e), .. } = __ls.as_ref() => {
                         find_try_join_peer(e, name, false, false)
                     }
                     _ => None,
@@ -1112,50 +1191,52 @@ impl<'a> BodyChecker<'a> {
                     && let ExprKind::Path { segs: psegs, .. } = &peer.kind
                     && psegs.len() == 1
                     && let Some(peer_init) = rem.iter().find_map(|rs| match &rs.kind {
-                        StmtKind::Let {
-                            pat,
-                            init: Some(pi),
-                            ..
-                        } if matches!(
-                            &pat.kind,
-                            PatKind::Ident { name: pn, subpat: None, .. }
-                                if pn == &psegs[0]
-                        ) =>
+                        StmtKind::Let(__ls)
+                            if let LetStmt {
+                                pat,
+                                init: Some(pi),
+                                ..
+                            } = __ls.as_ref()
+                                && matches!(
+                                    &pat.kind,
+                                    PatKind::Ident { name: pn, subpat: None, .. }
+                                        if pn == &psegs[0]
+                                ) =>
                         {
                             Some(pi)
                         }
                         _ => None,
                     })
-                    && let ExprKind::MethodCall {
+                    && let ExprKind::MethodCall(__mc) = &ie.kind
+                    && let MethodCallExpr {
                         receiver: cur_r,
                         method: cur_m,
                         args: cur_a,
                         ..
-                    } = &ie.kind
+                    } = __mc.as_ref()
                     && cur_m == "map"
                     && cur_a.len() == 1
                     && let ExprKind::Path {
                         segs: cur_vs,
-                        parent_ty_args: cur_pta,
-                        ty_args: cur_ta,
+                        args: __pa,
                     } = &cur_a[0].kind
-                    && cur_pta.is_empty()
-                    && cur_ta.is_empty()
-                    && let ExprKind::MethodCall {
+                    && __pa.parent_ty_args().is_empty()
+                    && __pa.ty_args().is_empty()
+                    && let ExprKind::MethodCall(__mc) = &peer_init.kind
+                    && let MethodCallExpr {
                         receiver: peer_r,
                         method: peer_m,
                         args: peer_a,
                         ..
-                    } = &peer_init.kind
+                    } = __mc.as_ref()
                     && peer_m == "map"
                     && peer_a.len() == 1
                     && let ExprKind::Path {
                         segs: peer_vs,
-                        parent_ty_args: peer_pta,
-                        ty_args: peer_ta,
+                        args: __pa,
                     } = &peer_a[0].kind
-                    && peer_pta.is_empty()
-                    && peer_ta.is_empty()
+                    && __pa.parent_ty_args().is_empty()
+                    && __pa.ty_args().is_empty()
                     && let Some((g1, v1_idx)) = self
                         .sema
                         .resolve_generic_enum_variant_path(cur_vs, self.mod_id)
@@ -1222,18 +1303,22 @@ impl<'a> BodyChecker<'a> {
                 && let Some(err_ty) = rem.iter().find_map(|rs| {
                     let expr = match &rs.kind {
                         StmtKind::Expr { expr, .. } => expr,
-                        StmtKind::Let { init: Some(e), .. } => e,
+                        StmtKind::Let(__ls)
+                            if let LetStmt { init: Some(e), .. } = __ls.as_ref() =>
+                        {
+                            e
+                        }
                         _ => return None,
                     };
-                    let ExprKind::IfLet {
+                    let ExprKind::IfLet(__il) = &expr.kind else {
+                        return None;
+                    };
+                    let IfLetExpr {
                         pat: il_pat,
                         scrutinee: il_scrut,
                         then_blk,
                         ..
-                    } = &expr.kind
-                    else {
-                        return None;
-                    };
+                    } = __il.as_ref();
                     let ExprKind::Field {
                         base,
                         field: FieldName::Named(fnm),
@@ -1244,9 +1329,10 @@ impl<'a> BodyChecker<'a> {
                     if fnm != "await" || !is_var_path(base, name) {
                         return None;
                     }
-                    let PatKind::TupleStruct { path, elems, .. } = &il_pat.kind else {
+                    let PatKind::TupleStruct(__ts) = &il_pat.kind else {
                         return None;
                     };
+                    let TupleStructPat { path, elems, .. } = __ts.as_ref();
                     if path.last().map(String::as_str) != Some("Err") || elems.len() != 1 {
                         return None;
                     }
@@ -1300,19 +1386,24 @@ impl<'a> BodyChecker<'a> {
                 }) = sel_outer.tail.as_deref()
                 && is_var_path(sel_scrut, "__select_result")
                 && let Some(sel_inner) = sel_outer.stmts.iter().find_map(|st| match &st.kind {
-                    StmtKind::Let {
-                        pat:
-                            Pat {
-                                kind: PatKind::Ident { name: sn, .. },
-                                ..
-                            },
-                        init:
-                            Some(Expr {
-                                kind: ExprKind::Block { block: sb, .. },
-                                ..
-                            }),
-                        ..
-                    } if sn == "__select_result" => Some(sb),
+                    StmtKind::Let(__ls)
+                        if let LetStmt {
+                            pat:
+                                Pat {
+                                    kind: PatKind::Ident { name: sn, .. },
+                                    ..
+                                },
+                            init:
+                                Some(Expr {
+                                    kind: ExprKind::Block { block: sb, .. },
+                                    ..
+                                }),
+                            ..
+                        } = __ls.as_ref()
+                            && sn == "__select_result" =>
+                    {
+                        Some(sb)
+                    }
                     _ => None,
                 })
             {
@@ -1322,15 +1413,16 @@ impl<'a> BodyChecker<'a> {
                     .stmts
                     .iter()
                     .find_map(|sst| {
-                        if let StmtKind::Let {
-                            pat:
-                                Pat {
-                                    kind: PatKind::Ident { name: vn, .. },
-                                    ..
-                                },
-                            init: Some(fie),
-                            ..
-                        } = &sst.kind
+                        if let StmtKind::Let(__ls) = &sst.kind
+                            && let LetStmt {
+                                pat:
+                                    Pat {
+                                        kind: PatKind::Ident { name: vn, .. },
+                                        ..
+                                    },
+                                init: Some(fie),
+                                ..
+                            } = __ls.as_ref()
                             && vn.starts_with('_')
                             && !vn.starts_with("__")
                             && ast_util::expr_mentions_ident(fie, name)
@@ -1342,32 +1434,34 @@ impl<'a> BodyChecker<'a> {
                     })
                     .or_else(|| {
                         sel_inner.stmts.iter().find_map(|sst| {
-                            if let StmtKind::Let {
-                                pat:
-                                    Pat {
-                                        kind: PatKind::Ident { name: pfn, .. },
-                                        ..
-                                    },
-                                init:
-                                    Some(Expr {
-                                        kind: ExprKind::Closure { body: pfb, .. },
-                                        ..
-                                    }),
-                                ..
-                            } = &sst.kind
+                            if let StmtKind::Let(__ls) = &sst.kind
+                                && let LetStmt {
+                                    pat:
+                                        Pat {
+                                            kind: PatKind::Ident { name: pfn, .. },
+                                            ..
+                                        },
+                                    init:
+                                        Some(Expr {
+                                            kind: ExprKind::Closure { body: pfb, .. },
+                                            ..
+                                        }),
+                                    ..
+                                } = __ls.as_ref()
                                 && pfn == "__poll_fn"
                                 && let ExprKind::Block { block: pb, .. } = &pfb.kind
                             {
                                 pb.stmts.iter().find_map(|pst| {
-                                    if let StmtKind::Let {
-                                        pat:
-                                            Pat {
-                                                kind: PatKind::Ident { name: vn, .. },
-                                                ..
-                                            },
-                                        init: Some(fie),
-                                        ..
-                                    } = &pst.kind
+                                    if let StmtKind::Let(__ls) = &pst.kind
+                                        && let LetStmt {
+                                            pat:
+                                                Pat {
+                                                    kind: PatKind::Ident { name: vn, .. },
+                                                    ..
+                                                },
+                                            init: Some(fie),
+                                            ..
+                                        } = __ls.as_ref()
                                         && vn.starts_with('_')
                                         && !vn.starts_with("__")
                                         && ast_util::expr_mentions_ident(fie, name)
@@ -1386,25 +1480,25 @@ impl<'a> BodyChecker<'a> {
                                     sel_arms.iter().any(|a| {
                                         matches!(
                                             &a.pat.kind,
-                                            PatKind::TupleStruct { path, elems, .. }
-                                                if path.last().map(String::as_str) == Some(vn)
+                                            PatKind::TupleStruct(__ts)
+                                                if { let TupleStructPat { path, elems, .. } = __ts.as_ref(); path.last().map(String::as_str) == Some(vn)
                                                     && elems.len() == 1
                                                     && matches!(
                                                         &elems[0].kind,
                                                         PatKind::Ident { name: rn, .. }
                                                             if matches!(&a.body.kind, ExprKind::Try(ti) if is_var_path(ti, rn))
-                                                    )
-                                        )
+                                                    ) })
                                     })
                                 });
                 if arm_tries_res {
                     let rmark = self.hint_env.len();
                     for rst in rem {
-                        if let StmtKind::Let {
-                            pat: rpat,
-                            init: Some(rie),
-                            ..
-                        } = &rst.kind
+                        if let StmtKind::Let(__ls) = &rst.kind
+                            && let LetStmt {
+                                pat: rpat,
+                                init: Some(rie),
+                                ..
+                            } = __ls.as_ref()
                             && !ast_util::pat_binds_name(rpat, name)
                             && let Some(rt) = self.quick_infer_expr_ty(rie)
                         {
@@ -1459,12 +1553,13 @@ impl<'a> BodyChecker<'a> {
                     vname: &str,
                 ) -> Option<(&'a Expr, &'a str, usize)> {
                     match &e.kind {
-                        ExprKind::MethodCall {
-                            receiver,
-                            method,
-                            args,
-                            ..
-                        } => {
+                        ExprKind::MethodCall(__mc) => {
+                            let MethodCallExpr {
+                                receiver,
+                                method,
+                                args,
+                                ..
+                            } = __mc.as_ref();
                             for (ai, a) in args.iter().enumerate() {
                                 if is_var_path(a, vname) {
                                     return Some((receiver, method.as_str(), ai));
@@ -1482,7 +1577,9 @@ impl<'a> BodyChecker<'a> {
                                 StmtKind::Expr { expr, .. } => {
                                     find_method_call_with_var(expr, vname)
                                 }
-                                StmtKind::Let { init: Some(ie), .. } => {
+                                StmtKind::Let(__ls)
+                                    if let LetStmt { init: Some(ie), .. } = __ls.as_ref() =>
+                                {
                                     find_method_call_with_var(ie, vname)
                                 }
                                 _ => None,
@@ -1500,7 +1597,11 @@ impl<'a> BodyChecker<'a> {
                     .iter()
                     .find_map(|s| match &s.kind {
                         StmtKind::Expr { expr, .. } => find_method_call_with_var(expr, name),
-                        StmtKind::Let { init: Some(ie), .. } => find_method_call_with_var(ie, name),
+                        StmtKind::Let(__ls)
+                            if let LetStmt { init: Some(ie), .. } = __ls.as_ref() =>
+                        {
+                            find_method_call_with_var(ie, name)
+                        }
                         _ => None,
                     })
                     .or_else(|| {
@@ -1523,11 +1624,12 @@ impl<'a> BodyChecker<'a> {
                         && segs.len() == 1
                         && pargs.is_empty()
                         && let Some(out_te) = fd.generics.iter().find_map(|gp| {
-                            if let GenericParam::Type {
-                                name: gname,
-                                assoc_bounds,
-                                ..
-                            } = gp
+                            if let GenericParam::Type(__tp) = gp
+                                && let TypeGenericParam {
+                                    name: gname,
+                                    assoc_bounds,
+                                    ..
+                                } = __tp.as_ref()
                                 && *gname == segs[0]
                             {
                                 assoc_bounds.iter().find_map(|(tp, an, ate)| {
@@ -1602,12 +1704,13 @@ impl<'a> BodyChecker<'a> {
                     })
             {
                 let mut cur = tail_e;
-                while let ExprKind::MethodCall {
-                    receiver,
-                    method,
-                    args,
-                    ..
-                } = &cur.kind
+                while let ExprKind::MethodCall(__mc) = &cur.kind
+                    && let MethodCallExpr {
+                        receiver,
+                        method,
+                        args,
+                        ..
+                    } = __mc.as_ref()
                 {
                     if args.is_empty()
                         && matches!(method.as_str(), "boxed" | "boxed_local" | "fuse" | "into")
@@ -1617,7 +1720,8 @@ impl<'a> BodyChecker<'a> {
                         break;
                     }
                 }
-                if let ExprKind::MethodCall { method, args, .. } = &cur.kind
+                if let ExprKind::MethodCall(__mc) = &cur.kind
+                    && let MethodCallExpr { method, args, .. } = __mc.as_ref()
                     && matches!(method.as_str(), "spawn" | "spawn_local")
                     && args.len() == 1
                     && is_var_path(&args[0], name)
@@ -1655,18 +1759,19 @@ impl<'a> BodyChecker<'a> {
                             ret: None,
                             body,
                             ..
-                        } if matches!(body.kind, ExprKind::Async { .. })
+                        } if matches!(body.kind, ExprKind::Async(_))
                     )
                 })
             {
                 fn expr_polls_closure_call(e: &Expr, cname: &str) -> bool {
                     match &e.kind {
-                        ExprKind::MethodCall {
-                            receiver,
-                            method,
-                            args,
-                            ..
-                        } => {
+                        ExprKind::MethodCall(__mc) => {
+                            let MethodCallExpr {
+                                receiver,
+                                method,
+                                args,
+                                ..
+                            } = __mc.as_ref();
                             if matches!(method.as_str(), "block_on" | "one_poll")
                                 && args.iter().any(|a| {
                                     matches!(
@@ -1785,15 +1890,17 @@ impl<'a> BodyChecker<'a> {
         {
             fn expr_contains_layer_ctor(e: &Expr) -> bool {
                 let mut cur = e;
-                while let ExprKind::MethodCall { receiver, .. } = &cur.kind {
+                while let ExprKind::MethodCall(__mc) = &cur.kind
+                    && let MethodCallExpr { receiver, .. } = __mc.as_ref()
+                {
                     cur = receiver;
                 }
                 if let ExprKind::Call { callee, args } = &cur.kind
                     && args.is_empty()
                     && matches!(
                         &callee.kind,
-                        ExprKind::Path { segs, ty_args, .. }
-                            if ty_args.is_empty()
+                        ExprKind::Path { segs, args: __pa }
+                            if __pa.ty_args().is_empty()
                                 && segs.last().map(String::as_str) == Some("layer")
                     )
                 {
@@ -1804,14 +1911,33 @@ impl<'a> BodyChecker<'a> {
                         then_blk,
                         else_expr,
                         ..
-                    }
-                    | ExprKind::IfLet {
-                        then_blk,
-                        else_expr,
-                        ..
                     } => {
                         then_blk.stmts.iter().any(|s| match &s.kind {
-                            StmtKind::Let { init: Some(i), .. } => expr_contains_layer_ctor(i),
+                            StmtKind::Let(__ls)
+                                if let LetStmt { init: Some(i), .. } = __ls.as_ref() =>
+                            {
+                                expr_contains_layer_ctor(i)
+                            }
+                            StmtKind::Expr { expr, .. } => expr_contains_layer_ctor(expr),
+                            _ => false,
+                        }) || then_blk
+                            .tail
+                            .as_deref()
+                            .is_some_and(expr_contains_layer_ctor)
+                            || else_expr.as_deref().is_some_and(expr_contains_layer_ctor)
+                    }
+                    ExprKind::IfLet(__il) => {
+                        let IfLetExpr {
+                            then_blk,
+                            else_expr,
+                            ..
+                        } = __il.as_ref();
+                        then_blk.stmts.iter().any(|s| match &s.kind {
+                            StmtKind::Let(__ls)
+                                if let LetStmt { init: Some(i), .. } = __ls.as_ref() =>
+                            {
+                                expr_contains_layer_ctor(i)
+                            }
                             StmtKind::Expr { expr, .. } => expr_contains_layer_ctor(expr),
                             _ => false,
                         }) || then_blk
@@ -1822,7 +1948,11 @@ impl<'a> BodyChecker<'a> {
                     }
                     ExprKind::Block { block, .. } => {
                         block.stmts.iter().any(|s| match &s.kind {
-                            StmtKind::Let { init: Some(i), .. } => expr_contains_layer_ctor(i),
+                            StmtKind::Let(__ls)
+                                if let LetStmt { init: Some(i), .. } = __ls.as_ref() =>
+                            {
+                                expr_contains_layer_ctor(i)
+                            }
                             StmtKind::Expr { expr, .. } => expr_contains_layer_ctor(expr),
                             _ => false,
                         }) || block.tail.as_deref().is_some_and(expr_contains_layer_ctor)
@@ -1833,14 +1963,14 @@ impl<'a> BodyChecker<'a> {
             let is_layer_ctor = expr_contains_layer_ctor(ie);
             let is_then_generic_fn = matches!(
                 &ie.kind,
-                ExprKind::MethodCall { method, args, .. }
-                    if method == "then"
+                ExprKind::MethodCall(__mc)
+                    if { let MethodCallExpr { method, args, .. } = __mc.as_ref(); method == "then"
                         && args.len() == 1
                         && matches!(
                             &args[0].kind,
-                            ExprKind::Path { segs, parent_ty_args, ty_args }
-                                if parent_ty_args.is_empty()
-                                    && ty_args.is_empty()
+                            ExprKind::Path { segs, args: __pa }
+                                if __pa.parent_ty_args().is_empty()
+                                    && __pa.ty_args().is_empty()
                                     && self
                                         .sema
                                         .resolve_generic_fn_path(segs, self.mod_id)
@@ -1851,18 +1981,18 @@ impl<'a> BodyChecker<'a> {
                                                 .len()
                                                 == 1
                                         })
-                        )
-            );
+                        ) });
             if is_layer_ctor || is_then_generic_fn {
                 fn find_with_recv<'b>(e: &'b Expr, var: &str) -> Option<&'b Expr> {
                     match &e.kind {
                         ExprKind::Try(inner) => find_with_recv(inner, var),
-                        ExprKind::MethodCall {
-                            receiver,
-                            method,
-                            args,
-                            ..
-                        } => {
+                        ExprKind::MethodCall(__mc) => {
+                            let MethodCallExpr {
+                                receiver,
+                                method,
+                                args,
+                                ..
+                            } = __mc.as_ref();
                             if method == "with" && args.len() == 1 && is_var_path(&args[0], var) {
                                 return Some(receiver.as_ref());
                             }
@@ -1876,7 +2006,11 @@ impl<'a> BodyChecker<'a> {
                             .iter()
                             .find_map(|s| match &s.kind {
                                 StmtKind::Expr { expr, .. } => find_with_recv(expr, var),
-                                StmtKind::Let { init: Some(i), .. } => find_with_recv(i, var),
+                                StmtKind::Let(__ls)
+                                    if let LetStmt { init: Some(i), .. } = __ls.as_ref() =>
+                                {
+                                    find_with_recv(i, var)
+                                }
                                 _ => None,
                             })
                             .or_else(|| block.tail.as_deref().and_then(|t| find_with_recv(t, var))),
@@ -1891,7 +2025,13 @@ impl<'a> BodyChecker<'a> {
                                 collect_pat_names(sp, out);
                             }
                         }
-                        PatKind::Tuple { elems, .. } | PatKind::TupleStruct { elems, .. } => {
+                        PatKind::Tuple { elems, .. } => {
+                            for e in elems {
+                                collect_pat_names(e, out);
+                            }
+                        }
+                        PatKind::TupleStruct(__ts) => {
+                            let TupleStructPat { elems, .. } = __ts.as_ref();
                             for e in elems {
                                 collect_pat_names(e, out);
                             }
@@ -1912,12 +2052,14 @@ impl<'a> BodyChecker<'a> {
                                 break;
                             }
                         }
-                        StmtKind::Let {
-                            pat,
-                            ty: lty,
-                            init: Some(e),
-                            ..
-                        } => {
+                        StmtKind::Let(__ls)
+                            if let LetStmt {
+                                pat,
+                                ty: lty,
+                                init: Some(e),
+                                ..
+                            } = __ls.as_ref() =>
+                        {
                             if let Some(wr) = aliases.iter().find_map(|v| find_with_recv(e, v)) {
                                 wrecv_found = Some(wr);
                                 break;
@@ -1949,12 +2091,13 @@ impl<'a> BodyChecker<'a> {
                         if let Some(t) = this.quick_infer_expr_ty(e) {
                             return Some(t);
                         }
-                        if let ExprKind::MethodCall {
-                            receiver,
-                            method,
-                            args,
-                            ..
-                        } = &e.kind
+                        if let ExprKind::MethodCall(__mc) = &e.kind
+                            && let MethodCallExpr {
+                                receiver,
+                                method,
+                                args,
+                                ..
+                            } = __mc.as_ref()
                             && method == "with"
                             && args.len() == 1
                             && let Some(rty) = infer_with_chain_ty(this, receiver)

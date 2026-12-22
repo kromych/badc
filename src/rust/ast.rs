@@ -8,6 +8,238 @@ use super::macros::MacroDef;
 use super::span::Span;
 use super::token::{FloatSuffix, IntSuffix};
 
+/// Heap-boxed vector stored as a single nullable pointer (8 bytes on 64-bit),
+/// avoiding heap allocation when empty while dereferencing directly to `&[T]`.
+#[allow(clippy::box_collection)]
+#[derive(Debug, Clone)]
+pub struct ThinVec<T>(Option<Box<Vec<T>>>);
+
+impl<T> Default for ThinVec<T> {
+    #[inline]
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> ThinVec<T> {
+    #[inline]
+    pub const fn new() -> Self {
+        Self(None)
+    }
+
+    #[inline]
+    pub fn from_vec(v: Vec<T>) -> Self {
+        if v.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(Box::new(v)))
+        }
+    }
+
+    #[inline]
+    pub fn into_vec(self) -> Vec<T> {
+        match self.0 {
+            Some(v) => *v,
+            None => Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[T] {
+        match &self.0 {
+            Some(v) => v.as_slice(),
+            None => &[],
+        }
+    }
+
+    #[inline]
+    pub fn push(&mut self, item: T) {
+        self.0
+            .get_or_insert_with(|| Box::new(Vec::new()))
+            .push(item);
+    }
+}
+
+impl<T> core::ops::Deref for ThinVec<T> {
+    type Target = [T];
+
+    #[inline]
+    fn deref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T> core::ops::DerefMut for ThinVec<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [T] {
+        match &mut self.0 {
+            Some(v) => v.as_mut_slice(),
+            None => &mut [],
+        }
+    }
+}
+
+impl<T> AsRef<[T]> for ThinVec<T> {
+    #[inline]
+    fn as_ref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T> From<Vec<T>> for ThinVec<T> {
+    #[inline]
+    fn from(v: Vec<T>) -> Self {
+        Self::from_vec(v)
+    }
+}
+
+impl<T> From<ThinVec<T>> for Vec<T> {
+    #[inline]
+    fn from(v: ThinVec<T>) -> Self {
+        v.into_vec()
+    }
+}
+
+impl<T> core::iter::FromIterator<T> for ThinVec<T> {
+    #[inline]
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Self::from_vec(iter.into_iter().collect())
+    }
+}
+
+impl<'a, T> IntoIterator for &'a ThinVec<T> {
+    type Item = &'a T;
+    type IntoIter = core::slice::Iter<'a, T>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut ThinVec<T> {
+    type Item = &'a mut T;
+    type IntoIter = core::slice::IterMut<'a, T>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        match &mut self.0 {
+            Some(v) => v.iter_mut(),
+            None => [].iter_mut(),
+        }
+    }
+}
+
+impl<T> IntoIterator for ThinVec<T> {
+    type Item = T;
+    type IntoIter = alloc::vec::IntoIter<T>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_vec().into_iter()
+    }
+}
+
+/// 128-bit unsigned integer literal value stored with 8-byte alignment so
+/// `ExprKind` stays 8-byte aligned (avoiding 16-byte alignment padding on `Expr`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IntLitVal([u64; 2]);
+
+impl IntLitVal {
+    #[inline]
+    pub const fn new(value: u128) -> Self {
+        Self([value as u64, (value >> 64) as u64])
+    }
+
+    #[inline]
+    pub const fn get(self) -> u128 {
+        (self.0[0] as u128) | ((self.0[1] as u128) << 64)
+    }
+}
+
+impl From<u128> for IntLitVal {
+    #[inline]
+    fn from(value: u128) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<IntLitVal> for u128 {
+    #[inline]
+    fn from(value: IntLitVal) -> Self {
+        value.get()
+    }
+}
+
+impl core::fmt::Debug for IntLitVal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(&self.get(), f)
+    }
+}
+
+impl core::fmt::Display for IntLitVal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&self.get(), f)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PathArgsInner {
+    pub parent_ty_args: Vec<GenericArg>,
+    pub ty_args: Vec<GenericArg>,
+}
+
+/// Optional boxed turbofish generic arguments for `ExprKind::Path`.
+/// Uses 8 bytes inline and performs zero heap allocations when both
+/// `parent_ty_args` and `ty_args` are empty (the common case for identifier paths).
+#[derive(Debug, Clone, Default)]
+pub struct PathArgs(Option<Box<PathArgsInner>>);
+
+impl PathArgs {
+    pub const EMPTY: Self = Self(None);
+
+    #[inline]
+    pub fn new(parent_ty_args: Vec<GenericArg>, ty_args: Vec<GenericArg>) -> Self {
+        if parent_ty_args.is_empty() && ty_args.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(Box::new(PathArgsInner {
+                parent_ty_args,
+                ty_args,
+            })))
+        }
+    }
+
+    #[inline]
+    pub fn parent_ty_args(&self) -> &[GenericArg] {
+        match &self.0 {
+            Some(inner) => &inner.parent_ty_args,
+            None => &[],
+        }
+    }
+
+    #[inline]
+    pub fn ty_args(&self) -> &[GenericArg] {
+        match &self.0 {
+            Some(inner) => &inner.ty_args,
+            None => &[],
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    #[inline]
+    pub fn into_parts(self) -> (Vec<GenericArg>, Vec<GenericArg>) {
+        match self.0 {
+            Some(inner) => (inner.parent_ty_args, inner.ty_args),
+            None => (Vec::new(), Vec::new()),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Crate {
     pub attrs: Vec<Attr>,
@@ -56,36 +288,48 @@ pub struct Item {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypeAliasDecl {
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub ty: TypeExpr,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternCrateDecl {
+    pub name: String,
+    pub alias: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModDecl {
+    pub name: String,
+    pub items: Option<Vec<Item>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GlobalAsmDecl {
+    pub templates: Vec<String>,
+    pub operands: Vec<AsmOperandSpec>,
+    pub options: AsmOptions,
+}
+
+#[derive(Debug, Clone)]
 pub enum ItemKind {
-    Fn(FnDecl),
-    Struct(StructDecl),
-    Enum(EnumDecl),
-    Union(UnionDecl),
-    TypeAlias {
-        name: String,
-        generics: Vec<GenericParam>,
-        ty: TypeExpr,
-    },
-    Const(ConstDecl),
-    Static(StaticDecl),
-    ExternBlock(ExternBlock),
-    ExternCrate {
-        name: String,
-        alias: Option<String>,
-    },
-    Trait(TraitDecl),
-    Impl(ImplBlock),
-    Mod {
-        name: String,
-        items: Option<Vec<Item>>,
-    },
-    Use(UseTree),
-    MacroDef(MacroDef),
-    GlobalAsm {
-        templates: Vec<String>,
-        operands: Vec<AsmOperandSpec>,
-        options: AsmOptions,
-    },
+    Fn(Box<FnDecl>),
+    Struct(Box<StructDecl>),
+    Enum(Box<EnumDecl>),
+    Union(Box<UnionDecl>),
+    TypeAlias(Box<TypeAliasDecl>),
+    Const(Box<ConstDecl>),
+    Static(Box<StaticDecl>),
+    ExternBlock(Box<ExternBlock>),
+    ExternCrate(Box<ExternCrateDecl>),
+    Trait(Box<TraitDecl>),
+    Impl(Box<ImplBlock>),
+    Mod(Box<ModDecl>),
+    Use(Box<UseTree>),
+    MacroDef(Box<MacroDef>),
+    GlobalAsm(Box<GlobalAsmDecl>),
 }
 
 #[derive(Debug, Clone)]
@@ -104,22 +348,28 @@ pub struct FnBound {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypeGenericParam {
+    pub name: String,
+    pub fn_bound: Option<FnBound>,
+    pub trait_bounds: Vec<Vec<String>>,
+    pub trait_bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
+    pub assoc_bounds: Vec<(Vec<String>, String, TypeExpr)>,
+    pub default: Option<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConstGenericParam {
+    pub name: String,
+    pub ty: TypeExpr,
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub enum GenericParam {
-    Type {
-        name: String,
-        fn_bound: Option<FnBound>,
-        trait_bounds: Vec<Vec<String>>,
-        trait_bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
-        assoc_bounds: Vec<(Vec<String>, String, TypeExpr)>,
-        default: Option<TypeExpr>,
-        span: Span,
-    },
-    Const {
-        name: String,
-        ty: TypeExpr,
-        default: Option<Expr>,
-        span: Span,
-    },
+    Type(Box<TypeGenericParam>),
+    Const(Box<ConstGenericParam>),
 }
 
 #[derive(Debug, Clone)]
@@ -294,18 +544,44 @@ pub struct TypeExpr {
 }
 
 #[derive(Debug, Clone)]
+pub struct QualifiedTypeExpr {
+    pub self_ty: Box<TypeExpr>,
+    pub trait_path: Option<Vec<String>>,
+    pub trait_args: Vec<GenericArg>,
+    pub assoc: String,
+    pub args: Vec<GenericArg>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FnPtrTypeExpr {
+    pub params: Vec<TypeExpr>,
+    pub ret: Option<Box<TypeExpr>>,
+    pub abi: Option<String>,
+    pub is_variadic: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImplTraitTypeExpr {
+    pub bounds: Vec<Vec<String>>,
+    pub bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
+    pub assoc_bounds: Vec<(Vec<String>, String, TypeExpr)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DynTraitTypeExpr {
+    pub path: Vec<String>,
+    pub args: Vec<GenericArg>,
+    pub assoc_bindings: Vec<(String, TypeExpr)>,
+    pub fn_bound: Option<FnBound>,
+}
+
+#[derive(Debug, Clone)]
 pub enum TypeExprKind {
     Path {
         segs: Vec<String>,
-        args: Vec<GenericArg>,
+        args: ThinVec<GenericArg>,
     },
-    Qualified {
-        self_ty: Box<TypeExpr>,
-        trait_path: Option<Vec<String>>,
-        trait_args: Vec<GenericArg>,
-        assoc: String,
-        args: Vec<GenericArg>,
-    },
+    Qualified(Box<QualifiedTypeExpr>),
     Tuple(Vec<TypeExpr>),
     Array(Box<TypeExpr>, Box<Expr>),
     Slice(Box<TypeExpr>),
@@ -317,24 +593,10 @@ pub enum TypeExprKind {
         mutable: bool,
         inner: Box<TypeExpr>,
     },
-    FnPtr {
-        params: Vec<TypeExpr>,
-        ret: Option<Box<TypeExpr>>,
-        abi: Option<String>,
-        is_variadic: bool,
-    },
-    ImplFn(FnBound),
-    ImplTrait {
-        bounds: Vec<Vec<String>>,
-        bound_args: Vec<(Vec<String>, Vec<GenericArg>)>,
-        assoc_bounds: Vec<(Vec<String>, String, TypeExpr)>,
-    },
-    DynTrait {
-        path: Vec<String>,
-        args: Vec<GenericArg>,
-        assoc_bindings: Vec<(String, TypeExpr)>,
-        fn_bound: Option<FnBound>,
-    },
+    FnPtr(Box<FnPtrTypeExpr>),
+    ImplFn(Box<FnBound>),
+    ImplTrait(Box<ImplTraitTypeExpr>),
+    DynTrait(Box<DynTraitTypeExpr>),
     Never,
     Infer,
 }
@@ -346,6 +608,36 @@ pub struct Pat {
 }
 
 #[derive(Debug, Clone)]
+pub struct QualifiedPathPat {
+    pub self_ty: Box<TypeExpr>,
+    pub trait_path: Option<Vec<String>>,
+    pub trait_args: Vec<GenericArg>,
+    pub item: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TupleStructPat {
+    pub path: Vec<String>,
+    pub elems: Vec<Pat>,
+    pub rest_pos: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructPat {
+    pub path: Vec<String>,
+    pub ty_args: Vec<GenericArg>,
+    pub fields: Vec<FieldPat>,
+    pub rest: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SlicePat {
+    pub prefix: Vec<Pat>,
+    pub rest: Option<Option<String>>,
+    pub suffix: Vec<Pat>,
+}
+
+#[derive(Debug, Clone)]
 pub enum PatKind {
     Wildcard,
     Ident {
@@ -354,39 +646,21 @@ pub enum PatKind {
         name: String,
         subpat: Option<Box<Pat>>,
     },
-    Lit(LitPat),
+    Lit(Box<LitPat>),
     Range {
         lo: Option<Box<Expr>>,
         hi: Option<Box<Expr>>,
         inclusive: bool,
     },
     Path(Vec<String>),
-    QualifiedPath {
-        self_ty: Box<TypeExpr>,
-        trait_path: Option<Vec<String>>,
-        trait_args: Vec<GenericArg>,
-        item: String,
-    },
-    TupleStruct {
-        path: Vec<String>,
-        elems: Vec<Pat>,
-        rest_pos: Option<usize>,
-    },
-    Struct {
-        path: Vec<String>,
-        ty_args: Vec<GenericArg>,
-        fields: Vec<FieldPat>,
-        rest: bool,
-    },
+    QualifiedPath(Box<QualifiedPathPat>),
+    TupleStruct(Box<TupleStructPat>),
+    Struct(Box<StructPat>),
     Tuple {
         elems: Vec<Pat>,
-        rest_pos: Option<usize>,
+        rest_pos: Option<u32>,
     },
-    Slice {
-        prefix: Vec<Pat>,
-        rest: Option<Option<String>>,
-        suffix: Vec<Pat>,
-    },
+    Slice(Box<SlicePat>),
     Ref {
         mutable: bool,
         inner: Box<Pat>,
@@ -434,18 +708,18 @@ pub struct Stmt {
 }
 
 #[derive(Debug, Clone)]
+pub struct LetStmt {
+    pub pat: Pat,
+    pub ty: Option<TypeExpr>,
+    pub init: Option<Expr>,
+    pub else_blk: Option<Block>,
+}
+
+#[derive(Debug, Clone)]
 pub enum StmtKind {
-    Let {
-        pat: Pat,
-        ty: Option<TypeExpr>,
-        init: Option<Expr>,
-        else_blk: Option<Block>,
-    },
-    Item(Item),
-    Expr {
-        expr: Expr,
-        has_semi: bool,
-    },
+    Let(Box<LetStmt>),
+    Item(Box<Item>),
+    Expr { expr: Expr, has_semi: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -509,16 +783,135 @@ pub struct Expr {
 }
 
 #[derive(Debug, Clone)]
+pub struct FloatLitExpr {
+    pub value: f64,
+    pub suffix: Option<FloatSuffix>,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct QualifiedPathExpr {
+    pub self_ty: Box<TypeExpr>,
+    pub trait_path: Option<Vec<String>>,
+    pub trait_args: Vec<GenericArg>,
+    pub item: String,
+    pub ty_args: Vec<GenericArg>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IfLetExpr {
+    pub pat: Pat,
+    pub scrutinee: Box<Expr>,
+    pub then_blk: Block,
+    pub else_expr: Option<Box<Expr>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WhileExpr {
+    pub label: Option<String>,
+    pub cond: Box<Expr>,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone)]
+pub struct WhileLetExpr {
+    pub label: Option<String>,
+    pub pat: Pat,
+    pub scrutinee: Box<Expr>,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone)]
+pub struct ForExpr {
+    pub label: Option<String>,
+    pub pat: Pat,
+    pub iter: Box<Expr>,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone)]
+pub struct MethodCallExpr {
+    pub receiver: Box<Expr>,
+    pub method: String,
+    pub ty_args: Vec<GenericArg>,
+    pub args: Vec<Expr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructLitExpr {
+    pub path: Vec<String>,
+    pub ty_args: Vec<GenericArg>,
+    pub fields: Vec<(String, Expr)>,
+    pub base: Option<Box<Expr>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AsyncExpr {
+    pub is_move: bool,
+    pub ret: Option<Box<TypeExpr>>,
+    pub body: Block,
+    pub capture_all_locals: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct FormatPrintExpr {
+    pub stderr: bool,
+    pub newline: bool,
+    pub fmt: String,
+    pub args: Vec<Expr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FormatWriteExpr {
+    pub target: Box<Expr>,
+    pub newline: bool,
+    pub fmt: String,
+    pub args: Vec<Expr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TryBlockExpr {
+    pub ty: Option<Box<TypeExpr>>,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone)]
+pub struct PanicExpr {
+    pub fmt: Option<String>,
+    pub args: Vec<Expr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AssertEqExpr {
+    pub is_ne: bool,
+    pub lhs: Box<Expr>,
+    pub rhs: Box<Expr>,
+    pub msg: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NakedAsmExpr {
+    pub templates: Vec<String>,
+    pub operands: Vec<AsmOperandSpec>,
+    pub options: AsmOptions,
+}
+
+#[derive(Debug, Clone)]
+pub struct InlineAsmExpr {
+    pub templates: Vec<String>,
+    pub operands: Vec<AsmOperandSpec>,
+    pub clobber_abis: Vec<String>,
+    pub options: AsmOptions,
+    pub brace_delim: bool,
+}
+
+#[derive(Debug, Clone)]
 pub enum ExprKind {
     IntLit {
-        value: u128,
+        value: IntLitVal,
         suffix: Option<IntSuffix>,
     },
-    FloatLit {
-        value: f64,
-        suffix: Option<FloatSuffix>,
-        raw: String,
-    },
+    FloatLit(Box<FloatLitExpr>),
     BoolLit(bool),
     CharLit(char),
     ByteLit(u8),
@@ -527,33 +920,21 @@ pub enum ExprKind {
     CStrLit(Vec<u8>),
     Path {
         segs: Vec<String>,
-        parent_ty_args: Vec<GenericArg>,
-        ty_args: Vec<GenericArg>,
+        args: PathArgs,
     },
-    QualifiedPath {
-        self_ty: Box<TypeExpr>,
-        trait_path: Option<Vec<String>>,
-        trait_args: Vec<GenericArg>,
-        item: String,
-        ty_args: Vec<GenericArg>,
-    },
+    QualifiedPath(Box<QualifiedPathExpr>),
     Block {
         label: Option<String>,
         is_unsafe: bool,
-        block: Block,
+        block: Box<Block>,
     },
-    ConstBlock(Block),
+    ConstBlock(Box<Block>),
     If {
         cond: Box<Expr>,
-        then_blk: Block,
+        then_blk: Box<Block>,
         else_expr: Option<Box<Expr>>,
     },
-    IfLet {
-        pat: Pat,
-        scrutinee: Box<Expr>,
-        then_blk: Block,
-        else_expr: Option<Box<Expr>>,
-    },
+    IfLet(Box<IfLetExpr>),
     Let {
         pat: Box<Pat>,
         scrutinee: Box<Expr>,
@@ -564,25 +945,11 @@ pub enum ExprKind {
     },
     Loop {
         label: Option<String>,
-        body: Block,
+        body: Box<Block>,
     },
-    While {
-        label: Option<String>,
-        cond: Box<Expr>,
-        body: Block,
-    },
-    WhileLet {
-        label: Option<String>,
-        pat: Pat,
-        scrutinee: Box<Expr>,
-        body: Block,
-    },
-    For {
-        label: Option<String>,
-        pat: Pat,
-        iter: Box<Expr>,
-        body: Block,
-    },
+    While(Box<WhileExpr>),
+    WhileLet(Box<WhileLetExpr>),
+    For(Box<ForExpr>),
     Break {
         label: Option<String>,
         value: Option<Box<Expr>>,
@@ -613,18 +980,13 @@ pub enum ExprKind {
     },
     Cast {
         expr: Box<Expr>,
-        ty: TypeExpr,
+        ty: Box<TypeExpr>,
     },
     Call {
         callee: Box<Expr>,
         args: Vec<Expr>,
     },
-    MethodCall {
-        receiver: Box<Expr>,
-        method: String,
-        ty_args: Vec<GenericArg>,
-        args: Vec<Expr>,
-    },
+    MethodCall(Box<MethodCallExpr>),
     Field {
         base: Box<Expr>,
         field: FieldName,
@@ -639,72 +1001,31 @@ pub enum ExprKind {
         value: Box<Expr>,
         count: Box<Expr>,
     },
-    StructLit {
-        path: Vec<String>,
-        ty_args: Vec<GenericArg>,
-        fields: Vec<(String, Expr)>,
-        base: Option<Box<Expr>>,
-    },
+    StructLit(Box<StructLitExpr>),
     Closure {
         is_move: bool,
-        params: Vec<ClosureParam>,
+        params: ThinVec<ClosureParam>,
         ret: Option<Box<TypeExpr>>,
         body: Box<Expr>,
     },
-    Async {
-        is_move: bool,
-        ret: Option<Box<TypeExpr>>,
-        body: Block,
-        capture_all_locals: bool,
-    },
+    Async(Box<AsyncExpr>),
     Range {
         start: Option<Box<Expr>>,
         end: Option<Box<Expr>>,
         inclusive: bool,
     },
-    FormatPrint {
-        stderr: bool,
-        newline: bool,
-        fmt: String,
-        args: Vec<Expr>,
-    },
-    FormatWrite {
-        target: Box<Expr>,
-        newline: bool,
-        fmt: String,
-        args: Vec<Expr>,
-    },
+    FormatPrint(Box<FormatPrintExpr>),
+    FormatWrite(Box<FormatWriteExpr>),
     Try(Box<Expr>),
-    TryBlock {
-        ty: Option<Box<TypeExpr>>,
-        body: Block,
-    },
-    Panic {
-        fmt: Option<String>,
-        args: Vec<Expr>,
-    },
-    AssertEq {
-        is_ne: bool,
-        lhs: Box<Expr>,
-        rhs: Box<Expr>,
-        msg: Option<String>,
-    },
+    TryBlock(Box<TryBlockExpr>),
+    Panic(Box<PanicExpr>),
+    AssertEq(Box<AssertEqExpr>),
     OffsetOf {
         ty: Box<TypeExpr>,
         fields: Vec<FieldName>,
     },
-    NakedAsm {
-        templates: Vec<String>,
-        operands: Vec<AsmOperandSpec>,
-        options: AsmOptions,
-    },
-    InlineAsm {
-        templates: Vec<String>,
-        operands: Vec<AsmOperandSpec>,
-        clobber_abis: Vec<String>,
-        options: AsmOptions,
-        brace_delim: bool,
-    },
+    NakedAsm(Box<NakedAsmExpr>),
+    InlineAsm(Box<InlineAsmExpr>),
 }
 
 #[derive(Debug, Clone)]
@@ -750,4 +1071,46 @@ pub struct AsmOptions {
     pub nostack: bool,
     pub att_syntax: bool,
     pub raw: bool,
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::{Expr, GenericParam, Item, Pat, Stmt, TypeExpr};
+
+    #[test]
+    fn ast_node_sizes_are_compact() {
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert!(
+                core::mem::size_of::<Expr>() <= 48,
+                "Expr grew to {} bytes",
+                core::mem::size_of::<Expr>()
+            );
+            assert!(
+                core::mem::size_of::<Stmt>() <= 64,
+                "Stmt grew to {} bytes",
+                core::mem::size_of::<Stmt>()
+            );
+            assert!(
+                core::mem::size_of::<Item>() <= 64,
+                "Item grew to {} bytes",
+                core::mem::size_of::<Item>()
+            );
+            assert!(
+                core::mem::size_of::<TypeExpr>() <= 48,
+                "TypeExpr grew to {} bytes",
+                core::mem::size_of::<TypeExpr>()
+            );
+            assert!(
+                core::mem::size_of::<Pat>() <= 48,
+                "Pat grew to {} bytes",
+                core::mem::size_of::<Pat>()
+            );
+            assert!(
+                core::mem::size_of::<GenericParam>() <= 16,
+                "GenericParam grew to {} bytes",
+                core::mem::size_of::<GenericParam>()
+            );
+        }
+    }
 }

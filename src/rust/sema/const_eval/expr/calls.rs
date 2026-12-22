@@ -25,13 +25,14 @@ impl Sema {
         self_ty: Option<TypeId>,
     ) -> Result<(ConstVal, TypeId), RustError> {
         // Handle `<[T]>::len(slice_or_arr_ref)` and `<T>::const_fn(args)` in const expressions.
-        if let ExprKind::QualifiedPath {
-            self_ty: qself,
-            trait_path: None,
-            item,
-            ty_args: q_ty_args,
-            ..
-        } = &callee.kind
+        if let ExprKind::QualifiedPath(__qe) = &callee.kind
+            && let QualifiedPathExpr {
+                self_ty: qself,
+                trait_path: None,
+                item,
+                ty_args: q_ty_args,
+                ..
+            } = __qe.as_ref()
             && let Ok(qt) = self.resolve_type(qself, mod_id, self_ty)
         {
             if item == "len" && args.len() == 1 && matches!(self.types.get(qt), TypeKind::Slice(_))
@@ -102,11 +103,11 @@ impl Sema {
         }
         // Handle `core::any::TypeId::of::<T>()` in const context using the
         // exact same `TypeId(u32)` encoding as runtime `TypeId::of::<T>()`.
-        if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+        if let ExprKind::Path { segs, args: __pa } = &callee.kind
             && segs.len() >= 2
             && segs[segs.len() - 2] == "TypeId"
             && segs.last().map(String::as_str) == Some("of")
-            && ty_args.len() == 1
+            && __pa.ty_args().len() == 1
             && args.is_empty()
             && let Some(type_id_ty) = self.resolve_type_path(
                 &[
@@ -119,6 +120,7 @@ impl Sema {
                 None,
             )
         {
+            let ty_args = __pa.ty_args();
             let tid = self.eval_generic_type_arg(&ty_args[0], mod_id, self_ty, expr.span)?;
             return Ok((
                 ConstVal::Aggregate {
@@ -129,15 +131,16 @@ impl Sema {
             ));
         }
         // Handle `size_of::<T>()`, `align_of::<T>()`, `needs_drop::<T>()`, `variant_count::<T>()`.
-        if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+        if let ExprKind::Path { segs, args: __pa } = &callee.kind
             && let Some(last) = segs.last()
             && (last == "size_of"
                 || last == "align_of"
                 || last == "needs_drop"
                 || last == "variant_count")
-            && ty_args.len() == 1
+            && __pa.ty_args().len() == 1
             && args.is_empty()
         {
+            let ty_args = __pa.ty_args();
             let tid = self.eval_generic_type_arg(&ty_args[0], mod_id, self_ty, expr.span)?;
             if !self.is_const_layout_known(tid) {
                 return Err(RustError::new(
@@ -167,10 +170,10 @@ impl Sema {
             return Ok((ConstVal::Int(val as i128), TY_USIZE));
         }
         // Handle `size_of_val(val)` and `align_of_val(val)` in const context.
-        if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+        if let ExprKind::Path { segs, args: __pa } = &callee.kind
             && let Some(last) = segs.last()
             && (last == "size_of_val" || last == "align_of_val")
-            && ty_args.len() <= 1
+            && __pa.ty_args().len() <= 1
             && args.len() == 1
         {
             let (val, arg_ty) = self.eval_const_expr(&args[0], None, mod_id, self_ty)?;
@@ -228,11 +231,7 @@ impl Sema {
             return Ok((ConstVal::Int(result as i128), TY_USIZE));
         }
         // Handle `core::num::NonZero::new(n)` / `NonZeroU*::new(n)` in const context.
-        if let ExprKind::Path {
-            segs,
-            parent_ty_args,
-            ..
-        } = &callee.kind
+        if let ExprKind::Path { segs, args: __pa } = &callee.kind
             && segs.len() >= 2
             && segs.last().map(String::as_str) == Some("new")
             && matches!(
@@ -253,6 +252,7 @@ impl Sema {
             )
             && args.len() == 1
         {
+            let parent_ty_args = __pa.parent_ty_args();
             let alias_inner_hint = match segs[segs.len() - 2].as_str() {
                 "NonZeroU8" => Some(TY_U8),
                 "NonZeroU16" => Some(TY_U16),
@@ -371,10 +371,11 @@ impl Sema {
             }
         }
         // Handle `core::hint::black_box` in const context.
-        if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+        if let ExprKind::Path { segs, args: __pa } = &callee.kind
             && segs.last().is_some_and(|s| s == "black_box")
             && args.len() == 1
         {
+            let ty_args = __pa.ty_args();
             let hint = if let Some(ga) = ty_args.first()
                 && !matches!(
                     ga,
@@ -390,10 +391,11 @@ impl Sema {
             return self.eval_const_expr(&args[0], hint, mod_id, self_ty);
         }
         // Handle `core::mem::transmute` in const context.
-        if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+        if let ExprKind::Path { segs, args: __pa } = &callee.kind
             && segs.last().is_some_and(|s| s == "transmute")
             && args.len() == 1
         {
+            let ty_args = __pa.ty_args();
             let is_infer = |ga: &GenericArg| {
                 matches!(
                     ga,
@@ -434,12 +436,13 @@ impl Sema {
             }
         }
         // Handle `core::mem::zeroed::<T>()` / `conjure_zst::<T>()` in const context.
-        if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+        if let ExprKind::Path { segs, args: __pa } = &callee.kind
             && segs
                 .last()
                 .is_some_and(|s| s == "zeroed" || s == "conjure_zst")
             && args.is_empty()
         {
+            let ty_args = __pa.ty_args();
             let tid = if ty_args.len() == 1 {
                 self.eval_generic_type_arg(&ty_args[0], mod_id, self_ty, expr.span)?
             } else if let Some(exp) = expected_ty {
@@ -453,11 +456,12 @@ impl Sema {
             return Ok((out, tid));
         }
         // Handle `core::ptr::null::<T>()` / `null_mut::<T>()`.
-        if let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+        if let ExprKind::Path { segs, args: __pa } = &callee.kind
             && let Some(last) = segs.last()
             && (last == "null" || last == "null_mut")
             && args.is_empty()
         {
+            let ty_args = __pa.ty_args();
             let inner = if ty_args.len() == 1 {
                 self.eval_generic_type_arg(&ty_args[0], mod_id, self_ty, expr.span)?
             } else {
@@ -558,12 +562,9 @@ impl Sema {
             ));
         }
         // Handle tuple struct / tuple enum variant constant constructors.
-        if let ExprKind::Path {
-            segs,
-            parent_ty_args,
-            ty_args,
-        } = &callee.kind
-        {
+        if let ExprKind::Path { segs, args: __pa } = &callee.kind {
+            let parent_ty_args = __pa.parent_ty_args();
+            let ty_args = __pa.ty_args();
             let _ = parent_ty_args;
             // `CStr::from_bytes_with_nul_unchecked` / `CStr::from_bytes_with_nul`.
             if args.len() == 1
@@ -1003,7 +1004,8 @@ impl Sema {
                 {
                     return Some(exp);
                 }
-                if let Some(st) = self_ty
+                if args.is_empty()
+                    && let Some(st) = self_ty
                     && self
                         .mono_type_origin
                         .get(&st)
@@ -1071,15 +1073,17 @@ impl Sema {
                     for (gp, ma) in generics.iter().zip(omargs.iter()) {
                         match (gp, ma) {
                             (
-                                GenericParam::Type { name, .. },
+                                GenericParam::Type(__tp),
                                 crate::rust::sema::generics::MonoArg::Type(t),
                             ) => {
+                                let TypeGenericParam { name, .. } = __tp.as_ref();
                                 inf_types.insert(name.clone(), *t);
                             }
                             (
-                                GenericParam::Const { name, ty, .. },
+                                GenericParam::Const(__cp),
                                 crate::rust::sema::generics::MonoArg::Const(v),
                             ) => {
+                                let ConstGenericParam { name, ty, .. } = __cp.as_ref();
                                 let cty = self.resolve_type(ty, gmod, None).unwrap_or(TY_USIZE);
                                 inf_consts.insert(name.clone(), (*v, cty));
                             }
@@ -1105,14 +1109,16 @@ impl Sema {
                 let mut ok = true;
                 for gp in &generics {
                     match gp {
-                        GenericParam::Type { name, .. } => {
+                        GenericParam::Type(__tp) => {
+                            let TypeGenericParam { name, .. } = __tp.as_ref();
                             if let Some(&t) = inf_types.get(name) {
                                 mono_args.push(crate::rust::sema::generics::MonoArg::Type(t));
                             } else {
                                 ok = false;
                             }
                         }
-                        GenericParam::Const { name, .. } => {
+                        GenericParam::Const(__cp) => {
+                            let ConstGenericParam { name, .. } = __cp.as_ref();
                             if let Some(&(v, _)) = inf_consts.get(name) {
                                 mono_args.push(crate::rust::sema::generics::MonoArg::Const(v));
                             } else {
@@ -1189,14 +1195,16 @@ impl Sema {
                 let mut ok = true;
                 for gp in &generics {
                     match gp {
-                        GenericParam::Type { name, .. } => {
+                        GenericParam::Type(__tp) => {
+                            let TypeGenericParam { name, .. } = __tp.as_ref();
                             if let Some(&t) = inf_types.get(name) {
                                 mono_args.push(crate::rust::sema::generics::MonoArg::Type(t));
                             } else {
                                 ok = false;
                             }
                         }
-                        GenericParam::Const { name, .. } => {
+                        GenericParam::Const(__cp) => {
+                            let ConstGenericParam { name, .. } = __cp.as_ref();
                             if let Some(&(v, _)) = inf_consts.get(name) {
                                 mono_args.push(crate::rust::sema::generics::MonoArg::Const(v));
                             } else {
@@ -1348,7 +1356,7 @@ impl Sema {
                             self.pending_impls[pi].block.items.iter().find_map(|it| {
                                 match &it.kind {
                                     ItemKind::Fn(f) if f.is_const && f.name == *mname => {
-                                        Some(f.clone())
+                                        Some(f.as_ref().clone())
                                     }
                                     _ => None,
                                 }
@@ -1498,7 +1506,7 @@ impl Sema {
                                 self.pending_impls[pi].block.items.iter().find_map(|it| {
                                     match &it.kind {
                                         ItemKind::Fn(f) if f.is_const && f.name == *last => {
-                                            Some(f.clone())
+                                            Some(f.as_ref().clone())
                                         }
                                         _ => None,
                                     }
@@ -1604,9 +1612,9 @@ impl Sema {
     ) -> Result<(ConstVal, TypeId), RustError> {
         if matches!(method, "make_ascii_lowercase" | "make_ascii_uppercase")
             && args.is_empty()
-            && let ExprKind::Path { segs, ty_args, .. } = &receiver.kind
+            && let ExprKind::Path { segs, args: __pa } = &receiver.kind
             && segs.len() == 1
-            && ty_args.is_empty()
+            && __pa.ty_args().is_empty()
         {
             let to_lower = method == "make_ascii_lowercase";
             let mut target_loc: Option<(usize, String)> = None;
@@ -1662,8 +1670,8 @@ impl Sema {
         // const/static slices and arrays (e.g. `while i < forms.len()`).
         if (method == "len" || method == "is_empty")
             && args.is_empty()
-            && let ExprKind::Path { segs, ty_args, .. } = &receiver.kind
-            && ty_args.is_empty()
+            && let ExprKind::Path { segs, args: __pa } = &receiver.kind
+            && __pa.ty_args().is_empty()
         {
             let borrowed = self.resolve_borrowed_const_path(segs, mod_id, self_ty);
             if let Some((rv_ref, rty)) = borrowed {
@@ -2751,14 +2759,16 @@ impl Sema {
             if !fdecl.generics.is_empty() {
                 for (gp, ga) in fdecl.generics.iter().zip(expr_ty_args.iter()) {
                     match (gp, ga) {
-                        (GenericParam::Type { name, .. }, GenericArg::Type(te))
-                            if !matches!(te.kind, TypeExprKind::Infer) =>
+                        (GenericParam::Type(__tp), GenericArg::Type(te))
+                            if let TypeGenericParam { name, .. } = __tp.as_ref()
+                                && !matches!(te.kind, TypeExprKind::Infer) =>
                         {
                             if let Ok(t) = self.resolve_type(te, mod_id, self_ty) {
                                 subst.types.insert(name.clone(), t);
                             }
                         }
-                        (GenericParam::Const { name, ty, .. }, arg) => {
+                        (GenericParam::Const(__cp), arg) => {
+                            let ConstGenericParam { name, ty, .. } = __cp.as_ref();
                             if let Ok(cty) = self.resolve_type(ty, imp_mod, Some(base_ty))
                                 && let Ok(v) = self
                                     .eval_generic_const_arg(arg, cty, mod_id, self_ty, expr.span)
@@ -2825,7 +2835,9 @@ impl Sema {
                         .items
                         .iter()
                         .find_map(|it| match &it.kind {
-                            ItemKind::Fn(f) if f.is_const && f.name == *method => Some(f.clone()),
+                            ItemKind::Fn(f) if f.is_const && f.name == *method => {
+                                Some(f.as_ref().clone())
+                            }
                             _ => None,
                         })
             {

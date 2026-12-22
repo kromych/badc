@@ -239,7 +239,7 @@ impl<'a> BodyChecker<'a> {
 
         let ty = if options.noreturn { TY_NEVER } else { TY_UNIT };
         Ok(HirExpr {
-            kind: HirExprKind::InlineAsm {
+            kind: HirExprKind::InlineAsm(Box::new(HirInlineAsm {
                 template: translated,
                 operands: hir_operands,
                 labels,
@@ -250,7 +250,7 @@ impl<'a> BodyChecker<'a> {
                 clobber_memory: !options.nomem && !options.readonly,
                 volatile: !options.pure_asm,
                 noreturn: options.noreturn,
-            },
+            })),
             ty,
             span,
         })
@@ -346,11 +346,11 @@ impl<'a> BodyChecker<'a> {
             span,
         )?;
         Ok(HirExpr {
-            kind: HirExprKind::NakedAsm {
+            kind: HirExprKind::NakedAsm(Box::new(HirNakedAsm {
                 template: translated,
                 sym_fns,
                 sym_globals,
-            },
+            })),
             ty: TY_NEVER,
             span,
         })
@@ -365,14 +365,14 @@ impl super::super::Sema {
             let mut bc = BodyChecker::new_minimal(self, item.mod_id, item.file);
             match bc.check_naked_asm(&item.templates, &item.operands, &item.options, item.span) {
                 Ok(HirExpr {
-                    kind:
-                        HirExprKind::NakedAsm {
-                            template,
-                            sym_fns,
-                            sym_globals,
-                        },
+                    kind: HirExprKind::NakedAsm(na),
                     ..
                 }) => {
+                    let HirNakedAsm {
+                        template,
+                        sym_fns,
+                        sym_globals,
+                    } = *na;
                     self.file_asm.push(HirGlobalAsm {
                         template,
                         sym_fns,

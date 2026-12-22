@@ -56,8 +56,7 @@ impl<'a> Parser<'a> {
                 PatKind::Path(segs) => Some(Expr {
                     kind: ExprKind::Path {
                         segs: segs.clone(),
-                        parent_ty_args: Vec::new(),
-                        ty_args: Vec::new(),
+                        args: PathArgs::EMPTY,
                     },
                     span: p.span,
                 }),
@@ -171,13 +170,13 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let (next_item, nend) = self.expect_ident()?;
                 let prev_as_ty = TypeExpr {
-                    kind: TypeExprKind::Qualified {
+                    kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
                         self_ty: Box::new(cur_self_ty),
                         trait_path: cur_trait_path,
                         trait_args: cur_trait_args,
                         assoc: item,
                         args: Vec::new(),
-                    },
+                    })),
                     span: start.merge(end),
                 };
                 cur_self_ty = prev_as_ty;
@@ -194,13 +193,13 @@ impl<'a> Parser<'a> {
                 let inclusive = self.at(&TokenKind::DotDotEq) || self.at(&TokenKind::DotDotDot);
                 self.bump();
                 let lo = Expr {
-                    kind: ExprKind::QualifiedPath {
+                    kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
                         self_ty: Box::new(cur_self_ty),
                         trait_path: cur_trait_path,
                         trait_args: cur_trait_args,
                         item,
                         ty_args: Vec::new(),
-                    },
+                    })),
                     span: qspan,
                 };
                 let (hi, rend) = if self.is_pat_range_bound_start() {
@@ -220,12 +219,12 @@ impl<'a> Parser<'a> {
                 });
             }
             return Ok(Pat {
-                kind: PatKind::QualifiedPath {
+                kind: PatKind::QualifiedPath(Box::new(QualifiedPathPat {
                     self_ty: Box::new(cur_self_ty),
                     trait_path: cur_trait_path,
                     trait_args: cur_trait_args,
                     item,
-                },
+                })),
                 span: qspan,
             });
         }
@@ -324,7 +323,7 @@ impl<'a> Parser<'a> {
                 while !self.at(&TokenKind::RParen) && !self.at_eof() {
                     if self.eat(&TokenKind::DotDot) {
                         if rest_pos.is_none() {
-                            rest_pos = Some(elems.len());
+                            rest_pos = Some(elems.len() as u32);
                         }
                         if !self.eat(&TokenKind::Comma) {
                             break;
@@ -390,11 +389,11 @@ impl<'a> Parser<'a> {
             }
             let end = self.expect(&TokenKind::RBracket)?;
             return Ok(Pat {
-                kind: PatKind::Slice {
+                kind: PatKind::Slice(Box::new(SlicePat {
                     prefix,
                     rest,
                     suffix,
-                },
+                })),
                 span: start.merge(end),
             });
         }
@@ -426,7 +425,7 @@ impl<'a> Parser<'a> {
             }
             let end = self.tokens[self.pos.saturating_sub(1)].span;
             return Ok(Pat {
-                kind: PatKind::Lit(lit_pat),
+                kind: PatKind::Lit(Box::new(lit_pat)),
                 span: start.merge(end),
             });
         }
@@ -446,7 +445,7 @@ impl<'a> Parser<'a> {
                         ));
                     };
                     let mut pspan = start.merge(close_sp);
-                    let mut pat_ty_args = args;
+                    let mut pat_ty_args = args.into_vec();
                     while self.at(&TokenKind::ColonColon) && self.peek(1).kind != TokenKind::Lt {
                         self.bump();
                         let (seg, ssp) = self.expect_path_seg()?;
@@ -510,14 +509,14 @@ impl<'a> Parser<'a> {
                         ExprKind::ByteLit(b) => Some(LitPat::Byte(b)),
                         ExprKind::IntLit { value, suffix } => Some(LitPat::Int {
                             neg: false,
-                            value,
+                            value: value.get(),
                             suffix,
                         }),
                         _ => None,
                     };
                     if let Some(lp) = lit {
                         return Ok(Pat {
-                            kind: PatKind::Lit(lp),
+                            kind: PatKind::Lit(Box::new(lp)),
                             span: full_span,
                         });
                     }
@@ -545,8 +544,7 @@ impl<'a> Parser<'a> {
                 let lo = Expr {
                     kind: ExprKind::Path {
                         segs,
-                        parent_ty_args: Vec::new(),
-                        ty_args: Vec::new(),
+                        args: PathArgs::EMPTY,
                     },
                     span: pspan,
                 };
@@ -588,11 +586,11 @@ impl<'a> Parser<'a> {
                 }
                 let end = self.expect(&TokenKind::RParen)?;
                 return Ok(Pat {
-                    kind: PatKind::TupleStruct {
+                    kind: PatKind::TupleStruct(Box::new(TupleStructPat {
                         path: segs,
                         elems,
                         rest_pos,
-                    },
+                    })),
                     span: pspan.merge(end),
                 });
             }
@@ -652,12 +650,12 @@ impl<'a> Parser<'a> {
                 }
                 let end = self.expect(&TokenKind::RBrace)?;
                 return Ok(Pat {
-                    kind: PatKind::Struct {
+                    kind: PatKind::Struct(Box::new(StructPat {
                         path: segs,
                         ty_args: pat_ty_args,
                         fields,
                         rest,
-                    },
+                    })),
                     span: pspan.merge(end),
                 });
             }
@@ -687,18 +685,18 @@ impl<'a> Parser<'a> {
                 let mut parent_segs = segs;
                 let item = parent_segs.pop().unwrap();
                 return Ok(Pat {
-                    kind: PatKind::QualifiedPath {
+                    kind: PatKind::QualifiedPath(Box::new(QualifiedPathPat {
                         self_ty: Box::new(TypeExpr {
                             kind: TypeExprKind::Path {
                                 segs: parent_segs,
-                                args: parent_ty_args,
+                                args: parent_ty_args.into(),
                             },
                             span: pspan,
                         }),
                         trait_path: None,
                         trait_args: Vec::new(),
                         item,
-                    },
+                    })),
                     span: pspan,
                 });
             }
@@ -799,8 +797,7 @@ impl<'a> Parser<'a> {
             return Ok(Expr {
                 kind: ExprKind::Path {
                     segs,
-                    parent_ty_args: Vec::new(),
-                    ty_args: Vec::new(),
+                    args: PathArgs::EMPTY,
                 },
                 span,
             });
@@ -818,7 +815,7 @@ fn lit_pat_to_expr(lp: &LitPat, span: Span) -> Expr {
         LitPat::Int { neg, value, suffix } => {
             let lit = Expr {
                 kind: ExprKind::IntLit {
-                    value: *value,
+                    value: IntLitVal::new(*value),
                     suffix: *suffix,
                 },
                 span,
@@ -837,11 +834,11 @@ fn lit_pat_to_expr(lp: &LitPat, span: Span) -> Expr {
         }
         LitPat::Float { neg, value, suffix } => {
             let lit = Expr {
-                kind: ExprKind::FloatLit {
+                kind: ExprKind::FloatLit(Box::new(FloatLitExpr {
                     value: *value,
                     suffix: *suffix,
                     raw: String::new(),
-                },
+                })),
                 span,
             };
             if *neg {

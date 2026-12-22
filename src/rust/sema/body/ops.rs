@@ -34,7 +34,7 @@ impl<'a> BodyChecker<'a> {
         }
         let hpat = self.check_pat(pat, sty)?;
         Ok(HirExpr {
-            kind: HirExprKind::Match {
+            kind: HirExprKind::Match(Box::new(HirMatch {
                 scrutinee: Box::new(hs),
                 arms: vec![
                     HirMatchArm {
@@ -63,7 +63,7 @@ impl<'a> BodyChecker<'a> {
                     },
                 ],
                 drop_before_else: false,
-            },
+            })),
             ty: TY_BOOL,
             span,
         })
@@ -180,14 +180,11 @@ impl<'a> BodyChecker<'a> {
             if args.len() != 1 {
                 return false;
             }
-            let ExprKind::Path {
-                segs,
-                parent_ty_args,
-                ty_args,
-            } = &callee.kind
-            else {
+            let ExprKind::Path { segs, args: __pa } = &callee.kind else {
                 return false;
             };
+            let parent_ty_args = __pa.parent_ty_args();
+            let ty_args = __pa.ty_args();
             let arg0 = match &args[0].kind {
                 ExprKind::Unary {
                     op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
@@ -204,9 +201,9 @@ impl<'a> BodyChecker<'a> {
                     ExprKind::Call { callee: ic, .. }
                         if matches!(
                             &ic.kind,
-                            ExprKind::Path { segs: isegs, parent_ty_args: ipta, ty_args: ita }
-                                if ipta.is_empty()
-                                    && ita.is_empty()
+                            ExprKind::Path { segs: isegs, args: __pa }
+                                if __pa.parent_ty_args().is_empty()
+                                    && __pa.ty_args().is_empty()
                                     && isegs.len() >= 2
                                     && matches!(
                                         isegs.last().map(String::as_str),
@@ -249,9 +246,9 @@ impl<'a> BodyChecker<'a> {
             }
             matches!(
                 &callee.kind,
-                ExprKind::Path { segs, parent_ty_args, ty_args }
-                    if parent_ty_args.is_empty()
-                        && ty_args.is_empty()
+                ExprKind::Path { segs, args: __pa }
+                    if __pa.parent_ty_args().is_empty()
+                        && __pa.ty_args().is_empty()
                         && segs.last().map(String::as_str) == Some("black_box")
             ) && (is_untyped_num_lit(&args[0])
                 || is_untyped_int_expr(&args[0])
@@ -271,14 +268,11 @@ impl<'a> BodyChecker<'a> {
             || (is_cmp && (is_ctor_with_untyped(rhs) || is_untyped_int_tuple(rhs)));
         if matches!(op, BinOpKind::Eq | BinOpKind::Ne) {
             let deferred_opt_local = |this: &Self, e: &Expr| -> Option<LocalId> {
-                let ExprKind::Path {
-                    segs,
-                    parent_ty_args,
-                    ty_args,
-                } = &e.kind
-                else {
+                let ExprKind::Path { segs, args: __pa } = &e.kind else {
                     return None;
                 };
+                let parent_ty_args = __pa.parent_ty_args();
+                let ty_args = __pa.ty_args();
                 if segs.len() != 1 || !parent_ty_args.is_empty() || !ty_args.is_empty() {
                     return None;
                 }
@@ -334,14 +328,11 @@ impl<'a> BodyChecker<'a> {
             if args.len() != 1 {
                 return None;
             }
-            let ExprKind::Path {
-                segs,
-                parent_ty_args,
-                ty_args,
-            } = &callee.kind
-            else {
+            let ExprKind::Path { segs, args: __pa } = &callee.kind else {
                 return None;
             };
+            let parent_ty_args = __pa.parent_ty_args();
+            let ty_args = __pa.ty_args();
             if parent_ty_args.is_empty()
                 && ty_args.is_empty()
                 && segs.last().map(String::as_str) == Some("Ok")
@@ -352,12 +343,13 @@ impl<'a> BodyChecker<'a> {
             }
         }
         fn is_ok_as_deref_call(e: &Expr) -> bool {
-            if let ExprKind::MethodCall {
-                receiver,
-                method,
-                ty_args,
-                args,
-            } = &e.kind
+            if let ExprKind::MethodCall(__mc) = &e.kind
+                && let MethodCallExpr {
+                    receiver,
+                    method,
+                    ty_args,
+                    args,
+                } = __mc.as_ref()
                 && matches!(method.as_str(), "as_deref" | "as_deref_mut")
                 && ty_args.is_empty()
                 && args.is_empty()
@@ -563,7 +555,8 @@ impl<'a> BodyChecker<'a> {
                 }
             );
             let l_exp = if is_cmp {
-                if let ExprKind::MethodCall { method, args, .. } = &lhs.kind
+                if let ExprKind::MethodCall(__mc) = &lhs.kind
+                    && let MethodCallExpr { method, args, .. } = __mc.as_ref()
                     && args.is_empty()
                     && matches!(
                         method.as_str(),
@@ -586,11 +579,19 @@ impl<'a> BodyChecker<'a> {
                     })
                     .or_else(|| {
                         if !is_shift
-                            && let ExprKind::MethodCall { method, args, .. } = &lhs.kind
+                            && let ExprKind::MethodCall(__mc) = &lhs.kind
+                            && let MethodCallExpr { method, args, .. } = __mc.as_ref()
                             && args.is_empty()
                             && method == "into"
                         {
                             self.quick_infer_expr_ty(rhs)
+                        } else if !is_cmp
+                            && !is_shift
+                            && !exp_is_num_or_bool
+                            && expected.is_some()
+                            && self.expr_has_unbound_generic_ret(lhs)
+                        {
+                            expected
                         } else {
                             None
                         }
@@ -657,9 +658,30 @@ impl<'a> BodyChecker<'a> {
                     BinOpKind::BitXor => Some("BitXor"),
                     _ => None,
                 };
+                let rhs_ret_gid = if let ExprKind::Call { callee, .. } = &rhs.kind
+                    && let ExprKind::Path { segs, args: __pa } = &callee.kind
+                    && __pa.parent_ty_args().is_empty()
+                    && __pa.ty_args().is_empty()
+                    && let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id)
+                {
+                    let gf = &self.sema.generic_fns[gfid.0 as usize];
+                    if let Some(TypeExpr {
+                        kind: TypeExprKind::Path { segs: rsegs, .. },
+                        ..
+                    }) = &gf.decl.ret
+                    {
+                        self.sema
+                            .resolve_generic_type_path(rsegs, gf.mod_id)
+                            .map(|g| self.unwrap_generic_type_alias(g))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let inferred = trait_name.and_then(|tname| {
                     let tid = self.resolve_core_ops_trait(tname)?;
-                    self.infer_ops_rhs_for_type(hl.ty, tid, tname, want_int_opt, 0)
+                    self.infer_ops_rhs_for_type(hl.ty, tid, tname, want_int_opt, rhs_ret_gid, 0)
                 });
                 inferred.or(Some(hl.ty))
             } else if !is_cmp && !self.sema.types.is_numeric(hl.ty) && hl.ty != TY_BOOL {
@@ -701,10 +723,10 @@ impl<'a> BodyChecker<'a> {
                 return Ok(HirExpr {
                     kind: HirExprKind::Block {
                         label_id: None,
-                        block: HirBlock {
+                        block: Box::new(HirBlock {
                             stmts: vec![
                                 HirStmt::Let {
-                                    pat: HirPat {
+                                    pat: Box::new(HirPat {
                                         kind: HirPatKind::Binding {
                                             local: s_lid,
                                             by_ref: false,
@@ -712,8 +734,8 @@ impl<'a> BodyChecker<'a> {
                                         },
                                         ty: str_ty,
                                         span,
-                                    },
-                                    init: Some(hl),
+                                    }),
+                                    init: Some(Box::new(hl)),
                                     span,
                                 },
                                 HirStmt::Expr {
@@ -749,7 +771,7 @@ impl<'a> BodyChecker<'a> {
                             })),
                             ty: str_ty,
                             span,
-                        },
+                        }),
                     },
                     ty: str_ty,
                     span,
@@ -1722,14 +1744,10 @@ impl<'a> BodyChecker<'a> {
 
     pub(super) fn check_mut_place_expr(&mut self, lhs: &Expr) -> Result<HirExpr, RustError> {
         if let ExprKind::Field { base, field } = &lhs.kind {
-            if let ExprKind::Path {
-                segs,
-                parent_ty_args,
-                ty_args,
-            } = &base.kind
+            if let ExprKind::Path { segs, args: __pa } = &base.kind
                 && segs.len() == 1
-                && parent_ty_args.is_empty()
-                && ty_args.is_empty()
+                && __pa.parent_ty_args().is_empty()
+                && __pa.ty_args().is_empty()
                 && let Some(fname) = super::super::closures::field_name_key(field)
                 && self.lookup_local(&segs[0]).is_none()
                 && let Some(cap) = self.emit_captured_field_access(&segs[0], &fname, lhs.span)
@@ -2309,8 +2327,12 @@ impl<'a> BodyChecker<'a> {
                         .generics
                         .iter()
                         .all(|gp| match gp {
-                            GenericParam::Type { name, .. } => impl_subst.types.contains_key(name),
-                            GenericParam::Const { name, .. } => {
+                            GenericParam::Type(__tp) => {
+                                let TypeGenericParam { name, .. } = __tp.as_ref();
+                                impl_subst.types.contains_key(name)
+                            }
+                            GenericParam::Const(__cp) => {
+                                let ConstGenericParam { name, .. } = __cp.as_ref();
                                 impl_subst.consts.contains_key(name)
                             }
                         })
@@ -2794,12 +2816,14 @@ impl<'a> BodyChecker<'a> {
             let mut mono_args = Vec::with_capacity(impl_generics.len());
             for gp in &impl_generics {
                 match gp {
-                    GenericParam::Type { name, .. } => {
+                    GenericParam::Type(__tp) => {
+                        let TypeGenericParam { name, .. } = __tp.as_ref();
                         if let Some(&tid) = impl_subst.types.get(name) {
                             mono_args.push(MonoArg::Type(tid));
                         }
                     }
-                    GenericParam::Const { name, .. } => {
+                    GenericParam::Const(__cp) => {
+                        let ConstGenericParam { name, .. } = __cp.as_ref();
                         if let Some(&(val, _)) = impl_subst.consts.get(name) {
                             mono_args.push(MonoArg::Const(val));
                         }
@@ -2903,11 +2927,12 @@ impl<'a> BodyChecker<'a> {
             let pname = &psegs[0];
             self.sema.push_subst(subst);
             for gp in &imp_blk.generics {
-                if let GenericParam::Type {
-                    name,
-                    trait_bound_args,
-                    ..
-                } = gp
+                if let GenericParam::Type(__tp) = gp
+                    && let TypeGenericParam {
+                        name,
+                        trait_bound_args,
+                        ..
+                    } = __tp.as_ref()
                     && name == pname
                 {
                     for (bp, ba) in trait_bound_args {
@@ -3017,6 +3042,7 @@ impl<'a> BodyChecker<'a> {
         tid: TraitId,
         tname: &str,
         want_int_opt: Option<bool>,
+        rhs_ret_gid: Option<GenericTypeId>,
         depth: u8,
     ) -> Option<TypeId> {
         if depth >= 3 {
@@ -3073,12 +3099,12 @@ impl<'a> BodyChecker<'a> {
                 && pa.is_empty()
             {
                 let rparam = segs[0].as_str();
-                if let Some(GenericParam::Type {
-                    trait_bound_args, ..
-                }) = block
+                if let Some(GenericParam::Type(__tp)) = block
                     .generics
                     .iter()
-                    .find(|gp| matches!(gp, GenericParam::Type { name, .. } if name == rparam))
+                    .find(|gp| matches!(gp, GenericParam::Type(__tp1) if { let TypeGenericParam { name, .. } = __tp1.as_ref(); name == rparam })) && let TypeGenericParam {
+                    trait_bound_args, ..
+                } = __tp.as_ref()
                 {
                     for (bp, bargs) in trait_bound_args {
                         if bp.last().map(String::as_str) == Some("Into")
@@ -3093,11 +3119,12 @@ impl<'a> BodyChecker<'a> {
                 }
                 if rhs_ty.is_none() {
                     for gp in &block.generics {
-                        if let GenericParam::Type {
-                            name,
-                            trait_bound_args,
-                            ..
-                        } = gp
+                        if let GenericParam::Type(__tp) = gp
+                            && let TypeGenericParam {
+                                name,
+                                trait_bound_args,
+                                ..
+                            } = __tp.as_ref()
                             && let Some(&inner_lhs) = inf_t.get(name)
                         {
                             for (bp, bargs) in trait_bound_args {
@@ -3164,12 +3191,29 @@ impl<'a> BodyChecker<'a> {
             if rhs_ty.is_none()
                 && let Some(sub_lhs) = recurse_lhs
             {
-                rhs_ty = self.infer_ops_rhs_for_type(sub_lhs, tid, tname, want_int_opt, depth + 1);
+                rhs_ty = self.infer_ops_rhs_for_type(
+                    sub_lhs,
+                    tid,
+                    tname,
+                    want_int_opt,
+                    rhs_ret_gid,
+                    depth + 1,
+                );
             }
-            let kind_ok = rhs_ty.is_some_and(|rt| match want_int_opt {
-                Some(true) => self.sema.types.is_int(rt),
-                Some(false) => self.sema.types.is_float(rt),
-                None => true,
+            let kind_ok = rhs_ty.is_some_and(|rt| {
+                let num_ok = match want_int_opt {
+                    Some(true) => self.sema.types.is_int(rt),
+                    Some(false) => self.sema.types.is_float(rt),
+                    None => true,
+                };
+                let gid_ok = rhs_ret_gid.is_none_or(|rg| {
+                    self.sema
+                        .mono_type_origin
+                        .get(&rt)
+                        .map(|(g, _)| self.unwrap_generic_type_alias(*g))
+                        == Some(rg)
+                });
+                num_ok && gid_ok
             });
             if let Some(rt) = rhs_ty
                 && kind_ok

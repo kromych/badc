@@ -466,7 +466,7 @@ impl<'a> DropElaborator<'a> {
             let mut prefix = Vec::with_capacity(self.flag_inits.len() + new_body.stmts.len());
             for &(flid, init_val) in &self.flag_inits {
                 prefix.push(HirStmt::Let {
-                    pat: HirPat {
+                    pat: Box::new(HirPat {
                         kind: HirPatKind::Binding {
                             local: flid,
                             by_ref: false,
@@ -474,12 +474,12 @@ impl<'a> DropElaborator<'a> {
                         },
                         ty: TY_BOOL,
                         span,
-                    },
-                    init: Some(HirExpr {
+                    }),
+                    init: Some(Box::new(HirExpr {
                         kind: HirExprKind::BoolLit(init_val),
                         ty: TY_BOOL,
                         span,
-                    }),
+                    })),
                     span,
                 });
             }
@@ -770,7 +770,7 @@ impl<'a> DropElaborator<'a> {
             let rty = tail.ty;
             let rlid = self.alloc_local(String::from("__blk_ret"), rty, false, span);
             blk.stmts.push(HirStmt::Let {
-                pat: HirPat {
+                pat: Box::new(HirPat {
                     kind: HirPatKind::Binding {
                         local: rlid,
                         by_ref: false,
@@ -778,8 +778,8 @@ impl<'a> DropElaborator<'a> {
                     },
                     ty: rty,
                     span,
-                },
-                init: Some(*tail),
+                }),
+                init: Some(tail),
                 span,
             });
             blk.stmts.extend(drops);
@@ -855,7 +855,7 @@ impl<'a> DropElaborator<'a> {
                 let rty = etail.ty;
                 let rlid = self.alloc_local(String::from("__tail_res"), rty, false, tspan);
                 out_stmts.push(HirStmt::Let {
-                    pat: HirPat {
+                    pat: Box::new(HirPat {
                         kind: HirPatKind::Binding {
                             local: rlid,
                             by_ref: false,
@@ -863,8 +863,8 @@ impl<'a> DropElaborator<'a> {
                         },
                         ty: rty,
                         span: tspan,
-                    },
-                    init: Some(etail),
+                    }),
+                    init: Some(Box::new(etail)),
                     span: tspan,
                 });
                 out_stmts.extend(temp_drops);
@@ -912,7 +912,7 @@ impl<'a> DropElaborator<'a> {
                         let tmp = self.register_temp_local(ee.ty, false, temp_idx, span)?;
                         let tmp_ty = ee.ty;
                         out.push(HirStmt::Let {
-                            pat: HirPat {
+                            pat: Box::new(HirPat {
                                 kind: HirPatKind::Binding {
                                     local: tmp,
                                     by_ref: false,
@@ -920,8 +920,8 @@ impl<'a> DropElaborator<'a> {
                                 },
                                 ty: tmp_ty,
                                 span,
-                            },
-                            init: Some(ee),
+                            }),
+                            init: Some(Box::new(ee)),
                             span,
                         });
                         out.extend(self.set_local_live_stmts(tmp, true, span));
@@ -960,6 +960,7 @@ impl<'a> DropElaborator<'a> {
                     }
                     return Ok(());
                 };
+                let init_expr = *init_expr;
 
                 let is_for_scrutinee = matches!(
                     &pat.kind,
@@ -995,7 +996,7 @@ impl<'a> DropElaborator<'a> {
                         let einit = self.elaborate_expr(init_expr, init_extend)?;
                         out.push(HirStmt::Let {
                             pat,
-                            init: Some(einit),
+                            init: Some(Box::new(einit)),
                             span,
                         });
                         if is_for_scrutinee {
@@ -1015,7 +1016,7 @@ impl<'a> DropElaborator<'a> {
                             let pe = self.elaborate_place_subexprs(init_expr)?;
                             out.push(HirStmt::Let {
                                 pat,
-                                init: Some(pe),
+                                init: Some(Box::new(pe)),
                                 span,
                             });
                         } else {
@@ -1025,7 +1026,7 @@ impl<'a> DropElaborator<'a> {
                                     self.register_temp_local(einit.ty, false, temp_idx, span)?;
                                 let tty = einit.ty;
                                 out.push(HirStmt::Let {
-                                    pat: HirPat {
+                                    pat: Box::new(HirPat {
                                         kind: HirPatKind::Binding {
                                             local: tmp,
                                             by_ref: false,
@@ -1033,15 +1034,15 @@ impl<'a> DropElaborator<'a> {
                                         },
                                         ty: tty,
                                         span,
-                                    },
-                                    init: Some(einit),
+                                    }),
+                                    init: Some(Box::new(einit)),
                                     span,
                                 });
                                 out.extend(self.set_local_live_stmts(tmp, true, span));
                             } else {
                                 out.push(HirStmt::Let {
                                     pat,
-                                    init: Some(einit),
+                                    init: Some(Box::new(einit)),
                                     span,
                                 });
                             }
@@ -1060,7 +1061,7 @@ impl<'a> DropElaborator<'a> {
                             let moved_fields = pat_moved_field_indices(&pat, &self.drop_info);
                             out.push(HirStmt::Let {
                                 pat,
-                                init: Some(pe),
+                                init: Some(Box::new(pe)),
                                 span,
                             });
                             for &(lid, _) in &by_val_locals {
@@ -1090,7 +1091,7 @@ impl<'a> DropElaborator<'a> {
                                 )?;
                                 let tty = einit.ty;
                                 out.push(HirStmt::Let {
-                                    pat: HirPat {
+                                    pat: Box::new(HirPat {
                                         kind: HirPatKind::Binding {
                                             local: tmp,
                                             by_ref: false,
@@ -1098,18 +1099,18 @@ impl<'a> DropElaborator<'a> {
                                         },
                                         ty: tty,
                                         span,
-                                    },
-                                    init: Some(einit),
+                                    }),
+                                    init: Some(Box::new(einit)),
                                     span,
                                 });
                                 out.extend(self.set_local_live_stmts(tmp, true, span));
                                 out.push(HirStmt::Let {
                                     pat,
-                                    init: Some(HirExpr {
+                                    init: Some(Box::new(HirExpr {
                                         kind: HirExprKind::Local(tmp),
                                         ty: tty,
                                         span,
-                                    }),
+                                    })),
                                     span,
                                 });
                                 for &(lid, _) in &by_val_locals {
@@ -1124,7 +1125,7 @@ impl<'a> DropElaborator<'a> {
                             } else {
                                 out.push(HirStmt::Let {
                                     pat,
-                                    init: Some(einit),
+                                    init: Some(Box::new(einit)),
                                     span,
                                 });
                                 for &(lid, _) in &by_val_locals {
@@ -1262,24 +1263,25 @@ impl<'a> DropElaborator<'a> {
                 ty,
                 span,
             }),
-            HirExprKind::Await {
-                into_fut,
-                fut_ty,
-                poll_fn,
-                poll_dyn_slot,
-                poll_ret_ty,
-                await_idx,
-            } => {
+            HirExprKind::Await(aw) => {
+                let HirAwait {
+                    into_fut,
+                    fut_ty,
+                    poll_fn,
+                    poll_dyn_slot,
+                    poll_ret_ty,
+                    await_idx,
+                } = *aw;
                 let efut = self.elaborate_expr(*into_fut, None)?;
                 Ok(HirExpr {
-                    kind: HirExprKind::Await {
+                    kind: HirExprKind::Await(Box::new(HirAwait {
                         into_fut: Box::new(efut),
                         fut_ty,
                         poll_fn,
                         poll_dyn_slot,
                         poll_ret_ty,
                         await_idx,
-                    },
+                    })),
                     ty,
                     span,
                 })
@@ -1306,7 +1308,7 @@ impl<'a> DropElaborator<'a> {
                 if self.drop_info.contains_key(&lid) {
                     let mv = self.alloc_local(String::from("__mv"), ty, false, span);
                     let mut stmts = vec![HirStmt::Let {
-                        pat: HirPat {
+                        pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
                                 local: mv,
                                 by_ref: false,
@@ -1314,12 +1316,12 @@ impl<'a> DropElaborator<'a> {
                             },
                             ty,
                             span,
-                        },
-                        init: Some(HirExpr {
+                        }),
+                        init: Some(Box::new(HirExpr {
                             kind: HirExprKind::Local(lid),
                             ty,
                             span,
-                        }),
+                        })),
                         span,
                     }];
                     stmts.extend(self.set_local_live_stmts(lid, false, span));
@@ -1329,7 +1331,7 @@ impl<'a> DropElaborator<'a> {
                     return Ok(HirExpr {
                         kind: HirExprKind::Block {
                             label_id: None,
-                            block: HirBlock {
+                            block: Box::new(HirBlock {
                                 stmts,
                                 tail: Some(Box::new(HirExpr {
                                     kind: HirExprKind::Local(mv),
@@ -1338,7 +1340,7 @@ impl<'a> DropElaborator<'a> {
                                 })),
                                 ty,
                                 span,
-                            },
+                            }),
                         },
                         ty,
                         span,
@@ -1402,7 +1404,7 @@ impl<'a> DropElaborator<'a> {
                 );
                 let mv = self.alloc_local(String::from("__box_mv"), ty, false, span);
                 let mut stmts = vec![HirStmt::Let {
-                    pat: HirPat {
+                    pat: Box::new(HirPat {
                         kind: HirPatKind::Binding {
                             local: mv,
                             by_ref: false,
@@ -1410,15 +1412,15 @@ impl<'a> DropElaborator<'a> {
                         },
                         ty,
                         span,
-                    },
-                    init: Some(HirExpr {
+                    }),
+                    init: Some(Box::new(HirExpr {
                         kind: HirExprKind::Unary {
                             op: UnaryOp::Deref,
                             expr: inner.clone(),
                         },
                         ty,
                         span,
-                    }),
+                    })),
                     span,
                 }];
                 if has_box_free_slot {
@@ -1464,7 +1466,7 @@ impl<'a> DropElaborator<'a> {
                 Ok(HirExpr {
                     kind: HirExprKind::Block {
                         label_id: None,
-                        block: HirBlock {
+                        block: Box::new(HirBlock {
                             stmts,
                             tail: Some(Box::new(HirExpr {
                                 kind: HirExprKind::Local(mv),
@@ -1473,7 +1475,7 @@ impl<'a> DropElaborator<'a> {
                             })),
                             ty,
                             span,
-                        },
+                        }),
                     },
                     ty,
                     span,
@@ -1513,7 +1515,7 @@ impl<'a> DropElaborator<'a> {
                 };
                 let mut stmts = vec![
                     HirStmt::Let {
-                        pat: HirPat {
+                        pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
                                 local: bptr,
                                 by_ref: false,
@@ -1521,8 +1523,8 @@ impl<'a> DropElaborator<'a> {
                             },
                             ty: ptr_ty,
                             span: ptr_span,
-                        },
-                        init: Some(HirExpr {
+                        }),
+                        init: Some(Box::new(HirExpr {
                             kind: HirExprKind::Field {
                                 base: Box::new(ebase),
                                 field_idx,
@@ -1531,11 +1533,11 @@ impl<'a> DropElaborator<'a> {
                             },
                             ty: ptr_ty,
                             span: ptr_span,
-                        }),
+                        })),
                         span: ptr_span,
                     },
                     HirStmt::Let {
-                        pat: HirPat {
+                        pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
                                 local: mv,
                                 by_ref: false,
@@ -1543,15 +1545,15 @@ impl<'a> DropElaborator<'a> {
                             },
                             ty,
                             span,
-                        },
-                        init: Some(HirExpr {
+                        }),
+                        init: Some(Box::new(HirExpr {
                             kind: HirExprKind::Unary {
                                 op: UnaryOp::Deref,
                                 expr: Box::new(bptr_expr.clone()),
                             },
                             ty,
                             span,
-                        }),
+                        })),
                         span,
                     },
                 ];
@@ -1582,7 +1584,7 @@ impl<'a> DropElaborator<'a> {
                 Ok(HirExpr {
                     kind: HirExprKind::Block {
                         label_id: None,
-                        block: HirBlock {
+                        block: Box::new(HirBlock {
                             stmts,
                             tail: Some(Box::new(HirExpr {
                                 kind: HirExprKind::Local(mv),
@@ -1591,7 +1593,7 @@ impl<'a> DropElaborator<'a> {
                             })),
                             ty,
                             span,
-                        },
+                        }),
                     },
                     ty,
                     span,
@@ -1633,7 +1635,7 @@ impl<'a> DropElaborator<'a> {
                             let mv = self.alloc_local(String::from("__mv_f"), ty, false, span);
                             let mut stmts = Vec::with_capacity(1 + clear_stmts.len());
                             stmts.push(HirStmt::Let {
-                                pat: HirPat {
+                                pat: Box::new(HirPat {
                                     kind: HirPatKind::Binding {
                                         local: mv,
                                         by_ref: false,
@@ -1641,15 +1643,15 @@ impl<'a> DropElaborator<'a> {
                                     },
                                     ty,
                                     span,
-                                },
-                                init: Some(fexpr),
+                                }),
+                                init: Some(Box::new(fexpr)),
                                 span,
                             });
                             stmts.extend(clear_stmts);
                             return Ok(HirExpr {
                                 kind: HirExprKind::Block {
                                     label_id: None,
-                                    block: HirBlock {
+                                    block: Box::new(HirBlock {
                                         stmts,
                                         tail: Some(Box::new(HirExpr {
                                             kind: HirExprKind::Local(mv),
@@ -1658,7 +1660,7 @@ impl<'a> DropElaborator<'a> {
                                         })),
                                         ty,
                                         span,
-                                    },
+                                    }),
                                 },
                                 ty,
                                 span,
@@ -1695,7 +1697,7 @@ impl<'a> DropElaborator<'a> {
                     let bty = ebase.ty;
                     let mv = self.alloc_local(String::from("__fval"), ty, false, span);
                     let mut stmts = vec![HirStmt::Let {
-                        pat: HirPat {
+                        pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
                                 local: tmp,
                                 by_ref: false,
@@ -1703,13 +1705,13 @@ impl<'a> DropElaborator<'a> {
                             },
                             ty: bty,
                             span,
-                        },
-                        init: Some(ebase),
+                        }),
+                        init: Some(Box::new(ebase)),
                         span,
                     }];
                     stmts.extend(self.set_local_live_stmts(tmp, true, span));
                     stmts.push(HirStmt::Let {
-                        pat: HirPat {
+                        pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
                                 local: mv,
                                 by_ref: false,
@@ -1717,8 +1719,8 @@ impl<'a> DropElaborator<'a> {
                             },
                             ty,
                             span,
-                        },
-                        init: Some(HirExpr {
+                        }),
+                        init: Some(Box::new(HirExpr {
                             kind: HirExprKind::Field {
                                 base: Box::new(HirExpr {
                                     kind: HirExprKind::Local(tmp),
@@ -1731,7 +1733,7 @@ impl<'a> DropElaborator<'a> {
                             },
                             ty,
                             span,
-                        }),
+                        })),
                         span,
                     });
                     if field_needs_drop {
@@ -1750,7 +1752,7 @@ impl<'a> DropElaborator<'a> {
                     return Ok(HirExpr {
                         kind: HirExprKind::Block {
                             label_id: None,
-                            block: HirBlock {
+                            block: Box::new(HirBlock {
                                 stmts,
                                 tail: Some(Box::new(HirExpr {
                                     kind: HirExprKind::Local(mv),
@@ -1759,7 +1761,7 @@ impl<'a> DropElaborator<'a> {
                                 })),
                                 ty,
                                 span,
-                            },
+                            }),
                         },
                         ty,
                         span,
@@ -1812,7 +1814,7 @@ impl<'a> DropElaborator<'a> {
                     let tmp = self.register_temp_local(ebase.ty, false, tscope, span)?;
                     let bty = ebase.ty;
                     let mut stmts = vec![HirStmt::Let {
-                        pat: HirPat {
+                        pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
                                 local: tmp,
                                 by_ref: false,
@@ -1820,15 +1822,15 @@ impl<'a> DropElaborator<'a> {
                             },
                             ty: bty,
                             span,
-                        },
-                        init: Some(ebase),
+                        }),
+                        init: Some(Box::new(ebase)),
                         span,
                     }];
                     stmts.extend(self.set_local_live_stmts(tmp, true, span));
                     return Ok(HirExpr {
                         kind: HirExprKind::Block {
                             label_id: None,
-                            block: HirBlock {
+                            block: Box::new(HirBlock {
                                 stmts,
                                 tail: Some(Box::new(HirExpr {
                                     kind: HirExprKind::Index {
@@ -1844,7 +1846,7 @@ impl<'a> DropElaborator<'a> {
                                 })),
                                 ty,
                                 span,
-                            },
+                            }),
                         },
                         ty,
                         span,
@@ -1875,7 +1877,7 @@ impl<'a> DropElaborator<'a> {
                         let tmp = self.register_temp_local(b.ty, false, target, span)?;
                         let bty = b.ty;
                         let mut stmts = vec![HirStmt::Let {
-                            pat: HirPat {
+                            pat: Box::new(HirPat {
                                 kind: HirPatKind::Binding {
                                     local: tmp,
                                     by_ref: false,
@@ -1883,8 +1885,8 @@ impl<'a> DropElaborator<'a> {
                                 },
                                 ty: bty,
                                 span,
-                            },
-                            init: Some(b),
+                            }),
+                            init: Some(Box::new(b)),
                             span,
                         }];
                         stmts.extend(self.set_local_live_stmts(tmp, true, span));
@@ -1899,7 +1901,7 @@ impl<'a> DropElaborator<'a> {
                         return Ok(HirExpr {
                             kind: HirExprKind::Block {
                                 label_id: None,
-                                block: HirBlock {
+                                block: Box::new(HirBlock {
                                     stmts,
                                     tail: Some(Box::new(HirExpr {
                                         kind: HirExprKind::Slice {
@@ -1917,7 +1919,7 @@ impl<'a> DropElaborator<'a> {
                                     })),
                                     ty,
                                     span,
-                                },
+                                }),
                             },
                             ty,
                             span,
@@ -1946,11 +1948,11 @@ impl<'a> DropElaborator<'a> {
             }
 
             HirExprKind::Block { label_id, block } => {
-                let nb = self.elaborate_block(block, ScopeKind::Block(label_id), extend_scope)?;
+                let nb = self.elaborate_block(*block, ScopeKind::Block(label_id), extend_scope)?;
                 Ok(HirExpr {
                     kind: HirExprKind::Block {
                         label_id,
-                        block: nb,
+                        block: Box::new(nb),
                     },
                     ty,
                     span,
@@ -1981,7 +1983,7 @@ impl<'a> DropElaborator<'a> {
 
                 let has_chain_drops = !self.scopes[chain_scope].locals.is_empty();
                 let mut nthen =
-                    self.elaborate_block(then_blk, ScopeKind::Block(None), extend_scope)?;
+                    self.elaborate_block(*then_blk, ScopeKind::Block(None), extend_scope)?;
                 let chain_drops = if has_chain_drops {
                     self.emit_scope_drops(chain_scope, span)
                 } else {
@@ -2008,12 +2010,12 @@ impl<'a> DropElaborator<'a> {
                             Some(Box::new(HirExpr {
                                 kind: HirExprKind::Block {
                                     label_id: None,
-                                    block: HirBlock {
+                                    block: Box::new(HirBlock {
                                         stmts,
                                         tail,
                                         ty: bty,
                                         span,
-                                    },
+                                    }),
                                 },
                                 ty: bty,
                                 span,
@@ -2027,12 +2029,12 @@ impl<'a> DropElaborator<'a> {
                             Some(Box::new(HirExpr {
                                 kind: HirExprKind::Block {
                                     label_id: None,
-                                    block: HirBlock {
+                                    block: Box::new(HirBlock {
                                         stmts: chain_drops,
                                         tail: None,
                                         ty: TY_UNIT,
                                         span,
-                                    },
+                                    }),
                                 },
                                 ty: TY_UNIT,
                                 span,
@@ -2045,7 +2047,7 @@ impl<'a> DropElaborator<'a> {
                     Ok(HirExpr {
                         kind: HirExprKind::If {
                             cond: Box::new(econd),
-                            then_blk: nthen,
+                            then_blk: Box::new(nthen),
                             else_expr: nelse,
                         },
                         ty,
@@ -2054,7 +2056,7 @@ impl<'a> DropElaborator<'a> {
                 } else {
                     let clid = self.alloc_local(String::from("__if_cond"), TY_BOOL, false, span);
                     let mut stmts = vec![HirStmt::Let {
-                        pat: HirPat {
+                        pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
                                 local: clid,
                                 by_ref: false,
@@ -2062,15 +2064,15 @@ impl<'a> DropElaborator<'a> {
                             },
                             ty: TY_BOOL,
                             span,
-                        },
-                        init: Some(econd),
+                        }),
+                        init: Some(Box::new(econd)),
                         span,
                     }];
                     stmts.extend(cdrops);
                     Ok(HirExpr {
                         kind: HirExprKind::Block {
                             label_id: None,
-                            block: HirBlock {
+                            block: Box::new(HirBlock {
                                 stmts,
                                 tail: Some(Box::new(HirExpr {
                                     kind: HirExprKind::If {
@@ -2079,7 +2081,7 @@ impl<'a> DropElaborator<'a> {
                                             ty: TY_BOOL,
                                             span,
                                         }),
-                                        then_blk: nthen,
+                                        then_blk: Box::new(nthen),
                                         else_expr: nelse,
                                     },
                                     ty,
@@ -2087,7 +2089,7 @@ impl<'a> DropElaborator<'a> {
                                 })),
                                 ty,
                                 span,
-                            },
+                            }),
                         },
                         ty,
                         span,
@@ -2095,16 +2097,22 @@ impl<'a> DropElaborator<'a> {
                 }
             }
 
-            HirExprKind::Match {
-                scrutinee,
-                arms,
-                drop_before_else,
-            } => self.elaborate_match(*scrutinee, arms, drop_before_else, extend_scope, ty, span),
+            HirExprKind::Match(m) => {
+                let HirMatch {
+                    scrutinee,
+                    arms,
+                    drop_before_else,
+                } = *m;
+                self.elaborate_match(*scrutinee, arms, drop_before_else, extend_scope, ty, span)
+            }
 
             HirExprKind::Loop { label_id, body } => {
-                let nb = self.elaborate_block(body, ScopeKind::Loop(label_id), None)?;
+                let nb = self.elaborate_block(*body, ScopeKind::Loop(label_id), None)?;
                 Ok(HirExpr {
-                    kind: HirExprKind::Loop { label_id, body: nb },
+                    kind: HirExprKind::Loop {
+                        label_id,
+                        body: Box::new(nb),
+                    },
                     ty,
                     span,
                 })
@@ -2120,7 +2128,7 @@ impl<'a> DropElaborator<'a> {
                     let vty = ev.ty;
                     let rlid = self.alloc_local(String::from("__ret_val"), vty, false, span);
                     stmts.push(HirStmt::Let {
-                        pat: HirPat {
+                        pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
                                 local: rlid,
                                 by_ref: false,
@@ -2128,8 +2136,8 @@ impl<'a> DropElaborator<'a> {
                             },
                             ty: vty,
                             span,
-                        },
-                        init: Some(ev),
+                        }),
+                        init: Some(Box::new(ev)),
                         span,
                     });
                     Some(Box::new(HirExpr {
@@ -2152,12 +2160,12 @@ impl<'a> DropElaborator<'a> {
                 Ok(HirExpr {
                     kind: HirExprKind::Block {
                         label_id: None,
-                        block: HirBlock {
+                        block: Box::new(HirBlock {
                             stmts,
                             tail: None,
                             ty: TY_NEVER,
                             span,
-                        },
+                        }),
                     },
                     ty: TY_NEVER,
                     span,
@@ -2174,7 +2182,7 @@ impl<'a> DropElaborator<'a> {
                     let vty = ev.ty;
                     let blid = self.alloc_local(String::from("__brk_val"), vty, false, span);
                     stmts.push(HirStmt::Let {
-                        pat: HirPat {
+                        pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
                                 local: blid,
                                 by_ref: false,
@@ -2182,8 +2190,8 @@ impl<'a> DropElaborator<'a> {
                             },
                             ty: vty,
                             span,
-                        },
-                        init: Some(ev),
+                        }),
+                        init: Some(Box::new(ev)),
                         span,
                     });
                     Some(Box::new(HirExpr {
@@ -2217,12 +2225,12 @@ impl<'a> DropElaborator<'a> {
                 Ok(HirExpr {
                     kind: HirExprKind::Block {
                         label_id: None,
-                        block: HirBlock {
+                        block: Box::new(HirBlock {
                             stmts,
                             tail: None,
                             ty: TY_NEVER,
                             span,
-                        },
+                        }),
                     },
                     ty: TY_NEVER,
                     span,
@@ -2254,12 +2262,12 @@ impl<'a> DropElaborator<'a> {
                 Ok(HirExpr {
                     kind: HirExprKind::Block {
                         label_id: None,
-                        block: HirBlock {
+                        block: Box::new(HirBlock {
                             stmts,
                             tail: None,
                             ty: TY_NEVER,
                             span,
-                        },
+                        }),
                     },
                     ty: TY_NEVER,
                     span,
@@ -2358,31 +2366,34 @@ impl<'a> DropElaborator<'a> {
                 span,
             }),
 
-            HirExprKind::AtomicOp {
-                op,
-                order,
-                ptr,
-                val,
-                val2,
-                elem_ty,
-            } => Ok(HirExpr {
-                kind: HirExprKind::AtomicOp {
+            HirExprKind::AtomicOp(ao) => {
+                let HirAtomicOpExpr {
                     op,
                     order,
-                    ptr: ptr
-                        .map(|p| self.elaborate_expr(*p, None).map(Box::new))
-                        .transpose()?,
-                    val: val
-                        .map(|v| self.elaborate_expr(*v, None).map(Box::new))
-                        .transpose()?,
-                    val2: val2
-                        .map(|v| self.elaborate_expr(*v, None).map(Box::new))
-                        .transpose()?,
+                    ptr,
+                    val,
+                    val2,
                     elem_ty,
-                },
-                ty,
-                span,
-            }),
+                } = *ao;
+                Ok(HirExpr {
+                    kind: HirExprKind::AtomicOp(Box::new(HirAtomicOpExpr {
+                        op,
+                        order,
+                        ptr: ptr
+                            .map(|p| self.elaborate_expr(*p, None).map(Box::new))
+                            .transpose()?,
+                        val: val
+                            .map(|v| self.elaborate_expr(*v, None).map(Box::new))
+                            .transpose()?,
+                        val2: val2
+                            .map(|v| self.elaborate_expr(*v, None).map(Box::new))
+                            .transpose()?,
+                        elem_ty,
+                    })),
+                    ty,
+                    span,
+                })
+            }
 
             HirExprKind::DropBoxDyn { ptr: e, free_mem } => Ok(HirExpr {
                 kind: HirExprKind::DropBoxDyn {
@@ -2461,44 +2472,46 @@ impl<'a> DropElaborator<'a> {
                 })
             }
 
-            HirExprKind::CallIndirect { callee, args } => {
+            HirExprKind::CallIndirect(ci) => {
+                let HirCallIndirect { callee, args } = *ci;
                 let ec = self.elaborate_expr(*callee, None)?;
                 let mut eargs = Vec::with_capacity(args.len());
                 for a in args {
                     eargs.push(self.elaborate_expr(a, None)?);
                 }
                 Ok(HirExpr {
-                    kind: HirExprKind::CallIndirect {
+                    kind: HirExprKind::CallIndirect(Box::new(HirCallIndirect {
                         callee: Box::new(ec),
                         args: eargs,
-                    },
+                    })),
                     ty,
                     span,
                 })
             }
 
-            HirExprKind::DynMethodCall {
-                receiver,
-                slot,
-                args,
-                self_param_ty,
-                param_tys,
-                ret_ty,
-            } => {
+            HirExprKind::DynMethodCall(dmc) => {
+                let HirDynMethodCall {
+                    receiver,
+                    slot,
+                    args,
+                    self_param_ty,
+                    param_tys,
+                    ret_ty,
+                } = *dmc;
                 let er = self.elaborate_expr(*receiver, None)?;
                 let mut eargs = Vec::with_capacity(args.len());
                 for a in args {
                     eargs.push(self.elaborate_expr(a, None)?);
                 }
                 Ok(HirExpr {
-                    kind: HirExprKind::DynMethodCall {
+                    kind: HirExprKind::DynMethodCall(Box::new(HirDynMethodCall {
                         receiver: Box::new(er),
                         slot,
                         args: eargs,
                         self_param_ty,
                         param_tys,
                         ret_ty,
-                    },
+                    })),
                     ty,
                     span,
                 })
@@ -2525,21 +2538,22 @@ impl<'a> DropElaborator<'a> {
                 span,
             }),
 
-            HirExprKind::EnumInit {
-                variant_idx,
-                discriminant,
-                fields,
-            } => {
+            HirExprKind::EnumInit(ei) => {
+                let HirEnumInit {
+                    variant_idx,
+                    discriminant,
+                    fields,
+                } = *ei;
                 let mut out = Vec::with_capacity(fields.len());
                 for (idx, fe) in fields {
                     out.push((idx, self.elaborate_expr(fe, extend_scope)?));
                 }
                 Ok(HirExpr {
-                    kind: HirExprKind::EnumInit {
+                    kind: HirExprKind::EnumInit(Box::new(HirEnumInit {
                         variant_idx,
                         discriminant,
                         fields: out,
-                    },
+                    })),
                     ty,
                     span,
                 })
@@ -2604,18 +2618,19 @@ impl<'a> DropElaborator<'a> {
                 span,
             }),
 
-            HirExprKind::InlineAsm {
-                template,
-                operands,
-                labels,
-                sym_fns,
-                sym_globals,
-                clobber_regs,
-                clobber_fp_regs,
-                clobber_memory,
-                volatile,
-                noreturn,
-            } => {
+            HirExprKind::InlineAsm(asm) => {
+                let HirInlineAsm {
+                    template,
+                    operands,
+                    labels,
+                    sym_fns,
+                    sym_globals,
+                    clobber_regs,
+                    clobber_fp_regs,
+                    clobber_memory,
+                    volatile,
+                    noreturn,
+                } = *asm;
                 let mut eops = Vec::with_capacity(operands.len());
                 for op in operands {
                     eops.push(match op {
@@ -2660,7 +2675,7 @@ impl<'a> DropElaborator<'a> {
                     elabels.push(self.elaborate_block(blk, ScopeKind::Block(None), None)?);
                 }
                 Ok(HirExpr {
-                    kind: HirExprKind::InlineAsm {
+                    kind: HirExprKind::InlineAsm(Box::new(HirInlineAsm {
                         template,
                         operands: eops,
                         labels: elabels,
@@ -2671,94 +2686,92 @@ impl<'a> DropElaborator<'a> {
                         clobber_memory,
                         volatile,
                         noreturn,
-                    },
+                    })),
                     ty,
                     span,
                 })
             }
 
-            HirExprKind::NakedAsm {
-                template,
-                sym_fns,
-                sym_globals,
-            } => Ok(HirExpr {
-                kind: HirExprKind::NakedAsm {
-                    template,
-                    sym_fns,
-                    sym_globals,
-                },
+            HirExprKind::NakedAsm(na) => Ok(HirExpr {
+                kind: HirExprKind::NakedAsm(na),
                 ty,
                 span,
             }),
 
-            HirExprKind::FormatPrint {
-                stderr,
-                newline,
-                fmt,
-                args,
-            } => {
+            HirExprKind::FormatPrint(fp) => {
+                let HirFormatPrint {
+                    stderr,
+                    newline,
+                    fmt,
+                    args,
+                } = *fp;
                 let mut eargs = Vec::with_capacity(args.len());
                 for a in args {
                     eargs.push(self.elaborate_borrowed_macro_arg(a)?);
                 }
                 Ok(HirExpr {
-                    kind: HirExprKind::FormatPrint {
+                    kind: HirExprKind::FormatPrint(Box::new(HirFormatPrint {
                         stderr,
                         newline,
                         fmt,
                         args: eargs,
-                    },
+                    })),
                     ty,
                     span,
                 })
             }
 
-            HirExprKind::Panic { fmt, args } => {
+            HirExprKind::Panic(p) => {
+                let HirPanic { fmt, args } = *p;
                 let mut eargs = Vec::with_capacity(args.len());
                 for a in args {
                     eargs.push(self.elaborate_borrowed_macro_arg(a)?);
                 }
                 Ok(HirExpr {
-                    kind: HirExprKind::Panic { fmt, args: eargs },
+                    kind: HirExprKind::Panic(Box::new(HirPanic { fmt, args: eargs })),
                     ty,
                     span,
                 })
             }
 
-            HirExprKind::AssertEq {
-                is_ne,
-                lhs,
-                rhs,
-                msg,
-            } => Ok(HirExpr {
-                kind: HirExprKind::AssertEq {
+            HirExprKind::AssertEq(ae) => {
+                let HirAssertEq {
                     is_ne,
-                    lhs: Box::new(self.elaborate_borrowed_macro_arg(*lhs)?),
-                    rhs: Box::new(self.elaborate_borrowed_macro_arg(*rhs)?),
+                    lhs,
+                    rhs,
                     msg,
-                },
-                ty,
-                span,
-            }),
+                } = *ae;
+                Ok(HirExpr {
+                    kind: HirExprKind::AssertEq(Box::new(HirAssertEq {
+                        is_ne,
+                        lhs: Box::new(self.elaborate_borrowed_macro_arg(*lhs)?),
+                        rhs: Box::new(self.elaborate_borrowed_macro_arg(*rhs)?),
+                        msg,
+                    })),
+                    ty,
+                    span,
+                })
+            }
 
-            HirExprKind::Await {
-                into_fut,
-                fut_ty,
-                poll_fn,
-                poll_dyn_slot,
-                poll_ret_ty,
-                await_idx,
-            } => {
+            HirExprKind::Await(aw) => {
+                let HirAwait {
+                    into_fut,
+                    fut_ty,
+                    poll_fn,
+                    poll_dyn_slot,
+                    poll_ret_ty,
+                    await_idx,
+                } = *aw;
                 let efut = self.elaborate_expr(*into_fut, None)?;
                 Ok(HirExpr {
-                    kind: HirExprKind::Await {
+                    kind: HirExprKind::Await(Box::new(HirAwait {
                         into_fut: Box::new(efut),
                         fut_ty,
                         poll_fn,
                         poll_dyn_slot,
                         poll_ret_ty,
                         await_idx,
-                    },
+                    })),
                     ty,
                     span,
                 })

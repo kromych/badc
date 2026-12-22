@@ -1367,6 +1367,12 @@ pub mod rc {
                 crate::result::Result::Err(_) => crate::option::Option::None,
             }
         }
+        pub fn unwrap_or_clone(this: Rc<T>) -> T where T: crate::clone::Clone {
+            match Rc::try_unwrap(this) {
+                crate::result::Result::Ok(v) => v,
+                crate::result::Result::Err(r) => crate::clone::Clone::clone(&*r),
+            }
+        }
     }
 
     impl<T> Rc<crate::mem::MaybeUninit<T>> {

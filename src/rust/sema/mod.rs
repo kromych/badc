@@ -11,6 +11,7 @@ mod derive;
 mod drops;
 pub(crate) mod exhaustiveness;
 pub(crate) mod generics;
+pub(crate) mod infer_cx;
 mod resolve;
 pub(crate) mod std_prelude;
 mod track_caller;
@@ -412,6 +413,7 @@ pub(crate) struct CoreIds {
 
 pub(crate) struct Sema {
     pub(crate) files: Vec<SourceFile>,
+    pub(crate) child_fid_uses: Vec<u32>,
     pub(crate) config: SemaConfig,
     pub(crate) types: TypeTable,
     pub(crate) modules: Vec<ModuleScope>,
@@ -517,6 +519,7 @@ pub(crate) struct Sema {
     pub(crate) subst_stack: Vec<SubstEnv>,
     pub(crate) vtables: Vec<HirVtable>,
     pub(crate) vtable_concrete_tys: Vec<TypeId>,
+    pub(crate) pruned_vtables_keep: Option<Vec<bool>>,
     pub(crate) vtable_cache: HashMap<(TypeId, TypeId), VtableId>,
     pub(crate) vtable_in_progress: BTreeSet<(TypeId, TypeId)>,
     pub(crate) fn_ptr_vtable_shims: BTreeMap<(TypeId, bool), FnId>,
@@ -554,6 +557,15 @@ pub(crate) struct Sema {
 type FieldList = Vec<(String, TypeId)>;
 type VariantSpec = (String, i128, bool, FieldList);
 
+struct SemaReachResult {
+    visited_fns: Vec<bool>,
+    visited_tys: Vec<bool>,
+    visited_vtables: Vec<bool>,
+    visited_globals: Vec<bool>,
+    resurrected: Vec<FnId>,
+    rpits: Vec<FnId>,
+}
+
 pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram, Vec<RustError>> {
     let mut sema = Sema::new(files, config);
     sema.run()
@@ -563,6 +575,7 @@ impl Sema {
     fn new(files: Vec<SourceFile>, config: SemaConfig) -> Self {
         Self {
             files,
+            child_fid_uses: Vec::new(),
             config,
             types: TypeTable::new(),
             modules: Vec::new(),
@@ -664,6 +677,7 @@ impl Sema {
             subst_stack: Vec::new(),
             vtables: Vec::new(),
             vtable_concrete_tys: Vec::new(),
+            pruned_vtables_keep: None,
             vtable_cache: HashMap::new(),
             vtable_in_progress: BTreeSet::new(),
             fn_ptr_vtable_shims: BTreeMap::new(),
@@ -837,6 +851,24 @@ impl Sema {
             )]);
         }
 
+        // Count references to each parsed FileId so single-use child files can
+        // move their AST items out during `collect` instead of cloning and
+        // retaining full raw ASTs through monomorphization.
+        self.child_fid_uses = vec![0; self.files.len()];
+        if !self.child_fid_uses.is_empty() {
+            self.child_fid_uses[0] = 1;
+        }
+        for &fid in self.config.extern_crates.values() {
+            if let Some(slot) = self.child_fid_uses.get_mut(fid.0 as usize) {
+                *slot = slot.saturating_add(1);
+            }
+        }
+        for &fid in self.config.child_files.values() {
+            if let Some(slot) = self.child_fid_uses.get_mut(fid.0 as usize) {
+                *slot = slot.saturating_add(1);
+            }
+        }
+
         // Drop doc comments, lints, and other non-semantic attributes once so
         // sema never clones or drops them during monomorphization and trait resolution.
         for sf in &mut self.files {
@@ -926,8 +958,9 @@ impl Sema {
         #[cfg(feature = "std")]
         let log_phase = |name: &str, sema: &Sema| {
             if let Some(t0) = stats_start {
+                let rss_mib = current_rss_mib();
                 std::eprintln!(
-                    "rust-sema-phase: {name} t={:.1}ms mods={} types={} traits={} timpls={} gimpls={} gfns={} pfns={} mono_fns={} hir_fns={}",
+                    "rust-sema-phase: {name} t={:.1}ms rss={rss_mib}MiB mods={} types={} traits={} timpls={} gimpls={} gfns={} pfns={} mono_fns={} hir_fns={} caches={}/{}/{}/{}/{}",
                     t0.elapsed().as_secs_f64() * 1000.0,
                     sema.modules.len(),
                     sema.types.len(),
@@ -938,6 +971,11 @@ impl Sema {
                     sema.pending_fns.len(),
                     sema.mono_fns.len(),
                     sema.completed_hir_fns.len(),
+                    sema.trait_impl_method_cache.1.len(),
+                    sema.generic_impl_method_cache.1.len(),
+                    sema.type_impls_trait_cache_noargs.1.len(),
+                    sema.type_impls_trait_cache.1.len(),
+                    sema.assoc_type_cache.1.len(),
                 );
             }
         };
@@ -1115,11 +1153,24 @@ impl Sema {
                 .origin_file
                 .clone()
                 .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
+            #[cfg(feature = "std")]
+            let trace_meta = (
+                pf.decl.name.clone(),
+                self.modules[pf.mod_id].path_prefix.clone(),
+                pf.self_ty.map(|t| self.types.type_name(t)),
+            );
             match self.check_fn_body(pf) {
                 Ok(hf) => self.completed_hir_fns.push(hf),
                 Err(mut e) => {
                     if e.file.is_none() {
                         e.file = Some(fpath);
+                    }
+                    #[cfg(feature = "std")]
+                    if std::env::var_os("BADC_TRACE_ERRORS").is_some() {
+                        eprintln!(
+                            "[BADC_TRACE_ERR] eager fn={} self={:?} mod={} file={:?} msg={}",
+                            trace_meta.0, trace_meta.2, trace_meta.1, e.file, e.message
+                        );
                     }
                     self.errors.push(e);
                 }
@@ -1135,6 +1186,11 @@ impl Sema {
                     .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
                 let subst = pf.subst.clone();
                 let fn_name_for_err = pf.decl.name.clone();
+                #[cfg(feature = "std")]
+                let trace_meta = (
+                    self.modules[pf.mod_id].path_prefix.clone(),
+                    pf.self_ty.map(|t| self.types.type_name(t)),
+                );
                 let res = if let Some(s) = subst.clone() {
                     self.push_subst(s);
                     let r = self.check_fn_body(pf);
@@ -1150,6 +1206,13 @@ impl Sema {
                             e.file = Some(fpath.clone());
                         }
                         self.attach_mono_err_ctx(&mut e, &fpath, &fn_name_for_err, subst.as_ref());
+                        #[cfg(feature = "std")]
+                        if std::env::var_os("BADC_TRACE_ERRORS").is_some() {
+                            eprintln!(
+                                "[BADC_TRACE_ERR] mono fn={} self={:?} mod={} file={:?} msg={}",
+                                fn_name_for_err, trace_meta.1, trace_meta.0, e.file, e.message
+                            );
+                        }
                         self.errors.push(e);
                     }
                 }
@@ -1161,6 +1224,13 @@ impl Sema {
                 .map(|(&fid, _)| fid);
             if let Some(fid) = next_rpit {
                 if let Err(e) = self.ensure_rpit_fn_checked(fid) {
+                    #[cfg(feature = "std")]
+                    if std::env::var_os("BADC_TRACE_ERRORS").is_some() {
+                        eprintln!(
+                            "[BADC_TRACE_ERR] rpit fid={} name={} file={:?} msg={}",
+                            fid.0, self.fn_sigs[fid.0 as usize].name, e.file, e.message
+                        );
+                    }
                     self.pending_rpit_fns.remove(&fid);
                     self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
                     self.errors.push(e);
@@ -1178,10 +1248,28 @@ impl Sema {
             return Err(core::mem::take(&mut self.errors));
         }
 
-        // Release raw parsed AST items before drop elaboration and async finalization.
+        // Release raw parsed AST items and heavy lookup caches before drop elaboration and async finalization.
         for sf in &mut self.files {
             sf.ast.items = Vec::new();
             sf.ast.attrs = Vec::new();
+        }
+        self.clear_lookup_caches();
+        maybe_trim_heap();
+        #[cfg(feature = "std")]
+        log_phase("post_mono_trim", self);
+
+        // Pass 8.2: for non-library builds (binaries/tests/freestanding), compute exact
+        // reachability (including drop glue for all reachable types) and prune unreachable
+        // HIR bodies and vtables before async flattening, drop elaboration, and track_caller
+        // rewriting so dead dependency functions never inflate memory or compile time.
+        if let Err(e) = self.prune_pre_drop_unreachable(
+            #[cfg(feature = "std")]
+            stats_start,
+        ) {
+            self.errors.push(e);
+        }
+        if !self.errors.is_empty() {
+            return Err(core::mem::take(&mut self.errors));
         }
 
         // Pass 8.5: flatten nested `.await` points in async coroutine bodies before drop elaboration.
@@ -1231,8 +1319,10 @@ impl Sema {
         }
 
         self.flush_discarded_pending_fns();
+        #[cfg(feature = "std")]
+        log_phase("post_async_drops", self);
         let mut hir_fns = core::mem::take(&mut self.completed_hir_fns);
-        hir_fns.sort_by_key(|f| f.id.0);
+        hir_fns.sort_unstable_by_key(|f| f.id.0);
         if hir_fns.len() < self.fn_sigs.len() {
             let mut present = vec![false; self.fn_sigs.len()];
             for f in &hir_fns {
@@ -1244,7 +1334,7 @@ impl Sema {
                 }
             }
             hir_fns.extend(core::mem::take(&mut self.completed_hir_fns));
-            hir_fns.sort_by_key(|f| f.id.0);
+            hir_fns.sort_unstable_by_key(|f| f.id.0);
         }
         debug_assert!(
             hir_fns
@@ -1255,27 +1345,32 @@ impl Sema {
         );
 
         self.rewrite_track_caller_calls(&mut hir_fns);
+        #[cfg(feature = "std")]
+        log_phase("post_track_caller", self);
 
-        let extern_fns: Vec<HirExternFn> = self
-            .extern_fns
-            .iter()
+        let extern_fns: Vec<HirExternFn> = core::mem::take(&mut self.extern_fns)
+            .into_iter()
             .map(|e| HirExternFn {
                 id: e.id,
-                name: e.name.clone(),
-                link_name: e.link_name.clone(),
-                params: e.params.clone(),
+                name: e.name,
+                link_name: e.link_name,
+                params: e.params,
                 ret: e.ret,
                 is_variadic: e.is_variadic,
-                link_lib: e.link_lib.clone(),
-                link_kind: e.link_kind.clone(),
+                link_lib: e.link_lib,
+                link_kind: e.link_kind,
             })
             .collect();
 
-        let debug_sources: Vec<(String, LineMap)> = self
-            .files
-            .iter()
-            .map(|f| (f.path.clone(), f.line_map.clone()))
+        let debug_sources: Vec<(String, LineMap)> = core::mem::take(&mut self.files)
+            .into_iter()
+            .map(|f| (f.path, f.line_map))
             .collect();
+
+        self.release_sema_tables();
+        maybe_trim_heap();
+        #[cfg(feature = "std")]
+        log_phase("done", self);
 
         Ok(HirProgram {
             types: core::mem::take(&mut self.types),
@@ -1403,13 +1498,13 @@ impl Sema {
             body: HirBlock {
                 stmts: Vec::new(),
                 tail: Some(Box::new(HirExpr {
-                    kind: HirExprKind::Panic {
+                    kind: HirExprKind::Panic(Box::new(HirPanic {
                         fmt: Some(format!(
                             "unreachable discarded mono fn: {} (id={})",
                             sig.name, fid.0
                         )),
                         args: Vec::new(),
-                    },
+                    })),
                     ty: TY_NEVER,
                     span,
                 })),
@@ -1490,6 +1585,171 @@ impl Sema {
         if self.discarded_pending_fns.is_empty() && self.pending_rpit_fns.is_empty() {
             return false;
         }
+        let reach = self.compute_sema_reachability(block, true, &[]);
+        self.apply_resurrected(reach.resurrected, reach.rpits)
+    }
+
+    fn apply_resurrected(&mut self, to_resurrect: Vec<FnId>, rpit_to_check: Vec<FnId>) -> bool {
+        let mut any = !to_resurrect.is_empty();
+        for fid in to_resurrect {
+            if let Some(pf) = self.discarded_pending_fns.remove(&fid) {
+                self.mono_worklist.push_back(pf);
+            }
+        }
+        for fid in rpit_to_check {
+            if self.pending_rpit_fns.contains_key(&fid) {
+                any = true;
+                if let Err(e) = self.ensure_rpit_fn_checked(fid) {
+                    self.pending_rpit_fns.remove(&fid);
+                    self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
+                    self.errors.push(e);
+                }
+            }
+        }
+        any
+    }
+
+    fn drain_mono_worklist_for_prune(&mut self) -> bool {
+        let mut ran = false;
+        while let Some(pf) = self.mono_worklist.pop_front() {
+            ran = true;
+            let fpath = pf
+                .origin_file
+                .clone()
+                .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
+            let subst = pf.subst.clone();
+            let fn_name_for_err = pf.decl.name.clone();
+            let res = if let Some(s) = subst.clone() {
+                self.push_subst(s);
+                let r = self.check_fn_body(pf);
+                self.pop_subst();
+                r
+            } else {
+                self.check_fn_body(pf)
+            };
+            match res {
+                Ok(hf) => self.completed_hir_fns.push(hf),
+                Err(mut e) => {
+                    if e.file.is_none() {
+                        e.file = Some(fpath.clone());
+                    }
+                    self.attach_mono_err_ctx(&mut e, &fpath, &fn_name_for_err, subst.as_ref());
+                    self.errors.push(e);
+                }
+            }
+        }
+        ran
+    }
+
+    fn prune_pre_drop_unreachable(
+        &mut self,
+        #[cfg(feature = "std")] stats_start: Option<std::time::Instant>,
+    ) -> Result<(), RustError> {
+        let is_lib = self.entry_fn.is_none()
+            && !self.config.test_mode
+            && !self.config.freestanding
+            && self.panic_handler.is_none();
+        if is_lib {
+            return Ok(());
+        }
+        let mut extra_roots: Vec<FnId> = Vec::new();
+        if let Some(core_mid) = self.core_mod_id
+            && let Some(&panic_mid) = self.modules[core_mid].submodules.get("panic")
+        {
+            if let Some(&loc_ty) = self.modules[panic_mid].types.get("Location")
+                && let Some(cf) = self.get_inherent_method(loc_ty, "caller")
+            {
+                extra_roots.push(cf);
+            }
+            if let Some(&sf) = self.modules[panic_mid].fns.get("__badc_caller_loc_swap") {
+                extra_roots.push(sf);
+            }
+            if let Some(&gf) = self.modules[panic_mid].fns.get("__badc_caller_loc_get") {
+                extra_roots.push(gf);
+            }
+        }
+        let mut processed_drop_tys = vec![false; self.types.len()];
+        let final_reach = loop {
+            let reach = self.compute_sema_reachability(None, false, &extra_roots);
+            let mut progress = self.apply_resurrected(reach.resurrected, reach.rpits);
+            if self.drain_mono_worklist_for_prune() {
+                progress = true;
+            }
+            if processed_drop_tys.len() < self.types.len() {
+                processed_drop_tys.resize(self.types.len(), false);
+            }
+            let pre_extra = extra_roots.len();
+            for (ty_idx, &is_reached) in reach.visited_tys.iter().enumerate() {
+                if !is_reached || processed_drop_tys[ty_idx] {
+                    continue;
+                }
+                processed_drop_tys[ty_idx] = true;
+                let tid = TypeId(ty_idx as u32);
+                if self.type_needs_drop(tid)
+                    && let Some(df) = self.get_or_create_drop_glue(tid, Span::DUMMY)?
+                {
+                    extra_roots.push(df);
+                }
+            }
+            if extra_roots.len() > pre_extra {
+                progress = true;
+            }
+            if self.drain_mono_worklist_for_prune() {
+                progress = true;
+            }
+            if !self.errors.is_empty() || !progress {
+                break (
+                    reach.visited_fns,
+                    reach.visited_vtables,
+                    reach.visited_globals,
+                );
+            }
+        };
+        if !self.errors.is_empty() {
+            return Ok(());
+        }
+        let (visited_fns, visited_vtables, visited_globals) = final_reach;
+        let total_fns = self.completed_hir_fns.len();
+        let mut kept_fns = 0usize;
+        for hf in &mut self.completed_hir_fns {
+            if visited_fns.get(hf.id.0 as usize).copied().unwrap_or(false) {
+                kept_fns += 1;
+            } else {
+                hf.body.stmts = Vec::new();
+                hf.body.tail = None;
+                hf.locals = Vec::new();
+                hf.async_meta = None;
+            }
+        }
+        for (gid, g) in self.globals.iter_mut().enumerate() {
+            if !g.is_extern && !visited_globals.get(gid).copied().unwrap_or(false) {
+                g.init = HirGlobalInit::Zero;
+            }
+        }
+        let total_vts = self.vtables.len();
+        let kept_vts = visited_vtables.iter().filter(|&&b| b).count();
+        self.pruned_vtables_keep = Some(visited_vtables);
+        self.clear_lookup_caches();
+        maybe_trim_heap();
+        #[cfg(feature = "std")]
+        if let Some(t0) = stats_start {
+            std::eprintln!(
+                "rust-sema-phase: pre_drop_prune t={:.1}ms rss={}MiB kept_fns={kept_fns}/{total_fns} kept_vts={kept_vts}/{total_vts}",
+                t0.elapsed().as_secs_f64() * 1000.0,
+                current_rss_mib(),
+            );
+        }
+        #[cfg(not(feature = "std"))]
+        let _ = (kept_fns, total_fns, kept_vts, total_vts);
+        Ok(())
+    }
+
+    fn compute_sema_reachability(
+        &mut self,
+        block: Option<(&[HirStmt], Option<&HirExpr>)>,
+        include_all_completed: bool,
+        extra_fn_roots: &[FnId],
+    ) -> SemaReachResult {
         let future_tid = self.core_future_trait_id();
         let drop_tid = self.drop_trait_id();
 
@@ -1658,7 +1918,12 @@ impl Sema {
                             self.visit_pat(sp);
                         }
                     }
-                    HirPatKind::EnumVariant { fields, .. } | HirPatKind::Struct { fields } => {
+                    HirPatKind::EnumVariant(ev) => {
+                        for (_, p) in &ev.fields {
+                            self.visit_pat(p);
+                        }
+                    }
+                    HirPatKind::Struct { fields } => {
                         for (_, p) in fields {
                             self.visit_pat(p);
                         }
@@ -1668,11 +1933,11 @@ impl Sema {
                             self.visit_pat(p);
                         }
                     }
-                    HirPatKind::Slice { prefix, suffix, .. } => {
-                        for p in prefix {
+                    HirPatKind::Slice(sp) => {
+                        for p in &sp.prefix {
                             self.visit_pat(p);
                         }
-                        for p in suffix {
+                        for p in &sp.suffix {
                             self.visit_pat(p);
                         }
                     }
@@ -1688,7 +1953,7 @@ impl Sema {
                     | HirPatKind::BoolLit(_)
                     | HirPatKind::StrLit(_)
                     | HirPatKind::ByteStrLit(_)
-                    | HirPatKind::IntRange { .. }
+                    | HirPatKind::IntRange(_)
                     | HirPatKind::FloatRange { .. } => {}
                 }
             }
@@ -1733,7 +1998,7 @@ impl Sema {
                     HirExprKind::SizeOf(t) | HirExprKind::AlignOf(t) => self.visit_type(*t),
                     HirExprKind::Global(gid) => self.visit_global(*gid),
                     HirExprKind::FnRef(fid) => self.enqueue_fn(*fid),
-                    HirExprKind::ConstBytes { relocs, .. } => self.visit_relocs(relocs),
+                    HirExprKind::ConstBytes(cb) => self.visit_relocs(&cb.relocs),
                     HirExprKind::Block { block, .. } | HirExprKind::Loop { body: block, .. } => {
                         self.visit_block(block);
                     }
@@ -1748,11 +2013,9 @@ impl Sema {
                             self.visit_expr(e);
                         }
                     }
-                    HirExprKind::Match {
-                        scrutinee, arms, ..
-                    } => {
-                        self.visit_expr(scrutinee);
-                        for arm in arms {
+                    HirExprKind::Match(m) => {
+                        self.visit_expr(&m.scrutinee);
+                        for arm in &m.arms {
                             self.visit_pat(&arm.pat);
                             if let Some(g) = &arm.guard {
                                 self.visit_expr(g);
@@ -1787,10 +2050,13 @@ impl Sema {
                     | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
                     | HirExprKind::PtrWrite {
                         dst: lhs, val: rhs, ..
-                    }
-                    | HirExprKind::AssertEq { lhs, rhs, .. } => {
+                    } => {
                         self.visit_expr(lhs);
                         self.visit_expr(rhs);
+                    }
+                    HirExprKind::AssertEq(ae) => {
+                        self.visit_expr(&ae.lhs);
+                        self.visit_expr(&ae.rhs);
                     }
                     HirExprKind::CallDirect { callee, args } => {
                         self.enqueue_fn(*callee);
@@ -1800,16 +2066,24 @@ impl Sema {
                     }
                     HirExprKind::CallExtern { args, .. }
                     | HirExprKind::TupleInit(args)
-                    | HirExprKind::ArrayInit(args)
-                    | HirExprKind::FormatPrint { args, .. }
-                    | HirExprKind::Panic { args, .. } => {
+                    | HirExprKind::ArrayInit(args) => {
                         for a in args {
                             self.visit_expr(a);
                         }
                     }
-                    HirExprKind::CallIndirect { callee, args } => {
-                        self.visit_expr(callee);
-                        for a in args {
+                    HirExprKind::FormatPrint(fp) => {
+                        for a in &fp.args {
+                            self.visit_expr(a);
+                        }
+                    }
+                    HirExprKind::Panic(p) => {
+                        for a in &p.args {
+                            self.visit_expr(a);
+                        }
+                    }
+                    HirExprKind::CallIndirect(ci) => {
+                        self.visit_expr(&ci.callee);
+                        for a in &ci.args {
                             self.visit_expr(a);
                         }
                     }
@@ -1817,26 +2091,24 @@ impl Sema {
                         self.visit_expr(e);
                         self.visit_vtable(*vtable);
                     }
-                    HirExprKind::DynMethodCall {
-                        receiver,
-                        args,
-                        self_param_ty,
-                        param_tys,
-                        ret_ty,
-                        ..
-                    } => {
-                        self.visit_expr(receiver);
-                        for a in args {
+                    HirExprKind::DynMethodCall(dmc) => {
+                        self.visit_expr(&dmc.receiver);
+                        for a in &dmc.args {
                             self.visit_expr(a);
                         }
-                        self.visit_type(*self_param_ty);
-                        for &p in param_tys {
+                        self.visit_type(dmc.self_param_ty);
+                        for &p in &dmc.param_tys {
                             self.visit_type(p);
                         }
-                        self.visit_type(*ret_ty);
+                        self.visit_type(dmc.ret_ty);
                     }
-                    HirExprKind::StructInit { fields } | HirExprKind::EnumInit { fields, .. } => {
+                    HirExprKind::StructInit { fields } => {
                         for (_, e) in fields {
+                            self.visit_expr(e);
+                        }
+                    }
+                    HirExprKind::EnumInit(ei) => {
+                        for (_, e) in &ei.fields {
                             self.visit_expr(e);
                         }
                     }
@@ -1851,36 +2123,24 @@ impl Sema {
                             self.visit_expr(e);
                         }
                     }
-                    HirExprKind::AtomicOp {
-                        ptr,
-                        val,
-                        val2,
-                        elem_ty,
-                        ..
-                    } => {
-                        if let Some(p) = ptr {
+                    HirExprKind::AtomicOp(ao) => {
+                        if let Some(p) = &ao.ptr {
                             self.visit_expr(p);
                         }
-                        if let Some(v) = val {
+                        if let Some(v) = &ao.val {
                             self.visit_expr(v);
                         }
-                        if let Some(v2) = val2 {
+                        if let Some(v2) = &ao.val2 {
                             self.visit_expr(v2);
                         }
-                        self.visit_type(*elem_ty);
+                        self.visit_type(ao.elem_ty);
                     }
-                    HirExprKind::Await {
-                        into_fut,
-                        fut_ty,
-                        poll_fn,
-                        poll_ret_ty,
-                        ..
-                    } => {
-                        self.visit_expr(into_fut);
-                        self.visit_type(*fut_ty);
-                        self.visit_type(*poll_ret_ty);
-                        if let Some(f) = poll_fn {
-                            self.enqueue_fn(*f);
+                    HirExprKind::Await(aw) => {
+                        self.visit_expr(&aw.into_fut);
+                        self.visit_type(aw.fut_ty);
+                        self.visit_type(aw.poll_ret_ty);
+                        if let Some(f) = aw.poll_fn {
+                            self.enqueue_fn(f);
                         }
                     }
                     HirExprKind::BuiltinInt { lhs, rhs, .. }
@@ -1890,26 +2150,16 @@ impl Sema {
                             self.visit_expr(r);
                         }
                     }
-                    HirExprKind::NakedAsm {
-                        sym_fns,
-                        sym_globals,
-                        ..
-                    } => {
-                        for &f in sym_fns {
+                    HirExprKind::NakedAsm(na) => {
+                        for &f in &na.sym_fns {
                             self.enqueue_fn(f);
                         }
-                        for &g in sym_globals {
+                        for &g in &na.sym_globals {
                             self.visit_global(g);
                         }
                     }
-                    HirExprKind::InlineAsm {
-                        operands,
-                        labels,
-                        sym_fns,
-                        sym_globals,
-                        ..
-                    } => {
-                        for op in operands {
+                    HirExprKind::InlineAsm(asm) => {
+                        for op in &asm.operands {
                             match op {
                                 HirAsmOperand::In { expr: e, .. } => self.visit_expr(e),
                                 HirAsmOperand::Out { place, ty, .. } => {
@@ -1932,13 +2182,13 @@ impl Sema {
                                 }
                             }
                         }
-                        for lbl in labels {
+                        for lbl in &asm.labels {
                             self.visit_block(lbl);
                         }
-                        for &f in sym_fns {
+                        for &f in &asm.sym_fns {
                             self.enqueue_fn(f);
                         }
-                        for &g in sym_globals {
+                        for &g in &asm.sym_globals {
                             self.visit_global(g);
                         }
                     }
@@ -1952,9 +2202,9 @@ impl Sema {
             hir_by_id.insert(hf.id, idx);
         }
 
-        let (to_resurrect, rpit_to_check): (Vec<FnId>, Vec<FnId>) = {
+        {
             let mut primary_files: BTreeSet<FileId> = BTreeSet::new();
-            if block.is_none() {
+            if block.is_none() && include_all_completed {
                 let mut fstack = vec![FileId(0)];
                 while let Some(fid) = fstack.pop() {
                     if primary_files.insert(fid) {
@@ -1984,8 +2234,28 @@ impl Sema {
                     r.visit_expr(t);
                 }
             } else {
-                for hf in &self.completed_hir_fns {
-                    r.enqueue_fn(hf.id);
+                if include_all_completed {
+                    for hf in &self.completed_hir_fns {
+                        if !hf.locals.is_empty()
+                            || !hf.body.stmts.is_empty()
+                            || hf.body.tail.is_some()
+                        {
+                            r.enqueue_fn(hf.id);
+                        }
+                    }
+                } else {
+                    for hf in &self.completed_hir_fns {
+                        let is_builtin = self
+                            .files
+                            .get(hf.file.0 as usize)
+                            .is_some_and(|f| f.path == "<core>" || f.path == "<std>");
+                        if hf.is_exported || is_builtin {
+                            r.enqueue_fn(hf.id);
+                        }
+                    }
+                }
+                for &fid in extra_fn_roots {
+                    r.enqueue_fn(fid);
                 }
                 if let Some(ef) = self.entry_fn {
                     r.enqueue_fn(ef);
@@ -1993,8 +2263,10 @@ impl Sema {
                 if let Some(ph) = self.panic_handler {
                     r.enqueue_fn(ph);
                 }
-                for t in &self.tests {
-                    r.enqueue_fn(t.fn_id);
+                if include_all_completed || self.config.test_mode {
+                    for t in &self.tests {
+                        r.enqueue_fn(t.fn_id);
+                    }
                 }
                 if let Some(ga) = self.global_allocator {
                     r.visit_global(ga.global);
@@ -2013,7 +2285,7 @@ impl Sema {
                     if g.is_exported
                         || g.is_used
                         || g.link_section.is_some()
-                        || primary_files.contains(&g.file)
+                        || (include_all_completed && primary_files.contains(&g.file))
                     {
                         r.visit_global(GlobalId(gid as u32));
                     }
@@ -2029,6 +2301,9 @@ impl Sema {
                 } else if let Some(&idx) = hir_by_id.get(&fid) {
                     let hf = &self.completed_hir_fns[idx];
                     r.visit_type(hf.ret);
+                    for &(_, pty) in &hf.params {
+                        r.visit_type(pty);
+                    }
                     for loc in &hf.locals {
                         r.visit_type(loc.ty);
                     }
@@ -2047,26 +2322,15 @@ impl Sema {
                     r.visit_block(&hf.body);
                 }
             }
-            (resurrected, rpits)
-        };
-
-        let mut any = !to_resurrect.is_empty();
-        for fid in to_resurrect {
-            if let Some(pf) = self.discarded_pending_fns.remove(&fid) {
-                self.mono_worklist.push_back(pf);
+            SemaReachResult {
+                visited_fns: r.visited_fns,
+                visited_tys: r.visited_tys,
+                visited_vtables: r.visited_vtables,
+                visited_globals: r.visited_globals,
+                resurrected,
+                rpits,
             }
         }
-        for fid in rpit_to_check {
-            if self.pending_rpit_fns.contains_key(&fid) {
-                any = true;
-                if let Err(e) = self.ensure_rpit_fn_checked(fid) {
-                    self.pending_rpit_fns.remove(&fid);
-                    self.fn_sigs[fid.0 as usize].needs_rpit_body = false;
-                    self.errors.push(e);
-                }
-            }
-        }
-        any
     }
 
     pub(super) fn attach_mono_err_ctx(
@@ -2217,6 +2481,177 @@ impl Sema {
             from_str: lookup_trait("str", "FromStr"),
         };
     }
+
+    fn clear_lookup_caches(&mut self) {
+        self.trait_impl_method_cache.1 = HashMap::new();
+        self.generic_impl_method_cache.1 = HashMap::new();
+        self.type_impls_trait_cache.1 = HashMap::new();
+        self.type_impls_trait_cache_noargs.1 = HashMap::new();
+        self.assoc_type_cache.1 = HashMap::new();
+        self.assoc_const_cache = BTreeMap::new();
+        self.generic_impl_const_cache = HashMap::new();
+    }
+
+    fn release_sema_tables(&mut self) {
+        self.clear_lookup_caches();
+        self.modules = Vec::new();
+        self.fn_sigs = Vec::new();
+        self.inherent_methods = HashMap::new();
+        self.inherent_methods_by_name = HashMap::new();
+        self.inherent_consts = HashMap::new();
+        self.inherent_consts_by_gid = HashMap::new();
+        self.traits = Vec::new();
+        self.traits_by_method_name = HashMap::new();
+        self.traits_by_const_name = HashMap::new();
+        self.trait_impls = Vec::new();
+        self.trait_impl_method_index = HashMap::new();
+        self.trait_impl_concrete_methods = HashMap::new();
+        self.trait_impl_method_by_head = HashMap::new();
+        self.trait_impl_by_generic_target = HashMap::new();
+        self.trait_impl_const_index = HashMap::new();
+        self.trait_impl_const_by_head = HashMap::new();
+        self.trait_impl_assoc_type_index = HashMap::new();
+        self.trait_impl_assoc_by_head = HashMap::new();
+        self.trait_impls_by_trait = HashMap::new();
+        self.trait_impls_by_trait_head = HashMap::new();
+        self.trait_fn_bound_blanket_impls = HashMap::new();
+        self.trait_fn_bound_blanket_by_method = HashMap::new();
+        self.generic_types = Vec::new();
+        self.generic_fns = Vec::new();
+        self.generic_impls = Vec::new();
+        self.generic_impl_method_index = HashMap::new();
+        self.generic_impl_by_gid_method = HashMap::new();
+        self.generic_impls_by_gid = HashMap::new();
+        self.generic_impl_const_index = HashMap::new();
+        self.mono_types = HashMap::new();
+        self.mono_type_origin = HashMap::new();
+        self.mono_fns = HashMap::new();
+        self.closures = BTreeMap::new();
+        self.async_futures = BTreeMap::new();
+        self.async_cancel_drops = BTreeMap::new();
+        self.const_fns = BTreeMap::new();
+        self.const_fn_substs = BTreeMap::new();
+        self.struct_field_defaults = HashMap::new();
+        self.vtable_cache = HashMap::new();
+        self.local_trait_impl_methods = HashMap::new();
+        self.needs_drop_cache = HashMap::new();
+        self.bitwise_clone_cache = HashMap::new();
+        self.drop_glue_cache = HashMap::new();
+        self.drop_glue_fn_ids = HashSet::new();
+        self.child_fid_uses = Vec::new();
+        self.config.child_files = BTreeMap::new();
+        self.extern_crates = HashMap::new();
+        self.crate_root_deps = HashMap::new();
+        self.glob_sync_lens = HashMap::new();
+        self.track_caller_fns = BTreeSet::new();
+        self.opaque_alias_underlying = HashMap::new();
+        self.fn_ret_assoc_bounds = HashMap::new();
+        self.mono_worklist = VecDeque::new();
+        self.discarded_pending_fns = BTreeMap::new();
+        self.pending_rpit_fns = BTreeMap::new();
+        self.fn_def_zst_types = BTreeMap::new();
+        self.vtable_concrete_tys = Vec::new();
+        self.vtable_in_progress = BTreeSet::new();
+        self.fn_ptr_vtable_shims = BTreeMap::new();
+        self.ctor_fn_cache = HashMap::new();
+        self.static_vals = BTreeMap::new();
+        self.local_item_types = BTreeMap::new();
+        self.local_generic_types = BTreeMap::new();
+        self.local_traits = BTreeMap::new();
+        self.local_impl_spans = BTreeSet::new();
+        self.derived_partial_eq = BTreeSet::new();
+        self.derived_clone_impls = BTreeSet::new();
+        self.tait_types = HashSet::new();
+        self.resolved_layouts = HashSet::new();
+        self.unit_struct_tys = HashSet::new();
+        self.deferred_async_consts = Vec::new();
+        self.deferred_async_const_cache = BTreeMap::new();
+        self.pending_derives = Vec::new();
+        self.pending_structs = Vec::new();
+        self.pending_unions = Vec::new();
+        self.pending_enums = Vec::new();
+        self.pending_aliases = Vec::new();
+        self.pending_alias_names = BTreeSet::new();
+        self.pending_use_names = BTreeSet::new();
+        self.pending_consts = Vec::new();
+        self.pending_statics = Vec::new();
+        self.pending_fns = Vec::new();
+        self.pending_extern_fns = Vec::new();
+        self.pending_impls = Vec::new();
+        self.pending_uses = Vec::new();
+        self.pending_global_asms = Vec::new();
+    }
+}
+
+#[cfg(all(feature = "std", target_os = "macos"))]
+fn maybe_trim_heap() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize) -> usize;
+    }
+    unsafe {
+        let _ = malloc_zone_pressure_relief(core::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(all(feature = "std", target_os = "linux", target_env = "gnu"))]
+fn maybe_trim_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> core::ffi::c_int;
+    }
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
+#[cfg(not(any(
+    all(feature = "std", target_os = "macos"),
+    all(feature = "std", target_os = "linux", target_env = "gnu")
+)))]
+fn maybe_trim_heap() {}
+
+#[cfg(all(feature = "std", target_os = "macos"))]
+fn current_rss_mib() -> u64 {
+    #[repr(C)]
+    struct RUsageInfoV4 {
+        uuid: [u8; 16],
+        user_time: u64,
+        system_time: u64,
+        pkg_idle_wkups: u64,
+        interrupt_wkups: u64,
+        pageins: u64,
+        wired_size: u64,
+        resident_size: u64,
+        phys_footprint: u64,
+        _rest: [u64; 27],
+    }
+    unsafe extern "C" {
+        fn getpid() -> i32;
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut RUsageInfoV4) -> i32;
+    }
+    let mut info = core::mem::MaybeUninit::<RUsageInfoV4>::zeroed();
+    let rc = unsafe { proc_pid_rusage(getpid(), 4, info.as_mut_ptr()) };
+    if rc == 0 {
+        let info = unsafe { info.assume_init() };
+        info.phys_footprint / (1024 * 1024)
+    } else {
+        0
+    }
+}
+
+#[cfg(all(feature = "std", target_os = "linux"))]
+fn current_rss_mib() -> u64 {
+    if let Ok(s) = std::fs::read_to_string("/proc/self/statm")
+        && let Some(pages_str) = s.split_whitespace().nth(1)
+        && let Ok(pages) = pages_str.parse::<u64>()
+    {
+        return (pages * 4096) / (1024 * 1024);
+    }
+    0
+}
+
+#[cfg(all(feature = "std", not(any(target_os = "macos", target_os = "linux"))))]
+fn current_rss_mib() -> u64 {
+    0
 }
 
 fn is_sema_relevant_attr(a: &Attr) -> bool {
@@ -2282,9 +2717,11 @@ fn strip_non_semantic_attrs(items: &mut [Item]) {
             }
         }
         match &mut item.kind {
-            ItemKind::Mod {
-                items: Some(sub), ..
-            } => strip_non_semantic_attrs(sub),
+            ItemKind::Mod(md) => {
+                if let Some(sub) = &mut md.items {
+                    strip_non_semantic_attrs(sub);
+                }
+            }
             ItemKind::Impl(imp) => strip_non_semantic_attrs(&mut imp.items),
             ItemKind::ExternBlock(eb) => strip_non_semantic_attrs(&mut eb.items),
             ItemKind::Struct(s) => strip_struct_kind_attrs(&mut s.kind),
@@ -2329,9 +2766,13 @@ fn item_has_used_or_link_section_static(item: &Item) -> bool {
                     .as_deref()
                     .is_some_and(block_has_used_or_link_section_static)
         }
-        ItemKind::Mod {
-            items: Some(sub), ..
-        } => sub.iter().any(item_has_used_or_link_section_static),
+        ItemKind::Mod(__md)
+            if let ModDecl {
+                items: Some(sub), ..
+            } = __md.as_ref() =>
+        {
+            sub.iter().any(item_has_used_or_link_section_static)
+        }
         ItemKind::Impl(imp) => imp.items.iter().any(item_has_used_or_link_section_static),
         _ => false,
     }
@@ -2346,21 +2787,36 @@ fn expr_has_used_or_link_section_static(expr: &Expr) -> bool {
             then_blk,
             else_expr,
             ..
-        }
-        | ExprKind::IfLet {
-            then_blk,
-            else_expr,
-            ..
         } => {
             block_has_used_or_link_section_static(then_blk)
                 || else_expr
                     .as_deref()
                     .is_some_and(expr_has_used_or_link_section_static)
         }
-        ExprKind::Loop { body, .. }
-        | ExprKind::While { body, .. }
-        | ExprKind::WhileLet { body, .. }
-        | ExprKind::For { body, .. } => block_has_used_or_link_section_static(body),
+        ExprKind::IfLet(__il) => {
+            let IfLetExpr {
+                then_blk,
+                else_expr,
+                ..
+            } = __il.as_ref();
+            block_has_used_or_link_section_static(then_blk)
+                || else_expr
+                    .as_deref()
+                    .is_some_and(expr_has_used_or_link_section_static)
+        }
+        ExprKind::Loop { body, .. } => block_has_used_or_link_section_static(body),
+        ExprKind::While(__wh) => {
+            let WhileExpr { body, .. } = __wh.as_ref();
+            block_has_used_or_link_section_static(body)
+        }
+        ExprKind::WhileLet(__wl) => {
+            let WhileLetExpr { body, .. } = __wl.as_ref();
+            block_has_used_or_link_section_static(body)
+        }
+        ExprKind::For(__fe) => {
+            let ForExpr { body, .. } = __fe.as_ref();
+            block_has_used_or_link_section_static(body)
+        }
         ExprKind::Match { arms, .. } => arms
             .iter()
             .any(|a| expr_has_used_or_link_section_static(&a.body)),
@@ -2372,7 +2828,8 @@ fn block_has_used_or_link_section_static(block: &Block) -> bool {
     block.stmts.iter().any(|st| match &st.kind {
         StmtKind::Item(it) => item_has_used_or_link_section_static(it),
         StmtKind::Expr { expr, .. } => expr_has_used_or_link_section_static(expr),
-        StmtKind::Let { init, else_blk, .. } => {
+        StmtKind::Let(__ls) => {
+            let LetStmt { init, else_blk, .. } = __ls.as_ref();
             init.as_ref()
                 .is_some_and(expr_has_used_or_link_section_static)
                 || else_blk

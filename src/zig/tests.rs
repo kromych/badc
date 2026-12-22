@@ -2401,6 +2401,44 @@ pub fn main() u8 {
     );
 }
 
+/// `@shlExact` and `@shrExact` on an integer wider than 64 bits shift
+/// across its limbs, and shifting back restores the operand.
+#[test]
+fn exact_shifts_of_integers_wider_than_64_bits() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn check(comptime T: type) u8 {
+    const w = @bitSizeOf(T);
+    var bad: u8 = 0;
+    inline for (.{ 3, -3 }) |x0| {
+        if (@typeInfo(T).int.signedness == .signed or x0 >= 0) {
+            inline for (.{ 0, 1, 31, 63, 64, 65, w - 3 }) |n| if (n <= w - 3) {
+                const x: T = x0;
+                const y: T = comptime @shlExact(x, n);
+                var rx = x;
+                var ry = y;
+                var rn: std.math.Log2Int(T) = n;
+                _ = .{ &rx, &ry, &rn };
+                if (@shlExact(rx, rn) != y) bad += 1;
+                if (@shrExact(ry, rn) != x) bad += 1;
+            };
+        }
+    }
+    return bad;
+}
+pub fn main() u8 {
+    var bad: u8 = 0;
+    inline for (.{ u65, i65, u100, i100, u127, i127, u128, i128, u129, i129, u256, i256 }) |T| {
+        bad += check(T);
+    }
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 /// A saturating shift by a run-time amount at or past the operand's width
 /// saturates, or stays 0 for a 0 operand, at every width: the amount is not
 /// taken modulo the register width. An amount wider than 64 bits counts in
@@ -2945,6 +2983,11 @@ fn safe_modes_check_shifts() {
             "    const v: @Vector(2, u7) = .{ 1, a };\n    const s: @Vector(2, u3) = .{ 0, k };\n    return (v << s)[0];",
             aborted,
         ),
+        ("    return @truncate(@shlExact(w, wk));", aborted),
+        ("    return @truncate(@shlExact(w << 99, 1));", aborted),
+        ("    return @truncate(@shlExact(w, wk - 1) >> 97);", 4),
+        ("    return @truncate(@shrExact(w | 2, 1));", aborted),
+        ("    return @truncate(@shrExact(w << 99, wk - 2));", 2),
     ];
     for (body, want) in cases {
         assert_eq!(

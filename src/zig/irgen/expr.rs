@@ -3730,6 +3730,37 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Addr(dst);
         }
 
+        // `@shlExact` and `@shrExact` on an integer wider than 64 bits.
+        if let Some(in_ty) = args.first().map(|a| a.ty)
+            && let Some(signed) = self.types().wide_int_signed(in_ty)
+            && matches!(op, HirBuiltinOp::ShlExact | HirBuiltinOp::ShrExact)
+        {
+            let bits = self.types().int_info(in_ty).map_or(128, |(_, b)| b);
+            let a = self.lower_limbs_arg(&args[0], self.limb_count(in_ty));
+            let v = self.lower_expr(&args[1]);
+            let amt = self.as_scalar(v, args[1].ty);
+            self.check_shift_amount(amt, bits);
+            let res = if op == HirBuiltinOp::ShlExact {
+                let mut c = const_limbs(&mut self.b, 0, a.len());
+                c[0] = amt;
+                let ov_op = HirOverflowOp::Shl;
+                let (res, ov) = overflow_limbs(&mut self.b, ov_op, &a, &c, (signed, bits));
+                if self.safety {
+                    self.check_or_panic(ov, PanicFn::ShlOverflow);
+                }
+                res
+            } else {
+                let res = shr_limbs(&mut self.b, &a, amt, signed);
+                if self.safety {
+                    let back = shl_limbs(&mut self.b, &res, amt);
+                    let lost = cmp_limbs(&mut self.b, BinOp::Ne, &back, &a, false);
+                    self.check_or_panic(lost, PanicFn::ShrOverflow);
+                }
+                res
+            };
+            return self.store_int_limbs(&res, ty);
+        }
+
         // 128-bit integer builtins (`@divTrunc`, `@divExact`, `@divFloor`, `@rem`, `@mod`, `@abs`, `@min`, `@max`).
         if let Some(in_ty) = args.first().map(|a| a.ty)
             && let Some(signed) = self.types().wide_int_signed(in_ty)

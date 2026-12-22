@@ -465,6 +465,117 @@ int main(int argc, char **argv) {
     );
 }
 
+/// The `long double` functions of <math.h> exact by definition compute on the
+/// binary128 value: each row's result is glibc's on aarch64 Linux, whose
+/// `long double` is the same format, outside double's range and precision.
+#[test]
+fn wasi_exact_long_double_functions_compute_in_binary128() {
+    let dir = tempdir("ldbl_exact");
+    write_src(&dir, "ldbl.c", LDBL_EXACT);
+    for target in ["--target=wasm32-wasi", "--target=wasm64-wasi"] {
+        for opt in ["-O0", "-O"] {
+            must_badc(&dir, &["-q", target, opt, "ldbl.c", "-o", "ldbl.wasm"]);
+            if common::engine_runs(&dir.join("ldbl.wasm")) {
+                let res = run_wasi(&dir.join("ldbl.wasm"), &["ldbl"], &[], &[], b"");
+                assert_eq!((res.exit, res.stdout.as_str()), (0, ""), "{target} {opt}");
+            }
+        }
+    }
+}
+
+const LDBL_EXACT: &str = r#"
+#include <fenv.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static int fails;
+
+static void eq(int line, long double got, long double want) {
+    if (isnan(want) ? !isnan(got) : memcmp(&got, &want, sizeof got) != 0) {
+        printf("line %d\n", line);
+        fails++;
+    }
+}
+
+static void ieq(int line, long long got, long long want) {
+    if (got != want) {
+        printf("line %d: %lld\n", line, got);
+        fails++;
+    }
+}
+
+#define T(e, w) eq(__LINE__, e, w)
+#define I(e, w) ieq(__LINE__, e, w)
+
+int main(void) {
+    volatile long double big = 0x1p2000L, one_up = 0x1.0000000000000000000000000001p0L;
+    volatile long double half_up = 0x1.0000000000000000000000000001p+111L;
+    long double ip;
+    int e, q;
+
+    T(fabsl(-big), 0x1p2000L);
+    T(copysignl(big, -0.0L), -0x1p2000L);
+    T(ldexpl(3, 2000), 0x1.8p2001L);
+    T(scalbnl(big, -18000), 0x1p-16000L);
+    T(scalbnl(0x1p-16494L, 16494), 1.0L);
+    T(scalbnl(0x1p-16382L, -112), 0x1p-16494L);
+    T(scalblnl(1, 16384), INFINITY);
+    T(frexpl(0x1.8p-16400L, &e), 0.75L);
+    I(e, -16399);
+    T(frexpl(big, &e), 0.5L);
+    I(e, 2001);
+    T(modfl(half_up, &ip), 0.5L);
+    T(ip, 0x1p111L);
+    T(modfl(-0x1.123456789abcdef0123456789abcp+2000L, &ip), -0.0L);
+    T(ip, -0x1.123456789abcdef0123456789abcp+2000L);
+    T(floorl(-half_up), -0x1.0000000000000000000000000002p+111L);
+    T(ceill(half_up), 0x1.0000000000000000000000000002p+111L);
+    T(truncl(-half_up), -0x1p111L);
+    T(roundl(half_up), 0x1.0000000000000000000000000002p+111L);
+    T(rintl(half_up), 0x1p111L);
+    T(rintl(0x1.0000000000000000000000000003p+111L), 0x1.0000000000000000000000000004p+111L);
+    T(nearbyintl(-2.5L), -2.0L);
+    T(sqrtl(big), 0x1p1000L);
+    T(sqrtl(2), 0x1.6a09e667f3bcc908b2fb1366ea95p+0L);
+    T(sqrtl(-1), NAN);
+    T(fmodl(big, 0x1.8p1999L), 0x1p1998L);
+    T(fmodl(big, 3), 1.0L);
+    T(remainderl(big, 3), 1.0L);
+    T(remainderl(3, 2), -1.0L);
+    T(remquol(1, one_up, &q), -0x1p-112L);
+    I(q, 1);
+    T(remquol(7, -2, &q), -1.0L);
+    I(q < 0 && -q % 8 == 4, 1);
+    T(nextafterl(1, 2), 0x1.0000000000000000000000000001p0L);
+    T(nextafterl(0, -1), -0x1p-16494L);
+    T(nextafterl(0x1.ffffffffffffffffffffffffffffp+16383L, INFINITY), INFINITY);
+    T(nexttowardl(big, 0), 0x1.ffffffffffffffffffffffffffffp1999L);
+    T(logbl(0x1p-16494L), -16494.0L);
+    I(ilogbl(0x1.8p-16400L), -16400);
+    I(ilogbl(big), 2000);
+    T(fmaxl(-0.0L, 0.0L), 0.0L);
+    T(fminl(0.0L, -0.0L), -0.0L);
+    T(fmaxl(NAN, big), 0x1p2000L);
+    T(fdiml(big, 0x1p1999L), 0x1p1999L);
+    T(fdiml(1, 2), 0.0L);
+    T(fmal(one_up, 0x1.fffffffffffffffffffffffffffep-1L, -1), -0x1p-224L);
+    I(llrintl(0x1.fffffffffffffff4p+61L), 4611686018427387902LL);
+    I(llroundl(0x1.fffffffffffffff4p+61L), 4611686018427387903LL);
+    I(lrintl(2.5L), 2);
+    I(lroundl(-2.5L), -3);
+    fesetround(FE_UPWARD);
+    T(rintl(half_up), 0x1.0000000000000000000000000002p+111L);
+    I(lrintl(-2.5L), -2);
+    fesetround(FE_DOWNWARD);
+    T(nearbyintl(-0.5L), -1.0L);
+    fesetround(FE_TOWARDZERO);
+    T(rintl(-2.5L), -2.0L);
+    fesetround(FE_TONEAREST);
+    return fails;
+}
+"#;
+
 #[test]
 fn wasi_constructors_destructors_and_atexit_order() {
     let dir = tempdir("ctor_dtor");

@@ -980,7 +980,7 @@ long double remquol(long double x, long double y, int *quo);
 double nexttoward(double x, long double y);
 float nexttowardf(float x, long double y);
 long double nexttowardl(long double x, long double y);
-#ifdef __linux__
+#if __LDBL_MANT_DIG__ != __DBL_MANT_DIG__
 long double scalbnl(long double x, int n);
 long double scalblnl(long double x, long n);
 long double copysignl(long double x, long double y);

@@ -15,7 +15,12 @@ lib/libc/musl. Each holds the functions of the musl files listed beside it:
                        nextafter.c, nextafterf.c, nexttoward.c,
                        nexttowardf.c, fmod.c, fmodf.c, remquo.c, remquof.c,
                        remainder.c, remainderf.c, fma.c, fmaf.c, hypot.c,
-                       hypotf.c, cbrtf.c
+                       hypotf.c, cbrtf.c, copysignl.c, rintl.c,
+                       nearbyintl.c, lrintl.c, llrintl.c, lroundl.c,
+                       llroundl.c, modfl.c, frexpl.c, scalbnl.c,
+                       scalblnl.c, ldexpl.c, ilogbl.c, logbl.c,
+                       nextafterl.c, nexttowardl.c, fmaxl.c, fminl.c,
+                       fdiml.c, remquol.c, remainderl.c
   wasi_math_exp.c      expm1.c, __expo2.c, sinh.c, cosh.c, tanh.c, expm1f.c,
                        __expo2f.c, sinhf.c, coshf.c, tanhf.c
   wasi_math_log.c      log10.c, log1p.c, asinh.c, acosh.c, atanh.c,

@@ -1,6 +1,7 @@
 // The WASI targets' <math.h> manipulation, rounding, remainder, fma, hypot
 // and cbrt functions. cbrt ports the libm crate 0.2.16, as src/math does, so
-// a module computes the interpreter's results; the rest port musl's
+// a module computes the interpreter's results; truncl, floorl, ceill,
+// roundl, sqrtl, fmodl and fmal call float128.c; the rest port musl's
 // src/math. wasi_math.LICENSE gives the licenses and lists the files
 // ported; their notices follow.
 /*-
@@ -129,38 +130,39 @@ float __math_invalidf(float);
 extern double __wasi_ldbl_to_f64(long double ld);
 extern long double __wasi_f64_to_ldbl(double d);
 
-// A binary128 `long double` read through its encoding, so a comparison
-// with it needs no binary128 arithmetic.
-union ldbits {
+// A binary128 `long double` read through its encoding (musl's ldshape), so
+// a comparison with it needs no binary128 arithmetic.
+union ldshape {
 	long double f;
-	struct { uint64_t lo, hi; } i;
+	struct { uint64_t lo; uint32_t mid; uint16_t top; uint16_t se; } i;
+	struct { uint64_t lo, hi; } i2;
 };
 
 static int ld_isnan(long double y)
 {
-	union ldbits u = {y};
-	uint64_t hi = u.i.hi & 0x7fffffffffffffffULL;
-	return hi > 0x7fff000000000000ULL || (hi == 0x7fff000000000000ULL && u.i.lo);
+	union ldshape u = {y};
+	uint64_t hi = u.i2.hi & 0x7fffffffffffffffULL;
+	return hi > 0x7fff000000000000ULL || (hi == 0x7fff000000000000ULL && u.i2.lo);
 }
 
 static int ld_signbit(long double y)
 {
-	union ldbits u = {y};
-	return u.i.hi >> 63;
+	union ldshape u = {y};
+	return u.i2.hi >> 63;
 }
 
 // The order of x and y, which is not a NaN: -1, 0 or 1.
 static int ld_cmp(double x, long double y)
 {
-	union ldbits a = {__wasi_f64_to_ldbl(x)}, b = {y};
-	uint64_t ah = a.i.hi & 0x7fffffffffffffffULL, bh = b.i.hi & 0x7fffffffffffffffULL;
-	int as = a.i.hi >> 63, bs = b.i.hi >> 63, m;
+	union ldshape a = {__wasi_f64_to_ldbl(x)}, b = {y};
+	uint64_t ah = a.i2.hi & 0x7fffffffffffffffULL, bh = b.i2.hi & 0x7fffffffffffffffULL;
+	int as = a.i2.hi >> 63, bs = b.i2.hi >> 63, m;
 
-	if ((ah | a.i.lo | bh | b.i.lo) == 0)
+	if ((ah | a.i2.lo | bh | b.i2.lo) == 0)
 		return 0;
 	if (as != bs)
 		return as ? -1 : 1;
-	m = ah != bh ? (ah < bh ? -1 : 1) : a.i.lo != b.i.lo ? (a.i.lo < b.i.lo ? -1 : 1) : 0;
+	m = ah != bh ? (ah < bh ? -1 : 1) : a.i2.lo != b.i2.lo ? (a.i2.lo < b.i2.lo ? -1 : 1) : 0;
 	return as ? -m : m;
 }
 
@@ -1711,56 +1713,424 @@ float cbrtf(float x)
 	return T;
 }
 
-extern double __wasi_ldbl_to_f64(long double ld);
-extern long double __wasi_f64_to_ldbl(double d);
-
-long double roundl(long double x) { return __wasi_f64_to_ldbl(round(__wasi_ldbl_to_f64(x))); }
-long double nearbyintl(long double x) { return __wasi_f64_to_ldbl(nearbyint(__wasi_ldbl_to_f64(x))); }
-long double rintl(long double x) { return __wasi_f64_to_ldbl(rint(__wasi_ldbl_to_f64(x))); }
 long double cbrtl(long double x) { return __wasi_f64_to_ldbl(cbrt(__wasi_ldbl_to_f64(x))); }
-long double sqrtl(long double x) { return __wasi_f64_to_ldbl(__builtin_sqrt(__wasi_ldbl_to_f64(x))); }
-long double fabsl(long double x) { return __wasi_f64_to_ldbl(__builtin_fabs(__wasi_ldbl_to_f64(x))); }
-long double floorl(long double x) { return __wasi_f64_to_ldbl(__builtin_floor(__wasi_ldbl_to_f64(x))); }
-long double ceill(long double x) { return __wasi_f64_to_ldbl(__builtin_ceil(__wasi_ldbl_to_f64(x))); }
-long double truncl(long double x) { return __wasi_f64_to_ldbl(__builtin_trunc(__wasi_ldbl_to_f64(x))); }
-long double fmodl(long double x, long double y) {
-    return __wasi_f64_to_ldbl(fmod(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
-}
 long double hypotl(long double x, long double y) {
     return __wasi_f64_to_ldbl(hypot(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
 }
-long double fminl(long double x, long double y) {
-    return __wasi_f64_to_ldbl(fmin(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
-}
-long double fmaxl(long double x, long double y) {
-    return __wasi_f64_to_ldbl(fmax(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
-}
 long double nanl(const char *tagp) { return __wasi_f64_to_ldbl(nan(tagp)); }
-long double nextafterl(long double x, long double y) {
-    return __wasi_f64_to_ldbl(nextafter(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+
+// The binary128 functions exact by definition, and sqrtl and fmal, which
+// round once.
+long double truncq(long double x);
+long double floorq(long double x);
+long double ceilq(long double x);
+long double roundq(long double x);
+long double sqrtq(long double x);
+long double fmodq(long double x, long double y);
+long double fmaq(long double x, long double y, long double z);
+
+long double truncl(long double x) { return truncq(x); }
+long double floorl(long double x) { return floorq(x); }
+long double ceill(long double x) { return ceilq(x); }
+long double roundl(long double x) { return roundq(x); }
+long double sqrtl(long double x) { return sqrtq(x); }
+long double fmodl(long double x, long double y) { return fmodq(x, y); }
+long double fmal(long double x, long double y, long double z) { return fmaq(x, y, z); }
+
+/* origin: musl src/math/copysignl.c, with the sign cleared */
+long double fabsl(long double x)
+{
+	union ldshape u = {x};
+
+	u.i.se &= 0x7fff;
+	return u.f;
 }
-long double nexttowardl(long double x, long double y) {
-    return __wasi_f64_to_ldbl(nextafter(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+
+/* src/math/copysignl.c */
+long double copysignl(long double x, long double y)
+{
+	union ldshape ux = {x}, uy = {y};
+	ux.i.se &= 0x7fff;
+	ux.i.se |= uy.i.se & 0x8000;
+	return ux.f;
 }
-long double remainderl(long double x, long double y) {
-    return __wasi_f64_to_ldbl(remainder(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y)));
+
+// 1/LDBL_EPSILON, which -O0 would divide at run time.
+#define TOINTL 0x1p112L
+
+/* origin: musl src/math/rintl.c; other rounding directions come from fegetround */
+static long double rintl_to_nearest(long double x)
+{
+	union ldshape u = {x};
+	int e = u.i.se & 0x7fff;
+	int s = u.i.se >> 15;
+	long double y;
+
+	if (e >= 0x3fff+LDBL_MANT_DIG-1)
+		return x;
+	if (s)
+		y = x - TOINTL + TOINTL;
+	else
+		y = x + TOINTL - TOINTL;
+	if (y == 0)
+		return 0*x;
+	return y;
 }
-long double remquol(long double x, long double y, int *quo) {
-    return __wasi_f64_to_ldbl(remquo(__wasi_ldbl_to_f64(x), __wasi_ldbl_to_f64(y), quo));
+
+long double rintl(long double x)
+{
+	switch (g_fe_round) {
+	case FE_DOWNWARD: return floorl(x);
+	case FE_UPWARD: return ceill(x);
+	case FE_TOWARDZERO: return truncl(x);
+	}
+	return rintl_to_nearest(x);
 }
-long double ldexpl(long double x, int exp) { return __wasi_f64_to_ldbl(ldexp(__wasi_ldbl_to_f64(x), exp)); }
-long double frexpl(long double x, int *exp) { return __wasi_f64_to_ldbl(frexp(__wasi_ldbl_to_f64(x), exp)); }
-long double modfl(long double x, long double *iptr) {
-    double ip = 0.0;
-    double r = modf(__wasi_ldbl_to_f64(x), &ip);
-    *iptr = __wasi_f64_to_ldbl(ip);
-    return __wasi_f64_to_ldbl(r);
+
+/* src/math/nearbyintl.c */
+long double nearbyintl(long double x)
+{
+#ifdef FE_INEXACT
+	#pragma STDC FENV_ACCESS ON
+	int e;
+	e = fetestexcept(FE_INEXACT);
+#endif
+	x = rintl(x);
+#ifdef FE_INEXACT
+	if (!e)
+		feclearexcept(FE_INEXACT);
+#endif
+	return x;
 }
-int ilogbl(long double x) { return ilogb(__wasi_ldbl_to_f64(x)); }
-long double logbl(long double x) { return __wasi_f64_to_ldbl(logb(__wasi_ldbl_to_f64(x))); }
-long lroundl(long double x) { return lround(__wasi_ldbl_to_f64(x)); }
-long long llroundl(long double x) { return llround(__wasi_ldbl_to_f64(x)); }
-long lrintl(long double x) { return lrint(__wasi_ldbl_to_f64(x)); }
-long long llrintl(long double x) { return llrint(__wasi_ldbl_to_f64(x)); }
+
+/* origin: musl src/math/lrintl.c, its generic form, so rintl takes the rounding mode */
+long lrintl(long double x)
+{
+	return rintl(x);
+}
+
+/* origin: musl src/math/llrintl.c, its generic form */
+long long llrintl(long double x)
+{
+	return rintl(x);
+}
+
+/* src/math/lroundl.c */
+long lroundl(long double x)
+{
+	return roundl(x);
+}
+
+/* src/math/llroundl.c */
+long long llroundl(long double x)
+{
+	return roundl(x);
+}
+
+/* src/math/modfl.c */
+long double modfl(long double x, long double *iptr)
+{
+	union ldshape u = {x};
+	int e = (u.i.se & 0x7fff) - 0x3fff;
+	int s = u.i.se >> 15;
+	long double absx;
+	long double y;
+
+	/* no fractional part */
+	if (e >= LDBL_MANT_DIG-1) {
+		*iptr = x;
+		if (isnan(x))
+			return x;
+		return s ? -0.0 : 0.0;
+	}
+
+	/* no integral part*/
+	if (e < 0) {
+		*iptr = s ? -0.0 : 0.0;
+		return x;
+	}
+
+	/* raises spurious inexact */
+	absx = s ? -x : x;
+	y = absx + TOINTL - TOINTL - absx;
+	if (y == 0) {
+		*iptr = x;
+		return s ? -0.0 : 0.0;
+	}
+	if (y > 0)
+		y -= 1;
+	if (s)
+		y = -y;
+	*iptr = x + y;
+	return -y;
+}
+
+/* src/math/frexpl.c */
+long double frexpl(long double x, int *e)
+{
+	union ldshape u = {x};
+	int ee = u.i.se & 0x7fff;
+
+	if (!ee) {
+		if (x) {
+			x = frexpl(x*0x1p120, e);
+			*e -= 120;
+		} else *e = 0;
+		return x;
+	} else if (ee == 0x7fff) {
+		return x;
+	}
+
+	*e = ee - 0x3ffe;
+	u.i.se &= 0x8000;
+	u.i.se |= 0x3ffe;
+	return u.f;
+}
+
+/* src/math/scalbnl.c */
+long double scalbnl(long double x, int n)
+{
+	union ldshape u;
+
+	if (n > 16383) {
+		x *= 0x1p16383L;
+		n -= 16383;
+		if (n > 16383) {
+			x *= 0x1p16383L;
+			n -= 16383;
+			if (n > 16383)
+				n = 16383;
+		}
+	} else if (n < -16382) {
+		x *= 0x1p-16382L * 0x1p113L;
+		n += 16382 - 113;
+		if (n < -16382) {
+			x *= 0x1p-16382L * 0x1p113L;
+			n += 16382 - 113;
+			if (n < -16382)
+				n = -16382;
+		}
+	}
+	u.f = 1.0;
+	u.i.se = 0x3fff + n;
+	return x * u.f;
+}
+
+/* src/math/scalblnl.c */
+long double scalblnl(long double x, long n)
+{
+	if (n > INT_MAX)
+		n = INT_MAX;
+	else if (n < INT_MIN)
+		n = INT_MIN;
+	return scalbnl(x, n);
+}
+
+/* src/math/ldexpl.c */
+long double ldexpl(long double x, int n)
+{
+	return scalbnl(x, n);
+}
+
+/* src/math/ilogbl.c */
+int ilogbl(long double x)
+{
+	#pragma STDC FENV_ACCESS ON
+	union ldshape u = {x};
+	int e = u.i.se & 0x7fff;
+
+	if (!e) {
+		if (x == 0) {
+			FORCE_EVAL(0/0.0f);
+			return FP_ILOGB0;
+		}
+		/* subnormal x */
+		x *= 0x1p120;
+		return ilogbl(x) - 120;
+	}
+	if (e == 0x7fff) {
+		FORCE_EVAL(0/0.0f);
+		u.i.se = 0;
+		return u.f ? FP_ILOGBNAN : INT_MAX;
+	}
+	return e - 0x3fff;
+}
+
+/* src/math/logbl.c */
+long double logbl(long double x)
+{
+	if (!isfinite(x))
+		return x * x;
+	if (x == 0)
+		return -1/(x*x);
+	return ilogbl(x);
+}
+
+/* src/math/nextafterl.c */
+long double nextafterl(long double x, long double y)
+{
+	union ldshape ux, uy;
+
+	if (isnan(x) || isnan(y))
+		return x + y;
+	if (x == y)
+		return y;
+	ux.f = x;
+	if (x == 0) {
+		uy.f = y;
+		ux.i.lo = 1;
+		ux.i.se = uy.i.se & 0x8000;
+	} else if ((x < y) == !(ux.i.se & 0x8000)) {
+		ux.i2.lo++;
+		if (ux.i2.lo == 0)
+			ux.i2.hi++;
+	} else {
+		if (ux.i2.lo == 0)
+			ux.i2.hi--;
+		ux.i2.lo--;
+	}
+	/* raise overflow if ux is infinite and x is finite */
+	if ((ux.i.se & 0x7fff) == 0x7fff)
+		return x + x;
+	/* raise underflow if ux is subnormal or zero */
+	if ((ux.i.se & 0x7fff) == 0)
+		FORCE_EVAL(x*x + ux.f*ux.f);
+	return ux.f;
+}
+
+/* src/math/nexttowardl.c */
+long double nexttowardl(long double x, long double y)
+{
+	return nextafterl(x, y);
+}
+
+/* src/math/fmaxl.c */
+long double fmaxl(long double x, long double y)
+{
+	if (isnan(x))
+		return y;
+	if (isnan(y))
+		return x;
+	/* handle signed zeros, see C99 Annex F.9.9.2 */
+	if (signbit(x) != signbit(y))
+		return signbit(x) ? y : x;
+	return x < y ? y : x;
+}
+
+/* src/math/fminl.c */
+long double fminl(long double x, long double y)
+{
+	if (isnan(x))
+		return y;
+	if (isnan(y))
+		return x;
+	/* handle signed zeros, see C99 Annex F.9.9.2 */
+	if (signbit(x) != signbit(y))
+		return signbit(x) ? x : y;
+	return x < y ? x : y;
+}
+
+/* src/math/fdiml.c */
+long double fdiml(long double x, long double y)
+{
+	if (isnan(x))
+		return x;
+	if (isnan(y))
+		return y;
+	return x > y ? x - y : 0;
+}
+
+/* origin: musl src/math/remquol.c, with y's low significand word read from y */
+long double remquol(long double x, long double y, int *quo)
+{
+	union ldshape ux = {x}, uy = {y};
+	int ex = ux.i.se & 0x7fff;
+	int ey = uy.i.se & 0x7fff;
+	int sx = ux.i.se >> 15;
+	int sy = uy.i.se >> 15;
+	uint32_t q;
+
+	*quo = 0;
+	if (y == 0 || isnan(y) || ex == 0x7fff)
+		return (x*y)/(x*y);
+	if (x == 0)
+		return x;
+
+	/* normalize x and y */
+	if (!ex) {
+		ux.i.se = ex;
+		ux.f *= 0x1p120f;
+		ex = ux.i.se - 120;
+	}
+	if (!ey) {
+		uy.i.se = ey;
+		uy.f *= 0x1p120f;
+		ey = uy.i.se - 120;
+	}
+
+	q = 0;
+	if (ex >= ey) {
+		/* x mod y */
+		uint64_t hi, lo, xhi, xlo, yhi, ylo;
+		xhi = (ux.i2.hi & -1ULL>>16) | 1ULL<<48;
+		yhi = (uy.i2.hi & -1ULL>>16) | 1ULL<<48;
+		xlo = ux.i2.lo;
+		ylo = uy.i2.lo;
+		for (; ex > ey; ex--) {
+			hi = xhi - yhi;
+			lo = xlo - ylo;
+			if (xlo < ylo)
+				hi -= 1;
+			if (hi >> 63 == 0) {
+				xhi = 2*hi + (lo>>63);
+				xlo = 2*lo;
+				q++;
+			} else {
+				xhi = 2*xhi + (xlo>>63);
+				xlo = 2*xlo;
+			}
+			q <<= 1;
+		}
+		hi = xhi - yhi;
+		lo = xlo - ylo;
+		if (xlo < ylo)
+			hi -= 1;
+		if (hi >> 63 == 0) {
+			xhi = hi;
+			xlo = lo;
+			q++;
+		}
+		if ((xhi|xlo) == 0)
+			ex = -120;
+		else
+			for (; xhi >> 48 == 0; xhi = 2*xhi + (xlo>>63), xlo = 2*xlo, ex--);
+		ux.i2.hi = xhi;
+		ux.i2.lo = xlo;
+	}
+
+	/* scale result and decide between |x| and |x|-|y| */
+	if (ex <= 0) {
+		ux.i.se = ex + 120;
+		ux.f *= 0x1p-120f;
+	} else
+		ux.i.se = ex;
+	x = ux.f;
+	if (sy)
+		y = -y;
+	if (ex == ey || (ex+1 == ey && (2*x > y || (2*x == y && q%2)))) {
+		x -= y;
+		q++;
+	}
+	q &= 0x7fffffff;
+	*quo = sx^sy ? -(int)q : (int)q;
+	return sx ? -x : x;
+}
+
+/* src/math/remainderl.c */
+long double remainderl(long double x, long double y)
+{
+	int q;
+	return remquol(x, y, &q);
+}
 
 #endif /* __wasi__ */

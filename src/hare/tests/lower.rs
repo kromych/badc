@@ -2451,3 +2451,25 @@ export fn main() void = { _ = test_main(); };
 ";
     run_vm_and_jit(src, 0);
 }
+
+/// A type test or assertion on a nullable pointer may name the pointer's own
+/// type, which selects a value that is not null (specification 6.7.36.14).
+#[test]
+fn a_nullable_pointer_tests_against_its_own_type() {
+    let src = "
+let I: int = 5;
+fn own(p: nullable *int) bool = p is nullable *int;
+fn take(p: nullable *int) nullable *int = p as nullable *int;
+export fn test_main() int = {
+\tlet p: nullable *int = &I;
+\tif (!own(p) || own(null)) return 1;
+\tmatch (take(p)) {
+\tcase null => return 2;
+\tcase let q: *int => if (*q != 5) return 3;
+\t};
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}

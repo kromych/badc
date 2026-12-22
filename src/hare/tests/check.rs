@@ -1815,3 +1815,20 @@ fn an_if_expression_in_a_global_initializer_is_refused() {
         );
     }
 }
+
+/// A type test on a nullable pointer names null or a pointer to the same
+/// type (specification 6.7.36.14).
+#[test]
+fn a_nullable_pointer_type_test_names_its_referent() {
+    for bad in [
+        "fn f(p: nullable *int) bool = p is *u8;",
+        "fn f(p: nullable *int) bool = p is nullable *u8;",
+        "fn f(p: nullable *int) nullable *u8 = p as nullable *u8;",
+    ] {
+        let Err(err) = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+        else {
+            panic!("{bad}: accepted");
+        };
+        assert!(format!("{err}").contains("invalid type"), "{bad}: {err}");
+    }
+}

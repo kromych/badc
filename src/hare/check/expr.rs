@@ -1465,7 +1465,18 @@ impl Checker {
                 })
             }
             CastKind::Assert | CastKind::Test => {
-                if !self.is_valid_type_test(hval.ty, target) {
+                // A nullable pointer may also name its own type, which selects a
+                // value that is not null (6.7.36.14).
+                let nullable_ref = |t: TypeId| match &self.types.get(self.types.dealias(t)).kind {
+                    TyKind::Pointer {
+                        nullable: true,
+                        referent,
+                    } => Some(self.types.dealias(*referent)),
+                    _ => None,
+                };
+                let own_type =
+                    nullable_ref(hval.ty).is_some_and(|r| nullable_ref(target) == Some(r));
+                if !own_type && !self.is_valid_type_test(hval.ty, target) {
                     return self.err(
                         loc,
                         format!(

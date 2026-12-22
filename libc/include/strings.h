@@ -49,10 +49,10 @@ int strncasecmp(const char *a, const char *b, size_t n);
 void bzero(void *s, unsigned long n);
 int bcmp(const void *a, const void *b, unsigned long n);
 void bcopy(const void *src, void *dst, unsigned long n);
+#endif
 // The same class of obsolescent name for <string.h>'s strchr / strrchr.
 char *index(const char *s, int c);
 char *rindex(const char *s, int c);
-#endif
 
 #if defined(__APPLE__) || defined(__linux__)
 #ifdef __APPLE__

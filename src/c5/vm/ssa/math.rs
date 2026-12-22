@@ -31,6 +31,7 @@ pub(super) const NAMES: &[&str] = &[
     "tanh",
     "exp",
     "exp2",
+    "exp10",
     "expm1",
     "log",
     "log10",
@@ -68,6 +69,7 @@ pub(super) const NAMES: &[&str] = &[
     "lround",
     "llround",
     "nan",
+    "isnan",
     "acosf",
     "asinf",
     "atanf",
@@ -82,6 +84,7 @@ pub(super) const NAMES: &[&str] = &[
     "tanhf",
     "expf",
     "exp2f",
+    "exp10f",
     "expm1f",
     "logf",
     "log10f",
@@ -133,6 +136,7 @@ pub(super) const NAMES: &[&str] = &[
     "tanhl",
     "expl",
     "exp2l",
+    "exp10l",
     "expm1l",
     "logl",
     "log10l",
@@ -172,6 +176,14 @@ pub(super) const NAMES: &[&str] = &[
     "nanl",
 ];
 
+/// GNU `exp10` as libc/lib/exp10.c computes it.
+fn exp10(x: f64) -> f64 {
+    if (0.0..=22.0).contains(&x) && crate::math::trunc(x) == x {
+        return (0..x as i32).fold(1.0, |r, _| r * 10.0);
+    }
+    crate::math::pow(10.0, x)
+}
+
 fn unary64(name: &str) -> Option<fn(f64) -> f64> {
     Some(match name {
         "acos" => crate::math::acos,
@@ -188,6 +200,7 @@ fn unary64(name: &str) -> Option<fn(f64) -> f64> {
         "tanh" => crate::math::tanh,
         "exp" => crate::math::exp,
         "exp2" => crate::math::exp2,
+        "exp10" => exp10,
         "expm1" => crate::math::expm1,
         "log" => crate::math::log,
         "log10" => crate::math::log10,
@@ -223,6 +236,7 @@ fn unary32(name: &str) -> Option<fn(f32) -> f32> {
         "tanh" => crate::math::tanhf,
         "exp" => crate::math::expf,
         "exp2" => crate::math::exp2f,
+        "exp10" => |x| exp10(f64::from(x)) as f32,
         "expm1" => crate::math::expm1f,
         "log" => crate::math::logf,
         "log10" => crate::math::log10f,
@@ -462,6 +476,7 @@ fn compute(
             }
         }
         "nan" => put(f64::NAN),
+        "isnan" => i64::from(get(0)?.is_nan()),
         _ => unreachable!("{name} is a <math.h> name with no computation"),
     })
 }

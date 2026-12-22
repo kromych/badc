@@ -1102,3 +1102,37 @@ int main(void) {
         }
     }
 }
+
+// GNU exp10, exp10f and exp10l, BSD index and rindex, and isnan as a function,
+// which the WASI library does not have, link from libc/lib; a program's own
+// definition answers its calls.
+#[test]
+fn wasi_links_the_gnu_and_bsd_names_from_their_sources() {
+    let dir = tempdir("gnu_names");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libc");
+    for (src, want) in [
+        ("gnu_math_strings.c", "ok\n"),
+        ("gnu_names_declared.c", "1000 100 0.01 /b/c /c 1 0\n"),
+        ("gnu_names_own.c", "b/c /c 2 100\n"),
+    ] {
+        for opt in ["-O0", "-O"] {
+            let wasm = dir.join(format!("{src}{opt}.wasm"));
+            let (path, out) = (fixtures.join(src), wasm.to_string_lossy().into_owned());
+            must_badc(
+                &dir,
+                &[
+                    "--target=wasm32-wasi",
+                    opt,
+                    "-o",
+                    &out,
+                    &path.to_string_lossy(),
+                ],
+            );
+            if common::requires("node", common::node_runs()) {
+                let res = run_wasi(&wasm, &[src], &[], &[], b"");
+                assert_eq!(res.exit, 0, "{src} {opt}: {}", res.stderr);
+                assert_eq!(res.stdout, want, "{src} {opt}");
+            }
+        }
+    }
+}

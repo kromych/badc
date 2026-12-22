@@ -2511,6 +2511,93 @@ fn inline_library_functions_link_from_their_sources_only_when_referenced() {
     }
 }
 
+// GNU exp10, exp10f and exp10l, BSD index and rindex, and isnan as a function
+// link on every target: from the C library where it exports them, else from
+// the libc/lib source that defines them, which only a reference pulls. A
+// program's own definition answers its calls, and no C runtime DLL is asked
+// for one. The in-process runs supply them as well.
+#[test]
+fn gnu_and_bsd_names_link_from_the_c_library_or_their_sources() {
+    const NAMES: [&str; 6] = ["exp10", "exp10f", "exp10l", "index", "rindex", "isnan"];
+    const SOURCES: [&str; 3] = ["exp10.c", "isnan.c", "strings_ext.c"];
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/libc");
+    let units = [
+        ("gnu_math_strings.c", "ok\n"),
+        ("gnu_names_declared.c", "1000 100 0.01 /b/c /c 1 0\n"),
+        ("gnu_names_own.c", "b/c /c 2 100\n"),
+    ];
+    let host = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", _) => "macos-aarch64",
+        ("windows", "aarch64") => "windows-arm64",
+        ("windows", _) => "windows-x64",
+        (_, "aarch64") => "linux-aarch64",
+        _ => "linux-x64",
+    };
+    let text = |out: &[u8]| String::from_utf8_lossy(out).replace("\r\n", "\n");
+    let dir = tempdir("gnu-names");
+    for target in [
+        "macos-aarch64",
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-arm64",
+    ] {
+        for (src, want) in units {
+            let pulled: &[&str] = match target {
+                "macos-aarch64" => &["exp10.c"],
+                "linux-x64" | "linux-aarch64" => &[],
+                _ if src == "gnu_names_declared.c" => &SOURCES,
+                _ => &["exp10.c", "strings_ext.c"],
+            };
+            let (exe, map) = (dir.join(format!("{src}.{target}.exe")), dir.join("map"));
+            run(
+                Command::new(badc())
+                    .args(["-q", &format!("--target={target}")])
+                    .arg(fixtures.join(src))
+                    .arg("-o")
+                    .arg(&exe)
+                    .arg(format!("-Wl,-Map={}", map.display())),
+                &format!("link {src} for {target}"),
+            );
+            let map = std::fs::read_to_string(&map).expect("link map");
+            for source in SOURCES {
+                let want = pulled.contains(&source);
+                assert_eq!(map.contains(source), want, "{target} {src}: {source}");
+            }
+            if target.starts_with("windows") {
+                let imports = pe_imports(&std::fs::read(&exe).unwrap());
+                let named = imports.iter().find(|(_, s)| NAMES.contains(&s.as_str()));
+                assert!(named.is_none(), "{target} {src}: {named:?}");
+            }
+            if target == host {
+                let out = run(&mut Command::new(&exe), &format!("run {src}"));
+                assert_eq!(text(&out.stdout), want, "{src}");
+            }
+        }
+    }
+    for mode in ["--jit", "--interp"] {
+        for (src, want) in units {
+            let out = Command::new(badc())
+                .args(["-q", mode])
+                .arg(fixtures.join(src))
+                .output()
+                .expect("badc");
+            let (stdout, stderr) = (text(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            // TODO(#2755): the interpreter runs no long double function where
+            // long double is wider than double.
+            if mode == "--interp" && host.starts_with("linux") && src == "gnu_math_strings.c" {
+                assert!(
+                    stderr.contains("library call `exp10l` is not implemented"),
+                    "{stderr}"
+                );
+                continue;
+            }
+            assert!(out.status.success(), "{mode} {src}: {stderr}");
+            assert_eq!(stdout, want, "{mode} {src}");
+        }
+    }
+}
+
 // A link replaces its output rather than rewriting it, so a program that is
 // still running does not block its own relink (ETXTBSY on Linux) and keeps
 // running the image it started with.

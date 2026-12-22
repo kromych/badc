@@ -183,6 +183,8 @@
 #pragma binding(libc::nexttowardl, "_nexttoward")
 #pragma binding(libc::__sincos, "___sincos")
 #pragma binding(libc::__sincosf, "___sincosf")
+#pragma binding(libc::__exp10, "___exp10")
+#pragma binding(libc::__exp10f, "___exp10f")
 #endif
 
 #ifdef __linux__
@@ -359,6 +361,9 @@
 #pragma binding(libm::sincos, "sincos")
 #pragma binding(libm::sincosf, "sincosf")
 #pragma binding(libm::sincosl, "sincosl")
+#pragma binding(libm::exp10, "exp10")
+#pragma binding(libm::exp10f, "exp10f")
+#pragma binding(libm::exp10l, "exp10l")
 #endif
 #endif
 
@@ -1077,4 +1082,14 @@ void __sincosf(float x, float *sinp, float *cosp);
 void sincos(double x, double *sinp, double *cosp);
 void sincosf(float x, float *sinp, float *cosp);
 void sincosl(long double x, long double *sinp, long double *cosp);
+#endif
+// 10^x: libSystem's names, and GNU's, which libc/lib/exp10.c defines elsewhere.
+#ifdef __APPLE__
+double __exp10(double x);
+float __exp10f(float x);
+#endif
+#ifdef _GNU_SOURCE
+double exp10(double x);
+float exp10f(float x);
+long double exp10l(long double x);
 #endif

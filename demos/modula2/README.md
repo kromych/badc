@@ -57,8 +57,7 @@ generated bridge (`python3 demos/modula2/libgm2.py --bridge`). badc binds a
 procedure of a definition module that has no implementation module under
 its bare name, where libgm2 defines `m2pim_<module>_<procedure>`; the bridge
 forwards the procedures the programs reach, typed from their definition
-modules, and on macOS names `exp10`, `exp10f` and `exp10l` by the C
-library's `__exp10` and `__exp10f`.
+modules.
 
 A run program is not run, and its key is not judged, when:
 

@@ -9,6 +9,8 @@ _NSGetEnviron __NSGetEnviron
 _NSGetExecutablePath __NSGetExecutablePath
 _NSGetProgname __NSGetProgname
 __error ___error
+__exp10 ___exp10
+__exp10f ___exp10f
 __memccpy_chk ___memccpy_chk
 __memcpy_chk ___memcpy_chk
 __memmove_chk ___memmove_chk

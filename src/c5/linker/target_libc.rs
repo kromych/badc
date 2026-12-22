@@ -620,7 +620,7 @@ mod tests {
                 ("ptrace", "libc.so.6"),
                 ("dl_iterate_phdr", "libc.so.6"),
                 ("finite", "libc.so.6"),
-                ("exp10", "libm.so.6"),
+                ("drem", "libm.so.6"),
                 ("__libc_stack_end", ld_so),
                 ("__libc_single_threaded", "libc.so.6"),
             ] {

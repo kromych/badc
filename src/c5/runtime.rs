@@ -453,6 +453,12 @@ pub(super) static EMBEDDED_LIBC: &[(&str, &str)] = &[
     ("wchar_defs.c", include_str!("../../libc/lib/wchar_defs.c")),
     ("asctime.c", include_str!("../../libc/lib/asctime.c")),
     ("ctime.c", include_str!("../../libc/lib/ctime.c")),
+    ("exp10.c", include_str!("../../libc/lib/exp10.c")),
+    ("isnan.c", include_str!("../../libc/lib/isnan.c")),
+    (
+        "strings_ext.c",
+        include_str!("../../libc/lib/strings_ext.c"),
+    ),
     ("wasi_libc.c", include_str!("../../libc/lib/wasi_libc.c")),
     ("wasi_math.c", include_str!("../../libc/lib/wasi_math.c")),
     (

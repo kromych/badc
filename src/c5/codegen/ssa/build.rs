@@ -273,6 +273,10 @@ pub(crate) struct SsaBuilder {
     /// the block. Mirrors [`Block::terminator`] and [`Block::term_src`]
     /// until [`Self::finish`] folds them into the final block list.
     block_terminators: Vec<Option<(Terminator, crate::c5::ir::InstSrc)>>,
+    /// Per block, whether a terminator closed so far names it as a successor,
+    /// or its address is taken: a `goto *` closed before may reach it.
+    branch_targets: Vec<bool>,
+    succ_scratch: Vec<BlockId>,
     /// When set, a modulo with a register divisor is built as a
     /// divide plus `n - q*d` so a division over the same operands
     /// shares the quotient. See [`Self::binop`].
@@ -380,6 +384,8 @@ impl SsaBuilder {
             block_starts: Vec::new(),
             block_ends: Vec::new(),
             block_terminators: Vec::new(),
+            branch_targets: Vec::new(),
+            succ_scratch: Vec::new(),
             cur_src: Default::default(),
             split_modulo: false,
             defer_divmod: false,
@@ -666,7 +672,14 @@ impl SsaBuilder {
         self.block_starts.push(self.func.insts.len() as u32);
         self.block_ends.push(self.func.insts.len() as u32);
         self.block_terminators.push(None);
+        self.branch_targets.push(false);
         id
+    }
+
+    /// Whether a terminator closed so far branches to `block`.
+    #[cfg(feature = "hare")]
+    pub(crate) fn is_branch_target(&self, block: BlockId) -> bool {
+        self.branch_targets[block as usize]
     }
 
     /// Make `block` the current insertion point. Subsequent pushes
@@ -1052,6 +1065,7 @@ impl SsaBuilder {
         if !self.func.computed_goto_targets.contains(&block) {
             self.func.computed_goto_targets.push(block);
         }
+        self.branch_targets[block as usize] = true;
         self.push(Inst::BlockAddr(block))
     }
 
@@ -1063,6 +1077,7 @@ impl SsaBuilder {
         if !self.func.computed_goto_targets.contains(&block) {
             self.func.computed_goto_targets.push(block);
         }
+        self.branch_targets[block as usize] = true;
         self.func
             .label_data_relocs
             .push(crate::c5::ir::LabelDataReloc { data_offset, block });
@@ -2487,6 +2502,13 @@ impl SsaBuilder {
             self.block_terminators[idx].is_none(),
             "SsaBuilder: block {idx} already terminated",
         );
+        let mut succ = core::mem::take(&mut self.succ_scratch);
+        let f = &self.func;
+        super::mem2reg::successors_into(&term, &f.computed_goto_targets, &f.jump_tables, &mut succ);
+        for s in succ.drain(..) {
+            self.branch_targets[s as usize] = true;
+        }
+        self.succ_scratch = succ;
         self.block_terminators[idx] = Some((term, self.cur_src));
         self.block_ends[idx] = self.func.insts.len() as u32;
         self.current = None;
@@ -2524,6 +2546,18 @@ impl SsaBuilder {
             });
         }
         self.func.blocks = blocks.into();
+        #[cfg(debug_assertions)]
+        for b in self.func.blocks.iter() {
+            let f = &self.func;
+            for s in
+                super::mem2reg::successors(&b.terminator, &f.computed_goto_targets, &f.jump_tables)
+            {
+                debug_assert!(
+                    self.branch_targets[s as usize],
+                    "SsaBuilder: block {s} branched to unrecorded"
+                );
+            }
+        }
         crate::c5::asm::resolve_any_operands(&mut self.func);
         if self.func.seh_scopes.is_empty() {
             self.func.block_seh.clear();

@@ -2390,8 +2390,8 @@ impl Checker {
                 self.retype_flexible(lhs, target)?;
                 self.retype_flexible(rhs, target)?;
             }
-            // A scope of a flexible type yields it; a switch or match case and a
-            // for loop's else branch have it.
+            // A scope of a flexible type yields it; an if branch, a switch or
+            // match case, and a for loop's else branch have it.
             HirExprKind::Compound { scope, .. } => {
                 let scope = *scope;
                 self.coerce_yields(expr, scope, target)?;
@@ -2417,7 +2417,21 @@ impl Checker {
                 }
                 self.coerce_yields(expr, scope, target)?;
             }
-            _ => {}
+            HirExprKind::If {
+                then_br, else_br, ..
+            }
+            | HirExprKind::IfLet {
+                then_br, else_br, ..
+            } => {
+                self.retype_flexible(then_br, target)?;
+                if let Some(e) = else_br {
+                    self.retype_flexible(e, target)?;
+                }
+            }
+            _ => {
+                let t = self.types.format_type(from);
+                return self.internal_err(expr.loc, format!("'{t}' retyped through no operand"));
+            }
         }
         Ok(())
     }
@@ -2471,6 +2485,10 @@ impl Checker {
                 expr.ty = target;
             }
             return Ok(());
+        }
+        if self.types.is_flexible(target) && !self.types.is_flexible(expr.ty) {
+            let from = self.types.format_type(expr.ty);
+            return self.internal_err(expr.loc, format!("'{from}' converted to a flexible type"));
         }
         let to_tagged = matches!(
             self.types.get(self.types.dealias(target)).kind,

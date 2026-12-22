@@ -35,7 +35,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         res_ty: TypeId,
     ) -> EvalVal {
         self.b.switch_to(end_bb);
-        if self.ts().dealias(res_ty) == TypeId::NEVER {
+        // Branches that all end leave a hint's type without a value (6.7.43.11).
+        if self.ts().dealias(res_ty) == TypeId::NEVER || !self.b.is_branch_target(end_bb) {
             self.b.unreachable();
             return EvalVal::Void;
         }

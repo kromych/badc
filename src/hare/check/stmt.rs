@@ -1302,6 +1302,13 @@ impl Checker {
             .copied()
             .filter(|&t| t != TypeId::NEVER)
             .collect();
+        // never is assignable to the hint, so branches that all end take its type.
+        if let Some(h) = hint
+            && !tys.is_empty()
+            && live.iter().all(|&t| self.types.is_assignable(h, t))
+        {
+            return Ok(h);
+        }
         if live.is_empty() {
             return Ok(TypeId::NEVER);
         }
@@ -1310,11 +1317,6 @@ impl Checker {
             && self.types.is_flexible(t)
         {
             return Ok(t);
-        }
-        if let Some(h) = hint
-            && live.iter().all(|&t| self.types.is_assignable(h, t))
-        {
-            return Ok(h);
         }
         let Some(reduced) = self.types.reduce_result(&live) else {
             return self.err(loc, "incompatible result types (ambiguous null)");

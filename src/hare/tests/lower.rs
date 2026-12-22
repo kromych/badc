@@ -2010,6 +2010,83 @@ fn lowering_reports_a_checker_defect_as_an_internal_error() {
         assert_eq!(err.kind, ErrorKind::Internal);
         assert!(format!("{err}").contains(msg), "{err}");
     }
+    // An expression left with a flexible type (6.6.10.5).
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    let src = "fn f() int = 5;\n";
+    let (mut hir, _) = parse_and_check(&[("d.ha", src)], opts).expect("check");
+    hir.funcs[0].body.ty = hir.types.mk_iconst(5, 5);
+    let err = lower_unit(&hir, Target::LinuxX64)
+        .map(|_| ())
+        .expect_err(src);
+    assert_eq!(err.kind, ErrorKind::Internal);
+    assert!(format!("{err}").contains("flexible type"), "{err}");
+}
+
+/// An if whose only branch with a value is a constant has its flexible type,
+/// which the other operand of `+` settles in both branches (6.11).
+#[test]
+fn an_if_of_a_flexible_type_takes_its_settled_type_in_both_branches() {
+    let src = "
+fn a(c: bool) u32 = 0u32 + (if (c) 200 else return 1);
+fn b(c: bool) u8 = { let r = 1u8 + (if (c) return 2 else 200); return r; };
+export fn test_main() int = {
+\tif (a(true) != 200 || a(false) != 1) return 1;
+\tif (b(true) != 2 || b(false) != 201) return 2;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// Branches that all end are assignable to a hint, which is then the result
+/// type (specification 6.7.43.11, 6.7.45.10, 6.7.46.12).
+#[test]
+fn branches_that_all_end_take_the_hint_as_their_type() {
+    let src = "
+fn e(c: bool) u32 = { let y = (if (c) return 4 else return 5): u32; return y + 1; };
+fn w(n: int) u32 = { let y = (switch (n) { case 1 => return 6; case => return 7; }): u32; return y; };
+fn m(v: (int | str)) u32 = { let y = (match (v) { case int => return 8; case str => return 9; }): u32; return y; };
+export fn test_main() int = {
+\tif (e(true) != 4 || e(false) != 5) return 1;
+\tif (w(1) != 6 || w(2) != 7) return 2;
+\tif (m(1) != 8 || m(\"a\") != 9) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A construct whose branches all end has its hint's type and no value: the
+/// block after it is unreachable and reads no result.
+#[cfg(feature = "full")]
+#[test]
+fn branches_that_all_end_leave_no_result_to_read() {
+    use crate::OutputKind;
+
+    let src = "export fn f(x: (int | str)) (size | str) = match (x) {
+case let i: int => return i: size;
+case let s: str => return s;
+};
+";
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    let out = compile(&[("f.ha", src)], opts).expect("compile");
+    let native = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..NativeOptions::default().with_dump_ssa()
+    };
+    let build =
+        crate::c5::codegen::lower_for(&out.program, Target::LinuxX64, native).expect("lower");
+    let returns = build.ssa_dump.matches("terminator Return").count();
+    assert_eq!(returns, 2, "one return per case:\n{}", build.ssa_dump);
+    assert!(
+        build.ssa_dump.contains("terminator Unreachable"),
+        "{}",
+        build.ssa_dump
+    );
 }
 
 /// On Mach-O the `@init`, `@fini` and `@test` tables go to the `__DATA`

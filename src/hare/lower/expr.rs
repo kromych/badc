@@ -26,6 +26,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             return EvalVal::Void;
         }
         self.set_loc(expr.loc);
+        // The checker gives every expression a concrete type (6.6.10.5).
+        if self.ts().is_flexible(expr.ty) {
+            self.internal_error("an expression of a flexible type reached lowering");
+            return EvalVal::Void;
+        }
         match &expr.kind {
             HirExprKind::Const(cv) => self.lower_const(expr.ty, cv),
             HirExprKind::LocalRef(lid) => match self.locals[lid.0 as usize] {

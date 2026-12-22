@@ -641,16 +641,14 @@ fn devirtualize_indirect_calls(
         // `None` for an imported target, which adds no in-unit edge.
         let mut rewrites: Vec<(usize, usize, Option<usize>)> = Vec::new();
         for (ci, inst) in funcs[fi].insts.iter().enumerate() {
-            let Inst::CallIndirect {
-                target,
-                callee_variadic,
-                call,
-                ..
-            } = inst
-            else {
+            let Inst::CallIndirect { target, call } = inst else {
                 continue;
             };
-            let CallOperands { callee_conv, .. } = &**call;
+            let CallOperands {
+                callee_conv,
+                callee_variadic,
+                ..
+            } = &**call;
             let Some(Inst::ImmCode(k)) = funcs[fi].insts.get(*target as usize) else {
                 continue;
             };
@@ -5619,7 +5617,6 @@ mod tests {
             Inst::Imm(0x4000),
             Inst::CallIndirect {
                 target: 2,
-                callee_variadic: false,
                 call: CallOperands {
                     args: alloc::vec![],
                     callee_conv: crate::c5::codegen::CallConv::Target,
@@ -7896,11 +7893,10 @@ mod tests {
             Inst::ImmCode(k),
             Inst::CallIndirect {
                 target: 0,
-                callee_variadic,
                 call: CallOperands {
                     args: alloc::vec![],
                     fixed_args: 0,
-                    callee_variadic: false,
+                    callee_variadic,
                     fp_return: false,
                     fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
                     low_word_args: 0,

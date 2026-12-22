@@ -6354,12 +6354,9 @@ fn win64_variadic_and_unprototyped_calls_keep_fp_arguments_in_fp_registers() {
                     } = &**call;
                     Some((false, *fixed_args, fp_arg_mask.clone()))
                 }
-                Inst::CallIndirect {
-                    callee_variadic,
-                    call,
-                    ..
-                } => {
+                Inst::CallIndirect { call, .. } => {
                     let CallOperands {
+                        callee_variadic,
                         fixed_args,
                         fp_arg_mask,
                         ..

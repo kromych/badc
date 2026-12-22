@@ -1564,7 +1564,6 @@ fn emit_return_42() {
     let mut data_fx = Vec::new();
     let mut pf_fx = Vec::new();
     let imps = super::super::ResolvedImports::default();
-    let variadic_targets: alloc::collections::BTreeSet<usize> = alloc::collections::BTreeSet::new();
     let mut tls_idx = Vec::new();
     let mut user_data_refs: Vec<super::super::UserExternDataRef> = Vec::new();
     let extern_data_names: alloc::collections::BTreeMap<u32, alloc::string::String> =
@@ -1623,7 +1622,6 @@ fn emit_return_42() {
             &extern_tls_names,
             8,
             &imps,
-            &variadic_targets,
             &mut tlv_fx,
             &mut tlv_desc,
             &alloc::collections::BTreeMap::new(),
@@ -2804,7 +2802,6 @@ fn emit_return_one_plus_two() {
     let mut data_fx = Vec::new();
     let mut pf_fx = Vec::new();
     let imps = super::super::ResolvedImports::default();
-    let variadic_targets: alloc::collections::BTreeSet<usize> = alloc::collections::BTreeSet::new();
     let mut tls_idx = Vec::new();
     let mut user_data_refs: Vec<super::super::UserExternDataRef> = Vec::new();
     let extern_data_names: alloc::collections::BTreeMap<u32, alloc::string::String> =
@@ -2863,7 +2860,6 @@ fn emit_return_one_plus_two() {
             &extern_tls_names,
             8,
             &imps,
-            &variadic_targets,
             &mut tlv_fx,
             &mut tlv_desc,
             &alloc::collections::BTreeMap::new(),
@@ -2909,7 +2905,6 @@ fn emit_if_else_returns() {
     let mut data_fx = Vec::new();
     let mut pf_fx = Vec::new();
     let imps = super::super::ResolvedImports::default();
-    let variadic_targets: alloc::collections::BTreeSet<usize> = alloc::collections::BTreeSet::new();
     let mut tls_idx = Vec::new();
     let mut user_data_refs: Vec<super::super::UserExternDataRef> = Vec::new();
     let extern_data_names: alloc::collections::BTreeMap<u32, alloc::string::String> =
@@ -2968,7 +2963,6 @@ fn emit_if_else_returns() {
             &extern_tls_names,
             8,
             &imps,
-            &variadic_targets,
             &mut tlv_fx,
             &mut tlv_desc,
             &alloc::collections::BTreeMap::new(),

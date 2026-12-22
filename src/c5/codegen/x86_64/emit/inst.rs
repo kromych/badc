@@ -1126,7 +1126,6 @@ fn emit_call_inst(
         abi,
         target,
         imports,
-        variadic_targets,
         ends_path,
         x87_routines,
         ..
@@ -1144,6 +1143,7 @@ fn emit_call_inst(
                 arg_aggs,
                 args,
                 callee_conv,
+                callee_variadic,
                 fixed_args,
                 fp_arg_mask,
                 fp_return,
@@ -1161,7 +1161,7 @@ fn emit_call_inst(
                 frame,
                 callee_abi(abi, target, *callee_conv),
                 fixups,
-                variadic_targets.contains(target_pc),
+                *callee_variadic,
                 *fp_return,
                 fp_arg_mask,
                 arg_aggs,
@@ -1178,6 +1178,8 @@ fn emit_call_inst(
             let CallOperands {
                 arg_aggs,
                 args,
+                callee_variadic,
+                fixed_args,
                 fp_arg_mask,
                 ret_agg,
                 ret_slot_local,
@@ -1188,6 +1190,7 @@ fn emit_call_inst(
                 dst,
                 v,
                 *binding_idx,
+                (*callee_variadic, *fixed_args),
                 args,
                 fp_arg_mask,
                 alloc,
@@ -1208,14 +1211,13 @@ fn emit_call_inst(
         }
         Inst::CallIndirect {
             target: callee,
-            callee_variadic,
             call,
-            ..
         } => {
             let CallOperands {
                 arg_aggs,
                 args,
                 callee_conv,
+                callee_variadic,
                 fp_arg_mask,
                 fp_return,
                 ret_agg,

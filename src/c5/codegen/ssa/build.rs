@@ -948,16 +948,9 @@ impl SsaBuilder {
 
     pub(crate) fn set_call_variadic(&mut self, v: ValueId, fixed: usize) {
         match &mut self.func.insts[v as usize] {
-            Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
-                call.callee_variadic = true;
-                call.fixed_args = fixed;
-            }
-            Inst::CallIndirect {
-                callee_variadic,
-                call,
-                ..
-            } => {
-                *callee_variadic = true;
+            Inst::Call { call, .. }
+            | Inst::CallExt { call, .. }
+            | Inst::CallIndirect { call, .. } => {
                 call.callee_variadic = true;
                 call.fixed_args = fixed;
             }
@@ -2009,7 +2002,6 @@ impl SsaBuilder {
         let pack = core::mem::take(&mut self.pack_next_call);
         self.push(Inst::CallIndirect {
             target,
-            callee_variadic,
             call: CallOperands {
                 args,
                 fixed_args,

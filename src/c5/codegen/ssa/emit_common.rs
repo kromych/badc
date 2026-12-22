@@ -2822,7 +2822,6 @@ pub(crate) struct FunctionInputs<'a> {
     /// `tls_addr_extern` value id to cross-TU symbol name.
     pub(crate) extern_tls_names:
         &'a alloc::collections::BTreeMap<u32, crate::c5::codegen::TlsSymbolRef>,
-    pub(crate) variadic_targets: &'a alloc::collections::BTreeSet<usize>,
     pub(crate) name2entpc: &'a alloc::collections::BTreeMap<alloc::string::String, usize>,
 }
 
@@ -3680,13 +3679,10 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // `pc_to_native` table holds every reachable PC.
     let pc_extent = super::pc_extent_for_lowering(program, &ssa_funcs);
     st.pc_to_native = alloc::vec![usize::MAX; pc_extent + 1];
-    // Per-callee variadic flag, derived from `FunctionSsa::is_variadic` for
-    // locally-defined callees and from `Symbol::fn_type` for cross-TU
-    // extern-declared callees. Each call site reads it to pick the host-ABI
-    // vs c5-stack arg passing shape for the callee. Without the extern
-    // entries here, a cross-TU call to a variadic function emits a
-    // non-variadic register sequence and the callee reads junk from the c5
-    // stack.
+    // The callees whose definition or external declaration is variadic. A
+    // direct call to one is placed as variadic even where the call site saw
+    // no prototype, a library call as its binding's signature states; the
+    // allocator and the emitters read only the call's flag.
     let mut variadic_targets: alloc::collections::BTreeSet<usize> = ssa_funcs
         .iter()
         .filter(|f| f.is_variadic)
@@ -3717,6 +3713,25 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     let abs32 = native.abs32_addrs(target);
     let extern_abs = abs32 && native.code_model == super::super::CodeModel::Kernel;
     for f in ssa_funcs.iter_mut() {
+        for inst in f.insts.iter_mut() {
+            match inst {
+                Inst::Call { target_pc, call } if variadic_targets.contains(target_pc) => {
+                    call.callee_variadic = true;
+                }
+                Inst::CallExt { binding_idx, call } => {
+                    let imp = imports
+                        .index_of_binding(*binding_idx)
+                        .map(|i| &imports.imports[i]);
+                    if let Some(imp) = imp {
+                        call.callee_variadic = imp.is_variadic;
+                        if imp.is_variadic {
+                            call.fixed_args = imp.fixed_args;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         prepare_for_allocation(f, target, &native, (abs32, extern_abs))?;
     }
     #[cfg(feature = "codegen_test")]
@@ -3790,7 +3805,6 @@ pub(crate) fn lower_unit<B: LowerTarget>(
                 program,
                 extern_data_names: &extern_data_names,
                 extern_tls_names: &extern_tls_names,
-                variadic_targets: &variadic_targets,
                 name2entpc: &name2entpc,
             };
             let lowered = b.emit_function(

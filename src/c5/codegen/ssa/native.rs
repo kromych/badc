@@ -17,7 +17,6 @@
 
 #![cfg(test)]
 
-use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -43,7 +42,6 @@ pub(crate) fn compile_function_to_bytes(
 ) -> Result<Vec<u8>, String> {
     let alloc = super::reg_alloc::allocate(func, target, crate::c5::codegen::FixedRegs::NONE);
     let imports = ResolvedImports::default();
-    let variadic_targets: BTreeSet<usize> = BTreeSet::new();
     // Single-function compile: no same-image callees are resolvable,
     // so the tail-call conversion sees no known return contracts.
     let ret_tags: alloc::collections::BTreeMap<usize, i64> =
@@ -129,7 +127,6 @@ pub(crate) fn compile_function_to_bytes(
                     &extern_tls_names,
                     crate::c5::layout::TLS_ALIGN_MIN,
                     &imports,
-                    &variadic_targets,
                     &mut macho_tlv_fixups,
                     &mut macho_tlv_descriptors,
                     &alloc::collections::BTreeMap::new(),
@@ -248,7 +245,6 @@ pub(crate) fn compile_function_to_bytes(
                     &extern_code_names,
                     &extern_tls_names,
                     &imports,
-                    &variadic_targets,
                     &ret_tags,
                     0,
                     &mut fn_unwind,

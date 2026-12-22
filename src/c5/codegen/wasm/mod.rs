@@ -1017,11 +1017,7 @@ fn is_call_variadic(inst: &Inst, unit_idx: usize, ctx: &ModuleCtx<'_>) -> bool {
             }
             call.callee_variadic || call.fixed_args < call.args.len()
         }
-        Inst::CallIndirect {
-            callee_variadic,
-            call,
-            ..
-        } => *callee_variadic || call.callee_variadic,
+        Inst::CallIndirect { call, .. } => call.callee_variadic,
         Inst::CallExt { call, .. } => call.callee_variadic || call.fixed_args < call.args.len(),
         _ => false,
     }

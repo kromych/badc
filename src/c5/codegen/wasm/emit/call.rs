@@ -143,10 +143,9 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
         &mut self,
         v: ValueId,
         target: ValueId,
-        callee_variadic: bool,
         call: &CallOperands,
     ) -> Result<(), C5Error> {
-        let variadic = callee_variadic || call.callee_variadic;
+        let variadic = call.callee_variadic;
         let site = call_abi(call, &self.func.agg_descs, self.ctx.target, variadic);
         let type_idx = self.ctx.intern_type(site.sig.clone());
         self.push_call_args_matching(call, &site.fixed_params, &site.sig, variadic);
@@ -296,13 +295,8 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                     && target_sig.results == self.abi.sig.results
                     && callee_ret == self.abi.ret
             }
-            Inst::CallIndirect {
-                callee_variadic,
-                call,
-                ..
-            } => {
-                if *callee_variadic
-                    || call.callee_variadic
+            Inst::CallIndirect { call, .. } => {
+                if call.callee_variadic
                     || call.ret_agg.is_some()
                     || call.fixed_args < call.args.len()
                     || call.arg_aggs.iter().any(|a| a.is_some())

@@ -266,7 +266,6 @@ pub(crate) fn emit_function(
     extern_code_names: &alloc::collections::BTreeMap<u32, alloc::string::String>,
     extern_tls_names: &alloc::collections::BTreeMap<u32, crate::c5::codegen::TlsSymbolRef>,
     imports: &super::ResolvedImports,
-    variadic_targets: &alloc::collections::BTreeSet<usize>,
     ret_tags: &alloc::collections::BTreeMap<usize, i64>,
     tls_total_size: usize,
     fn_unwind: &mut Vec<super::FnUnwind>,
@@ -311,18 +310,7 @@ pub(crate) fn emit_function(
     }
     // The frame and the emission read one decision on each block's tail call.
     let tail_calls: Vec<Option<TailCall<'_>>> = (func.blocks.iter())
-        .map(|b| {
-            detect_tail_call(
-                func,
-                alloc,
-                b,
-                abi,
-                variadic_targets,
-                ret_tags,
-                imports,
-                target,
-            )
-        })
+        .map(|b| detect_tail_call(func, alloc, b, abi, ret_tags, imports, target))
         .collect();
     let tail_pcs: Vec<usize> = tail_calls.iter().flatten().map(|t| t.pc).collect();
     // The keep slots the frame reserves: none, then the ones its lowerings
@@ -393,7 +381,6 @@ pub(crate) fn emit_function(
             target,
             bulk_xmm,
             imports,
-            variadic_targets,
             extern_tls_names,
             extern_data_names,
             extern_code_names,

@@ -126,6 +126,11 @@ path = "tests/cli_zig.rs"
 required-features = ["full", "zig"]
 
 [[test]]
+name = "cli_variadic_calls"
+path = "tests/cli_variadic_calls.rs"
+required-features = ["full", "c3", "zig", "hare", "modula2"]
+
+[[test]]
 name = "cli_fortran"
 path = "tests/cli_fortran.rs"
 required-features = ["full", "fortran"]

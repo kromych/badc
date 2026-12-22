@@ -192,7 +192,6 @@ pub(crate) fn emit_function(
     extern_tls_names: &alloc::collections::BTreeMap<u32, crate::c5::codegen::TlsSymbolRef>,
     tls_align: usize,
     imports: &super::ResolvedImports,
-    variadic_targets: &alloc::collections::BTreeSet<usize>,
     macho_tlv_fixups: &mut Vec<super::MachoTlvFixup>,
     macho_tlv_descriptors: &mut Vec<super::MachoTlvDescriptor>,
     name2entpc: &alloc::collections::BTreeMap<alloc::string::String, usize>,
@@ -238,21 +237,10 @@ pub(crate) fn emit_function(
     } else {
         alloc
     };
-    let outgoing = outgoing_bytes(func, alloc, abi, variadic_targets, imports);
+    let outgoing = outgoing_bytes(func, alloc, abi, imports);
     // The frame and the emission read one decision on each block's tail call.
     let tail_calls: Vec<Option<super::TailCall<'_>>> = (func.blocks.iter())
-        .map(|b| {
-            super::detect_tail_call(
-                func,
-                alloc,
-                b,
-                abi,
-                variadic_targets,
-                ret_tags,
-                imports,
-                target,
-            )
-        })
+        .map(|b| super::detect_tail_call(func, alloc, b, abi, ret_tags, imports, target))
         .collect();
     let tail_pcs: Vec<usize> = tail_calls.iter().flatten().map(|t| t.pc).collect();
     let frame =
@@ -364,7 +352,6 @@ pub(crate) fn emit_function(
             abi,
             target,
             imports,
-            variadic_targets,
             extern_tls_names,
             tls_align,
             extern_data_names,

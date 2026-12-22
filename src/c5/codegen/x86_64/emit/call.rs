@@ -844,6 +844,7 @@ pub(super) fn emit_call_ext(
     dst: Place,
     v: super::super::ir::ValueId,
     binding_idx: i64,
+    (callee_variadic, fixed_args): (bool, usize),
     args: &[u32],
     fp_arg_mask: &crate::c5::ir::FpMask,
     alloc: &Allocation,
@@ -863,8 +864,8 @@ pub(super) fn emit_call_ext(
         return fail("CallExt: binding index has no resolved import");
     };
     let imp = &imports.imports[import_index];
-    let fixed = if imp.is_variadic {
-        imp.fixed_args.min(args.len())
+    let fixed = if callee_variadic {
+        fixed_args.min(args.len())
     } else {
         args.len()
     };
@@ -872,7 +873,7 @@ pub(super) fn emit_call_ext(
     // `plan_call_args` placement; a tagged aggregate rides through the
     // host-ABI argument-register packing instead.
     let aggs = build_arg_aggs(arg_aggs, agg_descs, abi);
-    let plan = if imp.is_variadic && abi.position_indexed_args {
+    let plan = if callee_variadic && abi.position_indexed_args {
         super::plan_mirrored_call(args.len(), fp_arg_mask, abi, &aggs)
     } else {
         super::plan_call_args_aggs(
@@ -904,7 +905,7 @@ pub(super) fn emit_call_ext(
     // System V AMD64 3.2.3: a variadic callee reads the XMM argument count
     // from `al`, which a call without a prototype passes as well. Win64
     // clears `variadic_zero_xmm_count`.
-    if abi.variadic_zero_xmm_count && (imp.is_variadic || !imp.prototyped) {
+    if abi.variadic_zero_xmm_count && (callee_variadic || !imp.prototyped) {
         super::encode::emit_mov_al_imm8(code, xmm_used);
     }
     clear_upper(code, frame, wide_args(args, &aggs, &plan, alloc));
@@ -1588,7 +1589,6 @@ pub(super) fn detect_tail_call<'a>(
     alloc: &Allocation,
     block: &super::super::ir::Block,
     abi: super::Abi,
-    variadic_targets: &alloc::collections::BTreeSet<usize>,
     ret_tags: &alloc::collections::BTreeMap<usize, i64>,
     imports: &super::ResolvedImports,
     target: Target,
@@ -1609,6 +1609,7 @@ pub(super) fn detect_tail_call<'a>(
                 arg_aggs,
                 args,
                 callee_conv,
+                callee_variadic,
                 fixed_args,
                 fp_arg_mask,
                 ..
@@ -1620,7 +1621,7 @@ pub(super) fn detect_tail_call<'a>(
             }
             // A variadic callee, or one called with fewer named arguments than
             // arguments (without a prototype on Win64), takes its own placement.
-            if variadic_targets.contains(target_pc) || *fixed_args < args.len() {
+            if *callee_variadic || *fixed_args < args.len() {
                 return None;
             }
             // A callee on another convention wants a different argument
@@ -1644,6 +1645,7 @@ pub(super) fn detect_tail_call<'a>(
             let CallOperands {
                 arg_aggs,
                 args,
+                callee_variadic,
                 fp_arg_mask,
                 ..
             } = &**cop;
@@ -1654,7 +1656,7 @@ pub(super) fn detect_tail_call<'a>(
             let scalar = arg_aggs.iter().all(Option::is_none);
             if !scalar
                 || !imp.prototyped
-                || imp.is_variadic
+                || *callee_variadic
                 || func.conv != crate::c5::codegen::CallConv::Target
                 || (!void && callee_ext(imp.return_type_tag?) != ReturnExt::None)
                 || own_ext != ReturnExt::None
@@ -1665,7 +1667,6 @@ pub(super) fn detect_tail_call<'a>(
         }
         Inst::CallIndirect {
             target: fn_val,
-            callee_variadic,
             call: cop,
         } if cop.ret_agg.is_none() => {
             if alloc.int_mem_operand(*fn_val)
@@ -1679,6 +1680,7 @@ pub(super) fn detect_tail_call<'a>(
                 arg_aggs,
                 args,
                 callee_conv,
+                callee_variadic,
                 fixed_args,
                 fp_arg_mask,
                 fp_return,

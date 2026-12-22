@@ -460,7 +460,6 @@ mod tests {
                 Inst::Imm(1),
                 Inst::CallIndirect {
                     target: 0,
-                    callee_variadic: false,
                     call: Default::default(),
                 },
                 Inst::Imm(2),
@@ -526,7 +525,6 @@ mod tests {
             },
             Inst::CallIndirect {
                 target: 0,
-                callee_variadic: false,
                 call: Default::default(),
             },
         ] {

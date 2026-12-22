@@ -978,7 +978,6 @@ mod tests {
                 Inst::Imm(5),
                 Inst::CallIndirect {
                     target: 0,
-                    callee_variadic: false,
                     call: Default::default()
                 },
                 Inst::Imm(5),

@@ -327,14 +327,10 @@ fn fmt_inst(inst: &Inst) -> String {
                 fmt_value_list(args),
             )
         }
-        CallIndirect {
-            target,
-            callee_variadic,
-            call,
-            ..
-        } => {
+        CallIndirect { target, call } => {
             let CallOperands {
                 args,
+                callee_variadic,
                 fixed_args,
                 fp_arg_mask,
                 fp_return,

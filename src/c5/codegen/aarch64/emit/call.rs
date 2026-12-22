@@ -454,6 +454,9 @@ pub(super) struct CallSite<'a> {
     pub(super) ret_slot_off: i64,
     /// Nothing runs after the call: its lowering ends at the `bl` / `blr`.
     pub(super) ends_path: bool,
+    /// The callee is variadic, with `fixed_args` named parameters.
+    pub(super) callee_variadic: bool,
+    pub(super) fixed_args: usize,
 }
 
 impl<'a> CallSite<'a> {
@@ -467,6 +470,8 @@ impl<'a> CallSite<'a> {
             ret_agg: call.ret_agg,
             ret_slot_off: call.ret_slot_local,
             ends_path,
+            callee_variadic: call.callee_variadic,
+            fixed_args: call.fixed_args,
         }
     }
 }
@@ -474,17 +479,10 @@ impl<'a> CallSite<'a> {
 impl CallSite<'_> {
     /// The placement of the arguments, the same for every call form: the
     /// leading [`super::named_args`] of them as named, the rest by the
-    /// callee convention's variadic rules. `fixed_args` is the prototype's
-    /// named parameter count.
-    pub(super) fn plan(
-        &self,
-        func: &FunctionSsa,
-        abi: super::Abi,
-        callee_variadic: bool,
-        fixed_args: usize,
-    ) -> super::CallPlan {
+    /// callee convention's variadic rules.
+    pub(super) fn plan(&self, func: &FunctionSsa, abi: super::Abi) -> super::CallPlan {
         let aggs = super::ssa::emit_common::build_call_aggs(func, self.args, self.arg_aggs, abi);
-        let named = super::named_args(abi, callee_variadic, fixed_args, self.args.len());
+        let named = super::named_args(abi, self.callee_variadic, self.fixed_args, self.args.len());
         super::plan_call_args_aggs(
             self.args.len(),
             named,
@@ -532,7 +530,7 @@ pub(super) fn emit_call_ext(
         None => return fail("CallExt: binding index has no resolved import"),
     };
     let imp = &imports.imports[import_index];
-    let plan = ops.plan(func, abi, imp.is_variadic, imp.fixed_args);
+    let plan = ops.plan(func, abi);
     // The argument area at `[sp, #0]`: the reserved one, or bytes the call
     // lowers sp by.
     let lowered = frame.sp_lowering(plan.scratch_bytes);
@@ -634,7 +632,6 @@ pub(super) struct TailCall<'a> {
     pub(super) pc: usize,
     target: TailTarget,
     ops: CallSite<'a>,
-    fixed_args: usize,
 }
 
 /// The tail call `block` ends in, under the conditions x86-64's
@@ -649,7 +646,6 @@ pub(super) fn detect_tail_call<'a>(
     alloc: &Allocation,
     block: &super::super::ir::Block,
     abi: super::Abi,
-    variadic_targets: &alloc::collections::BTreeSet<usize>,
     ret_tags: &alloc::collections::BTreeMap<usize, i64>,
     imports: &super::ResolvedImports,
     target: Target,
@@ -661,80 +657,54 @@ pub(super) fn detect_tail_call<'a>(
     let (v, void) = super::ssa::emit_common::tail_call_site(func, alloc, block)?;
     let ext = |tag: i64| super::return_extension(tag, target);
     let own = ext(func.ret_type_tag?);
-    let operands = |args, fp_arg_mask, arg_widths, arg_aggs| CallSite {
-        args,
-        fp_arg_mask,
-        arg_widths,
-        arg_aggs,
+    let operands = |cop: &'a CallOperands| CallSite {
         ret_agg: None,
         ret_slot_off: 0,
-        ends_path: false,
+        ..CallSite::of(cop, false)
     };
-    let (callee, ops, fixed_args) = match &func.insts[v as usize] {
+    let (callee, ops) = match &func.insts[v as usize] {
         Inst::Call {
             target_pc,
             call: cop,
             ..
         } if cop.ret_agg.is_none() => {
             let CallOperands {
-                arg_aggs,
-                arg_widths,
                 args,
                 callee_conv,
+                callee_variadic,
                 fixed_args,
-                fp_arg_mask,
                 ..
             } = &**cop;
-            if variadic_targets.contains(target_pc)
+            if *callee_variadic
                 || *fixed_args < args.len()
                 || *callee_conv != func.conv
                 || (!void && ext(*ret_tags.get(target_pc)?) != own)
             {
                 return None;
             }
-            let ops = operands(
-                args.as_slice(),
-                fp_arg_mask,
-                *arg_widths,
-                arg_aggs.as_slice(),
-            );
-            (TailTarget::Local(*target_pc), ops, *fixed_args)
+            (TailTarget::Local(*target_pc), operands(cop))
         }
         Inst::CallExt {
             binding_idx,
             call: cop,
             ..
         } if cop.ret_agg.is_none() => {
-            let CallOperands {
-                arg_aggs,
-                arg_widths,
-                args,
-                fp_arg_mask,
-                ..
-            } = &**cop;
             let index = imports.index_of_binding(*binding_idx)?;
             let imp = &imports.imports[index];
             // The caller extends a library function's result, which the
             // jump skips.
             if !imp.prototyped
-                || imp.is_variadic
+                || cop.callee_variadic
                 || func.conv != crate::c5::codegen::CallConv::Target
                 || own != ReturnExt::None
                 || (!void && ext(imp.return_type_tag?) != ReturnExt::None)
             {
                 return None;
             }
-            let ops = operands(
-                args.as_slice(),
-                fp_arg_mask,
-                *arg_widths,
-                arg_aggs.as_slice(),
-            );
-            (TailTarget::Import(index), ops, args.len())
+            (TailTarget::Import(index), operands(cop))
         }
         Inst::CallIndirect {
             target: fn_val,
-            callee_variadic,
             call: cop,
         } if cop.ret_agg.is_none() => {
             // A `BTI c` landing pad admits `br` only through x16 or x17, the
@@ -744,11 +714,10 @@ pub(super) fn detect_tail_call<'a>(
             }
             let CallOperands {
                 arg_aggs,
-                arg_widths,
                 args,
                 callee_conv,
+                callee_variadic,
                 fixed_args,
-                fp_arg_mask,
                 fp_return,
                 ..
             } = &**cop;
@@ -802,20 +771,13 @@ pub(super) fn detect_tail_call<'a>(
                 }
                 _ => return None,
             };
-            let ops = operands(
-                args.as_slice(),
-                fp_arg_mask,
-                *arg_widths,
-                arg_aggs.as_slice(),
-            );
             (
                 TailTarget::Indirect {
                     target: *fn_val,
                     br_reg,
                     stage,
                 },
-                ops,
-                *fixed_args,
+                operands(cop),
             )
         }
         _ => return None,
@@ -826,7 +788,7 @@ pub(super) fn detect_tail_call<'a>(
         return None;
     }
     // A stack argument would land in this function's incoming argument area.
-    let plan = ops.plan(func, abi, false, fixed_args);
+    let plan = ops.plan(func, abi);
     if plan.scratch_bytes > 0
         || plan
             .placements
@@ -839,7 +801,6 @@ pub(super) fn detect_tail_call<'a>(
         pc: v as usize,
         target: callee,
         ops,
-        fixed_args,
     })
 }
 
@@ -868,7 +829,7 @@ pub(super) fn emit_tail_call(
         ..
     } = *fcx;
     let ops = tail.ops;
-    let plan = ops.plan(func, abi, false, tail.fixed_args);
+    let plan = ops.plan(func, abi);
     if let TailTarget::Indirect {
         target,
         br_reg,
@@ -945,9 +906,7 @@ pub(super) fn emit_call(
     fcx: &FnCtx,
     ops: CallSite,
     target_pc: usize,
-    fixed_args: usize,
     fixups: &mut Vec<Fixup>,
-    callee_is_variadic: bool,
     fp_return: bool,
 ) -> Emit {
     let FnCtx {
@@ -972,7 +931,7 @@ pub(super) fn emit_call(
     // as its bit pattern, a named `float` its 32 bits), Linux in both banks
     // then the stack. `fp_arg_mask` comes from the argument types, since a
     // floating-point constant rides an integer register as its bit pattern.
-    let plan = ops.plan(func, abi, callee_is_variadic, fixed_args);
+    let plan = ops.plan(func, abi);
     let lowered = frame.sp_lowering(plan.scratch_bytes);
     emit_stack_alloc(code, lowered, None);
     marshal_args(
@@ -1191,8 +1150,6 @@ pub(super) fn emit_call_indirect(
     fcx: &FnCtx,
     ops: CallSite,
     target: u32,
-    callee_variadic: bool,
-    fixed_args: usize,
     fp_return: bool,
     extern_data_refs: &mut Vec<UserExternDataRef>,
 ) -> Emit {
@@ -1229,7 +1186,7 @@ pub(super) fn emit_call_indirect(
     }
     // A non-variadic call plans every argument as fixed, which also serves a
     // prototype the walker could not recover.
-    let mut plan = ops.plan(func, abi, callee_variadic, fixed_args);
+    let mut plan = ops.plan(func, abi);
     // A target in a register the marshal does not write is called where it
     // is: no other argument lands in it, and it is neither the scratch
     // pair, x19, which a lowering may take as a third scratch, nor x8,
@@ -1245,8 +1202,9 @@ pub(super) fn emit_call_indirect(
     };
     // The branch registers x16 / x17 are preferred when the marshal
     // leaves them alone; the allocator's caller-saved pool follows.
-    let branch_scratch_free = marshal_leaves_branch_scratch(&plan, args, alloc, callee_variadic)
-        && !indirect_result_takes_x8(ret_agg, agg_descs);
+    let branch_scratch_free =
+        marshal_leaves_branch_scratch(&plan, args, alloc, ops.callee_variadic)
+            && !indirect_result_takes_x8(ret_agg, agg_descs);
     let free_target_reg = in_place.or_else(|| {
         [16u8, 17]
             .into_iter()

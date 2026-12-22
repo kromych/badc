@@ -47,9 +47,10 @@ pub(crate) struct CallOperands {
     /// stride for the variadic tail) places the variadic
     /// arguments correctly.
     pub fixed_args: usize,
-    /// True when the callee is variadic (declared with `...`), recorded on
-    /// direct, import, and indirect calls so argument register hints match
-    /// the emitter's variadic placement rules.
+    /// True when the callee is variadic (declared with `...`); the one
+    /// source the allocator and the emitters place the arguments by. An
+    /// indirect call through an unprototyped pointer counts as variadic
+    /// with no named parameter under the Microsoft x64 convention.
     pub callee_variadic: bool,
     /// True when the callee's return type is a floating-point
     /// scalar (C99 6.2.5p10). The return value lives in the FP
@@ -480,19 +481,12 @@ pub(crate) enum Inst {
     /// flow through the same planner.
     CallIndirect {
         target: ValueId,
-        /// True when the pointed-to function's prototype is variadic.
-        /// The walker reads it off the callee fn-pointer's declared
-        /// type; an unprototyped callee counts as variadic with no
-        /// named parameter under the Microsoft x64 convention and
-        /// as non-variadic elsewhere, as a non-statically-typed one
-        /// does. Drives the per-arch emit's choice of the host
-        /// variadic ABI vs the c5 cdecl stack-push shape.
-        callee_variadic: bool,
         call: alloc::boxed::Box<CallOperands>,
     },
-    /// External library call. Its `call` leaves `fixed_args`,
-    /// `callee_conv` and `parts` at their defaults, which no lowering of a
-    /// library call reads.
+    /// External library call. Its `call` leaves `callee_conv` and `parts`
+    /// at their defaults, which no lowering of a library call reads; the
+    /// binding's signature sets its variadic flag and `fixed_args` before
+    /// allocation.
     CallExt {
         binding_idx: i64,
         call: alloc::boxed::Box<CallOperands>,

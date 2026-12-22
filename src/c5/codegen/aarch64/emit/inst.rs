@@ -12,7 +12,6 @@ pub(super) struct FnCtx<'a> {
     pub(super) abi: super::Abi,
     pub(super) target: Target,
     pub(super) imports: &'a super::ResolvedImports,
-    pub(super) variadic_targets: &'a alloc::collections::BTreeSet<usize>,
     pub(super) extern_tls_names:
         &'a alloc::collections::BTreeMap<u32, crate::c5::codegen::TlsSymbolRef>,
     /// Alignment of the unit's thread-local image; variant I places the
@@ -209,7 +208,6 @@ pub(super) fn emit_inst(
         abi,
         target,
         imports,
-        variadic_targets,
         extern_tls_names,
         tls_align,
         extern_data_names,
@@ -403,9 +401,7 @@ pub(super) fn emit_inst(
             fcx,
             CallSite::of(call, fcx.ends_path[v as usize]),
             *target_pc,
-            call.fixed_args,
             fixups,
-            variadic_targets.contains(target_pc),
             call.fp_return,
         ),
         Inst::CallExt {
@@ -419,19 +415,12 @@ pub(super) fn emit_inst(
             *binding_idx,
             cx.plt_call_fixups,
         ),
-        Inst::CallIndirect {
-            target,
-            callee_variadic,
-            call,
-            ..
-        } => emit_call_indirect(
+        Inst::CallIndirect { target, call } => emit_call_indirect(
             code,
             dst,
             fcx,
             CallSite::of(call, fcx.ends_path[v as usize]),
             *target,
-            *callee_variadic,
-            call.fixed_args,
             call.fp_return,
             &mut *cx.user_extern_data_refs,
         ),

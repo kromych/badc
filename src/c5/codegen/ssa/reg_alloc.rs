@@ -5294,7 +5294,7 @@ fn call_plan<'f>(
     crate::c5::codegen::CallPlan,
 )> {
     let (args, callee_variadic, fixed_args, fp_arg_mask, arg_aggs, widths) = match inst {
-        Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
+        Inst::Call { call, .. } | Inst::CallExt { call, .. } | Inst::CallIndirect { call, .. } => {
             let CallOperands {
                 arg_aggs,
                 arg_widths,
@@ -5307,29 +5307,6 @@ fn call_plan<'f>(
             (
                 args,
                 *callee_variadic,
-                *fixed_args,
-                fp_arg_mask,
-                arg_aggs,
-                *arg_widths,
-            )
-        }
-        Inst::CallIndirect {
-            callee_variadic,
-            call,
-            ..
-        } => {
-            let CallOperands {
-                arg_aggs,
-                arg_widths,
-                args,
-                fixed_args,
-                fp_arg_mask,
-                ..
-            } = &**call;
-            let variadic = *callee_variadic || call.callee_variadic;
-            (
-                args,
-                variadic,
                 *fixed_args,
                 fp_arg_mask,
                 arg_aggs,
@@ -6825,13 +6802,7 @@ fn compute_call_target_forbid(func: &FunctionSsa, target: Target) -> Vec<u64> {
     use crate::c5::codegen::{plan_call_args_aggs, plan_mirrored_call};
     let mut forbid = alloc::vec![0u64; func.insts.len()];
     for inst in &func.insts {
-        let Inst::CallIndirect {
-            target: t,
-            callee_variadic,
-            call,
-            ..
-        } = inst
-        else {
+        let Inst::CallIndirect { target: t, call } = inst else {
             continue;
         };
         let CallOperands {
@@ -6839,6 +6810,7 @@ fn compute_call_target_forbid(func: &FunctionSsa, target: Target) -> Vec<u64> {
             arg_widths,
             args,
             callee_conv,
+            callee_variadic,
             fixed_args,
             fp_arg_mask,
             ..
@@ -10104,7 +10076,6 @@ long f(long a, long b, long c, long d, int n) {
     fn indirect_call_target_is_read_once() {
         let call = Inst::CallIndirect {
             target: 0,
-            callee_variadic: false,
             call: CallOperands {
                 args: vec![1],
                 fixed_args: 1,

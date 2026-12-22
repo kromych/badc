@@ -2558,7 +2558,6 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
             &extern_code_names,
             inputs.extern_tls_names,
             imports,
-            inputs.variadic_targets,
             &self.ret_tags,
             // Variant II places the block at `tp - roundup(memsz, align)`.
             inputs

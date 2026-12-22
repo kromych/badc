@@ -533,7 +533,6 @@ pub(super) fn outgoing_bytes(
     func: &FunctionSsa,
     alloc: &Allocation,
     abi: super::Abi,
-    variadic_targets: &alloc::collections::BTreeSet<usize>,
     imports: &super::ResolvedImports,
 ) -> (u32, (u32, u32)) {
     let mut max_out = 0u32;
@@ -549,10 +548,15 @@ pub(super) fn outgoing_bytes(
         let (mz, mp) = copies.get();
         copies.set((mz.max(z), mp.max(p)));
     };
-    let call_scratch = |ops: super::CallSite, callee_variadic: bool, fixed_args: usize| {
-        let plan = ops.plan(func, abi, callee_variadic, fixed_args);
+    let call_scratch = |ops: super::CallSite| {
+        let plan = ops.plan(func, abi);
         note_copies(&plan, ops.args);
         plan.scratch_bytes
+    };
+    let frame_site = |call| super::CallSite {
+        ret_agg: None,
+        ret_slot_off: 0,
+        ..super::CallSite::of(call, false)
     };
     for block in &func.blocks {
         for v in block.inst_range.clone() {
@@ -561,90 +565,26 @@ pub(super) fn outgoing_bytes(
                 continue;
             }
             match inst {
-                Inst::Call {
-                    target_pc, call, ..
-                } => {
-                    let CallOperands {
-                        arg_aggs,
-                        arg_widths,
-                        args,
-                        fixed_args,
-                        fp_arg_mask,
-                        ..
-                    } = &**call;
-                    note(
-                        &mut max_out,
-                        call_scratch(
-                            super::CallSite {
-                                args,
-                                fp_arg_mask,
-                                arg_widths: *arg_widths,
-                                arg_aggs,
-                                ret_agg: None,
-                                ret_slot_off: 0,
-                                ends_path: false,
-                            },
-                            variadic_targets.contains(target_pc),
-                            *fixed_args,
-                        ),
-                    )
-                }
+                Inst::Call { call, .. } => note(&mut max_out, call_scratch(frame_site(call))),
                 Inst::CallExt {
                     binding_idx, call, ..
                 } => {
-                    let CallOperands {
-                        arg_aggs,
-                        arg_widths,
-                        args,
-                        fp_arg_mask,
-                        ..
-                    } = &**call;
-                    let Some(i) = imports.index_of_binding(*binding_idx) else {
-                        continue;
-                    };
-                    let imp = &imports.imports[i];
-                    note(
-                        &mut max_out,
-                        call_scratch(
-                            super::CallSite {
-                                args,
-                                fp_arg_mask,
-                                arg_widths: *arg_widths,
-                                arg_aggs,
-                                ret_agg: None,
-                                ret_slot_off: 0,
-                                ends_path: false,
-                            },
-                            imp.is_variadic,
-                            imp.fixed_args,
-                        ),
-                    );
+                    if imports.index_of_binding(*binding_idx).is_some() {
+                        note(&mut max_out, call_scratch(frame_site(call)));
+                    }
                 }
-                Inst::CallIndirect {
-                    target,
-                    callee_variadic,
-                    call,
-                    ..
-                } => {
+                Inst::CallIndirect { target, call } => {
                     let CallOperands {
-                        arg_aggs,
-                        arg_widths,
                         args,
-                        fixed_args,
-                        fp_arg_mask,
+                        callee_variadic,
                         ret_agg,
                         ..
                     } = &**call;
                     let ops = super::CallSite {
-                        args,
-                        fp_arg_mask,
-                        arg_widths: *arg_widths,
-                        arg_aggs,
-                        ret_agg: *ret_agg,
                         ret_slot_off: 0,
-                        ends_path: false,
+                        ..super::CallSite::of(call, false)
                     };
-                    let mut plan = ops.plan(func, abi, *callee_variadic, *fixed_args);
+                    let mut plan = ops.plan(func, abi);
                     note_copies(&plan, args);
                     // Mirror `emit_call_indirect`'s register selection: a
                     // target no register can hold is staged in a cell above

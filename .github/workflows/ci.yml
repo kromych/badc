@@ -1128,11 +1128,11 @@ jobs:
       - name: frontend unit tests
         run: 'python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --lib -- m2:: hare:: c3:: zig:: fortran::'
       - name: frontend CLI tests
-        run: python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends
+        run: python scripts/cargo_test.py --release --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls
       # A debug build, where the compiler's `debug_assert!`s hold.
       - name: frontend CLI tests (debug)
         if: runner.os == 'macOS'
-        run: python scripts/cargo_test.py --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig
+        run: python scripts/cargo_test.py --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_variadic_calls
       - name: Modula-2 suites (gm2, ACK)
         run: python demos/modula2/smoke.py
       - name: Hare toolchain built with badc, and badc --hare over its tests

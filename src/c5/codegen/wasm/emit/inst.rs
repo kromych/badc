@@ -352,15 +352,10 @@ impl<'p, 'a, 'm> FuncEmitter<'p, 'a, 'm> {
                 let call = call.clone();
                 self.emit_direct_call(v, target_pc, &call)?;
             }
-            Inst::CallIndirect {
-                target,
-                callee_variadic,
-                call,
-            } => {
+            Inst::CallIndirect { target, call } => {
                 let target = *target;
-                let callee_variadic = *callee_variadic;
                 let call = call.clone();
-                self.emit_indirect_call(v, target, callee_variadic, &call)?;
+                self.emit_indirect_call(v, target, &call)?;
             }
             Inst::CallExt { binding_idx, call } => {
                 let binding_idx = *binding_idx;

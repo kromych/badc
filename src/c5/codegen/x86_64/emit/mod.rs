@@ -845,7 +845,6 @@ struct FnCtx<'a> {
     /// (`reg_alloc::free_fp_register`).
     bulk_xmm: Option<u8>,
     imports: &'a super::ResolvedImports,
-    variadic_targets: &'a alloc::collections::BTreeSet<usize>,
     extern_tls_names: &'a alloc::collections::BTreeMap<u32, crate::c5::codegen::TlsSymbolRef>,
     /// `Inst::ImmData` value-id -> cross-TU data symbol name, for an `i`-class
     /// inline-asm operand that names an external address, whether in a section

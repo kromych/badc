@@ -62,13 +62,13 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     and all five into `target/frontends`, beside the `full` binary, and the
     frontends' unit tests (`--lib -- m2:: hare:: c3:: zig:: fortran::`) and
     CLI tests (`cli_modula2`, `cli_hare_smoke`, `cli_c3`, `cli_zig`,
-    `cli_fortran`, `cli_wasm_frontends`) against it, on every lane; the
-    Wasm runs in `cli_wasm_frontends` need node and report a skip on a
-    lane without it. The frontend demos
-    below run that binary through `run_demos.FRONTENDS`. On the macOS lane,
-    as in CI's macOS `frontends` runner, `cli_modula2`, `cli_hare_smoke`,
-    `cli_c3` and `cli_zig` run once more in a debug build in the same target
-    directory, where the compiler's `debug_assert!`s hold.
+    `cli_fortran`, `cli_wasm_frontends`, `cli_variadic_calls`) against it,
+    on every lane; the Wasm runs in `cli_wasm_frontends` need node and
+    report a skip on a lane without it. The frontend demos below run that
+    binary through `run_demos.FRONTENDS`. On the macOS lane, as in CI's
+    macOS `frontends` runner, `cli_modula2`, `cli_hare_smoke`, `cli_c3`,
+    `cli_zig` and `cli_variadic_calls` run once more in a debug build in the
+    same target directory, where the compiler's `debug_assert!`s hold.
   * on the Linux and macOS lanes, `scripts/shape_fuzz.py --count 20`: 20 generated
     programs each of ten constructs csmith does not emit (designated initializers
     that override one another, structure layout, structures passed between badc

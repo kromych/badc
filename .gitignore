@@ -413,6 +413,7 @@ demos/c3/*
 !demos/c3/setup.py
 !demos/c3/smoke.py
 !demos/c3/frontend_smoke.py
+!demos/c3/ct_differential.py
 !demos/c3/README.md
 !demos/c3/expected/
 # zig -- pure-Zig libraries fetched by `demos/zig/setup.py` into `src/`;

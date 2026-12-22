@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack the Modula-2 sources demos/modula2 runs through badc.
 
-Two assets, each a reproducible tarball (members sorted, owners and times
+Each kind is one asset, each a reproducible tarball (members sorted, owners and times
 zeroed) whose name carries the first 8 hex digits of its own sha256, the
 pin demos/modula2/setup.py carries:
 
@@ -24,6 +24,11 @@ pin demos/modula2/setup.py carries:
         initialization orders (`gcc/m2/init`), the licenses and an
         ATTRIBUTION naming `--url` and `--retrieved`. Output
         `gm2-mc-<version>-<sha8>.tar.gz`, prefix `gm2-mc-subset/`.
+  libgm2  From a gcc release tarball: gm2's run-time library (`libgm2`),
+        whose C and C++ files implement the definition modules for C that
+        gm2-libs and gm2-libs-iso import, the licenses and an ATTRIBUTION.
+        Output `gm2-libgm2-<version>-<sha8>.tar.gz`, prefix
+        `gm2-libgm2-subset/`.
 
     python3 scripts/vendor_deps/build_m2_subset.py gm2 \\
         --archive gcc-14.2.0.tar.xz --version 14.2.0 --out /tmp/m2
@@ -33,6 +38,10 @@ pin demos/modula2/setup.py carries:
         --archive gcc-16.2.0.tar.xz --version 16.2.0 --out /tmp/m2 \\
         --url https://ftp.gnu.org/gnu/gcc/gcc-16.2.0/gcc-16.2.0.tar.xz \\
         --retrieved 2026-12-13
+    python3 scripts/vendor_deps/build_m2_subset.py libgm2 \\
+        --archive gcc-14.2.0.tar.xz --version 14.2.0 --out /tmp/m2 \\
+        --url https://ftp.gnu.org/gnu/gcc/gcc-14.2.0/gcc-14.2.0.tar.xz \\
+        --retrieved 2026-12-22
 """
 
 from __future__ import annotations
@@ -66,11 +75,15 @@ KINDS = {
     "gm2": (GM2_DIRS, GM2_FILES, "gm2-subset", "gm2-suite", "gcc/m2/gm2-libs/StrLib.mod"),
     "ack": (ACK_DIRS, ACK_FILES, "ack-m2-subset", "ack-m2", "lang/m2/libm2/ArraySort.mod"),
     "mc": (MC_DIRS, MC_FILES, "gm2-mc-subset", "gm2-mc", "gcc/m2/mc/top.mod"),
+    "libgm2": (("libgm2/",), GM2_FILES, "gm2-libgm2-subset", "gm2-libgm2",
+               "libgm2/libm2pim/wrapc.cc"),
 }
 # The kinds whose archive carries an ATTRIBUTION, and its license line.
 ATTRIBUTED = {
     "mc": "GPL-3.0-or-later (COPYING3); the gm2 libraries carry the GCC "
           "Runtime Library Exception 3.1 (COPYING.RUNTIME).",
+    "libgm2": "GPL-3.0-or-later (COPYING3) with the GCC Runtime Library "
+              "Exception 3.1 (COPYING.RUNTIME).",
 }
 
 

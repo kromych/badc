@@ -1551,6 +1551,24 @@ fn the_runtime_fallback_supplies_every_entry_point() {
     run_vm_and_jit(src, 9);
 }
 
+/// A runtime function another module of the program defines is not in the
+/// fallback: the module's calls go to that one.
+#[test]
+fn the_runtime_fallback_leaves_out_what_another_module_defines() {
+    let fallback_joins = |elsewhere: &[&str]| {
+        let mut opts = CheckOptions::new(Target::LinuxX64);
+        opts.runtime_fallback = true;
+        opts.runtime_elsewhere = elsewhere.iter().map(|s| s.to_string()).collect();
+        let src = "export fn f(a: str, b: str) bool = a == b;\n";
+        let program = crate::hare::compile(&[("prog.ha", src)], opts)
+            .expect("compiles")
+            .program;
+        (program.source_files.iter()).any(|f| f == "<badc_rt_fallback>")
+    };
+    assert!(fallback_joins(&["rt.memcpy"]));
+    assert!(!fallback_joins(&["rt.strcmp"]));
+}
+
 /// The fallback defines only the runtime functions the program calls: one
 /// that calls none, as a UEFI image or a driver may, takes no fallback and
 /// so none of its references to the C library.

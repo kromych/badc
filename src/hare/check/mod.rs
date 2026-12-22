@@ -49,6 +49,9 @@ pub struct CheckOptions {
     /// joins [`crate::hare::runtime_fallback_source`] for the
     /// [`crate::hare::RUNTIME_ENTRY_POINTS`] the module does not define.
     pub runtime_fallback: bool,
+    /// The entry points another module of the program defines, which the
+    /// fallback then leaves to it.
+    pub runtime_elsewhere: Vec<String>,
     /// The number of errors reported before checking stops.
     pub max_errors: usize,
 }
@@ -69,6 +72,7 @@ impl CheckOptions {
             diag: crate::diag::Config::new(),
             mod_path: None,
             runtime_fallback: false,
+            runtime_elsewhere: Vec::new(),
             max_errors: 20,
         }
     }

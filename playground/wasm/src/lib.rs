@@ -2,6 +2,7 @@ mod bindings;
 mod debug;
 mod flags;
 mod gfx;
+mod hare;
 mod json;
 mod link;
 mod program;
@@ -836,6 +837,7 @@ pub(crate) fn prepare_project_files(
             kind,
             group: Vec::new(),
             frontend: Default::default(),
+            hare: None,
         });
     }
 

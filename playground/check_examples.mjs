@@ -12,6 +12,7 @@
 import { readFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import { Playground, assertSameRun } from "./engines.mjs";
+import { langForFilename } from "./site/highlight.js";
 import { EXAMPLES, TARGET_META, exampleLanguages, isKindCompatible, loadExampleVariant } from "./site/starters.js";
 
 const TARGETS = Object.keys(TARGET_META);
@@ -64,6 +65,13 @@ let failed = 0;
 for (const ex of EXAMPLES) {
   if (only.length && !only.includes(ex.id)) continue;
   const target = ex.target || "linux-x64";
+  // The page opens a version at its first file, which sets the language.
+  for (const lang of exampleLanguages(ex)) {
+    const [first] = (await loadExampleVariant(ex, lang, target)).files;
+    if (langForFilename(first.name) === lang) continue;
+    failed++;
+    console.log(`${ex.id} ${lang}: FAILED: opens at ${first.name}`);
+  }
   let expect = null;
   for (const lang of ex.data ? exampleLanguages(ex) : []) {
     const result = await checkDataRun(ex, lang, target).then(() => "ok", (err) => {

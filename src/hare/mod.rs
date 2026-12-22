@@ -134,6 +134,7 @@ pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareO
         };
         let missing: Vec<&str> = (RUNTIME_ENTRY_POINTS.iter().copied())
             .filter(|n| calls(n) && !defines(n))
+            .filter(|n| !opts.runtime_elsewhere.iter().any(|e| e == n))
             .collect();
         if !missing.is_empty() {
             let src = runtime_fallback_source(target, &missing, false);

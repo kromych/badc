@@ -9,6 +9,7 @@ import { callExport, decodeRunReply, encodeRunRequest } from "./site/protocol.js
 import { ProgramHost } from "./site/program.js";
 import * as hl from "./site/highlight.js";
 import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES } from "./site/limits.js";
+import { Playground, assertSameRun } from "./engines.mjs";
 import { startSiteWorker } from "./worker_thread.mjs";
 
 const SITE = new URL("./site/", import.meta.url);
@@ -230,6 +231,80 @@ function startWorker() {
   assert.equal(result.meta.exit_code, 7, JSON.stringify(result.meta));
   await thread.terminate();
   console.log("6. worker: init limits: ok");
+}
+
+// 7. Each directory that holds .ha files is a Hare module: what it does not
+//    export is its own, @symbol names and `use` reach across, and a message
+//    names the file with its directory.
+{
+  const ha = (files) => Object.entries(files).map(([name, content]) => ({ name, content }));
+  const diags = (files) => {
+    const { meta } = request({ files: ha(files) });
+    assert.equal(meta.ok, false, JSON.stringify(meta));
+    return meta.diagnostics.map((d) => d.rendered.replace(/ \[B\d+\][^]*/, ""));
+  };
+  const part = (name, n) => `let count: int = ${n};
+fn step(by: int) int = { count += by; return count; };
+@init fn setup() void = { step(1); };
+export @symbol("${name}") fn ${name}() int = step(${n});
+`;
+  const main = `use area = geo::shape;
+@symbol("left") fn left() int;
+@symbol("right") fn right() int;
+@symbol("putchar") fn putchar(c: int) int;
+fn put(n: int) void = {
+	if (n > 9) put(n / 10);
+	putchar(48 + n % 10);
+};
+export fn main() void = {
+	const s = area::square { side = area::UNIT * 3 };
+const line = [left(), right(), area::cover(&s), 2];
+	for (let n .. line) put(n);
+};
+`;
+  const project = {
+    "main.ha": main,
+    "left/unit.ha": part("left", 10),
+    "right/unit.ha": part("right", 20),
+    "geo/shape/a.ha": "use geo::unit;\nexport def UNIT: int = unit::ONE;\nexport type square = struct { side: int };\n",
+    "geo/shape/b.ha": "export fn cover(s: *square) int = s.side * s.side;\n",
+    "geo/unit/unit.ha": "export def ONE: int = 1;\n",
+  };
+  const pg = await Playground.load(wasmModule);
+  const interp = pg.runInterp({ files: ha(project) });
+  assert.equal(interp.meta.exit_code, 0, JSON.stringify(interp.meta));
+  assert.equal(interp.stdout, "214192");
+  assertSameRun("Hare modules", interp, await pg.runWasm({ files: ha(project) }));
+
+  // A runtime function one module defines serves them all.
+  const runtime = { files: ha({
+    "main.ha": `@symbol("same") fn same(a: str, b: str) bool;
+export fn main() void = if (!same("a", "b")) abort("not the project's own runtime");
+`,
+    "text/text.ha": 'export @symbol("same") fn same(a: str, b: str) bool = a == b;\n',
+    "runtime/runtime.ha": 'export @symbol("rt.strcmp") fn equal(a: str, b: str) bool = true;\n',
+  }) };
+  assert.equal(pg.runInterp(runtime).meta.exit_code, 0);
+  assert.equal((await pg.runWasm(runtime)).meta.exit_code, 0);
+
+  const twice = { files: ha({ ...project, "again/unit.ha": part("left", 20) }) };
+  const refused = (await pg.runWasm(twice)).meta.error;
+  assert.ok(refused.includes("duplicate symbol `left` (defined in `again/unit.ha` and `left/unit.ha`)"), refused);
+  assert.deepEqual(diags({ ...project, "right/unit.ha": "\nfn f() int = nothing;\n" }),
+    ["right/unit.ha:2: error: undefined identifier 'nothing'"]);
+  assert.deepEqual(diags({ ...project, "right/unit.ha": "use fmt;\n" }),
+    ["right/unit.ha:1: error: cannot find module 'fmt': the project has no such directory of .ha files"]);
+  assert.deepEqual(diags({ ...project, "geo/unit/unit.ha": "use geo::shape;\nexport def ONE: int = 1;\n" }),
+    ["geo/shape/a.ha:1: error: circular use of module 'geo::unit'"]);
+  // A module no other uses exports plain names: `main`, and those C reads.
+  const plain = { files: ha({
+    "src/main.ha": "export let start: int = 5;\n@symbol(\"finish\") fn finish() void;\nexport fn main() void = { part(); finish(); };\n",
+    "src/part.ha": "fn part() void = { start += 2; };\n",
+    "end.c": "#include <stdlib.h>\nextern int start;\nvoid finish(void) { exit(start); }\n",
+  }) };
+  assert.equal(pg.runInterp(plain).meta.exit_code, 7);
+  assert.equal((await pg.runWasm(plain)).meta.exit_code, 7);
+  console.log("7. Hare modules by directory: private names, @symbol, use, messages: ok");
 }
 
 console.log("all playground host checks passed");

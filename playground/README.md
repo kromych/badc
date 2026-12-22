@@ -40,7 +40,10 @@ server beyond the one that serves the files. The site is published at
   `.m2`, `.mi`), Hare (`.ha`), C3 (`.c3`, `.c3i`), Zig (`.zig`) and Fortran
   (`.f90`, `.f95`, `.f03`, `.f08`, `.f`, `.for`, `.f77`, `.ftn`; uppercase
   extensions run the preprocessor). A language's files compile together into
-  one program, which links with the C units.
+  one program, which links with the C units. In Hare each directory is a
+  module instead: `use a::b` names the project's directory `a/b`. A module
+  that no other uses, such as the one with `main`, exports plain names, which
+  C units and other modules reach as they are or by `@symbol`.
 * **Run:** the program is compiled to WebAssembly and runs in a Web Worker,
   or runs there in badc's interpreter (see *Engines*), with stdout and stderr
   streamed as it runs.

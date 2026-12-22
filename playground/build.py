@@ -57,8 +57,8 @@ def wasm_opt_features() -> list[str]:
 
 def lead_first(lang: str, files: list[dict]) -> list[dict]:
     """The files with the one the editor opens first: the assembly source, or
-    `main.*`, the Modula-2 program module, or the Fortran `PROGRAM` unit;
-    headers come after the sources."""
+    `main.*`, the Modula-2 program module, or the Fortran `PROGRAM` unit; the
+    language's own sources come before C ones, and headers last."""
     def rank(f: dict) -> int:
         name = f["name"]
         if lang == "asm":
@@ -69,7 +69,9 @@ def lead_first(lang: str, files: list[dict]) -> list[dict]:
                 or (name.endswith(".mod") and program)
                 or (lang == "fortran" and f_prog)):
             return 0
-        return 2 if name.endswith(".h") else 1
+        if name.endswith(".h"):
+            return 3
+        return 2 if lang != "c" and name.endswith(".c") else 1
     return sorted(files, key=lambda f: (rank(f), f["name"]))
 
 
@@ -132,8 +134,8 @@ def bundle_examples(extra: list[Path]) -> None:
         for lang in LANGS:
             if not (d / lang).is_dir():
                 continue
-            files = [{"name": f.name, "content": f.read_text()}
-                     for f in sorted((d / lang).iterdir()) if f.is_file()]
+            files = [{"name": f.relative_to(d / lang).as_posix(), "content": f.read_text()}
+                     for f in sorted((d / lang).rglob("*")) if f.is_file()]
             files = lead_first(lang, files)
             variant = {"files": files}
             size = sum(len(f["content"].encode()) for f in files)

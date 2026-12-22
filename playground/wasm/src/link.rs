@@ -25,6 +25,7 @@ use badc::{
 
 use crate::bindings;
 use crate::flags::{BinaryKind, FrontendOptions};
+use crate::hare::{self, HareModule};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UnitKind {
@@ -70,14 +71,19 @@ pub struct ProjectFile {
     pub group: Vec<(String, String)>,
     /// For a frontend unit, how its language compiles.
     pub frontend: FrontendOptions,
+    /// For a Hare unit, the module it is.
+    pub hare: Option<HareModule>,
 }
 
-/// One unit per frontend language among `files`, holding all its files and
-/// named after its program module or its first file.
+/// The units of the frontend languages among `files`: one per Hare module, and
+/// one per other language, holding all its files and named after its program
+/// module or its first file.
 pub fn frontend_units(files: &[ProjectFile], frontend: FrontendOptions) -> Vec<ProjectFile> {
-    [
+    let hare_files: Vec<&ProjectFile> = (files.iter())
+        .filter(|f| f.kind == UnitKind::Hare)
+        .collect();
+    let others = [
         UnitKind::Modula2,
-        UnitKind::Hare,
         UnitKind::C3,
         UnitKind::Zig,
         UnitKind::Fortran,
@@ -110,9 +116,10 @@ pub fn frontend_units(files: &[ProjectFile], frontend: FrontendOptions) -> Vec<P
                 .map(|f| (f.name.clone(), f.content.clone()))
                 .collect(),
             frontend,
+            hare: None,
         })
-    })
-    .collect()
+    });
+    others.chain(hare::units(&hare_files, frontend)).collect()
 }
 
 fn is_zig_root(text: &str, test_mode: bool) -> bool {
@@ -163,7 +170,7 @@ fn is_m2_program(text: &str) -> bool {
     rest.starts_with("MODULE")
 }
 
-fn frontend_error(code: Code, file: &str, line: u32, text: &str) -> Diagnostic {
+pub fn frontend_error(code: Code, file: &str, line: u32, text: &str) -> Diagnostic {
     Diagnostic::new(code, Level::Error, Some(Loc::new(file, line)), text)
 }
 
@@ -257,43 +264,6 @@ fn compile_modula2(unit: &ProjectFile, target: Target, hosted: bool) -> Result<P
         )]));
     }
     m2::compile_parsed_modules(&defs, &impls, mains.first(), opts).map_err(report)
-}
-
-fn compile_hare(
-    unit: &ProjectFile,
-    target: Target,
-    diag: &badc::diag::Config,
-) -> Result<Program, C5Error> {
-    use badc::hare::{self, ErrorKind, HareError};
-    let sources: Vec<(&str, &str)> = (unit.group.iter())
-        .map(|(n, s)| (n.as_str(), s.as_str()))
-        .collect();
-    // The program links without Hare's runtime: the library supplies its aborts.
-    let mut opts = hare::CheckOptions::new(target);
-    opts.emit_native_init_funcs = true;
-    opts.runtime_fallback = true;
-    opts.diag = diag.clone();
-    opts.module_tds.insert(
-        String::from("playground"),
-        String::from(bindings::PLAYGROUND_HARE_TD),
-    );
-    let diag = |e: &HareError| {
-        let code = match e.kind {
-            ErrorKind::Lex => Code::INVALID_TOKEN,
-            ErrorKind::Parse => Code::SYNTAX,
-            _ => Code::INVALID_DECLARATION,
-        };
-        let file = sources.get(e.loc.file).map_or(unit.name.as_str(), |s| s.0);
-        frontend_error(code, file, e.loc.line, &e.message)
-    };
-    match hare::compile(&sources, opts) {
-        Ok(out) => Ok(out.program),
-        Err(e) => Err(C5Error::Compile(
-            (e.warnings.iter().cloned())
-                .chain(std::iter::once(&e).chain(&e.extra).map(diag))
-                .collect(),
-        )),
-    }
 }
 
 fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
@@ -755,7 +725,7 @@ pub fn compile_unit(
             Compiler::assemble(&preprocessed, target, copts)
         }
         UnitKind::Modula2 => compile_modula2(file, target, hosted),
-        UnitKind::Hare => compile_hare(file, target, &copts.diag),
+        UnitKind::Hare => hare::compile(file, target, &copts.diag),
         UnitKind::C3 => compile_c3(file, target),
         UnitKind::Zig => compile_zig(file, target, &base_copts.files),
         UnitKind::Fortran => compile_fortran(file, target, &copts),

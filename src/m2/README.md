@@ -794,6 +794,13 @@ Modula-2 library and test programs through the front end, and fails when a
 file listed in `demos/modula2/expected/<host>.txt` misses what its suite
 expects.
 
+The testsuite is compiled against badc's bundled modules. gm2's library
+sources, put on the search path after a test's directory, are compiled with
+that path, where gm2 links its prebuilt library. Then the testsuite's
+`extensions/pass/libc.def` hides gm2's from `SysStorage.mod`, which finds no
+`malloc`. On macOS, `wrapc.def`'s `isnanf` has no definition, as the C library
+there exports `isnan` but not `isnanf`.
+
 Typed constant arithmetic is evaluated in its operands' type, as at run
 time, so an expression gm2 folds in an unbounded type can be refused:
 `MAX(CARDINAL) + MAX(CARDINAL)` in `pim/pass/TestLong8.mod` overflows

@@ -5127,6 +5127,137 @@ END Sweep.
     }
 }
 
+/// An operand held by address and changed by a later operand's call reads
+/// either its value before the call or after it, never a mix, for sets wider
+/// than a register, COMPLEX and LONGCOMPLEX values, value parameters of record
+/// and array type, and constructors; a value parameter is a copy; and an
+/// assignment's designator and value each run once.
+#[test]
+fn exec_operand_changed_by_a_later_operand() {
+    let src = r#"
+MODULE Order;
+TYPE
+  Big = SET OF [0..255];
+  R = RECORD x, y: INTEGER END;
+  A = ARRAY [0..3] OF INTEGER;
+VAR
+  s, t: Big; z, w: COMPLEX; lz, lw: LONGCOMPLEX; r: R; a: A; n, i, score: INTEGER;
+  rs: ARRAY [0..1] OF R;
+
+PROCEDURE ChangeS(): Big;
+BEGIN s := Big{64, 200}; RETURN Big{1} END ChangeS;
+
+PROCEDURE ChangeS2(): Big;
+BEGIN s := Big{1, 200}; RETURN Big{0, 200} END ChangeS2;
+
+PROCEDURE ChangeZ(): COMPLEX;
+BEGIN z := CMPLX(100.0, 100.0); RETURN CMPLX(1.0, 2.0) END ChangeZ;
+
+PROCEDURE ChangeLZ(): LONGCOMPLEX;
+BEGIN lz := CMPLX(100.0, 100.0); RETURN CMPLX(1.0, 2.0) END ChangeLZ;
+
+PROCEDURE ChangeR(): INTEGER;
+BEGIN r.x := 100; r.y := 200; RETURN 0 END ChangeR;
+
+PROCEDURE ChangeA(): INTEGER;
+BEGIN a[0] := 100; a[3] := 300; RETURN 0 END ChangeA;
+
+PROCEDURE Take(v: R; k: INTEGER): INTEGER;
+BEGIN RETURN v.x * 1000 + v.y END Take;
+
+PROCEDURE TakeLate(k: INTEGER; v: R): INTEGER;
+BEGIN RETURN v.x * 1000 + v.y END TakeLate;
+
+PROCEDURE TakeA(v: A; k: INTEGER): INTEGER;
+BEGIN RETURN v[0] * 1000 + v[3] END TakeA;
+
+PROCEDURE Alias(v: R): INTEGER;
+BEGIN r.x := 7; RETURN v.x END Alias;
+
+PROCEDURE AliasA(v: A): INTEGER;
+BEGIN a[0] := 7; RETURN v[0] END AliasA;
+
+PROCEDURE Rx(): INTEGER;
+BEGIN RETURN r.x END Rx;
+
+PROCEDURE Ry(): INTEGER;
+BEGIN RETURN r.y END Ry;
+
+PROCEDURE Ai(i: INTEGER): INTEGER;
+BEGIN RETURN a[i] END Ai;
+
+PROCEDURE Idx(): INTEGER;
+BEGIN INC(n); RETURN n END Idx;
+
+PROCEDURE Check(ok: BOOLEAN);
+BEGIN IF ok THEN INC(score) END END Check;
+
+BEGIN
+  score := 0;
+  s := Big{0, 255};
+  t := s + ChangeS();
+  Check((t = Big{0, 1, 255}) OR (t = Big{1, 64, 200}));
+  s := Big{0, 255};
+  Check(NOT (s = ChangeS2()));
+  s := Big{0, 255};
+  Check(NOT (ChangeS2() <= s));
+  z := CMPLX(1.0, 1.0);
+  w := z + ChangeZ();
+  Check((w = CMPLX(2.0, 3.0)) OR (w = CMPLX(101.0, 102.0)));
+  z := CMPLX(1.0, 1.0);
+  w := z * ChangeZ();
+  Check((w = CMPLX(-1.0, 3.0)) OR (w = CMPLX(-100.0, 300.0)));
+  lz := CMPLX(1.0, 1.0);
+  lw := lz - ChangeLZ();
+  Check((lw = CMPLX(0.0, -1.0)) OR (lw = CMPLX(99.0, 98.0)));
+  lz := CMPLX(1.0, 1.0);
+  Check(NOT (lz = ChangeLZ()));
+  r.x := 1; r.y := 2;
+  i := Take(r, ChangeR());
+  Check((i = 1002) OR (i = 100200));
+  r.x := 1; r.y := 2;
+  i := TakeLate(ChangeR(), r);
+  Check((i = 1002) OR (i = 100200));
+  a[0] := 1; a[3] := 2;
+  i := TakeA(a, ChangeA());
+  Check((i = 1002) OR (i = 100300));
+  r.x := 1; r.y := 2;
+  Check(Alias(r) = 1);
+  a[0] := 1;
+  Check(AliasA(a) = 1);
+  r.x := 1; r.y := 2;
+  r := R{Ry(), Rx()};
+  Check((r.x = 2) & (r.y = 1));
+  a[0] := 1; a[1] := 2; a[2] := 3; a[3] := 4;
+  a := A{Ai(3), Ai(2), Ai(1), Ai(0)};
+  Check((a[0] = 4) & (a[1] = 3) & (a[2] = 2) & (a[3] = 1));
+  r.x := 1; r.y := 2;
+  r := R{Ry(), ChangeR()};
+  Check(((r.x = 2) OR (r.x = 200)) & (r.y = 0));
+  n := 0;
+  s := Big{Idx(), Idx() + 100, 255 - Idx()};
+  Check((n = 3) & ((1 IN s) & (102 IN s) & (252 IN s) OR (1 IN s) & (103 IN s) & (253 IN s)
+    OR (2 IN s) & (101 IN s) & (252 IN s) OR (2 IN s) & (103 IN s) & (254 IN s)
+    OR (3 IN s) & (101 IN s) & (253 IN s) OR (3 IN s) & (102 IN s) & (254 IN s)));
+  n := 0;
+  a[0] := 0; a[1] := 0; a[2] := 0; a[3] := 0;
+  a[Idx()] := Idx();
+  Check((n = 2) & ((a[1] = 2) & (a[2] = 0) OR (a[1] = 0) & (a[2] = 1)));
+  rs[0].x := 0; rs[1].x := 0; n := -1;
+  rs[Idx()].x := Idx() + 10;
+  Check((n = 1) & ((rs[0].x = 11) & (rs[1].x = 0) OR (rs[0].x = 0) & (rs[1].x = 10)));
+  rs[0].x := 1; rs[0].y := 2; rs[1].x := 3; rs[1].y := 4; n := -1;
+  rs[Idx()] := rs[Idx()];
+  Check((n = 1) & ((rs[0].x = 3) & (rs[0].y = 4) & (rs[1].x = 3) & (rs[1].y = 4)
+    OR (rs[0].x = 1) & (rs[0].y = 2) & (rs[1].x = 1) & (rs[1].y = 2)));
+  HALT(score)
+END Order.
+"#;
+    for d in [Dialect::Iso, Dialect::Gm2Iso] {
+        run_all_backends_in(d, src, 19);
+    }
+}
+
 /// An unhosted whole-number expression passed for a C variadic parameter is
 /// passed as a LONGINT, which a `%d` conversion reads in full.
 #[test]

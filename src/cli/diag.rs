@@ -148,7 +148,13 @@ pub(crate) fn report_diagnostics(
 
 /// Print `diagnostics` to stderr now, as [`report_diagnostics`] records
 /// them, and report whether none is at the error level.
-#[cfg(any(feature = "hare", feature = "zig", feature = "fortran", feature = "c3"))]
+#[cfg(any(
+    feature = "hare",
+    feature = "zig",
+    feature = "fortran",
+    feature = "c3",
+    feature = "modula2"
+))]
 pub(crate) fn eprint_diagnostics(diagnostics: &[badc::diag::Diagnostic]) -> Result<(), ()> {
     let mut log = TuLog::default();
     let ok = report_diagnostics(&mut log, color_diagnostics(), diagnostics);

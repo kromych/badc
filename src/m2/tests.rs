@@ -2136,3 +2136,47 @@ fn compatibility_is_by_name_and_storage_types_by_size() {
         assert!(analyze_unit(&parse_ok(&src)).is_ok(), "{body}");
     }
 }
+
+/// A warning's level is its catalog code's default, and an analyzed
+/// program's warnings reach `Program::warnings` in the file and on the line
+/// of the unit their span names.
+#[test]
+fn sema_warnings_become_program_diagnostics() {
+    let span = Span {
+        start: 0,
+        end: 1,
+        unit: 3,
+    };
+    let warning = ParseError::new(ErrorKind::RangeException, span, "w");
+    let d = warning.to_diagnostic("w.mod", "", &LineMap::new(""));
+    assert_eq!((d.code, d.level), (Code::RANGE_EXCEPTION, Level::Warning));
+    let error = ParseError::new(ErrorKind::Semantic, span, "e");
+    let d = error.to_diagnostic("e.mod", "", &LineMap::new(""));
+    assert_eq!(d.level, Level::Error);
+
+    let src = "MODULE W;\nVAR x: INTEGER;\nBEGIN\n  x := 1\nEND W.\n";
+    let opts = ParseOptions {
+        unit: 3,
+        ..ParseOptions::default()
+    };
+    let unit = parse_with_options(src, opts).expect("parse");
+    let mut typed = analyze_unit(&unit).expect("analyze");
+    assert!(typed.warnings.is_empty());
+    let at = src.find("x :=").unwrap() as u32;
+    let span = Span {
+        start: at,
+        end: at + 1,
+        unit: 3,
+    };
+    typed
+        .warnings
+        .push(ParseError::new(ErrorKind::RangeException, span, "w"));
+    let names = [(3, String::from("w.mod"))];
+    let diags = warning_diagnostics(&typed, &[&unit], &names);
+    let loc = diags[0].loc.as_ref().expect("located");
+    assert_eq!((loc.file.as_str(), loc.line), ("w.mod", 4));
+    assert_eq!(
+        (diags[0].level, diags[0].text.as_str()),
+        (Level::Warning, "w")
+    );
+}

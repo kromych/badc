@@ -352,7 +352,7 @@ pub fn analyze_modules_with_external(
 
     sema.propagate_static_links();
 
-    if sema.errors.is_empty() {
+    if sema.error_count == 0 {
         Ok(TypedProgram {
             types: sema.types,
             globals: sema.globals,
@@ -364,9 +364,10 @@ pub fn analyze_modules_with_external(
             uses_args: sema.uses_args,
             uses_protection: sema.uses_protection,
             uses_termination: sema.uses_termination,
+            warnings: sema.diagnostics,
         })
     } else {
-        Err(sema.errors)
+        Err(sema.diagnostics)
     }
 }
 
@@ -384,7 +385,9 @@ struct Sema {
     scopes: Vec<BTreeMap<String, Sym>>,
     universe: BTreeMap<String, Sym>,
     proc_stack: Vec<ProcCtx>,
-    errors: Vec<ParseError>,
+    /// Errors and warnings in the order they were reported.
+    diagnostics: Vec<ParseError>,
+    error_count: usize,
     prefix_stack: Vec<String>,
     uses_exceptions: bool,
     uses_args: bool,
@@ -497,7 +500,8 @@ impl Sema {
             scopes: Vec::new(),
             universe,
             proc_stack: Vec::new(),
-            errors: Vec::new(),
+            diagnostics: Vec::new(),
+            error_count: 0,
             prefix_stack: Vec::new(),
             uses_exceptions: false,
             uses_args: false,
@@ -751,9 +755,10 @@ impl Sema {
     }
 
     fn error(&mut self, kind: ErrorKind, span: Span, msg: impl Into<String>) {
-        if self.errors.len() < MAX_SEMA_ERRORS {
-            self.errors.push(ParseError::new(kind, span, msg));
+        if self.error_count < MAX_SEMA_ERRORS {
+            self.diagnostics.push(ParseError::new(kind, span, msg));
         }
+        self.error_count += 1;
     }
 
     fn line_of(lm: &LineMap, span: Span) -> u32 {

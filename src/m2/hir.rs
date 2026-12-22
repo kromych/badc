@@ -2,6 +2,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::diag::ParseError;
 use super::span::Span;
 use super::types::{M2TypeId, TypeTable};
 
@@ -123,6 +124,7 @@ pub struct TypedProgram {
     pub uses_args: bool,
     pub uses_protection: bool,
     pub uses_termination: bool,
+    pub warnings: Vec<ParseError>,
 }
 
 #[derive(Debug, Clone)]

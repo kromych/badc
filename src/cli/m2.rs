@@ -14,7 +14,8 @@ use badc::{
 
 use super::args::Cli;
 use super::diag::{
-    color_diagnostics, colorize_diagnostic, eprint_diagnostic, eprint_error, rendered,
+    color_diagnostics, colorize_diagnostic, eprint_diagnostic, eprint_diagnostics, eprint_error,
+    rendered,
 };
 use super::inputs::{Inputs, LinkInput, StdinSource};
 use super::options::Mode;
@@ -162,19 +163,27 @@ struct LoadedUnit {
     unit: CompilationUnit,
 }
 
-/// Each error against the loaded unit its span names; the bundled
-/// library's and unknown units' against `fallback`.
-fn print_m2_unit_errors(errors: &[ParseError], units: &[&LoadedUnit], fallback: &str) {
-    let tty = color_diagnostics();
+/// Print each diagnostic against the loaded unit its span names, the
+/// bundled library's and unknown units' against `fallback`, at the level
+/// the `-W` options give its code; `Err` when one is an error.
+fn report_m2_diagnostics(
+    cli: &Cli,
+    diagnostics: &[ParseError],
+    units: &[&LoadedUnit],
+    fallback: &str,
+) -> Result<(), ()> {
     let empty = LineMap::new("");
-    for err in errors {
-        let diag = match units.iter().find(|u| u.unit.span.unit == err.span.unit) {
+    let located = |err: &ParseError| {
+        let level = cli.front.diag.level(err.kind.diag_code());
+        let mut diag = match units.iter().find(|u| u.unit.span.unit == err.span.unit) {
             Some(u) => err.to_diagnostic(&u.path, &u.source, &u.line_map),
             None if err.span.unit == STDLIB_UNIT => err.to_diagnostic("<stdlib>", "", &empty),
             None => err.to_diagnostic(fallback, "", &empty),
         };
-        eprintln!("{}", rendered(&diag, tty));
-    }
+        diag.level = level;
+        (level != badc::diag::Level::Ignore).then_some(diag)
+    };
+    eprint_diagnostics(&diagnostics.iter().filter_map(located).collect::<Vec<_>>())
 }
 
 /// The number the next loaded unit's spans carry; 0 is left to parses that
@@ -525,22 +534,24 @@ fn analyze_loaded(cli: &Cli, loaded: &Loaded, primary_path: &str) -> TypedProgra
     let impl_refs: Vec<&CompilationUnit> = (std_impls.iter())
         .chain(loaded.impls.iter().map(|u| &u.unit))
         .collect();
-    match analyze_modules_with_external(
+    let analyzed = analyze_modules_with_external(
         &def_refs,
         &impl_refs,
         main_unit,
         &loaded.external,
         cli.target,
+    );
+    let units: Vec<&LoadedUnit> = (loaded.main.iter())
+        .chain(loaded.impls.iter())
+        .chain(loaded.defs.iter())
+        .collect();
+    let diagnostics = analyzed.as_ref().map_or_else(|e| e, |t| &t.warnings);
+    match (
+        report_m2_diagnostics(cli, diagnostics, &units, primary_path),
+        analyzed,
     ) {
-        Ok(t) => t,
-        Err(errs) => {
-            let units: Vec<&LoadedUnit> = (loaded.main.iter())
-                .chain(loaded.impls.iter())
-                .chain(loaded.defs.iter())
-                .collect();
-            print_m2_unit_errors(&errs, &units, primary_path);
-            std::process::exit(1);
-        }
+        (Ok(()), Ok(t)) => t,
+        _ => std::process::exit(1),
     }
 }
 
@@ -601,7 +612,7 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     match badc::m2::link_pragmas(units.iter().map(|u| &u.unit)) {
         Ok(libs) => program.default_libs = libs,
         Err(errs) => {
-            print_m2_unit_errors(&errs, &units, &primary_path);
+            let _ = report_m2_diagnostics(&cli, &errs, &units, &primary_path);
             std::process::exit(1);
         }
     }

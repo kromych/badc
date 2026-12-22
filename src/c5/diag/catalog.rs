@@ -286,6 +286,9 @@ catalog! {
     3039, "unavailable-declarations", [], Error, Hard,
         [], Live,
         "a use of a function, object, enumerator, typedef, or tag that the `unavailable` attribute, or `availability` for the target's platform at its deployment target, makes unavailable";
+    3040, "range-exception", [], Warning, Controllable,
+        [DEFAULT], Live,
+        "a Modula-2 assignment, RETURN, or constructor element whose constant lies outside the destination subrange, which raises a range exception when it runs";
     4001, "unsupported", [], Error, Hard,
         [], Live,
         "a well-formed construct badc does not implement";
@@ -607,6 +610,7 @@ impl Code {
     pub const UNKNOWN_FEATURE: Code = Code::new(3037);
     pub const DEPRECATED_DECLARATIONS: Code = Code::new(3038);
     pub const UNAVAILABLE_DECLARATIONS: Code = Code::new(3039);
+    pub const RANGE_EXCEPTION: Code = Code::new(3040);
     pub const UNSUPPORTED: Code = Code::new(4001);
     pub const LIMIT: Code = Code::new(4002);
     pub const INLINE: Code = Code::new(4003);

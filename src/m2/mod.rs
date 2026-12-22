@@ -23,6 +23,7 @@ mod tests;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::c5::diag::{Diagnostic, Loc};
 use crate::c5::{Program, Target};
 
 pub use ast::{
@@ -185,8 +186,10 @@ pub fn compile_parsed_modules(
     let external = alloc::collections::BTreeSet::new();
     let typed =
         analyze_modules_with_external(&def_refs, &impl_refs, main_unit, &external, options.target)?;
-    let units = def_refs.iter().chain(&impl_refs).copied();
-    let default_libs = link_pragmas(units.chain(main_unit))?;
+    let units: Vec<&CompilationUnit> = (def_refs.iter().chain(&impl_refs).copied())
+        .chain(main_unit)
+        .collect();
+    let default_libs = link_pragmas(units.iter().copied())?;
     let mut program = lower_to_program_named(
         &typed,
         options.target,
@@ -195,7 +198,26 @@ pub fn compile_parsed_modules(
         &options.source_names,
     );
     program.default_libs = default_libs;
+    program.warnings = warning_diagnostics(&typed, &units, &options.source_names);
     Ok(program)
+}
+
+/// `typed`'s warnings as diagnostics, each in the file `names` gives its unit.
+fn warning_diagnostics(
+    typed: &TypedProgram,
+    units: &[&CompilationUnit],
+    names: &[(u32, String)],
+) -> Vec<Diagnostic> {
+    let diagnostic = |w: &ParseError| {
+        let unit = w.span.unit;
+        let line = (units.iter().find(|u| u.span.unit == unit))
+            .map_or(0, |u| u.line_map.line_of(w.span.start));
+        let file = (names.iter().find(|(n, _)| *n == unit)).map_or("<modula2>", |(_, f)| f);
+        let code = w.kind.diag_code();
+        let loc = Loc::in_unit(file, line, w.span.start);
+        Diagnostic::new(code, code.default_level(), Some(loc), w.message.clone())
+    };
+    typed.warnings.iter().map(diagnostic).collect()
 }
 
 /// The libraries the `<* LINK "name" {, "name"} *>` pragmas of the compiled

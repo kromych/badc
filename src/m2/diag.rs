@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::c5::C5Error;
-use crate::c5::diag::{Code, Diagnostic, Level, Loc};
+use crate::c5::diag::{Code, Diagnostic, Loc};
 
 use super::span::{LineMap, Span};
 
@@ -16,6 +16,8 @@ pub enum ErrorKind {
     Name,
     Type,
     Semantic,
+    /// A warning: a statement that raises a range exception when it runs.
+    RangeException,
 }
 
 impl ErrorKind {
@@ -27,7 +29,12 @@ impl ErrorKind {
             ErrorKind::Name => Code::UNDECLARED_IDENTIFIER,
             ErrorKind::Type => Code::INCOMPATIBLE_TYPES,
             ErrorKind::Semantic => Code::INVALID_DECLARATION,
+            ErrorKind::RangeException => Code::RANGE_EXCEPTION,
         }
+    }
+
+    pub const fn is_warning(self) -> bool {
+        matches!(self, ErrorKind::RangeException)
     }
 }
 
@@ -52,7 +59,7 @@ impl ParseError {
         let source_line = line_map.line_text(source, lc.line).map(String::from);
         Diagnostic::new(
             self.kind.diag_code(),
-            Level::Error,
+            self.kind.diag_code().default_level(),
             Some(Loc::in_unit(file, lc.line, self.span.start)),
             self.message.clone(),
         )

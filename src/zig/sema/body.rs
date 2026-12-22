@@ -1623,17 +1623,6 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// A `var` of the comptime-only type `ty` in a run-time block, which
-    /// Zig's `validateVarType` rejects.
-    fn report_comptime_only_var(&mut self, ty: TypeId, at: Span) {
-        let name = self.sema.types.type_name(ty);
-        let msg = format!("variable of type `{name}` must be const or comptime");
-        let number = matches!(ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT);
-        let note = "to modify this variable at runtime, it must be given an explicit fixed-size number type";
-        let notes = number.then(|| (at, note.into())).into_iter().collect();
-        self.sema.err_with_notes(self.file, at, &msg, notes);
-    }
-
     fn check_block_stmts(&mut self, stmts: &[StmtId], out: &mut Vec<HirStmt>) -> bool {
         for &sid in stmts {
             let stmt = self.sema.files[self.file.0 as usize].ast.stmt(sid).clone();
@@ -1940,7 +1929,7 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(t) = explicit_ty.filter(|&t| runtime_var && self.sema.comptime_only(t))
                 {
                     let at = vd.ty.map_or(span, |e| self.expr_span(e));
-                    self.report_comptime_only_var(t, at);
+                    self.sema.report_comptime_only_var(self.file, t, at);
                 }
                 if let Some(ie) = vd.init {
                     let (file, cid) = (self.file, self.cid);
@@ -2052,7 +2041,7 @@ impl<'a> FnAnalyzer<'a> {
                     .filter(|_| runtime_var && explicit_ty.is_none())
                     && self.sema.comptime_only(h.ty)
                 {
-                    self.report_comptime_only_var(h.ty, span);
+                    self.sema.report_comptime_only_var(self.file, h.ty, span);
                 }
                 let known = init_hir.as_ref().filter(|_| vd.is_const);
                 let ct_val = ct_val.or_else(|| known.and_then(|h| self.known_value(h)));

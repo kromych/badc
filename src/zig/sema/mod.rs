@@ -2134,7 +2134,17 @@ impl Sema {
                     .and_then(|e| self.resolve_align(file, cid, &BTreeMap::new(), e));
 
                 if vdecl.linkage == LinkageKind::Extern {
-                    let ty = explicit_ty.unwrap_or(TypeId::U8);
+                    if let Some(init) = vdecl.init {
+                        let at = self.files[file.0 as usize].ast.expr(init).span;
+                        self.err(file, at, "extern variables have no initializers");
+                        return None;
+                    }
+                    let Some(ty) = explicit_ty else {
+                        if vdecl.ty.is_none() {
+                            self.err(file, vdecl.span, "unable to infer variable type");
+                        }
+                        return None;
+                    };
                     let id = GlobalId(self.hir_globals.len() as u32);
                     self.hir_globals.push(HirGlobal {
                         id,
@@ -2190,7 +2200,11 @@ impl Sema {
                 }
 
                 // Runtime global (`var`, `threadlocal var`, or `export const`).
-                let (ty, init) = if let Some(init_expr) = vdecl.init {
+                let Some(init_expr) = vdecl.init else {
+                    self.err(file, vdecl.span, "variables must be initialized");
+                    return None;
+                };
+                let (ty, init) = {
                     let cp = self.checkpoint();
                     self.comptime_stop = None;
                     let cv = self.eval_comptime_with_target(
@@ -2214,12 +2228,19 @@ impl Sema {
                     // No global stands for a failed initializer, so a later
                     // resolution reports the failure again.
                     let cv = cv?;
-                    let ty = explicit_ty.unwrap_or_else(|| self.default_runtime_type(cv.ty));
+                    let ty = explicit_ty.unwrap_or(cv.ty);
+                    if self.comptime_only(ty) {
+                        if vdecl.is_const {
+                            let name = self.types.type_name(ty);
+                            self.err(file, vdecl.span, format!("unable to export type `{name}`"));
+                        } else {
+                            self.report_comptime_only_var(file, ty, at);
+                        }
+                        return None;
+                    }
                     let coerced = self.coerce_comptime(file, vdecl.span, cv, ty);
                     let (bytes, relocs) = self.serialize_value(ty, &coerced.val, file, vdecl.span);
                     (ty, HirGlobalInit::Bytes { bytes, relocs })
-                } else {
-                    (explicit_ty.unwrap_or(TypeId::I64), HirGlobalInit::Zero)
                 };
                 let id = GlobalId(self.hir_globals.len() as u32);
                 let link_name = if vdecl.linkage == LinkageKind::Export {
@@ -3353,6 +3374,17 @@ impl Sema {
             TypeId::COMPTIME_FLOAT => TypeId::F64,
             _ => ty,
         }
+    }
+
+    /// A `var` of the comptime-only type `ty`, which Zig's `validateVarType`
+    /// rejects.
+    pub(crate) fn report_comptime_only_var(&mut self, file: FileId, ty: TypeId, at: Span) {
+        let name = self.types.type_name(ty);
+        let msg = format!("variable of type `{name}` must be const or comptime");
+        let number = matches!(ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT);
+        let note = "to modify this variable at runtime, it must be given an explicit fixed-size number type";
+        let notes = number.then(|| (at, note.into())).into_iter().collect();
+        self.err_with_notes(file, at, &msg, notes);
     }
 
     /// The result type of `b` in `a op= b` with `a` of type `ty`, as AstGen's

@@ -2401,6 +2401,54 @@ pub fn main() u8 {
     );
 }
 
+/// A container-level variable needs an initializer, which gives a `var`
+/// its type unless one is stated, and the type must not be comptime-only,
+/// as Zig's `validateVarType` has it. An `extern` variable states its type
+/// and has no initializer, and an exported one has a type it can export.
+#[test]
+fn a_global_needs_an_initializer_and_a_run_time_type() {
+    let comptime_only = |t: &str| format!("variable of type `{t}` must be const or comptime");
+    for (decl, want) in [
+        ("var g = 5;", comptime_only("comptime_int")),
+        ("var g = 1.5;", comptime_only("comptime_float")),
+        ("var g = .foo;", comptime_only("@EnumLiteral()")),
+        ("var g = u8;", comptime_only("type")),
+        ("var g: comptime_int = 5;", comptime_only("comptime_int")),
+        ("pub var g = 5;", comptime_only("comptime_int")),
+        ("export var g = 5;", comptime_only("comptime_int")),
+        ("threadlocal var g = 5;", comptime_only("comptime_int")),
+        ("var g: u32;", "variables must be initialized".into()),
+        ("var g;", "variables must be initialized".into()),
+        ("extern var g;", "unable to infer variable type".into()),
+        (
+            "extern var g: u32 = 5;",
+            "extern variables have no initializers".into(),
+        ),
+        (
+            "export const g = 5;",
+            "unable to export type `comptime_int`".into(),
+        ),
+    ] {
+        let src = format!("{decl}\npub fn main() u8 {{\n    _ = &g;\n    return 0;\n}}\n");
+        let errs = compile_errors(&src);
+        assert_eq!(errs.len(), 1, "{decl}: {errs:?}");
+        assert!(errs[0].message.contains(&want), "{decl}: {errs:?}");
+    }
+    run_zig_both(
+        r#"
+var g: u8 = 5;
+var h = @as(u16, 300);
+export var e: u32 = 7;
+pub fn main() u8 {
+    g += 1;
+    h += 1;
+    return g + @as(u8, @truncate(h)) + @as(u8, @truncate(e));
+}
+"#,
+        58,
+    );
+}
+
 /// A compound assignment `a op= b` stores `a op b` with `b` coerced to
 /// its result type: `Log2Int` of `a`'s type for a shift amount, any
 /// integer for a saturating one, `usize` added to a many-item pointer,

@@ -185,7 +185,7 @@
         <label class="select-wrap" title="Choose whether to execute, inspect assembly/SSA/preprocessor, or build a downloadable binary">
           <span class="select-label">Output</span>
           <select id="output-select">
-            <option value="run">Run (SSA Interpreter)</option>
+            <option value="run">Run</option>
             <option value="debug">Debug (SSA Debugger)</option>
             <option value="asm">Assembly (-S)</option>
             <option value="ssa">SSA IR (--dump-ssa)</option>
@@ -876,7 +876,7 @@
       <h3>Controls &amp; Output Modes</h3>
       <ul>
         <li><strong>Platform:</strong> Selects target OS, ABI, bundled headers, and machine code (<code>linux-x64</code>, <code>linux-aarch64</code>, <code>macos-aarch64</code>, <code>windows-x64</code>, <code>windows-arm64</code>).</li>
-        <li><strong>Output:</strong> Switch between <em>Run (SSA Interpreter)</em>, <em>Debug (SSA Debugger)</em>, <em>Assembly (-S)</em>, <em>SSA IR (--dump-ssa)</em>, <em>Preprocess (-E)</em>, and <em>Download Binary</em>.</li>
+        <li><strong>Output:</strong> Switch between <em>Run</em> (as WebAssembly or in the SSA interpreter, as Settings has it), <em>Debug (SSA Debugger)</em>, <em>Assembly (-S)</em>, <em>SSA IR (--dump-ssa)</em>, <em>Preprocess (-E)</em>, and <em>Download Binary</em>.</li>
         <li><strong>Debugger:</strong> Click any line number in the gutter to set breakpoints across files. Starting <em>Debug</em> runs to the first breakpoint (or pauses at the entry of <code>main</code> when no breakpoints are set). Inspect call stack frames, parameters, locals, globals, structs, bitfields, arrays, C-strings, and dereferenceable pointers, or inspect live stack and variables after a runtime fault.</li>
         <li><strong>Binary:</strong> Choose Executable, Shared Library (<code>.so</code>/<code>.dylib</code>/<code>.dll</code>), Relocatable Object (<code>.o</code>), Windows GUI (<code>.exe</code>), Kernel Driver (<code>.sys</code>), NT Native (<code>.exe</code>), UEFI (<code>.efi</code>/<code>.rom</code>), Freestanding ELF, or macOS Bundle (<code>.bundle</code>).</li>
         <li><strong>Starters &amp; Projects:</strong> On first visit (or while holding an unmodified starter), switching Platform or Binary loads a matching compiling starter. Use the <strong>Project</strong> bar to create, rename, switch, or delete named multi-file projects persisted in <code>localStorage</code> (~5 MiB per origin), export a project via <strong>JSON &darr;</strong> (<code>Shift+click</code> to back up all projects) or <strong>ZIP &darr;</strong>, and restore via <strong>Import</strong> (<code>.json</code> or <code>.zip</code>).</li>

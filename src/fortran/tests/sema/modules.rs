@@ -357,3 +357,101 @@ fn assignment_to_use_associated_character_constant_reported_once() {
     .unwrap_err();
     assert_eq!(errs.len(), 1, "{errs:?}");
 }
+
+/// Each ISO_C_BINDING kind constant (F2018 18.2.2) is the C type's size, or the REAL kind of
+/// its format, in the data model the C frontend compiles the same target with.
+#[test]
+fn iso_c_binding_kinds_follow_the_c_data_model() {
+    use crate::c5::codegen::Target;
+    use crate::fortran::kinds::{TypeCategory, c_binding, real_format};
+    use crate::fortran::types::ConstVal;
+    const C_TYPES: &[(&str, &str)] = &[
+        ("c_signed_char", "signed char"),
+        ("c_short", "short"),
+        ("c_int", "int"),
+        ("c_long", "long"),
+        ("c_long_long", "long long"),
+        ("c_size_t", "size_t"),
+        ("c_int8_t", "int8_t"),
+        ("c_int16_t", "int16_t"),
+        ("c_int32_t", "int32_t"),
+        ("c_int64_t", "int64_t"),
+        ("c_int_least8_t", "int_least8_t"),
+        ("c_int_least16_t", "int_least16_t"),
+        ("c_int_least32_t", "int_least32_t"),
+        ("c_int_least64_t", "int_least64_t"),
+        ("c_int_fast8_t", "int_fast8_t"),
+        ("c_int_fast16_t", "int_fast16_t"),
+        ("c_int_fast32_t", "int_fast32_t"),
+        ("c_int_fast64_t", "int_fast64_t"),
+        ("c_intmax_t", "intmax_t"),
+        ("c_intptr_t", "intptr_t"),
+        ("c_ptrdiff_t", "ptrdiff_t"),
+        ("c_float", "FLT"),
+        ("c_double", "DBL"),
+        ("c_long_double", "LDBL"),
+        ("c_float_complex", "FLT"),
+        ("c_double_complex", "DBL"),
+        ("c_long_double_complex", "LDBL"),
+        ("c_bool", "_Bool"),
+        ("c_char", "char"),
+    ];
+    for target in Target::ALL {
+        let names: Vec<&str> = c_binding(target).iter().map(|&(n, _)| n).collect();
+        assert_eq!(names, C_TYPES.iter().map(|&(n, _)| n).collect::<Vec<_>>());
+        let params: Vec<String> = C_TYPES
+            .iter()
+            .map(|(n, _)| format!("k_{n} = {n}"))
+            .collect();
+        let src = format!(
+            "module m\n  use iso_c_binding\n  integer, parameter :: {}\nend module\n",
+            params.join(", ")
+        );
+        let unit = SourceUnit {
+            file_name: String::from("m.f90"),
+            external_only: false,
+            file: parse(&src, SourceForm::Free).expect("parse"),
+        };
+        let opts = SemaOptions {
+            target,
+            ..SemaOptions::default()
+        };
+        let (_, mods) = analyze_units(&[unit], opts).expect("sema");
+        let mut c = String::from("#include <stdint.h>\n#include <stddef.h>\n#include <float.h>\n");
+        for &(name, ty) in C_TYPES {
+            let Some(&ConstVal::Int(k, _)) = mods[0].constants.get(&format!("k_{name}")) else {
+                panic!("{target:?}: {name} is not an integer constant");
+            };
+            let model = |kind: u8| {
+                let f = real_format(kind).unwrap();
+                format!(
+                    "{ty}_MANT_DIG == {} && {ty}_MAX_EXP == {}",
+                    f.precision(),
+                    f.max_exponent() + 1
+                )
+            };
+            let cond = match ty {
+                "FLT" | "DBL" | "LDBL" if k > 0 => model(k as u8),
+                "FLT" | "DBL" | "LDBL" => {
+                    let kinds = TypeCategory::Real.supported().iter();
+                    kinds
+                        .map(|&j| format!("!({})", model(j)))
+                        .collect::<Vec<_>>()
+                        .join(" && ")
+                }
+                _ => format!("sizeof({ty}) == {k}"),
+            };
+            c.push_str(&format!("_Static_assert({cond}, \"{name} = {k}\");\n"));
+        }
+        let opts = crate::CompileOptions::default().with_no_entry_point(true);
+        if let Err(e) = crate::Compiler::with_options(c.clone(), target, opts).compile() {
+            panic!("{target:?}: {e}\n{c}");
+        }
+    }
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let ld = c_binding(target)
+            .into_iter()
+            .find(|&(n, _)| n == "c_long_double");
+        assert_eq!(ld, Some(("c_long_double", -3)), "{target:?}");
+    }
+}

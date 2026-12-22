@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::super::super::arith;
 use super::super::super::ast::*;
-use super::super::super::kinds::TypeCategory;
+use super::super::super::kinds::{TypeCategory, decimal_model, real_format};
 use super::super::super::types::*;
 use super::super::intrinsics::lookup_intrinsic_fn;
 use super::super::{body, try_coerce_scalar_const};
@@ -1460,8 +1460,7 @@ pub(crate) fn const_maxexponent(base: BaseType) -> Option<i64> {
 
 pub(crate) fn const_precision(base: BaseType) -> Option<i64> {
     match base {
-        BaseType::Real(4) | BaseType::Complex(4) => Some(6),
-        BaseType::Real(8) | BaseType::Complex(8) => Some(15),
+        BaseType::Real(k) | BaseType::Complex(k) => Some(decimal_model(real_format(k)?).0),
         _ => None,
     }
 }
@@ -1472,8 +1471,7 @@ pub(crate) fn const_range(base: BaseType) -> Option<i64> {
         BaseType::Integer(2) => Some(4),
         BaseType::Integer(4) => Some(9),
         BaseType::Integer(8) => Some(18),
-        BaseType::Real(4) | BaseType::Complex(4) => Some(37),
-        BaseType::Real(8) | BaseType::Complex(8) => Some(307),
+        BaseType::Real(k) | BaseType::Complex(k) => Some(decimal_model(real_format(k)?).1),
         _ => None,
     }
 }

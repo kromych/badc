@@ -41,7 +41,8 @@ It is the opt-in `fortran` Cargo feature, part of neither `default` nor `full`
    namelist and internal-file I/O (`OPEN`, `CLOSE`, `READ`, `WRITE`, `PRINT`,
    `REWIND`, `BACKSPACE`, `ENDFILE`, `FLUSH`, `INQUIRE`).
 3. **Semantic analyzer (`types.rs`, `kinds.rs`, `arith.rs`, `hir.rs`,
-   `sema/`)**: Implicit typing, the supported kinds and the default kinds,
+   `sema/`)**: Implicit typing, the supported kinds, the default kinds, and
+   the `ISO_C_BINDING` kinds from the C frontend's data model of the target,
    constant folding with the run-time arithmetic of `arith.rs` (inquiry
    intrinsics including `STORAGE_SIZE`, `RANK`, `NEW_LINE`, `TRANSFER`,
    `COMPILER_VERSION`/`COMPILER_OPTIONS`, elemental folding over `PARAMETER`
@@ -373,6 +374,12 @@ Not governed by the standard; gfortran 16 is the reference.
   REAL kind (16)". `REAL128` is -1, and `SELECTED_INT_KIND(19)` and
   `SELECTED_REAL_KIND(30)` are -1. gfortran 16 also has `INTEGER(16)` and
   the binary128 `REAL(16)`, and on x86-64 the 80-bit `REAL(10)`.
+* The `ISO_C_BINDING` kinds (18.2.2) are the sizes of the C types on the
+  target: `C_LONG` is 4 on Windows and wasm32; `C_SIZE_T`, `C_INTPTR_T`, and
+  `C_PTRDIFF_T` are 4 on wasm32; `C_INT_FAST16_T` is 2 on macOS, 4 on Windows
+  and wasm32, and 8 on Linux. `C_LONG_DOUBLE` and `C_LONG_DOUBLE_COMPLEX` are
+  -3 on Linux and WebAssembly, where `long double` has the precision and range
+  of no `REAL` kind; gfortran's are 10 on x86-64 and 16 on aarch64.
 * An elementary function in a constant expression (10.1.12) folds with
   badc's own libm port, and at run time calls the platform libm; neither is
   correctly rounded. Of 360 references to `SIN`, `COS`, `TAN`, `EXP`, `LOG`,

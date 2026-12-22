@@ -325,6 +325,80 @@ int main(void) {
     assert_eq!(run.status.code(), Some(28));
 }
 
+/// INTEGER(C_LONG) and INTEGER(C_INT_FAST16_T) dummies and actuals have the width of C's
+/// `long` and `int_fast16_t` on the host: a store from either side keeps to its object.
+#[test]
+fn fortran_c_long_and_int_fast16_t_have_the_c_width() {
+    let dir = TempDir::new("badc-cli-f90-c-widths");
+    let f_src = dir.join("widths.f90");
+    let c_src = dir.join("widths.c");
+    std::fs::write(
+        &f_src,
+        r#"
+function bump(l, f) bind(C, name="f_bump") result(st)
+  use iso_c_binding
+  implicit none
+  integer(c_long), intent(inout) :: l
+  integer(c_int_fast16_t), intent(inout) :: f
+  integer(c_int) :: st
+  integer(c_long) :: la(2)
+  integer(c_int_fast16_t) :: fa(2)
+  interface
+    subroutine set(l, f) bind(C, name="c_set")
+      use iso_c_binding
+      integer(c_long), intent(out) :: l
+      integer(c_int_fast16_t), intent(out) :: f
+    end subroutine
+  end interface
+  l = -l - 1
+  f = f + 1
+  la = 7
+  fa = 9
+  call set(la(1), fa(1))
+  st = 0
+  if (la(1) /= -123456 .or. la(2) /= 7) st = 1
+  if (fa(1) /= -1234 .or. fa(2) /= 9) st = st + 2
+end function
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &c_src,
+        r#"
+#include <stdint.h>
+int f_bump(long *l, int_fast16_t *f);
+void c_set(long *l, int_fast16_t *f) { *l = -123456; *f = -1234; }
+int main(void) {
+    long l[2] = {41, 0x5a5a5a5a};
+    int_fast16_t f[2] = {-1, 0x5a5a};
+    int st = f_bump(&l[0], &f[0]);
+    if (l[0] != -42 || l[1] != 0x5a5a5a5a) st += 4;
+    if (f[0] != 0 || f[1] != 0x5a5a) st += 8;
+    return st ? st : 77;
+}
+"#,
+    )
+    .unwrap();
+    for opt in [None, Some("-O")] {
+        let bin = exe_path(&dir, "widths");
+        let out = badc(&dir)
+            .args(opt)
+            .arg(&f_src)
+            .arg(&c_src)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{opt:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(run.status.code(), Some(77), "{opt:?}");
+    }
+}
+
 /// A WRITE after a READ ends the file at its record (F2018 12.3.4.3 p4), in a program the
 /// preprocessor and the default-kind flags shape.
 #[test]

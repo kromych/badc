@@ -319,6 +319,43 @@ impl WcharType {
     }
 }
 
+/// A standard signed integer type (C17 6.2.5p4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CInt {
+    SignedChar,
+    Short,
+    Int,
+    Long,
+    LongLong,
+}
+
+impl CInt {
+    pub fn spelling(self) -> &'static str {
+        match self {
+            CInt::SignedChar => "signed char",
+            CInt::Short => "short",
+            CInt::Int => "int",
+            CInt::Long => "long",
+            CInt::LongLong => "long long",
+        }
+    }
+}
+
+/// The types each platform's own headers give the `<stdint.h>` and
+/// `<stddef.h>` typedefs. glibc makes `int64_t`, `intmax_t` and the fastest
+/// 16- and 32-bit types `long` on LP64; Apple's headers make them `long long`,
+/// `long`, `short` and `int`; Windows `long long`, `long long` and `int`;
+/// glibc on ILP32 `long long`, `long long` and `int`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdintModel {
+    pub int64: CInt,
+    pub intmax: CInt,
+    /// `intptr_t` and `ptrdiff_t`, and `size_t` unsigned.
+    pub intptr: CInt,
+    pub fast16: CInt,
+    pub fast32: CInt,
+}
+
 impl Target {
     /// Canonical short name for this target. Round-trips through
     /// [`Target::parse`]; used as the value of the preprocessor's
@@ -526,6 +563,45 @@ impl Target {
             Target::MacOSAarch64 | Target::WindowsX64 | Target::WindowsAarch64 => {
                 LongDoubleKind::F64
             }
+        }
+    }
+
+    /// The `<stdint.h>` and `<stddef.h>` types of the target, or of its
+    /// i386 data model under `i386`. clang's wasm32 keeps `intptr_t` `long`.
+    pub fn stdint_model(self, i386: bool) -> StdintModel {
+        let lp64 = !i386 && !self.is_ilp32() && !self.is_windows();
+        let apple = self == Target::MacOSAarch64;
+        let (fast16, fast32) = match (lp64, apple) {
+            (true, false) => (CInt::Long, CInt::Long),
+            (true, true) => (CInt::Short, CInt::Int),
+            (false, _) => (CInt::Int, CInt::Int),
+        };
+        StdintModel {
+            int64: if lp64 && !apple {
+                CInt::Long
+            } else {
+                CInt::LongLong
+            },
+            intmax: if lp64 { CInt::Long } else { CInt::LongLong },
+            intptr: match (i386, self.is_windows()) {
+                (true, _) => CInt::Int,
+                (false, true) => CInt::LongLong,
+                (false, false) => CInt::Long,
+            },
+            fast16,
+            fast32,
+        }
+    }
+
+    /// `sizeof(ty)` on the target, or on its i386 data model under `i386`.
+    pub fn c_int_bytes(self, ty: CInt, i386: bool) -> usize {
+        match ty {
+            CInt::SignedChar => 1,
+            CInt::Short => 2,
+            CInt::Int => 4,
+            CInt::Long if i386 => 4,
+            CInt::Long => self.long_width_bytes(),
+            CInt::LongLong => 8,
         }
     }
 

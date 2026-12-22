@@ -52,7 +52,7 @@ use crate::hash::HashMap;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use super::codegen::{BinaryFormat, CodeModel, ElfClass, Target};
+use super::codegen::{BinaryFormat, CInt, CodeModel, ElfClass, Target};
 use super::diag::{Code, Diagnostic, Loc, Sink};
 use super::error::C5Error;
 
@@ -820,18 +820,13 @@ fn install_data_model(
         macros.insert(name.to_string(), "1".to_string());
     }
     // Lets a header write `typedef __SIZE_TYPE__ size_t;` blind.
-    // i386 uses `unsigned int`/`int`; Clang wasm32 and LP64 use
-    // `unsigned long`/`long`; Windows LLP64 uses `unsigned long long`/`long long`.
-    let (size_ty, ptrdiff_ty) = match (i386_ilp32, target.is_windows()) {
-        (true, _) => ("unsigned int", "int"),
-        (false, true) => ("unsigned long long", "long long"),
-        (false, false) => ("unsigned long", "long"),
-    };
-    macros.insert("__SIZE_TYPE__".to_string(), size_ty.to_string());
+    let ptrdiff_ty = target.stdint_model(i386_ilp32).intptr.spelling();
+    let size_ty = format!("unsigned {ptrdiff_ty}");
+    macros.insert("__SIZE_TYPE__".to_string(), size_ty.clone());
     macros.insert("__PTRDIFF_TYPE__".to_string(), ptrdiff_ty.to_string());
     macros.insert("__INTPTR_TYPE__".to_string(), ptrdiff_ty.to_string());
-    macros.insert("__UINTPTR_TYPE__".to_string(), size_ty.to_string());
-    install_stdint_model(macros, target, i386_ilp32, ilp32);
+    macros.insert("__UINTPTR_TYPE__".to_string(), size_ty);
+    install_stdint_model(macros, target, i386_ilp32);
     let ptr_bytes = if ilp32 { "4" } else { "8" };
     for name in [
         "__SIZEOF_POINTER__",
@@ -840,11 +835,7 @@ fn install_data_model(
     ] {
         macros.insert(name.to_string(), ptr_bytes.to_string());
     }
-    let long_bytes = if ilp32 || target.is_windows() {
-        "4"
-    } else {
-        "8"
-    };
+    let long_bytes = target.c_int_bytes(CInt::Long, i386_ilp32);
     macros.insert("__SIZEOF_LONG__".to_string(), long_bytes.to_string());
     // The i386 SysV ABI keeps the x87 `long double` in 12 bytes.
     let long_double = if i386_ilp32 {
@@ -886,32 +877,16 @@ fn install_data_model(
     }
 }
 
-/// The `<stdint.h>` types each platform's own headers give, under gcc's and
-/// clang's predefined names. glibc makes `int64_t`, `intmax_t` and the
-/// fastest 16- and 32-bit types `long` on LP64; Apple's headers make them
-/// `long long`, `long`, `short` and `int`; Windows `long long`, `long long`
-/// and `int`; glibc on ILP32 `long long`, `long long` and `int`. The constant
-/// suffixes, the limits and the `<inttypes.h>` length modifiers follow.
-fn install_stdint_model(
-    macros: &mut HashMap<String, String>,
-    target: Target,
-    i386_ilp32: bool,
-    ilp32: bool,
-) {
-    let lp64 = !ilp32 && !target.is_windows();
-    let apple = target == Target::MacOSAarch64;
-    let int64 = if lp64 && !apple { "long" } else { "long long" };
-    let intmax = if lp64 { "long" } else { "long long" };
-    let intptr = match (i386_ilp32, target.is_windows()) {
-        (true, _) => "int",
-        (false, true) => "long long",
-        (false, false) => "long",
-    };
-    let (fast16, fast32) = match (lp64, apple) {
-        (true, false) => ("long", "long"),
-        (true, true) => ("short", "int"),
-        (false, _) => ("int", "int"),
-    };
+/// The target's [`StdintModel`](super::codegen::StdintModel) under gcc's and
+/// clang's predefined names, with the constant suffixes, the limits and the
+/// `<inttypes.h>` length modifiers that follow from it.
+fn install_stdint_model(macros: &mut HashMap<String, String>, target: Target, i386: bool) {
+    let model = target.stdint_model(i386);
+    let int64 = model.int64.spelling();
+    let intmax = model.intmax.spelling();
+    let intptr = model.intptr.spelling();
+    let (fast16, fast32) = (model.fast16.spelling(), model.fast32.spelling());
+    let long_bytes = target.c_int_bytes(CInt::Long, i386);
     let suffix = |ty: &str| match ty {
         "long" => "L",
         "long long" => "LL",
@@ -926,7 +901,7 @@ fn install_stdint_model(
     let limits = |ty: &str| match ty {
         "short" => ("32767".to_string(), "65535".to_string()),
         "int" => ("2147483647".to_string(), "4294967295U".to_string()),
-        "long" if !lp64 => ("2147483647L".to_string(), "4294967295UL".to_string()),
+        "long" if long_bytes == 4 => ("2147483647L".to_string(), "4294967295UL".to_string()),
         _ => {
             let s = suffix(ty);
             (
@@ -983,29 +958,24 @@ fn install_stdint_model(
     macros.insert("__WINT_MIN__".to_string(), wint_min.to_string());
     macros.insert("__WINT_MAX__".to_string(), wint_max.to_string());
     // `__<T>_WIDTH__`, each the width of the type predefined for `T`.
-    let bits = |ty: &str| match ty {
-        "short" => 16,
-        "int" => 32,
-        "long" if !lp64 => 32,
-        _ => 64,
-    };
+    let bits = |ty: CInt| 8 * target.c_int_bytes(ty, i386);
     for (name, width) in [
         ("SCHAR", 8),
         ("SHRT", 16),
         ("INT", 32),
-        ("LONG", bits("long")),
+        ("LONG", bits(CInt::Long)),
         ("LONG_LONG", 64),
-        ("INTMAX", bits(intmax)),
-        ("INTPTR", bits(intptr)),
-        ("PTRDIFF", bits(intptr)),
-        ("SIZE", bits(intptr)),
+        ("INTMAX", bits(model.intmax)),
+        ("INTPTR", bits(model.intptr)),
+        ("PTRDIFF", bits(model.intptr)),
+        ("SIZE", bits(model.intptr)),
         ("INT_LEAST8", 8),
         ("INT_LEAST16", 16),
         ("INT_LEAST32", 32),
         ("INT_LEAST64", 64),
         ("INT_FAST8", 8),
-        ("INT_FAST16", bits(fast16)),
-        ("INT_FAST32", bits(fast32)),
+        ("INT_FAST16", bits(model.fast16)),
+        ("INT_FAST32", bits(model.fast32)),
         ("INT_FAST64", 64),
         ("SIG_ATOMIC", 32),
         ("WINT", if target.is_windows() { 16 } else { 32 }),

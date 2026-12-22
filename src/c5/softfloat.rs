@@ -89,6 +89,11 @@ impl Format {
         self.prec
     }
 
+    /// The greatest unbiased exponent of a finite value.
+    pub fn max_exponent(self) -> i32 {
+        self.emax
+    }
+
     /// The stored fraction's width, without the x87 format's integer bit.
     fn frac_bits(self) -> u32 {
         self.prec - 1

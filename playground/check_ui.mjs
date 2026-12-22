@@ -96,6 +96,22 @@ int main(void) { /* GFX_ONCE */
 }
 `;
 
+// Prints the keys pressed, until F10.
+const GFX_KEYS = `#include <playground.h>
+#include <stdio.h>
+int main(void) {
+    PgEvent e;
+    pg_init(64, 48, "keys");
+    while (pg_frame())
+        while (pg_poll_event(&e))
+            if (e.type == PG_EVT_KEY_DOWN) {
+                printf("%d ", e.code);
+                if (e.code == PG_KEY_F10) return 0;
+            }
+    return 1;
+}
+`;
+
 // Draws frames for 2.5 s, and then takes no end over one.
 const GFX_STUCK = `#include <playground.h>
 #include <stdio.h>
@@ -1498,6 +1514,53 @@ async function run(cdp, origin) {
     assert.match(await runNote(), note);
   }
 
+  // Tab and F1 to F10 go to the program while the canvas has the focus, and
+  // to the browser when a modifier is held; Escape goes to both.
+  await cdp.eval(`(() => {
+    window.__kept = [];
+    window.__keptEnd = new AbortController();
+    window.addEventListener("keydown", (e) => {
+      if (e.defaultPrevented) window.__kept.push(e.key);
+      e.preventDefault();
+    }, { signal: window.__keptEnd.signal });
+  })()`);
+  await start(GFX_KEYS);
+  await cdp.waitFor(`${pill} === "running"`, "the program waiting for keys");
+  const hint = () => cdp.eval(`getComputedStyle(document.getElementById("gfx-esc-hint")).visibility`);
+  assert.equal(await hint(), "hidden");
+  await cdp.eval(`document.getElementById("gfx-canvas").focus()`);
+  assert.equal(await hint(), "visible");
+  await cdp.tab();
+  assert.equal(await focusKey(cdp), "gfx-canvas");
+  await cdp.key("F5", "F5", 116);
+  await cdp.key("F11", "F11", 122);
+  await cdp.eval(`document.getElementById("gfx-canvas").dispatchEvent(new KeyboardEvent("keydown", { key: "F4", code: "F4", altKey: true, bubbles: true, cancelable: true }))`);
+  assert.equal(await cdp.eval(`document.getElementById("gfx-canvas").getAttribute("aria-describedby")`), "gfx-esc-hint");
+  await cdp.key("Escape", "Escape", 27);
+  assert.equal(await focusKey(cdp), "BODY");
+  assert.equal(await hint(), "hidden");
+  assert.deepEqual(await cdp.eval("window.__keptEnd.abort(), window.__kept"), ["Tab", "F5"]);
+  // The canvas is the page's last control: Tab goes to the browser's, and
+  // then to the page's first.
+  await cdp.tab();
+  await cdp.tab();
+  assert.ok(!["BODY", "gfx-canvas"].includes(await focusKey(cdp)), "Escape and Tab leave the canvas for other controls");
+  // Which keys the page takes: the browser's own outside the canvas, and its
+  // combinations inside, stay with the browser.
+  const taken = (el, code, held = {}) => cdp.eval(`!document.${el}.dispatchEvent(new KeyboardEvent("keydown",
+    { key: ${q(code)}, code: ${q(code)}, bubbles: true, cancelable: true, ...${JSON.stringify(held)} }))`);
+  const canvas = `getElementById("gfx-canvas")`;
+  assert.equal(await taken("activeElement", "F5"), false);
+  for (const [code, held] of [["ArrowLeft", { metaKey: true }], ["PageDown", { ctrlKey: true }], ["F5", { ctrlKey: true }], ["Tab", { ctrlKey: true }], ["KeyW", { ctrlKey: true }], ["KeyR", { metaKey: true }]]) {
+    assert.equal(await taken(canvas, code, held), false, `${JSON.stringify(held)} ${code}`);
+  }
+  for (const held of [{}, { ctrlKey: true }, { altKey: true }]) assert.equal(await taken(canvas, "ArrowUp", held), true);
+  await cdp.eval(`document.getElementById("gfx-canvas").focus()`);
+  await cdp.key("F10", "F10", 121);
+  await cdp.waitFor(`${pill} === "exit 0"`, "the end on F10");
+  const got = await cdp.eval(`document.getElementById("stdout-pre").textContent.trim()`);
+  assert.ok(got.startsWith("258 294 300 293 256 ") && got.endsWith(" 299"), got);
+
   // The time limit is for one frame: a program outlives it, and is stopped
   // once a frame does not end.
   const limitTo = (sec) => cdp.eval(`(() => {
@@ -1515,7 +1578,7 @@ async function run(cdp, origin) {
   }
   await limitTo(20);
   await useEngine("auto");
-  cdp.ok("18b. suspension, and the time limit of a frame: a key, no wait, an endless loop, and the choice of the engine: ok");
+  cdp.ok("18b. suspension, the keys of a focused canvas, and the time limit of a frame: a key, no wait, an endless loop, and the choice of the engine: ok");
 
   // 19. The color-scheme menu button: mouse and keyboard, the choice applied,
   // shared with Settings and kept across a reload, the icon, a named scheme,

@@ -4471,6 +4471,16 @@ select.ai-control:disabled {
   white-space: nowrap;
 }
 
+.gfx-esc-hint {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.gfx-stage:not(:has(.gfx-canvas:focus)) .gfx-esc-hint {
+  visibility: hidden;
+}
+
 .gfx-actions {
   display: flex;
   align-items: center;

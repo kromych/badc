@@ -2420,7 +2420,13 @@ export class InputTracker {
         this.canvas.blur();
         return;
       }
-      if (code === 32 || (code >= 260 && code <= 263) || code === 269 || code === 270) {
+      // Space, the arrows and the page keys scroll the page, Tab leaves the
+      // canvas and F1 to F10 are the browser's: without a modifier they are
+      // the program's. With Ctrl or Alt held a program still gets Space and
+      // the arrows, which would scroll; the browser keeps the rest.
+      const steps = code === 32 || (code >= 260 && code <= 263);
+      const single = code === 258 || code === 269 || code === 270 || (code >= 290 && code <= 299);
+      if (!e.metaKey && (steps || (single && !e.ctrlKey && !e.altKey))) {
         e.preventDefault();
       }
       if (code) {

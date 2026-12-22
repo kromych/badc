@@ -422,6 +422,7 @@
                 <div class="gfx-meta">
                   <strong id="gfx-title" class="gfx-title">Canvas</strong>
                   <span id="gfx-info" class="gfx-info"></span>
+                  <span id="gfx-esc-hint" class="gfx-esc-hint"><kbd>Esc</kbd> leaves the canvas</span>
                 </div>
                 <div class="gfx-actions">
                   <button id="gfx-pause-btn" type="button" class="btn btn-xs btn-secondary hidden" title="Pause or resume animation">Pause</button>
@@ -432,7 +433,7 @@
                 </div>
               </div>
               <div id="gfx-viewport" class="gfx-viewport">
-                <canvas id="gfx-canvas" class="gfx-canvas" width="640" height="480" tabindex="0" role="img" aria-label="Program graphics output"></canvas>
+                <canvas id="gfx-canvas" class="gfx-canvas" width="640" height="480" tabindex="0" role="img" aria-label="Program graphics output" aria-describedby="gfx-esc-hint"></canvas>
               </div>
               <div id="gfx-controls" class="gfx-controls hidden" aria-label="Program controls"></div>
             </section>

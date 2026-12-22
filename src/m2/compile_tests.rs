@@ -5941,11 +5941,11 @@ fn complex_types_pair_with_their_component_types() {
     let decls = "MODULE P;\nTYPE C = COMPLEX; R = REAL;\n\
                  VAR z: C; lz: LONGCOMPLEX; r: R; l: LONGREAL; b: BOOLEAN;\nBEGIN\n";
     let accepted = "b := RE(z) = r; b := IM(z) = r; b := ABS(z) = r; b := RE(lz) = l;\n\
-                    b := ABS(lz) = l; b := ABS(CMPLX(r, r)) = r; b := ABS(CMPLX(r, l)) = r;\n\
-                    b := ABS(CMPLX(l, 1.0)) = l; lz := lz + CMPLX(r, r); z := CMPLX(1.0, 2.0)\n\
+                    b := ABS(lz) = l; b := ABS(CMPLX(r, r)) = r; b := ABS(CMPLX(r, 1.0)) = r;\n\
+                    b := ABS(CMPLX(l, 1.0)) = l; lz := lz + CMPLX(l, l); z := CMPLX(1.0, 2.0)\n\
                     END P.\n";
     let refused = "b := RE(lz) = r; b := ABS(z) = l; b := ABS(CMPLX(r, r)) = l;\n\
-                   b := ABS(CMPLX(l, r)) = l\nEND P.\n";
+                   b := ABS(CMPLX(l, 1.0)) = r\nEND P.\n";
     let opts = CompileOptions::default().with_dialect(Dialect::Iso);
     let src = format!("{decls}{accepted}");
     if let Err(errs) = compile_modules(&[], &[], &src, opts.clone()) {
@@ -5956,4 +5956,51 @@ fn complex_types_pair_with_their_component_types() {
     let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
     let real = "incompatible real operand types";
     assert_eq!(messages, [real, real, real, real], "{errs:?}");
+}
+
+/// The operands of CMPLX(re, im) that have a real type share it; a real
+/// literal or an untyped real constant takes it, and only a pair of them
+/// takes the expected type's components. CMPLX(T, re, im) converts.
+#[test]
+fn cmplx_operands_share_one_real_type() {
+    let decls = "MODULE P;\n\
+                 CONST k = 1.0; k2 = k * 2.0; kr = VAL(REAL, 1.0); kl = VAL(LONGREAL, 1.0);\n\
+                 ks = VAL(SHORTREAL, 1.0);\n\
+                 VAR s: SHORTREAL; r: REAL; l: LONGREAL;\n\
+                 sc: SHORTCOMPLEX; c: COMPLEX; lc: LONGCOMPLEX;\nBEGIN\n";
+    let accepted = "c := CMPLX(r, r); lc := CMPLX(l, l); sc := CMPLX(s, s);\n\
+                    c := CMPLX(r, 1.0); lc := CMPLX(1.0, l); c := CMPLX(r, k);\n\
+                    lc := CMPLX(l, k2); sc := CMPLX(k, s); c := CMPLX(r, kr);\n\
+                    lc := CMPLX(kl, kl); c := CMPLX(kr, 1.0); c := CMPLX(1.0, 2.0);\n\
+                    lc := CMPLX(k, k); sc := CMPLX(1.0, 2.0);\n\
+                    lc := CMPLX(LONGCOMPLEX, r, s); sc := CMPLX(SHORTCOMPLEX, l, l)\n\
+                    END P.\n";
+    let refused = "c := CMPLX(s, r); c := CMPLX(r, l); c := CMPLX(r, kl); c := CMPLX(r, ks);\n\
+                   lc := CMPLX(r, r); c := CMPLX(l, l); sc := CMPLX(l, 1.0);\n\
+                   lc := CMPLX(kr, 1.0)\nEND P.\n";
+    let mixed = |a: &str, b: &str| {
+        format!("CMPLX operands of types {a} and {b}; convert one with VAL or use CMPLX(T, re, im)")
+    };
+    let assign = "expression type is not assignment-compatible with target type".to_string();
+    let expected = [
+        mixed("SHORTREAL", "REAL"),
+        mixed("REAL", "LONGREAL"),
+        mixed("REAL", "LONGREAL"),
+        mixed("REAL", "SHORTREAL"),
+        assign.clone(),
+        assign.clone(),
+        assign.clone(),
+        assign,
+    ];
+    for dialect in [Dialect::Pim, Dialect::Iso, Dialect::Gm2Pim, Dialect::Gm2Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        let src = format!("{decls}{accepted}");
+        if let Err(errs) = compile_modules(&[], &[], &src, opts.clone()) {
+            panic!("{dialect:?}: {errs:?}");
+        }
+        let src = format!("{decls}{refused}");
+        let errs = compile_modules(&[], &[], &src, opts).unwrap_err();
+        let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages, expected, "{dialect:?}: {errs:?}");
+    }
 }

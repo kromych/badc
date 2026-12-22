@@ -6215,16 +6215,28 @@ impl Sema {
                     span,
                 };
             }
-            // Without a complex result type, the lower-ranked real operand
-            // type gives the components.
-            let comp_ty = hint.unwrap_or_else(|| {
-                [re0.ty, im0.ty]
-                    .into_iter()
-                    .map(|t| self.types.base_type(t))
-                    .filter_map(|t| Some((self.types.real_rank(t)?, t)))
-                    .min()
-                    .map_or(self.types.ty_longreal, |(_, t)| t)
-            });
+            // Typed real operands share one type, which gives the components;
+            // the expected type's components type only a pair of literals.
+            let typed: Vec<M2TypeId> = [(re0.ty, r_lit), (im0.ty, i_lit)]
+                .into_iter()
+                .filter(|&(_, lit)| !lit)
+                .map(|(t, _)| self.types.base_type(t))
+                .filter(|&t| self.types.real_rank(t).is_some())
+                .collect();
+            let comp_ty = match typed[..] {
+                [a, b] if !self.types.same_type(a, b) => {
+                    let name = |t| self.types.real_type_name(t).unwrap_or("real");
+                    let msg = format!(
+                        "CMPLX operands of types {} and {}; convert one with VAL or use CMPLX(T, re, im)",
+                        name(a),
+                        name(b)
+                    );
+                    self.error(ErrorKind::Type, span, msg);
+                    return err(self.types.ty_error);
+                }
+                [a, ..] => a,
+                [] => hint.unwrap_or(self.types.ty_longreal),
+            };
             let cty = self
                 .types
                 .complex_of(comp_ty)

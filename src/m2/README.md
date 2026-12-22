@@ -562,10 +562,17 @@ Composite and user-defined types:
   type's bounds, and `SYSTEM.ROTATE`/`SYSTEM.SHIFT` support both scalar and
   wide multi-word sets (at runtime and in `CONST` expressions).
 - **Complex types**: ISO `COMPLEX` and `LONGCOMPLEX` (`f64` pairs) and gm2's
-  `SHORTCOMPLEX` (`f32` pair) support polymorphic 2-argument `CMPLX(re, im)` (coercing literal pairs
-  to either `COMPLEX` or `LONGCOMPLEX`), 3-argument `CMPLX(T, re, im)`, `RE`,
-  `IM`, `ABS`, unary `+`/`-`, binary `+`/`-`/`*`/`/`, equality `=`/`#`, and
-  `CONST` evaluation.
+  `SHORTCOMPLEX` (`f32` pair) support 2-argument `CMPLX(re, im)`, 3-argument
+  `CMPLX(T, re, im)`, `RE`, `IM`, `ABS`, unary `+`/`-`, binary
+  `+`/`-`/`*`/`/`, equality `=`/`#`, and `CONST` evaluation. The operands of
+  `CMPLX(re, im)` that have a real type, variables and typed constants alike,
+  must have the same one, which gives the result's components; a real
+  literal or an untyped real constant takes it, and a pair of them takes the
+  expected complex type's components, or forms a complex constant.
+  `CMPLX(T, re, im)` converts its operands to `T`'s components. `ABS` of a
+  complex value is its modulus, a real of the component type; gm2 16 returns
+  the complex value unchanged. `CMPLX` is available in the PIM dialects as
+  an extension; gm2 -fpim refuses it.
 - **Pointers**: `POINTER TO T` (supporting forward-declared record/type names,
   deferred inline `POINTER TO RECORD ... END` definitions, dynamic open-array
   pointers `POINTER TO ARRAY OF T` with 2-argument `NEW(p, count)` and

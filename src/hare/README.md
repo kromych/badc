@@ -253,6 +253,12 @@ macOS arm64, and Windows x64 and arm64, as the gate runs it on each lane.
   are refused. The specification gives a shift its first operand's type
   (6.7.39.1), under which the standard library's byte assembly
   `buf[0] << 24u32` yields 0.
+- **Operands read when evaluated**: an aggregate call argument and a `str`
+  operand of `==` or `!=` hold the value they had when evaluated, before a
+  later operand runs (specification 6.7.23.6, 6.7.41.11, 5.4.7.2): with
+  `bump` setting `s` to `"xyz"`, `s == bump(&s)` compares `"abc"`. `harec`
+  0.26.3 reads such an operand at the call or comparison, after the later
+  operands, unless the argument converts to the parameter's type.
 - **Float-to-integer conversions**: a float outside the integer type's
   range converts by truncation saturated to the 64-bit signed or unsigned
   range, a NaN giving 0, and the result wraps to the type's width, in

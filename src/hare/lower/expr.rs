@@ -13,7 +13,9 @@ use crate::c5::op::Intrinsic;
 use super::super::ast::{AllocKind, BinOp, CastKind, PrimType, UnOp, Variadism};
 use super::super::error::Loc;
 use super::super::hir::{ConstVal, FixedAbort, HirExpr, HirExprKind};
-use super::super::types::{ArrayKind, CaseMember, TagConv, TagPath, TyKind, TypeId};
+use super::super::types::{
+    ArrayKind, CaseMember, SIZE_UNDEFINED, TagConv, TagPath, TyKind, TypeId,
+};
 use super::abi::{self, ParamAbi, ReturnAbi};
 use super::data::GlobalLoc;
 use super::{EvalVal, FuncLowerer, LocalStorage};
@@ -880,6 +882,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             if !self.b.is_block_open() {
                 return EvalVal::Void;
             }
+            let copy = !lhs.is_new_object() && !rhs.cannot_modify();
+            let (lv, _) = self.copy_if(copy, lv, lhs.ty);
             let la = self.materialize_addr(lv, lhs.ty);
             let rv = self.lower_expr(rhs);
             if !self.b.is_block_open() {
@@ -991,6 +995,24 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
     /// `ls << rs` or `ls >> rs` for `ls` of type `ty` and `rs` of type `amt_ty`,
     /// by the rule constant evaluation applies: the amount is masked by
     /// `shift_mask`, and a negative signed amount shifts the other way.
+    /// With `copy`, a copy of the aggregate `v` designates, taken now: a later
+    /// operand may modify the object, and the operand's value is the one it held
+    /// when evaluated (6.7.23.6, 6.7.41.11). The flag tells whether it copied.
+    fn copy_if(&mut self, copy: bool, v: EvalVal, ty: TypeId) -> (EvalVal, bool) {
+        let EvalVal::Addr(src) = v else {
+            return (v, false);
+        };
+        let size = self.ts().size_of(ty);
+        if !copy || size == 0 || size == SIZE_UNDEFINED {
+            return (v, false);
+        }
+        let align = self.ts().align_of(ty).max(1) as u32;
+        let slot = self.b.alloc_synthetic_struct(size as i64, i64::from(align));
+        let dst = self.b.local_addr(slot);
+        self.b.mcpy(dst, src, size as i64, align);
+        (EvalVal::Addr(dst), true)
+    }
+
     pub(crate) fn emit_shift(
         &mut self,
         ty: TypeId,
@@ -1781,15 +1803,17 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         };
 
         // Evaluate all arguments left-to-right (even zero-sized ones for side effects).
-        let mut eval_args: Vec<(EvalVal, TypeId, bool)> = Vec::with_capacity(args.len());
+        let mut eval_args: Vec<(EvalVal, TypeId, bool, bool)> = Vec::with_capacity(args.len());
         let n_fixed_hir = sig.params.len();
         for (i, a) in args.iter().enumerate() {
             let v = self.lower_expr(a);
             if !self.b.is_block_open() {
                 return EvalVal::Void;
             }
+            let later_may_modify = args[i + 1..].iter().any(|l| !l.cannot_modify());
+            let (v, copied) = self.copy_if(later_may_modify && !a.is_new_object(), v, a.ty);
             let is_var_tail = is_c_var && i >= n_fixed_hir;
-            eval_args.push((v, a.ty, is_var_tail));
+            eval_args.push((v, a.ty, is_var_tail, copied));
         }
 
         let mut call_vals: Vec<ValueId> = Vec::new();
@@ -1831,7 +1855,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         // mirrors them in both XMM and GPR registers.
         let win_arm64_var = is_c_var && abi_row.abi().win_arm64_variadic();
 
-        for (ev, aty, is_var_tail) in eval_args {
+        for (ev, aty, is_var_tail, copied) in eval_args {
             let pabi = abi::classify_param_abi_variadic(
                 self.ts(),
                 self.target,
@@ -1879,6 +1903,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 ParamAbi::AggByRef { size, align } => {
                     // Caller owns copy passed by address.
                     let src = self.materialize_addr(ev, aty);
+                    if copied {
+                        call_vals.push(src);
+                        arg_aggs.push(None);
+                        continue;
+                    }
                     let tmp = self.b.alloc_synthetic_struct(size, i64::from(align));
                     let dst = self.b.local_addr(tmp);
                     if size > 0 {

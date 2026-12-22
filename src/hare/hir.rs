@@ -324,6 +324,51 @@ impl HirExpr {
         }
     }
 
+    /// Whether evaluating the expression cannot modify an object: names,
+    /// constants, and the reads, operators, casts, and literals built from them,
+    /// a literal writing only the new object it makes. A bounds check, division,
+    /// or type assertion among them that fails aborts and does not return. Any
+    /// other form, including one added later, counts as one that may.
+    pub fn cannot_modify(&self) -> bool {
+        use HirExprKind as K;
+        match &self.kind {
+            K::Const(_) | K::GlobalRef(_) | K::FuncRef(_) | K::LocalRef(_) => true,
+            K::Field { obj: e, .. }
+            | K::TupleIndex { obj: e, .. }
+            | K::Unary { operand: e, .. }
+            | K::Cast { value: e, .. }
+            | K::Len(e) => e.cannot_modify(),
+            K::Index { obj, index, .. } => obj.cannot_modify() && index.cannot_modify(),
+            K::Slice {
+                obj, start, end, ..
+            } => {
+                obj.cannot_modify()
+                    && start.as_ref().is_none_or(|e| e.cannot_modify())
+                    && end.as_ref().is_none_or(|e| e.cannot_modify())
+            }
+            K::Binary { lhs, rhs, .. } => lhs.cannot_modify() && rhs.cannot_modify(),
+            K::ArrayLit { elems, .. } => elems.iter().all(HirExpr::cannot_modify),
+            K::TupleLit(members)
+            | K::StructLit {
+                fields: members, ..
+            } => members.iter().all(|(_, e)| e.cannot_modify()),
+            _ => false,
+        }
+    }
+
+    /// Whether the value is a new object no other expression designates.
+    pub fn is_new_object(&self) -> bool {
+        use HirExprKind as K;
+        matches!(
+            self.kind,
+            K::Const(_)
+                | K::Call { .. }
+                | K::ArrayLit { .. }
+                | K::TupleLit(_)
+                | K::StructLit { .. }
+        )
+    }
+
     /// Calls `f` on each expression `self` holds directly.
     pub(crate) fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut HirExpr)) {
         fn opt(e: &mut Option<Box<HirExpr>>, f: &mut dyn FnMut(&mut HirExpr)) {

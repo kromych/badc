@@ -2117,6 +2117,94 @@ export fn main() void = { _ = test_main(); };
     run_vm_and_jit(src, 0);
 }
 
+/// An operand holds the value it had when evaluated: an aggregate argument
+/// and a str operand of `==` are copied before a later operand modifies them
+/// (6.7.23.6, 6.7.41.11, 5.4.7.2), whether or not the argument converts.
+/// Literal members, `op=`, the callee, and a slice base are read in order; an
+/// index reads the array object after the index (6.7.26), an assignment
+/// evaluates its target first (6.7.47.12), and append and insert act on the
+/// object after their values (6.7.28, 6.7.29).
+#[test]
+fn an_operand_holds_the_value_it_had_when_evaluated() {
+    let src = format!(
+        "{MINI_RT}\n{}",
+        r#"
+type pair = struct { x: int, y: int };
+type wide = struct { x: int, y: int, z: i64, w: i64 };
+type pick = *fn(n: int) int;
+let others: [1]int = [100];
+fn mod_pair(p: *pair) int = { p.x = 100; return 5; };
+fn mod_wide(p: *wide) int = { p.x = 100; return 5; };
+fn mod_str(p: *str) str = { *p = "xyz"; return "abc"; };
+fn mod_tag(p: *(int | str)) int = { *p = "s"; return 5; };
+fn mod_int(p: *int) int = { *p = 100; return 5; };
+fn mod_arr(p: *[3]int) size = { p[0] = 100; return 0; };
+fn reseat(p: *[]int) size = { *p = others[..]; return 0; };
+fn regrow(p: *[]int) int = { *p = alloc(others[..]...)!; return 5; };
+fn mod_first(p: *[]int) int = { (*p)[0] = 100; return 5; };
+fn step(p: *int, k: int) size = { *p = *p * 10 + k; return 0; };
+fn by_pair(a: pair, b: int) int = a.x + b;
+fn by_wide(a: wide, b: int) int = a.x + b;
+fn by_str(a: str, b: int) int = len(a): int + b;
+fn by_tag(a: (int | str), b: int) int = match (a) {
+case let i: int => yield i + b;
+case str => yield 100 + b;
+};
+fn by_wider(a: (int | str | bool), b: int) int = match (a) {
+case let i: int => yield i + b;
+case => yield 100 + b;
+};
+fn one(n: int) int = n + 5;
+fn two(n: int) int = n + 100;
+fn mod_fn(p: *pick) int = { *p = &two; return 1; };
+export fn test_main() int = {
+	let p = pair { x = 1, y = 0 };
+	if (by_pair(p, mod_pair(&p)) != 6) return 1;
+	let w = wide { x = 1, y = 0, z = 0, w = 0 };
+	if (by_wide(w, mod_wide(&w)) != 6) return 2;
+	let s = "a";
+	if (by_str(s, len(mod_str(&s)): int + 2) != 6) return 3;
+	s = "abc";
+	if (!(s == mod_str(&s))) return 4;
+	let t: (int | str) = 1;
+	if (by_tag(t, mod_tag(&t)) != 6) return 5;
+	t = 1;
+	if (by_wider(t, mod_tag(&t)) != 6) return 6;
+	p = pair { x = 1, y = 0 };
+	let lit = (p, mod_pair(&p));
+	if (lit.0.x + lit.1 != 6) return 7;
+	p = pair { x = 1, y = 0 };
+	let arr = [p, pair { x = mod_pair(&p), y = 0 }];
+	if (arr[0].x + arr[1].x != 6) return 8;
+	let i = 1;
+	if (i + mod_int(&i) != 6) return 9;
+	i = 1;
+	i += mod_int(&i);
+	if (i != 6) return 10;
+	let f: pick = &one;
+	if (f(mod_fn(&f)) != 6) return 11;
+	let a: [3]int = [1, 2, 3];
+	let sl: []int = a[..];
+	if (sl[reseat(&sl)] != 1) return 12;
+	if (a[mod_arr(&a)] != 100) return 13;
+	let n = 0;
+	let c: [1]int = [0];
+	c[step(&n, 1)] = step(&n, 2): int;
+	if (n != 12) return 14;
+	let g: []int = alloc([1], 4)!;
+	append(g, regrow(&g))!;
+	if (len(g) != 2 || g[0] != 100 || g[1] != 5) return 15;
+	let h: []int = alloc([1, 2], 4)!;
+	insert(h[0], mod_first(&h))!;
+	if (h[0] != 5 || h[1] != 100) return 16;
+	return 0;
+};
+export fn main() void = { _ = test_main(); };
+"#
+    );
+    run_vm_and_jit(&src, 0);
+}
+
 /// A shift's operands promote as arithmetic operands do (6.8), as harec 0.26.3
 /// types them: a narrower first operand widens to the amount's type, and a
 /// flexible one takes it.

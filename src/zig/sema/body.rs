@@ -75,19 +75,14 @@ struct Scope {
     is_loop: bool,
     /// Where the scope's `break` operands go.
     break_rl: ResultLoc,
-    /// The peer type of the `break` operands checked so far, and that type
-    /// with constants given run-time types.
+    /// The peer type of the `break` operands checked so far.
     break_ty: Option<TypeId>,
-    break_runtime_ty: Option<TypeId>,
     /// Where the first `break` operand is.
     break_at: Option<Span>,
     /// The `break`s that target this scope.
     breaks: u32,
     /// The `continue`s that target this scope.
     continues: u32,
-    /// The loop resolves the type of its `break` operands where it ends: a
-    /// literal operand keeps its comptime type until then.
-    resolves_breaks: bool,
 }
 
 /// Where a value goes, as AstGen's `ResultInfo.Loc`: an `if`, `switch`,
@@ -144,11 +139,9 @@ impl Scope {
             is_loop: false,
             break_rl: ResultLoc::None,
             break_ty: None,
-            break_runtime_ty: None,
             break_at: None,
             breaks: 0,
             continues: 0,
-            resolves_breaks: false,
         }
     }
 }
@@ -7211,7 +7204,7 @@ impl<'a> FnAnalyzer<'a> {
             self.sole_break_labels.insert(id);
         }
         // A `break` with no operand leaves the block with `{}`.
-        let mut bty = if lid.is_some() {
+        let bty = if lid.is_some() {
             popped
                 .break_ty
                 .unwrap_or(if diverged && popped.breaks == 0 {
@@ -7225,7 +7218,7 @@ impl<'a> FnAnalyzer<'a> {
             TypeId::VOID
         };
         // Zig takes the operand of a sole trailing `break` as the block's
-        // value; merged `break`s need a run-time type.
+        // value; merged `break`s of a comptime-only type are an error.
         let comptime_ty = matches!(bty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT);
         if let Some(id) = lid.filter(|_| popped.breaks == 1) {
             if comptime_ty && let Some(v) = sole_trailing_break(&mut hir_stmts, id) {
@@ -7249,9 +7242,6 @@ impl<'a> FnAnalyzer<'a> {
         }
         if popped.breaks > 1 && self.sema.comptime_only(bty) {
             self.err_runtime_merge(bty, span, None);
-        }
-        if comptime_ty {
-            bty = popped.break_runtime_ty.unwrap_or(bty);
         }
         if let Some(id) = lid
             && bty != TypeId::VOID
@@ -7461,7 +7451,7 @@ impl<'a> FnAnalyzer<'a> {
         else_hir: Option<&HirExpr>,
         span: Span,
     ) -> TypeId {
-        let (break_ty, break_runtime_ty) = (sc.break_ty, sc.break_runtime_ty);
+        let break_ty = sc.break_ty;
         if exited && sc.breaks == 0 {
             return TypeId::NORETURN;
         }
@@ -7482,17 +7472,7 @@ impl<'a> FnAnalyzer<'a> {
         if sc.breaks + u32::from(value.is_some()) > 1 && self.sema.comptime_only(ty) {
             self.err_runtime_merge(ty, span, None);
         }
-        if !matches!(ty, TypeId::COMPTIME_INT | TypeId::COMPTIME_FLOAT) {
-            return ty;
-        }
-        let rt = break_runtime_ty.unwrap_or(ty);
-        match value {
-            None => rt,
-            Some(e) => {
-                let et = self.runtime_type_of(e);
-                (self.sema).peer_type_in(file, e.span, (rt, at), (et, Some(e.span)), elems)
-            }
-        }
+        self.sema.default_runtime_type(ty)
     }
 
     /// Whether the unrolled iteration `body` leaves the loop of scope `sidx`
@@ -8297,7 +8277,6 @@ impl<'a> FnAnalyzer<'a> {
             let lid = self.sema.fresh_label();
             let mut sc = Scope::new();
             sc.is_loop = true;
-            sc.resolves_breaks = true;
             sc.loop_id = Some(lid);
             (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
             if let Some(name) = label {
@@ -8430,7 +8409,6 @@ impl<'a> FnAnalyzer<'a> {
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.is_loop = true;
-        sc.resolves_breaks = true;
         sc.loop_id = Some(lid);
         (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
         if let Some(name) = label {
@@ -9149,7 +9127,6 @@ impl<'a> FnAnalyzer<'a> {
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.is_loop = true;
-        sc.resolves_breaks = true;
         sc.loop_id = Some(lid);
         (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
         if let Some(name) = label {
@@ -9510,7 +9487,6 @@ impl<'a> FnAnalyzer<'a> {
         let lid = self.sema.fresh_label();
         let mut sc = Scope::new();
         sc.is_loop = true;
-        sc.resolves_breaks = true;
         sc.loop_id = Some(lid);
         (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
         if let Some(name) = label {
@@ -9927,7 +9903,6 @@ impl<'a> FnAnalyzer<'a> {
             let mut sc = Scope::new();
             sc.label = Some((String::from(name), id));
             sc.is_loop = true;
-            sc.resolves_breaks = true;
             (sc.break_rl, sc.break_ty) = (rl.clone(), target_ty);
             sc.continue_ty = Some(cond_ty);
             sc.switch_operand = Some((operand_loc, has_ptr_cap));
@@ -10825,22 +10800,10 @@ impl<'a> FnAnalyzer<'a> {
             let h = self.check_operand(ve, &rl, comptime);
             let (prev_at, at) = (self.scopes[sidx].break_at, Some(self.expr_span(ve)));
             let elems = rl.elems();
-            let rty = match self.scopes[sidx].break_runtime_ty {
-                Some(prev) => self.merge_in(target_ty, span, (prev, prev_at), (h.ty, at), elems),
-                None => self.runtime_type_of(&h),
-            };
-            // A labeled block may yield a constant of a comptime-only type.
-            let constant = constant_of(&h).is_some();
             let bty = match self.scopes[sidx].break_ty {
                 Some(prev) => self.merge_in(target_ty, span, (prev, prev_at), (h.ty, at), elems),
-                None if constant
-                    && (!self.scopes[sidx].is_loop || self.scopes[sidx].resolves_breaks) =>
-                {
-                    h.ty
-                }
-                None => rty,
+                None => h.ty,
             };
-            self.scopes[sidx].break_runtime_ty = Some(rty);
             self.scopes[sidx].break_ty = Some(bty);
             self.scopes[sidx].break_at = prev_at.or(at);
             // Without a result type, the operand is coerced once, to the peer
@@ -10902,14 +10865,13 @@ impl<'a> FnAnalyzer<'a> {
     fn void_break(&mut self, sidx: usize, span: Span) -> Option<Box<HirExpr>> {
         let target_ty = self.scopes[sidx].break_rl.ty();
         let (at, sc) = (Some(span), &self.scopes[sidx]);
-        let (prev_at, had_runtime) = (sc.break_at, sc.break_runtime_ty.is_some());
+        let prev_at = sc.break_at;
         let bty = match sc.break_ty {
             Some(p) => self.merge_type(target_ty, span, (p, prev_at), (TypeId::VOID, at)),
             None => TypeId::VOID,
         };
         let sc = &mut self.scopes[sidx];
-        let rty = if had_runtime { bty } else { TypeId::VOID };
-        (sc.break_runtime_ty, sc.break_ty) = (Some(rty), Some(bty));
+        sc.break_ty = Some(bty);
         sc.break_at = prev_at.or(at);
         let t = self.result_type(target_ty).filter(|&t| t != TypeId::VOID)?;
         self.void_under(Some(t), span).map(Box::new)

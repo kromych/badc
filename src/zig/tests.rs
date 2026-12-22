@@ -15619,6 +15619,18 @@ fn the_void_of_a_break_with_no_operand_is_coerced_and_joined() {
             "const x: u32 = blk: { if (c) break :blk 5; break :blk {}; };",
             "expected type `u32`, found `void`",
         ),
+        (
+            "const x = blk: { if (c) break :blk 5; break :blk {}; };",
+            "incompatible types: `comptime_int` and `void`",
+        ),
+        (
+            "const x = blk: { if (c) break :blk 1.5; break :blk {}; };",
+            "incompatible types: `comptime_float` and `void`",
+        ),
+        (
+            "const x = while (c) { if (c) break 5; break {}; };",
+            "incompatible types: `comptime_int` and `void`",
+        ),
         ("const x: u32 = {};", "expected type `u32`, found `void`"),
     ] {
         let src =

@@ -3,62 +3,38 @@
 // the C version's, unless its languages print their own (`sameOutput`), with
 // the part that differs between runs (`varies`, a regular expression) masked,
 // and one that shows an error must stop with it (`expectError`); an assembly
-// version is built for each target of the example's OS.
+// version is built for each target of the example's OS. A run example runs
+// under both engines, which must print the same and send the same frames.
 //   node playground/check_examples.mjs [example-id...]
-// Needs site/badc_playground.wasm and site/examples.js (build.py).
-import { readFile } from "node:fs/promises";
-import { callExport, decodeRunReply, encodeInputSnapshot, encodeRunRequest } from "./site/protocol.js";
-import { ProgramHost } from "./site/program.js";
+// Needs site/badc_playground.wasm and site/examples.js (build.py), and
+// WebAssembly.Suspending (node 26).
+import { Playground, assertSameRun } from "./engines.mjs";
 import { EXAMPLES, TARGET_META, exampleLanguages, exampleVariant, isKindCompatible } from "./site/starters.js";
 
-const SITE = new URL("./site/", import.meta.url);
 const TARGETS = Object.keys(TARGET_META);
+// What an example prints of its target: the interpreter runs it for the
+// platform, the Wasm engine for WASI.
+const NAMES_TARGET = { "hello-fib": ["Hello from C3 on Linux!", "Hello from Zig on Linux!"] };
 
-let wasm;
-const out = { 1: "", 2: "" };
-let gfxFrames = 0;
-// One streaming decoder per stream, as site/worker.js decodes: a write may end
-// inside a multibyte sequence.
-let decoders = null;
-const { instance } = await WebAssembly.instantiate(await readFile(new URL("badc_playground.wasm", SITE)), {
-  env: {
-    ...new ProgramHost().moduleImports(),
-    host_now_ms: () => performance.now(),
-    host_epoch_secs: () => BigInt(Math.floor(Date.now() / 1000)),
-    host_write: (fd, ptr, len) => {
-      const key = fd === 2 ? 2 : 1;
-      out[key] += decoders[key].decode(new Uint8Array(wasm.memory.buffer, ptr, len).slice(), { stream: true });
-    },
-    host_gfx_submit: (_ptr, len) => {
-      if (len >= 16) gfxFrames++;
-    },
-  },
-});
-wasm = instance.exports;
+const pg = await Playground.load();
 
-function run(mode, target, flags, binaryKind, files, numGfxFrames = 0) {
-  out[1] = out[2] = "";
-  gfxFrames = 0;
-  decoders = { 1: new TextDecoder("utf-8"), 2: new TextDecoder("utf-8") };
-  const req = encodeRunRequest({ mode, target, flags, binaryKind, files, activeFile: files[0].name });
-  if (mode === "run" && numGfxFrames > 0) {
-    let { meta } = decodeRunReply(callExport(wasm, wasm.wasm_run_start, req));
-    for (let f = 0; f < numGfxFrames && meta.suspended; f++) {
-      const stop = f + 1 === numGfxFrames;
-      const snap = encodeInputSnapshot({ stop, dt: 1 / 60, time: (f + 1) / 60 });
-      meta = decodeRunReply(callExport(wasm, wasm.wasm_run_resume, snap)).meta;
-    }
-    if (meta.suspended) {
-      callExport(wasm, wasm.wasm_run_stop, new Uint8Array(0));
-    }
-    out[1] += decoders[1].decode();
-    out[2] += decoders[2].decode();
-    return { meta, stdout: out[1], gfxFrames };
-  }
-  const { meta } = decodeRunReply(callExport(wasm, wasm.wasm_run, req));
-  out[1] += decoders[1].decode();
-  out[2] += decoders[2].decode();
-  return { meta, stdout: out[1], gfxFrames };
+function run(mode, target, flags, binaryKind, files, gfxFrames = 0) {
+  const request = { target, flags, binaryKind, files };
+  if (mode !== "run") return pg.result(pg.request(mode, request).meta);
+  return pg.runInterp(request, frameInput(gfxFrames));
+}
+
+const frameInput = (count) => (n) => ({ stop: n + 1 >= count, dt: 1 / 60, time: (n + 1) / 60 });
+
+// The Wasm engine's run of what `interp` was, compared with it; an example
+// for a flag only the interpreter implements has no such run.
+async function checkWasmRun(ex, name, request, interp) {
+  if (request.flags.includes("--track-pointers")) return;
+  const wasm = await pg.runWasm(request, frameInput(ex.gfxFrames || 0));
+  assertSameRun(name, interp, wasm, (text) => {
+    for (const line of NAMES_TARGET[ex.id] || []) text = text.replace(line, line.replace(" on Linux", ""));
+    return ex.varies ? text.replace(new RegExp(ex.varies, "g"), "<varies>") : text;
+  });
 }
 
 const only = process.argv.slice(2);
@@ -76,8 +52,9 @@ for (const ex of EXAMPLES) {
     const fits = (t) => isKindCompatible(v.binaryKind, t) && (!os || TARGET_META[t].family === os);
     const targets = lang === "asm" ? TARGETS.filter(fits) : [target];
     for (const t of targets) {
-      const r = run(v.mode, t, v.flags, v.binaryKind, exampleVariant(ex, lang, t).files, ex.gfxFrames || 0);
-      const gfxOk = !ex.gfxFrames || r.gfxFrames >= ex.gfxFrames;
+      const { files } = exampleVariant(ex, lang, t);
+      const r = run(v.mode, t, v.flags, v.binaryKind, files, ex.gfxFrames);
+      const gfxOk = !ex.gfxFrames || r.frames.length >= ex.gfxFrames;
       const ok = ex.expectError
         ? (r.meta.error || "").includes(ex.expectError)
         : r.meta.ok && (v.mode !== "run" || r.meta.exit_code === 0) && gfxOk;
@@ -90,6 +67,12 @@ for (const ex of EXAMPLES) {
       console.log(`${ex.id} ${lang} ${v.mode} ${t}: ${what}`);
       if (!ok) {
         for (const d of r.meta.diagnostics || []) console.log(`    ${d.rendered}`);
+      } else if (v.mode === "run") {
+        const request = { target: t, flags: v.flags, binaryKind: v.binaryKind, files };
+        await checkWasmRun(ex, `${ex.id} ${lang}`, request, r).catch((err) => {
+          failed++;
+          console.log(`${ex.id} ${lang} under the Wasm engine: FAILED: ${err.message}`);
+        });
       }
     }
   }

@@ -17,6 +17,7 @@ import {
   encodeRunRequest,
 } from "./site/protocol.js";
 import { ProgramHost } from "./site/program.js";
+import { Playground, assertSameRun } from "./engines.mjs";
 import { startSiteWorker } from "./worker_thread.mjs";
 import {
   Canvas2DRenderer,
@@ -68,6 +69,8 @@ let wasm;
 const out = { 1: "", 2: "" };
 let frames = [];
 let decoders = null;
+// The runs to repeat under the Wasm engine, with the inputs each was given.
+const recorded = [];
 
 function resetCapture() {
   out[1] = out[2] = "";
@@ -93,21 +96,27 @@ wasm = instance.exports;
 
 function startRun(src, flags = "-Wall -Wextra -Werror", mode = "run") {
   resetCapture();
-  const req = encodeRunRequest({
-    mode,
-    target: "linux-x64",
-    flags,
-    binaryKind: "exe",
-    files: [{ name: "main.c", content: src }],
-    activeFile: "main.c",
-  });
-  const reply = decodeRunReply(callExport(wasm, wasm.wasm_run_start, req));
-  return reply.meta;
+  return startRequest({ mode, flags, files: [{ name: "main.c", content: src }] });
+}
+
+function startRequest({ mode = "run", flags, files }) {
+  const request = { target: "linux-x64", flags, binaryKind: "exe", files };
+  const req = encodeRunRequest({ mode, ...request, activeFile: files[0].name });
+  const { meta } = decodeRunReply(callExport(wasm, wasm.wasm_run_start, req));
+  if (mode !== "run" || flags.includes("--track-pointers")) return meta;
+  recorded.push({ request, inputs: [], frames });
+  return noteRun(meta);
+}
+
+function noteRun(meta) {
+  Object.assign(recorded.at(-1), { meta, stdout: out[1], stderr: out[2] });
+  return meta;
 }
 
 function resumeRun(input) {
   const bytes = encodeInputSnapshot(input);
-  return decodeRunReply(callExport(wasm, wasm.wasm_run_resume, bytes)).meta;
+  recorded.at(-1).inputs.push(input);
+  return noteRun(decodeRunReply(callExport(wasm, wasm.wasm_run_resume, bytes)).meta);
 }
 
 // Runs to the end, continuing each pg_present() as the page does at its next frame.
@@ -1005,15 +1014,7 @@ end program demo
   ];
   for (const l of langs) {
     resetCapture();
-    const req = encodeRunRequest({
-      mode: "run",
-      target: "linux-x64",
-      flags: "-O",
-      binaryKind: "exe",
-      activeFile: l.file,
-      files: [{ name: l.file, content: l.src }],
-    });
-    const m0 = decodeRunReply(callExport(wasm, wasm.wasm_run_start, req)).meta;
+    const m0 = startRequest({ flags: "-O", files: [{ name: l.file, content: l.src }] });
     assert.equal(m0.ok, true, `${l.name} start failed: ${m0.error}`);
     assert.equal(m0.suspended, true, `${l.name} expected suspend`);
     const m1 = resumeRun({ dt: 0.016, time: 0.016 });
@@ -1232,15 +1233,7 @@ int main(void) {
 {
   const runFile = (file, src) => {
     resetCapture();
-    const req = encodeRunRequest({
-      mode: "run",
-      target: "linux-x64",
-      flags: "-O",
-      binaryKind: "exe",
-      activeFile: file,
-      files: [{ name: file, content: src }],
-    });
-    const meta = decodeRunReply(callExport(wasm, wasm.wasm_run_start, req)).meta;
+    const meta = startRequest({ flags: "-O", files: [{ name: file, content: src }] });
     assert.equal(meta.exit_code, 0, `${file}: ${meta.error} ${out[2]}`);
     return out[1];
   };
@@ -1293,6 +1286,18 @@ end program cm
     assert.equal(runFile(file, src), c, `${file}'s colormaps differ from the header's`);
   }
   console.log("15. The C3, Zig and Fortran colormaps are the header's: ok");
+}
+
+// 16. Every run above, repeated by the Wasm engine with the same inputs, sends
+// the same frames byte for byte, and ends the same way.
+{
+  const pg = await Playground.load(wasmModule);
+  for (const run of recorded) {
+    const { name, content } = run.request.files[0];
+    const wasmRun = await pg.runWasm(run.request, (n) => run.inputs[n] || null);
+    assertSameRun(`${name}: ${content.trim().slice(0, 60)}`, run, wasmRun);
+  }
+  console.log(`16. The Wasm engine repeats ${recorded.length} runs frame for frame: ok`);
 }
 
 console.log("all graphics runtime checks passed");

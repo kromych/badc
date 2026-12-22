@@ -7,7 +7,7 @@ use super::super::error::HareResult;
 use super::super::hir::{
     ConstArray, ConstVal, HirExpr, HirExprKind, SliceBase, SymId, SymKind, Symbol,
 };
-use super::super::types::{ArrayKind, CaseMember, TagPath, TyKind, TypeId};
+use super::super::types::{ArrayKind, CaseMember, TagConv, TagPath, TyKind, TypeId};
 use super::Checker;
 
 const MAX_CONST_ARRAY_ELEMS: u64 = 1_048_576;
@@ -30,8 +30,9 @@ impl Checker {
                 kind: CastKind::Cast,
                 value,
                 target,
+                conv,
                 ..
-            } => self.eval_cast(expr, value, *target),
+            } => self.eval_cast(expr, value, *target, conv.as_ref()),
             HirExprKind::Cast {
                 kind: CastKind::Test,
                 value,
@@ -426,37 +427,32 @@ impl Checker {
         expr: &HirExpr,
         value: &HirExpr,
         target: TypeId,
+        conv: Option<&TagConv>,
     ) -> HareResult<ConstVal> {
         let v = self.eval_const(value)?;
         if matches!(v, ConstVal::Undefined) {
             return Ok(v);
         }
-        if let TyKind::Tagged(members) = &self.types.get(self.types.dealias(target)).kind {
-            // The checker converts a value stored in a tagged union to its member.
-            if members.contains(&value.ty) {
-                return Ok(ConstVal::Tagged {
-                    tag: value.ty,
-                    val: Box::new(v),
-                });
-            }
-            if !matches!(v, ConstVal::Tagged { .. }) {
-                return self.internal_err(expr.loc, "tagged union constant without its member");
-            }
-            if self.types.tagged_subset_compat(target, value.ty) {
-                return Ok(v);
-            }
-            return self.err(
+        let tagged = matches!(v, ConstVal::Tagged { .. });
+        match conv {
+            None if !tagged => self.cast_const_val(v, value.ty, target, expr.loc),
+            Some(TagConv::Into(m)) if *m == value.ty => Ok(ConstVal::Tagged {
+                tag: *m,
+                val: Box::new(v),
+            }),
+            Some(TagConv::Widen) if tagged => Ok(v),
+            Some(TagConv::Narrow) => self.err(
                 expr.loc,
                 "cannot narrow tagged union with ':' at compile time",
-            );
-        }
-        if let ConstVal::Tagged { .. } = v {
-            return self.err(
+            ),
+            Some(TagConv::OutOf(_)) => self.err(
                 expr.loc,
                 "cannot cast from tagged union at compile time; use 'as'",
-            );
+            ),
+            // A construct whose branch converts by Remap is outside the subset (6.9.1).
+            Some(TagConv::Remap(_)) => self.internal_err(expr.loc, "TagConv::Remap in a constant"),
+            _ => self.internal_err(expr.loc, "tagged union constant without its member"),
         }
-        self.cast_const_val(v, value.ty, target, expr.loc)
     }
 
     pub(crate) fn cast_const_val(

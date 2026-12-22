@@ -1331,6 +1331,7 @@ fn the_hir_walker_visits_every_child_of_every_variant() {
             value: b(),
             target: TypeId::INT,
             tag: None,
+            conv: None,
         },
         K::Assign {
             op: None,
@@ -1732,5 +1733,69 @@ fn a_block_type_reduces_its_yields_without_its_hint() {
             .map(|_| ())
             .expect_err(bad);
         assert!(format!("{err}").contains("not assignable"), "{bad}: {err}");
+    }
+}
+
+/// A tagged branch value whose members the result type reduction (6.10) takes into
+/// the construct's type converts member by member, each to its image there.
+#[test]
+fn a_branch_value_records_each_members_image_in_its_reduced_type() {
+    use crate::hare::hir::{HirExpr, HirExprKind as K};
+    use crate::hare::types::{TagConv, TypeStore};
+    use alloc::vec::Vec;
+    let src = "\
+type ab = (int | str);
+fn f(c: bool, a: (*int | void), b: nullable *int) void = { let r = if (c) a else b; };
+fn g(c: bool, x: (ab | *int), y: nullable *int) void = { let r = if (c) x else y; };
+fn h(x: (*int | nullable *int | void)) void = {
+\tlet y = match (x) { case let p: (*int | nullable *int) => yield p; case void => abort(); };
+};
+";
+    fn visit(ts: &TypeStore, e: &mut HirExpr, out: &mut Vec<String>) {
+        if let K::Cast {
+            conv: Some(TagConv::Remap(pairs)),
+            ..
+        } = &e.kind
+        {
+            let mut v: Vec<String> = (pairs.iter())
+                .map(|&(m, t)| format!("{} -> {}", ts.format_type(m), ts.format_type(t)))
+                .collect();
+            v.sort();
+            out.push(v.join(", "));
+        }
+        e.for_each_child_mut(&mut |c| visit(ts, c, out));
+    }
+    let (mut unit, _) = parse_and_check(&[("t.ha", src)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut got = Vec::new();
+    for f in &mut unit.funcs {
+        visit(&unit.types, &mut f.body, &mut got);
+    }
+    let want = [
+        "*int -> nullable *int, void -> void",
+        "*int -> nullable *int, ab -> ab",
+        "*int -> nullable *int, nullable *int -> nullable *int",
+    ];
+    assert_eq!(got, want);
+}
+
+/// An if expression is outside the translation compatible subset (6.9.1), with or
+/// without a branch that the result type reduction converts member by member.
+#[test]
+fn an_if_expression_in_a_global_initializer_is_refused() {
+    let srcs = [
+        "def A: (*int | void) = void;\ndef B: nullable *int = null;\n\
+         let r: (void | nullable *int) = if (true) A else B;\n",
+        "def A: (int | void) = 5;\ndef B: u8 = 2;\n\
+         let r: (int | void | u8) = if (true) A else B;\n",
+    ];
+    for src in srcs {
+        let err = parse_and_check(&[("t.ha", src)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(src);
+        assert!(
+            format!("{err}").contains("cannot be evaluated at compile time"),
+            "{src}: {err}"
+        );
     }
 }

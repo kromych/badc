@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use super::ast::{AllocKind, BinOp, CastKind, ForKind, FuncFlags, Ident, PrimType, UnOp};
 use super::error::Loc;
-use super::types::{TagPath, TyKind, TypeId, TypeStore};
+use super::types::{TagConv, TagPath, TyKind, TypeId, TypeStore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SymId(pub u32);
@@ -505,6 +505,8 @@ pub enum HirExprKind {
         target: TypeId,
         /// What a type test or assertion reaches in a tagged union (`TypeStore::test_path`).
         tag: Option<TagPath>,
+        /// How a cast converts into, out of, or between tagged unions.
+        conv: Option<TagConv>,
     },
     Assign {
         op: Option<BinOp>,

@@ -2266,3 +2266,57 @@ export fn main() void = { _ = test_main(); };
 ";
     run_vm_and_jit(src, 0);
 }
+
+/// A tagged branch value, a variable or a def, converts member by member to the
+/// type the result type reduction (6.10) gives its construct: a pointer to the
+/// nullable pointer that removed it, and a member that is a tagged union as itself.
+#[test]
+fn a_branch_value_converts_member_by_member_to_its_reduced_type() {
+    let src = "\
+type ab = (int | str);
+fn deref(r: (void | nullable *int)) int = match (r) {
+case let p: nullable *int =>
+\tyield match (p) { case null => yield 2; case let q: *int => yield *q; };
+case void => yield 3;
+};
+fn pick(c: bool, a: (*int | void), b: nullable *int) int = {
+\tlet r = if (c) a else b;
+\treturn deref(r);
+};
+let g: int = 5;
+def P: (*int | void) = &g;
+def V: (*int | void) = void;
+def N: nullable *int = null;
+fn fromdef(c: bool) int = { let r = if (c) P else N; return deref(r); };
+fn fromvoid(c: bool) int = { let r = if (c) V else N; return deref(r); };
+fn nest(c: bool, x: (ab | *int), y: nullable *int) int = {
+\tlet r = if (c) x else y;
+\tmatch (r) {
+\tcase let a: ab =>
+\t\tmatch (a) { case let i: int => return i; case let s: str => return len(s): int; };
+\tcase let p: nullable *int =>
+\t\tmatch (p) { case null => return 2; case let q: *int => return *q; };
+\t};
+};
+export fn test_main() int = {
+\tlet i = 7;
+\tif (pick(true, &i, null) != 7 || pick(true, void, &i) != 3) return 1;
+\tif (pick(false, void, null) != 2 || pick(false, &i, &i) != 7) return 2;
+\tlet a: (*int | void) = &i;
+\tlet r = if (i > 3) a else null: nullable *int;
+\tif (deref(r) != 7) return 3;
+\tlet n: (*int | void) = void;
+\tlet r = if (i > 3) n else null: nullable *int;
+\tif (deref(r) != 3) return 4;
+\tlet x: (ab | *int) = \"abc\";
+\tlet y: (ab | *int) = 9;
+\tlet z: (ab | *int) = &i;
+\tif (nest(true, x, null) != 3 || nest(true, y, null) != 9) return 5;
+\tif (nest(true, z, null) != 7 || nest(false, x, null) != 2) return 6;
+\tif (fromdef(true) != 5 || fromdef(false) != 2 || fromvoid(true) != 3) return 7;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}

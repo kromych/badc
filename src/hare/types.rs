@@ -129,14 +129,18 @@ pub enum TyKind {
 }
 
 /// How a cast between two types, one of them a tagged union, converts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaggedCast {
-    /// Both are tagged unions, the members of one among the other's.
-    Retag,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagConv {
     /// The value is stored as this member of the target.
     Into(TypeId),
     /// This member of the operand is extracted and converted to the target.
     OutOf(TypeId),
+    /// Tag and payload are copied: the target's members include the operand's.
+    Widen,
+    /// Tag and payload are copied: the operand's members include the target's.
+    Narrow,
+    /// Each operand member converts to its paired member of the target, or to it (6.10).
+    Remap(Vec<(TypeId, TypeId)>),
 }
 
 /// What a match case, type test or type assertion selects in a tagged union.
@@ -1066,40 +1070,25 @@ impl TypeStore {
     }
 
     /// The member of `tagged` a value of type `subtype` is stored as: the
-    /// member itself, the member equal to it without the error flag, or the
+    /// member itself, the one member equal to it without the error flag, or the
     /// one member it is assignable to (spec 6.7.47.9), for a flexible
     /// constant assignable to several the one its default type selects.
     pub fn tagged_select_subtype(&self, tagged: TypeId, subtype: TypeId) -> Option<TypeId> {
         let TyKind::Tagged(members) = &self.get(self.dealias(tagged)).kind else {
             return None;
         };
-        let mut nassign = 0usize;
-        let mut selected = None;
-        for &m in members {
-            if m == subtype {
-                return Some(m);
+        if let Some(m) = self.tagged_direct_member(tagged, subtype) {
+            return Some(m);
+        }
+        let mut assignable = members.iter().filter(|&&m| self.is_assignable(m, subtype));
+        match (assignable.next(), assignable.next()) {
+            (Some(&m), None) => Some(m),
+            (Some(_), Some(_)) if self.is_flexible(subtype) => {
+                let def = self.default_concrete(subtype);
+                self.tagged_select_subtype(tagged, def)
             }
-            if self.is_assignable(m, subtype) {
-                selected = Some(m);
-                nassign += 1;
-            }
+            _ => None,
         }
-        let stripped = self.strip_error(subtype);
-        for &m in members {
-            if self.strip_error(m) == stripped
-                && (stripped != TypeId::VOID || self.is_error(m) == self.is_error(subtype))
-            {
-                return Some(m);
-            }
-        }
-        if nassign == 1 {
-            return selected;
-        }
-        if nassign > 1 && self.is_flexible(subtype) {
-            let def = self.default_concrete(subtype);
-            return self.tagged_select_subtype(tagged, def);
-        }
-        None
     }
 
     /// What the type test or match case `target` selects in `tagged`
@@ -1436,26 +1425,47 @@ impl TypeStore {
     }
 
     /// How `from` casts to `to` when either is a tagged union (specification
-    /// 6.7.36.7): between tagged unions one of whose member sets holds the
-    /// other, into the member of `to` that `from` selects, or out of the
-    /// member of `from` that `to` selects.
-    pub fn tagged_cast(&self, to: TypeId, from: TypeId) -> Option<TaggedCast> {
-        let tagged = |t| matches!(self.get(self.dealias(t)).kind, TyKind::Tagged(_));
-        if tagged(to)
-            && tagged(from)
-            && (self.tagged_subset_compat(to, from) || self.tagged_subset_compat(from, to))
-        {
-            return Some(TaggedCast::Retag);
-        }
-        if tagged(to)
+    /// 6.7.36.7): into the member of `to` that `from` selects, out of the member
+    /// of `from` that `to` selects, or between tagged unions one of whose member
+    /// sets holds the other.
+    pub fn tagged_cast(&self, to: TypeId, from: TypeId) -> Option<TagConv> {
+        if self.is_tagged(to)
             && let Some(m) = self.tagged_select_subtype(to, from)
         {
-            return Some(TaggedCast::Into(m));
+            return Some(TagConv::Into(m));
         }
-        if tagged(from) {
-            return self.tagged_select_subtype(from, to).map(TaggedCast::OutOf);
+        if self.is_tagged(from)
+            && let Some(m) = self.tagged_select_subtype(from, to)
+        {
+            return Some(TagConv::OutOf(m));
         }
-        None
+        if self.tagged_subset_compat(to, from) {
+            return Some(TagConv::Widen);
+        }
+        self.tagged_subset_compat(from, to)
+            .then_some(TagConv::Narrow)
+    }
+
+    /// What each member of `from` becomes in `to`, a tagged union or not, under the
+    /// result type reduction (6.10): itself, or the nullable pointer that removed it.
+    pub fn reduced_members(&self, from: TypeId, to: TypeId) -> Vec<(TypeId, Option<TypeId>)> {
+        let members = |t: TypeId| match &self.get(self.dealias(t)).kind {
+            TyKind::Tagged(ms) => ms.clone(),
+            _ => alloc::vec![self.dealias(t)],
+        };
+        let widens = |m: TypeId, t: TypeId| {
+            matches!(
+                (&self.get(m).kind, &self.get(t).kind),
+                (
+                    TyKind::Pointer { referent: a, nullable: false },
+                    TyKind::Pointer { referent: b, nullable: true },
+                ) if a == b
+            )
+        };
+        let targets = members(to);
+        let find = |hit: &dyn Fn(TypeId) -> bool| targets.iter().copied().find(|&t| hit(t));
+        let image = |m| find(&|t| t == m).or_else(|| find(&|t| widens(m, t)));
+        members(from).into_iter().map(|m| (m, image(m))).collect()
     }
 
     pub fn is_castable(&self, to_orig: TypeId, from_orig: TypeId) -> Option<TypeId> {
@@ -1468,8 +1478,8 @@ impl TypeStore {
             || matches!(self.get(to_d).kind, TyKind::Tagged(_))
         {
             return self.tagged_cast(to_orig, from_orig).map(|c| match c {
-                TaggedCast::Retag => to_orig,
-                TaggedCast::Into(m) | TaggedCast::OutOf(m) => m,
+                TagConv::Into(m) | TagConv::OutOf(m) => m,
+                TagConv::Widen | TagConv::Narrow | TagConv::Remap(_) => to_orig,
             });
         }
         if to_d == from_d {

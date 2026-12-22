@@ -10,7 +10,7 @@ use super::super::hir::{
     ConstVal, FixedAbort, HirExpr, HirExprKind, HirMatchCase, ScopeId, SymKind,
 };
 use super::super::token::NumSuffix;
-use super::super::types::{ArrayKind, SIZE_UNDEFINED, TaggedCast, TyKind, TypeId};
+use super::super::types::{ArrayKind, SIZE_UNDEFINED, TagConv, TyKind, TypeId};
 use super::{Checker, ScopeItem};
 
 impl Checker {
@@ -1382,8 +1382,7 @@ impl Checker {
         if self.types.is_flexible(expr.ty) || self.types.is_assignable(target, expr.ty) {
             return self.coerce_in_place(expr, target);
         }
-        Self::wrap_cast_in_place(expr, target);
-        Ok(())
+        self.wrap_cast_in_place(expr, target)
     }
 
     fn check_cast(
@@ -1437,10 +1436,10 @@ impl Checker {
                         ),
                     );
                 }
-                if let Some(TaggedCast::OutOf(m)) = self.types.tagged_cast(target, hval.ty)
+                if let Some(TagConv::OutOf(m)) = self.types.tagged_cast(target, hval.ty)
                     && m != target
                 {
-                    Self::wrap_cast_in_place(&mut hval, m);
+                    self.wrap_cast_in_place(&mut hval, m)?;
                 }
                 if matches!(
                     self.types.get(self.types.dealias(target)).kind,
@@ -1450,6 +1449,7 @@ impl Checker {
                     hval.loc = loc;
                     return Ok(hval);
                 }
+                let conv = self.cast_conv(loc, hval.ty, target)?;
                 Ok(HirExpr {
                     loc,
                     ty: target,
@@ -1458,6 +1458,7 @@ impl Checker {
                         value: Box::new(hval),
                         target,
                         tag: None,
+                        conv,
                     },
                 })
             }
@@ -1491,6 +1492,7 @@ impl Checker {
                         value: Box::new(hval),
                         target,
                         tag,
+                        conv: None,
                     },
                 })
             }
@@ -2307,16 +2309,31 @@ impl Checker {
     }
 
     /// Converts a value a construct produces to its result type `target`. A tagged
-    /// value whose own reduction (6.10) is one type, as for `(*T | nullable *T)`,
-    /// is cast to that type first.
+    /// value whose members the result type reduction (6.10) took into `target`
+    /// converts member by member.
     pub(crate) fn coerce_result(&mut self, v: &mut HirExpr, target: TypeId) -> HareResult<()> {
         if self.types.is_tagged(v.ty) && !self.types.is_assignable(target, v.ty) {
-            let r = self.types.reduce_result(&[v.ty]);
-            if let Some(r) = r.filter(|&r| !self.types.is_tagged(r)) {
-                Self::wrap_cast_in_place(v, r);
+            let td = self.types.dealias(target);
+            let reduced = self.types.reduce_result(&[v.ty, td]);
+            if reduced.is_some_and(|r| self.types.dealias(r) == td) {
+                return self.remap_in_place(v, target);
             }
         }
         self.coerce_in_place(v, target)
+    }
+
+    /// Wraps the tagged value `v` in its conversion to `target` member by member.
+    fn remap_in_place(&mut self, v: &mut HirExpr, target: TypeId) -> HareResult<()> {
+        let mut pairs = Vec::new();
+        for (m, t) in self.types.reduced_members(v.ty, target) {
+            let Some(t) = t else {
+                let (m, t) = (self.types.format_type(m), self.types.format_type(target));
+                return self.internal_err(v.loc, format!("member '{m}' has no image in '{t}'"));
+            };
+            pairs.push((m, t));
+        }
+        Self::wrap_cast(v, target, Some(TagConv::Remap(pairs)));
+        Ok(())
     }
 
     /// The value void, converted to `ty`.
@@ -2391,7 +2408,24 @@ impl Checker {
         Ok(())
     }
 
-    fn wrap_cast_in_place(expr: &mut HirExpr, target: TypeId) {
+    /// The conversion a validated cast takes into, out of, or between tagged unions.
+    fn cast_conv(&self, loc: Loc, from: TypeId, to: TypeId) -> HareResult<Option<TagConv>> {
+        let conv = self.types.tagged_cast(to, from);
+        let tagged = self.types.is_tagged(from) || self.types.is_tagged(to);
+        if conv.is_none() && tagged && self.types.dealias(from) != self.types.dealias(to) {
+            let (f, t) = (self.types.format_type(from), self.types.format_type(to));
+            return self.internal_err(loc, format!("cast from '{f}' to '{t}' selects no member"));
+        }
+        Ok(conv)
+    }
+
+    fn wrap_cast_in_place(&self, expr: &mut HirExpr, target: TypeId) -> HareResult<()> {
+        let conv = self.cast_conv(expr.loc, expr.ty, target)?;
+        Self::wrap_cast(expr, target, conv);
+        Ok(())
+    }
+
+    fn wrap_cast(expr: &mut HirExpr, target: TypeId, conv: Option<TagConv>) {
         let loc = expr.loc;
         let inner = core::mem::replace(
             expr,
@@ -2409,6 +2443,7 @@ impl Checker {
                 value: Box::new(inner),
                 target,
                 tag: None,
+                conv,
             },
         };
     }
@@ -2463,7 +2498,7 @@ impl Checker {
             return self.store_as_member(expr, target);
         }
         if self.types.dealias(expr.ty) != self.types.dealias(target) {
-            Self::wrap_cast_in_place(expr, target);
+            self.wrap_cast_in_place(expr, target)?;
         } else {
             expr.ty = target;
         }
@@ -2487,10 +2522,9 @@ impl Checker {
             } else if self.types.is_assignable(m, expr.ty) {
                 self.coerce_in_place(expr, m)?;
             } else {
-                Self::wrap_cast_in_place(expr, m);
+                self.wrap_cast_in_place(expr, m)?;
             }
         }
-        Self::wrap_cast_in_place(expr, tagged);
-        Ok(())
+        self.wrap_cast_in_place(expr, tagged)
     }
 }

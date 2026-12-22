@@ -1632,6 +1632,7 @@ async function run(cdp, origin) {
   await cdp.eval(`document.getElementById("settings-dialog").close()`);
 
   // A narrow screen: the menu stays within the viewport.
+  const fullWidth = await cdp.eval("innerWidth");
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 780, deviceScaleFactor: 1, mobile: false });
   await cdp.click("#theme-btn");
   const narrow = await cdp.eval(`(() => {
@@ -1641,6 +1642,7 @@ async function run(cdp, origin) {
   assert.ok(narrow.left >= 0 && narrow.right <= narrow.width, `the menu at 360 px: ${JSON.stringify(narrow)}`);
   await cdp.key("Escape", "Escape", 27);
   await cdp.send("Emulation.clearDeviceMetricsOverride");
+  await cdp.waitFor(`innerWidth === ${fullWidth}`, "the full width");
 
   // The menu's choice is the saved setting after a reload.
   await cdp.click("#theme-btn");
@@ -1910,8 +1912,9 @@ int main(void) {
   await ends("exit 0", "the run after the download");
   assert.match(await cdp.eval(`document.getElementById("run-note").textContent`), /^Ran as wasm32-wasi.* saved games, last until it ends\.$/);
   assert.equal(await cdp.eval(`document.getElementById("stdout-pre").textContent`), `data run ${raw[7]}\n`);
+  await cdp.eval(`document.getElementById("stdout-pre").textContent = ""`);
   await click("run-btn");
-  await cdp.waitFor(`window.__worker.request !== null`, "the second run");
+  await cdp.waitFor(`document.getElementById("stdout-pre").textContent === ${q(`data run ${raw[7]}\n`)}`, "the second run");
   await ends("exit 0", "the second run's end");
   assert.equal(fetched, 1, "the second run fetches nothing");
   await openWithExamples(cdp, origin, [example], "#ex=data");

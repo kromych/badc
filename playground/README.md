@@ -241,8 +241,10 @@ clipboard need.
   page (`site/data.js`) downloads them at the first run, before the time limit
   starts, and keeps them in the browser's cache. The program can only read
   `/data`; the files it creates in `/tmp` it can open again, rename and delete,
-  and they last until it ends. Such a program runs as
-  WebAssembly only: the debugger, and a browser without
+  and they last until it ends. In a program without `data`, opening a file that
+  exists fails under both engines: the interpreter has no files but those of
+  `tmpfile()`, and a program behaves the same under each. One with `data` runs
+  as WebAssembly only: the debugger, and a browser without
   `WebAssembly.Suspending`, refuse it with the reason.
 
 The pages workflow builds the module, runs the checks, and publishes `site/`
@@ -336,7 +338,8 @@ itself, and uses what the page does and also:
   share: a compile takes at most 4 MiB of source in 32 files, and a saved
   project or a link that carries its source holds at most 256 KiB. A run is
   stopped after 20 s unless Settings or the MCP server set another limit,
-  from 1 to 120 s. A program's static storage is bounded at 64 MiB and a
+  from 1 to 120 s. In the page the limit starts anew at each frame, so it
+  bounds the time a graphics program takes for one frame and not its run. A program's static storage is bounded at 64 MiB and a
   line's macro expansion at 2^20 tokens, both refused past the bound, and the
   program's memory at 512 MiB, past which an allocation returns a null
   pointer: the module's memory is the tab's.

@@ -96,6 +96,22 @@ int main(void) { /* GFX_ONCE */
 }
 `;
 
+// Draws frames for 2.5 s, and then takes no end over one.
+const GFX_STUCK = `#include <playground.h>
+#include <stdio.h>
+int main(void) {
+    pg_init(64, 48, "stuck");
+    while (pg_frame())
+        if (pg_time() > 2.5) {
+            puts("2.5 s of frames");
+            fflush(stdout);
+            for (volatile int i = 0;; i++) {
+            }
+        }
+    return 0;
+}
+`;
+
 // Counts the workers the page makes, and drops its `stop` commands while
 // `__dropStop` is set, to stand for a worker that does not answer. Records
 // for each graphics tick whether a frame callback posted it, and whether a
@@ -1481,7 +1497,25 @@ async function run(cdp, origin) {
     await cdp.waitFor(`${pill} === "exit 3"`, "the run of the linked page");
     assert.match(await runNote(), note);
   }
-  cdp.ok("18b. suspension: a key, no wait, an endless loop, and the choice of the engine: ok");
+
+  // The time limit is for one frame: a program outlives it, and is stopped
+  // once a frame does not end.
+  const limitTo = (sec) => cdp.eval(`(() => {
+    const limit = document.getElementById("set-run-timeout");
+    limit.value = "${sec}";
+    limit.dispatchEvent(new Event("change"));
+  })()`);
+  await limitTo(1);
+  for (const engine of ["interp", "wasm"]) {
+    await useEngine(engine);
+    await start(GFX_STUCK);
+    await cdp.waitFor(`document.getElementById("stdout-pre").textContent.includes("2.5 s of frames")`, `${engine}: frames past the time limit`);
+    await cdp.waitFor(`${pill} === "timed out"`, `${engine}: the endless frame stopped`);
+    await cdp.waitFor(`!document.getElementById("run-btn").disabled`, "the new worker");
+  }
+  await limitTo(20);
+  await useEngine("auto");
+  cdp.ok("18b. suspension, and the time limit of a frame: a key, no wait, an endless loop, and the choice of the engine: ok");
 
   // 19. The color-scheme menu button: mouse and keyboard, the choice applied,
   // shared with Settings and kept across a reload, the icon, a named scheme,

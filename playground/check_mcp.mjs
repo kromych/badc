@@ -701,6 +701,7 @@ try {
       "--no-sandbox",
       "--disable-gpu",
       "--disable-extensions",
+      "--disable-renderer-backgrounding",
       "--no-first-run",
       "--remote-debugging-port=0",
       "--window-size=1280,820",

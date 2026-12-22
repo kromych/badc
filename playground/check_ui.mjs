@@ -345,6 +345,9 @@ async function launchBrowser(profile) {
       "--no-first-run",
       "--no-default-browser-check",
       "--window-size=1400,1000",
+      // A headless page's renderer gets background priority otherwise, and
+      // hardly any processor time on a busy host.
+      "--disable-renderer-backgrounding",
       // A CI runner's kernel may refuse the sandbox's user namespaces.
       ...(process.env.CI ? ["--no-sandbox"] : []),
       "about:blank",

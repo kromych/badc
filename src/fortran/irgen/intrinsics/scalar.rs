@@ -133,33 +133,40 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
                     BaseType::Complex(k) => k,
                     _ => 4,
                 };
-                let (re8, im8) = match arg0 {
+                // Each part converts as REAL(part, KIND), rounded once.
+                let part = |g: &mut Self, v: ValueId, bt: BaseType| {
+                    if k <= 4 {
+                        g.to_f32(v, bt)
+                    } else {
+                        g.to_f64(v, bt)
+                    }
+                };
+                let zero = |g: &mut Self| {
+                    if k <= 4 {
+                        g.f32_const(0.0)
+                    } else {
+                        g.f64_const(0.0)
+                    }
+                };
+                let (re, im) = match arg0 {
                     Some((RVal::Complex { re, im, kind: ck }, _)) => (
-                        self.to_f64(*re, BaseType::Real(*ck)),
-                        self.to_f64(*im, BaseType::Real(*ck)),
+                        part(self, *re, BaseType::Real(*ck)),
+                        part(self, *im, BaseType::Real(*ck)),
                     ),
                     Some((RVal::Scalar(v), bt)) => {
-                        let r = self.to_f64(*v, *bt);
+                        let r = part(self, *v, *bt);
                         let i = match arg1 {
-                            Some((RVal::Scalar(v2), bt2)) => self.to_f64(*v2, *bt2),
-                            _ => self.f64_const(0.0),
+                            Some((RVal::Scalar(v2), bt2)) => part(self, *v2, *bt2),
+                            _ => zero(self),
                         };
                         (r, i)
                     }
-                    _ => (self.f64_const(0.0), self.f64_const(0.0)),
+                    _ => (zero(self), zero(self)),
                 };
-                if k <= 4 {
-                    RVal::Complex {
-                        re: self.b.fp_narrow_to_f32(re8),
-                        im: self.b.fp_narrow_to_f32(im8),
-                        kind: 4,
-                    }
-                } else {
-                    RVal::Complex {
-                        re: re8,
-                        im: im8,
-                        kind: 8,
-                    }
+                RVal::Complex {
+                    re,
+                    im,
+                    kind: if k <= 4 { 4 } else { 8 },
                 }
             }
             Aimag => {
@@ -379,7 +386,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
-    /// `MOD`, `MODULO`, `SIGN`, `DIM`, and `DPROD`.
+    /// `MOD`, `MODULO`, `SIGN`, `DIM`, and `DPROD`; REAL `MODULO` computes `arith::modulo`.
     fn scalar_arith(
         &mut self,
         kind: IntrinsicFnKind,
@@ -571,7 +578,8 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
-    /// `MAX` and `MIN`; an optional argument that is absent (`opt_pres` zero) is skipped.
+    /// `MAX` and `MIN`; an optional argument that is absent (`opt_pres` zero) is skipped. A
+    /// REAL step computes `arith::max_min`.
     fn scalar_max_min(
         &mut self,
         is_max: bool,

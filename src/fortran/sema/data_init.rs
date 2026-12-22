@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::super::arith;
 use super::super::ast::*;
 use super::super::diag::{FortranError, Phase};
 use super::super::hir::*;
@@ -1522,7 +1523,7 @@ pub(crate) fn try_coerce_scalar_const(
         BaseType::Real(k) => {
             let x = match val {
                 ConstVal::Real(r, _) | ConstVal::Complex(r, _, _) => r,
-                ConstVal::Int(n, _) => n as f64,
+                ConstVal::Int(n, _) => arith::real_of_int(n, k),
                 _ => return Err(CoerceConstErr::TypeMismatch),
             };
             Ok(ConstVal::Real(const_eval::round_real_kind(x, k), k))
@@ -1531,7 +1532,7 @@ pub(crate) fn try_coerce_scalar_const(
             let (r, i) = match val {
                 ConstVal::Complex(r, i, _) => (r, i),
                 ConstVal::Real(r, _) => (r, 0.0),
-                ConstVal::Int(n, _) => (n as f64, 0.0),
+                ConstVal::Int(n, _) => (arith::real_of_int(n, k), 0.0),
                 _ => return Err(CoerceConstErr::TypeMismatch),
             };
             Ok(ConstVal::Complex(

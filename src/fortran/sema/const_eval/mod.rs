@@ -11,6 +11,7 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use crate::fortran::arith;
 use crate::fortran::ast::*;
 use crate::fortran::diag::{FortranError, Phase};
 use crate::fortran::kinds::{Kinds, TypeCategory, UnsupportedKind};
@@ -243,8 +244,8 @@ pub(crate) fn eval_literal(expr: &Expr, env: &ConstEnv<'_>) -> Result<ConstVal, 
             } else {
                 env.literal_kind(TypeCategory::Real, kind.as_ref())?
             };
-            let v = text.parse::<f64>().map_err(|_| LiteralError::Invalid)?;
-            Ok(ConstVal::Real(round_real_kind(v, k), k))
+            let v = arith::real_literal(text, k).ok_or(LiteralError::Invalid)?;
+            Ok(ConstVal::Real(v, k))
         }
         ExprKind::BozLit { .. } => Err(LiteralError::Boz),
         ExprKind::StringLit { value, kind } => {
@@ -322,11 +323,7 @@ pub(crate) fn eval_const_expr(expr: &Expr, env: &ConstEnv<'_>) -> Option<ConstVa
             let r = eval_const_expr(re, env)?;
             let i = eval_const_expr(im, env)?;
             let k = max_real_kind(&r, &i, env.kinds.real);
-            Some(ConstVal::Complex(
-                round_real_kind(r.as_f64()?, k),
-                round_real_kind(i.as_f64()?, k),
-                k,
-            ))
+            Some(ConstVal::Complex(r.as_real(k)?, i.as_real(k)?, k))
         }
         ExprKind::Var(name) => {
             if let Some(opt_v) = env.loop_vars.and_then(|lv| lv.get(name).copied()) {
@@ -860,9 +857,7 @@ pub(crate) fn trunc_int_kind(v: i64, k: u8) -> i64 {
     }
 }
 
-pub(crate) fn round_real_kind(v: f64, k: u8) -> f64 {
-    if k == 4 { (v as f32) as f64 } else { v }
-}
+pub(crate) use crate::fortran::arith::round_real_kind;
 
 pub(super) fn max_real_kind(a: &ConstVal, b: &ConstVal, def: u8) -> u8 {
     let ka = match a {
@@ -1125,10 +1120,8 @@ pub(super) fn eval_const_binary(
                         BaseType::Complex(ck) => ck,
                         _ => 8,
                     };
-                    let (ar, ai) = const_as_complex(a)?;
-                    let (br, bi) = const_as_complex(b)?;
-                    let (ar, ai) = (round_real_kind(ar, k), round_real_kind(ai, k));
-                    let (br, bi) = (round_real_kind(br, k), round_real_kind(bi, k));
+                    let (ar, ai) = a.as_complex(k)?;
+                    let (br, bi) = b.as_complex(k)?;
                     match op {
                         BinaryOp::Eq => ar == br && ai == bi,
                         BinaryOp::Ne => ar != br || ai != bi,
@@ -1140,8 +1133,8 @@ pub(super) fn eval_const_binary(
                         BaseType::Real(rk) => rk,
                         _ => 8,
                     };
-                    let x = round_real_kind(a.as_f64()?, k);
-                    let y = round_real_kind(b.as_f64()?, k);
+                    let x = a.as_real(k)?;
+                    let y = b.as_real(k)?;
                     match op {
                         BinaryOp::Eq => x == y,
                         BinaryOp::Ne => x != y,
@@ -1191,8 +1184,8 @@ pub(super) fn eval_const_binary(
                     Some(ConstVal::Int(trunc_int_kind(v, k), k))
                 }
                 BaseType::Real(k) => {
-                    let x = round_real_kind(a.as_f64()?, k);
-                    let y = round_real_kind(b.as_f64()?, k);
+                    let x = a.as_real(k)?;
+                    let y = b.as_real(k)?;
                     let v = match op {
                         BinaryOp::Add => x + y,
                         BinaryOp::Sub => x - y,
@@ -1200,7 +1193,7 @@ pub(super) fn eval_const_binary(
                         BinaryOp::Div => x / y,
                         BinaryOp::Power => {
                             if let ConstVal::Int(e, _) = b {
-                                real_int_pow(x, *e)
+                                arith::rpowi(x, *e)
                             } else {
                                 crate::math::pow(x, y)
                             }
@@ -1210,21 +1203,16 @@ pub(super) fn eval_const_binary(
                     Some(ConstVal::Real(round_real_kind(v, k), k))
                 }
                 BaseType::Complex(k) => {
-                    let (ar, ai) = const_as_complex(a)?;
-                    let (br, bi) = const_as_complex(b)?;
-                    let (ar, ai) = (round_real_kind(ar, k), round_real_kind(ai, k));
-                    let (br, bi) = (round_real_kind(br, k), round_real_kind(bi, k));
+                    let (ar, ai) = a.as_complex(k)?;
+                    let (br, bi) = b.as_complex(k)?;
                     let (rr, ri) = match op {
                         BinaryOp::Add => (ar + br, ai + bi),
                         BinaryOp::Sub => (ar - br, ai - bi),
-                        BinaryOp::Mul => (ar * br - ai * bi, ar * bi + ai * br),
-                        BinaryOp::Div => {
-                            let d = br * br + bi * bi;
-                            ((ar * br + ai * bi) / d, (ai * br - ar * bi) / d)
-                        }
+                        BinaryOp::Mul => arith::cmul((ar, ai), (br, bi), k),
+                        BinaryOp::Div => arith::cdiv((ar, ai), (br, bi)),
                         BinaryOp::Power => {
                             if let ConstVal::Int(e, _) = b {
-                                complex_int_pow(ar, ai, *e)
+                                arith::cpowi((ar, ai), *e)
                             } else {
                                 let r = crate::math::hypot(ar, ai);
                                 let th = crate::math::atan2(ai, ar);
@@ -1250,13 +1238,6 @@ pub(super) fn eval_const_binary(
     }
 }
 
-pub(super) fn const_as_complex(v: &ConstVal) -> Option<(f64, f64)> {
-    match v {
-        ConstVal::Complex(r, i, _) => Some((*r, *i)),
-        _ => Some((v.as_f64()?, 0.0)),
-    }
-}
-
 pub(super) fn int_pow(mut base: i64, mut exp: u64) -> i64 {
     let mut acc: i64 = 1;
     while exp > 0 {
@@ -1269,49 +1250,6 @@ pub(super) fn int_pow(mut base: i64, mut exp: u64) -> i64 {
         }
     }
     acc
-}
-
-pub(super) fn real_int_pow(mut base: f64, exp: i64) -> f64 {
-    if exp == 0 {
-        return 1.0;
-    }
-    let neg = exp < 0;
-    let mut e = exp.unsigned_abs();
-    let mut acc = 1.0;
-    while e > 0 {
-        if e & 1 == 1 {
-            acc *= base;
-        }
-        e >>= 1;
-        if e > 0 {
-            base *= base;
-        }
-    }
-    if neg { 1.0 / acc } else { acc }
-}
-
-pub(super) fn complex_int_pow(mut br: f64, mut bi: f64, exp: i64) -> (f64, f64) {
-    if exp == 0 {
-        return (1.0, 0.0);
-    }
-    let neg = exp < 0;
-    let mut e = exp.unsigned_abs();
-    let (mut ar, mut ai) = (1.0, 0.0);
-    while e > 0 {
-        if e & 1 == 1 {
-            (ar, ai) = (ar * br - ai * bi, ar * bi + ai * br);
-        }
-        e >>= 1;
-        if e > 0 {
-            (br, bi) = (br * br - bi * bi, 2.0 * br * bi);
-        }
-    }
-    if neg {
-        let d = ar * ar + ai * ai;
-        (ar / d, -ai / d)
-    } else {
-        (ar, ai)
-    }
 }
 
 /// Fortran space-padded lexicographic byte comparison.

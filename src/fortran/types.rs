@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::Target;
 
+use super::arith;
 use super::ast::IntentKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -297,6 +298,25 @@ impl ConstVal {
             ConstVal::Real(v, _) => Some(*v),
             ConstVal::Int(v, _) => Some(*v as f64),
             _ => None,
+        }
+    }
+
+    /// The INTEGER or REAL value converted to REAL(`k`), rounded once.
+    pub fn as_real(&self, k: u8) -> Option<f64> {
+        match self {
+            ConstVal::Real(v, _) => Some(arith::round_real_kind(*v, k)),
+            ConstVal::Int(v, _) => Some(arith::real_of_int(*v, k)),
+            _ => None,
+        }
+    }
+
+    /// The INTEGER, REAL, or COMPLEX value converted to COMPLEX(`k`), rounded once.
+    pub fn as_complex(&self, k: u8) -> Option<(f64, f64)> {
+        match self {
+            ConstVal::Complex(r, i, _) => {
+                Some((arith::round_real_kind(*r, k), arith::round_real_kind(*i, k)))
+            }
+            _ => Some((self.as_real(k)?, 0.0)),
         }
     }
 

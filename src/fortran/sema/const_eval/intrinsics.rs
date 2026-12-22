@@ -3,6 +3,7 @@
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
+use super::super::super::arith;
 use super::super::super::ast::*;
 use super::super::super::kinds::TypeCategory;
 use super::super::super::types::*;
@@ -10,10 +11,10 @@ use super::super::intrinsics::lookup_intrinsic_fn;
 use super::super::{body, try_coerce_scalar_const};
 use super::infer::{get_const_arg_expr, infer_expr_type};
 use super::{
-    ConstEnv, MAX_CONST_AC_ELEMS, MAX_CONST_BYTES, boz_arg, boz_to_const, const_as_complex,
-    const_val_mem_cost, dim_extent, dims_conform, eval_const_expr, eval_kind_arg, fortran_str_cmp,
-    map_const_elem, max_real_kind, normalize_int_kind, one_based_dims, round_real_kind,
-    trim_end_spaces, trunc_int_kind,
+    ConstEnv, MAX_CONST_AC_ELEMS, MAX_CONST_BYTES, boz_arg, boz_to_const, const_val_mem_cost,
+    dim_extent, dims_conform, eval_const_expr, eval_kind_arg, fortran_str_cmp, map_const_elem,
+    max_real_kind, normalize_int_kind, one_based_dims, round_real_kind, trim_end_spaces,
+    trunc_int_kind,
 };
 
 pub(crate) fn parse_max_min_kw(kw: &str) -> Option<usize> {
@@ -501,10 +502,12 @@ impl<'a> ConstCall<'a> {
                     |eb| eb.is_numeric().then_some(BaseType::Real(k)),
                     |elem| {
                         let r = match elem {
-                            ConstVal::Complex(re, _, _) if name == "real" => *re,
-                            _ => elem.as_f64()?,
+                            ConstVal::Complex(re, _, _) if name == "real" => {
+                                round_real_kind(*re, k)
+                            }
+                            _ => elem.as_real(k)?,
                         };
-                        Some(ConstVal::Real(round_real_kind(r, k), k))
+                        Some(ConstVal::Real(r, k))
                     },
                 )
             }
@@ -562,10 +565,10 @@ impl<'a> ConstCall<'a> {
                 let to_c = |r_val: &ConstVal, i_val: Option<&ConstVal>| -> Option<ConstVal> {
                     let (r, i_def) = match r_val {
                         ConstVal::Complex(rr, ii, _) => (*rr, *ii),
-                        _ => (r_val.as_f64()?, 0.0),
+                        _ => (r_val.as_real(k)?, 0.0),
                     };
                     let im = match i_val {
-                        Some(iv) => iv.as_f64()?,
+                        Some(iv) => iv.as_real(k)?,
                         None => i_def,
                     };
                     Some(ConstVal::Complex(
@@ -777,8 +780,8 @@ impl<'a> ConstCall<'a> {
                     Some(t) => t.kind_value() as u8,
                     None => max_real_kind(&y, &x, env.kinds.real),
                 };
-                let yf = round_real_kind(y.as_f64()?, k);
-                let xf = round_real_kind(x.as_f64()?, k);
+                let yf = y.as_real(k)?;
+                let xf = x.as_real(k)?;
                 Some(ConstVal::Real(
                     round_real_kind(crate::math::atan2(yf, xf), k),
                     k,
@@ -833,10 +836,7 @@ impl<'a> ConstCall<'a> {
                         let k = ka.max(kb);
                         let x = round_real_kind(rx, k);
                         let y = round_real_kind(ry, k);
-                        Some(ConstVal::Real(
-                            round_real_kind(x - crate::math::floor(x / y) * y, k),
-                            k,
-                        ))
+                        Some(ConstVal::Real(round_real_kind(arith::modulo(x, y), k), k))
                     }
                     _ => None,
                 }
@@ -1165,12 +1165,9 @@ impl<'a> ConstCall<'a> {
                 }
                 (ConstVal::Real(..), ConstVal::Real(..)) if !expect_int => {
                     let k = max_real_kind(&best, &v, env.kinds.real);
-                    let a = round_real_kind(best.as_f64()?, k);
-                    let b = round_real_kind(v.as_f64()?, k);
-                    best = ConstVal::Real(
-                        round_real_kind(if is_max { a.max(b) } else { a.min(b) }, k),
-                        k,
-                    );
+                    let a = best.as_real(k)?;
+                    let b = v.as_real(k)?;
+                    best = ConstVal::Real(round_real_kind(arith::max_min(a, b, is_max), k), k);
                 }
                 _ => return None,
             }
@@ -1525,7 +1522,7 @@ pub(crate) fn write_const_scalar_bytes(
         BaseType::Real(4) => {
             let f = match val {
                 ConstVal::Complex(re, _, _) => *re,
-                _ => val.as_f64().unwrap_or(0.0),
+                _ => val.as_real(4).unwrap_or(0.0),
             } as f32;
             let bytes = f.to_le_bytes();
             let w = 4.min(out.len());
@@ -1541,14 +1538,14 @@ pub(crate) fn write_const_scalar_bytes(
             out[..w].copy_from_slice(&bytes[..w]);
         }
         BaseType::Complex(4) => {
-            let (re, im) = const_as_complex(val).unwrap_or((0.0, 0.0));
+            let (re, im) = val.as_complex(4).unwrap_or((0.0, 0.0));
             if out.len() >= 8 {
                 out[0..4].copy_from_slice(&(re as f32).to_le_bytes());
                 out[4..8].copy_from_slice(&(im as f32).to_le_bytes());
             }
         }
         BaseType::Complex(8) => {
-            let (re, im) = const_as_complex(val).unwrap_or((0.0, 0.0));
+            let (re, im) = val.as_complex(8).unwrap_or((0.0, 0.0));
             if out.len() >= 16 {
                 out[0..8].copy_from_slice(&re.to_le_bytes());
                 out[8..16].copy_from_slice(&im.to_le_bytes());

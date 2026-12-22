@@ -6,6 +6,7 @@ mod arrays;
 mod characters;
 mod control;
 mod derived_types;
+mod fold;
 mod intrinsics;
 mod io;
 mod legacy;

@@ -74,6 +74,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
+    /// `v` as binary64; an INTEGER converts as `arith::real_of_int`.
     #[allow(clippy::wrong_self_convention)]
     pub(crate) fn to_f64(&mut self, v: ValueId, from: BaseType) -> ValueId {
         match from {
@@ -87,6 +88,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         }
     }
 
+    /// `v` as binary32; an INTEGER converts as `arith::real_of_int`.
     #[allow(clippy::wrong_self_convention)]
     pub(crate) fn to_f32(&mut self, v: ValueId, from: BaseType) -> ValueId {
         match from {
@@ -1991,6 +1993,7 @@ impl<'a, 'm> FuncIrGen<'a, 'm> {
         self.apply_scalar_binary(op, lv, lhs.ty.base, rv, rhs.ty.base, res_base)
     }
 
+    /// `lv op rv` with result type `res_base`; COMPLEX `*` computes `arith::cmul`.
     pub(crate) fn apply_scalar_binary(
         &mut self,
         op: &BinaryOp,

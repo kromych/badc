@@ -6,6 +6,7 @@
 //!
 //! Runs under `no_std + alloc` (`--no-default-features --features fortran`) as well as with `full`.
 
+pub mod arith;
 pub mod ast;
 pub mod diag;
 pub mod hir;

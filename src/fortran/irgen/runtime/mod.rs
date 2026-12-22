@@ -250,7 +250,7 @@ pub(crate) fn ensure_ipow(m: &mut ModuleIrGen<'_>) -> usize {
     finish_helper(m, NAME, ent_pc, b, Ty::LongLong as i64)
 }
 
-/// Real(8) raised to integer exponent: `(f64, i64) -> f64`.
+/// Real(8) raised to integer exponent: `(f64, i64) -> f64`, computing `arith::rpowi`.
 pub(crate) fn ensure_rpowi8(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_rpowi8";
     if let Some(&pc) = m.runtime_pcs.get(NAME) {
@@ -362,7 +362,7 @@ pub(crate) fn ensure_rpowi8(m: &mut ModuleIrGen<'_>) -> usize {
     finish_helper(m, NAME, ent_pc, b, Ty::Double as i64)
 }
 
-/// Complex(8) division using Smith's overflow-safe scaling:
+/// Complex(8) division using Smith's overflow-safe scaling, computing `arith::cdiv`:
 /// `(ar: f64, ai: f64, br: f64, bi: f64, out_ptr: ptr)` stores `(re, im)` at `out_ptr`.
 pub(crate) fn ensure_cdiv8(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_cdiv8";
@@ -994,7 +994,7 @@ pub(crate) fn ensure_csincos8(m: &mut ModuleIrGen<'_>, is_cos: bool) -> usize {
     finish_helper(m, name, ent_pc, b, 0)
 }
 
-/// Complex(8) integer power: `(ar: f64, ai: f64, exp: i64, out_ptr: ptr)`.
+/// Complex(8) integer power, computing `arith::cpowi`: `(ar: f64, ai: f64, exp: i64, out_ptr: ptr)`.
 pub(crate) fn ensure_cpowi8(m: &mut ModuleIrGen<'_>) -> usize {
     const NAME: &str = "__f90_cpowi8";
     if let Some(&pc) = m.runtime_pcs.get(NAME) {

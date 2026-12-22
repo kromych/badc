@@ -9,9 +9,10 @@ front end (`--features modula2`) and fails when a file listed in
 - the Amsterdam Compiler Kit 6.0pre5's Modula-2 library (`lang/m2/libm2`)
   and test programs (`lang/m2/test`).
 
-The smoke runs `setup.py` first, which fetches both, sha256-checked, as
-packed subsets from the vendor-deps mirror
-(`scripts/vendor_deps/build_m2_subset.py` packs them) into `src/`.
+The smoke runs `setup.py` first, which fetches both, with gcc 14.2.0's
+gm2 run-time library `libgm2`, sha256-checked, as packed subsets from the
+vendor-deps mirror (`scripts/vendor_deps/build_m2_subset.py` packs them)
+into `src/`.
 
 ```sh
 cargo build --release --features "full modula2"
@@ -41,3 +42,47 @@ list fails the smoke. A file that passed in over half the 30 s limit is printed,
 so a verdict the host's load decides is visible. The smoke prints each
 check's passed/total. `--record` writes the host's list from the run. A
 failed fetch, or a badc built without `modula2`, fails it.
+
+## gm2's PIM library and libgm2
+
+The gm2-pim testsuite checks other than `refuse` run once more as
+`<check>@gm2-libs`, with gm2's PIM library (`-I m2/gm2-libs`) ahead of
+badc's bundled modules. That library imports definition modules that
+libgm2 implements in C++ (`errno`, `termios`, `wrapc`, `SysExceptions`,
+`ldtoa`, `dtoa`). `libgm2.py` builds those files with the host's C++
+compiler -- `$CXX`, else `c++`, `clang++` or `g++`; on Windows MSVC's cl,
+found as `demos/_win_kits.py` finds it -- with `libgm2/config.h` in place
+of configure's results, and links each run program with them and with a
+generated bridge (`python3 demos/modula2/libgm2.py --bridge`). badc binds a
+procedure of a definition module that has no implementation module under
+its bare name, where libgm2 defines `m2pim_<module>_<procedure>`; the bridge
+forwards the procedures the programs reach, typed from their definition
+modules, and on macOS names `exp10`, `exp10f` and `exp10l` by the C
+library's `__exp10` and `__exp10f`.
+
+A run program is not run, and its key is not judged, when:
+
+- no C++ compiler builds the helpers on the host;
+- it reaches, by its imports at any depth, a module libgm2 implements only
+  with a header the host lacks: `termios`, which needs `<termios.h>`, on
+  Windows. gm2's `IO` imports it, and 41 of the 182 run programs reach it.
+
+The summary counts and names those keys with the reason. A run program
+that leaves a procedure of a definition module without an implementation
+module undefined fails the smoke. `$BADC_M2_REQUIRE_LIBGM2=1` makes helpers
+that are not built a failure; the gate's lanes (Apple clang on macOS, g++
+on Linux, cl on Windows) and CI's frontends runners set it.
+
+The ISO checks keep the bundled modules. Over gm2's ISO library, 21 of
+the ISO programs that pass with them stop:
+
+- 13 reach `RTco`, whose libgm2 implementation includes libgcc's
+  `gthr.h`, which the libgm2 archive does not hold: `iso/run/pass`
+  `except2`, `except4`, `except5`, `except7`, `except8`; `isolib/run/pass`
+  `arraycons`, `arraycons2`, `exceptiontest`, `intconv`, `raise`, `raise2`,
+  `tiny2`, `tiny3`;
+- 8 reach `IOLink.mod`, which gm2 compiles only under
+  `-fextended-opaque`, the option libgm2 builds `libm2iso` with, and badc
+  refuses at its line 238: `iso/run/pass` `adraddress`, `hello`,
+  `int8field`, `simplelarge`, `testclock`, `testclock2`; `isolib/run/pass`
+  `hello`, `insert`.

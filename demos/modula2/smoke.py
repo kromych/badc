@@ -20,6 +20,16 @@ Each check counts the files that do what the suite expects of them:
           files its directory's `.exp` copies, and linked with the C files
           the `.exp` compiles.
 
+The gm2-pim testsuite checks run once more as `<check>@gm2-libs`, gm2's PIM
+library ahead of the bundled modules, their programs linked with the libgm2
+helpers `libgm2.py` builds with a host C++ compiler. A run program is not
+run, and its key not judged, where no C++ compiler builds the helpers or
+where its imports reach a module libgm2 implements only with a header the
+host lacks; the summary counts and names those keys with the reason.
+`$BADC_M2_REQUIRE_LIBGM2=1`, which the gate and CI set, makes helpers that
+are not built a failure. A run program that leaves a procedure of gm2's
+C-implemented modules undefined fails the smoke.
+
 A file's key is its check's name and its path under the check's directory.
 A listed file that misses fails the smoke; a file that does and is not
 listed is reported as newly passing; a host with no list fails the smoke.
@@ -42,6 +52,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+import libgm2  # noqa: E402  demos/modula2/libgm2.py, beside this script
 import setup as m2_setup  # noqa: E402  demos/modula2/setup.py, beside this script
 
 sys.path.insert(0, str(HERE.parent))
@@ -77,6 +88,11 @@ CHECKS = (
     ("ack/libm2", "lib", "pim", "@ack/lang/m2/libm2", ()),
     ("ack/test", "syntax", "pim", "@ack/lang/m2/test", ()),
 )
+
+GM2_LIBS = "@gm2-libs"
+CHECKS += tuple((f"{name}{GM2_LIBS}", kind, dialect, rel, ("m2/gm2-libs",))
+                for name, kind, dialect, rel, _ in CHECKS
+                if dialect == "gm2-pim" and rel.startswith("testsuite/") and kind != "refuse")
 
 # Keys not run, with the reason.
 SKIP = {
@@ -132,10 +148,13 @@ def c_objects(badc: Path, c_files: list[Path], tmp: Path) -> list[Path]:
 
 # A refuse check that only -Werror's raised warning refuses.
 WERROR_ONLY = "refused only under -Werror"
+# A program run with the libgm2 helpers that leaves a gm2-libs C procedure undefined.
+NO_LINK = "does not link with the libgm2 helpers"
 
 
 def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path],
-        tmp: Path, data: list[Path], objects: list[Path]) -> tuple[bool, float, str]:
+        tmp: Path, data: list[Path], objects: list[Path],
+        forwards: bool = False) -> tuple[bool, float, str]:
     """Whether `path` does what its suite expects, the time it took, and why not."""
     cmd = [str(badc), f"--m2-dialect={dialect}"]
     for d in [path.parent, *includes]:
@@ -170,7 +189,20 @@ def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path],
             if plain.returncode == 0:
                 return True, took, WERROR_ONLY
         return r.returncode != 0, took, "accepted"
+    missing = libgm2.unresolved(r.stderr.decode(errors="replace")) if forwards else []
+    if r.returncode != 0 and missing:
+        return False, took, f"{NO_LINK}: {', '.join(missing)}"
     return r.returncode == 0, took, f"exit {r.returncode}"
+
+
+def held_back(path: Path, dirs: list[Path], built: str, helpers: list[Path]) -> str:
+    """Why a program of a run check over gm2's library is not run, or ''."""
+    if not helpers:
+        return f"libgm2 helpers {built}"
+    reached = libgm2.lacking_reached(path, dirs)
+    headers = ", ".join(sorted({libgm2.lacking()[m] for m in reached}))
+    return (f"reaches {', '.join(reached)}, which libgm2 implements only with {headers}"
+            if reached else "")
 
 
 def main() -> int:
@@ -188,11 +220,15 @@ def main() -> int:
     start = time.monotonic()
     verdicts = _expected.Verdicts()
     werror_only = []
+    no_link = []
+    unjudged: dict[str, list[str]] = {}
     with tempfile.TemporaryDirectory(prefix="badc-m2-smoke-") as t:
         tmp = Path(t)
         if not has_modula2(badc, tmp):
             print(f"modula2 smoke FAILED: {badc} has no `modula2` feature")
             return 1
+        helpers, built = libgm2.build(tmp, args.jobs)
+        print(f"modula2 smoke: libgm2 helpers {built}")
         with cf.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             for name, kind, dialect, rel, incs in CHECKS:
                 root = root_of(rel)
@@ -204,22 +240,44 @@ def main() -> int:
                         print(f"    skip {f.relative_to(SRC)} "
                               f"({SKIP[f'{name} {f.relative_to(root).as_posix()}']})")
                 includes = [root_of(i) for i in incs]
+                forwards = kind == "run" and name.endswith(GM2_LIBS)
+                held = {f: held_back(f, [f.parent, *includes], built, helpers) if forwards
+                        else "" for f in files}
+                for f in files:
+                    if held[f]:
+                        unjudged.setdefault(held[f], []).append(
+                            f"{name} {f.relative_to(root).as_posix()}")
+                files = [f for f in files if not held[f]]
                 data, c_files = exp_inputs(root) if kind == "run" else ([], [])
-                objects = c_objects(badc, c_files, tmp)
-                results = list(pool.map(
-                    lambda f: one(badc, kind, dialect, f, includes, tmp, data, objects), files))
+                objects = c_objects(badc, c_files, tmp) + (helpers if forwards else [])
+                results = list(pool.map(lambda f: one(
+                    badc, kind, dialect, f, includes, tmp, data, objects, forwards), files))
                 for f, (ok, took, why) in zip(files, results):
                     key = f"{name} {f.relative_to(root).as_posix()}"
                     verdicts.add(key, ok, took, TIMEOUT, why)
                     if why == WERROR_ONLY:
                         werror_only.append(key)
+                    if why.startswith(NO_LINK):
+                        no_link.append(f"{key} ({why})")
                     if args.verbose and not ok:
                         print(f"    miss {f.relative_to(SRC)} ({why})")
                 passed, total = verdicts.count(f"{name} ")
-                print(f"{name:22} {kind:6} {dialect:8} {passed:4}/{total:<4}")
+                not_run = len(held) - len(files)
+                print(f"{name:22} {kind:6} {dialect:8} {passed:4}/{total:<4}"
+                      + (f" {not_run} not run" if not_run else ""))
     print(f"modula2 smoke: {len(werror_only)} refuse keys {WERROR_ONLY}"
           f"{': ' if werror_only else ''}{', '.join(werror_only)}")
-    ok = _expected.judge("modula2 smoke", HERE, verdicts, args.record)
+    for why, keys in sorted(unjudged.items()):
+        print(f"modula2 smoke: {len(keys)} keys not judged, {why}: {', '.join(keys)}")
+    held_keys = {k for keys in unjudged.values() for k in keys}
+    ok = _expected.judge("modula2 smoke", HERE, verdicts, args.record,
+                         scope=lambda k: k not in held_keys)
+    for key in no_link:
+        print(f"modula2 smoke: FAIL: {key}")
+    unbuilt = not helpers and os.environ.get("BADC_M2_REQUIRE_LIBGM2") == "1"
+    if unbuilt:
+        print(f"modula2 smoke: FAIL: libgm2 helpers {built}, and $BADC_M2_REQUIRE_LIBGM2=1")
+    ok = ok and not no_link and not unbuilt
     took = time.monotonic() - start
     print(f"modula2 smoke {'OK' if ok else 'FAILED'} ({took:.1f}s)")
     return 0 if ok else 1

@@ -1135,8 +1135,11 @@ jobs:
       - name: frontend CLI tests (debug)
         if: runner.os == 'macOS'
         run: python scripts/cargo_test.py --locked --features "${{ env.FRONTENDS }}" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_variadic_calls
+      # Each runner builds the libgm2 helpers with its C++ compiler.
       - name: Modula-2 suites (gm2, ACK)
         run: python demos/modula2/smoke.py
+        env:
+          BADC_M2_REQUIRE_LIBGM2: "1"
       - name: Hare toolchain built with badc, and badc --hare over its tests
         if: runner.os == 'Linux'
         run: python demos/hare/smoke.py

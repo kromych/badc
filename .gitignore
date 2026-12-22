@@ -398,10 +398,12 @@ demos/linux/.work/
 
 # modula2 -- gcc's gm2 testsuite and libraries and ACK's Modula-2 sources.
 # `setup.py` fetches the packed subsets from the vendor-deps mirror into
-# `src/`; only the runner scripts and README are committed.
+# `src/`; only the runner scripts, the libgm2 build, and README are committed.
 demos/modula2/*
 !demos/modula2/setup.py
 !demos/modula2/smoke.py
+!demos/modula2/libgm2.py
+!demos/modula2/libgm2/
 !demos/modula2/README.md
 !demos/modula2/expected/
 # c3 -- C3 language compiler (no-LLVM C-backend build). `setup.py` fetches

@@ -107,7 +107,7 @@ FRONTENDS_TARGET = "target/frontends"
 FRONTENDS_BADC = REPO_ROOT / FRONTENDS_TARGET / "release" / ("badc.exe" if os.name == "nt" else "badc")
 FRONTENDS = {"BADC": str(FRONTENDS_BADC)}
 DEMO_ENV = {
-    "demos/modula2/smoke.py": FRONTENDS,
+    "demos/modula2/smoke.py": {**FRONTENDS, "BADC_M2_REQUIRE_LIBGM2": "1"},
     "demos/hare/smoke.py": FRONTENDS,
     "demos/c3/frontend_smoke.py": FRONTENDS,
     "demos/fortran/smoke.py": FRONTENDS,

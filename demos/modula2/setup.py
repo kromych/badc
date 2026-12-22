@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Fetch the Modula-2 sources demos/modula2/smoke.py runs through badc.
 
-Three subsets packed by scripts/vendor_deps/build_m2_subset.py and mirrored
+Four subsets packed by scripts/vendor_deps/build_m2_subset.py and mirrored
 on the vendor-deps release: gcc 14.2.0's gm2 testsuite with its PIM and ISO
 libraries, the Amsterdam Compiler Kit 6.0pre5's Modula-2 library and test
-programs, and gcc 16.2.0's Modula-2 to C translator mc with the parser
-generator and library modules it is built from. After this runs,
-`demos/modula2/src/gm2/`, `demos/modula2/src/ack/` and `demos/modula2/src/mc/`
-hold them. `_fetch` checks each pinned sha256 before extraction.
+programs, gcc 16.2.0's Modula-2 to C translator mc with the parser
+generator and library modules it is built from, and gcc 14.2.0's gm2
+run-time library libgm2. After this runs, `demos/modula2/src/gm2/`,
+`demos/modula2/src/ack/`, `demos/modula2/src/mc/` and
+`demos/modula2/src/libgm2/` hold them. `_fetch` checks each pinned sha256
+before extraction.
 
 Idempotent: safe to call before each smoke run. Pass `-v` to see every step.
 """
@@ -44,6 +46,12 @@ ASSETS = (
         "bbc78dd9a682cfcdcf04c549e735a6a77b8e3b6c0b68020a371adced72e06ebd",
         "gm2-mc-subset",
         "mc",
+    ),
+    (
+        "gm2-libgm2-14.2.0-256a5536.tar.gz",
+        "256a5536f9defd512bd2bc4815b8b903c4acd4b9054ccc97d3a58859667b1a8b",
+        "gm2-libgm2-subset",
+        "libgm2",
     ),
 )
 

@@ -1188,7 +1188,9 @@ def self_test() -> int:
     # A frontend demo runs the badc the lane builds with the frontends.
     for d in ("demos/modula2/smoke.py", "demos/hare/smoke.py", "demos/c3/frontend_smoke.py",
               "demos/zig/smoke.py", "demos/fortran/smoke.py"):
-        assert run_demos.DEMO_ENV[d] == run_demos.FRONTENDS, d
+        assert run_demos.DEMO_ENV[d].items() >= run_demos.FRONTENDS.items(), d
+    # Every lane builds the libgm2 helpers the Modula-2 smoke links.
+    assert run_demos.DEMO_ENV["demos/modula2/smoke.py"]["BADC_M2_REQUIRE_LIBGM2"] == "1"
     assert any("--target-dir target/frontends" in s for s in posix_steps(boxes[0], False, False, False, 1))
     debug_cli = f"step {frontend_debug_cli('python3')}"
     assert debug_cli in posix_steps(boxes[2], False, False, False, 1)

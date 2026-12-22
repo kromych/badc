@@ -1255,8 +1255,6 @@ fn every_constant_form_reads_back_from_every_place() {
             let skip = match place {
                 "constant" | "global" | "static" => false,
                 _ if opt => place != "variable",
-                // TODO(#3263): a compile-time variable holds no part of a constant.
-                "element variable" | "member variable" => matches!(ty, "any" | "Shower"),
                 _ => false,
             };
             if skip {
@@ -1274,6 +1272,97 @@ fn every_constant_form_reads_back_from_every_place() {
                 body.replace("{T}", ty)
             );
             assert_eq!(run_all(&src), want, "{ty} {val} in a {place}");
+        }
+    }
+}
+
+/// An `any`, an interface, a type id, a fault, and a function pointer as a
+/// member, an element, a slice element, and a member two levels deep of an
+/// aggregate initialized from an address or value, from a constant, or by
+/// designators, read from a constant, a compile-time variable, a part of a
+/// constant held by one, a global, and a local; c3c 0.8.7 gives 5 for each.
+#[cfg(feature = "std")]
+#[test]
+fn every_boxed_and_id_member_reads_back_from_every_holder() {
+    const DECLS: &str = "int g1 = 5;\nalias Fnp = fn int();\nfn int five() => 5;\n\
+        interface Shower { fn int show(); }\nstruct Box (Shower) { int v; }\n\
+        fn int Box.show(&self) @dynamic => self.v;\nBox gbox = { 5 };\n\
+        faultdef OOPS, OTHER;\n";
+    let types: &[(&str, &str, &str)] = &[
+        ("any", "&g1", "x.type == int::typeid ? *(int*)x.ptr : 0"),
+        ("Shower", "&gbox", "x.show()"),
+        ("typeid", "int::typeid", "x == int::typeid ? 5 : 0"),
+        ("fault", "OOPS", "x == OOPS ? 5 : 0"),
+        ("Fnp", "&five", "x()"),
+    ];
+    // (position, aggregate, positional initializer, designated one, access)
+    let positions: &[(&str, &str, &str, &str, &str)] = &[
+        ("member", "Hold1", "{ 7, X }", "{ .pad = 7, .m = X }", ".m"),
+        ("element", "{T}[2]", "{ X, X }", "{ [1] = X }", "[1]"),
+        ("slice element", "{T}[]", "{ X, X }", "{ [1] = X }", "[1]"),
+        (
+            "deep member",
+            "Hold2",
+            "{ 1, { 7, X } }",
+            "{ .a = 1, .inner = { .pad = 7, .m = X } }",
+            ".inner.m",
+        ),
+    ];
+    // (holder, declarations, statements, read)
+    let holders: &[(&str, &str, &str, &str)] = &[
+        ("constant", "const {A} K = {I};", "", "K{acc}"),
+        ("variable", "", "{A} $k = {I};\n{T} y = $k{acc};", "y"),
+        (
+            "part variable",
+            "const {A} K = {I};",
+            "{T} $x = K{acc};\n{T} y = $x;",
+            "y",
+        ),
+        ("global", "{A} gk = {I};", "", "gk{acc}"),
+        ("local", "", "{A} rk = {I};", "rk{acc}"),
+    ];
+    for &(ty, val, check) in types {
+        for &(pos, agg, by_pos, by_name, acc) in positions {
+            let agg = agg.replace("{T}", ty);
+            let inits = [
+                ("a value", by_pos.replace('X', val)),
+                ("a constant", by_pos.replace('X', "C")),
+                ("designators", by_name.replace('X', val)),
+            ];
+            for (how, init) in &inits {
+                for &(holder, decl, body, read) in holders {
+                    let fill = |s: &str| {
+                        (s.replace("{A}", &agg).replace("{I}", init))
+                            .replace("{T}", ty)
+                            .replace("{acc}", acc)
+                    };
+                    let src = format!(
+                        "{DECLS}const {ty} C = {val};\nstruct Hold1 {{ int pad; {ty} m; }}\n\
+                         struct Hold2 {{ int a; Hold1 inner; }}\n{}\n\
+                         fn int check({ty} x) => {check};\n\
+                         fn int main()\n{{\n{}\nreturn check({});\n}}\n",
+                        fill(decl),
+                        fill(body),
+                        fill(read)
+                    );
+                    // TODO(#3293): a compile-time variable holds no slice of
+                    // an interface or `any`, nor an element of a constant one.
+                    if holder.ends_with("variable")
+                        && pos == "slice element"
+                        && matches!(ty, "any" | "Shower")
+                    {
+                        let msg = analyze(&src).err().map(|e| e[0].message.clone());
+                        assert!(
+                            msg.as_deref()
+                                .is_some_and(|m| m.contains("compile time variable")
+                                    || m.contains("cannot hold this run-time constant")),
+                            "{ty} {pos} from {how} in a {holder}: {msg:?}"
+                        );
+                        continue;
+                    }
+                    assert_eq!(run_all(&src), 5, "{ty} {pos} from {how} in a {holder}");
+                }
+            }
         }
     }
 }

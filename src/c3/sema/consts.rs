@@ -440,11 +440,22 @@ impl Analyzer {
         match res {
             ConstCheck::Value(ty, mut val, init) => {
                 let storage = self.const_table.slot(id).storage;
-                if let (None, ConstVal::GlobalValue(g)) = (storage, &val) {
+                if let (
+                    None,
+                    ConstVal::GlobalValue {
+                        gid: g, offset: 0, ..
+                    },
+                ) = (storage, &val)
+                {
                     let g = GlobalId(*g);
                     self.const_table.update(id, |s| s.storage = Some(g));
-                } else if let (Some(gid), ConstVal::GlobalValue(_)) = (storage, &val) {
-                    val = ConstVal::GlobalValue(gid.0);
+                } else if let (Some(gid), ConstVal::GlobalValue { offset: 0, .. }) = (storage, &val)
+                {
+                    val = ConstVal::GlobalValue {
+                        gid: gid.0,
+                        offset: 0,
+                        ty,
+                    };
                 }
                 self.const_table.update(id, |s| {
                     s.state = ConstState::Value(ty, val.clone());
@@ -560,8 +571,8 @@ impl Analyzer {
             return ConstCheck::Runtime(si);
         };
         // An aggregate the evaluator placed in a global of its own.
-        if let ConstVal::GlobalValue(g) = v {
-            let g = &mut self.globals[g as usize];
+        if let ConstVal::GlobalValue { gid, offset: 0, .. } = v {
+            let g = &mut self.globals[gid as usize];
             if g.const_init.is_none() && si.ok {
                 g.const_init = Some(si.expr.clone());
             }
@@ -609,7 +620,7 @@ impl Analyzer {
             && !self.types.is_int128(ty)
             && !self.types.is_vector(ty);
         match self.check_const_init(Some(ty), e, e.span, rule) {
-            ConstCheck::Value(_, v, si) if object && !matches!(v, ConstVal::GlobalValue(_)) => {
+            ConstCheck::Value(_, v, si) if object && !matches!(v, ConstVal::GlobalValue { .. }) => {
                 match self.serialize_const_bytes(&v, ty) {
                     Some(bytes) => Some(ConstVal::Bytes(bytes)),
                     None => Some(self.const_init_object(ty, si)),
@@ -633,7 +644,11 @@ impl Analyzer {
         let init = self.static_global_init(si);
         let gid = self.alloc_static_const_global(ty, init);
         self.globals[gid.0 as usize].const_init = Some(expr);
-        ConstVal::GlobalValue(gid.0)
+        ConstVal::GlobalValue {
+            gid: gid.0,
+            offset: 0,
+            ty,
+        }
     }
 
     /// Evaluates a constant's initializer with the constant evaluator.
@@ -964,7 +979,10 @@ impl Analyzer {
     fn const_value_expr(&mut self, id: ConstId, ty: TypeId, cv: ConstVal, span: Span) -> TypedExpr {
         let expr = |kind| TypedExpr { kind, ty, span };
         match cv {
-            ConstVal::GlobalValue(gid) => return expr(TypedExprKind::Global(GlobalId(gid))),
+            ConstVal::GlobalValue { gid, offset: 0, .. } => {
+                return expr(TypedExprKind::Global(GlobalId(gid)));
+            }
+            v @ ConstVal::GlobalValue { .. } => return expr(TypedExprKind::Const(v)),
             ConstVal::GlobalSlice { gid, len } => {
                 return expr(TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }));
             }

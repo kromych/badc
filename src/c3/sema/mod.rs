@@ -5241,7 +5241,7 @@ pub(crate) fn const_is_truthy(v: &ConstVal) -> bool {
         ConstVal::Fault(f) => *f != 0,
         ConstVal::Typeid(t) => *t != 0,
         ConstVal::List(v) => !v.is_empty(),
-        ConstVal::GlobalAddr { .. } | ConstVal::GlobalValue(_) | ConstVal::Fn(_) => true,
+        ConstVal::GlobalAddr { .. } | ConstVal::GlobalValue { .. } | ConstVal::Fn(_) => true,
         ConstVal::GlobalSlice { len, .. } => *len != 0,
         ConstVal::Member { .. } => true,
     }

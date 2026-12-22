@@ -341,6 +341,15 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
     }
 
+    /// The address of byte `offset` of the object of global `gid`.
+    fn emit_const_place_addr(&mut self, gid: u32, offset: u64) -> ValueId {
+        let base = self.emit_global_addr(crate::c3::hir::GlobalId(gid));
+        match offset {
+            0 => base,
+            o => self.b.binop_imm(BinOp::Add, base, o as i64),
+        }
+    }
+
     pub(crate) fn emit_aggregate_addr(&mut self, expr: &TypedExpr) -> ValueId {
         if self.terminated {
             return 0;
@@ -490,8 +499,8 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let laddr = self.b.binop_imm(BinOp::Add, dst, self.m.ptr_size() as i64);
                 self.b.store(laddr, lv, ptr_sk);
             }
-            ConstVal::GlobalValue(gid) => {
-                let src = self.emit_global_addr(crate::c3::hir::GlobalId(*gid));
+            ConstVal::GlobalValue { gid, offset, .. } => {
+                let src = self.emit_const_place_addr(*gid, *offset);
                 if sz > 0 {
                     self.b.mcpy(dst, src, sz, al);
                 }
@@ -1087,8 +1096,8 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         match &expr.kind {
             TypedExprKind::Local(lid) => self.b.local_addr(self.local_slots[lid.0 as usize]),
             TypedExprKind::Global(gid) => self.emit_global_addr(*gid),
-            TypedExprKind::Const(ConstVal::GlobalValue(gid)) => {
-                self.emit_global_addr(crate::c3::hir::GlobalId(*gid))
+            TypedExprKind::Const(ConstVal::GlobalValue { gid, offset, .. }) => {
+                self.emit_const_place_addr(*gid, *offset)
             }
             TypedExprKind::OptionalVal(opt) => self.emit_aggregate_addr(opt),
             TypedExprKind::Deref(ptr) => self.emit_scalar_expr(ptr),
@@ -1217,8 +1226,8 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.binop_imm(BinOp::Add, base, *offset)
                 }
             }
-            ConstVal::GlobalValue(gid) => {
-                let addr = self.emit_global_addr(crate::c3::hir::GlobalId(*gid));
+            ConstVal::GlobalValue { gid, offset, .. } => {
+                let addr = self.emit_const_place_addr(*gid, *offset);
                 self.emit_load_scalar(addr, ty)
             }
             ConstVal::Fault(fid) => {

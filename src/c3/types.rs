@@ -66,11 +66,26 @@ pub enum ConstVal {
     Fault(u32),
     Typeid(u64),
     List(Vec<ConstVal>),
-    GlobalAddr { gid: u32, offset: i64 },
-    GlobalSlice { gid: u32, len: u64 },
-    GlobalValue(u32),
+    GlobalAddr {
+        gid: u32,
+        offset: i64,
+    },
+    GlobalSlice {
+        gid: u32,
+        len: u64,
+    },
+    /// The value of type `ty` at byte `offset` of the object of constant
+    /// global `gid`: the whole object at offset 0, or a member or element.
+    GlobalValue {
+        gid: u32,
+        offset: u64,
+        ty: TypeId,
+    },
     Fn(u32),
-    Member { owner_ty: TypeId, field_idx: u32 },
+    Member {
+        owner_ty: TypeId,
+        field_idx: u32,
+    },
 }
 
 impl ConstVal {
@@ -89,7 +104,7 @@ impl ConstVal {
             ConstVal::List(_) => "List",
             ConstVal::GlobalAddr { .. } => "GlobalAddr",
             ConstVal::GlobalSlice { .. } => "GlobalSlice",
-            ConstVal::GlobalValue(_) => "GlobalValue",
+            ConstVal::GlobalValue { .. } => "GlobalValue",
             ConstVal::Fn(_) => "Fn",
             ConstVal::Member { .. } => "Member",
         }

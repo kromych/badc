@@ -147,7 +147,7 @@ impl DceCtx<'_> {
         match cv {
             ConstVal::GlobalAddr { gid, .. }
             | ConstVal::GlobalSlice { gid, .. }
-            | ConstVal::GlobalValue(gid) => {
+            | ConstVal::GlobalValue { gid, .. } => {
                 if *gid != u32::MAX {
                     self.enqueue_glob(GlobalId(*gid));
                 }

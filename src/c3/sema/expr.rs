@@ -9297,14 +9297,16 @@ impl Analyzer {
                     span,
                 }
             }
-            ConstVal::GlobalValue(gid) => {
-                let gty = self.globals[gid as usize].ty;
-                TypedExpr {
-                    kind: TypedExprKind::Global(GlobalId(gid)),
-                    ty: gty,
-                    span,
-                }
-            }
+            ConstVal::GlobalValue { gid, offset: 0, ty } => TypedExpr {
+                kind: TypedExprKind::Global(GlobalId(gid)),
+                ty,
+                span,
+            },
+            v @ ConstVal::GlobalValue { ty, .. } => TypedExpr {
+                kind: TypedExprKind::Const(v),
+                ty,
+                span,
+            },
             ConstVal::Fn(fid) => self.fn_ref_expr(FnId(fid), span),
             other => {
                 let ty = self.const_default_type(&other);
@@ -12799,14 +12801,16 @@ impl Analyzer {
                     span,
                 }
             }
-            ConstVal::GlobalValue(gid) => {
-                let gty = explicit_ty.unwrap_or_else(|| self.globals[gid as usize].ty);
-                TypedExpr {
-                    kind: TypedExprKind::Global(GlobalId(gid)),
-                    ty: gty,
-                    span,
-                }
-            }
+            ConstVal::GlobalValue { gid, offset: 0, ty } => TypedExpr {
+                kind: TypedExprKind::Global(GlobalId(gid)),
+                ty: explicit_ty.unwrap_or(ty),
+                span,
+            },
+            v @ ConstVal::GlobalValue { ty, .. } => TypedExpr {
+                kind: TypedExprKind::Const(v),
+                ty: explicit_ty.unwrap_or(ty),
+                span,
+            },
             ConstVal::List(items) => {
                 self.materialize_const_list(items, explicit_ty, expected, span)
             }

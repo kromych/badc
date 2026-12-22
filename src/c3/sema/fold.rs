@@ -677,6 +677,60 @@ impl Analyzer {
         }
     }
 
+    /// The constant global and byte offset of the place `e` designates:
+    /// a member, or an element at a constant index in bounds, past the
+    /// safe-mode checks a constant index passes.
+    pub(crate) fn const_place(&self, e: &TypedExpr) -> Option<(u32, u64)> {
+        self.const_place_in(e, &mut FoldTemps::new())
+    }
+
+    fn const_place_in(&self, e: &TypedExpr, temps: &mut FoldTemps) -> Option<(u32, u64)> {
+        match &e.kind {
+            TypedExprKind::Global(g) => self.globals[g.0 as usize].is_const.then_some((g.0, 0)),
+            TypedExprKind::Field {
+                base,
+                offset,
+                bitfield: None,
+                ..
+            } => {
+                let (g, at) = self.const_place_in(base, temps)?;
+                Some((g, at.checked_add(*offset)?))
+            }
+            TypedExprKind::Index {
+                base,
+                index,
+                elem_size,
+                ..
+            } => {
+                let i = match num_of(&self.fold_const_in(index, temps)?)? {
+                    Num::Int(v) => u64::try_from(v.to_i128()?).ok()?,
+                    _ => return None,
+                };
+                let (g, at, len) = match &base.kind {
+                    TypedExprKind::AddrOf(a) => {
+                        let (_, len) = (self.types.array_info(a.ty))
+                            .or_else(|| self.types.vector_info(a.ty))?;
+                        let (g, at) = self.const_place_in(a, temps)?;
+                        (g, at, len)
+                    }
+                    TypedExprKind::SlicePtr(s) => match self.fold_const_in(s, temps)? {
+                        ConstVal::GlobalSlice { gid, len } if gid != u32::MAX => (gid, 0, len),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                (i < len).then_some((g, at.checked_add(i.checked_mul(*elem_size)?)?))
+            }
+            TypedExprKind::BlockExpr { stmts, value } => {
+                if self.fold_stmts(stmts, temps)?.is_some() {
+                    return None;
+                }
+                self.const_place_in(value.as_deref()?, temps)
+            }
+            _ => None,
+        }
+    }
+
     /// The value of type `ty` at byte offset `off` of the constant object
     /// `obj`, reached through the unions `picks`; `None` when that is not a
     /// constant, as a union member other than the one initialized is not.
@@ -711,12 +765,21 @@ impl Analyzer {
         }
         // An object held by a constant global of its own.
         if let Obj::Expr(TypedExpr {
-            kind: TypedExprKind::Const(ConstVal::GlobalValue(g)),
+            kind:
+                TypedExprKind::Const(ConstVal::GlobalValue {
+                    gid: g, offset: at, ..
+                }),
             ..
         })
-        | Obj::Val(ConstVal::GlobalValue(g), _) = obj
+        | Obj::Val(
+            ConstVal::GlobalValue {
+                gid: g, offset: at, ..
+            },
+            _,
+        ) = obj
             && (off, picks.is_empty(), self.same_repr(oty, ty)) != (0, true, true)
         {
+            let off = off.checked_add(*at)?;
             return self.read_const(&self.const_global(*g)?, off, ty, picks, temps);
         }
         if off == 0 && picks.is_empty() && self.same_repr(oty, ty) {
@@ -1047,11 +1110,12 @@ impl Analyzer {
     }
 
     /// Whether `v`, and each element or member of it, has a form a constant
-    /// of its type stores; no form holds the type id of an interface or `any`.
+    /// of its type stores; only a constant's object, or a place in one,
+    /// holds the type id of an interface or `any`.
     pub(crate) fn holds_form(&self, v: &ConstVal, ty: TypeId) -> bool {
         let boxed = self.types.is_interface(ty) || self.types.underlying_repr(ty) == TypeId::ANY;
         match v {
-            ConstVal::Null => true,
+            ConstVal::Null | ConstVal::GlobalValue { .. } => true,
             ConstVal::Member { .. } => false,
             ConstVal::GlobalAddr { .. } => !self.types.is_aggregate(ty),
             ConstVal::List(items) if !boxed => match self.elem_of(ty) {

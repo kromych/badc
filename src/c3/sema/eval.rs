@@ -4451,7 +4451,7 @@ impl Analyzer {
             ConstVal::List(_)
             | ConstVal::GlobalAddr { .. }
             | ConstVal::GlobalSlice { .. }
-            | ConstVal::GlobalValue(_)
+            | ConstVal::GlobalValue { .. }
             | ConstVal::Fn(_) => TypeId::VOID_PTR,
             ConstVal::Member { .. } => TypeId::INT,
         }
@@ -5239,7 +5239,9 @@ impl Analyzer {
         }
         if matches!(
             cv,
-            ConstVal::GlobalAddr { .. } | ConstVal::GlobalSlice { .. } | ConstVal::GlobalValue(_)
+            ConstVal::GlobalAddr { .. }
+                | ConstVal::GlobalSlice { .. }
+                | ConstVal::GlobalValue { .. }
         ) {
             return Some(self.alloc_static_const_global(
                 ty,
@@ -5308,7 +5310,11 @@ impl Analyzer {
                         locals: Vec::new(),
                     },
                 );
-                Some(ConstVal::GlobalValue(gid.0))
+                Some(ConstVal::GlobalValue {
+                    gid: gid.0,
+                    offset: 0,
+                    ty,
+                })
             }
             TypeKind::Array { elem: elem_ty, len } | TypeKind::Vector { elem: elem_ty, len } => {
                 if len > 65_536 {
@@ -5343,7 +5349,11 @@ impl Analyzer {
                         locals: Vec::new(),
                     },
                 );
-                Some(ConstVal::GlobalValue(gid.0))
+                Some(ConstVal::GlobalValue {
+                    gid: gid.0,
+                    offset: 0,
+                    ty,
+                })
             }
             _ => None,
         }
@@ -6417,7 +6427,14 @@ impl Analyzer {
             }
         }
         match (lv, rv) {
-            (ConstVal::GlobalValue(g1), ConstVal::GlobalValue(g2)) => {
+            (
+                ConstVal::GlobalValue {
+                    gid: g1, offset: 0, ..
+                },
+                ConstVal::GlobalValue {
+                    gid: g2, offset: 0, ..
+                },
+            ) => {
                 if g1 == g2 {
                     return Some(true);
                 }
@@ -6432,10 +6449,18 @@ impl Analyzer {
                     _ => None,
                 }
             }
-            (ConstVal::GlobalValue(g), ConstVal::Bytes(b))
-            | (ConstVal::Bytes(b), ConstVal::GlobalValue(g))
-                if b.iter().all(|&x| x == 0) =>
-            {
+            (
+                ConstVal::GlobalValue {
+                    gid: g, offset: 0, ..
+                },
+                ConstVal::Bytes(b),
+            )
+            | (
+                ConstVal::Bytes(b),
+                ConstVal::GlobalValue {
+                    gid: g, offset: 0, ..
+                },
+            ) if b.iter().all(|&x| x == 0) => {
                 let gi = self.global_inits.get(*g as usize)?.as_ref()?;
                 match gi {
                     GlobalInit::RuntimeExpr { expr, .. } => cmp_texpr_zero(expr),

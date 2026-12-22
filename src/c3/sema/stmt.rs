@@ -165,13 +165,34 @@ impl Analyzer {
         (self.extract_const_val_from_typed(e))
             .or_else(|| self.fold_const(e))
             .or_else(|| self.read_const_bytes(e))
-            .or_else(|| match e.kind {
-                // A constant with no compile-time form, held as itself.
-                TypedExprKind::Global(g) if self.globals[g.0 as usize].is_const => {
-                    Some(ConstVal::GlobalValue(g.0))
-                }
-                _ => None,
+            .or_else(|| {
+                // A constant, or a place in one, with no compile-time form.
+                let (gid, offset) = self.const_place(e)?;
+                Some(ConstVal::GlobalValue {
+                    gid,
+                    offset,
+                    ty: e.ty,
+                })
             })
+    }
+
+    /// A constant object of type `ty` initialized from `init`, as the value
+    /// of a compile-time variable.
+    fn ct_object(&mut self, ty: TypeId, init: TypedExpr) -> ConstVal {
+        let expr = init.clone();
+        let gid = self.alloc_static_const_global(
+            ty,
+            crate::c3::hir::GlobalInit::RuntimeExpr {
+                expr,
+                locals: Vec::new(),
+            },
+        );
+        self.globals[gid.0 as usize].const_init = Some(init);
+        ConstVal::GlobalValue {
+            gid: gid.0,
+            offset: 0,
+            ty,
+        }
     }
 
     /// The slice `checked` initializing an array of type `gty`, as its constant.
@@ -1444,7 +1465,10 @@ impl Analyzer {
                         break;
                     }
                 }
-                if ok && (items.len() as u64) <= arr_len {
+                if ok
+                    && (items.len() as u64) <= arr_len
+                    && items.iter().all(|x| self.holds_form(x, elem_ty))
+                {
                     let zero = self.ct_zero_elem(elem_ty);
                     items.resize(arr_len as usize, zero);
                     self.ct_var_env
@@ -1470,6 +1494,7 @@ impl Analyzer {
             }
             if let Some(dt) = declared_ty
                 && let Some(val) = self.eval_const_for_type(init_e, dt)
+                && self.holds_form(&val, dt)
             {
                 self.ct_var_env.insert(vd.name.clone(), val);
                 self.ct_var_types.insert(vd.name.clone(), dt);
@@ -1479,7 +1504,9 @@ impl Analyzer {
                     span: vd.span,
                 };
             }
-            if let Some((eval_ty, val)) = self.eval_const_typed(init_e) {
+            if let Some((eval_ty, val)) = self.eval_const_typed(init_e)
+                && declared_ty.is_none_or(|dt| self.holds_form(&val, dt))
+            {
                 let final_ty = declared_ty.unwrap_or(eval_ty);
                 self.ct_var_env.insert(vd.name.clone(), val);
                 self.ct_var_types.insert(vd.name.clone(), final_ty);
@@ -1514,7 +1541,9 @@ impl Analyzer {
                         init_e.span,
                         "This expression is not a real value, so you cannot assign it to a compile time variable.",
                     );
-                } else if self.is_runtime_const_typed_expr(&rhs_te, None) {
+                } else if self.is_runtime_const_typed_expr(&rhs_te, None)
+                    || self.const_place(&rhs_te).is_some()
+                {
                     let final_ty = declared_ty.unwrap_or(rhs_te.ty);
                     let cv = match &rhs_te.kind {
                         TypedExprKind::ArrayLit(items) => (items.iter())
@@ -1522,6 +1551,18 @@ impl Analyzer {
                             .collect::<Option<Vec<_>>>()
                             .map(ConstVal::List),
                         _ => self.ct_runtime_const_value(&rhs_te),
+                    };
+                    // An initializer list with no compile-time form is held
+                    // as an object.
+                    let cv = match cv {
+                        Some(v) if self.holds_form(&v, final_ty) => Some(v),
+                        _ if matches!(init_e.kind, crate::c3::ast::ExprKind::InitList(_))
+                            && self.types.is_aggregate(final_ty)
+                            && self.is_runtime_const_typed_expr(&rhs_te, None) =>
+                        {
+                            Some(self.ct_object(final_ty, rhs_te))
+                        }
+                        cv => cv,
                     };
                     match cv {
                         Some(cv) => {

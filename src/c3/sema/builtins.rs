@@ -2579,7 +2579,9 @@ fn ct_sprintf(fmt: &str, vals: &[ConstVal]) -> String {
                     (_, ConstVal::GlobalSlice { len, .. }) => {
                         out.push_str(&format!("[{len} items]"));
                     }
-                    (_, ConstVal::GlobalValue(gid)) => out.push_str(&format!("g{gid}")),
+                    (_, ConstVal::GlobalValue { gid, offset, .. }) => {
+                        out.push_str(&format!("g{gid}+{offset}"));
+                    }
                     (_, ConstVal::Fn(fid)) => out.push_str(&format!("fn#{fid}")),
                     (_, ConstVal::Member { field_idx, .. }) => {
                         out.push_str(&format!("member#{field_idx}"))

@@ -144,6 +144,7 @@ pub(crate) fn compile_function_to_bytes(
                     false,
                     true,
                     &alloc::collections::BTreeMap::new(),
+                    false,
                 )
             };
             if ok.is_err() {

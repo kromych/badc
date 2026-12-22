@@ -31,7 +31,7 @@ mod asm_scratch_tests {
                 Inst::Imm(0),
                 Inst::InlineAsm {
                     asm: alloc::boxed::Box::new(asm),
-                    args: alloc::vec![0],
+                    args: alloc::boxed::Box::new([0]),
                 },
             ]
             .into(),
@@ -316,7 +316,7 @@ mod asm_scratch_tests {
         let mut insts: alloc::vec::Vec<Inst> = (0..4).map(Inst::Imm).collect();
         insts.push(Inst::InlineAsm {
             asm: alloc::boxed::Box::new(asm.clone()),
-            args: args.clone(),
+            args: args.clone().into_boxed_slice(),
         });
         let func = FunctionSsa {
             insts: insts.into(),

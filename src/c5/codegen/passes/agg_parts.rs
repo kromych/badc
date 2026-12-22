@@ -492,7 +492,7 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
                     at,
                     Inst::AggParts {
                         desc: ai,
-                        parts: vals,
+                        parts: vals.into_boxed_slice(),
                         fp_mask,
                     },
                     false,
@@ -516,7 +516,7 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
     for (v, k, value, kind) in args {
         let value = rewrite.ids[(value - base) as usize];
         let read: Vec<ValueId> = match &func.insts[value as usize] {
-            Inst::AggParts { parts, .. } => parts.clone(),
+            Inst::AggParts { parts, .. } => parts.to_vec(),
             _ => Vec::new(),
         };
         match &mut func.insts[rewrite.remap[v as usize] as usize] {
@@ -666,7 +666,7 @@ fn argument_values(
                     }
                     let bundle = Inst::AggParts {
                         desc: *d,
-                        parts: vals,
+                        parts: vals.into_boxed_slice(),
                         fp_mask,
                     };
                     bundles.push((k, bundle));

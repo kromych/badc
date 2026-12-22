@@ -42,8 +42,7 @@ fn path_expr(segs: &[&str]) -> Expr {
     Expr {
         kind: ExprKind::Path {
             segs: full,
-            parent_ty_args: Vec::new(),
-            ty_args: Vec::new(),
+            args: PathArgs::EMPTY,
         },
         span: D,
     }
@@ -58,7 +57,7 @@ fn path_ty(segs: &[&str]) -> TypeExpr {
     TypeExpr {
         kind: TypeExprKind::Path {
             segs: full,
-            args: Vec::new(),
+            args: ThinVec::new(),
         },
         span: D,
     }
@@ -104,12 +103,12 @@ fn call_expr(callee: Expr, args: Vec<Expr>) -> Expr {
 
 fn method_expr(receiver: Expr, method: &str, args: Vec<Expr>) -> Expr {
     Expr {
-        kind: ExprKind::MethodCall {
+        kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
             receiver: Box::new(receiver),
             method: String::from(method),
             ty_args: Vec::new(),
             args,
-        },
+        })),
         span: D,
     }
 }
@@ -139,8 +138,9 @@ fn strip_impl_generics(generics: &[GenericParam]) -> (Vec<GenericParam>, Vec<Gen
     let mut target_args = Vec::with_capacity(generics.len());
     for g in generics {
         match g {
-            GenericParam::Type { name, span, .. } => {
-                impl_gens.push(GenericParam::Type {
+            GenericParam::Type(__tp) => {
+                let TypeGenericParam { name, span, .. } = __tp.as_ref();
+                impl_gens.push(GenericParam::Type(Box::new(TypeGenericParam {
                     name: name.clone(),
                     trait_bounds: Vec::new(),
                     trait_bound_args: Vec::new(),
@@ -148,27 +148,27 @@ fn strip_impl_generics(generics: &[GenericParam]) -> (Vec<GenericParam>, Vec<Gen
                     fn_bound: None,
                     default: None,
                     span: *span,
-                });
+                })));
                 target_args.push(GenericArg::Type(TypeExpr {
                     kind: TypeExprKind::Path {
                         segs: vec![name.clone()],
-                        args: Vec::new(),
+                        args: ThinVec::new(),
                     },
                     span: D,
                 }));
             }
-            GenericParam::Const { name, ty, span, .. } => {
-                impl_gens.push(GenericParam::Const {
+            GenericParam::Const(__cp) => {
+                let ConstGenericParam { name, ty, span, .. } = __cp.as_ref();
+                impl_gens.push(GenericParam::Const(Box::new(ConstGenericParam {
                     name: name.clone(),
                     ty: ty.clone(),
                     default: None,
                     span: *span,
-                });
+                })));
                 target_args.push(GenericArg::Const(Expr {
                     kind: ExprKind::Path {
                         segs: vec![name.clone()],
-                        parent_ty_args: Vec::new(),
-                        ty_args: Vec::new(),
+                        args: PathArgs::EMPTY,
                     },
                     span: D,
                 }));
@@ -219,11 +219,11 @@ fn variant_pat(v: &VariantDecl, prefix: &str) -> (Pat, Vec<(String, String)>) {
             }
             (
                 Pat {
-                    kind: PatKind::TupleStruct {
+                    kind: PatKind::TupleStruct(Box::new(TupleStructPat {
                         path: vec![String::from("Self"), v.name.clone()],
                         elems,
                         rest_pos: None,
-                    },
+                    })),
                     span: D,
                 },
                 binds,
@@ -243,12 +243,12 @@ fn variant_pat(v: &VariantDecl, prefix: &str) -> (Pat, Vec<(String, String)>) {
             }
             (
                 Pat {
-                    kind: PatKind::Struct {
+                    kind: PatKind::Struct(Box::new(StructPat {
                         path: vec![String::from("Self"), v.name.clone()],
                         ty_args: Vec::new(),
                         fields: pfields,
                         rest: false,
-                    },
+                    })),
                     span: D,
                 },
                 binds,
@@ -264,20 +264,20 @@ fn variant_wildcard_pat(v: &VariantDecl) -> Pat {
             span: D,
         },
         StructKind::Tuple(_) => Pat {
-            kind: PatKind::TupleStruct {
+            kind: PatKind::TupleStruct(Box::new(TupleStructPat {
                 path: vec![String::from("Self"), v.name.clone()],
                 elems: Vec::new(),
                 rest_pos: Some(0),
-            },
+            })),
             span: D,
         },
         StructKind::Named(_) => Pat {
-            kind: PatKind::Struct {
+            kind: PatKind::Struct(Box::new(StructPat {
                 path: vec![String::from("Self"), v.name.clone()],
                 ty_args: Vec::new(),
                 fields: Vec::new(),
                 rest: true,
-            },
+            })),
             span: D,
         },
     }
@@ -443,12 +443,12 @@ fn build_clone_body(decl: &DeriveDecl) -> Block {
                         })
                         .collect();
                     Expr {
-                        kind: ExprKind::StructLit {
+                        kind: ExprKind::StructLit(Box::new(StructLitExpr {
                             path: vec![String::from("Self")],
                             ty_args: Vec::new(),
                             fields,
                             base: None,
-                        },
+                        })),
                         span: D,
                     }
                 }
@@ -463,8 +463,7 @@ fn build_clone_body(decl: &DeriveDecl) -> Block {
                     StructKind::Unit => Expr {
                         kind: ExprKind::Path {
                             segs: vec![String::from("Self"), v.name.clone()],
-                            parent_ty_args: Vec::new(),
-                            ty_args: Vec::new(),
+                            args: PathArgs::EMPTY,
                         },
                         span: D,
                     },
@@ -477,8 +476,7 @@ fn build_clone_body(decl: &DeriveDecl) -> Block {
                             Expr {
                                 kind: ExprKind::Path {
                                     segs: vec![String::from("Self"), v.name.clone()],
-                                    parent_ty_args: Vec::new(),
-                                    ty_args: Vec::new(),
+                                    args: PathArgs::EMPTY,
                                 },
                                 span: D,
                             },
@@ -493,12 +491,12 @@ fn build_clone_body(decl: &DeriveDecl) -> Block {
                             })
                             .collect();
                         Expr {
-                            kind: ExprKind::StructLit {
+                            kind: ExprKind::StructLit(Box::new(StructLitExpr {
                                 path: vec![String::from("Self"), v.name.clone()],
                                 ty_args: Vec::new(),
                                 fields,
                                 base: None,
-                            },
+                            })),
                             span: D,
                         }
                     }
@@ -555,12 +553,12 @@ fn build_default_body(decl: &DeriveDecl) -> Option<Block> {
                         .map(|f| (f.name.clone(), f.default.clone().unwrap_or_else(def_call)))
                         .collect();
                     Expr {
-                        kind: ExprKind::StructLit {
+                        kind: ExprKind::StructLit(Box::new(StructLitExpr {
                             path: vec![String::from("Self")],
                             ty_args: Vec::new(),
                             fields,
                             base: None,
-                        },
+                        })),
                         span: D,
                     }
                 }
@@ -573,8 +571,7 @@ fn build_default_body(decl: &DeriveDecl) -> Option<Block> {
                 StructKind::Unit => Expr {
                     kind: ExprKind::Path {
                         segs: vec![String::from("Self"), v.name.clone()],
-                        parent_ty_args: Vec::new(),
-                        ty_args: Vec::new(),
+                        args: PathArgs::EMPTY,
                     },
                     span: D,
                 },
@@ -584,8 +581,7 @@ fn build_default_body(decl: &DeriveDecl) -> Option<Block> {
                         Expr {
                             kind: ExprKind::Path {
                                 segs: vec![String::from("Self"), v.name.clone()],
-                                parent_ty_args: Vec::new(),
-                                ty_args: Vec::new(),
+                                args: PathArgs::EMPTY,
                             },
                             span: D,
                         },
@@ -598,12 +594,12 @@ fn build_default_body(decl: &DeriveDecl) -> Option<Block> {
                         .map(|f| (f.name.clone(), f.default.clone().unwrap_or_else(def_call)))
                         .collect();
                     Expr {
-                        kind: ExprKind::StructLit {
+                        kind: ExprKind::StructLit(Box::new(StructLitExpr {
                             path: vec![String::from("Self"), v.name.clone()],
                             ty_args: Vec::new(),
                             fields,
                             base: None,
-                        },
+                        })),
                         span: D,
                     }
                 }
@@ -749,7 +745,7 @@ fn chain_cmp_pairs(pairs: Vec<(Expr, Expr)>, is_partial: bool) -> Expr {
     };
     let eq_pat = if is_partial {
         Pat {
-            kind: PatKind::TupleStruct {
+            kind: PatKind::TupleStruct(Box::new(TupleStructPat {
                 path: vec![
                     String::new(),
                     String::from("core"),
@@ -768,7 +764,7 @@ fn chain_cmp_pairs(pairs: Vec<(Expr, Expr)>, is_partial: bool) -> Expr {
                     span: D,
                 }],
                 rest_pos: None,
-            },
+            })),
             span: D,
         }
     } else {
@@ -850,7 +846,7 @@ fn variant_disc_expr(scrutinee: &str, e: &EnumDecl, attrs: &[Attr]) -> Expr {
                     },
                     span: D,
                 }),
-                ty: path_ty(&[repr_ty]),
+                ty: Box::new(path_ty(&[repr_ty])),
             },
             span: D,
         };
@@ -864,7 +860,7 @@ fn variant_disc_expr(scrutinee: &str, e: &EnumDecl, attrs: &[Attr]) -> Expr {
             guard: None,
             body: Expr {
                 kind: ExprKind::IntLit {
-                    value: idx as u128,
+                    value: IntLitVal::new(idx as u128),
                     suffix: Some(crate::rust::token::IntSuffix::Usize),
                 },
                 span: D,
@@ -1025,7 +1021,7 @@ fn build_hash_body(decl: &DeriveDecl) -> Block {
                                     path_expr(&["__state"]),
                                     Expr {
                                         kind: ExprKind::IntLit {
-                                            value: idx as u128,
+                                            value: IntLitVal::new(idx as u128),
                                             suffix: Some(crate::rust::token::IntSuffix::Usize),
                                         },
                                         span: D,
@@ -1046,7 +1042,7 @@ fn build_hash_body(decl: &DeriveDecl) -> Block {
                     body: Expr {
                         kind: ExprKind::Block {
                             label: None,
-                            block: block_of(stmts, None),
+                            block: Box::new(block_of(stmts, None)),
                             is_unsafe: false,
                         },
                         span: D,
@@ -1103,7 +1099,7 @@ impl Sema {
         let target_ty_expr = TypeExpr {
             kind: TypeExprKind::Path {
                 segs: vec![type_name],
-                args: target_args,
+                args: target_args.into(),
             },
             span: D,
         };
@@ -1178,7 +1174,7 @@ impl Sema {
                             span: D,
                         }],
                         vis: Vis::Private,
-                        kind: ItemKind::Fn(clone_fn),
+                        kind: ItemKind::Fn(Box::new(clone_fn)),
                         span: D,
                     }],
                 );
@@ -1223,7 +1219,7 @@ impl Sema {
                 vec![Item {
                     attrs: Vec::new(),
                     vis: Vis::Private,
-                    kind: ItemKind::Fn(fmt_fn),
+                    kind: ItemKind::Fn(Box::new(fmt_fn)),
                     span: D,
                 }],
             );
@@ -1275,7 +1271,7 @@ impl Sema {
                 vec![Item {
                     attrs: clone_attrs,
                     vis: Vis::Private,
-                    kind: ItemKind::Fn(clone_fn),
+                    kind: ItemKind::Fn(Box::new(clone_fn)),
                     span: D,
                 }],
             );
@@ -1307,7 +1303,7 @@ impl Sema {
                 vec![Item {
                     attrs: Vec::new(),
                     vis: Vis::Private,
-                    kind: ItemKind::Fn(def_fn),
+                    kind: ItemKind::Fn(Box::new(def_fn)),
                     span: D,
                 }],
             );
@@ -1334,7 +1330,7 @@ impl Sema {
                 vec![Item {
                     attrs: Vec::new(),
                     vis: Vis::Private,
-                    kind: ItemKind::Fn(eq_fn),
+                    kind: ItemKind::Fn(Box::new(eq_fn)),
                     span: D,
                 }],
             );
@@ -1363,7 +1359,7 @@ impl Sema {
                             String::from("option"),
                             String::from("Option"),
                         ],
-                        args: vec![GenericArg::Type(path_ty(&["core", "cmp", "Ordering"]))],
+                        args: vec![GenericArg::Type(path_ty(&["core", "cmp", "Ordering"]))].into(),
                     },
                     span: D,
                 }),
@@ -1376,7 +1372,7 @@ impl Sema {
                 vec![Item {
                     attrs: Vec::new(),
                     vis: Vis::Private,
-                    kind: ItemKind::Fn(pcmp_fn),
+                    kind: ItemKind::Fn(Box::new(pcmp_fn)),
                     span: D,
                 }],
             );
@@ -1403,7 +1399,7 @@ impl Sema {
                 vec![Item {
                     attrs: Vec::new(),
                     vis: Vis::Private,
-                    kind: ItemKind::Fn(cmp_fn),
+                    kind: ItemKind::Fn(Box::new(cmp_fn)),
                     span: D,
                 }],
             );
@@ -1412,7 +1408,7 @@ impl Sema {
         if has_derive(attrs, "Hash") {
             let hash_fn = FnDecl {
                 name: String::from("hash"),
-                generics: vec![GenericParam::Type {
+                generics: vec![GenericParam::Type(Box::new(TypeGenericParam {
                     name: String::from("__H"),
                     trait_bounds: vec![vec![
                         String::new(),
@@ -1425,7 +1421,7 @@ impl Sema {
                     fn_bound: None,
                     default: None,
                     span: D,
-                }],
+                }))],
                 where_assoc_bounds: Vec::new(),
                 where_trait_bounds: Vec::new(),
                 is_unsafe: false,
@@ -1456,7 +1452,7 @@ impl Sema {
                 vec![Item {
                     attrs: Vec::new(),
                     vis: Vis::Private,
-                    kind: ItemKind::Fn(hash_fn),
+                    kind: ItemKind::Fn(Box::new(hash_fn)),
                     span: D,
                 }],
             );

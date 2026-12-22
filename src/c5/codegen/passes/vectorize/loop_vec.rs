@@ -3403,9 +3403,9 @@ impl<'a> EmitCtx<'a> {
             );
         }
         let args = if cmp_plan.swap {
-            vec![cr, cl]
+            alloc::boxed::Box::new([cr, cl])
         } else {
-            vec![cl, cr]
+            alloc::boxed::Box::new([cl, cr])
         };
         let mut mask = self.b.push_inst(
             Inst::SimdVal {
@@ -3506,7 +3506,7 @@ fn emit_vec_extract_scalar(
                 Inst::SimdVal {
                     op: ext_row,
                     imm: Some(1),
-                    args: vec![vec_v],
+                    args: alloc::boxed::Box::new([vec_v]),
                 },
                 false,
             )
@@ -3545,7 +3545,7 @@ fn emit_horiz_int_reduction(
             Inst::SimdVal {
                 op: ext128,
                 imm: Some(0),
-                args: vec![vec_acc],
+                args: alloc::boxed::Box::new([vec_acc]),
             },
             false,
         );
@@ -3553,7 +3553,7 @@ fn emit_horiz_int_reduction(
             Inst::SimdVal {
                 op: ext128,
                 imm: Some(1),
-                args: vec![vec_acc],
+                args: alloc::boxed::Box::new([vec_acc]),
             },
             false,
         );
@@ -3567,7 +3567,7 @@ fn emit_horiz_int_reduction(
             Inst::SimdVal {
                 op: addv,
                 imm: None,
-                args: vec![v16],
+                args: alloc::boxed::Box::new([v16]),
             },
             false,
         );
@@ -3594,7 +3594,7 @@ fn emit_horiz_int_reduction(
                 Inst::SimdVal {
                     op: shift_row,
                     imm: Some(step),
-                    args,
+                    args: args.into_boxed_slice(),
                 },
                 false,
             );
@@ -4342,7 +4342,7 @@ fn emit_vec_body_ops(
                     Inst::SimdVal {
                         op: sar31_row,
                         imm: Some(31),
-                        args: vec![lv],
+                        args: alloc::boxed::Box::new([lv]),
                     },
                     false,
                 );
@@ -4350,7 +4350,7 @@ fn emit_vec_body_ops(
                     Inst::SimdVal {
                         op: shr_row,
                         imm: Some(shr_imm),
-                        args: vec![sign_mask],
+                        args: alloc::boxed::Box::new([sign_mask]),
                     },
                     false,
                 );
@@ -4367,7 +4367,7 @@ fn emit_vec_body_ops(
                         Inst::SimdVal {
                             op: row,
                             imm: None,
-                            args: vec![sv],
+                            args: alloc::boxed::Box::new([sv]),
                         },
                         false,
                     ),
@@ -4376,7 +4376,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: sshll_2s,
                                 imm: Some(0),
-                                args: vec![sv],
+                                args: alloc::boxed::Box::new([sv]),
                             },
                             false,
                         );
@@ -4384,7 +4384,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: scvtf_2d,
                                 imm: None,
-                                args: vec![wide],
+                                args: alloc::boxed::Box::new([wide]),
                             },
                             false,
                         )
@@ -4399,7 +4399,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: cvtdq2pd,
                                 imm: None,
-                                args: vec![sv],
+                                args: alloc::boxed::Box::new([sv]),
                             },
                             false,
                         );
@@ -4407,7 +4407,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: pshufd,
                                 imm: Some(0x4E),
-                                args: vec![sv],
+                                args: alloc::boxed::Box::new([sv]),
                             },
                             false,
                         );
@@ -4415,7 +4415,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: cvtdq2pd,
                                 imm: None,
-                                args: vec![hi_i32],
+                                args: alloc::boxed::Box::new([hi_i32]),
                             },
                             false,
                         );
@@ -4423,7 +4423,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: zext256,
                                 imm: None,
-                                args: vec![lo],
+                                args: alloc::boxed::Box::new([lo]),
                             },
                             false,
                         );
@@ -4431,7 +4431,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: insert128,
                                 imm: Some(1),
-                                args: vec![lo256, hi],
+                                args: alloc::boxed::Box::new([lo256, hi]),
                             },
                             false,
                         )
@@ -4446,7 +4446,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: extract128,
                                 imm: Some(0),
-                                args: vec![sv],
+                                args: alloc::boxed::Box::new([sv]),
                             },
                             false,
                         );
@@ -4454,7 +4454,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: extract128,
                                 imm: Some(1),
-                                args: vec![sv],
+                                args: alloc::boxed::Box::new([sv]),
                             },
                             false,
                         );
@@ -4462,7 +4462,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: cvtdq2ps,
                                 imm: None,
-                                args: vec![lo_i],
+                                args: alloc::boxed::Box::new([lo_i]),
                             },
                             false,
                         );
@@ -4470,7 +4470,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: cvtdq2ps,
                                 imm: None,
-                                args: vec![hi_i],
+                                args: alloc::boxed::Box::new([hi_i]),
                             },
                             false,
                         );
@@ -4478,7 +4478,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: zext256,
                                 imm: None,
-                                args: vec![lo_f],
+                                args: alloc::boxed::Box::new([lo_f]),
                             },
                             false,
                         );
@@ -4486,7 +4486,7 @@ fn emit_vec_body_ops(
                             Inst::SimdVal {
                                 op: insert128,
                                 imm: Some(1),
-                                args: vec![lo256, hi_f],
+                                args: alloc::boxed::Box::new([lo256, hi_f]),
                             },
                             false,
                         )
@@ -4562,7 +4562,14 @@ fn emit_vec_body_ops(
                         .unwrap_or(scalar_arg);
                     args.push(sv);
                 }
-                let res = ec.b.push_inst(Inst::SimdVal { op: row, imm, args }, false);
+                let res = ec.b.push_inst(
+                    Inst::SimdVal {
+                        op: row,
+                        imm,
+                        args: args.into_boxed_slice(),
+                    },
+                    false,
+                );
                 vec_val.insert(pc, res);
             }
             VecOp::Store { mem_idx, val } => {
@@ -4681,7 +4688,7 @@ fn emit_vec_body_tail(
                             Inst::SimdVal {
                                 op: psadbw,
                                 imm: None,
-                                args: vec![byte_v, zero_v],
+                                args: alloc::boxed::Box::new([byte_v, zero_v]),
                             },
                             false,
                         );
@@ -4696,7 +4703,7 @@ fn emit_vec_body_tail(
                             Inst::SimdVal {
                                 op: uaddlp_8,
                                 imm: None,
-                                args: vec![byte_v],
+                                args: alloc::boxed::Box::new([byte_v]),
                             },
                             false,
                         );
@@ -4704,7 +4711,7 @@ fn emit_vec_body_tail(
                             Inst::SimdVal {
                                 op: uaddlp_16,
                                 imm: None,
-                                args: vec![h],
+                                args: alloc::boxed::Box::new([h]),
                             },
                             false,
                         );
@@ -4712,7 +4719,7 @@ fn emit_vec_body_tail(
                             Inst::SimdVal {
                                 op: uadalp_32,
                                 imm: None,
-                                args: vec![cur_acc, s],
+                                args: alloc::boxed::Box::new([cur_acc, s]),
                             },
                             false,
                         )

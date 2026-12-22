@@ -4076,7 +4076,7 @@ mod tests {
         );
         let sqrt = Inst::Intrinsic {
             kind: crate::c5::op::Intrinsic::Sqrt as i64,
-            args: vec![1],
+            args: alloc::boxed::Box::new([1]),
         };
         assert_eq!(
             plan_loads(

@@ -149,6 +149,7 @@ pub(super) struct BodyChecker<'a> {
     pub(super) rpit_iter_item: Option<TypeId>,
     pub(super) rpit_iter_wrapped: bool,
     pub(super) rpit_future_output: Option<TypeId>,
+    pub(super) rpit_deref_target: Option<TypeId>,
     pub(super) arg_future_output: Option<TypeId>,
     pub(super) expected_closure_sig: Option<(Vec<TypeId>, Option<TypeId>)>,
     pub(super) expected_rpit_assoc: Option<(String, String, TypeId)>,
@@ -211,6 +212,7 @@ pub(super) struct BodyChecker<'a> {
     pub(super) rechecking_deferred_block: bool,
     pub(super) deferred_recheck_closures: BTreeMap<DeferredClosureKey, TypeId>,
     pub(super) cur_local_block_span: Span,
+    pub(super) solved_call_hints: crate::rust::sema::infer_cx::solve_expr::SolvedCallMap,
 }
 
 pub(super) type DeferredClosureKey = (FileId, Span, Vec<TypeId>, Vec<(String, TypeId)>);
@@ -246,6 +248,26 @@ impl Sema {
         } else {
             None
         };
+        let rpit_deref_target = if is_rpit
+            && let Some(TypeExpr {
+                kind: TypeExprKind::ImplTrait(__it),
+                ..
+            }) = &pf.decl.ret
+            && let ImplTraitTypeExpr { assoc_bounds, .. } = __it.as_ref()
+            && let Some((_, _, target_te)) = assoc_bounds.iter().find(|(tp, an, _)| {
+                tp.last().map(String::as_str) == Some("Deref") && an == "Target"
+            }) {
+            if let Some(ref s) = pf.subst {
+                self.push_subst(s.clone());
+            }
+            let res = self.resolve_type(target_te, pf.mod_id, pf.self_ty).ok();
+            if pf.subst.is_some() {
+                self.pop_subst();
+            }
+            res
+        } else {
+            None
+        };
         let rpit_is_async_fn = is_rpit
             && matches!(
                 pf.decl.ret.as_ref().map(|r| &r.kind),
@@ -265,17 +287,17 @@ impl Sema {
                     return None;
                 }
                 let TypeExpr {
-                    kind:
-                        TypeExprKind::ImplTrait {
-                            bounds,
-                            bound_args,
-                            assoc_bounds,
-                        },
+                    kind: TypeExprKind::ImplTrait(__it),
                     ..
                 } = pf.decl.ret.as_ref()?
                 else {
                     return None;
                 };
+                let ImplTraitTypeExpr {
+                    bounds,
+                    bound_args,
+                    assoc_bounds,
+                } = __it.as_ref();
                 self.sync_trait_impl_index();
                 if let Some(ref s) = pf.subst {
                     self.push_subst(s.clone());
@@ -333,11 +355,16 @@ impl Sema {
                         let Some(fb) = imp_gens
                             .iter()
                             .find_map(|gp| match gp {
-                                GenericParam::Type {
-                                    name,
-                                    fn_bound: Some(fb),
-                                    ..
-                                } if name == &segs[0] => Some(fb.clone()),
+                                GenericParam::Type(__tp)
+                                    if let TypeGenericParam {
+                                        name,
+                                        fn_bound: Some(fb),
+                                        ..
+                                    } = __tp.as_ref()
+                                        && name == &segs[0] =>
+                                {
+                                    Some(fb.clone())
+                                }
                                 _ => None,
                             })
                             .or_else(|| {
@@ -356,7 +383,7 @@ impl Sema {
                                             ..
                                         })) = ta.first()
                                     {
-                                        Some(fb.clone())
+                                        Some(fb.as_ref().clone())
                                     } else {
                                         None
                                     }
@@ -380,7 +407,10 @@ impl Sema {
                         if !resolved_assocs.is_empty() {
                             for (aname, aty) in &resolved_assocs {
                                 if let Some(ite) = imp_items.iter().find_map(|it| match &it.kind {
-                                    ItemKind::TypeAlias { name, ty, .. } if name == aname => {
+                                    ItemKind::TypeAlias(__ta)
+                                        if let TypeAliasDecl { name, ty, .. } = __ta.as_ref()
+                                            && name == aname =>
+                                    {
                                         Some(ty)
                                     }
                                     _ => None,
@@ -437,7 +467,7 @@ impl Sema {
         {
             fn find_nested_impl_fn(te: &TypeExpr) -> Option<&FnBound> {
                 match &te.kind {
-                    TypeExprKind::ImplFn(fb) => Some(fb),
+                    TypeExprKind::ImplFn(fb) => Some(fb.as_ref()),
                     TypeExprKind::Path { args, .. } => args.iter().find_map(|ga| match ga {
                         GenericArg::Type(t) => find_nested_impl_fn(t),
                         _ => None,
@@ -486,29 +516,35 @@ impl Sema {
                 &'b [(Vec<String>, String, TypeExpr)],
             );
             let (impl_parts_opt, wrapped): (Option<ImplTraitParts<'_>>, bool) = match &ret_te.kind {
-                TypeExprKind::ImplTrait {
-                    bounds,
-                    bound_args,
-                    assoc_bounds,
-                } => (
-                    Some((
-                        bounds.as_slice(),
-                        bound_args.as_slice(),
-                        assoc_bounds.as_slice(),
-                    )),
-                    false,
-                ),
-                TypeExprKind::Tuple(elems) => (
-                    elems.iter().find_map(|el| match &el.kind {
-                        TypeExprKind::ImplTrait {
-                            bounds,
-                            bound_args,
-                            assoc_bounds,
-                        } => Some((
+                TypeExprKind::ImplTrait(__it) => {
+                    let ImplTraitTypeExpr {
+                        bounds,
+                        bound_args,
+                        assoc_bounds,
+                    } = __it.as_ref();
+                    (
+                        Some((
                             bounds.as_slice(),
                             bound_args.as_slice(),
                             assoc_bounds.as_slice(),
                         )),
+                        false,
+                    )
+                }
+                TypeExprKind::Tuple(elems) => (
+                    elems.iter().find_map(|el| match &el.kind {
+                        TypeExprKind::ImplTrait(__it) => {
+                            let ImplTraitTypeExpr {
+                                bounds,
+                                bound_args,
+                                assoc_bounds,
+                            } = __it.as_ref();
+                            Some((
+                                bounds.as_slice(),
+                                bound_args.as_slice(),
+                                assoc_bounds.as_slice(),
+                            ))
+                        }
                         _ => None,
                     }),
                     true,
@@ -516,31 +552,36 @@ impl Sema {
                 TypeExprKind::Path { args, .. } => (
                     args.iter().find_map(|ga| match ga {
                         GenericArg::Type(TypeExpr {
-                            kind:
-                                TypeExprKind::ImplTrait {
-                                    bounds,
-                                    bound_args,
-                                    assoc_bounds,
-                                },
+                            kind: TypeExprKind::ImplTrait(__it),
                             ..
-                        }) => Some((
-                            bounds.as_slice(),
-                            bound_args.as_slice(),
-                            assoc_bounds.as_slice(),
-                        )),
+                        }) => {
+                            let ImplTraitTypeExpr {
+                                bounds,
+                                bound_args,
+                                assoc_bounds,
+                            } = __it.as_ref();
+                            Some((
+                                bounds.as_slice(),
+                                bound_args.as_slice(),
+                                assoc_bounds.as_slice(),
+                            ))
+                        }
                         GenericArg::Type(TypeExpr {
                             kind: TypeExprKind::Tuple(elems),
                             ..
                         }) => elems.iter().find_map(|el| match &el.kind {
-                            TypeExprKind::ImplTrait {
-                                bounds,
-                                bound_args,
-                                assoc_bounds,
-                            } => Some((
-                                bounds.as_slice(),
-                                bound_args.as_slice(),
-                                assoc_bounds.as_slice(),
-                            )),
+                            TypeExprKind::ImplTrait(__it) => {
+                                let ImplTraitTypeExpr {
+                                    bounds,
+                                    bound_args,
+                                    assoc_bounds,
+                                } = __it.as_ref();
+                                Some((
+                                    bounds.as_slice(),
+                                    bound_args.as_slice(),
+                                    assoc_bounds.as_slice(),
+                                ))
+                            }
                             _ => None,
                         }),
                         _ => None,
@@ -560,6 +601,39 @@ impl Sema {
                         None
                     }
                 });
+                let mut wrapped = wrapped;
+                if item.is_none() {
+                    // Extract nested `Item` from `async fn -> Result<impl Stream<Item = T>>`
+                    // where `Output` is `Result<impl Stream<Item = T>>` or `impl Stream<Item = T>`.
+                    fn find_nested_impl_item(te: &TypeExpr) -> Option<&TypeExpr> {
+                        match &te.kind {
+                            TypeExprKind::ImplTrait(__it) => {
+                                let ImplTraitTypeExpr { assoc_bounds, .. } = __it.as_ref();
+                                assoc_bounds
+                                    .iter()
+                                    .find(|(_, an, _)| an == "Item")
+                                    .map(|(_, _, ate)| ate)
+                            }
+                            TypeExprKind::Path { args, .. } => {
+                                args.iter().find_map(|ga| match ga {
+                                    GenericArg::Type(t) => find_nested_impl_item(t),
+                                    _ => None,
+                                })
+                            }
+                            TypeExprKind::Tuple(es) => es.iter().find_map(find_nested_impl_item),
+                            _ => None,
+                        }
+                    }
+                    if let Some(nested_item_te) = assoc_bounds.iter().find_map(|(_, aname, ate)| {
+                        (aname == "Output")
+                            .then(|| find_nested_impl_item(ate))
+                            .flatten()
+                    }) && let Ok(it) = self.resolve_type(nested_item_te, pf.mod_id, pf.self_ty)
+                    {
+                        item = Some(it);
+                        wrapped = true;
+                    }
+                }
                 let mut fut_out = assoc_bounds.iter().find_map(|(_, aname, ate)| {
                     if aname == "Output" {
                         self.resolve_type(ate, pf.mod_id, pf.self_ty).ok()
@@ -589,7 +663,8 @@ impl Sema {
                         let mut subst = SubstEnv::default();
                         let mut ti = 0usize;
                         for gp in &tr_gens {
-                            if let GenericParam::Type { name, .. } = gp
+                            if let GenericParam::Type(__tp) = gp
+                                && let TypeGenericParam { name, .. } = __tp.as_ref()
                                 && let Some(&ty) = type_args.get(ti)
                             {
                                 subst.types.insert(name.clone(), ty);
@@ -762,7 +837,7 @@ impl Sema {
             && let Some(item_ty) = rpit_iter_item
             && matches!(
                 pf.decl.ret.as_ref().map(|r| &r.kind),
-                Some(TypeExprKind::ImplTrait { .. })
+                Some(TypeExprKind::ImplTrait(_))
             )
             && body_ast.tail.as_deref().is_some_and(|t| {
                 matches!(
@@ -778,12 +853,13 @@ impl Sema {
             && {
                 fn expr_calls_fn(e: &Expr, target: &str) -> bool {
                     match &e.kind {
-                        ExprKind::MethodCall {
-                            receiver,
-                            method,
-                            args,
-                            ..
-                        } => {
+                        ExprKind::MethodCall(__mc) => {
+                            let MethodCallExpr {
+                                receiver,
+                                method,
+                                args,
+                                ..
+                            } = __mc.as_ref();
                             method == target
                                 || expr_calls_fn(receiver, target)
                                 || args.iter().any(|a| expr_calls_fn(a, target))
@@ -798,11 +874,16 @@ impl Sema {
                                 || expr_calls_fn(callee, target)
                                 || args.iter().any(|a| expr_calls_fn(a, target))
                         }
-                        ExprKind::Block { block, .. }
-                        | ExprKind::Loop { body: block, .. }
-                        | ExprKind::Async { body: block, .. } => block_calls_fn(block, target),
+                        ExprKind::Block { block, .. } | ExprKind::Loop { body: block, .. } => {
+                            block_calls_fn(block, target)
+                        }
+                        ExprKind::Async(__ae) => {
+                            let AsyncExpr { body: block, .. } = __ae.as_ref();
+                            block_calls_fn(block, target)
+                        }
                         ExprKind::Closure { body, .. } => expr_calls_fn(body, target),
-                        ExprKind::For { iter, body, .. } => {
+                        ExprKind::For(__fe) => {
+                            let ForExpr { iter, body, .. } = __fe.as_ref();
                             expr_calls_fn(iter, target) || block_calls_fn(body, target)
                         }
                         ExprKind::If {
@@ -816,24 +897,29 @@ impl Sema {
                                     .as_deref()
                                     .is_some_and(|e| expr_calls_fn(e, target))
                         }
-                        ExprKind::IfLet {
-                            scrutinee,
-                            then_blk,
-                            else_expr,
-                            ..
-                        } => {
+                        ExprKind::IfLet(__il) => {
+                            let IfLetExpr {
+                                scrutinee,
+                                then_blk,
+                                else_expr,
+                                ..
+                            } = __il.as_ref();
                             expr_calls_fn(scrutinee, target)
                                 || block_calls_fn(then_blk, target)
                                 || else_expr
                                     .as_deref()
                                     .is_some_and(|e| expr_calls_fn(e, target))
                         }
-                        ExprKind::While { cond, body, .. } => {
+                        ExprKind::While(__wh) => {
+                            let WhileExpr { cond, body, .. } = __wh.as_ref();
                             expr_calls_fn(cond, target) || block_calls_fn(body, target)
                         }
-                        ExprKind::WhileLet {
-                            scrutinee, body, ..
-                        } => expr_calls_fn(scrutinee, target) || block_calls_fn(body, target),
+                        ExprKind::WhileLet(__wl) => {
+                            let WhileLetExpr {
+                                scrutinee, body, ..
+                            } = __wl.as_ref();
+                            expr_calls_fn(scrutinee, target) || block_calls_fn(body, target)
+                        }
                         ExprKind::Match { scrutinee, arms } => {
                             expr_calls_fn(scrutinee, target)
                                 || arms.iter().any(|a| expr_calls_fn(&a.body, target))
@@ -859,7 +945,8 @@ impl Sema {
                 }
                 fn block_calls_fn(b: &Block, target: &str) -> bool {
                     b.stmts.iter().any(|s| match &s.kind {
-                        StmtKind::Let { init, else_blk, .. } => {
+                        StmtKind::Let(__ls) => {
+                            let LetStmt { init, else_blk, .. } = __ls.as_ref();
                             init.as_ref().is_some_and(|e| expr_calls_fn(e, target))
                                 || else_blk
                                     .as_ref()
@@ -912,12 +999,13 @@ impl Sema {
                 self.push_subst(s.clone());
             }
             for gp in pf.decl.generics.iter().chain(pf.enclosing_generics.iter()) {
-                if let GenericParam::Type {
-                    name,
-                    trait_bounds,
-                    trait_bound_args,
-                    ..
-                } = gp
+                if let GenericParam::Type(__tp) = gp
+                    && let TypeGenericParam {
+                        name,
+                        trait_bounds,
+                        trait_bound_args,
+                        ..
+                    } = __tp.as_ref()
                 {
                     let mut all_tids: Vec<TraitId> = Vec::new();
                     let mut queue: Vec<TraitId> = Vec::new();
@@ -1144,12 +1232,13 @@ impl Sema {
                 && sub.trait_bound_args.contains_key("__self_is_ty_param")
             {
                 pf.enclosing_generics.iter().find_map(|gp| {
-                    if let GenericParam::Type {
-                        name,
-                        trait_bounds,
-                        trait_bound_args,
-                        ..
-                    } = gp
+                    if let GenericParam::Type(__tp) = gp
+                        && let TypeGenericParam {
+                            name,
+                            trait_bounds,
+                            trait_bound_args,
+                            ..
+                        } = __tp.as_ref()
                         && (!trait_bounds.is_empty() || !trait_bound_args.is_empty())
                         && sub.types.get(name) == Some(&st)
                     {
@@ -1209,9 +1298,10 @@ impl Sema {
                         TypeExprKind::Ref { inner, .. } => inner.as_ref(),
                         _ => ty,
                     };
-                    if let TypeExprKind::ImplTrait {
-                        bounds, bound_args, ..
-                    } = &inner_ty.kind
+                    if let TypeExprKind::ImplTrait(__it) = &inner_ty.kind
+                        && let ImplTraitTypeExpr {
+                            bounds, bound_args, ..
+                        } = __it.as_ref()
                     {
                         if !bounds.is_empty() || !bound_args.is_empty() {
                             type_param_vars.insert(pname.clone());
@@ -1277,12 +1367,13 @@ impl Sema {
                         let mut assoc_trait_bounds: Vec<(usize, Vec<String>, Vec<GenericArg>)> =
                             Vec::new();
                         for gp in pf.decl.generics.iter().chain(pf.enclosing_generics.iter()) {
-                            if let GenericParam::Type {
-                                name,
-                                trait_bounds,
-                                trait_bound_args,
-                                ..
-                            } = gp
+                            if let GenericParam::Type(__tp) = gp
+                                && let TypeGenericParam {
+                                    name,
+                                    trait_bounds,
+                                    trait_bound_args,
+                                    ..
+                                } = __tp.as_ref()
                                 && name == base_gname
                             {
                                 let all_tpaths = trait_bounds
@@ -1387,12 +1478,13 @@ impl Sema {
                         &segs[0]
                     };
                     for gp in pf.decl.generics.iter().chain(pf.enclosing_generics.iter()) {
-                        if let GenericParam::Type {
-                            name,
-                            trait_bounds,
-                            trait_bound_args,
-                            ..
-                        } = gp
+                        if let GenericParam::Type(__tp) = gp
+                            && let TypeGenericParam {
+                                name,
+                                trait_bounds,
+                                trait_bound_args,
+                                ..
+                            } = __tp.as_ref()
                             && name == gname
                         {
                             if !trait_bounds.is_empty() || !trait_bound_args.is_empty() {
@@ -1440,10 +1532,11 @@ impl Sema {
                                             self.traits[btid.0 as usize].decl.generics.clone();
                                         let mut def_args = Vec::new();
                                         for gp in &tr_gens {
-                                            if let GenericParam::Type {
-                                                default: Some(def_te),
-                                                ..
-                                            } = gp
+                                            if let GenericParam::Type(__tp) = gp
+                                                && let TypeGenericParam {
+                                                    default: Some(def_te),
+                                                    ..
+                                                } = __tp.as_ref()
                                                 && let Ok(dt) =
                                                     self.resolve_type(def_te, tr_mod, None)
                                             {
@@ -1517,6 +1610,16 @@ impl Sema {
                                 }
                             }
                         }
+                    }
+                }
+            }
+            for (lhs_te, tpath, _, _) in &pf.decl.where_assoc_bounds {
+                if let Ok(lhs_ty) = self.resolve_type(lhs_te, pf.mod_id, pf.self_ty)
+                    && let Some(tid) = self.resolve_trait_path(tpath, pf.mod_id)
+                {
+                    let entry = ty_trait_bound_hints.entry(lhs_ty).or_default();
+                    if !entry.iter().any(|(t, a)| *t == tid && a.is_empty()) {
+                        entry.push((tid, Vec::new()));
                     }
                 }
             }
@@ -1771,26 +1874,37 @@ impl Sema {
             }
         };
         let extract_rpit_parser_ioe =
-            |sema: &mut Sema| -> Option<(TypeId, Option<TypeId>, TypeId)> {
+            |sema: &mut Sema| -> Option<(TypeId, Option<TypeId>, TypeId, bool)> {
                 let ret_te = pf.decl.ret.as_ref()?;
-                let TypeExprKind::ImplTrait {
+                let TypeExprKind::ImplTrait(__it) = &ret_te.kind else {
+                    return None;
+                };
+                let ImplTraitTypeExpr {
                     bound_args,
                     assoc_bounds,
                     ..
-                } = &ret_te.kind
-                else {
-                    return None;
-                };
+                } = __it.as_ref();
                 for (bp, ba) in bound_args {
                     let last = bp.last().map(String::as_str);
                     if matches!(last, Some("Parser" | "ModalParser"))
                         && let Some(tid) = sema.resolve_trait_path(bp, pf.mod_id)
-                        && (last == Some("ModalParser")
+                    {
+                        let is_winnow = last == Some("ModalParser")
                             || sema.traits[tid.0 as usize].decl.items.iter().any(
                                 |it| matches!(it, TraitItem::Fn(fd) if fd.name == "parse_next"),
-                            ))
-                        && let Some(GenericArg::Type(i_te)) = ba.first()
-                    {
+                            );
+                        let is_nom =
+                            !is_winnow
+                                && ba.len() == 3
+                                && sema.traits[tid.0 as usize].decl.items.iter().any(
+                                    |it| matches!(it, TraitItem::Fn(fd) if fd.name == "parse"),
+                                );
+                        if !is_winnow && !is_nom {
+                            continue;
+                        }
+                        let Some(GenericArg::Type(i_te)) = ba.first() else {
+                            continue;
+                        };
                         let e_te_opt = if let Some(GenericArg::Type(e_te)) = ba.get(2) {
                             Some(e_te)
                         } else if last == Some("Parser") {
@@ -1815,6 +1929,9 @@ impl Sema {
                             _ => None,
                         };
                         let mut e_ty = sema.resolve_type(e_te, pf.mod_id, pf.self_ty).ok()?;
+                        if is_nom {
+                            return Some((i_ty, o_ty, e_ty, true));
+                        }
                         let wraps_err_mode = last == Some("ModalParser")
                             || (last == Some("Parser")
                                 && sema.resolve_trait_path(bp, pf.mod_id).is_some_and(|tid| {
@@ -1852,17 +1969,85 @@ impl Sema {
                         {
                             e_ty = em_ty;
                         }
-                        return Some((i_ty, o_ty, e_ty));
+                        return Some((i_ty, o_ty, e_ty, false));
                     }
                 }
                 None
             };
         let rpit_parser_ioe = extract_rpit_parser_ioe(self);
+        #[cfg(feature = "std")]
+        if std::env::var_os("BADC_TRACE_ERRORS").is_some()
+            && self.modules[pf.mod_id]
+                .path_prefix
+                .contains("wax::token::parse")
+            && matches!(
+                pf.decl.name.as_str(),
+                "concatenation" | "glob" | "wildcard" | "annotate" | "flags"
+            )
+        {
+            eprintln!(
+                "[BADC_TRACE_WAX] fn={} fid={} is_rpit={} rpit_parser_ioe={:?} pre_hint={:?}",
+                pf.decl.name,
+                pf.fn_id.0,
+                is_rpit,
+                rpit_parser_ioe.is_some(),
+                rpit_closure_hint.as_ref().map(|(ps, r)| (
+                    ps.iter()
+                        .map(|t| self.types.type_name(*t))
+                        .collect::<Vec<_>>(),
+                    r.map(|t| self.types.type_name(t)),
+                ))
+            );
+        }
         let rpit_closure_hint = rpit_closure_hint.or_else(|| {
-            let (i_ty, Some(o_ty), e_ty) = rpit_parser_ioe? else {
+            let (i_ty, Some(o_ty), e_ty, is_nom) = rpit_parser_ioe? else {
                 return None;
             };
             let rgid = self.core_result_gid()?;
+            if is_nom {
+                let nom_err_ty = pf
+                    .decl
+                    .ret
+                    .as_ref()
+                    .and_then(|rt| match &rt.kind {
+                        TypeExprKind::ImplTrait(__it) => {
+                            let ImplTraitTypeExpr { bound_args, .. } = __it.as_ref();
+                            bound_args.iter().find_map(|(bp, _)| {
+                                (bp.last().map(String::as_str) == Some("Parser"))
+                                    .then(|| self.resolve_trait_path(bp, pf.mod_id))
+                                    .flatten()
+                            })
+                        }
+                        _ => None,
+                    })
+                    .and_then(|tid| {
+                        let tmod = self.traits[tid.0 as usize].mod_id;
+                        self.resolve_generic_type_path(&[String::from("Err")], tmod)
+                            .or_else(|| {
+                                self.resolve_generic_type_path(
+                                    &[String::from("crate"), String::from("Err")],
+                                    tmod,
+                                )
+                            })
+                    })
+                    .and_then(|egid| {
+                        self.instantiate_generic_type_mono(
+                            egid,
+                            vec![MonoArg::Type(e_ty)],
+                            pf.decl.span,
+                        )
+                        .ok()
+                    })?;
+                let ok_tup = self.types.intern_tuple(vec![i_ty, o_ty]);
+                let res_ty = self
+                    .instantiate_generic_type_mono(
+                        rgid,
+                        vec![MonoArg::Type(ok_tup), MonoArg::Type(nom_err_ty)],
+                        pf.decl.span,
+                    )
+                    .ok()?;
+                return Some((vec![i_ty], Some(res_ty)));
+            }
             let res_ty = self
                 .instantiate_generic_type_mono(
                     rgid,
@@ -1880,7 +2065,7 @@ impl Sema {
                     .and_then(|(_, r)| (*r).and_then(|rt| extract_nom_ie(self, rt)))
             })
             .or_else(|| extract_winnow_ie(self, &sig.params, sig.self_param.is_some(), sig.ret))
-            .or_else(|| rpit_parser_ioe.map(|(i, _, e)| (i, e)));
+            .or_else(|| rpit_parser_ioe.map(|(i, _, e, _)| (i, e)));
 
         let mut bc = BodyChecker {
             sema: self,
@@ -1904,6 +2089,7 @@ impl Sema {
             rpit_iter_item,
             rpit_iter_wrapped,
             rpit_future_output,
+            rpit_deref_target,
             arg_future_output: None,
             expected_closure_sig: rpit_closure_hint.clone(),
             expected_rpit_assoc: None,
@@ -1966,6 +2152,7 @@ impl Sema {
             rechecking_deferred_block: false,
             deferred_recheck_closures: BTreeMap::new(),
             cur_local_block_span: Span::DUMMY,
+            solved_call_hints: BTreeMap::new(),
         };
 
         // Bind parameters (including pattern destructuring in parameter lists).
@@ -1999,12 +2186,12 @@ impl Sema {
                         params.push((lid, pty));
                         let hpat = bc.check_pat(pat, pty)?;
                         param_destruct_stmts.push(HirStmt::Let {
-                            pat: hpat,
-                            init: Some(HirExpr {
+                            pat: Box::new(hpat),
+                            init: Some(Box::new(HirExpr {
                                 kind: HirExprKind::Local(lid),
                                 ty: pty,
                                 span: *span,
-                            }),
+                            })),
                             span: *span,
                         });
                     }
@@ -2019,6 +2206,7 @@ impl Sema {
             None
         };
         let exp_body = if is_rpit { None } else { Some(sig.ret) };
+        let pre_rpit_wl = bc.sema.mono_worklist.len();
         let mut body = bc.check_block(&body_ast, exp_body)?;
         let final_ret = if is_rpit {
             let inferred = bc
@@ -2056,6 +2244,7 @@ impl Sema {
             if bc.rpit_needs_recheck
                 && let Some(saved_scopes) = params_scopes
             {
+                bc.sema.discard_mono_worklist_from(pre_rpit_wl);
                 bc.locals.truncate(params_locals_len);
                 bc.scopes = saved_scopes;
                 bc.uninit_locals.clear();
@@ -2160,6 +2349,7 @@ impl<'a> BodyChecker<'a> {
             rpit_iter_item: None,
             rpit_iter_wrapped: false,
             rpit_future_output: None,
+            rpit_deref_target: None,
             arg_future_output: None,
             expected_closure_sig: None,
             expected_rpit_assoc: None,
@@ -2222,6 +2412,7 @@ impl<'a> BodyChecker<'a> {
             rechecking_deferred_block: false,
             deferred_recheck_closures: BTreeMap::new(),
             cur_local_block_span: Span::DUMMY,
+            solved_call_hints: BTreeMap::new(),
         }
     }
 

@@ -510,10 +510,21 @@ pub(crate) fn read_shared_library(
     } else if badc::is_tbd(bytes) {
         let text =
             core::str::from_utf8(bytes).map_err(|_| format!("`{path}` is not UTF-8 text"))?;
-        let lib = badc::parse_tbd(
+        let sdk_root = path
+            .find("/System/Library/")
+            .or_else(|| path.find("/usr/lib/"))
+            .map(|idx| &path[..idx]);
+        let lib = badc::parse_tbd_with_reexports(
             text,
             machine_label(target_machine(target)),
             target_platform(target),
+            |install_name| {
+                let root = sdk_root?;
+                let rel = install_name.strip_prefix('/')?;
+                let stem = rel.strip_suffix(".dylib").unwrap_or(rel);
+                let cand = std::path::Path::new(root).join(format!("{stem}.tbd"));
+                std::fs::read_to_string(cand).ok()
+            },
         )
         .map_err(|e| format!("reading `{path}` as a text stub: {e}"))?;
         compatible(lib, badc::BinaryFormat::MachO)?

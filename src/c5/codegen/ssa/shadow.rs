@@ -376,8 +376,18 @@ pub(crate) fn drop_unreachable_funcs(
     }
 }
 
+#[cfg(all(feature = "std", target_os = "macos"))]
+pub(crate) fn maybe_trim_heap() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize) -> usize;
+    }
+    unsafe {
+        let _ = malloc_zone_pressure_relief(core::ptr::null_mut(), 0);
+    }
+}
+
 #[cfg(all(feature = "std", target_os = "linux", target_env = "gnu"))]
-fn maybe_trim_heap() {
+pub(crate) fn maybe_trim_heap() {
     unsafe extern "C" {
         fn malloc_trim(pad: usize) -> core::ffi::c_int;
     }
@@ -386,8 +396,11 @@ fn maybe_trim_heap() {
     }
 }
 
-#[cfg(not(all(feature = "std", target_os = "linux", target_env = "gnu")))]
-fn maybe_trim_heap() {}
+#[cfg(not(any(
+    all(feature = "std", target_os = "macos"),
+    all(feature = "std", target_os = "linux", target_env = "gnu"),
+)))]
+pub(crate) fn maybe_trim_heap() {}
 
 pub(crate) fn drop_unreachable_statics(
     funcs: &mut Vec<FunctionSsa>,

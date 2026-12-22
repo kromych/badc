@@ -2152,7 +2152,7 @@ fn unwind_free_jumps(
                     let CallOperands { args, .. } = &**cop;
                     Some(Inst::Intrinsic {
                         kind: I::SetjmpAArch64 as i64,
-                        args: alloc::vec![args[0]],
+                        args: alloc::boxed::Box::new([args[0]]),
                     })
                 }
                 Inst::CallExt {
@@ -2163,7 +2163,7 @@ fn unwind_free_jumps(
                     let CallOperands { args, .. } = &**cop;
                     Some(Inst::Intrinsic {
                         kind: I::LongjmpAArch64 as i64,
-                        args: args.clone(),
+                        args: args.clone().into_boxed_slice(),
                     })
                 }
                 _ => None,
@@ -2911,6 +2911,10 @@ pub(crate) trait LowerTarget {
     fn fixup_target_ent_pc(f: &Self::Fixup) -> usize;
     /// The placeholder is a tail branch rather than a call.
     fn fixup_is_tail(f: &Self::Fixup) -> bool;
+    /// The placeholder is a +/-4 GiB `adrp+add; blr/br` call sequence.
+    fn fixup_is_long(_f: &Self::Fixup) -> bool {
+        false
+    }
 
     /// Patch every placeholder branch with its resolved displacement.
     fn apply_fixups(
@@ -3073,18 +3077,46 @@ fn resolve_call_fixups<B: LowerTarget>(
             let instr_offset = B::fixup_native_offset(&f);
             let target_ent_pc = B::fixup_target_ent_pc(&f);
             let is_tail = B::fixup_is_tail(&f);
+            let is_long = B::fixup_is_long(&f);
             if let Some(name) = extern_pc_lookup.get(&target_ent_pc) {
-                user_extern_call_sites.push(super::UserExternCallSite {
-                    instr_offset,
-                    symbol_name: (*name).into(),
-                    is_tail,
-                });
+                if is_long {
+                    st.user_extern_data_refs.push(super::UserExternDataRef {
+                        instr_offset,
+                        symbol_name: (*name).into(),
+                        direct_pcrel: None,
+                        import_slot: false,
+                    });
+                } else {
+                    user_extern_call_sites.push(super::UserExternCallSite {
+                        instr_offset,
+                        symbol_name: (*name).into(),
+                        is_tail,
+                    });
+                }
             } else if let Some(name) = reloc_ctx.reloc_callee(instr_offset, target_ent_pc) {
-                user_extern_call_sites.push(super::UserExternCallSite {
-                    instr_offset,
-                    symbol_name: name.into(),
-                    is_tail,
-                });
+                if is_long {
+                    let direct_pcrel = if reloc_ctx.weak_target(target_ent_pc).is_some()
+                        && reloc_ctx.interposable_target(target_ent_pc).is_none()
+                    {
+                        B::WEAK_ADDR_PCREL
+                    } else {
+                        None
+                    };
+                    st.user_extern_data_refs.push(super::UserExternDataRef {
+                        instr_offset,
+                        symbol_name: name.into(),
+                        direct_pcrel,
+                        import_slot: false,
+                    });
+                } else {
+                    user_extern_call_sites.push(super::UserExternCallSite {
+                        instr_offset,
+                        symbol_name: name.into(),
+                        is_tail,
+                    });
+                }
+            } else if is_long && reloc_ctx.in_named_section(instr_offset) {
+                st.pending_func_fixups.push((instr_offset, target_ent_pc));
             } else {
                 out.push(f);
             }

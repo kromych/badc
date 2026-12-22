@@ -1277,7 +1277,7 @@ mod tests {
                     Inst::Imm(1),
                     Inst::Intrinsic {
                         kind: I::ObjectSize as i64,
-                        args: alloc::vec![1, 2],
+                        args: alloc::boxed::Box::new([1, 2]),
                     },
                 ]
                 .into(),

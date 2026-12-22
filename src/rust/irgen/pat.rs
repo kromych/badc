@@ -342,7 +342,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.switch_to(bb_ok);
                 }
             }
-            HirPatKind::IntRange { lo, hi, inclusive } => {
+            HirPatKind::IntRange(ir) => {
+                let HirIntRangePat { lo, hi, inclusive } = ir.as_ref();
                 if let Some(fb) = fail_bb {
                     let signed = self.types().is_signed_int(ty);
                     let in_range = if matches!(
@@ -408,11 +409,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.b.switch_to(bb_ok);
                 }
             }
-            HirPatKind::EnumVariant {
-                variant_idx,
-                discriminant,
-                fields,
-            } => {
+            HirPatKind::EnumVariant(ev) => {
+                let HirEnumVariantPat {
+                    variant_idx,
+                    discriminant,
+                    fields,
+                } = ev.as_ref();
                 let (has_payload, tag_ty, payload_off, vfields, niche, tagless_zst) =
                     match self.types().get(ty).clone() {
                         TypeKind::Enum(e) => (
@@ -641,12 +643,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     self.emit_pat_with_addr(ev, Some(eaddr), elem_ty, epat, fail_bb);
                 }
             }
-            HirPatKind::Slice {
-                prefix,
-                has_rest,
-                rest_binding,
-                suffix,
-            } => {
+            HirPatKind::Slice(sp) => {
+                let HirSlicePat {
+                    prefix,
+                    has_rest,
+                    rest_binding,
+                    suffix,
+                } = sp.as_ref();
                 let (data_ptr, len_v, elem_ty) = match self.types().get(ty).clone() {
                     TypeKind::Array { elem, len } => {
                         let a = src_addr.unwrap_or_else(|| self.materialize_addr(val, ty));
@@ -1509,11 +1512,12 @@ fn extract_arm_switch<'p>(
                 false
             }
         }
-        HirPatKind::EnumVariant {
-            variant_idx,
-            discriminant,
-            fields,
-        } => {
+        HirPatKind::EnumVariant(ev) => {
+            let HirEnumVariantPat {
+                variant_idx,
+                discriminant,
+                fields,
+            } = ev.as_ref();
             if cur_depth != deref_depth {
                 return false;
             }
@@ -1555,7 +1559,8 @@ fn extract_arm_switch<'p>(
             ));
             true
         }
-        HirPatKind::IntRange { lo, hi, inclusive } => {
+        HirPatKind::IntRange(ir) => {
+            let HirIntRangePat { lo, hi, inclusive } = ir.as_ref();
             if cur_depth != deref_depth {
                 return false;
             }
@@ -1603,7 +1608,8 @@ fn merge_scalar_or_ranges(alts: &[HirPat], signed: bool) -> Option<Vec<(i64, i64
                 out.push((*v, *v));
                 true
             }
-            HirPatKind::IntRange { lo, hi, inclusive } => {
+            HirPatKind::IntRange(ir) => {
+                let HirIntRangePat { lo, hi, inclusive } = ir.as_ref();
                 let end = if *inclusive {
                     *hi
                 } else {
@@ -1673,14 +1679,13 @@ fn pat_has_or(pat: &HirPat) -> bool {
         HirPatKind::Or(_) => true,
         HirPatKind::Binding { subpat, .. } => subpat.as_deref().is_some_and(pat_has_or),
         HirPatKind::Deref(inner) => pat_has_or(inner),
-        HirPatKind::EnumVariant { fields, .. } | HirPatKind::Struct { fields } => {
-            fields.iter().any(|(_, p)| pat_has_or(p))
-        }
+        HirPatKind::EnumVariant(ev) => ev.fields.iter().any(|(_, p)| pat_has_or(p)),
+        HirPatKind::Struct { fields } => fields.iter().any(|(_, p)| pat_has_or(p)),
         HirPatKind::Tuple { elems } | HirPatKind::Array { elems } => {
             elems.iter().any(|(_, p)| pat_has_or(p))
         }
-        HirPatKind::Slice { prefix, suffix, .. } => {
-            prefix.iter().any(pat_has_or) || suffix.iter().any(pat_has_or)
+        HirPatKind::Slice(sp) => {
+            sp.prefix.iter().any(pat_has_or) || sp.suffix.iter().any(pat_has_or)
         }
         _ => false,
     }
@@ -1716,18 +1721,14 @@ fn expand_or_pats(pat: &HirPat) -> Vec<HirPat> {
                 span: pat.span,
             })
             .collect(),
-        HirPatKind::EnumVariant {
-            variant_idx,
-            discriminant,
-            fields,
-        } => expand_indexed_pats(fields)
+        HirPatKind::EnumVariant(ev) => expand_indexed_pats(&ev.fields)
             .into_iter()
             .map(|fs| HirPat {
-                kind: HirPatKind::EnumVariant {
-                    variant_idx: *variant_idx,
-                    discriminant: *discriminant,
+                kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
+                    variant_idx: ev.variant_idx,
+                    discriminant: ev.discriminant,
                     fields: fs,
-                },
+                })),
                 ty: pat.ty,
                 span: pat.span,
             })

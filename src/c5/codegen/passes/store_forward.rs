@@ -3035,7 +3035,7 @@ mod tests {
                 },
                 Inst::InlineAsm {
                     asm,
-                    args: Vec::new()
+                    args: alloc::boxed::Box::new([])
                 },
                 Inst::Load {
                     addr: 0,
@@ -3883,7 +3883,7 @@ mod tests {
             },
             Inst::InlineAsm {
                 asm,
-                args: Vec::new(),
+                args: alloc::boxed::Box::new([]),
             },
         ];
         for barrier in barriers {

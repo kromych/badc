@@ -197,7 +197,12 @@ pub(super) fn collect_local_item_names(items: &[Item], out: &mut BTreeSet<String
     // and macros live in separate namespaces (e.g. `use perf::*; pub fn perf`).
     for item in items {
         match &item.kind {
-            ItemKind::Mod { name, .. } | ItemKind::TypeAlias { name, .. } => {
+            ItemKind::TypeAlias(__ta) => {
+                let TypeAliasDecl { name, .. } = __ta.as_ref();
+                out.insert(name.clone());
+            }
+            ItemKind::Mod(__md) => {
+                let ModDecl { name, .. } = __md.as_ref();
                 out.insert(name.clone());
             }
             ItemKind::Struct(s) => {
@@ -337,14 +342,17 @@ pub(super) fn collect_ast_crate_refs(
         }
         match &item.kind {
             ItemKind::Use(tree) => collect_use_roots(tree, false, all_names, locals, out),
-            ItemKind::ExternCrate { name, .. } => {
+            ItemKind::ExternCrate(__ec) => {
+                let ExternCrateDecl { name, .. } = __ec.as_ref();
                 if all_names.contains(name) {
                     out.insert(name.clone());
                 }
             }
-            ItemKind::Mod {
-                items: Some(inner), ..
-            } => {
+            ItemKind::Mod(__md)
+                if let ModDecl {
+                    items: Some(inner), ..
+                } = __md.as_ref() =>
+            {
                 let mut inner_locals = locals.clone();
                 collect_local_item_names(inner, &mut inner_locals);
                 collect_ast_crate_refs(inner, all_names, &inner_locals, out);
@@ -404,7 +412,10 @@ pub(super) fn collect_ast_crate_refs(
                     }
                 }
             }
-            ItemKind::TypeAlias { ty, .. } => collect_ty_crate_refs(ty, all_names, locals, out),
+            ItemKind::TypeAlias(__ta) => {
+                let TypeAliasDecl { ty, .. } = __ta.as_ref();
+                collect_ty_crate_refs(ty, all_names, locals, out)
+            }
             ItemKind::Const(c) => {
                 collect_ty_crate_refs(&c.ty, all_names, locals, out);
                 collect_expr_crate_refs(&c.init, all_names, locals, out);
@@ -492,7 +503,8 @@ pub(super) fn collect_ty_crate_refs(
                 collect_ty_crate_refs(e, all_names, locals, out);
             }
         }
-        TypeExprKind::FnPtr { params, ret, .. } => {
+        TypeExprKind::FnPtr(__fp) => {
+            let FnPtrTypeExpr { params, ret, .. } = __fp.as_ref();
             for p in params {
                 collect_ty_crate_refs(p, all_names, locals, out);
             }
@@ -500,11 +512,12 @@ pub(super) fn collect_ty_crate_refs(
                 collect_ty_crate_refs(r, all_names, locals, out);
             }
         }
-        TypeExprKind::Qualified {
-            self_ty,
-            trait_path,
-            ..
-        } => {
+        TypeExprKind::Qualified(__qt) => {
+            let QualifiedTypeExpr {
+                self_ty,
+                trait_path,
+                ..
+            } = __qt.as_ref();
             collect_ty_crate_refs(self_ty, all_names, locals, out);
             if let Some(tp) = trait_path {
                 record_path_root(tp, all_names, locals, out);
@@ -522,9 +535,10 @@ pub(super) fn collect_block_crate_refs(
 ) {
     for stmt in &b.stmts {
         match &stmt.kind {
-            StmtKind::Let {
-                ty, init, else_blk, ..
-            } => {
+            StmtKind::Let(__ls) => {
+                let LetStmt {
+                    ty, init, else_blk, ..
+                } = __ls.as_ref();
                 if let Some(t) = ty {
                     collect_ty_crate_refs(t, all_names, locals, out);
                 }
@@ -553,11 +567,9 @@ pub(super) fn collect_expr_crate_refs(
     out: &mut BTreeSet<String>,
 ) {
     match &e.kind {
-        ExprKind::Path {
-            segs,
-            parent_ty_args,
-            ty_args,
-        } => {
+        ExprKind::Path { segs, args: __pa } => {
+            let parent_ty_args = __pa.parent_ty_args();
+            let ty_args = __pa.ty_args();
             record_path_root(segs, all_names, locals, out);
             for a in parent_ty_args.iter().chain(ty_args.iter()) {
                 if let GenericArg::Type(t) = a {
@@ -571,12 +583,13 @@ pub(super) fn collect_expr_crate_refs(
                 collect_expr_crate_refs(a, all_names, locals, out);
             }
         }
-        ExprKind::MethodCall {
-            receiver,
-            ty_args,
-            args,
-            ..
-        } => {
+        ExprKind::MethodCall(__mc) => {
+            let MethodCallExpr {
+                receiver,
+                ty_args,
+                args,
+                ..
+            } = __mc.as_ref();
             collect_expr_crate_refs(receiver, all_names, locals, out);
             for a in ty_args {
                 if let GenericArg::Type(t) = a {
@@ -613,9 +626,10 @@ pub(super) fn collect_expr_crate_refs(
             collect_expr_crate_refs(value, all_names, locals, out);
             collect_expr_crate_refs(count, all_names, locals, out);
         }
-        ExprKind::StructLit {
-            path, fields, base, ..
-        } => {
+        ExprKind::StructLit(__sl) => {
+            let StructLitExpr {
+                path, fields, base, ..
+            } = __sl.as_ref();
             record_path_root(path, all_names, locals, out);
             for (_, fe) in fields {
                 collect_expr_crate_refs(fe, all_names, locals, out);
@@ -638,12 +652,13 @@ pub(super) fn collect_expr_crate_refs(
                 collect_expr_crate_refs(ee, all_names, locals, out);
             }
         }
-        ExprKind::IfLet {
-            scrutinee,
-            then_blk,
-            else_expr,
-            ..
-        } => {
+        ExprKind::IfLet(__il) => {
+            let IfLetExpr {
+                scrutinee,
+                then_blk,
+                else_expr,
+                ..
+            } = __il.as_ref();
             collect_expr_crate_refs(scrutinee, all_names, locals, out);
             collect_block_crate_refs(then_blk, all_names, locals, out);
             if let Some(ee) = else_expr {
@@ -659,18 +674,21 @@ pub(super) fn collect_expr_crate_refs(
                 collect_expr_crate_refs(&arm.body, all_names, locals, out);
             }
         }
-        ExprKind::While { cond, body, .. } => {
+        ExprKind::While(__wh) => {
+            let WhileExpr { cond, body, .. } = __wh.as_ref();
             collect_expr_crate_refs(cond, all_names, locals, out);
             collect_block_crate_refs(body, all_names, locals, out);
         }
-        ExprKind::WhileLet {
-            scrutinee, body, ..
-        } => {
+        ExprKind::WhileLet(__wl) => {
+            let WhileLetExpr {
+                scrutinee, body, ..
+            } = __wl.as_ref();
             collect_expr_crate_refs(scrutinee, all_names, locals, out);
             collect_block_crate_refs(body, all_names, locals, out);
         }
         ExprKind::Loop { body, .. } => collect_block_crate_refs(body, all_names, locals, out),
-        ExprKind::For { iter, body, .. } => {
+        ExprKind::For(__fe) => {
+            let ForExpr { iter, body, .. } = __fe.as_ref();
             collect_expr_crate_refs(iter, all_names, locals, out);
             collect_block_crate_refs(body, all_names, locals, out);
         }
@@ -680,13 +698,15 @@ pub(super) fn collect_expr_crate_refs(
             }
             collect_expr_crate_refs(body, all_names, locals, out);
         }
-        ExprKind::Async { body, ret, .. } => {
+        ExprKind::Async(__ae) => {
+            let AsyncExpr { body, ret, .. } = __ae.as_ref();
             if let Some(r) = ret {
                 collect_ty_crate_refs(r, all_names, locals, out);
             }
             collect_block_crate_refs(body, all_names, locals, out);
         }
-        ExprKind::InlineAsm { operands, .. } => {
+        ExprKind::InlineAsm(__ia) => {
+            let InlineAsmExpr { operands, .. } = __ia.as_ref();
             for op in operands {
                 match &op.kind {
                     AsmOperandKind::In { expr, .. } | AsmOperandKind::Const(expr) => {
@@ -734,11 +754,12 @@ pub(super) fn collect_expr_crate_refs(
         ExprKind::Let { scrutinee, .. } => {
             collect_expr_crate_refs(scrutinee, all_names, locals, out)
         }
-        ExprKind::QualifiedPath {
-            self_ty,
-            trait_path,
-            ..
-        } => {
+        ExprKind::QualifiedPath(__qe) => {
+            let QualifiedPathExpr {
+                self_ty,
+                trait_path,
+                ..
+            } = __qe.as_ref();
             collect_ty_crate_refs(self_ty, all_names, locals, out);
             if let Some(tp) = trait_path {
                 record_path_root(tp, all_names, locals, out);
@@ -1768,9 +1789,11 @@ pub(super) fn run_and_splice(
                                     });
                                 }
                                 match &mut it.kind {
-                                    ItemKind::Mod {
-                                        items: Some(sub), ..
-                                    } => tag_origin_file_items(sub, vpath),
+                                    ItemKind::Mod(md) => {
+                                        if let Some(sub) = &mut md.items {
+                                            tag_origin_file_items(sub, vpath);
+                                        }
+                                    }
                                     ItemKind::Impl(imp) => {
                                         tag_origin_file_items(&mut imp.items, vpath);
                                     }
@@ -1852,7 +1875,7 @@ pub(super) fn run_and_splice(
                     .map(|it| {
                         let sp = it.span;
                         Stmt {
-                            kind: StmtKind::Item(it),
+                            kind: StmtKind::Item(Box::new(it)),
                             span: sp,
                         }
                     })
@@ -1895,12 +1918,14 @@ pub(super) fn is_path_in_extern_block(root_items: &[Item], ast_path: &[AstStep])
         cur = match (cur, step) {
             (RefCur::Items(list), AstStep::Mod(i)) => match &list.get(*i) {
                 Some(Item {
-                    kind:
-                        ItemKind::Mod {
-                            items: Some(inner), ..
-                        },
+                    kind: ItemKind::Mod(__md),
                     ..
-                }) => RefCur::Items(inner),
+                }) if let ModDecl {
+                    items: Some(inner), ..
+                } = __md.as_ref() =>
+                {
+                    RefCur::Items(inner)
+                }
                 _ => return false,
             },
             (RefCur::Items(list), AstStep::Const(i)) => match &list.get(*i) {
@@ -1952,9 +1977,13 @@ pub(super) fn is_path_in_extern_block(root_items: &[Item], ast_path: &[AstStep])
                     kind: StmtKind::Item(it),
                     ..
                 }) => match &it.kind {
-                    ItemKind::Mod {
-                        items: Some(inner), ..
-                    } => RefCur::Items(inner),
+                    ItemKind::Mod(__md)
+                        if let ModDecl {
+                            items: Some(inner), ..
+                        } = __md.as_ref() =>
+                    {
+                        RefCur::Items(inner)
+                    }
                     ItemKind::Const(c) => RefCur::Expr(&c.init),
                     ItemKind::Fn(f) => match f.body.as_deref() {
                         Some(b) => RefCur::Block(b),
@@ -1975,19 +2004,21 @@ pub(super) fn is_path_in_extern_block(root_items: &[Item], ast_path: &[AstStep])
             },
             (RefCur::Block(blk), AstStep::StmtLetInit(si)) => match blk.stmts.get(*si) {
                 Some(Stmt {
-                    kind: StmtKind::Let { init: Some(e), .. },
+                    kind: StmtKind::Let(__ls),
                     ..
-                }) => RefCur::Expr(e),
+                }) if let LetStmt { init: Some(e), .. } = __ls.as_ref() => RefCur::Expr(e),
                 _ => return false,
             },
             (RefCur::Block(blk), AstStep::StmtLetElse(si)) => match blk.stmts.get(*si) {
                 Some(Stmt {
-                    kind:
-                        StmtKind::Let {
-                            else_blk: Some(b), ..
-                        },
+                    kind: StmtKind::Let(__ls),
                     ..
-                }) => RefCur::Block(b),
+                }) if let LetStmt {
+                    else_blk: Some(b), ..
+                } = __ls.as_ref() =>
+                {
+                    RefCur::Block(b)
+                }
                 _ => return false,
             },
             (RefCur::Block(blk), AstStep::BlockTail) => match blk.tail.as_deref() {
@@ -2007,12 +2038,9 @@ pub(super) fn is_path_in_extern_block(root_items: &[Item], ast_path: &[AstStep])
             if matches!(
                 blk.stmts.get(last_si),
                 Some(Stmt {
-                    kind: StmtKind::Item(Item {
-                        kind: ItemKind::ExternBlock(_),
-                        ..
-                    }),
+                    kind: StmtKind::Item(it),
                     ..
-                })
+                }) if matches!(it.kind, ItemKind::ExternBlock(_))
             )
     )
 }
@@ -2030,9 +2058,7 @@ pub(super) fn resolve_target_mut<'a>(
     for step in ast_path {
         cur = match (cur, step) {
             (Cursor::Items(items), AstStep::Mod(idx)) => match &mut items.get_mut(*idx)?.kind {
-                ItemKind::Mod {
-                    items: Some(inner), ..
-                } => Cursor::Items(inner),
+                ItemKind::Mod(md) => Cursor::Items(md.items.as_mut()?),
                 _ => return None,
             },
             (Cursor::Items(items), AstStep::Const(idx)) => match &mut items.get_mut(*idx)?.kind {
@@ -2065,9 +2091,7 @@ pub(super) fn resolve_target_mut<'a>(
             (Cursor::Block(block), AstStep::StmtItem(si)) => {
                 match &mut block.stmts.get_mut(*si)?.kind {
                     StmtKind::Item(item) => match &mut item.kind {
-                        ItemKind::Mod {
-                            items: Some(inner), ..
-                        } => Cursor::Items(inner),
+                        ItemKind::Mod(md) => Cursor::Items(md.items.as_mut()?),
                         ItemKind::Const(c) => Cursor::Expr(&mut c.init),
                         ItemKind::Fn(f) => Cursor::Block(std::rc::Rc::make_mut(f.body.as_mut()?)),
                         ItemKind::Impl(imp) => Cursor::Items(&mut imp.items),
@@ -2085,17 +2109,13 @@ pub(super) fn resolve_target_mut<'a>(
             }
             (Cursor::Block(block), AstStep::StmtLetInit(si)) => {
                 match &mut block.stmts.get_mut(*si)?.kind {
-                    StmtKind::Let {
-                        init: Some(expr), ..
-                    } => Cursor::Expr(expr),
+                    StmtKind::Let(ls) => Cursor::Expr(ls.init.as_mut()?),
                     _ => return None,
                 }
             }
             (Cursor::Block(block), AstStep::StmtLetElse(si)) => {
                 match &mut block.stmts.get_mut(*si)?.kind {
-                    StmtKind::Let {
-                        else_blk: Some(eb), ..
-                    } => Cursor::Block(eb),
+                    StmtKind::Let(ls) => Cursor::Block(ls.else_blk.as_mut()?),
                     _ => return None,
                 }
             }
@@ -2109,20 +2129,16 @@ pub(super) fn resolve_target_mut<'a>(
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprIfThen) => match &mut expr.kind {
-                ExprKind::If { then_blk, .. } | ExprKind::IfLet { then_blk, .. } => {
-                    Cursor::Block(then_blk)
-                }
+                ExprKind::If { then_blk, .. } => Cursor::Block(then_blk),
+                ExprKind::IfLet(il) => Cursor::Block(&mut il.then_blk),
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprIfElse) => match &mut expr.kind {
                 ExprKind::If {
                     else_expr: Some(ee),
                     ..
-                }
-                | ExprKind::IfLet {
-                    else_expr: Some(ee),
-                    ..
                 } => Cursor::Expr(ee),
+                ExprKind::IfLet(il) => Cursor::Expr(il.else_expr.as_deref_mut()?),
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprMatchScrutinee) => match &mut expr.kind {
@@ -2134,10 +2150,10 @@ pub(super) fn resolve_target_mut<'a>(
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprLoopBody) => match &mut expr.kind {
-                ExprKind::Loop { body, .. }
-                | ExprKind::While { body, .. }
-                | ExprKind::WhileLet { body, .. }
-                | ExprKind::For { body, .. } => Cursor::Block(body),
+                ExprKind::Loop { body, .. } => Cursor::Block(body),
+                ExprKind::For(fe) => Cursor::Block(&mut fe.body),
+                ExprKind::While(wh) => Cursor::Block(&mut wh.body),
+                ExprKind::WhileLet(wl) => Cursor::Block(&mut wl.body),
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprCallArg(ai)) => match &mut expr.kind {
@@ -2145,11 +2161,11 @@ pub(super) fn resolve_target_mut<'a>(
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprMethodRecv) => match &mut expr.kind {
-                ExprKind::MethodCall { receiver, .. } => Cursor::Expr(receiver),
+                ExprKind::MethodCall(mc) => Cursor::Expr(&mut mc.receiver),
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprMethodArg(ai)) => match &mut expr.kind {
-                ExprKind::MethodCall { args, .. } => Cursor::Expr(args.get_mut(*ai)?),
+                ExprKind::MethodCall(mc) => Cursor::Expr(mc.args.get_mut(*ai)?),
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprClosureBody) => match &mut expr.kind {
@@ -2157,7 +2173,7 @@ pub(super) fn resolve_target_mut<'a>(
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprAsyncBody) => match &mut expr.kind {
-                ExprKind::Async { body, .. } => Cursor::Block(body),
+                ExprKind::Async(ae) => Cursor::Block(&mut ae.body),
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprUnary) => match &mut expr.kind {
@@ -2195,9 +2211,8 @@ pub(super) fn resolve_target_mut<'a>(
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprLetScrutinee) => match &mut expr.kind {
-                ExprKind::IfLet { scrutinee, .. } | ExprKind::Let { scrutinee, .. } => {
-                    Cursor::Expr(scrutinee)
-                }
+                ExprKind::Let { scrutinee, .. } => Cursor::Expr(scrutinee),
+                ExprKind::IfLet(il) => Cursor::Expr(&mut il.scrutinee),
                 _ => return None,
             },
             (Cursor::Expr(expr), AstStep::ExprAssignRhs) => match &mut expr.kind {

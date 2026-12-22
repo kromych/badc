@@ -544,7 +544,10 @@ pub(crate) enum Inst {
     /// arg. Most intrinsics return a value (alloca's new pointer,
     /// setjmp's 0-on-initial-call); longjmp does not return at
     /// all.
-    Intrinsic { kind: i64, args: Vec<ValueId> },
+    Intrinsic {
+        kind: i64,
+        args: alloc::boxed::Box<[ValueId]>,
+    },
     /// One x86 SIMD instruction. `op` indexes
     /// [`crate::c5::x86_simd::OPS`]; `imm` is the encoded immediate, or
     /// `None` for a shift whose count is not a constant. `args` start with
@@ -555,7 +558,7 @@ pub(crate) enum Inst {
     Simd {
         op: u32,
         imm: Option<u8>,
-        args: Vec<ValueId>,
+        args: alloc::boxed::Box<[ValueId]>,
     },
     /// The GNU vector extension's element-wise `op` over two vectors of
     /// `bytes` bytes, 16 held as `V128` values and 8 as the `F64` bits of a
@@ -626,7 +629,7 @@ pub(crate) enum Inst {
     SimdVal {
         op: u32,
         imm: Option<u8>,
-        args: Vec<ValueId>,
+        args: alloc::boxed::Box<[ValueId]>,
     },
     /// GNU C extended inline asm with operands (`asm(template : outputs :
     /// inputs : clobbers)`). `asm` carries the template, per-operand
@@ -640,7 +643,7 @@ pub(crate) enum Inst {
     /// stores the outputs back through their addresses.
     InlineAsm {
         asm: alloc::boxed::Box<AsmBlock>,
-        args: Vec<ValueId>,
+        args: alloc::boxed::Box<[ValueId]>,
     },
     /// Marks the function as using `alloca` / VLAs when non-zero: the
     /// frame slot the parser reserves for the alloca bookkeeping, a
@@ -700,7 +703,7 @@ pub(crate) enum Inst {
     /// when the return moves them.
     AggParts {
         desc: u32,
-        parts: Vec<ValueId>,
+        parts: alloc::boxed::Box<[ValueId]>,
         fp_mask: u64,
     },
     /// SSA phi: at a join block where a promoted slot has more
@@ -3605,12 +3608,17 @@ impl FunctionSsa {
 /// along existing call edges, so membership computed on pre-inline
 /// bodies is stable for a whole inline run.
 pub(crate) fn sp_asm_reachers(funcs: &[FunctionSsa]) -> alloc::collections::BTreeSet<usize> {
+    let n = funcs.len();
+    let mut tainted: Vec<bool> = funcs.iter().map(|f| f.has_sp_asm()).collect();
+    let mut work: Vec<usize> = (0..n).filter(|&v| tainted[v]).collect();
+    if work.is_empty() {
+        return alloc::collections::BTreeSet::new();
+    }
     let idx_of: alloc::collections::BTreeMap<usize, usize> = funcs
         .iter()
         .enumerate()
         .map(|(i, f)| (f.ent_pc, i))
         .collect();
-    let n = funcs.len();
     let mut preds: Vec<Vec<usize>> = alloc::vec![Vec::new(); n];
     for (v, f) in funcs.iter().enumerate() {
         for inst in &f.insts {
@@ -3621,8 +3629,6 @@ pub(crate) fn sp_asm_reachers(funcs: &[FunctionSsa]) -> alloc::collections::BTre
             }
         }
     }
-    let mut tainted: Vec<bool> = funcs.iter().map(|f| f.has_sp_asm()).collect();
-    let mut work: Vec<usize> = (0..n).filter(|&v| tainted[v]).collect();
     while let Some(v) = work.pop() {
         for &p in &preds[v] {
             if !tainted[p] {
@@ -3852,13 +3858,13 @@ mod tests {
 
     use super::*;
 
-    /// The call operands live out of line and an aggregate's part mask is
-    /// one word, so an instruction is five words, not the twenty of the
-    /// call variants' fields.
+    /// The call operands live out of line, an aggregate's part mask is one
+    /// word, and variable operand lists use boxed slices, so an instruction
+    /// is four words, not the twenty of the call variants' fields.
     #[cfg(target_pointer_width = "64")]
     #[test]
-    fn an_instruction_is_five_words() {
-        assert_eq!(core::mem::size_of::<Inst>(), 40);
+    fn an_instruction_is_four_words() {
+        assert_eq!(core::mem::size_of::<Inst>(), 32);
         assert_eq!(core::mem::align_of::<Inst>(), 8);
     }
 
@@ -4070,7 +4076,7 @@ mod tests {
             (
                 Inst::Intrinsic {
                     kind: 0,
-                    args: alloc::vec![7, 8]
+                    args: alloc::boxed::Box::new([7, 8])
                 },
                 alloc::vec![7, 8]
             ),

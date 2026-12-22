@@ -83,7 +83,7 @@ fn extract_naked_asm_block(block: &HirBlock) -> Option<&str> {
 
 fn extract_naked_asm(expr: &HirExpr) -> Option<&str> {
     match &expr.kind {
-        HirExprKind::NakedAsm { template, .. } => Some(template.as_str()),
+        HirExprKind::NakedAsm(na) => Some(na.template.as_str()),
         HirExprKind::Block { block, .. } => extract_naked_asm_block(block),
         _ => None,
     }
@@ -1099,11 +1099,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         mutable: bool,
     ) -> (ValueId, bool /*packed*/) {
         match &expr.kind {
-            HirExprKind::ConstBytes {
-                bytes,
-                align,
-                relocs,
-            } if !mutable => {
+            HirExprKind::ConstBytes(cb) if !mutable => {
+                let HirConstBytes {
+                    bytes,
+                    align,
+                    relocs,
+                } = cb.as_ref();
                 let ty_sz = self.types().size_of(expr.ty) as usize;
                 let ty_al = self.types().align_of(expr.ty).max(1) as usize;
                 let off =
@@ -1263,10 +1264,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     then_blk,
                     else_expr,
                 } => return self.eval_if(cond, then_blk, else_expr.as_deref(), ty, Some(d)),
-                HirExprKind::Match {
-                    scrutinee, arms, ..
-                } => {
-                    return self.eval_match_into(scrutinee, arms, ty, Some(d));
+                HirExprKind::Match(m) => {
+                    return self.eval_match_into(&m.scrutinee, &m.arms, ty, Some(d));
                 }
                 HirExprKind::StructInit { fields } => {
                     return self.eval_struct_init(fields, ty, Some(d));
@@ -1274,12 +1273,14 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 HirExprKind::TupleInit(elems) => {
                     return self.eval_tuple_init(elems, ty, Some(d));
                 }
-                HirExprKind::EnumInit {
-                    variant_idx,
-                    discriminant,
-                    fields,
-                } => {
-                    return self.eval_enum_init(*variant_idx, *discriminant, fields, ty, Some(d));
+                HirExprKind::EnumInit(ei) => {
+                    return self.eval_enum_init(
+                        ei.variant_idx,
+                        ei.discriminant,
+                        &ei.fields,
+                        ty,
+                        Some(d),
+                    );
                 }
                 HirExprKind::ArrayInit(elems) => {
                     return self.eval_array_init(elems, ty, Some(d));
@@ -1333,7 +1334,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         );
                     }
                 }
-                HirExprKind::CallIndirect { callee, args } => {
+                HirExprKind::CallIndirect(ci) => {
+                    let HirCallIndirect { callee, args } = ci.as_ref();
                     if let AggDst::FreshSlot(slot) = d {
                         let cv = self.eval_expr(callee);
                         if self.terminated {
@@ -1356,14 +1358,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                         );
                     }
                 }
-                HirExprKind::DynMethodCall {
-                    receiver,
-                    slot: vslot,
-                    args,
-                    self_param_ty,
-                    param_tys,
-                    ret_ty,
-                } => {
+                HirExprKind::DynMethodCall(dmc) => {
+                    let HirDynMethodCall {
+                        receiver,
+                        slot: vslot,
+                        args,
+                        self_param_ty,
+                        param_tys,
+                        ret_ty,
+                    } = dmc.as_ref();
                     if let AggDst::FreshSlot(slot) = d {
                         let rv = self.eval_expr(receiver);
                         if self.terminated {
@@ -1496,11 +1499,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     IrVal::Scalar(self.b.imm_code(pc))
                 }
             }
-            HirExprKind::ConstBytes {
-                bytes,
-                align,
-                relocs,
-            } => {
+            HirExprKind::ConstBytes(cb) => {
+                let HirConstBytes {
+                    bytes,
+                    align,
+                    relocs,
+                } = cb.as_ref();
                 let ty_sz = self.types().size_of(ty) as usize;
                 if relocs.is_empty() && bytes.len() < ty_sz && bytes.iter().all(|&b| b == 0) {
                     let addr = self.alloc_temp_addr(ty);
@@ -1559,9 +1563,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 then_blk,
                 else_expr,
             } => self.eval_if(cond, then_blk, else_expr.as_deref(), ty, None),
-            HirExprKind::Match {
-                scrutinee, arms, ..
-            } => self.eval_match_into(scrutinee, arms, ty, None),
+            HirExprKind::Match(m) => self.eval_match_into(&m.scrutinee, &m.arms, ty, None),
             HirExprKind::Loop { label_id, body } => {
                 let bb_head = self.b.new_block();
                 let bb_exit = self.b.new_block();
@@ -1839,7 +1841,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     None,
                 )
             }
-            HirExprKind::CallIndirect { callee, args } => {
+            HirExprKind::CallIndirect(ci) => {
+                let HirCallIndirect { callee, args } = ci.as_ref();
                 let cv = self.eval_expr(callee);
                 if self.terminated {
                     return IrVal::Void;
@@ -1921,14 +1924,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     })
                 }
             }
-            HirExprKind::DynMethodCall {
-                receiver,
-                slot,
-                args,
-                self_param_ty,
-                param_tys,
-                ret_ty,
-            } => {
+            HirExprKind::DynMethodCall(dmc) => {
+                let HirDynMethodCall {
+                    receiver,
+                    slot,
+                    args,
+                    self_param_ty,
+                    param_tys,
+                    ret_ty,
+                } = dmc.as_ref();
                 let rv = self.eval_expr(receiver);
                 if self.terminated {
                     return IrVal::Void;
@@ -1974,11 +1978,9 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 }
                 IrVal::Addr(addr)
             }
-            HirExprKind::EnumInit {
-                variant_idx,
-                discriminant,
-                fields,
-            } => self.eval_enum_init(*variant_idx, *discriminant, fields, ty, None),
+            HirExprKind::EnumInit(ei) => {
+                self.eval_enum_init(ei.variant_idx, ei.discriminant, &ei.fields, ty, None)
+            }
             HirExprKind::TupleInit(elems) => self.eval_tuple_init(elems, ty, None),
             HirExprKind::ArrayInit(elems) => self.eval_array_init(elems, ty, None),
             HirExprKind::ArrayRepeat { value, len } => {
@@ -2108,14 +2110,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.store_irval_to_addr(dst_addr, rv, val_ty, *unaligned);
                 IrVal::Void
             }
-            HirExprKind::AtomicOp {
-                op,
-                order,
-                ptr,
-                val,
-                val2,
-                elem_ty,
-            } => {
+            HirExprKind::AtomicOp(ao) => {
+                let HirAtomicOpExpr {
+                    op,
+                    order,
+                    ptr,
+                    val,
+                    val2,
+                    elem_ty,
+                } = ao.as_ref();
                 let ord = match order {
                     HirMemOrder::Relaxed => MemOrder::Relaxed,
                     HirMemOrder::Acquire => MemOrder::Acquire,
@@ -2330,10 +2333,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             HirExprKind::BuiltinFloat { op, lhs, rhs } => {
                 self.eval_builtin_float(*op, lhs, rhs.as_deref(), ty)
             }
-            HirExprKind::NakedAsm { template, .. } => {
+            HirExprKind::NakedAsm(na) => {
                 let _ = self.b.inline_asm(
                     alloc::boxed::Box::new(AsmBlock {
-                        template: template.as_bytes().to_vec(),
+                        template: na.template.as_bytes().to_vec(),
                         operands: Vec::new(),
                         clobber_regs: 0,
                         clobber_fp_regs: 0,
@@ -2345,36 +2348,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 );
                 IrVal::Void
             }
-            HirExprKind::InlineAsm {
-                template,
-                operands,
-                labels,
-                clobber_regs,
-                clobber_fp_regs,
-                clobber_memory,
-                volatile,
-                noreturn,
-                ..
-            } => self.eval_inline_asm(
-                template,
-                operands,
-                labels,
-                *clobber_regs,
-                *clobber_fp_regs,
-                *clobber_memory,
-                *volatile,
-                *noreturn,
+            HirExprKind::InlineAsm(asm) => self.eval_inline_asm(
+                &asm.template,
+                &asm.operands,
+                &asm.labels,
+                asm.clobber_regs,
+                asm.clobber_fp_regs,
+                asm.clobber_memory,
+                asm.volatile,
+                asm.noreturn,
             ),
-            HirExprKind::FormatPrint {
-                stderr,
-                newline,
-                fmt,
-                args,
-            } => {
-                self.emit_format_print(*stderr, *newline, fmt, args);
+            HirExprKind::FormatPrint(fp) => {
+                self.emit_format_print(fp.stderr, fp.newline, &fp.fmt, &fp.args);
                 IrVal::Void
             }
-            HirExprKind::Panic { fmt, args } => {
+            HirExprKind::Panic(p) => {
+                let HirPanic { fmt, args } = p.as_ref();
                 if self.m.freestanding || self.m.hir.panic_handler.is_some() {
                     self.emit_freestanding_panic(fmt.as_deref().unwrap_or("panicked"));
                     return IrVal::Void;
@@ -2402,12 +2391,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.terminated = true;
                 IrVal::Void
             }
-            HirExprKind::AssertEq {
-                is_ne,
-                lhs,
-                rhs,
-                msg,
-            } => {
+            HirExprKind::AssertEq(ae) => {
+                let HirAssertEq {
+                    is_ne,
+                    lhs,
+                    rhs,
+                    msg,
+                } = ae.as_ref();
                 let lv = self.eval_expr(lhs);
                 if self.terminated {
                     return IrVal::Void;
@@ -2436,14 +2426,15 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.switch_to(bb_ok);
                 IrVal::Void
             }
-            HirExprKind::Await {
-                into_fut,
-                fut_ty,
-                poll_fn,
-                poll_dyn_slot,
-                poll_ret_ty,
-                await_idx,
-            } => {
+            HirExprKind::Await(aw) => {
+                let HirAwait {
+                    into_fut,
+                    fut_ty,
+                    poll_fn,
+                    poll_dyn_slot,
+                    poll_ret_ty,
+                    await_idx,
+                } = aw.as_ref();
                 let Some(meta) = self.f.async_meta.as_ref() else {
                     return IrVal::Void;
                 };

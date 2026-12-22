@@ -136,6 +136,17 @@ impl<K, T> Derived<K, T> {
             *self.0.get_mut() = None;
         }
     }
+
+    pub(crate) fn clear_shared(&self) {
+        #[cfg(feature = "std")]
+        {
+            *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            *self.0.borrow_mut() = None;
+        }
+    }
 }
 
 impl<K: PartialEq, T: Clone> Derived<K, T> {

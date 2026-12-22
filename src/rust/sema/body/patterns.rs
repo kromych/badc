@@ -133,7 +133,7 @@ impl<'a> BodyChecker<'a> {
             };
             let should_not_peel = match &pat.kind {
                 PatKind::Wildcard | PatKind::Ref { .. } | PatKind::Or(_) => true,
-                PatKind::Lit(LitPat::ByteStr(_)) | PatKind::Lit(LitPat::Str(_)) => {
+                PatKind::Lit(lp) if matches!(lp.as_ref(), LitPat::ByteStr(_) | LitPat::Str(_)) => {
                     ty_ref_depth <= 1
                 }
                 PatKind::Ident {
@@ -177,20 +177,21 @@ impl<'a> BodyChecker<'a> {
                         false
                     }
                 }
-                PatKind::QualifiedPath {
-                    self_ty: qself,
-                    trait_path,
-                    trait_args,
-                    item,
-                } => {
+                PatKind::QualifiedPath(__qp) => {
+                    let QualifiedPathPat {
+                        self_ty: qself,
+                        trait_path,
+                        trait_args,
+                        item,
+                    } = __qp.as_ref();
                     let qexpr = Expr {
-                        kind: ExprKind::QualifiedPath {
+                        kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
                             self_ty: qself.clone(),
                             trait_path: trait_path.clone(),
                             trait_args: trait_args.clone(),
                             item: item.clone(),
                             ty_args: Vec::new(),
-                        },
+                        })),
                         span,
                     };
                     if let Ok((_, cty)) =
@@ -220,18 +221,17 @@ impl<'a> BodyChecker<'a> {
             && !self.sema.types.is_unsized(inner)
             && matches!(
                 &pat.kind,
-                PatKind::Struct { .. }
-                    | PatKind::TupleStruct { .. }
+                PatKind::Struct(_)
+                    | PatKind::TupleStruct(_)
                     | PatKind::Tuple { .. }
-                    | PatKind::Slice { .. }
+                    | PatKind::Slice(_)
                     | PatKind::Lit(_)
                     | PatKind::Range { .. }
                     | PatKind::Path(_)
             )
             && !matches!(
                 &pat.kind,
-                PatKind::Struct { path, .. } if path.last().map(String::as_str) == Some("Box")
-            )
+                PatKind::Struct(__sp) if { let StructPat { path, .. } = __sp.as_ref(); path.last().map(String::as_str) == Some("Box") })
         {
             let sub = self.check_pat_mode(pat, inner, mode)?;
             return Ok(HirPat {
@@ -265,11 +265,11 @@ impl<'a> BodyChecker<'a> {
                             _ => 0,
                         };
                         return Ok(HirPat {
-                            kind: HirPatKind::EnumVariant {
+                            kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                                 variant_idx: v_idx,
                                 discriminant: disc,
                                 fields: Vec::new(),
-                            },
+                            })),
                             ty,
                             span,
                         });
@@ -375,7 +375,7 @@ impl<'a> BodyChecker<'a> {
                     span,
                 })
             }
-            PatKind::Lit(lp) => match lp {
+            PatKind::Lit(lp) => match lp.as_ref() {
                 LitPat::Int { neg, value, .. } => {
                     let v = if *neg {
                         (*value as i128).wrapping_neg()
@@ -523,11 +523,11 @@ impl<'a> BodyChecker<'a> {
                     None => (max_d, true),
                 };
                 Ok(HirPat {
-                    kind: HirPatKind::IntRange {
+                    kind: HirPatKind::IntRange(Box::new(HirIntRangePat {
                         lo: lo_val,
                         hi: hi_val,
                         inclusive: eff_inc,
-                    },
+                    })),
                     ty,
                     span,
                 })
@@ -550,11 +550,11 @@ impl<'a> BodyChecker<'a> {
                         _ => 0,
                     };
                     return Ok(HirPat {
-                        kind: HirPatKind::EnumVariant {
+                        kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                             variant_idx: v_idx,
                             discriminant: disc,
                             fields: Vec::new(),
-                        },
+                        })),
                         ty,
                         span,
                     });
@@ -578,20 +578,21 @@ impl<'a> BodyChecker<'a> {
                     format!("unresolved pattern path `{}`", segs.join("::")),
                 ))
             }
-            PatKind::QualifiedPath {
-                self_ty: qself,
-                trait_path,
-                trait_args,
-                item,
-            } => {
+            PatKind::QualifiedPath(__qp) => {
+                let QualifiedPathPat {
+                    self_ty: qself,
+                    trait_path,
+                    trait_args,
+                    item,
+                } = __qp.as_ref();
                 let qexpr = Expr {
-                    kind: ExprKind::QualifiedPath {
+                    kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
                         self_ty: qself.clone(),
                         trait_path: trait_path.clone(),
                         trait_args: trait_args.clone(),
                         item: item.clone(),
                         ty_args: Vec::new(),
-                    },
+                    })),
                     span,
                 };
                 if let Ok((cv, _)) =
@@ -609,11 +610,11 @@ impl<'a> BodyChecker<'a> {
                 {
                     let disc = e.variants[v_idx].discriminant;
                     return Ok(HirPat {
-                        kind: HirPatKind::EnumVariant {
+                        kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                             variant_idx: v_idx,
                             discriminant: disc,
                             fields: Vec::new(),
-                        },
+                        })),
                         ty,
                         span,
                     });
@@ -624,11 +625,12 @@ impl<'a> BodyChecker<'a> {
                     format!("unresolved qualified pattern path `::{item}`"),
                 ))
             }
-            PatKind::TupleStruct {
-                path,
-                elems,
-                rest_pos,
-            } => {
+            PatKind::TupleStruct(__ts) => {
+                let TupleStructPat {
+                    path,
+                    elems,
+                    rest_pos,
+                } = __ts.as_ref();
                 if let Some((enum_ty, v_idx)) = self.resolve_pat_enum_variant(path, ty)
                     && (enum_ty == ty || self.resolve_pat_struct(path, ty) != Some(ty))
                 {
@@ -656,11 +658,11 @@ impl<'a> BodyChecker<'a> {
                         hfields.push((idx, self.check_pat_mode(p, vfields[idx].ty, mode)?));
                     }
                     return Ok(HirPat {
-                        kind: HirPatKind::EnumVariant {
+                        kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                             variant_idx: v_idx,
                             discriminant: disc,
                             fields: hfields,
-                        },
+                        })),
                         ty,
                         span,
                     });
@@ -686,12 +688,13 @@ impl<'a> BodyChecker<'a> {
                     format!("invalid tuple pattern `{}`", path.join("::")),
                 ))
             }
-            PatKind::Struct {
-                path,
-                ty_args: _,
-                fields,
-                rest: _,
-            } => {
+            PatKind::Struct(__sp) => {
+                let StructPat {
+                    path,
+                    ty_args: _,
+                    fields,
+                    rest: _,
+                } = __sp.as_ref();
                 if let Some((enum_ty, v_idx)) = self.resolve_pat_enum_variant(path, ty)
                     && (enum_ty == ty || self.resolve_pat_struct(path, ty) != Some(ty))
                 {
@@ -727,11 +730,11 @@ impl<'a> BodyChecker<'a> {
                         hfields.push((idx, self.check_pat_mode(&fp.pat, fi.ty, mode)?));
                     }
                     return Ok(HirPat {
-                        kind: HirPatKind::EnumVariant {
+                        kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                             variant_idx: v_idx,
                             discriminant: disc,
                             fields: hfields,
-                        },
+                        })),
                         ty,
                         span,
                     });
@@ -813,7 +816,8 @@ impl<'a> BodyChecker<'a> {
                         ),
                     ));
                 };
-                let mapped = map_tuple_pats(elems, *rest_pos, tt.elems.len(), span)?;
+                let mapped =
+                    map_tuple_pats(elems, rest_pos.map(|p| p as usize), tt.elems.len(), span)?;
                 let mut helems = Vec::with_capacity(mapped.len());
                 for (idx, p) in mapped {
                     helems.push((idx, self.check_pat_mode(p, tt.elems[idx], mode)?));
@@ -824,11 +828,12 @@ impl<'a> BodyChecker<'a> {
                     span,
                 })
             }
-            PatKind::Slice {
-                prefix,
-                rest,
-                suffix,
-            } => {
+            PatKind::Slice(__sl) => {
+                let SlicePat {
+                    prefix,
+                    rest,
+                    suffix,
+                } = __sl.as_ref();
                 if let TypeKind::Array { elem, len } = self.sema.types.get(ty).clone() {
                     if rest.is_none() {
                         if prefix.len() as u64 != len {
@@ -883,12 +888,12 @@ impl<'a> BodyChecker<'a> {
                         hsuf.push(self.check_pat_mode(p, elem, mode)?);
                     }
                     return Ok(HirPat {
-                        kind: HirPatKind::Slice {
+                        kind: HirPatKind::Slice(Box::new(HirSlicePat {
                             prefix: hpre,
                             has_rest: true,
                             rest_binding,
                             suffix: hsuf,
-                        },
+                        })),
                         ty,
                         span,
                     });
@@ -942,12 +947,12 @@ impl<'a> BodyChecker<'a> {
                         hsuf.push(self.check_pat_mode(p, elem, elem_mode)?);
                     }
                     return Ok(HirPat {
-                        kind: HirPatKind::Slice {
+                        kind: HirPatKind::Slice(Box::new(HirSlicePat {
                             prefix: hpre,
                             has_rest: rest.is_some(),
                             rest_binding,
                             suffix: hsuf,
-                        },
+                        })),
                         ty,
                         span,
                     });
@@ -1050,11 +1055,11 @@ impl<'a> BodyChecker<'a> {
                         .find(|(_, v)| v.name == "None" && v.fields.is_empty())
                 {
                     return Ok(HirPat {
-                        kind: HirPatKind::EnumVariant {
+                        kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                             variant_idx: vi,
                             discriminant: var.discriminant,
                             fields: Vec::new(),
-                        },
+                        })),
                         ty,
                         span,
                     });
@@ -1070,11 +1075,11 @@ impl<'a> BodyChecker<'a> {
                     && let Some(vi) = et.variants.iter().position(|var| var.discriminant == *v)
                 {
                     return Ok(HirPat {
-                        kind: HirPatKind::EnumVariant {
+                        kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                             variant_idx: vi,
                             discriminant: *v,
                             fields: Vec::new(),
-                        },
+                        })),
                         ty,
                         span,
                     });
@@ -1370,11 +1375,11 @@ fn const_bytes_to_pat(
                 fields.push((idx, fp));
             }
             Ok(HirPat {
-                kind: HirPatKind::EnumVariant {
+                kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                     variant_idx: vi,
                     discriminant: disc,
                     fields,
-                },
+                })),
                 ty,
                 span,
             })
@@ -1418,12 +1423,12 @@ fn const_bytes_to_pat(
                     let len = u64::from_le_bytes(lb) as usize;
                     if len == 0 {
                         return Ok(HirPat {
-                            kind: HirPatKind::Slice {
+                            kind: HirPatKind::Slice(Box::new(HirSlicePat {
                                 prefix: Vec::new(),
                                 has_rest: false,
                                 rest_binding: None,
                                 suffix: Vec::new(),
-                            },
+                            })),
                             ty,
                             span,
                         });
@@ -1448,12 +1453,12 @@ fn const_bytes_to_pat(
                         prefix.push(const_bytes_to_pat(types, rb, sub_r, i * esz, elem, span)?);
                     }
                     Ok(HirPat {
-                        kind: HirPatKind::Slice {
+                        kind: HirPatKind::Slice(Box::new(HirSlicePat {
                             prefix,
                             has_rest: false,
                             rest_binding: None,
                             suffix: Vec::new(),
-                        },
+                        })),
                         ty,
                         span,
                     })

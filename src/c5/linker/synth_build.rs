@@ -2090,6 +2090,7 @@ mod tests {
             export_forms: Vec::new(),
             resources: Vec::new(),
             text_align: 16,
+            branch_islands: Vec::new(),
             // aarch64: `mov w0, #42; ret`.
             text: alloc::vec![0x40, 0x05, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6],
             data: alloc::vec![],

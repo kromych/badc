@@ -768,7 +768,7 @@ mod tests {
                 basic: false,
                 volatile: true,
             }),
-            args: alloc::vec![arg],
+            args: alloc::boxed::Box::new([arg]),
         }
     }
 
@@ -883,7 +883,7 @@ mod tests {
         let mut clobbering = asm_with(0, false, AsmConstraint::Reg);
         if let Inst::InlineAsm { asm, args } = &mut clobbering {
             asm.clobber_memory = true;
-            args.clear();
+            *args = alloc::boxed::Box::new([]);
             asm.operands.clear();
         }
         assert_eq!(asm_operand_const(&body(clobbering), 5), Some(2323));
@@ -1029,7 +1029,7 @@ mod tests {
                 basic: false,
                 volatile: true,
             }),
-            args: alloc::vec![0, 1, 2, 3, 4, 3],
+            args: alloc::boxed::Box::new([0, 1, 2, 3, 4, 3]),
         };
         let mut f = one_block(alloc::vec![
             Inst::Imm(7),

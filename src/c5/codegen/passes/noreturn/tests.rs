@@ -134,7 +134,7 @@ fn a_trap_inside_an_expression_ends_its_block() {
     let mut f = returns_call_plus_one(10, 0);
     f.insts[0] = Inst::Intrinsic {
         kind: crate::c5::op::Intrinsic::Trap as i64,
-        args: Vec::new(),
+        args: alloc::boxed::Box::new([]),
     };
     let mut funcs = vec![f];
     seal_all(&mut funcs, known(&[], &[], &[]), false);

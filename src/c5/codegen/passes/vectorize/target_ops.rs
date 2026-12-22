@@ -1,7 +1,5 @@
 //! Target-neutral SIMD lowering queries and cost estimates.
 
-use alloc::vec;
-
 use crate::c5::ir::{BinOp, Inst, LoadKind, StoreKind, ValueId, VecLane};
 use crate::c5::simd::{self, AcrossOp, Addend, Cvt, FOp, Form, Sem};
 use crate::c5::{Target, X86Features};
@@ -88,7 +86,7 @@ impl BinPlan {
             BinPlan::SimdRow(op) => Inst::SimdVal {
                 op,
                 imm: None,
-                args: vec![lhs, rhs],
+                args: alloc::boxed::Box::new([lhs, rhs]),
             },
         }
     }
@@ -255,7 +253,7 @@ impl UnaryPlan {
             UnaryPlan::SimdRow(op) => Inst::SimdVal {
                 op,
                 imm: None,
-                args: vec![src],
+                args: alloc::boxed::Box::new([src]),
             },
             UnaryPlan::ZeroSub => Inst::VecBinop {
                 op: BinOp::Sub,
@@ -546,12 +544,12 @@ impl BlendPlan {
             BlendPlan::A64BitSelect(op) => Inst::SimdVal {
                 op,
                 imm: None,
-                args: vec![mask, v_true, v_false],
+                args: alloc::boxed::Box::new([mask, v_true, v_false]),
             },
             BlendPlan::X86BlendVar(op) => Inst::SimdVal {
                 op,
                 imm: None,
-                args: vec![v_false, v_true, mask],
+                args: alloc::boxed::Box::new([v_false, v_true, mask]),
             },
         }
     }

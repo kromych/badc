@@ -314,6 +314,11 @@ impl HeldCfg {
         self.graph.clear();
         self.idom.clear();
     }
+
+    pub(crate) fn clear_shared(&self) {
+        self.graph.clear_shared();
+        self.idom.clear_shared();
+    }
 }
 
 /// Whether the successor graph and the dominator tree `func` holds, if

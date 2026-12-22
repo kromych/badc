@@ -33,7 +33,7 @@ mod asm_scratch_tests {
                 Inst::Imm(0),
                 Inst::InlineAsm {
                     asm: alloc::boxed::Box::new(asm),
-                    args: alloc::vec![0],
+                    args: alloc::boxed::Box::new([0]),
                 },
             ]
             .into(),
@@ -1642,6 +1642,7 @@ fn emit_return_42() {
             false,
             true,
             &alloc::collections::BTreeMap::new(),
+            false,
         )
     };
     assert!(
@@ -2882,6 +2883,7 @@ fn emit_return_one_plus_two() {
             false,
             true,
             &alloc::collections::BTreeMap::new(),
+            false,
         )
     };
     assert!(ok.is_ok(), "binop handler should cover Add + Shl + Shr");
@@ -2987,6 +2989,7 @@ fn emit_if_else_returns() {
             false,
             true,
             &alloc::collections::BTreeMap::new(),
+            false,
         )
     };
     assert!(

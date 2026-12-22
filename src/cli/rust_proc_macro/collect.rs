@@ -231,9 +231,11 @@ pub(super) fn collect_attr_calls_in_item_children(
     out: &mut Vec<PendingCall>,
 ) {
     match &item.kind {
-        ItemKind::Mod {
-            items: Some(inner), ..
-        } => {
+        ItemKind::Mod(__md)
+            if let ModDecl {
+                items: Some(inner), ..
+            } = __md.as_ref() =>
+        {
             ast_path.push(if in_stmt {
                 AstStep::StmtItem(idx)
             } else {
@@ -355,7 +357,8 @@ pub(super) fn collect_attr_calls_in_block(
                 );
                 ast_path.pop();
             }
-            StmtKind::Let { init, else_blk, .. } => {
+            StmtKind::Let(__ls) => {
+                let LetStmt { init, else_blk, .. } = __ls.as_ref();
                 if let Some(ie) = init {
                     ast_path.push(AstStep::StmtLetInit(si));
                     collect_attr_calls_in_expr(
@@ -426,12 +429,13 @@ pub(super) fn collect_attr_calls_in_expr(
                 ast_path.pop();
             }
         }
-        ExprKind::IfLet {
-            scrutinee,
-            then_blk,
-            else_expr,
-            ..
-        } => {
+        ExprKind::IfLet(__il) => {
+            let IfLetExpr {
+                scrutinee,
+                then_blk,
+                else_expr,
+                ..
+            } = __il.as_ref();
             ast_path.push(AstStep::ExprLetScrutinee);
             collect_attr_calls_in_expr(
                 fid, owner, scrutinee, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
@@ -465,10 +469,31 @@ pub(super) fn collect_attr_calls_in_expr(
                 ast_path.pop();
             }
         }
-        ExprKind::Loop { body, .. }
-        | ExprKind::While { body, .. }
-        | ExprKind::WhileLet { body, .. }
-        | ExprKind::For { body, .. } => {
+        ExprKind::Loop { body, .. } => {
+            ast_path.push(AstStep::ExprLoopBody);
+            collect_attr_calls_in_block(
+                fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::While(__wh) => {
+            let WhileExpr { body, .. } = __wh.as_ref();
+            ast_path.push(AstStep::ExprLoopBody);
+            collect_attr_calls_in_block(
+                fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::WhileLet(__wl) => {
+            let WhileLetExpr { body, .. } = __wl.as_ref();
+            ast_path.push(AstStep::ExprLoopBody);
+            collect_attr_calls_in_block(
+                fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::For(__fe) => {
+            let ForExpr { body, .. } = __fe.as_ref();
             ast_path.push(AstStep::ExprLoopBody);
             collect_attr_calls_in_block(
                 fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
@@ -484,7 +509,8 @@ pub(super) fn collect_attr_calls_in_expr(
                 ast_path.pop();
             }
         }
-        ExprKind::MethodCall { receiver, args, .. } => {
+        ExprKind::MethodCall(__mc) => {
+            let MethodCallExpr { receiver, args, .. } = __mc.as_ref();
             ast_path.push(AstStep::ExprMethodRecv);
             collect_attr_calls_in_expr(
                 fid, owner, receiver, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
@@ -505,7 +531,8 @@ pub(super) fn collect_attr_calls_in_expr(
             );
             ast_path.pop();
         }
-        ExprKind::Async { body, .. } => {
+        ExprKind::Async(__ae) => {
+            let AsyncExpr { body, .. } = __ae.as_ref();
             ast_path.push(AstStep::ExprAsyncBody);
             collect_attr_calls_in_block(
                 fid, owner, body, src, imported, dep_map, attr_qual, attr_short, ast_path, out,
@@ -755,9 +782,11 @@ pub(super) fn collect_derive_calls_in_item_children(
     out: &mut Vec<PendingCall>,
 ) {
     match &item.kind {
-        ItemKind::Mod {
-            items: Some(inner), ..
-        } => {
+        ItemKind::Mod(__md)
+            if let ModDecl {
+                items: Some(inner), ..
+            } = __md.as_ref() =>
+        {
             ast_path.push(if in_stmt {
                 AstStep::StmtItem(idx)
             } else {
@@ -946,7 +975,8 @@ pub(super) fn collect_derive_calls_in_block(
                 );
                 ast_path.pop();
             }
-            StmtKind::Let { init, else_blk, .. } => {
+            StmtKind::Let(__ls) => {
+                let LetStmt { init, else_blk, .. } = __ls.as_ref();
                 if let Some(ie) = init {
                     ast_path.push(AstStep::StmtLetInit(si));
                     collect_derive_calls_in_expr(
@@ -1088,12 +1118,13 @@ pub(super) fn collect_derive_calls_in_expr(
                 ast_path.pop();
             }
         }
-        ExprKind::IfLet {
-            scrutinee,
-            then_blk,
-            else_expr,
-            ..
-        } => {
+        ExprKind::IfLet(__il) => {
+            let IfLetExpr {
+                scrutinee,
+                then_blk,
+                else_expr,
+                ..
+            } = __il.as_ref();
             ast_path.push(AstStep::ExprLetScrutinee);
             collect_derive_calls_in_expr(
                 fid,
@@ -1176,10 +1207,61 @@ pub(super) fn collect_derive_calls_in_expr(
                 ast_path.pop();
             }
         }
-        ExprKind::Loop { body, .. }
-        | ExprKind::While { body, .. }
-        | ExprKind::WhileLet { body, .. }
-        | ExprKind::For { body, .. } => {
+        ExprKind::Loop { body, .. } => {
+            ast_path.push(AstStep::ExprLoopBody);
+            collect_derive_calls_in_block(
+                fid,
+                owner,
+                body,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::While(__wh) => {
+            let WhileExpr { body, .. } = __wh.as_ref();
+            ast_path.push(AstStep::ExprLoopBody);
+            collect_derive_calls_in_block(
+                fid,
+                owner,
+                body,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::WhileLet(__wl) => {
+            let WhileLetExpr { body, .. } = __wl.as_ref();
+            ast_path.push(AstStep::ExprLoopBody);
+            collect_derive_calls_in_block(
+                fid,
+                owner,
+                body,
+                src,
+                pass1_slices,
+                imported,
+                dep_map,
+                derive_qual,
+                derive_short,
+                ast_path,
+                out,
+            );
+            ast_path.pop();
+        }
+        ExprKind::For(__fe) => {
+            let ForExpr { body, .. } = __fe.as_ref();
             ast_path.push(AstStep::ExprLoopBody);
             collect_derive_calls_in_block(
                 fid,
@@ -1215,7 +1297,8 @@ pub(super) fn collect_derive_calls_in_expr(
                 ast_path.pop();
             }
         }
-        ExprKind::MethodCall { receiver, args, .. } => {
+        ExprKind::MethodCall(__mc) => {
+            let MethodCallExpr { receiver, args, .. } = __mc.as_ref();
             ast_path.push(AstStep::ExprMethodRecv);
             collect_derive_calls_in_expr(
                 fid,
@@ -1266,7 +1349,8 @@ pub(super) fn collect_derive_calls_in_expr(
             );
             ast_path.pop();
         }
-        ExprKind::Async { body, .. } => {
+        ExprKind::Async(__ae) => {
+            let AsyncExpr { body, .. } = __ae.as_ref();
             ast_path.push(AstStep::ExprAsyncBody);
             collect_derive_calls_in_block(
                 fid,

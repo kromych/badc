@@ -27,20 +27,24 @@ impl<'a> BodyChecker<'a> {
                 let res_ok = arms.iter().find_map(|a| {
                     fn expr_returns_ok_var(e: &Expr, var: &str) -> bool {
                         match &e.kind {
-                            ExprKind::MethodCall {
-                                receiver,
-                                method,
-                                args,
-                                ..
-                            } if method == "into" && args.is_empty() => {
+                            ExprKind::MethodCall(__mc)
+                                if let MethodCallExpr {
+                                    receiver,
+                                    method,
+                                    args,
+                                    ..
+                                } = __mc.as_ref()
+                                    && method == "into"
+                                    && args.is_empty() =>
+                            {
                                 expr_returns_ok_var(receiver, var)
                             }
                             ExprKind::Call { callee, args } if args.len() == 1 => {
                                 matches!(
                                     &callee.kind,
-                                    ExprKind::Path { segs, parent_ty_args, ty_args }
-                                        if parent_ty_args.is_empty()
-                                            && ty_args.is_empty()
+                                    ExprKind::Path { segs, args: __pa }
+                                        if __pa.parent_ty_args().is_empty()
+                                            && __pa.ty_args().is_empty()
                                             && segs.last().map(String::as_str) == Some("Ok")
                                 ) && super::super::ast_util::is_var_path(&args[0], var)
                             }
@@ -64,7 +68,8 @@ impl<'a> BodyChecker<'a> {
                             _ => false,
                         }
                     }
-                    if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
+                    if let PatKind::TupleStruct(__ts) = &a.pat.kind
+                        && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                         && path.last().map(String::as_str) == Some("Ok")
                         && elems.len() == 1
                     {
@@ -123,7 +128,8 @@ impl<'a> BodyChecker<'a> {
             let err_hint_opt = arms
                 .iter()
                 .find_map(|a| {
-                    if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
+                    if let PatKind::TupleStruct(__ts) = &a.pat.kind
+                        && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                         && path.last().map(String::as_str) == Some("Err")
                         && elems.len() == 1
                         && let PatKind::Ident { name, .. } = &elems[0].kind
@@ -155,9 +161,8 @@ impl<'a> BodyChecker<'a> {
             let err_is_empty_match = arms.iter().any(|a| {
                 matches!(
                     &a.pat.kind,
-                    PatKind::TupleStruct { path, elems, .. }
-                        if path.last().map(String::as_str) == Some("Err") && elems.len() == 1
-                ) && matches!(&a.body.kind, ExprKind::Match { arms: ia, .. } if ia.is_empty())
+                    PatKind::TupleStruct(__ts)
+                        if { let TupleStructPat { path, elems, .. } = __ts.as_ref(); path.last().map(String::as_str) == Some("Err") && elems.len() == 1 }) && matches!(&a.body.kind, ExprKind::Match { arms: ia, .. } if ia.is_empty())
             });
             let scrut_has_closure_arg = {
                 let inner = match &scrutinee.kind {
@@ -169,8 +174,12 @@ impl<'a> BodyChecker<'a> {
                 };
                 matches!(
                     &inner.kind,
-                    ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. }
+                    ExprKind::Call { args, .. }
                         if args.iter().any(|a| matches!(a.kind, ExprKind::Closure { .. }))
+                ) || matches!(
+                    &inner.kind,
+                    ExprKind::MethodCall(mc)
+                        if mc.args.iter().any(|a| matches!(a.kind, ExprKind::Closure { .. }))
                 )
             };
             if let Some(err_hint) = err_hint_opt
@@ -187,7 +196,8 @@ impl<'a> BodyChecker<'a> {
         if scrut_exp.is_none()
             && scrut_needs_hint
             && let Some(ready_ty) = arms.iter().find_map(|a| {
-                if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
+                if let PatKind::TupleStruct(__ts) = &a.pat.kind
+                    && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                     && path.last().map(String::as_str) == Some("Ready")
                     && elems.len() == 1
                     && let PatKind::Ident { name, .. } = &elems[0].kind
@@ -224,7 +234,8 @@ impl<'a> BodyChecker<'a> {
         if scrut_exp.is_none()
             && scrut_needs_hint
             && let Some(some_ty) = arms.iter().find_map(|a| {
-                if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
+                if let PatKind::TupleStruct(__ts) = &a.pat.kind
+                    && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                     && path.last().map(String::as_str) == Some("Some")
                     && elems.len() == 1
                     && let PatKind::Ident { name, .. } = &elems[0].kind
@@ -252,14 +263,16 @@ impl<'a> BodyChecker<'a> {
         if scrut_exp.is_none()
             && scrut_needs_hint
             && let Some(inner_ty) = arms.iter().find_map(|a| {
-                if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
+                if let PatKind::TupleStruct(__ts) = &a.pat.kind
+                    && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                     && path.last().map(String::as_str) == Some("Some")
                     && elems.len() == 1
-                    && let PatKind::TupleStruct {
+                    && let PatKind::TupleStruct(__ts) = &elems[0].kind
+                    && let TupleStructPat {
                         path: ip,
                         elems: ielems,
                         ..
-                    } = &elems[0].kind
+                    } = __ts.as_ref()
                     && ip.last().map(String::as_str) == Some("Some")
                     && ielems.len() == 1
                     && let PatKind::Ident { name, .. } = &ielems[0].kind
@@ -367,14 +380,10 @@ impl<'a> BodyChecker<'a> {
                 fn has_from_call(e: &Expr) -> bool {
                     match &e.kind {
                         ExprKind::Call { callee, args } => {
-                            if let ExprKind::Path {
-                                segs,
-                                parent_ty_args,
-                                ty_args,
-                            } = &callee.kind
+                            if let ExprKind::Path { segs, args: __pa } = &callee.kind
                                 && segs.len() >= 2
-                                && parent_ty_args.is_empty()
-                                && ty_args.is_empty()
+                                && __pa.parent_ty_args().is_empty()
+                                && __pa.ty_args().is_empty()
                                 && matches!(
                                     segs[segs.len() - 2].as_str(),
                                     "Arc" | "Rc" | "Box" | "Cow"
@@ -390,7 +399,11 @@ impl<'a> BodyChecker<'a> {
                         ExprKind::Block { block, .. } => {
                             block.stmts.iter().any(|st| match &st.kind {
                                 StmtKind::Expr { expr, .. } => has_from_call(expr),
-                                StmtKind::Let { init: Some(ie), .. } => has_from_call(ie),
+                                StmtKind::Let(__ls)
+                                    if let LetStmt { init: Some(ie), .. } = __ls.as_ref() =>
+                                {
+                                    has_from_call(ie)
+                                }
                                 _ => false,
                             }) || block.tail.as_deref().is_some_and(has_from_call)
                         }
@@ -442,25 +455,20 @@ impl<'a> BodyChecker<'a> {
                                 &st.kind,
                                 StmtKind::Expr {
                                     expr: Expr {
-                                        kind: ExprKind::MethodCall { method, .. },
+                                        kind: ExprKind::MethodCall(__mc),
                                         ..
                                     },
                                     ..
-                                } if method == "push"
-                            )
+                                } if { let MethodCallExpr { method, .. } = __mc.as_ref(); method == "push" })
                         });
                         !has_push
                             || super::super::ast_util::expr_has_untyped_num_lit(e)
                             || has_from_call(e)
                     }
                     ExprKind::Call { callee, args } => {
-                        if let ExprKind::Path {
-                            segs,
-                            parent_ty_args,
-                            ty_args,
-                        } = &callee.kind
-                            && parent_ty_args.is_empty()
-                            && ty_args.is_empty()
+                        if let ExprKind::Path { segs, args: __pa } = &callee.kind
+                            && __pa.parent_ty_args().is_empty()
+                            && __pa.ty_args().is_empty()
                         {
                             let last = segs.last().map(String::as_str);
                             if args.is_empty()
@@ -481,12 +489,13 @@ impl<'a> BodyChecker<'a> {
                         }
                         false
                     }
-                    ExprKind::MethodCall {
-                        receiver,
-                        method,
-                        ty_args,
-                        args,
-                    } => {
+                    ExprKind::MethodCall(__mc) => {
+                        let MethodCallExpr {
+                            receiver,
+                            method,
+                            ty_args,
+                            args,
+                        } = __mc.as_ref();
                         (args.is_empty()
                             && ((ty_args.is_empty()
                                 && matches!(method.as_str(), "collect" | "into" | "try_into"))
@@ -620,14 +629,14 @@ impl<'a> BodyChecker<'a> {
                     if pelems.len() != es.len() {
                         return None;
                     }
-                    let PatKind::TupleStruct {
+                    let PatKind::TupleStruct(__ts) = &pelems[si].kind else {
+                        return None;
+                    };
+                    let TupleStructPat {
                         path: sp,
                         elems: se,
                         ..
-                    } = &pelems[si].kind
-                    else {
-                        return None;
-                    };
+                    } = __ts.as_ref();
                     if sp.last().map(String::as_str) != Some("Some") || se.len() != 1 {
                         return None;
                     }
@@ -674,7 +683,8 @@ impl<'a> BodyChecker<'a> {
         if scrut_exp.is_none()
             && scrut_needs_hint
             && let Some(some_ty) = arms.iter().find_map(|a| {
-                if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
+                if let PatKind::TupleStruct(__ts) = &a.pat.kind
+                    && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                     && path.last().map(String::as_str) == Some("Some")
                     && elems.len() == 1
                     && let PatKind::Ident { name, .. } = &elems[0].kind
@@ -705,13 +715,9 @@ impl<'a> BodyChecker<'a> {
                 callee,
                 args: cargs,
             } = &scrutinee.kind
-            && let ExprKind::Path {
-                segs,
-                parent_ty_args,
-                ty_args,
-            } = &callee.kind
-            && parent_ty_args.is_empty()
-            && ty_args.is_empty()
+            && let ExprKind::Path { segs, args: __pa } = &callee.kind
+            && __pa.parent_ty_args().is_empty()
+            && __pa.ty_args().is_empty()
             && let Some(gfid) = self.sema.resolve_generic_fn_path(segs, self.mod_id)
             && let tpl_mod = self.sema.generic_fns[gfid.0 as usize].mod_id
             && let decl = self.sema.generic_fns[gfid.0 as usize].decl.clone()
@@ -809,7 +815,8 @@ impl<'a> BodyChecker<'a> {
                 }) = &rargs[0]
             {
                 for a in arms {
-                    if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
+                    if let PatKind::TupleStruct(__ts) = &a.pat.kind
+                        && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                         && path.last().map(String::as_str) == Some("Ok")
                         && elems.len() == 1
                         && let PatKind::Tuple {
@@ -876,22 +883,33 @@ impl<'a> BodyChecker<'a> {
         }
         let scrut_is_opt_combinator = matches!(
             &scrutinee.kind,
-            ExprKind::MethodCall { method, .. }
-                if matches!(method.as_str(), "and_then" | "map" | "filter")
-        );
+            ExprKind::MethodCall(__mc)
+                if { let MethodCallExpr { method, .. } = __mc.as_ref(); matches!(method.as_str(), "and_then" | "map" | "filter") });
         if scrut_exp.is_none()
             && (self.expr_has_unbound_generic_ret(scrutinee)
                 || (scrut_needs_hint && !scrut_is_opt_combinator))
         {
             fn infer_pat_concrete_ty(this: &mut BodyChecker<'_>, p: &Pat) -> Option<TypeId> {
                 match &p.kind {
-                    PatKind::TupleStruct { path: ip, .. }
-                    | PatKind::Struct { path: ip, .. }
-                    | PatKind::Path(ip) => this
+                    PatKind::Path(ip) => this
                         .sema
                         .resolve_enum_variant_path(ip, this.mod_id, this.self_ty)
                         .map(|(et, _)| et)
                         .or_else(|| this.sema.resolve_type_path(ip, this.mod_id, this.self_ty)),
+                    PatKind::TupleStruct(__ts) => {
+                        let TupleStructPat { path: ip, .. } = __ts.as_ref();
+                        this.sema
+                            .resolve_enum_variant_path(ip, this.mod_id, this.self_ty)
+                            .map(|(et, _)| et)
+                            .or_else(|| this.sema.resolve_type_path(ip, this.mod_id, this.self_ty))
+                    }
+                    PatKind::Struct(__sp) => {
+                        let StructPat { path: ip, .. } = __sp.as_ref();
+                        this.sema
+                            .resolve_enum_variant_path(ip, this.mod_id, this.self_ty)
+                            .map(|(et, _)| et)
+                            .or_else(|| this.sema.resolve_type_path(ip, this.mod_id, this.self_ty))
+                    }
                     PatKind::Tuple { elems, .. } if !elems.is_empty() => {
                         let mut tys = Vec::with_capacity(elems.len());
                         for el in elems {
@@ -903,7 +921,8 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             for a in arms {
-                if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
+                if let PatKind::TupleStruct(__ts) = &a.pat.kind
+                    && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                     && elems.len() == 1
                 {
                     let outer = path.last().map(String::as_str);
@@ -951,15 +970,14 @@ impl<'a> BodyChecker<'a> {
                 let has_some_ident_arm = arms.iter().any(|a| {
                     matches!(
                         &a.pat.kind,
-                        PatKind::TupleStruct { path, elems, .. }
-                            if path.last().map(String::as_str) == Some("Some")
+                        PatKind::TupleStruct(__ts)
+                            if { let TupleStructPat { path, elems, .. } = __ts.as_ref(); path.last().map(String::as_str) == Some("Some")
                                 && elems.len() == 1
                                 && matches!(
                                     &elems[0].kind,
                                     PatKind::Ident { name, subpat: None, .. }
                                         if super::super::ast_util::is_var_path(&a.body, name)
-                                )
-                    )
+                                ) })
                 });
                 if has_some_ident_arm {
                     let sibling_ty = arms.iter().find_map(|a| {
@@ -1017,7 +1035,8 @@ impl<'a> BodyChecker<'a> {
                     let mut elem_opts = Vec::with_capacity(scrut_es.len());
                     let mut ok = true;
                     for (pi, (pe, be)) in pat_es.iter().zip(body_es.iter()).enumerate() {
-                        if let PatKind::TupleStruct { path, elems, .. } = &pe.kind
+                        if let PatKind::TupleStruct(__ts) = &pe.kind
+                            && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                             && path.last().map(String::as_str) == Some("Some")
                             && elems.len() == 1
                             && let PatKind::Ident {
@@ -1124,10 +1143,9 @@ impl<'a> BodyChecker<'a> {
                     } if inner_arms.iter().any(|ia| {
                         matches!(
                             &ia.pat.kind,
-                            PatKind::TupleStruct { path, elems, .. }
-                                if path.last().map(String::as_str) == Some("Ok")
-                                    && elems.len() == 1
-                        )
+                            PatKind::TupleStruct(__ts)
+                                if { let TupleStructPat { path, elems, .. } = __ts.as_ref(); path.last().map(String::as_str) == Some("Ok")
+                                    && elems.len() == 1 })
                     }) =>
                     {
                         (true, inner.as_ref())
@@ -1139,18 +1157,23 @@ impl<'a> BodyChecker<'a> {
                 ExprKind::Call { callee, args } if args.len() == 1 => {
                     let is_variant = matches!(
                         &callee.kind,
-                        ExprKind::Path { segs, ty_args, .. }
-                            if ty_args.is_empty()
+                        ExprKind::Path { segs, args: __pa }
+                            if __pa.ty_args().is_empty()
                                 && segs.last().map(String::as_str) == Some("variant")
                     );
                     is_variant.then_some(&args[0])
                 }
-                ExprKind::MethodCall {
-                    receiver,
-                    method,
-                    ty_args,
-                    args,
-                } if method == "variant" && ty_args.is_empty() && args.is_empty() => {
+                ExprKind::MethodCall(__mc)
+                    if let MethodCallExpr {
+                        receiver,
+                        method,
+                        ty_args,
+                        args,
+                    } = __mc.as_ref()
+                        && method == "variant"
+                        && ty_args.is_empty()
+                        && args.is_empty() =>
+                {
                     Some(receiver.as_ref())
                 }
                 _ => None,
@@ -1169,7 +1192,8 @@ impl<'a> BodyChecker<'a> {
             for a in arms {
                 let tuple_pat = if is_try_variant {
                     Some(&a.pat)
-                } else if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
+                } else if let PatKind::TupleStruct(__ts) = &a.pat.kind
+                    && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                     && path.last().map(String::as_str) == Some("Ok")
                     && elems.len() == 1
                 {
@@ -1182,13 +1206,29 @@ impl<'a> BodyChecker<'a> {
                     && elems.len() == 2
                 {
                     let t0_opt = match &elems[0].kind {
-                        PatKind::Path(ip)
-                        | PatKind::TupleStruct { path: ip, .. }
-                        | PatKind::Struct { path: ip, .. } => self
+                        PatKind::Path(ip) => self
                             .sema
                             .resolve_enum_variant_path(ip, self.mod_id, self.self_ty)
                             .map(|(et, _)| et)
                             .or_else(|| self.sema.resolve_type_path(ip, self.mod_id, self.self_ty)),
+                        PatKind::Struct(__sp) => {
+                            let StructPat { path: ip, .. } = __sp.as_ref();
+                            self.sema
+                                .resolve_enum_variant_path(ip, self.mod_id, self.self_ty)
+                                .map(|(et, _)| et)
+                                .or_else(|| {
+                                    self.sema.resolve_type_path(ip, self.mod_id, self.self_ty)
+                                })
+                        }
+                        PatKind::TupleStruct(__ts) => {
+                            let TupleStructPat { path: ip, .. } = __ts.as_ref();
+                            self.sema
+                                .resolve_enum_variant_path(ip, self.mod_id, self.self_ty)
+                                .map(|(et, _)| et)
+                                .or_else(|| {
+                                    self.sema.resolve_type_path(ip, self.mod_id, self.self_ty)
+                                })
+                        }
                         _ => None,
                     };
                     if let Some(t0) = t0_opt {
@@ -1231,12 +1271,13 @@ impl<'a> BodyChecker<'a> {
             }
         }
         if scrut_exp.is_none()
-            && let ExprKind::MethodCall {
+            && let ExprKind::MethodCall(__mc) = &scrutinee.kind
+            && let MethodCallExpr {
                 receiver,
                 method,
                 ty_args,
                 args: margs,
-            } = &scrutinee.kind
+            } = __mc.as_ref()
             && matches!(method.as_str(), "first_chunk" | "last_chunk")
             && ty_args.is_empty()
             && margs.is_empty()
@@ -1251,9 +1292,10 @@ impl<'a> BodyChecker<'a> {
                 }
             });
             let chunk_len = arms.iter().find_map(|a| {
-                let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind else {
+                let PatKind::TupleStruct(__ts) = &a.pat.kind else {
                     return None;
                 };
+                let TupleStructPat { path, elems, .. } = __ts.as_ref();
                 if path.last().map(String::as_str) != Some("Some") || elems.len() != 1 {
                     return None;
                 }
@@ -1262,11 +1304,15 @@ impl<'a> BodyChecker<'a> {
                     _ => &elems[0],
                 };
                 match &inner_pat.kind {
-                    PatKind::Slice {
-                        prefix,
-                        rest: None,
-                        suffix,
-                    } => Some((prefix.len() + suffix.len()) as u64),
+                    PatKind::Slice(__sl)
+                        if let SlicePat {
+                            prefix,
+                            rest: None,
+                            suffix,
+                        } = __sl.as_ref() =>
+                    {
+                        Some((prefix.len() + suffix.len()) as u64)
+                    }
                     _ => None,
                 }
             });
@@ -1290,14 +1336,14 @@ impl<'a> BodyChecker<'a> {
             let mut has_some = false;
             let mut cow_borrowed_ty: Option<TypeId> = None;
             for arm in arms {
-                let PatKind::TupleStruct {
+                let PatKind::TupleStruct(__ts) = &arm.pat.kind else {
+                    continue;
+                };
+                let TupleStructPat {
                     path: ppath,
                     elems: pelems,
                     ..
-                } = &arm.pat.kind
-                else {
-                    continue;
-                };
+                } = __ts.as_ref();
                 if pelems.len() != 1 {
                     continue;
                 }
@@ -1390,9 +1436,9 @@ impl<'a> BodyChecker<'a> {
             && exp != TY_UNIT
             && arms.len() == 2
             && arms.iter().any(|a| {
-                let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind else {
+                let PatKind::TupleStruct(__ts) = &a.pat.kind else {
                     return false;
-                };
+                }; let TupleStructPat { path, elems, .. } = __ts.as_ref();
                 if path.last().map(String::as_str) != Some("Ok") || elems.len() != 1 {
                     return false;
                 }
@@ -1417,10 +1463,9 @@ impl<'a> BodyChecker<'a> {
             && arms.iter().any(|a| {
                 matches!(
                     &a.pat.kind,
-                    PatKind::TupleStruct { path, elems, .. }
-                        if path.last().map(String::as_str) == Some("Err")
-                            && elems.len() == 1
-                )
+                    PatKind::TupleStruct(__ts)
+                        if { let TupleStructPat { path, elems, .. } = __ts.as_ref(); path.last().map(String::as_str) == Some("Err")
+                            && elems.len() == 1 })
             })
             && let Some(res_gid) = self.sema.core_result_gid()
             && let TypeKind::Enum(ret_et) = self.sema.types.get(self.ret_ty).clone()
@@ -1449,7 +1494,8 @@ impl<'a> BodyChecker<'a> {
             let mut has_continue = false;
             let mut has_break_ret = false;
             for a in arms {
-                if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
+                if let PatKind::TupleStruct(__ts) = &a.pat.kind
+                    && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                     && elems.len() == 1
                     && let PatKind::Ident {
                         name: bname,
@@ -1526,7 +1572,8 @@ impl<'a> BodyChecker<'a> {
             && let Some(opt_gid) = self.sema.core_option_gid()
         {
             for arm in arms {
-                if let PatKind::TupleStruct { path, elems, .. } = &arm.pat.kind
+                if let PatKind::TupleStruct(__ts) = &arm.pat.kind
+                    && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                     && path.last().map(String::as_str) == Some("Some")
                     && elems.len() == 1
                     && let PatKind::Ident {
@@ -1562,12 +1609,15 @@ impl<'a> BodyChecker<'a> {
                         .resolve_enum_variant_path(segs, bc.mod_id, bc.self_ty)
                         .map(|(et, _)| et)
                         .or_else(|| bc.resolve_pat_const_path(segs).map(|(_, ty)| ty)),
-                    PatKind::Struct { path, .. } => bc
-                        .sema
-                        .resolve_enum_variant_path(path, bc.mod_id, bc.self_ty)
-                        .map(|(et, _)| et)
-                        .or_else(|| bc.sema.resolve_type_path(path, bc.mod_id, bc.self_ty)),
-                    PatKind::TupleStruct { path, elems, .. } => {
+                    PatKind::Struct(__sp) => {
+                        let StructPat { path, .. } = __sp.as_ref();
+                        bc.sema
+                            .resolve_enum_variant_path(path, bc.mod_id, bc.self_ty)
+                            .map(|(et, _)| et)
+                            .or_else(|| bc.sema.resolve_type_path(path, bc.mod_id, bc.self_ty))
+                    }
+                    PatKind::TupleStruct(__ts) => {
+                        let TupleStructPat { path, elems, .. } = __ts.as_ref();
                         if path.last().map(String::as_str) == Some("Some")
                             && elems.len() == 1
                             && let Some(inner_ty) = infer_direct_pat_ty(bc, &elems[0])
@@ -1586,7 +1636,7 @@ impl<'a> BodyChecker<'a> {
                             .map(|(et, _)| et)
                             .or_else(|| bc.sema.resolve_type_path(path, bc.mod_id, bc.self_ty))
                     }
-                    PatKind::Lit(lp) => match lp {
+                    PatKind::Lit(lp) => match lp.as_ref() {
                         LitPat::Byte(_) => Some(TY_U8),
                         LitPat::Char(_) => Some(TY_CHAR),
                         LitPat::Str(_) => Some(TY_STR_REF),
@@ -1700,14 +1750,11 @@ impl<'a> BodyChecker<'a> {
                 if args.len() != 1 {
                     return None;
                 }
-                let ExprKind::Path {
-                    segs,
-                    parent_ty_args,
-                    ty_args,
-                } = &callee.kind
-                else {
+                let ExprKind::Path { segs, args: __pa } = &callee.kind else {
                     return None;
                 };
+                let parent_ty_args = __pa.parent_ty_args();
+                let ty_args = __pa.ty_args();
                 if !parent_ty_args.is_empty() || !ty_args.is_empty() {
                     return None;
                 }
@@ -1741,14 +1788,14 @@ impl<'a> BodyChecker<'a> {
                     );
                 }
                 for arm in arms {
-                    let PatKind::TupleStruct {
+                    let PatKind::TupleStruct(__ts) = &arm.pat.kind else {
+                        continue;
+                    };
+                    let TupleStructPat {
                         path: ppath,
                         elems: pelems,
                         ..
-                    } = &arm.pat.kind
-                    else {
-                        continue;
-                    };
+                    } = __ts.as_ref();
                     if pelems.len() != 1 {
                         continue;
                     }
@@ -1787,10 +1834,10 @@ impl<'a> BodyChecker<'a> {
                     }
                 }
                 if inf_types.len() == 2
-                    && let (
-                        GenericParam::Type { name: g0, .. },
-                        GenericParam::Type { name: g1, .. },
-                    ) = (&tpl.generics[0], &tpl.generics[1])
+                    && let (GenericParam::Type(__tp), GenericParam::Type(__tp2)) =
+                        (&tpl.generics[0], &tpl.generics[1])
+                    && let TypeGenericParam { name: g1, .. } = __tp2.as_ref()
+                    && let TypeGenericParam { name: g0, .. } = __tp.as_ref()
                     && let (Some(&t0), Some(&t1)) =
                         (inf_types.get(g0.as_str()), inf_types.get(g1.as_str()))
                 {
@@ -1810,10 +1857,9 @@ impl<'a> BodyChecker<'a> {
                 && arms.iter().any(|a| {
                     matches!(
                         &a.pat.kind,
-                        PatKind::TupleStruct { path, elems, .. }
-                            if path.last().map(String::as_str) == Some("Err")
-                                && elems.len() == 1
-                    ) && matches!(&a.body.kind, ExprKind::Return { value: Some(_) })
+                        PatKind::TupleStruct(__ts)
+                            if { let TupleStructPat { path, elems, .. } = __ts.as_ref(); path.last().map(String::as_str) == Some("Err")
+                                && elems.len() == 1 }) && matches!(&a.body.kind, ExprKind::Return { value: Some(_) })
                 })
                 && let TypeKind::Enum(ret_et) = self.sema.types.get(self.ret_ty).clone()
                 && let Some(ev) = ret_et
@@ -1858,18 +1904,18 @@ impl<'a> BodyChecker<'a> {
                 && arms.len() == 1
                 && let PatKind::Or(alts) = &arms[0].pat.kind
                 && alts.len() == 2
-                && let (
-                    PatKind::TupleStruct {
-                        path: p0,
-                        elems: e0,
-                        ..
-                    },
-                    PatKind::TupleStruct {
-                        path: p1,
-                        elems: e1,
-                        ..
-                    },
-                ) = (&alts[0].kind, &alts[1].kind)
+                && let (PatKind::TupleStruct(__ts), PatKind::TupleStruct(__ts3)) =
+                    (&alts[0].kind, &alts[1].kind)
+                && let TupleStructPat {
+                    path: p1,
+                    elems: e1,
+                    ..
+                } = __ts3.as_ref()
+                && let TupleStructPat {
+                    path: p0,
+                    elems: e0,
+                    ..
+                } = __ts.as_ref()
                 && e0.len() == 1
                 && e1.len() == 1
                 && let (
@@ -1951,7 +1997,7 @@ impl<'a> BodyChecker<'a> {
                             .map(|v| v.fields[0].ty)
                     })
                 && arms.iter().any(|a| {
-                    if let PatKind::TupleStruct { path, elems, .. } = &a.pat.kind
+                    if let PatKind::TupleStruct(__ts) = &a.pat.kind && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                         && path.last().map(String::as_str) == Some("Err")
                         && elems.len() == 1
                         && let PatKind::Ident {
@@ -1977,11 +2023,10 @@ impl<'a> BodyChecker<'a> {
                                     ) && (super::super::ast_util::is_var_path(&args[0], vname)
                                         || matches!(
                                             &args[0].kind,
-                                            ExprKind::MethodCall { receiver, method, args: ma, .. }
-                                                if method == "into"
+                                            ExprKind::MethodCall(__mc)
+                                                if { let MethodCallExpr { receiver, method, args: ma, .. } = __mc.as_ref(); method == "into"
                                                     && ma.is_empty()
-                                                    && super::super::ast_util::is_var_path(receiver, vname)
-                                        ))
+                                                    && super::super::ast_util::is_var_path(receiver, vname) }))
                                 }
                                 _ => false,
                             }

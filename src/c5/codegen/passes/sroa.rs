@@ -241,7 +241,13 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                         for (j, &a) in args.iter().enumerate() {
                             if let Some((p, off)) = at(a) {
                                 if j < *fixed_args && !matches!(arg_aggs.get(j), Some(Some(_))) {
-                                    f_edges.push(((func.ent_pc, p as usize), (*target_pc, j), off));
+                                    if fps[p as usize].is_some() {
+                                        f_edges.push((
+                                            (func.ent_pc, p as usize),
+                                            (*target_pc, j),
+                                            off,
+                                        ));
+                                    }
                                 } else {
                                     fps[p as usize] = None;
                                 }
@@ -263,15 +269,16 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                     }
                 });
             }
-            let entries: Vec<((usize, usize), Option<ParamFootprint>)> = fps
+            f_edges.retain(|&((_, p), _, _)| fps[p].is_some());
+            let entries: Vec<((usize, usize), ParamFootprint)> = fps
                 .into_iter()
                 .enumerate()
-                .map(|(i, fp)| ((func.ent_pc, i), fp))
+                .filter_map(|(i, fp)| fp.map(|fp| ((func.ent_pc, i), fp)))
                 .collect();
             (entries, f_edges)
         },
     );
-    let mut local: BTreeMap<(usize, usize), Option<ParamFootprint>> = BTreeMap::new();
+    let mut local: FootprintMap = FootprintMap::new();
     let mut edges: Vec<InheritEdge> = Vec::new();
     for (entries, f_edges) in per_func {
         for (k, v) in entries {
@@ -280,66 +287,74 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
         edges.extend(f_edges);
     }
     // Propagate along the forwarding edges. Monotone: a footprint only
-    // gains ranges or goes opaque, so the iteration settles.
+    // gains ranges or goes opaque (removed from `local`), so the iteration settles.
     let mut converged = false;
     for _ in 0..FOOTPRINT_ROUNDS {
         let mut changed = false;
         for (from, to, off) in &edges {
-            let src = local.get(to).cloned();
+            if !local.contains_key(from) {
+                continue;
+            }
+            let Some(src) = local.get(to).cloned() else {
+                local.remove(from);
+                changed = true;
+                continue;
+            };
             let Some(dst) = local.get_mut(from) else {
                 continue;
             };
-            changed |= inherit(dst, src, *off);
+            let before = dst.reads.len() + dst.writes.len();
+            let mut overflow = false;
+            for &(o, w) in &src.reads {
+                if !add_range_direct(dst, false, o + *off, w) {
+                    overflow = true;
+                    break;
+                }
+            }
+            if !overflow {
+                for &(o, w) in &src.writes {
+                    if !add_range_direct(dst, true, o + *off, w) {
+                        overflow = true;
+                        break;
+                    }
+                }
+            }
+            if overflow {
+                local.remove(from);
+                changed = true;
+            } else if dst.reads.len() + dst.writes.len() != before {
+                changed = true;
+            }
         }
         if !changed {
             converged = true;
             break;
         }
     }
+    drop(edges);
     if !converged {
         return FootprintMap::new();
     }
     local
-        .into_iter()
-        .filter_map(|(k, v)| v.map(|fp| (k, fp)))
-        .collect()
+}
+
+/// Record one access range directly on `f`, returning `false` when it exceeds
+/// `MAX_FOOTPRINT_RANGES` and should become opaque.
+fn add_range_direct(f: &mut ParamFootprint, write: bool, off: i64, width: i64) -> bool {
+    let side = if write { &mut f.writes } else { &mut f.reads };
+    if !side.contains(&(off, width)) {
+        side.push((off, width));
+    }
+    f.reads.len() + f.writes.len() <= MAX_FOOTPRINT_RANGES
 }
 
 /// Record one access range on a footprint, or make it opaque once it
 /// carries more ranges than the cap.
 fn add_range(fp: &mut Option<ParamFootprint>, write: bool, off: i64, width: i64) {
     let Some(f) = fp else { return };
-    let side = if write { &mut f.writes } else { &mut f.reads };
-    if !side.contains(&(off, width)) {
-        side.push((off, width));
-    }
-    if f.reads.len() + f.writes.len() > MAX_FOOTPRINT_RANGES {
+    if !add_range_direct(f, write, off, width) {
         *fp = None;
     }
-}
-
-/// Fold a callee parameter's footprint into the caller parameter handed
-/// to it, shifted by the argument's offset. Reports whether `dst` grew.
-fn inherit(
-    dst: &mut Option<ParamFootprint>,
-    src: Option<Option<ParamFootprint>>,
-    off: i64,
-) -> bool {
-    if dst.is_none() {
-        return false;
-    }
-    let Some(Some(src)) = src else {
-        *dst = None;
-        return true;
-    };
-    let before = dst.as_ref().map(|f| f.reads.len() + f.writes.len());
-    for &(o, w) in &src.reads {
-        add_range(dst, false, o + off, w);
-    }
-    for &(o, w) in &src.writes {
-        add_range(dst, true, o + off, w);
-    }
-    dst.as_ref().map(|f| f.reads.len() + f.writes.len()) != before
 }
 
 /// Whether two byte ranges overlap.
@@ -415,9 +430,12 @@ pub(crate) fn run(func: &mut FunctionSsa, budget: Budget, footprints: &Footprint
         let promoted: BTreeSet<i64> = if batch.iter().all(|s| s.slots.is_empty()) {
             BTreeSet::new()
         } else {
-            crate::c5::codegen::ssa::mem2reg::run(func)
+            let out = crate::c5::codegen::ssa::mem2reg::run(func)
                 .into_iter()
-                .collect()
+                .collect();
+            func.use_counts.clear();
+            func.cfg.clear();
+            out
         };
         let stuck = stranded(func, &batch);
         if !stuck.is_empty() {

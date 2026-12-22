@@ -2545,7 +2545,7 @@ mod tests {
     fn effects_are_unknown_unless_listed() {
         let intrinsic = |k: Intrinsic| Inst::Intrinsic {
             kind: k as i64,
-            args: alloc::vec![0],
+            args: alloc::boxed::Box::new([0]),
         };
         let asm = |clobber_memory| Inst::InlineAsm {
             asm: alloc::boxed::Box::new(AsmBlock {
@@ -2557,7 +2557,7 @@ mod tests {
                 basic: false,
                 volatile: true,
             }),
-            args: Vec::new(),
+            args: alloc::boxed::Box::new([]),
         };
         let unknown = alloc::vec![
             Inst::Load {

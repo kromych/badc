@@ -294,7 +294,7 @@ mod tests {
                 basic: false,
                 volatile: true,
             }),
-            args,
+            args: args.into_boxed_slice(),
         }
     }
 

@@ -21159,7 +21159,7 @@ fn a_reference_to_dso_handle_links_on_linux() {
     use crate::{CompileOptions, Compiler, NativeOptions, Target};
     let src = "extern void *__dso_handle;\n\
                int main(void) { return __dso_handle != &__dso_handle; }\n";
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::MacOSAarch64] {
         let program = Compiler::with_options(src.into(), target, CompileOptions::default())
             .compile()
             .unwrap_or_else(|e| panic!("{target:?}: {e}"));
@@ -21199,7 +21199,10 @@ fn the_dso_handle_member_defines_only_the_hidden_token() {
                     && s.linkage == Linkage::External
             })
             .collect();
-        if matches!(target, Target::LinuxX64 | Target::LinuxAarch64) {
+        if matches!(
+            target,
+            Target::LinuxX64 | Target::LinuxAarch64 | Target::MacOSAarch64
+        ) {
             assert_eq!(defined.len(), 1, "{target:?}");
             assert_eq!(defined[0].link_name(), "__dso_handle");
             assert_eq!(defined[0].visibility, Some(SymVisibility::Hidden));

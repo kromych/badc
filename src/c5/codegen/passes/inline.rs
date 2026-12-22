@@ -1812,38 +1812,66 @@ thread_local! {
     static CANDIDATE_ENTRIES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// One fixpoint iteration's candidate bodies under a single gate
-/// combination, shared by every caller the gates admit. Building the
-/// gated sets once per iteration keeps the pass off callers x
-/// candidates. `build` is the only constructor, so the entry count it
-/// records covers every candidate set the pass holds.
+/// One fixpoint iteration's candidate bodies across all four gate
+/// combinations, shared by every caller the gates admit. Building one
+/// shared map once per iteration keeps the pass off callers x candidates
+/// and avoids duplicating the candidate map per gate. `build` is the only
+/// constructor, so the entry count it records covers every candidate set
+/// the pass holds.
 struct CandidatePool<'a> {
-    map: HashMap<usize, &'a FunctionSsa>,
-    /// Entry pcs of candidates whose loops were unrolled, at most two:
-    /// a caller excludes only its own entry, so two settle the query.
-    unrolled: Vec<usize>,
+    map: HashMap<usize, (&'a FunctionSsa, u8)>,
+    /// Up to two entry pcs admitted by each gate combination (0..4), so
+    /// `CandidateSet::is_empty` answers in O(1).
+    first_two: [[Option<usize>; 2]; 4],
+    /// Entry pcs of candidates whose loops were unrolled, at most two per
+    /// gate: a caller excludes only its own entry, so two settle the query.
+    unrolled: [Vec<usize>; 4],
 }
 
 impl<'a> CandidatePool<'a> {
-    fn build(src: &[&'a FunctionSsa], keep: impl Fn(&FunctionSsa) -> bool) -> Self {
-        let mut map: HashMap<usize, &'a FunctionSsa> = HashMap::new();
-        let mut unrolled: Vec<usize> = Vec::new();
+    fn build(
+        src: &[&'a FunctionSsa],
+        marked: impl Fn(&FunctionSsa) -> bool,
+        frame_free: impl Fn(&FunctionSsa) -> bool,
+    ) -> Self {
+        let mut map: HashMap<usize, (&'a FunctionSsa, u8)> = HashMap::with_capacity(src.len());
+        let mut first_two: [[Option<usize>; 2]; 4] = [[None; 2]; 4];
+        let mut unrolled: [Vec<usize>; 4] = Default::default();
         for &c in src {
-            if keep(c) {
-                map.insert(c.ent_pc, c);
-                if c.did_unroll && unrolled.len() < 2 {
-                    unrolled.push(c.ent_pc);
+            let flags = u8::from(marked(c)) | (u8::from(frame_free(c)) << 1);
+            map.insert(c.ent_pc, (c, flags));
+            for gate in 0..4u8 {
+                if (flags & gate) == gate {
+                    let pair = &mut first_two[gate as usize];
+                    if pair[0].is_none() {
+                        pair[0] = Some(c.ent_pc);
+                    } else if pair[1].is_none() && pair[0] != Some(c.ent_pc) {
+                        pair[1] = Some(c.ent_pc);
+                    }
+                    if c.did_unroll && unrolled[gate as usize].len() < 2 {
+                        unrolled[gate as usize].push(c.ent_pc);
+                    }
                 }
             }
         }
         #[cfg(test)]
         CANDIDATE_ENTRIES.with(|n| n.set(n.get() + map.len()));
-        CandidatePool { map, unrolled }
+        CandidatePool {
+            map,
+            first_two,
+            unrolled,
+        }
     }
 
-    fn view<'p>(&'p self, exclude: usize, caller_section: Option<&'p str>) -> CandidateSet<'p, 'a> {
+    fn view<'p>(
+        &'p self,
+        gate: u8,
+        exclude: usize,
+        caller_section: Option<&'p str>,
+    ) -> CandidateSet<'p, 'a> {
         CandidateSet {
             pool: self,
+            gate,
             exclude,
             caller_section,
         }
@@ -1861,6 +1889,7 @@ impl<'a> CandidatePool<'a> {
 /// discards after startup.
 struct CandidateSet<'p, 'a> {
     pool: &'p CandidatePool<'a>,
+    gate: u8,
     exclude: usize,
     caller_section: Option<&'p str>,
 }
@@ -1870,20 +1899,31 @@ impl<'a> CandidateSet<'_, 'a> {
         if *pc == self.exclude {
             None
         } else {
-            self.pool.map.get(pc).filter(|c| {
-                c.is_always_inline
-                    || c.section.is_none()
-                    || c.section.as_deref() == self.caller_section
+            self.pool.map.get(pc).and_then(|(c, flags)| {
+                if (*flags & self.gate) == self.gate
+                    && (c.is_always_inline
+                        || c.section.is_none()
+                        || c.section.as_deref() == self.caller_section)
+                {
+                    Some(c)
+                } else {
+                    None
+                }
             })
         }
     }
 
     fn is_empty(&self) -> bool {
-        !self.pool.map.keys().any(|&pc| pc != self.exclude)
+        !self.pool.first_two[self.gate as usize]
+            .iter()
+            .flatten()
+            .any(|&pc| pc != self.exclude)
     }
 
     fn any_unrolled(&self) -> bool {
-        self.pool.unrolled.iter().any(|&pc| pc != self.exclude)
+        self.pool.unrolled[self.gate as usize]
+            .iter()
+            .any(|&pc| pc != self.exclude)
     }
 }
 
@@ -2194,8 +2234,14 @@ fn inlined_inst_counts_cached(
         })
         .collect();
     if !need_clean.is_empty() {
+        let large_unit = funcs.len() >= 32_768;
         let computed = crate::c5::codegen::ssa::parallel::map_slice(&need_clean, |&(i, bound)| {
-            (i, bound, emitted_after_cleanup(&funcs[i], bound))
+            let v = emitted_after_cleanup(&funcs[i], bound);
+            if large_unit {
+                funcs[i].use_counts.clear_shared();
+                funcs[i].cfg.clear_shared();
+            }
+            (i, bound, v)
         });
         for (i, bound, v) in computed {
             cleaned_cache[i] = Some((bound, v));
@@ -4814,6 +4860,7 @@ pub(crate) fn run(
         }
         (targets, self_sites, recursive)
     };
+    let large_unit = funcs.len() >= 32_768;
     let orig_locals: Vec<i64> = funcs.iter().map(|f| f.locals).collect();
     let initial = crate::c5::codegen::ssa::parallel::map_mut_weighted(
         funcs,
@@ -4823,6 +4870,10 @@ pub(crate) fn run(
             let cells = lasting_cells(f, &live, true, 0);
             let emitted = emitted_over(f, &live);
             let (targets, self_sites, rec) = extract_call_targets(f);
+            if large_unit {
+                f.use_counts.clear();
+                f.cfg.clear();
+            }
             (cells, emitted, targets, self_sites, rec)
         },
     );
@@ -4882,13 +4933,13 @@ pub(crate) fn run(
         Specialized,
     }
     let size_cap = cap;
-    // Per function, cached candidacy, cleaned size estimate, splice facts, and
-    // pre-iteration body clone; a round's splices and devirtualizations clear
-    // the entries of the functions they rewrite.
+    // Per function, cached candidacy, cleaned size estimate, and splice facts;
+    // a round's splices and devirtualizations clear the entries of the
+    // functions they rewrite. Pre-round body clones are taken sparsely only
+    // for active callees that are also mutated in the same round.
     let mut verdicts: Vec<Option<(u32, bool)>> = alloc::vec![None; funcs.len()];
     let mut cleaned_est: Vec<Option<(usize, usize)>> = alloc::vec![None; funcs.len()];
     let mut cached_facts: Vec<Option<CalleeFacts>> = (0..funcs.len()).map(|_| None).collect();
-    let mut cached_bodies: Vec<Option<FunctionSsa>> = alloc::vec![None; funcs.len()];
     let mut pending_devirt: Vec<usize> = Vec::new();
     let mut devirt_succ: Option<Vec<Vec<usize>>> = None;
     for phase in [Phase::Size, Phase::CalledOnce, Phase::Specialized] {
@@ -4925,7 +4976,6 @@ pub(crate) fn run(
                     verdicts[fi] = None;
                     cleaned_est[fi] = None;
                     cached_facts[fi] = None;
-                    cached_bodies[fi] = None;
                     cur_emitted[fi] = None;
                     let (targets, self_sites, rec) = extract_call_targets(&funcs[fi]);
                     call_targets[fi] = targets;
@@ -5013,7 +5063,12 @@ pub(crate) fn run(
                 .collect();
             if !need_verdict.is_empty() {
                 let computed = crate::c5::codegen::ssa::parallel::map_slice(&need_verdict, |&fi| {
-                    (fi, is_inline_candidate(&funcs[fi], cap, abi, None))
+                    let admitted = is_inline_candidate(&funcs[fi], cap, abi, None);
+                    if large_unit {
+                        funcs[fi].use_counts.clear_shared();
+                        funcs[fi].cfg.clear_shared();
+                    }
+                    (fi, admitted)
                 });
                 for (fi, admitted) in computed {
                     verdicts[fi] = Some((cap, admitted));
@@ -5033,14 +5088,10 @@ pub(crate) fn run(
             );
             let mut active_indices: Vec<usize> = Vec::new();
             let mut extra_unrolled: Vec<usize> = Vec::new();
-            let mut need_bodies: Vec<usize> = Vec::new();
             let mut need_facts: Vec<usize> = Vec::new();
             for (i, f) in funcs.iter().enumerate() {
                 if shape[i] && est[i] <= body_cap(f, cap) {
                     if called.contains(&f.ent_pc) {
-                        if cached_bodies[i].is_none() {
-                            need_bodies.push(i);
-                        }
                         if cached_facts[i].is_none() {
                             need_facts.push(i);
                         }
@@ -5050,28 +5101,20 @@ pub(crate) fn run(
                             need_facts.push(i);
                         }
                         extra_unrolled.push(i);
-                        cached_bodies[i] = None;
-                    } else {
-                        cached_bodies[i] = None;
                     }
-                } else {
-                    cached_bodies[i] = None;
                 }
             }
             if active_indices.is_empty() {
                 break;
             }
-            if !need_bodies.is_empty() {
-                let cloned = crate::c5::codegen::ssa::parallel::map_slice(&need_bodies, |&i| {
-                    (i, funcs[i].clone())
-                });
-                for (i, body) in cloned {
-                    cached_bodies[i] = Some(body);
-                }
-            }
             if !need_facts.is_empty() {
                 let computed = crate::c5::codegen::ssa::parallel::map_slice(&need_facts, |&i| {
-                    (i, callee_facts(&funcs[i]))
+                    let cf = callee_facts(&funcs[i]);
+                    if large_unit {
+                        funcs[i].use_counts.clear_shared();
+                        funcs[i].cfg.clear_shared();
+                    }
+                    (i, cf)
                 });
                 for (i, cf) in computed {
                     cached_facts[i] = Some(cf);
@@ -5090,39 +5133,99 @@ pub(crate) fn run(
             };
             prev_pool_pcs.clear();
             prev_pool_pcs.extend(active_indices.iter().map(|&i| funcs[i].ent_pc));
+            // Select only callers that can possibly splice an active callee
+            // this round. Non-work active callees (all leaf functions and any
+            // non-leaf callee whose own callees are not active) stay in
+            // `funcs` untouched and are borrowed zero-copy; only active
+            // callees that are also callers in `work_indices` are cloned.
+            let work_indices: Vec<usize> = (0..funcs.len())
+                .filter(|&fi| {
+                    // A spliced body would take no part of the caller's `__try`
+                    // regions; such a caller keeps its calls.
+                    if funcs[fi].has_seh() || call_targets[fi].is_empty() {
+                        return false;
+                    }
+                    // On subsequent iterations of the same phase, an unmodified
+                    // caller that calls no newly-admitted or modified callee
+                    // cannot splice any new site.
+                    if iter > 0
+                        && !prev_modified.contains(&fi)
+                        && !call_targets[fi]
+                            .iter()
+                            .any(|(pc, _)| dirty_callees.contains(pc))
+                    {
+                        return false;
+                    }
+                    call_targets[fi]
+                        .iter()
+                        .any(|(pc, _)| prev_pool_pcs.contains(pc))
+                })
+                .collect();
+            if work_indices.is_empty() {
+                break;
+            }
+            let mut in_work = alloc::vec![false; funcs.len()];
+            for &fi in &work_indices {
+                in_work[fi] = true;
+            }
+            let need_clones: Vec<usize> = active_indices
+                .iter()
+                .copied()
+                .filter(|&i| in_work[i])
+                .collect();
+            let round_clones: HashMap<usize, FunctionSsa> = if need_clones.is_empty() {
+                HashMap::new()
+            } else {
+                crate::c5::codegen::ssa::parallel::map_slice(&need_clones, |&i| {
+                    (i, funcs[i].clone())
+                })
+                .into_iter()
+                .collect()
+            };
+            let extra_unrolled_info: Vec<(usize, bool, bool)> = extra_unrolled
+                .iter()
+                .map(|&i| {
+                    let f = &funcs[i];
+                    let m = f.is_always_inline || (marked_past_budget && f.is_inline);
+                    let ff =
+                        f.is_always_inline || cached_facts[i].as_ref().unwrap().frame_cost == 0;
+                    (f.ent_pc, m, ff)
+                })
+                .collect();
+            let mut work_funcs: Vec<(usize, FunctionSsa)> = work_indices
+                .iter()
+                .map(|&fi| (fi, core::mem::take(&mut funcs[fi])))
+                .collect();
             let mut modified_in_round: Vec<usize> = Vec::new();
             {
                 let bodies: Vec<&FunctionSsa> = active_indices
                     .iter()
-                    .map(|&i| cached_bodies[i].as_ref().unwrap())
+                    .map(|&i| {
+                        if in_work[i] {
+                            round_clones.get(&i).unwrap()
+                        } else {
+                            &funcs[i]
+                        }
+                    })
                     .collect();
                 let facts: FactsMap<'_> = active_indices
                     .iter()
-                    .map(|&i| (funcs[i].ent_pc, cached_facts[i].as_ref().unwrap()))
+                    .zip(bodies.iter())
+                    .map(|(&i, body)| (body.ent_pc, cached_facts[i].as_ref().unwrap()))
                     .collect();
                 // The two caller gates below are predicates over the candidate
-                // body alone, so each combination they select is one shared pool
-                // rather than a per-caller copy of the candidate map.
+                // body alone, so one shared pool records both gate bits rather
+                // than duplicating the candidate map per gate or per caller.
                 let marked =
                     |c: &FunctionSsa| c.is_always_inline || (marked_past_budget && c.is_inline);
                 let frame_free =
                     |c: &FunctionSsa| c.is_always_inline || facts[&c.ent_pc].frame_cost == 0;
-                let mut pools = [
-                    CandidatePool::build(&bodies, |_| true),
-                    CandidatePool::build(&bodies, marked),
-                    CandidatePool::build(&bodies, frame_free),
-                    CandidatePool::build(&bodies, |c| marked(c) && frame_free(c)),
-                ];
-                if !extra_unrolled.is_empty() {
-                    for &i in &extra_unrolled {
-                        let f = &funcs[i];
-                        let m = marked(f);
-                        let ff =
-                            f.is_always_inline || cached_facts[i].as_ref().unwrap().frame_cost == 0;
-                        for (pi, keep) in [true, m, ff, m && ff].into_iter().enumerate() {
-                            if keep && pools[pi].unrolled.len() < 2 {
-                                pools[pi].unrolled.push(f.ent_pc);
-                            }
+                let mut pool = CandidatePool::build(&bodies, marked, frame_free);
+                for &(ent_pc, m, ff) in &extra_unrolled_info {
+                    let flags = u8::from(m) | (u8::from(ff) << 1);
+                    for gate in 0..4u8 {
+                        if (flags & gate) == gate && pool.unrolled[gate as usize].len() < 2 {
+                            pool.unrolled[gate as usize].push(ent_pc);
                         }
                     }
                 }
@@ -5131,9 +5234,9 @@ pub(crate) fn run(
                     eprintln!(
                         "[inline] iter={iter} cap={cap} funcs={n} candidates={c}",
                         n = funcs.len(),
-                        c = pools[0].map.len(),
+                        c = pool.map.len(),
                     );
-                    for (pc, f) in &pools[0].map {
+                    for (pc, (f, _)) in &pool.map {
                         eprintln!(
                             "[inline] candidate ent_pc={pc} name={n} insts={i}",
                             n = f.name,
@@ -5141,30 +5244,19 @@ pub(crate) fn run(
                         );
                     }
                 }
-                let mut work: Vec<_> = funcs
+                let mut work_iter = work_funcs.iter_mut().peekable();
+                let mut work: Vec<_> = regions
                     .iter_mut()
-                    .zip(regions.iter_mut())
                     .zip(cycle_budgets.iter_mut())
                     .zip(cur_emitted.iter_mut())
                     .enumerate()
-                    .filter_map(|(fi, (((caller, reg), cbudget), em))| {
-                        // A spliced body would take no part of the caller's `__try`
-                        // regions; such a caller keeps its calls.
-                        if caller.has_seh() || call_targets[fi].is_empty() {
-                            return None;
+                    .filter_map(|(fi, ((reg, cbudget), em))| {
+                        if work_iter.peek().is_some_and(|(wfi, _)| *wfi == fi) {
+                            let (_, caller) = work_iter.next().unwrap();
+                            Some((fi, caller, reg, cbudget, em))
+                        } else {
+                            None
                         }
-                        // On subsequent iterations of the same phase, an unmodified
-                        // caller that calls no newly-admitted or modified callee
-                        // cannot splice any new site.
-                        if iter > 0
-                            && !prev_modified.contains(&fi)
-                            && !call_targets[fi]
-                                .iter()
-                                .any(|(pc, _)| dirty_callees.contains(pc))
-                        {
-                            return None;
-                        }
-                        Some((fi, caller, reg, cbudget, em))
                     })
                     .collect();
                 let spliced_flags = crate::c5::codegen::ssa::parallel::map_mut(
@@ -5191,10 +5283,9 @@ pub(crate) fn run(
                             && locals > orig_locals[fi].saturating_mul(FRAME_GROWTH_FACTOR);
                         // Splicing a self-recursive call would expand indefinitely,
                         // so the caller's own entry is excluded from its view.
+                        let gate = u8::from(only_marked) | (u8::from(only_frame_free) << 1);
                         let caller_sec = caller.section.as_deref();
-                        let local = pools
-                            [usize::from(only_marked) | (usize::from(only_frame_free) << 1)]
-                            .view(caller.ent_pc, caller_sec);
+                        let local = pool.view(gate, caller.ent_pc, caller_sec);
                         // Fast O(callees) candidate check using `call_targets[fi]`.
                         if local.is_empty()
                             || !call_targets[fi]
@@ -5207,9 +5298,7 @@ pub(crate) fn run(
                         // Drop `local` borrow of `caller.section` before mutable splice.
                         let _ = local;
                         let caller_sec_owned = caller.section.clone();
-                        let local = pools
-                            [usize::from(only_marked) | (usize::from(only_frame_free) << 1)]
-                            .view(caller.ent_pc, caller_sec_owned.as_deref());
+                        let local = pool.view(gate, caller.ent_pc, caller_sec_owned.as_deref());
                         let room = (!marked_past_budget).then(|| {
                             let cur_em = *em.get_or_insert_with(|| emitted_inst_count(caller));
                             (orig_insts[fi] + CALLER_INST_BUDGET).saturating_sub(cur_em)
@@ -5264,6 +5353,10 @@ pub(crate) fn run(
                                 caller.did_unroll = true;
                             }
                         }
+                        if large_unit {
+                            caller.use_counts.clear();
+                            caller.cfg.clear();
+                        }
                         spliced
                     },
                 );
@@ -5272,6 +5365,10 @@ pub(crate) fn run(
                         modified_in_round.push(fi);
                     }
                 }
+            }
+            drop(round_clones);
+            for (fi, f) in work_funcs {
+                funcs[fi] = f;
             }
             if modified_in_round.is_empty() {
                 break;
@@ -5285,7 +5382,6 @@ pub(crate) fn run(
                 verdicts[fi] = None;
                 cleaned_est[fi] = None;
                 cached_facts[fi] = None;
-                cached_bodies[fi] = None;
                 cur_emitted[fi] = None;
                 call_targets[fi] = targets;
                 self_site_counts[fi] = self_sites;
@@ -5300,7 +5396,10 @@ pub(crate) fn run(
             pending_devirt = modified_in_round;
             let _ = iter;
         }
-        cached_bodies.fill(None);
+        if large_unit {
+            cached_facts.fill_with(|| None);
+            crate::c5::codegen::ssa::shadow::maybe_trim_heap();
+        }
     }
     // Pairs the final round's splices created have had no sweep yet.
     if !pending_devirt.is_empty() {
@@ -5466,7 +5565,7 @@ pub(crate) fn inline_self(
         let bodies = [&body];
         let mut facts: FactsMap<'_> = HashMap::new();
         facts.insert(body.ent_pc, &body_facts);
-        let pool = CandidatePool::build(&bodies, |_| true);
+        let pool = CandidatePool::build(&bodies, |_| true, |_| true);
         let orig_locals = f.locals;
         let own_cells = lasting_cells(f, &live_inst_mask(f), true, 0);
         let mut regions = CallerRegions::new(
@@ -5489,7 +5588,7 @@ pub(crate) fn inline_self(
             }
             // No entry pc names nothing, so the view keeps the function's own.
             let caller_sec = caller.section.clone();
-            let local = pool.view(usize::MAX, caller_sec.as_deref());
+            let local = pool.view(0, usize::MAX, caller_sec.as_deref());
             let spliced = inline_caller(
                 caller,
                 &local,
@@ -5761,7 +5860,7 @@ mod tests {
                     basic: false,
                     volatile: true,
                 }),
-                args: alloc::vec![0],
+                args: alloc::boxed::Box::new([0]),
             },
             Inst::LoadLocal {
                 disp: 0,
@@ -7140,7 +7239,7 @@ mod tests {
             is_always_inline: true,
             insts: vec![Inst::Intrinsic {
                 kind: crate::c5::op::Intrinsic::VaStart as i64,
-                args: Vec::new(),
+                args: alloc::boxed::Box::new([]),
             }]
             .into(),
             blocks: vec![Block {
@@ -7361,7 +7460,7 @@ mod tests {
             insts.push(Inst::LocalAddr(slot));
             insts.push(Inst::InlineAsm {
                 asm: alloc::boxed::Box::new(reg_output()),
-                args: alloc::vec![addr],
+                args: alloc::boxed::Box::new([addr]),
             });
             insts.push(Inst::LoadLocal {
                 disp: 0,
@@ -7428,7 +7527,7 @@ mod tests {
                         basic: false,
                         volatile: true,
                     }),
-                    args: alloc::vec![0],
+                    args: alloc::boxed::Box::new([0]),
                 },
                 Inst::Imm(0),
             ]
@@ -7587,7 +7686,7 @@ mod tests {
             insts: alloc::vec![
                 Inst::InlineAsm {
                     asm: alloc::boxed::Box::new(asm),
-                    args: alloc::vec![],
+                    args: alloc::boxed::Box::new([]),
                 },
                 Inst::Imm(0),
             ]
@@ -7693,7 +7792,7 @@ mod tests {
             (
                 vec![Inst::Intrinsic {
                     kind: crate::c5::op::Intrinsic::VaStart as i64,
-                    args: Vec::new(),
+                    args: alloc::boxed::Box::new([]),
                 }],
                 vec![Block {
                     start_pc: 5,
@@ -7795,7 +7894,7 @@ mod tests {
                 is_always_inline: true,
                 insts: vec![Inst::Intrinsic {
                     kind,
-                    args: Vec::new(),
+                    args: alloc::boxed::Box::new([]),
                 }]
                 .into(),
                 blocks: vec![crate::c5::ir::Block {
@@ -8785,7 +8884,7 @@ mod tests {
             Inst::Imm(2),
             Inst::AggParts {
                 desc: 0,
-                parts: alloc::vec![0, 1],
+                parts: alloc::boxed::Box::new([0, 1]),
                 fp_mask: 0,
             },
         ];

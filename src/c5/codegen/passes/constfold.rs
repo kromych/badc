@@ -150,7 +150,7 @@ fn compared_truncations(func: &mut FunctionSsa) {
             };
             func.insts[i] = Inst::Intrinsic {
                 kind: kind as i64,
-                args: alloc::vec![x],
+                args: alloc::boxed::Box::new([x]),
             };
         }
     }

@@ -717,7 +717,7 @@ mod tests {
                 basic: false,
                 volatile: true,
             }),
-            args: alloc::vec![0],
+            args: alloc::boxed::Box::new([0]),
         };
         let f = func_with(
             vec![load(), store_of(0), asm, store_of(0), store_of(0)],
@@ -736,7 +736,7 @@ mod tests {
                 _ => None,
             })
             .expect("asm survives");
-        assert_eq!(asm_args, alloc::vec![0], "asm operand keeps naming v0");
+        assert_eq!(&*asm_args, &[0], "asm operand keeps naming v0");
     }
 
     /// The next block on the tape joins the run when this block is its
@@ -808,7 +808,7 @@ mod tests {
     fn parts_of(parts: Vec<ValueId>) -> Inst {
         Inst::AggParts {
             desc: 0,
-            parts,
+            parts: parts.into_boxed_slice(),
             fp_mask: 0,
         }
     }
@@ -842,7 +842,7 @@ mod tests {
         assert_eq!(cp.len(), 1);
         for inst in &f.insts {
             match inst {
-                Inst::AggParts { parts, .. } => assert_eq!(parts, &[0], "the part keeps v0"),
+                Inst::AggParts { parts, .. } => assert_eq!(&**parts, &[0], "the part keeps v0"),
                 Inst::StoreLocal { value, .. } => assert_eq!(*value, cp[0]),
                 _ => {}
             }

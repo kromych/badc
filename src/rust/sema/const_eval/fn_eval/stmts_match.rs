@@ -89,7 +89,8 @@ impl Sema {
                     Ok(ConstControl::Value(ConstVal::Unit, TY_UNIT))
                 }
             }
-            ExprKind::While { label, cond, body } => {
+            ExprKind::While(__wh) => {
+                let WhileExpr { label, cond, body } = __wh.as_ref();
                 loop {
                     let (cv, _) = self.eval_const_expr(cond, Some(TY_BOOL), mod_id, self_ty)?;
                     if !matches!(cv, ConstVal::Bool(true)) {
@@ -113,12 +114,13 @@ impl Sema {
                 }
                 Ok(ConstControl::Value(ConstVal::Unit, TY_UNIT))
             }
-            ExprKind::WhileLet {
-                label,
-                pat,
-                scrutinee,
-                body,
-            } => {
+            ExprKind::WhileLet(__wl) => {
+                let WhileLetExpr {
+                    label,
+                    pat,
+                    scrutinee,
+                    body,
+                } = __wl.as_ref();
                 loop {
                     *steps += 1;
                     if *steps > MAX_CONST_STEPS {
@@ -199,12 +201,13 @@ impl Sema {
                     ret @ ConstControl::Return(_, _) => return Ok(ret),
                 }
             },
-            ExprKind::IfLet {
-                pat,
-                scrutinee,
-                then_blk,
-                else_expr,
-            } => {
+            ExprKind::IfLet(__il) => {
+                let IfLetExpr {
+                    pat,
+                    scrutinee,
+                    then_blk,
+                    else_expr,
+                } = __il.as_ref();
                 let (sv, sty) = self.eval_const_expr(scrutinee, None, mod_id, self_ty)?;
                 let mut bindings: Vec<(String, ConstVal, TypeId)> = Vec::new();
                 if self.match_const_pat(pat, &sv, sty, mod_id, self_ty, &mut bindings)? {
@@ -1178,8 +1181,8 @@ impl Sema {
                                     && let Some(v) = et.variants.get(vidx)
                                 {
                                     for (a, fi) in args.iter().zip(v.fields.iter()) {
-                                        if matches!(&a.kind, ExprKind::Path { segs, parent_ty_args, ty_args }
-                                            if segs.len() == 1 && segs[0] == var && parent_ty_args.is_empty() && ty_args.is_empty())
+                                        if matches!(&a.kind, ExprKind::Path { segs, args: __pa }
+                                            if segs.len() == 1 && segs[0] == var && __pa.parent_ty_args().is_empty() && __pa.ty_args().is_empty())
                                         {
                                             return Some(fi.ty);
                                         }
@@ -1194,7 +1197,8 @@ impl Sema {
                                 }
                                 None
                             }
-                            ExprKind::StructLit { fields, .. } => {
+                            ExprKind::StructLit(__sl) => {
+                                let StructLitExpr { fields, .. } = __sl.as_ref();
                                 fields.iter().find_map(|(_, fv)| {
                                     find_var_enum_variant_arg_ty(sema, mod_id, self_ty, var, fv)
                                 })
@@ -1209,7 +1213,8 @@ impl Sema {
                         }
                     }
                     let inferred_err = arms.iter().find_map(|arm| {
-                        if let PatKind::TupleStruct { path, elems, .. } = &arm.pat.kind
+                        if let PatKind::TupleStruct(__ts) = &arm.pat.kind
+                            && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                             && path.last().map(String::as_str) == Some("Err")
                             && elems.len() == 1
                             && let PatKind::Ident {
@@ -1249,11 +1254,9 @@ impl Sema {
                 {
                     fn arm_returns_ident(e: &Expr, ident: &str) -> bool {
                         match &e.kind {
-                            ExprKind::Path {
-                                segs,
-                                parent_ty_args,
-                                ty_args,
-                            } => {
+                            ExprKind::Path { segs, args: __pa } => {
+                                let parent_ty_args = __pa.parent_ty_args();
+                                let ty_args = __pa.ty_args();
                                 segs.len() == 1
                                     && segs[0] == ident
                                     && parent_ty_args.is_empty()
@@ -1268,7 +1271,8 @@ impl Sema {
                         }
                     }
                     for arm in arms {
-                        if let PatKind::TupleStruct { path, elems, .. } = &arm.pat.kind
+                        if let PatKind::TupleStruct(__ts) = &arm.pat.kind
+                            && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                             && elems.len() == 1
                             && let PatKind::Ident {
                                 name, subpat: None, ..
@@ -1322,7 +1326,8 @@ impl Sema {
                 {
                     let f0_ty = st_info.fields[0].ty;
                     for arm in arms {
-                        if let PatKind::TupleStruct { path, elems, .. } = &arm.pat.kind
+                        if let PatKind::TupleStruct(__ts) = &arm.pat.kind
+                            && let TupleStructPat { path, elems, .. } = __ts.as_ref()
                             && elems.len() == 1
                         {
                             match path.last().map(String::as_str) {
@@ -1508,7 +1513,7 @@ impl Sema {
                 bindings.push((name.clone(), val.clone(), ty));
                 Ok(true)
             }
-            PatKind::Lit(lp) => match lp {
+            PatKind::Lit(lp) => match lp.as_ref() {
                 LitPat::Int { neg, value, .. } => {
                     let lv = if *neg {
                         -(*value as i128)
@@ -1586,20 +1591,21 @@ impl Sema {
                 }
                 Ok(false)
             }
-            PatKind::QualifiedPath {
-                self_ty: qself,
-                trait_path,
-                trait_args,
-                item,
-            } => {
+            PatKind::QualifiedPath(__qp) => {
+                let QualifiedPathPat {
+                    self_ty: qself,
+                    trait_path,
+                    trait_args,
+                    item,
+                } = __qp.as_ref();
                 let qexpr = Expr {
-                    kind: ExprKind::QualifiedPath {
+                    kind: ExprKind::QualifiedPath(Box::new(QualifiedPathExpr {
                         self_ty: qself.clone(),
                         trait_path: trait_path.clone(),
                         trait_args: trait_args.clone(),
                         item: item.clone(),
                         ty_args: Vec::new(),
-                    },
+                    })),
                     span: pat.span,
                 };
                 if let Ok((cv, _)) = self.eval_const_expr(&qexpr, Some(ty), mod_id, self_ty) {
@@ -1638,88 +1644,21 @@ impl Sema {
                 }
                 Ok(elems.is_empty() && ty == TY_UNIT)
             }
-            PatKind::TupleStruct { path, elems, .. } => match self.types.get(ty).clone() {
-                TypeKind::Enum(e) => {
-                    let Some(last) = path.last() else {
-                        return Ok(false);
-                    };
-                    let Some(v) = e.variants.iter().find(|v| v.name == *last) else {
-                        return Ok(false);
-                    };
-                    if read_const_enum_disc(&self.types, val, ty) != Some(v.discriminant) {
-                        return Ok(false);
-                    }
-                    if let ConstVal::Aggregate { bytes, relocs } = val {
-                        for (ep, fi) in elems.iter().zip(v.fields.iter()) {
-                            let ev = decode_const_val(
-                                &self.types,
-                                fi.ty,
-                                (e.payload_offset + fi.offset) as usize,
-                                bytes,
-                                relocs,
-                            );
-                            if !self.match_const_pat(ep, &ev, fi.ty, mod_id, self_ty, bindings)? {
-                                return Ok(false);
-                            }
+            PatKind::TupleStruct(__ts) => {
+                let TupleStructPat { path, elems, .. } = __ts.as_ref();
+                match self.types.get(ty).clone() {
+                    TypeKind::Enum(e) => {
+                        let Some(last) = path.last() else {
+                            return Ok(false);
+                        };
+                        let Some(v) = e.variants.iter().find(|v| v.name == *last) else {
+                            return Ok(false);
+                        };
+                        if read_const_enum_disc(&self.types, val, ty) != Some(v.discriminant) {
+                            return Ok(false);
                         }
-                    }
-                    Ok(true)
-                }
-                TypeKind::Struct(st) => {
-                    if let ConstVal::Aggregate { bytes, relocs } = val {
-                        for (ep, fi) in elems.iter().zip(st.fields.iter()) {
-                            let ev = decode_const_val(
-                                &self.types,
-                                fi.ty,
-                                fi.offset as usize,
-                                bytes,
-                                relocs,
-                            );
-                            if !self.match_const_pat(ep, &ev, fi.ty, mod_id, self_ty, bindings)? {
-                                return Ok(false);
-                            }
-                        }
-                    }
-                    Ok(true)
-                }
-                _ => Ok(false),
-            },
-            PatKind::Struct { path, fields, .. } => match self.types.get(ty).clone() {
-                TypeKind::Struct(st) => {
-                    if let ConstVal::Aggregate { bytes, relocs } = val {
-                        for fp in fields {
-                            if let Some(fi) = st.fields.iter().find(|f| f.name == fp.name) {
-                                let ev = decode_const_val(
-                                    &self.types,
-                                    fi.ty,
-                                    fi.offset as usize,
-                                    bytes,
-                                    relocs,
-                                );
-                                if !self.match_const_pat(
-                                    &fp.pat, &ev, fi.ty, mod_id, self_ty, bindings,
-                                )? {
-                                    return Ok(false);
-                                }
-                            }
-                        }
-                        return Ok(true);
-                    }
-                    Ok(false)
-                }
-                TypeKind::Enum(e) => {
-                    let Some(last) = path.last() else {
-                        return Ok(false);
-                    };
-                    let Some(v) = e.variants.iter().find(|v| v.name == *last) else {
-                        return Ok(false);
-                    };
-                    if read_const_enum_disc(&self.types, val, ty) != Some(v.discriminant) {
-                        return Ok(false);
-                    }
-                    if let ConstVal::Aggregate { bytes, relocs } = val {
-                        for fp in fields {
-                            if let Some(fi) = v.fields.iter().find(|f| f.name == fp.name) {
+                        if let ConstVal::Aggregate { bytes, relocs } = val {
+                            for (ep, fi) in elems.iter().zip(v.fields.iter()) {
                                 let ev = decode_const_val(
                                     &self.types,
                                     fi.ty,
@@ -1727,23 +1666,101 @@ impl Sema {
                                     bytes,
                                     relocs,
                                 );
-                                if !self.match_const_pat(
-                                    &fp.pat, &ev, fi.ty, mod_id, self_ty, bindings,
-                                )? {
+                                if !self
+                                    .match_const_pat(ep, &ev, fi.ty, mod_id, self_ty, bindings)?
+                                {
                                     return Ok(false);
                                 }
                             }
                         }
+                        Ok(true)
                     }
-                    Ok(true)
+                    TypeKind::Struct(st) => {
+                        if let ConstVal::Aggregate { bytes, relocs } = val {
+                            for (ep, fi) in elems.iter().zip(st.fields.iter()) {
+                                let ev = decode_const_val(
+                                    &self.types,
+                                    fi.ty,
+                                    fi.offset as usize,
+                                    bytes,
+                                    relocs,
+                                );
+                                if !self
+                                    .match_const_pat(ep, &ev, fi.ty, mod_id, self_ty, bindings)?
+                                {
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                        Ok(true)
+                    }
+                    _ => Ok(false),
                 }
-                _ => Ok(false),
-            },
-            PatKind::Slice {
-                prefix,
-                rest,
-                suffix,
-            } => {
+            }
+            PatKind::Struct(__sp) => {
+                let StructPat { path, fields, .. } = __sp.as_ref();
+                match self.types.get(ty).clone() {
+                    TypeKind::Struct(st) => {
+                        if let ConstVal::Aggregate { bytes, relocs } = val {
+                            for fp in fields {
+                                if let Some(fi) = st.fields.iter().find(|f| f.name == fp.name) {
+                                    let ev = decode_const_val(
+                                        &self.types,
+                                        fi.ty,
+                                        fi.offset as usize,
+                                        bytes,
+                                        relocs,
+                                    );
+                                    if !self.match_const_pat(
+                                        &fp.pat, &ev, fi.ty, mod_id, self_ty, bindings,
+                                    )? {
+                                        return Ok(false);
+                                    }
+                                }
+                            }
+                            return Ok(true);
+                        }
+                        Ok(false)
+                    }
+                    TypeKind::Enum(e) => {
+                        let Some(last) = path.last() else {
+                            return Ok(false);
+                        };
+                        let Some(v) = e.variants.iter().find(|v| v.name == *last) else {
+                            return Ok(false);
+                        };
+                        if read_const_enum_disc(&self.types, val, ty) != Some(v.discriminant) {
+                            return Ok(false);
+                        }
+                        if let ConstVal::Aggregate { bytes, relocs } = val {
+                            for fp in fields {
+                                if let Some(fi) = v.fields.iter().find(|f| f.name == fp.name) {
+                                    let ev = decode_const_val(
+                                        &self.types,
+                                        fi.ty,
+                                        (e.payload_offset + fi.offset) as usize,
+                                        bytes,
+                                        relocs,
+                                    );
+                                    if !self.match_const_pat(
+                                        &fp.pat, &ev, fi.ty, mod_id, self_ty, bindings,
+                                    )? {
+                                        return Ok(false);
+                                    }
+                                }
+                            }
+                        }
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
+            }
+            PatKind::Slice(__sl) => {
+                let SlicePat {
+                    prefix,
+                    rest,
+                    suffix,
+                } = __sl.as_ref();
                 if let TypeKind::Ref { inner, .. } = self.types.get(ty).clone() {
                     let dv = self.deref_const_val(val, ty);
                     return self.match_const_pat(pat, &dv, inner, mod_id, self_ty, bindings);

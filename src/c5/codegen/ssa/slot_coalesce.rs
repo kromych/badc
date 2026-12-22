@@ -73,16 +73,46 @@ pub(crate) type CoalesceDwarf = BTreeMap<usize, Moves<Option<i64>>>;
 /// `ssp` is the run's `-fstack-protector*` selection. A function it
 /// protects has its storage ordered as well as packed, so the repack runs
 /// for such a function even when it can share nothing and frees no slot.
+#[cfg(test)]
 pub(crate) fn run(
     funcs: &mut [FunctionSsa],
     compact: bool,
     ssp: super::super::StackProtect,
 ) -> CoalesceDwarf {
+    run_for(funcs, compact, ssp, true)
+}
+
+pub(crate) fn run_for(
+    funcs: &mut [FunctionSsa],
+    compact: bool,
+    ssp: super::super::StackProtect,
+    record_dwarf: bool,
+) -> CoalesceDwarf {
+    let clear = funcs.len() >= 32_768;
+    if !record_dwarf {
+        super::parallel::for_each_mut_weighted(
+            funcs,
+            |f| f.insts.len(),
+            |f| {
+                let protected = super::emit_common::protected(f, ssp, true);
+                let _ = coalesce(f, compact, protected);
+                if clear {
+                    f.use_counts.clear();
+                    f.cfg.clear();
+                }
+            },
+        );
+        return CoalesceDwarf::new();
+    }
     let entries = super::parallel::map_mut(funcs, |f| {
         let ent_pc = f.ent_pc;
         // `has_frame` is true here: a function with storage to order has one.
         let protected = super::emit_common::protected(f, ssp, true);
         let m = coalesce(f, compact, protected);
+        if clear {
+            f.use_counts.clear();
+            f.cfg.clear();
+        }
         (ent_pc, m)
     });
     let mut out = CoalesceDwarf::new();
@@ -2329,7 +2359,7 @@ mod tests {
                             basic: false,
                             volatile: true,
                         }),
-                        args: alloc::vec![],
+                        args: alloc::boxed::Box::new([]),
                     },
                     Inst::LoadLocal {
                         disp: 0,

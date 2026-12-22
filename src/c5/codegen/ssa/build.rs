@@ -2042,17 +2042,28 @@ impl SsaBuilder {
 
     /// `Inst::SimdVal` of row `op`, which reads and writes no memory.
     pub(crate) fn simd_val(&mut self, op: u32, imm: Option<u8>, args: Vec<ValueId>) -> ValueId {
-        self.push(Inst::SimdVal { op, imm, args })
+        self.push(Inst::SimdVal {
+            op,
+            imm,
+            args: args.into_boxed_slice(),
+        })
     }
 
     pub(crate) fn simd(&mut self, op: u32, imm: Option<u8>, args: Vec<ValueId>) -> ValueId {
         self.local_cache.clear();
-        self.push(Inst::Simd { op, imm, args })
+        self.push(Inst::Simd {
+            op,
+            imm,
+            args: args.into_boxed_slice(),
+        })
     }
 
     pub(crate) fn intrinsic(&mut self, kind: i64, args: Vec<ValueId>) -> ValueId {
         self.local_cache.clear();
-        let id = self.push(Inst::Intrinsic { kind, args });
+        let id = self.push(Inst::Intrinsic {
+            kind,
+            args: args.into_boxed_slice(),
+        });
         if super::reg_alloc::is_setjmp_barrier(&self.func.insts[id as usize]) {
             self.func.has_returns_twice_call = true;
         }
@@ -2071,7 +2082,10 @@ impl SsaBuilder {
         args: Vec<ValueId>,
     ) -> ValueId {
         self.local_cache.clear();
-        self.push(Inst::InlineAsm { asm, args })
+        self.push(Inst::InlineAsm {
+            asm,
+            args: args.into_boxed_slice(),
+        })
     }
 
     /// `asm goto`: push the `Inst::InlineAsm` as the block's last
@@ -2085,7 +2099,10 @@ impl SsaBuilder {
         targets: alloc::vec::Vec<BlockId>,
     ) {
         self.local_cache.clear();
-        let _ = self.push(Inst::InlineAsm { asm, args });
+        let _ = self.push(Inst::InlineAsm {
+            asm,
+            args: args.into_boxed_slice(),
+        });
         let table = self.func.jump_tables.len() as u32;
         self.func.jump_tables.push(targets);
         self.close(Terminator::AsmGoto { table });

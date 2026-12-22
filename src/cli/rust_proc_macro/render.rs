@@ -72,7 +72,10 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
     fn fmt_expr(e: &Expr) -> String {
         match &e.kind {
             ExprKind::IntLit { value, .. } => format!("{value}"),
-            ExprKind::FloatLit { value, .. } => format!("{value:?}"),
+            ExprKind::FloatLit(__fl) => {
+                let FloatLitExpr { value, .. } = __fl.as_ref();
+                format!("{value:?}")
+            }
             ExprKind::BoolLit(b) => String::from(if *b { "true" } else { "false" }),
             ExprKind::CharLit(c) => format!("{c:?}"),
             ExprKind::ByteLit(b) => format!("{b}u8"),
@@ -85,11 +88,9 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                 out.push('"');
                 out
             }
-            ExprKind::Path {
-                segs,
-                parent_ty_args,
-                ty_args,
-            } => {
+            ExprKind::Path { segs, args: __pa } => {
+                let parent_ty_args = __pa.parent_ty_args();
+                let ty_args = __pa.ty_args();
                 let mut s = if !parent_ty_args.is_empty() && segs.len() >= 2 {
                     let mut p = segs[..segs.len() - 1].join("::");
                     p.push_str("::<");
@@ -117,13 +118,14 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                 }
                 s
             }
-            ExprKind::QualifiedPath {
-                self_ty,
-                trait_path,
-                trait_args,
-                item,
-                ty_args,
-            } => {
+            ExprKind::QualifiedPath(__qe) => {
+                let QualifiedPathExpr {
+                    self_ty,
+                    trait_path,
+                    trait_args,
+                    item,
+                    ty_args,
+                } = __qe.as_ref();
                 let mut s = format!("<{}", fmt_ty(self_ty));
                 if let Some(tp) = trait_path {
                     s.push_str(" as ");
@@ -164,12 +166,13 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                 s.push(')');
                 s
             }
-            ExprKind::MethodCall {
-                receiver,
-                method,
-                ty_args,
-                args,
-            } => {
+            ExprKind::MethodCall(__mc) => {
+                let MethodCallExpr {
+                    receiver,
+                    method,
+                    ty_args,
+                    args,
+                } = __mc.as_ref();
                 let mut s = format!("{}.{method}", fmt_expr(receiver));
                 if !ty_args.is_empty() {
                     s.push_str("::<");
@@ -264,12 +267,13 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                 }
                 s
             }
-            ExprKind::StructLit {
-                path,
-                ty_args,
-                fields,
-                base,
-            } => {
+            ExprKind::StructLit(__sl) => {
+                let StructLitExpr {
+                    path,
+                    ty_args,
+                    fields,
+                    base,
+                } = __sl.as_ref();
                 let mut s = path.join("::");
                 if !ty_args.is_empty() {
                     s.push_str("::<");
@@ -327,13 +331,14 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                 }
                 s
             }
-            TypeExprKind::Qualified {
-                self_ty,
-                trait_path,
-                trait_args,
-                assoc,
-                args,
-            } => {
+            TypeExprKind::Qualified(__qt) => {
+                let QualifiedTypeExpr {
+                    self_ty,
+                    trait_path,
+                    trait_args,
+                    assoc,
+                    args,
+                } = __qt.as_ref();
                 let mut s = format!("<{}", fmt_ty(self_ty));
                 if let Some(tp) = trait_path {
                     s.push_str(" as ");
@@ -388,7 +393,7 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
             }
             TypeExprKind::Ref { mutable, inner } => {
                 let inner_s = fmt_ty(inner);
-                let wrap = matches!(inner.kind, TypeExprKind::DynTrait { .. });
+                let wrap = matches!(inner.kind, TypeExprKind::DynTrait(_));
                 match (*mutable, wrap) {
                     (true, true) => format!("&mut ({inner_s})"),
                     (true, false) => format!("&mut {inner_s}"),
@@ -396,12 +401,13 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                     (false, false) => format!("&{inner_s}"),
                 }
             }
-            TypeExprKind::DynTrait {
-                path,
-                args,
-                assoc_bindings,
-                ..
-            } => {
+            TypeExprKind::DynTrait(__dt) => {
+                let DynTraitTypeExpr {
+                    path,
+                    args,
+                    assoc_bindings,
+                    ..
+                } = __dt.as_ref();
                 let mut s = format!("dyn {}", path.join("::"));
                 if !args.is_empty() || !assoc_bindings.is_empty() {
                     let mut parts: Vec<String> = args.iter().map(fmt_garg).collect();
@@ -414,9 +420,10 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                 }
                 s
             }
-            TypeExprKind::FnPtr {
-                params, ret, abi, ..
-            } => {
+            TypeExprKind::FnPtr(__fp) => {
+                let FnPtrTypeExpr {
+                    params, ret, abi, ..
+                } = __fp.as_ref();
                 let mut s = String::new();
                 if let Some(a) = abi {
                     s.push_str(&format!("extern {} ", escape_rust_str(a)));
@@ -450,14 +457,15 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                 s.push_str(", ");
             }
             match g {
-                GenericParam::Type {
-                    name,
-                    trait_bounds,
-                    trait_bound_args,
-                    assoc_bounds,
-                    default,
-                    ..
-                } => {
+                GenericParam::Type(__tp) => {
+                    let TypeGenericParam {
+                        name,
+                        trait_bounds,
+                        trait_bound_args,
+                        assoc_bounds,
+                        default,
+                        ..
+                    } = __tp.as_ref();
                     s.push_str(name);
                     if !trait_bounds.is_empty() {
                         s.push_str(": ");
@@ -490,9 +498,10 @@ pub(super) fn render_adt_for_derive(item: &Item) -> Option<String> {
                         s.push_str(&fmt_ty(d));
                     }
                 }
-                GenericParam::Const {
-                    name, ty, default, ..
-                } => {
+                GenericParam::Const(__cp) => {
+                    let ConstGenericParam {
+                        name, ty, default, ..
+                    } = __cp.as_ref();
                     s.push_str(&format!("const {name}: {}", fmt_ty(ty)));
                     if let Some(d) = default {
                         s.push_str(" = ");

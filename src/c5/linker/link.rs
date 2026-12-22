@@ -156,6 +156,107 @@ pub(crate) fn exports_definition(
         }
 }
 
+/// A reserved range inside merged `.text` holding 12-byte AArch64
+/// range-extension veneers (`adrp x16; add x16; br x16`) for
+/// `CALL26`/`JUMP26` relocations whose target lies outside +/-128 MiB.
+#[derive(Debug, Clone)]
+pub struct Aarch64BranchIsland {
+    /// Byte offset of the island's start in merged `.text`.
+    pub start: usize,
+    /// Next free byte offset within `[start, end)`.
+    pub cursor: usize,
+    /// Exclusive byte end of the reserved island in merged `.text`.
+    pub end: usize,
+    /// Deduplication map: `(target_text_offset, anchor)` -> veneer offset.
+    pub veneers: BTreeMap<(i64, i64), usize>,
+}
+
+/// Enable AArch64 branch islands once merged input `.text` exceeds 96 MiB
+/// (well before the +/-128 MiB `b`/`bl` displacement limit).
+const AARCH64_BRANCH_ISLAND_THRESHOLD: usize = 96 * 1024 * 1024;
+/// Maximum input `.text` span between consecutive AArch64 branch islands.
+const AARCH64_BRANCH_ISLAND_INTERVAL: usize = 64 * 1024 * 1024;
+/// Size in bytes of one AArch64 veneer (`adrp x16; add x16; br x16`).
+const AARCH64_VENEER_SIZE: usize = 12;
+const AARCH64_BRANCH26_MIN: i64 = -(1i64 << 27);
+const AARCH64_BRANCH26_MAX: i64 = (1i64 << 27) - 4;
+const AARCH64_NOP_BYTES: [u8; 4] = 0xd503_201fu32.to_le_bytes();
+const AARCH64_ADRP_X16_BYTES: [u8; 4] = 0x9000_0010u32.to_le_bytes();
+const AARCH64_ADD_X16_BYTES: [u8; 4] = 0x9100_0210u32.to_le_bytes();
+const AARCH64_BR_X16_BYTES: [u8; 4] = 0xd61f_0200u32.to_le_bytes();
+
+fn aarch64_branch26_in_range(patch_offset: usize, target: i64) -> bool {
+    let disp = target - patch_offset as i64;
+    (AARCH64_BRANCH26_MIN..=AARCH64_BRANCH26_MAX).contains(&disp)
+}
+
+fn aarch64_branch26_count(obj: &NativeObject) -> usize {
+    obj.text_relocs
+        .iter()
+        .filter(|r| matches!(r.rtype, R_AARCH64_CALL26 | R_AARCH64_JUMP26))
+        .count()
+}
+
+/// Allocate or reuse a 12-byte AArch64 range-extension veneer (`adrp x16;
+/// add x16; br x16`) inside a branch island within +/-128 MiB of
+/// `patch_offset`, parking its page/lo12 relocs for the image writer.
+#[allow(clippy::too_many_arguments)]
+fn allocate_aarch64_veneer(
+    text: &mut [u8],
+    islands: &mut [Aarch64BranchIsland],
+    pending: &mut Vec<PendingImportReloc>,
+    patch_offset: usize,
+    target: i64,
+    anchor: i64,
+    sym_name: Option<alloc::boxed::Box<str>>,
+) -> Option<usize> {
+    let key = (target, anchor);
+    for island in islands.iter() {
+        if let Some(&veneer) = island.veneers.get(&key)
+            && aarch64_branch26_in_range(patch_offset, veneer as i64)
+        {
+            return Some(veneer);
+        }
+    }
+    let best_idx = islands
+        .iter()
+        .enumerate()
+        .filter(|(_, island)| {
+            island.cursor + AARCH64_VENEER_SIZE <= island.end
+                && aarch64_branch26_in_range(patch_offset, island.cursor as i64)
+        })
+        .min_by_key(|(_, island)| island.cursor.abs_diff(patch_offset))
+        .map(|(i, _)| i)?;
+    let island = &mut islands[best_idx];
+    let v = island.cursor;
+    island.cursor += AARCH64_VENEER_SIZE;
+    text[v..v + 4].copy_from_slice(&AARCH64_ADRP_X16_BYTES);
+    text[v + 4..v + 8].copy_from_slice(&AARCH64_ADD_X16_BYTES);
+    text[v + 8..v + 12].copy_from_slice(&AARCH64_BR_X16_BYTES);
+    pending.push(PendingImportReloc {
+        text_offset: v as u64,
+        import_index: usize::MAX,
+        rtype: R_AARCH64_ADR_PREL_PG_HI21,
+        addend: target,
+        anchor,
+        target_section: NativeSymSection::Text,
+        slot_load: false,
+        sym_name: sym_name.clone(),
+    });
+    pending.push(PendingImportReloc {
+        text_offset: (v + 4) as u64,
+        import_index: usize::MAX,
+        rtype: R_AARCH64_ADD_ABS_LO12_NC,
+        addend: target,
+        anchor,
+        target_section: NativeSymSection::Text,
+        slot_load: false,
+        sym_name,
+    });
+    island.veneers.insert(key, v);
+    Some(v)
+}
+
 /// Result of merging N [`NativeObject`]s. Carries enough state
 /// for a final-image writer to lay out `.text` / `.data` at the
 /// target's expected virtual addresses, materialize the PLT
@@ -174,6 +275,9 @@ pub struct MergedNative {
     /// section alignment, at least 16. The image writers place the
     /// text stream at a multiple of this.
     pub text_align: usize,
+    /// Reserved AArch64 branch islands in [`Self::text`] for out-of-range
+    /// `CALL26`/`JUMP26` relocations (non-empty only for >96 MiB `.text`).
+    pub branch_islands: Vec<Aarch64BranchIsland>,
     /// Concatenated file-backed data bytes, read-only payload first:
     /// `[.rodata of every unit][relro of every unit][.data of every
     /// unit]`. One offset space, so every parked reference and every
@@ -1581,6 +1685,7 @@ struct Link<'a> {
     /// were moved out to form one function each.
     text_map: Vec<BlobMap>,
     text_align: usize,
+    branch_islands: Vec<Aarch64BranchIsland>,
     /// The file-backed data of every unit as one offset space: every
     /// unit's read-only payload first, then every unit's relro payload,
     /// then every unit's writable payload, then the zero-fill tail.
@@ -1761,6 +1866,7 @@ impl<'a> Link<'a> {
             text: Vec::new(),
             text_map: Vec::with_capacity(objs.len()),
             text_align: 16,
+            branch_islands: Vec::new(),
             data: Vec::new(),
             data_align: crate::c5::layout::DATA_ALIGN_MIN,
             data_ro_len: 0,
@@ -2593,7 +2699,30 @@ impl<'a> Link<'a> {
                 align_up(&mut self.text, pe_code_section_align(objs) as usize);
             }
         }
+        let total_input_text: usize = objs.iter().map(|o| o.text.len()).sum();
+        let enable_islands = self.machine == NativeMachine::Aarch64
+            && total_input_text > AARCH64_BRANCH_ISLAND_THRESHOLD;
+        let mut since_last_island = self.text.len();
+        let mut chunk_branch26: usize = if enable_islands && since_last_island > 0 {
+            objs.iter().map(aarch64_branch26_count).sum()
+        } else {
+            0
+        };
         for (i, obj) in objs.iter().enumerate() {
+            let obj_b26 = if enable_islands {
+                aarch64_branch26_count(obj)
+            } else {
+                0
+            };
+            if enable_islands
+                && since_last_island > 0
+                && since_last_island.saturating_add(obj.text.len()) > AARCH64_BRANCH_ISLAND_INTERVAL
+            {
+                self.reserve_branch_island(chunk_branch26.saturating_add(obj_b26));
+                since_last_island = 0;
+                chunk_branch26 = 0;
+            }
+            let before_obj = self.text.len();
             let align = obj.text_align.max(16);
             align_up(&mut self.text, align);
             self.text_align = self.text_align.max(obj.text_align);
@@ -2605,6 +2734,17 @@ impl<'a> Link<'a> {
                 &gone,
                 align,
             );
+            if enable_islands {
+                since_last_island =
+                    since_last_island.saturating_add(self.text.len().saturating_sub(before_obj));
+                chunk_branch26 = chunk_branch26.saturating_add(obj_b26);
+                if since_last_island > AARCH64_BRANCH_ISLAND_INTERVAL {
+                    let next_b26 = objs.get(i + 1).map_or(0, aarch64_branch26_count);
+                    self.reserve_branch_island(chunk_branch26.saturating_add(next_b26));
+                    since_last_island = 0;
+                    chunk_branch26 = 0;
+                }
+            }
             let align = crate::c5::layout::data_image_align(obj.rodata_align);
             align_up(&mut self.data, align);
             rodata_align = rodata_align.max(obj.rodata_align);
@@ -2631,6 +2771,9 @@ impl<'a> Link<'a> {
                 &self.groups,
                 &self.comdats,
             );
+        }
+        if enable_islands && chunk_branch26 > 0 {
+            self.reserve_branch_island(chunk_branch26);
         }
         self.keep_end_label_byte(SectionFamily::RoData);
         group_named_bytes(
@@ -4524,6 +4667,28 @@ impl<'a> Link<'a> {
         self.record_import(sym.name.as_str())
     }
 
+    /// Reserve an AArch64 branch island in `self.text` holding up to `slots`
+    /// 12-byte veneers, filled with `nop` instructions.
+    fn reserve_branch_island(&mut self, slots: usize) {
+        if slots == 0 {
+            return;
+        }
+        align_up(&mut self.text, 4);
+        let start = self.text.len();
+        let bytes = slots * AARCH64_VENEER_SIZE;
+        let padded = (bytes + 15) & !15;
+        self.text.reserve(padded);
+        for _ in 0..(padded / 4) {
+            self.text.extend_from_slice(&AARCH64_NOP_BYTES);
+        }
+        self.branch_islands.push(Aarch64BranchIsland {
+            start,
+            cursor: start,
+            end: start + bytes,
+            veneers: BTreeMap::new(),
+        });
+    }
+
     /// Apply or park a text relocation: `S + A`, `S` the anchor a parked one takes.
     fn place_target(
         &mut self,
@@ -4537,6 +4702,7 @@ impl<'a> Link<'a> {
             merged_target(section, value, 0, self.data.len())?;
         resolve_merged_target(
             &mut self.text,
+            &mut self.branch_islands,
             &mut self.pending_imports,
             &mut self.applied_text_relocs,
             patch_offset,
@@ -5923,6 +6089,7 @@ impl<'a> Link<'a> {
         Ok(MergedNative {
             text: self.text,
             text_align: self.text_align,
+            branch_islands: self.branch_islands,
             data: self.data,
             data_ro_len: self.data_ro_len,
             data_relro_len: self.data_relro_len,
@@ -6659,17 +6826,30 @@ pub fn emit_aarch64_plt(
         |merged, reloc, tramp, parked_back| match reloc.rtype {
             R_AARCH64_CALL26 | R_AARCH64_JUMP26 => {
                 let name = import_name(merged, reloc.import_index).to_string();
-                patch_aarch64_pcrel(
+                let patch_offset = reloc.text_offset as usize;
+                let target = tramp as i64 + reloc.addend;
+                let site = RelocOrigin::merged(".text").at(
+                    NativeMachine::Aarch64,
+                    reloc.rtype,
+                    &name,
+                    reloc.text_offset,
+                );
+                let final_target = if aarch64_branch26_in_range(patch_offset, target) {
+                    target
+                } else if let Some(veneer) = allocate_aarch64_veneer(
                     &mut merged.text,
-                    reloc.text_offset as usize,
-                    tramp as i64 + reloc.addend,
-                    &RelocOrigin::merged(".text").at(
-                        NativeMachine::Aarch64,
-                        reloc.rtype,
-                        &name,
-                        reloc.text_offset,
-                    ),
-                )
+                    &mut merged.branch_islands,
+                    parked_back,
+                    patch_offset,
+                    target,
+                    tramp as i64,
+                    reloc.sym_name.clone(),
+                ) {
+                    veneer as i64
+                } else {
+                    target
+                };
+                patch_aarch64_pcrel(&mut merged.text, patch_offset, final_target, &site)
             }
             R_AARCH64_ADR_PREL_PG_HI21 | R_AARCH64_ADD_ABS_LO12_NC => {
                 parked_back.push(PendingImportReloc {
@@ -7154,6 +7334,7 @@ fn park_data_ref(
 #[allow(clippy::too_many_arguments)]
 fn resolve_merged_target(
     text: &mut [u8],
+    branch_islands: &mut [Aarch64BranchIsland],
     pending: &mut Vec<PendingImportReloc>,
     applied: &mut Vec<AppliedTextReloc>,
     patch_offset: usize,
@@ -7174,6 +7355,25 @@ fn resolve_merged_target(
                     NativeSymSection::Text,
                     site,
                 )?;
+            } else if site.machine == NativeMachine::Aarch64
+                && matches!(reloc.rtype, R_AARCH64_CALL26 | R_AARCH64_JUMP26)
+                && !aarch64_branch26_in_range(patch_offset, off)
+                && let Some(veneer) = allocate_aarch64_veneer(
+                    text,
+                    branch_islands,
+                    pending,
+                    patch_offset,
+                    off,
+                    anchor,
+                    Some(site.symbol.into()),
+                )
+            {
+                apply_reloc(text, patch_offset, veneer as i64, site)?;
+                applied.push(AppliedTextReloc {
+                    text_offset: patch_offset as u64,
+                    rtype: reloc.rtype,
+                    target_text_offset: veneer as i64,
+                });
             } else {
                 apply_reloc(text, patch_offset, off, site)?;
                 applied.push(AppliedTextReloc {
@@ -10407,5 +10607,121 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    /// Out-of-range AArch64 `CALL26` relocations to both merged `.text`
+    /// symbols and appended PLT stubs (> 128 MiB away) route through
+    /// 12-byte veneers inside a nearby branch island.
+    #[test]
+    fn aarch64_branch_islands_extend_call26_and_plt_past_128_mib() {
+        let sym = |name: &str, section, value| NativeSymbol {
+            name: name.into(),
+            section,
+            value,
+            size: 0,
+            binding: 1,
+            kind: 2,
+            visibility: 0,
+            input_section: None,
+        };
+        let mut caller = blank_object(NativeMachine::Aarch64);
+        caller.source = "caller.o".into();
+        // `bl 0; bl 0; ret`
+        caller.text = [0x9400_0000u32, 0x9400_0000u32, 0xd65f_03c0u32]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        caller.symbols = alloc::vec![
+            sym("", NativeSymSection::Undef, 0),
+            sym("_start", NativeSymSection::Text, 0),
+            sym("far_fn", NativeSymSection::Undef, 0),
+            sym("ext_imp", NativeSymSection::Undef, 0),
+        ];
+        caller.text_relocs = alloc::vec![
+            NativeReloc {
+                offset: 0,
+                sym_idx: 2,
+                rtype: R_AARCH64_CALL26,
+                addend: 0,
+            },
+            NativeReloc {
+                offset: 4,
+                sym_idx: 3,
+                rtype: R_AARCH64_CALL26,
+                addend: 0,
+            },
+        ];
+
+        // 130 MiB filler pushes `far_fn` and PLT stubs beyond +/-128 MiB.
+        let mut filler = blank_object(NativeMachine::Aarch64);
+        filler.source = "filler.o".into();
+        filler.text = alloc::vec![0u8; 130 * 1024 * 1024];
+        filler.symbols = alloc::vec![sym("", NativeSymSection::Undef, 0)];
+
+        let mut callee = blank_object(NativeMachine::Aarch64);
+        callee.source = "callee.o".into();
+        callee.text = 0xd65f_03c0u32.to_le_bytes().to_vec();
+        callee.symbols = alloc::vec![
+            sym("", NativeSymSection::Undef, 0),
+            sym("far_fn", NativeSymSection::Text, 0),
+        ];
+
+        let mut merged = link_native_objects_with_shared_libs(&[caller, filler, callee], true, &[])
+            .expect("link with branch islands");
+        let far_off = merged.defined["far_fn"].value as i64;
+        assert!(far_off > 128 * 1024 * 1024, "far_fn at {far_off:#x}");
+        assert!(
+            !merged.branch_islands.is_empty(),
+            "expected reserved AArch64 branch islands"
+        );
+        // `bl far_fn` at offset 0 must jump into a nearby island veneer whose
+        // parked ADRP + ADD relocs target `far_fn`.
+        let bl0 = u32::from_le_bytes(merged.text[0..4].try_into().unwrap());
+        let imm26 = (((bl0 & 0x03FF_FFFF) as i32) << 6) >> 6;
+        let veneer0 = (imm26 as i64 * 4) as usize;
+        assert!(veneer0 < 128 * 1024 * 1024);
+        assert_eq!(&merged.text[veneer0..veneer0 + 4], &AARCH64_ADRP_X16_BYTES);
+        assert_eq!(
+            &merged.text[veneer0 + 4..veneer0 + 8],
+            &AARCH64_ADD_X16_BYTES
+        );
+        assert_eq!(
+            &merged.text[veneer0 + 8..veneer0 + 12],
+            &AARCH64_BR_X16_BYTES
+        );
+        assert!(merged.pending_imports.iter().any(|r| {
+            r.text_offset == veneer0 as u64
+                && r.rtype == R_AARCH64_ADR_PREL_PG_HI21
+                && r.target_section == NativeSymSection::Text
+                && r.addend == far_off
+        }));
+        assert!(merged.pending_imports.iter().any(|r| {
+            r.text_offset == (veneer0 + 4) as u64
+                && r.rtype == R_AARCH64_ADD_ABS_LO12_NC
+                && r.target_section == NativeSymSection::Text
+                && r.addend == far_off
+        }));
+
+        // Appended PLT stub for `ext_imp` also lies past 128 MiB and must
+        // route through a veneer inside the island.
+        let tramps = emit_aarch64_plt(&mut merged, DataImportSlots::Bind)
+            .expect("emit_aarch64_plt with branch island veneer");
+        assert_eq!(tramps.len(), 1);
+        let tramp_off = tramps[0].text_offset as i64;
+        assert!(tramp_off > 128 * 1024 * 1024);
+        let bl1 = u32::from_le_bytes(merged.text[4..8].try_into().unwrap());
+        let imm26_1 = (((bl1 & 0x03FF_FFFF) as i32) << 6) >> 6;
+        let veneer1 = (4 + imm26_1 as i64 * 4) as usize;
+        assert_ne!(veneer1, veneer0);
+        assert_eq!(
+            &merged.text[veneer1 + 8..veneer1 + 12],
+            &AARCH64_BR_X16_BYTES
+        );
+        assert!(merged.pending_imports.iter().any(|r| {
+            r.text_offset == veneer1 as u64
+                && r.rtype == R_AARCH64_ADR_PREL_PG_HI21
+                && r.target_section == NativeSymSection::Text
+                && r.addend == tramp_off
+        }));
     }
 }

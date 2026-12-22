@@ -1365,7 +1365,15 @@ fn emit_forest(
                 if let Some(s) = scalar_arg {
                     args.push(s);
                 }
-                push_ins(at, Inst::SimdVal { op, imm, args }, false)
+                push_ins(
+                    at,
+                    Inst::SimdVal {
+                        op,
+                        imm,
+                        args: args.into_boxed_slice(),
+                    },
+                    false,
+                )
             }
         };
         node_val[nid] = val;

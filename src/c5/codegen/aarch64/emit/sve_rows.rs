@@ -581,7 +581,7 @@ pub(super) fn scratch_writes(func: &FunctionSsa, alloc: &Allocation) -> [bool; 3
         if encoded_operand(func, *op, args).is_some() {
             continue;
         }
-        match (f.shape, args.as_slice()) {
+        match (f.shape, &args[..]) {
             (SveShape::Binary(mode), &[_, a, b]) => {
                 let (Some(d), Some(a), Some(b)) = (fp(v as u32), fp(a), fp(b)) else {
                     continue;

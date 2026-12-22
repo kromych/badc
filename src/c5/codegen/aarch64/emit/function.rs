@@ -215,6 +215,7 @@ pub(crate) fn emit_function(
     repeat_tests: bool,
     sibling_calls: bool,
     ret_tags: &alloc::collections::BTreeMap<usize, i64>,
+    long_calls: bool,
 ) -> Emit {
     alloc.prepare_emit(func, target);
     let abi = {
@@ -373,6 +374,7 @@ pub(crate) fn emit_function(
             data_sym_offsets,
             page_only: &page_only,
             ends_path: &ends_path,
+            long_calls,
         },
         abs_jump_tables,
         entry,
@@ -1396,6 +1398,7 @@ impl FunctionEmitter<'_, '_> {
                     self.cx.code,
                     self.cx.plt_call_fixups,
                     import_index,
+                    self.fcx.long_calls,
                 );
             }
             // Sealed after a noreturn call (C11 6.7.4p8): a trap, so a

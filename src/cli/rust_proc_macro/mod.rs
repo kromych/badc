@@ -12,11 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 
-use badc::rust::ast::{
-    AsmOperandKind, Attr, AttrArgs, AttrMeta, Block, Expr, ExprKind, FieldName, FnParam,
-    GenericArg, Item, ItemKind, Stmt, StmtKind, StructKind, TraitItem, TypeExpr, TypeExprKind,
-    UseTree, Vis,
-};
+use badc::rust::ast::*;
 use badc::rust::{CfgContext, FileId, LineMap, MacroDef, ParseEnv, SourceFile, parse_with_env};
 
 use super::args::Cli;
@@ -842,9 +838,11 @@ fn rewrite_macro_pinned_drop_items(items: &mut [Item], pp_crate: &str) {
                     ];
                 }
             }
-            ItemKind::Mod {
-                items: Some(inner), ..
-            } => rewrite_macro_pinned_drop_items(inner, pp_crate),
+            ItemKind::Mod(md) => {
+                if let Some(inner) = &mut md.items {
+                    rewrite_macro_pinned_drop_items(inner, pp_crate);
+                }
+            }
             ItemKind::Fn(f) => {
                 if let Some(body) = &mut f.body {
                     rewrite_macro_pinned_drop_block(std::rc::Rc::make_mut(body), pp_crate);
@@ -1027,9 +1025,11 @@ fn collect_proc_macro_hack_reexports_in_items(
             {
                 collect_use_reexports(&[], tree, out);
             }
-            ItemKind::Mod {
-                items: Some(inner), ..
-            } => {
+            ItemKind::Mod(__md)
+                if let ModDecl {
+                    items: Some(inner), ..
+                } = __md.as_ref() =>
+            {
                 collect_proc_macro_hack_reexports_in_items(inner, out);
             }
             _ => {}
@@ -1066,11 +1066,13 @@ fn collect_pub_use_reexports_with_mod(
                     out.push((cur_mod.map(String::from), sc, si, al));
                 }
             }
-            ItemKind::Mod {
-                name,
-                items: Some(inner),
-                ..
-            } => {
+            ItemKind::Mod(__md)
+                if let ModDecl {
+                    name,
+                    items: Some(inner),
+                    ..
+                } = __md.as_ref() =>
+            {
                 collect_pub_use_reexports_with_mod(inner, Some(name.as_str()), out);
             }
             _ => {}
@@ -1087,9 +1089,11 @@ fn collect_pub_use_reexports_in_items(
             ItemKind::Use(tree) if !matches!(item.vis, Vis::Private) => {
                 collect_use_reexports(&[], tree, out);
             }
-            ItemKind::Mod {
-                items: Some(inner), ..
-            } => {
+            ItemKind::Mod(__md)
+                if let ModDecl {
+                    items: Some(inner), ..
+                } = __md.as_ref() =>
+            {
                 collect_pub_use_reexports_in_items(inner, out);
             }
             _ => {}
@@ -1191,14 +1195,14 @@ fn stable_derive_key(
         cur = match (cur, step) {
             (RefCursor::Items(list), AstStep::Mod(i)) => match list.get(*i) {
                 Some(Item {
-                    kind:
-                        ItemKind::Mod {
-                            name,
-                            items: Some(inner),
-                            ..
-                        },
+                    kind: ItemKind::Mod(__md),
                     ..
-                }) => {
+                }) if let ModDecl {
+                    name,
+                    items: Some(inner),
+                    ..
+                } = __md.as_ref() =>
+                {
                     scope.push(format!("mod:{name}"));
                     RefCursor::Items(inner)
                 }
@@ -1278,9 +1282,9 @@ fn stable_derive_key(
             },
             (RefCursor::Block(blk), AstStep::StmtLetInit(si)) => match blk.stmts.get(*si) {
                 Some(Stmt {
-                    kind: StmtKind::Let { init: Some(e), .. },
+                    kind: StmtKind::Let(__ls),
                     ..
-                }) => {
+                }) if let LetStmt { init: Some(e), .. } = __ls.as_ref() => {
                     scope.push(format!("sli:{si}"));
                     RefCursor::Expr(e)
                 }
@@ -1288,12 +1292,12 @@ fn stable_derive_key(
             },
             (RefCursor::Block(blk), AstStep::StmtLetElse(si)) => match blk.stmts.get(*si) {
                 Some(Stmt {
-                    kind:
-                        StmtKind::Let {
-                            else_blk: Some(b), ..
-                        },
+                    kind: StmtKind::Let(__ls),
                     ..
-                }) => {
+                }) if let LetStmt {
+                    else_blk: Some(b), ..
+                } = __ls.as_ref() =>
+                {
                     scope.push(format!("sle:{si}"));
                     RefCursor::Block(b)
                 }
@@ -1305,11 +1309,13 @@ fn stable_derive_key(
                     span,
                     ..
                 }) => match &item.kind {
-                    ItemKind::Mod {
-                        name,
-                        items: Some(inner),
-                        ..
-                    } => {
+                    ItemKind::Mod(__md)
+                        if let ModDecl {
+                            name,
+                            items: Some(inner),
+                            ..
+                        } = __md.as_ref() =>
+                    {
                         scope.push(format!("smod:{name}"));
                         RefCursor::Items(inner)
                     }
@@ -1358,7 +1364,12 @@ fn stable_derive_key(
                 _ => return (scope, String::new(), 0, 0),
             },
             (RefCursor::Expr(e), AstStep::ExprIfThen) => match &e.kind {
-                ExprKind::If { then_blk, .. } | ExprKind::IfLet { then_blk, .. } => {
+                ExprKind::If { then_blk, .. } => {
+                    scope.push(String::from("ift"));
+                    RefCursor::Block(then_blk)
+                }
+                ExprKind::IfLet(__il) => {
+                    let IfLetExpr { then_blk, .. } = __il.as_ref();
                     scope.push(String::from("ift"));
                     RefCursor::Block(then_blk)
                 }
@@ -1368,11 +1379,16 @@ fn stable_derive_key(
                 ExprKind::If {
                     else_expr: Some(ee),
                     ..
-                }
-                | ExprKind::IfLet {
-                    else_expr: Some(ee),
-                    ..
                 } => {
+                    scope.push(String::from("ife"));
+                    RefCursor::Expr(ee)
+                }
+                ExprKind::IfLet(__il)
+                    if let IfLetExpr {
+                        else_expr: Some(ee),
+                        ..
+                    } = __il.as_ref() =>
+                {
                     scope.push(String::from("ife"));
                     RefCursor::Expr(ee)
                 }
@@ -1396,10 +1412,22 @@ fn stable_derive_key(
                 _ => return (scope, String::new(), 0, 0),
             },
             (RefCursor::Expr(e), AstStep::ExprLoopBody) => match &e.kind {
-                ExprKind::Loop { body, .. }
-                | ExprKind::While { body, .. }
-                | ExprKind::WhileLet { body, .. }
-                | ExprKind::For { body, .. } => {
+                ExprKind::Loop { body, .. } => {
+                    scope.push(String::from("lp"));
+                    RefCursor::Block(body)
+                }
+                ExprKind::For(__fe) => {
+                    let ForExpr { body, .. } = __fe.as_ref();
+                    scope.push(String::from("lp"));
+                    RefCursor::Block(body)
+                }
+                ExprKind::While(__wh) => {
+                    let WhileExpr { body, .. } = __wh.as_ref();
+                    scope.push(String::from("lp"));
+                    RefCursor::Block(body)
+                }
+                ExprKind::WhileLet(__wl) => {
+                    let WhileLetExpr { body, .. } = __wl.as_ref();
                     scope.push(String::from("lp"));
                     RefCursor::Block(body)
                 }
@@ -1416,20 +1444,24 @@ fn stable_derive_key(
                 _ => return (scope, String::new(), 0, 0),
             },
             (RefCursor::Expr(e), AstStep::ExprMethodRecv) => match &e.kind {
-                ExprKind::MethodCall { receiver, .. } => {
+                ExprKind::MethodCall(__mc) => {
+                    let MethodCallExpr { receiver, .. } = __mc.as_ref();
                     scope.push(String::from("mr"));
                     RefCursor::Expr(receiver)
                 }
                 _ => return (scope, String::new(), 0, 0),
             },
             (RefCursor::Expr(e), AstStep::ExprMethodArg(ai)) => match &e.kind {
-                ExprKind::MethodCall { args, .. } => match args.get(*ai) {
-                    Some(a) => {
-                        scope.push(format!("mta:{ai}"));
-                        RefCursor::Expr(a)
+                ExprKind::MethodCall(__mc) => {
+                    let MethodCallExpr { args, .. } = __mc.as_ref();
+                    match args.get(*ai) {
+                        Some(a) => {
+                            scope.push(format!("mta:{ai}"));
+                            RefCursor::Expr(a)
+                        }
+                        None => return (scope, String::new(), 0, 0),
                     }
-                    None => return (scope, String::new(), 0, 0),
-                },
+                }
                 _ => return (scope, String::new(), 0, 0),
             },
             (RefCursor::Expr(e), AstStep::ExprClosureBody) => match &e.kind {
@@ -1440,7 +1472,8 @@ fn stable_derive_key(
                 _ => return (scope, String::new(), 0, 0),
             },
             (RefCursor::Expr(e), AstStep::ExprAsyncBody) => match &e.kind {
-                ExprKind::Async { body, .. } => {
+                ExprKind::Async(__ae) => {
+                    let AsyncExpr { body, .. } = __ae.as_ref();
                     scope.push(String::from("async"));
                     RefCursor::Block(body)
                 }
@@ -1511,7 +1544,12 @@ fn stable_derive_key(
                 _ => return (scope, String::new(), 0, 0),
             },
             (RefCursor::Expr(e), AstStep::ExprLetScrutinee) => match &e.kind {
-                ExprKind::IfLet { scrutinee, .. } | ExprKind::Let { scrutinee, .. } => {
+                ExprKind::Let { scrutinee, .. } => {
+                    scope.push(String::from("ls"));
+                    RefCursor::Expr(scrutinee)
+                }
+                ExprKind::IfLet(__il) => {
+                    let IfLetExpr { scrutinee, .. } = __il.as_ref();
                     scope.push(String::from("ls"));
                     RefCursor::Expr(scrutinee)
                 }

@@ -1163,7 +1163,7 @@ pub(super) fn emit_call_indirect(
     };
     // An aggregate given as its parts reads them from their places.
     let parts = |a: u32| match func.insts.get(a as usize) {
-        Some(Inst::AggParts { parts, .. }) => parts.as_slice(),
+        Some(Inst::AggParts { parts, .. }) => &parts[..],
         _ => &[],
     };
     for &a in args.iter().chain(args.iter().flat_map(|&a| parts(a))) {

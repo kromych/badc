@@ -541,14 +541,25 @@ pub(super) fn emit_call_ext(
         code, &plan, args, alloc, scratch, frame, arg_aggs, func, abi,
     )?;
     setup_indirect_result(code, ret_agg, ret_slot_off, agg_descs, func, frame, &plan);
-    plt_call_fixups.push(PltCallFixup {
-        instr_offset: code.len(),
-        import_index,
-        is_tail: false,
-        is_addr: false,
-    });
-    // The patcher rewrites only imm26, so the placeholder must be `bl`.
-    emit(code, enc_bl(0));
+    if fcx.long_calls {
+        plt_call_fixups.push(PltCallFixup {
+            instr_offset: code.len(),
+            import_index,
+            is_tail: false,
+            is_addr: true,
+        });
+        emit_adrp_add(code, Reg::X16);
+        emit(code, enc_blr(Reg::X16));
+    } else {
+        plt_call_fixups.push(PltCallFixup {
+            instr_offset: code.len(),
+            import_index,
+            is_tail: false,
+            is_addr: false,
+        });
+        // The patcher rewrites only imm26, so the placeholder must be `bl`.
+        emit(code, enc_bl(0));
+    }
     if ops.ends_path {
         return Ok(());
     }
@@ -857,7 +868,7 @@ pub(super) fn emit_tail_call(
     plt_call_fixups: &mut Vec<PltCallFixup>,
     extern_sites: &mut Vec<super::UserExternCallSite>,
     extern_data_refs: &mut Vec<super::UserExternDataRef>,
-    uw: Option<&mut Vec<super::A64Step>>,
+    mut uw: Option<&mut Vec<super::A64Step>>,
 ) -> Result<usize, Unsupported> {
     let FnCtx {
         func,
@@ -912,25 +923,54 @@ pub(super) fn emit_tail_call(
         abi,
         extern_sites,
         extern_data_refs,
-        uw,
+        uw.as_deref_mut(),
     );
     match tail.target {
         TailTarget::Local(target_pc) => {
-            fixups.push(Fixup {
-                native_offset: code.len(),
-                target_ent_pc: target_pc,
-                kind: BranchKind::B,
-            });
-            emit(code, enc_b(0));
+            if fcx.long_calls {
+                fixups.push(Fixup {
+                    native_offset: code.len(),
+                    target_ent_pc: target_pc,
+                    kind: BranchKind::LongB,
+                });
+                emit_adrp_add(code, Reg::X16);
+                if let Some(steps) = uw {
+                    steps.push(super::A64Step::Nop);
+                    steps.push(super::A64Step::Nop);
+                }
+                emit(code, enc_br(Reg::X16));
+            } else {
+                fixups.push(Fixup {
+                    native_offset: code.len(),
+                    target_ent_pc: target_pc,
+                    kind: BranchKind::B,
+                });
+                emit(code, enc_b(0));
+            }
         }
         TailTarget::Import(import_index) => {
-            plt_call_fixups.push(PltCallFixup {
-                instr_offset: code.len(),
-                import_index,
-                is_tail: true,
-                is_addr: false,
-            });
-            emit(code, enc_b(0));
+            if fcx.long_calls {
+                plt_call_fixups.push(PltCallFixup {
+                    instr_offset: code.len(),
+                    import_index,
+                    is_tail: true,
+                    is_addr: true,
+                });
+                emit_adrp_add(code, Reg::X16);
+                if let Some(steps) = uw {
+                    steps.push(super::A64Step::Nop);
+                    steps.push(super::A64Step::Nop);
+                }
+                emit(code, enc_br(Reg::X16));
+            } else {
+                plt_call_fixups.push(PltCallFixup {
+                    instr_offset: code.len(),
+                    import_index,
+                    is_tail: true,
+                    is_addr: false,
+                });
+                emit(code, enc_b(0));
+            }
         }
         TailTarget::Indirect { br_reg, .. } => {
             emit(code, enc_br(br_reg));
@@ -979,12 +1019,22 @@ pub(super) fn emit_call(
         code, &plan, args, alloc, scratch, frame, arg_aggs, func, abi,
     )?;
     setup_indirect_result(code, ret_agg, ret_slot_off, agg_descs, func, frame, &plan);
-    fixups.push(Fixup {
-        native_offset: code.len(),
-        target_ent_pc: target_pc,
-        kind: BranchKind::Bl,
-    });
-    emit(code, enc_bl(0));
+    if fcx.long_calls {
+        fixups.push(Fixup {
+            native_offset: code.len(),
+            target_ent_pc: target_pc,
+            kind: BranchKind::LongBl,
+        });
+        emit_adrp_add(code, Reg::X16);
+        emit(code, enc_blr(Reg::X16));
+    } else {
+        fixups.push(Fixup {
+            native_offset: code.len(),
+            target_ent_pc: target_pc,
+            kind: BranchKind::Bl,
+        });
+        emit(code, enc_bl(0));
+    }
     if ops.ends_path {
         return Ok(());
     }
@@ -1219,7 +1269,7 @@ pub(super) fn emit_call_indirect(
     let mut arg_source_regs: alloc::vec::Vec<u8> = alloc::vec::Vec::with_capacity(args.len());
     // An aggregate given as its parts reads them from their places.
     let parts = |a: u32| match func.insts.get(a as usize) {
-        Some(Inst::AggParts { parts, .. }) => parts.as_slice(),
+        Some(Inst::AggParts { parts, .. }) => &parts[..],
         _ => &[],
     };
     for &a in args.iter().chain(args.iter().flat_map(|&a| parts(a))) {

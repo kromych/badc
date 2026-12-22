@@ -1307,7 +1307,7 @@ mod tests {
     fn a_side_effect_between_merge_and_branch_is_kept() {
         let mut f = inlined_check(Inst::Intrinsic {
             kind: 0,
-            args: Vec::new(),
+            args: alloc::boxed::Box::new([]),
         });
         f.blocks[4].terminator = Terminator::Bnz {
             cond: 2,

@@ -1350,6 +1350,7 @@ mod tests {
             export_forms: Vec::new(),
             resources: Vec::new(),
             text_align: 16,
+            branch_islands: Vec::new(),
             // x86_64: `mov eax, 42; ret` -- minimal main body.
             text: alloc::vec![0xb8, 0x2a, 0x00, 0x00, 0x00, 0xc3],
             data: alloc::vec![],

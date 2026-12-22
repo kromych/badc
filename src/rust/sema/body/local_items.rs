@@ -43,9 +43,9 @@ impl<'a> BodyChecker<'a> {
         Self::collect_flat_local_items(&block.stmts, &mut flat_items);
         let item_rank = |k: &ItemKind| -> u8 {
             match k {
-                ItemKind::Use(_) | ItemKind::ExternCrate { .. } => 0,
-                ItemKind::Mod { .. } => 1,
-                ItemKind::TypeAlias { .. } => 2,
+                ItemKind::Use(_) | ItemKind::ExternCrate(_) => 0,
+                ItemKind::Mod(_) => 1,
+                ItemKind::TypeAlias(_) => 2,
                 ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Union(_) => 3,
                 ItemKind::Trait(_) => 4,
                 ItemKind::Fn(f) if f.is_const => 4,
@@ -54,7 +54,7 @@ impl<'a> BodyChecker<'a> {
                 ItemKind::Fn(_) | ItemKind::ExternBlock(_) => 5,
                 ItemKind::Const(_) => 6,
                 ItemKind::Static(_) => 7,
-                ItemKind::MacroDef(_) | ItemKind::GlobalAsm { .. } => 8,
+                ItemKind::MacroDef(_) | ItemKind::GlobalAsm(_) => 8,
             }
         };
         let local_wl_start = self.sema.mono_worklist.len();
@@ -143,7 +143,10 @@ impl<'a> BodyChecker<'a> {
                     .filter_map(|(si, it)| match &it.kind {
                         ItemKind::Enum(e) => Some(e.name.as_str()),
                         ItemKind::Union(u) => Some(u.name.as_str()),
-                        ItemKind::TypeAlias { name, .. } => Some(name.as_str()),
+                        ItemKind::TypeAlias(__ta) => {
+                            let TypeAliasDecl { name, .. } = __ta.as_ref();
+                            Some(name.as_str())
+                        }
                         ItemKind::Struct(s)
                             if !reserved_structs.iter().any(|&(rsi, _)| rsi == si) =>
                         {
@@ -186,7 +189,7 @@ impl<'a> BodyChecker<'a> {
                                     file: self.file,
                                     trait_id,
                                     resolved_target,
-                                    block: alloc::rc::Rc::new(imp.clone()),
+                                    block: alloc::rc::Rc::new(imp.as_ref().clone()),
                                 },
                             );
                             pre_reg_trait_impls[si] = Some(ti_idx);
@@ -315,7 +318,7 @@ impl<'a> BodyChecker<'a> {
                                         file: self.file,
                                         trait_id,
                                         resolved_target: Some(target_ty),
-                                        block: alloc::rc::Rc::new(imp.clone()),
+                                        block: alloc::rc::Rc::new(imp.as_ref().clone()),
                                     },
                                 );
                             }
@@ -428,7 +431,7 @@ impl<'a> BodyChecker<'a> {
                                 self.mod_id,
                                 self.file,
                                 &item.attrs,
-                                &crate::rust::sema::derive::DeriveDecl::Struct(s.clone()),
+                                &crate::rust::sema::derive::DeriveDecl::Struct(s.as_ref().clone()),
                                 Some(tid),
                             );
                         }
@@ -484,9 +487,9 @@ impl<'a> BodyChecker<'a> {
                     ItemKind::Struct(_)
                         | ItemKind::Enum(_)
                         | ItemKind::Union(_)
-                        | ItemKind::TypeAlias { .. }
+                        | ItemKind::TypeAlias(_)
                         | ItemKind::Use(_)
-                        | ItemKind::ExternCrate { .. }
+                        | ItemKind::ExternCrate(_)
                         | ItemKind::Trait(_)
                 )
             })
@@ -631,7 +634,7 @@ impl<'a> BodyChecker<'a> {
                             self.mod_id,
                             self.file,
                             &item.attrs,
-                            &crate::rust::sema::derive::DeriveDecl::Struct(s.clone()),
+                            &crate::rust::sema::derive::DeriveDecl::Struct(s.as_ref().clone()),
                             Some(tid),
                         );
                     }
@@ -738,7 +741,7 @@ impl<'a> BodyChecker<'a> {
                             self.mod_id,
                             self.file,
                             &item.attrs,
-                            &crate::rust::sema::derive::DeriveDecl::Enum(e.clone()),
+                            &crate::rust::sema::derive::DeriveDecl::Enum(e.as_ref().clone()),
                             Some(tid),
                         );
                     }
@@ -790,7 +793,7 @@ impl<'a> BodyChecker<'a> {
                             self.mod_id,
                             self.file,
                             &item.attrs,
-                            &crate::rust::sema::derive::DeriveDecl::Union(u.clone()),
+                            &crate::rust::sema::derive::DeriveDecl::Union(u.as_ref().clone()),
                             Some(tid),
                         );
                     }
@@ -828,7 +831,7 @@ impl<'a> BodyChecker<'a> {
                             name: s.name.clone(),
                             generics: s.generics.clone(),
                             repr,
-                            kind: GenericTypeKind::Struct(s.clone()),
+                            kind: GenericTypeKind::Struct(s.as_ref().clone()),
                         },
                     );
                     self.sema.local_generic_types.insert(key, g);
@@ -837,7 +840,7 @@ impl<'a> BodyChecker<'a> {
                             self.mod_id,
                             self.file,
                             &item.attrs,
-                            &crate::rust::sema::derive::DeriveDecl::Struct(s.clone()),
+                            &crate::rust::sema::derive::DeriveDecl::Struct(s.as_ref().clone()),
                             None,
                         );
                     }
@@ -873,7 +876,7 @@ impl<'a> BodyChecker<'a> {
                             name: u.name.clone(),
                             generics: u.generics.clone(),
                             repr,
-                            kind: GenericTypeKind::Union(u.clone()),
+                            kind: GenericTypeKind::Union(u.as_ref().clone()),
                         },
                     );
                     self.sema.local_generic_types.insert(key, g);
@@ -882,7 +885,7 @@ impl<'a> BodyChecker<'a> {
                             self.mod_id,
                             self.file,
                             &item.attrs,
-                            &crate::rust::sema::derive::DeriveDecl::Union(u.clone()),
+                            &crate::rust::sema::derive::DeriveDecl::Union(u.as_ref().clone()),
                             None,
                         );
                     }
@@ -918,7 +921,7 @@ impl<'a> BodyChecker<'a> {
                             name: e.name.clone(),
                             generics: e.generics.clone(),
                             repr,
-                            kind: GenericTypeKind::Enum(e.clone()),
+                            kind: GenericTypeKind::Enum(e.as_ref().clone()),
                         },
                     );
                     self.sema.local_generic_types.insert(key, g);
@@ -927,7 +930,7 @@ impl<'a> BodyChecker<'a> {
                             self.mod_id,
                             self.file,
                             &item.attrs,
-                            &crate::rust::sema::derive::DeriveDecl::Enum(e.clone()),
+                            &crate::rust::sema::derive::DeriveDecl::Enum(e.as_ref().clone()),
                             None,
                         );
                     }
@@ -938,7 +941,10 @@ impl<'a> BodyChecker<'a> {
                     .generic_types
                     .insert(e.name.clone(), gid);
             }
-            ItemKind::TypeAlias { name, generics, ty } if !generics.is_empty() => {
+            ItemKind::TypeAlias(__ta)
+                if let TypeAliasDecl { name, generics, ty } = __ta.as_ref()
+                    && !generics.is_empty() =>
+            {
                 if let Some(slot) = self.local_mod_restores.last_mut()
                     && slot.is_none()
                 {
@@ -973,7 +979,10 @@ impl<'a> BodyChecker<'a> {
                     .generic_types
                     .insert(name.clone(), gid);
             }
-            ItemKind::TypeAlias { name, generics, ty } if generics.is_empty() => {
+            ItemKind::TypeAlias(__ta)
+                if let TypeAliasDecl { name, generics, ty } = __ta.as_ref()
+                    && generics.is_empty() =>
+            {
                 let tid = self.sema.resolve_type(ty, self.mod_id, self.self_ty)?;
                 let prev = self.sema.modules[self.mod_id]
                     .types
@@ -994,7 +1003,7 @@ impl<'a> BodyChecker<'a> {
                         crate::rust::sema::generics::GenericImplTemplate {
                             mod_id: self.mod_id,
                             file: self.file,
-                            block: alloc::rc::Rc::new(imp.clone()),
+                            block: alloc::rc::Rc::new(imp.as_ref().clone()),
                         },
                     );
                 }
@@ -1037,7 +1046,7 @@ impl<'a> BodyChecker<'a> {
                         crate::rust::sema::generics::GenericImplTemplate {
                             mod_id: self.mod_id,
                             file: self.file,
-                            block: alloc::rc::Rc::new(imp.clone()),
+                            block: alloc::rc::Rc::new(imp.as_ref().clone()),
                         },
                     );
                 }
@@ -1058,7 +1067,7 @@ impl<'a> BodyChecker<'a> {
                         .push(crate::rust::sema::generics::TraitTemplate {
                             mod_id: self.mod_id,
                             file: self.file,
-                            decl: alloc::rc::Rc::new(t.clone()),
+                            decl: alloc::rc::Rc::new(t.as_ref().clone()),
                         });
                     self.sema.local_traits.insert(key, id);
                     id
@@ -1098,7 +1107,7 @@ impl<'a> BodyChecker<'a> {
                             file: self.file,
                             trait_id,
                             resolved_target,
-                            block: alloc::rc::Rc::new(imp.clone()),
+                            block: alloc::rc::Rc::new(imp.as_ref().clone()),
                         });
                 }
                 if let Some(target_ty) = resolved_target
@@ -1204,17 +1213,19 @@ impl<'a> BodyChecker<'a> {
                         mod_id: self.mod_id,
                         file: self.file,
                         name: f.name.clone(),
-                        decl: f.clone(),
+                        decl: f.as_ref().clone(),
                         attrs: item.attrs.clone(),
                     });
                 self.sema.modules[self.mod_id]
                     .generic_fns
                     .insert(f.name.clone(), gid);
             }
-            ItemKind::Mod {
-                name,
-                items: Some(inner),
-            } => {
+            ItemKind::Mod(__md)
+                if let ModDecl {
+                    name,
+                    items: Some(inner),
+                } = __md.as_ref() =>
+            {
                 let sub_id =
                     self.sema
                         .populate_inline_local_mod(self.mod_id, self.file, name, inner)?;
@@ -1225,7 +1236,7 @@ impl<'a> BodyChecker<'a> {
                     r.push((name.clone(), prev));
                 }
             }
-            ItemKind::Mod { name, items: None } => {
+            ItemKind::Mod(__md) if let ModDecl { name, items: None } = __md.as_ref() => {
                 let path_attr = item.attrs.iter().find_map(|a| {
                     if a.path.len() == 1
                         && a.path[0] == "path"
@@ -1270,7 +1281,8 @@ impl<'a> BodyChecker<'a> {
                 }
                 self.sema.apply_use_tree(self.mod_id, &[], tree);
             }
-            ItemKind::ExternCrate { name, alias } => {
+            ItemKind::ExternCrate(__ec) => {
+                let ExternCrateDecl { name, alias } = __ec.as_ref();
                 let bind = alias.as_deref().unwrap_or(name.as_str());
                 if bind != "_" {
                     let target = if name == "self" {

@@ -162,6 +162,7 @@ pub use mach_o_object::{
 #[allow(unused_imports)]
 pub use mach_o_shared::{
     is_mach_o_dylib, is_tbd, parse_mach_o_dylib, parse_mach_o_loader, parse_tbd,
+    parse_tbd_with_reexports,
 };
 #[cfg(feature = "std")]
 #[allow(unused_imports)]

@@ -105,23 +105,25 @@ impl Sema {
     ) -> Result<(ConstVal, TypeId), RustError> {
         match &expr.kind {
             ExprKind::IntLit { value, suffix } => {
+                let value = value.get();
                 let ty = match suffix {
                     Some(s) => self.int_suffix_to_type(*s),
                     None => expected_ty.filter(|&t| self.types.is_int(t)).unwrap_or({
-                        if *value > i64::MAX as u128 {
+                        if value > i64::MAX as u128 {
                             TY_U128
-                        } else if *value > u32::MAX as u128 {
+                        } else if value > u32::MAX as u128 {
                             TY_I64
-                        } else if *value > i32::MAX as u128 {
+                        } else if value > i32::MAX as u128 {
                             TY_U32
                         } else {
                             TY_I32
                         }
                     }),
                 };
-                Ok((ConstVal::Int(*value as i128), ty))
+                Ok((ConstVal::Int(value as i128), ty))
             }
-            ExprKind::FloatLit { value, suffix, raw } => {
+            ExprKind::FloatLit(__fl) => {
+                let FloatLitExpr { value, suffix, raw } = __fl.as_ref();
                 let ty = match suffix {
                     Some(crate::rust::token::FloatSuffix::F32) => TY_F32,
                     Some(crate::rust::token::FloatSuffix::F64) => TY_F64,
@@ -154,35 +156,38 @@ impl Sema {
                 let ptr_ty = self.types.intern_ptr(false, TY_I8);
                 Ok((ConstVal::CStr(b.clone()), ptr_ty))
             }
-            ExprKind::Path {
-                segs,
-                parent_ty_args,
-                ty_args,
-            } => self.eval_const_path_expr(
-                expr,
-                segs,
-                parent_ty_args,
-                ty_args,
-                expected_ty,
-                mod_id,
-                self_ty,
-            ),
-            ExprKind::QualifiedPath {
-                self_ty: qself,
-                trait_path,
-                trait_args,
-                item,
-                ..
-            } => self.eval_const_qualified_path_expr(
-                expr,
-                qself,
-                trait_path,
-                trait_args,
-                item,
-                expected_ty,
-                mod_id,
-                self_ty,
-            ),
+            ExprKind::Path { segs, args: __pa } => {
+                let parent_ty_args = __pa.parent_ty_args();
+                let ty_args = __pa.ty_args();
+                self.eval_const_path_expr(
+                    expr,
+                    segs,
+                    parent_ty_args,
+                    ty_args,
+                    expected_ty,
+                    mod_id,
+                    self_ty,
+                )
+            }
+            ExprKind::QualifiedPath(__qe) => {
+                let QualifiedPathExpr {
+                    self_ty: qself,
+                    trait_path,
+                    trait_args,
+                    item,
+                    ..
+                } = __qe.as_ref();
+                self.eval_const_qualified_path_expr(
+                    expr,
+                    qself,
+                    trait_path,
+                    trait_args,
+                    item,
+                    expected_ty,
+                    mod_id,
+                    self_ty,
+                )
+            }
             ExprKind::OffsetOf { ty, fields } => {
                 if !self.async_layouts_finalized
                     && let Ok(tid) = self.resolve_type(ty, mod_id, self_ty)
@@ -196,21 +201,24 @@ impl Sema {
             ExprKind::Call { callee, args } => {
                 self.eval_const_call_expr(expr, callee, args, expected_ty, mod_id, self_ty)
             }
-            ExprKind::MethodCall {
-                receiver,
-                method,
-                ty_args: expr_ty_args,
-                args,
-            } => self.eval_const_method_call_expr(
-                expr,
-                receiver,
-                method,
-                expr_ty_args,
-                args,
-                expected_ty,
-                mod_id,
-                self_ty,
-            ),
+            ExprKind::MethodCall(__mc) => {
+                let MethodCallExpr {
+                    receiver,
+                    method,
+                    ty_args: expr_ty_args,
+                    args,
+                } = __mc.as_ref();
+                self.eval_const_method_call_expr(
+                    expr,
+                    receiver,
+                    method,
+                    expr_ty_args,
+                    args,
+                    expected_ty,
+                    mod_id,
+                    self_ty,
+                )
+            }
             ExprKind::Index { base, index } => {
                 let (iv, _) = self.eval_const_expr(index, Some(TY_USIZE), mod_id, self_ty)?;
                 let idx = iv.as_i128().unwrap_or(-1);
@@ -224,8 +232,8 @@ impl Sema {
                 let idx = idx as usize;
                 // Zero-clone fast path when indexing a local, const, or static slice/array directly.
                 let borrowed_base: Option<(&ConstVal, TypeId)> =
-                    if let ExprKind::Path { segs, ty_args, .. } = &base.kind
-                        && ty_args.is_empty()
+                    if let ExprKind::Path { segs, args: __pa } = &base.kind
+                        && __pa.ty_args().is_empty()
                     {
                         self.resolve_borrowed_const_path(segs, mod_id, self_ty)
                     } else {
@@ -725,8 +733,8 @@ impl Sema {
                             base: idx_base,
                             index: idx_expr,
                         } = &inner.kind
-                        && let ExprKind::Path { segs, ty_args, .. } = &idx_base.kind
-                        && ty_args.is_empty()
+                        && let ExprKind::Path { segs, args: __pa } = &idx_base.kind
+                        && __pa.ty_args().is_empty()
                     {
                         let (iv, _) =
                             self.eval_const_expr(idx_expr, Some(TY_USIZE), mod_id, self_ty)?;
@@ -1095,15 +1103,15 @@ impl Sema {
             ExprKind::Cast { expr: inner, ty } => {
                 let resolve_fn_ptr_with_hint =
                     |sema: &mut Self, hint: Option<TypeId>| -> Result<Option<TypeId>, RustError> {
-                        let TypeExprKind::FnPtr {
+                        let TypeExprKind::FnPtr(__fp) = &ty.kind else {
+                            return Ok(None);
+                        };
+                        let FnPtrTypeExpr {
                             params,
                             ret,
                             abi,
                             is_variadic,
-                        } = &ty.kind
-                        else {
-                            return Ok(None);
-                        };
+                        } = __fp.as_ref();
                         let hint_fp = hint.and_then(|t| match sema.types.get(t) {
                             TypeKind::FnPtr(fp) if fp.params.len() == params.len() => {
                                 Some(fp.clone())
@@ -1143,7 +1151,7 @@ impl Sema {
                     };
                 let pre_target_ty = match &ty.kind {
                     TypeExprKind::Infer => expected_ty,
-                    TypeExprKind::FnPtr { .. } => resolve_fn_ptr_with_hint(self, expected_ty)?,
+                    TypeExprKind::FnPtr(_) => resolve_fn_ptr_with_hint(self, expected_ty)?,
                     _ => None,
                 };
                 let inner_exp = pre_target_ty.filter(|&t| {
@@ -1156,7 +1164,7 @@ impl Sema {
                 } else {
                     match &ty.kind {
                         TypeExprKind::Infer => expected_ty.unwrap_or(src_ty),
-                        TypeExprKind::FnPtr { .. } => {
+                        TypeExprKind::FnPtr(_) => {
                             if let Some(ft) =
                                 resolve_fn_ptr_with_hint(self, expected_ty.or(Some(src_ty)))?
                             {
@@ -1373,14 +1381,10 @@ impl Sema {
                 };
                 let len = if matches!(
                     &count.kind,
-                    ExprKind::Path {
-                        segs,
-                        parent_ty_args,
-                        ty_args,
-                    } if segs.len() == 1
+                    ExprKind::Path { segs, args: __pa } if segs.len() == 1
                         && segs[0] == "_"
-                        && parent_ty_args.is_empty()
-                        && ty_args.is_empty()
+                        && __pa.parent_ty_args().is_empty()
+                        && __pa.ty_args().is_empty()
                 ) && let Some(et) = expected_ty
                     && let TypeKind::Array { len, .. } = *self.types.get(et)
                 {
@@ -1410,12 +1414,13 @@ impl Sema {
                 }
                 Ok((ConstVal::Aggregate { bytes, relocs }, arr_ty))
             }
-            ExprKind::StructLit {
-                path,
-                ty_args,
-                fields,
-                base,
-            } => {
+            ExprKind::StructLit(__sl) => {
+                let StructLitExpr {
+                    path,
+                    ty_args,
+                    fields,
+                    base,
+                } = __sl.as_ref();
                 // Prefer an enum variant struct literal when it matches `expected_ty` or is
                 // directly imported in `mod_id` (shadowing a parent-module struct of the same name).
                 if let Some((enum_ty, v_idx)) =
@@ -1623,15 +1628,18 @@ impl Sema {
                         for (gp, ma) in generics.iter().zip(emargs.iter()) {
                             match (gp, ma) {
                                 (
-                                    GenericParam::Type { name, .. },
+                                    GenericParam::Type(__tp),
                                     crate::rust::sema::generics::MonoArg::Type(t),
-                                ) if !self.types.is_unsized(*t) => {
+                                ) if let TypeGenericParam { name, .. } = __tp.as_ref()
+                                    && !self.types.is_unsized(*t) =>
+                                {
                                     inf_types.insert(name.clone(), *t);
                                 }
                                 (
-                                    GenericParam::Const { name, ty, .. },
+                                    GenericParam::Const(__cp),
                                     crate::rust::sema::generics::MonoArg::Const(v),
                                 ) => {
+                                    let ConstGenericParam { name, ty, .. } = __cp.as_ref();
                                     if let Ok(cty) = self.resolve_type(ty, gmod, None) {
                                         inf_consts.insert(name.clone(), (*v, cty));
                                     }
@@ -1671,14 +1679,16 @@ impl Sema {
                     let mut ok = true;
                     for gp in &generics {
                         match gp {
-                            GenericParam::Type { name, .. } => {
+                            GenericParam::Type(__tp) => {
+                                let TypeGenericParam { name, .. } = __tp.as_ref();
                                 if let Some(&t) = inf_types.get(name) {
                                     mono_args.push(crate::rust::sema::generics::MonoArg::Type(t));
                                 } else {
                                     ok = false;
                                 }
                             }
-                            GenericParam::Const { name, .. } => {
+                            GenericParam::Const(__cp) => {
+                                let ConstGenericParam { name, .. } = __cp.as_ref();
                                 if let Some(&(v, _)) = inf_consts.get(name) {
                                     mono_args.push(crate::rust::sema::generics::MonoArg::Const(v));
                                 } else {
@@ -1825,11 +1835,11 @@ impl Sema {
             ExprKind::Block { .. }
             | ExprKind::ConstBlock(_)
             | ExprKind::If { .. }
-            | ExprKind::IfLet { .. }
+            | ExprKind::IfLet(_)
             | ExprKind::Match { .. }
             | ExprKind::Loop { .. }
-            | ExprKind::While { .. }
-            | ExprKind::WhileLet { .. } => {
+            | ExprKind::While(_)
+            | ExprKind::WhileLet(_) => {
                 let mut steps = 0usize;
                 let pushed = self.const_env.is_empty();
                 if pushed {
@@ -2094,7 +2104,8 @@ impl Sema {
                     "closure requires `fn(...)` pointer type in constant context",
                 ))
             }
-            ExprKind::Panic { fmt, args } => {
+            ExprKind::Panic(__pe) => {
+                let PanicExpr { fmt, args } = __pe.as_ref();
                 let mut msg = String::from(fmt.as_deref().unwrap_or(""));
                 if !args.is_empty() && msg.contains("{}") {
                     for a in args {

@@ -6130,6 +6130,13 @@ impl RelocCalleeCtx {
             .contains(&target_pc)
             .then(|| self.names[name_idx].as_str())
     }
+
+    /// True when `site_off` lies inside a carved named code section rather
+    /// than the default `.text` section.
+    pub(crate) fn in_named_section(&self, site_off: usize) -> bool {
+        let i = self.starts.partition_point(|&(s, _)| s <= site_off);
+        i > 0 && self.starts[i - 1].1 != 0
+    }
 }
 
 /// Minimal per-function metadata needed by [`reloc_callee_ctx`] after

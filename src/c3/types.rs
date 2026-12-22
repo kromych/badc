@@ -73,6 +73,29 @@ pub enum ConstVal {
     Member { owner_ty: TypeId, field_idx: u32 },
 }
 
+impl ConstVal {
+    /// The name of the variant, for internal errors.
+    pub fn form_name(&self) -> &'static str {
+        match self {
+            ConstVal::Int(_) => "Int",
+            ConstVal::Uint(_) => "Uint",
+            ConstVal::Float(_) => "Float",
+            ConstVal::Bool(_) => "Bool",
+            ConstVal::String(_) => "String",
+            ConstVal::Bytes(_) => "Bytes",
+            ConstVal::Null => "Null",
+            ConstVal::Fault(_) => "Fault",
+            ConstVal::Typeid(_) => "Typeid",
+            ConstVal::List(_) => "List",
+            ConstVal::GlobalAddr { .. } => "GlobalAddr",
+            ConstVal::GlobalSlice { .. } => "GlobalSlice",
+            ConstVal::GlobalValue(_) => "GlobalValue",
+            ConstVal::Fn(_) => "Fn",
+            ConstVal::Member { .. } => "Member",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FieldLayout {
     pub name: String,

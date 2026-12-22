@@ -928,6 +928,119 @@ fn a_constant_slice_from_an_array_address_keeps_its_length() {
     assert_eq!(run_all(src), 143);
 }
 
+/// The zero of an aggregate is a constant of its type: an empty initializer
+/// for an interface or a string constdef, and a typed compile-time variable
+/// with no initializer; c3c 0.8.7 runs this to 47.
+#[cfg(feature = "std")]
+#[test]
+fn an_aggregate_zero_is_a_constant_of_its_type() {
+    let src = "interface Show { fn int show(); }\nstruct Holder { Show s; }\n\
+               constdef Kind : String { PLAIN = \"plaintext\" }\nstruct Foo { int x, y; }\n\
+               fn int main() { int v; Holder h = { .s = (Show)&v }; h.s = {};\n\
+               Kind k = Kind.PLAIN; Kind* p = &k; *p = {};\n\
+               Foo $y; Foo z = $y; Foo[2] $a; Foo[2] a = $a;\n\
+               return (h.s == null ? 40 : 0) + (int)((String)k).len + z.x + z.y + a[1].y + 7; }\n";
+    assert_eq!(run_all(src), 47);
+}
+
+/// A compile-time list of structs initializes a run-time slice member by
+/// member; c3c 0.8.7 runs this to 5.
+#[cfg(feature = "std")]
+#[test]
+fn a_compile_time_list_of_structs_initializes_a_slice() {
+    let src = "struct OfStruct { int type; }\n\
+               macro int f(OfStruct[] $self) { var a = $self; return a[1].type + (int)a.len; }\n\
+               fn int main() => f({{1},{2},{3}});\n";
+    assert_eq!(run_all(src), 5);
+}
+
+/// The length of a reflected member list is a constant, and the list itself
+/// has no run-time type, as in c3c 0.8.7.
+#[cfg(feature = "std")]
+#[test]
+fn a_reflected_member_list_is_compile_time_only() {
+    let src = "struct Bar { char a; struct baz { int foo; } }\n\
+               fn int main() => (int)$reflect(Bar.baz).members.len * 10 + (int)Bar::members.len;\n";
+    assert_eq!(run_all(src), 12);
+    let src = "struct Bar { char a; }\nmacro usz f() { var m = Bar::members; return m.len; }\n\
+               fn int main() => (int)f();\n";
+    let errs = analyze(src).expect_err(src);
+    let msg = "The type of an untyped list cannot be inferred, you can try adding an explicit type to solve this.";
+    assert!(errs.iter().any(|e| e.message == msg), "{errs:?}");
+}
+
+/// A bitstruct built from an initializer, cast to an integer, is a constant
+/// initializer and not a compile-time integer: c3c 0.8.7 refuses it in
+/// `$if`, a constant, and a global's initializer, and runs it at run time.
+/// One cast from an integer is folded everywhere.
+#[cfg(feature = "std")]
+#[test]
+fn a_bitstruct_recast_to_an_integer_is_not_a_compile_time_integer() {
+    let head = "bitstruct Bs : uint { uint val : 0..31; }\n\
+                const Bs W = { .val = 1 };\nconst uint Z = (uint)(Bs){1};\n";
+    for (e, folds) in [
+        ("(uint)(Bs){1} == 1", false),
+        ("(uint)(Bs)1u == 1", true),
+        ("(uint)W == 1", false),
+        ("Z == 1", false),
+    ] {
+        for (place, src) in [
+            (
+                "$if",
+                alloc::format!("fn int main() {{ $if {e}: return 1; $else return 0; $endif }}"),
+            ),
+            (
+                "const",
+                alloc::format!("const bool X = {e};\nfn int main() => X ? 1 : 0;"),
+            ),
+            (
+                "global",
+                alloc::format!("bool g = {e};\nfn int main() => g ? 1 : 0;"),
+            ),
+            (
+                "run time",
+                alloc::format!("fn int main() {{ bool r = {e}; return r ? 1 : 0; }}"),
+            ),
+        ] {
+            let src = alloc::format!("{head}{src}\n");
+            if folds || place == "run time" {
+                assert_eq!(run_all(&src), 1, "{place}: {e}");
+            } else {
+                assert!(analyze(&src).is_err(), "{place}: {e} is accepted");
+            }
+        }
+    }
+}
+
+/// A compile-time bitstruct with an integer backing is that integer, read by
+/// its members, casts, and run-time copies; the values are c3c 0.8.7's.
+#[cfg(feature = "std")]
+#[test]
+fn a_compile_time_bitstruct_is_its_backing_integer() {
+    let decl = "bitstruct Flags : int { bool a : 0; int b : 1..4; }\n";
+    let cases = [
+        (
+            "Flags $f = { .b = 5, .a = true }; Flags $e = { .a = true }; Flags g = $f; \
+          Flags e = $e; return (int)g.b * 10 + (g.a ? 100 : 0) + (e.a ? 1 : 0);",
+            151,
+        ),
+        ("Flags $f = { .b = 5, .a = true }; return (int)$f;", 11),
+        (
+            "var $f = (Flags){ .b = 3 }; Flags g = $f; return (int)g;",
+            6,
+        ),
+        ("Flags $f = { .b = 5 }; return $f.b;", 5),
+        (
+            "Flags $f = { .b = 5 }; Flags $g = $f; return (int)$g + ($g.a ? 100 : 0);",
+            10,
+        ),
+    ];
+    for (body, want) in cases {
+        let src = alloc::format!("{decl}fn int main()\n{{\n{body}\n}}\n");
+        assert_eq!(run_all(&src), want, "{body}");
+    }
+}
+
 /// A macro whose body returns from a compile-time branch folds in a
 /// constant's initializer, taking the branch the condition selects.
 #[cfg(feature = "std")]
@@ -1101,8 +1214,6 @@ fn every_constant_form_reads_back_from_every_place() {
             let skip = match place {
                 "constant" | "global" | "static" => false,
                 _ if opt => place != "variable",
-                // TODO(#3237): a compile-time bitstruct variable loses its members.
-                _ if ty == "Bits" => place.ends_with("variable"),
                 // TODO(#3263): a compile-time variable holds no part of a constant.
                 "element variable" | "member variable" => matches!(ty, "any" | "Shower"),
                 _ => false,

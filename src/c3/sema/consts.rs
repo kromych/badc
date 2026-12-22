@@ -861,14 +861,20 @@ impl Analyzer {
 
     /// The value of slice constant `id` holding `cv`: the slice of the one
     /// array its elements live in, made on first need.
-    fn const_slice_value(&mut self, id: ConstId, ty: TypeId, cv: &ConstVal) -> Option<ConstVal> {
+    fn const_slice_value(
+        &mut self,
+        id: ConstId,
+        ty: TypeId,
+        cv: &ConstVal,
+        span: Span,
+    ) -> Option<ConstVal> {
         let ConstVal::List(items) = cv else {
             return None;
         };
         let elem_ty = self.types.slice_elem(ty)?;
         let gid = match self.const_table.slot(id).backing {
             Some(gid) => gid,
-            None => self.alloc_const_slice_backing(items, elem_ty)?,
+            None => self.alloc_const_slice_backing(items, elem_ty, span),
         };
         self.const_table.update(id, |s| s.backing = Some(gid));
         let len = items.len() as u64;
@@ -883,8 +889,8 @@ impl Analyzer {
         val: &ConstVal,
     ) -> Option<(GlobalInit, Option<TypedExpr>)> {
         // A slice constant's object points at the array its value names.
-        if let Some(v) = self.const_slice_value(id, ty, val) {
-            let span = Span::default();
+        let span = Span::default();
+        if let Some(v) = self.const_slice_value(id, ty, val, span) {
             let expr = TypedExpr {
                 kind: TypedExprKind::Const(v),
                 ty,
@@ -972,7 +978,7 @@ impl Analyzer {
         }
         let slot = self.const_table.slot(id);
         let storage = slot.storage;
-        if let Some(v) = self.const_slice_value(id, ty, &cv) {
+        if let Some(v) = self.const_slice_value(id, ty, &cv, span) {
             return expr(TypedExprKind::Const(v));
         }
         if self.types.is_aggregate(ty) && !self.types.is_slice(ty) && !self.types.is_int128(ty) {

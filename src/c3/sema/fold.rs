@@ -194,6 +194,52 @@ impl Analyzer {
     pub(crate) fn fit_to(&self, cv: ConstVal, ty: TypeId) -> ConstVal {
         match (self.scalar(ty), num_of(&cv)) {
             (Some(s), Some(n)) => fit(n, s),
+            _ => self.bytes_as_scalar(cv, ty),
+        }
+    }
+
+    fn is_bitstruct(&self, ty: TypeId) -> bool {
+        matches!(
+            self.types.get(self.types.unwrap_distinct(ty)).kind,
+            TypeKind::Bitstruct(_)
+        )
+    }
+
+    /// Whether bitstruct value `e` is a cast of an integer: c3c recasts a
+    /// bitstruct to an integer, and only a recast of an integer constant is
+    /// a compile-time integer.
+    fn int_recast(&self, e: &TypedExpr) -> bool {
+        match &e.kind {
+            TypedExprKind::Cast { expr, .. } if self.is_bitstruct(expr.ty) => self.int_recast(expr),
+            TypedExprKind::Cast { expr, .. } => self.scalar(expr.ty).is_some(),
+            _ => false,
+        }
+    }
+
+    /// The bytes of a value of an integer type as that integer. A bitstruct
+    /// stays bytes: c3c recasts it to an integer, which is a constant
+    /// initializer and not a compile-time integer.
+    pub(crate) fn bytes_as_scalar(&self, cv: ConstVal, ty: TypeId) -> ConstVal {
+        if self.is_bitstruct(ty) {
+            cv
+        } else {
+            self.bytes_as_backing(cv, ty)
+        }
+    }
+
+    /// The bytes of a value with an integer representation, an integer or a
+    /// bitstruct's backing, as that integer: they are its memory image.
+    pub(crate) fn bytes_as_backing(&self, cv: ConstVal, ty: TypeId) -> ConstVal {
+        match (self.scalar(ty), &cv) {
+            (Some(s @ Scalar::Int { .. }), ConstVal::Bytes(b))
+                if b.len() <= 16 && b.len() as u64 == self.types.size_of(ty) =>
+            {
+                let v = b
+                    .iter()
+                    .rev()
+                    .fold(0u128, |acc, &x| (acc << 8) | u128::from(x));
+                fit(Num::Int(BigInt::from_u128(v)), s)
+            }
             _ => cv,
         }
     }
@@ -274,6 +320,9 @@ impl Analyzer {
                 None => self.local_const_vals.get(lid)?.clone(),
             },
             TypedExprKind::Cast { expr, to, .. } => {
+                if self.is_bitstruct(expr.ty) && !self.is_bitstruct(*to) && !self.int_recast(expr) {
+                    return None;
+                }
                 let cv = self.fold_const_in(expr, temps)?;
                 self.cast_const(cv, expr.ty, *to)?
             }
@@ -375,7 +424,6 @@ impl Analyzer {
         Some(None)
     }
 
-    /// `cv` of an array or vector type as a list of its elements.
     /// A run-time read of member `e` of a constant object, from its bytes.
     pub(crate) fn read_const_bytes(&self, e: &TypedExpr) -> Option<ConstVal> {
         let (mut cur, mut off) = (e, 0u64);
@@ -399,6 +447,7 @@ impl Analyzer {
         self.decode_const_elem(bytes.get(at..end)?, 0, e.ty)
     }
 
+    /// `cv` of an array or vector type as a list of its elements.
     pub(crate) fn lanes_of(&self, cv: ConstVal, ty: TypeId) -> ConstVal {
         let (ConstVal::Bytes(b), Some((elem, len))) = (
             &cv,
@@ -510,6 +559,22 @@ impl Analyzer {
             ConstVal::List(_) | ConstVal::String(_) if self.types.is_slice(to) => cv,
             _ => return None,
         })
+    }
+
+    /// The zero of `ty` as a checked constant: a number of its signedness,
+    /// false, null for a pointer, or null for an aggregate, which stores as
+    /// zero bytes.
+    pub(crate) fn zero_const(&self, ty: TypeId) -> ConstVal {
+        match self.types.get(self.types.underlying_repr(ty)).kind {
+            TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
+            TypeKind::Int { .. } => ConstVal::Int(0),
+            TypeKind::Bool => ConstVal::Bool(false),
+            TypeKind::Float { .. } => ConstVal::Float(0.0),
+            TypeKind::Fault => ConstVal::Fault(0),
+            _ if self.types.is_aggregate(ty) => ConstVal::Null,
+            TypeKind::Ptr(_) | TypeKind::FnPtr { .. } => ConstVal::Null,
+            _ => ConstVal::Int(0),
+        }
     }
 
     /// The zero value of `ty`: a scalar, a null pointer, a list of zero

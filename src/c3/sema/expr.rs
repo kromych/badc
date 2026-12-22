@@ -8770,6 +8770,15 @@ impl Analyzer {
             None
         };
         let name = resolved_ct_name.as_deref().unwrap_or(name);
+        if name == "len"
+            && let Some(n) = self.reflected_list_len(base)
+        {
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Uint(u128::from(n))),
+                ty: TypeId::USZ,
+                span,
+            };
+        }
         if matches!(base.kind, ExprKind::CtVasplat(None)) && name == "len" {
             if self.macro_va_frames.is_empty() {
                 self.err(
@@ -8812,7 +8821,7 @@ impl Analyzer {
                             .lookup_type_in_scope("String")
                             .unwrap_or(TypeId::STRING),
                     };
-                    return self.materialize_const_list_as_slice(&items, elem_ty, span);
+                    return self.reflected_list(&items, elem_ty, span);
                 }
                 return self.typed_expr_from_const_val(cv, span);
             }
@@ -9011,7 +9020,7 @@ impl Analyzer {
                         .lookup_type_in_scope("String")
                         .unwrap_or(TypeId::STRING),
                 };
-                return self.materialize_const_list_as_slice(&items, elem_ty, span);
+                return self.reflected_list(&items, elem_ty, span);
             }
             let is_enum_variant_prop = matches!(self.types.get(tid).kind, TypeKind::Enum(_))
                 && !matches!(
@@ -9145,31 +9154,48 @@ impl Analyzer {
                 span,
             };
         }
-        if let Some(gid) = self.alloc_const_slice_backing(items, elem_ty) {
+        let gid = self.alloc_const_slice_backing(items, elem_ty, span);
+        TypedExpr {
+            kind: TypedExprKind::Const(ConstVal::GlobalSlice {
+                gid: gid.0,
+                len: items.len() as u64,
+            }),
+            ty: slice_ty,
+            span,
+        }
+    }
+
+    /// A reflected list as a run-time slice of `elem_ty`; a list of member
+    /// references has no run-time type, as in c3c.
+    fn reflected_list(&mut self, items: &[ConstVal], elem_ty: TypeId, span: Span) -> TypedExpr {
+        if items.iter().any(|i| matches!(i, ConstVal::Member { .. })) {
+            self.err(
+                span,
+                "The type of an untyped list cannot be inferred, you can try adding an explicit type to solve this.",
+            );
             return TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::GlobalSlice {
-                    gid: gid.0,
-                    len: items.len() as u64,
-                }),
-                ty: slice_ty,
+                kind: TypedExprKind::Const(ConstVal::Null),
+                ty: self.types.make_slice(elem_ty),
                 span,
             };
         }
-        TypedExpr {
-            kind: TypedExprKind::SliceMake {
-                ptr: Box::new(TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::Null),
-                    ty: self.types.make_ptr(elem_ty),
-                    span,
-                }),
-                len: Box::new(TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::Uint(0)),
-                    ty: TypeId::USZ,
-                    span,
-                }),
-            },
-            ty: slice_ty,
-            span,
+        self.materialize_const_list_as_slice(items, elem_ty, span)
+    }
+
+    /// The length of the reflected list `base` names, a compile-time constant.
+    fn reflected_list_len(&mut self, base: &Expr) -> Option<u64> {
+        let reflected = match &base.kind {
+            ExprKind::TypeProp { .. } => true,
+            ExprKind::Field { base: inner, .. } => matches!(&inner.kind,
+                ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(n) if n == "$reflect")),
+            _ => false,
+        };
+        if !reflected {
+            return None;
+        }
+        match self.eval_const_expr(base)? {
+            ConstVal::List(items) => Some(items.len() as u64),
+            _ => None,
         }
     }
 
@@ -12536,15 +12562,8 @@ impl Analyzer {
                     let ce = self.check_expr(&first.value, Some(target_ty));
                     self.coerce_expr(ce, target_ty)
                 } else {
-                    let zero = match self.types.get(base).kind {
-                        TypeKind::Fault => ConstVal::Fault(0),
-                        TypeKind::Ptr(_) | TypeKind::FnPtr { .. } => ConstVal::Null,
-                        TypeKind::Bool => ConstVal::Bool(false),
-                        TypeKind::Float { .. } => ConstVal::Float(0.0),
-                        _ => ConstVal::Int(0),
-                    };
                     TypedExpr {
-                        kind: TypedExprKind::Const(zero),
+                        kind: TypedExprKind::Const(self.zero_const(target_ty)),
                         ty: target_ty,
                         span,
                     }
@@ -12663,6 +12682,16 @@ impl Analyzer {
                     })
                     .filter(|&t| self.types.size_of(t) as usize == bytes.len())
                     .unwrap_or_else(|| self.types.make_array(TypeId::CHAR, bytes.len() as u64));
+                if let v @ ConstVal::Int(_) | v @ ConstVal::Uint(_) =
+                    self.bytes_as_backing(ConstVal::Bytes(bytes.clone()), arr_ty)
+                {
+                    let kind = TypedExprKind::Const(v);
+                    return TypedExpr {
+                        kind,
+                        ty: arr_ty,
+                        span,
+                    };
+                }
                 if self.types.is_aggregate(arr_ty)
                     && !self.types.is_slice(arr_ty)
                     && !self.types.is_int128(arr_ty)
@@ -12723,7 +12752,7 @@ impl Analyzer {
         }
     }
 
-    fn materialize_const_list(
+    pub(crate) fn materialize_const_list(
         &mut self,
         items: Vec<ConstVal>,
         explicit_ty: Option<TypeId>,
@@ -12783,19 +12812,7 @@ impl Analyzer {
                     elems.push(self.coerce_expr(e, elem_ty));
                 }
                 if arr_len > 0 && (elems.len() as u64) < arr_len {
-                    let zero_cv = match self.types.get(self.types.underlying_repr(elem_ty)).kind {
-                        TypeKind::Bool => ConstVal::Bool(false),
-                        TypeKind::Float { .. } => ConstVal::Float(0.0),
-                        TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
-                        TypeKind::Ptr(_) | TypeKind::FnPtr { .. } => ConstVal::Null,
-                        _ => {
-                            if self.types.is_slice(self.types.underlying_repr(elem_ty)) {
-                                ConstVal::String(Vec::new())
-                            } else {
-                                ConstVal::Int(0)
-                            }
-                        }
-                    };
+                    let zero_cv = self.ct_zero_elem(elem_ty);
                     while (elems.len() as u64) < arr_len {
                         let e = self.materialize_const_val(
                             zero_cv.clone(),
@@ -12817,31 +12834,15 @@ impl Analyzer {
                     span,
                 })
             } else if let Some(elem_ty) = self.types.slice_elem(ut) {
-                if let Some(gid) = self.alloc_const_slice_backing(&items, elem_ty) {
-                    Some(TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::GlobalSlice {
-                            gid: gid.0,
-                            len: items.len() as u64,
-                        }),
-                        ty: ut,
-                        span,
-                    })
-                } else {
-                    let item_exp = item_explicit_from_parent.then_some(elem_ty);
-                    let mut elems = Vec::with_capacity(items.len());
-                    for item in &items {
-                        let e =
-                            self.materialize_const_val(item.clone(), item_exp, Some(elem_ty), span);
-                        elems.push(self.coerce_expr(e, elem_ty));
-                    }
-                    let arr_ty = self.types.make_array(elem_ty, elems.len() as u64);
-                    let arr = TypedExpr {
-                        kind: TypedExprKind::ArrayLit(elems),
-                        ty: arr_ty,
-                        span,
-                    };
-                    Some(self.coerce_expr(arr, ut))
-                }
+                let gid = self.alloc_const_slice_backing(&items, elem_ty, span);
+                Some(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::GlobalSlice {
+                        gid: gid.0,
+                        len: items.len() as u64,
+                    }),
+                    ty: ut,
+                    span,
+                })
             } else if let TypeKind::Struct(s) = self.types.get(ut).kind.clone() {
                 let mut flat_items = Vec::with_capacity(s.fields.len());
                 if let Some(dm) = self.struct_direct_members.get(&ut).cloned()

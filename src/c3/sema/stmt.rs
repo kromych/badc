@@ -194,9 +194,10 @@ impl Analyzer {
         self.errors.truncate(mark);
         let backing = match value {
             Some(ConstVal::GlobalSlice { gid, len }) if gid != u32::MAX => Some((gid, len)),
-            Some(ConstVal::List(items)) => {
-                (self.alloc_const_slice_backing(&items, elem)).map(|g| (g.0, items.len() as u64))
-            }
+            Some(ConstVal::List(items)) => Some((
+                self.alloc_const_slice_backing(&items, elem, checked.span).0,
+                items.len() as u64,
+            )),
             _ => None,
         };
         match backing {
@@ -1256,18 +1257,11 @@ impl Analyzer {
         }
     }
 
-    fn ct_zero_elem(&self, elem_ty: TypeId) -> ConstVal {
-        let u = self.types.underlying_repr(elem_ty);
-        if self.types.is_slice(u) {
+    pub(crate) fn ct_zero_elem(&self, elem_ty: TypeId) -> ConstVal {
+        if self.types.is_slice(elem_ty) {
             ConstVal::String(Vec::new())
         } else {
-            match self.types.get(u).kind {
-                TypeKind::Bool => ConstVal::Bool(false),
-                TypeKind::Float { .. } => ConstVal::Float(0.0),
-                TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
-                TypeKind::Ptr(_) | TypeKind::FnPtr { .. } => ConstVal::Null,
-                _ => ConstVal::Int(0),
-            }
+            self.zero_const(elem_ty)
         }
     }
 
@@ -1578,10 +1572,8 @@ impl Analyzer {
                 ConstVal::String(Vec::new())
             } else if self.types.is_slice(self.types.unwrap_distinct(dt)) {
                 ConstVal::List(Vec::new())
-            } else if self.types.is_ptr(dt) {
-                ConstVal::Null
             } else {
-                ConstVal::Int(0)
+                self.zero_const(dt)
             }
         } else {
             self.ct_uninit_vars.insert(vd.name.clone());

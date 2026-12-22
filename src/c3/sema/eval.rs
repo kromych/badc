@@ -3610,6 +3610,11 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_const_typed(&mut self, expr: &Expr) -> Option<(TypeId, ConstVal)> {
+        let (ty, v) = self.eval_const_typed_inner(expr)?;
+        Some((ty, self.bytes_as_scalar(v, ty)))
+    }
+
+    fn eval_const_typed_inner(&mut self, expr: &Expr) -> Option<(TypeId, ConstVal)> {
         match &expr.kind {
             ExprKind::IntLit(v, suf) => {
                 use crate::c3::token::IntSuffix;
@@ -4820,9 +4825,7 @@ impl Analyzer {
                     .to_le_bytes()
                     .to_vec(),
             ),
-            (TypeKind::Ptr(_), ConstVal::Null) => {
-                Some(alloc::vec![0u8; self.types.ptr_size() as usize])
-            }
+            (_, ConstVal::Null) => Some(alloc::vec![0u8; sz]),
             (TypeKind::Slice(_), ConstVal::GlobalSlice { gid, len }) if *gid == u32::MAX => {
                 let psz = self.types.ptr_size() as usize;
                 let mut out = alloc::vec![0u8; 2 * psz];
@@ -4837,7 +4840,10 @@ impl Analyzer {
                 let esz = self.types.size_of(elem) as usize;
                 let mut out = Vec::with_capacity((len as usize).saturating_mul(esz));
                 for i in 0..(len as usize) {
-                    let it = items.get(i).cloned().unwrap_or(ConstVal::Int(0));
+                    let it = items
+                        .get(i)
+                        .cloned()
+                        .unwrap_or_else(|| self.zero_const(elem));
                     let conv = self.cast_const_val(it, elem)?;
                     out.extend_from_slice(&self.serialize_const_bytes(&conv, elem)?);
                 }
@@ -4878,13 +4884,15 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_const_for_type(&mut self, expr: &Expr, ty: TypeId) -> Option<ConstVal> {
-        if let Some(gmod) = self.generic_inst_mod_of_type(ty) {
+        let res = if let Some(gmod) = self.generic_inst_mod_of_type(ty) {
             let prev = self.generic_infer_mod.replace(gmod);
             let res = self.eval_const_for_type_inner(expr, ty);
             self.generic_infer_mod = prev;
-            return res;
-        }
-        self.eval_const_for_type_inner(expr, ty)
+            res
+        } else {
+            self.eval_const_for_type_inner(expr, ty)
+        };
+        res.map(|v| self.bytes_as_scalar(v, ty))
     }
 
     /// The value of a member or element of type `ty` of an object the
@@ -5106,7 +5114,8 @@ impl Analyzer {
         &mut self,
         items: &[ConstVal],
         elem_ty: TypeId,
-    ) -> Option<crate::c3::hir::GlobalId> {
+        span: crate::c3::span::Span,
+    ) -> crate::c3::hir::GlobalId {
         let arr_ty = self.types.make_array(elem_ty, items.len() as u64);
         let mut packed = Vec::new();
         let mut all_bytes = true;
@@ -5119,17 +5128,15 @@ impl Analyzer {
             }
         }
         if all_bytes {
-            return Some(
-                self.alloc_static_const_global(arr_ty, crate::c3::hir::GlobalInit::Bytes(packed)),
-            );
+            return self
+                .alloc_static_const_global(arr_ty, crate::c3::hir::GlobalInit::Bytes(packed));
         }
-        let span = crate::c3::span::Span::new(0, 0);
         let exprs: Vec<crate::c3::hir::TypedExpr> = items
             .iter()
             .cloned()
             .map(|cv| self.const_val_to_init_expr(cv, elem_ty, span))
             .collect();
-        Some(self.alloc_static_const_global(
+        self.alloc_static_const_global(
             arr_ty,
             crate::c3::hir::GlobalInit::RuntimeExpr {
                 expr: crate::c3::hir::TypedExpr {
@@ -5139,7 +5146,7 @@ impl Analyzer {
                 },
                 locals: Vec::new(),
             },
-        ))
+        )
     }
 
     pub(crate) fn const_val_to_init_expr(
@@ -5153,21 +5160,49 @@ impl Analyzer {
             ConstVal::String(b) => TypedExprKind::StringLit(b),
             ConstVal::Bytes(b) => TypedExprKind::BytesLit(b),
             ConstVal::Fn(fid) => TypedExprKind::FnRef(crate::c3::hir::FnId(fid)),
-            ConstVal::List(items) => {
-                if let Some(elem_ty) = self.types.slice_elem(ty)
-                    && let Some(gid) = self.alloc_const_slice_backing(&items, elem_ty)
-                {
-                    TypedExprKind::Const(ConstVal::GlobalSlice {
-                        gid: gid.0,
-                        len: items.len() as u64,
-                    })
-                } else {
-                    TypedExprKind::Const(ConstVal::List(items))
-                }
-            }
+            ConstVal::List(items) => self.const_list_init(items, ty, span),
+            ConstVal::Member { .. } => self.unconvertible_const(&cv, ty, span),
             other => TypedExprKind::Const(other),
         };
         TypedExpr { kind, ty, span }
+    }
+
+    /// The compile-time list `items` as an initializer of type `ty`.
+    fn const_list_init(
+        &mut self,
+        items: Vec<ConstVal>,
+        ty: TypeId,
+        span: crate::c3::span::Span,
+    ) -> crate::c3::hir::TypedExprKind {
+        let ut = self.types.unwrap_distinct(self.types.unwrap_optional(ty));
+        let listed = matches!(
+            self.types.get(ut).kind,
+            TypeKind::Bitstruct(_)
+                | TypeKind::Array { .. }
+                | TypeKind::Vector { .. }
+                | TypeKind::Slice(_)
+                | TypeKind::Struct(_)
+        );
+        if !listed {
+            return self.unconvertible_const(&ConstVal::List(items), ty, span);
+        }
+        self.materialize_const_list(items, Some(ty), Some(ty), span)
+            .kind
+    }
+
+    /// A compile-time value sema has no initializer form for at `ty`.
+    fn unconvertible_const(
+        &self,
+        cv: &ConstVal,
+        ty: TypeId,
+        span: crate::c3::span::Span,
+    ) -> crate::c3::hir::TypedExprKind {
+        panic!(
+            "internal compiler error: a constant {} has no initializer as `{}` at {}",
+            cv.form_name(),
+            self.types.type_name(ty),
+            self.source_position(span)
+        )
     }
 
     pub(crate) fn alloc_const_val_global(
@@ -5281,7 +5316,7 @@ impl Analyzer {
                 }
                 let mut vals = alloc::vec![
                     TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
+                        kind: TypedExprKind::Const(self.zero_const(elem_ty)),
                         ty: elem_ty,
                         span,
                     };

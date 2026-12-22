@@ -1192,6 +1192,21 @@ impl Analyzer {
         self.modules.insert(String::from("__prelude__"), prelude);
     }
 
+    /// `file:line:col` of `span` in the current unit.
+    pub(crate) fn source_position(&self, span: Span) -> String {
+        let file = self
+            .unit_files
+            .get(self.cur_unit_idx)
+            .map_or("", String::as_str);
+        match self.unit_line_maps.get(self.cur_unit_idx) {
+            Some(m) => {
+                let lc = m.line_col(span.start);
+                format!("{file}:{}:{}", lc.line, lc.col)
+            }
+            None => format!("{file}: offset {}", span.start),
+        }
+    }
+
     pub(crate) fn err(&mut self, span: Span, msg: impl Into<String>) {
         let mut e = C3Error::new(Phase::Sema, span, msg);
         if let Some(fname) = self.unit_files.get(self.cur_unit_idx)

@@ -1139,9 +1139,10 @@ impl Analyzer {
                     (acc as i128, None)
                 }
                 Some(raw) if decl.is_constset && backing_is_bitstruct => (next_val, Some(raw)),
-                Some(raw) if decl.is_constset && !self.types.is_int(backing) => {
-                    (next_val, Some(self.const_slice_backing(raw, backing)))
-                }
+                Some(raw) if decl.is_constset && !self.types.is_int(backing) => (
+                    next_val,
+                    Some(self.const_slice_backing(raw, backing, v.span)),
+                ),
                 Some(ConstVal::Int(n)) => (n, None),
                 Some(ConstVal::Uint(n)) => (n as i128, None),
                 Some(ConstVal::Bool(b)) => (i128::from(b), None),
@@ -1169,7 +1170,7 @@ impl Analyzer {
                     let raw = match assoc_fields.get(ai) {
                         Some(&(_, aty)) => self
                             .enum_const_value(ae, aty, final_, assoc_rule)
-                            .map(|raw| self.const_slice_backing(raw, aty)),
+                            .map(|raw| self.const_slice_backing(raw, aty, ae.span)),
                         None => self.eval_const_expr(ae),
                     };
                     // Reported, or laid out again once declarations are final.
@@ -1205,13 +1206,12 @@ impl Analyzer {
     }
 
     /// `raw` of type `ty`, with a slice's elements in an array of their own.
-    fn const_slice_backing(&mut self, raw: ConstVal, ty: TypeId) -> ConstVal {
+    fn const_slice_backing(&mut self, raw: ConstVal, ty: TypeId, span: Span) -> ConstVal {
         if let ConstVal::List(ref items) = raw
             && let Some(elem_ty) = self.types.slice_elem(ty)
-            && let Some(gid) = self.alloc_const_slice_backing(items, elem_ty)
         {
             return ConstVal::GlobalSlice {
-                gid: gid.0,
+                gid: self.alloc_const_slice_backing(items, elem_ty, span).0,
                 len: items.len() as u64,
             };
         }

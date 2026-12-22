@@ -469,3 +469,44 @@ fn aggregates_cross_calls_with_c_by_the_c_convention() {
         assert_eq!(named(&out), Vec::<String>::new(), "{mode:?}");
     }
 }
+
+/// Arrays in the variadic part of a C call pass the address of their first
+/// element, as C's arrays do: `variadic_arrays/VArr.mod`.
+#[test]
+fn arrays_in_a_c_variadic_part_pass_their_address() {
+    let dir = TempDir::new("c-variadic-arrays");
+    let files = [
+        dir.write("CV.def", include_str!("variadic_arrays/CV.def")),
+        dir.write("VArr.mod", include_str!("variadic_arrays/VArr.mod")),
+        dir.write("cv.c", include_str!("variadic_arrays/cv.c")),
+    ];
+    let want = include_str!("variadic_arrays/VArr.out").replace("\r\n", "\n");
+    let exe = dir
+        .path
+        .join(if cfg!(windows) { "varr.exe" } else { "varr" });
+    let seen = |out: &std::process::Output| (out.status.code(), stdout_text(out));
+    for dialect in ["pim", "iso", "gm2-pim", "gm2-iso"] {
+        let d = format!("--m2-dialect={dialect}");
+        for opt in ["-O0", "-O"] {
+            let build = Command::new(badc_bin())
+                .args([d.as_str(), opt])
+                .args(&files)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .expect("build");
+            let err = String::from_utf8_lossy(&build.stderr);
+            assert!(build.status.success(), "{dialect} {opt}: {err}");
+            let out = Command::new(&exe).output().expect("run");
+            assert_eq!(seen(&out), (Some(0), want.clone()), "{dialect} {opt}");
+        }
+        for mode in ["--jit", "--interp"] {
+            let out = Command::new(badc_bin())
+                .args([d.as_str(), mode])
+                .args(&files)
+                .output()
+                .expect("run in process");
+            assert_eq!(seen(&out), (Some(0), want.clone()), "{dialect} {mode}");
+        }
+    }
+}

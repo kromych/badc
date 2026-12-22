@@ -327,9 +327,10 @@ number, or set of more than 64 elements by value, and returns one, by the
 target's C calling convention, as gm2 does: as the C structure of its fields,
 with a variant part a union of one structure per arm, or as a structure
 holding the array, the two components, or the set's 64-bit words. In the
-variadic part of a call an array goes as its address, as a C array does. C
-calls a Modula-2 procedure, by name or through a pointer, as it calls a C
-function of that signature.
+variadic part of a call an array, open or not, goes as its own address, as a
+C array does, so the callee's stores through it reach the array. C calls a
+Modula-2 procedure, by name or through a pointer, as it calls a C function of
+that signature.
 
 In either dialect, `<* LINK "name" {, "name"} *>` in any compiled module
 requests the libraries its procedures come from, as `-l<name>` does (a default

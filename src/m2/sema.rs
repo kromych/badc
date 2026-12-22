@@ -4840,23 +4840,7 @@ impl Sema {
         if is_variadic && args.len() > params.len() {
             for &arg_id in &args[params.len()..] {
                 let expr = self.check_expr(unit, arg_id, None);
-                let expr = if self.types.real_width(expr.ty) == Some(RealWidth::F32) {
-                    // C's default argument promotion is by size: a float passes as a double.
-                    let from = expr.ty;
-                    TypedExpr {
-                        line: expr.line,
-                        span: expr.span,
-                        ty: self.types.ty_longreal,
-                        kind: TypedExprKind::Convert {
-                            from,
-                            to: self.types.ty_longreal,
-                            expr: Box::new(expr),
-                        },
-                    }
-                } else {
-                    expr
-                };
-                out.push(TypedArg::Value(expr));
+                out.push(TypedArg::Value(self.c_variadic_arg(expr)));
             }
         }
         if let (Some(v), Some(ps)) = (omitted, params.last()) {
@@ -4870,6 +4854,45 @@ impl Sema {
                 .collect();
         }
         out
+    }
+
+    /// An actual in the variadic part of a C call, converted as C converts
+    /// an argument with no parameter type: an array designator, open or
+    /// not, to the address of its first element (C17 6.3.2.1p3), and a
+    /// float to a double (6.5.2.2p6).
+    fn c_variadic_arg(&self, expr: TypedExpr) -> TypedExpr {
+        let (line, span) = (expr.line, expr.span);
+        match expr.kind {
+            TypedExprKind::Load(lv)
+                if matches!(
+                    self.types.get(self.types.resolve_opaque(lv.ty)).kind,
+                    M2TypeKind::Array { .. } | M2TypeKind::OpenArray { .. }
+                ) =>
+            {
+                let ty = self.types.ty_address;
+                TypedExpr {
+                    kind: TypedExprKind::AddrOf(lv),
+                    ty,
+                    line,
+                    span,
+                }
+            }
+            _ if self.types.real_width(expr.ty) == Some(RealWidth::F32) => {
+                let (from, to) = (expr.ty, self.types.ty_longreal);
+                let kind = TypedExprKind::Convert {
+                    from,
+                    to,
+                    expr: Box::new(expr),
+                };
+                TypedExpr {
+                    kind,
+                    ty: to,
+                    line,
+                    span,
+                }
+            }
+            _ => expr,
+        }
     }
 
     /// A string constant bound to a C procedure's open-array parameter or

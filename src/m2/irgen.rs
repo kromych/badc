@@ -5615,7 +5615,8 @@ fn load_kind_for(types: &TypeTable, ty: M2TypeId) -> LoadKind {
         Some((IntWidth::I16, false)) => LoadKind::U16,
         Some((IntWidth::I32, true)) => LoadKind::I32,
         Some((IntWidth::I32, false)) => LoadKind::U32,
-        _ => LoadKind::I64,
+        Some((IntWidth::I64, _)) => LoadKind::I64,
+        None => unreachable!("a scalar load of a type with no scalar width"),
     }
 }
 
@@ -5630,7 +5631,8 @@ fn store_kind_for(types: &TypeTable, ty: M2TypeId) -> StoreKind {
         Some((IntWidth::I8, _)) => StoreKind::I8,
         Some((IntWidth::I16, _)) => StoreKind::I16,
         Some((IntWidth::I32, _)) => StoreKind::I32,
-        _ => StoreKind::I64,
+        Some((IntWidth::I64, _)) => StoreKind::I64,
+        None => unreachable!("a scalar store of a type with no scalar width"),
     }
 }
 

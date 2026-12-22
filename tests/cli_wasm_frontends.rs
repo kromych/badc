@@ -386,6 +386,40 @@ fn hare_driver_passes_link_options_to_the_wasm_link() {
     }
 }
 
+/// Arrays in the variadic part of a C call pass the address of their first
+/// element under WASI as on the native targets:
+/// `cli_modula2/variadic_arrays/VArr.mod`.
+#[test]
+fn modula2_wasm_arrays_in_a_c_variadic_part_pass_their_address() {
+    let dir = tempdir("m2-variadic-arrays");
+    let src = |name: &str, body: &str| write_src(&dir, name, body);
+    src("CV.def", include_str!("cli_modula2/variadic_arrays/CV.def"));
+    src(
+        "VArr.mod",
+        include_str!("cli_modula2/variadic_arrays/VArr.mod"),
+    );
+    src("cv.c", include_str!("cli_modula2/variadic_arrays/cv.c"));
+    let want = include_str!("cli_modula2/variadic_arrays/VArr.out").replace("\r\n", "\n");
+    for opt in ["-O0", "-O"] {
+        must_badc(
+            &dir,
+            &[
+                "--target=wasm32-wasi",
+                opt,
+                "CV.def",
+                "VArr.mod",
+                "cv.c",
+                "-o",
+                "varr.wasm",
+            ],
+        );
+        if common::requires("node", common::node_runs()) {
+            let run = run_wasi(&dir.join("varr.wasm"), &["varr"], &[], &[]);
+            assert_eq!((run.exit, run.stdout), (0, want.clone()), "{opt}");
+        }
+    }
+}
+
 #[test]
 fn modula2_wasm_freestanding_wasi_and_c_interop() {
     let dir = tempdir("m2");

@@ -16,6 +16,7 @@ import {
   encodeInputSnapshot,
   encodeRunRequest,
 } from "./site/protocol.js";
+import { ProgramHost } from "./site/program.js";
 import { startSiteWorker } from "./worker_thread.mjs";
 import {
   Canvas2DRenderer,
@@ -76,6 +77,7 @@ function resetCapture() {
 
 const instance = await WebAssembly.instantiate(wasmModule, {
   env: {
+    ...new ProgramHost().moduleImports(),
     host_now_ms: () => performance.now(),
     host_epoch_secs: () => BigInt(Math.floor(Date.now() / 1000)),
     host_write: (fd, ptr, len) => {

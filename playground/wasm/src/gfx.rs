@@ -1,6 +1,7 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use badc::{C5Error, HostCall, VmMemory, vm_arg_f32, vm_ret_f32, vm_ret_f64};
+use badc::{C5Error, HostCall, VmMemory, vm_arg_f32, vm_arg_f64, vm_ret_f32, vm_ret_f64};
 
 use crate::{now_ms, read_lp_str, read_u32_le};
 
@@ -110,6 +111,30 @@ const IDENTITY_MAT4: [f32; 16] = [
     0.0, 0.0, 1.0, 0.0, //
     0.0, 0.0, 0.0, 1.0,
 ];
+
+/// The most arguments a function of `<playground.h>` takes.
+pub(crate) const MAX_ARGS: usize = 10;
+
+/// The memory of the program that calls `<playground.h>`: the interpreter's,
+/// or that of a program running as a Wasm module.
+pub(crate) trait ProgramMemory {
+    fn read_bytes(&self, addr: u64, len: usize) -> Result<Cow<'_, [u8]>, C5Error>;
+    fn write_bytes(&mut self, addr: u64, data: &[u8]) -> Result<(), C5Error>;
+    /// The bytes before the NUL at or after `addr`, at most `max_len`.
+    fn read_cstring(&self, addr: u64, max_len: usize) -> Result<Vec<u8>, C5Error>;
+}
+
+impl ProgramMemory for VmMemory<'_> {
+    fn read_bytes(&self, addr: u64, len: usize) -> Result<Cow<'_, [u8]>, C5Error> {
+        VmMemory::read_bytes(self, addr, len).map(Cow::Borrowed)
+    }
+    fn write_bytes(&mut self, addr: u64, data: &[u8]) -> Result<(), C5Error> {
+        VmMemory::write_bytes(self, addr, data)
+    }
+    fn read_cstring(&self, addr: u64, max_len: usize) -> Result<Vec<u8>, C5Error> {
+        VmMemory::read_cstring(self, addr, max_len)
+    }
+}
 
 struct ControlState {
     kind: u32,
@@ -228,7 +253,7 @@ impl PlaygroundGfx {
     }
 
     pub(crate) fn supplies(name: &str) -> bool {
-        FUNCTIONS.iter().any(|(n, _)| *n == name)
+        FUNCTIONS.iter().any(|(n, ..)| *n == name)
     }
 
     pub(crate) fn was_used(&self) -> bool {
@@ -488,7 +513,7 @@ impl PlaygroundGfx {
         }
     }
 
-    fn read_mat4_or_identity(ptr: u64, mem: &VmMemory<'_>) -> Result<[u8; 64], C5Error> {
+    fn read_mat4_or_identity(ptr: u64, mem: &dyn ProgramMemory) -> Result<[u8; 64], C5Error> {
         if ptr == 0 {
             let mut out = [0u8; 64];
             for (i, f) in IDENTITY_MAT4.iter().enumerate() {
@@ -498,7 +523,7 @@ impl PlaygroundGfx {
         }
         let bytes = mem.read_bytes(ptr, 64)?;
         let mut out = [0u8; 64];
-        out.copy_from_slice(bytes);
+        out.copy_from_slice(&bytes);
         Ok(out)
     }
 
@@ -508,7 +533,7 @@ impl PlaygroundGfx {
         h: i32,
         stride_bytes: i32,
         fmt: i32,
-        mem: &VmMemory<'_>,
+        mem: &dyn ProgramMemory,
     ) -> Result<Vec<u8>, C5Error> {
         let (wu, hu) = (w as usize, h as usize);
         let bpp = match fmt {
@@ -633,87 +658,143 @@ impl PlaygroundGfx {
         &mut self,
         name: &str,
         args: &[i64],
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
-        let Some(&(_, handler)) = FUNCTIONS.iter().find(|(n, _)| *n == name) else {
+        let Some(&(_, _, handler)) = FUNCTIONS.iter().find(|(n, ..)| *n == name) else {
             return Err(C5Error::Runtime(format!("pg: unknown function `{name}`")));
         };
         handler(self, &Args { name, args }, mem)
     }
+
+    /// Calls `FUNCTIONS[index]` with the arguments at the start of `slots`,
+    /// as the numbers a Wasm import receives, and leaves its result in
+    /// `slots[0]`. A pointer is an address of the calling program's memory.
+    pub(crate) fn call_numeric(
+        &mut self,
+        index: usize,
+        slots: &mut [f64; MAX_ARGS],
+        mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
+        let Some(&(name, signature, handler)) = FUNCTIONS.get(index) else {
+            return Err(C5Error::Runtime(format!("pg: no function {index}")));
+        };
+        let (params, result) = signature.split_once(':').unwrap_or((signature, "v"));
+        let mut args = [0i64; MAX_ARGS];
+        for ((arg, slot), kind) in args.iter_mut().zip(slots.iter()).zip(params.bytes()) {
+            *arg = match kind {
+                b'f' => vm_ret_f32(*slot as f32),
+                b'd' => vm_ret_f64(*slot),
+                b'p' => i64::from(*slot as i64 as u32),
+                _ => *slot as i64,
+            };
+        }
+        let args = &args[..params.len()];
+        let done = handler(self, &Args { name, args }, mem)?;
+        if let HostCall::Return(raw) = done {
+            slots[0] = match result {
+                "f" => f64::from(vm_arg_f32(raw)),
+                "d" => vm_arg_f64(raw),
+                "u" => f64::from(raw as u32),
+                _ => f64::from(raw as i32),
+            };
+        }
+        Ok(done)
+    }
+
+    /// The names of [`FUNCTIONS`], in order.
+    pub(crate) fn function_names() -> Vec<&'static str> {
+        FUNCTIONS.iter().map(|(n, ..)| *n).collect()
+    }
 }
 
 /// The handler of a function of `<playground.h>`.
-type Handler = fn(&mut PlaygroundGfx, &Args<'_>, &mut VmMemory<'_>) -> Result<HostCall, C5Error>;
+type Handler =
+    fn(&mut PlaygroundGfx, &Args<'_>, &mut dyn ProgramMemory) -> Result<HostCall, C5Error>;
 
-/// The functions of `<playground.h>` the module supplies, and their handlers.
-const FUNCTIONS: &[(&str, Handler)] = &[
-    ("pg_init", PlaygroundGfx::pg_init),
-    ("pg_init_ex", PlaygroundGfx::pg_init),
-    ("pg_frame", PlaygroundGfx::pg_frame),
-    ("pg_present", PlaygroundGfx::pg_present),
-    ("pg_width", PlaygroundGfx::pg_width),
-    ("pg_height", PlaygroundGfx::pg_height),
-    ("pg_time", PlaygroundGfx::pg_time),
-    ("pg_dt", PlaygroundGfx::pg_dt),
-    ("pg_caps", PlaygroundGfx::pg_caps),
-    ("pg_key_down", PlaygroundGfx::pg_key_down),
-    ("pg_key_pressed", PlaygroundGfx::pg_key_pressed),
-    ("pg_key_released", PlaygroundGfx::pg_key_released),
-    ("pg_mouse", PlaygroundGfx::pg_mouse),
-    ("pg_mouse_delta", PlaygroundGfx::pg_mouse_delta),
-    ("pg_poll_event", PlaygroundGfx::pg_poll_event),
-    ("pg_slider_f", PlaygroundGfx::pg_slider_f),
-    ("pg_slider_i", PlaygroundGfx::pg_slider_i),
-    ("pg_checkbox", PlaygroundGfx::pg_checkbox),
-    ("pg_button", PlaygroundGfx::pg_button),
-    ("pg_select", PlaygroundGfx::pg_select),
-    ("pg_blit", PlaygroundGfx::pg_blit),
-    ("pg_blit_ex", PlaygroundGfx::pg_blit_ex),
-    ("pg_tex_create", PlaygroundGfx::pg_tex_create),
-    ("pg_tex_update", PlaygroundGfx::pg_tex_update),
-    ("pg_tex_destroy", PlaygroundGfx::pg_tex_destroy),
-    ("pg_clear", PlaygroundGfx::pg_clear),
-    ("pg_save", PlaygroundGfx::pg_save),
-    ("pg_restore", PlaygroundGfx::pg_restore),
-    ("pg_translate", PlaygroundGfx::pg_translate),
-    ("pg_rotate", PlaygroundGfx::pg_rotate),
-    ("pg_scale", PlaygroundGfx::pg_scale),
-    ("pg_clip", PlaygroundGfx::pg_clip),
-    ("pg_unclip", PlaygroundGfx::pg_unclip),
-    ("pg_blend", PlaygroundGfx::pg_blend),
-    ("pg_rect", PlaygroundGfx::pg_rect),
-    ("pg_rect_stroke", PlaygroundGfx::pg_rect_stroke),
-    ("pg_circle", PlaygroundGfx::pg_circle),
-    ("pg_circle_stroke", PlaygroundGfx::pg_circle_stroke),
-    ("pg_line", PlaygroundGfx::pg_line),
-    ("pg_tri", PlaygroundGfx::pg_tri),
-    ("pg_poly", PlaygroundGfx::pg_poly),
-    ("pg_quads_2d", PlaygroundGfx::pg_quads_2d),
-    ("pg_sprite", PlaygroundGfx::pg_sprite),
-    ("pg_text", PlaygroundGfx::pg_text),
-    ("pg_3d_begin", PlaygroundGfx::pg_3d_begin),
-    ("pg_3d_end", PlaygroundGfx::pg_3d_end),
-    ("pg_3d_clear_depth", PlaygroundGfx::pg_3d_clear_depth),
-    ("pg_3d_state", PlaygroundGfx::pg_3d_state),
-    ("pg_3d_ambient", PlaygroundGfx::pg_3d_ambient),
-    ("pg_3d_light", PlaygroundGfx::pg_3d_light),
-    ("pg_3d_material", PlaygroundGfx::pg_3d_material),
-    ("pg_mesh_create", PlaygroundGfx::pg_mesh_create),
-    ("pg_mesh_update", PlaygroundGfx::pg_mesh_update),
-    ("pg_mesh_destroy", PlaygroundGfx::pg_mesh_destroy),
-    ("pg_draw_mesh", PlaygroundGfx::pg_draw_mesh),
-    ("pg_draw_verts_3d", PlaygroundGfx::pg_draw_verts_3d),
-    ("pg_shader_create", PlaygroundGfx::pg_shader_create),
-    ("pg_shader_use", PlaygroundGfx::pg_shader_use),
-    ("pg_shader_destroy", PlaygroundGfx::pg_shader_destroy),
-    ("pg_draw_fullscreen", PlaygroundGfx::pg_draw_fullscreen),
-    ("pg_uniform_f", PlaygroundGfx::pg_uniform_f),
-    ("pg_uniform_i", PlaygroundGfx::pg_uniform_i),
-    ("pg_uniform_tex", PlaygroundGfx::pg_uniform_tex),
-    ("pg_target_create", PlaygroundGfx::pg_target_create),
-    ("pg_target_bind", PlaygroundGfx::pg_target_bind),
-    ("pg_target_tex", PlaygroundGfx::pg_target_tex),
-    ("pg_target_destroy", PlaygroundGfx::pg_target_destroy),
+/// The functions of `<playground.h>` the module supplies, the types of their
+/// parameters and result, and their handlers. A type is `p` for a pointer,
+/// `i` for `int32_t` or `uint32_t`, `f` for `float`, `d` for `double`; a
+/// result is also `u` for `uint32_t` or `v` for none.
+const FUNCTIONS: &[(&str, &str, Handler)] = &[
+    ("pg_init", "iip:i", PlaygroundGfx::pg_init),
+    ("pg_init_ex", "iipi:i", PlaygroundGfx::pg_init),
+    ("pg_frame", ":i", PlaygroundGfx::pg_frame),
+    ("pg_present", ":v", PlaygroundGfx::pg_present),
+    ("pg_width", ":i", PlaygroundGfx::pg_width),
+    ("pg_height", ":i", PlaygroundGfx::pg_height),
+    ("pg_time", ":d", PlaygroundGfx::pg_time),
+    ("pg_dt", ":f", PlaygroundGfx::pg_dt),
+    ("pg_caps", ":u", PlaygroundGfx::pg_caps),
+    ("pg_key_down", "i:i", PlaygroundGfx::pg_key_down),
+    ("pg_key_pressed", "i:i", PlaygroundGfx::pg_key_pressed),
+    ("pg_key_released", "i:i", PlaygroundGfx::pg_key_released),
+    ("pg_mouse", "ppp:v", PlaygroundGfx::pg_mouse),
+    ("pg_mouse_delta", "ppp:v", PlaygroundGfx::pg_mouse_delta),
+    ("pg_poll_event", "p:i", PlaygroundGfx::pg_poll_event),
+    ("pg_slider_f", "ppffff:f", PlaygroundGfx::pg_slider_f),
+    ("pg_slider_i", "ppiii:i", PlaygroundGfx::pg_slider_i),
+    ("pg_checkbox", "ppi:i", PlaygroundGfx::pg_checkbox),
+    ("pg_button", "pp:i", PlaygroundGfx::pg_button),
+    ("pg_select", "pppi:i", PlaygroundGfx::pg_select),
+    ("pg_blit", "pii:v", PlaygroundGfx::pg_blit),
+    ("pg_blit_ex", "piiiiffffi:v", PlaygroundGfx::pg_blit_ex),
+    ("pg_tex_create", "iiiip:i", PlaygroundGfx::pg_tex_create),
+    ("pg_tex_update", "iiiiiip:v", PlaygroundGfx::pg_tex_update),
+    ("pg_tex_destroy", "i:v", PlaygroundGfx::pg_tex_destroy),
+    ("pg_clear", "i:v", PlaygroundGfx::pg_clear),
+    ("pg_save", ":v", PlaygroundGfx::pg_save),
+    ("pg_restore", ":v", PlaygroundGfx::pg_restore),
+    ("pg_translate", "ff:v", PlaygroundGfx::pg_translate),
+    ("pg_rotate", "f:v", PlaygroundGfx::pg_rotate),
+    ("pg_scale", "ff:v", PlaygroundGfx::pg_scale),
+    ("pg_clip", "ffff:v", PlaygroundGfx::pg_clip),
+    ("pg_unclip", ":v", PlaygroundGfx::pg_unclip),
+    ("pg_blend", "i:v", PlaygroundGfx::pg_blend),
+    ("pg_rect", "ffffi:v", PlaygroundGfx::pg_rect),
+    ("pg_rect_stroke", "fffffi:v", PlaygroundGfx::pg_rect_stroke),
+    ("pg_circle", "fffi:v", PlaygroundGfx::pg_circle),
+    (
+        "pg_circle_stroke",
+        "ffffi:v",
+        PlaygroundGfx::pg_circle_stroke,
+    ),
+    ("pg_line", "fffffi:v", PlaygroundGfx::pg_line),
+    ("pg_tri", "ffffffi:v", PlaygroundGfx::pg_tri),
+    ("pg_poly", "piif:v", PlaygroundGfx::pg_poly),
+    ("pg_quads_2d", "pii:v", PlaygroundGfx::pg_quads_2d),
+    ("pg_sprite", "iffffffffi:v", PlaygroundGfx::pg_sprite),
+    ("pg_text", "fffip:v", PlaygroundGfx::pg_text),
+    ("pg_3d_begin", "pp:v", PlaygroundGfx::pg_3d_begin),
+    ("pg_3d_end", ":v", PlaygroundGfx::pg_3d_end),
+    ("pg_3d_clear_depth", ":v", PlaygroundGfx::pg_3d_clear_depth),
+    ("pg_3d_state", "i:v", PlaygroundGfx::pg_3d_state),
+    ("pg_3d_ambient", "fff:v", PlaygroundGfx::pg_3d_ambient),
+    ("pg_3d_light", "iifffffff:v", PlaygroundGfx::pg_3d_light),
+    ("pg_3d_material", "iffi:v", PlaygroundGfx::pg_3d_material),
+    ("pg_mesh_create", "pipii:i", PlaygroundGfx::pg_mesh_create),
+    ("pg_mesh_update", "ipipi:v", PlaygroundGfx::pg_mesh_update),
+    ("pg_mesh_destroy", "i:v", PlaygroundGfx::pg_mesh_destroy),
+    ("pg_draw_mesh", "ipi:v", PlaygroundGfx::pg_draw_mesh),
+    (
+        "pg_draw_verts_3d",
+        "pipi:v",
+        PlaygroundGfx::pg_draw_verts_3d,
+    ),
+    ("pg_shader_create", "pp:i", PlaygroundGfx::pg_shader_create),
+    ("pg_shader_use", "i:v", PlaygroundGfx::pg_shader_use),
+    ("pg_shader_destroy", "i:v", PlaygroundGfx::pg_shader_destroy),
+    (
+        "pg_draw_fullscreen",
+        ":v",
+        PlaygroundGfx::pg_draw_fullscreen,
+    ),
+    ("pg_uniform_f", "ippi:v", PlaygroundGfx::pg_uniform_f),
+    ("pg_uniform_i", "ipi:v", PlaygroundGfx::pg_uniform_i),
+    ("pg_uniform_tex", "ipii:v", PlaygroundGfx::pg_uniform_tex),
+    ("pg_target_create", "iii:i", PlaygroundGfx::pg_target_create),
+    ("pg_target_bind", "i:v", PlaygroundGfx::pg_target_bind),
+    ("pg_target_tex", "i:i", PlaygroundGfx::pg_target_tex),
+    ("pg_target_destroy", "i:v", PlaygroundGfx::pg_target_destroy),
 ];
 
 /// The arguments of a host call, in register form.
@@ -740,7 +821,7 @@ impl Args<'_> {
 }
 
 /// The NUL-terminated string at `addr`, at most `max_len` bytes; empty for null.
-fn read_opt_str(addr: u64, max_len: usize, mem: &VmMemory<'_>) -> Result<String, C5Error> {
+fn read_opt_str(addr: u64, max_len: usize, mem: &dyn ProgramMemory) -> Result<String, C5Error> {
     if addr == 0 {
         return Ok(String::new());
     }
@@ -750,7 +831,11 @@ fn read_opt_str(addr: u64, max_len: usize, mem: &VmMemory<'_>) -> Result<String,
 
 impl PlaygroundGfx {
     // The canvas, frames and time.
-    fn pg_init(&mut self, args: &Args<'_>, mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_init(
+        &mut self,
+        args: &Args<'_>,
+        mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let raw_w = args.arg_i32(0)?;
         let raw_h = args.arg_i32(1)?;
         let title = read_opt_str(args.arg(2)? as u64, 256, mem)?;
@@ -784,7 +869,11 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(1))
     }
 
-    fn pg_frame(&mut self, _args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_frame(
+        &mut self,
+        _args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         self.ensure_init(640, 480);
         self.flush(true);
         Ok(HostCall::Suspend(SUSP_WAIT_FRAME))
@@ -793,7 +882,7 @@ impl PlaygroundGfx {
     fn pg_present(
         &mut self,
         _args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         self.ensure_init(640, 480);
         self.flush(false);
@@ -803,19 +892,27 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(0))
     }
 
-    fn pg_width(&mut self, _args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_width(
+        &mut self,
+        _args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         Ok(HostCall::Return(i64::from(self.width)))
     }
 
     fn pg_height(
         &mut self,
         _args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         Ok(HostCall::Return(i64::from(self.height)))
     }
 
-    fn pg_time(&mut self, _args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_time(
+        &mut self,
+        _args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let t = if self.has_host_time {
             self.time_s
         } else {
@@ -824,11 +921,19 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(vm_ret_f64(t)))
     }
 
-    fn pg_dt(&mut self, _args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_dt(
+        &mut self,
+        _args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         Ok(HostCall::Return(vm_ret_f32(self.dt_s)))
     }
 
-    fn pg_caps(&mut self, _args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_caps(
+        &mut self,
+        _args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         Ok(HostCall::Return(i64::from(self.caps)))
     }
 
@@ -836,7 +941,7 @@ impl PlaygroundGfx {
     fn pg_key_down(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let k = args.arg_i32(0)?;
         Ok(HostCall::Return(i64::from(self.keys_down.contains(&k))))
@@ -845,7 +950,7 @@ impl PlaygroundGfx {
     fn pg_key_pressed(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let k = args.arg_i32(0)?;
         Ok(HostCall::Return(i64::from(self.keys_pressed.contains(&k))))
@@ -854,13 +959,17 @@ impl PlaygroundGfx {
     fn pg_key_released(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let k = args.arg_i32(0)?;
         Ok(HostCall::Return(i64::from(self.keys_released.contains(&k))))
     }
 
-    fn pg_mouse(&mut self, args: &Args<'_>, mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_mouse(
+        &mut self,
+        args: &Args<'_>,
+        mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let (px, py, pb) = (
             args.arg(0)? as u64,
             args.arg(1)? as u64,
@@ -881,7 +990,7 @@ impl PlaygroundGfx {
     fn pg_mouse_delta(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let (pdx, pdy, pw) = (
             args.arg(0)? as u64,
@@ -903,7 +1012,7 @@ impl PlaygroundGfx {
     fn pg_poll_event(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let out_ptr = args.arg(0)? as u64;
         if let Some(ev) = self.events.pop_front() {
@@ -923,7 +1032,7 @@ impl PlaygroundGfx {
     fn pg_slider_f(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = read_opt_str(args.arg(0)? as u64, 64, mem)?;
         let label = read_opt_str(args.arg(1)? as u64, 128, mem)?;
@@ -949,7 +1058,7 @@ impl PlaygroundGfx {
     fn pg_slider_i(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = read_opt_str(args.arg(0)? as u64, 64, mem)?;
         let label = read_opt_str(args.arg(1)? as u64, 128, mem)?;
@@ -974,7 +1083,7 @@ impl PlaygroundGfx {
     fn pg_checkbox(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = read_opt_str(args.arg(0)? as u64, 64, mem)?;
         let label = read_opt_str(args.arg(1)? as u64, 128, mem)?;
@@ -992,7 +1101,11 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(if val != 0.0 { 1 } else { 0 }))
     }
 
-    fn pg_button(&mut self, args: &Args<'_>, mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_button(
+        &mut self,
+        args: &Args<'_>,
+        mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let id = read_opt_str(args.arg(0)? as u64, 64, mem)?;
         let label = read_opt_str(args.arg(1)? as u64, 128, mem)?;
         let (_, clicked) = self.register_or_read_control(ControlSpec {
@@ -1008,7 +1121,11 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(i64::from(clicked)))
     }
 
-    fn pg_select(&mut self, args: &Args<'_>, mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_select(
+        &mut self,
+        args: &Args<'_>,
+        mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let id = read_opt_str(args.arg(0)? as u64, 64, mem)?;
         let label = read_opt_str(args.arg(1)? as u64, 128, mem)?;
         let opts = read_opt_str(args.arg(2)? as u64, 512, mem)?;
@@ -1029,7 +1146,11 @@ impl PlaygroundGfx {
     }
 
     // Pixel buffers and textures.
-    fn pg_blit(&mut self, args: &Args<'_>, mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_blit(
+        &mut self,
+        args: &Args<'_>,
+        mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let ptr = args.arg(0)? as u64;
         let w = args.arg_i32(1)?;
         let h = args.arg_i32(2)?;
@@ -1052,7 +1173,11 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(0))
     }
 
-    fn pg_blit_ex(&mut self, args: &Args<'_>, mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_blit_ex(
+        &mut self,
+        args: &Args<'_>,
+        mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let ptr = args.arg(0)? as u64;
         let w = args.arg_i32(1)?;
         let h = args.arg_i32(2)?;
@@ -1084,7 +1209,7 @@ impl PlaygroundGfx {
     fn pg_tex_create(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let w = args.arg_i32(0)?;
         let h = args.arg_i32(1)?;
@@ -1136,7 +1261,7 @@ impl PlaygroundGfx {
     fn pg_tex_update(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = args.arg_i32(0)?;
         let x = args.arg_i32(1)?;
@@ -1173,7 +1298,7 @@ impl PlaygroundGfx {
     fn pg_tex_destroy(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = args.arg_i32(0)?;
         if self.textures.get(&id).is_some_and(|e| !e.owned_by_target)
@@ -1188,13 +1313,21 @@ impl PlaygroundGfx {
     }
 
     // 2D drawing.
-    fn pg_clear(&mut self, args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_clear(
+        &mut self,
+        args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let rgba = args.arg_u32(0)?;
         self.push_cmd(OP_CLEAR, 0, |p| p.extend_from_slice(&rgba.to_le_bytes()));
         Ok(HostCall::Return(0))
     }
 
-    fn pg_save(&mut self, _args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_save(
+        &mut self,
+        _args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         self.push_cmd(OP_SAVE, 0, |_| {});
         Ok(HostCall::Return(0))
     }
@@ -1202,7 +1335,7 @@ impl PlaygroundGfx {
     fn pg_restore(
         &mut self,
         _args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         self.push_cmd(OP_RESTORE, 0, |_| {});
         Ok(HostCall::Return(0))
@@ -1211,7 +1344,7 @@ impl PlaygroundGfx {
     fn pg_translate(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let (x, y) = (args.arg_f32(0)?, args.arg_f32(1)?);
         self.push_cmd(OP_TRANSLATE, 0, |p| {
@@ -1221,13 +1354,21 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(0))
     }
 
-    fn pg_rotate(&mut self, args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_rotate(
+        &mut self,
+        args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let rad = args.arg_f32(0)?;
         self.push_cmd(OP_ROTATE, 0, |p| p.extend_from_slice(&rad.to_le_bytes()));
         Ok(HostCall::Return(0))
     }
 
-    fn pg_scale(&mut self, args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_scale(
+        &mut self,
+        args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let (sx, sy) = (args.arg_f32(0)?, args.arg_f32(1)?);
         self.push_cmd(OP_SCALE, 0, |p| {
             p.extend_from_slice(&sx.to_le_bytes());
@@ -1236,7 +1377,11 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(0))
     }
 
-    fn pg_clip(&mut self, args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_clip(
+        &mut self,
+        args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let (x, y, w, h) = (
             args.arg_f32(0)?,
             args.arg_f32(1)?,
@@ -1254,19 +1399,27 @@ impl PlaygroundGfx {
     fn pg_unclip(
         &mut self,
         _args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         self.push_cmd(OP_UNCLIP, 0, |_| {});
         Ok(HostCall::Return(0))
     }
 
-    fn pg_blend(&mut self, args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_blend(
+        &mut self,
+        args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let mode = args.arg_i32(0)?;
         self.push_cmd(OP_BLEND, 0, |p| p.extend_from_slice(&mode.to_le_bytes()));
         Ok(HostCall::Return(0))
     }
 
-    fn pg_rect(&mut self, args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_rect(
+        &mut self,
+        args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let (x, y, w, h, rgba) = (
             args.arg_f32(0)?,
             args.arg_f32(1)?,
@@ -1286,7 +1439,7 @@ impl PlaygroundGfx {
     fn pg_rect_stroke(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let (x, y, w, h, lw, rgba) = (
             args.arg_f32(0)?,
@@ -1305,7 +1458,11 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(0))
     }
 
-    fn pg_circle(&mut self, args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_circle(
+        &mut self,
+        args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let (cx, cy, r, rgba) = (
             args.arg_f32(0)?,
             args.arg_f32(1)?,
@@ -1324,7 +1481,7 @@ impl PlaygroundGfx {
     fn pg_circle_stroke(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let (cx, cy, r, lw, rgba) = (
             args.arg_f32(0)?,
@@ -1342,7 +1499,11 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(0))
     }
 
-    fn pg_line(&mut self, args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_line(
+        &mut self,
+        args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let (x0, y0, x1, y1, lw, rgba) = (
             args.arg_f32(0)?,
             args.arg_f32(1)?,
@@ -1360,7 +1521,11 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(0))
     }
 
-    fn pg_tri(&mut self, args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_tri(
+        &mut self,
+        args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let (x0, y0, x1, y1, x2, y2, rgba) = (
             args.arg_f32(0)?,
             args.arg_f32(1)?,
@@ -1379,7 +1544,11 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(0))
     }
 
-    fn pg_poly(&mut self, args: &Args<'_>, mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_poly(
+        &mut self,
+        args: &Args<'_>,
+        mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let ptr = args.arg(0)? as u64;
         let count = args.arg_i32(1)?;
         let rgba = args.arg_u32(2)?;
@@ -1392,7 +1561,7 @@ impl PlaygroundGfx {
         if fills && !self.charge_fill(count as u64) {
             return Ok(HostCall::Return(0));
         }
-        let bytes = mem.read_bytes(ptr, (count as usize) * 8)?.to_vec();
+        let bytes = mem.read_bytes(ptr, (count as usize) * 8)?.into_owned();
         self.push_cmd(OP_POLY, 0, |p| {
             p.extend_from_slice(&(count as u32).to_le_bytes());
             p.extend_from_slice(&rgba.to_le_bytes());
@@ -1405,7 +1574,7 @@ impl PlaygroundGfx {
     fn pg_quads_2d(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let ptr = args.arg(0)? as u64;
         let count = args.arg_i32(1)?;
@@ -1413,7 +1582,7 @@ impl PlaygroundGfx {
         if count <= 0 || count as usize > MAX_QUADS_VERTS || ptr == 0 {
             return Ok(HostCall::Return(0));
         }
-        let bytes = mem.read_bytes(ptr, (count as usize) * 20)?.to_vec();
+        let bytes = mem.read_bytes(ptr, (count as usize) * 20)?.into_owned();
         self.push_cmd(OP_QUADS_2D, 0, |p| {
             p.extend_from_slice(&(count as u32).to_le_bytes());
             p.extend_from_slice(&tex.to_le_bytes());
@@ -1422,7 +1591,11 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(0))
     }
 
-    fn pg_sprite(&mut self, args: &Args<'_>, _mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_sprite(
+        &mut self,
+        args: &Args<'_>,
+        _mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let tex = args.arg_i32(0)?;
         let vals = [
             args.arg_f32(1)?,
@@ -1445,7 +1618,11 @@ impl PlaygroundGfx {
         Ok(HostCall::Return(0))
     }
 
-    fn pg_text(&mut self, args: &Args<'_>, mem: &mut VmMemory<'_>) -> Result<HostCall, C5Error> {
+    fn pg_text(
+        &mut self,
+        args: &Args<'_>,
+        mem: &mut dyn ProgramMemory,
+    ) -> Result<HostCall, C5Error> {
         let (x, y, size, rgba) = (
             args.arg_f32(0)?,
             args.arg_f32(1)?,
@@ -1471,7 +1648,7 @@ impl PlaygroundGfx {
     fn pg_3d_begin(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let view = Self::read_mat4_or_identity(args.arg(0)? as u64, mem)?;
         let proj = Self::read_mat4_or_identity(args.arg(1)? as u64, mem)?;
@@ -1485,7 +1662,7 @@ impl PlaygroundGfx {
     fn pg_3d_end(
         &mut self,
         _args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         self.push_cmd(OP_END_3D, 0, |_| {});
         Ok(HostCall::Return(0))
@@ -1494,7 +1671,7 @@ impl PlaygroundGfx {
     fn pg_3d_clear_depth(
         &mut self,
         _args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         self.push_cmd(OP_CLEAR_DEPTH, 0, |_| {});
         Ok(HostCall::Return(0))
@@ -1503,7 +1680,7 @@ impl PlaygroundGfx {
     fn pg_3d_state(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let flags = args.arg_u32(0)?;
         self.push_cmd(OP_STATE_3D, 0, |p| {
@@ -1515,7 +1692,7 @@ impl PlaygroundGfx {
     fn pg_3d_ambient(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let (r, g, b) = (args.arg_f32(0)?, args.arg_f32(1)?, args.arg_f32(2)?);
         self.push_cmd(OP_AMBIENT_3D, 0, |p| {
@@ -1529,7 +1706,7 @@ impl PlaygroundGfx {
     fn pg_3d_light(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let slot = args.arg_i32(0)?;
         let ltype = args.arg_i32(1)?;
@@ -1558,7 +1735,7 @@ impl PlaygroundGfx {
     fn pg_3d_material(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let rgba = args.arg_u32(0)?;
         let spec = args.arg_f32(1)?;
@@ -1576,7 +1753,7 @@ impl PlaygroundGfx {
     fn pg_mesh_create(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let vptr = args.arg(0)? as u64;
         let vcount = args.arg_i32(1)?;
@@ -1604,9 +1781,9 @@ impl PlaygroundGfx {
         {
             return Ok(HostCall::Return(0));
         }
-        let vbytes = mem.read_bytes(vptr, vbytes_len)?.to_vec();
+        let vbytes = mem.read_bytes(vptr, vbytes_len)?.into_owned();
         let ibytes = if ibytes_len > 0 {
-            mem.read_bytes(iptr, ibytes_len)?.to_vec()
+            mem.read_bytes(iptr, ibytes_len)?.into_owned()
         } else {
             Vec::new()
         };
@@ -1632,7 +1809,7 @@ impl PlaygroundGfx {
     fn pg_mesh_update(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = args.arg_i32(0)?;
         let vptr = args.arg(1)? as u64;
@@ -1665,9 +1842,9 @@ impl PlaygroundGfx {
         {
             return Ok(HostCall::Return(0));
         }
-        let vbytes = mem.read_bytes(vptr, vbytes_len)?.to_vec();
+        let vbytes = mem.read_bytes(vptr, vbytes_len)?.into_owned();
         let ibytes = if ibytes_len > 0 {
-            mem.read_bytes(iptr, ibytes_len)?.to_vec()
+            mem.read_bytes(iptr, ibytes_len)?.into_owned()
         } else {
             Vec::new()
         };
@@ -1688,7 +1865,7 @@ impl PlaygroundGfx {
     fn pg_mesh_destroy(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = args.arg_i32(0)?;
         if self.meshes.contains_key(&id)
@@ -1705,7 +1882,7 @@ impl PlaygroundGfx {
     fn pg_draw_mesh(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = args.arg_i32(0)?;
         if !self.meshes.contains_key(&id) {
@@ -1724,7 +1901,7 @@ impl PlaygroundGfx {
     fn pg_draw_verts_3d(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let vptr = args.arg(0)? as u64;
         let vcount = args.arg_i32(1)?;
@@ -1733,7 +1910,7 @@ impl PlaygroundGfx {
         if vcount <= 0 || vcount as usize > MAX_IMM_VERTS_3D || vptr == 0 {
             return Ok(HostCall::Return(0));
         }
-        let vbytes = mem.read_bytes(vptr, (vcount as usize) * 36)?.to_vec();
+        let vbytes = mem.read_bytes(vptr, (vcount as usize) * 36)?.into_owned();
         self.push_cmd(OP_DRAW_VERTS_3D, 0, |p| {
             p.extend_from_slice(&prim.to_le_bytes());
             p.extend_from_slice(&(vcount as u32).to_le_bytes());
@@ -1747,7 +1924,7 @@ impl PlaygroundGfx {
     fn pg_shader_create(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         if self.shaders.len() >= MAX_SHADERS {
             return Ok(HostCall::Return(0));
@@ -1786,7 +1963,7 @@ impl PlaygroundGfx {
     fn pg_shader_use(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = args.arg_i32(0)?;
         if id == 0 || self.shaders.contains(&id) {
@@ -1798,7 +1975,7 @@ impl PlaygroundGfx {
     fn pg_shader_destroy(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = args.arg_i32(0)?;
         if self.shaders.contains(&id)
@@ -1814,7 +1991,7 @@ impl PlaygroundGfx {
     fn pg_draw_fullscreen(
         &mut self,
         _args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         self.push_cmd(OP_DRAW_FULLSCREEN, 0, |_| {});
         Ok(HostCall::Return(0))
@@ -1823,7 +2000,7 @@ impl PlaygroundGfx {
     fn pg_uniform_f(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let shader = args.arg_i32(0)?;
         let uname = read_opt_str(args.arg(1)? as u64, 128, mem)?;
@@ -1836,7 +2013,7 @@ impl PlaygroundGfx {
         {
             return Ok(HostCall::Return(0));
         }
-        let vbytes = mem.read_bytes(vptr, (count as usize) * 4)?.to_vec();
+        let vbytes = mem.read_bytes(vptr, (count as usize) * 4)?.into_owned();
         self.push_cmd(OP_UNIFORM_F, 0, |p| {
             p.extend_from_slice(&shader.to_le_bytes());
             p.extend_from_slice(&(count as u32).to_le_bytes());
@@ -1850,7 +2027,7 @@ impl PlaygroundGfx {
     fn pg_uniform_i(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let shader = args.arg_i32(0)?;
         let uname = read_opt_str(args.arg(1)? as u64, 128, mem)?;
@@ -1870,7 +2047,7 @@ impl PlaygroundGfx {
     fn pg_uniform_tex(
         &mut self,
         args: &Args<'_>,
-        mem: &mut VmMemory<'_>,
+        mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let shader = args.arg_i32(0)?;
         let uname = read_opt_str(args.arg(1)? as u64, 128, mem)?;
@@ -1892,7 +2069,7 @@ impl PlaygroundGfx {
     fn pg_target_create(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let w = args.arg_i32(0)?;
         let h = args.arg_i32(1)?;
@@ -1936,7 +2113,7 @@ impl PlaygroundGfx {
     fn pg_target_bind(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = args.arg_i32(0)?;
         if id == 0 || self.targets.contains_key(&id) {
@@ -1950,7 +2127,7 @@ impl PlaygroundGfx {
     fn pg_target_tex(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = args.arg_i32(0)?;
         let tex = self.targets.get(&id).map_or(0, |&(t, _)| t);
@@ -1960,7 +2137,7 @@ impl PlaygroundGfx {
     fn pg_target_destroy(
         &mut self,
         args: &Args<'_>,
-        _mem: &mut VmMemory<'_>,
+        _mem: &mut dyn ProgramMemory,
     ) -> Result<HostCall, C5Error> {
         let id = args.arg_i32(0)?;
         if self.targets.contains_key(&id)

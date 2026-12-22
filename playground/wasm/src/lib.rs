@@ -4,6 +4,7 @@ mod flags;
 mod gfx;
 mod json;
 mod link;
+mod program;
 
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::{Cell, RefCell};

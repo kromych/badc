@@ -13,6 +13,7 @@ import {
   encodeRunRequest,
   unpackPtrLen,
 } from "./protocol.js";
+import { ProgramHost } from "./program.js";
 
 let wasm = null;
 let currentRequestId = 0;
@@ -27,6 +28,7 @@ let wasmTrapped = false;
 // The project caps a host other than the page sets at init (`limits`), kept
 // so an instance that replaces a trapped one has them too.
 let wasmLimits = null;
+const program = new ProgramHost();
 
 // Throttle streamed stdout/stderr postMessage calls so tight `while (1) printf(...)`
 // loops cannot flood the main thread's event queue and prevent clicking Stop.
@@ -102,12 +104,14 @@ async function replaceTrappedInstance() {
   if (!wasmTrapped || !wasmModule) return;
   wasmTrapped = false;
   wasm = (await WebAssembly.instantiate(wasmModule, wasmImports)).exports;
+  program.attach(wasm);
   applyLimits();
 }
 
 async function initWasm(wasmUrl, precompiledModule, limits) {
   const imports = {
     env: {
+      ...program.moduleImports(),
       host_now_ms: () => performance.now(),
       host_epoch_secs: () => BigInt(Math.floor(Date.now() / 1000)),
       host_write: (fd, ptr, len) => {
@@ -121,7 +125,7 @@ async function initWasm(wasmUrl, precompiledModule, limits) {
       host_gfx_submit: (ptr, len) => {
         if (!wasm || len === 0) return;
         const cmdBuf = new Uint8Array(wasm.memory.buffer, ptr, len).slice();
-        if (streamIsDebug) {
+        if (streamIsDebug && !program.calling) {
           self.postMessage(
             { type: "debug_gfx_frame", sessionId: activeDebugSessionId, cmdBuf },
             [cmdBuf.buffer]
@@ -163,6 +167,7 @@ async function initWasm(wasmUrl, precompiledModule, limits) {
   wasmModule = module;
   wasmImports = imports;
   wasmLimits = limits;
+  program.attach(wasm);
   applyLimits();
 
   const [vPtr, vLen] = unpackPtrLen(wasm.wasm_version());

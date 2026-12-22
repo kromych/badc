@@ -27,6 +27,7 @@ SITE_FILES = (
     "badc_playground.wasm",
     "worker.js",
     "protocol.js",
+    "program.js",
     "highlight.js",
     "starters.js",
     "examples.js",

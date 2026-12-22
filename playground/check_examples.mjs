@@ -8,6 +8,7 @@
 // Needs site/badc_playground.wasm and site/examples.js (build.py).
 import { readFile } from "node:fs/promises";
 import { callExport, decodeRunReply, encodeInputSnapshot, encodeRunRequest } from "./site/protocol.js";
+import { ProgramHost } from "./site/program.js";
 import { EXAMPLES, TARGET_META, exampleLanguages, exampleVariant, isKindCompatible } from "./site/starters.js";
 
 const SITE = new URL("./site/", import.meta.url);
@@ -21,6 +22,7 @@ let gfxFrames = 0;
 let decoders = null;
 const { instance } = await WebAssembly.instantiate(await readFile(new URL("badc_playground.wasm", SITE)), {
   env: {
+    ...new ProgramHost().moduleImports(),
     host_now_ms: () => performance.now(),
     host_epoch_secs: () => BigInt(Math.floor(Date.now() / 1000)),
     host_write: (fd, ptr, len) => {

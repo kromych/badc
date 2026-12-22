@@ -13,6 +13,7 @@ import {
   encodeRunRequest,
   unpackPtrLen,
 } from "./site/protocol.js";
+import { ProgramHost } from "./site/program.js";
 
 const WASM_PATH = workerData?.wasmPath || new URL("./site/badc_playground.wasm", import.meta.url);
 const MAX_STREAM_CAPTURE = 256 * 1024;
@@ -60,6 +61,7 @@ async function ensureWasm() {
   }
   wasmImports = {
     env: {
+      ...new ProgramHost().moduleImports(),
       host_now_ms: () => performance.now(),
       host_epoch_secs: () => BigInt(Math.floor(Date.now() / 1000)),
       host_write: (fd, ptr, len) => {

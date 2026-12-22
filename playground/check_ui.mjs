@@ -1799,7 +1799,21 @@ async function exampleData(cdp, origin) {
     path: "/data/blob.bin", url: "data/blob.bin.gz", label: "Blob", size: raw.length, downloadSize: packed.length,
     sha256: createHash("sha256").update(raw).digest("hex"),
   };
-  const source = '#include <stdio.h>\nint main(void) { puts("data run"); return 0; }\n';
+  // Byte 7 of the data, read back from a file the program saves.
+  const source = `#include <stdio.h>
+int main(void) {
+  FILE *f = fopen("/data/blob.bin", "rb");
+  fseek(f, 7, SEEK_SET);
+  int c = fgetc(f);
+  fclose(f);
+  f = fopen("/tmp/save", "wb");
+  fputc(c, f);
+  fclose(f);
+  f = fopen("/tmp/save", "rb");
+  printf("data run %d\\n", fgetc(f));
+  return 0;
+}
+`;
   const example = {
     id: "data", name: "Data", group: ["Cross-platform"], mode: "run", flags: "-O", data: [entry],
     variants: { c: { files: [{ name: "main.c", content: source }] } },
@@ -1860,7 +1874,8 @@ async function exampleData(cdp, origin) {
   await cdp.waitFor(`${pill} === "loading data\u2026"`, "the run waiting again");
   held.end(packed.subarray(100000));
   await ends("exit 0", "the run after the download");
-  assert.match(await cdp.eval(`document.getElementById("run-note").textContent`), /^Ran as wasm32-wasi/);
+  assert.match(await cdp.eval(`document.getElementById("run-note").textContent`), /^Ran as wasm32-wasi.* saved games, last until it ends\.$/);
+  assert.equal(await cdp.eval(`document.getElementById("stdout-pre").textContent`), `data run ${raw[7]}\n`);
   await click("run-btn");
   await cdp.waitFor(`window.__worker.request !== null`, "the second run");
   await ends("exit 0", "the second run's end");

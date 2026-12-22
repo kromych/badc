@@ -239,7 +239,9 @@ clipboard need.
   the `downloadSize` the progress bar counts to, and a `label`. The file may be
   compressed with gzip; `size` and `sha256` are those of the unpacked one. The
   page (`site/data.js`) downloads them at the first run, before the time limit
-  starts, and keeps them in the browser's cache. Such a program runs as
+  starts, and keeps them in the browser's cache. The program can only read
+  `/data`; the files it creates in `/tmp` it can open again, rename and delete,
+  and they last until it ends. Such a program runs as
   WebAssembly only: the debugger, and a browser without
   `WebAssembly.Suspending`, refuse it with the reason.
 

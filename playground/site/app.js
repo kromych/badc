@@ -3028,6 +3028,7 @@ function showEngineNote(meta) {
   let note = "";
   if (meta.engine === "wasm") {
     note = `Ran as ${meta.engine_target} (32-bit long and pointers), not as ${meta.target}.`;
+    if (meta.keeps_files) note += " Files the program saves, such as saved games, last until it ends.";
   } else {
     const why = meta.engine_note ? `: ${meta.engine_note.split("\n")[0]}` : "";
     note = `Ran in badc's SSA interpreter for ${meta.target}${why}.`;

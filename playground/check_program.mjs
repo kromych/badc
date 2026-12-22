@@ -82,6 +82,38 @@ const c = (body, flags = "-O") => ({ flags, files: [{ name: "main.c", content: H
   assert.equal(clocks.meta.exit_code, 0);
   const dir = await pg.runWasm({ files: [{ name: "main.c", content: "#include <sys/stat.h>\nint main(void) { return mkdir(\"/tmp/d\", 0700); }\n" }] });
   assert.equal(dir.meta.error, "error: runtime: the playground does not supply `path_create_directory` of `wasi_snapshot_preview1`");
+  // With data, a program reads it, and creates, reopens, appends to, truncates
+  // and renames files of its own; /data takes no change.
+  const files = `int main(void) {
+    char b[32] = {0};
+    FILE *f = fopen("/data/a.bin", "rb");
+    fseek(f, 3, SEEK_SET); fread(b, 1, 4, f); fseek(f, 0, SEEK_END); printf("%s %ld\\n", b, ftell(f)); fclose(f);
+    printf("%d", fopen("/data/a.bin", "r+") == 0 && errno == EROFS);
+    printf("%d", fopen("/data/b.bin", "w") == 0 && errno == EROFS);
+    printf("%d", fopen("/data/b.bin", "r") == 0 && errno == ENOENT);
+    printf("%d", remove("/data/a.bin") != 0 && errno == EROFS);
+    printf("%d\\n", rename("/data/a.bin", "/tmp/a") != 0 && errno == EROFS);
+    f = fopen("/tmp/save.tmp", "wb"); fputs("first save", f); fclose(f);
+    printf("%d\\n", rename("/tmp/save.tmp", "/tmp/save") == 0 && fopen("/tmp/save.tmp", "r") == 0 && errno == ENOENT);
+    f = fopen("/tmp/save", "ab"); fputs("!", f); fclose(f);
+    memset(b, 0, 32); f = fopen("/tmp/save", "rb"); fread(b, 1, 31, f); printf("%s\\n", b);
+    printf("%d\\n", fputc('x', f) == EOF || fflush(f) != 0); fclose(f);
+    f = fopen("/tmp/save", "wb"); fputs("2", f); fclose(f);
+    memset(b, 0, 32); f = fopen("/tmp/save", "rb"); fread(b, 1, 31, f); printf("%s\\n", b); fclose(f);
+    f = fopen("/tmp/other", "wb"); fputs("other", f); fclose(f);
+    printf("%d", rename("/tmp/other", "/tmp/save") == 0);
+    memset(b, 0, 32); f = fopen("/tmp/save", "rb"); fread(b, 1, 31, f); printf("%s", b);
+    remove("/tmp/save"); printf("%d%s\\n", fopen("/tmp/save", "rb") == 0, fgets(b, 8, f) == 0 ? " open" : "");
+    char *big = calloc(1, 9 << 20); f = fopen("/tmp/x", "wb");
+    printf("%d", fwrite(big, 1, 9 << 20, f) == 9 << 20); printf("%d\\n", fwrite(big, 1, 9 << 20, f) < 9 << 20 && errno == ENOSPC);
+    return 0; }`;
+  const withFiles = c(files);
+  withFiles.files[0].content = `#include <errno.h>\n${withFiles.files[0].content}`;
+  const bytes = new TextEncoder().encode("abcdefghij");
+  const kept = await pg.runWasm({ ...withFiles, data: [{ path: "/data/a.bin", bytes }] });
+  assert.equal(kept.meta.error, "");
+  assert.equal(kept.stdout, "defg 10\n11111\n1\nfirst save!\n1\n2\n1other1 open\n11\n");
+  assert.equal(new TextDecoder().decode(bytes), "abcdefghij");
   console.log("3. WASI streams, files, clocks and exits: ok");
 }
 

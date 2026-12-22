@@ -207,8 +207,9 @@ function runMode(msg) {
 
 // Runs a compiled program to its end, and answers the page as the
 // interpreter's runs do: each wait with `run_suspended`, the end with `result`.
-async function runProgram(id, meta, binary) {
+async function runProgram(id, meta, binary, data) {
   activeRunId = id;
+  meta.keeps_files = Boolean(data);
   const waitFrame = (tag, runMs) =>
     new Promise((resolve) => {
       resumeProgram = resolve;
@@ -217,7 +218,7 @@ async function runProgram(id, meta, binary) {
       self.postMessage({ type: "run_suspended", id, meta: { ...meta, ...state } });
     });
   const write = (fd, bytes) => writeStream(fd, bytes, false);
-  const outcome = await program.run(binary, { argv: meta.argv, write, waitFrame });
+  const outcome = await program.run(binary, { argv: meta.argv, write, waitFrame, data });
   activeRunId = 0;
   endStreams(runStreams);
   flushStream(true, false);
@@ -261,7 +262,7 @@ async function runRequest(msg) {
     const { meta, binary } = decodeRunReply(reply);
     if (msg.mode === "run" && msg.engine === "auto" && !canRunWasm) meta.engine_note ||= NO_SUSPENSION;
     if (meta.engine === "wasm") {
-      await runProgram(msg.id, meta, binary);
+      await runProgram(msg.id, meta, binary, msg.dataFiles);
     } else if (meta.suspended) {
       suspended = true;
       activeRunId = msg.id;

@@ -21,16 +21,23 @@ const EINVAL = 28;
 const ENFILE = 41;
 const ENOENT = 44;
 const ENOSPC = 51;
+const ENOTDIR = 54;
 const ENOTSUP = 58;
+const EROFS = 69;
 const ESPIPE = 70;
 const CHARACTER_DEVICE = 2;
 const DIRECTORY = 3;
 const REGULAR_FILE = 4;
-const CREATE_NEW = 1 | 4; // O_CREAT and O_EXCL
+const O_CREAT = 1;
+const O_DIRECTORY = 2;
+const O_EXCL = 4;
+const O_TRUNC = 8;
+const CREATE_NEW = O_CREAT | O_EXCL;
+const FD_APPEND = 1;
+const RIGHT_READ = 2n;
+const RIGHT_WRITE = 64n;
 const ALL_RIGHTS = 0x1fffffffn;
-// The one directory a program sees, where tmpfile() creates its files.
-const TMP_FD = 3;
-const TMP_NAME = "/tmp";
+const FIRST_DIR_FD = 3;
 
 const encoder = new TextEncoder();
 
@@ -44,31 +51,74 @@ class ProgramExit extends Error {
 // An import stopped the program; the message is what the page shows.
 class ProgramError extends Error {}
 
-// The files a program creates under /tmp, kept in memory and gone with the
-// run. Opening one that exists fails, as every open does in the interpreter.
-class TmpFiles {
-  constructor() {
+// The files a program sees, in memory and gone with the run: those it creates
+// under /tmp and, when the run has `data`, those of /data, which it may only
+// read. Opening one that exists fails without `data`, as every open does in
+// the interpreter; a program that has data runs here alone, and may open,
+// truncate and rename its files.
+class ProgramFiles {
+  constructor(data) {
+    this.reopens = Boolean(data);
+    // The directories, from the descriptor FIRST_DIR_FD on.
+    this.dirs = [{ name: "/tmp", files: new Map() }];
+    if (data) {
+      const file = ({ path, bytes }) => [path.slice("/data/".length), { data: bytes, size: bytes.length }];
+      this.dirs.push({ name: "/data", files: new Map(data.map(file)), readOnly: true });
+    }
+    // An open file by its descriptor: `{ file, pos, append, reads, writes }`.
     this.open = new Map();
-    this.names = new Map();
-    this.nextFd = TMP_FD + 1;
+    this.nextFd = FIRST_DIR_FD + this.dirs.length;
   }
 
-  // The new file's descriptor, or an errno negated.
-  create(name, oflags) {
-    if ((oflags & CREATE_NEW) !== CREATE_NEW) return -ENOENT;
-    if (this.names.has(name)) return -EEXIST;
-    if (this.open.size >= MAX_TMPFILES) return -ENFILE;
-    const file = { data: new Uint8Array(0), size: 0, pos: 0 };
+  dir(fd) {
+    return this.dirs[fd - FIRST_DIR_FD];
+  }
+
+  // The new descriptor, or an errno negated.
+  openPath({ files, readOnly }, name, oflags, rights, append) {
+    const existing = files.get(name);
+    if (!this.reopens && (oflags & CREATE_NEW) !== CREATE_NEW) return -ENOENT;
+    if (existing && (oflags & CREATE_NEW) === CREATE_NEW) return -EEXIST;
+    if (existing && oflags & O_DIRECTORY) return -ENOTDIR;
+    if (!existing && (!(oflags & O_CREAT) || name.includes("/"))) return -ENOENT;
+    const writes = (rights & RIGHT_WRITE) !== 0n;
+    if (readOnly && (writes || !existing || oflags & O_TRUNC)) return -EROFS;
+    if (this.open.size >= MAX_TMPFILES || (!existing && files.size >= MAX_TMPFILES)) return -ENFILE;
+    const file = existing || { data: new Uint8Array(0), size: 0 };
+    if (oflags & O_TRUNC) this.resize(file, 0);
+    files.set(name, file);
     const fd = this.nextFd++;
-    this.open.set(fd, file);
-    this.names.set(name, file);
+    this.open.set(fd, { file, pos: 0, append, reads: (rights & RIGHT_READ) !== 0n, writes });
     return fd;
   }
 
+  rename(from, name, to, newName) {
+    const file = from.files.get(name);
+    if (!file || newName.includes("/")) return ENOENT;
+    if (from.readOnly || to.readOnly) return EROFS;
+    from.files.delete(name);
+    to.files.set(newName, file);
+    return OK;
+  }
+
+  unlink({ files, readOnly }, name) {
+    if (!files.has(name)) return ENOENT;
+    if (readOnly) return EROFS;
+    files.delete(name);
+    return OK;
+  }
+
+  // The bytes of every file a program wrote and still can reach.
+  used() {
+    const files = new Set(this.dirs[0].files.values());
+    for (const { file, writes } of this.open.values()) if (writes) files.add(file);
+    let total = 0;
+    for (const file of files) total += file.size;
+    return total;
+  }
+
   resize(file, size) {
-    let total = size - file.size;
-    for (const f of this.open.values()) total += f.size;
-    if (total > MAX_TMPFILE_BYTES) return ENOSPC;
+    if (size > file.size && this.used() + size - file.size > MAX_TMPFILE_BYTES) return ENOSPC;
     if (size > file.data.length) {
       const grown = new Uint8Array(Math.max(size, file.data.length * 2));
       grown.set(file.data.subarray(0, file.size));
@@ -90,15 +140,16 @@ class TmpFiles {
 
 // One run of a program. `write(fd, bytes)` takes its output, and
 // `waitFrame(tag, runMs)`, given the time the program has run, resolves to the
-// encoded input of the page's next frame.
+// encoded input of the page's next frame. `data`, when given, is the files of
+// /data, as `[{ path, bytes }]`.
 class ProgramRun {
-  constructor(host, { argv, write, waitFrame }) {
+  constructor(host, { argv, write, waitFrame, data }) {
     this.host = host;
     this.argv = argv.map((a) => encoder.encode(`${a}\0`));
     this.write = write;
     this.waitFrame = waitFrame;
     this.written = { 1: 0, 2: 0 };
-    this.files = new TmpFiles();
+    this.files = new ProgramFiles(data);
     this.memory = null;
     this.startMs = performance.now();
     this.sliceMs = this.startMs;
@@ -149,46 +200,48 @@ class ProgramRun {
 
   // fd_write, and fd_pwrite at `offset`.
   writeAll(fd, iovs, count, done, offset = null) {
-    const file = this.files.open.get(fd);
-    if (!file && fd !== 1 && fd !== 2) return EBADF;
-    if (!file && offset !== null) return ESPIPE;
+    const handle = this.files.open.get(fd);
+    if (handle ? !handle.writes : fd !== 1 && fd !== 2) return EBADF;
+    if (!handle && offset !== null) return ESPIPE;
+    const at = handle?.append ? handle.file.size : (offset ?? handle?.pos);
     let total = 0;
     for (const bytes of this.buffers(iovs, count)) {
-      if (file) {
-        const failed = this.files.write(file, (offset ?? file.pos) + total, bytes);
+      if (handle) {
+        const failed = this.files.write(handle.file, at + total, bytes);
         if (failed) return failed;
       } else {
         this.output(fd, bytes);
       }
       total += bytes.length;
     }
-    if (file && offset === null) file.pos += total;
+    if (handle && offset === null) handle.pos = at + total;
     this.u32(done, total);
     return OK;
   }
 
   // fd_read, and fd_pread at `offset`. Standard input is at its end.
   readAll(fd, iovs, count, done, offset = null) {
-    const file = this.files.open.get(fd);
-    if (!file && fd !== 0) return EBADF;
+    const handle = this.files.open.get(fd);
+    if (handle ? !handle.reads : fd !== 0) return EBADF;
+    const file = handle?.file;
     let total = 0;
     for (const bytes of file ? this.buffers(iovs, count) : []) {
-      const from = (offset ?? file.pos) + total;
+      const from = (offset ?? handle.pos) + total;
       const part = file.data.subarray(from, Math.max(from, Math.min(file.size, from + bytes.length)));
       bytes.set(part);
       total += part.length;
     }
-    if (file && offset === null) file.pos += total;
+    if (file && offset === null) handle.pos += total;
     this.u32(done, total);
     return OK;
   }
 
   seek(fd, offset, whence, result) {
-    const file = this.files.open.get(fd);
-    if (!file) return fd <= 2 ? ESPIPE : EBADF;
-    const next = Number(offset) + [0, file.pos, file.size][whence];
+    const handle = this.files.open.get(fd);
+    if (!handle) return fd <= 2 ? ESPIPE : EBADF;
+    const next = Number(offset) + [0, handle.pos, handle.file.size][whence];
     if (!(next >= 0)) return EINVAL;
-    file.pos = next;
+    handle.pos = next;
     this.u64(result, next);
     return OK;
   }
@@ -196,7 +249,7 @@ class ProgramRun {
   // The type of the file `fd` names, 0 when it is not open.
   filetype(fd) {
     if (fd >= 0 && fd <= 2) return CHARACTER_DEVICE;
-    if (fd === TMP_FD) return DIRECTORY;
+    if (this.files.dir(fd)) return DIRECTORY;
     return this.files.open.has(fd) ? REGULAR_FILE : 0;
   }
 
@@ -260,14 +313,14 @@ class ProgramRun {
     return OK;
   }
 
-  // The name of a file under the directory `dir`.
-  pathName(dir, ptr, len) {
-    return dir === TMP_FD ? new TextDecoder().decode(this.bytes(ptr, len).slice()) : null;
+  text(ptr, len) {
+    return new TextDecoder().decode(this.bytes(ptr, len).slice());
   }
 
-  openPath(dir, path, len, oflags, ptr) {
-    const name = this.pathName(dir, path, len);
-    const fd = name === null ? -EBADF : this.files.create(name, oflags);
+  openPath(dirFd, path, len, oflags, rights, flags, ptr) {
+    const dir = this.files.dir(dirFd);
+    if (!dir) return EBADF;
+    const fd = this.files.openPath(dir, this.text(path, len), oflags, rights, (flags & FD_APPEND) !== 0);
     if (fd < 0) return -fd;
     this.u32(ptr, fd);
     return OK;
@@ -310,26 +363,47 @@ class ProgramRun {
       fd_fdstat_get: (fd, ptr) => this.fdstat(fd, ptr),
       fd_filestat_get: (fd, ptr) => {
         const type = this.filetype(fd);
-        return type ? this.filestat(type, files.open.get(fd)?.size ?? 0, ptr) : EBADF;
+        return type ? this.filestat(type, files.open.get(fd)?.file.size ?? 0, ptr) : EBADF;
       },
-      fd_filestat_set_size: (fd, size) =>
-        files.open.has(fd) ? files.resize(files.open.get(fd), Number(size)) : EBADF,
+      fd_filestat_set_size: (fd, size) => {
+        const handle = files.open.get(fd);
+        return handle?.writes ? files.resize(handle.file, Number(size)) : EBADF;
+      },
       fd_prestat_get: (fd, ptr) => {
-        if (fd !== TMP_FD) return EBADF;
+        const dir = files.dir(fd);
+        if (!dir) return EBADF;
         this.u32(ptr, 0);
-        this.u32(ptr + 4, TMP_NAME.length);
+        this.u32(ptr + 4, dir.name.length);
         return OK;
       },
       fd_prestat_dir_name: (fd, ptr, len) => {
-        if (fd !== TMP_FD) return EBADF;
-        this.bytes(ptr, len).set(encoder.encode(TMP_NAME).subarray(0, len));
+        const dir = files.dir(fd);
+        if (!dir) return EBADF;
+        this.bytes(ptr, len).set(encoder.encode(dir.name).subarray(0, len));
         return OK;
       },
-      path_open: (dir, _lookup, path, len, oflags, _rights, _inheriting, _flags, ptr) =>
-        this.openPath(dir, path, len, oflags, ptr),
-      path_unlink_file: (dir, path, len) => (files.names.delete(this.pathName(dir, path, len)) ? OK : ENOENT),
-      path_filestat_get: (dir, _flags, path, len, ptr) => {
-        const file = files.names.get(this.pathName(dir, path, len));
+      path_open: (dir, _lookup, path, len, oflags, rights, _inheriting, flags, ptr) =>
+        this.openPath(dir, path, len, oflags, rights, flags, ptr),
+      path_unlink_file: (fd, path, len) => {
+        const dir = files.dir(fd);
+        return dir ? files.unlink(dir, this.text(path, len)) : EBADF;
+      },
+      path_rename: (from, path, len, to, newPath, newLen) => {
+        const [old, next] = [files.dir(from), files.dir(to)];
+        return old && next ? files.rename(old, this.text(path, len), next, this.text(newPath, newLen)) : EBADF;
+      },
+      // There is no directory in either of the two.
+      path_remove_directory: (fd, path, len) => {
+        const dir = files.dir(fd);
+        if (!dir) return EBADF;
+        return dir.files.has(this.text(path, len)) ? ENOTDIR : ENOENT;
+      },
+      path_filestat_get: (fd, _flags, path, len, ptr) => {
+        const dir = files.dir(fd);
+        if (!dir) return EBADF;
+        const name = this.text(path, len);
+        if (name === ".") return this.filestat(DIRECTORY, 0, ptr);
+        const file = dir.files.get(name);
         return file ? this.filestat(REGULAR_FILE, file.size, ptr) : ENOENT;
       },
     };

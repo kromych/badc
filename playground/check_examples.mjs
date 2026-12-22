@@ -4,10 +4,13 @@
 // the part that differs between runs (`varies`, a regular expression) masked,
 // and one that shows an error must stop with it (`expectError`); an assembly
 // version is built for each target of the example's OS. A run example runs
-// under both engines, which must print the same and send the same frames.
+// under both engines, which must print the same and send the same frames; one
+// that reads data runs as WebAssembly, with the data of site/.
 //   node playground/check_examples.mjs [example-id...]
 // Needs site/badc_playground.wasm and site/examples.js (build.py), and
 // WebAssembly.Suspending (node 26).
+import { readFile } from "node:fs/promises";
+import { gunzipSync } from "node:zlib";
 import { Playground, assertSameRun } from "./engines.mjs";
 import { EXAMPLES, TARGET_META, exampleLanguages, isKindCompatible, loadExampleVariant } from "./site/starters.js";
 
@@ -37,12 +40,39 @@ async function checkWasmRun(ex, name, request, interp) {
   });
 }
 
+// The data files of an example, where the site has them.
+async function readData(entries) {
+  return Promise.all(entries.map(async ({ path, url, size }) => {
+    let bytes = await readFile(new URL(`./site/${url}`, import.meta.url));
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = gunzipSync(bytes);
+    if (bytes.length !== size) throw new Error(`${url} has ${bytes.length} bytes, not ${size}`);
+    return { path, bytes: new Uint8Array(bytes) };
+  }));
+}
+
+// A program that reads data runs under the Wasm engine alone.
+async function checkDataRun(ex, lang, target) {
+  const v = await loadExampleVariant(ex, lang, target);
+  const data = await readData(ex.data);
+  const r = await pg.runWasm({ files: v.files, target, flags: v.flags, data }, frameInput(ex.gfxFrames || 0));
+  if (!r.meta.ok || r.meta.exit_code !== 0) throw new Error(r.meta.error || `exit ${r.meta.exit_code}: ${r.stderr.slice(0, 200)}`);
+  if (r.frames.length < (ex.gfxFrames || 0)) throw new Error(`${r.frames.length} frames`);
+}
+
 const only = process.argv.slice(2);
 let failed = 0;
 for (const ex of EXAMPLES) {
   if (only.length && !only.includes(ex.id)) continue;
   const target = ex.target || "linux-x64";
   let expect = null;
+  for (const lang of ex.data ? exampleLanguages(ex) : []) {
+    const result = await checkDataRun(ex, lang, target).then(() => "ok", (err) => {
+      failed++;
+      return `FAILED: ${err.message}`;
+    });
+    console.log(`${ex.id} ${lang} with its data: ${result}`);
+  }
+  if (ex.data) continue;
   for (const lang of exampleLanguages(ex)) {
     const v = await loadExampleVariant(ex, lang, target);
     // An assembly version is built for every target its binary kind fits,

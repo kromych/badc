@@ -82,7 +82,7 @@ export class Playground {
         return new Promise(() => {});
       };
       const write = (fd, bytes) => this.write(fd, bytes);
-      this.program.run(binary, { argv: meta.argv, write, waitFrame }).then(resolve, reject);
+      this.program.run(binary, { argv: meta.argv, write, waitFrame, data: request.data }).then(resolve, reject);
     });
     return this.result({ ...meta, ...outcome });
   }

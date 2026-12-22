@@ -40,11 +40,12 @@ It is the opt-in `fortran` Cargo feature, part of neither `default` nor `full`
    (with F2018 `QUIET=`), `NAMELIST`, and formatted/list-directed/unformatted/
    namelist and internal-file I/O (`OPEN`, `CLOSE`, `READ`, `WRITE`, `PRINT`,
    `REWIND`, `BACKSPACE`, `ENDFILE`, `FLUSH`, `INQUIRE`).
-3. **Semantic analyzer (`types.rs`, `hir.rs`, `sema/`)**: Implicit typing,
-   constant folding (inquiry intrinsics including `STORAGE_SIZE`, `RANK`,
-   `NEW_LINE`, `TRANSFER`, `COMPILER_VERSION`/`COMPILER_OPTIONS`, elemental
-   folding over `PARAMETER` arrays, `RESHAPE`, `SELECTED_INT_KIND`/
-   `SELECTED_REAL_KIND`), overload and defined-operator resolution,
+3. **Semantic analyzer (`types.rs`, `kinds.rs`, `arith.rs`, `hir.rs`,
+   `sema/`)**: Implicit typing, the supported kinds and the default kinds,
+   constant folding with the run-time arithmetic of `arith.rs` (inquiry
+   intrinsics including `STORAGE_SIZE`, `RANK`, `NEW_LINE`, `TRANSFER`,
+   `COMPILER_VERSION`/`COMPILER_OPTIONS`, elemental folding over `PARAMETER`
+   arrays, `RESHAPE`, `SELECTED_INT_KIND`/`SELECTED_REAL_KIND`), overload and defined-operator resolution,
    `COMMON`/`EQUIVALENCE`/`DATA` byte layout, host-associated `CONTAINS`
    capture analysis, intrinsic modules (`ISO_FORTRAN_ENV`, `ISO_C_BINDING`,
    `IEEE_ARITHMETIC`, and the flag constants of `IEEE_EXCEPTIONS`, which
@@ -290,9 +291,34 @@ These are compile-time errors that do not name the construct, such as
 * The locality specifications of `DO CONCURRENT`, `LOCAL(t)` and the others
   (11.1.7.2).
 * The `WAIT` statement (12.7.2) and `INQUIRE(IOLENGTH=)` (12.10.3).
-* `IBSET` in a constant expression (10.1.12): `INTEGER, PARAMETER :: a =
-  ibset(0, 3)` is "PARAMETER `a` initializer is not a constant expression",
-  where gfortran 16 gives 8 (TODO(#2725)).
+
+These constant expressions (10.1.12) are "PARAMETER `a` initializer is not a
+constant expression"; gfortran 16 evaluates them:
+
+* A reference to an intrinsic function other than `KIND`, the numeric
+  inquiries, `SELECTED_INT_KIND`, `SELECTED_REAL_KIND`, `LEN`, `LEN_TRIM`,
+  `TRIM`, `REPEAT`, `ICHAR`, `IACHAR`, `CHAR`, `ACHAR`, the type conversions,
+  `ABS`, `SQRT` of a `REAL`, `EXP`, `LOG`, `LOG10`, `SIN`, `COS`, `TAN`,
+  `ASIN`, `ACOS`, `ATAN`, `ATAN2`, `MAX`, `MIN`, `MOD`, `MODULO`, `SIGN`,
+  `IAND`, `IOR`, `IEOR`, `NOT`, `ISHFT`, `MERGE`, `RESHAPE`, `TRANSFER`, and
+  `SIZE`: `ibset(0, 3)`, where gfortran 16 gives 8 (TODO(#2725)), and `SINH`,
+  `AINT`, `DIM`, `BTEST`, `INDEX`, `SUM`, `LBOUND`, `LOGICAL`, and `SQRT` of a
+  `COMPLEX`, among 50 of 54 references probed.
+* An array section or vector subscript of a named constant: `a(4:0:-2)`,
+  `m(2,:)`, `s(:)(4:5)`, and `a([3,1])`.
+* An expression that takes more than 262144 evaluation steps, such as a
+  30000-element implied-DO array constructor; the name it would define is then
+  undeclared. gfortran 16 accepts up to 65535 elements.
+
+These are errors whose message names another cause; gfortran 16 accepts them:
+
+* `SELECTED_INT_KIND` and `SELECTED_REAL_KIND` with a nonconstant argument
+  (16.9): "invalid arguments for inquiry intrinsic".
+* `COMPLEX` arguments of `TAN`, `SINH`, `COSH`, `TANH`, `ASIN`, `ACOS`, and
+  `ATAN` (16.9): "`tan` requires a REAL argument".
+* In fixed form, blanks inside a keyword or a name (6.3.3.2): `I F (J .E Q.
+  3)` is "unrecognized statement starting with `i`", and `DOUBLE PRECISION
+  TOTAL SUM` is "unexpected trailing token".
 
 The intrinsic procedures outside those under
 [Intrinsic procedures](#intrinsic-procedures) are not provided (16.9), among
@@ -308,6 +334,15 @@ to an external procedure of the name: "undeclared function `acosh`" under
 
 ### Not diagnosed
 
+* An integer literal constant outside its kind (7.4.3.1): `2147483648` is
+  `INTEGER(8)`, and `3000000000_4` wraps to -1294967296. gfortran 16 reports
+  "Integer too big for its kind".
+* An invalid operation in a constant expression (10.1.12): `sqrt(-1.0)` is a
+  NaN, `huge(1) + 1` wraps, `log(0.0)` is -Infinity, and `int(1.0e20)` is -1;
+  `1 / 0` is "not a constant expression". gfortran 16 reports each.
+* An array constructor without a type-spec whose items differ in type, kind,
+  or length (C7110): `[1, 2.5]` and `['ab', 'cde']` are promoted. gfortran 16
+  rejects them.
 * A `USE ... ONLY` list may name an entity the module does not have (14.2.2):
   the name is ignored. gfortran 16 reports "Symbol 'c_bogus' referenced at (1)
   not found" (TODO(#2720)).
@@ -338,6 +373,13 @@ Not governed by the standard; gfortran 16 is the reference.
   REAL kind (16)". `REAL128` is -1, and `SELECTED_INT_KIND(19)` and
   `SELECTED_REAL_KIND(30)` are -1. gfortran 16 also has `INTEGER(16)` and
   the binary128 `REAL(16)`, and on x86-64 the 80-bit `REAL(10)`.
+* An elementary function in a constant expression (10.1.12) folds with
+  badc's own libm port, and at run time calls the platform libm; neither is
+  correctly rounded. Of 360 references to `SIN`, `COS`, `TAN`, `EXP`, `LOG`,
+  `LOG10`, `ASIN`, `ACOS`, and `ATAN` of `REAL(8)` arguments, 27 fold to other
+  bits than run time gives on macOS arm64; gfortran 16 folds them correctly
+  rounded and differs from its run time in 18. Arithmetic, conversions,
+  `MOD`, `MODULO`, `MAX`, and `MIN` fold to the run-time bits.
 * List-directed and namelist input in the decimal mode COMMA separate values
   with a semicolon or blanks (13.10.2), and a comma is the decimal symbol: of
   `1 , 2` read into two reals the lone comma is a bad value, IOSTAT 5010, and

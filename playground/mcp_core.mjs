@@ -1343,6 +1343,13 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
     return out;
   }
 
+  // Why the server's projects cannot hold an example, or null.
+  function pageOnly(data, bytes) {
+    if (data) return "reads data that only the page downloads; open it in the page.";
+    if (bytes <= MAX_SAVED_BYTES) return null;
+    return `is larger than the ${MAX_SAVED_BYTES / 1024} KiB a project holds; open it in the page.`;
+  }
+
   function listExamplesCatalog({ query, group, language } = {}) {
     return searchExamples({ query, group, language }, EXAMPLES);
   }
@@ -1654,9 +1661,8 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
         if (!isKindCompatible(variant.binaryKind, target)) {
           return errResult(`Binary kind "${variant.binaryKind}" for "${ex.id}" is incompatible with target "${target}".`);
         }
-        if (projectTotalBytes(variant.files) > MAX_SAVED_BYTES) {
-          return errResult(`Example "${ex.id}" is larger than the ${MAX_SAVED_BYTES / 1024} KiB a project holds; open it in the page.`);
-        }
+        const refused = pageOnly(ex.data, variant.files ? projectTotalBytes(variant.files) : variant.bytes);
+        if (refused) return errResult(`Example "${ex.id}" ${refused}`);
         proj.files = variant.files.map((f) => ({ name: f.name, content: f.content }));
         proj.activeFile = proj.files[0].name;
         proj.target = target;
@@ -2552,10 +2558,12 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
         const raw = String(args.url_or_hash || "").trim();
         const hashIdx = raw.indexOf("#");
         const hash = hashIdx >= 0 ? raw.slice(hashIdx) : raw;
-        const decoded = hasExampleHash(hash) ? decodeExampleHash(hash) : await decodeShareHash(hash);
+        const decoded = await (hasExampleHash(hash) ? decodeExampleHash(hash) : decodeShareHash(hash));
         if (!decoded) return errResult("Input does not contain a #v1z=..., #v1u=... or #ex=... link.");
         if (!decoded.ok) return errResult(decoded.reason || "Failed to decode share link.");
         const st = decoded.state;
+        const refused = pageOnly(st.data, projectTotalBytes(st.files));
+        if (refused) return errResult(`Example "${st.exampleId}" ${refused}`);
         let dest = proj;
         if (args.create_project) {
           if (store.projects.length >= MAX_PROJECTS) {

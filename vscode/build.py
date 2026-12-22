@@ -51,6 +51,8 @@ def stage_runtime(rebuild: bool) -> None:
     (RUNTIME_DIR / "site").mkdir(parents=True)
     for name in SITE_FILES:
         shutil.copyfile(site / name, RUNTIME_DIR / "site" / name)
+    if (site / "examples").is_dir():
+        shutil.copytree(site / "examples", RUNTIME_DIR / "site" / "examples")
     shutil.copyfile(PLAYGROUND / "worker_thread.mjs", RUNTIME_DIR / "worker_thread.mjs")
     # The page's scripts are ES modules; Node needs to be told.
     (RUNTIME_DIR / "package.json").write_text('{ "type": "module" }\n', encoding="utf-8")

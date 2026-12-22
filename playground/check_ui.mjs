@@ -12,14 +12,16 @@
 // and a browser: $CHROME, or one found in the usual places.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { EXAMPLE_SOURCES } from "./site/examples.js";
 import { MAX_PROJECT_BYTES, MAX_SAVED_BYTES } from "./site/limits.js";
-import { EXAMPLES, exampleLanguages, exampleVariant } from "./site/starters.js";
+import { EXAMPLES, exampleLanguages, loadExampleVariant } from "./site/starters.js";
 
 const SITE = new URL("./site/", import.meta.url);
 const BROWSERS = [
@@ -330,6 +332,7 @@ function serveSite() {
     }
     try {
       const body = overlay.get(path) ?? await readFile(file);
+      if (typeof body === "function") return void body(res);
       res.writeHead(200, { "content-type": MIME[extname(path)] || "application/octet-stream", "cache-control": "no-store" });
       res.end(body);
     } catch {
@@ -1704,7 +1707,21 @@ async function run(cdp, origin) {
   await exampleLinks(cdp, origin);
   await unopenedProjects(cdp, origin);
   await largeExample(cdp, origin);
+  await exampleData(cdp, origin);
 }
+
+// The page with these examples beside the bundled ones, opened at `hash`.
+async function openWithExamples(cdp, origin, examples, hash = "") {
+  overlay.set("/examples.js", `export const EXAMPLE_SOURCES = ${JSON.stringify([...EXAMPLE_SOURCES, ...examples])};`);
+  await cdp.send("Page.navigate", { url: "about:blank" });
+  await cdp.send("Page.navigate", { url: `${origin}/?engine=auto${hash}` });
+  await cdp.waitFor(`location.search === "?engine=auto" && document.getElementById("version-badge")?.classList.contains("badge-ok")`, "the page ready", 60000);
+}
+
+const pickExample = async (cdp, id) => {
+  await cdp.eval(`document.getElementById("example-select").click()`);
+  await cdp.eval(`document.querySelector('.example-item-row[data-example-id="${id}"]').click()`);
+};
 
 // 23. An example past the size of a saved project opens as a preview and
 // runs; an edit is not saved and has no link, the unchanged example keeps
@@ -1716,11 +1733,12 @@ async function largeExample(cdp, origin) {
     { name: "a.h", content: `${pad}#define A 40\n` },
     { name: "b.h", content: `${pad}#define B 2\n` },
   ];
-  const large = { id: "large", name: "Large", group: ["Cross-platform"], mode: "run", flags: "-O", variants: { c: { files } } };
-  overlay.set("/examples.js", `export const EXAMPLE_SOURCES = ${JSON.stringify([...EXAMPLE_SOURCES, large])};`);
+  const bytes = files.reduce((n, f) => n + f.content.length, 0);
+  const example = (id, src) => ({ id, name: id, group: ["Cross-platform"], mode: "run", flags: "-O", variants: { c: { src, bytes } } });
+  overlay.set("/examples/large-c.json", JSON.stringify(files));
   const text = (id) => cdp.eval(`document.getElementById("${id}").textContent`);
   const saved = () => cdp.eval(`JSON.parse(localStorage.getItem("badc_playground_projects_v4")).projects.map((p) => ({ name: p.name, files: p.files }))`);
-  const pick = (id) => cdp.eval(`document.querySelector('.example-item-row[data-example-id="${id}"]').click()`);
+  const pick = (id) => pickExample(cdp, id);
   const ran = (out) => cdp.waitFor(`document.getElementById("stdout-pre").textContent.includes(${q(out)})`, `the output ${out}`);
   const share = async () => {
     await cdp.eval(`document.getElementById("share-btn").click()`);
@@ -1728,17 +1746,18 @@ async function largeExample(cdp, origin) {
     return cdp.eval(`document.getElementById("share-bar").classList.contains("hidden") ? document.getElementById("editor-notice").textContent : location.hash`);
   };
   const ready = `document.getElementById("run-btn")?.disabled === false`;
-  await cdp.send("Page.navigate", { url: `${origin}/?engine=auto` });
-  await cdp.waitFor(`location.search === "?engine=auto" && ${ready}`, "the page ready", 60000);
+  await openWithExamples(cdp, origin, [example("large", "examples/large-c.json"), example("lost", "examples/lost-c.json")]);
+  await cdp.waitFor(ready, "the first run to end");
   await loadProgram(cdp, "int main(void) { return 6; }\n");
   await cdp.waitFor(`localStorage.getItem("badc_playground_projects_v4")?.includes("return 6;")`, "the edit saved");
   const before = await saved();
-  await cdp.eval(`document.getElementById("example-select").click()`);
+  await pick("lost");
+  await cdp.waitFor(`document.getElementById("editor-notice").textContent === "Could not load lost (HTTP 404)"`, "the missing source named");
+  assert.equal(await cdp.eval(`document.getElementById("code-editor").value`), "int main(void) { return 6; }\n");
   await pick("large");
   await ran("large 42");
   assert.equal(await cdp.eval("location.hash"), "#ex=large");
   assert.equal(await cdp.eval(`document.getElementById("project-select").value`), "__shared__");
-  const bytes = files.reduce((n, f) => n + f.content.length, 0);
   assert.equal(await text("size-meter"), `${bytes} / ${MAX_PROJECT_BYTES} B`);
   assert.match(await text("editor-notice"), /edits are not saved$/);
   await cdp.shot("large-example");
@@ -1759,15 +1778,124 @@ async function largeExample(cdp, origin) {
   await cdp.send("Page.reload");
   await cdp.waitFor(`!window.__left && ${ready}`, "the link opened by a reload", 60000);
   await ran("large 42");
-  await cdp.eval(`document.getElementById("example-select").click()`);
   await pick("hello-fib");
   await ran("fib(10) = 55");
   const active = await cdp.eval(`document.getElementById("project-select").selectedOptions[0].textContent`);
-  assert.ok(!active.includes("Large") && !active.includes("unsaved"), active);
+  assert.ok(!active.includes("large") && !active.includes("unsaved"), active);
   await cdp.waitFor(`localStorage.getItem("badc_playground_projects_v4").includes("fib(")`, "the project saved");
   assert.deepEqual((await saved()).slice(1), before, "the example is a project of its own");
   overlay.clear();
-  cdp.ok("23. an example past the size of a saved project: runs, edits, link, reload, replaced: ok");
+  cdp.ok("23. an example past the size of a saved project: missing, runs, edits, link, reload, replaced: ok");
+}
+
+// 24. The data an example names is downloaded on its first run, before the
+// time limit starts, and kept: a second run and a second visit do not fetch
+// it. Missing or wrong data, a stopped download, the debugger, and a browser
+// that cannot suspend a program say so, and the page stays usable.
+async function exampleData(cdp, origin) {
+  const raw = randomBytes(300000);
+  const packed = gzipSync(raw);
+  const entry = {
+    path: "/data/blob.bin", url: "data/blob.bin.gz", label: "Blob", size: raw.length, downloadSize: packed.length,
+    sha256: createHash("sha256").update(raw).digest("hex"),
+  };
+  const source = '#include <stdio.h>\nint main(void) { puts("data run"); return 0; }\n';
+  const example = {
+    id: "data", name: "Data", group: ["Cross-platform"], mode: "run", flags: "-O", data: [entry],
+    variants: { c: { files: [{ name: "main.c", content: source }] } },
+  };
+  let fetched = 0;
+  let held = null;
+  const serve = (body) => overlay.set("/data/blob.bin.gz", (res) => {
+    fetched++;
+    res.writeHead(200, { "content-type": "application/gzip", "content-length": body.length });
+    res.end(body);
+  });
+  const pill = `document.getElementById("status-pill").textContent`;
+  const error = () => cdp.eval(`document.getElementById("run-error").textContent`);
+  const click = (id) => cdp.eval(`document.getElementById("${id}").click()`);
+  const ends = (text, what) => cdp.waitFor(`${pill} === ${q(text)} && !document.getElementById("run-btn").disabled`, what);
+
+  await openWithExamples(cdp, origin, [example], "#ex=data");
+  await ends("no data", "the missing data named");
+  assert.equal(await error(), "The program did not start: Blob is not available here (HTTP 404).");
+  serve(gzipSync(raw.subarray(1)));
+  await click("run-btn");
+  await cdp.waitFor(`document.getElementById("run-error").textContent.includes("299999 bytes, not 300000")`, "the wrong size named");
+  await ends("no data", "the page usable");
+  const other = Buffer.from(raw);
+  other[7] ^= 1;
+  serve(gzipSync(other));
+  await click("run-btn");
+  await cdp.waitFor(`document.getElementById("run-error").textContent.includes("SHA-256")`, "the wrong contents named");
+
+  // A download longer than the time limit, stopped, then finished.
+  overlay.set("/data/blob.bin.gz", (res) => {
+    fetched++;
+    held = res;
+    res.writeHead(200, { "content-type": "application/gzip" });
+    res.write(packed.subarray(0, 100000));
+  });
+  await cdp.eval(`(() => {
+    const limit = document.getElementById("set-run-timeout");
+    limit.value = "1";
+    limit.dispatchEvent(new Event("change"));
+  })()`);
+  const shown = `document.getElementById("run-download-text").textContent.startsWith("Downloading Blob: 97.7 KiB of ") && !document.getElementById("run-download").classList.contains("hidden")`;
+  await click("run-btn");
+  await cdp.waitFor(shown, "the progress");
+  await cdp.shot("data-download");
+  await click("stop-btn");
+  await ends("stopped", "the stopped download");
+  assert.equal(await error(), "The download was stopped; the program did not start.");
+  assert.equal(await cdp.eval(`document.getElementById("run-download").classList.contains("hidden")`), true);
+  fetched = 0;
+  await click("run-btn");
+  await cdp.waitFor(shown, "the progress of a new download");
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  // Another view meanwhile leaves the download running, and Run joins it.
+  await cdp.eval(`document.querySelector('.tab[data-mode="asm"]').click()`);
+  await cdp.waitFor(`document.getElementById("asm-pre").textContent.includes("main")`, "the assembly during the download");
+  await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
+  await cdp.waitFor(`${pill} === "loading data\u2026"`, "the run waiting again");
+  held.end(packed.subarray(100000));
+  await ends("exit 0", "the run after the download");
+  assert.match(await cdp.eval(`document.getElementById("run-note").textContent`), /^Ran as wasm32-wasi/);
+  await click("run-btn");
+  await cdp.waitFor(`window.__worker.request !== null`, "the second run");
+  await ends("exit 0", "the second run's end");
+  assert.equal(fetched, 1, "the second run fetches nothing");
+  await openWithExamples(cdp, origin, [example], "#ex=data");
+  await ends("exit 0", "the run of a second visit");
+  assert.equal(fetched, 1, "the second visit fetches nothing");
+
+  await click("debug-btn");
+  await cdp.waitFor(`document.getElementById("debug-view").textContent.includes("only a WebAssembly run has")`, "the debugger's refusal");
+  await cdp.shot("data-debugger");
+  await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
+  await ends("exit 0", "the run after the debugger");
+  await loadProgram(cdp, source.replace("data run", "edited"));
+  await click("share-btn");
+  await cdp.waitFor(`document.getElementById("editor-notice").textContent.startsWith("Cannot share: a link to changed source")`, "the share refused");
+
+  const lists = (id) => cdp.eval(`document.getElementById("${id}").textContent.includes("1 downloaded data file")`);
+  await click("settings-btn");
+  await cdp.waitFor(`document.getElementById("saved-data-list").textContent.includes("1 downloaded data file")`, "the data listed");
+  await click("clear-data-btn");
+  await cdp.eval("window.__left = true");
+  assert.equal(await lists("saved-data-list"), true);
+  await click("clear-data-ok");
+  await cdp.waitFor(`!window.__left && document.getElementById("run-btn")?.disabled === false`, "the page after clearing", 60000);
+  assert.deepEqual(await cdp.eval("caches.keys()"), []);
+
+  const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: "delete WebAssembly.Suspending;" });
+  await openWithExamples(cdp, origin, [example], "#ex=data");
+  await ends("cannot run", "the browser named");
+  assert.match(await error(), /it has no WebAssembly\.Suspending\.$/);
+  assert.equal(fetched, 1, "nothing is fetched for a run that cannot start");
+  await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  overlay.clear();
+  cdp.ok("24. an example's data: missing, wrong, stopped, kept for later runs and visits, cleared; the debugger and a browser without suspension say why they cannot run it: ok");
 }
 
 // 22. A saved project the page cannot open is named, stays stored as it was
@@ -1861,7 +1989,7 @@ async function exampleLinks(cdp, origin) {
   for (const ex of EXAMPLES) {
     const target = ex.target || "linux-x64";
     for (const lang of exampleLanguages(ex)) {
-      const v = exampleVariant(ex, lang, target);
+      const v = await loadExampleVariant(ex, lang, target);
       // Asm compiles and links nothing; check_examples builds and runs each version.
       const hash = `#ex=${ex.id}&l=${lang}${v.mode === "asm" ? "" : "&m=asm"}`;
       const result = await open(hash);

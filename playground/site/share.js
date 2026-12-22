@@ -8,7 +8,7 @@
 import { LANGUAGES } from "./highlight.js";
 import { MAX_PROJECT_FILES, MAX_SAVED_BYTES } from "./limits.js";
 import { sanitizeFilename, sanitizeProjectName } from "./projects.js";
-import { BINARY_KINDS, EXAMPLES, TARGET_META, exampleLanguages, exampleVariant, isKindCompatible } from "./starters.js";
+import { BINARY_KINDS, EXAMPLES, TARGET_META, exampleLanguages, exampleVariant, isKindCompatible, loadExampleVariant } from "./starters.js";
 
 export const VALID_MODES = new Set(["run", "debug", "asm", "ssa", "pp", "build"]);
 const MAX_FLAGS_LEN = 512;
@@ -312,7 +312,7 @@ export function encodeExampleHash({ exampleId, lang, target, mode, binaryKind, f
 
 /// The example a link names, in the state decodeShareHash returns; any
 /// unknown key or value rejects the whole link.
-export function decodeExampleHash(hash) {
+export async function decodeExampleHash(hash) {
   if (!hasExampleHash(hash)) return null;
   if (hash.length > MAX_HASH_CHARS) return { ok: false, reason: "link is too large" };
   const params = new URLSearchParams(hash.slice(1));
@@ -339,7 +339,13 @@ export function decodeExampleHash(hash) {
   }
   const f = params.get("f");
   const flags = f === null ? variant.flags : f.replace(/[\r\n]+/g, " ").slice(0, MAX_FLAGS_LEN);
-  const files = variant.files.map((file) => ({ name: file.name, content: file.content }));
+  let loaded;
+  try {
+    loaded = await loadExampleVariant(ex, lang, target);
+  } catch (err) {
+    return { ok: false, reason: `${ex.name} could not be loaded (${err.message})` };
+  }
+  const files = loaded.files.map((file) => ({ name: file.name, content: file.content }));
   return {
     ok: true,
     state: {
@@ -353,6 +359,7 @@ export function decodeExampleHash(hash) {
       lang,
       projectName: ex.name,
       exampleId: ex.id,
+      data: ex.data,
     },
   };
 }

@@ -10,7 +10,8 @@ server beyond the one that serves the files. The site is published at
 
 * **Editor:** a project of several files (`#include "local.h"` and `#embed`
   resolve among them), up to 256 KiB of source across all tabs, kept in `localStorage`;
-  a larger example opens as a preview, whose edits are not saved or shared;
+  a larger example, or one whose program reads downloaded data, opens as a
+  preview, whose edits are not saved or shared;
   a saved project the page cannot open is named, stays stored, and can be downloaded;
   projects export and import as `.badc.json` or `.zip`, and a link carries a
   project or names a bundled example (below).
@@ -231,7 +232,16 @@ clipboard need.
   `flags`, and `group`, the path of groups the example menu lists it under,
   such as `["Windows", "Drivers"]`) and a directory per language it comes in
   (`c`, `modula2`, `hare`, `c3`, `zig`, `fortran`, `asm`). `build.py` bundles
-  them into `site/examples.js`.
+  them into `site/examples.js`, and a version past 256 KiB into a file of its
+  own under `site/examples/`, which the page reads when the example is opened.
+* `data` in an `example.json` lists the files its program reads, each with its
+  `path` (`/data/<name>`), its `url` beside the page, its `size` and `sha256`,
+  the `downloadSize` the progress bar counts to, and a `label`. The file may be
+  compressed with gzip; `size` and `sha256` are those of the unpacked one. The
+  page (`site/data.js`) downloads them at the first run, before the time limit
+  starts, and keeps them in the browser's cache. Such a program runs as
+  WebAssembly only: the debugger, and a browser without
+  `WebAssembly.Suspending`, refuse it with the reason.
 
 The pages workflow builds the module, runs the checks, and publishes `site/`
 at `/playground/`.
@@ -266,7 +276,8 @@ WebAssembly and need Node 26.
   place): keyboard operation and focus, the live region, the stop fallback,
   the editor lock, touch target sizes, forced colors, the 150% scale, the
   example menu, the assistant's panel, a run's waits under both engines, the
-  color-scheme menu, and clearing the saved data.
+  color-scheme menu, clearing the saved data, saved projects that cannot
+  open, and examples in files of their own and with downloaded data.
   Needs Node 22 or later.
 * `node playground/check_mcp.mjs` -- the MCP server over stdio and HTTP,
   the `Host` and `Origin` checks, and the sync with a page in the headless

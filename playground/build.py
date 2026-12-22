@@ -9,6 +9,7 @@ it. `wasm-opt -Oz` shrinks it where binaryen is installed. The examples under
 
 import argparse
 import gzip
+import hashlib
 import json
 import re
 import shutil
@@ -21,6 +22,8 @@ CRATE = HERE / "wasm"
 MODULE = HERE / "site" / "badc_playground.wasm"
 EXAMPLES = HERE / "examples"
 EXAMPLES_JS = HERE / "site" / "examples.js"
+EXAMPLE_FILES = HERE / "site" / "examples"
+LIMITS_JS = HERE / "site" / "limits.js"
 # The languages an example may come in, in the order the page offers them.
 LANGS = ("c", "modula2", "hare", "c3", "zig", "fortran", "asm")
 TARGET = "wasm32-unknown-unknown"
@@ -70,12 +73,33 @@ def lead_first(lang: str, files: list[dict]) -> list[dict]:
     return sorted(files, key=lambda f: (rank(f), f["name"]))
 
 
+def check_data(name: str, meta: dict) -> None:
+    """`data` lists the files the page downloads before the example runs."""
+    kinds = {"path": r"/data/[A-Za-z0-9._-]+", "url": r"[A-Za-z0-9._/-]+",
+             "label": r".*\S.*", "sha256": r"[0-9a-f]{64}"}
+    for entry in meta.get("data", []):
+        for key, pattern in kinds.items():
+            if not re.fullmatch(pattern, str(entry.get(key))):
+                sys.exit(f"{name}: data: {key} is {entry.get(key)!r}")
+        for key in ("size", "downloadSize"):
+            if type(entry.get(key)) is not int or entry[key] <= 0:
+                sys.exit(f"{name}: data: {key} is {entry.get(key)!r}")
+
+
+def saved_limit() -> int:
+    return int(re.search(r"MAX_SAVED_BYTES = (\d+);", LIMITS_JS.read_text())[1])
+
+
 def bundle_examples(extra: list[Path]) -> None:
     """Write `site/examples.js`: each example's name, mode and flags from its
     `example.json`, and the files of each language it comes in. Assembly does
     not run in the interpreter, so a run example's assembly is built. A
     language named in `flagsByLang` takes those flags instead of `flags`.
-    `extra` names directories of more examples in the same layout."""
+    `extra` names directories of more examples in the same layout. A version
+    past the size of a saved project goes to a file of its own under
+    `site/examples/`, which the page reads when the example is opened."""
+    limit = saved_limit()
+    shutil.rmtree(EXAMPLE_FILES, ignore_errors=True)
     out = []
     dirs = [p for root in (EXAMPLES, *extra) for p in root.iterdir() if p.is_dir()]
     names = [d.name for d in dirs]
@@ -89,6 +113,7 @@ def bundle_examples(extra: list[Path]) -> None:
             if (not isinstance(group, list)
                     or not all(isinstance(s, str) and s.strip() for s in group)):
                 sys.exit(f"{d.name}: group must be a list of non-empty strings")
+        check_data(d.name, meta)
         flags_by_lang = meta.pop("flagsByLang", {})
         unknown = set(flags_by_lang) - {lang for lang in LANGS if (d / lang).is_dir()}
         if unknown:
@@ -99,7 +124,16 @@ def bundle_examples(extra: list[Path]) -> None:
                 continue
             files = [{"name": f.name, "content": f.read_text()}
                      for f in sorted((d / lang).iterdir()) if f.is_file()]
-            variant = {"files": lead_first(lang, files)}
+            files = lead_first(lang, files)
+            variant = {"files": files}
+            size = sum(len(f["content"].encode()) for f in files)
+            if size > limit:
+                text = json.dumps(files)
+                digest = hashlib.sha256(text.encode()).hexdigest()[:8]
+                path = EXAMPLE_FILES / f"{d.name}-{lang}-{digest}.json"
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(text)
+                variant = {"src": f"examples/{path.name}", "bytes": size}
             if lang in flags_by_lang:
                 variant["flags"] = flags_by_lang[lang]
             if lang == "asm" and meta["mode"] == "run":

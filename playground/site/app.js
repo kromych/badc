@@ -16,7 +16,9 @@ import {
   SUSP_PRESENT,
   createRenderer,
 } from "./gfx.js";
+import { DataFiles, clearDataFiles, savedDataFiles } from "./data.js";
 import { LANGUAGES, highlightCode } from "./highlight.js";
+import { canRunWasm } from "./program.js";
 import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES, MAX_SAVED_BYTES } from "./limits.js";
 import {
   MAX_FILENAME_LEN,
@@ -71,6 +73,7 @@ import {
   buildExampleTree,
   exampleLanguages,
   exampleVariant,
+  loadExampleVariant,
   getAsmStarter,
   getStarter,
   isKindCompatible,
@@ -272,6 +275,9 @@ const els = {
   sharedRunGate: document.getElementById("shared-run-gate"),
   sharedRunBtn: document.getElementById("shared-run-btn"),
   sharedInspectAsmBtn: document.getElementById("shared-inspect-asm-btn"),
+  runDownload: document.getElementById("run-download"),
+  runDownloadText: document.getElementById("run-download-text"),
+  runDownloadBar: document.getElementById("run-download-bar"),
   runNote: document.getElementById("run-note"),
   runError: document.getElementById("run-error"),
   gfxStage: document.getElementById("gfx-stage"),
@@ -366,6 +372,9 @@ let activeLang = "c";
 // given, so a language switch can swap in the example's version while they
 // are unchanged.
 let loadedExample = null;
+// Counts the projects opened, so that an example whose source arrives late
+// does not replace one opened after it.
+let projectLoads = 0;
 let settings = { ...DEFAULT_SETTINGS };
 let cliOpen = false;
 let signMode = "off"; // "off" | "self-signed" | "existing" (in-memory only)
@@ -887,14 +896,15 @@ function currentFile() {
   return proj.files[0];
 }
 
-// A project too large to save, or to share by a link that carries its source:
-// a large example, which stays a preview.
-function isLargeProject(proj) {
-  return projectTotalBytes(proj.files) > MAX_SAVED_BYTES;
+// An example that stays a preview: too large to save, or to share by a link
+// that carries its source, or a program of downloaded data (`data`), which
+// neither would name.
+function isPreviewOnly(proj) {
+  return Boolean(proj.data) || projectTotalBytes(proj.files) > MAX_SAVED_BYTES;
 }
 
 function maxProjectBytes(proj) {
-  return isLargeProject(proj) ? MAX_PROJECT_BYTES : MAX_SAVED_BYTES;
+  return isPreviewOnly(proj) ? MAX_PROJECT_BYTES : MAX_SAVED_BYTES;
 }
 
 // The bytes the file `name` of `proj` may have. An edit does not take a
@@ -945,8 +955,9 @@ function effectiveFlags() {
 
 function defaultEditorNotice() {
   const proj = currentProject();
-  if (isLargeProject(proj)) {
-    return `${proj.files.length} files \u00b7 past the ${MAX_SAVED_BYTES / 1024} KiB of a saved project: edits are not saved`;
+  if (isPreviewOnly(proj)) {
+    const why = proj.data ? "runs with downloaded data" : `past the ${MAX_SAVED_BYTES / 1024} KiB of a saved project`;
+    return `${proj.files.length} file${proj.files.length === 1 ? "" : "s"} \u00b7 ${why}: edits are not saved`;
   }
   if (proj.files.length > 1) {
     const compCount = proj.files.filter((f) => isCompilableFilename(f.name)).length;
@@ -1302,6 +1313,7 @@ function clearRunOutput() {
   els.stderrSection.classList.add("hidden");
   els.runError.classList.add("hidden");
   els.runNote.classList.add("hidden");
+  els.runDownload.classList.add("hidden");
   resetGfxStage();
 }
 
@@ -2711,6 +2723,12 @@ function startDebugSession({ startAction = null } = {}) {
     renderDebugUI();
     return false;
   }
+  if (proj.data) {
+    debugState.error = `${NEEDS_WASM}, and the debugger interprets the program. Use Run.`;
+    setStatus("warn", "cannot debug");
+    renderDebugUI();
+    return false;
+  }
   const totalBytes = projectTotalBytes(proj.files);
   if (totalBytes > MAX_PROJECT_BYTES) {
     debugState.error = `Project source is ${totalBytes} B (limit: ${MAX_PROJECT_BYTES} B)`;
@@ -3019,6 +3037,49 @@ function showEngineNote(meta) {
   els.runNote.classList.toggle("hidden", !meta.ok);
 }
 
+// A program that reads downloaded data runs as WebAssembly alone: the
+// interpreter has no such files.
+const NEEDS_WASM = "This program reads downloaded data, which only a WebAssembly run has";
+
+function showDownload(label, received, total) {
+  const done = Math.min(received, total);
+  els.runDownload.classList.remove("hidden");
+  els.runDownloadText.textContent =
+    `Downloading ${label}: ${formatBytes(done)} of ${formatBytes(total)}, kept in this browser for later runs.`;
+  els.runDownloadBar.max = total;
+  els.runDownloadBar.value = done;
+}
+
+const dataFiles = new DataFiles(showDownload);
+
+// Sends a run once the data its program reads is there. The time limit starts
+// after the download, and a failed or stopped download ends the run.
+async function sendRunWithData(request, data) {
+  const { id, mode, target, binaryKind } = request;
+  setStatus("muted", "loading data\u2026");
+  let files;
+  try {
+    files = await dataFiles.load(data);
+  } catch (err) {
+    els.runDownload.classList.add("hidden");
+    if (inflightId !== id) return;
+    inflightId = 0;
+    setBusy(false);
+    const stopped = err.name === "AbortError";
+    const error = stopped
+      ? "The download was stopped; the program did not start."
+      : `The program did not start: ${err.message}.`;
+    showAbortMessage(stopped ? "warn" : "err", stopped ? "stopped" : "no data", error);
+    notifyRunWaiters({ ok: false, mode, target, binary_kind: binaryKind, error, diagnostics: [] });
+    return;
+  }
+  els.runDownload.classList.add("hidden");
+  if (inflightId !== id) return;
+  setStatus("muted", "running\u2026");
+  armRunWatchdog(id, mode);
+  worker.postMessage({ ...request, dataFiles: files });
+}
+
 function execute(mode, opts = {}) {
   if (mode === "debug") {
     startDebugSession({ startAction: opts.startAction || null });
@@ -3053,6 +3114,14 @@ function execute(mode, opts = {}) {
     return;
   }
 
+  const data = mode === "run" ? proj.data : null;
+  if (data && !canRunWasm) {
+    const error = `${NEEDS_WASM}, and this browser cannot suspend one: it has no WebAssembly.Suspending.`;
+    showAbortMessage("err", "cannot run", error);
+    notifyRunWaiters({ ok: false, mode, target: els.targetSelect.value, binary_kind: els.binarySelect.value, error, diagnostics: [] });
+    return;
+  }
+
   // A suspended graphics run is idle between frames: drop it in place without respawning the worker.
   stopSuspendedGfxRun();
   // If the worker is stuck in a previous run, kill it and run the new request on a fresh worker.
@@ -3083,20 +3152,24 @@ function execute(mode, opts = {}) {
     els.buildError.classList.add("hidden");
   }
 
-  armRunWatchdog(id, mode);
-
-  worker.postMessage({
+  const request = {
     type: "run",
     id,
     mode,
-    engine: requestedEngine(),
+    engine: data ? "wasm" : requestedEngine(),
     target: els.targetSelect.value,
     binaryKind: els.binarySelect.value,
     flags: effectiveFlags(),
     source: currentFile().content,
     activeFile: proj.activeFile,
     files: proj.files.map((f) => ({ name: f.name, content: f.content })),
-  });
+  };
+  if (data) {
+    sendRunWithData(request, data);
+    return;
+  }
+  armRunWatchdog(id, mode);
+  worker.postMessage(request);
 }
 
 function selectMode(mode, triggerRun = true, persist = true) {
@@ -3412,7 +3485,7 @@ function adoptSharedPreviewAsProject(preferredName = "Shared Snippet") {
 function markUserChange() {
   els.shareBar.classList.add("hidden");
   examplePicker?.setValue("");
-  if (loadedFromShare && isLargeProject(sharedPreviewProject)) {
+  if (loadedFromShare && isPreviewOnly(sharedPreviewProject)) {
     clearShareHash();
   } else if (loadedFromShare) {
     adoptSharedPreviewAsProject(sharedPreviewProject?.name || "Shared Snippet");
@@ -3760,6 +3833,8 @@ function removeFileFromProject(filename) {
 }
 
 function loadProjectIntoUI(proj, { triggerRun = false, persist = false } = {}) {
+  projectLoads++;
+  if (!proj.data) dataFiles.cancel();
   clearNotice();
   closeProjectNameForm();
   closeNewFileForm();
@@ -3834,27 +3909,51 @@ function initExamples() {
 }
 
 // Load the example in `lang`, or in the first language it comes in when it
-// has no version in `lang`.
-function loadExample(id, autoRun = true, lang = activeLang) {
+// has no version in `lang`. False when its source could not be loaded, or
+// another project was opened meanwhile: the current project stays.
+async function loadExample(id, autoRun = true, lang = activeLang) {
   clearNotice();
+  const load = ++projectLoads;
   const ex = EXAMPLES.find((e) => e.id === id) || EXAMPLES[0];
   const target = ex.target || "linux-x64";
   let variant = exampleVariant(ex, lang, target);
   if (!variant) {
     const own = exampleLanguages(ex).find((l) => exampleVariant(ex, l, target));
     variant = exampleVariant(ex, own, target);
-    flashNotice(`${ex.name} has no ${LANGUAGES[lang].label} version; showing ${LANGUAGES[own].label}`);
   }
+  if (!variant.files) {
+    flashNotice(`Loading ${ex.name}\u2026`);
+    try {
+      variant = await loadExampleVariant(ex, variant.lang, target);
+    } catch (err) {
+      if (load === projectLoads) {
+        setLang(activeLang);
+        examplePicker?.setValue(unchangedExample()?.id ?? "");
+        flashNotice(`Could not load ${ex.name} (${err.message})`, true);
+      }
+      return false;
+    }
+    if (load !== projectLoads) return false;
+  }
+  dataFiles.cancel();
+  openExample(ex, variant, target, autoRun);
+  if (variant.lang !== lang) {
+    flashNotice(`${ex.name} has no ${LANGUAGES[lang].label} version; showing ${LANGUAGES[variant.lang].label}`);
+  }
+  return true;
+}
+
+function openExample(ex, variant, target, autoRun) {
   closeProjectNameForm();
   closeNewFileForm();
-  if (isLargeProject(variant)) {
+  if (isPreviewOnly({ files: variant.files, data: ex.data })) {
     openExamplePreview(ex, variant, target, autoRun);
     return;
   }
   resetDebugState({ keepBreakpoints: false, notifyWorker: true });
   const nextFiles = variant.files.map((f) => ({ name: f.name, content: f.content }));
-  // The example takes the place of a large one, which is no saved project.
-  if (loadedFromShare && isLargeProject(sharedPreviewProject)) {
+  // The example takes the place of one that is no saved project.
+  if (loadedFromShare && isPreviewOnly(sharedPreviewProject)) {
     Object.assign(sharedPreviewProject, { name: ex.name, files: nextFiles });
   }
   markUserChange();
@@ -3878,7 +3977,7 @@ function loadExample(id, autoRun = true, lang = activeLang) {
   selectMode(variant.mode, autoRun);
 }
 
-// Opens an example too large to save as its link does: a preview beside the
+// Opens an example that cannot be saved as its link does: a preview beside the
 // saved projects, with the link in the address.
 function openExamplePreview(ex, variant, target, autoRun) {
   if (loadedFromShare) leaveSharePreview();
@@ -3888,6 +3987,7 @@ function openExamplePreview(ex, variant, target, autoRun) {
   loadedFromShare = true;
   previewExampleId = ex.id;
   sharedPreviewProject = makeDefaultProject({ id: "__shared__", name: ex.name, files, target, binaryKind, mode, flags, lang });
+  sharedPreviewProject.data = ex.data;
   history.replaceState(null, "", encodeExampleHash({ exampleId: ex.id, lang }));
   loadProjectIntoUI(sharedPreviewProject, { triggerRun: autoRun, persist: false });
   loadedExample = { id: ex.id, project: sharedPreviewProject, files: files.map((f) => ({ ...f })) };
@@ -3968,8 +4068,11 @@ async function createAndCopyShareLink() {
       flags: els.flagsInput.value,
     };
     const match = exampleInProject();
-    if (!match && isLargeProject(proj)) {
-      flashNotice(`Cannot share: a link carries at most ${MAX_SAVED_BYTES / 1024} KiB of source`, true);
+    if (!match && isPreviewOnly(proj)) {
+      const why = proj.data
+        ? "a link to changed source does not name the data the program reads"
+        : `a link carries at most ${MAX_SAVED_BYTES / 1024} KiB of source`;
+      flashNotice(`Cannot share: ${why}`, true);
       return;
     }
     const hash = match
@@ -3986,7 +4089,7 @@ async function createAndCopyShareLink() {
     history.replaceState(null, "", hash);
 
     els.shareUrlInput.value = url;
-    els.shareSaveProjectBtn.classList.toggle("hidden", !loadedFromShare || isLargeProject(proj));
+    els.shareSaveProjectBtn.classList.toggle("hidden", !loadedFromShare || isPreviewOnly(proj));
     els.shareBar.classList.remove("hidden");
     els.shareUrlInput.focus();
     els.shareUrlInput.select();
@@ -4011,7 +4114,7 @@ async function createAndCopyShareLink() {
 async function applyShareFromHash(triggerRun) {
   const hash = window.location.hash;
   const fromExample = hasExampleHash(hash);
-  const res = fromExample ? decodeExampleHash(hash) : await decodeShareHash(hash);
+  const res = await (fromExample ? decodeExampleHash(hash) : decodeShareHash(hash));
   if (!res) return null;
   if (!res.ok) {
     const message = `Invalid ${fromExample ? "example" : "share"} link: ${res.reason}`;
@@ -4032,6 +4135,7 @@ async function applyShareFromHash(triggerRun) {
     flags: s.flags,
     lang: s.lang,
   });
+  sharedPreviewProject.data = s.data;
   // A share preview, which is not saved, keeps a link's "debug" mode until the user runs it.
   if (s.mode === "debug") sharedPreviewProject.mode = "debug";
   // A bundled example runs as the example menu runs it; shared code waits.
@@ -4052,7 +4156,7 @@ async function applyShareFromHash(triggerRun) {
     ? `example "${s.projectName}" in ${LANGUAGES[s.lang].label}`
     : s.files.length > 1 ? `shared ${s.files.length}-file project` : "shared snippet";
   els.shareStatus.textContent = `Viewing ${what}${pausedNote}`;
-  els.shareSaveProjectBtn.classList.toggle("hidden", isLargeProject(sharedPreviewProject));
+  els.shareSaveProjectBtn.classList.toggle("hidden", isPreviewOnly(sharedPreviewProject));
   els.shareBar.classList.remove("hidden");
   flashNotice(`Loaded ${what} from link`);
   return true;
@@ -4065,7 +4169,7 @@ function exampleInProject() {
   const files = proj.files.map((f) =>
     f.name === proj.activeFile ? { name: f.name, content: els.codeEditor.value } : f);
   const target = els.targetSelect.value;
-  const same = (v) => v && v.files.length === files.length &&
+  const same = (v) => v?.files && v.files.length === files.length &&
     v.files.every((f, i) => f.name === files[i].name && f.content === files[i].content);
   const first = EXAMPLES.find((e) => e.id === loadedExample?.id);
   for (const ex of first ? [first, ...EXAMPLES] : EXAMPLES) {
@@ -4637,8 +4741,7 @@ for (const radio of els.langRadios) {
       if (!ok) return;
     }
     if (ex && exampleVariant(ex, nextLang, target)) {
-      loadExample(ex.id, true, nextLang);
-      saveState();
+      if (await loadExample(ex.id, true, nextLang)) saveState();
       return;
     }
     markUserChange();
@@ -4828,6 +4931,8 @@ els.stopBtn.addEventListener("click", async () => {
     );
     if (!ok) return;
   }
+  // Ends the run that waits for the download.
+  if (inflightId !== 0 && dataFiles.cancel()) return;
   // A run waiting in pg_present cannot see a stop: it ends at once.
   if (gfxState.suspendTag === SUSP_PRESENT && stopSuspendedGfxRun()) {
     showAbortMessage("warn", "stopped", "Execution terminated by user.");
@@ -5004,7 +5109,7 @@ els.cliToggleBtn.addEventListener("click", () => {
   saveState();
 });
 
-function renderSavedData(list) {
+async function renderSavedData(list) {
   const plural = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
   const ai = savedAiData();
   const items = [
@@ -5013,11 +5118,14 @@ function renderSavedData(list) {
     `Assistant settings and ${plural(ai.presets, "preset")}`,
     `${plural(ai.keys, "API key")} kept for this tab, in sessionStorage`,
   ];
-  list.replaceChildren(...items.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
+  const item = (text) => Object.assign(document.createElement("li"), { textContent: text });
+  list.replaceChildren(...items.map(item));
+  const data = await savedDataFiles();
+  if (data) list.append(item(plural(data, "downloaded data file")));
 }
 
 // Deletes the page's keys from both stores and no other key of the origin.
-function clearSavedData() {
+async function clearSavedData() {
   for (const store of [localStorage, sessionStorage]) {
     const keys = [];
     for (let i = 0; i < store.length; i++) {
@@ -5026,6 +5134,7 @@ function clearSavedData() {
     }
     for (const key of keys) store.removeItem(key);
   }
+  await clearDataFiles();
 }
 
 function openSettings() {
@@ -5068,11 +5177,11 @@ els.clearDataBtn.addEventListener("click", () => {
   els.clearDataDialog.showModal();
   els.clearDataCancel.focus();
 });
-els.clearDataOk.addEventListener("click", () => {
+els.clearDataOk.addEventListener("click", async () => {
   clearTimeout(saveTimer);
   saveTimer = null;
   try {
-    clearSavedData();
+    await clearSavedData();
   } catch (err) {
     els.clearDataDialog.close();
     flashNotice(`Could not clear the saved data (${err instanceof Error ? err.message : err})`, true);
@@ -5434,7 +5543,9 @@ function runAndWaitForAi(requestedMode) {
       clearTimeout(guard);
       resolve(summary);
     };
-    const guard = setTimeout(() => {
+    // A download takes its own time; its failure and the time limit after it
+    // both answer.
+    const guard = mode === "run" && proj.data ? null : setTimeout(() => {
       const idx = runWaiters.indexOf(finish);
       if (idx >= 0) runWaiters.splice(idx, 1);
       finish({ ok: false, mode, error: "Timed out waiting for compiler worker.", diagnostics: [] });
@@ -5733,7 +5844,9 @@ function initAiAssistant() {
             : langs.includes("c")
               ? "c"
               : langs[0];
-        loadExample(ex.id, false, wantLang);
+        if (!(await loadExample(ex.id, false, wantLang))) {
+          return { ok: false, error: `Could not load the source of "${ex.id}".` };
+        }
         saveState();
         const curProj = currentProject();
         return {

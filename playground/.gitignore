@@ -2,5 +2,6 @@
 # Built by build.py; the pages workflow builds it for the site.
 /site/badc_playground.wasm
 /site/examples.js
+/site/examples/
 # Freedoom, which the pages workflow adds.
 /site/data/

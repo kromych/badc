@@ -9,7 +9,7 @@
 // Needs site/badc_playground.wasm and site/examples.js (build.py), and
 // WebAssembly.Suspending (node 26).
 import { Playground, assertSameRun } from "./engines.mjs";
-import { EXAMPLES, TARGET_META, exampleLanguages, exampleVariant, isKindCompatible } from "./site/starters.js";
+import { EXAMPLES, TARGET_META, exampleLanguages, isKindCompatible, loadExampleVariant } from "./site/starters.js";
 
 const TARGETS = Object.keys(TARGET_META);
 // What an example prints of its target: the interpreter runs it for the
@@ -44,7 +44,7 @@ for (const ex of EXAMPLES) {
   const target = ex.target || "linux-x64";
   let expect = null;
   for (const lang of exampleLanguages(ex)) {
-    const v = exampleVariant(ex, lang, target);
+    const v = await loadExampleVariant(ex, lang, target);
     // An assembly version is built for every target its binary kind fits,
     // of the example's OS when it names a target; the others for the
     // example's own.
@@ -52,7 +52,7 @@ for (const ex of EXAMPLES) {
     const fits = (t) => isKindCompatible(v.binaryKind, t) && (!os || TARGET_META[t].family === os);
     const targets = lang === "asm" ? TARGETS.filter(fits) : [target];
     for (const t of targets) {
-      const { files } = exampleVariant(ex, lang, t);
+      const { files } = await loadExampleVariant(ex, lang, t);
       const r = run(v.mode, t, v.flags, v.binaryKind, files, ex.gfxFrames);
       const gfxOk = !ex.gfxFrames || r.frames.length >= ex.gfxFrames;
       const ok = ex.expectError

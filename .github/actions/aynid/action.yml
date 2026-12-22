@@ -37,4 +37,6 @@ runs:
         mkdir -p playground/site/data
         unzip -j "_freedoom/$ZIP" 'freedoom-0.13.0/freedoom1.wad' \
           'freedoom-0.13.0/COPYING.txt' -d playground/site/data
+        # GitHub Pages sends a .wad uncompressed.
+        gzip -9n playground/site/data/freedoom1.wad
         mv playground/site/data/COPYING.txt playground/site/data/FREEDOOM-COPYING.txt

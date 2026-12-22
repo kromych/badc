@@ -101,7 +101,8 @@ async function pickExample(ctx) {
   const { vscode, site } = ctx;
   const { EXAMPLES, exampleLanguages } = site.starters;
   const label = (l) => site.highlight.LANGUAGES[l]?.label || l;
-  const items = EXAMPLES.map((ex) => ({
+  // The programs that read downloaded data run in the page alone.
+  const items = EXAMPLES.filter((ex) => !ex.data).map((ex) => ({
     label: ex.name,
     description: exampleLanguages(ex).map(label).join(", "),
     detail: [ex.group?.join(" / "), ex.target, ex.mode === "build" ? `builds ${ex.binaryKind}` : ex.mode].filter(Boolean).join(" -- "),
@@ -131,7 +132,7 @@ async function newFromExample(ctx) {
   if (!folder) return null;
   const { ex, lang } = picked;
   const target = ex.target || ctx.session.target;
-  const variant = site.starters.exampleVariant(ex, lang, target);
+  const variant = await site.starters.loadExampleVariant(ex, lang, target);
   const dir = path.join(folder, `${ex.id}-${lang}`);
   const paths = writeFiles(dir, variant.files);
   if (target !== ctx.session.target) ctx.setSession({ target });

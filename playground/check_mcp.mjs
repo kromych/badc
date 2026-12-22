@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { MAX_PROJECT_BYTES, MAX_SAVED_BYTES } from "./site/limits.js";
 import { fileURLToPath } from "node:url";
 import { MCP_TOOLS, createPlaygroundMcp } from "./mcp_core.mjs";
+import { EXAMPLES } from "./site/starters.js";
 import { startHttpServer } from "./mcp_server.mjs";
 
 const MCP_SERVER_PATH = fileURLToPath(new URL("./mcp_server.mjs", import.meta.url));
@@ -670,6 +671,29 @@ async function httpRpc(method, params = {}, extraHeaders = {}) {
 }
 
 try {
+  // The server's projects hold no example past their size, and none that reads
+  // data the page downloads; the project stays as it was.
+  const c = { files: [{ name: "main.c", content: "int main(void) { return 0; }\n" }] };
+  const added = [
+    { id: "t-large", name: "t-large", mode: "run", variants: { c: { src: "examples/none.json", bytes: MAX_SAVED_BYTES + 1 } } },
+    { id: "t-data", name: "t-data", mode: "run", data: [{}], variants: { c } },
+  ];
+  EXAMPLES.push(...added);
+  const call = async (name, args = {}) =>
+    (await httpRpc("tools/call", { name, arguments: args })).body.result;
+  const was = (await call("playground_get_state")).structuredContent.files;
+  for (const [tool, args, reason] of [
+    ["playground_load_example", { id: "t-large" }, "is larger than the 256 KiB a project holds"],
+    ["playground_load_example", { id: "t-data" }, "reads data that only the page downloads"],
+    ["playground_load_share_url", { url_or_hash: "#ex=t-data" }, "reads data that only the page downloads"],
+  ]) {
+    const refused = await call(tool, args);
+    assert.equal(refused.isError, true, `${tool} ${JSON.stringify(args)}`);
+    assert.ok(JSON.stringify(refused).includes(reason), JSON.stringify(refused));
+  }
+  assert.deepEqual((await call("playground_get_state")).structuredContent.files, was);
+  EXAMPLES.splice(-added.length);
+
   // Only the server's own pages may call it from a browser: another site, or
   // another port on the loopback interface, is refused.
   const evil = await httpRpc("ping", {}, { origin: "https://evil.example" });

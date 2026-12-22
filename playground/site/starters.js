@@ -964,11 +964,30 @@ export function exampleVariant(ex, lang, target) {
   if (!variant) return null;
   return {
     lang,
-    files: variant.files,
+    files: variant.files || null,
+    bytes: variant.bytes,
     mode: variant.mode || ex.mode,
     binaryKind: variant.binaryKind || ex.binaryKind || "exe",
     flags: variant.flags ?? ex.flags,
   };
+}
+
+/// The version with its `files`, which a version build.py wrote to a file of
+/// its own (`src`) has once that file is read.
+export async function loadExampleVariant(ex, lang, target) {
+  const variant = exampleVariant(ex, lang, target);
+  if (!variant || variant.files) return variant;
+  const own = ex.variants[lang];
+  const url = new URL(own.src, import.meta.url);
+  if (url.protocol === "file:") {
+    const { readFile } = await import("node:fs/promises");
+    own.files = JSON.parse(await readFile(url, "utf8"));
+  } else {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    own.files = await resp.json();
+  }
+  return exampleVariant(ex, lang, target);
 }
 
 /// The order of the example menu's top-level groups.

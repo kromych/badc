@@ -557,6 +557,46 @@ fn zig_safety_panic_goes_to_stderr() {
     }
 }
 
+/// A shift amount that does not fit `Log2Int` of the shifted type, in
+/// a compound assignment or an operator, panics in a Debug build at -O0
+/// and at -O.
+#[test]
+fn a_shift_amount_that_does_not_fit_its_type_panics() {
+    let dir = TempDir::new("badc-cli-zig-shift");
+    for (name, shift) in [
+        ("compound", "x <<= @intCast(rt);"),
+        ("binary", "x = x >> @intCast(rt);"),
+    ] {
+        let src = dir.join(format!("{name}.zig"));
+        let text = format!(
+            "var rt: u32 = 40;\npub fn main() u8 {{\n    var x: u32 = 1;\n    {shift}\n    return @truncate(x);\n}}\n"
+        );
+        std::fs::write(&src, text).unwrap();
+        for opt in ["-O0", "-O"] {
+            let bin = exe_path(&dir, &format!("{name}{opt}"));
+            let out = badc()
+                .args(["--zig-mode=debug", opt])
+                .arg(&src)
+                .arg("-o")
+                .arg(&bin)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let run = Command::new(&bin).output().unwrap();
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(!run.status.success(), "{name} {opt}: {:?}", run.status);
+            assert_eq!(
+                stderr, "panic: integer does not fit in destination type\n",
+                "{name} {opt}"
+            );
+        }
+    }
+}
+
 /// `@trap` executes the target's trap instruction, `ud2` or `brk`, which
 /// ends the program with SIGILL or SIGTRAP, or with an exception status on
 /// Windows, where `abort` exits with 3.

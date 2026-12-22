@@ -3355,6 +3355,21 @@ impl Sema {
         }
     }
 
+    /// The result type of `b` in `a op= b` with `a` of type `ty`, as AstGen's
+    /// `assignOp`, `assignShift`, and `assignShiftSat` give it: `Log2Int(ty)`
+    /// for a shift amount, none for a saturating one, and for a many-item or
+    /// C pointer `usize` added to it and none subtracted from it.
+    pub(crate) fn compound_operand_type(&mut self, op: AssignOp, ty: TypeId) -> Option<TypeId> {
+        let many = matches!(self.types.get(ty), TypeKind::Pointer(p) if matches!(p.size, PtrSize::Many | PtrSize::C));
+        match op {
+            AssignOp::Shl | AssignOp::Shr => self.types.log2_int_type(ty),
+            AssignOp::ShlSat => None,
+            AssignOp::Add if many => Some(TypeId::USIZE),
+            AssignOp::Sub if many => None,
+            _ => Some(ty),
+        }
+    }
+
     /// Compute Zig peer type resolution over two types.
     /// Reports `ty` unless it is a float, `comptime_float` or a vector of
     /// floats, the operand `@intFromFloat` takes.

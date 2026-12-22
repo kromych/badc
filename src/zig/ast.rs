@@ -479,6 +479,32 @@ pub enum AssignOp {
     Shr,
 }
 
+impl AssignOp {
+    /// The operator `op` of `a op= b`, which stores `a op b`; none for `=`.
+    pub fn binary(self) -> Option<BinaryOp> {
+        Some(match self {
+            AssignOp::Assign => return None,
+            AssignOp::Add => BinaryOp::Add,
+            AssignOp::AddWrap => BinaryOp::AddWrap,
+            AssignOp::AddSat => BinaryOp::AddSat,
+            AssignOp::Sub => BinaryOp::Sub,
+            AssignOp::SubWrap => BinaryOp::SubWrap,
+            AssignOp::SubSat => BinaryOp::SubSat,
+            AssignOp::Mul => BinaryOp::Mul,
+            AssignOp::MulWrap => BinaryOp::MulWrap,
+            AssignOp::MulSat => BinaryOp::MulSat,
+            AssignOp::Div => BinaryOp::Div,
+            AssignOp::Rem => BinaryOp::Rem,
+            AssignOp::BitAnd => BinaryOp::BitAnd,
+            AssignOp::BitOr => BinaryOp::BitOr,
+            AssignOp::BitXor => BinaryOp::BitXor,
+            AssignOp::Shl => BinaryOp::Shl,
+            AssignOp::ShlSat => BinaryOp::ShlSat,
+            AssignOp::Shr => BinaryOp::Shr,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Expr {
     pub kind: ExprKind,

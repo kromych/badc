@@ -4479,11 +4479,8 @@ impl Sema {
                 else {
                     return EvalFlow::Err;
                 };
-                // `p += n` and `p -= n` on a pointer take a `usize`.
-                let ptr_arith = matches!(op, AssignOp::Add | AssignOp::Sub)
-                    && matches!(self.types.get(dst_ty), TypeKind::Pointer(_));
-                let rhs_ty = if ptr_arith { TypeId::USIZE } else { dst_ty };
-                let rhs_val = match self.eval_expr_flow(file, cid, frame, *rhs, Some(rhs_ty)) {
+                let rhs_ty = self.compound_operand_type(*op, dst_ty);
+                let rhs_val = match self.eval_expr_flow(file, cid, frame, *rhs, rhs_ty) {
                     EvalFlow::Value(v) => v,
                     other => return other,
                 };
@@ -4524,7 +4521,8 @@ impl Sema {
         }
     }
 
-    /// `cur op= rhs` for a destination of type `ty`.
+    /// `cur op= rhs` for a destination of type `ty`: `rhs` coerced to its
+    /// result type, then the operator.
     pub(crate) fn apply_comptime_compound_op(
         &mut self,
         file: FileId,
@@ -4534,25 +4532,12 @@ impl Sema {
         cur: ComptimeVal,
         rhs: TypedComptime,
     ) -> Option<ComptimeVal> {
-        let bop = match op {
-            AssignOp::Assign => return Some(self.coerce_comptime(file, span, rhs, ty).val),
-            AssignOp::Add => BinaryOp::Add,
-            AssignOp::AddWrap => BinaryOp::AddWrap,
-            AssignOp::AddSat => BinaryOp::AddSat,
-            AssignOp::Sub => BinaryOp::Sub,
-            AssignOp::SubWrap => BinaryOp::SubWrap,
-            AssignOp::SubSat => BinaryOp::SubSat,
-            AssignOp::Mul => BinaryOp::Mul,
-            AssignOp::MulWrap => BinaryOp::MulWrap,
-            AssignOp::MulSat => BinaryOp::MulSat,
-            AssignOp::Div => BinaryOp::Div,
-            AssignOp::Rem => BinaryOp::Rem,
-            AssignOp::BitAnd => BinaryOp::BitAnd,
-            AssignOp::BitOr => BinaryOp::BitOr,
-            AssignOp::BitXor => BinaryOp::BitXor,
-            AssignOp::Shl => BinaryOp::Shl,
-            AssignOp::ShlSat => BinaryOp::ShlSat,
-            AssignOp::Shr => BinaryOp::Shr,
+        let Some(bop) = op.binary() else {
+            return Some(self.coerce_comptime(file, span, rhs, ty).val);
+        };
+        let rhs = match self.compound_operand_type(op, ty) {
+            Some(t) => self.coerce_comptime(file, span, rhs, t),
+            None => rhs,
         };
         match self.eval_binary_values(file, span, bop, TypedComptime::new(ty, cur), rhs) {
             EvalFlow::Value(v) => Some(self.coerce_comptime(file, span, v, ty).val),

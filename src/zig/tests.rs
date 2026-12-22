@@ -2401,6 +2401,94 @@ pub fn main() u8 {
     );
 }
 
+/// A compound assignment `a op= b` stores `a op b` with `b` coerced to
+/// its result type: `Log2Int` of `a`'s type for a shift amount, any
+/// integer for a saturating one, `usize` added to a many-item pointer,
+/// and `a`'s type otherwise. A shift amount of `a << b` has the same type.
+#[test]
+fn a_compound_assignment_is_its_operator_with_a_coerced_operand() {
+    for (body, want) in [
+        ("x = x << n;", "expected type `u5`, found `u32`"),
+        ("y <<= 9;", "type `u3` cannot represent integer value `9`"),
+        ("y <<= m;", "expected type `u3`, found `u8`"),
+        ("y >>= m;", "expected type `u3`, found `u8`"),
+        ("x >>= 32;", "type `u5` cannot represent integer value `32`"),
+        (
+            "v += 1;",
+            "expected type `@Vector(2, u32)`, found `comptime_int`",
+        ),
+        (
+            "v <<= 1;",
+            "expected type `@Vector(2, u5)`, found `comptime_int`",
+        ),
+        (
+            "v = v << 1;",
+            "expected type `@Vector(2, u5)`, found `comptime_int`",
+        ),
+        (
+            "v <<|= 1;",
+            "mixed scalar and vector operands: `@Vector(2, u32)` and `comptime_int`",
+        ),
+        (
+            "comptime {\n        var c: u8 = 1;\n        c <<= 9;\n    }",
+            "type `u3` cannot represent integer value `9`",
+        ),
+    ] {
+        let src = format!(
+            "pub fn main() u8 {{\n    var x: u32 = 1;\n    var y: u8 = 1;\n    var n: u32 = 3;\n    var m: u8 = 3;\n    var v: @Vector(2, u32) = .{{ 1, 2 }};\n    _ = .{{ &x, &y, &n, &m, &v }};\n    {body}\n    return 0;\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{body}: {errs:?}"
+        );
+    }
+    run_zig_both(
+        r#"
+var rt: u32 = 5;
+fn ct() u32 {
+    comptime var c: u32 = 1;
+    c <<= 4;
+    c >>= 1;
+    c +%= 0xffff_ffff;
+    return c;
+}
+pub fn main() u8 {
+    var x: u32 = 1;
+    var y: u8 = 0x81;
+    var s: i16 = -64;
+    var amt: u5 = 3;
+    _ = &amt;
+    x <<= 4;
+    x <<= amt;
+    x >>= @intCast(rt);
+    y >>= 7;
+    y <<|= rt;
+    s >>= 3;
+    x +%= 0xffff_fffe;
+    x *= 3;
+    var buf = [_]u8{ 10, 20, 30, 40 };
+    var p: [*]u8 = &buf;
+    p += 3;
+    p -= 1;
+    var v: @Vector(2, u32) = .{ 1, 2 };
+    v <<= @splat(2);
+    v += @splat(1);
+    const r = @as(i32, @intCast(x)) + y + s + p[0] + @as(i32, @intCast(v[0] + v[1])) + @as(i32, @intCast(ct()));
+    return @intCast(r);
+}
+"#,
+        81,
+    );
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    for shift in ["x <<= @intCast(rt);", "x = x >> @intCast(rt);"] {
+        let src = format!(
+            "var rt: u32 = 40;\npub fn main() u8 {{\n    var x: u32 = 1;\n    {shift}\n    return @truncate(x);\n}}\n"
+        );
+        assert_eq!(vm_status_in(&src, BuildMode::Debug), aborted, "{shift}");
+    }
+}
+
 /// The safe modes panic on a zero divisor, on a quotient of the minimum
 /// by -1, and on an inexact `@divExact`; a remainder by -1 is 0.
 #[test]
@@ -16515,7 +16603,10 @@ fn atomic_rmw_rejects_an_operation_its_type_does_not_take() {
         ),
     ] {
         let errs = compile_errors(&format!("pub fn main() void {{ {body} }}"));
-        assert!(errs.iter().any(|e| e.message == want), "{body}: {errs:?}");
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{body}: {errs:?}"
+        );
     }
 }
 

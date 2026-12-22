@@ -2165,51 +2165,21 @@ impl<'a> FnAnalyzer<'a> {
                     _ => self.stable_place(lhs_hir, out),
                 };
                 let dst_ty = lhs_hir.ty;
-                let is_ptr_arith = matches!(self.sema.types.get(dst_ty), TypeKind::Pointer(_))
-                    && matches!(op, AssignOp::Add | AssignOp::Sub);
-                let rhs_target = if is_ptr_arith { TypeId::USIZE } else { dst_ty };
-                let rhs_hir = self.check_expr(*rhs, Some(rhs_target));
-                let final_rhs = if *op == AssignOp::Assign {
-                    self.coerce_value(*rhs, rhs_hir, dst_ty)
-                } else {
-                    let binop = match op {
-                        AssignOp::Add => HirBinOp::Add,
-                        AssignOp::AddWrap => HirBinOp::AddWrap,
-                        AssignOp::AddSat => HirBinOp::AddSat,
-                        AssignOp::Sub => HirBinOp::Sub,
-                        AssignOp::SubWrap => HirBinOp::SubWrap,
-                        AssignOp::SubSat => HirBinOp::SubSat,
-                        AssignOp::Mul => HirBinOp::Mul,
-                        AssignOp::MulWrap => HirBinOp::MulWrap,
-                        AssignOp::MulSat => HirBinOp::MulSat,
-                        AssignOp::Div => HirBinOp::Div,
-                        AssignOp::Rem => HirBinOp::Rem,
-                        AssignOp::BitAnd => HirBinOp::BitAnd,
-                        AssignOp::BitOr => HirBinOp::BitOr,
-                        AssignOp::BitXor => HirBinOp::BitXor,
-                        AssignOp::Shl => HirBinOp::Shl,
-                        AssignOp::ShlSat => HirBinOp::ShlSat,
-                        AssignOp::Shr => HirBinOp::Shr,
-                        AssignOp::Assign => unreachable!(),
-                    };
-                    if is_ptr_arith {
-                        self.ptr_offset(binop, lhs_hir.clone(), rhs_hir, span)
-                    } else {
-                        let r_coerced =
-                            if matches!(binop, HirBinOp::Shl | HirBinOp::ShlSat | HirBinOp::Shr) {
-                                rhs_hir
-                            } else {
-                                self.coerce_value(*rhs, rhs_hir, dst_ty)
-                            };
-                        HirExpr {
-                            kind: HirExprKind::Binary {
-                                op: binop,
-                                lhs: Box::new(lhs_hir.clone()),
-                                rhs: Box::new(r_coerced),
-                            },
-                            ty: dst_ty,
-                            span,
-                        }
+                let final_rhs = match op.binary() {
+                    None => {
+                        let rhs_hir = self.check_expr(*rhs, Some(dst_ty));
+                        self.coerce_value(*rhs, rhs_hir, dst_ty)
+                    }
+                    Some(bop) => {
+                        let rty = self.sema.compound_operand_type(*op, dst_ty);
+                        let rv = self.check_expr(*rhs, rty);
+                        let rv = match rty {
+                            Some(t) => self.coerce_value(*rhs, rv, t),
+                            None => rv,
+                        };
+                        let l = (lhs_hir.clone(), *lhs);
+                        let res = self.binary_operation(bop, l, (rv, *rhs), span);
+                        self.coerce_hir(res, dst_ty)
                     }
                 };
                 out.push(HirStmt::Assign {
@@ -4104,7 +4074,7 @@ impl<'a> FnAnalyzer<'a> {
             ExprKind::EnumLiteral(_)
         );
 
-        let (mut l, mut r) = if lhs_is_lit && !rhs_is_lit {
+        let (l, r) = if lhs_is_lit && !rhs_is_lit {
             let rv = self.check_expr(rhs_expr, None);
             let lt = match self.sema.types.get(rv.ty) {
                 TypeKind::Union(u) => u.tag_ty.or(Some(rv.ty)),
@@ -4128,6 +4098,10 @@ impl<'a> FnAnalyzer<'a> {
             // The amount of `<<` and `>>` has the result type `Log2Int(@TypeOf(lhs))`.
             let amount_ty = (op != BinaryOp::ShlSat).then(|| self.sema.types.log2_int_type(lv.ty));
             let rv = self.check_expr(rhs_expr, amount_ty.flatten());
+            let rv = match amount_ty.flatten() {
+                Some(t) => self.coerce_value(rhs_expr, rv, t),
+                None => rv,
+            };
             (lv, rv)
         } else {
             let lv = self.check_expr(lhs_expr, None);
@@ -4202,7 +4176,18 @@ impl<'a> FnAnalyzer<'a> {
             }
             (lv, rv)
         };
+        self.binary_operation(op, (l, lhs_expr), (r, rhs_expr), span)
+    }
 
+    /// `l op r` of the checked operands of `lhs_expr op rhs_expr`, which an
+    /// operator and a compound assignment share.
+    fn binary_operation(
+        &mut self,
+        op: BinaryOp,
+        (mut l, lhs_expr): (HirExpr, ExprId),
+        (mut r, rhs_expr): (HirExpr, ExprId),
+        span: Span,
+    ) -> HirExpr {
         let vector_like = |s: &Self, t| {
             matches!(
                 s.sema.types.get(t),
@@ -12307,7 +12292,10 @@ impl<'a> FnAnalyzer<'a> {
         field: TypedComptime,
         span: Span,
     ) {
-        let target = (op == AssignOp::Assign).then_some(field.ty);
+        let target = match op.binary() {
+            None => Some(field.ty),
+            Some(_) => self.sema.compound_operand_type(op, field.ty),
+        };
         let Some(v) = self.eval_comptime_checked(rhs, target, span) else {
             return;
         };

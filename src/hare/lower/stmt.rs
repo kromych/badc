@@ -152,7 +152,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.lower_slice_assign(targ, value);
             return;
         }
-        let align = u8::from(self.is_packed_access(targ));
+        let align = u8::from(targ.is_packed());
         let addr = self.lower_lvalue(targ);
         if !self.b.is_block_open() {
             return;
@@ -598,7 +598,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             cur_ty = self.ts().dealias(referent);
             ptr_depth += 1;
         }
-        let packed_src = ptr_depth == 0 && self.is_packed_access(src);
+        let packed_src = ptr_depth == 0 && src.is_packed();
         let base_addr = if ptr_depth > 0 {
             let sv = self.lower_expr(src);
             if !self.b.is_block_open() {

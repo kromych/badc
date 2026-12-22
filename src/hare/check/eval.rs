@@ -71,11 +71,13 @@ impl Checker {
                 obj,
                 offset,
                 auto_deref: false,
+                ..
             }
             | HirExprKind::TupleIndex {
                 obj,
                 offset,
                 auto_deref: false,
+                ..
             } => {
                 let v = self.eval_const(obj)?;
                 self.extract_const_field(&v, obj.ty, *offset, expr.ty, expr.loc)
@@ -166,11 +168,13 @@ impl Checker {
                 obj,
                 offset,
                 auto_deref: false,
+                ..
             }
             | HirExprKind::TupleIndex {
                 obj,
                 offset,
                 auto_deref: false,
+                ..
             } => match self.eval_addr_of(obj)? {
                 ConstVal::Addr { sym, offset: base } => {
                     let Some(delta) = i64::try_from(*offset).ok() else {
@@ -930,11 +934,13 @@ impl Checker {
                 obj,
                 offset,
                 auto_deref: false,
+                ..
             }
             | HirExprKind::TupleIndex {
                 obj,
                 offset,
                 auto_deref: false,
+                ..
             } => {
                 let (sym, base) = self.try_eval_static_lvalue_addr(obj)?;
                 Some((sym, base.checked_add(*offset)?))

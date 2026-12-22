@@ -830,6 +830,7 @@ impl Checker {
                 ),
             );
         };
+        let packed = self.member_packed(&hobj, auto_deref, container_ty, offset, fty);
         Ok(HirExpr {
             loc,
             ty: fty,
@@ -837,8 +838,28 @@ impl Checker {
                 obj: Box::new(hobj),
                 offset,
                 auto_deref,
+                packed,
             },
         })
+    }
+
+    /// Whether a member of type `ty` at `offset` in `container` may be misaligned: the
+    /// container is packed or less aligned than `ty`, the offset is not a multiple of
+    /// its alignment, or the container is such a member itself.
+    fn member_packed(
+        &self,
+        obj: &HirExpr,
+        auto_deref: bool,
+        container: TypeId,
+        offset: u64,
+        ty: TypeId,
+    ) -> bool {
+        let c = self.types.dealias(container);
+        let al = self.types.align_of(ty).max(1);
+        matches!(self.types.get(c).kind, TyKind::Struct { packed: true, .. })
+            || !offset.is_multiple_of(al)
+            || self.types.align_of(c).max(1) < al
+            || (!auto_deref && obj.is_packed())
     }
 
     fn check_tuple_index(&mut self, loc: Loc, obj: &ast::Expr, index: u64) -> HareResult<HirExpr> {
@@ -858,6 +879,7 @@ impl Checker {
         let Some(elem) = elems.get(index as usize) else {
             return self.err(loc, format!("tuple index {index} out of bounds"));
         };
+        let packed = self.member_packed(&hobj, auto_deref, container_ty, elem.offset, elem.ty);
         Ok(HirExpr {
             loc,
             ty: elem.ty,
@@ -865,6 +887,7 @@ impl Checker {
                 obj: Box::new(hobj),
                 offset: elem.offset,
                 auto_deref,
+                packed,
             },
         })
     }
@@ -899,6 +922,11 @@ impl Checker {
         {
             return self.err(index.loc, "array index out of bounds");
         }
+        let in_array = matches!(
+            self.types.get(self.types.dealias(hobj.ty)).kind,
+            TyKind::Array { .. }
+        );
+        let packed = in_array && hobj.is_packed();
         Ok(HirExpr {
             loc,
             ty: elem_ty,
@@ -906,6 +934,7 @@ impl Checker {
                 obj: Box::new(hobj),
                 index: Box::new(hidx),
                 bounds_checked,
+                packed,
             },
         })
     }

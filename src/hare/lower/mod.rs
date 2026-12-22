@@ -426,60 +426,6 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
     }
 
-    /// True if `expr` accesses a field or element inside a `@packed` struct,
-    /// where the address may have alignment 1 rather than the field's natural alignment.
-    pub(crate) fn is_packed_access(&self, expr: &HirExpr) -> bool {
-        use super::hir::HirExprKind;
-        match &expr.kind {
-            HirExprKind::Field {
-                obj,
-                offset,
-                auto_deref,
-            } => {
-                let mut container_ty = self.ts().dealias(obj.ty);
-                if *auto_deref
-                    && let TyKind::Pointer { referent, .. } = self.ts().get(container_ty).kind
-                {
-                    container_ty = self.ts().dealias(referent);
-                }
-                if matches!(
-                    self.ts().get(container_ty).kind,
-                    TyKind::Struct { packed: true, .. }
-                ) {
-                    return true;
-                }
-                let fal = self.ts().align_of(expr.ty).max(1);
-                if *offset % fal != 0 || self.ts().align_of(container_ty).max(1) < fal {
-                    return true;
-                }
-                !*auto_deref && self.is_packed_access(obj)
-            }
-            HirExprKind::TupleIndex {
-                obj,
-                offset,
-                auto_deref,
-            } => {
-                let mut container_ty = self.ts().dealias(obj.ty);
-                if *auto_deref
-                    && let TyKind::Pointer { referent, .. } = self.ts().get(container_ty).kind
-                {
-                    container_ty = self.ts().dealias(referent);
-                }
-                let fal = self.ts().align_of(expr.ty).max(1);
-                if *offset % fal != 0 || self.ts().align_of(container_ty).max(1) < fal {
-                    return true;
-                }
-                !*auto_deref && self.is_packed_access(obj)
-            }
-            HirExprKind::Index { obj, .. } => {
-                let obj_d = self.ts().dealias(obj.ty);
-                matches!(self.ts().get(obj_d).kind, TyKind::Array { .. })
-                    && self.is_packed_access(obj)
-            }
-            _ => false,
-        }
-    }
-
     pub(crate) fn write_val_to_addr(&mut self, dst: ValueId, val: EvalVal, ty: TypeId) {
         self.write_val_to_addr_aligned(dst, val, ty, 0);
     }

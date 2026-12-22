@@ -1297,16 +1297,19 @@ fn the_hir_walker_visits_every_child_of_every_variant() {
             obj: b(),
             offset: 0,
             auto_deref: false,
+            packed: false,
         },
         K::TupleIndex {
             obj: b(),
             offset: 0,
             auto_deref: false,
+            packed: false,
         },
         K::Index {
             obj: b(),
             index: b(),
             bounds_checked: false,
+            packed: false,
         },
         K::Slice {
             obj: b(),
@@ -1480,6 +1483,58 @@ fn the_hir_walker_visits_every_child_of_every_variant() {
     }
     assert!(covered.iter().all(|&c| c), "a variant has no sample");
     assert_eq!(seen, (1..=next.get()).collect::<Vec<_>>());
+}
+
+/// A member access records whether it may be misaligned: a member of a packed
+/// struct, of a less aligned container, or of such a member, not through a pointer.
+#[test]
+fn an_access_records_whether_it_may_be_misaligned() {
+    use crate::hare::hir::{HirExpr, HirExprKind as K};
+    use alloc::vec::Vec;
+    let src = "\
+type pk = struct @packed { a: u8, x: u32, arr: [2]u32, n: nest };
+type nest = struct { y: u64 };
+type pl = struct { a: u8, x: u32 };
+fn f1(p: pk) u32 = p.x;
+fn f2(p: pk) u32 = p.arr[1];
+fn f3(p: pk) u64 = p.n.y;
+fn f4(p: *pk) u32 = p.x;
+fn f5(p: pl) u32 = p.x;
+fn f6(q: *pk) u64 = { let r = &q.n; yield r.y; };
+fn f7(t: (u8, u32)) u32 = t.1;
+fn f8(a: [2]pl) u32 = a[1].x;
+";
+    fn visit(e: &mut HirExpr, out: &mut Vec<bool>) {
+        if matches!(
+            e.kind,
+            K::Field { .. } | K::TupleIndex { .. } | K::Index { .. }
+        ) {
+            out.push(e.is_packed());
+        }
+        e.for_each_child_mut(&mut |c| visit(c, out));
+    }
+    let (mut unit, _) = parse_and_check(&[("p.ha", src)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let got: Vec<Vec<bool>> = unit
+        .funcs
+        .iter_mut()
+        .map(|f| {
+            let mut out = Vec::new();
+            visit(&mut f.body, &mut out);
+            out
+        })
+        .collect();
+    let want = [
+        vec![true],
+        vec![true, true],
+        vec![true, true],
+        vec![true],
+        vec![false],
+        vec![true, false],
+        vec![false],
+        vec![false, false],
+    ];
+    assert_eq!(got, want);
 }
 
 /// A for loop whose condition evaluates to true as a constant has type never

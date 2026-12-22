@@ -54,21 +54,24 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 obj,
                 offset,
                 auto_deref,
+                ..
             }
             | HirExprKind::TupleIndex {
                 obj,
                 offset,
                 auto_deref,
+                ..
             } => {
-                let align = if self.is_packed_access(expr) { 1 } else { 0 };
+                let align = if expr.is_packed() { 1 } else { 0 };
                 self.lower_field_read(obj, *offset, *auto_deref, expr.ty, align)
             }
             HirExprKind::Index {
                 obj,
                 index,
                 bounds_checked,
+                ..
             } => {
-                let align = if self.is_packed_access(expr) { 1 } else { 0 };
+                let align = if expr.is_packed() { 1 } else { 0 };
                 let addr = self.lower_index_addr(expr.loc, obj, index, *bounds_checked, expr.ty);
                 if !self.b.is_block_open() {
                     return EvalVal::Void;
@@ -398,11 +401,13 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 obj,
                 offset,
                 auto_deref,
+                ..
             }
             | HirExprKind::TupleIndex {
                 obj,
                 offset,
                 auto_deref,
+                ..
             } => {
                 let base = if *auto_deref {
                     let v = self.lower_expr(obj);
@@ -423,6 +428,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 obj,
                 index,
                 bounds_checked,
+                ..
             } => self.lower_index_addr(expr.loc, obj, index, *bounds_checked, expr.ty),
             _ => {
                 let val = self.lower_expr(expr);
@@ -646,7 +652,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         elem_ty: TypeId,
     ) -> ValueId {
         let obj_d = self.ts().dealias(obj.ty);
-        let hdr_align = u8::from(self.is_packed_access(obj));
+        let hdr_align = u8::from(obj.is_packed());
         let (data_ptr, len_opt) = match self.ts().get(obj_d).kind {
             TyKind::Slice(_) => {
                 let saddr = self.lower_lvalue(obj);
@@ -703,7 +709,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         bounds_checked: bool,
     ) -> EvalVal {
         let obj_d = self.ts().dealias(obj.ty);
-        let hdr_align = u8::from(self.is_packed_access(obj));
+        let hdr_align = u8::from(obj.is_packed());
         let elem_ty = self.slice_elem_of(slice_ty);
         let esz = self.elem_size_of(elem_ty);
         let (base_ptr, cur_len, cur_cap) = match self.ts().get(obj_d).kind {
@@ -2197,7 +2203,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
 
     fn lower_append_insert(&mut self, args: AppendArgs<'_>) -> EvalVal {
         let is_insert = args.index.is_some();
-        let hdr_packed = self.is_packed_access(args.object);
+        let hdr_packed = args.object.is_packed();
         let hdr_align = u8::from(hdr_packed);
         let raw_slice_addr = self.lower_lvalue(args.object);
         if !self.b.is_block_open() {
@@ -2431,7 +2437,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             HirExprKind::Index { obj, .. } | HirExprKind::Slice { obj, .. } => obj.as_ref(),
             _ => return,
         };
-        let hdr_packed = self.is_packed_access(obj);
+        let hdr_packed = obj.is_packed();
         let hdr_align = u8::from(hdr_packed);
         // Evaluate target slice lvalue once before start/end expressions.
         let raw_slice_addr = self.lower_lvalue(obj);

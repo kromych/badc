@@ -314,6 +314,16 @@ pub struct HirExpr {
 }
 
 impl HirExpr {
+    /// Whether the object this expression designates may be misaligned for its type.
+    pub fn is_packed(&self) -> bool {
+        match self.kind {
+            HirExprKind::Field { packed, .. }
+            | HirExprKind::TupleIndex { packed, .. }
+            | HirExprKind::Index { packed, .. } => packed,
+            _ => false,
+        }
+    }
+
     /// Calls `f` on each expression `self` holds directly.
     pub(crate) fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut HirExpr)) {
         fn opt(e: &mut Option<Box<HirExpr>>, f: &mut dyn FnMut(&mut HirExpr)) {
@@ -458,16 +468,20 @@ pub enum HirExprKind {
         offset: u64,
         /// True when `obj` is a pointer that auto-dereferences.
         auto_deref: bool,
+        /// True when the member may be misaligned for its type.
+        packed: bool,
     },
     TupleIndex {
         obj: Box<HirExpr>,
         offset: u64,
         auto_deref: bool,
+        packed: bool,
     },
     Index {
         obj: Box<HirExpr>,
         index: Box<HirExpr>,
         bounds_checked: bool,
+        packed: bool,
     },
     Slice {
         obj: Box<HirExpr>,

@@ -99,6 +99,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   editorFont: "system",
   editorFontSize: "13",
   runTimeoutSec: 20,
+  runEngine: "auto",
 });
 const WORKER_URL = new URL("./worker.js", import.meta.url);
 const WASM_URL = new URL("./badc_playground.wasm", import.meta.url).href;
@@ -193,6 +194,7 @@ const els = {
   setEditorFont: document.getElementById("set-editor-font"),
   setEditorSize: document.getElementById("set-editor-size"),
   setRunTimeout: document.getElementById("set-run-timeout"),
+  setRunEngine: document.getElementById("set-run-engine"),
   settingsReset: document.getElementById("settings-reset"),
   savedDataList: document.getElementById("saved-data-list"),
   clearDataBtn: document.getElementById("clear-data-btn"),
@@ -993,6 +995,7 @@ function normalizeSettings(raw) {
     runTimeoutSec: Number.isFinite(secs)
       ? Math.min(max, Math.max(min, Math.round(secs)))
       : DEFAULT_SETTINGS.runTimeoutSec,
+    runEngine: pick(els.setRunEngine, "runEngine"),
   };
 }
 
@@ -1036,6 +1039,7 @@ function syncSettingsControls() {
   els.setEditorFont.value = settings.editorFont;
   els.setEditorSize.value = settings.editorFontSize;
   els.setRunTimeout.value = String(settings.runTimeoutSec);
+  els.setRunEngine.value = settings.runEngine;
 }
 
 function applySettings(next) {
@@ -1614,6 +1618,7 @@ function handleWorkerMessage(event) {
     runTimeout = null;
     gfxState.suspendedId = msg.id;
     gfxState.suspendTag = msg.meta?.suspend_tag || 0;
+    if (msg.meta && els.runNote.classList.contains("hidden")) showEngineNote(msg.meta);
     setStatus(gfxState.paused ? "warn" : "ok", gfxState.paused ? "paused" : "running");
     updateGfxToolbar();
     if (runWaiters.length > 0) {
@@ -1759,13 +1764,7 @@ function renderResult(meta, binary, shouldDownload, resultRev = editorRev) {
       els.runError.textContent = meta.error || "Execution failed";
       els.runError.classList.remove("hidden");
     }
-    if (els.optSelect.value === "O") {
-      els.runNote.textContent =
-        "Note: Run uses badc's SSA interpreter (unoptimized SSA). -O applies to Assembly, SSA IR, and Download Binary.";
-      els.runNote.classList.remove("hidden");
-    } else {
-      els.runNote.classList.add("hidden");
-    }
+    showEngineNote(meta);
   } else if (meta.mode === "asm") {
     if (meta.ok) {
       lastAsmText = meta.asm || "";
@@ -2973,6 +2972,28 @@ function handleDebugReply(msg) {
   notifyDebugReplyWaiters({ op: msg.op, data: d, meta: msg.meta });
 }
 
+// What a run asks the worker for: the page's `?engine=` when it names an
+// engine, else the setting.
+function requestedEngine() {
+  const named = new URLSearchParams(window.location.search).get("engine");
+  return selectOffers(els.setRunEngine, named) ? named : settings.runEngine;
+}
+
+// The engine of a run, with the target a Wasm module was compiled for, whose
+// types and predefined macros need not be the selected platform's.
+function showEngineNote(meta) {
+  let note = "";
+  if (meta.engine === "wasm") {
+    note = `Ran as ${meta.engine_target} (32-bit long and pointers), not as ${meta.target}.`;
+  } else {
+    const why = meta.engine_note ? `: ${meta.engine_note.split("\n")[0]}` : "";
+    note = `Ran in badc's SSA interpreter for ${meta.target}${why}.`;
+    if (els.optSelect.value === "O") note += " -O applies to WebAssembly runs, Assembly, SSA IR, and Download Binary.";
+  }
+  els.runNote.textContent = note;
+  els.runNote.classList.toggle("hidden", !meta.ok);
+}
+
 function execute(mode, opts = {}) {
   if (mode === "debug") {
     startDebugSession({ startAction: opts.startAction || null });
@@ -3043,6 +3064,7 @@ function execute(mode, opts = {}) {
     type: "run",
     id,
     mode,
+    engine: requestedEngine(),
     target: els.targetSelect.value,
     binaryKind: els.binarySelect.value,
     flags: effectiveFlags(),
@@ -4958,6 +4980,7 @@ els.setRunTimeout.addEventListener("change", () => {
   const secs = els.setRunTimeout.valueAsNumber;
   updateSetting("runTimeoutSec", Number.isFinite(secs) ? secs : settings.runTimeoutSec);
 });
+els.setRunEngine.addEventListener("change", () => updateSetting("runEngine", els.setRunEngine.value));
 els.settingsReset.addEventListener("click", () => {
   applySettings(DEFAULT_SETTINGS);
   saveSettings();

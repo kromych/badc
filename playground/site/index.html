@@ -397,7 +397,7 @@
             <div id="shared-run-gate" class="shared-run-gate hidden" role="region" aria-label="Shared code execution confirmation">
               <div class="shared-run-gate-text">
                 <strong>Shared code paused before execution</strong>
-                <span>This snippet came from a share link and was not run automatically. Review the code first, run it in the sandboxed interpreter, or inspect <strong>Asm</strong> / <strong>SSA</strong> passively.</span>
+                <span>This snippet came from a share link and was not run automatically. Review the code first, run it in the browser's sandbox, or inspect <strong>Asm</strong> / <strong>SSA</strong> passively.</span>
               </div>
               <div class="shared-run-gate-actions">
                 <button id="shared-run-btn" type="button" class="btn btn-primary btn-sm">&#9654; Run shared code</button>
@@ -431,7 +431,7 @@
               <pre id="stderr-pre" class="output-pre stderr-pre"></pre>
             </div>
             <div id="run-empty" class="empty-state">
-              Click <strong>Run</strong> (or press <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Enter</kbd>) to execute in the in-browser SSA interpreter, or use the <strong>Output</strong> dropdown for Assembly, SSA IR, or native Binary builds.
+              Click <strong>Run</strong> (or press <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Enter</kbd>) to execute it in the browser, as WebAssembly or in the SSA interpreter, or use the <strong>Output</strong> dropdown for Assembly, SSA IR, or native Binary builds.
             </div>
           </div>
 
@@ -1018,6 +1018,17 @@
           <input id="set-run-timeout" class="settings-control" type="number" min="1" max="120" step="1" inputmode="numeric" aria-describedby="set-run-timeout-hint" />
           <p id="set-run-timeout-hint" class="settings-hint">The worker compiling or running a program is stopped after this many seconds, from 1 to 120.</p>
         </div>
+        <div class="settings-field">
+          <label for="set-run-engine">Run programs</label>
+          <div class="settings-select-wrap">
+            <select id="set-run-engine" class="settings-control" aria-describedby="set-run-engine-hint">
+              <option value="auto">Automatic</option>
+              <option value="wasm">As WebAssembly</option>
+              <option value="interp">In the interpreter</option>
+            </select>
+          </div>
+          <p id="set-run-engine-hint" class="settings-hint">Automatic runs a program as WebAssembly for wasm32-wasi, where long and pointers have 32 bits, and in the interpreter when its flags or its code need that. The debugger always uses the interpreter.</p>
+        </div>
       </fieldset>
       <fieldset class="settings-group">
         <legend>Saved data</legend>
@@ -1046,7 +1057,7 @@
         <a href="https://github.com/kromych/badc" target="_blank" rel="noopener noreferrer"><code>badc</code></a>,
         compilers for C, C3, Fortran, Hare, Modula-2, and Zig that share one optimizing
         backend, compiled to WebAssembly (<code>wasm32-unknown-unknown</code>) and running
-        entirely in your browser: compile, run in the SSA interpreter, debug, read the
+        entirely in your browser: compile, run as WebAssembly or in the SSA interpreter, debug, read the
         assembly and SSA, and build native executables for Linux, macOS, and Windows.
       </p>
       <dl class="about-facts">
@@ -1056,7 +1067,7 @@
         </div>
         <div>
           <dt>Execution</dt>
-          <dd>In a Web Worker: the SSA interpreter for runs and the debugger; the native backends, assembler, and linker for ELF, Mach-O, and PE32+ builds</dd>
+          <dd>In a Web Worker: programs compiled to WebAssembly; the SSA interpreter for the debugger, and for runs that need it; the native backends, assembler, and linker for ELF, Mach-O, and PE32+ builds</dd>
         </div>
         <div>
           <dt>Languages</dt>

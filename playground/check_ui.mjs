@@ -4,8 +4,8 @@
 // coarse-pointer target sizes, forced colors, the 150% interface scale, the
 // example menu, a project saved in debug mode, the assistant's panel, the
 // page's installability, the WebGL2 renderer's glyph atlas, the graphics
-// frame clock, the color-scheme menu, clearing the saved data, and the links
-// that name a bundled example.
+// frame clock and waits under both engines, the color-scheme menu, clearing
+// the saved data, and the links that name a bundled example.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -70,6 +70,24 @@ int main(void) {
         pg_clear(PG_RGB(0, 0, 0));
     }
     return 0;
+}
+`;
+
+// A graphics program that ends at a key, and one that draws and ends.
+const GFX_KEY = `#include <playground.h>
+int main(void) {
+    pg_init(64, 48, "key");
+    while (pg_frame())
+        if (pg_key_down(PG_KEY_SPACE))
+            return 7;
+    return 1;
+}
+`;
+const GFX_ONCE = `#include <playground.h>
+int main(void) { /* GFX_ONCE */
+    pg_init(64, 48, "once");
+    pg_clear(PG_RGB(0, 90, 0));
+    return 3;
 }
 `;
 
@@ -1295,13 +1313,67 @@ async function run(cdp, origin) {
     const got = await cdp.eval("window.__ticks.slice(2, 12)");
     await cdp.eval(`document.getElementById("stop-btn").click()`);
     await cdp.waitFor(`document.getElementById("stop-btn").classList.contains("hidden")`, "the run stopped", 30000);
+    await cdp.waitFor(`!document.getElementById("run-btn").disabled`, "the worker ready");
     return got;
   };
-  const fast = await ticks(0);
-  assert.ok(fast.every((t) => t.inFrame || t.framedAtSuspend), `a tick waits for a page frame: ${JSON.stringify(fast)}`);
-  const slow = await ticks(40);
-  assert.ok(slow.every((t) => !t.inFrame), `a 40 ms frame continues at its suspension: ${JSON.stringify(slow)}`);
-  console.log("18. graphics: a run waits for no page frame beyond the one that passed while it computed: ok");
+  const useEngine = (engine) =>
+    cdp.eval(`(() => {
+      const select = document.getElementById("set-run-engine");
+      select.value = "${engine}";
+      select.dispatchEvent(new Event("change"));
+    })()`);
+  const runNote = () => cdp.eval(`document.getElementById("run-note").textContent`);
+  const runNotes = { interp: /^Ran in badc's SSA interpreter for linux-x64/, wasm: /^Ran as wasm32-wasi \(32-bit long and pointers\)/ };
+  for (const engine of ["interp", "wasm"]) {
+    await useEngine(engine);
+    const fast = await ticks(0);
+    assert.ok(fast.every((t) => t.inFrame || t.framedAtSuspend), `${engine}: a tick waits for a page frame: ${JSON.stringify(fast)}`);
+    const slow = await ticks(40);
+    assert.ok(slow.every((t) => !t.inFrame), `${engine}: a 40 ms frame continues at its suspension: ${JSON.stringify(slow)}`);
+    assert.match(await runNote(), runNotes[engine]);
+  }
+  console.log("18. graphics: a run waits for no page frame beyond the one that passed while it computed, under both engines: ok");
+
+  // 18b. A program that waits for a key, one that draws without waiting, and
+  // one that never waits and is stopped; then an engine the link names.
+  const pill = `document.getElementById("status-pill").textContent`;
+  const start = async (source) => {
+    await loadProgram(cdp, source);
+    await cdp.eval(`document.getElementById("run-btn").click()`);
+  };
+  for (const engine of ["interp", "wasm"]) {
+    await useEngine(engine);
+    await start(GFX_KEY);
+    await cdp.waitFor(`${pill} === "running"`, "the program waiting for a key");
+    await cdp.eval(`(() => {
+      const canvas = document.getElementById("gfx-canvas");
+      canvas.focus();
+      canvas.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true }));
+    })()`);
+    await cdp.waitFor(`${pill} === "exit 7"`, `${engine}: the exit on the key`);
+    await start(GFX_ONCE);
+    await cdp.waitFor(`${pill} === "exit 3"`, `${engine}: the exit without a wait`);
+    assert.equal(await cdp.eval(`document.getElementById("gfx-stage").classList.contains("hidden")`), false);
+    assert.match(await runNote(), runNotes[engine]);
+    await start(SPIN);
+    await cdp.waitFor(`!document.getElementById("stop-btn").classList.contains("hidden")`, "the endless loop");
+    await cdp.eval(`document.getElementById("stop-btn").click()`);
+    await cdp.waitFor(`${pill} === "stopped"`, `${engine}: the endless loop stopped`);
+    await cdp.waitFor(`!document.getElementById("run-btn").disabled`, "the new worker");
+  }
+  await useEngine("auto");
+  await start(GFX_ONCE);
+  await cdp.waitFor(`${pill} === "exit 3"`, "the automatic choice");
+  assert.match(await runNote(), runNotes.wasm);
+  for (const [query, note] of [["?engine=interp", runNotes.interp], ["", runNotes.wasm]]) {
+    await cdp.send("Page.navigate", { url: `${origin}/${query}` });
+    await cdp.waitFor(`document.getElementById("version-badge")?.classList.contains("badge-ok")`, "the module to load", 60000);
+    await cdp.waitFor(`!document.getElementById("run-btn").disabled`, "the page ready");
+    await start(GFX_ONCE);
+    await cdp.waitFor(`${pill} === "exit 3"`, "the run of the linked page");
+    assert.match(await runNote(), note);
+  }
+  console.log("18b. suspension: a key, no wait, an endless loop, and the choice of the engine: ok");
 
   // 19. The color-scheme menu button: mouse and keyboard, the choice applied,
   // shared with Settings and kept across a reload, the icon, a named scheme,
@@ -1519,7 +1591,7 @@ async function run(cdp, origin) {
     scale: document.getElementById("set-ui-scale").value,
     projects: [...document.getElementById("project-select").options].map((o) => o.textContent),
   }))()`);
-  assert.deepEqual(fresh.settings, { theme: "system", uiScale: "1", editorFont: "system", editorFontSize: "13", runTimeoutSec: 20 });
+  assert.deepEqual(fresh.settings, { theme: "system", uiScale: "1", editorFont: "system", editorFontSize: "13", runTimeoutSec: 20, runEngine: "auto" });
   assert.deepEqual([fresh.theme, fresh.scale, fresh.projects.length], ["system", "1", 1]);
   const prefixed = [...Object.keys(stored.local), ...Object.keys(stored.session)].filter((k) => k.startsWith("badc_playground_"));
   console.log(`20. clear saved data: listed; Cancel and Escape keep; ${prefixed.length} keys deleted, 2 others kept; defaults: ok`);

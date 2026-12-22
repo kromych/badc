@@ -858,9 +858,9 @@ fn cli_hare_jit_and_vm_refuse_a_module_without_main() {
     }
 }
 
-/// Without the Hare runtime, an abort and a failed bounds check write the
-/// runtime's "Abort: path:line:col: message" line and end the process
-/// abnormally.
+/// Without the Hare runtime, an abort, a failed bounds check, and a match or
+/// switch that no case takes write the runtime's "Abort: path:line:col:
+/// message" line and end the process abnormally.
 #[test]
 fn cli_hare_fallback_abort_writes_its_message() {
     let dir = temp_dir("fallback_abort");
@@ -874,6 +874,20 @@ fn cli_hare_fallback_abort_writes_its_message() {
             "oob.ha",
             "export fn main() void = {\n\tlet a: [3]int = [1, 2, 3];\n\tlet i = len(a);\n\ta[i] = 4;\n};\n",
             ":4:3: slice or array access out of bounds",
+        ),
+        (
+            "match.ha",
+            "fn pick(n: int) (int | str | bool) = if (n == 0) 1 else true;\n\
+             export fn main() void = {\n\tmatch (pick(2)) {\n\tcase int => void;\n\
+             \tcase str => void;\n\t};\n};\n",
+            ":3:13: no match case selects the value's type",
+        ),
+        (
+            "switch.ha",
+            "type e = enum { A, B };\nfn pick(n: int) e = n: e;\n\
+             export fn main() void = {\n\tswitch (pick(5)) {\n\tcase e::A => void;\n\
+             \tcase e::B => void;\n\t};\n};\n",
+            ":4:14: no switch case matches the value",
         ),
     ];
     for (name, src, want) in cases {

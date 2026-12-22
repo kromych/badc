@@ -38,7 +38,7 @@ pub(crate) struct DataBuilder<'a> {
     pub fn_by_link: BTreeMap<String, FuncRefInfo>,
     pub next_extern_pc: usize,
     str_cache: BTreeMap<Vec<u8>, u64>,
-    path_str_cache: BTreeMap<usize, u64>,
+    str_obj_cache: BTreeMap<Vec<u8>, u64>,
     pub errors: Vec<HareError>,
 }
 
@@ -84,7 +84,7 @@ impl<'a> DataBuilder<'a> {
             fn_by_link: BTreeMap::new(),
             next_extern_pc,
             str_cache: BTreeMap::new(),
-            path_str_cache: BTreeMap::new(),
+            str_obj_cache: BTreeMap::new(),
             errors: Vec::new(),
         };
         db.register_functions();
@@ -611,22 +611,25 @@ impl<'a> DataBuilder<'a> {
         off
     }
 
-    /// Intern a 24-byte `str` object in static data for a source file path (`*str` for `rt.abort`).
-    pub(crate) fn intern_source_path_str(&mut self, file_idx: usize) -> u64 {
-        if let Some(&off) = self.path_str_cache.get(&file_idx) {
+    /// Intern a `str` object in static data, as `rt.abort` takes its path and message.
+    pub(crate) fn intern_str_object(&mut self, bytes: &[u8]) -> u64 {
+        if let Some(&off) = self.str_obj_cache.get(bytes) {
             return off;
         }
-        let path = self
-            .unit
-            .source_files
-            .get(file_idx)
-            .map(String::as_str)
-            .unwrap_or("<unknown>");
         let ptr_sz = self.unit.types.ptr_size();
         let off = self.alloc_data_bytes(3 * ptr_sz, ptr_sz, false);
-        self.write_str_at(off, path.as_bytes(), false);
-        self.path_str_cache.insert(file_idx, off);
+        self.write_str_at(off, bytes, false);
+        self.str_obj_cache.insert(bytes.to_vec(), off);
         off
+    }
+
+    pub(crate) fn intern_source_path_str(&mut self, file_idx: usize) -> u64 {
+        let unit = self.unit;
+        let path = unit
+            .source_files
+            .get(file_idx)
+            .map_or("<unknown>", String::as_str);
+        self.intern_str_object(path.as_bytes())
     }
 
     /// Stage an anonymous immutable constant object in `.data` and return its offset.

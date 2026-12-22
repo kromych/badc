@@ -793,6 +793,12 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         self.b.unreachable();
     }
 
+    pub(crate) fn emit_abort_text(&mut self, loc: Loc, msg: &str) {
+        let off = self.db.intern_str_object(msg.as_bytes()) as i64;
+        let addr = self.b.imm_data(off);
+        self.emit_abort_msg(loc, addr);
+    }
+
     pub(crate) fn emit_abort_msg(&mut self, loc: Loc, msg_addr: ValueId) {
         let pw = self.target.ptr_width_bytes() as u32;
         let path_off = self.db.intern_source_path_str(loc.file) as i64;

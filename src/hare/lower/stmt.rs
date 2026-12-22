@@ -697,7 +697,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if let Some(dbb) = default_bb {
             self.b.jmp(dbb);
         } else {
-            self.emit_abort_fixed(value.loc, FixedAbort::Unreachable);
+            self.emit_abort_text(value.loc, "no switch case matches the value");
         }
 
         for (i, c) in cases.iter().enumerate() {
@@ -829,7 +829,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         match default_bb {
             _ if complete => {}
             Some(dbb) => self.b.jmp(dbb),
-            None => self.emit_abort_fixed(value.loc, FixedAbort::Unreachable),
+            None => self.emit_abort_text(value.loc, "no match case selects the value's type"),
         }
 
         for (i, c) in cases.iter().enumerate() {

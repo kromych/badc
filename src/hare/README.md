@@ -208,7 +208,11 @@ macOS arm64, and Windows x64 and arm64, as the gate runs it on each lane.
   a type of the matching expression unselected (specification 6.7.46.8) is
   reported as `match-not-exhaustive` (B3035), a warning, since `harec` does
   not check it; at run time a value of such a type ends in the abort
-  `execution reached unreachable code (compiler bug)`.
+  `no match case selects the value's type` at the matched expression, where
+  `harec` gives the runtime's unreachable-code abort, which the standard
+  library's runtime words `execution reached unreachable code (compiler bug)`.
+  A switch value that no case matches, such as an enum value converted from
+  an integer, ends in `no switch case matches the value`.
   `-Werror=match-not-exhaustive` makes it an error. The 0.26.3 standard
   library and `cmd/` tools leave a type to the abort in 37 matches; build them
   with `-Wno-match-not-exhaustive` to silence those.

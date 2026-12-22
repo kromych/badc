@@ -70,13 +70,19 @@ def lead_first(lang: str, files: list[dict]) -> list[dict]:
     return sorted(files, key=lambda f: (rank(f), f["name"]))
 
 
-def bundle_examples() -> None:
+def bundle_examples(extra: list[Path]) -> None:
     """Write `site/examples.js`: each example's name, mode and flags from its
     `example.json`, and the files of each language it comes in. Assembly does
     not run in the interpreter, so a run example's assembly is built. A
-    language named in `flagsByLang` takes those flags instead of `flags`."""
+    language named in `flagsByLang` takes those flags instead of `flags`.
+    `extra` names directories of more examples in the same layout."""
     out = []
-    for d in sorted(p for p in EXAMPLES.iterdir() if p.is_dir()):
+    dirs = [p for root in (EXAMPLES, *extra) for p in root.iterdir() if p.is_dir()]
+    names = [d.name for d in dirs]
+    twice = sorted({n for n in names if names.count(n) > 1})
+    if twice:
+        sys.exit(f"build.py: more than one example named {twice}")
+    for d in sorted(dirs):
         meta = json.loads((d / "example.json").read_text())
         group = meta.get("group")
         if group is not None:
@@ -113,8 +119,10 @@ def main() -> int:
     ap.add_argument("--no-opt", action="store_true", help="skip wasm-opt")
     ap.add_argument("--examples-only", action="store_true",
                     help="write site/examples.js and stop")
+    ap.add_argument("--extra-examples", type=Path, action="append", default=[],
+                    metavar="DIR", help="also bundle the examples under DIR")
     args = ap.parse_args()
-    bundle_examples()
+    bundle_examples(args.extra_examples)
     if args.examples_only:
         return 0
     target_dir = args.target_dir.resolve()

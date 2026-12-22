@@ -16,6 +16,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/playground-dev.yml
+      - .github/actions/aynid/**
 
 permissions:
   contents: read
@@ -39,6 +40,11 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends binaryen
           python3 playground/build.py
+      - name: add DOOM
+        uses: ./.github/actions/aynid
+        with:
+          ref: wasm32-playground
+          token: ${{ github.token }}
       - name: stage the development page
         run: >-
           python3 playground/stage_dev.py _dev

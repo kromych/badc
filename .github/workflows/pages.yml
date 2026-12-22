@@ -59,6 +59,11 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+env:
+  # The commit of kromych/AllYouNeedIsDoom the live playground bundles, in
+  # full; empty leaves DOOM out.
+  AYNID_COMMIT: ''
+
 jobs:
   build:
     if: >-
@@ -121,6 +126,13 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
         run: node playground/check_mcp.mjs
+      # After the checks, which run every example to its end.
+      - name: add DOOM
+        if: env.AYNID_COMMIT != ''
+        uses: ./.github/actions/aynid
+        with:
+          ref: ${{ env.AYNID_COMMIT }}
+          token: ${{ github.token }}
       - name: stage the documentation
         run: |
           mkdir -p _src

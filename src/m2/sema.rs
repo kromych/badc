@@ -4955,9 +4955,27 @@ impl Sema {
     /// an argument with no parameter type: an array designator, open or
     /// not, to the address of its first element (C17 6.3.2.1p3), and a
     /// float to a double (6.5.2.2p6).
+    /// A whole-number constant goes as the first of INTEGER, LONGINT and LONGCARD holding it.
     fn c_variadic_arg(&self, expr: TypedExpr) -> TypedExpr {
         let (line, span) = (expr.line, expr.span);
         match expr.kind {
+            TypedExprKind::Int(v) if matches!(self.types.get(expr.ty).kind, M2TypeKind::IntLit) => {
+                let t = &self.types;
+                let holds = |ty| {
+                    t.ordinal_bounds(ty)
+                        .is_some_and(|(lo, hi)| lo <= v && v <= hi)
+                };
+                let ty = [t.ty_integer, t.ty_longint]
+                    .into_iter()
+                    .find(|&ty| holds(ty))
+                    .unwrap_or(t.ty_longcard);
+                TypedExpr {
+                    kind: TypedExprKind::Int(v),
+                    ty,
+                    line,
+                    span,
+                }
+            }
             TypedExprKind::Load(lv)
                 if matches!(
                     self.types.get(self.types.resolve_opaque(lv.ty)).kind,

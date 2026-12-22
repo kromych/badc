@@ -328,7 +328,12 @@ target's C calling convention, as gm2 does: as the C structure of its fields,
 with a variant part a union of one structure per arm, or as a structure
 holding the array, the two components, or the set's 64-bit words. In the
 variadic part of a call an array, open or not, goes as its own address, as a
-C array does, so the callee's stores through it reach the array. C calls a
+C array does, so the callee's stores through it reach the array. A
+whole-number constant there goes as the first of `INTEGER`, `LONGINT` and
+`LONGCARD` that holds it, as `VAL` makes it, sign-extended in an 8-byte slot;
+a real constant goes as a C `double` and a one-character string as a string.
+gm2 16.2.1 on x86-64 passes a whole-number constant as 16 bytes and a real
+constant as a `long double`, so `printf("%d %d", -7, i)` prints `-7 -1` there. C calls a
 Modula-2 procedure, by name or through a pointer, as it calls a C function of
 that signature.
 

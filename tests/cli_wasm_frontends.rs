@@ -420,6 +420,42 @@ fn modula2_wasm_arrays_in_a_c_variadic_part_pass_their_address() {
     }
 }
 
+/// Each kind of constant in the variadic part of a C call takes the width of
+/// its type in a 4-byte slot as in an 8-byte one:
+/// `cli_modula2/variadic_constants/VConst.mod`.
+#[test]
+fn modula2_wasm_constants_in_a_c_variadic_part_pass_as_their_type() {
+    let dir = tempdir("m2-variadic-constants");
+    let src = |name: &str, body: &str| write_src(&dir, name, body);
+    src(
+        "CP.def",
+        include_str!("cli_modula2/variadic_constants/CP.def"),
+    );
+    src(
+        "VConst.mod",
+        include_str!("cli_modula2/variadic_constants/VConst.mod"),
+    );
+    let want = include_str!("cli_modula2/variadic_constants/VConst.out").replace("\r\n", "\n");
+    for opt in ["-O0", "-O"] {
+        must_badc(
+            &dir,
+            &[
+                "--target=wasm32-wasi",
+                "--m2-dialect=gm2-pim",
+                opt,
+                "CP.def",
+                "VConst.mod",
+                "-o",
+                "vconst.wasm",
+            ],
+        );
+        if common::requires("node", common::node_runs()) {
+            let run = run_wasi(&dir.join("vconst.wasm"), &["vconst"], &[], &[]);
+            assert_eq!((run.exit, run.stdout), (0, want.clone()), "{opt}");
+        }
+    }
+}
+
 /// gm2's `<* bytealignment (n) *>` lays out and aligns in linear memory as
 /// on x86-64 Linux, for both address sizes.
 #[test]

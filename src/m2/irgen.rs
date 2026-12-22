@@ -5250,9 +5250,16 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                             }
                             abi.extra_widths[pos] = width as u8;
                         }
+                        let sign_extended = matches!(
+                            arg,
+                            TypedArg::Value(TypedExpr {
+                                kind: TypedExprKind::Int(_),
+                                ..
+                            })
+                        );
                         if is_fp {
                             abi.fp_mask.set(idx);
-                        } else if width <= 4 && idx < 64 {
+                        } else if width <= 4 && idx < 64 && !sign_extended {
                             abi.low_word_mask |= 1u64 << idx;
                         }
                         abi.params.push(AbiParam {

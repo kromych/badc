@@ -1248,6 +1248,81 @@ fn a_type_id_cast_to_a_pointer_is_a_compile_time_value() {
     assert_eq!(run_all(src), 1);
 }
 
+/// A qualified name whose path more than one module declares it under
+/// resolves to the module the unit imports before a std::core module, which
+/// every unit sees, as c3c 0.8.7 resolves it: here the function, not the
+/// macro.
+#[cfg(feature = "std")]
+#[test]
+fn a_shared_module_path_prefers_the_imported_module() {
+    let src = "module std::core::log;\nmacro int info(String fmt, ...) => 1;\n\
+               module my::base::log;\nfn int info() => 7;\n\
+               module my::thing;\nimport my::base;\nfn int main() => log::info();\n";
+    assert_eq!(run_all(src), 7);
+}
+
+/// A macro call without an argument for a parameter that has no default
+/// is refused with c3c 0.8.7's message.
+#[test]
+fn a_macro_call_missing_an_argument_is_refused() {
+    let cases = [
+        (
+            "macro int f(int x) => x;",
+            "f()",
+            "This call expected a parameter of type 'int', did you forget it?",
+        ),
+        (
+            "macro int f(x) => x;",
+            "f()",
+            "This call expected a parameter, did you forget it?",
+        ),
+        (
+            "macro int f(int a, int b) => a + b;",
+            "f()",
+            "'f' expects 2 parameter(s), but none were provided.",
+        ),
+        (
+            "macro int f(int a, int b = 2) => a + b;",
+            "f()",
+            "'f' expects 1-2 parameters, but none were provided.",
+        ),
+        (
+            "macro int f(int a, int b, int c) => a + b + c;",
+            "f(1)",
+            "2 more arguments were expected after this one, did you forget them?",
+        ),
+        (
+            "macro int f(int a, int b, int c = 3) => a + b + c;",
+            "f(1)",
+            "1-2 additional arguments were expected after this one, did you forget them?",
+        ),
+        (
+            "macro int f(int a, int b) => a + b;",
+            "f(a: 1)",
+            "The parameter 'b' must be set, did you forget it?",
+        ),
+        (
+            "macro int f(int a, ...) => a;",
+            "f()",
+            "'f' expects at least 1 parameter, but none were provided.",
+        ),
+        (
+            "macro int f(int a, int b, ...) => a;",
+            "f(1)",
+            "1 more argument was expected after this one, did you forget it?",
+        ),
+    ];
+    for (decl, call, msg) in cases {
+        let src = alloc::format!("{decl}\nfn int main() => {call};\n");
+        let errs = analyze(&src).expect_err(&src);
+        assert_eq!(
+            errs.iter().map(|e| e.message.as_str()).collect::<Vec<_>>(),
+            [msg],
+            "{src}"
+        );
+    }
+}
+
 /// A compile-time variable takes the value of a run-time constant: a
 /// constant's member, whichever union member its initializer set, or an
 /// address; c3c 0.8.7 runs these to 9 and 23.

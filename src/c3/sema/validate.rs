@@ -148,6 +148,22 @@ impl Analyzer {
                 }
             }
         }
+        self.imported_from_current_unit(target_mod, require_public_import)
+    }
+
+    /// Whether the current unit imports `target_mod`, by its path or by a
+    /// recursive import of a module including it.
+    pub(crate) fn imported_from_current_unit(
+        &self,
+        target_mod: &str,
+        require_public_import: bool,
+    ) -> bool {
+        let (eff_target_mod, _) = self.effective_vis_origin(target_mod, 0);
+        let (raw_eff_mod, raw_eff_unit) = match self.macro_owner_stack.last() {
+            Some((m, u)) if m == &self.cur_mod => (m.as_str(), *u),
+            _ => (self.cur_mod.as_str(), self.cur_unit_idx),
+        };
+        let (eff_mod, eff_unit) = self.effective_vis_origin(raw_eff_mod, raw_eff_unit);
         let check_imp_list = |imps: &[UnitImportEntry]| -> bool {
             for imp in imps {
                 if require_public_import && !imp.is_public {
@@ -195,6 +211,29 @@ impl Analyzer {
             return m.imports.iter().any(|p| p == eff_target_mod);
         }
         false
+    }
+
+    /// The module a qualified name `prefix::leaf` resolves to when more than
+    /// one module of that path declares `leaf`: the one the current unit
+    /// imports, as c3c searches the imports before the modules every unit
+    /// sees. None when the path names one module or the imports do not
+    /// single one out.
+    pub(crate) fn imported_owner_of_shared_path(&self, prefix: &str, leaf: &str) -> Option<String> {
+        let suffix = format!("::{prefix}");
+        let owners: Vec<&String> = (self.modules.iter())
+            .filter(|(n, m)| (n.as_str() == prefix || n.ends_with(&suffix)) && m.declares(leaf))
+            .map(|(n, _)| n)
+            .collect();
+        if owners.len() < 2 {
+            return None;
+        }
+        let mut imported = owners
+            .into_iter()
+            .filter(|n| self.imported_from_current_unit(n, false));
+        match (imported.next(), imported.next()) {
+            (Some(one), None) => Some(one.clone()),
+            _ => None,
+        }
     }
 
     pub(crate) fn allowed_unqualified_symbol_modules(&self) -> Vec<String> {

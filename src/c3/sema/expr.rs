@@ -7963,6 +7963,7 @@ impl Analyzer {
             }
         }
 
+        self.check_missing_macro_args(owner.0, mdecl, &bound, param_off, args, span);
         let saved_unbound_ellipsis = core::mem::take(&mut self.macro_unbound_ellipsis_params);
         self.fill_unbound_macro_defaults(
             owner.0,
@@ -8185,6 +8186,73 @@ impl Analyzer {
         true
     }
 
+    /// Reports, with c3c's message, the first parameter of `mdecl` bound to
+    /// neither an argument nor a default; `implicit` counts the receiver.
+    fn check_missing_macro_args(
+        &mut self,
+        owner_mod: &str,
+        mdecl: &MacroDecl,
+        bound: &[bool],
+        implicit: usize,
+        args: &[CallArg],
+        span: Span,
+    ) {
+        let params = &mdecl.params;
+        let open = |j: usize| {
+            let mp = &params[j];
+            !bound[j] && mp.default.is_none() && !mp.is_optional_ellipsis && !mp.is_vararg_typed
+        };
+        let Some(i) = (0..params.len()).find(|&j| open(j)) else {
+            return;
+        };
+        let va_index = (params.iter().position(|p| p.is_vararg_typed))
+            .or(mdecl.is_variadic.then_some(params.len()));
+        let count = params.len() + usize::from(mdecl.is_variadic);
+        let missing = (i..params.len()).filter(|&j| open(j)).count();
+        let name = &mdecl.name;
+        let (at, msg) = if args.iter().any(|a| a.name.is_some()) {
+            let pname = &params[i].name;
+            (
+                span,
+                format!("The parameter '{pname}' must be set, did you forget it?"),
+            )
+        } else if count == 1 + implicit {
+            let msg = match self.resolve_macro_param_ty(owner_mod, &params[i]) {
+                Some(t) if params[i].ty.is_some() => format!(
+                    "This call expected a parameter of type '{}', did you forget it?",
+                    super::eval::short_type_display(&self.types, t)
+                ),
+                _ => String::from("This call expected a parameter, did you forget it?"),
+            };
+            (span, msg)
+        } else if args.is_empty() {
+            let needed = count - implicit - usize::from(va_index.is_some());
+            let msg = if va_index.is_some() {
+                let s = if missing == 1 { "" } else { "s" };
+                format!("'{name}' expects at least {missing} parameter{s}, but none were provided.")
+            } else if missing != needed {
+                format!("'{name}' expects {missing}-{needed} parameters, but none were provided.")
+            } else {
+                format!("'{name}' expects {needed} parameter(s), but none were provided.")
+            };
+            (span, msg)
+        } else {
+            let before_va = va_index.is_some_and(|v| i < v);
+            let more = count - i - usize::from(before_va);
+            let msg = if missing != more {
+                format!(
+                    "{missing}-{more} additional arguments were expected after this one, did you forget them?"
+                )
+            } else if more == 1 {
+                String::from("1 more argument was expected after this one, did you forget it?")
+            } else {
+                format!("{more} more arguments were expected after this one, did you forget them?")
+            };
+            (args.last().map_or(span, |a| a.span), msg)
+        };
+        self.err(at, msg);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn fill_unbound_macro_defaults(
         &mut self,
@@ -8305,9 +8373,10 @@ impl Analyzer {
                             de
                         }
                     } else {
+                        let ty = pty.unwrap_or(TypeId::INT);
                         TypedExpr {
-                            kind: TypedExprKind::Const(ConstVal::Int(0)),
-                            ty: pty.unwrap_or(TypeId::INT),
+                            kind: TypedExprKind::Const(self.zero_const(ty)),
+                            ty,
                             span,
                         }
                     };
@@ -13949,6 +14018,16 @@ impl Analyzer {
                     {
                         return Some((self.cur_mod.clone(), mac.clone()));
                     }
+                    if check_vis
+                        && let Some(owner) = self.imported_owner_of_shared_path(&prefix, leaf)
+                    {
+                        let mac = self
+                            .modules
+                            .get(&owner)
+                            .and_then(|m| m.macros.get(leaf))
+                            .cloned();
+                        return mac.map(|mac| (owner, mac));
+                    }
                     let mut fallback: Option<(String, MacroDecl)> = None;
                     if let Some(cur) = self.modules.get(&self.cur_mod) {
                         for imp in &cur.imports {
@@ -14293,6 +14372,12 @@ impl Analyzer {
             && let Some(res) = resolve_in_mod(&self.cur_mod, m)
         {
             return Some(res);
+        }
+        if check_vis && let Some(owner) = self.imported_owner_of_shared_path(prefix, name) {
+            return self
+                .modules
+                .get(&owner)
+                .and_then(|m| resolve_in_mod(&owner, m));
         }
         let mut fallback: Option<(String, FnId)> = None;
         if let Some(cur) = self.modules.get(&self.cur_mod) {

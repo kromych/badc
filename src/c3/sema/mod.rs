@@ -219,6 +219,19 @@ pub(crate) struct ModuleScopeInner {
 
 pub(crate) type ModuleScope = CowBox<ModuleScopeInner>;
 
+impl ModuleScopeInner {
+    /// Whether the module declares `name` as a function, macro, global,
+    /// constant, type, or fault.
+    pub(crate) fn declares(&self, name: &str) -> bool {
+        self.fns.contains_key(name)
+            || self.macros.contains_key(name)
+            || self.globals.contains_key(name)
+            || self.consts.contains_key(name)
+            || self.types.contains_key(name)
+            || self.faults.contains_key(name)
+    }
+}
+
 impl ModuleScope {
     fn new() -> Self {
         Self::new_inner()

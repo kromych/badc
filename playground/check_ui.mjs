@@ -5,8 +5,8 @@
 // example menu, a project saved in debug mode, the assistant's panel, the
 // page's installability, the WebGL2 renderer's glyph atlas, the graphics
 // frame clock and waits under both engines, the color-scheme menu, clearing
-// the saved data, the links that name a bundled example, and saved projects
-// the page cannot open.
+// the saved data, the links that name a bundled example, saved projects the
+// page cannot open, and an example too large to save.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -17,6 +17,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
+import { EXAMPLE_SOURCES } from "./site/examples.js";
+import { MAX_PROJECT_BYTES, MAX_SAVED_BYTES } from "./site/limits.js";
 import { EXAMPLES, exampleLanguages, exampleVariant } from "./site/starters.js";
 
 const SITE = new URL("./site/", import.meta.url);
@@ -314,6 +316,9 @@ class Cdp {
   }
 }
 
+// Files served in place of the site's, by their path.
+const overlay = new Map();
+
 function serveSite() {
   const server = createServer(async (req, res) => {
     let path = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
@@ -324,7 +329,7 @@ function serveSite() {
       return;
     }
     try {
-      const body = await readFile(file);
+      const body = overlay.get(path) ?? await readFile(file);
       res.writeHead(200, { "content-type": MIME[extname(path)] || "application/octet-stream", "cache-control": "no-store" });
       res.end(body);
     } catch {
@@ -1698,6 +1703,71 @@ async function run(cdp, origin) {
 
   await exampleLinks(cdp, origin);
   await unopenedProjects(cdp, origin);
+  await largeExample(cdp, origin);
+}
+
+// 23. An example past the size of a saved project opens as a preview and
+// runs; an edit is not saved and has no link, the unchanged example keeps
+// its own; an example that can be saved takes its place as a project.
+async function largeExample(cdp, origin) {
+  const pad = `/* ${"x".repeat(MAX_SAVED_BYTES * 0.6)} */\n`;
+  const files = [
+    { name: "main.c", content: `#include <stdio.h>\n#include "a.h"\n#include "b.h"\nint main(void) { printf("large %d\\n", A + B); return 0; }\n` },
+    { name: "a.h", content: `${pad}#define A 40\n` },
+    { name: "b.h", content: `${pad}#define B 2\n` },
+  ];
+  const large = { id: "large", name: "Large", group: ["Cross-platform"], mode: "run", flags: "-O", variants: { c: { files } } };
+  overlay.set("/examples.js", `export const EXAMPLE_SOURCES = ${JSON.stringify([...EXAMPLE_SOURCES, large])};`);
+  const text = (id) => cdp.eval(`document.getElementById("${id}").textContent`);
+  const saved = () => cdp.eval(`JSON.parse(localStorage.getItem("badc_playground_projects_v4")).projects.map((p) => ({ name: p.name, files: p.files }))`);
+  const pick = (id) => cdp.eval(`document.querySelector('.example-item-row[data-example-id="${id}"]').click()`);
+  const ran = (out) => cdp.waitFor(`document.getElementById("stdout-pre").textContent.includes(${q(out)})`, `the output ${out}`);
+  const share = async () => {
+    await cdp.eval(`document.getElementById("share-btn").click()`);
+    await cdp.waitFor(`!document.getElementById("share-bar").classList.contains("hidden") || document.getElementById("editor-notice").textContent.startsWith("Cannot share")`, "the share's answer");
+    return cdp.eval(`document.getElementById("share-bar").classList.contains("hidden") ? document.getElementById("editor-notice").textContent : location.hash`);
+  };
+  const ready = `document.getElementById("run-btn")?.disabled === false`;
+  await cdp.send("Page.navigate", { url: `${origin}/?engine=auto` });
+  await cdp.waitFor(`location.search === "?engine=auto" && ${ready}`, "the page ready", 60000);
+  await loadProgram(cdp, "int main(void) { return 6; }\n");
+  await cdp.waitFor(`localStorage.getItem("badc_playground_projects_v4")?.includes("return 6;")`, "the edit saved");
+  const before = await saved();
+  await cdp.eval(`document.getElementById("example-select").click()`);
+  await pick("large");
+  await ran("large 42");
+  assert.equal(await cdp.eval("location.hash"), "#ex=large");
+  assert.equal(await cdp.eval(`document.getElementById("project-select").value`), "__shared__");
+  const bytes = files.reduce((n, f) => n + f.content.length, 0);
+  assert.equal(await text("size-meter"), `${bytes} / ${MAX_PROJECT_BYTES} B`);
+  assert.match(await text("editor-notice"), /edits are not saved$/);
+  await cdp.shot("large-example");
+  assert.equal(await share(), "#ex=large");
+  assert.equal(await cdp.eval(`document.getElementById("share-save-project-btn").classList.contains("hidden")`), true);
+
+  await loadProgram(cdp, files[0].content.replace("large", "edited"));
+  await cdp.eval(`document.getElementById("run-btn").click()`);
+  await ran("edited 42");
+  assert.equal(await cdp.eval("location.hash"), "");
+  assert.equal(await share(), "Cannot share: a link carries at most 256 KiB of source");
+  await loadProgram(cdp, files[0].content);
+  assert.equal(await share(), "#ex=large");
+  await cdp.eval("window.dispatchEvent(new Event('pagehide'))");
+  assert.deepEqual(await saved(), before, "the preview is not saved");
+
+  await cdp.eval("window.__left = true");
+  await cdp.send("Page.reload");
+  await cdp.waitFor(`!window.__left && ${ready}`, "the link opened by a reload", 60000);
+  await ran("large 42");
+  await cdp.eval(`document.getElementById("example-select").click()`);
+  await pick("hello-fib");
+  await ran("fib(10) = 55");
+  const active = await cdp.eval(`document.getElementById("project-select").selectedOptions[0].textContent`);
+  assert.ok(!active.includes("Large") && !active.includes("unsaved"), active);
+  await cdp.waitFor(`localStorage.getItem("badc_playground_projects_v4").includes("fib(")`, "the project saved");
+  assert.deepEqual((await saved()).slice(1), before, "the example is a project of its own");
+  overlay.clear();
+  cdp.ok("23. an example past the size of a saved project: runs, edits, link, reload, replaced: ok");
 }
 
 // 22. A saved project the page cannot open is named, stays stored as it was

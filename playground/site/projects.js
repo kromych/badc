@@ -3,6 +3,7 @@
 // Automatically migrates legacy single-file storage entries (v1..v3).
 
 import { LANGUAGES, langForFilename } from "./highlight.js";
+import { MAX_PROJECT_FILES, MAX_SAVED_BYTES } from "./limits.js";
 import {
   BINARY_KINDS,
   LANGUAGE_STARTERS,
@@ -21,7 +22,6 @@ const LEGACY_STORAGE_KEYS = [
   "badc_playground_state_v1",
 ];
 
-export const MAX_PROJECT_FILES = 32;
 export const MAX_PROJECTS = 64;
 export const MAX_PROJECT_NAME_LEN = 48;
 export const MAX_FILENAME_LEN = 64;
@@ -207,7 +207,7 @@ export function makeDefaultProject(overrides = {}) {
   };
 }
 
-export function validateProjectRecord(raw, maxTotalBytes = 256 * 1024) {
+export function validateProjectRecord(raw, maxTotalBytes = MAX_SAVED_BYTES) {
   if (!raw || typeof raw !== "object") return null;
   if (!Array.isArray(raw.files) || raw.files.length === 0 || raw.files.length > MAX_PROJECT_FILES) {
     return null;
@@ -336,7 +336,7 @@ function readStoredRecords() {
 
 // The saved projects. Those in `unopened` stay stored, and a later load
 // tries them again.
-export function loadProjectStore(maxTotalBytes = 256 * 1024) {
+export function loadProjectStore(maxTotalBytes = MAX_SAVED_BYTES) {
   let unopened = [];
   try {
     const { store, records } = readStoredRecords();

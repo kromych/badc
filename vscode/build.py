@@ -32,6 +32,7 @@ SITE_FILES = (
     "highlight.js",
     "starters.js",
     "examples.js",
+    "limits.js",
     "projects.js",
     "share.js",
     "sign.js",

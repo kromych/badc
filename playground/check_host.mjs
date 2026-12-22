@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { callExport, decodeRunReply, encodeRunRequest } from "./site/protocol.js";
 import { ProgramHost } from "./site/program.js";
 import * as hl from "./site/highlight.js";
+import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES } from "./site/limits.js";
 import { startSiteWorker } from "./worker_thread.mjs";
 
 const SITE = new URL("./site/", import.meta.url);
@@ -41,13 +42,16 @@ const RETURN_7 = "int main(void) { return 7; }\n";
 // 1. A project's source bytes and file count: the page's caps, a host's
 //    caps from wasm_set_limits, the hard caps, and 0 for the page's again.
 {
-  const big = [{ name: "main.c", content: `/* ${"x".repeat(300 * 1024)} */\n${RETURN_7}` }];
-  assert.match(request({ files: big }).meta.error, /exceeds the 262144-byte \(256 KiB\) limit/);
-  const many = Array.from({ length: 40 }, (_, i) => ({ name: `f${i}.h`, content: "" }));
+  const padded = (bytes) => [{ name: "main.c", content: `/* ${"x".repeat(bytes)} */\n${RETURN_7}` }];
+  assert.equal(request({ files: padded(MAX_PROJECT_BYTES - 1024) }).meta.exit_code, 7);
+  const big = padded(MAX_PROJECT_BYTES);
+  const refused = `exceeds the ${MAX_PROJECT_BYTES}-byte (${MAX_PROJECT_BYTES / 1024} KiB) limit`;
+  assert.ok(request({ files: big }).meta.error.includes(refused));
+  const many = Array.from({ length: MAX_PROJECT_FILES }, (_, i) => ({ name: `f${i}.h`, content: "" }));
   many.unshift({ name: "main.c", content: RETURN_7 });
-  assert.match(request({ files: many }).meta.error, /maximum of 32 files/);
+  assert.ok(request({ files: many }).meta.error.includes(`maximum of ${MAX_PROJECT_FILES} files`));
 
-  wasm.wasm_set_limits(1 << 20, 64);
+  wasm.wasm_set_limits(2 * MAX_PROJECT_BYTES, 2 * MAX_PROJECT_FILES);
   assert.equal(request({ files: big }).meta.exit_code, 7);
   assert.equal(request({ files: many }).meta.exit_code, 7);
 
@@ -56,7 +60,7 @@ const RETURN_7 = "int main(void) { return 7; }\n";
   assert.match(request({ files: past }).meta.error, /exceeds the 16777216-byte/);
 
   wasm.wasm_set_limits(0, 0);
-  assert.match(request({ files: big }).meta.error, /256 KiB/);
+  assert.ok(request({ files: big }).meta.error.includes(refused));
   console.log("1. project limits: page caps, host caps, hard caps, reset: ok");
 }
 

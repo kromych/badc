@@ -17,9 +17,9 @@ import {
   createRenderer,
 } from "./gfx.js";
 import { LANGUAGES, highlightCode } from "./highlight.js";
+import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES, MAX_SAVED_BYTES } from "./limits.js";
 import {
   MAX_FILENAME_LEN,
-  MAX_PROJECT_FILES,
   MAX_PROJECTS,
   defaultContentForNewFile,
   defaultFilenameForLang,
@@ -38,7 +38,6 @@ import {
   utf8ByteLength,
 } from "./projects.js";
 import {
-  MAX_SOURCE_BYTES,
   VALID_MODES,
   decodeExampleHash,
   decodeShareHash,
@@ -888,6 +887,23 @@ function currentFile() {
   return proj.files[0];
 }
 
+// A project too large to save, or to share by a link that carries its source:
+// a large example, which stays a preview.
+function isLargeProject(proj) {
+  return projectTotalBytes(proj.files) > MAX_SAVED_BYTES;
+}
+
+function maxProjectBytes(proj) {
+  return isLargeProject(proj) ? MAX_PROJECT_BYTES : MAX_SAVED_BYTES;
+}
+
+// The bytes the file `name` of `proj` may have. An edit does not take a
+// project that can be saved past the size of one.
+function maxFileBytes(proj, name) {
+  const left = Math.max(0, maxProjectBytes(proj) - otherFilesBytes(proj, name));
+  return Math.min(MAX_SAVED_BYTES, left);
+}
+
 function otherFilesBytes(proj, excludeName) {
   let total = 0;
   for (const f of proj.files) {
@@ -929,17 +945,20 @@ function effectiveFlags() {
 
 function defaultEditorNotice() {
   const proj = currentProject();
+  if (isLargeProject(proj)) {
+    return `${proj.files.length} files \u00b7 past the ${MAX_SAVED_BYTES / 1024} KiB of a saved project: edits are not saved`;
+  }
   if (proj.files.length > 1) {
     const compCount = proj.files.filter((f) => isCompilableFilename(f.name)).length;
-    return `${proj.files.length} files (${compCount} compilable) \u00b7 Ctrl/Cmd+Enter \u00b7 ${MAX_SOURCE_BYTES / 1024} KiB total`;
+    return `${proj.files.length} files (${compCount} compilable) \u00b7 Ctrl/Cmd+Enter \u00b7 ${MAX_SAVED_BYTES / 1024} KiB total`;
   }
   if (activeLang === "asm") {
     return "Assembled by badc (-x assembler) \u00b7 Ctrl/Cmd+Enter";
   }
   if (activeLang !== "c") {
-    return `${LANGUAGES[activeLang].label} frontend \u00b7 Ctrl/Cmd+Enter \u00b7 ${MAX_SOURCE_BYTES / 1024} KiB max`;
+    return `${LANGUAGES[activeLang].label} frontend \u00b7 Ctrl/Cmd+Enter \u00b7 ${MAX_SAVED_BYTES / 1024} KiB max`;
   }
-  return `Ctrl/Cmd+Enter to execute \u00b7 ${MAX_SOURCE_BYTES / 1024} KiB max`;
+  return `Ctrl/Cmd+Enter to execute \u00b7 ${MAX_SAVED_BYTES / 1024} KiB max`;
 }
 
 function clearNotice() {
@@ -2693,8 +2712,8 @@ function startDebugSession({ startAction = null } = {}) {
     return false;
   }
   const totalBytes = projectTotalBytes(proj.files);
-  if (totalBytes > MAX_SOURCE_BYTES) {
-    debugState.error = `Project source is ${totalBytes} B (limit: ${MAX_SOURCE_BYTES} B)`;
+  if (totalBytes > MAX_PROJECT_BYTES) {
+    debugState.error = `Project source is ${totalBytes} B (limit: ${MAX_PROJECT_BYTES} B)`;
     setStatus("err", "too large");
     flashNotice(debugState.error, true);
     renderDebugUI();
@@ -3026,8 +3045,8 @@ function execute(mode, opts = {}) {
     return;
   }
   const totalBytes = projectTotalBytes(proj.files);
-  if (totalBytes > MAX_SOURCE_BYTES) {
-    debugState.error = `Project source is ${totalBytes} B (limit: ${MAX_SOURCE_BYTES} B)`;
+  if (totalBytes > MAX_PROJECT_BYTES) {
+    debugState.error = `Project source is ${totalBytes} B (limit: ${MAX_PROJECT_BYTES} B)`;
     setStatus("err", "too large");
     flashNotice(debugState.error, true);
     renderDebugUI();
@@ -3146,14 +3165,15 @@ function selectMode(mode, triggerRun = true, persist = true) {
 function updateSizeMeter() {
   const proj = currentProject();
   const bytes = projectTotalBytes(proj.files);
-  els.sizeMeter.textContent = `${bytes} / ${MAX_SOURCE_BYTES} B`;
-  els.sizeMeter.classList.toggle("warn", bytes >= MAX_SOURCE_BYTES * 0.875 && bytes < MAX_SOURCE_BYTES);
-  els.sizeMeter.classList.toggle("full", bytes >= MAX_SOURCE_BYTES);
+  const most = maxProjectBytes(proj);
+  els.sizeMeter.textContent = `${bytes} / ${most} B`;
+  els.sizeMeter.classList.toggle("warn", bytes >= most * 0.875 && bytes < most);
+  els.sizeMeter.classList.toggle("full", bytes >= most);
   if (proj.files.length > 1) {
     const breakdown = proj.files.map((f) => `${f.name}: ${utf8ByteLength(f.content)} B`).join(" \u00b7 ");
-    els.sizeMeter.title = `Total project size (max ${MAX_SOURCE_BYTES} B): ${breakdown}`;
+    els.sizeMeter.title = `Total project size (max ${most} B): ${breakdown}`;
   } else {
-    els.sizeMeter.title = `Maximum source size is ${MAX_SOURCE_BYTES} UTF-8 bytes (${MAX_SOURCE_BYTES / 1024} KiB)`;
+    els.sizeMeter.title = `Maximum source size is ${most} UTF-8 bytes (${most / 1024} KiB)`;
   }
 }
 
@@ -3392,7 +3412,9 @@ function adoptSharedPreviewAsProject(preferredName = "Shared Snippet") {
 function markUserChange() {
   els.shareBar.classList.add("hidden");
   examplePicker?.setValue("");
-  if (loadedFromShare) {
+  if (loadedFromShare && isLargeProject(sharedPreviewProject)) {
+    clearShareHash();
+  } else if (loadedFromShare) {
     adoptSharedPreviewAsProject(sharedPreviewProject?.name || "Shared Snippet");
   } else {
     clearShareHash();
@@ -3680,7 +3702,7 @@ function addFileToProject(rawName) {
   const proj = currentProject();
   currentFile().content = els.codeEditor.value;
   let initial = defaultContentForNewFile(clean, proj.files);
-  const remain = Math.max(0, MAX_SOURCE_BYTES - projectTotalBytes(proj.files));
+  const remain = maxFileBytes(proj, clean);
   if (utf8ByteLength(initial) > remain) initial = "";
   proj.files.push({ name: clean, content: initial });
   proj.activeFile = clean;
@@ -3825,10 +3847,18 @@ function loadExample(id, autoRun = true, lang = activeLang) {
   }
   closeProjectNameForm();
   closeNewFileForm();
+  if (isLargeProject(variant)) {
+    openExamplePreview(ex, variant, target, autoRun);
+    return;
+  }
   resetDebugState({ keepBreakpoints: false, notifyWorker: true });
+  const nextFiles = variant.files.map((f) => ({ name: f.name, content: f.content }));
+  // The example takes the place of a large one, which is no saved project.
+  if (loadedFromShare && isLargeProject(sharedPreviewProject)) {
+    Object.assign(sharedPreviewProject, { name: ex.name, files: nextFiles });
+  }
   markUserChange();
   const proj = currentProject();
-  const nextFiles = variant.files.map((f) => ({ name: f.name, content: f.content }));
   proj.files = nextFiles;
   proj.activeFile = nextFiles[0].name;
   loadedExample = {
@@ -3846,6 +3876,22 @@ function loadExample(id, autoRun = true, lang = activeLang) {
   renderFileTabs();
   renderProjectSelect();
   selectMode(variant.mode, autoRun);
+}
+
+// Opens an example too large to save as its link does: a preview beside the
+// saved projects, with the link in the address.
+function openExamplePreview(ex, variant, target, autoRun) {
+  if (loadedFromShare) leaveSharePreview();
+  else saveState();
+  const { lang, mode, binaryKind, flags } = variant;
+  const files = variant.files.map((f) => ({ ...f }));
+  loadedFromShare = true;
+  previewExampleId = ex.id;
+  sharedPreviewProject = makeDefaultProject({ id: "__shared__", name: ex.name, files, target, binaryKind, mode, flags, lang });
+  history.replaceState(null, "", encodeExampleHash({ exampleId: ex.id, lang }));
+  loadProjectIntoUI(sharedPreviewProject, { triggerRun: autoRun, persist: false });
+  loadedExample = { id: ex.id, project: sharedPreviewProject, files: files.map((f) => ({ ...f })) };
+  examplePicker?.setValue(ex.id);
 }
 
 // The example the current project still holds unchanged, or null.
@@ -3915,11 +3961,6 @@ async function createAndCopyShareLink() {
   try {
     const proj = currentProject();
     currentFile().content = els.codeEditor.value;
-    const totalBytes = projectTotalBytes(proj.files);
-    if (totalBytes > MAX_SOURCE_BYTES) {
-      flashNotice(`Cannot share: project exceeds ${MAX_SOURCE_BYTES} B`, true);
-      return;
-    }
     const settingsNow = {
       target: els.targetSelect.value,
       mode: activeMode,
@@ -3927,6 +3968,10 @@ async function createAndCopyShareLink() {
       flags: els.flagsInput.value,
     };
     const match = exampleInProject();
+    if (!match && isLargeProject(proj)) {
+      flashNotice(`Cannot share: a link carries at most ${MAX_SAVED_BYTES / 1024} KiB of source`, true);
+      return;
+    }
     const hash = match
       ? encodeExampleHash({ exampleId: match.ex.id, lang: match.lang, ...settingsNow })
       : await encodeShareHash({
@@ -3941,7 +3986,7 @@ async function createAndCopyShareLink() {
     history.replaceState(null, "", hash);
 
     els.shareUrlInput.value = url;
-    els.shareSaveProjectBtn.classList.toggle("hidden", !loadedFromShare);
+    els.shareSaveProjectBtn.classList.toggle("hidden", !loadedFromShare || isLargeProject(proj));
     els.shareBar.classList.remove("hidden");
     els.shareUrlInput.focus();
     els.shareUrlInput.select();
@@ -4007,7 +4052,7 @@ async function applyShareFromHash(triggerRun) {
     ? `example "${s.projectName}" in ${LANGUAGES[s.lang].label}`
     : s.files.length > 1 ? `shared ${s.files.length}-file project` : "shared snippet";
   els.shareStatus.textContent = `Viewing ${what}${pausedNote}`;
-  els.shareSaveProjectBtn.classList.remove("hidden");
+  els.shareSaveProjectBtn.classList.toggle("hidden", isLargeProject(sharedPreviewProject));
   els.shareBar.classList.remove("hidden");
   flashNotice(`Loaded ${what} from link`);
   return true;
@@ -4455,7 +4500,7 @@ els.projectImportInput.addEventListener("change", async () => {
   const file = els.projectImportInput.files?.[0];
   els.projectImportInput.value = "";
   if (!file) return;
-  const res = await importProjectFile(file, MAX_SOURCE_BYTES);
+  const res = await importProjectFile(file, MAX_SAVED_BYTES);
   if (!res.ok) {
     flashNotice(`Import failed: ${res.error}`, true);
     return;
@@ -5199,14 +5244,14 @@ els.codeEditor.addEventListener("input", () => {
   const preProj = currentProject();
   const preFile = currentFile();
   const prevText = preFile.content;
-  const maxForThisFile = Math.max(0, MAX_SOURCE_BYTES - otherFilesBytes(preProj, preFile.name));
+  const maxForThisFile = maxFileBytes(preProj, preFile.name);
   const val = els.codeEditor.value;
   if (utf8ByteLength(val) > maxForThisFile) {
     const pos = els.codeEditor.selectionStart;
     const clipped = truncateUtf8(val, maxForThisFile);
     els.codeEditor.value = clipped;
     els.codeEditor.setSelectionRange(Math.min(pos, clipped.length), Math.min(pos, clipped.length));
-    flashNotice(`Truncated to fit ${MAX_SOURCE_BYTES} B (${MAX_SOURCE_BYTES / 1024} KiB total project limit)`, true);
+    flashNotice(`Truncated to the ${maxForThisFile} B this file may have`, true);
   }
   markUserChange();
   const nextText = els.codeEditor.value;
@@ -5271,16 +5316,13 @@ els.codeEditor.addEventListener("keydown", (e) => {
     const end = els.codeEditor.selectionEnd;
     const val = els.codeEditor.value;
     const next = val.slice(0, start) + "    " + val.slice(end);
-    const maxForThisFile = Math.max(
-      0,
-      MAX_SOURCE_BYTES - otherFilesBytes(currentProject(), currentFile().name)
-    );
+    const maxForThisFile = maxFileBytes(currentProject(), currentFile().name);
     if (utf8ByteLength(next) <= maxForThisFile) {
       els.codeEditor.value = next;
       els.codeEditor.setSelectionRange(start + 4, start + 4);
       els.codeEditor.dispatchEvent(new Event("input"));
     } else {
-      flashNotice(`${MAX_SOURCE_BYTES / 1024} KiB total project limit (${MAX_SOURCE_BYTES} B) reached`, true);
+      flashNotice(`This file may have at most ${maxForThisFile} B`, true);
     }
   }
 });
@@ -5374,11 +5416,11 @@ function runAndWaitForAi(requestedMode) {
       diagnostics: [],
     });
   }
-  if (projectTotalBytes(proj.files) > MAX_SOURCE_BYTES) {
+  if (projectTotalBytes(proj.files) > MAX_PROJECT_BYTES) {
     return Promise.resolve({
       ok: false,
       mode,
-      error: `Project exceeds ${MAX_SOURCE_BYTES} B (${MAX_SOURCE_BYTES / 1024} KiB) source limit.`,
+      error: `Project exceeds ${MAX_PROJECT_BYTES} B (${MAX_PROJECT_BYTES / 1024} KiB) source limit.`,
       diagnostics: [],
     });
   }
@@ -5619,7 +5661,7 @@ function initAiAssistant() {
         `Mode: ${activeMode}`,
         `Flags: ${effectiveFlags() || "(none)"}`,
         `Active file: ${proj.activeFile}`,
-        `Files (${proj.files.length}, ${projectTotalBytes(proj.files)} / ${MAX_SOURCE_BYTES} B):`,
+        `Files (${proj.files.length}, ${projectTotalBytes(proj.files)} / ${maxProjectBytes(proj)} B):`,
       ];
       let budget = 24000;
       for (const f of proj.files) {
@@ -5719,7 +5761,7 @@ function initAiAssistant() {
           flags: effectiveFlags(),
           active_file: proj.activeFile,
           total_bytes: projectTotalBytes(proj.files),
-          max_bytes: MAX_SOURCE_BYTES,
+          max_bytes: maxProjectBytes(proj),
           files: proj.files.map((f) => ({
             name: f.name,
             bytes: utf8ByteLength(f.content),
@@ -5765,13 +5807,11 @@ function initAiAssistant() {
           return { ok: false, error: `Project already has the maximum ${MAX_PROJECT_FILES} files.` };
         }
         const newBytes = utf8ByteLength(content);
-        const otherBytes = proj.files
-          .filter((f) => f !== existing)
-          .reduce((sum, f) => sum + utf8ByteLength(f.content), 0);
-        if (otherBytes + newBytes > MAX_SOURCE_BYTES) {
+        const most = maxFileBytes(proj, existing?.name ?? clean);
+        if (newBytes > most) {
           return {
             ok: false,
-            error: `Writing ${clean} (${newBytes} B) would exceed the ${MAX_SOURCE_BYTES} B (${MAX_SOURCE_BYTES / 1024} KiB) total project limit.`,
+            error: `${clean} (${newBytes} B) would exceed the ${most} B the project's limit leaves it.`,
           };
         }
 
@@ -5832,13 +5872,11 @@ function initAiAssistant() {
         const nextText = patched.content;
         const editsApplied = patched.edits_applied;
         const newBytes = utf8ByteLength(nextText);
-        const otherBytes = proj.files
-          .filter((f) => f !== found)
-          .reduce((sum, f) => sum + utf8ByteLength(f.content), 0);
-        if (otherBytes + newBytes > MAX_SOURCE_BYTES) {
+        const most = maxFileBytes(proj, found.name);
+        if (newBytes > most) {
           return {
             ok: false,
-            error: `Editing ${found.name} (${newBytes} B) would exceed the ${MAX_SOURCE_BYTES} B (${MAX_SOURCE_BYTES / 1024} KiB) total project limit.`,
+            error: `${found.name} (${newBytes} B) would exceed the ${most} B the project's limit leaves it.`,
           };
         }
         markUserChange();
@@ -6427,10 +6465,12 @@ function initMcpBridge() {
 // Boot
 async function boot() {
   initExamples();
+  document.getElementById("help-saved-limit").textContent = `${MAX_SAVED_BYTES / 1024} KiB`;
+  document.getElementById("help-project-limit").textContent = `${MAX_PROJECT_BYTES / 1024} KiB`;
   setupSplitter();
   initAiAssistant();
 
-  const loaded = loadProjectStore(MAX_SOURCE_BYTES);
+  const loaded = loadProjectStore(MAX_SAVED_BYTES);
   projectStore = {
     cliOpen: loaded.cliOpen,
     activeProjectId: loaded.activeProjectId,

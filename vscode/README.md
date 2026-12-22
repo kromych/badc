@@ -154,7 +154,7 @@ writes the project as a `.badc.json` file the page imports, and **badc:
 Import Playground Project** writes a `.badc.json`, a project of a backup,
 or a `.zip` from the page to a new folder.
 
-The page holds 32 files and 256 KiB, and takes file names of letters,
+The page saves and links 32 files and 256 KiB, and takes file names of letters,
 digits and `._+-` that differ apart from case. A project outside those is
 refused with the reasons rather than trimmed, and a file already in the
 destination stops an import. The page's importer skips a refused or

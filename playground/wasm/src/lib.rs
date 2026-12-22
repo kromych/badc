@@ -22,11 +22,38 @@ use flags::{BinaryKind, Engine, ParsedFlags, RequestMode, parse_cli_flags};
 use json::{JsonObj, push_json_str};
 use link::{ProjectFile, UnitKind, build_multi_unit, compile_unit};
 
+/// The limits the page and the MCP server have as well.
+const LIMITS_JS: &str = include_str!("../../site/limits.js");
+
+/// The integer `site/limits.js` gives `name`; one it lacks fails the build.
+const fn shared_limit(name: &str) -> usize {
+    let (js, name) = (LIMITS_JS.as_bytes(), name.as_bytes());
+    let mut at = 0;
+    while at + name.len() + 3 < js.len() {
+        let mut k = 0;
+        while k < name.len() && js[at + k] == name[k] {
+            k += 1;
+        }
+        let mut digit = at + k + 3;
+        if k == name.len() && js[at + k + 1] == b'=' && js[digit].is_ascii_digit() {
+            let mut value = 0;
+            while js[digit] != b';' {
+                assert!(js[digit].is_ascii_digit(), "a limit is one decimal integer");
+                value = value * 10 + (js[digit] - b'0') as usize;
+                digit += 1;
+            }
+            return value;
+        }
+        at += 1;
+    }
+    panic!("site/limits.js does not define the limit")
+}
+
 /// A project's total source bytes and its file count: the page's cap, then
 /// the hard cap up to which a host other than the page raises it with
 /// `wasm_set_limits`.
-const SOURCE_BYTES_CAPS: (usize, usize) = (256 * 1024, 16 << 20);
-const PROJECT_FILES_CAPS: (usize, usize) = (32, 512);
+const SOURCE_BYTES_CAPS: (usize, usize) = (shared_limit("MAX_PROJECT_BYTES"), 16 << 20);
+const PROJECT_FILES_CAPS: (usize, usize) = (shared_limit("MAX_PROJECT_FILES"), 512);
 /// The module's memory is the tab's: a program's static storage, a line's
 /// macro expansion and the interpreter's memory are bounded, so a program
 /// past them is refused, or its allocation fails, rather than exhausting it.

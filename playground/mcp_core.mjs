@@ -16,7 +16,6 @@ import {
   resolveBreakpointSpecs,
 } from "./site/text_edit.js";
 import {
-  MAX_PROJECT_FILES,
   MAX_PROJECTS,
   defaultContentForNewFile,
   defaultFilenameForLang,
@@ -31,7 +30,8 @@ import {
   utf8ByteLength,
   validateProjectRecord,
 } from "./site/projects.js";
-import { MAX_SOURCE_BYTES, decodeExampleHash, decodeShareHash, encodeShareHash, hasExampleHash } from "./site/share.js";
+import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES, MAX_SAVED_BYTES } from "./site/limits.js";
+import { decodeExampleHash, decodeShareHash, encodeShareHash, hasExampleHash } from "./site/share.js";
 import {
   SIGNABLE_BINARY_KINDS,
   generateSelfSignedIdentity,
@@ -1142,7 +1142,7 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
     const seenIds = new Set();
     for (const raw of incoming.projects) {
       if (valid.length >= MAX_PROJECTS) break;
-      const proj = validateProjectRecord(raw, MAX_SOURCE_BYTES);
+      const proj = validateProjectRecord(raw, MAX_SAVED_BYTES);
       if (!proj || seenIds.has(proj.id)) continue;
       seenIds.add(proj.id);
       valid.push(proj);
@@ -1172,8 +1172,8 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
       return "Project has no compilable source file (.c, .zig, .c3, .ha, .mod, .f90, .s, .S).";
     }
     const bytes = projectTotalBytes(files);
-    if (bytes > MAX_SOURCE_BYTES) {
-      return `Project size (${bytes} B) exceeds the ${MAX_SOURCE_BYTES} B (${MAX_SOURCE_BYTES / 1024} KiB) limit.`;
+    if (bytes > MAX_PROJECT_BYTES) {
+      return `Project size (${bytes} B) exceeds the ${MAX_PROJECT_BYTES} B (${MAX_PROJECT_BYTES / 1024} KiB) limit.`;
     }
     return null;
   }
@@ -1384,7 +1384,7 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
       mode: proj.mode,
       active_file: proj.activeFile,
       total_bytes: projectTotalBytes(proj.files),
-      max_bytes: MAX_SOURCE_BYTES,
+      max_bytes: MAX_SAVED_BYTES,
       run_timeout_sec: store.ui.runTimeoutSec ?? DEFAULT_TIMEOUT_SEC,
       default_timeout_ms: effectiveTimeoutMs(undefined),
       max_timeout_ms: MAX_TIMEOUT_MS,
@@ -1457,7 +1457,7 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
             total += utf8ByteLength(content);
             files.push({ name: clean, content });
           }
-          if (total > MAX_SOURCE_BYTES) return errResult(`Files exceed ${MAX_SOURCE_BYTES} B (${MAX_SOURCE_BYTES / 1024} KiB) project limit.`);
+          if (total > MAX_SAVED_BYTES) return errResult(`Files exceed ${MAX_SAVED_BYTES} B (${MAX_SAVED_BYTES / 1024} KiB) project limit.`);
         } else {
           const fname = lang === "c" ? "main.c" : defaultFilenameForLang(lang);
           files = [{ name: fname, content: getStarterSourceForLang(lang, binaryKind, target) }];
@@ -1595,7 +1595,7 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
             size: bytes.length,
             arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
           },
-          MAX_SOURCE_BYTES
+          MAX_SAVED_BYTES
         );
         if (!imported.ok) return errResult(imported.error || "Import failed.");
         const added = [];
@@ -1653,6 +1653,9 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
         }
         if (!isKindCompatible(variant.binaryKind, target)) {
           return errResult(`Binary kind "${variant.binaryKind}" for "${ex.id}" is incompatible with target "${target}".`);
+        }
+        if (projectTotalBytes(variant.files) > MAX_SAVED_BYTES) {
+          return errResult(`Example "${ex.id}" is larger than the ${MAX_SAVED_BYTES / 1024} KiB a project holds; open it in the page.`);
         }
         proj.files = variant.files.map((f) => ({ name: f.name, content: f.content }));
         proj.activeFile = proj.files[0].name;
@@ -1724,9 +1727,9 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
         const otherBytes = proj.files
           .filter((f) => f !== existing)
           .reduce((sum, f) => sum + utf8ByteLength(f.content), 0);
-        if (otherBytes + newBytes > MAX_SOURCE_BYTES) {
+        if (otherBytes + newBytes > MAX_SAVED_BYTES) {
           return errResult(
-            `Writing ${clean} (${newBytes} B) would exceed the ${MAX_SOURCE_BYTES} B (${MAX_SOURCE_BYTES / 1024} KiB) total project limit.`
+            `Writing ${clean} (${newBytes} B) would exceed the ${MAX_SAVED_BYTES} B (${MAX_SAVED_BYTES / 1024} KiB) total project limit.`
           );
         }
         if (existing) {
@@ -1746,7 +1749,7 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
           created: !existing,
           bytes: newBytes,
           total_bytes: projectTotalBytes(proj.files),
-          max_bytes: MAX_SOURCE_BYTES,
+          max_bytes: MAX_SAVED_BYTES,
           active_file: proj.activeFile,
           files: proj.files.map((f) => f.name),
         });
@@ -1771,9 +1774,9 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
         const otherBytes = proj.files
           .filter((f) => f !== existing)
           .reduce((sum, f) => sum + utf8ByteLength(f.content), 0);
-        if (otherBytes + newBytes > MAX_SOURCE_BYTES) {
+        if (otherBytes + newBytes > MAX_SAVED_BYTES) {
           return errResult(
-            `Editing ${existing.name} (${newBytes} B) would exceed the ${MAX_SOURCE_BYTES} B (${MAX_SOURCE_BYTES / 1024} KiB) total project limit.`
+            `Editing ${existing.name} (${newBytes} B) would exceed the ${MAX_SAVED_BYTES} B (${MAX_SAVED_BYTES / 1024} KiB) total project limit.`
           );
         }
         existing.content = patched.content;
@@ -1792,7 +1795,7 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
           bytes: newBytes,
           delta_bytes: newBytes - oldBytes,
           total_bytes: projectTotalBytes(proj.files),
-          max_bytes: MAX_SOURCE_BYTES,
+          max_bytes: MAX_SAVED_BYTES,
           active_file: proj.activeFile,
         });
       }
@@ -2638,8 +2641,9 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
         editor_font_sizes: EDITOR_FONT_SIZES,
         max_projects: MAX_PROJECTS,
         max_project_files: MAX_PROJECT_FILES,
-        max_source_bytes: MAX_SOURCE_BYTES,
-        max_source_kib: MAX_SOURCE_BYTES / 1024,
+        max_source_bytes: MAX_PROJECT_BYTES,
+        max_source_kib: MAX_PROJECT_BYTES / 1024,
+        max_saved_bytes: MAX_SAVED_BYTES,
         default_timeout_ms: DEFAULT_TIMEOUT_MS,
         default_timeout_sec: DEFAULT_TIMEOUT_SEC,
         max_timeout_ms: MAX_TIMEOUT_MS,
@@ -2777,7 +2781,7 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
           serverInfo: SERVER_INFO,
           instructions:
             "Tools for badc's WebAssembly playground: named multi-file projects (at most " +
-            `${MAX_SOURCE_BYTES / 1024} KiB of source each), starters and examples, the flags and target, ` +
+            `${MAX_SAVED_BYTES / 1024} KiB of source each), starters and examples, the flags and target, ` +
             "compiling, running in the SSA interpreter and debugging, assembly and SSA listings, building and " +
             "signing native binaries, and inspecting them. `playground_edit_file` changes part of a file; " +
             "`playground_check_flags` checks a command line; `playground_probe_target` reports a target's predefined " +

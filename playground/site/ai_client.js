@@ -3,7 +3,7 @@
 // Gemini's generateContent, with the playground's tools. The browser sends
 // them straight to the endpoint the user configured; the page never sends one
 // on its own. A cloud provider has no default model: its list is fetched.
-import { MAX_SOURCE_BYTES } from "./share.js";
+import { MAX_SAVED_BYTES } from "./limits.js";
 
 export const AI_PROVIDERS = {
   ollama: {
@@ -126,7 +126,7 @@ const AI_TOOLS = [
   },
   {
     name: "write_file",
-    description: `Create a new file or replace a small file in the current playground project (${MAX_SOURCE_BYTES / 1024} KiB total limit across all tabs). For targeted changes to an existing file, prefer edit_file to rewriting the whole file.`,
+    description: `Create a new file or replace a small file in the current playground project (${MAX_SAVED_BYTES / 1024} KiB total limit across all tabs). For targeted changes to an existing file, prefer edit_file to rewriting the whole file.`,
     parameters: {
       type: "object",
       properties: {
@@ -1085,7 +1085,7 @@ function buildSystemPrompt(projectContext, toolsEnabled) {
   const base = [
     "You are a coding assistant in the badc compiler playground, which runs badc compiled to WebAssembly.",
     "badc compiles C17/C23 (with MSVC SEH __try/__except/__finally/__leave on PE targets and #pragma subsystem, entrypoint, dylib and binding), Modula-2, Hare, C3, Zig, Fortran, and x86-64/AArch64 assembly.",
-    `Targets: linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-arm64. A project holds at most ${MAX_SOURCE_BYTES / 1024} KiB of source; a run stops at the time limit set in Settings.`,
+    `Targets: linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-arm64. A project holds at most ${MAX_SAVED_BYTES / 1024} KiB of source; a run stops at the time limit set in Settings.`,
     "Answer concisely and solve the request.",
   ];
   if (toolsEnabled) {

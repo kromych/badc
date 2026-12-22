@@ -3,8 +3,8 @@
 // cap, IEEE CRC-32 verification, UTF-8 fatal decoding, prototype-pollution-safe
 // parsing, and strict filename/project sanitization via projects.js.
 
+import { MAX_PROJECT_FILES, MAX_SAVED_BYTES } from "./limits.js";
 import {
-  MAX_PROJECT_FILES,
   MAX_PROJECTS,
   normalizeProjectMode,
   sanitizeFilename,
@@ -229,7 +229,7 @@ export function buildProjectZip(project) {
   return out;
 }
 
-export function parseProjectJson(text, maxSourceBytes = 256 * 1024) {
+export function parseProjectJson(text, maxSourceBytes = MAX_SAVED_BYTES) {
   if (typeof text !== "string" || !text.trim()) {
     return { ok: false, error: "JSON file is empty" };
   }
@@ -343,7 +343,7 @@ function stripCommonTopDir(entries) {
 
 export async function parseProjectZip(
   inputBytes,
-  { fallbackName = "Imported ZIP", maxSourceBytes = 256 * 1024 } = {}
+  { fallbackName = "Imported ZIP", maxSourceBytes = MAX_SAVED_BYTES } = {}
 ) {
   const bytes = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes);
   if (bytes.length < 22) {
@@ -533,7 +533,7 @@ export async function parseProjectZip(
   return { ok: true, kind: "zip", projects: [proj], skipped: 0 };
 }
 
-export async function importProjectFile(file, maxSourceBytes = 256 * 1024) {
+export async function importProjectFile(file, maxSourceBytes = MAX_SAVED_BYTES) {
   if (!file) return { ok: false, error: "No file selected" };
   const name = String(file.name || "Imported");
   const isZipByExt = name.toLowerCase().endsWith(".zip");

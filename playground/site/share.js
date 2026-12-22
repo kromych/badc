@@ -6,11 +6,11 @@
 // differ from the example's own.
 
 import { LANGUAGES } from "./highlight.js";
-import { MAX_PROJECT_FILES, sanitizeFilename, sanitizeProjectName } from "./projects.js";
+import { MAX_PROJECT_FILES, MAX_SAVED_BYTES } from "./limits.js";
+import { sanitizeFilename, sanitizeProjectName } from "./projects.js";
 import { BINARY_KINDS, EXAMPLES, TARGET_META, exampleLanguages, exampleVariant, isKindCompatible } from "./starters.js";
 
 export const VALID_MODES = new Set(["run", "debug", "asm", "ssa", "pp", "build"]);
-export const MAX_SOURCE_BYTES = 256 * 1024;
 const MAX_FLAGS_LEN = 512;
 const MAX_HASH_CHARS = 512 * 1024;
 const MAX_DECOMPRESSED_BYTES = 320 * 1024;
@@ -117,8 +117,8 @@ export async function encodeShareHash(state) {
       totalBytes += encoder.encode(content).length;
       cleanFiles.push({ n: name, c: content });
     }
-    if (totalBytes > MAX_SOURCE_BYTES) {
-      throw new Error(`source exceeds the ${MAX_SOURCE_BYTES / 1024} KiB limit`);
+    if (totalBytes > MAX_SAVED_BYTES) {
+      throw new Error(`source exceeds the ${MAX_SAVED_BYTES / 1024} KiB limit`);
     }
     payload.fs = cleanFiles;
     const cleanActive = sanitizeFilename(state.activeFile);
@@ -128,8 +128,8 @@ export async function encodeShareHash(state) {
   } else {
     const singleFile = Array.isArray(state.files) && state.files.length === 1 ? state.files[0] : null;
     const source = String(singleFile ? singleFile.content ?? "" : state.source ?? "");
-    if (encoder.encode(source).length > MAX_SOURCE_BYTES) {
-      throw new Error(`source exceeds the ${MAX_SOURCE_BYTES / 1024} KiB limit`);
+    if (encoder.encode(source).length > MAX_SAVED_BYTES) {
+      throw new Error(`source exceeds the ${MAX_SAVED_BYTES / 1024} KiB limit`);
     }
     payload.c = source;
     if (singleFile) {
@@ -221,8 +221,8 @@ export async function decodeShareHash(hash) {
         if (seen.has(lower)) return { ok: false, reason: `duplicate filename "${name}" in share link` };
         seen.add(lower);
         totalBytes += encoder.encode(item.c).length;
-        if (totalBytes > MAX_SOURCE_BYTES) {
-          return { ok: false, reason: `shared project exceeds the ${MAX_SOURCE_BYTES / 1024} KiB limit` };
+        if (totalBytes > MAX_SAVED_BYTES) {
+          return { ok: false, reason: `shared project exceeds the ${MAX_SAVED_BYTES / 1024} KiB limit` };
         }
         files.push({ name, content: item.c });
       }
@@ -250,8 +250,8 @@ export async function decodeShareHash(hash) {
     if (typeof obj.c !== "string") {
       return { ok: false, reason: "share link is missing source code" };
     }
-    if (encoder.encode(obj.c).length > MAX_SOURCE_BYTES) {
-      return { ok: false, reason: `shared source exceeds the ${MAX_SOURCE_BYTES / 1024} KiB limit` };
+    if (encoder.encode(obj.c).length > MAX_SAVED_BYTES) {
+      return { ok: false, reason: `shared source exceeds the ${MAX_SAVED_BYTES / 1024} KiB limit` };
     }
     const singleName =
       sanitizeFilename(obj.n) ||

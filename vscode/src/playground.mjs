@@ -17,12 +17,12 @@ const kib = (n) => `${Math.ceil(n / 1024)} KiB`;
  * or files past the extension's own caps. Empty when it fits.
  */
 export function pageProblems(site, project) {
-  const { MAX_PROJECT_FILES, sanitizeFilename, utf8ByteLength } = site.projects;
-  const { MAX_SOURCE_BYTES } = site.share;
+  const { sanitizeFilename, utf8ByteLength } = site.projects;
+  const { MAX_PROJECT_FILES, MAX_SAVED_BYTES } = site.limits;
   const problems = [];
   if (project.files.length > MAX_PROJECT_FILES) problems.push(`${project.files.length} files, past the page's ${MAX_PROJECT_FILES}`);
   const bytes = project.files.reduce((n, f) => n + utf8ByteLength(f.content), 0);
-  if (bytes > MAX_SOURCE_BYTES) problems.push(`${kib(bytes)}, past the page's ${kib(MAX_SOURCE_BYTES)}`);
+  if (bytes > MAX_SAVED_BYTES) problems.push(`${kib(bytes)}, past the page's ${kib(MAX_SAVED_BYTES)}`);
   const refused = project.files.filter((f) => sanitizeFilename(f.name) !== f.name).map((f) => f.name);
   if (refused.length) problems.push(`names the page refuses (letters, digits and ._+- only): ${refused.join(", ")}`);
   const lower = new Map();
@@ -170,7 +170,7 @@ async function importProject(ctx) {
   if (!src) return null;
   const bytes = readFileSync(src);
   const file = { name: path.basename(src), size: bytes.length, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length) };
-  const parsed = await site.transfer.importProjectFile(file, site.share.MAX_SOURCE_BYTES);
+  const parsed = await site.transfer.importProjectFile(file, site.limits.MAX_SAVED_BYTES);
   if (!parsed.ok) {
     vscode.window.showErrorMessage(`badc: ${path.basename(src)} is not a playground project: ${parsed.error}.`);
     return null;

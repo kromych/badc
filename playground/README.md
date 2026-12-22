@@ -10,6 +10,7 @@ server beyond the one that serves the files. The site is published at
 
 * **Editor:** a project of several files (`#include "local.h"` and `#embed`
   resolve among them), up to 256 KiB of source across all tabs, kept in `localStorage`;
+  a larger example opens as a preview, whose edits are not saved or shared;
   a saved project the page cannot open is named, stays stored, and can be downloaded;
   projects export and import as `.badc.json` or `.zip`, and a link carries a
   project or names a bundled example (below).
@@ -318,7 +319,9 @@ itself, and uses what the page does and also:
 
 ## Limits
 
-* A request holds at most 256 KiB of source across all tabs, and a run is
+* `site/limits.js` has the limits the page, the module and the MCP server
+  share: a compile takes at most 4 MiB of source in 32 files, and a saved
+  project or a link that carries its source holds at most 256 KiB. A run is
   stopped after 20 s unless Settings or the MCP server set another limit,
   from 1 to 120 s. A program's static storage is bounded at 64 MiB and a
   line's macro expansion at 2^20 tokens, both refused past the bound, and the

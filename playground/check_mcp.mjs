@@ -11,6 +11,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MAX_PROJECT_BYTES, MAX_SAVED_BYTES } from "./site/limits.js";
 import { fileURLToPath } from "node:url";
 import { MCP_TOOLS, createPlaygroundMcp } from "./mcp_core.mjs";
 import { startHttpServer } from "./mcp_server.mjs";
@@ -593,22 +594,23 @@ try {
   assert.equal(probeWin.checked_headers.find((h) => h.header === "excpt.h")?.available, true);
   assert.equal(probeWin.checked_headers.find((h) => h.header === "nonexistent_badc_hdr.h")?.available, false);
 
-  // 10c. Raised limits: 256 KiB total project source across tabs & 20 s default execution timeout.
+  // 10c. The limits: a compile's source, a project's, and the default time limit.
   const capsRes = (await client.request("resources/read", { uri: "playground://capabilities" })).result;
   const caps = JSON.parse(capsRes.contents[0].text);
-  assert.equal(caps.max_source_bytes, 256 * 1024, "capabilities max_source_bytes is 256 KiB");
-  assert.equal(caps.max_source_kib, 256);
+  assert.equal(caps.max_source_bytes, MAX_PROJECT_BYTES);
+  assert.equal(caps.max_source_kib, MAX_PROJECT_BYTES / 1024);
+  assert.equal(caps.max_saved_bytes, MAX_SAVED_BYTES);
   assert.equal(caps.default_timeout_ms, 20000, "capabilities default_timeout_ms is 20s");
   assert.equal(caps.default_timeout_sec, 20);
   assert.equal(caps.max_timeout_ms, 120000);
 
   const stLimits = (await client.callTool("playground_get_state")).structuredContent;
-  assert.equal(stLimits.max_bytes, 256 * 1024);
+  assert.equal(stLimits.max_bytes, MAX_SAVED_BYTES);
   assert.equal(stLimits.run_timeout_sec, 20);
   assert.equal(stLimits.default_timeout_ms, 20000);
 
-  // Compile and run a ~72 KiB multi-file project (exceeds the old 32 KiB limit).
-  const padComment = `/* ${"x".repeat(35000)} */\n`;
+  // A project past the size of a saved one compiles and runs.
+  const padComment = `/* ${"x".repeat(MAX_SAVED_BYTES)} */\n`;
   const largeRun = (
     await client.callTool("playground_quick_run", {
       files: [
@@ -618,19 +620,23 @@ try {
       mode: "run",
     })
   ).structuredContent;
-  assert.equal(largeRun.ok, true, `72 KiB multi-file run failed: ${largeRun.error}`);
+  assert.equal(largeRun.ok, true, `the large multi-file run failed: ${largeRun.error}`);
   assert.equal(largeRun.exit_code, 0);
   assert.ok(largeRun.stdout.includes("big=256"), `unexpected stdout: ${largeRun.stdout}`);
 
-  // Exceeding 256 KiB is rejected cleanly.
+  // One past the limit of a compile is refused, and a write that would take
+  // a project past the size of a saved one.
   const tooLarge = (
     await client.callTool("playground_quick_run", {
-      code: `/* ${"y".repeat(256 * 1024)} */\nint main(void) { return 0; }\n`,
+      code: `/* ${"y".repeat(MAX_PROJECT_BYTES)} */\nint main(void) { return 0; }\n`,
       mode: "run",
     })
   ).structuredContent;
-  assert.equal(tooLarge.ok, false, ">256 KiB project must be rejected");
-  assert.ok(/256 KiB|262144/.test(tooLarge.error || ""), `unexpected oversize error: ${tooLarge.error}`);
+  assert.equal(tooLarge.ok, false);
+  assert.ok(tooLarge.error.includes(`${MAX_PROJECT_BYTES} B`), `unexpected oversize error: ${tooLarge.error}`);
+  const tooLong = await client.callTool("playground_write_file", { name: "pad.h", content: "z".repeat(MAX_SAVED_BYTES) });
+  assert.equal(tooLong.isError, true);
+  assert.match(tooLong.content[0].text, /total project limit/);
 
   // playground_set_ui updates run_timeout_sec and default_timeout_ms.
   const uiTimeout = (await client.callTool("playground_set_ui", { run_timeout_sec: 35 })).structuredContent;
@@ -639,7 +645,7 @@ try {
   assert.equal((await client.callTool("playground_get_state")).structuredContent.default_timeout_ms, 35000);
   await client.callTool("playground_set_ui", { run_timeout_sec: 20 });
 
-  console.log("10b. binary inspector (PE32+ SEH/Authenticode, Mach-O CMS, ELF64), target probe, starter loader, 256 KiB/20s limits: ok");
+  console.log("10b. binary inspector (PE32+ SEH/Authenticode, Mach-O CMS, ELF64), target probe, starter loader, limits: ok");
 } finally {
   await client.close();
 }

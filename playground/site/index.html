@@ -304,10 +304,10 @@
                 <label class="lang-radio"><input type="radio" name="lang" value="fortran" /><span>Fortran</span></label>
                 <label class="lang-radio"><input type="radio" name="lang" value="asm" /><span>Asm</span></label>
               </div>
-              <span id="size-meter" class="size-meter" title="Maximum source size is 262144 UTF-8 bytes (256 KiB)">0 / 262144 B</span>
+              <span id="size-meter" class="size-meter"></span>
             </div>
           </div>
-          <span id="editor-notice" class="pane-hint">Ctrl/Cmd+Enter to execute &middot; 256 KiB max</span>
+          <span id="editor-notice" class="pane-hint">Ctrl/Cmd+Enter to execute</span>
         </div>
         <div class="filebar" aria-label="Project files">
           <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Open files"></div>
@@ -914,7 +914,7 @@
       <p>
         Click <strong>Share</strong> to encode your code and settings into a compressed URL hash (<code>#v1z=...</code>).
         Shared links in <em>Run</em> mode pause before executing so you can review untrusted code first (or inspect <em>Asm</em>/<em>SSA</em> passively).
-        Source code is capped at <strong>256 KiB (262144 UTF-8 bytes)</strong>, and the worker is stopped after the time limit set in <strong>Settings</strong> (<strong>20 s</strong> unless changed; use <strong>Stop</strong> to abort immediately).
+        A saved project, or a link that carries its source, holds at most <strong id="help-saved-limit"></strong>, and a compile takes at most <strong id="help-project-limit"></strong>; the worker is stopped after the time limit set in <strong>Settings</strong> (<strong>20 s</strong> unless changed; use <strong>Stop</strong> to abort immediately).
       </p>
     </div>
     <div class="modal-foot">

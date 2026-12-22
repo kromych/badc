@@ -662,6 +662,17 @@ Composite and user-defined types:
   narrowing overflow to `SHORTREAL`, and out-of-range real-to-integer
   conversions) raise the corresponding `M2EXCEPTION` (or run `FINALLY` blocks
   and exit with status `1` when uncaught).
+- **Constants outside a subrange**: a whole-number constant that an
+  assignment, a `RETURN`, or a constructor element stores in a subrange
+  excluding it, but that lies in the subrange's host type, is a statement
+  raising `rangeException` when it runs; it draws warning B3040
+  (`-Wrange-exception`), which `-w`, `-Wno-range-exception` and `-Werror`
+  act on as on C's warnings. A constant formed outside its subrange (`CONST`,
+  a case label, a bound, a default parameter, a `CONST` constructor), one
+  passed for a value parameter, and one outside the host type are refused, as
+  gm2 refuses a value parameter's. gm2 checks neither a record nor an array
+  constructor's elements, so `r := R{0}` with `f: [1..12]` stores 0 there and
+  raises here.
 
 ### Coroutines and Module Priorities
 

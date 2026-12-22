@@ -26,7 +26,7 @@ expects:
 |---|---|
 | `lib` | an implementation module compiles with `badc -c`, its definition modules found through `-I` |
 | `syntax` | a program the suite expects to compile passes `-fsyntax-only` |
-| `refuse` | a program the suite expects to be rejected is refused |
+| `refuse` | a program the suite expects to be rejected is refused under `-Werror` |
 | `run` | a program the suite expects to run exits 0 under `--jit` within 30 s |
 
 The gm2 libraries are compiled in the plain dialects and in the gm2

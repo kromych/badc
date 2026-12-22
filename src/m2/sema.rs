@@ -388,6 +388,8 @@ struct Sema {
     /// Errors and warnings in the order they were reported.
     diagnostics: Vec<ParseError>,
     error_count: usize,
+    /// Nonzero while a constant expression is checked.
+    forming_constant: u32,
     prefix_stack: Vec<String>,
     uses_exceptions: bool,
     uses_args: bool,
@@ -502,6 +504,7 @@ impl Sema {
             proc_stack: Vec::new(),
             diagnostics: Vec::new(),
             error_count: 0,
+            forming_constant: 0,
             prefix_stack: Vec::new(),
             uses_exceptions: false,
             uses_args: false,
@@ -759,6 +762,13 @@ impl Sema {
             self.diagnostics.push(ParseError::new(kind, span, msg));
         }
         self.error_count += 1;
+    }
+
+    fn warn(&mut self, kind: ErrorKind, span: Span, msg: impl Into<String>) {
+        debug_assert!(kind.is_warning());
+        if self.diagnostics.len() < 2 * MAX_SEMA_ERRORS {
+            self.diagnostics.push(ParseError::new(kind, span, msg));
+        }
     }
 
     fn line_of(lm: &LineMap, span: Span) -> u32 {
@@ -2165,8 +2175,10 @@ impl Sema {
         let Some(id) = sec.default else {
             return Ok(None);
         };
+        self.forming_constant += 1;
         let e = self.check_expr(unit, id, Some(ps.ty));
         let e = self.coerce(e, ps.ty);
+        self.forming_constant -= 1;
         match self.fold(&e) {
             Ok(v) => Ok(Some(v)),
             Err(fold::NoConst::Reported) => Err(()),
@@ -2970,7 +2982,9 @@ impl Sema {
     /// A constant expression's value and type: the expression checked as at
     /// run time, then folded.
     fn const_value(&mut self, unit: &CompilationUnit, id: ExprId) -> (ConstVal, M2TypeId) {
+        self.forming_constant += 1;
         let e = self.check_expr(unit, id, None);
+        self.forming_constant -= 1;
         match self.fold(&e) {
             Ok(v) => (v, e.ty),
             Err(fold::NoConst::Reported) => (ConstVal::Int(0), self.types.ty_error),
@@ -2982,6 +2996,41 @@ impl Sema {
                 );
                 (ConstVal::Int(0), self.types.ty_error)
             }
+        }
+    }
+
+    /// `e` converted to `dst` to be stored at run time. A whole-number
+    /// constant outside a subrange `dst` but inside its host type is left to
+    /// the run-time range check, with a warning; a constant being formed is
+    /// refused as [`Self::coerce`] refuses it.
+    fn coerce_stored(&mut self, e: TypedExpr, dst: M2TypeId) -> TypedExpr {
+        if self.forming_constant == 0
+            && let TypedExprKind::Int(v) = e.kind
+            && let Some((base, low, high)) = self.outside_subrange(v, dst)
+            && self.types.is_integer(base)
+            && self.types.is_assignable(dst, e.ty)
+            && (self.types.ordinal_bounds(base)).is_some_and(|(lo, hi)| (lo..=hi).contains(&v))
+        {
+            self.warn(
+                ErrorKind::RangeException,
+                e.span,
+                format!(
+                    "the constant {v} is outside the subrange {low}..{high}; \
+                     the statement raises a range exception when it runs"
+                ),
+            );
+            return TypedExpr { ty: dst, ..e };
+        }
+        self.coerce(e, dst)
+    }
+
+    /// The host type and bounds of `ty` when it is a subrange excluding `v`.
+    pub(super) fn outside_subrange(&self, v: i128, ty: M2TypeId) -> Option<(M2TypeId, i128, i128)> {
+        match self.types.get(self.types.resolve_opaque(ty)).kind {
+            M2TypeKind::Subrange { base, low, high } if !(low..=high).contains(&v) => {
+                Some((base, low, high))
+            }
+            _ => None,
         }
     }
 
@@ -3160,7 +3209,7 @@ impl Sema {
             StmtKind::Assign { target, value } => {
                 let lval = self.check_lvalue(unit, target)?;
                 let val = self.check_expr(unit, *value, Some(lval.ty));
-                let val = self.coerce(val, lval.ty);
+                let val = self.coerce_stored(val, lval.ty);
                 TypedStmtKind::Assign {
                     target: lval,
                     value: val,
@@ -3367,7 +3416,7 @@ impl Sema {
                     }
                     (Some(rt), false, Some(e)) => {
                         let v = self.check_expr(unit, *e, Some(rt));
-                        let v = self.coerce(v, rt);
+                        let v = self.coerce_stored(v, rt);
                         TypedStmtKind::Return(Some(v))
                     }
                     (Some(_), false, None) => {
@@ -7272,7 +7321,7 @@ impl Sema {
                         continue;
                     };
                     let val = self.check_component(unit, *e, f.ty);
-                    let val = self.coerce(val, f.ty);
+                    let val = self.coerce_stored(val, f.ty);
                     tfields.push((f.offset, f.ty, val));
                 }
                 TypedExpr {
@@ -7364,7 +7413,7 @@ impl Sema {
                         total += added.unwrap();
                         continue;
                     }
-                    let val = self.coerce(val, elem);
+                    let val = self.coerce_stored(val, elem);
                     if count > len.saturating_sub(total) {
                         self.error(
                             ErrorKind::Semantic,

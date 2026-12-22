@@ -259,6 +259,7 @@ gm2-libs-iso@gm2 M2RTS.mod
 gm2-libs-iso@gm2 MemStream.mod
 gm2-libs-iso@gm2 Preemptive.mod
 gm2-libs-iso@gm2 RTdata.mod
+gm2-libs-iso@gm2 RTentity.mod
 gm2-libs-iso@gm2 RTgenif.mod
 gm2-libs-iso@gm2 RTio.mod
 gm2-libs-iso@gm2 RandomNumber.mod

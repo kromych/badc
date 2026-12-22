@@ -1344,7 +1344,8 @@ fn set_elements_and_case_labels_are_checked() {
 
 /// A whole-number constant is checked against the range of the type it
 /// takes, in an assignment, a comparison and a constant expression, so it
-/// is diagnosed rather than wrapped.
+/// is diagnosed rather than wrapped. One assigned to a subrange excluding
+/// it but inside the host type draws a warning instead.
 #[test]
 fn a_constant_outside_its_type_is_diagnosed() {
     use super::sema::analyze_unit;
@@ -1373,9 +1374,9 @@ fn a_constant_outside_its_type_is_diagnosed() {
             "the constant 9223372036854775808 is outside the type's range -2147483648..2147483647",
         ),
         (
+            "TYPE S = [10..20]; CONST s = VAL(S, 8);",
             "",
-            "a := 8",
-            "8",
+            "VAL(S, 8)",
             "the constant 8 is outside the type's range 10..20",
         ),
         (
@@ -1399,6 +1400,14 @@ fn a_constant_outside_its_type_is_diagnosed() {
         "c := m; i := -2147483648; a := 20",
     );
     assert!(analyze_unit(&parse_ok(&valid)).is_ok());
+    let src = module("", "a := 8");
+    let typed = analyze_unit(&parse_ok(&src)).unwrap_or_else(|e| panic!("{e:?}"));
+    let w = &typed.warnings[0];
+    assert_eq!(w.span.start as usize, src.find("8").unwrap());
+    assert!(
+        w.message
+            .starts_with("the constant 8 is outside the subrange 10..20")
+    );
 }
 
 /// Declarations resolve in dependency order whatever their textual order:

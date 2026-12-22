@@ -2148,6 +2148,48 @@ fn cli_modula2_uncaught_exception_writes_its_message() {
     }
 }
 
+/// A constant stored in a subrange that excludes it draws a warning that
+/// the `-W` options control as they control C's, and the statement raises
+/// when it runs.
+#[test]
+fn cli_modula2_range_exception_warning_follows_the_warning_options() {
+    let dir = TempDir::new("range-warning");
+    let src = dir.write(
+        "Month.mod",
+        "MODULE Month;\nVAR m: [1..12];\nBEGIN\n  m := 1;\n  m := 0\nEND Month.\n",
+    );
+    let path = src.to_str().unwrap();
+    let text = "the constant 0 is outside the subrange 1..12";
+    for mode in ["--interp", "--jit"] {
+        let out = run_with_stdin(badc_bin(), &[mode, path], "");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{mode}: {err}");
+        assert!(
+            err.contains(&format!("Month.mod:5: warning: {text}")),
+            "{mode}: {err}"
+        );
+        assert!(err.contains("[-Wrange-exception]"), "{mode}: {err}");
+        assert!(
+            err.contains("uncaught exception: value out of subrange bounds"),
+            "{mode}: {err}"
+        );
+    }
+    let out = run_with_stdin(badc_bin(), &["-Werror", "--jit", path], "");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains(&format!("Month.mod:5: error: {text}")),
+        "{err}"
+    );
+    assert!(err.contains("warnings treated as errors"), "{err}");
+    assert!(!err.contains("uncaught exception"), "{err}");
+    for quiet in ["-w", "-Wno-range-exception"] {
+        let out = run_with_stdin(badc_bin(), &[quiet, "-fsyntax-only", path], "");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!((out.status.code(), err.as_ref()), (Some(0), ""), "{quiet}");
+    }
+}
+
 /// A diagnostic in an imported implementation module names that module's
 /// file and line, not the program module's.
 #[test]

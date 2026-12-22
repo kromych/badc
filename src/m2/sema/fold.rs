@@ -88,6 +88,9 @@ impl Sema {
         let span = e.span;
         match &e.kind {
             TypedExprKind::Int(n) if self.types.is_set(e.ty) => Ok(ConstVal::Set(*n as u64)),
+            TypedExprKind::Int(n) if self.outside_subrange(*n, e.ty).is_some() => {
+                Err(NoConst::Operand)
+            }
             TypedExprKind::Int(n) => Ok(self.ordinal_const(*n, e.ty)),
             TypedExprKind::Real(r) => Ok(ConstVal::Real(self.round_real(*r, e.ty))),
             TypedExprKind::Char(c) => Ok(ConstVal::Char(*c)),

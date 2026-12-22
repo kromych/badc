@@ -4823,6 +4823,84 @@ END AddrIso.
     );
 }
 
+/// A whole-number constant stored by an assignment, a RETURN, or a
+/// constructor element in a subrange that excludes it, but inside the
+/// subrange's host type, draws a warning and raises a range exception when
+/// the statement runs; one not reached raises nothing. A constant formed
+/// outside its subrange, a value parameter given one, and a constant outside
+/// the host type are refused.
+#[test]
+fn exec_subrange_constant_outside_raises_when_the_statement_runs() {
+    let src = r#"
+MODULE RangeConst;
+IMPORT M2EXCEPTION;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+TYPE
+  Month = [1..12];
+  R = RECORD f: Month END;
+  A = ARRAY [0..1] OF Month;
+VAR
+  m: Month;
+  r: R;
+  a: A;
+  n, score: INTEGER;
+
+PROCEDURE Ret(): Month;
+BEGIN
+  RETURN 0
+END Ret;
+
+PROCEDURE Raises(k: INTEGER): BOOLEAN;
+BEGIN
+  CASE k OF
+    0: m := 0
+  | 1: m := Ret()
+  | 2: r := R{13}
+  | 3: a := A{1, 0}
+  END;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = rangeException)
+END Raises;
+
+BEGIN
+  m := 1; n := 0; score := 0;
+  IF n = 1 THEN m := 0 END;
+  IF m = 1 THEN INC(score) END;
+  IF Raises(0) THEN INC(score, 2) END;
+  IF Raises(1) THEN INC(score, 4) END;
+  IF Raises(2) THEN INC(score, 8) END;
+  IF Raises(3) THEN INC(score, 16) END;
+  HALT(score)
+END RangeConst.
+"#;
+    run_all_backends_in(Dialect::Iso, src, 31);
+    let prog = compile_with_options(src, CompileOptions::default()).expect("compiles");
+    let texts: Vec<&str> = prog.warnings.iter().map(|w| w.text.as_str()).collect();
+    assert_eq!(texts.len(), 5, "{texts:?}");
+    for (w, v) in prog.warnings.iter().zip(["0", "0", "13", "0", "0"]) {
+        assert_eq!(w.code, crate::c5::diag::Code::RANGE_EXCEPTION);
+        let head = format!("the constant {v} is outside the subrange 1..12");
+        assert!(w.text.starts_with(&head), "{texts:?}");
+    }
+    for (decl, stmt) in [
+        ("CONST c = VAL(Month, 0);", "m := c"),
+        ("CONST c = R{0};", "r := c"),
+        ("PROCEDURE P(x: Month); BEGIN END P;", "P(0)"),
+        ("", "m := -1"),
+    ] {
+        let src = format!(
+            "MODULE Refused;\nTYPE Month = [1..12]; R = RECORD f: Month END;\n\
+             VAR m: Month; r: R;\n{decl}\nBEGIN\n  {stmt}\nEND Refused.\n"
+        );
+        let errs = compile_with_options(&src, CompileOptions::default()).expect_err(stmt);
+        assert!(
+            errs[0].message.contains("outside the type's range"),
+            "{stmt}: {errs:?}"
+        );
+    }
+}
+
 /// GNU Modula-2 appends a nul to a string constant passed for an ARRAY OF
 /// CHAR parameter: HIGH of an n-character string is n and element n is 0C
 /// ("Behavior of the high procedure function"; PIM and ISO leave it open).

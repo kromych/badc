@@ -13,7 +13,8 @@ Each check counts the files that do what the suite expects of them:
   lib     a library implementation module compiles with `-c`, its
           definition modules found through `-I`;
   syntax  a program the suite expects to compile passes `-fsyntax-only`;
-  refuse  a program the suite expects to be rejected is refused;
+  refuse  a program the suite expects to be rejected is refused under
+          `-Werror`;
   run     a program the suite expects to run exits 0 under `--jit` within
           `TIMEOUT` seconds, stdin closed, in a directory holding the data
           files its directory's `.exp` copies, and linked with the C files
@@ -129,6 +130,10 @@ def c_objects(badc: Path, c_files: list[Path], tmp: Path) -> list[Path]:
     return objects
 
 
+# A refuse check that only -Werror's raised warning refuses.
+WERROR_ONLY = "refused only under -Werror"
+
+
 def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path],
         tmp: Path, data: list[Path], objects: list[Path]) -> tuple[bool, float, str]:
     """Whether `path` does what its suite expects, the time it took, and why not."""
@@ -139,6 +144,10 @@ def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path],
         cmd += ["-c", str(path), "-o", str(tmp / f"{path.stem}-{os.getpid()}-{id(path)}.o")]
     elif kind == "run":
         cmd += ["--jit", str(path), *map(str, objects)]
+    elif kind == "refuse":
+        # gm2 16 compiles the fail tests storing a constant outside a subrange
+        # with a warning and refuses them only under -Werror.
+        cmd += ["-Werror", "-fsyntax-only", str(path)]
     else:
         cmd += ["-fsyntax-only", str(path)]
     # A program runs in a directory of its own: several write a data file of
@@ -155,6 +164,11 @@ def one(badc: Path, kind: str, dialect: str, path: Path, includes: list[Path],
         return False, time.monotonic() - start, f"timed out after {TIMEOUT} s"
     took = time.monotonic() - start
     if kind == "refuse":
+        if r.returncode != 0 and b"warnings treated as errors" in r.stderr:
+            plain = subprocess.run([a for a in cmd if a != "-Werror"], stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=TIMEOUT, cwd=cwd)
+            if plain.returncode == 0:
+                return True, took, WERROR_ONLY
         return r.returncode != 0, took, "accepted"
     return r.returncode == 0, took, f"exit {r.returncode}"
 
@@ -173,6 +187,7 @@ def main() -> int:
     m2_setup.main([])
     start = time.monotonic()
     verdicts = _expected.Verdicts()
+    werror_only = []
     with tempfile.TemporaryDirectory(prefix="badc-m2-smoke-") as t:
         tmp = Path(t)
         if not has_modula2(badc, tmp):
@@ -194,11 +209,16 @@ def main() -> int:
                 results = list(pool.map(
                     lambda f: one(badc, kind, dialect, f, includes, tmp, data, objects), files))
                 for f, (ok, took, why) in zip(files, results):
-                    verdicts.add(f"{name} {f.relative_to(root).as_posix()}", ok, took, TIMEOUT, why)
+                    key = f"{name} {f.relative_to(root).as_posix()}"
+                    verdicts.add(key, ok, took, TIMEOUT, why)
+                    if why == WERROR_ONLY:
+                        werror_only.append(key)
                     if args.verbose and not ok:
                         print(f"    miss {f.relative_to(SRC)} ({why})")
                 passed, total = verdicts.count(f"{name} ")
                 print(f"{name:22} {kind:6} {dialect:8} {passed:4}/{total:<4}")
+    print(f"modula2 smoke: {len(werror_only)} refuse keys {WERROR_ONLY}"
+          f"{': ' if werror_only else ''}{', '.join(werror_only)}")
     ok = _expected.judge("modula2 smoke", HERE, verdicts, args.record)
     took = time.monotonic() - start
     print(f"modula2 smoke {'OK' if ok else 'FAILED'} ({took:.1f}s)")

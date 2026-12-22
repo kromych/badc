@@ -2101,13 +2101,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.terminated {
             return IrVal::Void;
         }
+        self.unary_val(op, ov, operand.ty, ty)
+    }
+
+    /// `op ov` for the operand's value `ov` of type `oty`, giving a value of
+    /// type `ty`.
+    fn unary_val(&mut self, op: HirUnaryOp, ov: IrVal, oty: TypeId, ty: TypeId) -> IrVal {
         // Vector unary op
         if let TypeKind::Vector(vi) = self.types().get(ty).clone() {
-            let src = self.as_addr(ov, operand.ty);
+            let src = self.as_addr(ov, oty);
             let dst = self.alloc_vector_temp(ty);
             let soft = self.is_soft_float(vi.child) && op == HirUnaryOp::Neg;
             for i in 0..vi.len {
-                let ev = self.load_lane(src, operand.ty, i);
+                let ev = self.load_lane(src, oty, i);
                 if soft {
                     let rv = self.soft_sign(ev, vi.child, false);
                     self.store_lane(dst, ty, i, rv);
@@ -2121,8 +2127,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         // 128-bit integer unary op
         if self.types().wide_int_signed(ty).is_some() {
-            let src = self.as_addr(ov, operand.ty);
-            let a = self.load_int_limbs(src, operand.ty);
+            let src = self.as_addr(ov, oty);
+            let a = self.load_int_limbs(src, oty);
             let res = match op {
                 HirUnaryOp::Neg if self.safety => {
                     let zero = const_limbs(&mut self.b, 0, a.len());
@@ -2140,7 +2146,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.is_soft_float(ty) && matches!(op, HirUnaryOp::Neg | HirUnaryOp::NegWrap) {
             return self.soft_sign(ov, ty, false);
         }
-        let sv = self.as_scalar(ov, operand.ty);
+        let sv = self.as_scalar(ov, oty);
         IrVal::Scalar(self.emit_scalar_unary(op, sv, ty))
     }
 
@@ -2227,20 +2233,33 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.terminated {
             return IrVal::Void;
         }
+        self.binary_val(op, lv, lhs.ty, rv, rhs.ty, ty)
+    }
 
-        if matches!(op, HirBinOp::Eq | HirBinOp::Ne) && self.types().is_packed(lhs.ty) {
-            let a = self.as_addr(lv, lhs.ty);
-            let b = self.as_addr(rv, rhs.ty);
-            return IrVal::Scalar(self.packed_eq(a, b, lhs.ty, op == HirBinOp::Eq));
+    /// `lv op rv` for the operands' values `lv` of type `lty` and `rv` of
+    /// type `rty`, giving a value of type `ty`.
+    fn binary_val(
+        &mut self,
+        op: HirBinOp,
+        lv: IrVal,
+        lty: TypeId,
+        rv: IrVal,
+        rty: TypeId,
+        ty: TypeId,
+    ) -> IrVal {
+        if matches!(op, HirBinOp::Eq | HirBinOp::Ne) && self.types().is_packed(lty) {
+            let a = self.as_addr(lv, lty);
+            let b = self.as_addr(rv, rty);
+            return IrVal::Scalar(self.packed_eq(a, b, lty, op == HirBinOp::Eq));
         }
 
         // Aggregate optional equality (`==` / `!=` on `?T` where `!optional_null_is_zero(T)`).
         if matches!(op, HirBinOp::Eq | HirBinOp::Ne)
-            && let TypeKind::Optional(child) = self.types().get(lhs.ty).clone()
+            && let TypeKind::Optional(child) = self.types().get(lty).clone()
             && !self.types().optional_null_is_zero(child)
         {
-            let a_addr = self.as_addr(lv, lhs.ty);
-            let b_addr = self.as_addr(rv, rhs.ty);
+            let a_addr = self.as_addr(lv, lty);
+            let b_addr = self.as_addr(rv, rty);
             let foff = self.types().optional_flag_offset(child) as i64;
             let af_addr = self.b.binop_imm(BinOp::Add, a_addr, foff);
             let bf_addr = self.b.binop_imm(BinOp::Add, b_addr, foff);
@@ -2294,23 +2313,23 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
 
         // Vector elementwise binary op
-        if let TypeKind::Vector(lvi) = self.types().get(lhs.ty).clone() {
-            let a_addr = self.as_addr(lv, lhs.ty);
-            let b_addr = self.as_addr(rv, rhs.ty);
+        if let TypeKind::Vector(lvi) = self.types().get(lty).clone() {
+            let a_addr = self.as_addr(lv, lty);
+            let b_addr = self.as_addr(rv, rty);
             let out_ty = match self.types().get(ty) {
                 TypeKind::Vector(_) => ty,
-                _ => lhs.ty,
+                _ => lty,
             };
             let dst = self.alloc_vector_temp(out_ty);
             let out_elem = self.lane_ty(out_ty);
             // A shift's amount is a vector of `Log2Int(T)`, whose lanes are
             // narrower than the shifted operand's.
-            let b_vector = matches!(self.types().get(rhs.ty), TypeKind::Vector(_));
-            let b_child = self.lane_ty(rhs.ty);
+            let b_vector = matches!(self.types().get(rty), TypeKind::Vector(_));
+            let b_child = self.lane_ty(rty);
             for i in 0..lvi.len {
-                let ea = self.load_lane(a_addr, lhs.ty, i);
+                let ea = self.load_lane(a_addr, lty, i);
                 let eb = match b_vector {
-                    true => self.load_lane(b_addr, rhs.ty, i),
+                    true => self.load_lane(b_addr, rty, i),
                     false => self.load_val_from_addr(b_addr, b_child),
                 };
                 if self.is_soft_float(lvi.child)
@@ -2331,13 +2350,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
 
         // An integer wider than 64 bits, as its limbs.
-        if let Some(signed) = self.types().wide_int_signed(lhs.ty) {
-            let a_addr = self.as_addr(lv, lhs.ty);
-            let a = self.load_int_limbs(a_addr, lhs.ty);
+        if let Some(signed) = self.types().wide_int_signed(lty) {
+            let a_addr = self.as_addr(lv, lty);
+            let a = self.load_int_limbs(a_addr, lty);
             if matches!(op, HirBinOp::Shl | HirBinOp::ShlSat | HirBinOp::Shr) {
-                let amt = self.shift_amount(rv, rhs.ty);
+                let amt = self.shift_amount(rv, rty);
                 if op != HirBinOp::ShlSat {
-                    let bits = self.int_bits(lhs.ty).map_or(128, |(_, b)| b);
+                    let bits = self.int_bits(lty).map_or(128, |(_, b)| b);
                     self.check_shift_amount(amt, bits);
                 }
                 let res = match op {
@@ -2351,8 +2370,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 };
                 return self.store_int_limbs(&res, ty);
             }
-            let b_addr = self.as_addr(rv, rhs.ty);
-            let c = self.load_int_limbs(b_addr, rhs.ty);
+            let b_addr = self.as_addr(rv, rty);
+            let c = self.load_int_limbs(b_addr, rty);
             if matches!(
                 op,
                 HirBinOp::Eq
@@ -2374,7 +2393,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 return IrVal::Scalar(cmp_limbs(&mut self.b, bop, &a, &c, signed));
             }
             if matches!(op, HirBinOp::Div | HirBinOp::Rem) {
-                self.check_wide_division(&a, &c, lhs.ty, op == HirBinOp::Div);
+                self.check_wide_division(&a, &c, lty, op == HirBinOp::Div);
             }
             let checked = match op {
                 HirBinOp::Add | HirBinOp::AddSat => Some(HirOverflowOp::Add),
@@ -2410,17 +2429,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return self.store_int_limbs(&res, ty);
         }
 
-        if self.is_soft_float(lhs.ty)
-            && let Some(v) = self.soft_binary(op, lv, rv, lhs.ty)
+        if self.is_soft_float(lty)
+            && let Some(v) = self.soft_binary(op, lv, rv, lty)
         {
             return v;
         }
-        let sa = self.as_scalar(lv, lhs.ty);
+        let sa = self.as_scalar(lv, lty);
         let sb = match op {
-            HirBinOp::ShlSat => self.shift_amount(rv, rhs.ty),
-            _ => self.as_scalar(rv, rhs.ty),
+            HirBinOp::ShlSat => self.shift_amount(rv, rty),
+            _ => self.as_scalar(rv, rty),
         };
-        IrVal::Scalar(self.emit_scalar_binary(op, sa, sb, lhs.ty, ty))
+        IrVal::Scalar(self.emit_scalar_binary(op, sa, sb, lty, ty))
     }
 
     /// The right operand `rv` of type `ty` as a scalar. A saturating shift
@@ -3619,6 +3638,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return IrVal::Void;
         };
         let (f0, f1) = (&s.fields[0], &s.fields[1]);
+        let lv = self.lower_operand(lhs, &[rhs]);
+        let rv = self.lower_expr(rhs);
         if let TypeKind::Vector(vi) = self.types().get(lhs.ty).clone() {
             let lane = |this: &Self, t: TypeId| match this.types().get(t) {
                 TypeKind::Vector(v) => v.child,
@@ -3627,8 +3648,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let b_child = lane(self, rhs.ty);
             let b_vector = b_child != rhs.ty;
             let (signed, bits) = self.types().int_info(vi.child).unwrap_or((false, 64));
-            let lv = self.lower_operand(lhs, &[rhs]);
-            let rv = self.lower_expr(rhs);
             let (aa, ba) = (self.as_addr(lv, lhs.ty), self.as_addr(rv, rhs.ty));
             let dst = self.alloc_temp_addr(tuple_ty);
             let size = self.types().size_of(tuple_ty) as i64;
@@ -3651,40 +3670,51 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             return IrVal::Addr(dst);
         }
-        if let Some(signed) = self.types().wide_int_signed(lhs.ty) {
-            let bits = self.types().int_info(lhs.ty).map_or(128, |(_, b)| b);
-            let n = self.limb_count(lhs.ty);
-            let a = self.lower_limbs_arg(lhs, n);
+        let (res, ov) = self.overflow_val(op, lv, lhs.ty, rv, rhs.ty);
+        let dst = self.alloc_temp_addr(tuple_ty);
+        let a0 = self.b.binop_imm(BinOp::Add, dst, f0.offset as i64);
+        match res[..] {
+            [r] => {
+                self.b.store(a0, r, store_kind_for(self.types(), f0.ty));
+            }
+            _ => store_limbs(&mut self.b, a0, &res),
+        }
+        let a1 = self.b.binop_imm(BinOp::Add, dst, f1.offset as i64);
+        self.b.store(a1, ov, StoreKind::I8);
+        IrVal::Addr(dst)
+    }
+
+    /// `a op c` and its overflow bit, for the operands' values `a` of type
+    /// `aty` and `c` of type `cty`: the result's limbs, one for a type of 64
+    /// bits or fewer.
+    fn overflow_val(
+        &mut self,
+        op: HirOverflowOp,
+        a: IrVal,
+        aty: TypeId,
+        c: IrVal,
+        cty: TypeId,
+    ) -> (Limbs, ValueId) {
+        if let Some(signed) = self.types().wide_int_signed(aty) {
+            let bits = self.types().int_info(aty).map_or(128, |(_, b)| b);
+            let n = self.limb_count(aty);
+            let a = self.limbs_of(a, aty, n);
             let c = match op {
                 HirOverflowOp::Shl => {
-                    let v = self.lower_expr(rhs);
-                    let amt = self.as_scalar(v, rhs.ty);
+                    let amt = self.as_scalar(c, cty);
                     let mut c = const_limbs(&mut self.b, 0, n);
                     c[0] = amt;
                     c
                 }
-                _ => self.lower_limbs_arg(rhs, n),
+                _ => self.limbs_of(c, cty, n),
             };
-            let (res, ov) = overflow_limbs(&mut self.b, op, &a, &c, (signed, bits));
-            let dst = self.alloc_temp_addr(tuple_ty);
-            let a0 = self.b.binop_imm(BinOp::Add, dst, f0.offset as i64);
-            store_limbs(&mut self.b, a0, &res);
-            let a1 = self.b.binop_imm(BinOp::Add, dst, f1.offset as i64);
-            self.b.store(a1, ov, StoreKind::I8);
-            return IrVal::Addr(dst);
+            return overflow_limbs(&mut self.b, op, &a, &c, (signed, bits));
         }
-        let lv = self.lower_expr(lhs);
-        let rv = self.lower_expr(rhs);
-        let sa = self.as_scalar(lv, lhs.ty);
-        let sb = self.as_scalar(rv, rhs.ty);
-        let (signed, bits) = self.types().int_info(lhs.ty).unwrap_or((false, 64));
+        let sa = self.as_scalar(a, aty);
+        let sb = self.as_scalar(c, cty);
+        let (signed, bits) = self.types().int_info(aty).unwrap_or((false, 64));
         let (res, ov) = self.lower_int_overflow_scalar(op, sa, sb, signed, bits);
-        let dst = self.alloc_temp_addr(tuple_ty);
-        let a0 = self.b.binop_imm(BinOp::Add, dst, f0.offset as i64);
-        self.b.store(a0, res, store_kind_for(self.types(), f0.ty));
-        let a1 = self.b.binop_imm(BinOp::Add, dst, f1.offset as i64);
-        self.b.store(a1, ov, StoreKind::I8);
-        IrVal::Addr(dst)
+        (vec![res], ov)
     }
 
     /// `a op c` on the integer type `ty` wider than 64 bits: saturated when
@@ -3734,17 +3764,17 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         add_limbs(&mut self.b, &min, &ones)
     }
 
-    /// The integer `expr` in `n` limbs, extended from its own width.
-    fn lower_limbs_arg(&mut self, expr: &HirExpr, n: usize) -> Limbs {
-        let v = self.lower_expr(expr);
-        if let Some(signed) = self.types().wide_int_signed(expr.ty) {
-            let addr = self.as_addr(v, expr.ty);
-            let v = self.load_int_limbs(addr, expr.ty);
+    /// The integer value `v` of type `ty` in `n` limbs, extended from its
+    /// own width.
+    fn limbs_of(&mut self, v: IrVal, ty: TypeId, n: usize) -> Limbs {
+        if let Some(signed) = self.types().wide_int_signed(ty) {
+            let addr = self.as_addr(v, ty);
+            let v = self.load_int_limbs(addr, ty);
             self.extend_limbs(&v, signed, n)
         } else {
-            let sv = self.as_scalar(v, expr.ty);
-            let signed = expr.ty == TypeId::COMPTIME_INT
-                || self.types().int_info(expr.ty).is_some_and(|(s, _)| s);
+            let sv = self.as_scalar(v, ty);
+            let signed =
+                ty == TypeId::COMPTIME_INT || self.types().int_info(ty).is_some_and(|(s, _)| s);
             self.extend_limbs(&[sv], signed, n)
         }
     }
@@ -3787,151 +3817,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.store_lane(dst, ty, i, IrVal::Scalar(rv));
             }
             return IrVal::Addr(dst);
-        }
-
-        // `@shlExact` and `@shrExact` on an integer wider than 64 bits.
-        if let Some(in_ty) = args.first().map(|a| a.ty)
-            && let Some(signed) = self.types().wide_int_signed(in_ty)
-            && matches!(op, HirBuiltinOp::ShlExact | HirBuiltinOp::ShrExact)
-        {
-            let bits = self.types().int_info(in_ty).map_or(128, |(_, b)| b);
-            let a = self.lower_limbs_arg(&args[0], self.limb_count(in_ty));
-            let v = self.lower_expr(&args[1]);
-            let amt = self.as_scalar(v, args[1].ty);
-            self.check_shift_amount(amt, bits);
-            let res = if op == HirBuiltinOp::ShlExact {
-                let mut c = const_limbs(&mut self.b, 0, a.len());
-                c[0] = amt;
-                let ov_op = HirOverflowOp::Shl;
-                let (res, ov) = overflow_limbs(&mut self.b, ov_op, &a, &c, (signed, bits));
-                if self.safety {
-                    self.check_or_panic(ov, PanicFn::ShlOverflow);
-                }
-                res
-            } else {
-                let res = shr_limbs(&mut self.b, &a, amt, signed);
-                if self.safety {
-                    let back = shl_limbs(&mut self.b, &res, amt);
-                    let lost = cmp_limbs(&mut self.b, BinOp::Ne, &back, &a, false);
-                    self.check_or_panic(lost, PanicFn::ShrOverflow);
-                }
-                res
-            };
-            return self.store_int_limbs(&res, ty);
-        }
-
-        // 128-bit integer builtins (`@divTrunc`, `@divExact`, `@divFloor`, `@rem`, `@mod`, `@abs`, `@min`, `@max`).
-        if let Some(in_ty) = args.first().map(|a| a.ty)
-            && let Some(signed) = self.types().wide_int_signed(in_ty)
-            && self.types().wide_int_signed(ty).is_some()
-            && matches!(
-                op,
-                HirBuiltinOp::DivExact
-                    | HirBuiltinOp::DivTrunc
-                    | HirBuiltinOp::Rem
-                    | HirBuiltinOp::DivFloor
-                    | HirBuiltinOp::DivCeil
-                    | HirBuiltinOp::Mod
-                    | HirBuiltinOp::Abs
-                    | HirBuiltinOp::Min
-                    | HirBuiltinOp::Max
-            )
-        {
-            let n = self.limb_count(in_ty);
-            let a = self.lower_limbs_arg(&args[0], n);
-            let quotient = !matches!(op, HirBuiltinOp::Rem | HirBuiltinOp::Mod);
-            let divisor = match op {
-                HirBuiltinOp::Abs | HirBuiltinOp::Min | HirBuiltinOp::Max => None,
-                _ => Some(self.lower_limbs_arg(&args[1], n)),
-            };
-            if let Some(c) = &divisor {
-                self.check_wide_division(&a, c, in_ty, quotient);
-            }
-            let b = divisor.unwrap_or_else(|| a.clone());
-            let top = |v: &[ValueId]| v[v.len() - 1];
-            let res = match op {
-                HirBuiltinOp::DivExact | HirBuiltinOp::DivTrunc => {
-                    let q = self.divmod_limbs(&a, &b, signed, false);
-                    if op == HirBuiltinOp::DivExact && self.safety {
-                        let back = mul_limbs(&mut self.b, &q, &b);
-                        let inexact = cmp_limbs(&mut self.b, BinOp::Ne, &back, &a, false);
-                        self.check_or_panic(inexact, PanicFn::ExactDivisionRemainder);
-                    }
-                    q
-                }
-                HirBuiltinOp::Rem => self.divmod_limbs(&a, &b, signed, true),
-                HirBuiltinOp::DivFloor if !signed => self.divmod_limbs(&a, &b, false, false),
-                HirBuiltinOp::DivFloor => {
-                    let q = self.divmod_limbs(&a, &b, true, false);
-                    let r = self.divmod_limbs(&a, &b, true, true);
-                    let r_nz = self.limbs_nonzero(&r);
-                    let sx = self.b.binop(BinOp::Xor, top(&a), top(&b));
-                    let diff = self.b.binop_imm(BinOp::Lt, sx, 0);
-                    let adj = self.b.binop(BinOp::And, r_nz, diff);
-                    let adj = self.extend_limbs(&[adj], false, n);
-                    sub_limbs(&mut self.b, &q, &adj)
-                }
-                HirBuiltinOp::DivCeil => {
-                    let q = self.divmod_limbs(&a, &b, signed, false);
-                    let r = self.divmod_limbs(&a, &b, signed, true);
-                    let r_nz = self.limbs_nonzero(&r);
-                    let adj = if signed {
-                        let sx = self.b.binop(BinOp::Xor, top(&a), top(&b));
-                        let same = self.b.binop_imm(BinOp::Ge, sx, 0);
-                        self.b.binop(BinOp::And, r_nz, same)
-                    } else {
-                        r_nz
-                    };
-                    let adj = self.extend_limbs(&[adj], false, n);
-                    add_limbs(&mut self.b, &q, &adj)
-                }
-                HirBuiltinOp::Mod if !signed => self.divmod_limbs(&a, &b, false, true),
-                HirBuiltinOp::Mod => {
-                    let r = self.divmod_limbs(&a, &b, true, true);
-                    let r_nz = self.limbs_nonzero(&r);
-                    let fix = self.mod_needs_divisor(r_nz, top(&r), top(&b));
-                    let r_plus = add_limbs(&mut self.b, &r, &b);
-                    self.select_limbs(fix, &r_plus, &r)
-                }
-                HirBuiltinOp::Abs if !signed => a,
-                HirBuiltinOp::Abs => {
-                    let is_neg = self.b.binop_imm(BinOp::Lt, top(&a), 0);
-                    let na = neg_limbs(&mut self.b, &a);
-                    self.select_limbs(is_neg, &na, &a)
-                }
-                HirBuiltinOp::Min | HirBuiltinOp::Max => {
-                    let mut cur = a;
-                    let cmp_op = match (op, signed) {
-                        (HirBuiltinOp::Min, true) => BinOp::Lt,
-                        (HirBuiltinOp::Min, false) => BinOp::Ult,
-                        (HirBuiltinOp::Max, true) => BinOp::Gt,
-                        _ => BinOp::Ugt,
-                    };
-                    for arg in &args[1..] {
-                        let b = self.lower_limbs_arg(arg, n);
-                        let take_b = cmp_limbs(&mut self.b, cmp_op, &b, &cur, signed);
-                        cur = self.select_limbs(take_b, &b, &cur);
-                    }
-                    cur
-                }
-                _ => a,
-            };
-            return self.store_int_limbs(&res, ty);
-        }
-        if let Some(in_ty) = args.first().map(|a| a.ty)
-            && let Some(signed) = self.types().wide_int_signed(in_ty)
-            && matches!(
-                op,
-                HirBuiltinOp::PopCount
-                    | HirBuiltinOp::Clz
-                    | HirBuiltinOp::Ctz
-                    | HirBuiltinOp::ByteSwap
-                    | HirBuiltinOp::BitReverse
-            )
-        {
-            let bits = self.types().bit_size_of(in_ty) as u16;
-            let a = self.lower_limbs_arg(&args[0], self.limb_count(in_ty));
-            return self.emit_bits_limbs(op, &a, signed, bits, ty);
         }
 
         match op {
@@ -4194,23 +4079,170 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 self.b.switch_to(bb_done);
                 IrVal::Addr(dst)
             }
-            _ if Self::soft_builtin_covers(op)
-                && args.first().is_some_and(|a| self.is_soft_float(a.ty)) =>
-            {
+            _ => {
                 let refs: Vec<&HirExpr> = args.iter().collect();
                 let vals = self.lower_operands(&refs);
-                self.soft_builtin(op, &vals, args[0].ty)
-            }
-            _ => {
-                let mut scalars = Vec::with_capacity(args.len());
-                for a in args {
-                    let v = self.lower_expr(a);
-                    scalars.push(self.as_scalar(v, a.ty));
-                }
-                let in_ty = args.first().map(|a| a.ty).unwrap_or(ty);
-                IrVal::Scalar(self.emit_scalar_builtin(op, &scalars, in_ty, ty))
+                let ops: Vec<(IrVal, TypeId)> =
+                    vals.into_iter().zip(refs.iter().map(|a| a.ty)).collect();
+                self.builtin_val(op, &ops, ty)
             }
         }
+    }
+
+    /// `op` on the operands' values `args`, each with its type, giving a
+    /// value of type `ty`.
+    fn builtin_val(&mut self, op: HirBuiltinOp, args: &[(IrVal, TypeId)], ty: TypeId) -> IrVal {
+        // `@shlExact` and `@shrExact` on an integer wider than 64 bits.
+        if let Some(in_ty) = args.first().map(|a| a.1)
+            && let Some(signed) = self.types().wide_int_signed(in_ty)
+            && matches!(op, HirBuiltinOp::ShlExact | HirBuiltinOp::ShrExact)
+        {
+            let bits = self.types().int_info(in_ty).map_or(128, |(_, b)| b);
+            let a = self.limbs_of(args[0].0, in_ty, self.limb_count(in_ty));
+            let amt = self.as_scalar(args[1].0, args[1].1);
+            self.check_shift_amount(amt, bits);
+            let res = if op == HirBuiltinOp::ShlExact {
+                let mut c = const_limbs(&mut self.b, 0, a.len());
+                c[0] = amt;
+                let ov_op = HirOverflowOp::Shl;
+                let (res, ov) = overflow_limbs(&mut self.b, ov_op, &a, &c, (signed, bits));
+                if self.safety {
+                    self.check_or_panic(ov, PanicFn::ShlOverflow);
+                }
+                res
+            } else {
+                let res = shr_limbs(&mut self.b, &a, amt, signed);
+                if self.safety {
+                    let back = shl_limbs(&mut self.b, &res, amt);
+                    let lost = cmp_limbs(&mut self.b, BinOp::Ne, &back, &a, false);
+                    self.check_or_panic(lost, PanicFn::ShrOverflow);
+                }
+                res
+            };
+            return self.store_int_limbs(&res, ty);
+        }
+
+        // 128-bit integer builtins (`@divTrunc`, `@divExact`, `@divFloor`, `@rem`, `@mod`, `@abs`, `@min`, `@max`).
+        if let Some(in_ty) = args.first().map(|a| a.1)
+            && let Some(signed) = self.types().wide_int_signed(in_ty)
+            && self.types().wide_int_signed(ty).is_some()
+            && matches!(
+                op,
+                HirBuiltinOp::DivExact
+                    | HirBuiltinOp::DivTrunc
+                    | HirBuiltinOp::Rem
+                    | HirBuiltinOp::DivFloor
+                    | HirBuiltinOp::DivCeil
+                    | HirBuiltinOp::Mod
+                    | HirBuiltinOp::Abs
+                    | HirBuiltinOp::Min
+                    | HirBuiltinOp::Max
+            )
+        {
+            let n = self.limb_count(in_ty);
+            let a = self.limbs_of(args[0].0, in_ty, n);
+            let quotient = !matches!(op, HirBuiltinOp::Rem | HirBuiltinOp::Mod);
+            let divisor = match op {
+                HirBuiltinOp::Abs | HirBuiltinOp::Min | HirBuiltinOp::Max => None,
+                _ => Some(self.limbs_of(args[1].0, args[1].1, n)),
+            };
+            if let Some(c) = &divisor {
+                self.check_wide_division(&a, c, in_ty, quotient);
+            }
+            let b = divisor.unwrap_or_else(|| a.clone());
+            let top = |v: &[ValueId]| v[v.len() - 1];
+            let res = match op {
+                HirBuiltinOp::DivExact | HirBuiltinOp::DivTrunc => {
+                    let q = self.divmod_limbs(&a, &b, signed, false);
+                    if op == HirBuiltinOp::DivExact && self.safety {
+                        let back = mul_limbs(&mut self.b, &q, &b);
+                        let inexact = cmp_limbs(&mut self.b, BinOp::Ne, &back, &a, false);
+                        self.check_or_panic(inexact, PanicFn::ExactDivisionRemainder);
+                    }
+                    q
+                }
+                HirBuiltinOp::Rem => self.divmod_limbs(&a, &b, signed, true),
+                HirBuiltinOp::DivFloor if !signed => self.divmod_limbs(&a, &b, false, false),
+                HirBuiltinOp::DivFloor => {
+                    let q = self.divmod_limbs(&a, &b, true, false);
+                    let r = self.divmod_limbs(&a, &b, true, true);
+                    let r_nz = self.limbs_nonzero(&r);
+                    let sx = self.b.binop(BinOp::Xor, top(&a), top(&b));
+                    let diff = self.b.binop_imm(BinOp::Lt, sx, 0);
+                    let adj = self.b.binop(BinOp::And, r_nz, diff);
+                    let adj = self.extend_limbs(&[adj], false, n);
+                    sub_limbs(&mut self.b, &q, &adj)
+                }
+                HirBuiltinOp::DivCeil => {
+                    let q = self.divmod_limbs(&a, &b, signed, false);
+                    let r = self.divmod_limbs(&a, &b, signed, true);
+                    let r_nz = self.limbs_nonzero(&r);
+                    let adj = if signed {
+                        let sx = self.b.binop(BinOp::Xor, top(&a), top(&b));
+                        let same = self.b.binop_imm(BinOp::Ge, sx, 0);
+                        self.b.binop(BinOp::And, r_nz, same)
+                    } else {
+                        r_nz
+                    };
+                    let adj = self.extend_limbs(&[adj], false, n);
+                    add_limbs(&mut self.b, &q, &adj)
+                }
+                HirBuiltinOp::Mod if !signed => self.divmod_limbs(&a, &b, false, true),
+                HirBuiltinOp::Mod => {
+                    let r = self.divmod_limbs(&a, &b, true, true);
+                    let r_nz = self.limbs_nonzero(&r);
+                    let fix = self.mod_needs_divisor(r_nz, top(&r), top(&b));
+                    let r_plus = add_limbs(&mut self.b, &r, &b);
+                    self.select_limbs(fix, &r_plus, &r)
+                }
+                HirBuiltinOp::Abs if !signed => a,
+                HirBuiltinOp::Abs => {
+                    let is_neg = self.b.binop_imm(BinOp::Lt, top(&a), 0);
+                    let na = neg_limbs(&mut self.b, &a);
+                    self.select_limbs(is_neg, &na, &a)
+                }
+                HirBuiltinOp::Min | HirBuiltinOp::Max => {
+                    let mut cur = a;
+                    let cmp_op = match (op, signed) {
+                        (HirBuiltinOp::Min, true) => BinOp::Lt,
+                        (HirBuiltinOp::Min, false) => BinOp::Ult,
+                        (HirBuiltinOp::Max, true) => BinOp::Gt,
+                        _ => BinOp::Ugt,
+                    };
+                    for &(v, t) in &args[1..] {
+                        let b = self.limbs_of(v, t, n);
+                        let take_b = cmp_limbs(&mut self.b, cmp_op, &b, &cur, signed);
+                        cur = self.select_limbs(take_b, &b, &cur);
+                    }
+                    cur
+                }
+                _ => a,
+            };
+            return self.store_int_limbs(&res, ty);
+        }
+        if let Some(in_ty) = args.first().map(|a| a.1)
+            && let Some(signed) = self.types().wide_int_signed(in_ty)
+            && matches!(
+                op,
+                HirBuiltinOp::PopCount
+                    | HirBuiltinOp::Clz
+                    | HirBuiltinOp::Ctz
+                    | HirBuiltinOp::ByteSwap
+                    | HirBuiltinOp::BitReverse
+            )
+        {
+            let bits = self.types().bit_size_of(in_ty) as u16;
+            let a = self.limbs_of(args[0].0, in_ty, self.limb_count(in_ty));
+            return self.emit_bits_limbs(op, &a, signed, bits, ty);
+        }
+
+        if Self::soft_builtin_covers(op) && args.first().is_some_and(|a| self.is_soft_float(a.1)) {
+            let vals: Vec<IrVal> = args.iter().map(|a| a.0).collect();
+            return self.soft_builtin(op, &vals, args[0].1);
+        }
+        let scalars: Vec<ValueId> = args.iter().map(|&(v, t)| self.as_scalar(v, t)).collect();
+        let in_ty = args.first().map_or(ty, |a| a.1);
+        IrVal::Scalar(self.emit_scalar_builtin(op, &scalars, in_ty, ty))
     }
 
     fn extract_ptr_and_len(&mut self, val: IrVal, ty: TypeId) -> (ValueId, Option<ValueId>) {

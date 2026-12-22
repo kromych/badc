@@ -1324,6 +1324,8 @@ impl Checker {
             });
         }
 
+        // Shift operands promote as well, rather than the result taking the first
+        // operand's type (6.7.39.1): the reference compiler's typing, which code relies on.
         let Some(mut common) = self.types.promote_numeric(hl.ty, hr.ty) else {
             return self.err(
                 loc,

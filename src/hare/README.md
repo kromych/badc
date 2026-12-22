@@ -242,6 +242,13 @@ macOS arm64, and Windows x64 and arm64, as the gate runs it on each lane.
   folds a constant shift past the width to 0 while its run time takes the
   amount modulo the width, does not reverse a negative amount, and stops on a
   constant shift by a signed amount.
+- **Shift result types**: the operands of a shift promote as those of
+  arithmetic do (specification 6.8), as `harec` 0.26.3 types them and the
+  standard library relies on: `(x: u8) << (n: u32)` is a `u32`, a flexible
+  first operand takes the amount's type, and operands of different signedness
+  are refused. The specification gives a shift its first operand's type
+  (6.7.39.1), under which the standard library's byte assembly
+  `buf[0] << 24u32` yields 0.
 - **Float-to-integer conversions**: a float outside the integer type's
   range converts by truncation saturated to the 64-bit signed or unsigned
   range, a NaN giving 0, and the result wraps to the type's width, in

@@ -1779,6 +1779,22 @@ fn h(x: (*int | nullable *int | void)) void = {
     assert_eq!(got, want);
 }
 
+/// Shift operands of different signedness do not promote (6.8.4), so the
+/// shift is refused, as in harec 0.26.3.
+#[test]
+fn a_shift_of_operands_of_different_signedness_is_refused() {
+    for (l, r) in [("i8", "u8"), ("u32", "i32"), ("u8", "int")] {
+        let src = format!("fn f(x: {l}, n: {r}) void = {{ let y = x << n; }};\n");
+        let err = parse_and_check(&[("t.ha", &src)], CheckOptions::new(Target::LinuxX64))
+            .map(|_| ())
+            .expect_err(&src);
+        assert!(
+            format!("{err}").contains(&format!("incompatible operand types '{l}' and '{r}'")),
+            "{src}: {err}"
+        );
+    }
+}
+
 /// An if expression is outside the translation compatible subset (6.9.1), with or
 /// without a branch that the result type reduction converts member by member.
 #[test]

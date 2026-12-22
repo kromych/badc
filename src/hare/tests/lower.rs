@@ -2108,6 +2108,40 @@ export fn main() void = { _ = test_main(); };
     run_vm_and_jit(src, 0);
 }
 
+/// A shift's operands promote as arithmetic operands do (6.8), as harec 0.26.3
+/// types them: a narrower first operand widens to the amount's type, and a
+/// flexible one takes it.
+#[test]
+fn a_shift_takes_the_promoted_type_of_its_operands() {
+    let src = "\
+def P16: u16 = 0xFFu8 << 8u16;
+export fn test_main() int = {
+\tlet x: u8 = 0x80;
+\tlet n: u32 = 1;
+\tlet y = x << n;
+\tlet py: *u32 = &y;
+\tif (*py != 0x100) return 1;
+\tlet k: u64 = 32;
+\tlet z = 0xFFu8 << k;
+\tlet pz: *u64 = &z;
+\tif (*pz != 0xFF00000000) return 2;
+\tlet v: u8 = 0xF0;
+\tlet s: size = 4;
+\tlet w = v >> s;
+\tlet pw: *size = &w;
+\tif (*pw != 0xF) return 3;
+\tlet b: size = 4;
+\tlet sz = if (b == 0) 0z else 1 << (b - 1);
+\tlet ps: *size = &sz;
+\tif (*ps != 8) return 4;
+\tif (P16 != 0xFF00) return 5;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
 /// A float out of the type's range saturates to 64 bits, a NaN giving 0, and
 /// wraps to the type (6.7.36.11), as a constant and at run time.
 #[test]

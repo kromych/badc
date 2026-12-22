@@ -140,10 +140,10 @@ const c = (body, flags = "-O") => ({ flags, files: [{ name: "main.c", content: H
   console.log("5. the choice of the engine: ok");
 }
 
-// 6. site/worker.js: a run by each engine answers with the same messages, a
-//    stop drops a waiting program, and a fault leaves the worker as it was.
-{
-  const worker = startSiteWorker();
+// site/worker.js with the module loaded: `next` resolves to its next message
+// of a type, and `inbox` holds those not asked for.
+async function openWorker(url) {
+  const worker = startSiteWorker(url);
   const inbox = [];
   let wake = null;
   worker.on("message", (m) => (inbox.push(m), wake?.()));
@@ -156,7 +156,14 @@ const c = (body, flags = "-O") => ({ flags, files: [{ name: "main.c", content: H
   };
   await next("loaded");
   worker.postMessage({ type: "init", module: pg.module });
-  await next("ready");
+  assert.equal((await next("ready")).type, "ready");
+  return { worker, inbox, next };
+}
+
+// 6. site/worker.js: a run by each engine answers with the same messages, a
+//    stop drops a waiting program, and a fault leaves the worker as it was.
+{
+  const { worker, inbox, next } = await openWorker();
   const run = (id, engine, body) =>
     worker.postMessage({ type: "run", id, mode: "run", engine, target: "linux-x64", binaryKind: "exe", activeFile: "main.c", ...c(body) });
   const loop = 'int main(void) { int f = 0; pg_init(8, 8, "loop"); while (pg_frame()) { pg_clear(f); printf("%d\\n", f++); } return f; }';
@@ -192,6 +199,23 @@ const c = (body, flags = "-O") => ({ flags, files: [{ name: "main.c", content: H
   assert.ok(!inbox.some((m) => m.id === 4 && m.type === "result"), "a stopped run has no result");
   await worker.terminate();
   console.log("6. site/worker.js under each engine: ok");
+}
+
+// 7. Where WebAssembly.Suspending is missing the interpreter runs a program,
+//    and a run that insists on WebAssembly is an error.
+{
+  const site = JSON.stringify(new URL("./site/worker.js", import.meta.url).href);
+  const source = `self.location = { href: ${site} }; delete WebAssembly.Suspending; await import(${site});`;
+  const { worker, next } = await openWorker(`data:text/javascript,${encodeURIComponent(source)}`);
+  const run = { type: "run", mode: "run", target: "linux-x64", binaryKind: "exe", activeFile: "main.c", ...c("int main(void) { return 9; }") };
+  worker.postMessage({ ...run, id: 1, engine: "auto" });
+  const { meta } = await next("result");
+  assert.deepEqual([meta.exit_code, meta.engine], [9, "interp"]);
+  assert.match(meta.engine_note, /WebAssembly\.Suspending/);
+  worker.postMessage({ ...run, id: 2, engine: "wasm" });
+  assert.match((await next("error")).message, /the Wasm engine cannot run this: .*WebAssembly\.Suspending/);
+  await worker.terminate();
+  console.log("7. a browser without suspension: ok");
 }
 
 console.log("all Wasm engine checks passed");

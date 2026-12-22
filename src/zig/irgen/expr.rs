@@ -2262,7 +2262,10 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     continue;
                 }
                 let sa = self.as_scalar(ea, lvi.child);
-                let sb = self.as_scalar(eb, b_child);
+                let sb = match op {
+                    HirBinOp::ShlSat => self.shift_amount(eb, b_child),
+                    _ => self.as_scalar(eb, b_child),
+                };
                 let r = self.emit_scalar_binary(op, sa, sb, lvi.child, out_elem);
                 self.store_lane(dst, out_ty, i, IrVal::Scalar(r));
             }
@@ -2274,12 +2277,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let a_addr = self.as_addr(lv, lhs.ty);
             let a = self.load_int_limbs(a_addr, lhs.ty);
             if matches!(op, HirBinOp::Shl | HirBinOp::ShlSat | HirBinOp::Shr) {
-                let amt = if self.types().wide_int_signed(rhs.ty).is_some() {
-                    let r_addr = self.as_addr(rv, rhs.ty);
-                    self.b.load(r_addr, LoadKind::I64)
-                } else {
-                    self.as_scalar(rv, rhs.ty)
-                };
+                let amt = self.shift_amount(rv, rhs.ty);
                 if op != HirBinOp::ShlSat {
                     let bits = self.int_bits(lhs.ty).map_or(128, |(_, b)| b);
                     self.check_shift_amount(amt, bits);
@@ -2360,8 +2358,29 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return v;
         }
         let sa = self.as_scalar(lv, lhs.ty);
-        let sb = self.as_scalar(rv, rhs.ty);
+        let sb = match op {
+            HirBinOp::ShlSat => self.shift_amount(rv, rhs.ty),
+            _ => self.as_scalar(rv, rhs.ty),
+        };
         IrVal::Scalar(self.emit_scalar_binary(op, sa, sb, lhs.ty, ty))
+    }
+
+    /// The right operand `rv` of type `ty` as a scalar. A saturating shift
+    /// amount wider than 64 bits saturates to `u64::MAX`, past every width.
+    fn shift_amount(&mut self, rv: IrVal, ty: TypeId) -> ValueId {
+        if self.types().wide_int_signed(ty).is_none() {
+            return self.as_scalar(rv, ty);
+        }
+        let addr = self.as_addr(rv, ty);
+        let limbs = self.load_int_limbs(addr, ty);
+        let mut high = limbs[1];
+        for &l in &limbs[2..] {
+            high = self.b.binop(BinOp::Or, high, l);
+        }
+        let past = self.b.binop_imm(BinOp::Ne, high, 0);
+        let zero = self.b.imm(0);
+        let mask = self.b.binop(BinOp::Sub, zero, past);
+        self.b.binop(BinOp::Or, limbs[0], mask)
     }
 
     fn emit_scalar_binary(
@@ -3510,13 +3529,23 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 (prod, ov)
             }
             HirOverflowOp::Shl => {
-                let raw = self.b.binop(BinOp::Shl, sa, sb);
+                // An amount at or past the width shifts every bit out: the
+                // result is 0, and it overflows unless the operand is 0.
+                let fits = self.b.binop_imm(BinOp::Ult, sb, i64::from(bits));
+                let zero = self.b.imm(0);
+                let mask = self.b.binop(BinOp::Sub, zero, fits);
+                let amt = self.b.binop(BinOp::And, sb, mask);
+                let raw = self.b.binop(BinOp::Shl, sa, amt);
                 let sh = normalize_int(&mut self.b, raw, signed, bits);
                 let back = self
                     .b
-                    .binop(if signed { BinOp::Shr } else { BinOp::Shru }, sh, sb);
-                let ov = self.b.binop(BinOp::Ne, back, sa);
-                (sh, ov)
+                    .binop(if signed { BinOp::Shr } else { BinOp::Shru }, sh, amt);
+                let lost = self.b.binop(BinOp::Ne, back, sa);
+                let nonzero = self.b.binop_imm(BinOp::Ne, sa, 0);
+                let ov = self.b.binop(BinOp::Xor, lost, nonzero);
+                let ov = self.b.binop(BinOp::And, ov, mask);
+                let ov = self.b.binop(BinOp::Xor, ov, nonzero);
+                (self.b.binop(BinOp::And, sh, mask), ov)
             }
         }
     }

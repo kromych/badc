@@ -2401,6 +2401,53 @@ pub fn main() u8 {
     );
 }
 
+/// A saturating shift by a run-time amount at or past the operand's width
+/// saturates, or stays 0 for a 0 operand, at every width: the amount is not
+/// taken modulo the register width. An amount wider than 64 bits counts in
+/// full. Each result is checked against the comptime result.
+#[test]
+fn a_saturating_shift_by_its_width_or_more_saturates() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn sweep(comptime T: type) u32 {
+    const w = @bitSizeOf(T);
+    const signed = @typeInfo(T).int.signedness == .signed;
+    var bad: u32 = 0;
+    inline for (.{ 0, 1, 3, -1, -2, (1 << (w - 2)) - 1 }) |x0| {
+        if (signed or x0 >= 0) {
+            const x: T = x0;
+            var rx = x;
+            _ = &rx;
+            inline for (.{ w - 1, w, 63, 64, 65, 127, 128, 255 }) |n| {
+                var rn: u8 = n;
+                _ = &rn;
+                const want = comptime (x <<| n);
+                if (rx <<| rn != want) bad += 1;
+                const v: @Vector(2, T) = .{ rx, 1 };
+                const vn: @Vector(2, u8) = .{ rn, rn };
+                if (w <= 64 and (v <<| vn)[0] != want) bad += 1;
+            }
+            var wide: u128 = 1 << 64;
+            _ = &wide;
+            const sat: T = if (x == 0) 0 else if (x < 0) std.math.minInt(T) else std.math.maxInt(T);
+            if (rx <<| wide != sat) bad += 1;
+        }
+    }
+    return bad;
+}
+pub fn main() u8 {
+    var bad: u32 = 0;
+    inline for (.{ u7, i7, u8, i8, u16, i16, u32, i32, u33, u63, i63, u64, i64, u65, u100, i100, u128, i128 }) |T| {
+        bad += sweep(T);
+    }
+    return @intCast(@min(bad, 255));
+}
+"#,
+        0,
+    );
+}
+
 /// A comptime number has no run-time type of its own. A shift needs a
 /// fixed-size left operand unless its amount is comptime-known, a
 /// saturating shift takes a comptime amount clamped to the bit count and

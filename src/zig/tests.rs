@@ -210,7 +210,7 @@ pub fn main() u8 {
 fn a_comptime_reduce_gives_the_run_time_value() {
     run_zig_both(
         r#"
-const ReduceOp = enum { Add, Mul, And, Or, Xor, Min, Max };
+const ReduceOp = @import("std").builtin.ReduceOp;
 fn same(a: anytype, b: @TypeOf(a)) bool {
     return a == b or (@typeInfo(@TypeOf(a)) == .float and a != a and b != b);
 }
@@ -277,6 +277,49 @@ pub fn main() u8 {
 "#,
         0,
     );
+}
+
+/// `@reduce` takes its operation as an enum literal or as a value of
+/// `std.builtin.ReduceOp`, at comptime and at run time.
+#[test]
+fn reduce_takes_a_std_builtin_reduce_op() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+fn red(comptime op: std.builtin.ReduceOp, v: @Vector(4, u8)) u8 {
+    return @reduce(op, v);
+}
+pub fn main() u8 {
+    var v: @Vector(4, u8) = .{ 1, 2, 3, 4 };
+    _ = &v;
+    var r: u8 = 0;
+    if (red(.Add, v) == 10) r |= 1;
+    if (red(.Mul, v) == 24) r |= 2;
+    if (red(.Max, v) == 4) r |= 4;
+    if (red(.Min, v) == 1) r |= 8;
+    if (red(.Xor, v) == 4) r |= 16;
+    if (red(.Or, v) == 7) r |= 32;
+    if (red(.And, v) == 0) r |= 64;
+    const ops = [_]std.builtin.ReduceOp{ .Mul, .Max };
+    const c = comptime @reduce(ops[0], @Vector(2, u8){ 3, 5 });
+    if (c == 15 and @reduce(ops[1], v) == 4) r |= 128;
+    return r;
+}
+"#,
+        255,
+    );
+    for src in [
+        "pub fn main() u8 { var v: @Vector(2, u8) = .{ 1, 2 }; _ = &v; return @reduce(.Foo, v); }",
+        "pub fn main() u8 { return comptime @reduce(.Foo, @Vector(2, u8){ 1, 2 }); }",
+    ] {
+        let errs = compile_errors(src);
+        let want = "enum `lang.ReduceOp` has no member named `Foo`";
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+        assert_eq!(errs.len(), 1, "{src}: {errs:?}");
+    }
 }
 
 #[test]

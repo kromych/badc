@@ -12,6 +12,7 @@ use crate::zig::span::Span;
 use crate::zig::types::*;
 
 use super::comptime_val::*;
+use crate::zig::hir::HirReduceOp;
 
 /// A sequence's typed elements and, when they share one, the element type
 /// and sentinel.
@@ -1194,9 +1195,15 @@ impl Sema {
                     return Some(TypedComptime::new(elem_ty, ComptimeVal::RuntimeValue));
                 }
                 let elems = self.extract_val_list(&vec_cv.val)?;
-                let op = match &op_cv.val {
-                    ComptimeVal::EnumLiteral(s) => s.as_str(),
-                    _ => "Add",
+                let at = self.files[file.0 as usize].ast.expr(*args.first()?).span;
+                let op = match self.reduce_op(file, at, Some(&op_cv))? {
+                    HirReduceOp::And => "And",
+                    HirReduceOp::Or => "Or",
+                    HirReduceOp::Xor => "Xor",
+                    HirReduceOp::Min => "Min",
+                    HirReduceOp::Max => "Max",
+                    HirReduceOp::Add => "Add",
+                    HirReduceOp::Mul => "Mul",
                 };
                 if self.types.int_info(elem_ty).is_some() {
                     let mut acc = TypedComptime::new(elem_ty, elems.first()?.clone());
@@ -1244,6 +1251,36 @@ impl Sema {
                 None
             }
         }
+    }
+
+    /// The operation of `@reduce` that `op`, a `ReduceOp` or an enum literal,
+    /// names; `None` after an error.
+    pub(crate) fn reduce_op(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: Option<&TypedComptime>,
+    ) -> Option<HirReduceOp> {
+        let name = op.and_then(|c| self.enum_tag_name(c));
+        let op = match name.as_deref() {
+            Some("And") => HirReduceOp::And,
+            Some("Or") => HirReduceOp::Or,
+            Some("Xor") => HirReduceOp::Xor,
+            Some("Min") => HirReduceOp::Min,
+            Some("Max") => HirReduceOp::Max,
+            Some("Add") => HirReduceOp::Add,
+            Some("Mul") => HirReduceOp::Mul,
+            Some(n) => {
+                let msg = format!("enum `lang.ReduceOp` has no member named `{n}`");
+                self.err(file, span, msg);
+                return None;
+            }
+            None => {
+                self.err(file, span, "unable to resolve comptime value");
+                return None;
+            }
+        };
+        Some(op)
     }
 
     /// One step of an integer `@reduce` at the lane type of `a`. `.Add` and

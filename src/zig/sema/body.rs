@@ -11912,17 +11912,9 @@ impl<'a> FnAnalyzer<'a> {
                 let op_cv = self
                     .sema
                     .eval_comptime_expr(self.file, self.cid, env, args[0], None);
-                let op = match op_cv.as_ref().map(|c| &c.val) {
-                    Some(ComptimeVal::EnumLiteral(s)) => match s.as_str() {
-                        "And" => HirReduceOp::And,
-                        "Or" => HirReduceOp::Or,
-                        "Xor" => HirReduceOp::Xor,
-                        "Min" => HirReduceOp::Min,
-                        "Max" => HirReduceOp::Max,
-                        "Mul" => HirReduceOp::Mul,
-                        _ => HirReduceOp::Add,
-                    },
-                    _ => HirReduceOp::Add,
+                let op_span = self.expr_span(args[0]);
+                let Some(op) = self.sema.reduce_op(self.file, op_span, op_cv.as_ref()) else {
+                    return self.void_expr(span);
                 };
                 let v = self.check_expr(args[1], None);
                 let elem_ty = match self.sema.types.get(v.ty) {

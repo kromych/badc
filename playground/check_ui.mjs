@@ -95,10 +95,46 @@ int main(void) { /* GFX_ONCE */
 // `__dropStop` is set, to stand for a worker that does not answer. Records
 // for each graphics tick whether a frame callback posted it, and whether a
 // frame callback ran between the previous tick and the run's suspension.
+// `__worker` is what a timed-out wait reports: the state of the page's worker
+// as its messages show it, the request it has not answered, and its messages.
 const PAGE_HOOK = `
 window.__workers = 0;
 window.__dropStop = false;
 window.__ticks = [];
+window.__worker = { state: "none", since: 0, request: null, log: [] };
+const enterState = (state) => {
+  if (window.__worker.state === state) return;
+  window.__worker.state = state;
+  window.__worker.since = performance.now();
+};
+const logMessage = (from, msg) => {
+  const { log } = window.__worker;
+  const { type, op, event, mode } = msg;
+  const id = msg.id ?? msg.sessionId;
+  const what = [type, op, event, mode].filter((v) => typeof v === "string").join(" ");
+  const last = log.at(-1);
+  if (last && last.from === from && last.what === what && last.id === id) {
+    last.count++;
+    last.at = performance.now();
+    return;
+  }
+  log.push({ from, what, id, count: 1, at: performance.now() });
+  if (log.length > 12) log.shift();
+};
+// Compiling lasts until the first output, suspension or debugger event.
+const sawPosted = (msg) => {
+  if (msg.type === "gfx_tick") enterState("running");
+  if (msg.type !== "run" && msg.type !== "debug_start") return;
+  window.__worker.request = msg.id ?? msg.sessionId;
+  enterState("compiling");
+};
+const sawReceived = (msg) => {
+  if (msg.type === "result" || msg.type === "error") window.__worker.request = null;
+  if (msg.type === "ready" || msg.type === "result" || msg.type === "error") enterState("idle");
+  else if (msg.type === "run_suspended") enterState("suspended");
+  else if (msg.type.startsWith("debug_")) enterState("debugging");
+  else enterState("running");
+};
 let inFrame = false, framed = false, framedAtSuspend = false;
 const pageRaf = window.requestAnimationFrame.bind(window);
 window.requestAnimationFrame = (cb) => pageRaf((t) => {
@@ -110,7 +146,12 @@ window.Worker = class extends PageWorker {
   constructor(...args) {
     super(...args);
     window.__workers++;
+    window.__worker.request = null;
+    enterState("loading");
+    logMessage("page", { type: "new Worker" });
     this.addEventListener("message", (e) => {
+      logMessage("worker", e.data);
+      sawReceived(e.data);
       if (e.data && e.data.type === "run_suspended") framedAtSuspend = framed;
     });
   }
@@ -120,13 +161,34 @@ window.Worker = class extends PageWorker {
       window.__ticks.push({ inFrame, framedAtSuspend });
       framed = framedAtSuspend = false;
     }
+    logMessage("page", msg);
+    sawPosted(msg);
     return super.postMessage(msg, transfer);
   }
 };
 `;
 
+// The page's state for the report of a timed-out wait.
+const PAGE_STATE = `(() => {
+  const now = performance.now();
+  const ago = (t) => Math.round(now - t) + " ms ago";
+  const text = (id) => (document.getElementById(id)?.textContent || "").trim().slice(0, 300);
+  const w = window.__worker;
+  return {
+    worker: w && w.state + ", entered " + ago(w.since) + ", worker " + window.__workers,
+    request: w && w.request,
+    status: text("status-pill"),
+    error: text("run-error"),
+    messages: w ? w.log.map((m) => m.from + ": " + m.what + (m.id === undefined ? "" : " #" + m.id) +
+      (m.count > 1 ? " x" + m.count : "") + ", " + ago(m.at)) : [],
+  };
+})()`;
+
 class Cdp {
   constructor(url) {
+    this.passed = "none";
+    this.sectionStart = Date.now();
+    this.consoleErrors = [];
     this.ws = new WebSocket(url);
     this.next = 0;
     this.pending = new Map();
@@ -139,6 +201,7 @@ class Cdp {
     });
     this.ws.onmessage = (event) => {
       const msg = JSON.parse(event.data);
+      this.noteConsole(msg);
       const call = this.pending.get(msg.id);
       if (!call) return;
       this.pending.delete(msg.id);
@@ -161,12 +224,45 @@ class Cdp {
     return r.result.value;
   }
 
+  // Keeps the last errors the page logged and exceptions it did not catch.
+  noteConsole({ method, params }) {
+    let text = null;
+    if (method === "Runtime.exceptionThrown") {
+      const d = params.exceptionDetails;
+      text = d.exception?.description || d.text;
+    } else if (method === "Runtime.consoleAPICalled" && params.type === "error") {
+      text = params.args.map((a) => a.description ?? String(a.value)).join(" ");
+    }
+    if (text === null) return;
+    this.consoleErrors.push(text);
+    if (this.consoleErrors.length > 10) this.consoleErrors.shift();
+  }
+
+  // Reports a section that passed; a timed-out wait names the last one.
+  ok(line) {
+    console.log(line);
+    this.passed = line.split(":")[0];
+    this.sectionStart = Date.now();
+  }
+
+  async timedOut(what, waited) {
+    const page = await this.eval(PAGE_STATE).catch((err) => ({ unread: err.message }));
+    return new Error(`timed out waiting for ${what}\n${JSON.stringify({
+      lastPassed: this.passed,
+      sectionMs: Date.now() - this.sectionStart,
+      waitedMs: waited,
+      ...page,
+      consoleErrors: this.consoleErrors,
+    }, null, 2)}`);
+  }
+
   async waitFor(expression, what, ms = 20000) {
-    const deadline = Date.now() + ms;
+    const start = Date.now();
     for (;;) {
       const value = await this.eval(expression);
       if (value) return value;
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+      const waited = Date.now() - start;
+      if (waited > ms) throw await this.timedOut(what, waited);
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
@@ -339,7 +435,7 @@ async function run(cdp, origin) {
   await cdp.enter();
   assert.equal(await announced(cdp), "Breakpoint set at main.c:5");
   assert.equal(await cdp.eval(`document.getElementById("line-numbers").getAttribute("aria-hidden")`), "true");
-  console.log("1. F9 and the Breakpoint button by keyboard, pressed state, announcement: ok");
+  cdp.ok("1. F9 and the Breakpoint button by keyboard, pressed state, announcement: ok");
 
   // Breakpoints edited while the program compiles are the ones it starts
   // with: line 5's is removed and line 9's added in the task that starts it.
@@ -352,13 +448,13 @@ async function run(cdp, origin) {
   await cdp.waitFor(pausedAt(9), "the stop at line 9");
   assert.equal(await announced(cdp), "Paused, breakpoint, in main() at main.c:9");
   assert.equal(await cdp.eval(`document.getElementById("code-editor").readOnly`), true);
-  console.log("2. breakpoints edited while compiling apply; the stop is announced: ok");
+  cdp.ok("2. breakpoints edited while compiling apply; the stop is announced: ok");
 
   // The editor is locked while a session is active.
   await cdp.eval(`document.getElementById("code-editor").focus()`);
   await cdp.send("Input.insertText", { text: "zz" });
   assert.equal(await cdp.eval(`document.getElementById("code-editor").value`), PROGRAM);
-  console.log("3. editor lock during a session: ok");
+  cdp.ok("3. editor lock during a session: ok");
 
   // Enter on a variable's toggle expands it and keeps focus on the toggle.
   await cdp.eval(gutterClick(4));
@@ -370,7 +466,7 @@ async function run(cdp, origin) {
   await cdp.waitFor(`[...document.querySelectorAll("#dbg-vars-body .dbg-var-name")].some((e) => e.textContent === "x")`, "p's members");
   assert.equal(await focusKey(cdp), "var:params:p");
   assert.equal(await cdp.eval(`document.activeElement.getAttribute("aria-expanded")`), "true");
-  console.log("4. Enter expands a variable; focus stays on its toggle: ok");
+  cdp.ok("4. Enter expands a variable; focus stays on its toggle: ok");
 
   // Enter on a caller frame selects it and keeps focus on it.
   await cdp.eval(`document.querySelector('.dbg-stack-row[data-frame-idx="1"]').focus()`);
@@ -378,7 +474,7 @@ async function run(cdp, origin) {
   await cdp.waitFor(`document.querySelector('.dbg-stack-row[data-frame-idx="1"]').getAttribute("aria-current") === "true"`, "frame 1 selected");
   await cdp.waitFor(`[...document.querySelectorAll("#dbg-vars-body .dbg-var-name")].some((e) => e.textContent === "r")`, "main's locals");
   assert.equal(await focusKey(cdp), "frame:1");
-  console.log("5. Enter selects a frame; focus stays on it: ok");
+  cdp.ok("5. Enter selects a frame; focus stays on it: ok");
 
   // Removing a breakpoint from the list moves focus to the next one's remove
   // button.
@@ -386,7 +482,7 @@ async function run(cdp, origin) {
   await cdp.enter();
   assert.equal(await focusKey(cdp), "bp-rm:main.c:9");
   assert.equal(await announced(cdp), "Breakpoint removed from main.c:4");
-  console.log("6. removing a breakpoint keeps focus in the list: ok");
+  cdp.ok("6. removing a breakpoint keeps focus in the list: ok");
 
   // A step that changes a variable marks it; an unverified breakpoint and a
   // verified one, in forced colors, differ by more than the background.
@@ -429,7 +525,7 @@ async function run(cdp, origin) {
   assert.equal(forced.current, "solid");
   await cdp.shot("forced-colors");
   await cdp.send("Emulation.setEmulatedMedia", { features: [] });
-  console.log("7. forced colors: breakpoint states, changed variable, current line: ok");
+  cdp.ok("7. forced colors: breakpoint states, changed variable, current line: ok");
 
   // With a coarse pointer the debugger's controls are 44 by 44 px targets
   // (WCAG 2.5.5).
@@ -459,7 +555,7 @@ async function run(cdp, origin) {
   assert.equal(await status(cdp), "paused (step)");
   await cdp.send("Emulation.setEmulatedMedia", { features: [] });
   await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
-  console.log("8. coarse pointer: 44 px targets, a tap on a line number toggles its breakpoint: ok");
+  cdp.ok("8. coarse pointer: 44 px targets, a tap on a line number toggles its breakpoint: ok");
 
   // At 150% the gutter's rows and the stopped line's band stay on the
   // editor's lines.
@@ -485,7 +581,7 @@ async function run(cdp, origin) {
     sel.value = "1";
     sel.dispatchEvent(new Event("change"));
   })()`);
-  console.log("9. 150% scale: gutter and band aligned with the editor's lines: ok");
+  cdp.ok("9. 150% scale: gutter and band aligned with the editor's lines: ok");
 
   // Clear by keyboard leaves the focus on the emptied list.
   await cdp.eval(`document.getElementById("dbg-stop-btn").click()`);
@@ -505,7 +601,7 @@ async function run(cdp, origin) {
   await cdp.enter();
   await cdp.waitFor(`document.getElementById("status-pill").textContent === "paused (pause)"`, "the pause");
   assert.equal(await focusKey(cdp), "dbg-continue-btn");
-  console.log("10. toolbar: Step Over, Continue and Pause keep the keyboard focus; Clear leaves it on the list: ok");
+  cdp.ok("10. toolbar: Step Over, Continue and Pause keep the keyboard focus; Clear leaves it on the list: ok");
 
   // A stop that is answered keeps the worker.
   await cdp.eval(`document.getElementById("dbg-continue-btn").click()`);
@@ -535,7 +631,7 @@ async function run(cdp, origin) {
   await cdp.eval("window.__dropStop = false");
   await cdp.waitFor(`document.getElementById("status-pill").textContent === "paused (entry)"`, "the session on the replacement");
   assert.match(await announced(cdp), /^Paused, entry, in main\(\) at main\.c:2/);
-  console.log(`11. stop fallback: answered stop keeps the worker; unanswered one replaces it after ${waited} ms: ok`);
+  cdp.ok(`11. stop fallback: answered stop keeps the worker; unanswered one replaces it after ${waited} ms: ok`);
 
   // The example menu is tested outside a debug session.
   await cdp.eval(`document.getElementById("dbg-stop-btn").click()`);
@@ -664,7 +760,7 @@ async function run(cdp, origin) {
   await cdp.key("Escape", "Escape", 27);
   await cdp.waitFor(`document.getElementById("example-menu").classList.contains("hidden")`, "example menu closed by Escape");
   assert.equal(await cdp.eval(`document.activeElement?.id`), "example-select");
-  console.log("12. example menu: groups, keys, selection, touch, forced colors: ok");
+  cdp.ok("12. example menu: groups, keys, selection, touch, forced colors: ok");
 
   // 13. A project saved with mode "debug" opens outside a debug session.
   await cdp.eval(`(() => {
@@ -686,7 +782,7 @@ async function run(cdp, origin) {
   assert.notEqual(afterDebugReload.mode, "debug", "the reloaded page is not in a debug session");
   assert.equal(afterDebugReload.readOnly, false, "the editor is writable after the reload");
   assert.equal(afterDebugReload.roHidden, true, "the read-only bar is hidden after the reload");
-  console.log("13. a project saved in debug mode reopens outside a debug session: ok");
+  cdp.ok("13. a project saved in debug mode reopens outside a debug session: ok");
 
   // 14. The assistant against a mock OpenAI-compatible server: setup, the
   // model list, a streamed turn of tool calls (a file with an error, its
@@ -1144,7 +1240,7 @@ async function run(cdp, origin) {
     }
     await cdp.waitFor(`document.getElementById("ai-panel").classList.contains("hidden")`, "AI panel closed by Escape");
     assert.equal(await cdp.eval(`document.activeElement?.id`), "ai-toggle-btn");
-    console.log("14. assistant: setup, streamed tool calls, debugging, presets, keys, touch, undo: ok");
+    cdp.ok("14. assistant: setup, streamed tool calls, debugging, presets, keys, touch, undo: ok");
   } finally {
     mockAi.close();
   }
@@ -1215,14 +1311,14 @@ async function run(cdp, origin) {
   await cdp.eval(`document.querySelector('.tab[data-mode="asm"]').click()`);
   await cdp.waitFor(`document.querySelector("#asm-pre .asm-line.asm-mapped")`, "Fortran mapped assembly");
   await cdp.shot("fortran-asm");
-  console.log("15. Fortran UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
+  cdp.ok("15. Fortran UI: radio switch, syntax highlighting, run output, 150% wrap, Asm line tracking: ok");
 
   // The browser offers to install the page as an app.
   const { installabilityErrors } = await cdp.send("Page.getInstallabilityErrors");
   assert.deepEqual(installabilityErrors, [], JSON.stringify(installabilityErrors));
   const manifest = await cdp.send("Page.getAppManifest");
   assert.deepEqual(manifest.errors, [], JSON.stringify(manifest.errors));
-  console.log("16. install: the manifest and its icon make the page installable: ok");
+  cdp.ok("16. install: the manifest and its icon make the page installable: ok");
 
   // 17. The WebGL2 renderer draws text from its glyph atlas: each glyph is
   // rasterized once, and a string's glyphs are laid out left to right.
@@ -1292,7 +1388,7 @@ async function run(cdp, origin) {
   assert.equal(glyphs.cached, 8, "one glyph per distinct character of 'Hello 123'");
   assert.ok(glyphs.lit > 40, `text pixels: ${JSON.stringify(glyphs)}`);
   assert.ok(glyphs.minX >= 6 && glyphs.maxX - glyphs.minX > 60, `text extent: ${JSON.stringify(glyphs)}`);
-  console.log("17. graphics: the WebGL2 renderer draws text from its glyph atlas: ok");
+  cdp.ok("17. graphics: the WebGL2 renderer draws text from its glyph atlas: ok");
 
   // 18. A graphics run continues at the page's first frame after it suspends,
   // or at once when a page frame passed while it computed. Frames run only
@@ -1332,7 +1428,7 @@ async function run(cdp, origin) {
     assert.ok(slow.every((t) => !t.inFrame), `${engine}: a 40 ms frame continues at its suspension: ${JSON.stringify(slow)}`);
     assert.match(await runNote(), runNotes[engine]);
   }
-  console.log("18. graphics: a run waits for no page frame beyond the one that passed while it computed, under both engines: ok");
+  cdp.ok("18. graphics: a run waits for no page frame beyond the one that passed while it computed, under both engines: ok");
 
   // 18b. A program that waits for a key, one that draws without waiting, and
   // one that never waits and is stopped; then an engine the link names.
@@ -1373,7 +1469,7 @@ async function run(cdp, origin) {
     await cdp.waitFor(`${pill} === "exit 3"`, "the run of the linked page");
     assert.match(await runNote(), note);
   }
-  console.log("18b. suspension: a key, no wait, an endless loop, and the choice of the engine: ok");
+  cdp.ok("18b. suspension: a key, no wait, an endless loop, and the choice of the engine: ok");
 
   // 19. The color-scheme menu button: mouse and keyboard, the choice applied,
   // shared with Settings and kept across a reload, the icon, a named scheme,
@@ -1515,7 +1611,7 @@ async function run(cdp, origin) {
   );
   ts = await themeState();
   assert.deepEqual([ts.theme, ts.select, ts.icon], ["light", "light", "sun"]);
-  console.log("19. color-scheme menu: mouse, keys, Settings, icon, named schemes, narrow screen, reload: ok");
+  cdp.ok("19. color-scheme menu: mouse, keys, Settings, icon, named schemes, narrow screen, reload: ok");
 
   // 20. "Clear saved data" lists what is stored; Cancel deletes nothing; the
   // confirmation deletes the keys with the page's prefix in localStorage and
@@ -1594,7 +1690,7 @@ async function run(cdp, origin) {
   assert.deepEqual(fresh.settings, { theme: "system", uiScale: "1", editorFont: "system", editorFontSize: "13", runTimeoutSec: 20, runEngine: "auto" });
   assert.deepEqual([fresh.theme, fresh.scale, fresh.projects.length], ["system", "1", 1]);
   const prefixed = [...Object.keys(stored.local), ...Object.keys(stored.session)].filter((k) => k.startsWith("badc_playground_"));
-  console.log(`20. clear saved data: listed; Cancel and Escape keep; ${prefixed.length} keys deleted, 2 others kept; defaults: ok`);
+  cdp.ok(`20. clear saved data: listed; Cancel and Escape keep; ${prefixed.length} keys deleted, 2 others kept; defaults: ok`);
 
   await exampleLinks(cdp, origin);
 }
@@ -1726,7 +1822,7 @@ async function exampleLinks(cdp, origin) {
   assert.deepEqual(copied.slice(-2), [`${origin}/#ex=nqueens&l=zig`, `${origin}/#ex=modula2-modules`]);
   assert.equal(await cdp.eval(`document.getElementById("example-menu").classList.contains("hidden")`), false, "copying keeps the menu open");
   await cdp.key("Escape", "Escape", 27);
-  console.log(`21. example links: ${opened} example versions open by link and compile; invalid links change nothing; Share and Copy link: ok`);
+  cdp.ok(`21. example links: ${opened} example versions open by link and compile; invalid links change nothing; Share and Copy link: ok`);
 }
 
 const profile = await mkdtemp(join(tmpdir(), "badc-check-ui-"));

@@ -763,6 +763,47 @@ fn a_global_initializer_runs_after_the_constants_it_reads() {
     assert_eq!(run_all(src), 7);
 }
 
+/// An aggregate operand has the value it had when it was evaluated, when a
+/// later operand writes it: a call, an assignment, or a macro body, in a
+/// vector, bitstruct, and comparison operation and a compound assignment.
+/// The values are c3c 0.8.7's.
+#[cfg(feature = "std")]
+#[test]
+fn an_aggregate_operand_keeps_its_value_when_a_later_operand_writes_it() {
+    let head = concat!(
+        "alias Vec4 = int[<4>];\n",
+        "fn Vec4 bump(Vec4* p) { *p = { 100, 100, 100, 100 }; return { 1, 2, 3, 4 }; }\n",
+        "fn int bumps(Vec4* p) { *p = { 100, 100, 100, 100 }; return 2; }\n",
+        "macro Vec4 @b(#x) { #x = { 100, 100, 100, 100 }; return { 1, 2, 3, 4 }; }\n",
+        "fn int sum(Vec4 v) => v[0] + v[1] + v[2] + v[3];\n",
+        "bitstruct Bits : char[4] { int x : 0..15; int y : 16..31; }\n",
+        "fn Bits bb(Bits* p) { p.x = 100; p.y = 100; Bits r; r.x = 3; r.y = 6; return r; }\n",
+    );
+    for (body, want) in [
+        ("Vec4 v = { 5, 5, 5, 5 }; return sum(v + bump(&v));", 30),
+        ("Vec4 v = { 5, 5, 5, 5 }; return sum(v * bumps(&v));", 40),
+        ("Vec4 v = { 5, 5, 5, 5 }; return sum(v & bump(&v));", 6),
+        ("Vec4 v = { 5, 5, 5, 5 }; v += bump(&v); return sum(v);", 30),
+        (
+            "Vec4 v = { 5, 5, 5, 5 }; Vec4 u = { 1, 1, 1, 1 }; return sum(v + (v = u));",
+            24,
+        ),
+        ("Vec4 v = { 5, 5, 5, 5 }; return sum(v - @b(v));", 10),
+        (
+            "Vec4 v = { 5, 5, 5, 5 }; v = v + bump(&v); return sum(v);",
+            30,
+        ),
+        ("Vec4 v = { 1, 2, 3, 4 }; return v == bump(&v) ? 1 : 0;", 1),
+        (
+            "Bits b; b.x = 5; b.y = 7; Bits c = b | bb(&b); return c.x + c.y;",
+            14,
+        ),
+    ] {
+        let src = alloc::format!("{head}fn int main() {{ {body} }}\n");
+        assert_eq!(run_all(&src), want, "{body}");
+    }
+}
+
 /// An associated value is a checked constant: one naming a global holds its
 /// address, also in a generic module and when read at run time; one that is
 /// not a constant or names nothing is reported, as c3c 0.8.7 reports it.

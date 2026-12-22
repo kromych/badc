@@ -330,6 +330,17 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         dst
     }
 
+    /// The address of the value aggregate operand `expr` has when it is
+    /// evaluated, ahead of the operand `later`: a place is copied unless
+    /// `later` cannot write memory.
+    pub(crate) fn emit_operand_addr(&mut self, expr: &TypedExpr, later: &TypedExpr) -> ValueId {
+        if may_write(later) {
+            self.emit_aggregate_to_temp(expr)
+        } else {
+            self.emit_aggregate_addr(expr)
+        }
+    }
+
     pub(crate) fn emit_aggregate_addr(&mut self, expr: &TypedExpr) -> ValueId {
         if self.terminated {
             return 0;
@@ -931,7 +942,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         dst: ValueId,
         sz: i64,
     ) {
-        let la = self.emit_aggregate_addr(lhs);
+        let la = self.emit_operand_addr(lhs, rhs);
         if self.terminated {
             return;
         }
@@ -1625,12 +1636,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 || lhs.ty == TypeId::ANY
                 || self.m.typed.types.is_interface(lhs.ty);
             if lhs_is_seq_or_any && self.m.typed.types.is_aggregate(rhs.ty) {
-                // Snapshot LHS into a temp slot before evaluating RHS so `a == mutate(&a)` reads pre-RHS LHS.
-                let lsz = self.m.typed.types.size_of(lhs.ty).max(1) as i64;
-                let lal = self.m.typed.types.align_of(lhs.ty).max(1) as i64;
-                let lslot = self.b.alloc_synthetic_struct(lsz, lal);
-                let a_addr = self.b.local_addr(lslot);
-                self.emit_store_expr_to_addr(lhs, a_addr, lhs.ty);
+                let a_addr = self.emit_operand_addr(lhs, rhs);
                 if self.terminated {
                     return 0;
                 }
@@ -3710,4 +3716,64 @@ fn wide_bitfield_segments(
         });
     }
     segs
+}
+
+/// Whether evaluating `e` may write memory: false for reads, literals, and
+/// operators over operands that write none.
+fn may_write(e: &TypedExpr) -> bool {
+    use TypedExprKind as K;
+    match &e.kind {
+        K::Const(_)
+        | K::StringLit(_)
+        | K::CStringLit(_)
+        | K::BytesLit(_)
+        | K::Local(_)
+        | K::Global(_)
+        | K::FnRef(_)
+        | K::ExternFnRef(_) => false,
+        K::Deref(x)
+        | K::AddrOf(x)
+        | K::Field { base: x, .. }
+        | K::SlicePtr(x)
+        | K::SliceLen(x)
+        | K::AnyPtr(x)
+        | K::AnyTypeid(x)
+        | K::Unary { expr: x, .. }
+        | K::Cast { expr: x, .. }
+        | K::Bitcast(x)
+        | K::VectorSplat(x)
+        | K::VectorSwizzle { base: x, .. }
+        | K::OptionalOk(x)
+        | K::OptionalErr(x)
+        | K::OptionalVal(x)
+        | K::OptionalFault(x)
+        | K::EnumAssoc { expr: x, .. } => may_write(x),
+        K::Index {
+            base: a, index: b, ..
+        }
+        | K::SliceMake { ptr: a, len: b }
+        | K::AnyMake { ptr: a, typeid: b }
+        | K::Binary { lhs: a, rhs: b, .. }
+        | K::OptionalOr { lhs: a, rhs: b } => may_write(a) || may_write(b),
+        K::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => may_write(cond) || may_write(then_expr) || may_write(else_expr),
+        K::StructLit { fields } => fields.iter().any(|f| may_write(&f.value)),
+        K::ArrayLit(xs) => xs.iter().any(may_write),
+        K::BlockExpr { stmts, value } => {
+            !stmts.is_empty() || value.as_deref().is_some_and(may_write)
+        }
+        K::Assign { .. }
+        | K::IncDec { .. }
+        | K::Call { .. }
+        | K::InterfaceCall { .. }
+        | K::VectorSwizzleAssign { .. }
+        | K::Rethrow(_)
+        | K::ForceUnwrap(_)
+        | K::TryBind { .. }
+        | K::CatchBind { .. }
+        | K::Builtin { .. } => true,
+    }
 }

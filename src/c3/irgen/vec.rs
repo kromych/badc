@@ -258,7 +258,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let Some((elem_ty, len)) = self.m.typed.types.vector_info(vec_ty) else {
             return;
         };
-        let laddr = self.emit_aggregate_addr(lhs);
+        let laddr = self.emit_operand_addr(lhs, rhs);
         if self.terminated {
             return;
         }
@@ -393,12 +393,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         lhs: &TypedExpr,
         rhs: &TypedExpr,
     ) -> ValueId {
-        // Snapshot LHS before evaluating RHS in case RHS mutates LHS.
-        let lsz = self.m.typed.types.size_of(lhs.ty).max(1) as i64;
-        let lal = self.m.typed.types.align_of(lhs.ty).max(1) as i64;
-        let lslot = self.b.alloc_synthetic_struct(lsz, lal);
-        let laddr = self.b.local_addr(lslot);
-        self.emit_store_expr_to_addr(lhs, laddr, lhs.ty);
+        let laddr = self.emit_operand_addr(lhs, rhs);
         if self.terminated {
             return 0;
         }

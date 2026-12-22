@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use super::node::{NodeWorker, WasiRunResult};
+use super::node::{NodeWorker, Unsupported, WasiRunResult};
 use super::{Compiler, fixture_tables, load_fixture, unique_temp_path};
 use crate::c5::codegen::{NativeOptions, OutputKind, Target};
 use crate::c5::compiler::{AutoVarInit, CompileOptions};
@@ -271,7 +271,9 @@ int main(int argc, char **argv) {
     };
     let res = runner.wasi(&linked_dbg, &["trap_prog"], &[], &[], false);
     let stack = match res {
-        WasiRunResult::Err { kind, stack, msg } => {
+        WasiRunResult::Err {
+            kind, stack, msg, ..
+        } => {
             assert_eq!(
                 kind, "RuntimeError",
                 "expected RuntimeError trap, got {kind}: {msg}"
@@ -540,6 +542,7 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
         let mut skipped_link_undef = 0usize;
         let mut undef_syms: BTreeMap<String, usize> = BTreeMap::new();
         let mut mismatches = Vec::new();
+        let mut unsupported = Unsupported::default();
 
         for fx in fixture_tables::FIXTURES {
             if fx.exit == fixture_tables::NO_STATUS || SKIP_NON_WASI_OR_ILP32.contains(&fx.name) {
@@ -613,31 +616,23 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
             if std::env::var_os("WASI_TRACE").is_some() {
                 eprintln!("[{ran}] opt={optimize} simd={simd128} {}", fx.name);
             }
-            match runner.wasi(
+            let res = runner.wasi(
                 &wasm,
                 &[fx.name],
                 &[("PATH", "/usr/bin")],
                 &[("/", &tmp_str), ("/tmp", &tmp_str), (".", &tmp_str)],
                 false,
-            ) {
-                WasiRunResult::Ok { exit, .. } => {
-                    // WASI proc_exit passes an unsigned exit code; match POSIX 8-bit wait status.
-                    let expected = fx.exit & 0xff;
-                    if (exit & 0xff) != expected {
-                        mismatches.push(format!(
-                            "{} (opt={optimize}, simd={simd128}): expected exit {} ({}), got {exit}",
-                            fx.name, fx.exit, expected
-                        ));
-                    }
-                }
-                WasiRunResult::Err { kind, msg, .. } => {
-                    mismatches.push(format!(
-                        "{} (opt={optimize}, simd={simd128}): {kind}: {msg}",
-                        fx.name
-                    ));
-                }
+            );
+            if let Some(why) = res.exit_mismatch(fx.exit)
+                && !unsupported.record(&res, fx.name)
+            {
+                mismatches.push(format!(
+                    "{} (opt={optimize}, simd={simd128}): {why}",
+                    fx.name
+                ));
             }
         }
+        unsupported.report(&format!("opt={optimize}, simd={simd128}"));
         eprintln!(
             "wasm32-wasi corpus (opt={optimize}, simd={simd128}): ran {ran}, skipped_compile={skipped_compile}, \
              skipped_unsupported={skipped_unsupported}, skipped_link_undef={skipped_link_undef}, \
@@ -1333,7 +1328,9 @@ fn wasi_libm_matches_the_interpreters_bits() {
         return;
     };
     let stdout = match runner.wasi(&wasm, &["libm_bits"], &[], &[], true) {
-        WasiRunResult::Ok { exit: 0, stdout } => stdout,
+        WasiRunResult::Ok {
+            exit: 0, stdout, ..
+        } => stdout,
         WasiRunResult::Ok { exit, .. } => panic!("libm_bits exited with {exit}"),
         WasiRunResult::Err { kind, msg, .. } => panic!("libm_bits V8 {kind}: {msg}"),
     };

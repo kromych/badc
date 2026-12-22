@@ -50,6 +50,23 @@ struct WasiOut {
     exit: i32,
     stdout: String,
     stderr: String,
+    /// The WASI calls the host answered with ENOSYS.
+    refused: Vec<String>,
+}
+
+/// The WASI calls node implements on every host but Windows, where uvwasi
+/// returns ENOSYS for them.
+const ABSENT_ON_WINDOWS: &[&str] = &["fd_readdir"];
+
+impl WasiOut {
+    /// The calls of a run on a Windows host that node refused, when each is
+    /// one [`ABSENT_ON_WINDOWS`] names: a run that failed after them checked
+    /// what the host cannot do.
+    fn host_lacks(&self) -> Option<String> {
+        let absent = |c: &String| ABSENT_ON_WINDOWS.contains(&c.as_str());
+        let lacks = !self.refused.is_empty() && self.refused.iter().all(absent);
+        (cfg!(windows) && lacks).then(|| self.refused.join(", "))
+    }
 }
 
 fn run_wasi(
@@ -111,17 +128,33 @@ fn run_wasi(
             env: {env_json},
             preopens: {preopens_json},
         }});
-        const inst = new WebAssembly.Instance(mod, wasi.getImportObject());
-        const rc = wasi.start(inst);
+        const calls = wasi.getImportObject().wasi_snapshot_preview1;
+        const refused = new Set();
+        const imports = {{}};
+        for (const name of Object.keys(calls)) {{
+            imports[name] = (...args) => {{
+                const errno = calls[name](...args);
+                if (errno === 52) refused.add(name);
+                return errno;
+            }};
+        }}
+        let rc;
+        try {{
+            rc = wasi.start(new WebAssembly.Instance(mod, {{ wasi_snapshot_preview1: imports }}));
+        }} finally {{
+            fs.writeFileSync(process.argv[2], [...refused].join(','));
+        }}
         process.exit(rc & 0xff);
         "#
     );
 
+    let refused_path = wasm_path.with_extension("refused");
     let mut child = Command::new("node")
         .arg("--no-warnings")
         .arg("-e")
         .arg(&script)
         .arg(wasm_path)
+        .arg(&refused_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -137,10 +170,17 @@ fn run_wasi(
             .expect("write stdin");
     }
     let output = child.wait_with_output().expect("wait node WASI");
+    let refused = std::fs::read_to_string(&refused_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&refused_path);
     WasiOut {
         exit: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        refused: refused
+            .split(',')
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+            .collect(),
     }
 }
 
@@ -202,7 +242,67 @@ fn wasi_main_signatures_and_custom_entry() {
 }
 
 #[test]
-fn wasi_stdio_files_dirs_heap_math_time_regex_and_assert() {
+fn wasi_readdir_lists_a_preopened_directory() {
+    let dir = tempdir("readdir");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).expect("create work dir");
+    write_src(
+        &dir,
+        "dirs.c",
+        r#"
+#include <assert.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(void) {
+    FILE *fp = fopen("/tmp/a.txt", "w");
+    assert(fp != NULL && fclose(fp) == 0);
+    assert(rename("/tmp/a.txt", "/tmp/b.txt") == 0);
+    DIR *dp = opendir("/tmp");
+    assert(dp != NULL);
+    int saw_a = 0, saw_b = 0;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+        saw_a |= strcmp(de->d_name, "a.txt") == 0;
+        saw_b |= strcmp(de->d_name, "b.txt") == 0;
+    }
+    assert(closedir(dp) == 0);
+    assert(saw_b && !saw_a);
+    assert(unlink("/tmp/b.txt") == 0);
+    return 0;
+}
+"#,
+    );
+    for opt in ["-O0", "-O"] {
+        let out_name = format!("dirs{opt}.wasm");
+        must_badc(
+            &dir,
+            &["--target=wasm32-wasi", opt, "-o", &out_name, "dirs.c"],
+        );
+        if !common::requires("node", common::node_runs()) {
+            continue;
+        }
+        let res = run_wasi(
+            &dir.join(&out_name),
+            &["dirs"],
+            &[],
+            &[("/tmp", &work)],
+            b"",
+        );
+        if res.exit != 0
+            && let Some(calls) = res.host_lacks()
+        {
+            common::skip(&format!("node's WASI lacks {calls} ({opt})"));
+            continue;
+        }
+        assert_eq!(res.exit, 0, "opt={opt} stderr={}", res.stderr);
+    }
+}
+
+#[test]
+fn wasi_stdio_files_heap_math_time_regex_and_assert() {
     let dir = tempdir("hosted_libc");
     let work = dir.join("work");
     std::fs::create_dir_all(&work).expect("create work dir");
@@ -212,7 +312,6 @@ fn wasi_stdio_files_dirs_heap_math_time_regex_and_assert() {
         "full.c",
         r#"
 #include <assert.h>
-#include <dirent.h>
 #include <errno.h>
 #include <getopt.h>
 #include <math.h>
@@ -300,7 +399,7 @@ int main(int argc, char **argv) {
     assert(regexec(&rx, "WASM-32", 0, NULL, 0) == REG_NOMATCH);
     regfree(&rx);
 
-    // 10. preopened dir file IO, stat, opendir/readdir, rename, unlink
+    // 10. preopened dir file IO, stat, rename, unlink
     FILE *fp = fopen("/tmp/a.txt", "w+");
     assert(fp != NULL);
     fprintf(fp, "data=%d\n", 123);
@@ -311,15 +410,7 @@ int main(int argc, char **argv) {
     struct stat st;
     assert(stat("/tmp/a.txt", &st) == 0 && st.st_size == 9);
     assert(rename("/tmp/a.txt", "/tmp/b.txt") == 0);
-    DIR *dp = opendir("/tmp");
-    assert(dp != NULL);
-    int saw_b = 0;
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL) {
-        if (strcmp(de->d_name, "b.txt") == 0) saw_b = 1;
-    }
-    closedir(dp);
-    assert(saw_b == 1);
+    assert(stat("/tmp/b.txt", &st) == 0 && st.st_size == 9);
     assert(unlink("/tmp/b.txt") == 0);
     assert(stat("/tmp/b.txt", &st) == -1 && errno == ENOENT);
     return 0;

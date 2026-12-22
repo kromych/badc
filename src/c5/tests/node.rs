@@ -2,6 +2,7 @@
 //! JSON request per line: a module run as a WASI Preview 1 command, a call
 //! of one of its exports, or the thread-local storage switch check.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::thread::JoinHandle;
@@ -17,6 +18,26 @@ const { WASI } = require('node:wasi');
 const nullIn = fs.openSync(os.devNull, 'r');
 const nullOut = fs.openSync(os.devNull, 'w');
 const reply = (r) => process.stdout.write(JSON.stringify(r) + '\n');
+const failure = (e) => ({
+  ok: false,
+  kind: e && e.name ? String(e.name) : 'Error',
+  msg: e && e.message ? String(e.message) : String(e),
+  stack: e && e.stack ? String(e.stack) : '',
+});
+
+// The WASI imports, each adding its name to `refused` when it returns ENOSYS.
+function recording(imports, refused) {
+  const calls = imports.wasi_snapshot_preview1;
+  const wrapped = {};
+  for (const name of Object.keys(calls)) {
+    wrapped[name] = (...args) => {
+      const errno = calls[name](...args);
+      if (errno === 52) refused.add(name);
+      return errno;
+    };
+  }
+  return { wasi_snapshot_preview1: wrapped };
+}
 
 function hostImports(preset) {
   if (preset !== 'host_add') return {};
@@ -56,6 +77,7 @@ function stageArgv(inst, argv, is64) {
 
 function runWasi(mod, req) {
   const files = [];
+  const refused = new Set();
   const capture = (suffix) => {
     const name = path.join(os.tmpdir(), `badc-wasi-${process.pid}-${Math.random().toString(36).slice(2)}${suffix}`);
     files.push({ name, fd: fs.openSync(name, 'w+') });
@@ -72,9 +94,12 @@ function runWasi(mod, req) {
       stdout: req.capture ? capture('.out') : nullOut,
       stderr: req.capture ? capture('.err') : nullOut,
     });
-    const exit = wasi.start(new WebAssembly.Instance(mod, wasi.getImportObject()));
+    const imports = recording(wasi.getImportObject(), refused);
+    const exit = wasi.start(new WebAssembly.Instance(mod, imports));
     const out = files.map((f) => { fs.closeSync(f.fd); f.fd = null; return fs.readFileSync(f.name, 'utf8'); });
-    return { ok: true, exit: exit | 0, stdout: out[0] || '', stderr: out[1] || '' };
+    return { ok: true, exit: exit | 0, stdout: out[0] || '', stderr: out[1] || '', refused: [...refused].join(',') };
+  } catch (e) {
+    return { ...failure(e), refused: [...refused].join(',') };
   } finally {
     for (const f of files) {
       if (f.fd !== null) fs.closeSync(f.fd);
@@ -125,9 +150,7 @@ readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line
     if (typeof inst.exports.__wasm_call_ctors === 'function') inst.exports.__wasm_call_ctors();
     reply(req.mode === 'tls_switch' ? runTlsSwitch(inst, req.is64) : runCall(inst, req));
   } catch (e) {
-    const kind = e && e.name ? String(e.name) : 'Error';
-    const msg = e && e.message ? String(e.message) : String(e);
-    reply({ ok: false, kind, msg, stack: e && e.stack ? String(e.stack) : '' });
+    reply(failure(e));
   }
 });
 "#;
@@ -150,18 +173,77 @@ pub(super) enum CallResult {
     Err { kind: String, msg: String },
 }
 
-/// The outcome of a WASI command.
+/// The WASI calls node implements on every host but Windows, where uvwasi
+/// returns ENOSYS for them.
+const ABSENT_ON_WINDOWS: &[&str] = &["fd_readdir"];
+
+/// The outcome of a WASI command, with the calls the host answered with
+/// ENOSYS.
 #[derive(Debug)]
 pub(super) enum WasiRunResult {
     Ok {
         exit: i32,
         stdout: String,
+        refused: Vec<String>,
     },
     Err {
         kind: String,
         msg: String,
         stack: String,
+        refused: Vec<String>,
     },
+}
+
+impl WasiRunResult {
+    /// Why the run differs from an exit with the low 8 bits of `expected`,
+    /// the POSIX wait status a WASI exit code maps to; `None` when it agrees.
+    pub(super) fn exit_mismatch(&self, expected: i32) -> Option<String> {
+        let low = expected & 0xff;
+        match self {
+            Self::Ok { exit, .. } if exit & 0xff == low => None,
+            Self::Ok { exit, .. } => Some(format!("expected exit {expected} ({low}), got {exit}")),
+            Self::Err { kind, msg, .. } => Some(format!("{kind}: {msg}")),
+        }
+    }
+
+    /// The calls of a run on a Windows host that node refused, when each is
+    /// one [`ABSENT_ON_WINDOWS`] names: a run that failed after them checked
+    /// what the host cannot do.
+    pub(super) fn host_lacks(&self) -> Option<String> {
+        let (Self::Ok { refused, .. } | Self::Err { refused, .. }) = self;
+        let absent = |c: &String| ABSENT_ON_WINDOWS.contains(&c.as_str());
+        (cfg!(windows) && !refused.is_empty() && refused.iter().all(absent))
+            .then(|| refused.join(", "))
+    }
+}
+
+/// The fixtures of a corpus whose failed runs the host could not support,
+/// by the calls it refused.
+#[derive(Default)]
+pub(super) struct Unsupported(BTreeMap<String, Vec<&'static str>>);
+
+impl Unsupported {
+    /// Whether the failed run `result` of `fixture` is one the host could not
+    /// support; it is then recorded.
+    pub(super) fn record(&mut self, result: &WasiRunResult, fixture: &'static str) -> bool {
+        let lacks = result.host_lacks();
+        if let Some(calls) = &lacks {
+            self.0.entry(calls.clone()).or_default().push(fixture);
+        }
+        lacks.is_some()
+    }
+
+    /// Records the fixtures as the calling test's skips, `config` naming the
+    /// configuration they ran in.
+    #[track_caller]
+    pub(super) fn report(&self, config: &str) {
+        for (calls, fixtures) in &self.0 {
+            let (n, names) = (fixtures.len(), fixtures.join(", "));
+            super::skip(&format!(
+                "node's WASI lacks {calls}: {n} fixtures ({config}): {names}"
+            ));
+        }
+    }
 }
 
 /// A node process and the requests it has served.
@@ -345,15 +427,20 @@ impl NodeWorker {
         req.map("preopens", preopens);
         req.bool("capture", capture);
         let reply = self.request(&req.finish(), true);
+        let refused = reply.str("refused");
+        let refused = refused.split(',').filter(|c| !c.is_empty());
+        let refused = refused.map(str::to_string).collect();
         match reply.int("exit") {
             Some(exit) if reply.ok() => WasiRunResult::Ok {
                 exit,
                 stdout: reply.str("stdout"),
+                refused,
             },
             _ => WasiRunResult::Err {
                 kind: reply.str("kind"),
                 msg: reply.str("msg"),
                 stack: reply.str("stack"),
+                refused,
             },
         }
     }
@@ -627,7 +714,9 @@ fn a_worker_keeps_its_wasi_descriptors_under_its_limit() {
     ];
     for i in 0..FD_LIMIT {
         match worker.wasi(&START_ONLY, &["start"], &[], &preopens, i % 2 == 0) {
-            WasiRunResult::Ok { exit: 0, stdout } => assert_eq!(stdout, "", "run {i}"),
+            WasiRunResult::Ok {
+                exit: 0, stdout, ..
+            } => assert_eq!(stdout, "", "run {i}"),
             other => panic!("run {i}: {other:?}"),
         }
     }
@@ -648,4 +737,48 @@ fn a_worker_that_exits_reports_its_status_and_stderr() {
         msg.contains(": 3;") && msg.ends_with("no requests served"),
         "{msg}"
     );
+}
+
+/// `_start` calls `proc_raise` with signal 255, which WASI Preview 1 does
+/// not define and uvwasi answers with ENOSYS, and drops the result.
+const RAISE_UNDEFINED: [u8; 100] = [
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x02, 0x60, 0x01, 0x7f, 0x01, 0x7f,
+    0x60, 0x00, 0x00, 0x02, 0x25, 0x01, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70,
+    0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31, 0x0a, 0x70, 0x72,
+    0x6f, 0x63, 0x5f, 0x72, 0x61, 0x69, 0x73, 0x65, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x05, 0x03,
+    0x01, 0x00, 0x01, 0x07, 0x13, 0x02, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x06,
+    0x5f, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x01, 0x0a, 0x0a, 0x01, 0x08, 0x00, 0x41, 0xff, 0x01,
+    0x10, 0x00, 0x1a, 0x0b,
+];
+
+#[test]
+fn a_worker_reports_the_calls_its_host_refused() {
+    let Some(mut worker) = NodeWorker::spawn() else {
+        return;
+    };
+    let res = worker.wasi(&RAISE_UNDEFINED, &["raise"], &[], &[], false);
+    let refused =
+        matches!(&res, WasiRunResult::Ok { exit: 0, refused, .. } if refused == &["proc_raise"]);
+    assert!(refused, "{res:?}");
+    assert_eq!(res.host_lacks(), None);
+}
+
+#[test]
+fn only_a_windows_host_lacks_the_calls_uvwasi_leaves_out_there() {
+    let lacks = |refused: &[&str]| {
+        let refused = refused.iter().map(|c| c.to_string()).collect();
+        let (kind, msg, stack) = (String::new(), String::new(), String::new());
+        WasiRunResult::Err {
+            kind,
+            msg,
+            stack,
+            refused,
+        }
+        .host_lacks()
+    };
+    let windows = |calls: &str| cfg!(windows).then(|| calls.to_string());
+    assert_eq!(lacks(&["fd_readdir"]), windows("fd_readdir"));
+    assert_eq!(lacks(&["fd_readdir", "proc_raise"]), None);
+    assert_eq!(lacks(&["fd_fdstat_set_flags"]), None);
+    assert_eq!(lacks(&[]), None);
 }

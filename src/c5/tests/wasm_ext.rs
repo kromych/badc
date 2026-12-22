@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::OnceLock;
 
-use super::node::{CallResult, NodeWorker, WasiRunResult};
+use super::node::{CallResult, NodeWorker, Unsupported, WasiRunResult};
 use super::wasm32::{object_reloc_types, read_u32_leb};
 use super::{Compiler, fixture_tables, load_fixture, unique_temp_path};
 use crate::c5::codegen::{NativeOptions, OutputKind, Target};
@@ -626,7 +626,7 @@ int main(void) {
             continue;
         }
         let (exit, stdout) = match wasi.wasi(&wasm, &[name], &[], &[], expect_stdout.is_some()) {
-            WasiRunResult::Ok { exit, stdout } => (exit, stdout),
+            WasiRunResult::Ok { exit, stdout, .. } => (exit, stdout),
             WasiRunResult::Err { kind, msg, .. } => panic!("run {name} failed: {kind}: {msg}"),
         };
         assert_eq!(exit, 0, "{name} returned non-zero exit {exit}");
@@ -1434,6 +1434,7 @@ fn wasm64_wasi_corpus_parity() {
         let mut skipped_undef = 0usize;
         let mut undef_syms: BTreeMap<String, usize> = BTreeMap::new();
         let mut mismatches = Vec::new();
+        let mut unsupported = Unsupported::default();
 
         for fx in fixture_tables::FIXTURES {
             if fx.exit == fixture_tables::NO_STATUS || SKIP_NON_WASI64.contains(&fx.name) {
@@ -1500,28 +1501,21 @@ fn wasm64_wasi_corpus_parity() {
                 continue;
             }
             ran += 1;
-            match runner.wasi(
+            let res = runner.wasi(
                 &wasm,
                 &[fx.name],
                 &[("PATH", "/usr/bin")],
                 &[("/", &tmp_str), ("/tmp", &tmp_str), (".", &tmp_str)],
                 false,
-            ) {
-                WasiRunResult::Ok { exit, .. } => {
-                    let expected = fx.exit & 0xff;
-                    if (exit & 0xff) != expected {
-                        mismatches.push(format!(
-                            "{} (opt={optimize}): expected exit {} ({}), got {exit}",
-                            fx.name, fx.exit, expected
-                        ));
-                    }
-                }
-                WasiRunResult::Err { kind, msg, .. } => {
-                    mismatches.push(format!("{} (opt={optimize}): {kind}: {msg}", fx.name));
-                }
+            );
+            if let Some(why) = res.exit_mismatch(fx.exit)
+                && !unsupported.record(&res, fx.name)
+            {
+                mismatches.push(format!("{} (opt={optimize}): {why}", fx.name));
             }
         }
         record_lacking(&lacking, built, ran, &format!("opt={optimize}"));
+        unsupported.report(&format!("opt={optimize}"));
         eprintln!(
             "wasm64-wasi corpus (opt={optimize}): built {built}, ran {ran}, skipped_undef={skipped_undef}, mismatches={}",
             mismatches.len()

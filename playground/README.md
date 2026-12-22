@@ -38,9 +38,9 @@ server beyond the one that serves the files. The site is published at
   (`.f90`, `.f95`, `.f03`, `.f08`, `.f`, `.for`, `.f77`, `.ftn`; uppercase
   extensions run the preprocessor). A language's files compile together into
   one program, which links with the C units.
-* **Run:** the program runs in badc's interpreter in a Web Worker, with
-  `--track-pointers` and `--trace` available and stdout and stderr streamed
-  as it runs.
+* **Run:** the program is compiled to WebAssembly and runs in a Web Worker,
+  or runs there in badc's interpreter (see *Engines*), with stdout and stderr
+  streamed as it runs.
 * **Graphics:** a C program that includes `<playground.h>` draws on a canvas
   beside its output: pixel buffers and textures, 2D shapes, text and
   transforms, lit 3D meshes, GLSL ES 3.00 shaders and render targets, with
@@ -78,8 +78,8 @@ server beyond the one that serves the files. The site is published at
   two high-contrast ones, with text at WCAG AA contrast (4.5:1) in every
   scheme and AAA (7:1) in the high-contrast ones, and *System* following the
   device's appearance and its increased-contrast preference -- the
-  interface scale, the editor's font and size, and the time limit after
-  which the worker is stopped, kept in `localStorage`. The page follows
+  interface scale, the editor's font and size, the time limit after which
+  the worker is stopped, and the engine of a run, kept in `localStorage`. The page follows
   forced colors, and on a narrow screen the panes stack and the page
   scrolls. `node playground/check_themes.mjs` checks that each scheme sets
   every color and meets the contrast floors.
@@ -110,6 +110,49 @@ server beyond the one that serves the files. The site is published at
   `127.0.0.1`, `localhost` and those four providers. With tools enabled the
   assistant reads and edits the project's files, compiles and runs them,
   drives the debugger, and **Undo AI Edits** restores the project.
+
+## Engines
+
+A run has two engines. Both print the same and draw the same frames for
+every example, which `check_examples.mjs` and `check_gfx.mjs` check, except
+where a program names its target.
+
+* **WebAssembly:** the project is compiled for `wasm32-wasi` with its flags,
+  linked with badc's WASI C library, and run by the browser. `long`, `size_t`
+  and pointers have 32 bits and the predefined macros are those of WASI,
+  whatever platform is selected; the line under the output says so. A wait in
+  `pg_frame()`, `pg_present()` or a sleep suspends the program through
+  JavaScript Promise Integration.
+* **Interpreter:** the unoptimized SSA of the selected platform, with that
+  platform's types and macros. The debugger, `--track-pointers` and `--trace`
+  exist here alone.
+
+*Run programs* in Settings picks the engine, and `?engine=auto`, `wasm` or
+`interp` in the page's address takes its place. *Automatic* uses WebAssembly
+except in these cases, and the line under the output gives the reason:
+
+* the browser has no `WebAssembly.Suspending`;
+* the flags hold `--track-pointers`, `--trace` or `--interp`, or name a
+  platform with `--target`; the platform selected in the page does not count;
+* the program does not build for `wasm32-wasi`, such as one that needs a
+  64-bit `long`.
+
+*As WebAssembly* reports each of these as an error.
+
+A program with an error can behave differently under WebAssembly:
+
+* A read or write through a null pointer reaches memory at address 0 and is
+  not reported, except by a function of `<playground.h>`.
+* A double free or a use after free is not detected; `--track-pointers`
+  detects a use after free.
+* A stack overflow is reported as an access out of bounds. The stack has
+  8 MiB, the interpreter's 256 KiB.
+* In C, C3, Fortran and Hare, the smallest value of a signed integer type
+  divided by -1 may trap, where the interpreter gives that value. A floating
+  value converted to an integer type that cannot hold it may give a result
+  other than the interpreter's.
+
+A sleep works under WebAssembly and is not implemented in the interpreter.
 
 ## MCP server
 
@@ -164,10 +207,13 @@ clipboard need.
 
 * `wasm/` -- the crate the page calls: request parsing (`flags.rs`), the
   compile, link and run paths (`lib.rs`, `link.rs`), the interactive debugger
-  session (`debug.rs`), and the JSON replies (`json.rs`).
+  session (`debug.rs`), the build of a WebAssembly run (`wasm_build.rs`), the
+  graphics of `<playground.h>` (`gfx.rs`) and their calls from such a run
+  (`program.rs`), and the JSON replies (`json.rs`).
 * `site/` -- the page (`index.html`, `style.css`), the UI (`app.js`,
   `debugger_ui.js`, `example_picker.js`, `theme_menu.js`), the module worker that hosts the
   module (`worker.js`), the requests it sends the module (`protocol.js`), the
+  host of a WebAssembly run (`program.js`) and its faults (`traps.js`), the
   highlighter, the project store, share links, import and export, the
   starter programs, the Mach-O and PE signers, and the assistant
   (`ai_client.js`, `ai_ui.js`, `ai_bench.js`, and `text_edit.js`, which the
@@ -175,6 +221,7 @@ clipboard need.
 * `mcp_server.mjs`, `mcp_core.mjs`, `mcp_wasm_worker.mjs` -- the MCP server,
   its tools, and the worker thread that runs the module; `cli_flags.mjs`
   edits a command line, and `binary_inspect.mjs` reads a built binary.
+* `engines.mjs` -- the module in Node with both engines, for the checks.
 * `worker_thread.mjs` -- `site/worker.js` in a Node worker thread, for the
   checks and other Node hosts.
 * `examples/` -- one directory per example: `example.json` (its name, mode,
@@ -189,7 +236,14 @@ at `/playground/`.
 
 ## Checks
 
-* `node playground/check_examples.mjs` -- every example in every language.
+`check_examples.mjs`, `check_gfx.mjs` and `check_program.mjs` run programs as
+WebAssembly and need Node 26.
+
+* `node playground/check_examples.mjs` -- every example in every language,
+  under both engines.
+* `node playground/check_program.mjs` -- the WebAssembly engine: WASI, the
+  calls of `<playground.h>`, faults, the choice of the engine, and
+  `worker.js` under each engine.
 * `node playground/check_themes.mjs` -- the color schemes and their contrast.
 * `node playground/check_debugger.mjs` -- debug sessions through the module's
   exports and through `worker.js` in a worker thread.
@@ -198,13 +252,13 @@ at `/playground/`.
 * `node playground/check_gfx.mjs` -- the frames the module encodes for
   `<playground.h>`, runs that stop at each frame in the module and in
   `worker.js`, the debugger across `pg_frame()`, the resource limits, and the
-  page's renderers over mock contexts.
+  page's renderers over mock contexts; each run is repeated as WebAssembly.
 * `node playground/check_ui.mjs [--shots DIR]` -- the debugger's page in a
   headless Chromium-based browser (`$CHROME`, or one installed in the usual
   place): keyboard operation and focus, the live region, the stop fallback,
   the editor lock, touch target sizes, forced colors, the 150% scale, the
-  example menu, the assistant's panel, the color-scheme menu, and clearing
-  the saved data.
+  example menu, the assistant's panel, a run's waits under both engines, the
+  color-scheme menu, and clearing the saved data.
   Needs Node 22 or later.
 * `node playground/check_mcp.mjs` -- the MCP server over stdio and HTTP,
   the `Host` and `Origin` checks, and the sync with a page in the headless
@@ -243,6 +297,14 @@ itself, and uses what the page does and also:
   ends on `run_stop`. A debug session stops at a frame with the status
   `host_suspended`, its frames arrive as `debug_gfx_frame`, and the command
   `resume_frame` continues it.
+* A `run` message to `worker.js` with `engine` set to `auto` or `wasm` runs
+  the program as WebAssembly and answers with the same messages; without it
+  the interpreter runs the program. A host that calls the module itself asks
+  for the mode `run-auto` or `run-wasm`; a reply whose `engine` is `wasm`
+  carries the program's module, which `ProgramHost` in `site/program.js`
+  runs. The module's imports `host_program_size`, `host_program_read` and
+  `host_program_write` reach that program's memory;
+  `ProgramHost.moduleImports()` supplies them.
 * `tokenizeCode(src, lang)` in `site/highlight.js` returns the tokens
   `highlightCode` renders, as `{ kind, start, end }` offsets into `src`, with
   `kind` one of `TOKEN_KINDS`; an editor colors them as semantic tokens.
@@ -253,7 +315,7 @@ itself, and uses what the page does and also:
   stopped after 20 s unless Settings or the MCP server set another limit,
   from 1 to 120 s. A program's static storage is bounded at 64 MiB and a
   line's macro expansion at 2^20 tokens, both refused past the bound, and the
-  interpreter's memory at 512 MiB, past which an allocation returns a null
+  program's memory at 512 MiB, past which an allocation returns a null
   pointer: the module's memory is the tab's.
 * A `<playground.h>` canvas is at most 2048 by 2048 pixels, and a frame at
   most 65,536 commands in 24 MiB. A program holds at most 128 textures in

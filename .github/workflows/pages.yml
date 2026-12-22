@@ -61,17 +61,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      # check_ui.mjs drives the browser through Node's WebSocket (Node 22).
+      # The checks run programs as WebAssembly that suspend through
+      # WebAssembly.Suspending, which Node 26 has.
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
       # build.py shrinks the module with binaryen's `wasm-opt -Oz`.
       - name: build the playground's module
         run: |
           sudo apt-get install -y --no-install-recommends binaryen
           python3 playground/build.py
-      # Every example the page offers runs in each of its languages, with
-      # the output of its C version.
+      # The WebAssembly engine: WASI, graphics calls, faults, the choice of
+      # the engine, and the worker.
+      - name: check the playground's WebAssembly engine
+        run: node playground/check_program.mjs
+      # Every example the page offers runs in each of its languages under both
+      # engines, with the output of its C version.
       - name: check the playground's examples
         run: node playground/check_examples.mjs
       # Each color scheme sets every color and meets its contrast floors.

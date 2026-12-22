@@ -1116,6 +1116,26 @@ pub mod path {
     impl crate::cmp::PartialEq<PathBuf> for &Path {
         fn eq(&self, other: &PathBuf) -> bool { *self == other.as_path() }
     }
+    impl crate::cmp::PartialOrd<Path> for PathBuf {
+        fn partial_cmp(&self, other: &Path) -> Option<crate::cmp::Ordering> {
+            crate::cmp::PartialOrd::partial_cmp(self.as_path(), other)
+        }
+    }
+    impl crate::cmp::PartialOrd<&Path> for PathBuf {
+        fn partial_cmp(&self, other: &&Path) -> Option<crate::cmp::Ordering> {
+            crate::cmp::PartialOrd::partial_cmp(self.as_path(), *other)
+        }
+    }
+    impl crate::cmp::PartialOrd<PathBuf> for Path {
+        fn partial_cmp(&self, other: &PathBuf) -> Option<crate::cmp::Ordering> {
+            crate::cmp::PartialOrd::partial_cmp(self, other.as_path())
+        }
+    }
+    impl crate::cmp::PartialOrd<PathBuf> for &Path {
+        fn partial_cmp(&self, other: &PathBuf) -> Option<crate::cmp::Ordering> {
+            crate::cmp::PartialOrd::partial_cmp(*self, other.as_path())
+        }
+    }
     impl crate::cmp::PartialEq<OsStr> for PathBuf {
         fn eq(&self, other: &OsStr) -> bool { self.as_path() == Path::new(other) }
     }

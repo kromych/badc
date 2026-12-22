@@ -52,13 +52,13 @@ impl<'a> Parser<'a> {
                     end = self.tokens[self.pos.saturating_sub(1)].span;
                 }
                 ty = TypeExpr {
-                    kind: TypeExprKind::Qualified {
+                    kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
                         self_ty: Box::new(ty),
                         trait_path: None,
                         trait_args: Vec::new(),
                         assoc,
                         args,
-                    },
+                    })),
                     span: start.merge(end),
                 };
             }
@@ -103,13 +103,13 @@ impl<'a> Parser<'a> {
                 end = self.tokens[self.pos.saturating_sub(1)].span;
             }
             let mut ty = TypeExpr {
-                kind: TypeExprKind::Qualified {
+                kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
                     self_ty: Box::new(self_ty),
                     trait_path,
                     trait_args,
                     assoc,
                     args,
-                },
+                })),
                 span: start.merge(end),
             };
             while self.at(&TokenKind::ColonColon)
@@ -124,13 +124,13 @@ impl<'a> Parser<'a> {
                     end = self.tokens[self.pos.saturating_sub(1)].span;
                 }
                 ty = TypeExpr {
-                    kind: TypeExprKind::Qualified {
+                    kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
                         self_ty: Box::new(ty),
                         trait_path: None,
                         trait_args: Vec::new(),
                         assoc: next_assoc,
                         args: next_args,
-                    },
+                    })),
                     span: start.merge(end),
                 };
             }
@@ -353,12 +353,12 @@ impl<'a> Parser<'a> {
                 None
             };
             return Ok(TypeExpr {
-                kind: TypeExprKind::FnPtr {
+                kind: TypeExprKind::FnPtr(Box::new(FnPtrTypeExpr {
                     params,
                     ret,
                     abi,
                     is_variadic,
-                },
+                })),
                 span: start.merge(end),
             });
         }
@@ -369,17 +369,17 @@ impl<'a> Parser<'a> {
             let end = self.tokens[self.pos.saturating_sub(1)].span;
             if let Some(bound) = fb {
                 return Ok(TypeExpr {
-                    kind: TypeExprKind::ImplFn(bound),
+                    kind: TypeExprKind::ImplFn(Box::new(bound)),
                     span: start.merge(end),
                 });
             }
             if !trait_bounds.is_empty() {
                 return Ok(TypeExpr {
-                    kind: TypeExprKind::ImplTrait {
+                    kind: TypeExprKind::ImplTrait(Box::new(ImplTraitTypeExpr {
                         bounds: trait_bounds,
                         bound_args: trait_bound_args,
                         assoc_bounds,
-                    },
+                    })),
                     span: start.merge(end),
                 });
             }
@@ -407,12 +407,12 @@ impl<'a> Parser<'a> {
             let (path, args, assoc_bindings, fn_bound) = self.parse_dyn_trait_bounds()?;
             let end = self.tokens[self.pos.saturating_sub(1)].span;
             return Ok(TypeExpr {
-                kind: TypeExprKind::DynTrait {
+                kind: TypeExprKind::DynTrait(Box::new(DynTraitTypeExpr {
                     path,
                     args,
                     assoc_bindings,
                     fn_bound,
-                },
+                })),
                 span: start.merge(end),
             });
         }
@@ -434,12 +434,12 @@ impl<'a> Parser<'a> {
                 let (path, args, assoc_bindings, fn_bound) = self.parse_dyn_trait_bounds()?;
                 let end = self.tokens[self.pos.saturating_sub(1)].span;
                 return Ok(TypeExpr {
-                    kind: TypeExprKind::DynTrait {
+                    kind: TypeExprKind::DynTrait(Box::new(DynTraitTypeExpr {
                         path,
                         args,
                         assoc_bindings,
                         fn_bound,
-                    },
+                    })),
                     span: start.merge(end),
                 });
             }
@@ -519,12 +519,12 @@ impl<'a> Parser<'a> {
                 let (path, args, assoc_bindings, fn_bound) = self.parse_dyn_trait_bounds()?;
                 let end = self.tokens[self.pos.saturating_sub(1)].span;
                 return Ok(TypeExpr {
-                    kind: TypeExprKind::DynTrait {
+                    kind: TypeExprKind::DynTrait(Box::new(DynTraitTypeExpr {
                         path,
                         args,
                         assoc_bindings,
                         fn_bound,
-                    },
+                    })),
                     span: start.merge(end),
                 });
             }
@@ -532,17 +532,20 @@ impl<'a> Parser<'a> {
                 // Bare Edition 2015/2018 trait object with associated type bindings
                 // (e.g. `Box<Iterator<Item = PathBuf>>`).
                 return Ok(TypeExpr {
-                    kind: TypeExprKind::DynTrait {
+                    kind: TypeExprKind::DynTrait(Box::new(DynTraitTypeExpr {
                         path: segs,
                         args,
                         assoc_bindings,
                         fn_bound: None,
-                    },
+                    })),
                     span,
                 });
             }
             let mut ty = TypeExpr {
-                kind: TypeExprKind::Path { segs, args },
+                kind: TypeExprKind::Path {
+                    segs,
+                    args: args.into(),
+                },
                 span,
             };
             while self.at(&TokenKind::ColonColon)
@@ -567,13 +570,13 @@ impl<'a> Parser<'a> {
                     end = self.tokens[self.pos.saturating_sub(1)].span;
                 }
                 ty = TypeExpr {
-                    kind: TypeExprKind::Qualified {
+                    kind: TypeExprKind::Qualified(Box::new(QualifiedTypeExpr {
                         self_ty: Box::new(ty),
                         trait_path: None,
                         trait_args: Vec::new(),
                         assoc,
                         args: qargs,
-                    },
+                    })),
                     span: start.merge(end),
                 };
             }
@@ -648,12 +651,12 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                params.push(GenericParam::Const {
+                params.push(GenericParam::Const(Box::new(ConstGenericParam {
                     name,
                     ty,
                     default,
                     span: pstart.merge(end),
-                });
+                })));
             } else {
                 let (name, mut end) = self.expect_ident()?;
                 let (fn_bound, trait_bounds, trait_bound_args, assoc_bounds) =
@@ -671,7 +674,7 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                params.push(GenericParam::Type {
+                params.push(GenericParam::Type(Box::new(TypeGenericParam {
                     name,
                     fn_bound,
                     trait_bounds,
@@ -679,7 +682,7 @@ impl<'a> Parser<'a> {
                     assoc_bounds,
                     default,
                     span: pstart.merge(end),
-                });
+                })));
             }
             if !self.eat(&TokenKind::Comma) {
                 break;
@@ -728,14 +731,15 @@ impl<'a> Parser<'a> {
                     && args.is_empty()
                 {
                     for gp in generics.iter_mut() {
-                        if let GenericParam::Type {
-                            name,
-                            fn_bound,
-                            trait_bounds,
-                            trait_bound_args,
-                            assoc_bounds,
-                            ..
-                        } = gp
+                        if let GenericParam::Type(__tp) = gp
+                            && let TypeGenericParam {
+                                name,
+                                fn_bound,
+                                trait_bounds,
+                                trait_bound_args,
+                                assoc_bounds,
+                                ..
+                            } = __tp.as_mut()
                             && *name == segs[0]
                         {
                             matched_param = true;
@@ -756,7 +760,7 @@ impl<'a> Parser<'a> {
                             ty.clone(),
                             vec![String::from("__fn_bound")],
                             vec![GenericArg::Type(TypeExpr {
-                                kind: TypeExprKind::ImplFn(bound),
+                                kind: TypeExprKind::ImplFn(Box::new(bound)),
                                 span: ty.span,
                             })],
                         ));
@@ -823,7 +827,7 @@ impl<'a> Parser<'a> {
                         && let TypeExprKind::Path { segs, args } = bty.kind
                         && principal.is_none()
                     {
-                        principal = Some((segs, args, Vec::new()));
+                        principal = Some((segs, args.into_vec(), Vec::new()));
                     }
                     if !self.eat(&TokenKind::Plus) {
                         break;
@@ -1047,7 +1051,7 @@ impl<'a> Parser<'a> {
                     self.expect(&TokenKind::FragClose(FragGroup::Ty))?;
                     if !is_maybe && let TypeExprKind::Path { segs, args } = bty.kind {
                         if !args.is_empty() {
-                            trait_args.push((segs.clone(), args));
+                            trait_args.push((segs.clone(), args.into_vec()));
                         }
                         traits.push(segs);
                     }
@@ -1200,7 +1204,7 @@ impl<'a> Parser<'a> {
                 kind: ExprKind::Block {
                     label: None,
                     is_unsafe: false,
-                    block,
+                    block: Box::new(block),
                 },
                 span: sp,
             });
@@ -1220,7 +1224,10 @@ impl<'a> Parser<'a> {
             TokenKind::IntLit { value, suffix, .. } => {
                 self.bump();
                 Ok(Expr {
-                    kind: ExprKind::IntLit { value, suffix },
+                    kind: ExprKind::IntLit {
+                        value: IntLitVal::new(value),
+                        suffix,
+                    },
                     span: start,
                 })
             }
@@ -1259,8 +1266,7 @@ impl<'a> Parser<'a> {
                 Ok(Expr {
                     kind: ExprKind::Path {
                         segs,
-                        parent_ty_args: Vec::new(),
-                        ty_args: Vec::new(),
+                        args: PathArgs::EMPTY,
                     },
                     span: start.merge(end),
                 })

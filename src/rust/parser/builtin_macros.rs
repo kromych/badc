@@ -97,9 +97,10 @@ impl<'a> Parser<'a> {
                         ExprKind::StrLit(s) => out.push_str(&s),
                         ExprKind::CharLit(c) => out.push(c),
                         ExprKind::IntLit { value, .. } => out.push_str(&format!("{value}")),
-                        ExprKind::FloatLit { value, raw, .. } => {
+                        ExprKind::FloatLit(__fl) => {
+                            let FloatLitExpr { value, raw, .. } = __fl.as_ref();
                             if !raw.is_empty() {
-                                out.push_str(&raw);
+                                out.push_str(raw);
                             } else {
                                 out.push_str(&format!("{value}"));
                             }
@@ -110,10 +111,11 @@ impl<'a> Parser<'a> {
                             expr,
                         } => match expr.kind {
                             ExprKind::IntLit { value, .. } => out.push_str(&format!("-{value}")),
-                            ExprKind::FloatLit { value, raw, .. } => {
+                            ExprKind::FloatLit(__fl) => {
+                                let FloatLitExpr { value, raw, .. } = __fl.as_ref();
                                 if !raw.is_empty() {
                                     out.push('-');
-                                    out.push_str(&raw);
+                                    out.push_str(raw);
                                 } else {
                                     out.push_str(&format!("-{value}"));
                                 }
@@ -173,7 +175,7 @@ impl<'a> Parser<'a> {
                 let lc = self.line_map.line_col(span.start);
                 Ok(Some(Expr {
                     kind: ExprKind::IntLit {
-                        value: u128::from(lc.line),
+                        value: IntLitVal::new(u128::from(lc.line)),
                         suffix: Some(IntSuffix::U32),
                     },
                     span,
@@ -183,7 +185,7 @@ impl<'a> Parser<'a> {
                 let lc = self.line_map.line_col(span.start);
                 Ok(Some(Expr {
                     kind: ExprKind::IntLit {
-                        value: u128::from(lc.col),
+                        value: IntLitVal::new(u128::from(lc.col)),
                         suffix: Some(IntSuffix::U32),
                     },
                     span,
@@ -200,19 +202,19 @@ impl<'a> Parser<'a> {
             }
             "naked_asm" => {
                 let asm_expr = self.parse_asm_macro(arg_tokens, span)?;
-                if let ExprKind::InlineAsm {
-                    templates,
-                    operands,
-                    options,
-                    ..
-                } = asm_expr.kind
-                {
+                if let ExprKind::InlineAsm(ia) = asm_expr.kind {
+                    let InlineAsmExpr {
+                        templates,
+                        operands,
+                        options,
+                        ..
+                    } = *ia;
                     Ok(Some(Expr {
-                        kind: ExprKind::NakedAsm {
+                        kind: ExprKind::NakedAsm(Box::new(NakedAsmExpr {
                             templates,
                             operands,
                             options,
-                        },
+                        })),
                         span,
                     }))
                 } else {
@@ -244,7 +246,7 @@ impl<'a> Parser<'a> {
                 let _ = sub.eat(&TokenKind::Comma);
                 let t_name = String::from("__ready_val");
                 let ready_pat = Pat {
-                    kind: PatKind::TupleStruct {
+                    kind: PatKind::TupleStruct(Box::new(TupleStructPat {
                         path: vec![
                             String::from("core"),
                             String::from("task"),
@@ -261,7 +263,7 @@ impl<'a> Parser<'a> {
                             span,
                         }],
                         rest_pos: None,
-                    },
+                    })),
                     span,
                 };
                 let pending_pat = Pat {
@@ -281,8 +283,7 @@ impl<'a> Parser<'a> {
                             String::from("Poll"),
                             String::from("Pending"),
                         ],
-                        parent_ty_args: Vec::new(),
-                        ty_args: Vec::new(),
+                        args: PathArgs::EMPTY,
                     },
                     span,
                 };
@@ -296,8 +297,7 @@ impl<'a> Parser<'a> {
                                 body: Expr {
                                     kind: ExprKind::Path {
                                         segs: vec![t_name],
-                                        parent_ty_args: Vec::new(),
-                                        ty_args: Vec::new(),
+                                        args: PathArgs::EMPTY,
                                     },
                                     span,
                                 },
@@ -365,7 +365,7 @@ impl<'a> Parser<'a> {
                                 },
                                 guard: None,
                                 body: Expr {
-                                    kind: ExprKind::Panic { fmt, args },
+                                    kind: ExprKind::Panic(Box::new(PanicExpr { fmt, args })),
                                     span,
                                 },
                                 span,
@@ -441,11 +441,11 @@ impl<'a> Parser<'a> {
                             },
                             span,
                         }),
-                        then_blk: Block {
+                        then_blk: Box::new(Block {
                             stmts: vec![Stmt {
                                 kind: StmtKind::Expr {
                                     expr: Expr {
-                                        kind: ExprKind::Panic { fmt, args },
+                                        kind: ExprKind::Panic(Box::new(PanicExpr { fmt, args })),
                                         span,
                                     },
                                     has_semi: true,
@@ -454,7 +454,7 @@ impl<'a> Parser<'a> {
                             }],
                             tail: None,
                             span,
-                        },
+                        }),
                         else_expr: None,
                     },
                     span,
@@ -480,12 +480,12 @@ impl<'a> Parser<'a> {
                     }));
                 }
                 Ok(Some(Expr {
-                    kind: ExprKind::AssertEq {
+                    kind: ExprKind::AssertEq(Box::new(AssertEqExpr {
                         is_ne,
                         lhs: Box::new(lhs),
                         rhs: Box::new(rhs),
                         msg,
-                    },
+                    })),
                     span,
                 }))
             }
@@ -504,7 +504,7 @@ impl<'a> Parser<'a> {
                     (Some(String::from(default_msg)), Vec::new())
                 };
                 Ok(Some(Expr {
-                    kind: ExprKind::Panic { fmt, args },
+                    kind: ExprKind::Panic(Box::new(PanicExpr { fmt, args })),
                     span,
                 }))
             }
@@ -518,12 +518,12 @@ impl<'a> Parser<'a> {
                     parse_fmt_args(&mut sub)?
                 };
                 Ok(Some(Expr {
-                    kind: ExprKind::FormatPrint {
+                    kind: ExprKind::FormatPrint(Box::new(FormatPrintExpr {
                         stderr,
                         newline,
                         fmt,
                         args,
-                    },
+                    })),
                     span,
                 }))
             }
@@ -548,7 +548,7 @@ impl<'a> Parser<'a> {
                             inner: Box::new(TypeExpr {
                                 kind: TypeExprKind::Path {
                                     segs: vec![String::from("str")],
-                                    args: Vec::new(),
+                                    args: ThinVec::new(),
                                 },
                                 span,
                             }),
@@ -567,8 +567,10 @@ impl<'a> Parser<'a> {
                                             String::from("Option"),
                                             String::from("Some"),
                                         ],
-                                        parent_ty_args: vec![GenericArg::Type(str_ref_ty)],
-                                        ty_args: Vec::new(),
+                                        args: PathArgs::new(
+                                            vec![GenericArg::Type(str_ref_ty)],
+                                            Vec::new(),
+                                        ),
                                     },
                                     span,
                                 }),
@@ -588,8 +590,7 @@ impl<'a> Parser<'a> {
                                     String::from("Option"),
                                     String::from("None"),
                                 ],
-                                parent_ty_args: vec![GenericArg::Type(str_ref_ty)],
-                                ty_args: Vec::new(),
+                                args: PathArgs::new(vec![GenericArg::Type(str_ref_ty)], Vec::new()),
                             },
                             span,
                         },
@@ -765,11 +766,11 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Block {
                         label: None,
                         is_unsafe: false,
-                        block: Block {
+                        block: Box::new(Block {
                             stmts: Vec::new(),
                             tail: Some(Box::new(val_expr)),
                             span: val_span,
-                        },
+                        }),
                     },
                     span: val_span,
                 };
@@ -781,7 +782,7 @@ impl<'a> Parser<'a> {
                     span: val_span,
                 };
                 Ok(Some(Expr {
-                    kind: ExprKind::StructLit {
+                    kind: ExprKind::StructLit(Box::new(StructLitExpr {
                         path: vec![
                             String::new(),
                             String::from("core"),
@@ -791,7 +792,7 @@ impl<'a> Parser<'a> {
                         ty_args: Vec::new(),
                         fields: vec![(String::from("pointer"), mut_ref)],
                         base: None,
-                    },
+                    })),
                     span,
                 }))
             }
@@ -857,7 +858,7 @@ impl<'a> Parser<'a> {
                 {
                     let bspan = body.span;
                     let blk = match body.kind {
-                        ExprKind::Block { block, .. } => block,
+                        ExprKind::Block { block, .. } => *block,
                         _ => Block {
                             stmts: Vec::new(),
                             tail: Some(body),
@@ -896,8 +897,7 @@ impl<'a> Parser<'a> {
                                     String::from("String"),
                                     String::from("new"),
                                 ],
-                                parent_ty_args: Vec::new(),
-                                ty_args: Vec::new(),
+                                args: PathArgs::EMPTY,
                             },
                             span,
                         }),
@@ -911,15 +911,14 @@ impl<'a> Parser<'a> {
                     None
                 };
                 let write_expr = Expr {
-                    kind: ExprKind::FormatWrite {
+                    kind: ExprKind::FormatWrite(Box::new(FormatWriteExpr {
                         target: Box::new(Expr {
                             kind: ExprKind::Unary {
                                 op: UnaryOp::AddrOfMut,
                                 expr: Box::new(Expr {
                                     kind: ExprKind::Path {
                                         segs: vec![buf_ident.clone()],
-                                        parent_ty_args: Vec::new(),
-                                        ty_args: Vec::new(),
+                                        args: PathArgs::EMPTY,
                                     },
                                     span,
                                 }),
@@ -929,7 +928,7 @@ impl<'a> Parser<'a> {
                         newline: false,
                         fmt,
                         args,
-                    },
+                    })),
                     span,
                 };
                 let lit_expr = match static_lit {
@@ -944,8 +943,7 @@ impl<'a> Parser<'a> {
                                         String::from("Option"),
                                         String::from("Some"),
                                     ],
-                                    parent_ty_args: Vec::new(),
-                                    ty_args: Vec::new(),
+                                    args: PathArgs::EMPTY,
                                 },
                                 span,
                             }),
@@ -965,14 +963,13 @@ impl<'a> Parser<'a> {
                                 String::from("Option"),
                                 String::from("None"),
                             ],
-                            parent_ty_args: Vec::new(),
-                            ty_args: Vec::new(),
+                            args: PathArgs::EMPTY,
                         },
                         span,
                     },
                 };
                 let args_lit = Expr {
-                    kind: ExprKind::StructLit {
+                    kind: ExprKind::StructLit(Box::new(StructLitExpr {
                         path: vec![
                             String::new(),
                             String::from("core"),
@@ -986,8 +983,7 @@ impl<'a> Parser<'a> {
                                 Expr {
                                     kind: ExprKind::Path {
                                         segs: vec![buf_ident.clone()],
-                                        parent_ty_args: Vec::new(),
-                                        ty_args: Vec::new(),
+                                        args: PathArgs::EMPTY,
                                     },
                                     span,
                                 },
@@ -1003,25 +999,24 @@ impl<'a> Parser<'a> {
                                             String::from("marker"),
                                             String::from("PhantomData"),
                                         ],
-                                        parent_ty_args: Vec::new(),
-                                        ty_args: Vec::new(),
+                                        args: PathArgs::EMPTY,
                                     },
                                     span,
                                 },
                             ),
                         ],
                         base: None,
-                    },
+                    })),
                     span,
                 };
                 Ok(Some(Expr {
                     kind: ExprKind::Block {
                         label: None,
                         is_unsafe: false,
-                        block: Block {
+                        block: Box::new(Block {
                             stmts: vec![
                                 Stmt {
-                                    kind: StmtKind::Let {
+                                    kind: StmtKind::Let(Box::new(LetStmt {
                                         pat: Pat {
                                             kind: PatKind::Ident {
                                                 is_mut: true,
@@ -1034,7 +1029,7 @@ impl<'a> Parser<'a> {
                                         ty: None,
                                         init: Some(init_buf),
                                         else_blk: None,
-                                    },
+                                    })),
                                     span,
                                 },
                                 Stmt {
@@ -1047,7 +1042,7 @@ impl<'a> Parser<'a> {
                             ],
                             tail: Some(Box::new(args_lit)),
                             span,
-                        },
+                        }),
                     },
                     span,
                 }))
@@ -1062,12 +1057,12 @@ impl<'a> Parser<'a> {
                     (String::new(), Vec::new())
                 };
                 Ok(Some(Expr {
-                    kind: ExprKind::FormatWrite {
+                    kind: ExprKind::FormatWrite(Box::new(FormatWriteExpr {
                         target: Box::new(target),
                         newline,
                         fmt,
                         args,
-                    },
+                    })),
                     span,
                 }))
             }
@@ -1090,8 +1085,7 @@ impl<'a> Parser<'a> {
                                     String::from("String"),
                                     String::from("new"),
                                 ],
-                                parent_ty_args: Vec::new(),
-                                ty_args: Vec::new(),
+                                args: PathArgs::EMPTY,
                             },
                             span,
                         }),
@@ -1100,15 +1094,14 @@ impl<'a> Parser<'a> {
                     span,
                 };
                 let write_expr = Expr {
-                    kind: ExprKind::FormatWrite {
+                    kind: ExprKind::FormatWrite(Box::new(FormatWriteExpr {
                         target: Box::new(Expr {
                             kind: ExprKind::Unary {
                                 op: UnaryOp::AddrOfMut,
                                 expr: Box::new(Expr {
                                     kind: ExprKind::Path {
                                         segs: vec![buf_ident.clone()],
-                                        parent_ty_args: Vec::new(),
-                                        ty_args: Vec::new(),
+                                        args: PathArgs::EMPTY,
                                     },
                                     span,
                                 }),
@@ -1118,17 +1111,17 @@ impl<'a> Parser<'a> {
                         newline: false,
                         fmt,
                         args,
-                    },
+                    })),
                     span,
                 };
                 Ok(Some(Expr {
                     kind: ExprKind::Block {
                         label: None,
                         is_unsafe: false,
-                        block: Block {
+                        block: Box::new(Block {
                             stmts: vec![
                                 Stmt {
-                                    kind: StmtKind::Let {
+                                    kind: StmtKind::Let(Box::new(LetStmt {
                                         pat: Pat {
                                             kind: PatKind::Ident {
                                                 name: buf_ident.clone(),
@@ -1141,11 +1134,11 @@ impl<'a> Parser<'a> {
                                         ty: None,
                                         init: Some(init_buf),
                                         else_blk: None,
-                                    },
+                                    })),
                                     span,
                                 },
                                 Stmt {
-                                    kind: StmtKind::Let {
+                                    kind: StmtKind::Let(Box::new(LetStmt {
                                         pat: Pat {
                                             kind: PatKind::Wildcard,
                                             span,
@@ -1153,20 +1146,19 @@ impl<'a> Parser<'a> {
                                         ty: None,
                                         init: Some(write_expr),
                                         else_blk: None,
-                                    },
+                                    })),
                                     span,
                                 },
                             ],
                             tail: Some(Box::new(Expr {
                                 kind: ExprKind::Path {
                                     segs: vec![buf_ident],
-                                    parent_ty_args: Vec::new(),
-                                    ty_args: Vec::new(),
+                                    args: PathArgs::EMPTY,
                                 },
                                 span,
                             })),
                             span,
-                        },
+                        }),
                     },
                     span,
                 }))
@@ -1185,8 +1177,7 @@ impl<'a> Parser<'a> {
                                         String::from("Vec"),
                                         String::from("new"),
                                     ],
-                                    parent_ty_args: Vec::new(),
-                                    ty_args: Vec::new(),
+                                    args: PathArgs::EMPTY,
                                 },
                                 span,
                             }),
@@ -1210,15 +1201,14 @@ impl<'a> Parser<'a> {
                     let path_var = |s: &str| Expr {
                         kind: ExprKind::Path {
                             segs: vec![String::from(s)],
-                            parent_ty_args: Vec::new(),
-                            ty_args: Vec::new(),
+                            args: PathArgs::EMPTY,
                         },
                         span,
                     };
                     let usize_ty = TypeExpr {
                         kind: TypeExprKind::Path {
                             segs: vec![String::from("usize")],
-                            args: Vec::new(),
+                            args: ThinVec::new(),
                         },
                         span,
                     };
@@ -1233,8 +1223,7 @@ impl<'a> Parser<'a> {
                                         String::from("Vec"),
                                         String::from("with_capacity"),
                                     ],
-                                    parent_ty_args: Vec::new(),
-                                    ty_args: Vec::new(),
+                                    args: PathArgs::EMPTY,
                                 },
                                 span,
                             }),
@@ -1247,20 +1236,22 @@ impl<'a> Parser<'a> {
                             Stmt {
                                 kind: StmtKind::Expr {
                                     expr: Expr {
-                                        kind: ExprKind::MethodCall {
+                                        kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                                             receiver: Box::new(path_var(&v_id)),
                                             method: String::from("push"),
                                             ty_args: Vec::new(),
                                             args: vec![Expr {
-                                                kind: ExprKind::MethodCall {
-                                                    receiver: Box::new(path_var(&val_id)),
-                                                    method: String::from("clone"),
-                                                    ty_args: Vec::new(),
-                                                    args: Vec::new(),
-                                                },
+                                                kind: ExprKind::MethodCall(Box::new(
+                                                    MethodCallExpr {
+                                                        receiver: Box::new(path_var(&val_id)),
+                                                        method: String::from("clone"),
+                                                        ty_args: Vec::new(),
+                                                        args: Vec::new(),
+                                                    },
+                                                )),
                                                 span,
                                             }],
-                                        },
+                                        })),
                                         span,
                                     },
                                     has_semi: true,
@@ -1275,7 +1266,7 @@ impl<'a> Parser<'a> {
                                             lhs: Box::new(path_var(&i_id)),
                                             rhs: Box::new(Expr {
                                                 kind: ExprKind::IntLit {
-                                                    value: 1,
+                                                    value: IntLitVal::new(1),
                                                     suffix: Some(IntSuffix::Usize),
                                                 },
                                                 span,
@@ -1299,7 +1290,7 @@ impl<'a> Parser<'a> {
                                     lhs: Box::new(path_var(&n_id)),
                                     rhs: Box::new(Expr {
                                         kind: ExprKind::IntLit {
-                                            value: 0,
+                                            value: IntLitVal::new(0),
                                             suffix: Some(IntSuffix::Usize),
                                         },
                                         span,
@@ -1307,10 +1298,10 @@ impl<'a> Parser<'a> {
                                 },
                                 span,
                             }),
-                            then_blk: Block {
+                            then_blk: Box::new(Block {
                                 stmts: vec![
                                     Stmt {
-                                        kind: StmtKind::Let {
+                                        kind: StmtKind::Let(Box::new(LetStmt {
                                             pat: Pat {
                                                 kind: PatKind::Ident {
                                                     name: val_id.clone(),
@@ -1323,11 +1314,11 @@ impl<'a> Parser<'a> {
                                             ty: None,
                                             init: Some(first),
                                             else_blk: None,
-                                        },
+                                        })),
                                         span,
                                     },
                                     Stmt {
-                                        kind: StmtKind::Let {
+                                        kind: StmtKind::Let(Box::new(LetStmt {
                                             pat: Pat {
                                                 kind: PatKind::Ident {
                                                     name: i_id.clone(),
@@ -1340,19 +1331,19 @@ impl<'a> Parser<'a> {
                                             ty: Some(usize_ty.clone()),
                                             init: Some(Expr {
                                                 kind: ExprKind::IntLit {
-                                                    value: 1,
+                                                    value: IntLitVal::new(1),
                                                     suffix: Some(IntSuffix::Usize),
                                                 },
                                                 span,
                                             }),
                                             else_blk: None,
-                                        },
+                                        })),
                                         span,
                                     },
                                     Stmt {
                                         kind: StmtKind::Expr {
                                             expr: Expr {
-                                                kind: ExprKind::While {
+                                                kind: ExprKind::While(Box::new(WhileExpr {
                                                     label: None,
                                                     cond: Box::new(Expr {
                                                         kind: ExprKind::Binary {
@@ -1363,7 +1354,7 @@ impl<'a> Parser<'a> {
                                                         span,
                                                     }),
                                                     body: loop_blk,
-                                                },
+                                                })),
                                                 span,
                                             },
                                             has_semi: true,
@@ -1373,12 +1364,14 @@ impl<'a> Parser<'a> {
                                     Stmt {
                                         kind: StmtKind::Expr {
                                             expr: Expr {
-                                                kind: ExprKind::MethodCall {
-                                                    receiver: Box::new(path_var(&v_id)),
-                                                    method: String::from("push"),
-                                                    ty_args: Vec::new(),
-                                                    args: vec![path_var(&val_id)],
-                                                },
+                                                kind: ExprKind::MethodCall(Box::new(
+                                                    MethodCallExpr {
+                                                        receiver: Box::new(path_var(&v_id)),
+                                                        method: String::from("push"),
+                                                        ty_args: Vec::new(),
+                                                        args: vec![path_var(&val_id)],
+                                                    },
+                                                )),
                                                 span,
                                             },
                                             has_semi: true,
@@ -1388,7 +1381,7 @@ impl<'a> Parser<'a> {
                                 ],
                                 tail: None,
                                 span,
-                            },
+                            }),
                             else_expr: None,
                         },
                         span,
@@ -1397,10 +1390,10 @@ impl<'a> Parser<'a> {
                         kind: ExprKind::Block {
                             label: None,
                             is_unsafe: false,
-                            block: Block {
+                            block: Box::new(Block {
                                 stmts: vec![
                                     Stmt {
-                                        kind: StmtKind::Let {
+                                        kind: StmtKind::Let(Box::new(LetStmt {
                                             pat: Pat {
                                                 kind: PatKind::Ident {
                                                     name: n_id.clone(),
@@ -1413,11 +1406,11 @@ impl<'a> Parser<'a> {
                                             ty: Some(usize_ty),
                                             init: Some(count),
                                             else_blk: None,
-                                        },
+                                        })),
                                         span,
                                     },
                                     Stmt {
-                                        kind: StmtKind::Let {
+                                        kind: StmtKind::Let(Box::new(LetStmt {
                                             pat: Pat {
                                                 kind: PatKind::Ident {
                                                     name: v_id.clone(),
@@ -1430,7 +1423,7 @@ impl<'a> Parser<'a> {
                                             ty: None,
                                             init: Some(mk_vec),
                                             else_blk: None,
-                                        },
+                                        })),
                                         span,
                                     },
                                     Stmt {
@@ -1443,7 +1436,7 @@ impl<'a> Parser<'a> {
                                 ],
                                 tail: Some(Box::new(path_var(&v_id))),
                                 span,
-                            },
+                            }),
                         },
                         span,
                     }));
@@ -1469,8 +1462,7 @@ impl<'a> Parser<'a> {
                                         String::from("Vec"),
                                         String::from("new"),
                                     ],
-                                    parent_ty_args: Vec::new(),
-                                    ty_args: Vec::new(),
+                                    args: PathArgs::EMPTY,
                                 },
                                 span,
                             }),
@@ -1481,7 +1473,7 @@ impl<'a> Parser<'a> {
                 }
                 let v_id = String::from("__vec_lit");
                 let mut stmts = vec![Stmt {
-                    kind: StmtKind::Let {
+                    kind: StmtKind::Let(Box::new(LetStmt {
                         pat: Pat {
                             kind: PatKind::Ident {
                                 name: v_id.clone(),
@@ -1503,14 +1495,13 @@ impl<'a> Parser<'a> {
                                             String::from("Vec"),
                                             String::from("with_capacity"),
                                         ],
-                                        parent_ty_args: Vec::new(),
-                                        ty_args: Vec::new(),
+                                        args: PathArgs::EMPTY,
                                     },
                                     span,
                                 }),
                                 args: vec![Expr {
                                     kind: ExprKind::IntLit {
-                                        value: elems.len() as u128,
+                                        value: IntLitVal::new(elems.len() as u128),
                                         suffix: Some(IntSuffix::Usize),
                                     },
                                     span,
@@ -1519,7 +1510,7 @@ impl<'a> Parser<'a> {
                             span,
                         }),
                         else_blk: None,
-                    },
+                    })),
                     span,
                 }];
                 for e in elems {
@@ -1527,19 +1518,18 @@ impl<'a> Parser<'a> {
                     stmts.push(Stmt {
                         kind: StmtKind::Expr {
                             expr: Expr {
-                                kind: ExprKind::MethodCall {
+                                kind: ExprKind::MethodCall(Box::new(MethodCallExpr {
                                     receiver: Box::new(Expr {
                                         kind: ExprKind::Path {
                                             segs: vec![v_id.clone()],
-                                            parent_ty_args: Vec::new(),
-                                            ty_args: Vec::new(),
+                                            args: PathArgs::EMPTY,
                                         },
                                         span: esp,
                                     }),
                                     method: String::from("push"),
                                     ty_args: Vec::new(),
                                     args: vec![e],
-                                },
+                                })),
                                 span: esp,
                             },
                             has_semi: true,
@@ -1551,18 +1541,17 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Block {
                         label: None,
                         is_unsafe: false,
-                        block: Block {
+                        block: Box::new(Block {
                             stmts,
                             tail: Some(Box::new(Expr {
                                 kind: ExprKind::Path {
                                     segs: vec![v_id],
-                                    parent_ty_args: Vec::new(),
-                                    ty_args: Vec::new(),
+                                    args: PathArgs::EMPTY,
                                 },
                                 span,
                             })),
                             span,
-                        },
+                        }),
                     },
                     span,
                 }))
@@ -1571,12 +1560,12 @@ impl<'a> Parser<'a> {
                 let mut sub = self.sub_parser(arg_tokens, self.macro_depth + 1);
                 if sub.at_eof() {
                     return Ok(Some(Expr {
-                        kind: ExprKind::FormatPrint {
+                        kind: ExprKind::FormatPrint(Box::new(FormatPrintExpr {
                             stderr: true,
                             newline: true,
                             fmt: String::from("[dbg]"),
                             args: Vec::new(),
-                        },
+                        })),
                         span,
                     }));
                 }
@@ -1588,10 +1577,10 @@ impl<'a> Parser<'a> {
                         kind: ExprKind::Block {
                             label: None,
                             is_unsafe: false,
-                            block: Block {
+                            block: Box::new(Block {
                                 stmts: vec![
                                     Stmt {
-                                        kind: StmtKind::Let {
+                                        kind: StmtKind::Let(Box::new(LetStmt {
                                             pat: Pat {
                                                 kind: PatKind::Ident {
                                                     name: tmp.clone(),
@@ -1604,25 +1593,26 @@ impl<'a> Parser<'a> {
                                             ty: None,
                                             init: Some(e),
                                             else_blk: None,
-                                        },
+                                        })),
                                         span,
                                     },
                                     Stmt {
                                         kind: StmtKind::Expr {
                                             expr: Expr {
-                                                kind: ExprKind::FormatPrint {
-                                                    stderr: true,
-                                                    newline: true,
-                                                    fmt: String::from("{:?}"),
-                                                    args: vec![Expr {
-                                                        kind: ExprKind::Path {
-                                                            segs: vec![tmp.clone()],
-                                                            parent_ty_args: Vec::new(),
-                                                            ty_args: Vec::new(),
-                                                        },
-                                                        span,
-                                                    }],
-                                                },
+                                                kind: ExprKind::FormatPrint(Box::new(
+                                                    FormatPrintExpr {
+                                                        stderr: true,
+                                                        newline: true,
+                                                        fmt: String::from("{:?}"),
+                                                        args: vec![Expr {
+                                                            kind: ExprKind::Path {
+                                                                segs: vec![tmp.clone()],
+                                                                args: PathArgs::EMPTY,
+                                                            },
+                                                            span,
+                                                        }],
+                                                    },
+                                                )),
                                                 span,
                                             },
                                             has_semi: true,
@@ -1633,13 +1623,12 @@ impl<'a> Parser<'a> {
                                 tail: Some(Box::new(Expr {
                                     kind: ExprKind::Path {
                                         segs: vec![tmp],
-                                        parent_ty_args: Vec::new(),
-                                        ty_args: Vec::new(),
+                                        args: PathArgs::EMPTY,
                                     },
                                     span,
                                 })),
                                 span,
-                            },
+                            }),
                         },
                         span,
                     });
@@ -1923,13 +1912,13 @@ impl<'a> Parser<'a> {
         }
 
         Ok(Expr {
-            kind: ExprKind::InlineAsm {
+            kind: ExprKind::InlineAsm(Box::new(InlineAsmExpr {
                 templates,
                 operands,
                 clobber_abis,
                 options,
                 brace_delim: false,
-            },
+            })),
             span,
         })
     }
@@ -2051,8 +2040,7 @@ fn parse_fmt_args(sub: &mut Parser<'_>) -> Result<(String, Vec<Expr>), RustError
                     Expr {
                         kind: ExprKind::Path {
                             segs: vec![String::from(name)],
-                            parent_ty_args: Vec::new(),
-                            ty_args: Vec::new(),
+                            args: PathArgs::EMPTY,
                         },
                         span: fmt_span,
                     }

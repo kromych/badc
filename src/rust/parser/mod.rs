@@ -2113,7 +2113,7 @@ impl<'a> Parser<'a> {
                     let e = self.parse_expr()?;
                     match e.kind {
                         ExprKind::StrLit(s) => AttrArgs::EqStr(s),
-                        ExprKind::IntLit { value, .. } => AttrArgs::EqInt(value as i64),
+                        ExprKind::IntLit { value, .. } => AttrArgs::EqInt(value.get() as i64),
                         _ => AttrArgs::Empty,
                     }
                 }

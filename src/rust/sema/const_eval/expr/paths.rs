@@ -155,7 +155,9 @@ impl Sema {
                         let mut tr_subst = self.subst_stack.last().cloned().unwrap_or_default();
                         let mut ti = 0usize;
                         for gp in &tr.decl.generics {
-                            if let GenericParam::Type { name, .. } = gp {
+                            if let GenericParam::Type(__tp) = gp
+                                && let TypeGenericParam { name, .. } = __tp.as_ref()
+                            {
                                 if let Some(&at) = btargs.get(ti) {
                                     tr_subst.types.insert(name.clone(), at);
                                 }
@@ -581,12 +583,14 @@ impl Sema {
                     let mut mono_args = Vec::with_capacity(impl_generics.len());
                     for gp in &impl_generics {
                         match gp {
-                            GenericParam::Type { name, .. } => {
+                            GenericParam::Type(__tp) => {
+                                let TypeGenericParam { name, .. } = __tp.as_ref();
                                 if let Some(&tid) = impl_subst.types.get(name) {
                                     mono_args.push(crate::rust::sema::generics::MonoArg::Type(tid));
                                 }
                             }
-                            GenericParam::Const { name, .. } => {
+                            GenericParam::Const(__cp) => {
+                                let ConstGenericParam { name, .. } = __cp.as_ref();
                                 if let Some(&(val, _)) = impl_subst.consts.get(name) {
                                     mono_args
                                         .push(crate::rust::sema::generics::MonoArg::Const(val));
@@ -626,12 +630,14 @@ impl Sema {
             let mut mono_args = Vec::with_capacity(impl_generics.len() + fdecl.generics.len());
             for gp in &impl_generics {
                 match gp {
-                    GenericParam::Type { name, .. } => {
+                    GenericParam::Type(__tp) => {
+                        let TypeGenericParam { name, .. } = __tp.as_ref();
                         if let Some(&tid) = impl_subst.types.get(name) {
                             mono_args.push(crate::rust::sema::generics::MonoArg::Type(tid));
                         }
                     }
-                    GenericParam::Const { name, .. } => {
+                    GenericParam::Const(__cp) => {
+                        let ConstGenericParam { name, .. } = __cp.as_ref();
                         if let Some(&(val, _)) = impl_subst.consts.get(name) {
                             mono_args.push(crate::rust::sema::generics::MonoArg::Const(val));
                         }
@@ -643,7 +649,8 @@ impl Sema {
                 let mut ti = 0usize;
                 for gp in &fdecl.generics {
                     match gp {
-                        GenericParam::Type { name, default, .. } => {
+                        GenericParam::Type(__tp) => {
+                            let TypeGenericParam { name, default, .. } = __tp.as_ref();
                             let resolved = match ty_args.get(ti) {
                                 Some(GenericArg::Type(te)) => {
                                     ti += 1;
@@ -662,9 +669,10 @@ impl Sema {
                                 break;
                             }
                         }
-                        GenericParam::Const {
-                            name, ty, default, ..
-                        } => {
+                        GenericParam::Const(__cp) => {
+                            let ConstGenericParam {
+                                name, ty, default, ..
+                            } = __cp.as_ref();
                             let cty = match self.resolve_type(ty, imp_mod, Some(parent_ty)) {
                                 Ok(c) => c,
                                 Err(_) => {
@@ -755,12 +763,14 @@ impl Sema {
                 let mut mono_args = Vec::with_capacity(impl_generics.len() + fdecl.generics.len());
                 for gp in &impl_generics {
                     match gp {
-                        GenericParam::Type { name, .. } => {
+                        GenericParam::Type(__tp) => {
+                            let TypeGenericParam { name, .. } = __tp.as_ref();
                             if let Some(&tid) = impl_subst.types.get(name) {
                                 mono_args.push(crate::rust::sema::generics::MonoArg::Type(tid));
                             }
                         }
-                        GenericParam::Const { name, .. } => {
+                        GenericParam::Const(__cp) => {
+                            let ConstGenericParam { name, .. } = __cp.as_ref();
                             if let Some(&(val, _)) = impl_subst.consts.get(name) {
                                 mono_args.push(crate::rust::sema::generics::MonoArg::Const(val));
                             }
@@ -772,7 +782,8 @@ impl Sema {
                     let mut ti = 0usize;
                     for gp in &fdecl.generics {
                         match gp {
-                            GenericParam::Type { name, default, .. } => {
+                            GenericParam::Type(__tp) => {
+                                let TypeGenericParam { name, default, .. } = __tp.as_ref();
                                 let resolved = match ty_args.get(ti) {
                                     Some(GenericArg::Type(te)) => {
                                         ti += 1;
@@ -791,9 +802,10 @@ impl Sema {
                                     break;
                                 }
                             }
-                            GenericParam::Const {
-                                name, ty, default, ..
-                            } => {
+                            GenericParam::Const(__cp) => {
+                                let ConstGenericParam {
+                                    name, ty, default, ..
+                                } = __cp.as_ref();
                                 let Ok(cty) = self.resolve_type(ty, imp_mod, Some(parent_ty))
                                 else {
                                     fn_args_ok = false;
@@ -865,7 +877,8 @@ impl Sema {
             let mut inf_consts = alloc::collections::BTreeMap::new();
             for (gp, ga) in tpl.decl.generics.iter().zip(ty_args.iter()) {
                 match gp {
-                    GenericParam::Type { name, .. } => {
+                    GenericParam::Type(__tp) => {
+                        let TypeGenericParam { name, .. } = __tp.as_ref();
                         if let GenericArg::Type(te) = ga
                             && matches!(te.kind, TypeExprKind::Infer)
                         {
@@ -876,7 +889,8 @@ impl Sema {
                             inf_types.insert(name.clone(), tid);
                         }
                     }
-                    GenericParam::Const { name, ty, .. } => {
+                    GenericParam::Const(__cp) => {
+                        let ConstGenericParam { name, ty, .. } = __cp.as_ref();
                         if let Ok(cty) = self.resolve_type(ty, tpl.mod_id, None)
                             && let Ok(val) =
                                 self.eval_generic_const_arg(ga, cty, mod_id, self_ty, expr.span)
@@ -919,7 +933,8 @@ impl Sema {
             let mut all_bound = true;
             for gp in &tpl.decl.generics {
                 match gp {
-                    GenericParam::Type { name, default, .. } => {
+                    GenericParam::Type(__tp) => {
+                        let TypeGenericParam { name, default, .. } = __tp.as_ref();
                         if let Some(&tid) = inf_types.get(name) {
                             fn_subst.types.insert(name.clone(), tid);
                             mono_args.push(crate::rust::sema::generics::MonoArg::Type(tid));
@@ -939,7 +954,8 @@ impl Sema {
                             break;
                         }
                     }
-                    GenericParam::Const { name, .. } => {
+                    GenericParam::Const(__cp) => {
+                        let ConstGenericParam { name, .. } = __cp.as_ref();
                         if let Some(&(val, cty)) = inf_consts.get(name) {
                             fn_subst.consts.insert(name.clone(), (val, cty));
                             mono_args.push(crate::rust::sema::generics::MonoArg::Const(val));
@@ -1025,14 +1041,16 @@ impl Sema {
                 let mut all_ok = true;
                 for gp in &impl_generics {
                     match gp {
-                        GenericParam::Type { name, .. } => {
+                        GenericParam::Type(__tp) => {
+                            let TypeGenericParam { name, .. } = __tp.as_ref();
                             if let Some(&tid) = impl_subst.types.get(name) {
                                 mono_args.push(crate::rust::sema::generics::MonoArg::Type(tid));
                             } else {
                                 all_ok = false;
                             }
                         }
-                        GenericParam::Const { name, .. } => {
+                        GenericParam::Const(__cp) => {
+                            let ConstGenericParam { name, .. } = __cp.as_ref();
                             if let Some(&(val, _)) = impl_subst.consts.get(name) {
                                 mono_args.push(crate::rust::sema::generics::MonoArg::Const(val));
                             } else {
@@ -1070,7 +1088,8 @@ impl Sema {
                     }
                     for gp in &fdecl.generics {
                         match gp {
-                            GenericParam::Type { name, .. } => {
+                            GenericParam::Type(__tp) => {
+                                let TypeGenericParam { name, .. } = __tp.as_ref();
                                 if let Some(&tid) = inf_types.get(name) {
                                     impl_subst.types.insert(name.clone(), tid);
                                     mono_args.push(crate::rust::sema::generics::MonoArg::Type(tid));
@@ -1079,7 +1098,8 @@ impl Sema {
                                     break;
                                 }
                             }
-                            GenericParam::Const { name, .. } => {
+                            GenericParam::Const(__cp) => {
+                                let ConstGenericParam { name, .. } = __cp.as_ref();
                                 if let Some(&(val, cty)) = inf_consts.get(name) {
                                     impl_subst.consts.insert(name.clone(), (val, cty));
                                     mono_args
@@ -1187,12 +1207,14 @@ impl Sema {
             let mut mono_args = Vec::with_capacity(impl_generics.len());
             for gp in &impl_generics {
                 match gp {
-                    GenericParam::Type { name, .. } => {
+                    GenericParam::Type(__tp) => {
+                        let TypeGenericParam { name, .. } = __tp.as_ref();
                         if let Some(&tid) = impl_subst.types.get(name) {
                             mono_args.push(crate::rust::sema::generics::MonoArg::Type(tid));
                         }
                     }
-                    GenericParam::Const { name, .. } => {
+                    GenericParam::Const(__cp) => {
+                        let ConstGenericParam { name, .. } = __cp.as_ref();
                         if let Some(&(val, _)) = impl_subst.consts.get(name) {
                             mono_args.push(crate::rust::sema::generics::MonoArg::Const(val));
                         }
@@ -1371,14 +1393,17 @@ impl Sema {
         }
         // Resolve the root `(bytes, relocs, base_off, root_ty)` without cloning.
         let (arr_idx, root_segs): (Option<usize>, &[String]) = match &cur.kind {
-            ExprKind::Path { segs, ty_args, .. } if ty_args.is_empty() => (None, segs.as_slice()),
+            ExprKind::Path { segs, args: __pa } if __pa.ty_args().is_empty() => {
+                (None, segs.as_slice())
+            }
             ExprKind::Index {
                 base: arr_expr,
                 index,
             } => {
-                let ExprKind::Path { segs, ty_args, .. } = &arr_expr.kind else {
+                let ExprKind::Path { segs, args: __pa } = &arr_expr.kind else {
                     return Ok(None);
                 };
+                let ty_args = __pa.ty_args();
                 if !ty_args.is_empty() {
                     return Ok(None);
                 }

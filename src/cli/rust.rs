@@ -172,6 +172,61 @@ fn rust_stats_enabled() -> bool {
     std::env::var_os("BADC_RUST_STATS").is_some()
 }
 
+#[cfg(target_os = "macos")]
+fn cli_rss_mib() -> u64 {
+    #[repr(C)]
+    struct RUsageInfoV4 {
+        uuid: [u8; 16],
+        user_time: u64,
+        system_time: u64,
+        pkg_idle_wkups: u64,
+        interrupt_wkups: u64,
+        pageins: u64,
+        wired_size: u64,
+        resident_size: u64,
+        phys_footprint: u64,
+        _rest: [u64; 27],
+    }
+    unsafe extern "C" {
+        fn getpid() -> i32;
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut RUsageInfoV4) -> i32;
+    }
+    let mut info = core::mem::MaybeUninit::<RUsageInfoV4>::zeroed();
+    let rc = unsafe { proc_pid_rusage(getpid(), 4, info.as_mut_ptr()) };
+    if rc == 0 {
+        let info = unsafe { info.assume_init() };
+        info.phys_footprint / (1024 * 1024)
+    } else {
+        0
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn cli_rss_mib() -> u64 {
+    if let Ok(s) = std::fs::read_to_string("/proc/self/statm")
+        && let Some(pages_str) = s.split_whitespace().nth(1)
+        && let Ok(pages) = pages_str.parse::<u64>()
+    {
+        return (pages * 4096) / (1024 * 1024);
+    }
+    0
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn cli_rss_mib() -> u64 {
+    0
+}
+
+#[cfg(target_os = "macos")]
+fn maybe_trim_heap() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize) -> usize;
+    }
+    unsafe {
+        let _ = malloc_zone_pressure_relief(core::ptr::null_mut(), 0);
+    }
+}
+
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn maybe_trim_heap() {
     unsafe extern "C" {
@@ -182,7 +237,7 @@ fn maybe_trim_heap() {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
 fn maybe_trim_heap() {}
 
 fn compile_rust_sources_with_links(
@@ -193,8 +248,11 @@ fn compile_rust_sources_with_links(
     let stats = rust_stats_enabled();
     let (mut hir, opts) = analyze_rust_sources(cli, rust_sources, stdin);
     let t_prune = stats.then(std::time::Instant::now);
-    badc::rust::irgen::prune_unreachable_bodies(&mut hir, opts.test_mode, opts.freestanding);
+    let (kept_fns, total_fns) =
+        badc::rust::irgen::prune_unreachable_bodies(&mut hir, opts.test_mode, opts.freestanding);
+    maybe_trim_heap();
     let prune_ms = t_prune.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+    let prune_rss = stats.then(cli_rss_mib);
     let native_links = hir.native_links.clone();
     let mut raw_dylib_imports: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if opts.target.binary_format() == badc::BinaryFormat::Pe {
@@ -224,7 +282,11 @@ fn compile_rust_sources_with_links(
     maybe_trim_heap();
     if let (Some(pm), Some(tl)) = (prune_ms, t_lower) {
         let lower_ms = tl.elapsed().as_secs_f64() * 1000.0;
-        eprintln!("rust-stats: prune={pm:.1}ms lower={lower_ms:.1}ms");
+        let post_lower_rss = cli_rss_mib();
+        eprintln!(
+            "rust-stats: prune={pm:.1}ms(rss={}MiB fns={kept_fns}/{total_fns}) lower={lower_ms:.1}ms(rss={post_lower_rss}MiB)",
+            prune_rss.unwrap_or(0),
+        );
     }
     RustCompileResult {
         program,
@@ -600,10 +662,11 @@ fn analyze_rust_sources(
                 // so e.g. `serde_json`'s `extern crate serde_core as serde;` only affects
                 // `serde_json` submodules and does not overwrite global `extern_macros["serde"]`.
                 for item in &files[fid.0 as usize].ast.items {
-                    if let badc::rust::ast::ItemKind::ExternCrate {
-                        name,
-                        alias: Some(al),
-                    } = &item.kind
+                    if let badc::rust::ast::ItemKind::ExternCrate(__ec) = &item.kind
+                        && let badc::rust::ast::ExternCrateDecl {
+                            name,
+                            alias: Some(al),
+                        } = __ec.as_ref()
                     {
                         let resolved = dep_map
                             .get(&owning_crate)
@@ -1406,7 +1469,8 @@ fn analyze_rust_sources(
     let parse_ms = t_parse.map(|t| t.elapsed().as_secs_f64() * 1000.0);
     if let Some(p_ms) = parse_ms {
         eprintln!(
-            "rust-stats: parse={p_ms:.1}ms files={} extern_macros={}",
+            "rust-stats: parse={p_ms:.1}ms rss={}MiB files={} extern_macros={}",
+            cli_rss_mib(),
             files.len(),
             extern_macros.len()
         );
@@ -1429,7 +1493,8 @@ fn analyze_rust_sources(
     let pm_ms = t_pm.map(|t| t.elapsed().as_secs_f64() * 1000.0);
     if let Some(pm) = pm_ms {
         eprintln!(
-            "rust-stats: proc_macro={pm:.1}ms extra_files={}",
+            "rust-stats: proc_macro={pm:.1}ms rss={}MiB extra_files={}",
+            cli_rss_mib(),
             extra_file_meta.len()
         );
     }
@@ -1452,6 +1517,25 @@ fn analyze_rust_sources(
     drop(parsed_exported);
     drop(dep_map);
     drop(func_pm);
+    fn strip_macro_defs(items: &mut Vec<badc::rust::ast::Item>) {
+        items.retain_mut(|it| match &mut it.kind {
+            badc::rust::ast::ItemKind::MacroDef(_) => false,
+            badc::rust::ast::ItemKind::Mod(m) => {
+                if let Some(sub) = &mut m.items {
+                    strip_macro_defs(sub);
+                }
+                true
+            }
+            _ => true,
+        });
+    }
+    for f in &mut files {
+        strip_macro_defs(&mut f.ast.items);
+    }
+    maybe_trim_heap();
+    if stats {
+        eprintln!("rust-stats: post_pm_drop rss={}MiB", cli_rss_mib());
+    }
 
     let mut extern_crate_deps: BTreeMap<(Option<String>, String), String> = BTreeMap::new();
     for (owner, alias, target) in &cli.front.rust_extern_deps {
@@ -1481,7 +1565,11 @@ fn analyze_rust_sources(
         eprintln!("rust-stats: parse={p_ms:.1}ms proc_macro={pm:.1}ms sema={sema_ms:.1}ms");
     }
     match sema_res {
-        Ok(hir) => (hir, opts),
+        Ok(hir) => {
+            drop(file_meta);
+            maybe_trim_heap();
+            (hir, opts)
+        }
         Err(errs) => {
             print_rust_errors(&errs, &file_meta);
             std::process::exit(1);
@@ -1609,7 +1697,11 @@ fn emit_rust_reloc_bytes(
         Ok(emitted) => {
             if let Some(te) = t_emit {
                 let emit_ms = te.elapsed().as_secs_f64() * 1000.0;
-                eprintln!("rust-stats: emit={emit_ms:.1}ms");
+                eprintln!(
+                    "rust-stats: emit={emit_ms:.1}ms rss={}MiB obj_bytes={}",
+                    cli_rss_mib(),
+                    emitted.image.len()
+                );
             }
             let bytes = if want_listing {
                 emitted.listing.into_bytes()

@@ -99,6 +99,81 @@ impl<'a> BodyChecker<'a> {
         expr: &Expr,
         expected: Option<TypeId>,
     ) -> Result<HirExpr, RustError> {
+        // Solve nested generic call / tuple / closure trait obligations via HM `InferCx`
+        // once at the root of a combinator expression tree.
+        let installed_root_hints = if self.solved_call_hints.is_empty()
+            && (expected.is_some() || self.expected_closure_sig.is_some())
+            && let ExprKind::Call { callee, args } = &expr.kind
+            && !args.is_empty()
+            && args.iter().any(|a| {
+                matches!(
+                    a.kind,
+                    ExprKind::Call { .. }
+                        | ExprKind::Tuple(_)
+                        | ExprKind::Closure { .. }
+                        | ExprKind::MethodCall(_)
+                )
+            })
+            && let ExprKind::Path { segs, args: __pa } = &callee.kind
+            && __pa.parent_ty_args().is_empty()
+            && self
+                .sema
+                .resolve_generic_fn_path(segs, self.mod_id)
+                .is_some()
+        {
+            let cur_csig = self.expected_closure_sig.clone();
+            let solved = crate::rust::sema::infer_cx::solve_expr::solve_generic_call_tree(
+                self,
+                expr,
+                expected,
+                cur_csig.as_ref(),
+            );
+            if !solved.is_empty() {
+                self.solved_call_hints = solved;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        let saved_solved_ctx = if !self.solved_call_hints.is_empty()
+            && matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Closure { .. })
+            && let Some(hint) = self.solved_call_hints.get(&expr.span).cloned()
+            && let Some(csig) = hint.expected_closure_sig
+        {
+            let prev_csig = self.expected_closure_sig.take();
+            let prev_tok = self.try_ok_hint.take();
+            let merged = match (&prev_csig, &csig) {
+                (Some((pp, Some(pr))), (sp, None)) if pp.len() == sp.len() => {
+                    (sp.clone(), Some(*pr))
+                }
+                _ => csig,
+            };
+            self.expected_closure_sig = Some(merged);
+            Some((prev_csig, prev_tok))
+        } else {
+            None
+        };
+
+        let res = self.check_expr_core(expr, expected);
+
+        if let Some((prev_csig, prev_tok)) = saved_solved_ctx {
+            self.expected_closure_sig = prev_csig;
+            self.try_ok_hint = prev_tok;
+        }
+        if installed_root_hints {
+            self.solved_call_hints.clear();
+        }
+        res
+    }
+
+    fn check_expr_core(
+        &mut self,
+        expr: &Expr,
+        expected: Option<TypeId>,
+    ) -> Result<HirExpr, RustError> {
         let span = expr.span;
         match &expr.kind {
             ExprKind::IntLit { value, suffix } => {
@@ -109,12 +184,13 @@ impl<'a> BodyChecker<'a> {
                         .unwrap_or(TY_I32),
                 };
                 Ok(HirExpr {
-                    kind: HirExprKind::IntLit(*value as i128),
+                    kind: HirExprKind::IntLit(value.get() as i128),
                     ty,
                     span,
                 })
             }
-            ExprKind::FloatLit { value, suffix, raw } => {
+            ExprKind::FloatLit(__fl) => {
+                let FloatLitExpr { value, suffix, raw } = __fl.as_ref();
                 let ty = match suffix {
                     Some(FloatSuffix::F32) => TY_F32,
                     Some(FloatSuffix::F64) => TY_F64,
@@ -183,26 +259,29 @@ impl<'a> BodyChecker<'a> {
                     span,
                 })
             }
-            ExprKind::Path {
-                segs,
-                parent_ty_args,
-                ty_args,
-            } => self.check_path_expr(segs, parent_ty_args, ty_args, expected, span),
-            ExprKind::QualifiedPath {
-                self_ty: qself,
-                trait_path,
-                trait_args,
-                item,
-                ty_args,
-            } => self.check_qualified_path_expr(
-                qself,
-                trait_path.as_deref(),
-                trait_args,
-                item,
-                ty_args,
-                expected,
-                span,
-            ),
+            ExprKind::Path { segs, args: __pa } => {
+                let parent_ty_args = __pa.parent_ty_args();
+                let ty_args = __pa.ty_args();
+                self.check_path_expr(segs, parent_ty_args, ty_args, expected, span)
+            }
+            ExprKind::QualifiedPath(__qe) => {
+                let QualifiedPathExpr {
+                    self_ty: qself,
+                    trait_path,
+                    trait_args,
+                    item,
+                    ty_args,
+                } = __qe.as_ref();
+                self.check_qualified_path_expr(
+                    qself,
+                    trait_path.as_deref(),
+                    trait_args,
+                    item,
+                    ty_args,
+                    expected,
+                    span,
+                )
+            }
             ExprKind::ConstBlock(block) => {
                 let cexpr = Expr {
                     kind: ExprKind::ConstBlock(block.clone()),
@@ -282,7 +361,7 @@ impl<'a> BodyChecker<'a> {
                     Ok(HirExpr {
                         kind: HirExprKind::Block {
                             label_id: Some(lid),
-                            block: hb,
+                            block: Box::new(hb),
                         },
                         ty,
                         span,
@@ -293,7 +372,7 @@ impl<'a> BodyChecker<'a> {
                     Ok(HirExpr {
                         kind: HirExprKind::Block {
                             label_id: None,
-                            block: hb,
+                            block: Box::new(hb),
                         },
                         ty,
                         span,
@@ -306,40 +385,50 @@ impl<'a> BodyChecker<'a> {
                 else_expr,
             } => self.check_if_expr(cond, then_blk, else_expr.as_deref(), expected, span),
             ExprKind::Let { pat, scrutinee } => self.check_let_expr(pat, scrutinee, None, span),
-            ExprKind::IfLet {
-                pat,
-                scrutinee,
-                then_blk,
-                else_expr,
-            } => self.check_if_let_expr(
-                pat,
-                scrutinee,
-                then_blk,
-                else_expr.as_deref(),
-                expected,
-                span,
-            ),
+            ExprKind::IfLet(__il) => {
+                let IfLetExpr {
+                    pat,
+                    scrutinee,
+                    then_blk,
+                    else_expr,
+                } = __il.as_ref();
+                self.check_if_let_expr(
+                    pat,
+                    scrutinee,
+                    then_blk,
+                    else_expr.as_deref(),
+                    expected,
+                    span,
+                )
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.check_match_expr(scrutinee, arms, expected, span)
             }
             ExprKind::Loop { label, body } => {
                 self.check_loop_expr(label.clone(), body, expected, span)
             }
-            ExprKind::While { label, cond, body } => {
+            ExprKind::While(__wh) => {
+                let WhileExpr { label, cond, body } = __wh.as_ref();
                 self.check_while_expr(label.clone(), cond, body, span)
             }
-            ExprKind::WhileLet {
-                label,
-                pat,
-                scrutinee,
-                body,
-            } => self.check_while_let_expr(label.clone(), pat, scrutinee, body, span),
-            ExprKind::For {
-                label,
-                pat,
-                iter,
-                body,
-            } => self.check_for_loop(label.clone(), pat, iter, body, span),
+            ExprKind::WhileLet(__wl) => {
+                let WhileLetExpr {
+                    label,
+                    pat,
+                    scrutinee,
+                    body,
+                } = __wl.as_ref();
+                self.check_while_let_expr(label.clone(), pat, scrutinee, body, span)
+            }
+            ExprKind::For(__fe) => {
+                let ForExpr {
+                    label,
+                    pat,
+                    iter,
+                    body,
+                } = __fe.as_ref();
+                self.check_for_loop(label.clone(), pat, iter, body, span)
+            }
             ExprKind::Break { label, value } => {
                 let idx = self.find_loop_target(label.as_deref(), true, span)?;
                 let label_id = self.loops[idx].label_id;
@@ -391,12 +480,15 @@ impl<'a> BodyChecker<'a> {
             }
             ExprKind::Cast { expr: inner, ty } => self.check_cast_expr(inner, ty, expected, span),
             ExprKind::Call { callee, args } => self.check_call_expr(callee, args, expected, span),
-            ExprKind::MethodCall {
-                receiver,
-                method,
-                ty_args,
-                args,
-            } => self.check_method_call(receiver, method, ty_args, args, expected, span),
+            ExprKind::MethodCall(__mc) => {
+                let MethodCallExpr {
+                    receiver,
+                    method,
+                    ty_args,
+                    args,
+                } = __mc.as_ref();
+                self.check_method_call(receiver, method, ty_args, args, expected, span)
+            }
             ExprKind::Field { base, field } => self.check_field_expr(base, field, expected, span),
             ExprKind::Index { base, index } => {
                 if let ExprKind::Range {
@@ -421,12 +513,13 @@ impl<'a> BodyChecker<'a> {
                         base: fb,
                         field: FieldName::Index(0),
                     } = &base.kind
-                    && let ExprKind::MethodCall {
+                    && let ExprKind::MethodCall(__mc) = &fb.kind
+                    && let MethodCallExpr {
                         method,
                         ty_args,
                         args,
                         ..
-                    } = &fb.kind
+                    } = __mc.as_ref()
                     && method == "as_chunks"
                     && ty_args.is_empty()
                     && args.is_empty()
@@ -562,12 +655,8 @@ impl<'a> BodyChecker<'a> {
                 let is_bare_unbounded = |e: &Expr| -> bool {
                     matches!(
                         &e.kind,
-                        ExprKind::Path {
-                            segs,
-                            parent_ty_args,
-                            ty_args,
-                        } if parent_ty_args.is_empty()
-                            && ty_args.is_empty()
+                        ExprKind::Path { segs, args: __pa } if __pa.parent_ty_args().is_empty()
+                            && __pa.ty_args().is_empty()
                             && segs.last().map(String::as_str) == Some("Unbounded")
                     )
                 };
@@ -610,11 +699,16 @@ impl<'a> BodyChecker<'a> {
                         if deferred != pass {
                             continue;
                         }
-                        let et = exp_elems.as_ref().map(|v| v[i]).or(if deferred {
-                            sibling_bound_ty
-                        } else {
-                            None
-                        });
+                        let et = exp_elems
+                            .as_ref()
+                            .map(|v| v[i])
+                            .or_else(|| {
+                                (self.scopes.len() <= 2
+                                    && self.hint_partial_tuple_slots.len() == elems.len())
+                                .then(|| self.hint_partial_tuple_slots[i])
+                                .flatten()
+                            })
+                            .or(if deferred { sibling_bound_ty } else { None });
                         let prev_ep = if et.is_none()
                             && let Some((pm, ref pts, ref psub)) = partial_tup
                             && !matches!(pts[i].kind, TypeExprKind::Infer)
@@ -702,10 +796,10 @@ impl<'a> BodyChecker<'a> {
                 }
                 let first_is_uninst_generic_assoc = matches!(
                     &elems[0].kind,
-                    ExprKind::Path { segs, parent_ty_args, ty_args }
+                    ExprKind::Path { segs, args: __pa }
                         if segs.len() >= 2
-                            && parent_ty_args.is_empty()
-                            && ty_args.is_empty()
+                            && __pa.parent_ty_args().is_empty()
+                            && __pa.ty_args().is_empty()
                             && self
                                 .sema
                                 .resolve_generic_type_path(&segs[..segs.len() - 1], self.mod_id)
@@ -714,13 +808,12 @@ impl<'a> BodyChecker<'a> {
                 let is_unbound_as_ref = |e: &Expr| {
                     matches!(
                         &e.kind,
-                        ExprKind::MethodCall {
+                        ExprKind::MethodCall(__mc) if { let MethodCallExpr {
                             method,
                             ty_args,
                             args,
                             ..
-                        } if method == "as_ref" && ty_args.is_empty() && args.is_empty()
-                    )
+                        } = __mc.as_ref(); method == "as_ref" && ty_args.is_empty() && args.is_empty() })
                 };
                 let has_untyped_closure_arg = |e: &Expr| -> bool {
                     fn walk(e: &Expr) -> bool {
@@ -729,7 +822,8 @@ impl<'a> BodyChecker<'a> {
                                 .iter()
                                 .any(|p| p.ty.as_ref().is_none_or(type_expr_has_infer)),
                             ExprKind::Call { args, .. } => args.iter().any(walk),
-                            ExprKind::MethodCall { receiver, args, .. } => {
+                            ExprKind::MethodCall(__mc) => {
+                                let MethodCallExpr { receiver, args, .. } = __mc.as_ref();
                                 walk(receiver) || args.iter().any(walk)
                             }
                             _ => false,
@@ -886,11 +980,11 @@ impl<'a> BodyChecker<'a> {
                 let hv = self.check_expr(value, exp_elem)?;
                 let is_inferred_len = matches!(
                     &count.kind,
-                    ExprKind::Path { segs, parent_ty_args, ty_args }
+                    ExprKind::Path { segs, args: __pa }
                         if segs.len() == 1
                             && segs[0] == "_"
-                            && parent_ty_args.is_empty()
-                            && ty_args.is_empty()
+                            && __pa.parent_ty_args().is_empty()
+                            && __pa.ty_args().is_empty()
                 );
                 let len: i128 = if is_inferred_len
                     && let Some(exp_len) = expected.and_then(|t| {
@@ -933,60 +1027,82 @@ impl<'a> BodyChecker<'a> {
                     span,
                 })
             }
-            ExprKind::StructLit {
-                path,
-                ty_args,
-                fields,
-                base,
-            } => self.check_struct_lit(path, ty_args, fields, base.as_deref(), expected, span),
+            ExprKind::StructLit(__sl) => {
+                let StructLitExpr {
+                    path,
+                    ty_args,
+                    fields,
+                    base,
+                } = __sl.as_ref();
+                self.check_struct_lit(path, ty_args, fields, base.as_deref(), expected, span)
+            }
             ExprKind::Closure {
                 is_move,
                 params,
                 ret,
                 body,
             } => self.check_closure_expr(*is_move, params, ret.as_deref(), body, expected, span),
-            ExprKind::Async {
-                is_move,
-                ret,
-                body,
-                capture_all_locals,
-            } => self.check_async_expr(
-                *is_move,
-                ret.as_deref(),
-                body,
-                *capture_all_locals,
-                expected,
-                span,
-            ),
-            ExprKind::FormatPrint {
-                stderr,
-                newline,
-                fmt,
-                args,
-            } => self.check_format_print(*stderr, *newline, fmt, args, span),
-            ExprKind::NakedAsm {
-                templates,
-                operands,
-                options,
-            } => self.check_naked_asm(templates, operands, options, span),
-            ExprKind::InlineAsm {
-                templates,
-                operands,
-                clobber_abis,
-                options,
-                ..
-            } => self.check_inline_asm(templates, operands, clobber_abis, options, span),
-            ExprKind::FormatWrite {
-                target,
-                newline,
-                fmt,
-                args,
-            } => self.check_format_write(target, *newline, fmt, args, span),
+            ExprKind::Async(__ae) => {
+                let AsyncExpr {
+                    is_move,
+                    ret,
+                    body,
+                    capture_all_locals,
+                } = __ae.as_ref();
+                self.check_async_expr(
+                    *is_move,
+                    ret.as_deref(),
+                    body,
+                    *capture_all_locals,
+                    expected,
+                    span,
+                )
+            }
+            ExprKind::FormatPrint(__fp) => {
+                let FormatPrintExpr {
+                    stderr,
+                    newline,
+                    fmt,
+                    args,
+                } = __fp.as_ref();
+                self.check_format_print(*stderr, *newline, fmt, args, span)
+            }
+            ExprKind::NakedAsm(__na) => {
+                let NakedAsmExpr {
+                    templates,
+                    operands,
+                    options,
+                } = __na.as_ref();
+                self.check_naked_asm(templates, operands, options, span)
+            }
+            ExprKind::InlineAsm(__ia) => {
+                let InlineAsmExpr {
+                    templates,
+                    operands,
+                    clobber_abis,
+                    options,
+                    ..
+                } = __ia.as_ref();
+                self.check_inline_asm(templates, operands, clobber_abis, options, span)
+            }
+            ExprKind::FormatWrite(__fw) => {
+                let FormatWriteExpr {
+                    target,
+                    newline,
+                    fmt,
+                    args,
+                } = __fw.as_ref();
+                self.check_format_write(target, *newline, fmt, args, span)
+            }
             ExprKind::Try(inner) => self.check_try_expr(inner, expected, span),
-            ExprKind::TryBlock { ty, body } => {
+            ExprKind::TryBlock(__tb) => {
+                let TryBlockExpr { ty, body } = __tb.as_ref();
                 self.check_try_block(ty.as_deref(), body, expected, span)
             }
-            ExprKind::Panic { fmt, args } => self.check_panic_expr(fmt.as_deref(), args, span),
+            ExprKind::Panic(__pe) => {
+                let PanicExpr { fmt, args } = __pe.as_ref();
+                self.check_panic_expr(fmt.as_deref(), args, span)
+            }
             ExprKind::OffsetOf { ty, fields } => {
                 let off =
                     self.sema
@@ -997,12 +1113,13 @@ impl<'a> BodyChecker<'a> {
                     span,
                 })
             }
-            ExprKind::AssertEq {
-                is_ne,
-                lhs,
-                rhs,
-                msg,
-            } => {
+            ExprKind::AssertEq(__aq) => {
+                let AssertEqExpr {
+                    is_ne,
+                    lhs,
+                    rhs,
+                    msg,
+                } = __aq.as_ref();
                 let lhs_untyped = is_untyped_int_expr(lhs) || is_untyped_float_expr(lhs);
                 let rhs_untyped = is_untyped_int_expr(rhs) || is_untyped_float_expr(rhs);
                 let lhs_unbound = self.expr_has_unbound_generic_ret(lhs);
@@ -1051,9 +1168,10 @@ impl<'a> BodyChecker<'a> {
                     {
                         return None;
                     }
-                    let ExprKind::MethodCall { receiver, .. } = &a.kind else {
+                    let ExprKind::MethodCall(__mc) = &a.kind else {
                         return None;
                     };
+                    let MethodCallExpr { receiver, .. } = __mc.as_ref();
                     if !this.expr_has_unbound_generic_ret(a) {
                         return None;
                     }
@@ -1173,14 +1291,13 @@ impl<'a> BodyChecker<'a> {
                                     let ExprKind::Block { block, .. } = &expr.kind else {
                                         return None;
                                     };
-                                    let ExprKind::Path {
-                                        segs,
-                                        parent_ty_args,
-                                        ty_args,
-                                    } = &block.tail.as_deref()?.kind
+                                    let ExprKind::Path { segs, args: __pa } =
+                                        &block.tail.as_deref()?.kind
                                     else {
                                         return None;
                                     };
+                                    let parent_ty_args = __pa.parent_ty_args();
+                                    let ty_args = __pa.ty_args();
                                     if segs.len() != 1
                                         || !parent_ty_args.is_empty()
                                         || !ty_args.is_empty()
@@ -1189,11 +1306,14 @@ impl<'a> BodyChecker<'a> {
                                     }
                                     let tname = &segs[0];
                                     block.stmts.iter().rev().find_map(|st| {
-                                        let StmtKind::Let {
+                                        let StmtKind::Let(__ls) = &st.kind else {
+                                            return None;
+                                        };
+                                        let LetStmt {
                                             pat,
                                             init: Some(ie),
                                             ..
-                                        } = &st.kind
+                                        } = __ls.as_ref()
                                         else {
                                             return None;
                                         };
@@ -1290,17 +1410,17 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     let lhs_parse_ok_hint = if (matches!(
                         &lhs.kind,
-                        ExprKind::MethodCall { method, ty_args, args, .. }
-                            if method == "parse" && ty_args.is_empty() && args.is_empty()
-                    ) || (lhs_unbound
-                        && matches!(
-                            &lhs.kind,
-                            ExprKind::Call { callee, .. }
-                                if matches!(
-                                    &callee.kind,
-                                    ExprKind::Path { ty_args, .. } if ty_args.is_empty()
-                                )
-                        )))
+                        ExprKind::MethodCall(__mc)
+                            if { let MethodCallExpr { method, ty_args, args, .. } = __mc.as_ref(); method == "parse" && ty_args.is_empty() && args.is_empty() })
+                        || (lhs_unbound
+                            && matches!(
+                                &lhs.kind,
+                                ExprKind::Call { callee, .. }
+                                    if matches!(
+                                        &callee.kind,
+                                        ExprKind::Path { args: __pa, .. } if __pa.ty_args().is_empty()
+                                    )
+                            )))
                         && let ExprKind::Call {
                             callee,
                             args: rargs,
@@ -1308,9 +1428,9 @@ impl<'a> BodyChecker<'a> {
                         && rargs.len() == 1
                         && matches!(
                             &callee.kind,
-                            ExprKind::Path { segs, parent_ty_args, ty_args }
-                                if parent_ty_args.is_empty()
-                                    && ty_args.is_empty()
+                            ExprKind::Path { segs, args: __pa }
+                                if __pa.parent_ty_args().is_empty()
+                                    && __pa.ty_args().is_empty()
                                     && segs.last().map(String::as_str) == Some("Ok")
                         ) {
                         self.quick_infer_expr_ty(&rargs[0])
@@ -1358,7 +1478,7 @@ impl<'a> BodyChecker<'a> {
                             self.try_dispatch_cmp_trait(cmp_op, hl.clone(), hr.clone(), span)
                         {
                             return Ok(HirExpr {
-                                kind: HirExprKind::AssertEq {
+                                kind: HirExprKind::AssertEq(Box::new(HirAssertEq {
                                     is_ne: false,
                                     lhs: Box::new(cmp_call),
                                     rhs: Box::new(HirExpr {
@@ -1367,7 +1487,7 @@ impl<'a> BodyChecker<'a> {
                                         span,
                                     }),
                                     msg: msg.clone(),
-                                },
+                                })),
                                 ty: TY_UNIT,
                                 span,
                             });
@@ -1382,7 +1502,7 @@ impl<'a> BodyChecker<'a> {
                                     self.try_dispatch_cmp_trait(cmp_op, hl.clone(), hr_sl, span)
                             {
                                 return Ok(HirExpr {
-                                    kind: HirExprKind::AssertEq {
+                                    kind: HirExprKind::AssertEq(Box::new(HirAssertEq {
                                         is_ne: false,
                                         lhs: Box::new(cmp_call),
                                         rhs: Box::new(HirExpr {
@@ -1391,7 +1511,7 @@ impl<'a> BodyChecker<'a> {
                                             span,
                                         }),
                                         msg: msg.clone(),
-                                    },
+                                    })),
                                     ty: TY_UNIT,
                                     span,
                                 });
@@ -1406,7 +1526,7 @@ impl<'a> BodyChecker<'a> {
                         self.try_dispatch_cmp_trait(cmp_op, hl.clone(), hr.clone(), span)
                     {
                         return Ok(HirExpr {
-                            kind: HirExprKind::AssertEq {
+                            kind: HirExprKind::AssertEq(Box::new(HirAssertEq {
                                 is_ne: false,
                                 lhs: Box::new(cmp_call),
                                 rhs: Box::new(HirExpr {
@@ -1415,19 +1535,19 @@ impl<'a> BodyChecker<'a> {
                                     span,
                                 }),
                                 msg: msg.clone(),
-                            },
+                            })),
                             ty: TY_UNIT,
                             span,
                         });
                     }
                 }
                 Ok(HirExpr {
-                    kind: HirExprKind::AssertEq {
+                    kind: HirExprKind::AssertEq(Box::new(HirAssertEq {
                         is_ne: *is_ne,
                         lhs: Box::new(hl),
                         rhs: Box::new(hr),
                         msg: msg.clone(),
-                    },
+                    })),
                     ty: TY_UNIT,
                     span,
                 })

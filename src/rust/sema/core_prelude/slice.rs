@@ -907,6 +907,26 @@ pub mod slice {
         true
     }
 
+    pub fn make_ascii_lowercase(s: &mut [u8]) {
+        let mut i: usize = 0;
+        while i < s.len() {
+            if s[i] >= b'A' && s[i] <= b'Z' {
+                s[i] += 32;
+            }
+            i += 1;
+        }
+    }
+
+    pub fn make_ascii_uppercase(s: &mut [u8]) {
+        let mut i: usize = 0;
+        while i < s.len() {
+            if s[i] >= b'a' && s[i] <= b'z' {
+                s[i] -= 32;
+            }
+            i += 1;
+        }
+    }
+
     pub fn as_chunks<const N: usize, T>(s: &[T]) -> (&[[T; N]], &[T]) {
         assert!(N != 0, "chunk size must be non-zero");
         let len = s.len() / N;

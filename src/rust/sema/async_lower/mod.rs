@@ -453,7 +453,7 @@ impl Sema {
             let mut stmts: Vec<HirStmt> = Vec::new();
             // let __st = (*self).__state;
             stmts.push(HirStmt::Let {
-                pat: HirPat {
+                pat: Box::new(HirPat {
                     kind: HirPatKind::Binding {
                         local: st_lid,
                         by_ref: false,
@@ -461,14 +461,14 @@ impl Sema {
                     },
                     ty: TY_U32,
                     span,
-                },
-                init: Some(state_field()),
+                }),
+                init: Some(Box::new(state_field())),
                 span,
             });
             // let __base = self as *mut State as *mut u8;
             let state_mut_ptr = self.types.intern_ptr(true, state_ty);
             stmts.push(HirStmt::Let {
-                pat: HirPat {
+                pat: Box::new(HirPat {
                     kind: HirPatKind::Binding {
                         local: base_lid,
                         by_ref: false,
@@ -476,8 +476,8 @@ impl Sema {
                     },
                     ty: u8_mut_ptr,
                     span,
-                },
-                init: Some(HirExpr {
+                }),
+                init: Some(Box::new(HirExpr {
                     kind: HirExprKind::Cast {
                         expr: Box::new(HirExpr {
                             kind: HirExprKind::Cast {
@@ -493,7 +493,7 @@ impl Sema {
                     },
                     ty: u8_mut_ptr,
                     span,
-                }),
+                })),
                 span,
             });
 
@@ -597,12 +597,12 @@ impl Sema {
                                 ty: TY_BOOL,
                                 span,
                             }),
-                            then_blk: HirBlock {
+                            then_blk: Box::new(HirBlock {
                                 stmts: vec![call],
                                 tail: None,
                                 ty: TY_UNIT,
                                 span,
-                            },
+                            }),
                             else_expr: None,
                         },
                         ty: TY_UNIT,
@@ -667,12 +667,12 @@ impl Sema {
                             expr: HirExpr {
                                 kind: HirExprKind::If {
                                     cond: Box::new(flag_place),
-                                    then_blk: HirBlock {
+                                    then_blk: Box::new(HirBlock {
                                         stmts: vec![clear_flag, drop_call],
                                         tail: None,
                                         ty: TY_UNIT,
                                         span,
-                                    },
+                                    }),
                                     else_expr: None,
                                 },
                                 ty: TY_UNIT,
@@ -767,7 +767,7 @@ impl Sema {
                                 expr: HirExpr {
                                     kind: HirExprKind::If {
                                         cond: Box::new(flag_place.clone()),
-                                        then_blk: HirBlock {
+                                        then_blk: Box::new(HirBlock {
                                             stmts: vec![
                                                 HirStmt::Expr {
                                                     expr: HirExpr {
@@ -799,7 +799,7 @@ impl Sema {
                                             tail: None,
                                             ty: TY_UNIT,
                                             span,
-                                        },
+                                        }),
                                         else_expr: None,
                                     },
                                     ty: TY_UNIT,
@@ -834,12 +834,12 @@ impl Sema {
                                 ty: TY_BOOL,
                                 span,
                             }),
-                            then_blk: HirBlock {
+                            then_blk: Box::new(HirBlock {
                                 stmts: cancel_stmts,
                                 tail: None,
                                 ty: TY_UNIT,
                                 span,
-                            },
+                            }),
                             else_expr: None,
                         },
                         ty: TY_UNIT,
@@ -868,12 +868,12 @@ impl Sema {
                                 ty: TY_BOOL,
                                 span,
                             }),
-                            then_blk: HirBlock {
+                            then_blk: Box::new(HirBlock {
                                 stmts: unpolled_stmts,
                                 tail: None,
                                 ty: TY_UNIT,
                                 span,
-                            },
+                            }),
                             else_expr: else_active,
                         },
                         ty: TY_UNIT,
@@ -947,7 +947,7 @@ impl<'a> BodyChecker<'a> {
             kind: ExprKind::Block {
                 label: None,
                 is_unsafe: false,
-                block: body.clone(),
+                block: Box::new(body.clone()),
             },
             span: body.span,
         };
@@ -1151,13 +1151,37 @@ impl<'a> BodyChecker<'a> {
         }
 
         // Reuse an already-lowered identical async block from the same `(file, span)`
-        // when re-checking statements after resolving a deferred container (e.g. `FuturesUnordered`).
-        if let Some(exp_ty) = expected
-            && self
-                .sema
-                .async_futures
-                .get(&exp_ty)
-                .is_some_and(|info| info.origin == (self.file, span))
+        // when re-checking statements after resolving a deferred container (e.g. `FuturesUnordered`)
+        // or re-checking an RPIT/inferred-return closure body.
+        let reuse_ty = expected
+            .filter(|et| {
+                self.sema
+                    .async_futures
+                    .get(et)
+                    .is_some_and(|info| info.origin == (self.file, span))
+            })
+            .or_else(|| {
+                self.rechecking_deferred_block
+                    .then(|| {
+                        self.sema.async_futures.iter().find_map(|(&ty, info)| {
+                            if info.origin != (self.file, span) {
+                                return None;
+                            }
+                            let TypeKind::Struct(st) = self.sema.types.get(ty) else {
+                                return None;
+                            };
+                            (st.fields.len() > caps.len()
+                                && st.fields[0].ty == TY_U32
+                                && st.fields[1..1 + caps.len()]
+                                    .iter()
+                                    .zip(caps.iter())
+                                    .all(|(f, c)| f.ty == c.field_ty))
+                            .then_some(ty)
+                        })
+                    })
+                    .flatten()
+            });
+        if let Some(exp_ty) = reuse_ty
             && let TypeKind::Struct(existing_st) = self.sema.types.get(exp_ty).clone()
             && existing_st.fields.len() > caps.len()
             && existing_st.fields[0].ty == TY_U32
@@ -1449,10 +1473,10 @@ impl<'a> BodyChecker<'a> {
                 ..
             }) = tail_opt
                 && args.len() == 1
-                && let ExprKind::Path { segs, ty_args, .. } = &callee.kind
+                && let ExprKind::Path { segs, args: __pa } = &callee.kind
                 && segs.last().map(String::as_str) == Some("Ok")
-                && ty_args.len() == 2
-                && let GenericArg::Type(err_te) = &ty_args[1]
+                && __pa.ty_args().len() == 2
+                && let GenericArg::Type(err_te) = &__pa.ty_args()[1]
                 && !super::body::type_expr_has_infer(err_te)
             {
                 self.sema
@@ -1522,9 +1546,13 @@ impl<'a> BodyChecker<'a> {
             closure_local_inits: alloc::collections::BTreeMap::new(),
             partial_rpit_ret: ep_partial,
             rpit_sig: None,
-            rpit_iter_item: None,
+            rpit_iter_item: explicit_ret
+                .is_none()
+                .then_some(self.rpit_iter_item)
+                .flatten(),
             rpit_iter_wrapped: false,
             rpit_future_output: None,
+            rpit_deref_target: None,
             arg_future_output: None,
             expected_closure_sig: None,
             expected_rpit_assoc: None,
@@ -1572,7 +1600,11 @@ impl<'a> BodyChecker<'a> {
             hint_partial_idx_ty: None,
             hint_partial_val_ty: None,
             hint_partial_array_len: None,
-            hint_partial_tuple_slots: Vec::new(),
+            hint_partial_tuple_slots: if explicit_ret.is_none() {
+                self.hint_partial_tuple_slots.clone()
+            } else {
+                Vec::new()
+            },
             hint_call_ret_tuple: None,
             pending_alias_target_rhs: None,
             hint_option_array_len: None,
@@ -1587,10 +1619,12 @@ impl<'a> BodyChecker<'a> {
             rechecking_deferred_block: false,
             deferred_recheck_closures: BTreeMap::new(),
             cur_local_block_span: Span::DUMMY,
+            solved_call_hints: BTreeMap::new(),
         };
 
         let pre_body_locals_len = inner_bc.locals.len();
         let pre_body_scopes = explicit_ret.is_none().then(|| inner_bc.scopes.clone());
+        let pre_body_wl = inner_bc.sema.mono_worklist.len();
         let hbody = inner_bc.check_block(body, explicit_ret)?;
         let out_ty = match explicit_ret {
             Some(rt) => rt,
@@ -1605,6 +1639,7 @@ impl<'a> BodyChecker<'a> {
             && out_ty != TY_NEVER
             && let Some(saved_scopes) = pre_body_scopes
         {
+            inner_bc.sema.discard_mono_worklist_from(pre_body_wl);
             inner_bc.locals.truncate(pre_body_locals_len);
             inner_bc.scopes = saved_scopes;
             inner_bc.uninit_locals.clear();
@@ -1628,7 +1663,7 @@ impl<'a> BodyChecker<'a> {
             HirExpr {
                 kind: HirExprKind::Block {
                     label_id: None,
-                    block: hbody,
+                    block: Box::new(hbody),
                 },
                 ty: hbody_ty,
                 span: body.span,
@@ -1640,7 +1675,7 @@ impl<'a> BodyChecker<'a> {
             HirExprKind::Block {
                 label_id: None,
                 block: b,
-            } => b,
+            } => *b,
             other => {
                 hbody_expr.kind = other;
                 HirBlock {
@@ -1655,14 +1690,14 @@ impl<'a> BodyChecker<'a> {
             let mut tmp = HirExpr {
                 kind: HirExprKind::Block {
                     label_id: None,
-                    block: hir_block,
+                    block: Box::new(hir_block),
                 },
                 ty: out_ty,
                 span: body.span,
             };
             patch_provisional_try_returns(&mut tmp, out_ty, &inner_bc.sema.types);
             hir_block = match tmp.kind {
-                HirExprKind::Block { block: b, .. } => b,
+                HirExprKind::Block { block: b, .. } => *b,
                 _ => unreachable!(),
             };
         }
@@ -1912,12 +1947,14 @@ impl<'a> BodyChecker<'a> {
             let mut mono_args = Vec::with_capacity(impl_generics.len());
             for gp in &impl_generics {
                 match gp {
-                    GenericParam::Type { name, .. } => {
+                    GenericParam::Type(__tp) => {
+                        let TypeGenericParam { name, .. } = __tp.as_ref();
                         if let Some(&tid) = impl_subst.types.get(name) {
                             mono_args.push(MonoArg::Type(tid));
                         }
                     }
-                    GenericParam::Const { name, .. } => {
+                    GenericParam::Const(__cp) => {
+                        let ConstGenericParam { name, .. } = __cp.as_ref();
                         if let Some(&(val, _)) = impl_subst.consts.get(name) {
                             mono_args.push(MonoArg::Const(val));
                         }
@@ -1963,14 +2000,14 @@ impl<'a> BodyChecker<'a> {
                 span,
             )?;
             return Ok(HirExpr {
-                kind: HirExprKind::Await {
+                kind: HirExprKind::Await(Box::new(HirAwait {
                     into_fut: Box::new(fut_expr),
                     fut_ty,
                     poll_fn: None,
                     poll_dyn_slot: Some(slot_idx),
                     poll_ret_ty,
                     await_idx: 0,
-                },
+                })),
                 ty: out_ty,
                 span,
             });
@@ -1991,12 +2028,14 @@ impl<'a> BodyChecker<'a> {
             let mut mono_args = Vec::with_capacity(impl_generics.len());
             for gp in &impl_generics {
                 match gp {
-                    GenericParam::Type { name, .. } => {
+                    GenericParam::Type(__tp) => {
+                        let TypeGenericParam { name, .. } = __tp.as_ref();
                         if let Some(&tid) = impl_subst.types.get(name) {
                             mono_args.push(MonoArg::Type(tid));
                         }
                     }
-                    GenericParam::Const { name, .. } => {
+                    GenericParam::Const(__cp) => {
+                        let ConstGenericParam { name, .. } = __cp.as_ref();
                         if let Some(&(val, _)) = impl_subst.consts.get(name) {
                             mono_args.push(MonoArg::Const(val));
                         }
@@ -2038,14 +2077,14 @@ impl<'a> BodyChecker<'a> {
         })?;
 
         Ok(HirExpr {
-            kind: HirExprKind::Await {
+            kind: HirExprKind::Await(Box::new(HirAwait {
                 into_fut: Box::new(fut_expr),
                 fut_ty,
                 poll_fn: Some(poll_fn),
                 poll_dyn_slot: None,
                 poll_ret_ty,
                 await_idx: 0,
-            },
+            })),
             ty: out_ty,
             span,
         })

@@ -168,7 +168,7 @@ impl Sema {
                 .decl
                 .generics
                 .iter()
-                .any(|g| matches!(g, GenericParam::Type { .. } | GenericParam::Const { .. }))
+                .any(|g| matches!(g, GenericParam::Type(_) | GenericParam::Const(_)))
             {
                 continue;
             }
@@ -219,12 +219,71 @@ impl Sema {
             let tgenerics = &self.traits[dt.trait_id].decl.generics;
             let mut ti = 0usize;
             for gp in tgenerics {
-                if let GenericParam::Type { name, .. } = gp
+                if let GenericParam::Type(__tp) = gp
+                    && let TypeGenericParam { name, .. } = __tp.as_ref()
                     && let Some(&tid) = dt.type_args.get(ti)
                 {
                     subst.types.insert(name.clone(), tid);
                     ti += 1;
                 }
+            }
+        }
+        subst
+    }
+
+    pub(crate) fn dyn_trait_subst_for_slot(
+        &mut self,
+        dt: &DynTraitType,
+        slot_trait: Option<TraitId>,
+    ) -> SubstEnv {
+        let mut subst = self.dyn_trait_subst(dt);
+        let Some(target_tid) = slot_trait else {
+            return subst;
+        };
+        if dt.trait_id >= self.traits.len() || target_tid.0 as usize == dt.trait_id {
+            return subst;
+        }
+        // Walk supertrait chains from `dt.trait_id` to `target_tid`, propagating generic args.
+        let mut queue: Vec<(TraitId, SubstEnv)> =
+            vec![(TraitId(dt.trait_id as u32), subst.clone())];
+        let mut visited: Vec<TraitId> = vec![TraitId(dt.trait_id as u32)];
+        while let Some((cur_tid, cur_subst)) = queue.pop() {
+            let (cur_mod, sb_args) = {
+                let tr = &self.traits[cur_tid.0 as usize];
+                (tr.mod_id, tr.decl.supertrait_bound_args.clone())
+            };
+            for (spath, sargs) in sb_args {
+                let Some(stid) = self.resolve_trait_path(&spath, cur_mod) else {
+                    continue;
+                };
+                if visited.contains(&stid) {
+                    continue;
+                }
+                let s_generics = self.traits[stid.0 as usize].decl.generics.clone();
+                let mut next_subst = SubstEnv::default();
+                self.push_subst(cur_subst.clone());
+                let mut ai = 0usize;
+                for gp in &s_generics {
+                    if let GenericParam::Type(__tp) = gp
+                        && let TypeGenericParam { name, .. } = __tp.as_ref()
+                    {
+                        if let Some(GenericArg::Type(ate)) = sargs.get(ai)
+                            && let Ok(resolved) = self.resolve_type(ate, cur_mod, None)
+                        {
+                            next_subst.types.insert(name.clone(), resolved);
+                        }
+                        ai += 1;
+                    }
+                }
+                self.pop_subst();
+                if stid == target_tid {
+                    for (k, v) in next_subst.types {
+                        subst.types.insert(k, v);
+                    }
+                    return subst;
+                }
+                visited.push(stid);
+                queue.push((stid, next_subst));
             }
         }
         subst
@@ -533,12 +592,14 @@ impl Sema {
                 let mut mono_args = Vec::with_capacity(impl_generics.len());
                 for gp in &impl_generics {
                     match gp {
-                        GenericParam::Type { name, .. } => {
+                        GenericParam::Type(__tp) => {
+                            let TypeGenericParam { name, .. } = __tp.as_ref();
                             if let Some(&tid) = impl_subst.types.get(name) {
                                 mono_args.push(MonoArg::Type(tid));
                             }
                         }
-                        GenericParam::Const { name, .. } => {
+                        GenericParam::Const(__cp) => {
+                            let ConstGenericParam { name, .. } = __cp.as_ref();
                             if let Some(&(val, _)) = impl_subst.consts.get(name) {
                                 mono_args.push(MonoArg::Const(val));
                             }
@@ -861,10 +922,10 @@ impl Sema {
             };
         }
         let call = HirExpr {
-            kind: HirExprKind::CallIndirect {
+            kind: HirExprKind::CallIndirect(Box::new(HirCallIndirect {
                 callee: Box::new(deref_fn),
                 args: call_args,
-            },
+            })),
             ty: fp.ret,
             span,
         };
@@ -1020,14 +1081,14 @@ impl Sema {
             }
         };
         let call = HirExpr {
-            kind: HirExprKind::DynMethodCall {
+            kind: HirExprKind::DynMethodCall(Box::new(HirDynMethodCall {
                 receiver: Box::new(dyn_recv),
                 slot: 0,
                 args: call_args,
                 self_param_ty: TY_USIZE,
                 param_tys: fparams.to_vec(),
                 ret_ty: fret,
-            },
+            })),
             ty: fret,
             span,
         };

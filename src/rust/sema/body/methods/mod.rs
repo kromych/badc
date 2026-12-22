@@ -223,6 +223,19 @@ impl<'a> BodyChecker<'a> {
         {
             return true;
         }
+        if let ExprKind::Try(inner) = &expr.kind
+            && let ExprKind::MethodCall(__mc) = &inner.kind
+            && let MethodCallExpr {
+                receiver,
+                method,
+                args,
+                ..
+            } = __mc.as_ref()
+            && method == "transpose"
+            && args.is_empty()
+        {
+            return self.receiver_is_option_like(receiver);
+        }
         if let ExprKind::Block { block, .. } = &expr.kind
             && block.stmts.is_empty()
             && let Some(t) = block.tail.as_deref()
@@ -231,9 +244,10 @@ impl<'a> BodyChecker<'a> {
         }
         if let ExprKind::Try(inner) = &expr.kind {
             let mut peeled = inner.as_ref();
-            while let ExprKind::MethodCall {
-                receiver, method, ..
-            } = &peeled.kind
+            while let ExprKind::MethodCall(__mc) = &peeled.kind
+                && let MethodCallExpr {
+                    receiver, method, ..
+                } = __mc.as_ref()
                 && matches!(
                     method.as_str(),
                     "context" | "with_context" | "map_err" | "or_raise" | "or_error"
@@ -241,12 +255,13 @@ impl<'a> BodyChecker<'a> {
             {
                 peeled = receiver;
             }
-            if let ExprKind::MethodCall {
-                receiver: tr_recv,
-                method,
-                args,
-                ..
-            } = &peeled.kind
+            if let ExprKind::MethodCall(__mc) = &peeled.kind
+                && let MethodCallExpr {
+                    receiver: tr_recv,
+                    method,
+                    args,
+                    ..
+                } = __mc.as_ref()
                 && args.is_empty()
             {
                 if method == "optional" {
@@ -256,11 +271,12 @@ impl<'a> BodyChecker<'a> {
                     return true;
                 }
             }
-            if let ExprKind::MethodCall {
-                receiver: m_recv,
-                method: m_name,
-                ..
-            } = &peeled.kind
+            if let ExprKind::MethodCall(__mc) = &peeled.kind
+                && let MethodCallExpr {
+                    receiver: m_recv,
+                    method: m_name,
+                    ..
+                } = __mc.as_ref()
                 && let Some(raw_rty) = self.quick_infer_expr_ty(m_recv)
             {
                 let base_rty = self.sema.types.deref_inner(raw_rty).unwrap_or(raw_rty);
@@ -378,22 +394,19 @@ impl<'a> BodyChecker<'a> {
         {
             return true;
         }
-        if let ExprKind::MethodCall {
-            receiver,
-            method,
-            args,
-            ..
-        } = &expr.kind
+        if let ExprKind::MethodCall(__mc) = &expr.kind
+            && let MethodCallExpr {
+                receiver,
+                method,
+                args,
+                ..
+            } = __mc.as_ref()
         {
             if method == "pipe"
                 && args.len() == 1
-                && let ExprKind::Path {
-                    segs,
-                    parent_ty_args,
-                    ty_args,
-                } = &args[0].kind
-                && parent_ty_args.is_empty()
-                && ty_args.is_empty()
+                && let ExprKind::Path { segs, args: __pa } = &args[0].kind
+                && __pa.parent_ty_args().is_empty()
+                && __pa.ty_args().is_empty()
             {
                 let ret_te_mod: Option<(TypeExpr, usize)> = if let Some(gfid) =
                     self.sema.resolve_generic_fn_path(segs, self.mod_id)
@@ -470,6 +483,21 @@ impl<'a> BodyChecker<'a> {
                     | "split_last_chunk"
                     | "split_last_chunk_mut"
             ) {
+                return true;
+            }
+            if matches!(
+                method.as_str(),
+                "map"
+                    | "and_then"
+                    | "filter"
+                    | "or"
+                    | "or_else"
+                    | "as_ref"
+                    | "as_mut"
+                    | "copied"
+                    | "cloned"
+            ) && self.receiver_is_option_like(receiver)
+            {
                 return true;
             }
             if let Some(rty) = self.quick_infer_expr_ty(receiver) {
@@ -877,7 +905,7 @@ impl<'a> BodyChecker<'a> {
             return Ok(None);
         };
         let slots = self.sema.dyn_vtable_slots(dyn_ty);
-        let Some((slot_idx, (_, _, decl_opt))) =
+        let Some((slot_idx, (slot_trait, _, decl_opt))) =
             slots.into_iter().enumerate().find(|(_, (st, mname, _))| {
                 mname == method && required_trait.is_none_or(|rt| *st == Some(rt))
             })
@@ -887,7 +915,7 @@ impl<'a> BodyChecker<'a> {
         let Some((fdecl, trait_mod)) = decl_opt else {
             return Ok(None);
         };
-        let subst = self.sema.dyn_trait_subst(&dt);
+        let subst = self.sema.dyn_trait_subst_for_slot(&dt, slot_trait);
         self.sema.push_subst(subst);
         let mut param_tys = Vec::new();
         let mut resolve_err: Option<RustError> = None;
@@ -1043,14 +1071,14 @@ impl<'a> BodyChecker<'a> {
             _ => dyn_recv,
         };
         Ok(Some(HirExpr {
-            kind: HirExprKind::DynMethodCall {
+            kind: HirExprKind::DynMethodCall(Box::new(HirDynMethodCall {
                 receiver: Box::new(final_recv),
                 slot: slot_idx,
                 args: hargs,
                 self_param_ty,
                 param_tys,
                 ret_ty,
-            },
+            })),
             ty: ret_ty,
             span,
         }))
@@ -1062,9 +1090,9 @@ impl<'a> BodyChecker<'a> {
         HirExpr {
             kind: HirExprKind::Block {
                 label_id: None,
-                block: HirBlock {
+                block: Box::new(HirBlock {
                     stmts: vec![HirStmt::Let {
-                        pat: HirPat {
+                        pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
                                 local: tmp,
                                 by_ref: false,
@@ -1072,8 +1100,8 @@ impl<'a> BodyChecker<'a> {
                             },
                             ty,
                             span,
-                        },
-                        init: Some(expr),
+                        }),
+                        init: Some(Box::new(expr)),
                         span,
                     }],
                     tail: Some(Box::new(HirExpr {
@@ -1083,7 +1111,7 @@ impl<'a> BodyChecker<'a> {
                     })),
                     ty,
                     span,
-                },
+                }),
             },
             ty,
             span,

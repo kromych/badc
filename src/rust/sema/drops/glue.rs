@@ -72,7 +72,7 @@ impl Sema {
             span,
         };
         stmts.push(HirStmt::Let {
-            pat: HirPat {
+            pat: Box::new(HirPat {
                 kind: HirPatKind::Binding {
                     local: idx_lid,
                     by_ref: false,
@@ -80,19 +80,19 @@ impl Sema {
                 },
                 ty: TY_USIZE,
                 span,
-            },
-            init: Some(HirExpr {
+            }),
+            init: Some(Box::new(HirExpr {
                 kind: HirExprKind::IntLit(0),
                 ty: TY_USIZE,
                 span,
-            }),
+            })),
             span,
         });
         stmts.push(HirStmt::Expr {
             expr: HirExpr {
                 kind: HirExprKind::Loop {
                     label_id: loop_lbl,
-                    body: HirBlock {
+                    body: Box::new(HirBlock {
                         stmts: vec![
                             HirStmt::Expr {
                                 expr: HirExpr {
@@ -114,7 +114,7 @@ impl Sema {
                                             ty: TY_BOOL,
                                             span,
                                         }),
-                                        then_blk: HirBlock {
+                                        then_blk: Box::new(HirBlock {
                                             stmts: vec![HirStmt::Expr {
                                                 expr: HirExpr {
                                                     kind: HirExprKind::Break {
@@ -129,7 +129,7 @@ impl Sema {
                                             tail: None,
                                             ty: TY_NEVER,
                                             span,
-                                        },
+                                        }),
                                         else_expr: None,
                                     },
                                     ty: TY_UNIT,
@@ -183,7 +183,7 @@ impl Sema {
                         tail: None,
                         ty: TY_UNIT,
                         span,
-                    },
+                    }),
                 },
                 ty: TY_UNIT,
                 span,
@@ -289,7 +289,7 @@ impl Sema {
                         span,
                     });
                     stmts.push(HirStmt::Let {
-                        pat: HirPat {
+                        pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
                                 local: fat_lid,
                                 by_ref: false,
@@ -297,8 +297,8 @@ impl Sema {
                             },
                             ty: fat_ptr_ty,
                             span,
-                        },
-                        init: Some(fat_field),
+                        }),
+                        init: Some(Box::new(fat_field)),
                         span,
                     });
                     let len_lid = LocalId(locals.len() as u32);
@@ -311,7 +311,7 @@ impl Sema {
                         span,
                     });
                     stmts.push(HirStmt::Let {
-                        pat: HirPat {
+                        pat: Box::new(HirPat {
                             kind: HirPatKind::Binding {
                                 local: len_lid,
                                 by_ref: false,
@@ -319,8 +319,8 @@ impl Sema {
                             },
                             ty: TY_USIZE,
                             span,
-                        },
-                        init: Some(HirExpr {
+                        }),
+                        init: Some(Box::new(HirExpr {
                             kind: HirExprKind::SliceLen(Box::new(HirExpr {
                                 kind: HirExprKind::Local(fat_lid),
                                 ty: fat_ptr_ty,
@@ -328,7 +328,7 @@ impl Sema {
                             })),
                             ty: TY_USIZE,
                             span,
-                        }),
+                        })),
                         span,
                     });
                     self.emit_slice_elem_drop_loop(
@@ -380,7 +380,7 @@ impl Sema {
                                         ty: TY_BOOL,
                                         span,
                                     }),
-                                    then_blk: HirBlock {
+                                    then_blk: Box::new(HirBlock {
                                         stmts: vec![HirStmt::Expr {
                                             expr: HirExpr {
                                                 kind: HirExprKind::CallExtern {
@@ -395,7 +395,7 @@ impl Sema {
                                         tail: None,
                                         ty: TY_UNIT,
                                         span,
-                                    },
+                                    }),
                                     else_expr: None,
                                 },
                                 ty: TY_UNIT,
@@ -488,7 +488,7 @@ impl Sema {
                     span,
                 });
                 stmts.push(HirStmt::Let {
-                    pat: HirPat {
+                    pat: Box::new(HirPat {
                         kind: HirPatKind::Binding {
                             local: len_lid,
                             by_ref: false,
@@ -496,8 +496,8 @@ impl Sema {
                         },
                         ty: TY_USIZE,
                         span,
-                    },
-                    init: Some(HirExpr {
+                    }),
+                    init: Some(Box::new(HirExpr {
                         kind: HirExprKind::SliceLen(Box::new(HirExpr {
                             kind: HirExprKind::Local(ptr_lid),
                             ty: ptr_ty,
@@ -505,7 +505,7 @@ impl Sema {
                         })),
                         ty: TY_USIZE,
                         span,
-                    }),
+                    })),
                     span,
                 });
                 self.emit_slice_elem_drop_loop(
@@ -617,7 +617,7 @@ impl Sema {
                                     span,
                                 });
                                 stmts.push(HirStmt::Let {
-                                    pat: HirPat {
+                                    pat: Box::new(HirPat {
                                         kind: HirPatKind::Binding {
                                             local: alid,
                                             by_ref: false,
@@ -625,8 +625,8 @@ impl Sema {
                                         },
                                         ty: fi.ty,
                                         span,
-                                    },
-                                    init: Some(fplace),
+                                    }),
+                                    init: Some(Box::new(fplace)),
                                     span,
                                 });
                                 HirExpr {
@@ -761,7 +761,7 @@ impl Sema {
                             span,
                         };
                         stmts.push(HirStmt::Let {
-                            pat: HirPat {
+                            pat: Box::new(HirPat {
                                 kind: HirPatKind::Binding {
                                     local: idx_lid,
                                     by_ref: false,
@@ -769,19 +769,19 @@ impl Sema {
                                 },
                                 ty: TY_USIZE,
                                 span,
-                            },
-                            init: Some(HirExpr {
+                            }),
+                            init: Some(Box::new(HirExpr {
                                 kind: HirExprKind::IntLit(0),
                                 ty: TY_USIZE,
                                 span,
-                            }),
+                            })),
                             span,
                         });
                         stmts.push(HirStmt::Expr {
                             expr: HirExpr {
                                 kind: HirExprKind::Loop {
                                     label_id: lid,
-                                    body: HirBlock {
+                                    body: Box::new(HirBlock {
                                         stmts: vec![
                                             HirStmt::Expr {
                                                 expr: HirExpr {
@@ -807,7 +807,7 @@ impl Sema {
                                                             ty: TY_BOOL,
                                                             span,
                                                         }),
-                                                        then_blk: HirBlock {
+                                                        then_blk: Box::new(HirBlock {
                                                             stmts: vec![HirStmt::Expr {
                                                                 expr: HirExpr {
                                                                     kind: HirExprKind::Break {
@@ -822,7 +822,7 @@ impl Sema {
                                                             tail: None,
                                                             ty: TY_NEVER,
                                                             span,
-                                                        },
+                                                        }),
                                                         else_expr: None,
                                                     },
                                                     ty: TY_UNIT,
@@ -878,7 +878,7 @@ impl Sema {
                                         tail: None,
                                         ty: TY_UNIT,
                                         span,
-                                    },
+                                    }),
                                 },
                                 ty: TY_UNIT,
                                 span,
@@ -977,11 +977,11 @@ impl Sema {
                             }
                             arms.push(HirMatchArm {
                                 pat: HirPat {
-                                    kind: HirPatKind::EnumVariant {
+                                    kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                                         variant_idx: v_idx,
                                         discriminant: var.discriminant,
                                         fields: pat_fields,
-                                    },
+                                    })),
                                     ty,
                                     span,
                                 },
@@ -989,12 +989,12 @@ impl Sema {
                                 body: HirExpr {
                                     kind: HirExprKind::Block {
                                         label_id: None,
-                                        block: HirBlock {
+                                        block: Box::new(HirBlock {
                                             stmts: arm_stmts,
                                             tail: None,
                                             ty: TY_UNIT,
                                             span,
-                                        },
+                                        }),
                                     },
                                     ty: TY_UNIT,
                                     span,
@@ -1021,11 +1021,11 @@ impl Sema {
                             }
                             stmts.push(HirStmt::Expr {
                                 expr: HirExpr {
-                                    kind: HirExprKind::Match {
+                                    kind: HirExprKind::Match(Box::new(HirMatch {
                                         scrutinee: Box::new(deref_ptr()),
                                         arms,
                                         drop_before_else: false,
-                                    },
+                                    })),
                                     ty: TY_UNIT,
                                     span,
                                 },

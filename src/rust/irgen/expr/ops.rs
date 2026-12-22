@@ -1551,7 +1551,12 @@ pub(crate) fn collect_pat_local_ids(pat: &HirPat, out: &mut Vec<LocalId>) {
             }
         }
         HirPatKind::Deref(inner) => collect_pat_local_ids(inner, out),
-        HirPatKind::EnumVariant { fields, .. } | HirPatKind::Struct { fields } => {
+        HirPatKind::EnumVariant(ev) => {
+            for (_, p) in &ev.fields {
+                collect_pat_local_ids(p, out);
+            }
+        }
+        HirPatKind::Struct { fields } => {
             for (_, p) in fields {
                 collect_pat_local_ids(p, out);
             }
@@ -1561,19 +1566,14 @@ pub(crate) fn collect_pat_local_ids(pat: &HirPat, out: &mut Vec<LocalId>) {
                 collect_pat_local_ids(p, out);
             }
         }
-        HirPatKind::Slice {
-            prefix,
-            rest_binding,
-            suffix,
-            ..
-        } => {
-            for p in prefix {
+        HirPatKind::Slice(sp) => {
+            for p in &sp.prefix {
                 collect_pat_local_ids(p, out);
             }
-            if let Some(rl) = *rest_binding {
+            if let Some(rl) = sp.rest_binding {
                 out.push(rl);
             }
-            for p in suffix {
+            for p in &sp.suffix {
                 collect_pat_local_ids(p, out);
             }
         }
@@ -1605,9 +1605,8 @@ pub(super) fn expr_contains_addr_of(expr: &HirExpr) -> bool {
         HirExprKind::Cast { expr: inner } | HirExprKind::Transmute(inner) => {
             expr_contains_addr_of(inner)
         }
-        HirExprKind::StructInit { fields } | HirExprKind::EnumInit { fields, .. } => {
-            fields.iter().any(|(_, e)| expr_contains_addr_of(e))
-        }
+        HirExprKind::StructInit { fields } => fields.iter().any(|(_, e)| expr_contains_addr_of(e)),
+        HirExprKind::EnumInit(ei) => ei.fields.iter().any(|(_, e)| expr_contains_addr_of(e)),
         HirExprKind::TupleInit(es) | HirExprKind::ArrayInit(es) => {
             es.iter().any(expr_contains_addr_of)
         }

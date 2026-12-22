@@ -205,8 +205,8 @@ pub struct HirBlock {
 #[derive(Debug, Clone)]
 pub enum HirStmt {
     Let {
-        pat: HirPat,
-        init: Option<HirExpr>,
+        pat: Box<HirPat>,
+        init: Option<Box<HirExpr>>,
         span: Span,
     },
     Expr {
@@ -236,6 +236,28 @@ pub struct HirPat {
 }
 
 #[derive(Debug, Clone)]
+pub struct HirIntRangePat {
+    pub lo: i128,
+    pub hi: i128,
+    pub inclusive: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirEnumVariantPat {
+    pub variant_idx: usize,
+    pub discriminant: i128,
+    pub fields: Vec<(usize, HirPat)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirSlicePat {
+    pub prefix: Vec<HirPat>,
+    pub has_rest: bool,
+    pub rest_binding: Option<LocalId>,
+    pub suffix: Vec<HirPat>,
+}
+
+#[derive(Debug, Clone)]
 pub enum HirPatKind {
     Wildcard,
     Binding {
@@ -248,21 +270,13 @@ pub enum HirPatKind {
     BoolLit(bool),
     StrLit(String),
     ByteStrLit(Vec<u8>),
-    IntRange {
-        lo: i128,
-        hi: i128,
-        inclusive: bool,
-    },
+    IntRange(Box<HirIntRangePat>),
     FloatRange {
         lo: f64,
         hi: f64,
         inclusive: bool,
     },
-    EnumVariant {
-        variant_idx: usize,
-        discriminant: i128,
-        fields: Vec<(usize, HirPat)>,
-    },
+    EnumVariant(Box<HirEnumVariantPat>),
     Struct {
         fields: Vec<(usize, HirPat)>,
     },
@@ -272,12 +286,7 @@ pub enum HirPatKind {
     Array {
         elems: Vec<(usize, HirPat)>,
     },
-    Slice {
-        prefix: Vec<HirPat>,
-        has_rest: bool,
-        rest_binding: Option<LocalId>,
-        suffix: Vec<HirPat>,
-    },
+    Slice(Box<HirSlicePat>),
     Deref(Box<HirPat>),
     Or(Vec<HirPat>),
 }
@@ -347,6 +356,106 @@ pub struct HirExpr {
 }
 
 #[derive(Debug, Clone)]
+pub struct HirConstBytes {
+    pub bytes: Vec<u8>,
+    pub align: usize,
+    pub relocs: Vec<HirReloc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirMatch {
+    pub scrutinee: Box<HirExpr>,
+    pub arms: Vec<HirMatchArm>,
+    pub drop_before_else: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirCallIndirect {
+    pub callee: Box<HirExpr>,
+    pub args: Vec<HirExpr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirDynMethodCall {
+    pub receiver: Box<HirExpr>,
+    pub slot: usize,
+    pub args: Vec<HirExpr>,
+    pub self_param_ty: TypeId,
+    pub param_tys: Vec<TypeId>,
+    pub ret_ty: TypeId,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirEnumInit {
+    pub variant_idx: usize,
+    pub discriminant: i128,
+    pub fields: Vec<(usize, HirExpr)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirAtomicOpExpr {
+    pub op: HirAtomicOp,
+    pub order: HirMemOrder,
+    pub ptr: Option<Box<HirExpr>>,
+    pub val: Option<Box<HirExpr>>,
+    pub val2: Option<Box<HirExpr>>,
+    pub elem_ty: TypeId,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirAwait {
+    pub into_fut: Box<HirExpr>,
+    pub fut_ty: TypeId,
+    pub poll_fn: Option<FnId>,
+    pub poll_dyn_slot: Option<usize>,
+    pub poll_ret_ty: TypeId,
+    pub await_idx: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirFormatPrint {
+    pub stderr: bool,
+    pub newline: bool,
+    pub fmt: String,
+    pub args: Vec<HirExpr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirPanic {
+    pub fmt: Option<String>,
+    pub args: Vec<HirExpr>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirAssertEq {
+    pub is_ne: bool,
+    pub lhs: Box<HirExpr>,
+    pub rhs: Box<HirExpr>,
+    pub msg: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirNakedAsm {
+    pub template: String,
+    pub sym_fns: Vec<FnId>,
+    pub sym_globals: Vec<GlobalId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HirInlineAsm {
+    pub template: String,
+    pub operands: Vec<HirAsmOperand>,
+    pub labels: Vec<HirBlock>,
+    pub sym_fns: Vec<FnId>,
+    pub sym_globals: Vec<GlobalId>,
+    pub clobber_regs: u32,
+    pub clobber_fp_regs: u32,
+    pub clobber_memory: bool,
+    pub volatile: bool,
+    pub noreturn: bool,
+}
+
+#[derive(Debug, Clone)]
 pub enum HirExprKind {
     Unit,
     IntLit(i128),
@@ -362,28 +471,20 @@ pub enum HirExprKind {
     Global(GlobalId),
     FnRef(FnId),
     ExternFnRef(ExternFnId),
-    ConstBytes {
-        bytes: Vec<u8>,
-        align: usize,
-        relocs: Vec<HirReloc>,
-    },
+    ConstBytes(Box<HirConstBytes>),
     Block {
         label_id: Option<u32>,
-        block: HirBlock,
+        block: Box<HirBlock>,
     },
     If {
         cond: Box<HirExpr>,
-        then_blk: HirBlock,
+        then_blk: Box<HirBlock>,
         else_expr: Option<Box<HirExpr>>,
     },
-    Match {
-        scrutinee: Box<HirExpr>,
-        arms: Vec<HirMatchArm>,
-        drop_before_else: bool,
-    },
+    Match(Box<HirMatch>),
     Loop {
         label_id: u32,
-        body: HirBlock,
+        body: Box<HirBlock>,
     },
     Break {
         label_id: u32,
@@ -424,10 +525,7 @@ pub enum HirExprKind {
         callee: ExternFnId,
         args: Vec<HirExpr>,
     },
-    CallIndirect {
-        callee: Box<HirExpr>,
-        args: Vec<HirExpr>,
-    },
+    CallIndirect(Box<HirCallIndirect>),
     UnsizeToDyn {
         expr: Box<HirExpr>,
         vtable: VtableId,
@@ -437,14 +535,7 @@ pub enum HirExprKind {
         vtable_slot: usize,
     },
     Transmute(Box<HirExpr>),
-    DynMethodCall {
-        receiver: Box<HirExpr>,
-        slot: usize,
-        args: Vec<HirExpr>,
-        self_param_ty: TypeId,
-        param_tys: Vec<TypeId>,
-        ret_ty: TypeId,
-    },
+    DynMethodCall(Box<HirDynMethodCall>),
     StructInit {
         fields: Vec<(usize, HirExpr)>,
     },
@@ -452,11 +543,7 @@ pub enum HirExprKind {
         field_idx: usize,
         value: Box<HirExpr>,
     },
-    EnumInit {
-        variant_idx: usize,
-        discriminant: i128,
-        fields: Vec<(usize, HirExpr)>,
-    },
+    EnumInit(Box<HirEnumInit>),
     TupleInit(Vec<HirExpr>),
     ArrayInit(Vec<HirExpr>),
     ArrayRepeat {
@@ -500,23 +587,9 @@ pub enum HirExprKind {
         unaligned: bool,
     },
     /// Hardware atomic access, RMW, CAS, fence, or spin-loop hint.
-    AtomicOp {
-        op: HirAtomicOp,
-        order: HirMemOrder,
-        ptr: Option<Box<HirExpr>>,
-        val: Option<Box<HirExpr>>,
-        val2: Option<Box<HirExpr>>,
-        elem_ty: TypeId,
-    },
+    AtomicOp(Box<HirAtomicOpExpr>),
     /// Suspend-capable `.await` inside a lowered async coroutine state machine.
-    Await {
-        into_fut: Box<HirExpr>,
-        fut_ty: TypeId,
-        poll_fn: Option<FnId>,
-        poll_dyn_slot: Option<usize>,
-        poll_ret_ty: TypeId,
-        await_idx: u32,
-    },
+    Await(Box<HirAwait>),
     /// Drop the concrete value behind a fat `*mut dyn Trait` via vtable word 0, and optionally free heap memory if `size > 0`.
     DropBoxDyn {
         ptr: Box<HirExpr>,
@@ -534,39 +607,11 @@ pub enum HirExprKind {
         lhs: Box<HirExpr>,
         rhs: Option<Box<HirExpr>>,
     },
-    FormatPrint {
-        stderr: bool,
-        newline: bool,
-        fmt: String,
-        args: Vec<HirExpr>,
-    },
-    Panic {
-        fmt: Option<String>,
-        args: Vec<HirExpr>,
-    },
-    AssertEq {
-        is_ne: bool,
-        lhs: Box<HirExpr>,
-        rhs: Box<HirExpr>,
-        msg: Option<String>,
-    },
-    NakedAsm {
-        template: String,
-        sym_fns: Vec<FnId>,
-        sym_globals: Vec<GlobalId>,
-    },
-    InlineAsm {
-        template: String,
-        operands: Vec<HirAsmOperand>,
-        labels: Vec<HirBlock>,
-        sym_fns: Vec<FnId>,
-        sym_globals: Vec<GlobalId>,
-        clobber_regs: u32,
-        clobber_fp_regs: u32,
-        clobber_memory: bool,
-        volatile: bool,
-        noreturn: bool,
-    },
+    FormatPrint(Box<HirFormatPrint>),
+    Panic(Box<HirPanic>),
+    AssertEq(Box<HirAssertEq>),
+    NakedAsm(Box<HirNakedAsm>),
+    InlineAsm(Box<HirInlineAsm>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -597,4 +642,31 @@ pub enum HirAsmOperand {
         out_place: Option<HirExpr>,
         ty: TypeId,
     },
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::{HirExpr, HirPat, HirStmt};
+
+    #[test]
+    fn hir_node_sizes_are_compact() {
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert!(
+                core::mem::size_of::<HirExpr>() <= 56,
+                "HirExpr grew to {} bytes",
+                core::mem::size_of::<HirExpr>()
+            );
+            assert!(
+                core::mem::size_of::<HirPat>() <= 48,
+                "HirPat grew to {} bytes",
+                core::mem::size_of::<HirPat>()
+            );
+            assert!(
+                core::mem::size_of::<HirStmt>() <= 64,
+                "HirStmt grew to {} bytes",
+                core::mem::size_of::<HirStmt>()
+            );
+        }
+    }
 }

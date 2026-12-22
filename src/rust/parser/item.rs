@@ -207,7 +207,7 @@ impl<'a> Parser<'a> {
                 return Ok(alloc::vec![Item {
                     attrs,
                     vis,
-                    kind: ItemKind::MacroDef(def),
+                    kind: ItemKind::MacroDef(Box::new(def)),
                     span: full_span,
                 }]);
             }
@@ -254,7 +254,7 @@ impl<'a> Parser<'a> {
                 return Ok(alloc::vec![Item {
                     attrs,
                     vis,
-                    kind: ItemKind::MacroDef(def),
+                    kind: ItemKind::MacroDef(Box::new(def)),
                     span: full_span,
                 }]);
             }
@@ -299,21 +299,21 @@ impl<'a> Parser<'a> {
                 }
                 if Self::is_builtin_macro_path(&segs) && mname == "global_asm" {
                     let asm_expr = self.parse_asm_macro(arg_toks, full_span)?;
-                    if let ExprKind::InlineAsm {
-                        templates,
-                        operands,
-                        options,
-                        ..
-                    } = asm_expr.kind
-                    {
+                    if let ExprKind::InlineAsm(ia) = asm_expr.kind {
+                        let InlineAsmExpr {
+                            templates,
+                            operands,
+                            options,
+                            ..
+                        } = *ia;
                         return Ok(alloc::vec![Item {
                             attrs,
                             vis,
-                            kind: ItemKind::GlobalAsm {
+                            kind: ItemKind::GlobalAsm(Box::new(GlobalAsmDecl {
                                 templates,
                                 operands,
                                 options,
-                            },
+                            })),
                             span: full_span,
                         }]);
                     }
@@ -402,7 +402,9 @@ impl<'a> Parser<'a> {
         }
         if let ItemKind::Use(tree) = &item.kind {
             self.import_use_macros(tree, !matches!(item.vis, Vis::Private));
-        } else if let ItemKind::ExternCrate { name, alias } = &item.kind {
+        } else if let ItemKind::ExternCrate(__ec) = &item.kind
+            && let ExternCrateDecl { name, alias } = __ec.as_ref()
+        {
             if let Some(al) = alias
                 && al != "_"
             {
@@ -421,7 +423,10 @@ impl<'a> Parser<'a> {
             ItemKind::Struct(d) => Some(&d.name),
             ItemKind::Enum(d) => Some(&d.name),
             ItemKind::Union(d) => Some(&d.name),
-            ItemKind::TypeAlias { name, .. } => Some(name.as_str()),
+            ItemKind::TypeAlias(__ta) => {
+                let TypeAliasDecl { name, .. } = __ta.as_ref();
+                Some(name.as_str())
+            }
             ItemKind::Trait(d) => Some(&d.name),
             ItemKind::Fn(d) => Some(&d.name),
             ItemKind::Const(d) => Some(&d.name),
@@ -515,7 +520,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Struct(decl),
+                kind: ItemKind::Struct(Box::new(decl)),
                 span,
             });
         }
@@ -525,7 +530,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Enum(decl),
+                kind: ItemKind::Enum(Box::new(decl)),
                 span,
             });
         }
@@ -537,7 +542,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Union(decl),
+                kind: ItemKind::Union(Box::new(decl)),
                 span,
             });
         }
@@ -553,7 +558,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::TypeAlias { name, generics, ty },
+                kind: ItemKind::TypeAlias(Box::new(TypeAliasDecl { name, generics, ty })),
                 span: start.merge(end),
             });
         }
@@ -563,7 +568,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Static(decl),
+                kind: ItemKind::Static(Box::new(decl)),
                 span,
             });
         }
@@ -581,7 +586,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Const(decl),
+                kind: ItemKind::Const(Box::new(decl)),
                 span,
             });
         }
@@ -611,7 +616,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Trait(decl),
+                kind: ItemKind::Trait(Box::new(decl)),
                 span,
             });
         }
@@ -633,7 +638,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Impl(decl),
+                kind: ItemKind::Impl(Box::new(decl)),
                 span,
             });
         }
@@ -655,7 +660,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::ExternCrate { name, alias },
+                kind: ItemKind::ExternCrate(Box::new(ExternCrateDecl { name, alias })),
                 span: start.merge(end),
             });
         }
@@ -675,7 +680,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Use(tree),
+                kind: ItemKind::Use(Box::new(tree)),
                 span: start.merge(end),
             });
         }
@@ -686,7 +691,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::ExternBlock(block),
+                kind: ItemKind::ExternBlock(Box::new(block)),
                 span,
             });
         }
@@ -697,7 +702,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Fn(decl),
+                kind: ItemKind::Fn(Box::new(decl)),
                 span,
             });
         }
@@ -929,7 +934,7 @@ impl<'a> Parser<'a> {
                 span: start.merge(end),
             });
             let fut_ret = Some(TypeExpr {
-                kind: TypeExprKind::ImplTrait {
+                kind: TypeExprKind::ImplTrait(Box::new(ImplTraitTypeExpr {
                     bounds: alloc::vec![alloc::vec![
                         String::from("core"),
                         String::from("future"),
@@ -945,18 +950,18 @@ impl<'a> Parser<'a> {
                         String::from("Output"),
                         out_te.clone(),
                     )],
-                },
+                })),
                 span: start.merge(end),
             });
             let wrapped_body = body.map(|blk| {
                 let bsp = blk.span;
                 let async_expr = Expr {
-                    kind: ExprKind::Async {
+                    kind: ExprKind::Async(Box::new(AsyncExpr {
                         is_move: true,
                         ret: Some(Box::new(out_te.clone())),
                         body: blk,
                         capture_all_locals: true,
-                    },
+                    })),
                     span: bsp,
                 };
                 Block {
@@ -1316,7 +1321,7 @@ impl<'a> Parser<'a> {
                     items.push(Item {
                         attrs,
                         vis,
-                        kind: ItemKind::Static(sdecl),
+                        kind: ItemKind::Static(Box::new(sdecl)),
                         span,
                     });
                 }
@@ -1328,12 +1333,12 @@ impl<'a> Parser<'a> {
                     items.push(Item {
                         attrs,
                         vis,
-                        kind: ItemKind::Struct(StructDecl {
+                        kind: ItemKind::Struct(Box::new(StructDecl {
                             name,
                             generics: Vec::new(),
                             kind: StructKind::Unit,
                             span: istart.merge(end),
-                        }),
+                        })),
                         span: istart.merge(end),
                     });
                 }
@@ -1344,7 +1349,7 @@ impl<'a> Parser<'a> {
                     items.push(Item {
                         attrs,
                         vis,
-                        kind: ItemKind::Fn(fdecl),
+                        kind: ItemKind::Fn(Box::new(fdecl)),
                         span,
                     });
                 }
@@ -1575,7 +1580,7 @@ impl<'a> Parser<'a> {
         let first_ty = self.parse_type()?;
         let (trait_path, target) = if self.eat_kw(Kw::For) {
             let tp = match first_ty.kind {
-                TypeExprKind::Path { segs, args } => (segs, args),
+                TypeExprKind::Path { segs, args } => (segs, args.into_vec()),
                 _ => {
                     return Err(RustError::new(
                         Phase::Parse,
@@ -1666,7 +1671,7 @@ impl<'a> Parser<'a> {
                     kind: ExprKind::Block {
                         label: None,
                         is_unsafe: false,
-                        block: blk,
+                        block: Box::new(blk),
                     },
                     span: bsp,
                 }
@@ -1694,14 +1699,14 @@ impl<'a> Parser<'a> {
                         String::from("thread"),
                         String::from("__TlsCell"),
                     ],
-                    args: Vec::new(),
+                    args: ThinVec::new(),
                 },
                 span: sp,
             };
             let cell_static = Item {
                 attrs: Vec::new(),
                 vis: Vis::Private,
-                kind: ItemKind::Static(StaticDecl {
+                kind: ItemKind::Static(Box::new(StaticDecl {
                     name: String::from("__CELL"),
                     is_mut: false,
                     ty: cell_ty,
@@ -1716,8 +1721,7 @@ impl<'a> Parser<'a> {
                                         String::from("__TlsCell"),
                                         String::from("new"),
                                     ],
-                                    parent_ty_args: Vec::new(),
-                                    ty_args: Vec::new(),
+                                    args: PathArgs::EMPTY,
                                 },
                                 span: sp,
                             }),
@@ -1726,13 +1730,13 @@ impl<'a> Parser<'a> {
                         span: sp,
                     }),
                     span: sp,
-                }),
+                })),
                 span: sp,
             };
             let init_fn = Item {
                 attrs: Vec::new(),
                 vis: Vis::Private,
-                kind: ItemKind::Fn(FnDecl {
+                kind: ItemKind::Fn(Box::new(FnDecl {
                     name: String::from("__init"),
                     generics: Vec::new(),
                     where_assoc_bounds: Vec::new(),
@@ -1749,7 +1753,7 @@ impl<'a> Parser<'a> {
                         span: sp,
                     })),
                     span: sp,
-                }),
+                })),
                 span: sp,
             };
             let get_or_init_call = Expr {
@@ -1762,8 +1766,10 @@ impl<'a> Parser<'a> {
                                 String::from("thread"),
                                 String::from("__tls_get_or_init"),
                             ],
-                            parent_ty_args: Vec::new(),
-                            ty_args: alloc::vec![GenericArg::Type(ty.clone())],
+                            args: PathArgs::new(
+                                Vec::new(),
+                                alloc::vec![GenericArg::Type(ty.clone())],
+                            ),
                         },
                         span: sp,
                     }),
@@ -1774,8 +1780,7 @@ impl<'a> Parser<'a> {
                                 expr: Box::new(Expr {
                                     kind: ExprKind::Path {
                                         segs: alloc::vec![String::from("__CELL")],
-                                        parent_ty_args: Vec::new(),
-                                        ty_args: Vec::new(),
+                                        args: PathArgs::EMPTY
                                     },
                                     span: sp,
                                 }),
@@ -1785,8 +1790,7 @@ impl<'a> Parser<'a> {
                         Expr {
                             kind: ExprKind::Path {
                                 segs: alloc::vec![String::from("__init")],
-                                parent_ty_args: Vec::new(),
-                                ty_args: Vec::new(),
+                                args: PathArgs::EMPTY
                             },
                             span: sp,
                         },
@@ -1797,7 +1801,7 @@ impl<'a> Parser<'a> {
             let helper_fn = Item {
                 attrs: Vec::new(),
                 vis: Vis::Private,
-                kind: ItemKind::Fn(FnDecl {
+                kind: ItemKind::Fn(Box::new(FnDecl {
                     name: helper_name.clone(),
                     generics: Vec::new(),
                     where_assoc_bounds: Vec::new(),
@@ -1811,11 +1815,11 @@ impl<'a> Parser<'a> {
                     body: Some(alloc::rc::Rc::new(Block {
                         stmts: alloc::vec![
                             Stmt {
-                                kind: StmtKind::Item(cell_static),
+                                kind: StmtKind::Item(Box::new(cell_static)),
                                 span: sp,
                             },
                             Stmt {
-                                kind: StmtKind::Item(init_fn),
+                                kind: StmtKind::Item(Box::new(init_fn)),
                                 span: sp,
                             },
                         ],
@@ -1823,7 +1827,7 @@ impl<'a> Parser<'a> {
                         span: sp,
                     })),
                     span: sp,
-                }),
+                })),
                 span: sp,
             };
             let local_key_ty = TypeExpr {
@@ -1834,12 +1838,12 @@ impl<'a> Parser<'a> {
                         String::from("thread"),
                         String::from("LocalKey"),
                     ],
-                    args: alloc::vec![GenericArg::Type(ty)],
+                    args: alloc::vec![GenericArg::Type(ty)].into(),
                 },
                 span: sp,
             };
             let key_init = Expr {
-                kind: ExprKind::StructLit {
+                kind: ExprKind::StructLit(Box::new(StructLitExpr {
                     path: alloc::vec![
                         String::new(),
                         String::from("core"),
@@ -1852,27 +1856,26 @@ impl<'a> Parser<'a> {
                         Expr {
                             kind: ExprKind::Path {
                                 segs: alloc::vec![helper_name],
-                                parent_ty_args: Vec::new(),
-                                ty_args: Vec::new(),
+                                args: PathArgs::EMPTY
                             },
                             span: sp,
                         },
                     )],
                     base: None,
-                },
+                })),
                 span: sp,
             };
             out.push(helper_fn);
             out.push(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Static(StaticDecl {
+                kind: ItemKind::Static(Box::new(StaticDecl {
                     name,
                     is_mut: false,
                     ty: local_key_ty,
                     init: Some(key_init),
                     span: sp,
-                }),
+                })),
                 span: span.merge(sp),
             });
         }
@@ -1915,7 +1918,7 @@ impl<'a> Parser<'a> {
             let self_ty = TypeExpr {
                 kind: TypeExprKind::Path {
                     segs: alloc::vec![name.clone()],
-                    args: Vec::new(),
+                    args: ThinVec::new(),
                 },
                 span,
             };
@@ -1923,7 +1926,7 @@ impl<'a> Parser<'a> {
             out.push(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Struct(StructDecl {
+                kind: ItemKind::Struct(Box::new(StructDecl {
                     name: name.clone(),
                     generics: Vec::new(),
                     kind: StructKind::Tuple(alloc::vec![TupleFieldDecl {
@@ -1933,7 +1936,7 @@ impl<'a> Parser<'a> {
                         span,
                     }]),
                     span,
-                }),
+                })),
                 span,
             });
             // `impl Name { const FLAG = Name(expr); empty(), from_bits_retain(), bits(), contains(), intersects(), is_empty() }`
@@ -1944,8 +1947,7 @@ impl<'a> Parser<'a> {
                         callee: Box::new(Expr {
                             kind: ExprKind::Path {
                                 segs: alloc::vec![name.clone()],
-                                parent_ty_args: Vec::new(),
-                                ty_args: Vec::new(),
+                                args: PathArgs::EMPTY,
                             },
                             span: cspan,
                         }),
@@ -1956,12 +1958,12 @@ impl<'a> Parser<'a> {
                 impl_items.push(Item {
                     attrs: Vec::new(),
                     vis: Vis::Pub,
-                    kind: ItemKind::Const(ConstDecl {
+                    kind: ItemKind::Const(Box::new(ConstDecl {
                         name: cname,
                         ty: self_ty.clone(),
                         init: wrapped,
                         span: cspan,
-                    }),
+                    })),
                     span: cspan,
                 });
             }
@@ -1993,7 +1995,7 @@ impl<'a> Parser<'a> {
             out.push(Item {
                 attrs: Vec::new(),
                 vis: Vis::Private,
-                kind: ItemKind::Impl(ImplBlock {
+                kind: ItemKind::Impl(Box::new(ImplBlock {
                     is_negative: false,
                     is_default: false,
                     generics: Vec::new(),
@@ -2003,7 +2005,7 @@ impl<'a> Parser<'a> {
                     target: self_ty,
                     items: impl_items,
                     span,
-                }),
+                })),
                 span,
             });
         }
@@ -2038,10 +2040,10 @@ impl<'a> Parser<'a> {
                     return Ok(Item {
                         attrs,
                         vis,
-                        kind: ItemKind::Mod {
+                        kind: ItemKind::Mod(Box::new(ModDecl {
                             name,
                             items: Some(items),
-                        },
+                        })),
                         span: start.merge(end),
                     });
                 }
@@ -2049,7 +2051,7 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Mod { name, items: None },
+                kind: ItemKind::Mod(Box::new(ModDecl { name, items: None })),
                 span: start.merge(end),
             });
         }
@@ -2058,10 +2060,10 @@ impl<'a> Parser<'a> {
             return Ok(Item {
                 attrs,
                 vis,
-                kind: ItemKind::Mod {
+                kind: ItemKind::Mod(Box::new(ModDecl {
                     name,
                     items: Some(Vec::new()),
-                },
+                })),
                 span: start.merge(end),
             });
         }
@@ -2112,7 +2114,7 @@ impl<'a> Parser<'a> {
         };
         let has_external_children = items
             .iter()
-            .any(|it| matches!(it.kind, ItemKind::Mod { items: None, .. }));
+            .any(|it| matches!(&it.kind, ItemKind::Mod(__md) if matches!(__md.as_ref(), ModDecl { items: None, .. })));
         if (is_macro_use || has_external_children)
             && self.cfg.attrs_enabled(&attrs)
             && let Some(scope) = popped
@@ -2128,10 +2130,10 @@ impl<'a> Parser<'a> {
         Ok(Item {
             attrs,
             vis,
-            kind: ItemKind::Mod {
+            kind: ItemKind::Mod(Box::new(ModDecl {
                 name,
                 items: Some(items),
-            },
+            })),
             span: start.merge(end),
         })
     }
@@ -2801,14 +2803,14 @@ impl<'a> Parser<'a> {
         let repr_ty = TypeExpr {
             kind: TypeExprKind::Path {
                 segs: alloc::vec![repr_str.clone()],
-                args: Vec::new(),
+                args: ThinVec::new(),
             },
             span,
         };
         let struct_item = Item {
             attrs: kept_attrs,
             vis: item.vis,
-            kind: ItemKind::Struct(StructDecl {
+            kind: ItemKind::Struct(Box::new(StructDecl {
                 name: name.clone(),
                 generics: Vec::new(),
                 kind: StructKind::Tuple(alloc::vec![TupleFieldDecl {
@@ -2818,7 +2820,7 @@ impl<'a> Parser<'a> {
                     span,
                 }]),
                 span,
-            }),
+            })),
             span,
         };
 
@@ -2916,28 +2918,29 @@ fn desugar_arg_impl_trait(
         TypeExprKind::ImplFn(fb) => {
             let gname = format!("__impl_fn_{}", *counter);
             *counter += 1;
-            generics.push(GenericParam::Type {
+            generics.push(GenericParam::Type(Box::new(TypeGenericParam {
                 name: gname.clone(),
-                fn_bound: Some(fb),
+                fn_bound: Some(*fb),
                 trait_bounds: Vec::new(),
                 trait_bound_args: Vec::new(),
                 assoc_bounds: Vec::new(),
                 default: None,
                 span,
-            });
+            })));
             TypeExpr {
                 kind: TypeExprKind::Path {
                     segs: alloc::vec![gname],
-                    args: Vec::new(),
+                    args: ThinVec::new(),
                 },
                 span,
             }
         }
-        TypeExprKind::ImplTrait {
-            bounds,
-            bound_args,
-            assoc_bounds,
-        } => {
+        TypeExprKind::ImplTrait(__it) => {
+            let ImplTraitTypeExpr {
+                bounds,
+                bound_args,
+                assoc_bounds,
+            } = *__it;
             let bound_args = bound_args
                 .into_iter()
                 .map(|(p, args)| {
@@ -2960,7 +2963,7 @@ fn desugar_arg_impl_trait(
                 .collect();
             let gname = format!("__impl_tr_{}", *counter);
             *counter += 1;
-            generics.push(GenericParam::Type {
+            generics.push(GenericParam::Type(Box::new(TypeGenericParam {
                 name: gname.clone(),
                 fn_bound: None,
                 trait_bounds: bounds,
@@ -2968,40 +2971,43 @@ fn desugar_arg_impl_trait(
                 assoc_bounds,
                 default: None,
                 span,
-            });
+            })));
             TypeExpr {
                 kind: TypeExprKind::Path {
                     segs: alloc::vec![gname],
-                    args: Vec::new(),
+                    args: ThinVec::new(),
                 },
                 span,
             }
         }
-        TypeExprKind::DynTrait {
-            path,
-            args,
-            assoc_bindings,
-            fn_bound,
-        } => TypeExpr {
-            kind: TypeExprKind::DynTrait {
+        TypeExprKind::DynTrait(__dt) => {
+            let DynTraitTypeExpr {
                 path,
-                args: args
-                    .into_iter()
-                    .map(|a| match a {
-                        GenericArg::Type(t) => {
-                            GenericArg::Type(desugar_arg_impl_trait(t, generics, counter))
-                        }
-                        other => other,
-                    })
-                    .collect(),
-                assoc_bindings: assoc_bindings
-                    .into_iter()
-                    .map(|(n, t)| (n, desugar_arg_impl_trait(t, generics, counter)))
-                    .collect(),
+                args,
+                assoc_bindings,
                 fn_bound,
-            },
-            span,
-        },
+            } = *__dt;
+            TypeExpr {
+                kind: TypeExprKind::DynTrait(Box::new(DynTraitTypeExpr {
+                    path,
+                    args: args
+                        .into_iter()
+                        .map(|a| match a {
+                            GenericArg::Type(t) => {
+                                GenericArg::Type(desugar_arg_impl_trait(t, generics, counter))
+                            }
+                            other => other,
+                        })
+                        .collect(),
+                    assoc_bindings: assoc_bindings
+                        .into_iter()
+                        .map(|(n, t)| (n, desugar_arg_impl_trait(t, generics, counter)))
+                        .collect(),
+                    fn_bound,
+                })),
+                span,
+            }
+        }
         TypeExprKind::Ref { mutable, inner } => TypeExpr {
             kind: TypeExprKind::Ref {
                 mutable,
@@ -3057,7 +3063,9 @@ fn desugar_arg_impl_trait(
 
 fn tag_mod_include_dir(items: &mut [Item], dir: &str) {
     for item in items {
-        if let ItemKind::Mod { items: sub, .. } = &mut item.kind {
+        if let ItemKind::Mod(__md) = &mut item.kind
+            && let ModDecl { items: sub, .. } = __md.as_mut()
+        {
             let already_tagged = item
                 .attrs
                 .iter()

@@ -352,7 +352,9 @@ impl<'a> BodyChecker<'a> {
                 | "as_flattened_mut"
                 | "as_array_mut"
                 | "as_mut_array"
-                | "as_mut_ptr_range" => {
+                | "as_mut_ptr_range"
+                | "make_ascii_lowercase"
+                | "make_ascii_uppercase" => {
                     let sl = self.sema.types.intern_slice(elem);
                     let sl_ref = self.sema.types.intern_ref(true, sl);
                     let arr_ptr = if is_ref {
@@ -703,6 +705,8 @@ impl<'a> BodyChecker<'a> {
                         | "as_array_mut"
                         | "as_mut_array"
                         | "as_mut_ptr_range"
+                        | "make_ascii_lowercase"
+                        | "make_ascii_uppercase"
                 );
                 let ref_ty = self.sema.types.intern_ref(want_mut, rty);
                 let r = HirExpr {
@@ -811,6 +815,7 @@ impl<'a> BodyChecker<'a> {
                 | "split_terminator"
                 | "rsplit_terminator"
                 | "match_indices"
+                | "rmatch_indices"
                 | "trim"
                 | "trim_start"
                 | "trim_end"
@@ -926,6 +931,7 @@ impl<'a> BodyChecker<'a> {
                             | "split_inclusive"
                             | "split_terminator"
                             | "match_indices"
+                            | "rmatch_indices"
                             | "split_once"
                             | "rsplit_once"
                     ) && arg_is_fn
@@ -936,6 +942,7 @@ impl<'a> BodyChecker<'a> {
                             "contains" => "contains_fn",
                             "matches" => "matches_fn",
                             "match_indices" => "match_indices_fn",
+                            "rmatch_indices" => "rmatch_indices_fn",
                             "starts_with" => "starts_with_fn",
                             "ends_with" => "ends_with_fn",
                             "strip_prefix" => "strip_prefix_fn",
@@ -974,6 +981,7 @@ impl<'a> BodyChecker<'a> {
                             | "split_once"
                             | "rsplit_once"
                             | "match_indices"
+                            | "rmatch_indices"
                     ) && (arg_is_char_arr || arg_is_char_slice)
                     {
                         match (norm_method, arg_is_char_arr) {
@@ -1015,6 +1023,8 @@ impl<'a> BodyChecker<'a> {
                             ("rsplit_once", false) => "rsplit_once_char_slice",
                             ("match_indices", true) => "match_indices_char_arr",
                             ("match_indices", false) => "match_indices_char_slice",
+                            ("rmatch_indices", true) => "rmatch_indices_char_arr",
+                            ("rmatch_indices", false) => "rmatch_indices_char_slice",
                             _ => norm_method,
                         }
                     } else if matches!(
@@ -1024,6 +1034,7 @@ impl<'a> BodyChecker<'a> {
                             | "contains"
                             | "matches"
                             | "match_indices"
+                            | "rmatch_indices"
                             | "starts_with"
                             | "ends_with"
                             | "strip_prefix"
@@ -1045,6 +1056,7 @@ impl<'a> BodyChecker<'a> {
                             "contains" => "contains_char",
                             "matches" => "matches_char",
                             "match_indices" => "match_indices_char",
+                            "rmatch_indices" => "rmatch_indices_char",
                             "starts_with" => "starts_with_char",
                             "ends_with" => "ends_with_char",
                             "strip_prefix" => "strip_prefix_char",
@@ -1289,6 +1301,8 @@ impl<'a> BodyChecker<'a> {
                 | "as_array_mut"
                 | "as_mut_array"
                 | "as_mut_ptr_range"
+                | "make_ascii_lowercase"
+                | "make_ascii_uppercase"
                     if !self.sema.types.is_str_ref(rty) =>
                 {
                     let sl = self.sema.types.intern_slice(elem);
@@ -1652,9 +1666,9 @@ impl<'a> BodyChecker<'a> {
                     return Ok(Some(HirExpr {
                         kind: HirExprKind::Block {
                             label_id: None,
-                            block: HirBlock {
+                            block: Box::new(HirBlock {
                                 stmts: vec![HirStmt::Let {
-                                    pat: HirPat {
+                                    pat: Box::new(HirPat {
                                         kind: HirPatKind::Binding {
                                             local: pid,
                                             by_ref: false,
@@ -1662,14 +1676,14 @@ impl<'a> BodyChecker<'a> {
                                         },
                                         ty: ptr_rty,
                                         span,
-                                    },
-                                    init: Some(recv),
+                                    }),
+                                    init: Some(Box::new(recv)),
                                     span,
                                 }],
                                 tail: Some(Box::new(fat)),
                                 ty: ptr_rty,
                                 span,
-                            },
+                            }),
                         },
                         ty: ptr_rty,
                         span,
@@ -1885,29 +1899,29 @@ impl<'a> BodyChecker<'a> {
                             span,
                         };
                         let none_expr = HirExpr {
-                            kind: HirExprKind::EnumInit {
+                            kind: HirExprKind::EnumInit(Box::new(HirEnumInit {
                                 variant_idx: none_idx,
                                 discriminant: et.variants[none_idx].discriminant,
                                 fields: Vec::new(),
-                            },
+                            })),
                             ty: opt_ty,
                             span,
                         };
                         let some_expr = HirExpr {
-                            kind: HirExprKind::EnumInit {
+                            kind: HirExprKind::EnumInit(Box::new(HirEnumInit {
                                 variant_idx: some_idx,
                                 discriminant: et.variants[some_idx].discriminant,
                                 fields: vec![(0, deref_ref)],
-                            },
+                            })),
                             ty: opt_ty,
                             span,
                         };
                         return Ok(Some(HirExpr {
                             kind: HirExprKind::Block {
                                 label_id: None,
-                                block: HirBlock {
+                                block: Box::new(HirBlock {
                                     stmts: vec![HirStmt::Let {
-                                        pat: HirPat {
+                                        pat: Box::new(HirPat {
                                             kind: HirPatKind::Binding {
                                                 local: lid,
                                                 by_ref: false,
@@ -1915,19 +1929,19 @@ impl<'a> BodyChecker<'a> {
                                             },
                                             ty: ptr_rty,
                                             span,
-                                        },
-                                        init: Some(recv),
+                                        }),
+                                        init: Some(Box::new(recv)),
                                         span,
                                     }],
                                     tail: Some(Box::new(HirExpr {
                                         kind: HirExprKind::If {
                                             cond: Box::new(is_null),
-                                            then_blk: HirBlock {
+                                            then_blk: Box::new(HirBlock {
                                                 stmts: Vec::new(),
                                                 tail: Some(Box::new(none_expr)),
                                                 ty: opt_ty,
                                                 span,
-                                            },
+                                            }),
                                             else_expr: Some(Box::new(some_expr)),
                                         },
                                         ty: opt_ty,
@@ -1935,7 +1949,7 @@ impl<'a> BodyChecker<'a> {
                                     })),
                                     ty: opt_ty,
                                     span,
-                                },
+                                }),
                             },
                             ty: opt_ty,
                             span,
@@ -2071,9 +2085,9 @@ impl<'a> BodyChecker<'a> {
                             HirExpr {
                                 kind: HirExprKind::Block {
                                     label_id: None,
-                                    block: HirBlock {
+                                    block: Box::new(HirBlock {
                                         stmts: vec![HirStmt::Let {
-                                            pat: HirPat {
+                                            pat: Box::new(HirPat {
                                                 kind: HirPatKind::Binding {
                                                     local: tmp_lid,
                                                     by_ref: false,
@@ -2081,14 +2095,14 @@ impl<'a> BodyChecker<'a> {
                                                 },
                                                 ty: cinfo.env_ty,
                                                 span,
-                                            },
-                                            init: Some(f_hir),
+                                            }),
+                                            init: Some(Box::new(f_hir)),
                                             span,
                                         }],
                                         tail: Some(Box::new(call)),
                                         ty: TY_USIZE,
                                         span,
-                                    },
+                                    }),
                                 },
                                 ty: TY_USIZE,
                                 span,
@@ -2096,10 +2110,10 @@ impl<'a> BodyChecker<'a> {
                         }
                     } else {
                         HirExpr {
-                            kind: HirExprKind::CallIndirect {
+                            kind: HirExprKind::CallIndirect(Box::new(HirCallIndirect {
                                 callee: Box::new(f_hir),
                                 args: vec![addr],
-                            },
+                            })),
                             ty: TY_USIZE,
                             span,
                         }
@@ -2172,12 +2186,12 @@ impl<'a> BodyChecker<'a> {
                     return Ok(Some(HirExpr {
                         kind: HirExprKind::Block {
                             label_id: None,
-                            block: HirBlock {
+                            block: Box::new(HirBlock {
                                 stmts: vec![HirStmt::Expr { expr: recv, span }],
                                 tail: None,
                                 ty: TY_UNIT,
                                 span,
-                            },
+                            }),
                         },
                         ty: TY_UNIT,
                         span,

@@ -13,7 +13,7 @@ use crate::rust::diag::{Phase, RustError};
 use crate::rust::hir::{ExternFnId, FnId, GlobalId, HirReloc};
 use crate::rust::types::*;
 
-const MAX_CONST_DEPTH: usize = 64;
+const MAX_CONST_DEPTH: usize = 256;
 const MAX_CONST_STEPS: usize = 10_000_000;
 
 enum ConstControl {

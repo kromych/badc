@@ -1589,6 +1589,24 @@ pub mod num {
                 pub const fn saturating_add(self, other: $inner) -> NonZero<$inner> {
                     NonZero(self.0.saturating_add(other))
                 }
+                pub const fn checked_mul(self, other: NonZero<$inner>) -> crate::option::Option<NonZero<$inner>> {
+                    match self.0.checked_mul(other.0) {
+                        crate::option::Option::Some(v) => crate::option::Option::Some(NonZero(v)),
+                        crate::option::Option::None => crate::option::Option::None,
+                    }
+                }
+                pub const fn saturating_mul(self, other: NonZero<$inner>) -> NonZero<$inner> {
+                    NonZero(self.0.saturating_mul(other.0))
+                }
+                pub const fn checked_pow(self, other: u32) -> crate::option::Option<NonZero<$inner>> {
+                    match self.0.checked_pow(other) {
+                        crate::option::Option::Some(v) => crate::option::Option::Some(NonZero(v)),
+                        crate::option::Option::None => crate::option::Option::None,
+                    }
+                }
+                pub const fn saturating_pow(self, other: u32) -> NonZero<$inner> {
+                    NonZero(self.0.saturating_pow(other))
+                }
             }
             impl crate::convert::TryFrom<$inner> for NonZero<$inner> {
                 type Error = TryFromIntError;

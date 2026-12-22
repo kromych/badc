@@ -2729,10 +2729,34 @@ fn transcribe_seq(
                     continue;
                 };
                 let (toks, frag) = lookup_binding(b, indices, name, *mspan)?;
+                let already_wrapped = if let Some(group) = frag.group_tag()
+                    && toks.len() >= 2
+                    && matches!(toks.first().map(|t| &t.kind), Some(TokenKind::FragOpen(g)) if *g == group)
+                    && matches!(toks.last().map(|t| &t.kind), Some(TokenKind::FragClose(g)) if *g == group)
+                {
+                    let mut depth = 0usize;
+                    let mut spans_whole = true;
+                    for (ti, tk) in toks.iter().enumerate() {
+                        match tk.kind {
+                            TokenKind::FragOpen(_) => depth += 1,
+                            TokenKind::FragClose(_) => {
+                                depth = depth.saturating_sub(1);
+                                if depth == 0 && ti + 1 < toks.len() {
+                                    spans_whole = false;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    spans_whole && depth == 0
+                } else {
+                    false
+                };
                 if let Some(group) = frag.group_tag()
                     && !toks.is_empty()
                     && (toks.len() > 1 || matches!(group, FragGroup::Ty | FragGroup::Expr))
-                    && !matches!(toks.first().map(|t| &t.kind), Some(TokenKind::FragOpen(g)) if *g == group)
+                    && !already_wrapped
                 {
                     out.push(Token::new(TokenKind::FragOpen(group), call_span));
                     out.extend(toks.iter().cloned());

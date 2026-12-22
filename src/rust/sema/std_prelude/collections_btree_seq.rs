@@ -2678,6 +2678,11 @@
         pub struct IntoIter<T> {
             deque: VecDeque<T>,
         }
+        impl<T: crate::clone::Clone> crate::clone::Clone for IntoIter<T> {
+            fn clone(&self) -> IntoIter<T> {
+                IntoIter { deque: self.deque.clone() }
+            }
+        }
         impl<T> crate::iter::Iterator for IntoIter<T> {
             type Item = T;
             fn next(&mut self) -> Option<T> {

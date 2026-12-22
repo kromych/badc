@@ -47,7 +47,7 @@ impl Sema {
                             name: s.name.clone(),
                             generics: s.generics.clone(),
                             repr,
-                            kind: GenericTypeKind::Struct(s.clone()),
+                            kind: GenericTypeKind::Struct(s.as_ref().clone()),
                         });
                         self.modules[mod_id]
                             .generic_types
@@ -57,7 +57,7 @@ impl Sema {
                                 mod_id,
                                 file,
                                 attrs: item.attrs.clone(),
-                                decl: DeriveDecl::Struct(s.clone()),
+                                decl: DeriveDecl::Struct(s.as_ref().clone()),
                                 resolved_target: None,
                             });
                         }
@@ -86,7 +86,7 @@ impl Sema {
                                 mod_id,
                                 file,
                                 attrs: item.attrs.clone(),
-                                decl: DeriveDecl::Struct(s.clone()),
+                                decl: DeriveDecl::Struct(s.as_ref().clone()),
                                 resolved_target: Some(ty_id),
                             });
                         }
@@ -96,7 +96,7 @@ impl Sema {
                         self.pending_structs.push(PendingStruct {
                             mod_id,
                             ty_id,
-                            decl: s.clone(),
+                            decl: s.as_ref().clone(),
                             repr,
                         });
                     }
@@ -110,7 +110,7 @@ impl Sema {
                             name: u.name.clone(),
                             generics: u.generics.clone(),
                             repr,
-                            kind: GenericTypeKind::Union(u.clone()),
+                            kind: GenericTypeKind::Union(u.as_ref().clone()),
                         });
                         self.modules[mod_id]
                             .generic_types
@@ -120,7 +120,7 @@ impl Sema {
                                 mod_id,
                                 file,
                                 attrs: item.attrs.clone(),
-                                decl: DeriveDecl::Union(u.clone()),
+                                decl: DeriveDecl::Union(u.as_ref().clone()),
                                 resolved_target: None,
                             });
                         }
@@ -141,7 +141,7 @@ impl Sema {
                         self.pending_unions.push(PendingUnion {
                             mod_id,
                             ty_id,
-                            decl: u.clone(),
+                            decl: u.as_ref().clone(),
                             repr,
                         });
                         if has_derive(&item.attrs, "Clone") {
@@ -149,7 +149,7 @@ impl Sema {
                                 mod_id,
                                 file,
                                 attrs: item.attrs.clone(),
-                                decl: DeriveDecl::Union(u.clone()),
+                                decl: DeriveDecl::Union(u.as_ref().clone()),
                                 resolved_target: Some(ty_id),
                             });
                         }
@@ -164,7 +164,7 @@ impl Sema {
                             name: e.name.clone(),
                             generics: e.generics.clone(),
                             repr,
-                            kind: GenericTypeKind::Enum(e.clone()),
+                            kind: GenericTypeKind::Enum(e.as_ref().clone()),
                         });
                         self.modules[mod_id]
                             .generic_types
@@ -174,7 +174,7 @@ impl Sema {
                                 mod_id,
                                 file,
                                 attrs: item.attrs.clone(),
-                                decl: DeriveDecl::Enum(e.clone()),
+                                decl: DeriveDecl::Enum(e.as_ref().clone()),
                                 resolved_target: None,
                             });
                         }
@@ -206,25 +206,26 @@ impl Sema {
                                 mod_id,
                                 file,
                                 attrs: item.attrs.clone(),
-                                decl: DeriveDecl::Enum(e.clone()),
+                                decl: DeriveDecl::Enum(e.as_ref().clone()),
                                 resolved_target: Some(ty_id),
                             });
                         }
                         self.pending_enums.push(PendingEnum {
                             mod_id,
                             ty_id,
-                            decl: e.clone(),
+                            decl: e.as_ref().clone(),
                             repr,
                         });
                     }
                 }
-                ItemKind::TypeAlias { name, generics, ty } => {
+                ItemKind::TypeAlias(__ta) => {
+                    let TypeAliasDecl { name, generics, ty } = __ta.as_ref();
                     // Resolve TAIT (`pub type Foo<T> = Outer<impl Trait>;`) using any same-module
                     // `#[define_opaque(Foo)]` function's concrete return constructor type args.
                     let (eff_ty, is_opaque_tait) = if super::type_expr_has_impl_trait(ty) {
                         fn replace_first_impl_trait(te: &TypeExpr, repl: &TypeExpr) -> TypeExpr {
                             match &te.kind {
-                                TypeExprKind::ImplTrait { .. } | TypeExprKind::ImplFn(_) => {
+                                TypeExprKind::ImplTrait(_) | TypeExprKind::ImplFn(_) => {
                                     repl.clone()
                                 }
                                 TypeExprKind::Path { segs, args } => TypeExpr {
@@ -298,7 +299,8 @@ impl Sema {
                                     continue;
                                 };
                                 if let Some(tail) = body.tail.as_deref()
-                                    && let ExprKind::StructLit { path, ty_args, .. } = &tail.kind
+                                    && let ExprKind::StructLit(__sl) = &tail.kind
+                                    && let StructLitExpr { path, ty_args, .. } = __sl.as_ref()
                                     && outer_last.is_some()
                                     && path.last().map(String::as_str) == outer_last
                                     && let Some(GenericArg::Type(concrete_te)) = ty_args.first()
@@ -306,7 +308,8 @@ impl Sema {
                                     return Some(concrete_te.clone());
                                 }
                                 for st in &body.stmts {
-                                    if let StmtKind::Let { ty: Some(lte), .. } = &st.kind
+                                    if let StmtKind::Let(__ls) = &st.kind
+                                        && let LetStmt { ty: Some(lte), .. } = __ls.as_ref()
                                         && let TypeExprKind::Path { segs, args } = &lte.kind
                                         && outer_last.is_some()
                                         && segs.last().map(String::as_str) == outer_last
@@ -366,7 +369,7 @@ impl Sema {
                         let mut block_items = Vec::new();
                         for st in &block.stmts {
                             if let StmtKind::Item(it) = &st.kind {
-                                block_items.push(it.clone());
+                                block_items.push(it.as_ref().clone());
                             }
                         }
                         if !block_items.is_empty() {
@@ -398,7 +401,7 @@ impl Sema {
                         mod_id,
                         file,
                         self_ty: None,
-                        decl: c.clone(),
+                        decl: c.as_ref().clone(),
                     });
                 }
                 ItemKind::Static(s) => {
@@ -435,7 +438,7 @@ impl Sema {
                     self.pending_statics.push(PendingStatic {
                         mod_id,
                         global_id: gid,
-                        decl: s.clone(),
+                        decl: s.as_ref().clone(),
                         is_extern: false,
                     });
                     if has_attr(&item.attrs, "global_allocator") {
@@ -449,7 +452,7 @@ impl Sema {
                             mod_id,
                             file,
                             name: f.name.clone(),
-                            decl: f.clone(),
+                            decl: f.as_ref().clone(),
                             attrs: item.attrs.clone(),
                         });
                         self.modules[mod_id].generic_fns.insert(f.name.clone(), gid);
@@ -516,7 +519,7 @@ impl Sema {
                                 self.pending_extern_fns.push(PendingExternFn {
                                     mod_id,
                                     id: eid,
-                                    decl: ef.clone(),
+                                    decl: ef.as_ref().clone(),
                                     attrs: eitem.attrs.clone(),
                                     block_attrs: item.attrs.clone(),
                                 });
@@ -547,7 +550,7 @@ impl Sema {
                                 self.pending_statics.push(PendingStatic {
                                     mod_id,
                                     global_id: gid,
-                                    decl: es.clone(),
+                                    decl: es.as_ref().clone(),
                                     is_extern: true,
                                 });
                             }
@@ -578,11 +581,12 @@ impl Sema {
                     self.traits.push(TraitTemplate {
                         mod_id,
                         file,
-                        decl: alloc::rc::Rc::new(tr.clone()),
+                        decl: alloc::rc::Rc::new(tr.as_ref().clone()),
                     });
                     self.modules[mod_id].traits.insert(tr.name.clone(), tid);
                 }
-                ItemKind::ExternCrate { name, alias } => {
+                ItemKind::ExternCrate(__ec) => {
+                    let ExternCrateDecl { name, alias } = __ec.as_ref();
                     let bind = alias.clone().unwrap_or_else(|| name.clone());
                     let is_priv = matches!(item.vis, Vis::Private);
                     if name == "self" {
@@ -616,10 +620,11 @@ impl Sema {
                     self.pending_impls.push(PendingImpl {
                         mod_id,
                         file,
-                        block: imp.clone(),
+                        block: imp.as_ref().clone(),
                     });
                 }
-                ItemKind::Mod { name, items: sub } => {
+                ItemKind::Mod(__md) => {
+                    let ModDecl { name, items: sub } = __md.as_ref();
                     let prefix = if self.modules[mod_id].path_prefix.is_empty() {
                         name.clone()
                     } else {
@@ -673,11 +678,14 @@ impl Sema {
                                 .or_else(|| self.config.child_files.get(&(file, name.clone())))
                                 .copied();
                             if let Some(cfid) = found_cfid {
-                                (
-                                    cfid,
-                                    self.files[cfid.0 as usize].ast.items.clone(),
-                                    Vec::new(),
-                                )
+                                let idx = cfid.0 as usize;
+                                let items =
+                                    if self.child_fid_uses.get(idx).copied().unwrap_or(2) <= 1 {
+                                        core::mem::take(&mut self.files[idx].ast.items)
+                                    } else {
+                                        self.files[idx].ast.items.clone()
+                                    };
+                                (cfid, items, Vec::new())
                             } else {
                                 self.errors.push(RustError::new(
                                     Phase::Sema,
@@ -710,16 +718,17 @@ impl Sema {
                 ItemKind::Use(tree) => {
                     self.pending_uses.push(PendingUse {
                         mod_id,
-                        tree: tree.clone(),
+                        tree: tree.as_ref().clone(),
                         is_pub: !matches!(item.vis, Vis::Private),
                     });
                 }
                 ItemKind::MacroDef(_) => {}
-                ItemKind::GlobalAsm {
-                    templates,
-                    operands,
-                    options,
-                } => {
+                ItemKind::GlobalAsm(__ga) => {
+                    let GlobalAsmDecl {
+                        templates,
+                        operands,
+                        options,
+                    } = __ga.as_ref();
                     self.pending_global_asms.push(PendingGlobalAsm {
                         mod_id,
                         file,
@@ -2152,7 +2161,7 @@ impl Sema {
                             mod_id: imp.mod_id,
                             file: imp.file,
                             self_ty: Some(target_ty),
-                            decl: c.clone(),
+                            decl: c.as_ref().clone(),
                         });
                     }
                     _ => {}
@@ -2345,7 +2354,7 @@ impl Sema {
             };
             for sub in &self.pending_impls[idx].block.items {
                 if let ItemKind::Const(c) = &sub.kind {
-                    candidates.push((imp_mod, target_ty, c.clone()));
+                    candidates.push((imp_mod, target_ty, c.as_ref().clone()));
                 }
             }
         }

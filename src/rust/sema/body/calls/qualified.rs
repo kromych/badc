@@ -24,7 +24,7 @@ impl<'a> BodyChecker<'a> {
         for (gidx, ga) in trait_args.iter().enumerate() {
             if req_tr_gens
                 .as_ref()
-                .is_some_and(|gs| matches!(gs.get(gidx), Some(GenericParam::Const { .. })))
+                .is_some_and(|gs| matches!(gs.get(gidx), Some(GenericParam::Const(_))))
             {
                 continue;
             }
@@ -79,8 +79,7 @@ impl<'a> BodyChecker<'a> {
             let synth_callee = Expr {
                 kind: ExprKind::Path {
                     segs: synth_segs,
-                    parent_ty_args: qargs.clone(),
-                    ty_args: ty_args.to_vec(),
+                    args: PathArgs::new(qargs.to_vec(), ty_args.to_vec()),
                 },
                 span: callee_span,
             };
@@ -357,7 +356,8 @@ impl<'a> BodyChecker<'a> {
                         && let Ok(t) = self.sema.resolve_type(te, self.mod_id, self.self_ty)
                     {
                         resolved_trait_args.push(t);
-                    } else if let GenericParam::Type { name: gname, .. } = gp
+                    } else if let GenericParam::Type(__tp) = gp
+                        && let TypeGenericParam { name: gname, .. } = __tp.as_ref()
                         && let Some(&raw_t) = inf_t.get(gname)
                     {
                         let adapted = if matches!(
@@ -388,10 +388,11 @@ impl<'a> BodyChecker<'a> {
             let t_gens = self.sema.traits[tid.0 as usize].decl.generics.clone();
             let t_mod = self.sema.traits[tid.0 as usize].mod_id;
             for gp in t_gens.iter().skip(resolved_trait_args.len()) {
-                if let GenericParam::Type {
-                    default: Some(def_te),
-                    ..
-                } = gp
+                if let GenericParam::Type(__tp) = gp
+                    && let TypeGenericParam {
+                        default: Some(def_te),
+                        ..
+                    } = __tp.as_ref()
                     && let Ok(def_ty) = self.sema.resolve_type(def_te, t_mod, Some(concrete))
                 {
                     resolved_trait_args.push(def_ty);
@@ -514,7 +515,7 @@ impl<'a> BodyChecker<'a> {
                 && let Some(fid) = self.sema.get_inherent_method(concrete, item)
             {
                 let skip_inherent_for_trait = !self.sema.subst_stack.is_empty()
-                    && matches!(qself.kind, TypeExprKind::Qualified { .. })
+                    && matches!(qself.kind, TypeExprKind::Qualified(_))
                     && args.len() == 1
                     && self.sema.fn_sigs[fid.0 as usize].params.len() == 1
                     && self
@@ -607,13 +608,14 @@ impl<'a> BodyChecker<'a> {
         let mut found_qtrait = None;
         if req_trait.is_none()
             && resolved_trait_args.is_empty()
-            && let TypeExprKind::Qualified {
+            && let TypeExprKind::Qualified(__qt) = &qself.kind
+            && let QualifiedTypeExpr {
                 self_ty: q_self_te,
                 trait_path: Some(q_tp),
                 trait_args: q_ta,
                 assoc: q_assoc,
                 ..
-            } = &qself.kind
+            } = __qt.as_ref()
             && let Some(q_tid) = self.sema.resolve_trait_path(q_tp, self.mod_id)
             && let Ok(q_self_ty) = self.sema.resolve_type(q_self_te, self.mod_id, self.self_ty)
         {
@@ -633,12 +635,11 @@ impl<'a> BodyChecker<'a> {
                 let mut ti = 0usize;
                 for ga in q_ta {
                     if let GenericArg::Type(ate) = ga {
-                        while ti < tr_gens.len()
-                            && !matches!(tr_gens[ti], GenericParam::Type { .. })
-                        {
+                        while ti < tr_gens.len() && !matches!(tr_gens[ti], GenericParam::Type(_)) {
                             ti += 1;
                         }
-                        if let Some(GenericParam::Type { name, .. }) = tr_gens.get(ti)
+                        if let Some(GenericParam::Type(__tp)) = tr_gens.get(ti)
+                            && let TypeGenericParam { name, .. } = __tp.as_ref()
                             && let Ok(at) = self.sema.resolve_type(ate, self.mod_id, self.self_ty)
                         {
                             tr_subst.types.insert(name.clone(), at);

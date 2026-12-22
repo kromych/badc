@@ -339,8 +339,7 @@ impl Sema {
                     let fake = Expr {
                         kind: ExprKind::Path {
                             segs: segs.clone(),
-                            parent_ty_args: Vec::new(),
-                            ty_args: Vec::new(),
+                            args: PathArgs::EMPTY,
                         },
                         span: te.span,
                     };
@@ -394,20 +393,25 @@ impl Sema {
             let t = &self.generic_types[gid.0 as usize];
             let dyn_fb = match &t.kind {
                 GenericTypeKind::Alias(te) => match &te.kind {
-                    TypeExprKind::DynTrait {
-                        path,
-                        args,
-                        fn_bound,
-                        ..
-                    } if args.is_empty() => Some(TypeExpr {
-                        kind: TypeExprKind::DynTrait {
-                            path: path.clone(),
-                            args: Vec::new(),
-                            assoc_bindings: Vec::new(),
-                            fn_bound: fn_bound.clone(),
-                        },
-                        span: te.span,
-                    }),
+                    TypeExprKind::DynTrait(__dt)
+                        if let DynTraitTypeExpr {
+                            path,
+                            args,
+                            fn_bound,
+                            ..
+                        } = __dt.as_ref()
+                            && args.is_empty() =>
+                    {
+                        Some(TypeExpr {
+                            kind: TypeExprKind::DynTrait(Box::new(DynTraitTypeExpr {
+                                path: path.clone(),
+                                args: Vec::new(),
+                                assoc_bindings: Vec::new(),
+                                fn_bound: fn_bound.clone(),
+                            })),
+                            span: te.span,
+                        })
+                    }
                     _ => None,
                 },
                 _ => None,
@@ -431,7 +435,8 @@ impl Sema {
 
         for (i, gp) in tpl_generics.iter().enumerate() {
             match gp {
-                GenericParam::Type { name, default, .. } => {
+                GenericParam::Type(__tp) => {
+                    let TypeGenericParam { name, default, .. } = __tp.as_ref();
                     let tid = if let Some(arg) = raw_args.get(i) {
                         match self.eval_generic_type_arg(arg, caller_mod, caller_self, span) {
                             Ok(t) => t,
@@ -469,9 +474,10 @@ impl Sema {
                     subst.types.insert(name.clone(), tid);
                     mono_args.push(MonoArg::Type(tid));
                 }
-                GenericParam::Const {
-                    name, ty, default, ..
-                } => {
+                GenericParam::Const(__cp) => {
+                    let ConstGenericParam {
+                        name, ty, default, ..
+                    } = __cp.as_ref();
                     self.push_subst(subst.clone());
                     let cty = self.resolve_type(ty, tpl_mod, None);
                     self.pop_subst();
@@ -614,7 +620,8 @@ impl Sema {
                     && match &sd.kind {
                         StructKind::Named(nfs) => nfs.last().is_some_and(|f| {
                             tpl.generics.iter().any(|gp| match gp {
-                                GenericParam::Type { name, .. } => {
+                                GenericParam::Type(__tp) => {
+                                    let TypeGenericParam { name, .. } = __tp.as_ref();
                                     crate::rust::sema::body::ast_util::type_expr_mentions_ident(
                                         &f.ty, name,
                                     )
@@ -624,7 +631,8 @@ impl Sema {
                         }),
                         StructKind::Tuple(tfs) => tfs.last().is_some_and(|f| {
                             tpl.generics.iter().any(|gp| match gp {
-                                GenericParam::Type { name, .. } => {
+                                GenericParam::Type(__tp) => {
+                                    let TypeGenericParam { name, .. } = __tp.as_ref();
                                     crate::rust::sema::body::ast_util::type_expr_mentions_ident(
                                         &f.ty, name,
                                     )
@@ -808,10 +816,12 @@ impl Sema {
         let mut subst = SubstEnv::default();
         for (gp, arg) in generics.iter().zip(mono_args.iter()) {
             match (gp, arg) {
-                (GenericParam::Type { name, .. }, MonoArg::Type(tid)) => {
+                (GenericParam::Type(__tp), MonoArg::Type(tid)) => {
+                    let TypeGenericParam { name, .. } = __tp.as_ref();
                     subst.types.insert(name.clone(), *tid);
                 }
-                (GenericParam::Const { name, ty, .. }, MonoArg::Const(val)) => {
+                (GenericParam::Const(__cp), MonoArg::Const(val)) => {
+                    let ConstGenericParam { name, ty, .. } = __cp.as_ref();
                     self.push_subst(subst.clone());
                     let cty = self.resolve_type(ty, mod_id, None);
                     self.pop_subst();
@@ -889,7 +899,7 @@ impl Sema {
                     let is_param = match &te.kind {
                         TypeExprKind::Path { segs, args } if segs.len() == 1 && args.is_empty() => {
                             imp.block.generics.iter().any(|gp| {
-                                matches!(gp, GenericParam::Type { name, .. } if name == &segs[0])
+                                matches!(gp, GenericParam::Type(__tp) if { let TypeGenericParam { name, .. } = __tp.as_ref(); name == &segs[0] })
                             })
                         }
                         _ => false,
@@ -937,7 +947,7 @@ impl Sema {
             }
             self.subst_stack = saved;
             if compat {
-                return Some((idx, imp.clone(), f.clone(), it.attrs.clone()));
+                return Some((idx, imp.clone(), f.as_ref().clone(), it.attrs.clone()));
             }
         }
         self.find_generic_impl_for_type_template(gid, fn_name)
@@ -963,7 +973,7 @@ impl Sema {
                     && let ItemKind::Fn(f) = &it.kind
                     && f.name == fn_name
                 {
-                    return Some((idx, imp.clone(), f.clone(), it.attrs.clone()));
+                    return Some((idx, imp.clone(), f.as_ref().clone(), it.attrs.clone()));
                 }
             }
         }
@@ -977,7 +987,9 @@ impl Sema {
                 && self.resolve_generic_type_path(segs, imp.mod_id) == Some(gid)
                 && let Some((fdecl, fattrs)) =
                     imp.block.items.iter().find_map(|it| match &it.kind {
-                        ItemKind::Fn(f) if f.name == fn_name => Some((f.clone(), it.attrs.clone())),
+                        ItemKind::Fn(f) if f.name == fn_name => {
+                            Some((f.as_ref().clone(), it.attrs.clone()))
+                        }
                         _ => None,
                     })
             {
@@ -997,15 +1009,15 @@ impl Sema {
         let mut to_add: Vec<(String, TraitId, Vec<TypeId>)> = Vec::new();
         self.push_subst(subst.clone());
         for gp in generics {
-            let GenericParam::Type {
+            let GenericParam::Type(__tp) = gp else {
+                continue;
+            };
+            let TypeGenericParam {
                 name,
                 trait_bounds,
                 trait_bound_args,
                 ..
-            } = gp
-            else {
-                continue;
-            };
+            } = __tp.as_ref();
             for (bpath, gargs) in trait_bound_args {
                 let Some(btid) = self.resolve_trait_path(bpath, mod_id) else {
                     continue;
@@ -1014,7 +1026,7 @@ impl Sema {
                 let mut arg_tys = Vec::new();
                 let mut ok = true;
                 for (gidx, ga) in gargs.iter().enumerate() {
-                    if matches!(tr_gens.get(gidx), Some(GenericParam::Const { .. })) {
+                    if matches!(tr_gens.get(gidx), Some(GenericParam::Const(_))) {
                         continue;
                     }
                     if let GenericArg::Type(te) = ga {
@@ -1039,10 +1051,11 @@ impl Sema {
                     let tr_gens = self.traits[btid.0 as usize].decl.generics.clone();
                     let mut def_args = Vec::new();
                     for gp in &tr_gens {
-                        if let GenericParam::Type {
-                            default: Some(def_te),
-                            ..
-                        } = gp
+                        if let GenericParam::Type(__tp) = gp
+                            && let TypeGenericParam {
+                                default: Some(def_te),
+                                ..
+                            } = __tp.as_ref()
                             && let Ok(dt) = self.resolve_type(def_te, tr_mod, None)
                         {
                             def_args.push(dt);
@@ -1106,7 +1119,9 @@ impl Sema {
             let mut tr_subst = SubstEnv::default();
             let mut arg_idx = 0usize;
             for gp in &tr_gens {
-                if let GenericParam::Type { name, default, .. } = gp {
+                if let GenericParam::Type(__tp) = gp
+                    && let TypeGenericParam { name, default, .. } = __tp.as_ref()
+                {
                     if let Some(&ty) = cur_args.get(arg_idx) {
                         tr_subst.types.insert(name.clone(), ty);
                         arg_idx += 1;
@@ -1131,7 +1146,7 @@ impl Sema {
                 let mut resolved = Vec::new();
                 let mut ok = true;
                 for (idx, ga) in sargs.iter().enumerate() {
-                    if matches!(st_gens.get(idx), Some(GenericParam::Const { .. })) {
+                    if matches!(st_gens.get(idx), Some(GenericParam::Const(_))) {
                         continue;
                     }
                     if let GenericArg::Type(te) = ga {
@@ -1156,10 +1171,11 @@ impl Sema {
                     let st_gens = self.traits[stid.0 as usize].decl.generics.clone();
                     let mut def_args = Vec::new();
                     for gp in &st_gens {
-                        if let GenericParam::Type {
-                            default: Some(def_te),
-                            ..
-                        } = gp
+                        if let GenericParam::Type(__tp) = gp
+                            && let TypeGenericParam {
+                                default: Some(def_te),
+                                ..
+                            } = __tp.as_ref()
                             && let Ok(dt) = self.resolve_type(def_te, st_mod, self_ty)
                         {
                             def_args.push(dt);
@@ -1220,7 +1236,7 @@ impl Sema {
                 let mut resolved = Vec::new();
                 let mut ok = true;
                 for (gidx, ga) in targs.iter().enumerate() {
-                    if matches!(tr_gens.get(gidx), Some(GenericParam::Const { .. })) {
+                    if matches!(tr_gens.get(gidx), Some(GenericParam::Const(_))) {
                         continue;
                     }
                     if let GenericArg::Type(te) = ga {
@@ -1234,14 +1250,20 @@ impl Sema {
                 }
                 if ok {
                     if resolved.is_empty() {
+                        let lhs_self_ty = concrete_lhs.or_else(|| {
+                            bare_name
+                                .as_deref()
+                                .and_then(|n| subst.types.get(n).copied())
+                        });
                         let tr_mod = self.traits[btid.0 as usize].mod_id;
                         let tr_gens = self.traits[btid.0 as usize].decl.generics.clone();
                         for gp in &tr_gens {
-                            if let GenericParam::Type {
-                                default: Some(def_te),
-                                ..
-                            } = gp
-                                && let Ok(dt) = self.resolve_type(def_te, tr_mod, None)
+                            if let GenericParam::Type(__tp) = gp
+                                && let TypeGenericParam {
+                                    default: Some(def_te),
+                                    ..
+                                } = __tp.as_ref()
+                                && let Ok(dt) = self.resolve_type(def_te, tr_mod, lhs_self_ty)
                             {
                                 resolved.push(dt);
                             } else {
@@ -1323,6 +1345,14 @@ impl Sema {
         if !decl.where_trait_bounds.is_empty() {
             self.bind_where_trait_bound_args(&decl.where_trait_bounds, mod_id, self_ty, &mut subst);
         }
+        if !decl.where_assoc_bounds.is_empty() {
+            let assoc_as_trait: Vec<(TypeExpr, Vec<String>, Vec<GenericArg>)> = decl
+                .where_assoc_bounds
+                .iter()
+                .map(|(lhs, tp, _, _)| (lhs.clone(), tp.clone(), Vec::new()))
+                .collect();
+            self.bind_where_trait_bound_args(&assoc_as_trait, mod_id, self_ty, &mut subst);
+        }
         if let MonoFnKey::ImplMethod { impl_idx, .. } = &cache_key.0
             && let Some(gi) = self.generic_impls.get(*impl_idx).cloned()
         {
@@ -1341,6 +1371,15 @@ impl Sema {
                     self_ty,
                     &mut subst,
                 );
+            }
+            if !gi.block.where_assoc_bounds.is_empty() {
+                let assoc_as_trait: Vec<(TypeExpr, Vec<String>, Vec<GenericArg>)> = gi
+                    .block
+                    .where_assoc_bounds
+                    .iter()
+                    .map(|(lhs, tp, _, _)| (lhs.clone(), tp.clone(), Vec::new()))
+                    .collect();
+                self.bind_where_trait_bound_args(&assoc_as_trait, gi.mod_id, self_ty, &mut subst);
             }
         }
         if let MonoFnKey::TraitMethod {
@@ -1365,6 +1404,15 @@ impl Sema {
                     self_ty,
                     &mut subst,
                 );
+            }
+            if !is_default_method && !ti.block.where_assoc_bounds.is_empty() {
+                let assoc_as_trait: Vec<(TypeExpr, Vec<String>, Vec<GenericArg>)> = ti
+                    .block
+                    .where_assoc_bounds
+                    .iter()
+                    .map(|(lhs, tp, _, _)| (lhs.clone(), tp.clone(), Vec::new()))
+                    .collect();
+                self.bind_where_trait_bound_args(&assoc_as_trait, ti.mod_id, self_ty, &mut subst);
             }
             if let Some(tid) = ti.trait_id {
                 let tr_mod = self.traits[tid.0 as usize].mod_id;
@@ -1419,17 +1467,19 @@ impl Sema {
                 if is_default_method {
                     for igp in &ti.block.generics {
                         match igp {
-                            GenericParam::Type { name, .. } => {
+                            GenericParam::Type(__tp) => {
+                                let TypeGenericParam { name, .. } = __tp.as_ref();
                                 let in_scope = tr_gens.iter().chain(decl.generics.iter()).any(|gp| {
-                                    matches!(gp, GenericParam::Type { name: gn, .. } if gn == name)
+                                    matches!(gp, GenericParam::Type(__tp) if { let TypeGenericParam { name: gn, .. } = __tp.as_ref(); gn == name })
                                 });
                                 if !in_scope {
                                     subst.types.remove(name);
                                 }
                             }
-                            GenericParam::Const { name, .. } => {
+                            GenericParam::Const(__cp3) => {
+                                let ConstGenericParam { name, .. } = __cp3.as_ref();
                                 let in_scope = tr_gens.iter().chain(decl.generics.iter()).any(|gp| {
-                                    matches!(gp, GenericParam::Const { name: gn, .. } if gn == name)
+                                    matches!(gp, GenericParam::Const(__cp) if { let ConstGenericParam { name: gn, .. } = __cp.as_ref(); gn == name })
                                 });
                                 if !in_scope {
                                     subst.consts.remove(name);
@@ -1490,7 +1540,7 @@ impl Sema {
                             .decl
                             .generics
                             .iter()
-                            .filter(|g| matches!(g, GenericParam::Type { .. }))
+                            .filter(|g| matches!(g, GenericParam::Type(_)))
                             .count();
                         let s_args = if s_arity == resolved_targs.len() {
                             resolved_targs.clone()
@@ -1528,7 +1578,7 @@ impl Sema {
                         .block
                         .generics
                         .iter()
-                        .any(|gp| matches!(gp, GenericParam::Type { name, .. } if name == &segs[0]))
+                        .any(|gp| matches!(gp, GenericParam::Type(__tp) if { let TypeGenericParam { name, .. } = __tp.as_ref(); name == &segs[0] }))
                 {
                     subst
                         .trait_bound_args
@@ -1587,9 +1637,10 @@ impl Sema {
         {
             let mut owner_bounds: Vec<(Vec<Vec<String>>, usize)> = Vec::new();
             for gp in &decl.generics {
-                if let GenericParam::Type {
-                    name, trait_bounds, ..
-                } = gp
+                if let GenericParam::Type(__tp) = gp
+                    && let TypeGenericParam {
+                        name, trait_bounds, ..
+                    } = __tp.as_ref()
                     && name == &segs[0]
                     && !trait_bounds.is_empty()
                 {
@@ -1600,9 +1651,10 @@ impl Sema {
                 && let Some(gi) = self.generic_impls.get(*impl_idx)
             {
                 for gp in &gi.block.generics {
-                    if let GenericParam::Type {
-                        name, trait_bounds, ..
-                    } = gp
+                    if let GenericParam::Type(__tp) = gp
+                        && let TypeGenericParam {
+                            name, trait_bounds, ..
+                        } = __tp.as_ref()
                         && name == &segs[0]
                         && !trait_bounds.is_empty()
                     {
@@ -1613,9 +1665,10 @@ impl Sema {
                 && let Some(ti) = self.trait_impls.get(*impl_idx)
             {
                 for gp in &ti.block.generics {
-                    if let GenericParam::Type {
-                        name, trait_bounds, ..
-                    } = gp
+                    if let GenericParam::Type(__tp) = gp
+                        && let TypeGenericParam {
+                            name, trait_bounds, ..
+                        } = __tp.as_ref()
                         && name == &segs[0]
                         && !trait_bounds.is_empty()
                     {
@@ -1712,11 +1765,13 @@ impl Sema {
                     }
                 };
                 match &tr_ret.kind {
-                    TypeExprKind::Qualified {
-                        trait_path: Some(qtp),
-                        assoc,
-                        ..
-                    } => {
+                    TypeExprKind::Qualified(__qt)
+                        if let QualifiedTypeExpr {
+                            trait_path: Some(qtp),
+                            assoc,
+                            ..
+                        } = __qt.as_ref() =>
+                    {
                         if let Some(qtid) = self.resolve_trait_path(qtp, tr_mod) {
                             add_assoc_bounds(qtid, assoc, &mut ret_tids);
                         }
@@ -1727,9 +1782,10 @@ impl Sema {
                         } else {
                             let tr_gens = self.traits[def_tid.0 as usize].decl.generics.clone();
                             for gp in &tr_gens {
-                                if let GenericParam::Type {
-                                    name, trait_bounds, ..
-                                } = gp
+                                if let GenericParam::Type(__tp) = gp
+                                    && let TypeGenericParam {
+                                        name, trait_bounds, ..
+                                    } = __tp.as_ref()
                                     && name == &segs[0]
                                 {
                                     for bp in trait_bounds {
@@ -1744,9 +1800,10 @@ impl Sema {
                     TypeExprKind::Path { segs, args } if args.is_empty() && segs.len() == 1 => {
                         let tr_gens = self.traits[def_tid.0 as usize].decl.generics.clone();
                         for gp in &tr_gens {
-                            if let GenericParam::Type {
-                                name, trait_bounds, ..
-                            } = gp
+                            if let GenericParam::Type(__tp) = gp
+                                && let TypeGenericParam {
+                                    name, trait_bounds, ..
+                                } = __tp.as_ref()
                                 && name == &segs[0]
                             {
                                 for bp in trait_bounds {
@@ -1934,6 +1991,17 @@ impl Sema {
             subst: Some(subst),
             enclosing_generics,
         };
+        #[cfg(feature = "std")]
+        if std::env::var_os("BADC_TRACE_ERRORS").is_some()
+            && decl.name == "collect"
+            && let Some(&b_ty) = pf.subst.as_ref().and_then(|s| s.types.get("B"))
+        {
+            let bname = self.types.type_name(b_ty);
+            if bname.contains("Cow") || bname.contains("TextEdit") {
+                let sname = self_ty.map(|t| self.types.type_name(t));
+                eprintln!("[BADC_TRACE_COLLECT] self={:?} B={}", sname, bname);
+            }
+        }
         if is_rpit {
             self.pending_rpit_fns.insert(fid, pf);
         } else {
@@ -1957,6 +2025,7 @@ impl Sema {
             .clone()
             .unwrap_or_else(|| self.files[pf.file.0 as usize].path.clone());
         let prev_ret = self.fn_sigs[fid.0 as usize].ret;
+        let wl_snap = self.mono_worklist.len();
         let subst = pf.subst.clone().unwrap_or_default();
         self.push_subst(subst);
         let res = self.check_fn_body(pf.clone());
@@ -1967,7 +2036,10 @@ impl Sema {
                 if e.file.is_none() {
                     e.file = Some(fpath);
                 }
+                self.discard_mono_worklist_from(wl_snap);
                 self.fn_sigs[fid.0 as usize].ret = prev_ret;
+                self.fn_sigs[fid.0 as usize].needs_rpit_body = true;
+                self.pending_rpit_fns.insert(fid, pf);
                 return Err(e);
             }
         };

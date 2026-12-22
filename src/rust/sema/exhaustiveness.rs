@@ -159,10 +159,10 @@ fn deconstruct_all(pat: &HirPat, types: &TypeTable) -> Vec<DeconPat> {
                 ty,
             }]
         }
-        HirPatKind::IntRange { lo, hi, inclusive } => {
-            let olo = int_to_ordered(types, ty, *lo);
-            let mut ohi = int_to_ordered(types, ty, *hi);
-            if !*inclusive {
+        HirPatKind::IntRange(ir) => {
+            let olo = int_to_ordered(types, ty, ir.lo);
+            let mut ohi = int_to_ordered(types, ty, ir.hi);
+            if !ir.inclusive {
                 if ohi == 0 || ohi <= olo {
                     return vec![DeconPat {
                         ctor: Ctor::Opaque,
@@ -190,11 +190,9 @@ fn deconstruct_all(pat: &HirPat, types: &TypeTable) -> Vec<DeconPat> {
             fields: Vec::new(),
             ty,
         }],
-        HirPatKind::EnumVariant {
-            variant_idx,
-            fields,
-            ..
-        } => {
+        HirPatKind::EnumVariant(ev) => {
+            let variant_idx = &ev.variant_idx;
+            let fields = &ev.fields;
             let field_tys: Vec<TypeId> = match types.get(ty) {
                 TypeKind::Enum(e) => e.variants[*variant_idx]
                     .fields
@@ -317,12 +315,10 @@ fn deconstruct_all(pat: &HirPat, types: &TypeTable) -> Vec<DeconPat> {
                 })
                 .collect()
         }
-        HirPatKind::Slice {
-            prefix,
-            has_rest,
-            rest_binding: _,
-            suffix,
-        } => {
+        HirPatKind::Slice(sp) => {
+            let prefix = &sp.prefix;
+            let has_rest = &sp.has_rest;
+            let suffix = &sp.suffix;
             let min_len = prefix.len() + suffix.len();
             if let TypeKind::Array { elem, len } = types.get(ty) {
                 let n = *len as usize;

@@ -1019,6 +1019,12 @@ pub mod sync {
                 crate::result::Result::Err(_) => crate::option::Option::None,
             }
         }
+        pub fn unwrap_or_clone(this: Arc<T>) -> T where T: crate::clone::Clone {
+            match Arc::try_unwrap(this) {
+                crate::result::Result::Ok(v) => v,
+                crate::result::Result::Err(a) => crate::clone::Clone::clone(&*a),
+            }
+        }
     }
 
     impl<T: ?Sized> Arc<T> {

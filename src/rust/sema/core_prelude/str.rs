@@ -3155,6 +3155,190 @@ pub mod str {
         MatchIndicesCharArr { s, pat, pos: 0 }
     }
 
+    pub struct RMatchIndicesStr {
+        pub s: &str,
+        pub pat: &str,
+        pub end: usize,
+        pub done: bool,
+    }
+    impl crate::iter::Iterator for RMatchIndicesStr {
+        type Item = (usize, &str);
+        fn next(&mut self) -> Option<(usize, &str)> {
+            if self.done {
+                return Option::None;
+            }
+            if self.pat.is_empty() {
+                let pos = self.end;
+                if pos == 0 {
+                    self.done = true;
+                    return Option::Some((0, ""));
+                }
+                let mut prev = pos - 1;
+                while prev > 0 && (self.s.as_bytes()[prev] & 0xC0) == 0x80 {
+                    prev -= 1;
+                }
+                self.end = prev;
+                return Option::Some((pos, &self.s[pos..pos]));
+            }
+            let head = &self.s[..self.end];
+            match rfind(head, self.pat) {
+                Option::Some(off) => {
+                    self.end = off;
+                    Option::Some((off, &self.s[off..off + self.pat.len()]))
+                }
+                Option::None => {
+                    self.done = true;
+                    Option::None
+                }
+            }
+        }
+    }
+    pub fn rmatch_indices(s: &str, pat: &str) -> RMatchIndicesStr {
+        RMatchIndicesStr { s, pat, end: s.len(), done: false }
+    }
+
+    pub struct RMatchIndicesChar {
+        pub s: &str,
+        pub ch: char,
+        pub end: usize,
+    }
+    impl crate::iter::Iterator for RMatchIndicesChar {
+        type Item = (usize, &str);
+        fn next(&mut self) -> Option<(usize, &str)> {
+            if self.end == 0 {
+                return Option::None;
+            }
+            let head = &self.s[..self.end];
+            match rfind_char(head, self.ch) {
+                Option::Some(off) => {
+                    let len = self.ch.len_utf8();
+                    self.end = off;
+                    Option::Some((off, &self.s[off..off + len]))
+                }
+                Option::None => {
+                    self.end = 0;
+                    Option::None
+                }
+            }
+        }
+    }
+    pub fn rmatch_indices_char(s: &str, ch: char) -> RMatchIndicesChar {
+        RMatchIndicesChar { s, ch, end: s.len() }
+    }
+
+    pub struct RMatchIndicesFn<F> {
+        pub s: &str,
+        pub pred: F,
+        pub end: usize,
+    }
+    impl<F: FnMut(char) -> bool> crate::iter::Iterator for RMatchIndicesFn<F> {
+        type Item = (usize, &str);
+        fn next(&mut self) -> Option<(usize, &str)> {
+            let mut pos = self.end;
+            while pos > 0 {
+                let mut start = pos - 1;
+                while start > 0 && (self.s.as_bytes()[start] & 0xC0) == 0x80 {
+                    start -= 1;
+                }
+                let ch = match chars(&self.s[start..pos]).next() {
+                    Option::Some(c) => c,
+                    Option::None => {
+                        self.end = 0;
+                        return Option::None;
+                    }
+                };
+                if (self.pred)(ch) {
+                    self.end = start;
+                    return Option::Some((start, &self.s[start..pos]));
+                }
+                pos = start;
+            }
+            self.end = 0;
+            Option::None
+        }
+    }
+    pub fn rmatch_indices_fn<F: FnMut(char) -> bool>(s: &str, pred: F) -> RMatchIndicesFn<F> {
+        RMatchIndicesFn { s, pred, end: s.len() }
+    }
+
+    pub struct RMatchIndicesCharSlice {
+        pub s: &str,
+        pub pat: &[char],
+        pub end: usize,
+    }
+    impl crate::iter::Iterator for RMatchIndicesCharSlice {
+        type Item = (usize, &str);
+        fn next(&mut self) -> Option<(usize, &str)> {
+            let mut pos = self.end;
+            while pos > 0 {
+                let mut start = pos - 1;
+                while start > 0 && (self.s.as_bytes()[start] & 0xC0) == 0x80 {
+                    start -= 1;
+                }
+                let ch = match chars(&self.s[start..pos]).next() {
+                    Option::Some(c) => c,
+                    Option::None => {
+                        self.end = 0;
+                        return Option::None;
+                    }
+                };
+                let mut j: usize = 0;
+                while j < self.pat.len() {
+                    if self.pat[j] == ch {
+                        self.end = start;
+                        return Option::Some((start, &self.s[start..pos]));
+                    }
+                    j += 1;
+                }
+                pos = start;
+            }
+            self.end = 0;
+            Option::None
+        }
+    }
+    pub fn rmatch_indices_char_slice(s: &str, pat: &[char]) -> RMatchIndicesCharSlice {
+        RMatchIndicesCharSlice { s, pat, end: s.len() }
+    }
+
+    pub struct RMatchIndicesCharArr<const N: usize> {
+        pub s: &str,
+        pub pat: [char; N],
+        pub end: usize,
+    }
+    impl<const N: usize> crate::iter::Iterator for RMatchIndicesCharArr<N> {
+        type Item = (usize, &str);
+        fn next(&mut self) -> Option<(usize, &str)> {
+            let mut pos = self.end;
+            while pos > 0 {
+                let mut start = pos - 1;
+                while start > 0 && (self.s.as_bytes()[start] & 0xC0) == 0x80 {
+                    start -= 1;
+                }
+                let ch = match chars(&self.s[start..pos]).next() {
+                    Option::Some(c) => c,
+                    Option::None => {
+                        self.end = 0;
+                        return Option::None;
+                    }
+                };
+                let mut j: usize = 0;
+                while j < N {
+                    if self.pat[j] == ch {
+                        self.end = start;
+                        return Option::Some((start, &self.s[start..pos]));
+                    }
+                    j += 1;
+                }
+                pos = start;
+            }
+            self.end = 0;
+            Option::None
+        }
+    }
+    pub fn rmatch_indices_char_arr<const N: usize>(s: &str, pat: [char; N]) -> RMatchIndicesCharArr<N> {
+        RMatchIndicesCharArr { s, pat, end: s.len() }
+    }
+
     pub struct SplitStr {
         pub s: &str,
         pub pat: &str,

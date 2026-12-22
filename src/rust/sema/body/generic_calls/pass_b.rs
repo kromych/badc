@@ -88,7 +88,7 @@ impl<'a> BodyChecker<'a> {
             && matches!(
                 &a.kind,
                 ExprKind::Closure { body, .. }
-                    if matches!(body.kind, ExprKind::Async { .. })
+                    if matches!(body.kind, ExprKind::Async(_))
             )
             && matches!(
                 (&pte.kind, decl.ret.as_ref().map(|r| &r.kind)),
@@ -97,11 +97,65 @@ impl<'a> BodyChecker<'a> {
                     Some(TypeExprKind::Path { segs: rs, args: ra })
                 ) if ps.len() == 1 && pa.is_empty() && rs == ps && ra.is_empty()
             );
+        let is_closure_ret_passthrough_b = matches!(a.kind, ExprKind::Closure { .. }) && {
+            let unw = match &pte.kind {
+                TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                _ => pte,
+            };
+            let fb_ret_name = match &unw.kind {
+                TypeExprKind::ImplFn(fb) => fb.ret.as_deref(),
+                TypeExprKind::Path { segs, args: pa } if segs.len() == 1 && pa.is_empty() => {
+                    decl.generics.iter().find_map(|g| match g {
+                        GenericParam::Type(__tp)
+                            if let TypeGenericParam {
+                                name,
+                                fn_bound: Some(fb),
+                                ..
+                            } = __tp.as_ref()
+                                && name == &segs[0] =>
+                        {
+                            fb.ret.as_deref()
+                        }
+                        _ => None,
+                    })
+                }
+                _ => None,
+            }
+            .and_then(|rt| match &rt.kind {
+                TypeExprKind::Path { segs, args } if segs.len() == 1 && args.is_empty() => {
+                    Some(segs[0].as_str())
+                }
+                _ => None,
+            });
+            fb_ret_name.is_some_and(|rname| match decl.ret.as_ref().map(|r| &r.kind) {
+                Some(TypeExprKind::Path { segs, args }) if segs.len() == 1 && args.is_empty() => {
+                    segs[0] == rname
+                }
+                Some(TypeExprKind::Path { segs, args })
+                    if matches!(segs.last().map(String::as_str), Some("Result" | "Option"))
+                        && let Some(GenericArg::Type(TypeExpr {
+                            kind:
+                                TypeExprKind::Path {
+                                    segs: asg,
+                                    args: aa,
+                                },
+                            ..
+                        })) = args.first() =>
+                {
+                    asg.len() == 1 && aa.is_empty() && asg[0] == rname
+                }
+                _ => false,
+            })
+        };
         if saved_rfo.is_some()
             && ((args.len() == 1
-                && matches!(decl.name.as_str(), "pin" | "new" | "new_unchecked")
-                && matches!(a.kind, ExprKind::Async { .. }))
-                || is_async_closure_id_wrapper)
+                && matches!(
+                    decl.name.as_str(),
+                    "pin" | "new" | "new_unchecked" | "Ok" | "Some"
+                )
+                && matches!(a.kind, ExprKind::Async(_)))
+                || is_async_closure_id_wrapper
+                || is_closure_ret_passthrough_b)
         {
             self.arg_future_output = saved_rfo;
             set_arg_rfo_b = true;
@@ -113,14 +167,14 @@ impl<'a> BodyChecker<'a> {
             } = &pte.kind
             && psegs.len() == 1
             && pargs.is_empty()
-            && let Some(GenericParam::Type {
+            && let Some(GenericParam::Type(__tp)) = decl
+                .generics
+                .iter()
+                .find(|gp| matches!(gp, GenericParam::Type(__tp1) if { let TypeGenericParam { name, .. } = __tp1.as_ref(); name == &psegs[0] })) && let TypeGenericParam {
                 assoc_bounds,
                 fn_bound,
                 ..
-            }) = decl
-                .generics
-                .iter()
-                .find(|gp| matches!(gp, GenericParam::Type { name, .. } if name == &psegs[0]))
+            } = __tp.as_ref()
         {
             for (tpath, aname, ate) in assoc_bounds {
                 if tpath.last().map(String::as_str) == Some("Future")
@@ -151,13 +205,13 @@ impl<'a> BodyChecker<'a> {
                 }) = fb.ret.as_deref()
                 && rsegs.len() == 1
                 && rargs.is_empty()
-                && let Some(GenericParam::Type {
-                    assoc_bounds: fut_abs,
-                    ..
-                }) = decl
+                && let Some(GenericParam::Type(__tp)) = decl
                     .generics
                     .iter()
-                    .find(|gp| matches!(gp, GenericParam::Type { name, .. } if name == &rsegs[0]))
+                    .find(|gp| matches!(gp, GenericParam::Type(__tp2) if { let TypeGenericParam { name, .. } = __tp2.as_ref(); name == &rsegs[0] })) && let TypeGenericParam {
+                    assoc_bounds: fut_abs,
+                    ..
+                } = __tp.as_ref()
             {
                 for (tpath, aname, ate) in fut_abs {
                     if tpath.last().map(String::as_str) == Some("Future")
@@ -192,12 +246,12 @@ impl<'a> BodyChecker<'a> {
                 && decl.generics.iter().any(|gp| {
                     matches!(
                         gp,
-                        GenericParam::Type {
+                        GenericParam::Type(__tp) if { let TypeGenericParam {
                             name,
                             trait_bounds,
                             assoc_bounds,
                             ..
-                        } if name == &rsegs[0]
+                        } = __tp.as_ref(); name == &rsegs[0]
                             && ((assoc_bounds.is_empty()
                                 && trait_bounds.iter().any(|tb| {
                                     matches!(
@@ -209,8 +263,7 @@ impl<'a> BodyChecker<'a> {
                                     && assoc_bounds.iter().all(|(tp, an, _)| {
                                         tp.last().map(String::as_str) == Some("TryFuture")
                                             && an == "Error"
-                                    })))
-                    )
+                                    }))) })
                 })
                 && let Some(TypeExpr {
                     kind: TypeExprKind::Path { args: ret_args, .. },
@@ -249,10 +302,9 @@ impl<'a> BodyChecker<'a> {
                             if os.len() == 2 && oa.is_empty() && &os[0] == p_name && os[1] == "Output"
                     ) || matches!(
                         &ret_te.kind,
-                        TypeExprKind::Qualified { self_ty: qst, assoc, .. }
-                            if assoc == "Output"
-                                && matches!(&qst.kind, TypeExprKind::Path { segs: bs, args: ba } if bs.len() == 1 && ba.is_empty() && &bs[0] == p_name)
-                    )
+                        TypeExprKind::Qualified(__qt)
+                            if { let QualifiedTypeExpr { self_ty: qst, assoc, .. } = __qt.as_ref(); assoc == "Output"
+                                && matches!(&qst.kind, TypeExprKind::Path { segs: bs, args: ba } if bs.len() == 1 && ba.is_empty() && &bs[0] == p_name) })
                 }
             {
                 self.arg_future_output = Some(exp_ty);
@@ -314,12 +366,12 @@ impl<'a> BodyChecker<'a> {
                                     if let TypeExprKind::Path { segs: es, args: ea } = &err_te.kind
                                         && es.len() == 1
                                         && ea.is_empty()
-                                        && let Some(GenericParam::Type {
+                                        && let Some(GenericParam::Type(__tp)) = alias_gens.iter().find(|gp| {
+                                            matches!(gp, GenericParam::Type(__tp3) if { let TypeGenericParam { name, .. } = __tp3.as_ref(); name == &es[0] })
+                                        }) && let TypeGenericParam {
                                             default: Some(def_te),
                                             ..
-                                        }) = alias_gens.iter().find(|gp| {
-                                            matches!(gp, GenericParam::Type { name, .. } if name == &es[0])
-                                        })
+                                        } = __tp.as_ref()
                                     {
                                         self.sema.resolve_type(def_te, alias_mod, None).ok()
                                     } else {
@@ -335,7 +387,7 @@ impl<'a> BodyChecker<'a> {
         let ret_is_non_fn_rpit_b = decl
             .ret
             .as_ref()
-            .is_some_and(|rt| matches!(&rt.kind, TypeExprKind::ImplTrait { .. }));
+            .is_some_and(|rt| matches!(&rt.kind, TypeExprKind::ImplTrait(_)));
         let merged_csig = match (csig, &saved) {
             (Some((cp, None)), Some((sp, Some(sret))))
                 if !ret_is_non_fn_rpit_b && (sp.is_empty() || cp == *sp) =>
@@ -389,7 +441,8 @@ impl<'a> BodyChecker<'a> {
                 fn blk_needs_ret_hint(b: &Block) -> bool {
                     b.stmts.iter().any(|s| match &s.kind {
                         StmtKind::Expr { expr, .. } => poll_body_needs_ret_hint(expr),
-                        StmtKind::Let { init, else_blk, .. } => {
+                        StmtKind::Let(__ls) => {
+                            let LetStmt { init, else_blk, .. } = __ls.as_ref();
                             init.as_ref().is_some_and(poll_body_needs_ret_hint)
                                 || else_blk.as_ref().is_some_and(blk_needs_ret_hint)
                         }
@@ -398,13 +451,24 @@ impl<'a> BodyChecker<'a> {
                 }
                 match &e.kind {
                     ExprKind::Block { block, .. } => blk_needs_ret_hint(block),
-                    ExprKind::Loop { body, .. }
-                    | ExprKind::While { body, .. }
-                    | ExprKind::WhileLet { body, .. }
-                    | ExprKind::For { body, .. } => blk_needs_ret_hint(body),
+                    ExprKind::Loop { body, .. } => blk_needs_ret_hint(body),
+                    ExprKind::While(__wh) => {
+                        let WhileExpr { body, .. } = __wh.as_ref();
+                        blk_needs_ret_hint(body)
+                    }
+                    ExprKind::WhileLet(__wl) => {
+                        let WhileLetExpr { body, .. } = __wl.as_ref();
+                        blk_needs_ret_hint(body)
+                    }
+                    ExprKind::For(__fe) => {
+                        let ForExpr { body, .. } = __fe.as_ref();
+                        blk_needs_ret_hint(body)
+                    }
                     ExprKind::Return { value: Some(v) } => poll_body_needs_ret_hint(v),
-                    ExprKind::MethodCall { method, args, .. }
-                        if args.is_empty() && matches!(method.as_str(), "into" | "try_into") =>
+                    ExprKind::MethodCall(__mc)
+                        if let MethodCallExpr { method, args, .. } = __mc.as_ref()
+                            && args.is_empty()
+                            && matches!(method.as_str(), "into" | "try_into") =>
                     {
                         true
                     }
@@ -412,12 +476,16 @@ impl<'a> BodyChecker<'a> {
                         then_blk,
                         else_expr,
                         ..
-                    }
-                    | ExprKind::IfLet {
-                        then_blk,
-                        else_expr,
-                        ..
                     } => {
+                        blk_needs_ret_hint(then_blk)
+                            || else_expr.as_deref().is_some_and(poll_body_needs_ret_hint)
+                    }
+                    ExprKind::IfLet(__il) => {
+                        let IfLetExpr {
+                            then_blk,
+                            else_expr,
+                            ..
+                        } = __il.as_ref();
                         blk_needs_ret_hint(then_blk)
                             || else_expr.as_deref().is_some_and(poll_body_needs_ret_hint)
                     }
@@ -501,12 +569,12 @@ impl<'a> BodyChecker<'a> {
                                 if let TypeExprKind::Path { segs: es, args: ea } = &err_te.kind
                                     && es.len() == 1
                                     && ea.is_empty()
-                                    && let Some(GenericParam::Type {
+                                    && let Some(GenericParam::Type(__tp)) = alias_gens.iter().find(|gp| {
+                                        matches!(gp, GenericParam::Type(__tp4) if { let TypeGenericParam { name, .. } = __tp4.as_ref(); name == &es[0] })
+                                    }) && let TypeGenericParam {
                                         default: Some(def_te),
                                         ..
-                                    }) = alias_gens.iter().find(|gp| {
-                                        matches!(gp, GenericParam::Type { name, .. } if name == &es[0])
-                                    })
+                                    } = __tp.as_ref()
                                 {
                                     self.sema.resolve_type(def_te, alias_mod, None).ok()
                                 } else {
@@ -550,18 +618,23 @@ impl<'a> BodyChecker<'a> {
                 .generics
                 .iter()
                 .find_map(|gp| match gp {
-                    GenericParam::Type {
-                        name,
-                        trait_bound_args,
-                        ..
-                    } if name == pname => trait_bound_args.iter().find_map(|(bp, ba)| {
-                        (bp.last().map(String::as_str) == Some("ContainsToken"))
-                            .then(|| match ba.first() {
-                                Some(GenericArg::Type(t)) => Some(t.clone()),
-                                _ => None,
-                            })
-                            .flatten()
-                    }),
+                    GenericParam::Type(__tp)
+                        if let TypeGenericParam {
+                            name,
+                            trait_bound_args,
+                            ..
+                        } = __tp.as_ref()
+                            && name == pname =>
+                    {
+                        trait_bound_args.iter().find_map(|(bp, ba)| {
+                            (bp.last().map(String::as_str) == Some("ContainsToken"))
+                                .then(|| match ba.first() {
+                                    Some(GenericArg::Type(t)) => Some(t.clone()),
+                                    _ => None,
+                                })
+                                .flatten()
+                        })
+                    }
                     _ => None,
                 })
                 .or_else(|| {
@@ -594,15 +667,15 @@ impl<'a> BodyChecker<'a> {
                 })?;
             Some((vec![tok_ty], Some(TY_BOOL)))
         });
-        let merged_csig =
-            if (self.nom_parser_ie.is_some() || (decl.name == "map" && self_ty.is_none()))
-                && !matches!(
-                    decl.name.as_str(),
-                    "repeat" | "separated" | "separated0" | "separated1" | "repeat_till"
-                )
-                && let Some(ok_t) = self.try_ok_hint
-            {
-                if decl.name == "map"
+        let merged_csig = if (self.nom_parser_ie.is_some()
+            || (decl.name == "map" && self_ty.is_none()))
+            && !matches!(
+                decl.name.as_str(),
+                "repeat" | "separated" | "separated0" | "separated1" | "repeat_till"
+            )
+            && let Some(ok_t) = self.try_ok_hint
+        {
+            if decl.name == "map"
                     && let Some((ps, None)) = merged_csig
                 {
                     Some((ps, Some(ok_t)))
@@ -617,8 +690,8 @@ impl<'a> BodyChecker<'a> {
                     && (decl.generics.iter().any(|gp| {
                         matches!(
                             gp,
-                            GenericParam::Type { name, trait_bound_args, .. }
-                                if name == &psegs[0]
+                            GenericParam::Type(__tp)
+                                if { let TypeGenericParam { name, trait_bound_args, .. } = __tp.as_ref(); name == &psegs[0]
                                     && trait_bound_args.iter().any(|(bp, _)| {
                                         let last = bp.last().map(String::as_str);
                                         matches!(last, Some("Parser" | "ModalParser"))
@@ -639,8 +712,7 @@ impl<'a> BodyChecker<'a> {
                                                                 )
                                                             })
                                                     }))
-                                    })
-                        )
+                                    }) })
                     }) || decl.where_trait_bounds.iter().any(|(lhs, bp, _)| {
                         let last = bp.last().map(String::as_str);
                         matches!(last, Some("Parser" | "ModalParser"))
@@ -677,9 +749,30 @@ impl<'a> BodyChecker<'a> {
                 } else {
                     merged_csig
                 }
-            } else {
-                merged_csig
-            };
+        } else {
+            merged_csig
+        };
+        #[cfg(feature = "std")]
+        if std::env::var_os("BADC_TRACE_ERRORS").is_some()
+            && self.sema.modules[self.mod_id]
+                .path_prefix
+                .contains("git_store")
+            && let Some((_, Some(rt))) = merged_csig
+            && self.sema.types.type_name(rt) == "Option<()>"
+        {
+            eprintln!(
+                "[BADC_TRACE_PASS_B] fn={} merged_csig=Option<()> saved={:?} inf_types={:?}",
+                decl.name,
+                saved
+                    .as_ref()
+                    .and_then(|(_, r)| r.map(|t| self.sema.types.type_name(t))),
+                state
+                    .inf_types
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), self.sema.types.type_name(*v)))
+                    .collect::<Vec<_>>()
+            );
+        }
         self.expected_closure_sig = merged_csig;
         let partial_ret_is_bare_unbound = partial_ret.as_ref().is_some_and(|(_, te, _)| {
             matches!(
@@ -689,7 +782,7 @@ impl<'a> BodyChecker<'a> {
                         && args.is_empty()
                         && !state.inf_types.contains_key(&segs[0])
                         && decl.generics.iter().any(|gp| {
-                            matches!(gp, GenericParam::Type { name, .. } if name == &segs[0])
+                            matches!(gp, GenericParam::Type(__tp) if { let TypeGenericParam { name, .. } = __tp.as_ref(); name == &segs[0] })
                         })
             )
         });
@@ -724,12 +817,11 @@ impl<'a> BodyChecker<'a> {
                     && dargs.is_empty()
                     && let ExprKind::Path {
                         segs: dsegs,
-                        parent_ty_args: dpa,
-                        ty_args: dta,
+                        args: __pa,
                     } = &dcallee.kind
                     && dsegs.len() >= 2
-                    && dpa.is_empty()
-                    && dta.is_empty()
+                    && __pa.parent_ty_args().is_empty()
+                    && __pa.ty_args().is_empty()
                     && matches!(dsegs.last().map(String::as_str), Some("new" | "default"))
                     && let Some(cgid) = self
                         .sema
@@ -743,7 +835,8 @@ impl<'a> BodyChecker<'a> {
                                 args: vec![GenericArg::Type(TypeExpr {
                                     kind: TypeExprKind::Infer,
                                     span: args[0].span,
-                                })],
+                                })]
+                                .into(),
                             },
                             span: args[0].span,
                         };
@@ -792,14 +885,10 @@ impl<'a> BodyChecker<'a> {
                         };
                         let cand_gid = match &elem_expr.kind {
                             ExprKind::Call { callee, .. } => {
-                                let ExprKind::Path {
-                                    segs,
-                                    parent_ty_args,
-                                    ..
-                                } = &callee.kind
+                                let ExprKind::Path { segs, args: __pa } = &callee.kind
                                 else {
                                     return None;
-                                };
+                                }; let parent_ty_args = __pa.parent_ty_args();
                                 if segs.len() < 2 || !parent_ty_args.is_empty() {
                                     return None;
                                 }
@@ -807,7 +896,7 @@ impl<'a> BodyChecker<'a> {
                                     .resolve_generic_type_path(&segs[..segs.len() - 1], this.mod_id)
                                     .map(|g| this.unwrap_generic_type_alias(g))?
                             }
-                            ExprKind::StructLit { path, ty_args, .. } if ty_args.is_empty() => this
+                            ExprKind::StructLit(__sl) if let StructLitExpr { path, ty_args, .. } = __sl.as_ref() && ty_args.is_empty() => this
                                 .sema
                                 .resolve_generic_type_path(path, this.mod_id)
                                 .map(|g| this.unwrap_generic_type_alias(g))?,
@@ -815,11 +904,11 @@ impl<'a> BodyChecker<'a> {
                         };
                         let mut bounds: Vec<(Vec<String>, Vec<GenericArg>)> = Vec::new();
                         for gp in &decl.generics {
-                            if let GenericParam::Type {
+                            if let GenericParam::Type(__tp) = gp && let TypeGenericParam {
                                 name,
                                 trait_bound_args,
                                 ..
-                            } = gp
+                            } = __tp.as_ref()
                                 && name == oname
                             {
                                 bounds.extend(trait_bound_args.iter().cloned());
@@ -932,15 +1021,15 @@ impl<'a> BodyChecker<'a> {
                         None
                     })
                     .or_else(|| {
-                        let ExprKind::MethodCall {
+                        let ExprKind::MethodCall(__mc) = &a.kind
+                        else {
+                            return None;
+                        }; let MethodCallExpr {
                             receiver: mrecv,
                             method: mm,
                             args: margs,
                             ..
-                        } = &a.kind
-                        else {
-                            return None;
-                        };
+                        } = __mc.as_ref();
                         if mm != "map" || margs.len() != 1 {
                             return None;
                         }
@@ -965,7 +1054,7 @@ impl<'a> BodyChecker<'a> {
                             let mut cur = expr;
                             while let ExprKind::Block { block, .. } = &cur.kind {
                                 for st in &block.stmts {
-                                    if let StmtKind::Let { pat, ty, init, .. } = &st.kind {
+                                    if let StmtKind::Let(__ls) = &st.kind && let LetStmt { pat, ty, init, .. } = __ls.as_ref() {
                                         let bty = ty
                                             .as_ref()
                                             .filter(|te| !type_expr_has_infer(te))
@@ -1080,7 +1169,8 @@ impl<'a> BodyChecker<'a> {
         );
         let param_iter_item_hint = if exp_hint.is_none() || exp_hint_is_dyn_iter {
             match &pte.kind {
-                TypeExprKind::ImplTrait { assoc_bounds, .. } => {
+                TypeExprKind::ImplTrait(__it) => {
+                    let ImplTraitTypeExpr { assoc_bounds, .. } = __it.as_ref();
                     assoc_bounds.iter().find_map(|(tpath, aname, ate)| {
                         (matches!(
                             tpath.last().map(String::as_str),
@@ -1102,12 +1192,12 @@ impl<'a> BodyChecker<'a> {
                 } if psegs.len() == 1 && pargs.is_empty() => {
                     let p_name = &psegs[0];
                     let from_gp = decl.generics.iter().find_map(|gp| {
-                        let GenericParam::Type {
-                            name, assoc_bounds, ..
-                        } = gp
-                        else {
+                        let GenericParam::Type(__tp) = gp else {
                             return None;
                         };
+                        let TypeGenericParam {
+                            name, assoc_bounds, ..
+                        } = __tp.as_ref();
                         if name != p_name {
                             return None;
                         }
@@ -1154,20 +1244,25 @@ impl<'a> BodyChecker<'a> {
                         .or_else(|| {
                             let needs_into_target = matches!(
                                 &a.kind,
-                                ExprKind::MethodCall { method, args: margs, .. }
-                                    if matches!(method.as_str(), "map" | "flat_map" | "filter_map")
+                                ExprKind::MethodCall(__mc)
+                                    if { let MethodCallExpr { method, args: margs, .. } = __mc.as_ref(); matches!(method.as_str(), "map" | "flat_map" | "filter_map")
                                         && margs.len() == 1
                                         && (matches!(
                                             &margs[0].kind,
-                                            ExprKind::Path { segs, parent_ty_args, ty_args }
-                                                if parent_ty_args.is_empty()
-                                                    && ty_args.is_empty()
+                                            ExprKind::Path { segs, args: __pa }
+                                                if __pa.parent_ty_args().is_empty()
+                                                    && __pa.ty_args().is_empty()
                                                     && matches!(
                                                         segs.last().map(String::as_str),
                                                         Some("into" | "from")
                                                     )
-                                        ) || super::super::expr_needs_inference_hint(&margs[0]))
-                            );
+                                        ) || super::super::expr_needs_inference_hint(&margs[0])
+                                            || self.expr_has_unbound_generic_ret(&margs[0])
+                                            || matches!(
+                                                &margs[0].kind,
+                                                ExprKind::Closure { ret: None, body, .. }
+                                                    if self.expr_has_unbound_generic_ret(body)
+                                            )) });
                             if !needs_into_target {
                                 return None;
                             }
@@ -1181,11 +1276,11 @@ impl<'a> BodyChecker<'a> {
                                                 && &segs[0] == p_name
                                                 && segs[1] == "Item"
                                         }
-                                        TypeExprKind::Qualified {
+                                        TypeExprKind::Qualified(__qt) => { let QualifiedTypeExpr {
                                             self_ty: ty,
                                             assoc: item,
                                             ..
-                                        } => {
+                                        } = __qt.as_ref();
                                             item == "Item"
                                                 && matches!(
                                                     &ty.kind,
@@ -1198,7 +1293,10 @@ impl<'a> BodyChecker<'a> {
                                         _ => false,
                                     };
                                     if is_p_item
-                                        && tpath.last().map(String::as_str) == Some("Into")
+                                        && matches!(
+                                            tpath.last().map(String::as_str),
+                                            Some("Into" | "Borrow")
+                                        )
                                         && let Some(GenericArg::Type(target_te)) = targs.first()
                                     {
                                         resolve_iter_item_te_b(self, target_te)
@@ -1221,6 +1319,63 @@ impl<'a> BodyChecker<'a> {
             )
         {
             self.try_ok_hint = None;
+        } else if !is_closure_ret_passthrough_b
+            && self.try_ok_hint.is_some()
+            && matches!(
+                match &a.kind {
+                    ExprKind::Unary {
+                        op: UnaryOp::AddrOf | UnaryOp::AddrOfMut,
+                        expr: inner,
+                    } => &inner.kind,
+                    k => k,
+                },
+                ExprKind::Closure { .. }
+            )
+        {
+            let unw = match &pte.kind {
+                TypeExprKind::Ref { inner, .. } => inner.as_ref(),
+                _ => pte,
+            };
+            let fb_ret_opt = match &unw.kind {
+                TypeExprKind::ImplFn(fb) => fb.ret.as_deref(),
+                TypeExprKind::Path { segs, args: pa } if segs.len() == 1 && pa.is_empty() => {
+                    decl.generics.iter().find_map(|g| match g {
+                        GenericParam::Type(__tp)
+                            if let TypeGenericParam {
+                                name,
+                                fn_bound: Some(fb),
+                                ..
+                            } = __tp.as_ref()
+                                && name == &segs[0] =>
+                        {
+                            fb.ret.as_deref()
+                        }
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(TypeExpr {
+                kind:
+                    TypeExprKind::Path {
+                        segs: rsegs,
+                        args: rargs,
+                    },
+                ..
+            }) = fb_ret_opt
+                && matches!(rsegs.last().map(String::as_str), Some("Result" | "Option"))
+                && let Some(GenericArg::Type(ok_te)) = rargs.first()
+                && let Some(ok_ty) = self.try_resolve_under(
+                    ok_te,
+                    tpl_mod,
+                    self_ty,
+                    eff_impl_subst,
+                    &state.inf_types,
+                    &state.inf_consts,
+                )
+            {
+                self.try_ok_hint = Some(ok_ty);
+            }
         }
         if matches!(a.kind, ExprKind::Closure { .. })
             && self
@@ -1240,9 +1395,8 @@ impl<'a> BodyChecker<'a> {
                     decl.generics.iter().any(|g| {
                         matches!(
                             g,
-                            GenericParam::Type { name, fn_bound: Some(fb), .. }
-                                if name == &ps[0] && fb.is_async
-                        )
+                            GenericParam::Type(__tp)
+                                if matches!(__tp.as_ref(), TypeGenericParam { name, fn_bound: Some(fb), .. } if name == &ps[0] && fb.is_async))
                     })
                 } else {
                     false
@@ -1301,9 +1455,8 @@ impl<'a> BodyChecker<'a> {
                         decl.generics.iter().any(|g| {
                             matches!(
                                 g,
-                                GenericParam::Type { name, fn_bound: Some(fb), .. }
-                                    if name == &ps[0] && fb_matches(fb)
-                            )
+                                GenericParam::Type(__tp)
+                                    if matches!(__tp.as_ref(), TypeGenericParam { name, fn_bound: Some(fb), .. } if name == &ps[0] && fb_matches(fb)))
                         }) || decl.where_trait_bounds.iter().any(|(lhs, tp, ta)| {
                             tp.len() == 1
                                 && tp[0] == "__fn_bound"
@@ -1330,14 +1483,16 @@ impl<'a> BodyChecker<'a> {
             self.try_ok_hint = Some(tok);
         }
         if exp_hint.is_none()
-            && self.expected_closure_sig.is_none()
+            && self
+                .expected_closure_sig
+                .as_ref()
+                .is_none_or(|(_, r)| r.is_none())
             && let ExprKind::Path {
                 segs: a_segs,
-                parent_ty_args: a_pta,
-                ty_args: a_ta,
+                args: __pa,
             } = &a.kind
-            && a_pta.is_empty()
-            && a_ta.is_empty()
+            && __pa.parent_ty_args().is_empty()
+            && __pa.ty_args().is_empty()
             && let Some(gfid) = self.sema.resolve_generic_fn_path(a_segs, self.mod_id)
             && let Some(out_hint) = expected
                 .and_then(|e| match self.sema.types.get(e) {
@@ -1353,10 +1508,27 @@ impl<'a> BodyChecker<'a> {
             && let TypeExprKind::Path { segs: ps, args: pa } = &pte.kind
             && ps.len() == 1
             && pa.is_empty()
-            && decl
-                .ret
-                .as_ref()
-                .is_some_and(|rt| type_expr_mentions_ident(rt, &ps[0]))
+            && decl.ret.as_ref().is_some_and(|rt| {
+                type_expr_mentions_ident(rt, &ps[0])
+                    || decl.generics.iter().any(|gp| {
+                        matches!(
+                        gp,
+                        GenericParam::Type(__tp) if matches!(__tp.as_ref(), TypeGenericParam {
+                            name,
+                            fn_bound: Some(fb),
+                            ..
+                        } if name == &ps[0]
+                            && fb.ret.as_deref().is_some_and(|fbr| {
+                                matches!(
+                                    &fbr.kind,
+                                    TypeExprKind::Path { segs: rs, args: ra }
+                                        if rs.len() == 1
+                                            && ra.is_empty()
+                                            && type_expr_mentions_ident(rt, &rs[0])
+                                )
+                            })))
+                    })
+            })
         {
             let (gf_mod, gf_gens, gf_ret_opt) = {
                 let tpl = &self.sema.generic_fns[gfid.0 as usize];
@@ -1457,8 +1629,8 @@ impl<'a> BodyChecker<'a> {
                     if ca.is_empty()
                         && matches!(
                             &callee.kind,
-                            ExprKind::Path { segs, ty_args, .. }
-                                if ty_args.is_empty()
+                            ExprKind::Path { segs, args: __pa }
+                                if __pa.ty_args().is_empty()
                                     && segs.last().map(String::as_str) == Some("null")
                         )
             )
@@ -1468,7 +1640,7 @@ impl<'a> BodyChecker<'a> {
             && decl
                 .generics
                 .iter()
-                .any(|g| matches!(g, GenericParam::Type { name, .. } if name == &ps[0]))
+                .any(|g| matches!(g, GenericParam::Type(__tp) if { let TypeGenericParam { name, .. } = __tp.as_ref(); name == &ps[0] }))
         {
             let const_ptr = self.sema.types.intern_ptr(false, inner);
             exp_hint = Some(const_ptr);
@@ -1519,12 +1691,12 @@ impl<'a> BodyChecker<'a> {
                 })
                 .or_else(|| {
                     decl.generics.iter().find_map(|gp| {
-                        let GenericParam::Type {
-                            name, assoc_bounds, ..
-                        } = gp
-                        else {
+                        let GenericParam::Type(__tp) = gp else {
                             return None;
                         };
+                        let TypeGenericParam {
+                            name, assoc_bounds, ..
+                        } = __tp.as_ref();
                         if name != pn {
                             return None;
                         }
@@ -1559,6 +1731,20 @@ impl<'a> BodyChecker<'a> {
         .or(param_iter_item_hint)
         {
             self.check_iter_expr_with_item_hint(a, item_ty)
+        } else if exp_hint.is_none()
+            && let Some(tb_res) = self.try_check_trait_bound_arg_with_known_args(
+                a,
+                pte,
+                &decl.generics,
+                &decl.where_trait_bounds,
+                tpl_mod,
+                self_ty,
+                eff_impl_subst,
+                &mut state.inf_types,
+                &mut state.inf_consts,
+            )
+        {
+            tb_res
         } else {
             self.check_generic_arg_expr(
                 a,

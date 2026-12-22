@@ -231,7 +231,8 @@ fn collect_mod_decls_in_items(
 ) {
     for item in items {
         match &item.kind {
-            ast::ItemKind::Mod { name, items: sub } => {
+            ast::ItemKind::Mod(__md) => {
+                let ast::ModDecl { name, items: sub } = __md.as_ref();
                 let path_attr = item.attrs.iter().find_map(|a| {
                     if a.path.len() == 1
                         && a.path[0] == "path"
@@ -296,7 +297,8 @@ fn collect_mod_decls_in_block(
             ast::StmtKind::Item(item) => {
                 collect_mod_decls_in_items(core::slice::from_ref(item), prefix, cur_inc_dir, out);
             }
-            ast::StmtKind::Let { init, else_blk, .. } => {
+            ast::StmtKind::Let(__ls) => {
+                let ast::LetStmt { init, else_blk, .. } = __ls.as_ref();
                 if let Some(e) = init {
                     collect_mod_decls_in_expr(e, prefix, cur_inc_dir, out);
                 }
@@ -337,11 +339,13 @@ fn collect_mod_decls_in_expr(
                 collect_mod_decls_in_expr(e, prefix, cur_inc_dir, out);
             }
         }
-        ast::ExprKind::While { cond, body, .. } => {
+        ast::ExprKind::While(__wh) => {
+            let ast::WhileExpr { cond, body, .. } = __wh.as_ref();
             collect_mod_decls_in_expr(cond, prefix, cur_inc_dir, out);
             collect_mod_decls_in_block(body, prefix, cur_inc_dir, out);
         }
-        ast::ExprKind::For { iter, body, .. } => {
+        ast::ExprKind::For(__fe) => {
+            let ast::ForExpr { iter, body, .. } = __fe.as_ref();
             collect_mod_decls_in_expr(iter, prefix, cur_inc_dir, out);
             collect_mod_decls_in_block(body, prefix, cur_inc_dir, out);
         }
@@ -354,7 +358,8 @@ fn collect_mod_decls_in_expr(
         ast::ExprKind::Closure { body, .. } => {
             collect_mod_decls_in_expr(body, prefix, cur_inc_dir, out);
         }
-        ast::ExprKind::Async { body, .. } => {
+        ast::ExprKind::Async(__ae) => {
+            let ast::AsyncExpr { body, .. } = __ae.as_ref();
             collect_mod_decls_in_block(body, prefix, cur_inc_dir, out);
         }
         _ => {}

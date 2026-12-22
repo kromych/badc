@@ -122,12 +122,13 @@ impl<'a> BodyChecker<'a> {
         bound.push(BTreeSet::new());
         for st in &blk.stmts {
             match &st.kind {
-                StmtKind::Let {
-                    pat,
-                    init,
-                    else_blk,
-                    ..
-                } => {
+                StmtKind::Let(__ls) => {
+                    let LetStmt {
+                        pat,
+                        init,
+                        else_blk,
+                        ..
+                    } = __ls.as_ref();
                     if let Some(ie) = init {
                         if self.pat_moves_non_copy(pat, ie) {
                             self.record_move_expr_capture(ie, bound, out, indices, field_modes);
@@ -326,19 +327,19 @@ impl<'a> BodyChecker<'a> {
         field_modes: &mut BTreeMap<(String, String), u8>,
     ) {
         match &expr.kind {
-            ExprKind::Path {
-                segs,
-                parent_ty_args,
-                ty_args,
-            } => {
+            ExprKind::Path { segs, args: __pa } => {
+                let parent_ty_args = __pa.parent_ty_args();
+                let ty_args = __pa.ty_args();
                 if segs.len() == 1 && parent_ty_args.is_empty() && ty_args.is_empty() {
                     self.record_capture(&segs[0], 0, bound, out, indices);
                 }
             }
-            ExprKind::QualifiedPath { .. } => {}
-            ExprKind::Block { block, .. }
-            | ExprKind::Loop { body: block, .. }
-            | ExprKind::TryBlock { body: block, .. } => {
+            ExprKind::QualifiedPath(_) => {}
+            ExprKind::Block { block, .. } | ExprKind::Loop { body: block, .. } => {
+                self.scan_block_captures(block, bound, out, indices, field_modes);
+            }
+            ExprKind::TryBlock(__tb) => {
+                let TryBlockExpr { body: block, .. } = __tb.as_ref();
                 self.scan_block_captures(block, bound, out, indices, field_modes);
             }
             ExprKind::ConstBlock(_) => {}
@@ -355,12 +356,13 @@ impl<'a> BodyChecker<'a> {
                     self.scan_expr_captures(ee, bound, out, indices, field_modes);
                 }
             }
-            ExprKind::IfLet {
-                pat,
-                scrutinee,
-                then_blk,
-                else_expr,
-            } => {
+            ExprKind::IfLet(__il) => {
+                let IfLetExpr {
+                    pat,
+                    scrutinee,
+                    then_blk,
+                    else_expr,
+                } = __il.as_ref();
                 if self.pat_moves_non_copy(pat, scrutinee) {
                     self.record_move_expr_capture(scrutinee, bound, out, indices, field_modes);
                 }
@@ -382,27 +384,30 @@ impl<'a> BodyChecker<'a> {
                     collect_pat_bindings(pat, top);
                 }
             }
-            ExprKind::While { cond, body, .. } => {
+            ExprKind::While(__wh) => {
+                let WhileExpr { cond, body, .. } = __wh.as_ref();
                 bound.push(BTreeSet::new());
                 self.scan_expr_captures(cond, bound, out, indices, field_modes);
                 self.scan_block_captures(body, bound, out, indices, field_modes);
                 bound.pop();
             }
-            ExprKind::WhileLet {
-                pat,
-                scrutinee,
-                body,
-                ..
-            } => {
+            ExprKind::WhileLet(__wl) => {
+                let WhileLetExpr {
+                    pat,
+                    scrutinee,
+                    body,
+                    ..
+                } = __wl.as_ref();
                 self.scan_expr_captures(scrutinee, bound, out, indices, field_modes);
                 bound.push(BTreeSet::new());
                 collect_pat_bindings(pat, bound.last_mut().unwrap());
                 self.scan_block_captures(body, bound, out, indices, field_modes);
                 bound.pop();
             }
-            ExprKind::For {
-                pat, iter, body, ..
-            } => {
+            ExprKind::For(__fe) => {
+                let ForExpr {
+                    pat, iter, body, ..
+                } = __fe.as_ref();
                 self.record_move_expr_capture(iter, bound, out, indices, field_modes);
                 self.scan_expr_captures(iter, bound, out, indices, field_modes);
                 bound.push(BTreeSet::new());
@@ -493,12 +498,13 @@ impl<'a> BodyChecker<'a> {
                     self.scan_expr_captures(a, bound, out, indices, field_modes);
                 }
             }
-            ExprKind::MethodCall {
-                receiver,
-                method,
-                args,
-                ..
-            } => {
+            ExprKind::MethodCall(__mc) => {
+                let MethodCallExpr {
+                    receiver,
+                    method,
+                    args,
+                    ..
+                } = __mc.as_ref();
                 if let Some(vname) = bare_ident_expr(receiver)
                     && let Some(rty) = self.capturable_var_ty(vname)
                     && self.method_takes_self_by_val(rty, method)
@@ -542,7 +548,8 @@ impl<'a> BodyChecker<'a> {
                 self.scan_expr_captures(value, bound, out, indices, field_modes);
                 self.scan_expr_captures(count, bound, out, indices, field_modes);
             }
-            ExprKind::StructLit { fields, base, .. } => {
+            ExprKind::StructLit(__sl) => {
+                let StructLitExpr { fields, base, .. } = __sl.as_ref();
                 for (_, fe) in fields {
                     self.record_move_expr_capture(fe, bound, out, indices, field_modes);
                     self.scan_expr_captures(fe, bound, out, indices, field_modes);
@@ -559,12 +566,20 @@ impl<'a> BodyChecker<'a> {
                     self.scan_expr_captures(e, bound, out, indices, field_modes);
                 }
             }
-            ExprKind::FormatPrint { args, .. } | ExprKind::Panic { args, .. } => {
+            ExprKind::FormatPrint(__fp) => {
+                let FormatPrintExpr { args, .. } = __fp.as_ref();
                 for a in args {
                     self.scan_expr_captures(a, bound, out, indices, field_modes);
                 }
             }
-            ExprKind::FormatWrite { target, args, .. } => {
+            ExprKind::Panic(__pe) => {
+                let PanicExpr { args, .. } = __pe.as_ref();
+                for a in args {
+                    self.scan_expr_captures(a, bound, out, indices, field_modes);
+                }
+            }
+            ExprKind::FormatWrite(__fw) => {
+                let FormatWriteExpr { target, args, .. } = __fw.as_ref();
                 if let Some(root) = root_place_ident(target)
                     && self.is_capturable_var_mut(root)
                 {
@@ -580,7 +595,8 @@ impl<'a> BodyChecker<'a> {
                     self.scan_expr_captures(a, bound, out, indices, field_modes);
                 }
             }
-            ExprKind::AssertEq { lhs, rhs, .. } => {
+            ExprKind::AssertEq(__aq) => {
+                let AssertEqExpr { lhs, rhs, .. } = __aq.as_ref();
                 self.scan_expr_captures(lhs, bound, out, indices, field_modes);
                 self.scan_expr_captures(rhs, bound, out, indices, field_modes);
             }
@@ -616,16 +632,17 @@ impl<'a> BodyChecker<'a> {
                 }
                 bound.pop();
             }
-            ExprKind::Async {
-                is_move: inner_move,
-                body: ablk,
-                ..
-            } => {
+            ExprKind::Async(__ae) => {
+                let AsyncExpr {
+                    is_move: inner_move,
+                    body: ablk,
+                    ..
+                } = __ae.as_ref();
                 let ablk_expr = Expr {
                     kind: ExprKind::Block {
                         label: None,
                         is_unsafe: false,
-                        block: ablk.clone(),
+                        block: Box::new(ablk.clone()),
                     },
                     span: ablk.span,
                 };
@@ -650,7 +667,8 @@ impl<'a> BodyChecker<'a> {
                     self.scan_value_expr_captures(&ablk_expr, bound, out, indices, field_modes);
                 }
             }
-            ExprKind::InlineAsm { operands, .. } => {
+            ExprKind::InlineAsm(__ia) => {
+                let InlineAsmExpr { operands, .. } = __ia.as_ref();
                 for op in operands {
                     match &op.kind {
                         AsmOperandKind::In { expr, .. } | AsmOperandKind::Const(expr) => {
@@ -711,7 +729,7 @@ impl<'a> BodyChecker<'a> {
                 }
             }
             ExprKind::IntLit { .. }
-            | ExprKind::FloatLit { .. }
+            | ExprKind::FloatLit(_)
             | ExprKind::BoolLit(_)
             | ExprKind::CharLit(_)
             | ExprKind::ByteLit(_)
@@ -720,7 +738,7 @@ impl<'a> BodyChecker<'a> {
             | ExprKind::CStrLit(_)
             | ExprKind::OffsetOf { .. }
             | ExprKind::Continue { .. }
-            | ExprKind::NakedAsm { .. } => {}
+            | ExprKind::NakedAsm(_) => {}
         }
     }
 }
@@ -773,11 +791,9 @@ pub(super) fn root_var_and_first_field(expr: &Expr) -> Option<(&str, String)> {
 
 pub(super) fn bare_ident_expr(expr: &Expr) -> Option<&str> {
     match &expr.kind {
-        ExprKind::Path {
-            segs,
-            parent_ty_args,
-            ty_args,
-        } if segs.len() == 1 && parent_ty_args.is_empty() && ty_args.is_empty() => {
+        ExprKind::Path { segs, args: __pa }
+            if segs.len() == 1 && __pa.parent_ty_args().is_empty() && __pa.ty_args().is_empty() =>
+        {
             Some(segs[0].as_str())
         }
         _ => None,
@@ -789,14 +805,11 @@ impl<'a> BodyChecker<'a> {
         if !pat_moves_value(pat) {
             return false;
         }
-        let ExprKind::Path {
-            segs,
-            parent_ty_args,
-            ty_args,
-        } = &scrutinee.kind
-        else {
+        let ExprKind::Path { segs, args: __pa } = &scrutinee.kind else {
             return true;
         };
+        let parent_ty_args = __pa.parent_ty_args();
+        let ty_args = __pa.ty_args();
         if segs.len() != 1 || !parent_ty_args.is_empty() || !ty_args.is_empty() {
             return true;
         }
@@ -822,11 +835,12 @@ impl<'a> BodyChecker<'a> {
                         .as_deref()
                         .is_some_and(|sp| self.pat_moves_non_copy_ty(sp, ty))
             }
-            PatKind::TupleStruct {
-                path,
-                elems,
-                rest_pos,
-            } => {
+            PatKind::TupleStruct(__ts) => {
+                let TupleStructPat {
+                    path,
+                    elems,
+                    rest_pos,
+                } = __ts.as_ref();
                 match self.sema.types.get(ty).clone() {
                     TypeKind::Enum(et) => {
                         if let Some(vname) = path.last()
@@ -867,7 +881,7 @@ impl<'a> BodyChecker<'a> {
                     let nf = tt.elems.len();
                     return elems.iter().enumerate().any(|(i, p)| {
                         let fi = match rest_pos {
-                            Some(rp) if i >= *rp => nf.saturating_sub(elems.len() - i),
+                            Some(rp) if i >= *rp as usize => nf.saturating_sub(elems.len() - i),
                             _ => i,
                         };
                         tt.elems.get(fi).map_or_else(
@@ -878,7 +892,8 @@ impl<'a> BodyChecker<'a> {
                 }
                 elems.iter().any(pat_moves_value)
             }
-            PatKind::Struct { path, fields, .. } => {
+            PatKind::Struct(__sp) => {
+                let StructPat { path, fields, .. } = __sp.as_ref();
                 match self.sema.types.get(ty).clone() {
                     TypeKind::Struct(st) => {
                         return fields.iter().any(|fp| {
@@ -905,11 +920,12 @@ impl<'a> BodyChecker<'a> {
                 fields.iter().any(|fp| pat_moves_value(&fp.pat))
             }
             PatKind::Or(alts) => alts.iter().any(|a| self.pat_moves_non_copy_ty(a, ty)),
-            PatKind::Slice {
-                prefix,
-                rest,
-                suffix,
-            } => {
+            PatKind::Slice(__sl) => {
+                let SlicePat {
+                    prefix,
+                    rest,
+                    suffix,
+                } = __sl.as_ref();
                 if let TypeKind::Array { elem, .. } | TypeKind::Slice(elem) =
                     *self.sema.types.get(ty)
                 {
@@ -925,7 +941,7 @@ impl<'a> BodyChecker<'a> {
             | PatKind::Lit(_)
             | PatKind::Range { .. }
             | PatKind::Path(_)
-            | PatKind::QualifiedPath { .. } => false,
+            | PatKind::QualifiedPath(_) => false,
         }
     }
 }
@@ -935,15 +951,21 @@ pub(super) fn pat_moves_value(pat: &Pat) -> bool {
         PatKind::Ident { by_ref, subpat, .. } => {
             !*by_ref || subpat.as_deref().is_some_and(pat_moves_value)
         }
-        PatKind::TupleStruct { elems, .. } | PatKind::Tuple { elems, .. } => {
+        PatKind::Tuple { elems, .. } => elems.iter().any(pat_moves_value),
+        PatKind::TupleStruct(__ts) => {
+            let TupleStructPat { elems, .. } = __ts.as_ref();
             elems.iter().any(pat_moves_value)
         }
-        PatKind::Struct { fields, .. } => fields.iter().any(|fp| pat_moves_value(&fp.pat)),
-        PatKind::Slice {
-            prefix,
-            rest,
-            suffix,
-        } => {
+        PatKind::Struct(__sp) => {
+            let StructPat { fields, .. } = __sp.as_ref();
+            fields.iter().any(|fp| pat_moves_value(&fp.pat))
+        }
+        PatKind::Slice(__sl) => {
+            let SlicePat {
+                prefix,
+                rest,
+                suffix,
+            } = __sl.as_ref();
             prefix.iter().any(pat_moves_value)
                 || rest.as_ref().is_some_and(|r| r.is_some())
                 || suffix.iter().any(pat_moves_value)
@@ -954,17 +976,15 @@ pub(super) fn pat_moves_value(pat: &Pat) -> bool {
         | PatKind::Lit(_)
         | PatKind::Range { .. }
         | PatKind::Path(_)
-        | PatKind::QualifiedPath { .. } => false,
+        | PatKind::QualifiedPath(_) => false,
     }
 }
 
 pub(super) fn root_place_ident(expr: &Expr) -> Option<&str> {
     match &expr.kind {
-        ExprKind::Path {
-            segs,
-            parent_ty_args,
-            ty_args,
-        } if segs.len() == 1 && parent_ty_args.is_empty() && ty_args.is_empty() => {
+        ExprKind::Path { segs, args: __pa }
+            if segs.len() == 1 && __pa.parent_ty_args().is_empty() && __pa.ty_args().is_empty() =>
+        {
             Some(segs[0].as_str())
         }
         ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => root_place_ident(base),
@@ -999,21 +1019,29 @@ pub(crate) fn collect_pat_bindings(pat: &Pat, out: &mut BTreeSet<String>) {
                 collect_pat_bindings(sp, out);
             }
         }
-        PatKind::TupleStruct { elems, .. } | PatKind::Tuple { elems, .. } => {
+        PatKind::Tuple { elems, .. } => {
             for e in elems {
                 collect_pat_bindings(e, out);
             }
         }
-        PatKind::Struct { fields, .. } => {
+        PatKind::TupleStruct(__ts) => {
+            let TupleStructPat { elems, .. } = __ts.as_ref();
+            for e in elems {
+                collect_pat_bindings(e, out);
+            }
+        }
+        PatKind::Struct(__sp) => {
+            let StructPat { fields, .. } = __sp.as_ref();
             for fp in fields {
                 collect_pat_bindings(&fp.pat, out);
             }
         }
-        PatKind::Slice {
-            prefix,
-            rest,
-            suffix,
-        } => {
+        PatKind::Slice(__sl) => {
+            let SlicePat {
+                prefix,
+                rest,
+                suffix,
+            } = __sl.as_ref();
             for p in prefix {
                 collect_pat_bindings(p, out);
             }
@@ -1034,14 +1062,17 @@ pub(crate) fn collect_pat_bindings(pat: &Pat, out: &mut BTreeSet<String>) {
         | PatKind::Lit(_)
         | PatKind::Range { .. }
         | PatKind::Path(_)
-        | PatKind::QualifiedPath { .. } => {}
+        | PatKind::QualifiedPath(_) => {}
     }
 }
 
 pub(crate) fn patch_provisional_try_block(block: &mut HirBlock, ret_ty: TypeId, types: &TypeTable) {
     for st in &mut block.stmts {
         match st {
-            HirStmt::Let { init: Some(e), .. } | HirStmt::Expr { expr: e, .. } => {
+            HirStmt::Let { init: Some(e), .. } => {
+                patch_provisional_try_returns(e, ret_ty, types);
+            }
+            HirStmt::Expr { expr: e, .. } => {
                 patch_provisional_try_returns(e, ret_ty, types);
             }
             HirStmt::Let { init: None, .. } | HirStmt::StorageDead { .. } => {}
@@ -1057,11 +1088,12 @@ pub(super) fn patch_provisional_ret_val(v: &mut HirExpr, ret_ty: TypeId, types: 
         return;
     }
     match &mut v.kind {
-        HirExprKind::EnumInit {
-            variant_idx,
-            discriminant,
-            fields,
-        } => {
+        HirExprKind::EnumInit(ei) => {
+            let HirEnumInit {
+                variant_idx,
+                discriminant,
+                fields,
+            } = ei.as_mut();
             if let TypeKind::Enum(ret_et) = types.get(ret_ty) {
                 if fields.is_empty()
                     && let Some((ni, nv)) = ret_et
@@ -1130,11 +1162,9 @@ pub(crate) fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, 
                 patch_provisional_try_returns(ee, ret_ty, types);
             }
         }
-        HirExprKind::Match {
-            scrutinee, arms, ..
-        } => {
-            patch_provisional_try_returns(scrutinee, ret_ty, types);
-            for a in arms {
+        HirExprKind::Match(m) => {
+            patch_provisional_try_returns(&mut m.scrutinee, ret_ty, types);
+            for a in &mut m.arms {
                 if let Some(g) = &mut a.guard {
                     patch_provisional_try_returns(g, ret_ty, types);
                 }
@@ -1154,9 +1184,11 @@ pub(crate) fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, 
         | HirExprKind::ArrayToSlice { array_ptr: e, .. }
         | HirExprKind::DropBoxDyn { ptr: e, .. }
         | HirExprKind::SliceLen(e)
-        | HirExprKind::SlicePtr(e)
-        | HirExprKind::Await { into_fut: e, .. } => {
+        | HirExprKind::SlicePtr(e) => {
             patch_provisional_try_returns(e, ret_ty, types);
+        }
+        HirExprKind::Await(aw) => {
+            patch_provisional_try_returns(&mut aw.into_fut, ret_ty, types);
         }
         HirExprKind::Binary { lhs, rhs, .. }
         | HirExprKind::Assign { lhs, rhs }
@@ -1168,15 +1200,16 @@ pub(crate) fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, 
         | HirExprKind::MakeSlice { ptr: lhs, len: rhs }
         | HirExprKind::PtrWrite {
             dst: lhs, val: rhs, ..
-        }
-        | HirExprKind::AssertEq { lhs, rhs, .. } => {
+        } => {
             patch_provisional_try_returns(lhs, ret_ty, types);
             patch_provisional_try_returns(rhs, ret_ty, types);
         }
-        HirExprKind::InlineAsm {
-            operands, labels, ..
-        } => {
-            for op in operands {
+        HirExprKind::AssertEq(ae) => {
+            patch_provisional_try_returns(&mut ae.lhs, ret_ty, types);
+            patch_provisional_try_returns(&mut ae.rhs, ret_ty, types);
+        }
+        HirExprKind::InlineAsm(asm) => {
+            for op in &mut asm.operands {
                 match op {
                     HirAsmOperand::In { expr, .. } => {
                         patch_provisional_try_returns(expr, ret_ty, types);
@@ -1195,18 +1228,18 @@ pub(crate) fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, 
                     }
                 }
             }
-            for blk in labels {
+            for blk in &mut asm.labels {
                 patch_provisional_try_block(blk, ret_ty, types);
             }
         }
-        HirExprKind::AtomicOp { ptr, val, val2, .. } => {
-            if let Some(p) = ptr {
+        HirExprKind::AtomicOp(ao) => {
+            if let Some(p) = &mut ao.ptr {
                 patch_provisional_try_returns(p, ret_ty, types);
             }
-            if let Some(v) = val {
+            if let Some(v) = &mut ao.val {
                 patch_provisional_try_returns(v, ret_ty, types);
             }
-            if let Some(v2) = val2 {
+            if let Some(v2) = &mut ao.val2 {
                 patch_provisional_try_returns(v2, ret_ty, types);
             }
         }
@@ -1230,27 +1263,40 @@ pub(crate) fn patch_provisional_try_returns(expr: &mut HirExpr, ret_ty: TypeId, 
         HirExprKind::CallDirect { args, .. }
         | HirExprKind::CallExtern { args, .. }
         | HirExprKind::TupleInit(args)
-        | HirExprKind::ArrayInit(args)
-        | HirExprKind::FormatPrint { args, .. }
-        | HirExprKind::Panic { args, .. } => {
+        | HirExprKind::ArrayInit(args) => {
             for a in args {
                 patch_provisional_try_returns(a, ret_ty, types);
             }
         }
-        HirExprKind::CallIndirect { callee, args } => {
-            patch_provisional_try_returns(callee, ret_ty, types);
-            for a in args {
+        HirExprKind::FormatPrint(fp) => {
+            for a in &mut fp.args {
                 patch_provisional_try_returns(a, ret_ty, types);
             }
         }
-        HirExprKind::DynMethodCall { receiver, args, .. } => {
-            patch_provisional_try_returns(receiver, ret_ty, types);
-            for a in args {
+        HirExprKind::Panic(p) => {
+            for a in &mut p.args {
                 patch_provisional_try_returns(a, ret_ty, types);
             }
         }
-        HirExprKind::StructInit { fields } | HirExprKind::EnumInit { fields, .. } => {
+        HirExprKind::CallIndirect(ci) => {
+            patch_provisional_try_returns(&mut ci.callee, ret_ty, types);
+            for a in &mut ci.args {
+                patch_provisional_try_returns(a, ret_ty, types);
+            }
+        }
+        HirExprKind::DynMethodCall(dmc) => {
+            patch_provisional_try_returns(&mut dmc.receiver, ret_ty, types);
+            for a in &mut dmc.args {
+                patch_provisional_try_returns(a, ret_ty, types);
+            }
+        }
+        HirExprKind::StructInit { fields } => {
             for (_, f) in fields {
+                patch_provisional_try_returns(f, ret_ty, types);
+            }
+        }
+        HirExprKind::EnumInit(ei) => {
+            for (_, f) in &mut ei.fields {
                 patch_provisional_try_returns(f, ret_ty, types);
             }
         }
@@ -1266,11 +1312,9 @@ pub(crate) fn collect_field_capture_uses(
 ) {
     let is_bound = |name: &str, b: &[BTreeSet<String>]| b.iter().any(|s| s.contains(name));
     match &expr.kind {
-        ExprKind::Path {
-            segs,
-            parent_ty_args,
-            ty_args,
-        } => {
+        ExprKind::Path { segs, args: __pa } => {
+            let parent_ty_args = __pa.parent_ty_args();
+            let ty_args = __pa.ty_args();
             if segs.len() == 1
                 && parent_ty_args.is_empty()
                 && ty_args.is_empty()
@@ -1281,14 +1325,10 @@ pub(crate) fn collect_field_capture_uses(
         }
         ExprKind::Field { base, field } => {
             if let Some(fname) = field_name_key(field)
-                && let ExprKind::Path {
-                    segs,
-                    parent_ty_args,
-                    ty_args,
-                } = &base.kind
+                && let ExprKind::Path { segs, args: __pa } = &base.kind
                 && segs.len() == 1
-                && parent_ty_args.is_empty()
-                && ty_args.is_empty()
+                && __pa.parent_ty_args().is_empty()
+                && __pa.ty_args().is_empty()
                 && !is_bound(&segs[0], bound)
             {
                 let entry = fields.entry(segs[0].clone()).or_default();
@@ -1315,12 +1355,13 @@ pub(crate) fn collect_field_capture_uses(
                 collect_field_capture_uses(ee, bound, whole, fields);
             }
         }
-        ExprKind::IfLet {
-            pat,
-            scrutinee,
-            then_blk,
-            else_expr,
-        } => {
+        ExprKind::IfLet(__il) => {
+            let IfLetExpr {
+                pat,
+                scrutinee,
+                then_blk,
+                else_expr,
+            } = __il.as_ref();
             collect_field_capture_uses(scrutinee, bound, whole, fields);
             bound.push(BTreeSet::new());
             collect_pat_bindings(pat, bound.last_mut().unwrap());
@@ -1336,27 +1377,30 @@ pub(crate) fn collect_field_capture_uses(
                 collect_pat_bindings(pat, top);
             }
         }
-        ExprKind::While { cond, body, .. } => {
+        ExprKind::While(__wh) => {
+            let WhileExpr { cond, body, .. } = __wh.as_ref();
             bound.push(BTreeSet::new());
             collect_field_capture_uses(cond, bound, whole, fields);
             collect_block_field_capture_uses(body, bound, whole, fields);
             bound.pop();
         }
-        ExprKind::WhileLet {
-            pat,
-            scrutinee,
-            body,
-            ..
-        } => {
+        ExprKind::WhileLet(__wl) => {
+            let WhileLetExpr {
+                pat,
+                scrutinee,
+                body,
+                ..
+            } = __wl.as_ref();
             collect_field_capture_uses(scrutinee, bound, whole, fields);
             bound.push(BTreeSet::new());
             collect_pat_bindings(pat, bound.last_mut().unwrap());
             collect_block_field_capture_uses(body, bound, whole, fields);
             bound.pop();
         }
-        ExprKind::For {
-            pat, iter, body, ..
-        } => {
+        ExprKind::For(__fe) => {
+            let ForExpr {
+                pat, iter, body, ..
+            } = __fe.as_ref();
             collect_field_capture_uses(iter, bound, whole, fields);
             bound.push(BTreeSet::new());
             collect_pat_bindings(pat, bound.last_mut().unwrap());
@@ -1395,7 +1439,8 @@ pub(crate) fn collect_field_capture_uses(
                 collect_field_capture_uses(a, bound, whole, fields);
             }
         }
-        ExprKind::MethodCall { receiver, args, .. } => {
+        ExprKind::MethodCall(__mc) => {
+            let MethodCallExpr { receiver, args, .. } = __mc.as_ref();
             collect_field_capture_uses(receiver, bound, whole, fields);
             for a in args {
                 collect_field_capture_uses(a, bound, whole, fields);
@@ -1414,11 +1459,12 @@ pub(crate) fn collect_field_capture_uses(
             collect_field_capture_uses(value, bound, whole, fields);
             collect_field_capture_uses(count, bound, whole, fields);
         }
-        ExprKind::StructLit {
-            fields: sfields,
-            base,
-            ..
-        } => {
+        ExprKind::StructLit(__sl) => {
+            let StructLitExpr {
+                fields: sfields,
+                base,
+                ..
+            } = __sl.as_ref();
             for (_, fe) in sfields {
                 collect_field_capture_uses(fe, bound, whole, fields);
             }
@@ -1444,21 +1490,31 @@ pub(crate) fn collect_field_capture_uses(
             collect_field_capture_uses(sub, bound, whole, fields);
             bound.pop();
         }
-        ExprKind::Async { body, .. } => {
+        ExprKind::Async(__ae) => {
+            let AsyncExpr { body, .. } = __ae.as_ref();
             collect_block_field_capture_uses(body, bound, whole, fields);
         }
-        ExprKind::FormatPrint { args, .. } | ExprKind::Panic { args, .. } => {
+        ExprKind::FormatPrint(__fp) => {
+            let FormatPrintExpr { args, .. } = __fp.as_ref();
             for a in args {
                 collect_field_capture_uses(a, bound, whole, fields);
             }
         }
-        ExprKind::FormatWrite { target, args, .. } => {
+        ExprKind::Panic(__pe) => {
+            let PanicExpr { args, .. } = __pe.as_ref();
+            for a in args {
+                collect_field_capture_uses(a, bound, whole, fields);
+            }
+        }
+        ExprKind::FormatWrite(__fw) => {
+            let FormatWriteExpr { target, args, .. } = __fw.as_ref();
             collect_field_capture_uses(target, bound, whole, fields);
             for a in args {
                 collect_field_capture_uses(a, bound, whole, fields);
             }
         }
-        ExprKind::AssertEq { lhs, rhs, .. } => {
+        ExprKind::AssertEq(__aq) => {
+            let AssertEqExpr { lhs, rhs, .. } = __aq.as_ref();
             collect_field_capture_uses(lhs, bound, whole, fields);
             collect_field_capture_uses(rhs, bound, whole, fields);
         }
@@ -1475,12 +1531,13 @@ pub(super) fn collect_block_field_capture_uses(
     bound.push(BTreeSet::new());
     for st in &block.stmts {
         match &st.kind {
-            StmtKind::Let {
-                pat,
-                init,
-                else_blk,
-                ..
-            } => {
+            StmtKind::Let(__ls) => {
+                let LetStmt {
+                    pat,
+                    init,
+                    else_blk,
+                    ..
+                } = __ls.as_ref();
                 if let Some(ie) = init {
                     collect_field_capture_uses(ie, bound, whole, fields);
                 }

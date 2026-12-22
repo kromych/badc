@@ -9,7 +9,7 @@ use elaborate::DropElaborator;
 
 use super::Sema;
 use super::generics::{MonoArg, MonoFnKey, TraitId};
-use crate::rust::ast::GenericParam;
+use crate::rust::ast::{ConstGenericParam, GenericParam, TypeGenericParam};
 use crate::rust::diag::RustError;
 use crate::rust::hir::*;
 use crate::rust::span::Span;
@@ -331,12 +331,14 @@ impl Sema {
         let mut mono_args = Vec::with_capacity(impl_generics.len());
         for gp in &impl_generics {
             match gp {
-                GenericParam::Type { name, .. } => {
+                GenericParam::Type(__tp) => {
+                    let TypeGenericParam { name, .. } = __tp.as_ref();
                     if let Some(&tid) = impl_subst.types.get(name) {
                         mono_args.push(MonoArg::Type(tid));
                     }
                 }
-                GenericParam::Const { name, .. } => {
+                GenericParam::Const(__cp) => {
+                    let ConstGenericParam { name, .. } = __cp.as_ref();
                     if let Some(&(val, _)) = impl_subst.consts.get(name) {
                         mono_args.push(MonoArg::Const(val));
                     }
@@ -386,12 +388,14 @@ impl Sema {
             let mut mono_args = Vec::with_capacity(impl_generics.len());
             for gp in &impl_generics {
                 match gp {
-                    GenericParam::Type { name, .. } => {
+                    GenericParam::Type(__tp) => {
+                        let TypeGenericParam { name, .. } = __tp.as_ref();
                         if let Some(&tid) = impl_subst.types.get(name) {
                             mono_args.push(MonoArg::Type(tid));
                         }
                     }
-                    GenericParam::Const { name, .. } => {
+                    GenericParam::Const(__cp) => {
+                        let ConstGenericParam { name, .. } = __cp.as_ref();
                         if let Some(&(val, _)) = impl_subst.consts.get(name) {
                             mono_args.push(MonoArg::Const(val));
                         }
@@ -528,6 +532,13 @@ impl Sema {
         loop {
             let vt_count = self.vtables.len();
             for i in vt_done..vt_count {
+                if self
+                    .pruned_vtables_keep
+                    .as_ref()
+                    .is_some_and(|keep| keep.get(i).copied() == Some(false))
+                {
+                    continue;
+                }
                 let cty = self.vtable_concrete_tys[i];
                 if let Some(df) = self.get_or_create_drop_glue(cty, Span::DUMMY)? {
                     self.vtables[i].drop_fn = Some(df);
@@ -555,9 +566,14 @@ impl Sema {
 
         let mut idx = start_idx;
         while idx < self.completed_hir_fns.len() {
-            let fid = self.completed_hir_fns[idx].id;
-            let skip = self.drop_glue_fn_ids.contains(&fid)
-                || self.is_raw_core_mem_fn(&self.completed_hir_fns[idx]);
+            let hfn_ref = &self.completed_hir_fns[idx];
+            let fid = hfn_ref.id;
+            let is_pruned_empty = hfn_ref.locals.is_empty()
+                && hfn_ref.body.stmts.is_empty()
+                && hfn_ref.body.tail.is_none();
+            let skip = is_pruned_empty
+                || self.drop_glue_fn_ids.contains(&fid)
+                || self.is_raw_core_mem_fn(hfn_ref);
             if !skip {
                 let placeholder = HirFn {
                     id: fid,
@@ -689,11 +705,9 @@ impl Sema {
                         .as_deref()
                         .is_some_and(|e| self.expr_touches_drop(e))
             }
-            HirExprKind::Match {
-                scrutinee, arms, ..
-            } => {
-                self.expr_touches_drop(scrutinee)
-                    || arms.iter().any(|a| {
+            HirExprKind::Match(m) => {
+                self.expr_touches_drop(&m.scrutinee)
+                    || m.arms.iter().any(|a| {
                         a.guard.as_ref().is_some_and(|g| self.expr_touches_drop(g))
                             || self.expr_touches_drop(&a.body)
                     })
@@ -714,18 +728,16 @@ impl Sema {
             | HirExprKind::ArrayToSlice { array_ptr: e, .. }
             | HirExprKind::DropBoxDyn { ptr: e, .. }
             | HirExprKind::SliceLen(e)
-            | HirExprKind::SlicePtr(e)
-            | HirExprKind::Await { into_fut: e, .. } => self.expr_touches_drop(e),
+            | HirExprKind::SlicePtr(e) => self.expr_touches_drop(e),
+            HirExprKind::Await(aw) => self.expr_touches_drop(&aw.into_fut),
             HirExprKind::MakeSlice { ptr, len } => {
                 self.expr_touches_drop(ptr) || self.expr_touches_drop(len)
             }
             HirExprKind::PtrWrite { dst, val, .. } => {
                 self.expr_touches_drop(dst) || self.expr_touches_drop(val)
             }
-            HirExprKind::InlineAsm {
-                operands, labels, ..
-            } => {
-                operands.iter().any(|op| match op {
+            HirExprKind::InlineAsm(asm) => {
+                asm.operands.iter().any(|op| match op {
                     HirAsmOperand::In { expr, .. } => self.expr_touches_drop(expr),
                     HirAsmOperand::Out { place, .. } => {
                         place.as_ref().is_some_and(|p| self.expr_touches_drop(p))
@@ -738,12 +750,15 @@ impl Sema {
                                 .as_ref()
                                 .is_some_and(|p| self.expr_touches_drop(p))
                     }
-                }) || labels.iter().any(|b| self.block_touches_drop(b))
+                }) || asm.labels.iter().any(|b| self.block_touches_drop(b))
             }
-            HirExprKind::AtomicOp { ptr, val, val2, .. } => {
-                ptr.as_deref().is_some_and(|e| self.expr_touches_drop(e))
-                    || val.as_deref().is_some_and(|e| self.expr_touches_drop(e))
-                    || val2.as_deref().is_some_and(|e| self.expr_touches_drop(e))
+            HirExprKind::AtomicOp(ao) => {
+                ao.ptr.as_deref().is_some_and(|e| self.expr_touches_drop(e))
+                    || ao.val.as_deref().is_some_and(|e| self.expr_touches_drop(e))
+                    || ao
+                        .val2
+                        .as_deref()
+                        .is_some_and(|e| self.expr_touches_drop(e))
             }
             HirExprKind::Binary { lhs, rhs, .. }
             | HirExprKind::Assign { lhs, rhs }
@@ -751,25 +766,28 @@ impl Sema {
             | HirExprKind::Index {
                 base: lhs,
                 index: rhs,
-            }
-            | HirExprKind::AssertEq { lhs, rhs, .. } => {
-                self.expr_touches_drop(lhs) || self.expr_touches_drop(rhs)
+            } => self.expr_touches_drop(lhs) || self.expr_touches_drop(rhs),
+            HirExprKind::AssertEq(ae) => {
+                self.expr_touches_drop(&ae.lhs) || self.expr_touches_drop(&ae.rhs)
             }
             HirExprKind::CallDirect { args, .. }
             | HirExprKind::CallExtern { args, .. }
             | HirExprKind::TupleInit(args)
-            | HirExprKind::ArrayInit(args)
-            | HirExprKind::FormatPrint { args, .. }
-            | HirExprKind::Panic { args, .. } => args.iter().any(|a| self.expr_touches_drop(a)),
-            HirExprKind::CallIndirect { callee, args } => {
-                self.expr_touches_drop(callee) || args.iter().any(|a| self.expr_touches_drop(a))
+            | HirExprKind::ArrayInit(args) => args.iter().any(|a| self.expr_touches_drop(a)),
+            HirExprKind::FormatPrint(fp) => fp.args.iter().any(|a| self.expr_touches_drop(a)),
+            HirExprKind::Panic(p) => p.args.iter().any(|a| self.expr_touches_drop(a)),
+            HirExprKind::CallIndirect(ci) => {
+                self.expr_touches_drop(&ci.callee)
+                    || ci.args.iter().any(|a| self.expr_touches_drop(a))
             }
-            HirExprKind::DynMethodCall { receiver, args, .. } => {
-                self.expr_touches_drop(receiver) || args.iter().any(|a| self.expr_touches_drop(a))
+            HirExprKind::DynMethodCall(dmc) => {
+                self.expr_touches_drop(&dmc.receiver)
+                    || dmc.args.iter().any(|a| self.expr_touches_drop(a))
             }
-            HirExprKind::StructInit { fields } | HirExprKind::EnumInit { fields, .. } => {
+            HirExprKind::StructInit { fields } => {
                 fields.iter().any(|(_, e)| self.expr_touches_drop(e))
             }
+            HirExprKind::EnumInit(ei) => ei.fields.iter().any(|(_, e)| self.expr_touches_drop(e)),
             HirExprKind::Slice {
                 base, start, end, ..
             } => {

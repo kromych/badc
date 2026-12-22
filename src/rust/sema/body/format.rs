@@ -122,12 +122,12 @@ impl<'a> BodyChecker<'a> {
             .all(|h| is_direct_printf_ty(&self.sema.types, h.ty));
         if hargs.is_empty() || (all_direct && !fmt_has_complex_spec(fmt)) {
             return Ok(HirExpr {
-                kind: HirExprKind::FormatPrint {
+                kind: HirExprKind::FormatPrint(Box::new(HirFormatPrint {
                     stderr,
                     newline,
                     fmt: String::from(fmt),
                     args: hargs,
-                },
+                })),
                 ty: TY_UNIT,
                 span,
             });
@@ -160,7 +160,7 @@ impl<'a> BodyChecker<'a> {
                 span,
             )?;
             let print_call = HirExpr {
-                kind: HirExprKind::FormatPrint {
+                kind: HirExprKind::FormatPrint(Box::new(HirFormatPrint {
                     stderr,
                     newline: false,
                     fmt: String::from("{}"),
@@ -169,17 +169,17 @@ impl<'a> BodyChecker<'a> {
                         ty: str_ty,
                         span,
                     }],
-                },
+                })),
                 ty: TY_UNIT,
                 span,
             };
             return Ok(HirExpr {
                 kind: HirExprKind::Block {
                     label_id: None,
-                    block: HirBlock {
+                    block: Box::new(HirBlock {
                         stmts: vec![
                             HirStmt::Let {
-                                pat: HirPat {
+                                pat: Box::new(HirPat {
                                     kind: HirPatKind::Binding {
                                         local: buf_lid,
                                         by_ref: false,
@@ -187,15 +187,15 @@ impl<'a> BodyChecker<'a> {
                                     },
                                     ty: str_ty,
                                     span,
-                                },
-                                init: Some(HirExpr {
+                                }),
+                                init: Some(Box::new(HirExpr {
                                     kind: HirExprKind::CallDirect {
                                         callee: str_new_fid,
                                         args: Vec::new(),
                                     },
                                     ty: str_ty,
                                     span,
-                                }),
+                                })),
                                 span,
                             },
                             HirStmt::Expr {
@@ -206,19 +206,19 @@ impl<'a> BodyChecker<'a> {
                         tail: Some(Box::new(print_call)),
                         ty: TY_UNIT,
                         span,
-                    },
+                    }),
                 },
                 ty: TY_UNIT,
                 span,
             });
         }
         Ok(HirExpr {
-            kind: HirExprKind::FormatPrint {
+            kind: HirExprKind::FormatPrint(Box::new(HirFormatPrint {
                 stderr,
                 newline,
                 fmt: String::from(fmt),
                 args: hargs,
-            },
+            })),
             ty: TY_UNIT,
             span,
         })
@@ -236,10 +236,10 @@ impl<'a> BodyChecker<'a> {
         }
         let Some(fmt) = fmt else {
             return Ok(HirExpr {
-                kind: HirExprKind::Panic {
+                kind: HirExprKind::Panic(Box::new(HirPanic {
                     fmt: None,
                     args: hargs,
-                },
+                })),
                 ty: TY_NEVER,
                 span,
             });
@@ -286,10 +286,10 @@ impl<'a> BodyChecker<'a> {
         }
         if self.sema.config.freestanding || self.sema.panic_handler.is_some() {
             return Ok(HirExpr {
-                kind: HirExprKind::Panic {
+                kind: HirExprKind::Panic(Box::new(HirPanic {
                     fmt: Some(String::from(fmt)),
                     args: Vec::new(),
-                },
+                })),
                 ty: TY_NEVER,
                 span,
             });
@@ -299,10 +299,10 @@ impl<'a> BodyChecker<'a> {
             .all(|h| is_direct_panic_ty(&self.sema.types, h.ty));
         if hargs.is_empty() || (all_direct && !fmt_has_complex_spec(fmt)) {
             return Ok(HirExpr {
-                kind: HirExprKind::Panic {
+                kind: HirExprKind::Panic(Box::new(HirPanic {
                     fmt: Some(String::from(fmt)),
                     args: hargs,
-                },
+                })),
                 ty: TY_NEVER,
                 span,
             });
@@ -335,24 +335,24 @@ impl<'a> BodyChecker<'a> {
                 span,
             )?;
             let panic_call = HirExpr {
-                kind: HirExprKind::Panic {
+                kind: HirExprKind::Panic(Box::new(HirPanic {
                     fmt: Some(String::from("{}")),
                     args: vec![HirExpr {
                         kind: HirExprKind::Local(buf_lid),
                         ty: str_ty,
                         span,
                     }],
-                },
+                })),
                 ty: TY_NEVER,
                 span,
             };
             return Ok(HirExpr {
                 kind: HirExprKind::Block {
                     label_id: None,
-                    block: HirBlock {
+                    block: Box::new(HirBlock {
                         stmts: vec![
                             HirStmt::Let {
-                                pat: HirPat {
+                                pat: Box::new(HirPat {
                                     kind: HirPatKind::Binding {
                                         local: buf_lid,
                                         by_ref: false,
@@ -360,15 +360,15 @@ impl<'a> BodyChecker<'a> {
                                     },
                                     ty: str_ty,
                                     span,
-                                },
-                                init: Some(HirExpr {
+                                }),
+                                init: Some(Box::new(HirExpr {
                                     kind: HirExprKind::CallDirect {
                                         callee: str_new_fid,
                                         args: Vec::new(),
                                     },
                                     ty: str_ty,
                                     span,
-                                }),
+                                })),
                                 span,
                             },
                             HirStmt::Expr {
@@ -379,17 +379,17 @@ impl<'a> BodyChecker<'a> {
                         tail: Some(Box::new(panic_call)),
                         ty: TY_NEVER,
                         span,
-                    },
+                    }),
                 },
                 ty: TY_NEVER,
                 span,
             });
         }
         Ok(HirExpr {
-            kind: HirExprKind::Panic {
+            kind: HirExprKind::Panic(Box::new(HirPanic {
                 fmt: Some(String::from(fmt)),
                 args: hargs,
-            },
+            })),
             ty: TY_NEVER,
             span,
         })
@@ -650,10 +650,10 @@ impl<'a> BodyChecker<'a> {
                 return Ok(HirExpr {
                     kind: HirExprKind::Block {
                         label_id: None,
-                        block: HirBlock {
+                        block: Box::new(HirBlock {
                             stmts: vec![
                                 HirStmt::Let {
-                                    pat: HirPat {
+                                    pat: Box::new(HirPat {
                                         kind: HirPatKind::Binding {
                                             local: buf_lid,
                                             by_ref: false,
@@ -661,15 +661,15 @@ impl<'a> BodyChecker<'a> {
                                         },
                                         ty: str_ty,
                                         span,
-                                    },
-                                    init: Some(HirExpr {
+                                    }),
+                                    init: Some(Box::new(HirExpr {
                                         kind: HirExprKind::CallDirect {
                                             callee: str_new_fid,
                                             args: Vec::new(),
                                         },
                                         ty: str_ty,
                                         span,
-                                    }),
+                                    })),
                                     span,
                                 },
                                 HirStmt::Expr {
@@ -680,7 +680,7 @@ impl<'a> BodyChecker<'a> {
                             tail: Some(Box::new(write_all_call)),
                             ty: io_res_ty,
                             span,
-                        },
+                        }),
                     },
                     ty: io_res_ty,
                     span,
@@ -742,24 +742,24 @@ impl<'a> BodyChecker<'a> {
                     span,
                 };
                 let dyn_write_call = HirExpr {
-                    kind: HirExprKind::DynMethodCall {
+                    kind: HirExprKind::DynMethodCall(Box::new(HirDynMethodCall {
                         receiver: Box::new(w_init),
                         slot: slot_idx,
                         args: vec![as_str_call],
                         self_param_ty: TY_USIZE,
                         param_tys: vec![str_ref_ty],
                         ret_ty: fmt_res_ty,
-                    },
+                    })),
                     ty: fmt_res_ty,
                     span,
                 };
                 return Ok(HirExpr {
                     kind: HirExprKind::Block {
                         label_id: None,
-                        block: HirBlock {
+                        block: Box::new(HirBlock {
                             stmts: vec![
                                 HirStmt::Let {
-                                    pat: HirPat {
+                                    pat: Box::new(HirPat {
                                         kind: HirPatKind::Binding {
                                             local: buf_lid,
                                             by_ref: false,
@@ -767,15 +767,15 @@ impl<'a> BodyChecker<'a> {
                                         },
                                         ty: str_ty,
                                         span,
-                                    },
-                                    init: Some(HirExpr {
+                                    }),
+                                    init: Some(Box::new(HirExpr {
                                         kind: HirExprKind::CallDirect {
                                             callee: str_new_fid,
                                             args: Vec::new(),
                                         },
                                         ty: str_ty,
                                         span,
-                                    }),
+                                    })),
                                     span,
                                 },
                                 HirStmt::Expr {
@@ -786,7 +786,7 @@ impl<'a> BodyChecker<'a> {
                             tail: Some(Box::new(dyn_write_call)),
                             ty: fmt_res_ty,
                             span,
-                        },
+                        }),
                     },
                     ty: fmt_res_ty,
                     span,
@@ -865,24 +865,24 @@ impl<'a> BodyChecker<'a> {
                     span,
                 };
                 let dyn_write_call = HirExpr {
-                    kind: HirExprKind::DynMethodCall {
+                    kind: HirExprKind::DynMethodCall(Box::new(HirDynMethodCall {
                         receiver: Box::new(w_init),
                         slot: slot_idx,
                         args: vec![as_bytes_call],
                         self_param_ty: TY_USIZE,
                         param_tys: vec![u8_slice_ref],
                         ret_ty: io_res_ty,
-                    },
+                    })),
                     ty: io_res_ty,
                     span,
                 };
                 return Ok(HirExpr {
                     kind: HirExprKind::Block {
                         label_id: None,
-                        block: HirBlock {
+                        block: Box::new(HirBlock {
                             stmts: vec![
                                 HirStmt::Let {
-                                    pat: HirPat {
+                                    pat: Box::new(HirPat {
                                         kind: HirPatKind::Binding {
                                             local: buf_lid,
                                             by_ref: false,
@@ -890,15 +890,15 @@ impl<'a> BodyChecker<'a> {
                                         },
                                         ty: str_ty,
                                         span,
-                                    },
-                                    init: Some(HirExpr {
+                                    }),
+                                    init: Some(Box::new(HirExpr {
                                         kind: HirExprKind::CallDirect {
                                             callee: str_new_fid,
                                             args: Vec::new(),
                                         },
                                         ty: str_ty,
                                         span,
-                                    }),
+                                    })),
                                     span,
                                 },
                                 HirStmt::Expr {
@@ -909,7 +909,7 @@ impl<'a> BodyChecker<'a> {
                             tail: Some(Box::new(dyn_write_call)),
                             ty: io_res_ty,
                             span,
-                        },
+                        }),
                     },
                     ty: io_res_ty,
                     span,
@@ -1005,10 +1005,10 @@ impl<'a> BodyChecker<'a> {
                 return Ok(HirExpr {
                     kind: HirExprKind::Block {
                         label_id: None,
-                        block: HirBlock {
+                        block: Box::new(HirBlock {
                             stmts: vec![
                                 HirStmt::Let {
-                                    pat: HirPat {
+                                    pat: Box::new(HirPat {
                                         kind: HirPatKind::Binding {
                                             local: buf_lid,
                                             by_ref: false,
@@ -1016,15 +1016,15 @@ impl<'a> BodyChecker<'a> {
                                         },
                                         ty: str_ty,
                                         span,
-                                    },
-                                    init: Some(HirExpr {
+                                    }),
+                                    init: Some(Box::new(HirExpr {
                                         kind: HirExprKind::CallDirect {
                                             callee: str_new_fid,
                                             args: Vec::new(),
                                         },
                                         ty: str_ty,
                                         span,
-                                    }),
+                                    })),
                                     span,
                                 },
                                 HirStmt::Expr {
@@ -1035,7 +1035,7 @@ impl<'a> BodyChecker<'a> {
                             tail: Some(Box::new(wf_call)),
                             ty: wf_sig.ret,
                             span,
-                        },
+                        }),
                     },
                     ty: wf_sig.ret,
                     span,
@@ -1100,24 +1100,24 @@ impl<'a> BodyChecker<'a> {
                         span,
                     };
                     let wf_call = HirExpr {
-                        kind: HirExprKind::DynMethodCall {
+                        kind: HirExprKind::DynMethodCall(Box::new(HirDynMethodCall {
                             receiver: Box::new(w_init),
                             slot: slot_idx,
                             args: vec![args_val],
                             self_param_ty: TY_USIZE,
                             param_tys: vec![arg_ty],
                             ret_ty,
-                        },
+                        })),
                         ty: ret_ty,
                         span,
                     };
                     return Ok(HirExpr {
                         kind: HirExprKind::Block {
                             label_id: None,
-                            block: HirBlock {
+                            block: Box::new(HirBlock {
                                 stmts: vec![
                                     HirStmt::Let {
-                                        pat: HirPat {
+                                        pat: Box::new(HirPat {
                                             kind: HirPatKind::Binding {
                                                 local: buf_lid,
                                                 by_ref: false,
@@ -1125,15 +1125,15 @@ impl<'a> BodyChecker<'a> {
                                             },
                                             ty: str_ty,
                                             span,
-                                        },
-                                        init: Some(HirExpr {
+                                        }),
+                                        init: Some(Box::new(HirExpr {
                                             kind: HirExprKind::CallDirect {
                                                 callee: str_new_fid,
                                                 args: Vec::new(),
                                             },
                                             ty: str_ty,
                                             span,
-                                        }),
+                                        })),
                                         span,
                                     },
                                     HirStmt::Expr {
@@ -1144,7 +1144,7 @@ impl<'a> BodyChecker<'a> {
                                 tail: Some(Box::new(wf_call)),
                                 ty: ret_ty,
                                 span,
-                            },
+                            }),
                         },
                         ty: ret_ty,
                         span,
@@ -1175,7 +1175,7 @@ impl<'a> BodyChecker<'a> {
         let blk_lid = self.sema.fresh_label_id();
         let w_lid = self.alloc_local(String::from("__fmt_w"), w_ref_ty, false, false, span);
         let mut stmts = vec![HirStmt::Let {
-            pat: HirPat {
+            pat: Box::new(HirPat {
                 kind: HirPatKind::Binding {
                     local: w_lid,
                     by_ref: false,
@@ -1183,8 +1183,8 @@ impl<'a> BodyChecker<'a> {
                 },
                 ty: w_ref_ty,
                 span,
-            },
-            init: Some(w_init),
+            }),
+            init: Some(Box::new(w_init)),
             span,
         }];
 
@@ -1199,17 +1199,17 @@ impl<'a> BodyChecker<'a> {
             }
             let err_lid = this.alloc_local(String::from("__fmt_e"), err_ty, false, false, span);
             let mexpr = HirExpr {
-                kind: HirExprKind::Match {
+                kind: HirExprKind::Match(Box::new(HirMatch {
                     scrutinee: Box::new(call),
                     drop_before_else: false,
                     arms: vec![
                         HirMatchArm {
                             pat: HirPat {
-                                kind: HirPatKind::EnumVariant {
+                                kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                                     variant_idx: ok_idx,
                                     discriminant: ok_disc,
                                     fields: Vec::new(),
-                                },
+                                })),
                                 ty: fmt_res_ty,
                                 span,
                             },
@@ -1223,7 +1223,7 @@ impl<'a> BodyChecker<'a> {
                         },
                         HirMatchArm {
                             pat: HirPat {
-                                kind: HirPatKind::EnumVariant {
+                                kind: HirPatKind::EnumVariant(Box::new(HirEnumVariantPat {
                                     variant_idx: err_idx,
                                     discriminant: err_disc,
                                     fields: vec![(
@@ -1238,7 +1238,7 @@ impl<'a> BodyChecker<'a> {
                                             span,
                                         },
                                     )],
-                                },
+                                })),
                                 ty: fmt_res_ty,
                                 span,
                             },
@@ -1247,7 +1247,7 @@ impl<'a> BodyChecker<'a> {
                                 kind: HirExprKind::Break {
                                     label_id: blk_lid,
                                     value: Some(Box::new(HirExpr {
-                                        kind: HirExprKind::EnumInit {
+                                        kind: HirExprKind::EnumInit(Box::new(HirEnumInit {
                                             variant_idx: err_idx,
                                             discriminant: err_disc,
                                             fields: vec![(
@@ -1258,7 +1258,7 @@ impl<'a> BodyChecker<'a> {
                                                     span,
                                                 },
                                             )],
-                                        },
+                                        })),
                                         ty: fmt_res_ty,
                                         span,
                                     })),
@@ -1269,7 +1269,7 @@ impl<'a> BodyChecker<'a> {
                             span,
                         },
                     ],
-                },
+                })),
                 ty: TY_UNIT,
                 span,
             };
@@ -1512,7 +1512,7 @@ impl<'a> BodyChecker<'a> {
                                         span,
                                     );
                                     inner_stmts.push(HirStmt::Let {
-                                        pat: HirPat {
+                                        pat: Box::new(HirPat {
                                             kind: HirPatKind::Binding {
                                                 local: f_lid,
                                                 by_ref: false,
@@ -1520,8 +1520,8 @@ impl<'a> BodyChecker<'a> {
                                             },
                                             ty: formatter_ty,
                                             span,
-                                        },
-                                        init: Some(mk),
+                                        }),
+                                        init: Some(Box::new(mk)),
                                         span,
                                     });
                                     let f_ref_ty = this.sema.types.intern_ref(true, formatter_ty);
@@ -1540,14 +1540,14 @@ impl<'a> BodyChecker<'a> {
                                 };
                                 let f_ref_ty = this.sema.types.intern_ref(true, formatter_ty);
                                 let call = HirExpr {
-                                    kind: HirExprKind::DynMethodCall {
+                                    kind: HirExprKind::DynMethodCall(Box::new(HirDynMethodCall {
                                         receiver: Box::new(dyn_recv),
                                         slot: slot_idx,
                                         args: vec![fmtr_arg],
                                         self_param_ty: TY_USIZE,
                                         param_tys: vec![f_ref_ty],
                                         ret_ty: fmt_res_ty,
-                                    },
+                                    })),
                                     ty: fmt_res_ty,
                                     span,
                                 };
@@ -1557,12 +1557,12 @@ impl<'a> BodyChecker<'a> {
                                     HirExpr {
                                         kind: HirExprKind::Block {
                                             label_id: None,
-                                            block: HirBlock {
+                                            block: Box::new(HirBlock {
                                                 stmts: inner_stmts,
                                                 tail: Some(Box::new(call)),
                                                 ty: fmt_res_ty,
                                                 span,
-                                            },
+                                            }),
                                         },
                                         ty: fmt_res_ty,
                                         span,
@@ -1664,7 +1664,7 @@ impl<'a> BodyChecker<'a> {
                                     span,
                                 );
                                 inner_stmts.push(HirStmt::Let {
-                                    pat: HirPat {
+                                    pat: Box::new(HirPat {
                                         kind: HirPatKind::Binding {
                                             local: f_lid,
                                             by_ref: false,
@@ -1672,8 +1672,8 @@ impl<'a> BodyChecker<'a> {
                                         },
                                         ty: formatter_ty,
                                         span,
-                                    },
-                                    init: Some(mk),
+                                    }),
+                                    init: Some(Box::new(mk)),
                                     span,
                                 });
                                 let f_ref_ty = this.sema.types.intern_ref(true, formatter_ty);
@@ -1701,12 +1701,12 @@ impl<'a> BodyChecker<'a> {
                             Ok(Some(HirExpr {
                                 kind: HirExprKind::Block {
                                     label_id: None,
-                                    block: HirBlock {
+                                    block: Box::new(HirBlock {
                                         stmts: inner_stmts,
                                         tail: Some(Box::new(call)),
                                         ty: fmt_res_ty,
                                         span,
-                                    },
+                                    }),
                                 },
                                 ty: fmt_res_ty,
                                 span,
@@ -2421,10 +2421,10 @@ impl<'a> BodyChecker<'a> {
                         HirExpr {
                             kind: HirExprKind::Block {
                                 label_id: None,
-                                block: HirBlock {
+                                block: Box::new(HirBlock {
                                     stmts: vec![
                                         HirStmt::Let {
-                                            pat: HirPat {
+                                            pat: Box::new(HirPat {
                                                 kind: HirPatKind::Binding {
                                                     local: pad_buf_lid,
                                                     by_ref: false,
@@ -2432,15 +2432,15 @@ impl<'a> BodyChecker<'a> {
                                                 },
                                                 ty: str_ty,
                                                 span,
-                                            },
-                                            init: Some(HirExpr {
+                                            }),
+                                            init: Some(Box::new(HirExpr {
                                                 kind: HirExprKind::CallDirect {
                                                     callee: str_new_fid,
                                                     args: Vec::new(),
                                                 },
                                                 ty: str_ty,
                                                 span,
-                                            }),
+                                            })),
                                             span,
                                         },
                                         HirStmt::Expr {
@@ -2451,7 +2451,7 @@ impl<'a> BodyChecker<'a> {
                                     tail: Some(Box::new(pad_call)),
                                     ty: fmt_res_ty,
                                     span,
-                                },
+                                }),
                             },
                             ty: fmt_res_ty,
                             span,
@@ -2465,7 +2465,7 @@ impl<'a> BodyChecker<'a> {
         }
 
         let ok_tail = HirExpr {
-            kind: HirExprKind::EnumInit {
+            kind: HirExprKind::EnumInit(Box::new(HirEnumInit {
                 variant_idx: ok_idx,
                 discriminant: ok_disc,
                 fields: vec![(
@@ -2476,19 +2476,19 @@ impl<'a> BodyChecker<'a> {
                         span,
                     },
                 )],
-            },
+            })),
             ty: fmt_res_ty,
             span,
         };
         Ok(HirExpr {
             kind: HirExprKind::Block {
                 label_id: Some(blk_lid),
-                block: HirBlock {
+                block: Box::new(HirBlock {
                     stmts,
                     tail: Some(Box::new(ok_tail)),
                     ty: fmt_res_ty,
                     span,
-                },
+                }),
             },
             ty: fmt_res_ty,
             span,

@@ -3381,14 +3381,42 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         };
         let msg = PanicFn::InvalidEnumValue;
         self.check_int_fits(ov, src_ty, e.backing_ty, msg);
-        let wide = |t: TypeId| self.types().int_info(t).is_none_or(|(_, b)| b > 64);
-        if e.non_exhaustive || wide(src_ty) || wide(e.backing_ty) {
+        if e.non_exhaustive {
             return;
         }
-        let v = self.as_scalar(ov, src_ty);
-        let named = self.is_named_enum_value(v, &e);
+        let narrow = |t: TypeId| self.types().int_info(t).is_some_and(|(_, b)| b <= 64);
+        let named = if narrow(src_ty) && narrow(e.backing_ty) {
+            let v = self.as_scalar(ov, src_ty);
+            self.is_named_enum_value(v, &e)
+        } else {
+            // A value that fits the tag type converts to it unchanged.
+            let tag = self.cast_val(HirCastKind::IntToInt, ov, None, src_ty, e.backing_ty);
+            let (words, signed) = self.int_words(tag, e.backing_ty);
+            self.names_enum_value(&words, signed, enum_ty, &e)
+        };
         let out = self.b.binop_imm(BinOp::Eq, named, 0);
         self.check_or_panic(out, msg);
+    }
+
+    /// Whether `words`, a value of the tag type of the enum `enum_ty`, is the
+    /// value of one of its fields.
+    fn names_enum_value(
+        &mut self,
+        words: &IntWords,
+        signed: bool,
+        enum_ty: TypeId,
+        e: &EnumInfo,
+    ) -> ValueId {
+        if let &IntWords::Word(v) = words {
+            return self.is_named_enum_value(v, e);
+        }
+        let mut any = self.b.imm(0);
+        for f in &e.fields {
+            let v = tag_value(self.types(), enum_ty, f.value());
+            let eq = self.words_match(words, &v, &v, signed);
+            any = self.b.binop(BinOp::Or, any, eq);
+        }
+        any
     }
 
     /// Whether `v` is the value of one of the fields of the enum `e`, whose
@@ -5398,21 +5426,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         // `else`, and any, with none.
         let corrupt = PanicFn::CorruptSwitch;
         let exhaustive = match self.types().get(disc_ty).clone() {
-            TypeKind::Enum(e)
-                if !e.non_exhaustive
-                    && self
-                        .types()
-                        .int_info(e.backing_ty)
-                        .is_some_and(|i| i.1 <= 64) =>
-            {
-                Some(e)
-            }
+            TypeKind::Enum(e) if !e.non_exhaustive => Some(e),
             _ => None,
         };
-        if let (Some(_), Some(e), true, IntWords::Word(disc)) =
-            (else_expr, exhaustive, self.safety, disc)
-        {
-            let named = self.is_named_enum_value(disc, &e);
+        if let (Some(_), Some(e), true) = (else_expr, exhaustive, self.safety) {
+            let named = self.names_enum_value(&disc, signed, disc_ty, &e);
             let out = self.b.binop_imm(BinOp::Eq, named, 0);
             self.check_or_panic(out, corrupt);
         }

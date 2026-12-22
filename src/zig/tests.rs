@@ -2776,6 +2776,69 @@ fn safe_modes_check_each_vector_lane() {
     }
 }
 
+/// `@enumFromInt` and a `switch` with an `else` on an exhaustive enum check
+/// that the value is one of the enum's fields at the full width of the
+/// operand and of the tag type.
+#[test]
+fn an_enum_value_is_checked_at_the_tag_type_width() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let prelude = "const E = enum(u100) { a = 0, b = 1 << 90 };\nconst F = enum(u200) { a = 0, b = 1 << 150 };\nconst S = enum(u8) { a = 0, b = 1 };\n";
+    let cases = [
+        (
+            "var x: u100 = 1 << 64; _ = &x; const e: E = @enumFromInt(x); return @intFromBool(e == .a);",
+            aborted,
+        ),
+        (
+            "var x: u200 = 1 << 128; _ = &x; const e: F = @enumFromInt(x); return @intFromBool(e == .a);",
+            aborted,
+        ),
+        (
+            "var x: u200 = (1 << 150) | (1 << 64); _ = &x; const e: F = @enumFromInt(x); return @intFromBool(e == .b);",
+            aborted,
+        ),
+        (
+            "var x: u100 = 7; _ = &x; const e: S = @enumFromInt(x); return @intFromEnum(e);",
+            aborted,
+        ),
+        (
+            "var x: u8 = 3; _ = &x; const e: E = @enumFromInt(x); return @intFromBool(e == .a);",
+            aborted,
+        ),
+        (
+            "var x: u100 = 1 << 90; _ = &x; const e: E = @enumFromInt(x); return @intFromBool(e == .b);",
+            1,
+        ),
+        (
+            "var x: u200 = 1 << 150; _ = &x; const e: F = @enumFromInt(x); return @intFromBool(e == .b);",
+            1,
+        ),
+        (
+            "var x: u8 = 0; _ = &x; const e: E = @enumFromInt(x); return @intFromBool(e == .a);",
+            1,
+        ),
+        (
+            "var x: u100 = 1; _ = &x; const e: S = @enumFromInt(x); return @intFromEnum(e);",
+            1,
+        ),
+        (
+            "var x: u100 = 1 << 64; _ = &x; const p: *E = @ptrCast(&x); return switch (p.*) { .a => 1, else => 2 };",
+            aborted,
+        ),
+        (
+            "var x: u200 = 1 << 128; _ = &x; const p: *F = @ptrCast(&x); return switch (p.*) { .a => 1, else => 2 };",
+            aborted,
+        ),
+        (
+            "var x: u100 = 1 << 90; _ = &x; const p: *E = @ptrCast(&x); return switch (p.*) { .a => 1, else => 2 };",
+            2,
+        ),
+    ];
+    for (body, want) in cases {
+        let src = format!("{prelude}pub fn main() u8 {{\n    {body}\n}}\n");
+        assert_eq!(vm_status_in(&src, BuildMode::Debug), want, "{body}");
+    }
+}
+
 /// The safety check of a union field compares the tags at their full width
 /// and passes the active and the accessed tags to the panic handler by
 /// value when the tag is wider than 64 bits, as for a narrower one.

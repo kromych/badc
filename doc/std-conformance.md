@@ -260,7 +260,7 @@ atomic ([`_Atomic` objects](#_atomic-objects)). Under `--msvc` it and
   [C11 and C23](#c11-and-c23) are available in every dialect. Not implemented:
   `nullptr`, `auto`
   type inference, `_BitInt`, `#elifdef` and `#elifndef`,
-  `__has_c_attribute`, digit separators, `u8` character constants, the
+  digit separators, `u8` character constants, the
   `alignas`, `alignof`, and `thread_local` keywords, a label before a
   declaration, `unreachable`, one-argument `va_start`, and `<stdbit.h>`.
 
@@ -777,11 +777,17 @@ Other attributes, such as `format`, `pure`, `const`, and `fallthrough`,
 are parsed and discarded without a diagnostic.
 `__has_attribute` answers 1 for each GNU attribute badc applies or accepts,
 `dllexport` and `dllimport` on the PE targets only, `availability` on the
-Darwin targets only, and 0 otherwise. The `[[...]]` form honors
-the attributes without arguments plus `aligned`, `constructor`,
-`deprecated`, and `destructor`. It drops any other attribute with arguments, so
-`[[gnu::section("x")]]` has no effect while `__attribute__((section("x")))`
-does.
+Darwin targets only, and 0 otherwise. `__has_c_attribute` answers
+202311 for `deprecated`, `fallthrough`, `maybe_unused`, `noreturn`, and
+`_Noreturn`, and 0 for `nodiscard`, `unsequenced`, and `reproducible`,
+which are parsed and discarded: a discarded result is not diagnosed. A
+`gnu::` name answers as `__has_attribute` does, and a `clang::` name 1 for
+`availability`, `unavailable`, and `address_space`, and on the Wasm targets
+for `import_module`, `import_name`, and `export_name`. The `[[...]]` form
+applies the GNU attributes as `__attribute__` does, with or without the
+`gnu::` prefix: `[[gnu::section("x")]]` places the declaration in section
+`x`. gcc and clang ignore a GNU attribute written there without the
+prefix. TODO(#3326): ignore it with a warning, as they do.
 
 **Vector arguments.** A `vector_size(N)` value crosses a call in the SIMD
 argument registers. The System V AMD64 psABI (3.2.3) classes a 16-byte vector

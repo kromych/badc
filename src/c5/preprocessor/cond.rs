@@ -42,13 +42,13 @@ impl Preprocessor {
         if let Some(aro) = &self.aro {
             return aro.operator(name);
         }
-        let ops = [
-            "__has_builtin",
-            "__has_attribute",
-            "__has_feature",
-            "__has_extension",
-        ];
-        ops.contains(&name).then_some(Operand::Name)
+        match name {
+            "__has_builtin" | "__has_attribute" | "__has_feature" | "__has_extension" => {
+                Some(Operand::Name)
+            }
+            "__has_c_attribute" => Some(Operand::Attribute),
+            _ => None,
+        }
     }
 
     /// The value of the feature-check operator `op` for `operand`.
@@ -68,6 +68,7 @@ impl Preprocessor {
                     };
                 builtins::has_feature(operand, self.std.0, who, extension)
             }
+            "__has_c_attribute" => return c_attribute(operand, self.target),
             _ => has_attribute(operand, self.target),
         };
         known as u32
@@ -1336,6 +1337,51 @@ pub(super) fn balanced_operand<'a>(
         j += 1;
     }
     None
+}
+
+/// The attributes only clang spells, as `clang::`; the last three on the
+/// WebAssembly targets alone.
+const CLANG_ATTRIBUTES: [&str; 6] = [
+    "availability",
+    "unavailable",
+    "address_space",
+    "import_module",
+    "import_name",
+    "export_name",
+];
+
+/// `__has_c_attribute(NAME)` on `target` (C23 6.10.1): 202311 for a
+/// standard attribute the parser applies or accepts, as gcc gives it; for a
+/// `gnu::` name what `__has_attribute` reports; for a `clang::` name 1 where
+/// clang has it; else 0.
+pub(super) fn c_attribute(operand: &str, target: Target) -> u32 {
+    fn bare(n: &str) -> &str {
+        let n = n.trim();
+        let core = n.strip_prefix("__").and_then(|c| c.strip_suffix("__"));
+        core.filter(|c| !c.is_empty()).unwrap_or(n)
+    }
+    let Some((vendor, name)) = operand.split_once("::") else {
+        let standard = [
+            "deprecated",
+            "fallthrough",
+            "maybe_unused",
+            "noreturn",
+            "_Noreturn",
+        ];
+        return if standard.contains(&bare(operand)) {
+            202311
+        } else {
+            0
+        };
+    };
+    let name = bare(name);
+    let clang = CLANG_ATTRIBUTES.iter().position(|&c| c == name);
+    let known = match bare(vendor) {
+        "gnu" => clang.is_none() && has_attribute(name, target),
+        "clang" => clang.is_some_and(|i| i < 3 || target.is_wasm()),
+        _ => false,
+    };
+    known as u32
 }
 
 /// `__has_attribute(NAME)` on `target`: `dllimport` / `dllexport` are known

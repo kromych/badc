@@ -676,6 +676,7 @@ pub(super) const OPERATORS: &[&str] = &[
     "__has_embed",
     "__has_builtin",
     "__has_attribute",
+    "__has_c_attribute",
 ];
 
 pub(super) fn is_operator_name(name: &str) -> bool {

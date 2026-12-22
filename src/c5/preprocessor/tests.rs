@@ -7223,6 +7223,44 @@ fn has_feature_reports_what_gcc_reports_for_what_badc_implements() {
     assert_eq!(on(Target::LinuxAarch64), "1 0 0 0 0 0");
 }
 
+/// `__has_c_attribute` (C23 6.10.1) in every mode, where gcc 16 and clang
+/// define it: gcc's 202311 for a standard attribute the parser applies or
+/// accepts, 0 for one it skips; `gnu::` as `__has_attribute`, without the
+/// attributes only clang spells; `clang::` for those, as clang 23 has them.
+#[test]
+fn has_c_attribute_reports_what_the_parser_applies() {
+    let probe = "#ifdef __has_c_attribute\nops\n#endif\n\
+                 s __has_c_attribute(deprecated) __has_c_attribute(__fallthrough__) \
+                 __has_c_attribute(_Noreturn) __has_c_attribute(nodiscard) \
+                 __has_c_attribute(unsequenced)\n\
+                 g __has_c_attribute(gnu::packed) __has_c_attribute(__gnu__::__packed__) \
+                 __has_c_attribute(gnu::dllimport) __has_c_attribute(gnu::availability) \
+                 __has_c_attribute(gnu::no_such)\n\
+                 c __has_c_attribute(clang::availability) \
+                 __has_c_attribute(clang::import_module) __has_c_attribute(clang::packed) \
+                 __has_c_attribute(msvc::noinline)\n\
+                 #if __has_c_attribute(gnu::packed) && !__has_c_attribute(bogus)\nif\n#endif\n";
+    let lines = |target: Target, std: &str| {
+        let mut pp = Preprocessor::new("t.c", target, "0");
+        pp.set_std(crate::c5::CStd::from_dialect(std).unwrap());
+        let out = pp.process(probe).unwrap();
+        out.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let standard = "s 202311 202311 202311 0 0";
+    for std in ["c17", "c23", "gnu89"] {
+        let linux = ["ops", standard, "g 1 1 0 0 0", "c 1 0 0 0", "if"];
+        assert_eq!(lines(Target::LinuxX64, std), linux, "{std}");
+    }
+    let windows = ["ops", standard, "g 1 1 1 0 0", "c 1 0 0 0", "if"];
+    assert_eq!(lines(Target::WindowsAarch64, "c17"), windows);
+    let wasm = ["ops", standard, "g 1 1 0 0 0", "c 1 1 0 0", "if"];
+    assert_eq!(lines(Target::Wasm32Wasi, "c17"), wasm);
+}
+
 #[test]
 fn has_attribute_reports_what_the_parser_applies() {
     let names = [

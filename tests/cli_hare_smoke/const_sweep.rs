@@ -535,7 +535,7 @@ fn check_module(prelude: &str, all: &[Case], on: &[bool]) -> (String, usize) {
 /// a diagnostic.
 type Checker<'a> = &'a dyn Fn(&str) -> Option<BTreeSet<usize>>;
 
-fn badc_refused(src: &str) -> Option<BTreeSet<usize>> {
+pub(super) fn badc_refused(src: &str) -> Option<BTreeSet<usize>> {
     let mut opts = badc::hare::CheckOptions::new(badc::Target::host());
     opts.read_env_tds = false;
     opts.max_errors = usize::MAX;
@@ -778,7 +778,7 @@ fn cli_hare_constant_and_run_time_evaluation_agree() {
 }
 
 /// The lines of `src` harec refuses, or None when it stops without one.
-fn harec_refused(reference: &Path, dir: &Path, src: &str) -> Option<BTreeSet<usize>> {
+pub(super) fn harec_refused(reference: &Path, dir: &Path, src: &str) -> Option<BTreeSet<usize>> {
     let path = dir.join("harec_check.ha");
     std::fs::write(&path, src).expect("write");
     let out = Command::new(reference.join("harec"))
@@ -789,13 +789,13 @@ fn harec_refused(reference: &Path, dir: &Path, src: &str) -> Option<BTreeSet<usi
         .expect("run harec");
     let lines: BTreeSet<usize> = String::from_utf8_lossy(&out.stderr)
         .lines()
-        .filter(|l| l.contains(": error: "))
+        .filter(|l| l.contains(": error: ") || l.contains(": syntax error: "))
         .filter_map(|l| l.split(':').nth(1)?.parse().ok())
         .collect();
     (out.status.success() || !lines.is_empty()).then_some(lines)
 }
 
-const STUB: &str = "#include <stdlib.h>\n#include <string.h>\n\
+pub(super) const STUB: &str = "#include <stdlib.h>\n#include <string.h>\n\
 void abort_fixed(void) __asm__(\"_rt.abort_fixed\");\nvoid abort_fixed(void) { abort(); }\n\
 void abort_(void) __asm__(\"_rt.abort\");\nvoid abort_(void) { abort(); }\n\
 void *rt_memcpy(void *d, const void *s, size_t n) __asm__(\"_rt.memcpy\");\n\

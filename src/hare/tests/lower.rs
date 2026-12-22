@@ -2550,3 +2550,81 @@ export fn main() void = { _ = test_main(); };
 ";
     run_vm_and_jit(src, 0);
 }
+
+/// A cast, type test, or assertion gives its type as the hint to its operand
+/// (specification 6.7.36.2), and an if, switch, or for promotes a constant
+/// branch assignable to the hint before it reduces the branch types
+/// (6.7.43.11, 6.7.44.19, 6.7.45.10): `if (r < 0) 0 else r` under `u32` is a
+/// `(i32 | u32)`, whichever branch comes first.
+#[test]
+fn a_cast_gives_its_type_to_the_constants_it_converts() {
+    let src = "
+fn f(r: i32) u32 = (if (r < 0) 0 else if (r > 255) 255 else r): u32;
+fn g(r: i32) u32 = (if (r >= 0) r else 0): u32;
+fn s(r: i32) u32 = (switch (r) { case 1 => yield 0; case => yield r; }): u32;
+fn l(r: i32) u32 = (for (let i = 0; i < 1; i += 1) { if (r < 0) break 0; } else r): u32;
+fn t(r: i32) bool = (if (r < 0) 0 else r) is u32;
+export fn test_main() int = {
+\tlet ins: [6]i32 = [-5, 0, 7, 255, 256, 100000];
+\tlet outs: [6]u32 = [0, 0, 7, 255, 255, 255];
+\tfor (let i = 0z; i < len(ins); i += 1) {
+\t\tif (f(ins[i]) != outs[i]) return 1 + i: int;
+\t};
+\tif (g(-5) != 0 || g(7) != 7) return 10;
+\tif (s(1) != 0 || s(9) != 9) return 11;
+\tif (l(-5) != 0 || l(9) != 9) return 12;
+\tif (!t(-5) || t(7)) return 13;
+\tlet x: f32 = 0.1;
+\tif (x != 0.1f32) return 14;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// A hint every branch is assignable to is the result type (specification
+/// 6.7.43.11, 6.7.45.10, 6.7.46.12), also when one constant is the only
+/// branch with a value.
+#[test]
+fn a_hint_types_the_only_constant_branch() {
+    let src = "
+fn m(x: (int | uint | str)) int = {
+\tfor (true) {
+\t\tlet y: int = match (x) { case int => yield 42; case uint => abort(); case str => break; };
+\t\treturn y;
+\t};
+\treturn 0;
+};
+fn i(c: bool) u8 = { let y: u8 = if (c) 200 else return 1; return y; };
+fn s(n: int) f32 = { let y: f32 = switch (n) { case 1 => yield 0.5; case => return 0.0; }; return y; };
+export fn test_main() int = {
+\tif (m(1) != 42 || m(\"a\") != 0) return 1;
+\tif (i(true) != 200 || i(false) != 1) return 2;
+\tif (s(1) != 0.5f32 || s(2) != 0.0f32) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}
+
+/// An unsuffixed literal above the maximum of i64 is a flexible integer
+/// (specification 6.7.10, 6.6.10.4): its negation fits i64 (6.7.35.3), and
+/// one less spans both operands (6.11.2), so its default type is u64.
+#[test]
+fn a_literal_above_the_maximum_of_i64_is_flexible() {
+    let src = "
+export fn test_main() int = {
+\tlet b: i64 = -9223372036854775808;
+\tif (b != -9223372036854775807 - 1) return 1;
+\tlet c = 9223372036854775808 - 1;
+\tlet t: (i64 | u64) = c;
+\tif (!(t is u64)) return 2;
+\tif (c != 9223372036854775807) return 3;
+\treturn 0;
+};
+export fn main() void = { _ = test_main(); };
+";
+    run_vm_and_jit(src, 0);
+}

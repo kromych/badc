@@ -6,6 +6,8 @@ use std::process::{Command, Output, Stdio};
 
 #[path = "cli_hare_smoke/const_sweep.rs"]
 mod const_sweep;
+#[path = "cli_hare_smoke/type_hints.rs"]
+mod type_hints;
 
 fn badc_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_badc"))

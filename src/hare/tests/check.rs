@@ -1832,3 +1832,36 @@ fn a_nullable_pointer_type_test_names_its_referent() {
         assert!(format!("{err}").contains("invalid type"), "{bad}: {err}");
     }
 }
+
+/// A constant takes a hint's type only where a hint reaches it: a binding
+/// without a type gives none, a block reduces its yields' types without
+/// the hint (specification 6.7.50.8), a float literal is flexible whatever
+/// the hint (6.7.6), and a constant outside the hint's range keeps its
+/// default type.
+#[test]
+fn a_constant_without_a_hint_keeps_its_default_type() {
+    for (bad, msg) in [
+        (
+            "fn f(r: i32) u32 = { const x = if (r < 0) 0 else r; return x: u32; };",
+            "'(i32 | int)'",
+        ),
+        (
+            "fn f(r: i32) i32 = { const x = if (r < 0) 0 else r; return x; };",
+            "'(i32 | int)'",
+        ),
+        (
+            "fn f(r: i32) u32 = (if (r < 0) 5000000000 else r): u32;",
+            "cannot cast '(i32 | i64)' to 'u32'",
+        ),
+        (
+            "fn f(c: bool, v: f64) bool = (:l { if (c) yield :l, 0.5; yield v; }) is f32;",
+            "invalid type test",
+        ),
+    ] {
+        let Err(err) = parse_and_check(&[("bad.ha", bad)], CheckOptions::new(Target::LinuxX64))
+        else {
+            panic!("{bad}: accepted");
+        };
+        assert!(format!("{err}").contains(msg), "{bad}: {err}");
+    }
+}

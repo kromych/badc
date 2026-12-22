@@ -230,6 +230,34 @@ macOS arm64, and Windows x64 and arm64, as the gate runs it on each lane.
   it once both are dealiased, and is refused when no member or two members
   are (specification 6.7.36.14, 6.7.46.3); `harec` 0.26.3 selects the member
   the type is assignable to, and accepts `x is f32` with `x: (f64 | str)`.
+- **Type hints through branches**: an `if`, `for`, `switch` or `match`
+  given a type hint tests every branch for assignability to it, which
+  promotes a flexible constant branch to the hint's type, and takes the hint
+  as its result type only when every branch is assignable; otherwise its
+  result type is the reduction of the branch types (specification 6.7.43.11,
+  6.7.44.19, 6.7.45.10, 6.7.46.12). With `r: i32`, `(if (r < 0) 0 else r): u32`
+  and `(if (r >= 0) r else 0): u32` both cast an `(i32 | u32)`. `harec`
+  0.26.3 takes the hint as the result type of a `switch` or `match` outright
+  and refuses a case not assignable to it, takes the one type of all a
+  `match`'s cases, `never` included, without the hint, and refuses a `match`
+  whose cases yield `null` under a nullable pointer hint inside `is` or `as`
+  (TODO(#3295)); it tests the branches of an `if` or `for` only until one is
+  not assignable, so it refuses `(if (r >= 0) r else 0): u32` (TODO(#3304));
+  its reduction gives a constant beside `never` its default type, so it
+  refuses `0u32 + (if (c) 200 else abort())` (TODO(#3322)); and for a cast
+  of an `if` or `for` whose branches all end it emits a store QBE refuses
+  (TODO(#3323)).
+- **Blocks yielding `null`**: a block whose yields are all `null` has the
+  type null (specification 6.10); `harec` 0.26.3 refuses it as an ambiguous
+  null (TODO(#3305)).
+- **`return` of a labeled block**: `return :l { ... }` returns the block's
+  value (specification 6.7.51.5); `harec` 0.26.3 parses it as a `return`
+  without a value followed by a syntax error (TODO(#3306)).
+- **Literals above the maximum of `i64`**: an unsuffixed integer literal
+  is a flexible integer up to 18446744073709551615 (specification 6.7.10,
+  6.6.10.4), so `-9223372036854775808` is assignable to `i64` (6.7.35.3).
+  `harec` 0.26.3 types such a literal as `u64` and refuses the negation as
+  an `i64` (TODO(#3302)).
 - **`null` and a non-nullable pointer**: `p == null` with `p` of type `*T`
   is refused (`incompatible pointer comparison`), as the null type promotes
   to nullable pointer types only (specification 6.7.41.6, 6.8.8); `harec`

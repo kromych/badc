@@ -151,7 +151,7 @@ impl Checker {
                 stmts: hstmts,
             },
         };
-        self.coerce_yields(&mut block, scope_id, ty)?;
+        self.coerce_yields(&mut block, scope_id, ty, None)?;
         Ok(block)
     }
 
@@ -434,8 +434,8 @@ impl Checker {
             },
         };
         let ty = self.merge_result_types(&[hthen.ty, he.ty], hint, loc)?;
-        self.coerce_result(hthen, ty)?;
-        self.coerce_result(&mut he, ty)?;
+        self.coerce_branch(hthen, ty, hint)?;
+        self.coerce_branch(&mut he, ty, hint)?;
         let implicit = else_br.is_none() && self.types.dealias(ty) == TypeId::VOID;
         Ok((ty, (!implicit).then(|| Box::new(he))))
     }
@@ -814,7 +814,7 @@ impl Checker {
         if !is_infinite && self.types.dealias(ty) != TypeId::VOID {
             helse = Some(Box::new(match helse {
                 Some(mut he) => {
-                    self.coerce_result(&mut he, ty)?;
+                    self.coerce_branch(&mut he, ty, hint)?;
                     *he
                 }
                 None => self.void_as(loc, ty)?,
@@ -834,7 +834,7 @@ impl Checker {
                 iter_target,
             },
         };
-        self.coerce_yields(&mut lp, scope_id, ty)?;
+        self.coerce_yields(&mut lp, scope_id, ty, hint)?;
         Ok(lp)
     }
 
@@ -934,7 +934,7 @@ impl Checker {
         all_tys.extend(case_tys);
         let ty = self.merge_result_types(&all_tys, hint, loc)?;
         for c in &mut hcases {
-            self.coerce_result(&mut c.body, ty)?;
+            self.coerce_branch(&mut c.body, ty, hint)?;
         }
         let mut sw = HirExpr {
             loc,
@@ -945,7 +945,7 @@ impl Checker {
                 cases: hcases,
             },
         };
-        self.coerce_yields(&mut sw, scope_id, ty)?;
+        self.coerce_yields(&mut sw, scope_id, ty, hint)?;
         Ok(sw)
     }
 
@@ -1045,7 +1045,7 @@ impl Checker {
         all_tys.extend(case_tys);
         let ty = self.merge_result_types(&all_tys, hint, loc)?;
         for c in &mut hcases {
-            self.coerce_result(&mut c.body, ty)?;
+            self.coerce_branch(&mut c.body, ty, hint)?;
         }
         let mut m = HirExpr {
             loc,
@@ -1056,7 +1056,7 @@ impl Checker {
                 cases: hcases,
             },
         };
-        self.coerce_yields(&mut m, scope_id, ty)?;
+        self.coerce_yields(&mut m, scope_id, ty, hint)?;
         Ok(m)
     }
 
@@ -1318,6 +1318,7 @@ impl Checker {
         {
             return Ok(t);
         }
+        let live: Vec<TypeId> = live.iter().map(|&t| self.hinted_type(t, hint)).collect();
         let Some(reduced) = self.types.reduce_result(&live) else {
             return self.err(loc, "incompatible result types (ambiguous null)");
         };

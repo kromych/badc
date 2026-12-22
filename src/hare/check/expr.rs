@@ -52,7 +52,7 @@ impl Checker {
                 kind: HirExprKind::Const(ConstVal::Undefined),
             }),
             ExprKind::Int { val, suffix } => self.check_int_lit(loc, *val, *suffix),
-            ExprKind::Float { val, suffix } => self.check_float_lit(loc, *val, *suffix, hint),
+            ExprKind::Float { val, suffix } => self.check_float_lit(loc, *val, *suffix),
             ExprKind::Rune(ch) => {
                 let ty = match hint {
                     Some(h) if self.types.dealias(h) == TypeId::RUNE => h,
@@ -274,20 +274,12 @@ impl Checker {
         })
     }
 
-    fn check_float_lit(
-        &mut self,
-        loc: Loc,
-        val: f64,
-        suffix: NumSuffix,
-        hint: Option<TypeId>,
-    ) -> HareResult<HirExpr> {
+    fn check_float_lit(&mut self, loc: Loc, val: f64, suffix: NumSuffix) -> HareResult<HirExpr> {
+        // Without a suffix the literal is a flexible float whatever the hint (6.7.6).
         let ty = match suffix {
             NumSuffix::F32 => TypeId::F32,
             NumSuffix::F64 => TypeId::F64,
-            NumSuffix::None => match hint {
-                Some(h) if matches!(self.types.dealias(h), TypeId::F32 | TypeId::F64) => h,
-                _ => self.types.mk_fconst(),
-            },
+            NumSuffix::None => self.types.mk_fconst(),
             _ => unreachable!(),
         };
         let v = if self.types.dealias(ty) == TypeId::F32 {
@@ -1395,12 +1387,8 @@ impl Checker {
         ty_ast: &ast::TypeExpr,
     ) -> HareResult<HirExpr> {
         let target = self.resolve_type(ty_ast)?;
-        let hint = if kind == CastKind::Cast {
-            Some(target)
-        } else {
-            None
-        };
-        let mut hval = self.check_expr(value, hint)?;
+        // Each form gives its type as the hint (6.7.36.2).
+        let mut hval = self.check_expr(value, Some(target))?;
         if self.types.is_flexible(hval.ty) {
             if kind == CastKind::Cast && self.types.flexible_fits(target, hval.ty) {
                 self.coerce_in_place(&mut hval, target)?;
@@ -2293,19 +2281,21 @@ impl Checker {
         e.for_each_child_mut(&mut |c| self.default_flexible(c));
     }
 
-    /// Converts the values yielded to or breaking `scope` to `target`; a bare one gives void.
+    /// Converts the values yielded to or breaking `scope` to `target`, each
+    /// first promoted to `hint`; a bare one gives void.
     pub(crate) fn coerce_yields(
         &mut self,
         e: &mut HirExpr,
         scope: ScopeId,
         target: TypeId,
+        hint: Option<TypeId>,
     ) -> HareResult<()> {
         if let HirExprKind::Yield { target: t, value } | HirExprKind::Break { target: t, value } =
             &mut e.kind
             && *t == scope
         {
             match value {
-                Some(v) => self.coerce_result(v, target)?,
+                Some(v) => self.coerce_branch(v, target, hint)?,
                 None if self.types.dealias(target) != TypeId::VOID => {
                     *value = Some(Box::new(self.void_as(e.loc, target)?));
                 }
@@ -2315,10 +2305,34 @@ impl Checker {
         let mut res = Ok(());
         e.for_each_child_mut(&mut |c| {
             if res.is_ok() {
-                res = self.coerce_yields(c, scope, target);
+                res = self.coerce_yields(c, scope, target, hint);
             }
         });
         res
+    }
+
+    /// The type of a branch of type `t` tested for assignability to `hint`:
+    /// the test promotes a flexible branch (6.7.47.10, 6.11).
+    pub(crate) fn hinted_type(&mut self, t: TypeId, hint: Option<TypeId>) -> TypeId {
+        match hint {
+            Some(h) if self.types.is_flexible(t) => self.types.promote_flexible(h, t).unwrap_or(t),
+            _ => t,
+        }
+    }
+
+    /// Converts a branch to its construct's result type `target`, the type
+    /// the branch took from `hint` first.
+    pub(crate) fn coerce_branch(
+        &mut self,
+        v: &mut HirExpr,
+        target: TypeId,
+        hint: Option<TypeId>,
+    ) -> HareResult<()> {
+        let t = self.hinted_type(v.ty, hint);
+        if t != v.ty {
+            self.coerce_in_place(v, t)?;
+        }
+        self.coerce_result(v, target)
     }
 
     /// Converts a value a construct produces to its result type `target`. A tagged
@@ -2394,28 +2408,28 @@ impl Checker {
             // match case, and a for loop's else branch have it.
             HirExprKind::Compound { scope, .. } => {
                 let scope = *scope;
-                self.coerce_yields(expr, scope, target)?;
+                self.coerce_yields(expr, scope, target, None)?;
             }
             HirExprKind::For { scope, else_br, .. } => {
                 let scope = *scope;
                 if let Some(e) = else_br {
                     self.retype_flexible(e, target)?;
                 }
-                self.coerce_yields(expr, scope, target)?;
+                self.coerce_yields(expr, scope, target, None)?;
             }
             HirExprKind::Switch { scope, cases, .. } => {
                 let scope = *scope;
                 for c in cases {
                     self.retype_flexible(&mut c.body, target)?;
                 }
-                self.coerce_yields(expr, scope, target)?;
+                self.coerce_yields(expr, scope, target, None)?;
             }
             HirExprKind::Match { scope, cases, .. } => {
                 let scope = *scope;
                 for c in cases {
                     self.retype_flexible(&mut c.body, target)?;
                 }
-                self.coerce_yields(expr, scope, target)?;
+                self.coerce_yields(expr, scope, target, None)?;
             }
             HirExprKind::If {
                 then_br, else_br, ..

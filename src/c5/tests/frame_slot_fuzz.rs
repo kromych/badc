@@ -229,7 +229,7 @@ impl AggTy {
                 size: l.sc.size(),
                 kind: l.sc.abi_kind(),
                 align: l.sc.size().clamp(1, 16),
-                single_fp_vector: false,
+                no_class: false,
             })
             .collect()
     }

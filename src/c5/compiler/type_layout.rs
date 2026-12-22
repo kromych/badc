@@ -12,7 +12,9 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use super::super::codegen::Target;
-use super::super::codegen::abi_classify::{FlatField, HomogeneousAggregate, ScalarKind};
+use super::super::codegen::abi_classify::{
+    FlatField, HomogeneousAggregate, ScalarKind, sysv_array_eightbytes,
+};
 use super::super::error::C5Error;
 use super::super::ir::AggDesc;
 use super::super::token::{Token, Ty};
@@ -1252,7 +1254,7 @@ fn flatten_leaves(
             size: sd.size as u32,
             kind: ScalarKind::Vector,
             align: bound((sd.size as u32).clamp(1, 16)),
-            single_fp_vector,
+            no_class: single_fp_vector,
         });
         return;
     }
@@ -1291,6 +1293,7 @@ fn flatten_leaves(
         } else {
             1
         };
+        let (first, mut rest) = (out.len(), out.len());
         for i in 0..count {
             let off = base_off + elem_off + i * elem_size;
             let checked = checked && i == 0;
@@ -1302,9 +1305,16 @@ fn flatten_leaves(
                     size: elem_size,
                     kind: scalar_kind(elem_ty, target),
                     align: if checked { align } else { 1 },
-                    single_fp_vector,
+                    no_class: single_fp_vector,
                 });
             }
+            if i == 0 {
+                rest = out.len();
+            }
+        }
+        if count > 1 && target == Target::LinuxX64 {
+            let (start, len) = (base_off + elem_off, count * elem_size);
+            sysv_array_eightbytes(out, (first, rest), start, len, elem_size);
         }
     }
     push_unnamed_bit_fields(sd, base_off, bound, out);
@@ -1337,7 +1347,7 @@ fn push_unnamed_bit_fields(
                 size: end - first,
                 kind: ScalarKind::Int,
                 align: bound(align),
-                single_fp_vector: false,
+                no_class: false,
             });
         }
     }
@@ -1505,7 +1515,7 @@ pub(crate) fn long_double_agg_desc(
             size: 16,
             kind,
             align: 16,
-            single_fp_vector: false,
+            no_class: false,
         }],
         homogeneous: HomogeneousAggregate::new(kind, 16, 1),
         vector: false,
@@ -1570,7 +1580,7 @@ fn wasm_single_leaf(structs: &[StructDef], target: Target, id: usize) -> Option<
             size: 16,
             kind: ScalarKind::Int,
             align: 16,
-            single_fp_vector: false,
+            no_class: false,
         });
     }
     if sd.is_vector {
@@ -1579,7 +1589,7 @@ fn wasm_single_leaf(structs: &[StructDef], target: Target, id: usize) -> Option<
             size: 16,
             kind: ScalarKind::Vector,
             align: 16,
-            single_fp_vector: false,
+            no_class: false,
         });
     }
     if !sd.anon_bitfields.is_empty() {
@@ -1623,7 +1633,7 @@ fn wasm_single_leaf(structs: &[StructDef], target: Target, id: usize) -> Option<
                     size,
                     kind: scalar_kind(f.ty, target),
                     align: size.clamp(1, 16),
-                    single_fp_vector: false,
+                    no_class: false,
                 }
             }
         };

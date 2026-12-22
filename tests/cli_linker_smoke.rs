@@ -16907,19 +16907,19 @@ fn drive_across_the_system_compiler(cc: &std::ffi::OsStr, test: &str, common: &s
 // of it, out as an integer of that width, so System V AMD64 3.2.3 sends the
 // structure to memory when the member is off that width (`char; struct A`)
 // and leaves it in registers when it is on it (`short; struct A`), where
-// clang sends it to memory too and badc follows gcc.
-fn packed_bit_field_members(gcc_rows: bool) -> String {
-    let mut rows = alloc_rows();
-    if gcc_rows {
-        rows.push(("s8", "short a; struct A c;", "c.m"));
-        rows.push(("s9", "short b : 15; struct A c;", "c.m"));
-    }
+// clang sends it to memory too and badc follows gcc. gcc classifies an array
+// by its first element: an eightbyte of padding takes that element's class,
+// and where the first element straddles an eightbyte, a later element's data
+// in an eightbyte the first leaves empty takes none and is lost, so badc
+// passes that structure in memory as clang does.
+fn packed_bit_field_members(rows: &[(&str, &str)]) -> String {
     let mut src = String::from(
         "#include <stdarg.h>\n#include <string.h>\ntypedef long long ll;\n\
-         struct A { int m : 16; };\n",
+         struct A { int m : 16; };\nstruct B { int m : 8; };\n",
     );
     let (mut fns, mut checks) = (String::new(), String::new());
-    for (n, (s, members, m)) in rows.iter().enumerate() {
+    for (n, (members, m)) in rows.iter().enumerate() {
+        let s = format!("s{n}");
         src += &format!(
             "struct {s} {{ {members} }} __attribute__((packed));\n\
              static ll arg_{s}(ll k, struct {s} v, ll j) {{ return k + v.{m} * 10LL + j * 100000; }}\n\
@@ -16934,8 +16934,8 @@ fn packed_bit_field_members(gcc_rows: bool) -> String {
         );
         let e = 10 * n;
         checks += &format!(
-            "{{ struct {s} v = ret_{s}(-1234 - {n}), r = f->ret_{s}(-1234 - {n});\n\
-               if (v.{m} != -1234 - {n} || r.{m} != v.{m}) return base + {e} + 1;\n\
+            "{{ struct {s} v = ret_{s}(-100 - {n}), r = f->ret_{s}(-100 - {n});\n\
+               if (v.{m} != -100 - {n} || r.{m} != v.{m}) return base + {e} + 1;\n\
                if (f->arg_{s}(7, v, 3) != 7 + v.{m} * 10LL + 300000) return base + {e} + 2;\n\
                if (f->va_{s}(5, v, 9LL) != v.{m} * 10LL + 14) return base + {e} + 3; }}\n"
         );
@@ -16945,23 +16945,33 @@ fn packed_bit_field_members(gcc_rows: bool) -> String {
     )
 }
 
-/// The structures gcc and clang classify alike: the member off its width,
-/// in a union, an array's second element and a nested structure.
-fn alloc_rows() -> Vec<(&'static str, &'static str, &'static str)> {
-    vec![
-        ("s1", "char a; struct A c;", "c.m"),
-        ("s2", "char a[3]; struct A c;", "c.m"),
-        ("s3", "short b : 15; _Bool d; struct A c;", "c.m"),
-        ("s4", "char a[3]; short b : 15; struct A c;", "c.m"),
-        ("s5", "char a; union { int m : 16; } c;", "c.m"),
-        ("s6", "char a; struct A c[2];", "c[1].m"),
-        ("s7", "char a; struct { char q; struct A c; } n;", "n.c.m"),
-    ]
+/// The structures and the member each checks: those gcc and clang classify
+/// alike -- the member off its width, in a union, an array's second element
+/// and a nested structure -- then, on request, those only gcc or only clang
+/// passes as badc does.
+fn packed_bit_field_rows(gcc: bool, clang: bool) -> Vec<(&'static str, &'static str)> {
+    let mut rows = vec![
+        ("char a; struct A c;", "c.m"),
+        ("char a[3]; struct A c;", "c.m"),
+        ("short b : 15; _Bool d; struct A c;", "c.m"),
+        ("char a[3]; short b : 15; struct A c;", "c.m"),
+        ("char a; union { int m : 16; } c;", "c.m"),
+        ("char a; struct A c[2];", "c[1].m"),
+        ("char a; struct { char q; struct A c; } n;", "n.c.m"),
+    ];
+    if gcc {
+        rows.push(("short a; struct A c;", "c.m"));
+        rows.push(("short b : 15; struct A c;", "c.m"));
+        rows.push(("char a; struct B c[2];", "c[1].m"));
+    }
+    if clang {
+        rows.push(("char a[5]; struct B c[2];", "c[1].m"));
+    }
+    rows
 }
 
-fn packed_bit_field_fns(gcc_rows: bool) -> String {
-    let n = if gcc_rows { 9 } else { 7 };
-    (1..=n)
+fn packed_bit_field_fns(rows: &[(&str, &str)]) -> String {
+    (0..rows.len())
         .map(|i| format!("arg_s{i}, ret_s{i}, va_s{i}"))
         .collect::<Vec<_>>()
         .join(", ")
@@ -16974,12 +16984,14 @@ fn packed_bit_field_members_cross_the_system_compiler_boundary() {
         common::skip("no system C compiler");
         return;
     };
-    let gcc_rows = !(cfg!(target_arch = "x86_64") && cc_is_clang(&cc));
+    let x86 = cfg!(target_arch = "x86_64");
+    let clang = cc_is_clang(&cc);
+    let rows = packed_bit_field_rows(!(x86 && clang), !x86 || clang);
     drive_across_the_system_compiler(
         &cc,
         "packed-bit-field-member-interop",
-        &packed_bit_field_members(gcc_rows),
-        &packed_bit_field_fns(gcc_rows),
+        &packed_bit_field_members(&rows),
+        &packed_bit_field_fns(&rows),
     );
 }
 
@@ -16991,11 +17003,12 @@ fn packed_bit_field_members_cross_the_windows_compiler_boundary() {
         common::skip("no clang");
         return;
     };
+    let rows = packed_bit_field_rows(true, true);
     drive_across_the_windows_compiler(
         &cc,
         "win-packed-bit-field-member-interop",
-        &packed_bit_field_members(true),
-        &packed_bit_field_fns(true),
+        &packed_bit_field_members(&rows),
+        &packed_bit_field_fns(&rows),
     );
 }
 

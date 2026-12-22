@@ -9007,7 +9007,8 @@ fn homogeneous_aggregate_elements_follow_the_members() {
 /// and a union's 16-byte vector beside a double or another vector takes one
 /// whole xmm register. An unnamed bit-field's bytes are INTEGER, the class
 /// gcc-compiled code gives them, inside an anonymous member too; a
-/// zero-width one covers none in a structure and a union's first byte.
+/// zero-width one covers none in a structure and a union's first byte, and
+/// an array's eightbyte of padding takes its first element's class.
 /// The argument after each aggregate lands in the register past the ones
 /// the aggregate takes, and the result takes as many.
 #[test]
@@ -9073,6 +9074,27 @@ fn sysv_eightbyte_classes_place_the_following_argument() {
         ("union { int :0; double d; }", "double", true, 0, 1),
         (
             "struct { struct __attribute__((packed)) { int x; char c; } a[2]; }",
+            "long",
+            false,
+            2,
+            2,
+        ),
+        (
+            "struct __attribute__((packed)) { char p; struct { int m : 8; } x[2]; }",
+            "long",
+            false,
+            2,
+            2,
+        ),
+        (
+            "struct __attribute__((packed)) { char p[2]; struct { int m : 16; } x[2]; }",
+            "long",
+            false,
+            2,
+            2,
+        ),
+        (
+            "struct __attribute__((packed)) { char p[6]; struct { char a, b, c; } x[2]; }",
             "long",
             false,
             2,
@@ -9153,8 +9175,10 @@ fn sysv_eightbyte_classes_place_the_following_argument() {
 /// structure's bit-field binds its width when that is an integer mode's, it
 /// starts on a multiple of it, and past a byte it is not packed, else
 /// nothing; a union's bit-field binds the union's offset to its integer
-/// mode, a zero width to one byte; and past an array's first element
-/// nothing is bound.
+/// mode, a zero width to one byte; past an array's first element nothing
+/// is bound; and an array whose first element straddles an eightbyte
+/// boundary goes to memory when a later element holds data in an
+/// eightbyte where the first holds none.
 #[test]
 fn sysv_misaligned_members_send_the_aggregate_to_memory() {
     use crate::Target;
@@ -9250,6 +9274,10 @@ fn sysv_misaligned_members_send_the_aggregate_to_memory() {
         ),
         (
             "struct __attribute__((packed)) { char c; struct q2b a; }",
+            true,
+        ),
+        (
+            "struct __attribute__((packed)) { char p[5]; struct { int m : 8; } x[2]; }",
             true,
         ),
     ];

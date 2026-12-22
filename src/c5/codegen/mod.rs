@@ -7487,7 +7487,7 @@ mod abi_plan_tests {
             size: 8,
             kind: ScalarKind::Int,
             align: 8,
-            single_fp_vector: false,
+            no_class: false,
         };
         let desc = crate::c5::ir::AggDesc {
             size: 16,

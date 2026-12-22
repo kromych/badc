@@ -60,7 +60,7 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
                 size: chunk,
                 kind: ScalarKind::Int,
                 align: chunk.min(align).max(1),
-                single_fp_vector: false,
+                no_class: false,
             });
             off += chunk;
         }
@@ -199,7 +199,7 @@ fn flatten_type_fields(
                     size: sz,
                     kind: ScalarKind::Vector,
                     align: bound(sz.clamp(1, 16)),
-                    single_fp_vector: v.len == 1 && ek.is_fp_scalar(),
+                    no_class: v.len == 1 && ek.is_fp_scalar(),
                 });
                 return;
             }
@@ -265,14 +265,14 @@ fn flatten_type_fields(
                 size: psz,
                 kind: ScalarKind::Int,
                 align: bound(psz),
-                single_fp_vector: false,
+                no_class: false,
             });
             out.push(FlatField {
                 offset: base_off + psz,
                 size: psz,
                 kind: ScalarKind::Int,
                 align: bound(psz),
-                single_fp_vector: false,
+                no_class: false,
             });
         }
         TypeKind::Optional(child) => {
@@ -283,7 +283,7 @@ fn flatten_type_fields(
                     size,
                     kind: ScalarKind::Int,
                     align: bound(size),
-                    single_fp_vector: false,
+                    no_class: false,
                 });
             } else {
                 flatten_type_fields(types, target, *child, base_off, checked, depth + 1, out);
@@ -293,7 +293,7 @@ fn flatten_type_fields(
                     size: 1,
                     kind: ScalarKind::Int,
                     align: 1,
-                    single_fp_vector: false,
+                    no_class: false,
                 });
             }
         }
@@ -303,7 +303,7 @@ fn flatten_type_fields(
                 size: 2,
                 kind: ScalarKind::Int,
                 align: bound(2),
-                single_fp_vector: false,
+                no_class: false,
             });
             if !types.is_zero_sized(*payload) {
                 let poff = types.error_union_payload_offset(*payload) as u32;
@@ -356,7 +356,7 @@ fn flatten_type_fields(
                     size: chunk,
                     kind: ScalarKind::Int,
                     align: bound(chunk.min(u.align as u32).max(1)),
-                    single_fp_vector: false,
+                    no_class: false,
                 });
                 off += chunk;
             }
@@ -369,7 +369,7 @@ fn flatten_type_fields(
                     size: 16,
                     kind: ScalarKind::Int,
                     align: bound(16),
-                    single_fp_vector: false,
+                    no_class: false,
                 });
             } else {
                 push_words(out, base_off, sz, bound);
@@ -397,7 +397,7 @@ fn flatten_type_fields(
                 size: sz,
                 kind: scalar_kind_of(types, target, ty),
                 align: bound(al),
-                single_fp_vector: false,
+                no_class: false,
             });
         }
     }
@@ -413,7 +413,7 @@ fn push_words(out: &mut Vec<FlatField>, off: u32, size: u32, align: impl Fn(u32)
             size: chunk,
             kind: ScalarKind::Int,
             align: align(chunk),
-            single_fp_vector: false,
+            no_class: false,
         });
     }
 }

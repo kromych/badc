@@ -252,7 +252,7 @@ fn flatten_type_fields(
                     size: sz,
                     kind: ScalarKind::Vector,
                     align: bound(sz.clamp(1, 16)),
-                    single_fp_vector,
+                    no_class: single_fp_vector,
                 });
                 return;
             }
@@ -316,14 +316,14 @@ fn flatten_type_fields(
                 size: psz,
                 kind: ScalarKind::Int,
                 align: bound(psz),
-                single_fp_vector: false,
+                no_class: false,
             });
             out.push(FlatField {
                 offset: base_off + psz,
                 size: psz,
                 kind: ScalarKind::Int,
                 align: bound(psz),
-                single_fp_vector: false,
+                no_class: false,
             });
         }
         TypeKind::Int { bits: 128, .. } => {
@@ -333,7 +333,7 @@ fn flatten_type_fields(
                     size: 16,
                     kind: ScalarKind::Int,
                     align: bound(16),
-                    single_fp_vector: false,
+                    no_class: false,
                 });
             } else {
                 out.push(FlatField {
@@ -341,14 +341,14 @@ fn flatten_type_fields(
                     size: 8,
                     kind: ScalarKind::Int,
                     align: bound(16),
-                    single_fp_vector: false,
+                    no_class: false,
                 });
                 out.push(FlatField {
                     offset: base_off + 8,
                     size: 8,
                     kind: ScalarKind::Int,
                     align: bound(8),
-                    single_fp_vector: false,
+                    no_class: false,
                 });
             }
         }
@@ -364,7 +364,7 @@ fn flatten_type_fields(
                 size: fsz,
                 kind: ScalarKind::Int,
                 align: bound(fsz),
-                single_fp_vector: false,
+                no_class: false,
             });
         }
         TypeKind::Void => {}
@@ -375,7 +375,7 @@ fn flatten_type_fields(
                 size: sz,
                 kind: scalar_kind_of(types, ut),
                 align: bound(sz.clamp(1, 16)),
-                single_fp_vector: false,
+                no_class: false,
             });
         }
     }

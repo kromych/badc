@@ -265,14 +265,14 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
             size: 4,
             kind: ScalarKind::F32,
             align: 4,
-            single_fp_vector: false,
+            no_class: false,
         }),
         TyKind::Prim(PrimType::F64) => out.push(FlatField {
             offset: base_off,
             size: 8,
             kind: ScalarKind::F64,
             align: 8,
-            single_fp_vector: false,
+            no_class: false,
         }),
         TyKind::Prim(PrimType::Str) | TyKind::Slice(_) => {
             // { data: *opaque, length: size, capacity: size }
@@ -283,7 +283,7 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
                     size: psz,
                     kind: ScalarKind::Int,
                     align: psz,
-                    single_fp_vector: false,
+                    no_class: false,
                 });
             }
         }
@@ -298,7 +298,7 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
                     size: step,
                     kind: ScalarKind::Int,
                     align: al.min(step),
-                    single_fp_vector: false,
+                    no_class: false,
                 });
                 off += step;
             }
@@ -311,7 +311,7 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
                 size: sz,
                 kind: ScalarKind::Int,
                 align: al,
-                single_fp_vector: false,
+                no_class: false,
             });
         }
         TyKind::Struct { fields, .. } => {
@@ -335,7 +335,7 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
                 size: 4,
                 kind: ScalarKind::Int,
                 align: 4,
-                single_fp_vector: false,
+                no_class: false,
             });
             for &m in members {
                 if !is_zero_sized(ts, m) {
@@ -359,7 +359,7 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
                     size: total.min(u64::from(u32::MAX)) as u32,
                     kind: ScalarKind::Int,
                     align: (ts.align_of(*elem).clamp(1, 16)) as u32,
-                    single_fp_vector: false,
+                    no_class: false,
                 });
                 return;
             }

@@ -57,9 +57,10 @@ pub(crate) struct FlatField {
     /// gcc lays it out as an integer of that width, else 1, as past an
     /// array's first element, which the classification does not examine.
     pub align: u32,
-    /// A floating-point vector of one element: `float` or `double` with a
-    /// `vector_size` of its own width.
-    pub single_fp_vector: bool,
+    /// The System V classification gives the leaf no class, which sends
+    /// its aggregate to memory: a floating-point vector of one element, or
+    /// data [`sysv_array_eightbytes`] leaves in an eightbyte with no class.
+    pub no_class: bool,
 }
 
 /// A homogeneous aggregate (AAPCS64 5.9.5): one to four elements of one
@@ -341,8 +342,9 @@ fn classify_win64(size: u32, is_return: bool) -> AggClass {
 
 /// System V AMD64 (3.2.3): aggregates larger than 16 bytes, or with a field
 /// off the alignment its `align` names, are MEMORY class, and so is one
-/// holding a floating-point vector of one element, which the psABI gives no
-/// class and gcc-compiled code passes in memory. Otherwise each of the one
+/// holding a leaf of no class: a floating-point vector of one element, which
+/// the psABI does not classify and gcc-compiled code passes in memory, or
+/// data gcc's array rule leaves unclassified. Otherwise each of the one
 /// or two eightbytes starts NO_CLASS and merges the classes of the fields
 /// overlapping it, the high half of a 16-byte vector being SSEUP and of an
 /// x87 value X87UP. SSE followed by SSEUP is one vector register, X87
@@ -365,7 +367,7 @@ fn classify_sysv(desc: &AggDesc, is_return: bool) -> AggClass {
     if size > 16
         || fields
             .iter()
-            .any(|f| f.single_fp_vector || f.offset % f.align.max(1) != 0)
+            .any(|f| f.no_class || f.offset % f.align.max(1) != 0)
     {
         return memory;
     }
@@ -431,6 +433,58 @@ fn classify_sysv(desc: &AggDesc, is_return: bool) -> AggClass {
         classes.pop();
     }
     AggClass::Regs(classes)
+}
+
+/// gcc's System V classification (classify_argument) of an array of `len`
+/// bytes at `start` with `elem`-byte elements: `leaves[first..rest]` are its
+/// first element's leaves and `leaves[rest..]` the others'. The first element is classified at its offset and its
+/// eightbyte classes repeat over the array's. When it lies in one
+/// eightbyte, every eightbyte of the array takes its class, one holding only
+/// padding included. When it straddles a boundary, an eightbyte holding a
+/// later element's data takes no class where the first element has none;
+/// gcc drops that data, so the aggregate goes to memory, as clang passes it.
+pub(crate) fn sysv_array_eightbytes(
+    leaves: &mut alloc::vec::Vec<FlatField>,
+    (first, rest): (usize, usize),
+    start: u32,
+    len: u32,
+    elem: u32,
+) {
+    let end = start + len;
+    if rest == first || end > 16 {
+        return;
+    }
+    let in_word = |f: &FlatField, w: u32| f.offset < 8 * w + 8 && f.offset + f.size > 8 * w;
+    let lo = start / 8;
+    let span = (start % 8 + elem).div_ceil(8);
+    if span == 1 {
+        let element = &leaves[first..rest];
+        let int = element.iter().any(|f| f.kind == ScalarKind::Int);
+        let kind = if int {
+            ScalarKind::Int
+        } else {
+            element[0].kind
+        };
+        for w in lo + 1..=(end - 1) / 8 {
+            let mut later = leaves[rest..].iter().filter(|f| in_word(f, w));
+            if !later.any(|f| !int || f.kind == ScalarKind::Int) {
+                leaves.push(FlatField {
+                    offset: 8 * w,
+                    size: 1,
+                    kind,
+                    align: 1,
+                    no_class: false,
+                });
+            }
+        }
+        return;
+    }
+    for w in lo..=(end - 1) / 8 {
+        let src = lo + (w - lo) % span;
+        if !leaves[first..rest].iter().any(|f| in_word(f, src)) {
+            (leaves[rest..].iter_mut().filter(|f| in_word(f, w))).for_each(|f| f.no_class = true);
+        }
+    }
 }
 
 /// A System V eightbyte's class while the fields overlapping it merge.
@@ -579,7 +633,7 @@ mod tests {
             size,
             kind,
             align: size.clamp(1, 16),
-            single_fp_vector: false,
+            no_class: false,
         }
     }
 
@@ -1041,7 +1095,7 @@ mod tests {
         // beside a `float`: System V MEMORY. AAPCS64 keeps the 4-byte one a
         // composite in a general-purpose register, and Win64 goes by size.
         let single = |kind, size| FlatField {
-            single_fp_vector: true,
+            no_class: true,
             ..ff(0, size, kind)
         };
         let f1 = [single(ScalarKind::F32, 4)];
@@ -1072,7 +1126,7 @@ mod tests {
         // low bytes, several integer elements widened to equal lanes of d0.
         // A struct holding one keeps the general registers.
         let lane = FlatField {
-            single_fp_vector: true,
+            no_class: true,
             ..ff(0, 4, ScalarKind::F32)
         };
         let lanes = |n: u32, w: u32| -> alloc::vec::Vec<FlatField> {

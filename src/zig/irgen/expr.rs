@@ -503,9 +503,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             }
             IrVal::Addr(a) => match self.load_val_from_addr(a, ty) {
                 IrVal::Scalar(v) => v,
-                _ => {
-                    debug_assert!(self.types().size_of(ty) == 0, "an aggregate as a scalar");
-                    self.zero_sized_operand(ty)
+                IrVal::Void => self.zero_sized_operand(ty),
+                IrVal::Addr(_) => {
+                    let name = self.types().type_name(ty);
+                    let msg = format!("a value of the type `{name}` taken as one register");
+                    self.m.internal_error(self.file, self.at, msg);
+                    self.b.imm(0)
                 }
             },
             IrVal::Void => self.zero_sized_operand(ty),
@@ -1981,22 +1984,35 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if self.is_soft_float(elem_ty) {
             return self.soft_reduce(op, vaddr, val.ty, vlen);
         }
-        let mut acc = match self.load_lane(vaddr, val.ty, 0) {
-            IrVal::Scalar(v) => v,
-            _ => self.b.imm(0),
-        };
+        let mut acc = self.load_lane(vaddr, val.ty, 0);
         for i in 1..vlen {
-            let cur = match self.load_lane(vaddr, val.ty, i) {
-                IrVal::Scalar(v) => v,
-                _ => self.b.imm(0),
-            };
-            acc = self.emit_scalar_reduce(op, elem_ty, acc, cur);
+            let cur = self.load_lane(vaddr, val.ty, i);
+            acc = self.reduce_val(op, elem_ty, acc, cur);
         }
-        IrVal::Scalar(if vlen > 1 {
-            self.wrap_reduced(op, elem_ty, acc)
-        } else {
-            acc
-        })
+        match acc {
+            IrVal::Scalar(v) if vlen > 1 => IrVal::Scalar(self.wrap_reduced(op, elem_ty, v)),
+            _ => acc,
+        }
+    }
+
+    /// One step `acc op cur` of a reduction of lanes of type `elem`. Lanes
+    /// wider than 64 bits wrap at each step.
+    fn reduce_val(&mut self, op: HirReduceOp, elem: TypeId, acc: IrVal, cur: IrVal) -> IrVal {
+        if self.types().wide_int_signed(elem).is_some() {
+            let args = [(acc, elem), (cur, elem)];
+            let bop = match op {
+                HirReduceOp::Min => return self.builtin_val(HirBuiltinOp::Min, &args, elem),
+                HirReduceOp::Max => return self.builtin_val(HirBuiltinOp::Max, &args, elem),
+                HirReduceOp::Add => HirBinOp::AddWrap,
+                HirReduceOp::Mul => HirBinOp::MulWrap,
+                HirReduceOp::And => HirBinOp::BitAnd,
+                HirReduceOp::Or => HirBinOp::BitOr,
+                HirReduceOp::Xor => HirBinOp::BitXor,
+            };
+            return self.binary_val(bop, acc, elem, cur, elem, elem);
+        }
+        let (a, c) = (self.as_scalar(acc, elem), self.as_scalar(cur, elem));
+        IrVal::Scalar(self.emit_scalar_reduce(op, elem, a, c))
     }
 
     /// A sum or product of integer lanes wraps at the lane width. The low bits
@@ -2126,17 +2142,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if let TypeKind::Vector(vi) = self.types().get(ty).clone() {
             let src = self.as_addr(ov, oty);
             let dst = self.alloc_vector_temp(ty);
-            let soft = self.is_soft_float(vi.child) && op == HirUnaryOp::Neg;
+            let o_child = self.lane_ty(oty);
             for i in 0..vi.len {
                 let ev = self.load_lane(src, oty, i);
-                if soft {
-                    let rv = self.soft_sign(ev, vi.child, false);
-                    self.store_lane(dst, ty, i, rv);
-                    continue;
-                }
-                let sv = self.as_scalar(ev, vi.child);
-                let rv = self.emit_scalar_unary(op, sv, vi.child);
-                self.store_lane(dst, ty, i, IrVal::Scalar(rv));
+                let rv = self.unary_val(op, ev, o_child, vi.child);
+                self.store_lane(dst, ty, i, rv);
             }
             return IrVal::Addr(dst);
         }
@@ -2347,19 +2357,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     true => self.load_lane(b_addr, rty, i),
                     false => self.load_val_from_addr(b_addr, b_child),
                 };
-                if self.is_soft_float(lvi.child)
-                    && let Some(r) = self.soft_binary(op, ea, eb, lvi.child)
-                {
-                    self.store_lane(dst, out_ty, i, r);
-                    continue;
-                }
-                let sa = self.as_scalar(ea, lvi.child);
-                let sb = match op {
-                    HirBinOp::ShlSat => self.shift_amount(eb, b_child),
-                    _ => self.as_scalar(eb, b_child),
-                };
-                let r = self.emit_scalar_binary(op, sa, sb, lvi.child, out_elem);
-                self.store_lane(dst, out_ty, i, IrVal::Scalar(r));
+                let r = self.binary_val(op, ea, lvi.child, eb, b_child, out_elem);
+                self.store_lane(dst, out_ty, i, r);
             }
             return IrVal::Addr(dst);
         }
@@ -3006,7 +3005,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if checked {
             let rest = self.b.binop_imm(BinOp::Modu, bytes, de as i64);
             self.check_or_panic_with(rest, |this| {
-                if !this.call_panic_handler(PanicFn::SliceCastLenRemainder, &[len], None) {
+                if !this.call_panic_handler(
+                    PanicFn::SliceCastLenRemainder,
+                    &[(IrVal::Scalar(len), TypeId::USIZE)],
+                    None,
+                ) {
                     let text = "' does not divide exactly into destination elements";
                     this.panic_fmt("slice length '", len, text, None);
                 }
@@ -3108,13 +3111,19 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let (words, signed) = self.int_words(tv, tag_ty);
         let same = self.words_match(&words, &want, &want, signed);
         let other = self.b.binop_imm(BinOp::Eq, same, 0);
-        let tag = self.as_scalar(tv, tag_ty);
+        let tag = match words {
+            IntWords::Word(w) => Some(w),
+            IntWords::Limbs(_) => None,
+        };
         let text = format!("access of union field '{}' while field '", field.name);
-        let accessed = self.b.imm(want.low_u128() as i64);
-        let handler = (PanicFn::InactiveUnionField, &[tag, accessed], Some(tag_ty));
-        self.check_or_panic_with(other, |this| match this.m.tag_name_table(union_ty) {
-            _ if this.call_panic_handler(handler.0, handler.1, handler.2) => {}
-            Some((off, lo)) => {
+        let accessed = match self.types().wide_int_signed(tag_ty) {
+            Some(_) => self.store_big_int(&want, tag_ty),
+            None => IrVal::Scalar(self.b.imm(want.low_u128() as i64)),
+        };
+        let args = [(tv, tag_ty), (accessed, tag_ty)];
+        self.check_or_panic_with(other, |this| match (tag, this.m.tag_name_table(union_ty)) {
+            _ if this.call_panic_handler(PanicFn::InactiveUnionField, &args, Some(tag_ty)) => {}
+            (Some(tag), Some((off, lo))) => {
                 let psz = this.m.ptr_size() as i64;
                 let ptr_lk = this.m.ptr_load_kind();
                 let idx = this.b.binop_imm(BinOp::Sub, tag, lo as i64);
@@ -3124,7 +3133,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let name = this.b.load(at, ptr_lk);
                 this.panic_operands(&text, name, "' is active", None, STR_OPERAND);
             }
-            None => this.panic_with("access of inactive union field"),
+            _ => this.panic_with("access of inactive union field"),
         });
     }
 
@@ -3161,7 +3170,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
     /// Calls the function `kind` of the program's panic namespace with
     /// `args`, the instance for operands of `ty` of a generic one; false
     /// when the program has none.
-    fn call_panic_handler(&mut self, kind: PanicFn, args: &[ValueId], ty: Option<TypeId>) -> bool {
+    fn call_panic_handler(
+        &mut self,
+        kind: PanicFn,
+        args: &[(IrVal, TypeId)],
+        ty: Option<TypeId>,
+    ) -> bool {
         let handlers = &self.m.hir.panic_handlers;
         let fid = match ty {
             Some(ty) => handlers.generic.get(&(kind, ty)),
@@ -3171,14 +3185,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             return false;
         };
         let (pc, abi) = (self.m.fn_ent_pcs[&fid], self.m.fn_abis[&fid].clone());
-        let fp = abi.fp_mask.clone();
-        let call = (self.b).call(pc, args.to_vec(), args.len(), false, fp, CallConv::Target);
+        let (mut call_args, mut aggs) = (Vec::new(), Vec::new());
+        for (aidx, &(v, t)) in args.iter().enumerate() {
+            self.push_call_arg(&abi, aidx, v, t, &mut call_args, &mut aggs);
+        }
+        let (fp, n) = (abi.fp_mask.clone(), call_args.len());
+        let call = (self.b).call(pc, call_args, n, false, fp, CallConv::Target);
         self.b.set_call_arg_widths(call, abi.widths);
         if !abi.extra_widths.is_empty() {
             self.b.set_call_extra_arg_widths(call, abi.extra_widths);
         }
         self.b
             .set_call_ret_type_tag(call, Some(crate::c5::compiler::types::void_ty()));
+        if aggs.iter().any(Option::is_some) {
+            self.b.set_call_arg_aggs(call, aggs);
+        }
         self.b.unreachable();
         true
     }
@@ -3550,7 +3571,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let op = if inclusive { BinOp::Ugt } else { BinOp::Uge };
         let out = self.b.binop(op, index, len);
         self.check_or_panic_with(out, |this| {
-            if this.call_panic_handler(PanicFn::OutOfBounds, &[index, len], None) {
+            let args = [
+                (IrVal::Scalar(index), TypeId::USIZE),
+                (IrVal::Scalar(len), TypeId::USIZE),
+            ];
+            if this.call_panic_handler(PanicFn::OutOfBounds, &args, None) {
                 return;
             }
             this.panic_fmt("index out of bounds: index ", index, ", len ", Some(len));
@@ -3662,7 +3687,6 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             };
             let b_child = lane(self, rhs.ty);
             let b_vector = b_child != rhs.ty;
-            let (signed, bits) = self.types().int_info(vi.child).unwrap_or((false, 64));
             let (aa, ba) = (self.as_addr(lv, lhs.ty), self.as_addr(rv, rhs.ty));
             let dst = self.alloc_temp_addr(tuple_ty);
             let size = self.types().size_of(tuple_ty) as i64;
@@ -3678,9 +3702,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     true => self.load_lane(ba, rhs.ty, i),
                     false => self.load_val_from_addr(ba, b_child),
                 };
-                let (sa, sb) = (self.as_scalar(va, vi.child), self.as_scalar(vb, b_child));
-                let (res, ov) = self.lower_int_overflow_scalar(op, sa, sb, signed, bits);
-                self.store_lane(ra, f0.ty, i, IrVal::Scalar(res));
+                let (res, ov) = self.overflow_val(op, va, vi.child, vb, b_child);
+                let res = match res[..] {
+                    [r] => IrVal::Scalar(r),
+                    _ => self.store_int_limbs(&res, vi.child),
+                };
+                self.store_lane(ra, f0.ty, i, res);
                 self.store_lane(oa, f1.ty, i, IrVal::Scalar(ov));
             }
             return IrVal::Addr(dst);
@@ -3804,32 +3831,16 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             for (a, v) in args.iter().zip(vals) {
                 arg_lanes.push((self.as_addr(v, a.ty), a.ty, self.lane_ty(a.ty)));
             }
-            let in_child = arg_lanes.first().map_or(vi.child, |l| l.2);
             let dst = self.alloc_vector_temp(ty);
-            if self.is_soft_float(in_child) && Self::soft_builtin_covers(op) {
-                for i in 0..vi.len {
-                    let lanes: Vec<IrVal> = (arg_lanes.iter())
-                        .map(|&(aa, a_ty, child)| match a_ty == child {
-                            true => IrVal::Addr(aa),
-                            false => self.load_lane(aa, a_ty, i),
-                        })
-                        .collect();
-                    let rv = self.soft_builtin(op, &lanes, in_child);
-                    self.store_lane(dst, ty, i, rv);
-                }
-                return IrVal::Addr(dst);
-            }
             for i in 0..vi.len {
-                let mut lane_scalars = Vec::with_capacity(args.len());
-                for &(aa, a_ty, child) in &arg_lanes {
-                    let ev = match a_ty == child {
-                        true => self.load_val_from_addr(aa, child),
-                        false => self.load_lane(aa, a_ty, i),
-                    };
-                    lane_scalars.push(self.as_scalar(ev, child));
-                }
-                let rv = self.emit_scalar_builtin(op, &lane_scalars, in_child, vi.child);
-                self.store_lane(dst, ty, i, IrVal::Scalar(rv));
+                let lanes: Vec<(IrVal, TypeId)> = (arg_lanes.iter())
+                    .map(|&(aa, a_ty, child)| match a_ty == child {
+                        true => (self.load_val_from_addr(aa, child), child),
+                        false => (self.load_lane(aa, a_ty, i), child),
+                    })
+                    .collect();
+                let rv = self.builtin_val(op, &lanes, vi.child);
+                self.store_lane(dst, ty, i, rv);
             }
             return IrVal::Addr(dst);
         }
@@ -3916,7 +3927,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                     let late = self.b.binop(BinOp::Ugt, v[0], v[1]);
                     self.check_or_panic_with(late, |this| {
                         let kind = PanicFn::StartGreaterThanEnd;
-                        if this.call_panic_handler(kind, &[v[0], v[1]], None) {
+                        let args = [
+                            (IrVal::Scalar(v[0]), TypeId::USIZE),
+                            (IrVal::Scalar(v[1]), TypeId::USIZE),
+                        ];
+                        if this.call_panic_handler(kind, &args, None) {
                             return;
                         }
                         let text = " is larger than end index ";
@@ -4021,7 +4036,11 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 let code = self.as_scalar(ev, args[0].ty);
                 if !self.safety {
                     self.b.unreachable();
-                } else if !self.call_panic_handler(PanicFn::UnwrapError, &[code], None) {
+                } else if !self.call_panic_handler(
+                    PanicFn::UnwrapError,
+                    &[(IrVal::Scalar(code), args[0].ty)],
+                    None,
+                ) {
                     let stride = (2 * self.m.ptr_size()) as i64;
                     let ptr_lk = self.m.ptr_load_kind();
                     let (toff, count) = self.m.ensure_error_name_table();
@@ -4744,35 +4763,47 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 continue;
             }
             let v = self.lower_expr(arg);
-            if self.types().is_aggregate(arg.ty) {
-                let addr = self.as_addr(v, arg.ty);
-                // Copy into fresh temporary so callee mutation or aliasing cannot corrupt caller's buffer.
-                let tmp = self.alloc_temp_addr(arg.ty);
-                let sz = self.types().size_of(arg.ty) as i64;
-                let al = self.types().align_of(arg.ty).max(1) as u32;
-                if sz > 0 {
-                    self.b.mcpy(tmp, addr, sz, al);
-                }
-                call_args.push(tmp);
-                let desc_idx = abi
-                    .param_agg_descs
-                    .get(aidx)
-                    .and_then(|d| d.as_ref())
-                    .map(|d| self.b.intern_agg_desc(d.clone()));
-                arg_agg_indices.push(desc_idx);
-            } else {
-                let sv = self.as_scalar(v, arg.ty);
-                let half = self.types().float_bits(arg.ty) == Some(16);
-                call_args.push(if half {
-                    self.emit_u32_bits_to_f32(sv)
-                } else {
-                    sv
-                });
-                arg_agg_indices.push(None);
-            }
+            self.push_call_arg(abi, aidx, v, arg.ty, &mut call_args, &mut arg_agg_indices);
             aidx += 1;
         }
         (call_args, arg_agg_indices, out_slot)
+    }
+
+    /// Appends `v` of type `ty`, the argument `aidx` of a call with `abi`, to
+    /// `call_args`, and its aggregate descriptor to `aggs`.
+    fn push_call_arg(
+        &mut self,
+        abi: &AbiSig,
+        aidx: usize,
+        v: IrVal,
+        ty: TypeId,
+        call_args: &mut Vec<ValueId>,
+        aggs: &mut Vec<Option<u32>>,
+    ) {
+        if self.types().is_aggregate(ty) {
+            let addr = self.as_addr(v, ty);
+            // Copy into fresh temporary so callee mutation or aliasing cannot corrupt caller's buffer.
+            let tmp = self.alloc_temp_addr(ty);
+            let sz = self.types().size_of(ty) as i64;
+            let al = self.types().align_of(ty).max(1) as u32;
+            if sz > 0 {
+                self.b.mcpy(tmp, addr, sz, al);
+            }
+            call_args.push(tmp);
+            let desc_idx = (abi.param_agg_descs.get(aidx))
+                .and_then(|d| d.as_ref())
+                .map(|d| self.b.intern_agg_desc(d.clone()));
+            aggs.push(desc_idx);
+        } else {
+            let sv = self.as_scalar(v, ty);
+            let half = self.types().float_bits(ty) == Some(16);
+            call_args.push(if half {
+                self.emit_u32_bits_to_f32(sv)
+            } else {
+                sv
+            });
+            aggs.push(None);
+        }
     }
 
     fn finish_call_result(

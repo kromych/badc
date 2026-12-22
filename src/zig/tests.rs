@@ -204,8 +204,8 @@ pub fn main() u8 {
 }
 
 /// A comptime `@reduce` gives the run-time one's value and the scalar fold of
-/// its lanes. Integer `.Add` and `.Mul` wrap at the lane width, lanes of any
-/// width fold, and float `.Min` and `.Max` skip NaN.
+/// its lanes, for lanes of any width. Integer `.Add` and `.Mul` wrap at the
+/// lane width, and float `.Min` and `.Max` skip NaN.
 #[test]
 fn a_comptime_reduce_gives_the_run_time_value() {
     run_zig_both(
@@ -257,12 +257,12 @@ pub fn main() u8 {
     var bad: u8 = 0;
     bad |= check(u8, .{ 200, 100, 7 }) | folds(u8, .{ 200, 100, 7 });
     bad |= check(i8, .{ -128, 3, -1 });
-    bad |= folds(u65, .{ (1 << 60) | 5, 12345, 3 });
-    bad |= folds(i100, .{ -(1 << 98), 3, -7 });
-    bad |= folds(u256, .{ 5, 6, 7 });
-    bad |= folds(i256, .{ -5, 6, 7 });
-    bad |= folds(u256, .{ (1 << 250) | 9, 12345, 1 << 200 });
-    bad |= folds(i256, .{ -(1 << 254), 77, -3 });
+    bad |= check(u65, .{ (1 << 60) | 5, 12345, 3 }) | folds(u65, .{ (1 << 60) | 5, 12345, 3 });
+    bad |= check(i100, .{ -(1 << 98), 3, -7 }) | folds(i100, .{ -(1 << 98), 3, -7 });
+    bad |= check(u256, .{ 5, 6, 7 }) | folds(u256, .{ 5, 6, 7 });
+    bad |= check(i256, .{ -5, 6, 7 }) | folds(i256, .{ -5, 6, 7 });
+    bad |= check(u256, .{ (1 << 250) | 9, 12345, 1 << 200 }) | folds(u256, .{ (1 << 250) | 9, 12345, 1 << 200 });
+    bad |= check(i256, .{ -(1 << 254), 77, -3 }) | folds(i256, .{ -(1 << 254), 77, -3 });
     bad |= check(bool, .{ true, false, true });
     bad |= check(bool, .{ true, true, true });
     bad |= check(f64, .{ 1.5, -2.0, 4.0 });
@@ -2475,6 +2475,349 @@ pub fn main() u8 {
 "#,
         0,
     );
+}
+
+/// Every integer operator, builtin, and conversion on integers of 65, 100,
+/// 127, 128, 129, and 256 bits, signed and unsigned, as scalars and as the
+/// lanes of a vector, gives its comptime result at run time; so do @reduce,
+/// @select, @shuffle, and @splat.
+#[test]
+fn integer_operations_wider_than_64_bits_in_scalars_and_vector_lanes() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const zig_llvm = false;
+
+fn add(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return a + b; }
+fn sub(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return a - b; }
+fn mul(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return a * b; }
+fn addw(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return a +% b; }
+fn subw(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return b -% a; }
+fn mulw(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return a *% a *% b; }
+fn adds(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return a +| a +| a +| a +| a +| a +| b; }
+fn subs(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return b -| a; }
+fn muls(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return a *| a *| b; }
+fn band(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return a & b; }
+fn bor(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return a | b; }
+fn bxor(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return a ^ b; }
+fn eq(a: anytype, b: @TypeOf(a)) @TypeOf(a == b) { return a == b; }
+fn ne(a: anytype, b: @TypeOf(a)) @TypeOf(a == b) { return a != b; }
+fn lt(a: anytype, b: @TypeOf(a)) @TypeOf(a == b) { return a < b; }
+fn le(a: anytype, b: @TypeOf(a)) @TypeOf(a == b) { return a <= b; }
+fn gt(a: anytype, b: @TypeOf(a)) @TypeOf(a == b) { return a > b; }
+fn ge(a: anytype, b: @TypeOf(a)) @TypeOf(a == b) { return a >= b; }
+fn min(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return @min(a, b); }
+fn max(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return @max(a, b); }
+fn divt(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return @divTrunc(a, b); }
+fn divf(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return @divFloor(a, b); }
+fn divx(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return @divExact(a * b, b); }
+fn rem(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return @rem(a, b); }
+fn mod(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return @mod(a, b); }
+fn addo0(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return @addWithOverflow(a *% a, b)[0]; }
+fn addo1(a: anytype, b: @TypeOf(a)) @TypeOf(@addWithOverflow(a, b)[1]) { return @addWithOverflow(a *% a, b)[1]; }
+fn subo0(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return @subWithOverflow(b, a)[0]; }
+fn subo1(a: anytype, b: @TypeOf(a)) @TypeOf(@addWithOverflow(a, b)[1]) { return @subWithOverflow(b, a)[1]; }
+fn mulo0(a: anytype, b: @TypeOf(a)) @TypeOf(a) { return @mulWithOverflow(a, a)[0] *% b; }
+fn mulo1(a: anytype, b: @TypeOf(a)) @TypeOf(@addWithOverflow(a, b)[1]) { return @mulWithOverflow(a, a)[1]; }
+const binary = .{ add, sub, mul, addw, subw, mulw, adds, subs, muls, band, bor, bxor, eq, ne, lt, le, gt, ge, min, max, divt, divf, divx, rem, mod, addo0, addo1, subo0, subo1, mulo0, mulo1 };
+
+fn shl(a: anytype, n: anytype) @TypeOf(a) { return a << n; }
+fn shr(a: anytype, n: anytype) @TypeOf(a) { return a >> n; }
+fn shls(a: anytype, n: anytype) @TypeOf(a) { return a <<| n; }
+fn shlx(a: anytype, n: anytype) @TypeOf(a) { return @shlExact(a >> n, n); }
+fn shrx(a: anytype, n: anytype) @TypeOf(a) { return @shrExact(a >> n << n, n); }
+fn shlo0(a: anytype, n: anytype) @TypeOf(a) { return @shlWithOverflow(a, n)[0]; }
+fn shlo1(a: anytype, n: anytype) @TypeOf(@shlWithOverflow(a, n)[1]) { return @shlWithOverflow(a, n)[1]; }
+const shifts = .{ shl, shr, shls, shlx, shrx, shlo0, shlo1 };
+
+fn Lanes(comptime V: type, comptime T: type) type {
+    return switch (@typeInfo(V)) {
+        .vector => |v| @Vector(v.len, T),
+        else => T,
+    };
+}
+fn Elem(comptime V: type) type {
+    return switch (@typeInfo(V)) {
+        .vector => |v| v.child,
+        else => V,
+    };
+}
+fn Other(comptime V: type) type {
+    const t = @typeInfo(Elem(V)).int;
+    return Lanes(V, @Int(if (t.signedness == .signed) .unsigned else .signed, t.bits));
+}
+fn Sized(comptime V: type, comptime n: u16) type {
+    return Lanes(V, @Int(@typeInfo(Elem(V)).int.signedness, n));
+}
+fn top(a: anytype, comptime k: u16) @TypeOf(a) {
+    const N = Lanes(@TypeOf(a), std.math.Log2Int(Elem(@TypeOf(a))));
+    const n: N = switch (@typeInfo(N)) {
+        .vector => @splat(@bitSizeOf(Elem(@TypeOf(a))) - k),
+        else => @bitSizeOf(Elem(@TypeOf(a))) - k,
+    };
+    return a >> n;
+}
+fn negw(a: anytype) @TypeOf(a) { return -%a; }
+fn bnot(a: anytype) @TypeOf(a) { return ~a; }
+fn abs(a: anytype) @TypeOf(@abs(a)) { return @abs(a); }
+fn clz(a: anytype) @TypeOf(@clz(a)) { return @clz(a); }
+fn ctz(a: anytype) @TypeOf(@ctz(a)) { return @ctz(a); }
+fn pop(a: anytype) @TypeOf(@popCount(a)) { return @popCount(a); }
+fn rev(a: anytype) @TypeOf(a) { return @bitReverse(a); }
+fn trunc(a: anytype) Sized(@TypeOf(a), 37) { return @truncate(a); }
+fn widen(a: anytype) Sized(@TypeOf(a), @bitSizeOf(Elem(@TypeOf(a))) + 44) { return a; }
+fn narrow(a: anytype) Lanes(@TypeOf(a), i50) { return @intCast(top(a, 45)); }
+fn bits(a: anytype) Other(@TypeOf(a)) { return @bitCast(a); }
+fn tofloat(a: anytype) Lanes(@TypeOf(a), f64) { return @floatFromInt(top(a, 50)); }
+fn fromfloat(a: anytype) @TypeOf(a) {
+    const f: Lanes(@TypeOf(a), f64) = @floatFromInt(top(a, 50));
+    return @intFromFloat(f);
+}
+fn fromint(a: anytype) @TypeOf(a) { return @intFromBool(a == a); }
+const unary = .{ negw, bnot, abs, clz, ctz, pop, rev, trunc, widen, narrow, bits, tofloat, fromfloat, fromint };
+
+fn neg(a: anytype) @TypeOf(a) { return -a; }
+fn swap(a: anytype) @TypeOf(a) { return @byteSwap(a); }
+
+fn stored(a: anytype) @TypeOf(a) {
+    var m = a;
+    _ = &m;
+    return @as(*volatile @TypeOf(a), &m).*;
+}
+fn same(a: anytype, b: @TypeOf(a)) bool {
+    return switch (@typeInfo(@TypeOf(a))) {
+        .vector => @reduce(.And, a == b),
+        else => a == b,
+    };
+}
+
+fn checkPair(comptime T: type, comptime x: [2]T, comptime y: [2]T, comptime n: [2]std.math.Log2Int(T)) u32 {
+    const V = @Vector(2, T);
+    var bad: u32 = 0;
+    var vx: V = x;
+    var vy: V = y;
+    var vn: @Vector(2, std.math.Log2Int(T)) = n;
+    _ = .{ &vx, &vy, &vn };
+    inline for (binary) |f| {
+        const r = f(vx, vy);
+        inline for (0..2) |i| {
+            const c = comptime f(x[i], y[i]);
+            var sx = x[i];
+            var sy = y[i];
+            _ = .{ &sx, &sy };
+            if (f(sx, sy) != c) bad += 1;
+            if (stored(f(sx, sy)) != c) bad += 1;
+            if (r[i] != c) bad += 1;
+            if (f(vx, vy)[i] != c) bad += 1;
+        }
+    }
+    inline for (shifts) |f| {
+        const vector = !(zig_llvm and f == shls and @typeInfo(T).int.signedness == .signed);
+        const r = if (vector) f(vx, vn) else x;
+        inline for (0..2) |i| {
+            const c = comptime f(x[i], n[i]);
+            var sx = x[i];
+            var sn = n[i];
+            _ = .{ &sx, &sn };
+            if (f(sx, sn) != c) bad += 1;
+            if (stored(f(sx, sn)) != c) bad += 1;
+            if (vector and r[i] != c) bad += 1;
+            if (vector and f(vx, vn)[i] != c) bad += 1;
+        }
+    }
+    const extra = if (@typeInfo(T).int.signedness == .signed) .{neg} else .{};
+    const swaps = if (@bitSizeOf(T) % 8 == 0) .{swap} else .{};
+    inline for (unary ++ extra ++ swaps) |f| {
+        if (!(zig_llvm and (f == tofloat or f == fromfloat) and @bitSizeOf(T) > 128)) {
+            const r = f(vx);
+            inline for (0..2) |i| {
+                const c = comptime f(x[i]);
+                var sx = x[i];
+                _ = &sx;
+                if (f(sx) != c) bad += 1;
+                if (stored(f(sx)) != c) bad += 1;
+                if (r[i] != c) bad += 1;
+                if (f(vx)[i] != c) bad += 1;
+            }
+        }
+    }
+    inline for (.{ .Add, .Mul, .And, .Or, .Xor, .Min, .Max }) |op| {
+        const c = comptime @reduce(op, @as(V, x));
+        if (@reduce(op, vx) != c) bad += 1;
+        if (stored(@reduce(op, vx)) != c) bad += 1;
+    }
+    var p: @Vector(2, bool) = .{ true, false };
+    _ = &p;
+    if (!same(@select(T, p, vx, vy), V{ x[0], y[1] })) bad += 1;
+    if (!same(@shuffle(T, vx, vy, [2]i32{ 1, -1 }), V{ x[1], y[0] })) bad += 1;
+    var s = x[1];
+    _ = &s;
+    if (!same(@as(V, @splat(s)), V{ x[1], x[1] })) bad += 1;
+    if (!same(V{ s, x[0] }, V{ x[1], x[0] })) bad += 1;
+    return bad;
+}
+
+fn check(comptime T: type) u32 {
+    const w = @bitSizeOf(T);
+    const big: T = std.math.maxInt(T) >> 5 | 5;
+    const small: T = 12345;
+    const n = [2]std.math.Log2Int(T){ 3, w - 7 };
+    if (@typeInfo(T).int.signedness == .signed) {
+        return checkPair(T, .{ big, -big }, .{ 7, -3 }, n) + checkPair(T, .{ -small, small }, .{ -3, 9 }, n);
+    }
+    return checkPair(T, .{ big, small }, .{ 7, 3 }, n);
+}
+
+pub fn main() u8 {
+    var bad: u32 = 0;
+    inline for (.{ u65, i65, u100, i100, u127, i127, u128, i128, u129, i129, u256, i256 }) |T| {
+        const b = check(T);
+        if (b != 0) std.debug.print("{s}: {d}\n", .{ @typeName(T), b });
+        bad += b;
+    }
+    return @intCast(@min(bad, 255));
+}
+"#,
+        0,
+    );
+}
+
+/// The safe modes check each lane of a vector operation, a lane wider than
+/// 64 bits included: overflow, division by zero, an inexact division, a
+/// shift amount past the width, bits lost by @shlExact, and @intCast.
+#[test]
+fn safe_modes_check_each_vector_lane() {
+    let aborted = if cfg!(windows) { 3 } else { 134 };
+    let program = |body: &str| {
+        format!(
+            "fn f(w: u100, z: u100, s: u7, m: i100, n: u32, nz: u32) u8 {{\n    _ = .{{ w, z, s, m, n, nz }};\n{body}\n}}\npub fn main() u8 {{\n    return f(~@as(u100, 0), 0, 100, -(1 << 99), ~@as(u32, 0), 0);\n}}\n"
+        )
+    };
+    let cases = [
+        (
+            "    const v: @Vector(2, u100) = .{ 1, w };\n    return @truncate((v + v)[0]);",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u100) = .{ 1, z };\n    return @truncate((v - @as(@Vector(2, u100), @splat(1)))[0]);",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u100) = .{ 1, w };\n    return @truncate((v * v)[0]);",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, i100) = .{ 1, m };\n    return @truncate(@as(u100, @bitCast((-v)[0])));",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u100) = .{ 1, 2 };\n    return @truncate(@divTrunc(v, @Vector(2, u100){ 1, z })[0]);",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u100) = .{ 1, 2 };\n    return @truncate(@rem(v, @Vector(2, u100){ 1, z })[0]);",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u100) = .{ 1, s };\n    return @truncate(@divExact(v, @Vector(2, u100){ 1, 3 })[0]);",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u100) = .{ 1, 1 };\n    return @truncate((v << @Vector(2, u7){ 0, s })[0]);",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u100) = .{ 1, 1 };\n    return @truncate((v >> @Vector(2, u7){ 0, s })[0]);",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u100) = .{ 1, w };\n    return @truncate(@shlExact(v, @Vector(2, u7){ 0, 1 })[0]);",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u100) = .{ 1, w };\n    return @as(@Vector(2, u8), @intCast(v))[0];",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u32) = .{ 1, n };\n    return @truncate((v + v)[0]);",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u32) = .{ 1, 2 };\n    return @truncate(@divTrunc(v, @Vector(2, u32){ 1, nz })[0]);",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u32) = .{ 1, n - 1 };\n    return @truncate(@divExact(v, @Vector(2, u32){ 1, 3 })[0]);",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u7) = .{ 1, 1 };\n    return (v << @Vector(2, u3){ 0, @truncate(s - 93) })[0];",
+            aborted,
+        ),
+        (
+            "    const v: @Vector(2, u100) = .{ 1, w >> 1 };\n    return @truncate((v + v)[0] + @as(u100, @intCast((v + v)[1] >> 99)));",
+            3,
+        ),
+        (
+            "    const v: @Vector(2, u100) = .{ 21, @as(u100, s) - 98 };\n    return @truncate(@divExact(v, @Vector(2, u100){ 7, 2 })[0] + @divTrunc(v, @Vector(2, u100){ 1, 2 })[1]);",
+            4,
+        ),
+        (
+            "    const v: @Vector(2, u100) = .{ 1, 1 };\n    return @truncate((v << @Vector(2, u7){ 2, s - 1 })[0]);",
+            4,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            vm_status_in(&program(body), BuildMode::Debug),
+            want,
+            "{body}"
+        );
+    }
+}
+
+/// The safety check of a union field compares the tags at their full width
+/// and passes the active and the accessed tags to the panic handler by
+/// value when the tag is wider than 64 bits, as for a narrower one.
+#[test]
+fn an_inactive_union_field_reports_a_wide_tag() {
+    for which in 1..6 {
+        let src = format!(
+            r#"
+const std = @import("std");
+fn onPanic(msg: []const u8, _: ?usize) noreturn {{
+    const want = "access of union field 'b' while field 'a' is active";
+    std.process.exit(if (std.mem.eql(u8, msg, want)) 42 else 1);
+}}
+pub const panic = std.debug.FullPanic(onPanic);
+const U = union(enum(u257)) {{ a: u8 = ~@as(u257, 0), b: u16 = 3 }};
+const D = union(enum(i100)) {{ a: u8 = -5, b: u16 = -4 }};
+const N = union(enum(u8)) {{ a: u8 = 200, b: u16 = 3 }};
+const H = union(enum(u100)) {{ a: u32 = 0, b: u32 = 1 << 90 }};
+const G = union(enum(u200)) {{ a: u32 = 0, b: u32 = 1 << 150 }};
+pub fn main() u8 {{
+    var u: U = .{{ .a = 7 }};
+    var d: D = .{{ .a = 7 }};
+    var n: N = .{{ .a = 7 }};
+    var h: H = .{{ .a = 7 }};
+    var g: G = .{{ .a = 7 }};
+    var which: u8 = {which};
+    _ = .{{ &u, &d, &n, &h, &g, &which }};
+    const ph = &h;
+    const pg = &g;
+    switch (which) {{
+        1 => return @truncate(u.b),
+        2 => return @truncate(d.b),
+        3 => return @truncate(n.b),
+        4 => ph.b += 1,
+        else => pg.b += 1,
+    }}
+    return 0;
+}}
+"#
+        );
+        run_zig_both(&src, 42);
+    }
 }
 
 /// Each operand of an operation is read when it is evaluated: a later

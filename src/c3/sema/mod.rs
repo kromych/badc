@@ -477,6 +477,8 @@ pub(crate) struct Analyzer {
     /// True while checking a global or static-local initializer (so temporary storage
     /// for `&&expr` and slice literals lives in static `.data` instead of a stack frame).
     pub(crate) in_global_init: bool,
+    /// True while checking the initializer of a constant or a compile-time variable.
+    pub(crate) in_const_init: bool,
     /// Generic instances whose declarations are not all registered yet.
     pub(crate) incomplete_modules: BTreeSet<String>,
     /// True while speculatively checking `$defined(...)` (allows method-name probes like `x.popcount`).
@@ -775,6 +777,7 @@ impl Analyzer {
             cur_unit_idx: 0,
             macro_call_site: None,
             in_global_init: false,
+            in_const_init: false,
             incomplete_modules: BTreeSet::new(),
             in_defined_probe: false,
             cur_fn_id: None,
@@ -3109,6 +3112,7 @@ impl Analyzer {
         let ct_uiv_saved = self.ct_uninit_vars.clone();
         let ct_uit_saved = self.ct_uninit_types.clone();
         let saved_global_init = self.in_global_init;
+        let saved_const_init = self.in_const_init;
         let consts_mark = self.const_table.begin_probe();
 
         let out = f(self);
@@ -3175,6 +3179,7 @@ impl Analyzer {
         self.ct_uninit_vars = ct_uiv_saved;
         self.ct_uninit_types = ct_uit_saved;
         self.in_global_init = saved_global_init;
+        self.in_const_init = saved_const_init;
         self.const_table.end_probe(consts_mark);
 
         (out, ok)

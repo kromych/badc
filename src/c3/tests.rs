@@ -1345,26 +1345,35 @@ fn every_boxed_and_id_member_reads_back_from_every_holder() {
                         fill(body),
                         fill(read)
                     );
-                    // TODO(#3293): a compile-time variable holds no slice of
-                    // an interface or `any`, nor an element of a constant one.
-                    if holder.ends_with("variable")
-                        && pos == "slice element"
-                        && matches!(ty, "any" | "Shower")
-                    {
-                        let msg = analyze(&src).err().map(|e| e[0].message.clone());
-                        assert!(
-                            msg.as_deref()
-                                .is_some_and(|m| m.contains("compile time variable")
-                                    || m.contains("cannot hold this run-time constant")),
-                            "{ty} {pos} from {how} in a {holder}: {msg:?}"
-                        );
-                        continue;
-                    }
                     assert_eq!(run_all(&src), 5, "{ty} {pos} from {how} in a {holder}");
                 }
             }
         }
     }
+}
+
+/// A slice literal of `any` or interface values in the initializer of a
+/// constant or a compile-time variable keeps its elements in a constant, so a
+/// compile-time variable holds the slice and an element of it; c3c gives 63.
+#[cfg(feature = "std")]
+#[test]
+fn a_compile_time_variable_holds_a_slice_of_boxed_values_and_its_elements() {
+    let src = "interface Shower { fn int show(); }\n\
+        struct Box (Shower) { int v; }\n\
+        fn int Box.show(&self) @dynamic => self.v;\n\
+        int g1 = 2;\nBox b1 = { 3 };\n\
+        const any[] K = { &g1, &g1 };\nconst Shower[] KS = { &b1, &b1 };\n\
+        fn bool two(any y) => y.type == int::typeid && *(int*)y.ptr == 2;\n\
+        fn int main() {\n\
+            any $x = K[1];\n\
+            any[] $k = { &g1, &g1 };\n\
+            Shower $s = KS[1];\n\
+            Shower[] $ks = { &b1 };\n\
+            any y = $x;\nany z = $k[1];\nShower t = $s;\nShower u = $ks[0];\n\
+            return (int)two(y) | (int)two(z) << 1 | (int)(t.show() == 3) << 2\n\
+                | (int)(u.show() == 3) << 3 | (int)($k.len == 2) << 4 | (int)($ks.len == 1) << 5;\n\
+        }\n";
+    assert_eq!(run_all(src), 63);
 }
 
 /// A pointer cast of a type id is a compile-time value: the id, as a

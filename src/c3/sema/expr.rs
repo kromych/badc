@@ -12600,6 +12600,9 @@ impl Analyzer {
                         }
                     });
                 }
+                if let Some(slice) = self.const_slice_literal(&arr_lit, len, target_ty) {
+                    return slice;
+                }
                 let (init, arr_ref) =
                     self.alloc_temp_storage("__slice_lit", arr_ty, arr_lit, true, span);
                 let pty = self.types.make_ptr(elem);

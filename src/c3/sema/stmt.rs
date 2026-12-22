@@ -109,6 +109,8 @@ impl Analyzer {
         self.scopes.clear();
         self.scopes.push(BTreeMap::new());
         let prev_ginit = core::mem::replace(&mut self.in_global_init, true);
+        let is_const = owner.is_none_or(|g| self.globals[g.0 as usize].is_const);
+        let prev_const = core::mem::replace(&mut self.in_const_init, is_const);
         let err_before = self.errors.len();
         let is_zero_inferred =
             gty.is_some_and(|t| self.types.array_info(t).is_some_and(|(_, n)| n == 0));
@@ -151,6 +153,7 @@ impl Analyzer {
             None
         };
         self.in_global_init = prev_ginit;
+        self.in_const_init = prev_const;
         StaticInit {
             ty,
             expr: coerced,
@@ -179,6 +182,15 @@ impl Analyzer {
     /// A constant object of type `ty` initialized from `init`, as the value
     /// of a compile-time variable.
     fn ct_object(&mut self, ty: TypeId, init: TypedExpr) -> ConstVal {
+        ConstVal::GlobalValue {
+            gid: self.alloc_const_object(ty, init),
+            offset: 0,
+            ty,
+        }
+    }
+
+    /// A constant global of type `ty` holding the run-time constant `init`.
+    pub(crate) fn alloc_const_object(&mut self, ty: TypeId, init: TypedExpr) -> u32 {
         let expr = init.clone();
         let gid = self.alloc_static_const_global(
             ty,
@@ -188,11 +200,32 @@ impl Analyzer {
             },
         );
         self.globals[gid.0 as usize].const_init = Some(init);
-        ConstVal::GlobalValue {
-            gid: gid.0,
-            offset: 0,
-            ty,
+        gid.0
+    }
+
+    /// In the initializer of a constant or a compile-time variable, the slice
+    /// of the `len` elements of array literal `arr` that have no compile-time
+    /// form, kept in a constant global.
+    pub(crate) fn const_slice_literal(
+        &mut self,
+        arr: &TypedExpr,
+        len: u64,
+        ty: TypeId,
+    ) -> Option<TypedExpr> {
+        if !self.in_const_init
+            || !self.is_runtime_const_typed_expr(arr, None)
+            || self
+                .fold_const(arr)
+                .is_some_and(|v| self.holds_form(&v, arr.ty))
+        {
+            return None;
         }
+        let gid = self.alloc_const_object(arr.ty, arr.clone());
+        Some(TypedExpr {
+            kind: TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }),
+            ty,
+            span: arr.span,
+        })
     }
 
     /// The slice `checked` initializing an array of type `gty`, as its constant.
@@ -1534,7 +1567,9 @@ impl Analyzer {
             }
             // Check if RHS is runtime constant (`&g + 1`, `{ &g + 1, null }`) or `void` vs runtime non-constant:
             let em = self.errors.len();
+            let prev_const = core::mem::replace(&mut self.in_const_init, true);
             let rhs_te = self.check_expr(init_e, declared_ty);
+            self.in_const_init = prev_const;
             if self.errors.len() == em {
                 if rhs_te.ty == TypeId::VOID {
                     self.err(
@@ -3763,6 +3798,7 @@ impl Analyzer {
         let saved_eval_loc = self.evaluating_local_init;
         let saved_eval_glob = self.evaluating_global.take();
         let saved_ginit = core::mem::replace(&mut self.in_global_init, false);
+        let saved_cinit = core::mem::replace(&mut self.in_const_init, false);
         let saved_wlhs = core::mem::replace(&mut self.in_write_lhs, 0);
         let saved_ao = core::mem::replace(&mut self.in_addr_of_operand, 0);
         let saved_aod = core::mem::replace(&mut self.in_addr_of_deref, false);
@@ -3827,6 +3863,7 @@ impl Analyzer {
         self.evaluating_local_init = saved_eval_loc;
         self.evaluating_global = saved_eval_glob;
         self.in_global_init = saved_ginit;
+        self.in_const_init = saved_cinit;
         self.in_write_lhs = saved_wlhs;
         self.in_addr_of_operand = saved_ao;
         self.in_addr_of_deref = saved_aod;

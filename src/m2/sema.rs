@@ -400,6 +400,10 @@ struct Sema {
     defer_inline_pointers: bool,
     deferred_ptr_targets: Vec<(M2TypeId, TypeId, Span)>,
     layout_done: BTreeSet<M2TypeId>,
+    /// gm2's subranges without a host type, and the results of their arithmetic.
+    unhosted: BTreeSet<M2TypeId>,
+    /// The unhosted subrange spanning all of each host type.
+    unhosted_full: BTreeMap<M2TypeId, M2TypeId>,
     /// The compilation's dialect: that of the units given, whose rules
     /// apply to the bundled library modules a program imports too.
     dialect: Dialect,
@@ -515,6 +519,8 @@ impl Sema {
             defer_inline_pointers: false,
             deferred_ptr_targets: Vec::new(),
             layout_done: BTreeSet::new(),
+            unhosted: BTreeSet::new(),
+            unhosted_full: BTreeMap::new(),
             dialect: Dialect::default(),
             target,
         }
@@ -1555,6 +1561,9 @@ impl Sema {
         } else {
             let target = self.types.get(resolved).clone();
             *self.types.get_mut(tid) = target;
+            if self.unhosted.contains(&resolved) {
+                self.unhosted.insert(tid);
+            }
             self.types.set_name(tid, td.name.name.clone());
             if let M2TypeKind::Enum { variants, .. } = self.types.get(tid).kind.clone() {
                 for (idx, vname) in variants.iter().enumerate() {
@@ -2870,7 +2879,7 @@ impl Sema {
             );
         }
         let (size, align) = (self.types.get(host).size, self.types.get(host).align);
-        self.types.add(
+        let ty = self.types.add(
             M2TypeKind::Subrange {
                 base: host,
                 low: lo,
@@ -2878,7 +2887,72 @@ impl Sema {
             },
             size,
             align,
-        )
+        );
+        if named.is_none() && bound_ty == lit && self.dialect.gm2() {
+            self.unhosted.insert(ty);
+        }
+        ty
+    }
+
+    fn is_unhosted(&self, t: M2TypeId) -> bool {
+        self.unhosted.contains(&self.types.resolve_opaque(t))
+    }
+
+    /// The whole type that an unhosted operand meeting it is converted to.
+    fn unhosted_mixed(&self, a: M2TypeId, b: M2TypeId) -> Option<M2TypeId> {
+        match (self.is_unhosted(a), self.is_unhosted(b)) {
+            (true, false) if self.types.is_integer(b) => Some(self.types.base_type(b)),
+            (false, true) if self.types.is_integer(a) => Some(self.types.base_type(a)),
+            _ => None,
+        }
+    }
+
+    /// Whether each operand is unhosted or a literal, and one is unhosted.
+    fn keeps_unhosted(&self, a: M2TypeId, b: M2TypeId) -> bool {
+        let lit = |t: M2TypeId| self.types.base_type(t) == self.types.ty_int_lit;
+        let (ua, ub) = (self.is_unhosted(a), self.is_unhosted(b));
+        (ua || lit(a)) && (ub || lit(b)) && (ua || ub)
+    }
+
+    /// LONGINT, else LONGCARD, when it holds both operands' ranges.
+    fn unhosted_host(&self, a: &TypedExpr, b: &TypedExpr) -> Option<M2TypeId> {
+        let range = |e: &TypedExpr| match (
+            &e.kind,
+            &self.types.get(self.types.resolve_opaque(e.ty)).kind,
+        ) {
+            (TypedExprKind::Int(v), _) => (*v, *v),
+            (_, M2TypeKind::Subrange { low, high, .. }) => (*low, *high),
+            _ => (i128::from(i64::MIN), i128::from(i64::MAX)),
+        };
+        let ((al, ah), (bl, bh)) = (range(a), range(b));
+        let (lo, hi) = (al.min(bl), ah.max(bh));
+        [self.types.ty_longint, self.types.ty_longcard]
+            .into_iter()
+            .find(|&t| {
+                (self.types.ordinal_bounds(t)).is_some_and(|(min, max)| min <= lo && hi <= max)
+            })
+    }
+
+    fn unhosted_of(&mut self, host: M2TypeId) -> M2TypeId {
+        if let Some(&t) = self.unhosted_full.get(&host) {
+            return t;
+        }
+        let Some((low, high)) = self.types.ordinal_bounds(host) else {
+            return host;
+        };
+        let (size, align) = (self.types.get(host).size, self.types.get(host).align);
+        let t = self.types.add(
+            M2TypeKind::Subrange {
+                base: host,
+                low,
+                high,
+            },
+            size,
+            align,
+        );
+        self.unhosted.insert(t);
+        self.unhosted_full.insert(host, t);
+        t
     }
 
     /// A subrange bound's value and type, a one-character string being a
@@ -2986,6 +3060,9 @@ impl Sema {
         let e = self.check_expr(unit, id, None);
         self.forming_constant -= 1;
         match self.fold(&e) {
+            Ok(v) if self.unhosted_full.get(&self.types.base_type(e.ty)) == Some(&e.ty) => {
+                (v, self.types.ty_int_lit)
+            }
             Ok(v) => (v, e.ty),
             Err(fold::NoConst::Reported) => (ConstVal::Int(0), self.types.ty_error),
             Err(fold::NoConst::Operand) => {
@@ -7896,7 +7973,14 @@ impl Sema {
         span: Span,
         line: u32,
     ) -> TypedExpr {
-        let Some(common_raw) = self.types.common_numeric(lhs.ty, rhs.ty) else {
+        let unhosted = self.keeps_unhosted(lhs.ty, rhs.ty);
+        let common_raw = if unhosted {
+            self.unhosted_host(&lhs, &rhs)
+        } else {
+            (self.types.common_numeric(lhs.ty, rhs.ty))
+                .or_else(|| self.unhosted_mixed(lhs.ty, rhs.ty))
+        };
+        let Some(common_raw) = common_raw else {
             self.error(ErrorKind::Type, span, "incompatible binary operand types");
             return self.error_expr(span, line);
         };
@@ -8015,6 +8099,11 @@ impl Sema {
                 );
                 return self.error_expr(span, line);
             }
+        };
+        let res_ty = if unhosted && !relational {
+            self.unhosted_of(res_ty)
+        } else {
+            res_ty
         };
         self.binary(top, lhs, rhs, res_ty, span, line)
     }

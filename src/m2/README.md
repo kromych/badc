@@ -421,6 +421,14 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
 - Under `gm2-iso`, the relations `<`, `<=`, `>`, `>=` of two `ADDRESS`
   values, unsigned, and their difference `a - b`, an `ADDRESS`; the other
   `ADDRESS` arithmetic stays rejected, as in GNU Modula-2's ISO mode.
+- A subrange that names no host type and whose bounds are whole-number
+  literals, such as `[0..59]`, is unhosted. An operation on unhosted operands
+  and whole-number constants computes in `LONGINT`, or `LONGCARD` when only
+  that holds the operands' ranges, and is refused when neither does; its
+  result is unhosted, and a constant declared from it is an untyped
+  whole-number constant. An unhosted value meeting another whole-number type
+  is converted to that type and raises `wholeValueException` when it does not
+  fit.
 - Under `gm2-pim`, a module body's `FINALLY` section. `FINALLY` is read as
   the keyword only where that section can start and stays an identifier
   elsewhere.
@@ -786,6 +794,16 @@ Each type constructor introduces a distinct type (PIM4 9.1, ISO 10514-1
 type identity), so two anonymous arrays of the same shape are not
 assignment compatible: `x := y` in `pim/pass/another.mod`, which gm2
 accepts, is refused.
+
+gm2 16 computes an operation on unhosted subranges in a 128-bit type and
+converts an unhosted value to another whole-number type without a check:
+where it wraps or truncates such a value silently, badc raises unless
+run-time checks are off, and then gives gm2's value. A relation converts
+too: for b = -3 of `[-5..5]` and a CARDINAL c = 10, gm2 compares unsigned and
+gives FALSE for `b < c` and `b = c`, where badc raises. A value past 64 bits,
+which gm2 holds, is refused as a constant and overflows at run time here;
+`SIZE` of such an expression is 8 (gm2: 16), and a C variadic argument takes
+8 bytes (gm2: 16).
 
 A `DEFINITION MODULE FOR "C"` procedure names the C function of its own
 name. Without `EXPORT UNQUALIFIED`, gm2 16 refers to `module_name` and badc

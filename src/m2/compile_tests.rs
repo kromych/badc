@@ -4901,6 +4901,271 @@ END RangeConst.
     }
 }
 
+/// Under the gm2 dialects an operation on subranges declared without a host
+/// type and whole-number literals computes in LONGINT, or LONGCARD when only
+/// that holds the operands' ranges, and its result stays unhosted; such a
+/// value meeting another whole type is converted to that type. Exact values
+/// match GNU Modula-2's; a value gm2 wraps silently raises unless run-time
+/// checks are off, and then matches gm2's.
+#[test]
+fn exec_gm2_unhosted_subrange_mixes_with_whole_numbers() {
+    let exact = r#"
+MODULE Exact;
+TYPE B = [-5..5]; W = [0..5000000000]; Sec = [0..59];
+CONST k = MAX(Sec); k1 = MAX(Sec) + 1;
+VAR
+  b: B; w: W; s: Sec; c: CARDINAL; l, l2: LONGCARD; i, i2: INTEGER; n, n2: LONGINT;
+  a: ARRAY [0..k1] OF CHAR;
+  score: INTEGER;
+BEGIN
+  b := -3; c := 10; l := 10; i := 10; s := 7; score := 0;
+  w := 7;
+  IF (i + w = 17) & (w < i) & (b < w) & (w + b = 4) THEN INC(score) END;
+  w := 5000000000;
+  l2 := w + b;
+  IF NOT (w < b) & (b < w) & NOT (w = b) & (l2 = 4999999997) THEN INC(score, 2) END;
+  IF (l * (MAX(Sec) + 1) = 600) & (l + s = 17) & (l * k = 590) & (l + k1 = 70)
+     & (HIGH(a) = 60) THEN
+    INC(score, 4)
+  END;
+  IF (c + MAX(Sec) = 69) & (i + MAX(Sec) = 69) & (l DIV s = 1) & (s = l - 3) THEN
+    INC(score, 8)
+  END;
+  IF (l + (s + 1) = 18) & (l * (s * 2) = 140) & ((s + 1) * l = 80) & (i + (s - 1) = 16)
+     & (l + (s + s) = 24) & (l + (k + 1) = 70) & (l + ABS(s) = 17) & (l + VAL(Sec, 3) = 13)
+     & (l + (s + b) = 14) THEN
+    INC(score, 16)
+  END;
+  s := 0;
+  i2 := s - 1;
+  n := (s - 1) * 3000000000;
+  IF (i + (s - 1) = 9) & ((s - 1) + i = 9) & (i2 = -1) & (s - 1 < 0) & (n = -3000000000) THEN
+    INC(score, 32)
+  END;
+  w := 0;
+  n := w - 1;
+  n2 := (s - 1) DIV 2;
+  IF (n2 = -1) & ((s - 1) MOD 2 = 1) & ((s - 3) DIV 2 = -2) & ((s - 3) MOD 2 = 1) & (n = -1) THEN
+    INC(score, 64)
+  END;
+  HALT(score)
+END Exact.
+"#;
+    let wrapped = r#"
+MODULE Wrapped;
+TYPE B = [-5..5]; W = [0..5000000000]; Sec = [0..59];
+VAR
+  b: B; w: W; s: Sec; c, c2, c3: CARDINAL; l, l2, l3: LONGCARD; i, i2: INTEGER;
+  score: INTEGER;
+BEGIN
+  b := -3; c := 10; l := 10; i := 10; s := 7; score := 0;
+  IF NOT (b < c) & NOT (c > b) & NOT (b < l) & NOT (b = c) THEN INC(score) END;
+  c2 := c + b;
+  IF c2 = 7 THEN INC(score, 2) END;
+  w := 5000000000;
+  i2 := i + w;
+  l2 := c + w;
+  IF (i2 = 705032714) & (l2 = 705032714) THEN INC(score, 4) END;
+  w := 4294967306;
+  IF w = c THEN INC(score, 8) END;
+  s := 0;
+  b := -5;
+  c2 := c + (s - 1);
+  l3 := l + (b + 1);
+  c3 := s - 1;
+  IF (c2 = 9) & (l3 = 6) & (c3 = 4294967295) THEN INC(score, 16) END;
+  HALT(score)
+END Wrapped.
+"#;
+    let raises = r#"
+MODULE Raises;
+IMPORT M2EXCEPTION;
+TYPE B = [-5..5]; W = [0..5000000000]; Sec = [0..59];
+VAR
+  b: B; w: W; s: Sec; c, c2: CARDINAL; l, l2: LONGCARD; i, i2: INTEGER; bo: BOOLEAN;
+  k, score: INTEGER;
+
+PROCEDURE Lost(k: INTEGER): BOOLEAN;
+BEGIN
+  b := -3; c := 10; l := 10; i := 10; s := 7;
+  CASE k OF
+    0: bo := b < c
+  | 1: bo := c > b
+  | 2: bo := b < l
+  | 3: bo := b = c
+  | 4: c2 := c + b
+  | 5: w := 5000000000; i2 := i + w
+  | 6: w := 5000000000; l2 := c + w
+  | 7: w := 4294967306; bo := w = c
+  | 8: s := 0; c2 := c + (s - 1)
+  | 9: b := -5; l2 := l + (b + 1)
+  | 10: s := 0; c2 := s - 1
+  END;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception()
+    & (M2EXCEPTION.M2Exception() = M2EXCEPTION.wholeValueException)
+END Lost;
+
+BEGIN
+  score := 0;
+  FOR k := 0 TO 10 DO
+    IF Lost(k) THEN INC(score) END
+  END;
+  HALT(score)
+END Raises.
+"#;
+    let sweep = r#"
+MODULE Sweep;
+FROM SYSTEM IMPORT BYTE;
+TYPE Sec = [0..59];
+VAR
+  s: Sec; c: CARDINAL; n1, n2: LONGINT; r1, r2, k: INTEGER; score: INTEGER;
+
+PROCEDURE Bytes(a: ARRAY OF BYTE): CARDINAL;
+BEGIN
+  RETURN HIGH(a) + 1
+END Bytes;
+
+PROCEDURE Id(x: LONGINT): LONGINT;
+BEGIN
+  RETURN x
+END Id;
+
+BEGIN
+  s := 7; c := 7; score := 0;
+  CASE s + 1 OF 8: r1 := 1 ELSE r1 := 2 END;
+  CASE VAL(LONGINT, c) + 1 OF 8: r2 := 1 ELSE r2 := 2 END;
+  IF (r1 = 1) & (r1 = r2) THEN INC(score) END;
+  r1 := 0;
+  FOR k := 0 TO s + 1 DO INC(r1) END;
+  r2 := 0;
+  FOR k := 0 TO VAL(LONGINT, c) + 1 DO INC(r2) END;
+  IF (r1 = 9) & (r1 = r2) THEN INC(score, 2) END;
+  IF (SIZE(s + 1) = SIZE(VAL(LONGINT, c) + 1)) & (Bytes(s + 1) = Bytes(VAL(LONGINT, c) + 1)) THEN
+    INC(score, 4)
+  END;
+  IF (ORD(s + 1) = ORD(VAL(LONGINT, c) + 1)) & (FLOAT(s + 1) = FLOAT(VAL(LONGINT, c) + 1))
+     & (VAL(CARDINAL, s + 1) = VAL(CARDINAL, VAL(LONGINT, c) + 1)) THEN
+    INC(score, 8)
+  END;
+  n1 := 100; n2 := 100;
+  INC(n1, s + 1); INC(n2, VAL(LONGINT, c) + 1);
+  DEC(n1, s * 2); DEC(n2, VAL(LONGINT, c) * 2);
+  IF (n1 = 94) & (n1 = n2) THEN INC(score, 16) END;
+  IF (ABS(s - 9) = ABS(VAL(LONGINT, c) - 9)) & (ODD(s + 1) = ODD(VAL(LONGINT, c) + 1))
+     & (Id(s + 1) = Id(VAL(LONGINT, c) + 1)) THEN
+    INC(score, 32)
+  END;
+  HALT(score)
+END Sweep.
+"#;
+    let unchecked = |d: Dialect| {
+        CompileOptions::default()
+            .with_dialect(d)
+            .with_runtime_checks(false)
+    };
+    for d in [Dialect::Gm2Iso, Dialect::Gm2Pim] {
+        run_all_backends_in(d, exact, 127);
+        run_program(
+            compile_with_options(exact, unchecked(d)).expect("exact"),
+            127,
+        );
+        run_program(
+            compile_with_options(wrapped, unchecked(d)).expect("wrapped"),
+            31,
+        );
+        run_all_backends_in(d, sweep, 63);
+    }
+    run_all_backends_in(Dialect::Gm2Iso, raises, 11);
+    for (d, body, want) in [
+        (
+            Dialect::Iso,
+            "l := l + s",
+            "incompatible binary operand types",
+        ),
+        (
+            Dialect::Pim,
+            "l := l + s",
+            "incompatible binary operand types",
+        ),
+        (
+            Dialect::Gm2Iso,
+            "l := l + h",
+            "incompatible binary operand types",
+        ),
+        (
+            Dialect::Gm2Iso,
+            "l := l + (s + c)",
+            "incompatible binary operand types",
+        ),
+        (
+            Dialect::Gm2Iso,
+            "bo := m < u",
+            "incompatible binary operand types",
+        ),
+        (
+            Dialect::Gm2Iso,
+            "i := i + MAX(W)",
+            "the constant 5000000000 is outside",
+        ),
+        (
+            Dialect::Gm2Iso,
+            "c := c + (k - 60)",
+            "the constant -1 is outside",
+        ),
+    ] {
+        let src = format!(
+            "MODULE Refused;\nTYPE Sec = [0..59]; H = CARDINAL[0..59]; W = [0..5000000000];\n\
+             M = [-1..1]; U = [0..18446744073709551615];\nCONST k = MAX(Sec);\n\
+             VAR l: LONGCARD; c: CARDINAL; i: INTEGER; s: Sec; h: H; m: M; u: U; bo: BOOLEAN;\n\
+             BEGIN\n  {body}\nEND Refused.\n"
+        );
+        let opts = CompileOptions::default().with_dialect(d);
+        let errs = compile_with_options(&src, opts).expect_err(body);
+        assert!(errs[0].message.starts_with(want), "{d:?} {body}: {errs:?}");
+    }
+}
+
+/// An unhosted whole-number expression passed for a C variadic parameter is
+/// passed as a LONGINT, which a `%d` conversion reads in full.
+#[test]
+fn exec_gm2_unhosted_expression_passed_to_a_c_variadic() {
+    let def = r#"
+DEFINITION MODULE FOR "C" CVar;
+FROM SYSTEM IMPORT ADDRESS, CSIZE_T;
+PROCEDURE snprintf(dest: ADDRESS; size: CSIZE_T; format: ARRAY OF CHAR; ...): INTEGER;
+END CVar.
+"#;
+    let main = r#"
+MODULE Variadic;
+IMPORT CVar;
+FROM SYSTEM IMPORT ADR;
+TYPE Sec = [0..59];
+VAR s: Sec; c: CARDINAL; n: INTEGER; buf: ARRAY [0..63] OF CHAR;
+BEGIN
+  s := 0; c := 7;
+  n := CVar.snprintf(ADR(buf), SIZE(buf), "%d %d %d|%lld %d", s + 1, c, 9, s - 1, c);
+  IF (n = 10) & (buf[0] = '1') & (buf[2] = '7') & (buf[4] = '9') & (buf[5] = '|')
+     & (buf[6] = '-') & (buf[7] = '1') & (buf[9] = '7') & (buf[10] = 0C) THEN
+    HALT(42)
+  END;
+  HALT(1)
+END Variadic.
+"#;
+    let opts = || CompileOptions::default().with_dialect(Dialect::Gm2Iso);
+    let prog = compile_modules(&[def], &[], main, opts()).expect("variadic");
+    assert_eq!(jit_run(&prog, &[]).expect("JIT"), 42);
+    #[cfg(feature = "optimizer")]
+    {
+        let o = NativeOptions::new().with_optimize().with_verify_ssa();
+        assert_eq!(
+            jit_run_with_options(&prog, &[], o, &mut |_| {}).expect("JIT -O"),
+            42
+        );
+    }
+}
+
 /// GNU Modula-2 appends a nul to a string constant passed for an ARRAY OF
 /// CHAR parameter: HIGH of an n-character string is n and element n is 0C
 /// ("Behavior of the high procedure function"; PIM and ISO leave it open).

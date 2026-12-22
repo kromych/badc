@@ -1,6 +1,6 @@
 //! Module constants. A declaration has one entry, resolved on its first use;
 //! a use while it resolves is a cycle. A constant whose initializer is not a
-//! compile-time value becomes a global, checked on its first use as well.
+//! compile-time value becomes a global.
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -8,26 +8,29 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::stmt::{InitRule, StaticInit};
 use super::{
     Analyzer, GlobalInfo, LoopTarget, MacroBodyFrame, MacroExprBinding, MacroReturnTarget,
     MacroVaFrame, ModuleScope, ScopeBinding, has_attr, is_stdlib_module_name, mangle_sym,
 };
 use crate::c3::ast::{
-    Attribute, ConstDecl, ContractClause, ExprKind, ParamInOutMode, TypeExprKind, VarDecl,
+    Attribute, ConstDecl, ContractClause, EnumDecl, Expr, ExprKind, ParamInOutMode, TypeExprKind,
 };
 use crate::c3::diag::C3Error;
-use crate::c3::hir::{FaultId, FnId, GlobalId, LocalId, LocalInfo, TypedExpr};
+use crate::c3::hir::{
+    FaultId, FnId, GlobalId, GlobalInit, LocalId, LocalInfo, TypedExpr, TypedExprKind,
+};
 use crate::c3::span::Span;
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ConstId(u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GlobalCheck {
-    Pending,
-    Checking,
-    Done,
+/// The outcome of checking a constant's initializer.
+pub(crate) enum ConstCheck {
+    Failed(TypeId),
+    Value(TypeId, ConstVal, StaticInit),
+    Runtime(StaticInit),
 }
 
 #[derive(Debug, Clone)]
@@ -35,7 +38,46 @@ pub(crate) enum ConstState {
     Unresolved,
     Evaluating,
     Value(TypeId, ConstVal),
-    Global(GlobalId, GlobalCheck),
+    /// Not a compile-time value; held by a global.
+    Global(GlobalId),
+    /// Its initializer reported an error; uses name the global silently.
+    Failed(GlobalId),
+}
+
+/// What resolution has found out about a constant.
+#[derive(Debug, Clone)]
+struct ConstSlot {
+    state: ConstState,
+    /// The value the constant evaluator gives before declarations are final.
+    provisional: Option<(TypeId, ConstVal)>,
+    /// The checked initializer of a constant with a value.
+    init: Option<StaticInit>,
+    /// The global holding the constant once a use needs storage.
+    storage: Option<GlobalId>,
+    /// The array a slice constant's value points to.
+    backing: Option<GlobalId>,
+}
+
+impl ConstSlot {
+    fn new(state: ConstState) -> Self {
+        ConstSlot {
+            state,
+            provisional: None,
+            init: None,
+            storage: None,
+            backing: None,
+        }
+    }
+}
+
+/// An enum laid out with provisional values, and its declaration context.
+pub(crate) type ProvisionalEnum = (String, usize, TypeId, EnumDecl, Option<Box<GenericEnv>>);
+
+/// Whether enum `e` has variant or associated values to evaluate.
+pub(crate) fn enum_has_values(e: &EnumDecl) -> bool {
+    e.variants
+        .iter()
+        .any(|v| v.value.is_some() || !v.assoc_values.is_empty())
 }
 
 /// The generic arguments the declarations of an instance resolve under.
@@ -53,21 +95,19 @@ struct ConstEntry {
     /// None for a generic value parameter, which has its value from the start.
     decl: Option<ConstDecl>,
     env: Option<Box<GenericEnv>>,
-    state: ConstState,
+    slot: ConstSlot,
 }
 
-/// Every module constant. State changes made inside a speculative probe are
-/// undone when it ends.
+/// Every module constant; a speculative probe's slot changes are undone.
 #[derive(Debug, Default)]
 pub(crate) struct ConstTable {
     entries: Vec<ConstEntry>,
     by_decl: BTreeMap<(String, usize, u32, String), ConstId>,
-    by_global: BTreeMap<GlobalId, ConstId>,
-    journal: Vec<(ConstId, ConstState)>,
+    journal: Vec<(ConstId, ConstSlot)>,
     probes: u32,
-    /// The errors the checks of constants made globals reported.
+    /// The errors the checks of constants reported.
     check_errors: Vec<C3Error>,
-    /// The constants evaluated again when struct layouts change.
+    /// The provisional values evaluated again when struct layouts change.
     layout_dependent: BTreeSet<ConstId>,
 }
 
@@ -82,14 +122,20 @@ impl ConstTable {
         &self.entries[id.0 as usize]
     }
 
-    fn set_state(&mut self, id: ConstId, state: ConstState) {
-        if let ConstState::Global(gid, _) = state {
-            self.by_global.insert(gid, id);
-        }
-        let old = core::mem::replace(&mut self.entries[id.0 as usize].state, state);
+    fn slot(&self, id: ConstId) -> &ConstSlot {
+        &self.entry(id).slot
+    }
+
+    fn update(&mut self, id: ConstId, f: impl FnOnce(&mut ConstSlot)) {
+        let slot = &mut self.entries[id.0 as usize].slot;
         if self.probes > 0 {
-            self.journal.push((id, old));
+            self.journal.push((id, slot.clone()));
         }
+        f(slot);
+    }
+
+    fn set_state(&mut self, id: ConstId, state: ConstState) {
+        self.update(id, |s| s.state = state);
     }
 
     pub(crate) fn begin_probe(&mut self) -> ProbeMark {
@@ -104,34 +150,18 @@ impl ConstTable {
     pub(crate) fn end_probe(&mut self, mark: ProbeMark) {
         while self.journal.len() > mark.journal {
             let (id, old) = self.journal.pop().unwrap();
-            let slot = &mut self.entries[id.0 as usize].state;
-            if let ConstState::Global(gid, _) = *slot
-                && !matches!(old, ConstState::Global(..))
-            {
-                self.by_global.remove(&gid);
-            }
-            *slot = old;
+            self.entries[id.0 as usize].slot = old;
         }
         let len = mark.entries as u32;
         self.entries.truncate(mark.entries);
         self.by_decl.retain(|_, id| id.0 < len);
-        self.by_global.retain(|_, id| id.0 < len);
         self.layout_dependent.retain(|id| id.0 < len);
         self.check_errors.truncate(mark.check_errors);
         self.probes -= 1;
     }
-
-    pub(crate) fn global_const(&self, gid: GlobalId) -> Option<ConstId> {
-        self.by_global.get(&gid).copied()
-    }
-
-    pub(crate) fn decl(&self, id: ConstId) -> Option<&ConstDecl> {
-        self.entry(id).decl.as_ref()
-    }
 }
 
-/// A constant with a declared type and an initializer list, which is
-/// evaluated once struct layouts are resolved.
+/// A constant with a declared type and an initializer list.
 pub(crate) fn is_aggregate_const(c: &ConstDecl) -> bool {
     c.ty.is_some()
         && matches!(
@@ -151,8 +181,7 @@ fn has_inferred_len(c: &ConstDecl) -> bool {
 
 macro_rules! check_context {
     ($($field:ident: $ty:ty,)*) => {
-        /// The state an initializer or a body is checked under. A declaration
-        /// resolved in the middle of another check is checked under a fresh one.
+        /// The state an initializer or a body is checked under.
         #[derive(Default)]
         struct CheckContext {
             $($field: $ty,)*
@@ -184,7 +213,6 @@ check_context! {
     evaluating_local_init: Option<LocalId>,
     evaluating_global: Option<GlobalId>,
     in_global_init: bool,
-    const_checks_open: bool,
     in_addr_of_operand: u32,
     in_addr_of_deref: bool,
     in_unevaluated_context: bool,
@@ -218,7 +246,9 @@ check_context! {
     macro_owner_stack: Vec<(String, usize)>,
     macro_call_site: Option<(Span, String, usize)>,
     macro_depth: u32,
+    macro_limit_exceeded: bool,
     last_ct_ret_ty: Option<TypeId>,
+    enum_layout_progress: Option<(TypeId, usize)>,
 }
 
 #[cfg(debug_assertions)]
@@ -241,8 +271,7 @@ impl Analyzer {
         (m, u, f, lens, self.in_addr_of_operand, self.in_global_init)
     }
 
-    /// Runs `f` in a fresh check context for a declaration of `module` and
-    /// `unit`, then puts the caller's context back.
+    /// Runs `f` in a fresh check context for a declaration of `module` and `unit`.
     pub(crate) fn in_decl_context<R>(
         &mut self,
         module: &str,
@@ -281,7 +310,7 @@ impl Analyzer {
         out
     }
 
-    fn generic_env_here(&self) -> Option<Box<GenericEnv>> {
+    pub(crate) fn generic_env_here(&self) -> Option<Box<GenericEnv>> {
         let empty = self.generic_type_env.is_empty()
             && self.generic_const_env.is_empty()
             && self.generic_const_types.is_empty();
@@ -315,7 +344,7 @@ impl Analyzer {
                     unit: uidx,
                     decl: Some(c.clone()),
                     env,
-                    state: ConstState::Unresolved,
+                    slot: ConstSlot::new(ConstState::Unresolved),
                 });
                 self.const_table.by_decl.insert(key, id);
                 id
@@ -352,8 +381,7 @@ impl Analyzer {
         id
     }
 
-    /// Binds `name` in `mname` to a value known without a declaration: a
-    /// generic value parameter of an instance.
+    /// Binds `name` in `mname` to a generic value parameter of an instance.
     pub(crate) fn register_const_value(
         &mut self,
         mname: &str,
@@ -367,7 +395,7 @@ impl Analyzer {
             unit: self.cur_unit_idx,
             decl: None,
             env: None,
-            state: ConstState::Value(ty, val),
+            slot: ConstSlot::new(ConstState::Value(ty, val)),
         });
         if let Some(m) = self.modules.get_mut(mname) {
             m.consts.insert(String::from(name), id);
@@ -375,52 +403,120 @@ impl Analyzer {
     }
 
     pub(crate) fn const_state(&self, id: ConstId) -> &ConstState {
-        &self.const_table.entry(id).state
+        &self.const_table.slot(id).state
     }
 
-    /// The value of constant `id`, evaluated on first use. None while it
-    /// cannot be evaluated yet, when it is a global, and for a use from its
-    /// own initializer.
+    /// Whether the declarations a constant of `module` may name are registered.
+    pub(crate) fn const_is_final(&self, module: &str) -> bool {
+        self.pass4_complete && !self.incomplete_modules.contains(module)
+    }
+
+    /// The value of constant `id`: once declarations are final, its checked
+    /// initializer; before, a provisional value. None when it has none, when
+    /// it is a global, and for a use from its own initializer.
     pub(crate) fn resolve_const(&mut self, id: ConstId) -> Option<(TypeId, ConstVal)> {
         let e = self.const_table.entry(id);
-        match &e.state {
+        match &e.slot.state {
             ConstState::Value(ty, v) => return Some((*ty, v.clone())),
             ConstState::Unresolved => {}
-            ConstState::Evaluating | ConstState::Global(..) => return None,
+            _ => return None,
         }
         let decl = e.decl.clone()?;
-        let needs_layouts = is_aggregate_const(&decl)
-            || has_inferred_len(&decl) && !self.pending_structs.is_empty();
-        if needs_layouts && !self.const_aggregates_open {
-            return None;
-        }
         let (module, unit, env) = (e.module.clone(), e.unit, e.env.clone());
+        if !self.const_is_final(&module) {
+            let needs_layouts = is_aggregate_const(&decl)
+                || has_inferred_len(&decl) && !self.pending_structs.is_empty();
+            if needs_layouts && !self.const_aggregates_open {
+                return None;
+            }
+            return self.provisional_const(id, &decl, &module, unit, env);
+        }
         self.const_table.set_state(id, ConstState::Evaluating);
+        let mark = self.errors.len();
         let res = self.in_decl_context(&module, unit, env.as_deref(), |this| {
-            this.eval_const_decl(&decl)
+            this.check_const_decl(&decl)
         });
-        let Some((ty, val)) = res else {
-            self.const_table.set_state(id, ConstState::Unresolved);
-            return None;
-        };
+        let ext = self.unit_external_only.get(unit).copied().unwrap_or(false);
+        match res {
+            ConstCheck::Value(ty, mut val, init) => {
+                let storage = self.const_table.slot(id).storage;
+                if let (None, ConstVal::GlobalValue(g)) = (storage, &val) {
+                    let g = GlobalId(*g);
+                    self.const_table.update(id, |s| s.storage = Some(g));
+                } else if let (Some(gid), ConstVal::GlobalValue(_)) = (storage, &val) {
+                    val = ConstVal::GlobalValue(gid.0);
+                }
+                self.const_table.update(id, |s| {
+                    s.state = ConstState::Value(ty, val.clone());
+                    s.init = Some(init);
+                });
+                if let Some(gid) = storage {
+                    self.fill_const_storage(id, gid, ty, &val);
+                }
+                Some((ty, val))
+            }
+            ConstCheck::Runtime(si) if ext => {
+                self.const_to_global(id, si.ty, None);
+                None
+            }
+            ConstCheck::Runtime(si) => {
+                self.const_to_global(id, si.ty, Some(si));
+                None
+            }
+            ConstCheck::Failed(ty) => {
+                if ext {
+                    self.errors.truncate(mark);
+                    self.const_to_global(id, ty, None);
+                    return None;
+                }
+                let errs = self.errors[mark..].to_vec();
+                self.const_table.check_errors.extend(errs);
+                let gid = self.const_storage(id, ty);
+                self.const_table.set_state(id, ConstState::Failed(gid));
+                None
+            }
+        }
+    }
+
+    /// The value the constant evaluator gives for constant `id` before
+    /// declarations are final. TODO(#3148): resolve declarations on demand
+    /// so that every use has the checked value.
+    fn provisional_const(
+        &mut self,
+        id: ConstId,
+        decl: &ConstDecl,
+        module: &str,
+        unit: usize,
+        env: Option<Box<GenericEnv>>,
+    ) -> Option<(TypeId, ConstVal)> {
+        if let Some(p) = &self.const_table.slot(id).provisional {
+            return Some(p.clone());
+        }
+        self.const_table.set_state(id, ConstState::Evaluating);
+        let res = self.in_decl_context(module, unit, env.as_deref(), |this| {
+            this.eval_const_decl(decl)
+        });
+        self.const_table.set_state(id, ConstState::Unresolved);
+        let res = res?;
         self.const_table
-            .set_state(id, ConstState::Value(ty, val.clone()));
+            .update(id, |s| s.provisional = Some(res.clone()));
         if !self.const_aggregates_open
             && (env.is_some() || super::expr_may_depend_on_layout(&decl.value))
         {
             self.structs_need_fixpoint = true;
             self.const_table.layout_dependent.insert(id);
         }
-        Some((ty, val))
+        Some(res)
     }
 
-    /// Evaluates the constants whose values may depend on struct layouts
-    /// again; true when one changed.
+    /// Evaluates again the provisional values that may depend on struct layouts.
     pub(crate) fn reevaluate_layout_consts(&mut self) -> bool {
         let mut changed = false;
         for id in self.const_table.layout_dependent.clone() {
             let e = self.const_table.entry(id);
-            let (ConstState::Value(_, prev), Some(decl)) = (&e.state, &e.decl) else {
+            let (ConstState::Unresolved, Some((_, prev)), Some(decl)) =
+                (&e.slot.state, &e.slot.provisional, &e.decl)
+            else {
                 continue;
             };
             let (prev, decl) = (prev.clone(), decl.clone());
@@ -431,11 +527,113 @@ impl Analyzer {
             if let Some((ty, val)) = res
                 && val != prev
             {
-                self.const_table.set_state(id, ConstState::Value(ty, val));
+                self.const_table
+                    .update(id, |s| s.provisional = Some((ty, val)));
                 changed = true;
             }
         }
         changed
+    }
+
+    /// Checks and folds the initializer of constant `c`.
+    fn check_const_decl(&mut self, c: &ConstDecl) -> ConstCheck {
+        let declared =
+            c.ty.as_ref()
+                .map(|t| self.resolve_const_type(t, &c.value, None));
+        self.check_const_init(declared, &c.value, c.span, InitRule::STATIC)
+    }
+
+    /// Checks the constant initializer `e` against `ty`, or infers it, and folds it.
+    pub(crate) fn check_const_init(
+        &mut self,
+        ty: Option<TypeId>,
+        e: &Expr,
+        span: Span,
+        rule: InitRule,
+    ) -> ConstCheck {
+        let mark = self.errors.len();
+        let si = self.check_static_init(None, ty, e, span, rule);
+        if self.errors.len() > mark {
+            return ConstCheck::Failed(si.ty);
+        }
+        let Some(v) = si.value.clone() else {
+            return ConstCheck::Runtime(si);
+        };
+        // An aggregate the evaluator placed in a global of its own.
+        if let ConstVal::GlobalValue(g) = v {
+            let g = &mut self.globals[g as usize];
+            if g.const_init.is_none() && si.ok {
+                g.const_init = Some(si.expr.clone());
+            }
+            return ConstCheck::Value(si.ty, v, si);
+        }
+        // A vector keeps the packed form the constant evaluator gives it.
+        let v = match v {
+            ConstVal::String(b)
+                if let Some((elem, len)) = self.types.array_info(si.ty)
+                    && !self.types.is_vector(si.ty)
+                    && self.types.int_info(elem).is_some_and(|(bits, _)| bits == 8)
+                    && (b.len() as u64) <= len =>
+            {
+                let mut padded = b;
+                padded.resize(len as usize, 0);
+                ConstVal::Bytes(padded)
+            }
+            v if self.types.is_vector(si.ty) => v,
+            v => self.lanes_of(v, si.ty),
+        };
+        ConstCheck::Value(si.ty, v, si)
+    }
+
+    /// The value of the enum constant expression `e` of type `ty`: checked
+    /// under `rule` once declarations are final, None after a diagnostic;
+    /// before, a provisional value or None. TODO(#3148): resolve
+    /// declarations on demand so that every use has the checked value.
+    pub(crate) fn enum_const_value(
+        &mut self,
+        e: &Expr,
+        ty: TypeId,
+        final_: bool,
+        rule: InitRule,
+    ) -> Option<ConstVal> {
+        if !final_ {
+            let mark = self.errors.len();
+            let v = self.eval_const_for_type(e, ty);
+            self.errors.truncate(mark);
+            return v;
+        }
+        // An aggregate is held as its bytes, or by an object of its own when
+        // it holds addresses, the forms a read at run time copies.
+        let object = self.types.is_aggregate(ty)
+            && !self.types.is_slice(ty)
+            && !self.types.is_int128(ty)
+            && !self.types.is_vector(ty);
+        match self.check_const_init(Some(ty), e, e.span, rule) {
+            ConstCheck::Value(_, v, si) if object && !matches!(v, ConstVal::GlobalValue(_)) => {
+                match self.serialize_const_bytes(&v, ty) {
+                    Some(bytes) => Some(ConstVal::Bytes(bytes)),
+                    None => Some(self.const_init_object(ty, si)),
+                }
+            }
+            ConstCheck::Value(_, v, _) => Some(v),
+            ConstCheck::Failed(_) => None,
+            ConstCheck::Runtime(si) if self.types.is_aggregate(ty) => {
+                Some(self.const_init_object(ty, si))
+            }
+            ConstCheck::Runtime(_) => {
+                self.err(e.span, rule.nonconst);
+                None
+            }
+        }
+    }
+
+    /// An object of type `ty` initialized from `si`.
+    fn const_init_object(&mut self, ty: TypeId, si: StaticInit) -> ConstVal {
+        let expr = si.expr.clone();
+        let init = self.static_global_init(si);
+        let gid = self.alloc_static_const_global(ty, init);
+        self.globals[gid.0 as usize].const_init = Some(expr);
+        ConstVal::GlobalValue(gid.0)
     }
 
     /// Evaluates a constant's initializer with the constant evaluator.
@@ -447,8 +645,7 @@ impl Analyzer {
         {
             return None;
         }
-        // Once layouts are final the initializer is evaluated for the
-        // constant's type; before, an initializer list is not evaluated.
+        // Before layouts are final an initializer list is not evaluated.
         let err_mark = self.errors.len();
         let mut res = None;
         if self.const_aggregates_open
@@ -495,8 +692,7 @@ impl Analyzer {
         Some((ty, val))
     }
 
-    /// The type of a constant from its declaration, or from its initializer
-    /// when it has none; None when that reports an error.
+    /// The declared or inferred type of a constant; None after an error.
     fn const_decl_type(&mut self, c: &ConstDecl) -> Option<TypeId> {
         let err_mark = self.errors.len();
         let ty = match c.ty.as_ref() {
@@ -530,34 +726,211 @@ impl Analyzer {
         Some(ty)
     }
 
-    /// Makes constant `id`, which has no compile-time value, a global whose
-    /// initializer is checked on its first use or in the globals pass.
-    fn const_to_global(&mut self, id: ConstId, ty: TypeId) {
-        let e = self.const_table.entry(id).clone();
-        let Some(c) = e.decl else { return };
-        let mname = e.module;
-        let uidx = e.unit;
+    /// Lays out again the enums whose declarations are now final.
+    pub(crate) fn finish_provisional_enums(&mut self) {
+        for (mname, uidx, tid, edecl, env) in core::mem::take(&mut self.provisional_enums) {
+            if !self.const_is_final(&mname) {
+                self.provisional_enums.push((mname, uidx, tid, edecl, env));
+                continue;
+            }
+            self.in_decl_context(&mname, uidx, env.as_deref(), |this| {
+                this.finish_enum_layout(&mname, tid, &edecl, true);
+            });
+        }
+    }
+
+    /// Resolves the constants registered since the last call, or keeps them queued.
+    pub(crate) fn resolve_pending_consts(&mut self) {
+        let saved_open = core::mem::replace(&mut self.const_aggregates_open, true);
+        for id in core::mem::take(&mut self.pending_consts) {
+            let module = &self.const_table.entry(id).module;
+            if !self.const_is_final(module) {
+                self.pending_consts.push(id);
+                continue;
+            }
+            let _ = self.resolve_const(id);
+        }
+        self.const_aggregates_open = saved_open;
+    }
+
+    /// The expression a use of constant `id` lowers to; None while it has no value.
+    pub(crate) fn const_use(&mut self, id: ConstId, span: Span) -> Option<TypedExpr> {
+        let value = self.resolve_const(id);
+        let gid = match self.const_state(id) {
+            ConstState::Value(..) | ConstState::Unresolved => {
+                let (ty, cv) = value?;
+                return Some(self.const_value_expr(id, ty, cv, span));
+            }
+            ConstState::Evaluating => self.const_cycle_use(id, span)?,
+            &ConstState::Global(gid) | &ConstState::Failed(gid) => gid,
+        };
+        Some(TypedExpr {
+            kind: TypedExprKind::Global(gid),
+            ty: self.globals[gid.0 as usize].ty,
+            span,
+        })
+    }
+
+    /// A use of constant `id` from its own initializer: a cycle, reported as
+    /// c3c does at the use when it is typed and at its name otherwise, unless
+    /// only its address is taken.
+    fn const_cycle_use(&mut self, id: ConstId, span: Span) -> Option<GlobalId> {
+        let e = self.const_table.entry(id);
+        let c = e.decl.clone()?;
+        let (module, unit, env) = (e.module.clone(), e.unit, e.env.clone());
+        let ty = match &c.ty {
+            Some(t) if !has_inferred_len(&c) => Some(self.in_decl_context(
+                &module,
+                unit,
+                env.as_deref(),
+                |this| this.resolve_type(t),
+            )),
+            _ => None,
+        };
+        if self.in_addr_of_operand == 0 || ty.is_none() {
+            if ty.is_some() {
+                let msg = "This looks like the initialization of the variable was circular.";
+                self.err(span, msg);
+            } else {
+                let msg = format!("Recursive definition of '{}'.", c.name);
+                self.err(c.name_span, msg);
+            }
+        }
+        Some(self.const_storage(id, ty.unwrap_or(TypeId::INT)))
+    }
+
+    /// The one object `&C` names for constant `id`; None while unresolved.
+    pub(crate) fn const_addr_storage(&mut self, id: ConstId) -> Option<GlobalId> {
+        let _ = self.resolve_const(id);
+        match self.const_state(id).clone() {
+            ConstState::Value(ty, val) => {
+                if let Some(gid) = self.const_table.slot(id).storage {
+                    return Some(gid);
+                }
+                let (init, const_init) = self.const_object_init(id, ty, &val)?;
+                let gid = self.const_storage(id, ty);
+                self.global_inits[gid.0 as usize] = Some(init);
+                self.globals[gid.0 as usize].const_init = const_init;
+                Some(gid)
+            }
+            ConstState::Global(gid) | ConstState::Failed(gid) => Some(gid),
+            ConstState::Evaluating => {
+                let e = self.const_table.entry(id);
+                let c = e.decl.clone()?;
+                let t = c.ty.as_ref().filter(|_| !has_inferred_len(&c))?;
+                let (module, unit, env) = (e.module.clone(), e.unit, e.env.clone());
+                let ty = self
+                    .in_decl_context(&module, unit, env.as_deref(), |this| this.resolve_type(t));
+                Some(self.const_storage(id, ty))
+            }
+            ConstState::Unresolved => None,
+        }
+    }
+
+    /// The global holding constant `id` of type `ty`, made on first need.
+    fn const_storage(&mut self, id: ConstId, ty: TypeId) -> GlobalId {
+        if let Some(gid) = self.const_table.slot(id).storage {
+            return gid;
+        }
+        let e = self.const_table.entry(id);
+        let (module, unit) = (e.module.clone(), e.unit);
+        let name = e.decl.as_ref().map_or_else(String::new, |c| c.name.clone());
         let gid = GlobalId(self.globals.len() as u32);
-        let is_ext = self.unit_external_only.get(uidx).copied().unwrap_or(false);
         self.globals.push(GlobalInfo {
             id: gid,
-            name: c.name.clone(),
-            link_name: mangle_sym(&mname, &c.name),
+            name: name.clone(),
+            link_name: mangle_sym(&module, &name),
             ty,
             is_const: true,
             is_tlocal: false,
-            is_extern: is_ext,
+            is_extern: false,
             is_exported: false,
             is_external_linkage: false,
-            is_stdlib: is_stdlib_module_name(&mname),
-            qualified_name: format!("{mname}::{}", c.name),
-            source_file: uidx as u32,
+            is_stdlib: is_stdlib_module_name(&module),
+            qualified_name: format!("{module}::{name}"),
+            source_file: unit as u32,
             local: None,
             artificial: false,
             const_init: None,
             is_nostrip: false,
         });
-        self.global_inits.push(None);
+        self.global_inits.push(Some(GlobalInit::Zero));
+        self.const_table.update(id, |s| s.storage = Some(gid));
+        gid
+    }
+
+    /// The value of slice constant `id` holding `cv`: the slice of the one
+    /// array its elements live in, made on first need.
+    fn const_slice_value(&mut self, id: ConstId, ty: TypeId, cv: &ConstVal) -> Option<ConstVal> {
+        let ConstVal::List(items) = cv else {
+            return None;
+        };
+        let elem_ty = self.types.slice_elem(ty)?;
+        let gid = match self.const_table.slot(id).backing {
+            Some(gid) => gid,
+            None => self.alloc_const_slice_backing(items, elem_ty)?,
+        };
+        self.const_table.update(id, |s| s.backing = Some(gid));
+        let len = items.len() as u64;
+        Some(ConstVal::GlobalSlice { gid: gid.0, len })
+    }
+
+    /// The static and the checked initializer of the object holding constant `id`.
+    fn const_object_init(
+        &mut self,
+        id: ConstId,
+        ty: TypeId,
+        val: &ConstVal,
+    ) -> Option<(GlobalInit, Option<TypedExpr>)> {
+        // A slice constant's object points at the array its value names.
+        if let Some(v) = self.const_slice_value(id, ty, val) {
+            let span = Span::default();
+            let expr = TypedExpr {
+                kind: TypedExprKind::Const(v),
+                ty,
+                span,
+            };
+            let init = GlobalInit::RuntimeExpr {
+                expr: expr.clone(),
+                locals: Vec::new(),
+            };
+            return Some((init, Some(expr)));
+        }
+        match self.const_table.slot(id).init.clone() {
+            Some(si) => {
+                let expr = si.ok.then(|| si.expr.clone());
+                Some((self.static_global_init(si), expr))
+            }
+            None => Some((self.global_init_of_value(val, ty)?, None)),
+        }
+    }
+
+    /// Fills the storage made while constant `id` was resolved.
+    fn fill_const_storage(&mut self, id: ConstId, gid: GlobalId, ty: TypeId, val: &ConstVal) {
+        let (init, const_init) = self
+            .const_object_init(id, ty, val)
+            .expect("a checked constant has a static initializer");
+        self.global_inits[gid.0 as usize] = Some(init);
+        self.globals[gid.0 as usize].const_init = const_init;
+    }
+
+    /// Makes constant `id` a global initialized from `si`, or an external one.
+    fn const_to_global(&mut self, id: ConstId, ty: TypeId, si: Option<StaticInit>) {
+        let gid = self.const_storage(id, ty);
+        let g = &mut self.globals[gid.0 as usize];
+        g.ty = ty;
+        g.is_extern = si.is_none();
+        let init = match si {
+            Some(si) => {
+                g.const_init = si.ok.then(|| si.expr.clone());
+                Some(self.static_global_init(si))
+            }
+            None => None,
+        };
+        self.global_inits[gid.0 as usize] = init;
+        let e = self.const_table.entry(id);
+        let (mname, uidx) = (e.module.clone(), e.unit);
+        let Some(c) = e.decl.clone() else { return };
         let is_local = self
             .modules
             .get(&mname)
@@ -578,164 +951,70 @@ impl Analyzer {
                 .globals
                 .insert(c.name.clone(), gid);
         }
-        let check = if is_ext {
-            GlobalCheck::Done
-        } else {
-            self.pending_globals
-                .push((mname, uidx, gid, const_var_decl(&c)));
-            GlobalCheck::Pending
-        };
-        self.const_table
-            .set_state(id, ConstState::Global(gid, check));
+        self.const_table.set_state(id, ConstState::Global(gid));
     }
 
-    /// Settles the constants the passes could not evaluate: one that may yet
-    /// evaluate once later declarations exist stays in `pending_consts`, and
-    /// the others become globals. Returns the ones left for after the enums
-    /// when `defer_for_enums` is set.
-    pub(crate) fn resolve_deferred_consts(
-        &mut self,
-        deferred: Vec<ConstId>,
-        defer_for_enums: bool,
-    ) -> Vec<ConstId> {
-        let saved_open = core::mem::replace(&mut self.const_aggregates_open, true);
-        let mut queue = Vec::new();
-        for id in deferred {
-            if self.resolve_const(id).is_none()
-                && matches!(self.const_state(id), ConstState::Unresolved)
-            {
-                queue.push(id);
+    /// The value of constant `id`, or the storage of an aggregate one.
+    fn const_value_expr(&mut self, id: ConstId, ty: TypeId, cv: ConstVal, span: Span) -> TypedExpr {
+        let expr = |kind| TypedExpr { kind, ty, span };
+        match cv {
+            ConstVal::GlobalValue(gid) => return expr(TypedExprKind::Global(GlobalId(gid))),
+            ConstVal::GlobalSlice { gid, len } => {
+                return expr(TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }));
             }
-        }
-        if defer_for_enums {
-            self.const_aggregates_open = saved_open;
-            return queue;
-        }
-        let waiting = self.consts_waiting_on_others(&queue);
-        for (id, waits) in queue.into_iter().zip(waiting) {
-            let e = self.const_table.entry(id);
-            let (module, unit, env) = (e.module.clone(), e.unit, e.env.clone());
-            let Some(c) = e.decl.clone() else { continue };
-            self.const_table.set_state(id, ConstState::Evaluating);
-            let ty = self.in_decl_context(&module, unit, env.as_deref(), |this| {
-                this.const_decl_type(&c)
-            });
-            if !self.pass4_complete && (waits || ty.is_none()) {
-                self.const_table.set_state(id, ConstState::Unresolved);
-                self.pending_consts.push(id);
-                continue;
+            ConstVal::String(ref bytes) if self.types.is_ptr(ty) => {
+                return expr(TypedExprKind::CStringLit(bytes.clone()));
             }
-            // The type is computed again with its errors reported.
-            let ty = match (ty, &c.ty) {
-                (Some(ty), _) => ty,
-                (None, Some(t)) => self.in_decl_context(&module, unit, env.as_deref(), |this| {
-                    this.resolve_const_type(t, &c.value, None)
-                }),
-                (None, None) if waits => TypeId::INT,
-                (None, None) => self.in_decl_context(&module, unit, env.as_deref(), |this| {
-                    this.resolve_type_or_expr_type(&c.value)
-                }),
-            };
-            self.const_table.set_state(id, ConstState::Unresolved);
-            self.const_to_global(id, ty);
-        }
-        self.const_aggregates_open = saved_open;
-        Vec::new()
-    }
-
-    /// For each constant of `queue`, whether its initializer names another
-    /// one of the same module that waits on a third, transitively.
-    fn consts_waiting_on_others(&self, queue: &[ConstId]) -> Vec<bool> {
-        let mut active = alloc::vec![true; queue.len()];
-        loop {
-            let mut names: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-            for (i, &id) in queue.iter().enumerate() {
-                let e = self.const_table.entry(id);
-                if active[i]
-                    && let Some(c) = &e.decl
-                {
-                    names
-                        .entry(e.module.as_str())
-                        .or_default()
-                        .insert(c.name.clone());
-                }
-            }
-            let mut pruned = false;
-            for (i, &id) in queue.iter().enumerate() {
-                let e = self.const_table.entry(id);
-                let mentions = e.decl.as_ref().is_some_and(|c| {
-                    names
-                        .get(e.module.as_str())
-                        .is_some_and(|n| self.expr_mentions_any_name(&c.value, n))
-                });
-                if active[i] && !mentions {
-                    active[i] = false;
-                    pruned = true;
-                }
-            }
-            if !pruned {
-                return active;
-            }
-        }
-    }
-
-    /// A use of global `gid` by name. A constant made a global has its
-    /// initializer checked now, in a check of another initializer or a
-    /// body, when it is not yet; a use while it is checked is a cycle,
-    /// unless only its address is taken.
-    pub(crate) fn use_named_global(&mut self, gid: GlobalId, span: Span) {
-        let Some(id) = self.const_table.global_const(gid) else {
-            if self.evaluating_global == Some(gid) && self.in_addr_of_operand == 0 {
-                self.err(
-                    span,
-                    "This looks like the initialization of the variable was circular.",
-                );
-            }
-            return;
-        };
-        match *self.const_state(id) {
-            ConstState::Global(_, GlobalCheck::Pending) if self.const_checks_open => {
-                self.check_const_global(id)
-            }
-            ConstState::Global(_, GlobalCheck::Checking) if self.in_addr_of_operand == 0 => {
-                let Some(c) = self.const_table.decl(id) else {
-                    return;
-                };
-                if c.ty.is_some() {
-                    self.err(
-                        span,
-                        "This looks like the initialization of the variable was circular.",
-                    );
-                } else {
-                    let msg = format!("Recursive definition of '{}'.", c.name);
-                    let at = c.name_span;
-                    self.err(at, msg);
-                }
+            ConstVal::String(ref bytes) if self.types.is_slice(ty) => {
+                return expr(TypedExprKind::StringLit(bytes.clone()));
             }
             _ => {}
         }
+        let slot = self.const_table.slot(id);
+        let storage = slot.storage;
+        if let Some(v) = self.const_slice_value(id, ty, &cv) {
+            return expr(TypedExprKind::Const(v));
+        }
+        if self.types.is_aggregate(ty) && !self.types.is_slice(ty) && !self.types.is_int128(ty) {
+            let gid = match storage {
+                Some(gid) => Some(gid),
+                None => self
+                    .const_object_init(id, ty, &cv)
+                    .map(|(init, const_init)| {
+                        let gid = self.alloc_static_const_global(ty, init);
+                        self.globals[gid.0 as usize].const_init = const_init;
+                        gid
+                    }),
+            };
+            if let Some(gid) = gid {
+                self.const_table.update(id, |s| s.storage = Some(gid));
+                return expr(TypedExprKind::Global(gid));
+            }
+        }
+        expr(TypedExprKind::Const(cv))
     }
 
-    /// Checks the initializer of constant `id`, a global, when it is pending.
-    pub(crate) fn check_const_global(&mut self, id: ConstId) {
-        let e = self.const_table.entry(id);
-        let ConstState::Global(gid, GlobalCheck::Pending) = e.state else {
-            return;
-        };
-        let Some(c) = e.decl.clone() else { return };
-        let (module, unit, env) = (e.module.clone(), e.unit, e.env.clone());
-        self.const_table
-            .set_state(id, ConstState::Global(gid, GlobalCheck::Checking));
-        let vd = const_var_decl(&c);
+    /// A member read `expr` of a module constant, folded from its checked
+    /// initializer: None when `expr` is not one, Some(None) when the member
+    /// is not a constant, as a union member the initializer did not set.
+    pub(crate) fn fold_const_member_read(
+        &mut self,
+        expr: &Expr,
+    ) -> Option<Option<(TypeId, ConstVal)>> {
+        let mut root = expr;
+        while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &root.kind {
+            root = base;
+        }
+        let id = self.named_const_of(root)?;
+        self.resolve_const(id)?;
+        self.const_table.slot(id).init.as_ref()?;
         let mark = self.errors.len();
-        self.in_decl_context(&module, unit, env.as_deref(), |this| {
-            this.const_checks_open = true;
-            this.check_global_init(&module, gid, &vd)
-        });
-        let errs = &self.errors[mark..];
-        self.const_table.check_errors.extend_from_slice(errs);
-        self.const_table
-            .set_state(id, ConstState::Global(gid, GlobalCheck::Done));
+        let te = self.check_expr(expr, None);
+        if self.errors.len() > mark || !matches!(te.kind, TypedExprKind::Field { .. }) {
+            self.errors.truncate(mark);
+            return None;
+        }
+        Some(self.fold_const(&te).map(|v| (te.ty, v)))
     }
 
     /// Reports again the errors of constant checks a caller discarded with
@@ -746,20 +1025,5 @@ impl Analyzer {
                 self.errors.push(e);
             }
         }
-    }
-}
-
-fn const_var_decl(c: &ConstDecl) -> VarDecl {
-    VarDecl {
-        ty: c.ty.clone(),
-        name: c.name.clone(),
-        init: Some(c.value.clone()),
-        is_const: true,
-        is_static: false,
-        is_tlocal: false,
-        is_extern: false,
-        no_init: false,
-        attrs: c.attrs.clone(),
-        span: c.span,
     }
 }

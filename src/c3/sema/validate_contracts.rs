@@ -1094,6 +1094,7 @@ impl Analyzer {
         target_ty: TypeId,
         owner_gid: Option<GlobalId>,
         span: Span,
+        nonconst: &str,
     ) {
         if self
             .unit_external_only
@@ -1103,12 +1104,12 @@ impl Analyzer {
         {
             return;
         }
-        if !self.is_runtime_const_typed_expr(expr, owner_gid) {
+        if !self.is_runtime_const_typed_expr(expr, owner_gid) && self.fold_const(expr).is_none() {
             let em = self.errors.len();
             let folded = self.eval_const_for_type(raw_init, target_ty).is_some();
             self.errors.truncate(em);
             if !folded {
-                self.err(span, "The expression must be a constant value.");
+                self.err(span, nonconst);
             }
         }
     }
@@ -1419,14 +1420,6 @@ impl Analyzer {
             return false;
         }
         self.type_is_generic_of(tid, Some(name))
-    }
-
-    pub(crate) fn expr_mentions_any_name(
-        &self,
-        expr: &Expr,
-        names: &alloc::collections::BTreeSet<String>,
-    ) -> bool {
-        names.iter().any(|n| expr_mentions_ident(expr, n))
     }
 }
 

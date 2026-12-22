@@ -6,6 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::consts::ConstId;
 use super::{Analyzer, OperatorKind, ScopeBinding};
 use crate::c3::ast::{
     AssignOp, BinaryOp, CallArg, Designator, Expr, ExprKind, FnBody, GenericArg, InitElem,
@@ -1516,10 +1517,25 @@ impl Analyzer {
             };
         }
         if let Some(cv) = self.generic_const_env.get(name).cloned() {
-            let ty = self.const_default_type(&cv);
+            let ty = (self.generic_const_types.get(name).copied())
+                .unwrap_or_else(|| self.const_default_type(&cv));
             return TypedExpr {
                 kind: TypedExprKind::Const(cv),
                 ty,
+                span,
+            };
+        }
+        // A constset's member value names its members with the underlying type.
+        if let Some((et, _)) = self.enum_layout_progress
+            && let TypeKind::Enum(ref el) = self.types.get(et).kind
+            && let Some(idx) = el.variants.iter().position(|v| v.name == name)
+        {
+            self.note_enum_member_read(et, idx);
+            let v = &el.variants[idx];
+            let cv = v.const_value.clone().unwrap_or(ConstVal::Int(v.value));
+            return TypedExpr {
+                kind: TypedExprKind::Const(cv),
+                ty: el.backing,
                 span,
             };
         }
@@ -1529,8 +1545,10 @@ impl Analyzer {
         if let Some(et_raw) = expected {
             let et = self.types.unwrap_optional(et_raw);
             if let TypeKind::Enum(ref el) = self.types.get(et).kind
-                && let Some(v) = el.variants.iter().find(|v| v.name == name)
+                && let Some(idx) = el.variants.iter().position(|v| v.name == name)
             {
+                self.note_enum_member_read(et, idx);
+                let v = &el.variants[idx];
                 let cv = v.const_value.clone().unwrap_or(ConstVal::Int(v.value));
                 return TypedExpr {
                     kind: TypedExprKind::Const(cv),
@@ -1539,9 +1557,11 @@ impl Analyzer {
                 };
             }
         }
-        if let Some((owner, (ty, cv))) = self.lookup_const_in_scope_with_mod(name) {
+        if let Some((owner, id)) = self.find_const_in_scope(name)
+            && let Some(e) = self.const_use(id, span)
+        {
             self.check_visibility(&owner, name, span);
-            return self.materialize_named_const(&owner, name, ty, cv, span);
+            return e;
         }
         if let Some(fid) = self.lookup_fault_in_scope(name) {
             return TypedExpr {
@@ -1589,8 +1609,10 @@ impl Analyzer {
         // Check enum variant when expected type is an enum.
         if let Some(et) = expected
             && let TypeKind::Enum(ref el) = self.types.get(et).kind
-            && let Some(v) = el.variants.iter().find(|v| v.name == name)
+            && let Some(idx) = el.variants.iter().position(|v| v.name == name)
         {
+            self.note_enum_member_read(et, idx);
+            let v = &el.variants[idx];
             let cv = v.const_value.clone().unwrap_or(ConstVal::Int(v.value));
             return TypedExpr {
                 kind: TypedExprKind::Const(cv),
@@ -1680,9 +1702,9 @@ impl Analyzer {
                         .get(&inst)
                         .and_then(|m| m.consts.get(&item_name))
                         .copied()
-                        && let Some((ty, cv)) = self.resolve_const(id)
+                        && let Some(e) = self.const_use(id, span)
                     {
-                        return self.materialize_named_const(&inst, &item_name, ty, cv, span);
+                        return e;
                     }
                     if let Some(tid) = self
                         .modules
@@ -1785,13 +1807,9 @@ impl Analyzer {
                         .get(&inst)
                         .and_then(|m| m.consts.get(leaf))
                         .copied()
-                        && let Some((ty, cv)) = self.resolve_const(id)
+                        && let Some(e) = self.const_use(id, span)
                     {
-                        return TypedExpr {
-                            kind: TypedExprKind::Const(cv),
-                            ty,
-                            span,
-                        };
+                        return e;
                     }
                     if let Some(tid) = self
                         .modules
@@ -1824,9 +1842,11 @@ impl Analyzer {
                     span,
                 };
             }
-            if let Some((owner, (ty, cv))) = self.lookup_const_qualified_with_mod(&prefix, leaf) {
+            if let Some((owner, id)) = self.find_const_qualified(&prefix, leaf)
+                && let Some(e) = self.const_use(id, span)
+            {
                 self.check_visibility(&owner, leaf, span);
-                return self.materialize_named_const(&owner, leaf, ty, cv, span);
+                return e;
             }
             if let Some((alias_mod, alias_path, alias_gargs)) =
                 self.lookup_fn_alias_qualified(&prefix, leaf)
@@ -3280,6 +3300,16 @@ impl Analyzer {
         }
     }
 
+    /// Whether `ty` is a distinct type or a constset over an integer type.
+    fn is_distinct_int(&self, ty: TypeId) -> bool {
+        let distinct = match &self.types.get(ty).kind {
+            TypeKind::Distinct { .. } => true,
+            TypeKind::Enum(e) => e.is_constset,
+            _ => false,
+        };
+        distinct && self.types.is_int(ty)
+    }
+
     fn check_binary_typed(
         &mut self,
         op: BinaryOp,
@@ -3455,11 +3485,9 @@ impl Analyzer {
                 .unwrap_or(32);
             return self.wrap_scalar_shift_safety(op, l, r, lty, shift_ty, lhs_bits, span);
         }
-        // Distinct integer combined with a compile-time constant integer literal/const
-        // (e.g. `(SimpleRandom)x & SIMPLE_RANDOM_MASK`, `Duration / 100`) preserves the distinct type.
-        if matches!(self.types.get(l.ty).kind, TypeKind::Distinct { .. })
-            && self.types.is_int(l.ty)
-            && !matches!(self.types.get(r.ty).kind, TypeKind::Distinct { .. })
+        // A distinct or constset integer combined with a constant integer keeps its type.
+        if self.is_distinct_int(l.ty)
+            && !self.is_distinct_int(r.ty)
             && self.types.is_int(r.ty)
             && matches!(
                 r.kind,
@@ -3486,9 +3514,8 @@ impl Analyzer {
                 span,
             };
         }
-        if matches!(self.types.get(r.ty).kind, TypeKind::Distinct { .. })
-            && self.types.is_int(r.ty)
-            && !matches!(self.types.get(l.ty).kind, TypeKind::Distinct { .. })
+        if self.is_distinct_int(r.ty)
+            && !self.is_distinct_int(l.ty)
             && self.types.is_int(l.ty)
             && matches!(
                 l.kind,
@@ -8592,6 +8619,7 @@ impl Analyzer {
                 ) =>
             {
                 let exit_label = self.alloc_label();
+                self.macro_exit_labels.insert(exit_label);
                 self.macro_ret_stack.push(super::MacroReturnTarget {
                     exit_label,
                     expected_ty: explicit_ret,
@@ -8650,6 +8678,7 @@ impl Analyzer {
             FnBody::Block(stmts, _) => {
                 let inferred_ret = explicit_ret.or_else(|| self.preinfer_macro_block_ret_ty(stmts));
                 let exit_label = self.alloc_label();
+                self.macro_exit_labels.insert(exit_label);
                 self.macro_ret_stack.push(super::MacroReturnTarget {
                     exit_label,
                     expected_ty: inferred_ret,
@@ -12573,96 +12602,6 @@ impl Analyzer {
         fid
     }
 
-    fn materialize_named_const(
-        &mut self,
-        owner: &str,
-        name: &str,
-        ty: TypeId,
-        cv: ConstVal,
-        span: Span,
-    ) -> TypedExpr {
-        if let ConstVal::GlobalValue(gid) = cv {
-            return TypedExpr {
-                kind: TypedExprKind::Global(GlobalId(gid)),
-                ty,
-                span,
-            };
-        }
-        if let ConstVal::GlobalSlice { gid, len } = cv {
-            return TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }),
-                ty,
-                span,
-            };
-        }
-        if let ConstVal::String(ref bytes) = cv {
-            if self.types.is_ptr(ty) {
-                return TypedExpr {
-                    kind: TypedExprKind::CStringLit(bytes.clone()),
-                    ty,
-                    span,
-                };
-            }
-            if self.types.is_slice(ty) {
-                return TypedExpr {
-                    kind: TypedExprKind::StringLit(bytes.clone()),
-                    ty,
-                    span,
-                };
-            }
-        }
-        let cache_key = (String::from(owner), String::from(name));
-        if let ConstVal::List(ref items) = cv
-            && let Some(elem_ty) = self.types.slice_elem(ty)
-        {
-            if let Some(&gid) = self.const_backing_globals.get(&cache_key) {
-                return TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::GlobalSlice {
-                        gid: gid.0,
-                        len: items.len() as u64,
-                    }),
-                    ty,
-                    span,
-                };
-            }
-            if let Some(gid) = self.alloc_const_slice_backing(items, elem_ty) {
-                self.const_backing_globals.insert(cache_key, gid);
-                return TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::GlobalSlice {
-                        gid: gid.0,
-                        len: items.len() as u64,
-                    }),
-                    ty,
-                    span,
-                };
-            }
-        }
-        if self.types.is_aggregate(ty) && !self.types.is_slice(ty) && !self.types.is_int128(ty) {
-            if let Some(&gid) = self.const_backing_globals.get(&cache_key) {
-                return TypedExpr {
-                    kind: TypedExprKind::Global(gid),
-                    ty,
-                    span,
-                };
-            }
-            if let Some(bytes) = self.serialize_const_bytes(&cv, ty) {
-                let gid =
-                    self.alloc_static_const_global(ty, crate::c3::hir::GlobalInit::Bytes(bytes));
-                self.const_backing_globals.insert(cache_key, gid);
-                return TypedExpr {
-                    kind: TypedExprKind::Global(gid),
-                    ty,
-                    span,
-                };
-            }
-        }
-        TypedExpr {
-            kind: TypedExprKind::Const(cv),
-            ty,
-            span,
-        }
-    }
-
     fn materialize_const_val(
         &mut self,
         cv: ConstVal,
@@ -12670,6 +12609,17 @@ impl Analyzer {
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
+        if let Some(t) = explicit_ty.filter(|&t| self.types.is_optional(t))
+            && !matches!(cv, ConstVal::Fault(_))
+        {
+            let inner = self.types.unwrap_optional(t);
+            let value = self.materialize_const_val(cv, Some(inner), Some(inner), span);
+            return TypedExpr {
+                kind: TypedExprKind::OptionalOk(Box::new(value)),
+                ty: t,
+                span,
+            };
+        }
         match cv {
             ConstVal::String(bytes) => {
                 if let Some(pt) = explicit_ty.or(expected).filter(|&t| {
@@ -16122,7 +16072,10 @@ impl Analyzer {
         if !self.is_addrable_lvalue(&e) {
             if let TypedExprKind::Const(cv) = &e.kind
                 && matches!(sub.kind, ExprKind::Ident(_) | ExprKind::Path { .. })
-                && let Some(gid) = self.alloc_const_val_global(cv.clone(), e.ty, span)
+                && let Some(gid) = self
+                    .named_const_of(sub)
+                    .and_then(|id| self.const_addr_storage(id))
+                    .or_else(|| self.alloc_const_val_global(cv.clone(), e.ty, span))
             {
                 let pty = self.types.make_ptr(e.ty);
                 return TypedExpr {
@@ -16142,6 +16095,22 @@ impl Analyzer {
             kind: TypedExprKind::AddrOf(Box::new(e)),
             ty: pty,
             span,
+        }
+    }
+
+    /// The module constant an identifier or path names.
+    pub(crate) fn named_const_of(&self, e: &Expr) -> Option<ConstId> {
+        match &e.kind {
+            ExprKind::Ident(name) => self.find_const_in_scope(name).map(|(_, id)| id),
+            ExprKind::Path {
+                segments,
+                generic_args,
+            } if generic_args.is_empty() && segments.len() >= 2 => {
+                let prefix = segments[..segments.len() - 1].join("::");
+                let leaf = segments.last()?;
+                self.find_const_qualified(&prefix, leaf).map(|(_, id)| id)
+            }
+            _ => None,
         }
     }
 

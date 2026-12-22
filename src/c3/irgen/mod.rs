@@ -40,6 +40,51 @@ pub struct LowerOptions {
     pub primary_source_idx: usize,
 }
 
+/// The indices of `inits` in an order where each runs after the initializers
+/// of the globals it names. A cycle needs no order: only addresses form one.
+fn init_order<T>(
+    inits: &[T],
+    id: impl Fn(&T) -> GlobalId,
+    names: impl Fn(&T) -> alloc::collections::BTreeSet<GlobalId>,
+) -> Vec<usize> {
+    let index: BTreeMap<GlobalId, usize> =
+        inits.iter().enumerate().map(|(i, x)| (id(x), i)).collect();
+    let deps: Vec<Vec<usize>> = inits
+        .iter()
+        .map(|x| {
+            names(x)
+                .iter()
+                .filter_map(|g| index.get(g).copied())
+                .collect()
+        })
+        .collect();
+    let mut seen = alloc::vec![false; inits.len()];
+    let mut order = Vec::with_capacity(inits.len());
+    for root in 0..inits.len() {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        let mut stack = alloc::vec![(root, 0usize)];
+        while let Some((v, k)) = stack.last_mut() {
+            match deps[*v].get(*k) {
+                Some(&w) => {
+                    *k += 1;
+                    if !seen[w] {
+                        seen[w] = true;
+                        stack.push((w, 0));
+                    }
+                }
+                None => {
+                    order.push(*v);
+                    stack.pop();
+                }
+            }
+        }
+    }
+    order
+}
+
 impl Default for LowerOptions {
     fn default() -> Self {
         Self {
@@ -1056,6 +1101,13 @@ impl<'a> ModuleIrGen<'a> {
         if runtime_inits.is_empty() {
             return;
         }
+        let order = init_order(
+            &runtime_inits,
+            |x| x.0,
+            |x| dce::globals_named_by(self.typed, &x.2),
+        );
+        let mut slots: Vec<_> = runtime_inits.into_iter().map(Some).collect();
+        let runtime_inits: Vec<_> = order.into_iter().filter_map(|i| slots[i].take()).collect();
         let ent_pc = self.alloc_ent_pc();
         let name = String::from("__c3_global_init");
         let mut b = SsaBuilder::new(ent_pc, 0, false);

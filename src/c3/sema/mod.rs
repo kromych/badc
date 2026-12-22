@@ -38,7 +38,7 @@ use super::span::Span;
 use super::types::{
     ConstVal, InterfaceLayout, InterfaceMethodSig, TypeId, TypeTable, fnv1a_64_nonzero,
 };
-use consts::ConstId;
+use consts::{ConstId, ProvisionalEnum, enum_has_values};
 
 /// A named input module unit fed to semantic analysis.
 #[derive(Debug, Clone)]
@@ -431,6 +431,12 @@ pub(crate) struct Analyzer {
     pub(crate) pending_consts: Vec<ConstId>,
     pub(crate) pending_globals: Vec<(String, usize, GlobalId, VarDecl)>,
     pub(crate) pending_enums: Vec<(String, usize, TypeId, EnumDecl)>,
+    /// Enums laid out with provisional values.
+    pub(crate) provisional_enums: Vec<ProvisionalEnum>,
+    /// The enum laid out with checked values, and its members done.
+    pub(crate) enum_layout_progress: Option<(TypeId, usize)>,
+    /// Set when a member of that enum not yet done is read.
+    pub(crate) enum_forward_read: core::cell::Cell<bool>,
     pub(crate) entry_fn: Option<FnId>,
     pub(crate) entry_kind: EntryKind,
     pub(crate) errors: Vec<C3Error>,
@@ -458,8 +464,8 @@ pub(crate) struct Analyzer {
     /// True while checking a global or static-local initializer (so temporary storage
     /// for `&&expr` and slice literals lives in static `.data` instead of a stack frame).
     pub(crate) in_global_init: bool,
-    /// Whether a use of a constant made a global checks its initializer.
-    pub(crate) const_checks_open: bool,
+    /// Generic instances whose declarations are not all registered yet.
+    pub(crate) incomplete_modules: BTreeSet<String>,
     /// True while speculatively checking `$defined(...)` (allows method-name probes like `x.popcount`).
     pub(crate) in_defined_probe: bool,
     /// Function-local checking state.
@@ -497,6 +503,8 @@ pub(crate) struct Analyzer {
     pub(crate) macro_va_frames: Vec<MacroVaFrame>,
     /// Active macro return targets so `return` anywhere inside a macro returns from the macro.
     pub(crate) macro_ret_stack: Vec<MacroReturnTarget>,
+    /// The labels of the blocks a macro's `return` leaves.
+    pub(crate) macro_exit_labels: BTreeSet<u32>,
     /// Active macro defining `(module_name, unit_idx)` stack for visibility checks inside macros.
     pub(crate) macro_owner_stack: Vec<(String, usize)>,
     /// Minimum visible `self.scopes` index per active macro body for lexical hygiene.
@@ -510,8 +518,6 @@ pub(crate) struct Analyzer {
     pub(crate) lambda_ct_envs: BTreeMap<FnId, LambdaCtEnv>,
     /// Deduplication cache for macro-instantiated lambdas keyed by `(span.start, span.end, ct_key)`.
     pub(crate) lambda_cache: BTreeMap<(u32, u32, String), FnId>,
-    /// Cached static backing globals for aggregate/slice `const` declarations so addresses stay stable.
-    pub(crate) const_backing_globals: BTreeMap<(String, String), GlobalId>,
     /// Enabled `$feature(...)` flags and preloaded `$embed(...)` byte blobs.
     pub(crate) features: BTreeSet<String>,
     /// The features `-D` sets and those `-U` removes.
@@ -733,6 +739,9 @@ impl Analyzer {
             pending_consts: Vec::new(),
             pending_globals: Vec::new(),
             pending_enums: Vec::new(),
+            provisional_enums: Vec::new(),
+            enum_layout_progress: None,
+            enum_forward_read: core::cell::Cell::new(false),
             entry_fn: None,
             entry_kind: EntryKind::None,
             errors: Vec::new(),
@@ -753,7 +762,7 @@ impl Analyzer {
             cur_unit_idx: 0,
             macro_call_site: None,
             in_global_init: false,
-            const_checks_open: false,
+            incomplete_modules: BTreeSet::new(),
             in_defined_probe: false,
             cur_fn_id: None,
             cur_fn_name: String::new(),
@@ -778,6 +787,7 @@ impl Analyzer {
             macro_body_frames: Vec::new(),
             macro_va_frames: Vec::new(),
             macro_ret_stack: Vec::new(),
+            macro_exit_labels: BTreeSet::new(),
             macro_owner_stack: Vec::new(),
             macro_scope_floors: Vec::new(),
             ct_var_env: BTreeMap::new(),
@@ -786,7 +796,6 @@ impl Analyzer {
             ct_type_env: BTreeMap::new(),
             lambda_ct_envs: BTreeMap::new(),
             lambda_cache: BTreeMap::new(),
-            const_backing_globals: BTreeMap::new(),
             features: cfg.features.clone(),
             given_features: cfg.features.clone(),
             removed_features: cfg.removed_features.clone(),
@@ -1374,6 +1383,29 @@ impl Analyzer {
         id
     }
 
+    /// Drops the members of `e` whose `@feat`, or `@if` unless `feat_only`, fails.
+    fn retain_enabled_variants(&mut self, e: &mut EnumDecl, feat_only: bool) {
+        if e.variants.iter().all(|v| v.attrs.is_empty()) {
+            return;
+        }
+        e.variants.retain(|v| {
+            if feat_only {
+                self.feat_attrs_enabled(&v.attrs)
+            } else {
+                self.attrs_enabled(&v.attrs)
+            }
+        });
+        if e.variants.is_empty() {
+            let kind = if e.is_constset { "constset" } else { "enum" };
+            self.err(
+                e.span,
+                format!(
+                    "No {kind} values left in {kind} after @if and @feat resolution, there must be at least one."
+                ),
+            );
+        }
+    }
+
     fn feat_attrs_enabled(&mut self, attrs: &[Attribute]) -> bool {
         attrs.iter().all(|a| {
             a.name != "feat"
@@ -1502,7 +1534,9 @@ impl Analyzer {
             for decl in &sec.decls {
                 match decl {
                     TopDecl::Enum(e)
-                        if !has_attr(&e.attrs, "if") && self.feat_attrs_enabled(&e.attrs) =>
+                        if !has_attr(&e.attrs, "if")
+                            && !e.variants.iter().any(|v| has_attr(&v.attrs, "if"))
+                            && self.feat_attrs_enabled(&e.attrs) =>
                     {
                         let already = self
                             .modules
@@ -1530,11 +1564,13 @@ impl Analyzer {
                                     .insert(e.name.clone(), tid);
                             }
                             self.record_vis(mname, &e.name, &e.attrs, &sec.attrs);
+                            let mut e = e.clone();
+                            self.retain_enabled_variants(&mut e, true);
                             if e.backing
                                 .as_ref()
                                 .is_none_or(|t| self.can_resolve_type_silently(t))
                             {
-                                self.set_enum_backing_layout(mname, tid, e);
+                                self.set_enum_backing_layout(mname, tid, &e);
                             }
                             self.pending_enums
                                 .push((mname.clone(), *unit_idx, tid, e.clone()));
@@ -1744,7 +1780,6 @@ impl Analyzer {
         // Loop because generic instantiations may queue more functions/types.
         let mut body_cursor = 0usize;
         let mut global_cursor = 0usize;
-        self.const_checks_open = true;
         loop {
             self.resolve_pending_types_and_consts();
             self.drain_pending_generic_doc_contracts();
@@ -1752,10 +1787,7 @@ impl Analyzer {
                 let (mname, uidx, gid, decl) = self.pending_globals[global_cursor].clone();
                 global_cursor += 1;
                 self.cur_unit_idx = uidx;
-                match self.const_table.global_const(gid) {
-                    Some(id) => self.check_const_global(id),
-                    None => self.check_global_init(&mname, gid, &decl),
-                }
+                self.check_global_init(&mname, gid, &decl);
             }
             if body_cursor >= self.pending_fn_bodies.len() {
                 break;
@@ -2293,7 +2325,8 @@ impl Analyzer {
                         iface,
                     ));
                 }
-                TopDecl::Enum(e) => {
+                TopDecl::Enum(mut e) => {
+                    self.retain_enabled_variants(&mut e, false);
                     self.record_declared_mod_type(
                         mname, &e.name, &e.attrs, &sec.attrs, None, false, e.span,
                     );
@@ -2742,7 +2775,6 @@ impl Analyzer {
                 _ => rem_aliases.push((mname, uidx, al)),
             }
         }
-        let mut rem_consts = core::mem::take(&mut self.pending_consts);
         for _ in 0..10 {
             let mut progressed = false;
             let mut next_aliases = Vec::new();
@@ -2818,17 +2850,7 @@ impl Analyzer {
                 }
             }
             rem_aliases = next_aliases;
-
-            let mut next_consts = Vec::new();
-            for id in rem_consts {
-                if self.resolve_const(id).is_none() {
-                    next_consts.push(id);
-                } else {
-                    progressed = true;
-                }
-            }
-            rem_consts = next_consts;
-            if !progressed || (rem_aliases.is_empty() && rem_consts.is_empty()) {
+            if !progressed || rem_aliases.is_empty() {
                 break;
             }
         }
@@ -2886,12 +2908,6 @@ impl Analyzer {
 
         self.resolve_pending_typedefs();
 
-        // Final scalar const pass (now that all aliases & typedefs exist); defer aggregate consts.
-        let deferred_consts: Vec<ConstId> = rem_consts
-            .into_iter()
-            .filter(|&id| self.resolve_const(id).is_none())
-            .collect();
-
         // Resolve bitstructs before structs so structs containing bitstructs get exact sizes.
         let bitstructs = core::mem::take(&mut self.pending_bitstructs);
         for (mname, uidx, tid, bs) in bitstructs {
@@ -2928,25 +2944,22 @@ impl Analyzer {
         }
 
         self.resolve_pending_structs_fixpoint();
-        let retry_after_enums = self.resolve_deferred_consts(deferred_consts, !enums.is_empty());
 
         // Finish enum variants and associated values now that struct layouts are complete.
         for (mname, uidx, tid, edecl) in enums {
             self.cur_mod = mname.clone();
             self.cur_unit_idx = uidx;
+            let final_ = self.const_is_final(&mname) || !enum_has_values(&edecl);
             let err_mark = self.errors.len();
-            self.finish_enum_layout(&mname, tid, &edecl);
-            if !self.pass4_complete
-                && !edecl.assoc_params.is_empty()
-                && self.errors.len() > err_mark
-            {
+            self.finish_enum_layout(&mname, tid, &edecl, final_);
+            if !final_ {
                 self.errors.truncate(err_mark);
-                self.pending_enums.push((mname, uidx, tid, edecl));
+                let env = self.generic_env_here();
+                self.provisional_enums.push((mname, uidx, tid, edecl, env));
             }
         }
-        if !retry_after_enums.is_empty() {
-            let _ = self.resolve_deferred_consts(retry_after_enums, false);
-        }
+        self.finish_provisional_enums();
+        self.resolve_pending_consts();
     }
 
     fn resolve_pending_typedefs(&mut self) {
@@ -3059,7 +3072,6 @@ impl Analyzer {
         let sif_mark = self.struct_interfaces.len();
         let next_lbl = self.next_label_id;
         let next_lam = self.next_lambda_id;
-        let cback_saved = self.const_backing_globals.clone();
         let lam_cache_saved = self.lambda_cache.clone();
         let lam_envs_saved = self.lambda_ct_envs.clone();
         let ct_var_saved = self.ct_var_env.clone();
@@ -3124,8 +3136,8 @@ impl Analyzer {
         self.faults.truncate(fault_mark);
         self.struct_interfaces.truncate(sif_mark);
         self.next_label_id = next_lbl;
+        self.macro_exit_labels.split_off(&next_lbl);
         self.next_lambda_id = next_lam;
-        self.const_backing_globals = cback_saved;
         self.lambda_cache = lam_cache_saved;
         self.lambda_ct_envs = lam_envs_saved;
         self.ct_var_env = ct_var_saved;
@@ -3170,6 +3182,7 @@ impl Analyzer {
         self.unwrapped_opt_locals = unwrap_saved;
         self.lifted_opt_call_spans = lifted_saved;
         self.next_label_id = next_lbl;
+        self.macro_exit_labels.split_off(&next_lbl);
         out
     }
 
@@ -4277,6 +4290,7 @@ impl Analyzer {
             if !self.attrs_enabled(&sec.attrs) {
                 continue;
             }
+            self.incomplete_modules.insert(inst_mod.clone());
             self.register_section_pass1(&inst_mod, &sec);
             enabled_sections.push((
                 uidx,
@@ -4324,6 +4338,9 @@ impl Analyzer {
             }
             self.register_section_pass2(&inst_mod, &sec);
         }
+        self.incomplete_modules.remove(&inst_mod);
+        self.finish_provisional_enums();
+        self.resolve_pending_consts();
 
         self.generic_type_env = saved_tenv;
         self.generic_const_env = saved_cenv;
@@ -4493,6 +4510,7 @@ impl Analyzer {
             span,
         };
         self.cur_unit_idx = tmpl.unit_idx;
+        self.incomplete_modules.insert(inst_mod.clone());
         self.register_section_pass1(&inst_mod, &synth_sec);
         self.expand_imports_for_module(&inst_mod);
         self.resolve_pending_types_and_consts();
@@ -4523,6 +4541,9 @@ impl Analyzer {
             self.cur_unit_idx = m_uidx;
             self.register_section_pass2(&inst_mod, &method_sec);
         }
+        self.incomplete_modules.remove(&inst_mod);
+        self.finish_provisional_enums();
+        self.resolve_pending_consts();
 
         self.generic_type_env = saved_tenv;
         self.generic_const_env = saved_cenv;

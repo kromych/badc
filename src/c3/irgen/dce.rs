@@ -110,6 +110,24 @@ impl ReachableSet {
     }
 }
 
+/// The globals `expr` names, by value or by address.
+pub(crate) fn globals_named_by(typed: &TypedProgram, expr: &TypedExpr) -> BTreeSet<GlobalId> {
+    let mut ctx = DceCtx {
+        typed,
+        extern_fn_ids: BTreeSet::new(),
+        reachable: ReachableSet {
+            fns: BTreeSet::new(),
+            extern_fns: BTreeSet::new(),
+            globals: BTreeSet::new(),
+        },
+        fn_queue: VecDeque::new(),
+        glob_queue: VecDeque::new(),
+        live_iface_hashes: BTreeSet::new(),
+    };
+    ctx.walk_expr(expr);
+    ctx.reachable.globals
+}
+
 impl DceCtx<'_> {
     fn enqueue_fn(&mut self, fid: FnId) {
         if self.extern_fn_ids.contains(&fid) {

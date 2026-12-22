@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::stmt::InitRule;
 use super::{Analyzer, has_attr};
 use crate::c3::ast::{
     BitstructDecl, EnumDecl, PrimType, StructDecl, StructMember, TypeExpr, TypeExprKind,
@@ -1072,7 +1073,14 @@ impl Analyzer {
         };
     }
 
-    pub(crate) fn finish_enum_layout(&mut self, mname: &str, tid: TypeId, decl: &EnumDecl) {
+    /// Lays out the values of enum `tid`, provisionally until `final_`.
+    pub(crate) fn finish_enum_layout(
+        &mut self,
+        mname: &str,
+        tid: TypeId,
+        decl: &EnumDecl,
+        final_: bool,
+    ) {
         let backing = decl
             .backing
             .as_ref()
@@ -1090,54 +1098,62 @@ impl Analyzer {
             self.types.get(self.types.unwrap_distinct(backing)).kind,
             TypeKind::Bitstruct(_)
         );
-        for v in &decl.variants {
-            let (val, const_value) = if decl.is_constset && backing_is_bitstruct {
-                if let Some(ref ve) = v.value
-                    && let Some(raw) = self.eval_const_for_type(ve, backing)
-                {
-                    if let ConstVal::Bytes(ref bytes) = raw
-                        && self.types.is_int(backing)
-                        && bytes.len() <= 16
-                    {
-                        let mut acc = 0u128;
-                        for (bi, &byte) in bytes.iter().enumerate() {
-                            acc |= u128::from(byte) << (bi * 8);
-                        }
-                        (acc as i128, None)
-                    } else {
-                        (next_val, Some(raw))
-                    }
-                } else {
-                    let val = v
-                        .value
-                        .as_ref()
-                        .and_then(|ve| self.eval_const_int(ve))
-                        .unwrap_or(next_val);
-                    (val, None)
+        // A constset value may be a member of the constset itself.
+        let member_rule = InitRule {
+            nonconst: "Expected an constant enum value.",
+            own: decl.is_constset.then_some(tid),
+        };
+        let assoc_rule = InitRule {
+            nonconst: "Associated values must be constant expressions.",
+            own: None,
+        };
+        const FORWARD: &str = "Unable to properly resolve constset value, this can sometimes \
+                               happen in recursive definitions.";
+        // A checked constset value names earlier members only, as in c3c.
+        let in_order = final_ && decl.is_constset;
+        let saved_progress = self.enum_layout_progress;
+        for (idx, v) in decl.variants.iter().enumerate() {
+            if in_order {
+                self.enum_layout_progress = Some((tid, idx));
+                self.enum_forward_read.set(false);
+            }
+            let value = v.value.as_ref().and_then(|ve| {
+                let value = self.enum_const_value(ve, backing, final_, member_rule);
+                if in_order && self.enum_forward_read.get() {
+                    self.err(ve.span, FORWARD);
+                    return None;
                 }
-            } else if decl.is_constset && !self.types.is_int(backing) {
-                let cv = v.value.as_ref().and_then(|ve| {
-                    let raw = self.eval_const_for_type(ve, backing)?;
-                    if let ConstVal::List(ref items) = raw
-                        && let Some(elem_ty) = self.types.slice_elem(backing)
-                        && let Some(gid) = self.alloc_const_slice_backing(items, elem_ty)
-                    {
-                        return Some(ConstVal::GlobalSlice {
-                            gid: gid.0,
-                            len: items.len() as u64,
-                        });
+                value
+            });
+            let (val, const_value) = match value {
+                Some(ConstVal::Bytes(bytes))
+                    if decl.is_constset
+                        && backing_is_bitstruct
+                        && self.types.is_int(backing)
+                        && bytes.len() <= 16 =>
+                {
+                    let mut acc = 0u128;
+                    for (bi, &byte) in bytes.iter().enumerate() {
+                        acc |= u128::from(byte) << (bi * 8);
                     }
-                    Some(raw)
-                });
-                (next_val, cv)
-            } else {
-                let val = if let Some(ref ve) = v.value {
-                    self.eval_const_int(ve).unwrap_or(next_val)
-                } else {
-                    next_val
-                };
-                (val, None)
+                    (acc as i128, None)
+                }
+                Some(raw) if decl.is_constset && backing_is_bitstruct => (next_val, Some(raw)),
+                Some(raw) if decl.is_constset && !self.types.is_int(backing) => {
+                    (next_val, Some(self.const_slice_backing(raw, backing)))
+                }
+                Some(ConstVal::Int(n)) => (n, None),
+                Some(ConstVal::Uint(n)) => (n as i128, None),
+                Some(ConstVal::Bool(b)) => (i128::from(b), None),
+                _ => (next_val, None),
             };
+            if in_order
+                && let TypeKind::Enum(el) = &mut self.types.entries[tid.index()].kind
+                && let Some(done) = el.variants.get_mut(idx)
+            {
+                done.value = val;
+                done.const_value = const_value.clone();
+            }
             next_val = match val.checked_add(1) {
                 Some(n) => n,
                 None => {
@@ -1150,23 +1166,14 @@ impl Analyzer {
                 .iter()
                 .enumerate()
                 .map(|(ai, ae)| {
-                    if let Some(&(_, aty)) = assoc_fields.get(ai) {
-                        let raw = self
-                            .eval_const_for_type(ae, aty)
-                            .unwrap_or(ConstVal::Int(0));
-                        if let ConstVal::List(ref items) = raw
-                            && let Some(elem_ty) = self.types.slice_elem(aty)
-                            && let Some(gid) = self.alloc_const_slice_backing(items, elem_ty)
-                        {
-                            return ConstVal::GlobalSlice {
-                                gid: gid.0,
-                                len: items.len() as u64,
-                            };
-                        }
-                        raw
-                    } else {
-                        self.eval_const_expr(ae).unwrap_or(ConstVal::Int(0))
-                    }
+                    let raw = match assoc_fields.get(ai) {
+                        Some(&(_, aty)) => self
+                            .enum_const_value(ae, aty, final_, assoc_rule)
+                            .map(|raw| self.const_slice_backing(raw, aty)),
+                        None => self.eval_const_expr(ae),
+                    };
+                    // Reported, or laid out again once declarations are final.
+                    raw.unwrap_or(ConstVal::Int(0))
                 })
                 .collect();
             variants.push(EnumVariantLayout {
@@ -1175,8 +1182,8 @@ impl Analyzer {
                 const_value,
                 assoc_values,
             });
-            // Expose enum variants in const table for `Enum.VARIANT` or unqualified lookup if needed.
         }
+        self.enum_layout_progress = saved_progress;
         let etags = self.collect_tag_attrs(&decl.attrs);
         if !etags.is_empty() {
             self.type_tags.insert(tid, etags);
@@ -1195,6 +1202,20 @@ impl Analyzer {
             size: bsz,
             align: bal,
         };
+    }
+
+    /// `raw` of type `ty`, with a slice's elements in an array of their own.
+    fn const_slice_backing(&mut self, raw: ConstVal, ty: TypeId) -> ConstVal {
+        if let ConstVal::List(ref items) = raw
+            && let Some(elem_ty) = self.types.slice_elem(ty)
+            && let Some(gid) = self.alloc_const_slice_backing(items, elem_ty)
+        {
+            return ConstVal::GlobalSlice {
+                gid: gid.0,
+                len: items.len() as u64,
+            };
+        }
+        raw
     }
 
     pub(crate) fn resolve_bitstruct_fields(
@@ -1368,6 +1389,39 @@ impl Analyzer {
     }
 
     /// Implicitly coerce `expr` to `target_ty` when permitted by C3 rules.
+    /// The array backing the constant slice `expr`, and its length.
+    pub(crate) fn const_slice_array(expr: &TypedExpr) -> Option<(u32, u64)> {
+        match &expr.kind {
+            TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }) if *gid != u32::MAX => {
+                Some((*gid, *len))
+            }
+            TypedExprKind::BlockExpr { value: Some(v), .. } => Self::const_slice_array(v),
+            _ => None,
+        }
+    }
+
+    /// The constant slice `expr` read as its backing array of type `ty`.
+    fn const_slice_as_array(expr: TypedExpr, ty: TypeId) -> TypedExpr {
+        let kind = match expr.kind {
+            TypedExprKind::BlockExpr {
+                stmts,
+                value: Some(v),
+            } => TypedExprKind::BlockExpr {
+                stmts,
+                value: Some(Box::new(Self::const_slice_as_array(*v, ty))),
+            },
+            TypedExprKind::Const(ConstVal::GlobalSlice { gid, .. }) => {
+                TypedExprKind::Global(crate::c3::hir::GlobalId(gid))
+            }
+            kind => kind,
+        };
+        TypedExpr {
+            kind,
+            ty,
+            span: expr.span,
+        }
+    }
+
     pub(crate) fn coerce_expr(&mut self, expr: TypedExpr, target_ty: TypeId) -> TypedExpr {
         if expr.ty == target_ty || target_ty == TypeId::VOID {
             return expr;
@@ -1424,6 +1478,14 @@ impl Analyzer {
                 ty: target_ty,
                 span,
             };
+        }
+
+        // A constant slice converts to an array of its length, as in c3c.
+        if let Some((_, n)) = self.types.array_info(target_ty)
+            && self.types.slice_elem(expr.ty) == self.types.array_info(target_ty).map(|(e, _)| e)
+            && Self::const_slice_array(&expr).is_some_and(|(_, len)| len == n)
+        {
+            return Self::const_slice_as_array(expr, target_ty);
         }
 
         // String/bytes literal -> ZString / char* / void*, `typedef String = inline char[]`, or `char[N]` / `ichar[N]`.

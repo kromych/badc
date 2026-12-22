@@ -1097,6 +1097,7 @@ impl Parser {
                 let vend = self.prev_span();
                 variants.push(EnumVariant {
                     name: vname,
+                    attrs: vattrs,
                     value,
                     assoc_values,
                     span: vstart.merge(vend),
@@ -1109,6 +1110,9 @@ impl Parser {
         } else {
             self.expect(&TokenKind::LBrace, "`{`")
         };
+        if !is_constset && variants.is_empty() {
+            self.err(end, "An enum must have at least one value.");
+        }
         EnumDecl {
             name,
             is_constset,

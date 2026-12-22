@@ -1445,6 +1445,137 @@ fn c3_separate_compile_c_o_shared_globals_and_printfn_precision() {
     );
 }
 
+/// A constset member defined by an earlier member's name has that member's
+/// value: in the C3 stdlib, `Errno.EWOULDBLOCK` is `EAGAIN` on macOS and
+/// Linux and a value of its own on Windows, for every native target.
+#[test]
+fn c3_errno_members_naming_others_take_their_values() {
+    let c3_std = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demos/c3/src/lib/std");
+    if !c3_std.is_dir() {
+        return;
+    }
+    let dir = TempDir::new("badc-cli-c3-errno");
+    let src = dir.join("errno.c3");
+    for (target, would_block, again) in [
+        ("macos-aarch64", 35, 35),
+        ("linux-x64", 11, 11),
+        ("linux-aarch64", 11, 11),
+        ("windows-x64", 140, 11),
+        ("windows-arm64", 140, 11),
+    ] {
+        std::fs::write(
+            &src,
+            format!(
+                "import libc;\n$assert (int)libc::Errno.EWOULDBLOCK == {would_block};\n\
+                 $assert (int)libc::Errno.EAGAIN == {again};\nfn int main() => 0;\n"
+            ),
+        )
+        .unwrap();
+        let out = badc()
+            .arg("-fsyntax-only")
+            .arg(format!("--target={target}"))
+            .arg("--c3-stdlib")
+            .arg(&c3_std)
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{target}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// A member whose `@feat` does not hold on the target is dropped before the
+/// rest are numbered: in the C3 stdlib, `SocketOption.REUSEPORT` is
+/// `@feat(!WIN32)`, so on Windows the members after it move down one.
+#[test]
+fn c3_socket_options_are_numbered_without_the_disabled_member() {
+    let c3_std = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demos/c3/src/lib/std");
+    if !c3_std.is_dir() {
+        return;
+    }
+    let dir = TempDir::new("badc-cli-c3-sockopt");
+    let src = dir.join("sockopt.c3");
+    for target in [
+        "macos-aarch64",
+        "linux-x64",
+        "linux-aarch64",
+        "windows-x64",
+        "windows-arm64",
+    ] {
+        let (keepalive, dontroute, defined, len) = match target.starts_with("windows") {
+            true => (1, 4, "!", 5),
+            false => (2, 5, "", 6),
+        };
+        std::fs::write(
+            &src,
+            format!(
+                "import std::net;\n$assert (int)net::SocketOption.REUSEADDR == 0;\n\
+                 $assert (int)net::SocketOption.KEEPALIVE == {keepalive};\n\
+                 $assert (int)net::SocketOption.DONTROUTE == {dontroute};\n\
+                 $assert {defined}$defined(net::SocketOption.REUSEPORT);\n\
+                 $assert net::SocketOption::values.len == {len};\nfn int main() => 0;\n"
+            ),
+        )
+        .unwrap();
+        let out = badc()
+            .arg("-fsyntax-only")
+            .arg(format!("--target={target}"))
+            .arg("--c3-stdlib")
+            .arg(&c3_std)
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{target}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// An array associated value is a constant: the SHA-512 and SHA-384
+/// initial states read at compile time, and the SHA-512 digest of "abc"
+/// (FIPS 180-4) computed at run time from them.
+#[test]
+fn c3_sha512_reads_its_initial_state_from_an_associated_value() {
+    let c3_std = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demos/c3/src/lib/std");
+    if !c3_std.is_dir() {
+        return;
+    }
+    let dir = TempDir::new("badc-cli-c3-sha512");
+    let src = dir.join("sha.c3");
+    std::fs::write(
+        &src,
+        "import std::hash::sha512;\n\
+         $assert sha512::HashTruncationType.SHA512.initial_state[0] == 0x6a09e667f3bcc908;\n\
+         $assert sha512::HashTruncationType.SHA384.initial_state[7] == 0x47b5481dbefa4fa4;\n\
+         fn int main() {\n  char[64] d = sha512::hash(\"abc\");\n\
+         char[64] want = x\"ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+         2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f\";\n\
+         return d == want ? 100 : 1;\n}\n",
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "sha");
+    let out = badc()
+        .arg("--c3-stdlib")
+        .arg(&c3_std)
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(100));
+}
+
 #[test]
 fn c3_custom_stdlib_dir() {
     let dir = TempDir::new("badc-cli-c3-stdlib");

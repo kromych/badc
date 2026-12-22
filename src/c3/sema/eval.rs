@@ -719,7 +719,10 @@ impl Analyzer {
                     _ => None,
                 }
             }
-            ExprKind::Field { base, name } => self.eval_const_field(base, name),
+            ExprKind::Field { base, name } => match self.fold_const_member_read(expr) {
+                Some(read) => read.map(|(_, v)| v),
+                None => self.eval_const_field(base, name),
+            },
             ExprKind::FieldEval { base, name_expr } => {
                 let name = if let Some(s) = self.eval_const_str_name(name_expr) {
                     s
@@ -873,6 +876,13 @@ impl Analyzer {
                 if let Some(fid) = self.lookup_fn_in_scope(name) {
                     return Some(ConstVal::Fn(fid.0));
                 }
+                if let Some((_, id)) = self.find_const_in_scope(name) {
+                    let gid = self.const_addr_storage(id)?;
+                    return Some(ConstVal::GlobalAddr {
+                        gid: gid.0,
+                        offset: 0,
+                    });
+                }
             }
             ExprKind::Path {
                 segments,
@@ -902,6 +912,13 @@ impl Analyzer {
                     }
                     if let Some((_, fid)) = self.lookup_fn_qualified_with_mod(&prefix, leaf) {
                         return Some(ConstVal::Fn(fid.0));
+                    }
+                    if let Some((_, id)) = self.find_const_qualified(&prefix, leaf) {
+                        let gid = self.const_addr_storage(id)?;
+                        return Some(ConstVal::GlobalAddr {
+                            gid: gid.0,
+                            offset: 0,
+                        });
                     }
                 }
             }
@@ -2032,13 +2049,24 @@ impl Analyzer {
     pub(crate) fn lookup_enum_variant_const(&self, ty: TypeId, name: &str) -> Option<ConstVal> {
         let unw = self.types.unwrap_distinct(ty);
         if let TypeKind::Enum(ref el) = self.types.get(unw).kind {
-            for v in &el.variants {
+            for (idx, v) in el.variants.iter().enumerate() {
                 if v.name == name {
+                    self.note_enum_member_read(unw, idx);
                     return Some(v.const_value.clone().unwrap_or(ConstVal::Int(v.value)));
                 }
             }
         }
         None
+    }
+
+    /// Notes a read of member `idx` of enum `et` before its checked layout has it.
+    pub(crate) fn note_enum_member_read(&self, et: TypeId, idx: usize) {
+        if let Some((t, done)) = self.enum_layout_progress
+            && t == self.types.unwrap_distinct(et)
+            && idx >= done
+        {
+            self.enum_forward_read.set(true);
+        }
     }
 
     fn eval_const_field(&mut self, base: &Expr, name: &str) -> Option<ConstVal> {
@@ -2844,8 +2872,9 @@ impl Analyzer {
             "max" => self.type_max_val(unw),
             _ => {
                 if let TypeKind::Enum(e) = &self.types.get(unw).kind {
-                    for v in &e.variants {
+                    for (idx, v) in e.variants.iter().enumerate() {
                         if v.name == prop {
+                            self.note_enum_member_read(unw, idx);
                             return Some(v.const_value.clone().unwrap_or(ConstVal::Int(v.value)));
                         }
                     }
@@ -3863,6 +3892,9 @@ impl Analyzer {
                 Some((rty, cv))
             }
             ExprKind::Field { base, name } => {
+                if let Some(read) = self.fold_const_member_read(expr) {
+                    return read;
+                }
                 if name == "ordinal" {
                     let mark = self.errors.len();
                     if let Some((bty, bv)) = self.eval_const_typed(base)
@@ -4855,6 +4887,14 @@ impl Analyzer {
         self.eval_const_for_type_inner(expr, ty)
     }
 
+    /// The value of a member or element of type `ty` of an object the
+    /// evaluator builds, declined when it has no form a constant of its type
+    /// stores, such as an address for an interface or `any`.
+    fn eval_member_value(&mut self, e: &Expr, ty: TypeId) -> Option<ConstVal> {
+        let v = self.eval_const_for_type(e, ty)?;
+        self.holds_form(&v, ty).then_some(v)
+    }
+
     fn eval_const_for_type_inner(&mut self, expr: &Expr, ty: TypeId) -> Option<ConstVal> {
         let ut = self.types.unwrap_distinct(ty);
         if matches!(self.types.get(ut).kind, TypeKind::FnPtr { .. }) {
@@ -5202,7 +5242,7 @@ impl Analyzer {
                             return None;
                         }
                         for (off, fty, bf_opt, picks) in targets {
-                            let cv = self.eval_const_for_type(&elem.value, fty)?;
+                            let cv = self.eval_member_value(&elem.value, fty)?;
                             let fexpr = self.const_val_to_init_expr(cv, fty, span);
                             fields.push(FieldInit {
                                 unions: picks.into(),
@@ -5213,7 +5253,7 @@ impl Analyzer {
                     }
                     let f = s.fields.get(pos)?;
                     pos += 1;
-                    let cv = self.eval_const_for_type(&elem.value, f.ty)?;
+                    let cv = self.eval_member_value(&elem.value, f.ty)?;
                     let fexpr = self.const_val_to_init_expr(cv, f.ty, span);
                     let mut picks = Vec::new();
                     self.union_picks(ty, &f.name, 0, true, &mut picks);
@@ -5254,7 +5294,7 @@ impl Analyzer {
                     if pos >= vals.len() {
                         return None;
                     }
-                    let cv = self.eval_const_for_type(&el.value, elem_ty)?;
+                    let cv = self.eval_member_value(&el.value, elem_ty)?;
                     vals[pos] = self.const_val_to_init_expr(cv, elem_ty, span);
                 }
                 let gid = self.alloc_static_const_global(
@@ -5759,6 +5799,14 @@ impl Analyzer {
     ) -> Option<(String, (TypeId, ConstVal))> {
         let (owner, id) = self.find_const_qualified_inner(prefix, name, true)?;
         Some((owner, self.resolve_const(id)?))
+    }
+
+    pub(crate) fn find_const_qualified(
+        &self,
+        prefix: &str,
+        name: &str,
+    ) -> Option<(String, ConstId)> {
+        self.find_const_qualified_inner(prefix, name, true)
     }
 
     fn find_const_qualified_inner(

@@ -18,6 +18,34 @@ use crate::c3::hir::{
 use crate::c3::span::Span;
 use crate::c3::types::{ConstVal, TypeId, TypeKind};
 
+/// The diagnostic for a static initializer that is not a constant.
+pub(crate) const NOT_CONSTANT: &str = "The expression must be a constant value.";
+
+/// The diagnostic for a non-constant static initializer, and a type whose
+/// values are taken as the target type's.
+#[derive(Clone, Copy)]
+pub(crate) struct InitRule<'a> {
+    pub nonconst: &'a str,
+    pub own: Option<TypeId>,
+}
+
+impl InitRule<'static> {
+    pub(crate) const STATIC: Self = InitRule {
+        nonconst: NOT_CONSTANT,
+        own: None,
+    };
+}
+
+/// A checked static initializer and its folded value.
+#[derive(Debug, Clone)]
+pub(crate) struct StaticInit {
+    pub ty: TypeId,
+    pub expr: TypedExpr,
+    pub locals: Vec<LocalInfo>,
+    pub value: Option<ConstVal>,
+    pub ok: bool,
+}
+
 impl Analyzer {
     pub(crate) fn check_global_init(&mut self, mname: &str, gid: GlobalId, decl: &VarDecl) {
         self.cur_mod = String::from(mname);
@@ -29,7 +57,7 @@ impl Analyzer {
             .get(self.cur_unit_idx)
             .copied()
             .unwrap_or(false);
-        let mut gty = self.globals[gid.0 as usize].ty;
+        let gty = self.globals[gid.0 as usize].ty;
         let is_zero_inferred = self.types.array_info(gty).is_some_and(|(_, n)| n == 0);
         let Some(ref init_expr) = decl.init else {
             self.global_inits[gid.0 as usize] = Some(GlobalInit::Zero);
@@ -38,141 +66,225 @@ impl Analyzer {
         if ext_only
             && !is_zero_inferred
             && let Some(cv) = self.eval_const_for_type(init_expr, gty)
+            && let Some(init) = self.global_init_of_value(&cv, gty)
         {
-            if let ConstVal::String(bytes) = &cv
-                && self.types.is_slice(gty)
-            {
-                self.global_inits[gid.0 as usize] = Some(GlobalInit::StringSlice(bytes.clone()));
-                return;
-            }
-            if let ConstVal::GlobalAddr { gid: tgid, offset } = cv
-                && tgid != u32::MAX
-                && self.types.is_ptr(gty)
-            {
-                let target = GlobalId(tgid);
-                let g = &self.globals[target.0 as usize];
-                if !g.is_tlocal && !g.is_extern {
-                    self.global_inits[gid.0 as usize] =
-                        Some(GlobalInit::GlobalAddr { target, offset });
-                    return;
-                }
-            }
-            if let Some(bytes) = self.serialize_const_bytes(&cv, gty) {
-                self.global_inits[gid.0 as usize] = Some(GlobalInit::Bytes(bytes));
-                return;
-            }
+            self.global_inits[gid.0 as usize] = Some(init);
+            return;
         }
-        // Type-check global initializer and validate static constant-ness.
+        let prev_eval_gid = self.evaluating_global.replace(gid);
+        let si =
+            self.check_static_init(Some(gid), Some(gty), init_expr, decl.span, InitRule::STATIC);
+        self.evaluating_global = prev_eval_gid;
+        let g = &mut self.globals[gid.0 as usize];
+        g.ty = si.ty;
+        if si.ok && g.is_const {
+            g.const_init = Some(si.expr.clone());
+        }
+        self.global_inits[gid.0 as usize] = Some(self.static_global_init(si));
+    }
+
+    /// A use of global `gid` by name; a use from its own initializer is
+    /// circular unless only its address is taken.
+    pub(crate) fn use_named_global(&mut self, gid: GlobalId, span: Span) {
+        if self.evaluating_global == Some(gid) && self.in_addr_of_operand == 0 {
+            self.err(
+                span,
+                "This looks like the initialization of the variable was circular.",
+            );
+        }
+    }
+
+    /// Checks the initializer of a global or constant against `gty`, None for
+    /// an untyped constant; an inferred length is taken from the initializer.
+    pub(crate) fn check_static_init(
+        &mut self,
+        owner: Option<GlobalId>,
+        gty: Option<TypeId>,
+        init_expr: &crate::c3::ast::Expr,
+        span: Span,
+        rule: InitRule,
+    ) -> StaticInit {
         self.cur_locals.clear();
         self.local_const_vals.clear();
         self.scopes.clear();
         self.scopes.push(BTreeMap::new());
-        let prev_ginit = self.in_global_init;
-        let prev_eval_gid = self.evaluating_global.replace(gid);
-        self.in_global_init = true;
+        let prev_ginit = core::mem::replace(&mut self.in_global_init, true);
         let err_before = self.errors.len();
-        let checked = self.check_expr(init_expr, if is_zero_inferred { None } else { Some(gty) });
+        let is_zero_inferred =
+            gty.is_some_and(|t| self.types.array_info(t).is_some_and(|(_, n)| n == 0));
+        let checked = self.check_expr(init_expr, if is_zero_inferred { None } else { gty });
+        let checked = self.const_slice_init(checked, init_expr, gty);
+        let mut ty = gty.unwrap_or(checked.ty);
         if is_zero_inferred {
-            let inferred_n = self
-                .types
-                .array_info(checked.ty)
-                .or_else(|| self.types.vector_info(checked.ty))
-                .map(|(_, n)| n)
-                .unwrap_or(0);
-            if inferred_n > 0 {
-                let elem_ok = if let Some((ce, _)) = self
-                    .types
-                    .array_info(checked.ty)
-                    .or_else(|| self.types.vector_info(checked.ty))
-                {
-                    let want_elem = self
-                        .types
-                        .array_info(gty)
-                        .or_else(|| self.types.vector_info(gty))
-                        .map_or(ce, |(we, _)| we);
-                    if ce != want_elem
-                        && !self.can_implicitly_convert(ce, want_elem)
-                        && !matches!(init_expr.kind, crate::c3::ast::ExprKind::InitList(_))
-                    {
-                        self.err(
-                            init_expr.span,
-                            format!(
-                                "It is not possible to cast '{}' to '{}[*]'.",
-                                self.types.type_name(checked.ty),
-                                self.types.type_name(want_elem)
-                            ),
-                        );
-                        false
-                    } else {
-                        true
-                    }
-                } else {
-                    true
-                };
-                if elem_ok {
-                    gty = if self.types.is_vector(gty) {
-                        let elem = self.types.vector_info(gty).map_or(TypeId::INT, |(e, _)| e);
-                        self.types.make_vector(elem, inferred_n)
-                    } else {
-                        let elem = self.types.array_info(gty).map_or(TypeId::INT, |(e, _)| e);
-                        self.types.make_array(elem, inferred_n)
-                    };
-                    self.globals[gid.0 as usize].ty = gty;
-                }
-            } else {
-                let is_vec = self.types.is_vector(gty);
-                let _ = self.check_inferred_seq_len(0, is_vec, decl.span);
+            ty = self.infer_static_init_len(ty, &checked, init_expr, span);
+        }
+        let coerced = if rule.own == Some(checked.ty) {
+            TypedExpr {
+                kind: TypedExprKind::Cast {
+                    from: checked.ty,
+                    to: ty,
+                    expr: Box::new(checked),
+                },
+                ty,
+                span: init_expr.span,
             }
-        }
-        let coerced = self.coerce_expr(checked, gty);
+        } else {
+            self.coerce_expr(checked, ty)
+        };
+        // A constant of an optional type that is not a fault has the type of its value.
+        let (coerced, ty) = match coerced {
+            TypedExpr {
+                kind: TypedExprKind::OptionalOk(inner),
+                ..
+            } if owner.is_none() => (*inner, self.types.unwrap_optional(ty)),
+            c => (c, ty),
+        };
         if self.errors.len() == err_before {
-            self.validate_static_initializer(&coerced, init_expr, gty, Some(gid), init_expr.span);
+            let (at, msg) = (init_expr.span, rule.nonconst);
+            self.validate_static_initializer(&coerced, init_expr, ty, owner, at, msg);
         }
-        self.evaluating_global = prev_eval_gid;
         let locals = core::mem::take(&mut self.cur_locals);
-        if self.errors.len() == err_before && self.globals[gid.0 as usize].is_const {
-            self.globals[gid.0 as usize].const_init = Some(coerced.clone());
-        }
-        let folded_cv = if self.errors.len() == err_before {
-            self.fold_initializer(&coerced, init_expr, gty)
+        let ok = self.errors.len() == err_before;
+        let value = if ok {
+            self.fold_initializer(&coerced, init_expr, ty)
         } else {
             None
         };
         self.in_global_init = prev_ginit;
-        if let Some(cv) = folded_cv {
-            if let ConstVal::String(bytes) = &cv
-                && self.types.is_slice(gty)
-            {
-                self.global_inits[gid.0 as usize] = Some(GlobalInit::StringSlice(bytes.clone()));
-                return;
-            }
-            if let ConstVal::GlobalAddr { gid: tgid, offset } = cv
-                && tgid != u32::MAX
-                && self.types.is_ptr(gty)
-            {
-                let target = GlobalId(tgid);
-                let g = &self.globals[target.0 as usize];
-                if !g.is_tlocal && !g.is_extern {
-                    self.global_inits[gid.0 as usize] =
-                        Some(GlobalInit::GlobalAddr { target, offset });
-                    return;
-                }
-            }
-            if let Some(bytes) = self.serialize_const_bytes(&cv, gty) {
-                self.global_inits[gid.0 as usize] = Some(GlobalInit::Bytes(bytes));
-                return;
-            }
-        }
-        if locals.is_empty()
-            && let Some(static_init) = self.try_extract_static_global_reloc(&coerced)
-        {
-            self.global_inits[gid.0 as usize] = Some(static_init);
-            return;
-        }
-        self.global_inits[gid.0 as usize] = Some(GlobalInit::RuntimeExpr {
+        StaticInit {
+            ty,
             expr: coerced,
             locals,
-        });
+            value,
+            ok,
+        }
+    }
+
+    /// The value of the run-time constant `e` a compile-time variable holds.
+    fn ct_runtime_const_value(&self, e: &TypedExpr) -> Option<ConstVal> {
+        (self.extract_const_val_from_typed(e))
+            .or_else(|| self.fold_const(e))
+            .or_else(|| self.read_const_bytes(e))
+            .or_else(|| match e.kind {
+                // A constant with no compile-time form, held as itself.
+                TypedExprKind::Global(g) if self.globals[g.0 as usize].is_const => {
+                    Some(ConstVal::GlobalValue(g.0))
+                }
+                _ => None,
+            })
+    }
+
+    /// The slice `checked` initializing an array of type `gty`, as its constant.
+    fn const_slice_init(
+        &mut self,
+        checked: TypedExpr,
+        init_expr: &crate::c3::ast::Expr,
+        gty: Option<TypeId>,
+    ) -> TypedExpr {
+        let Some(elem) = self.types.slice_elem(checked.ty) else {
+            return checked;
+        };
+        if gty.is_none_or(|t| self.types.array_info(t).is_none())
+            || Self::const_slice_array(&checked).is_some()
+        {
+            return checked;
+        }
+        let mark = self.errors.len();
+        let value = self.fold_initializer(&checked, init_expr, checked.ty);
+        self.errors.truncate(mark);
+        let backing = match value {
+            Some(ConstVal::GlobalSlice { gid, len }) if gid != u32::MAX => Some((gid, len)),
+            Some(ConstVal::List(items)) => {
+                (self.alloc_const_slice_backing(&items, elem)).map(|g| (g.0, items.len() as u64))
+            }
+            _ => None,
+        };
+        match backing {
+            Some((gid, len)) => TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }),
+                ..checked
+            },
+            None => checked,
+        }
+    }
+
+    /// The inferred-length type `gty` with the length of its initializer.
+    fn infer_static_init_len(
+        &mut self,
+        gty: TypeId,
+        checked: &TypedExpr,
+        init_expr: &crate::c3::ast::Expr,
+        span: Span,
+    ) -> TypeId {
+        let seq =
+            |t: &crate::c3::types::TypeTable, ty| t.array_info(ty).or_else(|| t.vector_info(ty));
+        let slice = (self.types.slice_elem(checked.ty))
+            .zip(Self::const_slice_array(checked).map(|(_, len)| len));
+        let Some((ce, inferred_n)) =
+            (seq(&self.types, checked.ty).or(slice)).filter(|&(_, n)| n > 0)
+        else {
+            let is_vec = self.types.is_vector(gty);
+            let _ = self.check_inferred_seq_len(0, is_vec, span);
+            return gty;
+        };
+        let want_elem = seq(&self.types, gty).map_or(ce, |(we, _)| we);
+        if ce != want_elem
+            && !self.can_implicitly_convert(ce, want_elem)
+            && !matches!(init_expr.kind, crate::c3::ast::ExprKind::InitList(_))
+        {
+            self.err(
+                init_expr.span,
+                format!(
+                    "It is not possible to cast '{}' to '{}[*]'.",
+                    self.types.type_name(checked.ty),
+                    self.types.type_name(want_elem)
+                ),
+            );
+            return gty;
+        }
+        if self.types.is_vector(gty) {
+            self.types.make_vector(want_elem, inferred_n)
+        } else {
+            self.types.make_array(want_elem, inferred_n)
+        }
+    }
+
+    /// The static initializer of a global from its checked initializer.
+    pub(crate) fn static_global_init(&mut self, si: StaticInit) -> GlobalInit {
+        if let Some(cv) = &si.value
+            && let Some(init) = self.global_init_of_value(cv, si.ty)
+        {
+            return init;
+        }
+        if si.locals.is_empty()
+            && let Some(init) = self.try_extract_static_global_reloc(&si.expr)
+        {
+            return init;
+        }
+        GlobalInit::RuntimeExpr {
+            expr: si.expr,
+            locals: si.locals,
+        }
+    }
+
+    /// The static initializer holding the folded value `cv` of type `gty`.
+    pub(crate) fn global_init_of_value(&self, cv: &ConstVal, gty: TypeId) -> Option<GlobalInit> {
+        if let ConstVal::String(bytes) = cv
+            && self.types.is_slice(gty)
+        {
+            return Some(GlobalInit::StringSlice(bytes.clone()));
+        }
+        if let ConstVal::GlobalAddr { gid: tgid, offset } = *cv
+            && tgid != u32::MAX
+            && self.types.is_ptr(gty)
+        {
+            let target = GlobalId(tgid);
+            let g = &self.globals[target.0 as usize];
+            if !g.is_tlocal && !g.is_extern {
+                return Some(GlobalInit::GlobalAddr { target, offset });
+            }
+        }
+        self.serialize_const_bytes(cv, gty).map(GlobalInit::Bytes)
     }
 
     fn try_extract_static_global_reloc(&self, expr: &TypedExpr) -> Option<GlobalInit> {
@@ -1411,22 +1523,23 @@ impl Analyzer {
                 } else if self.is_runtime_const_typed_expr(&rhs_te, None) {
                     let final_ty = declared_ty.unwrap_or(rhs_te.ty);
                     let cv = match &rhs_te.kind {
-                        TypedExprKind::ArrayLit(items) => ConstVal::List(
-                            items
-                                .iter()
-                                .map(|it| {
-                                    self.extract_const_val_from_typed(it)
-                                        .unwrap_or(ConstVal::Null)
-                                })
-                                .collect(),
-                        ),
-                        _ => self
-                            .extract_const_val_from_typed(&rhs_te)
-                            .unwrap_or(ConstVal::Null),
+                        TypedExprKind::ArrayLit(items) => (items.iter())
+                            .map(|it| self.ct_runtime_const_value(it))
+                            .collect::<Option<Vec<_>>>()
+                            .map(ConstVal::List),
+                        _ => self.ct_runtime_const_value(&rhs_te),
                     };
-                    self.ct_var_env.insert(vd.name.clone(), cv);
-                    self.ct_var_types.insert(vd.name.clone(), final_ty);
-                    self.ct_untyped_vars.remove(&vd.name);
+                    match cv {
+                        Some(cv) => {
+                            self.ct_var_env.insert(vd.name.clone(), cv);
+                            self.ct_var_types.insert(vd.name.clone(), final_ty);
+                            self.ct_untyped_vars.remove(&vd.name);
+                        }
+                        None => self.err(
+                            init_e.span,
+                            format!("{} cannot hold this run-time constant.", vd.name),
+                        ),
+                    }
                 } else {
                     self.err(
                         init_e.span,
@@ -1690,7 +1803,14 @@ impl Analyzer {
                 let checked = self.check_expr(init_e, Some(t));
                 let coerced = self.coerce_expr(checked, t);
                 if self.errors.len() == err_before {
-                    self.validate_static_initializer(&coerced, init_e, t, None, init_e.span);
+                    self.validate_static_initializer(
+                        &coerced,
+                        init_e,
+                        t,
+                        None,
+                        init_e.span,
+                        NOT_CONSTANT,
+                    );
                 }
                 if self.errors.len() == err_before
                     && let Some(cv) = self.fold_initializer(&coerced, init_e, t)
@@ -1717,7 +1837,14 @@ impl Analyzer {
                 let checked = self.check_expr(init_e, None);
                 let t = checked.ty;
                 if self.errors.len() == err_before {
-                    self.validate_static_initializer(&checked, init_e, t, None, init_e.span);
+                    self.validate_static_initializer(
+                        &checked,
+                        init_e,
+                        t,
+                        None,
+                        init_e.span,
+                        NOT_CONSTANT,
+                    );
                 }
                 if self.errors.len() == err_before
                     && let Some(cv) = self.fold_initializer(&checked, init_e, t)

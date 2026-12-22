@@ -1008,9 +1008,6 @@ impl Analyzer {
         backing: TypeId,
     ) {
         self.check_type_tag_self_ref(&decl.name, &decl.attrs);
-        if !decl.is_constset && decl.variants.is_empty() {
-            self.err(decl.span, "An enum must have at least one value.");
-        }
         if !decl.is_constset && !self.types.is_int(self.types.underlying_repr(backing)) {
             self.err(
                 decl.backing.as_ref().map(|b| b.span).unwrap_or(decl.span),

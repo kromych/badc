@@ -476,8 +476,8 @@ fn constant_shift_counts_and_divisors_are_checked_after_folding() {
 }
 
 /// A member, element, lane, or associated value of a constant is a
-/// constant operand; a member of a variable is not, nor yet a member of a
-/// union (TODO(#3183)).
+/// constant operand, a union member when the initializer set it; a member
+/// of a variable is not.
 #[test]
 fn constant_members_elements_and_lanes_are_constant_operands() {
     let decls = "union Pun { int a; float f; }\n\
@@ -499,12 +499,13 @@ fn constant_members_elements_and_lanes_are_constant_operands() {
         ("x >> Wid.A.w", bitsize(33)),
         ("x / Wid.B.w", String::from(div)),
         ("x << (int)\"abcd\".len * 10", bitsize(40)),
+        ("x << P.a", bitsize(40)),
     ] {
         let src = format!("{decls}fn int f(int x) => {body};\nfn int main() => f(1);\n");
         let errs = analyze(&src).expect_err(body);
         assert!(errs.iter().any(|e| e.message == msg), "{body}: {errs:?}");
     }
-    for body in ["x << (int)P.f", "x << P.a", "x << g.a"] {
+    for body in ["x << (int)P.f", "x << g.a"] {
         let src = format!("{decls}fn int f(int x) => {body};\nfn int main() => f(1);\n");
         analyze(&src).unwrap_or_else(|e| panic!("{body}: {e:?}"));
     }
@@ -558,6 +559,39 @@ fn constant_union_reads_take_the_initialized_member() {
     }
     for body in not_folded {
         assert!(!checked(body), "{body} does not fold");
+    }
+}
+
+/// A compile-time read of a member of a union constant is a constant only
+/// when it names the member the initializer set, as c3c 0.8.7 rules.
+#[test]
+fn compile_time_union_reads_take_the_initialized_member() {
+    let decls = "union Un { struct { int a; int b; } int x; }\n\
+                 union Ar { int[2] arr; int y; }\n\
+                 union Same { int p; int r; }\n\
+                 const Un U = { .a = 40 };\n\
+                 const Ar A = { .arr = { 40, 1 } };\n\
+                 const Same SM = { .p = 40 };\n";
+    let not_const = "Compile time evaluation requires a compile time constant value.";
+    for (cond, folds) in [
+        ("SM.p", true),
+        ("A.arr[0]", true),
+        ("U.a", false),
+        ("U.x", false),
+        ("A.y", false),
+        ("SM.r", false),
+    ] {
+        let src = format!("{decls}fn int main() {{ $assert {cond} == 40; return 0; }}\n");
+        let res = analyze(&src);
+        if folds {
+            res.unwrap_or_else(|e| panic!("{cond}: {e:?}"));
+        } else {
+            let errs = res.expect_err(cond);
+            assert!(
+                errs.iter().any(|e| e.message == not_const),
+                "{cond}: {errs:?}"
+            );
+        }
     }
 }
 
@@ -668,6 +702,454 @@ fn unreferenced_compiler_made_globals_are_not_emitted() {
         live.iter().all(|n| !n.starts_with("__c3_const_tmp")),
         "{live:?}"
     );
+}
+
+/// A constant's initializer is checked once: its error is reported once.
+#[test]
+fn a_constant_initializer_error_is_reported_once() {
+    let src = "const F = 1 + missing;\nfn int main() => 0;\n";
+    let errs = analyze(src).expect_err(src);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+}
+
+/// An interface or `any` member or element of a constant keeps the type id
+/// its initializer gave it; the value is c3c 0.8.7's.
+#[cfg(feature = "std")]
+#[test]
+fn a_constant_keeps_the_type_ids_of_its_any_and_interface_members() {
+    let src = "interface Shower { fn int show(); }\n\
+               struct Dummy (Shower) { int v; }\n\
+               fn int Dummy.show(&self) @dynamic => self.v;\n\
+               Dummy dummy = { 8 };\nint g1 = 5;\n\
+               struct Holder { int pad; any m; Shower s; any[] ms; }\n\
+               const Holder H = { 7, &g1, &dummy, { &g1 } };\n\
+               const any[2] AA = { &g1, &dummy };\n\
+               const Shower[] SS = { &dummy };\n\
+               fn int main() {\n\
+               any y = H.m; Shower w = H.s; any z = AA[1]; any u = H.ms[0];\n\
+               return (y.type == int::typeid ? *(int*)y.ptr : 0) * 1000\n\
+               + w.show() * 100 + SS[0].show() * 10\n\
+               + (z.type == Dummy::typeid ? 1 : 0) + (u.type == int::typeid ? 2 : 0);\n}\n";
+    assert_eq!(run_all(src), 5883);
+}
+
+/// `&C` names one object for constant `C`, in a function, in a static
+/// initializer, and in a macro expanded in one; a macro returning it is a
+/// constant initializer. The elements of a slice constant are one array,
+/// whether reached through its value or its object.
+#[cfg(feature = "std")]
+#[test]
+fn a_constant_has_one_address() {
+    let src = "const int X = 5;\nconst int* P1 = &X;\nconst int* P2 = &X;\n\
+               macro int* px() { return &X; }\nint* p3 = px();\n\
+               struct Al { int x; }\nconst Al LA = { 7 };\nmacro Al* pa() { return &LA; }\n\
+               Al* p4 = pa();\n\
+               fn int main() => P1 == P2 && P2 == p3 && &X == P1 && *p3 == 5 ? p4.x : 0;\n";
+    assert_eq!(run_all(src), 7);
+    let src = "const int[] CS = { 4, 5 };\n\
+               fn int main() { int i = 1; int[] v = CS; int[] t = CS[i..];\n\
+               return (&CS[1] == &v[1] ? 1 : 0) + (&CS[1] == &CS[i] ? 2 : 0) + (&t[0] == &v[1] ? 4 : 0); }\n";
+    assert_eq!(run_all(src), 7);
+}
+
+/// A global initialized at run time from a constant declared after it reads
+/// the constant's value.
+#[cfg(feature = "std")]
+#[test]
+fn a_global_initializer_runs_after_the_constants_it_reads() {
+    let src = "int*[3] g = { &&5, B[0], B[1] };\nconst int*[2] B = { &&7, &&8 };\n\
+               fn int main() { *g[0] = 99;\n\
+               return (*g[0] == 99 ? 1 : 0) + (g[1] == B[0] ? 2 : 0) + (*g[2] == 8 ? 4 : 0); }\n";
+    assert_eq!(run_all(src), 7);
+}
+
+/// An associated value is a checked constant: one naming a global holds its
+/// address, also in a generic module and when read at run time; one that is
+/// not a constant or names nothing is reported, as c3c 0.8.7 reports it.
+#[cfg(feature = "std")]
+#[test]
+fn enum_associated_values_are_checked_constants() {
+    let src = "module m;\nimport gm;\nint via_enum = 5;\n\
+               enum Col : int (int* ptr) { RED { &via_enum }, BLUE { &via_enum } }\n\
+               int ord = 1;\n\
+               fn int main() => *Col.RED.ptr + *((Col)ord).ptr + gm::get{int}();\n\
+               module gm <Type>;\nint gv = 7;\nenum Gc : int (int* ptr) { RED { &gv } }\n\
+               fn int get() => *Gc.RED.ptr;\n";
+    assert_eq!(run_all(src), 17);
+    for (src, msg) in [
+        (
+            "int g = 1;\nenum Col : int (int p) { RED { g } }\nfn int main() => Col.RED.p;\n",
+            "Associated values must be constant expressions.",
+        ),
+        (
+            "enum Col : int (int p) { RED { nope } }\nfn int main() => Col.RED.p;\n",
+            "undefined identifier `nope`",
+        ),
+    ] {
+        let errs = analyze(src).expect_err(src);
+        assert!(errs.iter().any(|e| e.message == msg), "{src}: {errs:?}");
+    }
+}
+
+/// A constset member value names an earlier member by its bare name, before
+/// a module constant of that name, or by the constset's name; naming a later
+/// member, or a value that is not a constant, is refused, as c3c 0.8.7 rules.
+#[cfg(feature = "std")]
+#[test]
+fn constset_members_name_earlier_members() {
+    let src = "constdef Foo : int { A = 1 + 2, B = A * 2, C = Foo.B + A, D = Foo.A }\n\
+               const int A = 9;\nconstdef Bar : int { E = 35, F = E }\n\
+               fn int main() => (int)Foo.C * 10 + (int)Foo.D + (int)Bar.F - 35;\n";
+    assert_eq!(run_all(src), 93);
+    let forward = "Unable to properly resolve constset value, this can sometimes \
+                   happen in recursive definitions.";
+    for (src, msg) in [
+        ("constdef Foo : int { A = B, B = 3 }\n", forward),
+        ("constdef Foo : int { A = Foo.B + 1, B = 3 }\n", forward),
+        (
+            "int g = 1;\nconstdef Foo : int { A = g, B = 3 }\n",
+            "Expected an constant enum value.",
+        ),
+    ] {
+        let src = format!("{src}fn int main() => 0;\n");
+        let errs = analyze(&src).expect_err(&src);
+        assert!(errs.iter().any(|e| e.message == msg), "{src}: {errs:?}");
+    }
+}
+
+/// A constset integer combined with a constant integer keeps the constset's
+/// type; it does not convert to the underlying type implicitly.
+#[cfg(feature = "std")]
+#[test]
+fn constset_integers_take_constant_operands() {
+    let src = "constdef Foo : int { A = 3, B = 4 }\nconst Foo X = Foo.A * 2;\n\
+               fn int main() { Foo y = 1 + Foo.B; return (int)X + (int)y; }\n";
+    assert_eq!(run_all(src), 11);
+    let src =
+        "constdef Foo : int { A = 3 }\nfn int main() { Foo x = Foo.A; int y = x * 2; return y; }\n";
+    analyze(src).expect_err(src);
+}
+
+/// A member whose `@if` or `@feat` does not hold is dropped, with its value
+/// unevaluated, before the rest are numbered; dropping every member is an
+/// error.
+#[cfg(feature = "std")]
+#[test]
+fn members_under_a_false_condition_are_dropped() {
+    let src = "$featdef ON;\nenum Opt : int (int v) { A { 1 }, B @if(false) { undefined_y },\n\
+               C @feat(ON) { undefined_z }, D @feat(!ON) { 4 }, E { 5 } }\n\
+               constset Mask : int { M1 = 1, M2 @if(false) = undefined_w, M3 = M1 + 2 }\n\
+               fn int main() => (int)Opt.E * 100 + (int)Opt::values.len * 10 + (int)Mask.M3\n\
+               + Opt.E.v - Opt.D.v;\n";
+    assert_eq!(run_all(src), 234);
+    let src = "enum Opt : int { A @if(false) }\nfn int main() => 0;\n";
+    let errs = analyze(src).expect_err(src);
+    let msg =
+        "No enum values left in enum after @if and @feat resolution, there must be at least one.";
+    assert_eq!(
+        errs.iter().map(|e| e.message.as_str()).collect::<Vec<_>>(),
+        [msg]
+    );
+}
+
+/// An aggregate associated value or constset value is held as its bytes,
+/// which a read at run time copies whole.
+#[cfg(feature = "std")]
+#[test]
+fn aggregate_associated_and_constset_values_are_read_whole() {
+    let src = "enum Ht : uint (uint w, ulong[3] st) { A { 1, { 0x6a09e667f3bcc908, 2, 3 } },\n\
+               B { 2, { 4, 5, 0xbb67ae8584caa73b } } }\n\
+               constset Arr : int[3] { X = { 7, 8, 9 } }\n\
+               struct Sx { ulong[3] st; }\nint idx = 1;\n\
+               fn int main() {\n  Sx s = { .st = Ht.A.st };\n  ulong[3] u = ((Ht)idx).st;\n\
+               Arr a = Arr.X;\n\
+               return (int)(s.st[0] == 0x6a09e667f3bcc908) + (int)(s.st[2] == 3) * 2\n\
+               + (int)(u[2] == 0xbb67ae8584caa73b) * 4 + (int)(a[2] == 9) * 8;\n}\n";
+    assert_eq!(run_all(src), 15);
+}
+
+/// A struct constant holding a string is a constant, here in a tag value.
+#[cfg(feature = "std")]
+#[test]
+fn a_struct_constant_holding_a_string_is_a_constant() {
+    let src = "attrmacro @Tagged(value) = @tag(\"foo\", (Vh[*]){ value });\n\
+               struct Vh { int value; String thing; }\nconst Vh VS = { 32, \"lol\" };\n\
+               struct Other @Tagged(VS) { int something; }\n\
+               fn int main() => Other::get_tag(\"foo\")[0].value;\n";
+    assert_eq!(run_all(src), 32);
+}
+
+/// A generic value parameter named in a constant's initializer has the
+/// parameter's type.
+#[cfg(feature = "std")]
+#[test]
+fn a_generic_value_parameter_keeps_its_type_in_a_constant() {
+    let src = "module m;\nimport g;\nenum Abc { ONE, TWO }\n\
+               fn int main() { Abc e = g::Z{Abc.TWO}; return (int)e; }\n\
+               module g <FOO>;\nconst Z = FOO;\n";
+    assert_eq!(run_all(src), 1);
+}
+
+/// A constant slice initializes a constant or global array of its length,
+/// as c3c's conversion of a constant slice to an array permits.
+#[cfg(feature = "std")]
+#[test]
+fn a_constant_slice_initializes_an_array_of_its_length() {
+    let src = "macro int[] mk() { int[] $a = { 1, 2 }; $a +++= { 3 }; return $a; }\n\
+               const int[*] C = mk();\nint[*] g = mk();\n\
+               fn int main() => C[2] + g[1] * 10 + (int)C.len * 50;\n";
+    assert_eq!(run_all(src), 173);
+}
+
+/// A constant interface built from an address keeps its type id, also as
+/// a member of a constant struct; c3c 0.8.7 runs this to 15.
+#[cfg(feature = "std")]
+#[test]
+fn a_constant_interface_holds_its_address_and_type() {
+    let src = "interface Show { fn int show(); }\nint dummy;\n\
+               const Show S = (Show)&dummy;\nstruct Box { Show s; int n; }\n\
+               const Box B = { .s = S, .n = 5 };\n\
+               fn int main() { Box b = B; static Box c = B;\n\
+               return (b.s == (Show)&dummy ? 5 : 20) + (c.s == (Show)&dummy ? 5 : 20) + b.n; }\n";
+    assert_eq!(run_all(src), 15);
+}
+
+/// The address of a global array converts to a constant slice of its
+/// length, also as an element of a constant slice; c3c 0.8.7 runs these to
+/// 43 and 143.
+#[cfg(feature = "std")]
+#[test]
+fn a_constant_slice_from_an_array_address_keeps_its_length() {
+    let src = "int[4] g = { 1, 2, 3, 4 };\nconst int[] GS = &g;\n\
+               fn int main() { int[] s = GS; return (int)s.len * 10 + s[2]; }\n";
+    assert_eq!(run_all(src), 43);
+    let src = "int[4] g = { 1, 2, 3, 4 };\nconst int[][] SS = { &g };\n\
+               fn int main() { int[][] s = SS; return (int)s[0].len * 10 + s[0][2] + (int)SS.len * 100; }\n";
+    assert_eq!(run_all(src), 143);
+}
+
+/// A macro whose body returns from a compile-time branch folds in a
+/// constant's initializer, taking the branch the condition selects.
+#[cfg(feature = "std")]
+#[test]
+fn a_macro_returning_from_a_branch_folds_in_a_constant() {
+    let src = "struct ValueHere { int value; String thing; }\n\
+               const ValueHere VALUE = { 32, \"lol\" };\n\
+               struct Tagged @tag(\"foo\", (ValueHere[*]){ VALUE }) { int x; }\n\
+               struct Plain { int x; }\n\
+               macro int tag_value($Type)\n{\n\
+               $if $Type::has_tag(\"foo\"):\n return $Type::get_tag(\"foo\")[0].value;\n\
+               $else\n return -1;\n$endif\n}\n\
+               const A = tag_value(Tagged);\nconst B = tag_value(Plain);\n\
+               fn int main() => A * 10 + B;\n";
+    assert_eq!(run_all(src), 319);
+}
+
+/// A constant's macro body holding a statement the fold does not run, a
+/// condition that is not constant, or a loop is not a compile-time value;
+/// a compile-time branch not taken is not run.
+#[cfg(feature = "std")]
+#[test]
+fn a_macro_body_the_fold_cannot_run_is_not_a_constant() {
+    let pre = "int g = 1;\nfn int f() => 3;\n";
+    let refused = [
+        "macro int m() { f(); return 1; }",
+        "macro int m() { if (g > 0) return 1; return 2; }",
+        "macro int m() { while (true) { return 9; } }",
+    ];
+    for body in refused {
+        let src = alloc::format!("{pre}{body}\nconst C = m();\nfn int main() => C;\n");
+        let errs = analyze(&src).expect_err(body);
+        let msg = "The expression must be a constant value.";
+        assert!(errs.iter().any(|e| e.message == msg), "{body}: {errs:?}");
+    }
+    let body = "macro int m() { $if false: f(); return 1; $else return 4; $endif }";
+    let src = alloc::format!("{pre}{body}\nconst C = m();\nfn int main() => C;\n");
+    assert_eq!(run_all(&src), 4);
+}
+
+/// c3c folds an equality of constant vectors and no vector arithmetic, so
+/// a static initializer computing a vector is not a constant.
+#[cfg(feature = "std")]
+#[test]
+fn vector_arithmetic_is_not_a_constant() {
+    let ops = ["+ (int[<2>]){3, 4}", "* 3", "<< 1", ">> 1", "& 3", "/ 1"];
+    for op in ops {
+        let src = format!("int[<2>] g = (int[<2>]){{1, 2}} {op};\nfn int main() => g[1];\n");
+        let errs = analyze(&src).expect_err(&src);
+        let msg = "The expression must be a constant value.";
+        assert!(errs.iter().any(|e| e.message == msg), "{src}: {errs:?}");
+    }
+    let src = "const bool B = (int[<2>]){1, 2} == (int[<2>]){1, 2};\nfn int main() => B ? 1 : 2;\n";
+    assert_eq!(run_all(src), 1);
+}
+
+/// A shift by a constant amount is a constant where safe mode guards the
+/// amount, so it widens implicitly as c3c's folded constant does.
+#[cfg(feature = "std")]
+#[test]
+fn a_guarded_shift_by_a_constant_amount_is_a_constant() {
+    let src = r#"
+        module std::core::builtin;
+        alias PanicFn = fn void(String msg, String file, String fun, uint line, String fmt, any[] args);
+        fn void on_panic(String msg, String file, String fun, uint line, String fmt, any[] args) {}
+        PanicFn panic = &on_panic;
+        module test;
+        fn int main() { ulong sig = 5; ulong x = (1u << (10 - 1)) | sig; return (int)x; }
+    "#;
+    assert_eq!(run_all(src), 517);
+}
+
+/// A pointer constant is its address: a global initialized from it, from
+/// an element address through it, or from its dereference holds an address
+/// in the array it points into.
+#[cfg(feature = "std")]
+#[test]
+fn a_pointer_constant_initializes_globals_with_its_address() {
+    let src = "int[4] g = { 1, 2, 3, 4 };\nconst int* P = &g[1];\n\
+               int* q_index = &P[1];\nint* q_deref = &(*P);\nint* q_copy = P;\n\
+               fn int main() => (int)(q_index - &g[0]) * 100 + (int)(q_deref - &g[0]) * 10\n\
+               + (int)(q_copy - &g[0]);\n";
+    assert_eq!(run_all(src), 211);
+}
+
+/// Every form a constant takes, read back from every place a constant
+/// reaches: the constant, a global and a static initialized from it, an
+/// element, a member, and a compile-time variable taking the constant, an
+/// element, or a member; c3c 0.8.7 runs each to the value given. An
+/// optional constant that is not a fault is its value, and c3c refuses an
+/// optional element or member.
+#[cfg(feature = "std")]
+#[test]
+fn every_constant_form_reads_back_from_every_place() {
+    const DECLS: &str = "int g1 = 5;\nint[4] garr = { 1, 2, 3, 4 };\n\
+        struct Pt { int a; int b; }\nPt gpt = { 4, 6 };\nfn int seven() => 7;\n\
+        alias Fnp = fn int();\ninterface Shower { fn int show(); }\n\
+        struct Box (Shower) { int v; }\nfn int Box.show(&self) @dynamic => self.v;\n\
+        Box gbox = { 8 };\nenum Color : char { RED, GREEN, BLUE }\n\
+        constset Flag : int { LOW = 3, HIGH = 9 }\ntypedef Meters = int;\n\
+        faultdef OOPS, OTHER;\nstruct Pair { int a; char b; long c; }\n\
+        union Num { int i; float f; }\nbitstruct Bits : int { bool a : 0; int b : 1..4; }\n";
+    let forms: &[(&str, &str, &str, i64)] = &[
+        (
+            "long",
+            "0x1_0000_0007",
+            "(int)(x >> 32) * 10 + (int)(x & 0xFF)",
+            17,
+        ),
+        ("bool", "true", "x ? 5 : 6", 5),
+        ("double", "2.5", "(int)(x * 10)", 25),
+        ("Color", "Color.BLUE", "(int)x.ordinal + 10", 12),
+        ("Flag", "Flag.HIGH", "(int)x", 9),
+        ("Meters", "(Meters)42", "(int)x", 42),
+        ("fault", "OOPS", "x == OOPS ? 1 : x == OTHER ? 2 : 3", 1),
+        ("typeid", "double::typeid", "x == double::typeid ? 1 : 2", 1),
+        ("int*", "&g1", "*x", 5),
+        ("int*", "&garr[2]", "*x * 10 + (int)(x - &garr[0])", 32),
+        ("int*", "&gpt.b", "*x", 6),
+        ("Fnp", "&seven", "x()", 7),
+        ("int[]", "{ 4, 5, 6 }", "(int)x.len * 10 + x[2]", 36),
+        (
+            "String",
+            "\"hello\"",
+            "(int)x.len * 10 + (x[1] == 'e' ? 1 : 0)",
+            51,
+        ),
+        ("any", "&g1", "x.type == int::typeid ? *(int*)x.ptr : 0", 5),
+        ("Shower", "&gbox", "x.show()", 8),
+        ("int?", "5", "x", 5),
+        ("int[3]", "{ 1, 2, 3 }", "x[0] + x[1] * 2 + x[2] * 4", 17),
+        ("Pair", "{ 3, 4, 5 }", "x.a + x.b * 2 + (int)x.c * 4", 31),
+        ("Num", "{ .i = 9 }", "x.i", 9),
+        ("Bits", "{ .b = 5, .a = true }", "(int)x", 11),
+        (
+            "int[<4>]",
+            "{ 1, 2, 3, 4 }",
+            "x[0] + x[1] * 2 + x[2] * 4 + x[3] * 8",
+            49,
+        ),
+    ];
+    // (place, declarations, statements, the read)
+    let places: &[(&str, &str, &str, &str)] = &[
+        ("constant", "", "", "C"),
+        ("global", "{T} g_t = C;", "", "g_t"),
+        ("static", "", "static {T} s = C;", "s"),
+        ("element", "const {T}[2] ARR = { C, C };", "", "ARR[1]"),
+        (
+            "member",
+            "struct Holder { int pad; {T} m; }\nconst Holder H = { 7, C };",
+            "",
+            "H.m",
+        ),
+        ("variable", "", "{T} $x = C;\n{T} y = $x;", "y"),
+        (
+            "element variable",
+            "const {T}[2] ARR = { C, C };",
+            "{T} $x = ARR[1];\n{T} y = $x;",
+            "y",
+        ),
+        (
+            "member variable",
+            "struct Holder { int pad; {T} m; }\nconst Holder H = { 7, C };",
+            "{T} $x = H.m;\n{T} y = $x;",
+            "y",
+        ),
+    ];
+    for &(ty, val, check, want) in forms {
+        let opt = ty.ends_with('?');
+        for &(place, decl, body, read) in places {
+            let skip = match place {
+                "constant" | "global" | "static" => false,
+                _ if opt => place != "variable",
+                // TODO(#3237): a compile-time bitstruct variable loses its members.
+                _ if ty == "Bits" => place.ends_with("variable"),
+                // TODO(#3263): a compile-time variable holds no part of a constant.
+                "element variable" | "member variable" => matches!(ty, "any" | "Shower"),
+                _ => false,
+            };
+            if skip {
+                continue;
+            }
+            let (param, read) = match (opt, place) {
+                (true, "constant") => ("int", read.to_string()),
+                (true, _) => ("int", format!("{read} ?? 2")),
+                _ => (ty, read.to_string()),
+            };
+            let src = format!(
+                "{DECLS}const {ty} C = {val};\n{}\nfn int check({param} x) => {check};\n\
+                 fn int main()\n{{\n{}\nreturn check({read});\n}}\n",
+                decl.replace("{T}", ty),
+                body.replace("{T}", ty)
+            );
+            assert_eq!(run_all(&src), want, "{ty} {val} in a {place}");
+        }
+    }
+}
+
+/// A pointer cast of a type id is a compile-time value: the id, as a
+/// run-time cast of it gives.
+#[cfg(feature = "std")]
+#[test]
+fn a_type_id_cast_to_a_pointer_is_a_compile_time_value() {
+    let src = "fn int main()\n{\n\
+               long $b = (iptr)((uint*)bool::typeid);\n$b += 1;\n\
+               typeid t = bool::typeid;\nreturn (int)($b - (iptr)(uint*)t);\n}\n";
+    assert_eq!(run_all(src), 1);
+}
+
+/// A compile-time variable takes the value of a run-time constant: a
+/// constant's member, whichever union member its initializer set, or an
+/// address; c3c 0.8.7 runs these to 9 and 23.
+#[cfg(feature = "std")]
+#[test]
+fn a_compile_time_variable_takes_a_run_time_constant() {
+    let src = "struct Deep { union { struct { int x; int y; } long l; } }\n\
+               const Deep D = { .y = 9 };\nfn int main() { int $y = D.y; return $y; }\n";
+    assert_eq!(run_all(src), 9);
+    let src = "int[4] g = { 1, 2, 3, 4 };\n\
+               fn int main() { int* $p = &g[0] + 1; int*[2] $a = { &g[0] + 2, null };\n\
+               return *$p * 10 + *$a[0]; }\n";
+    assert_eq!(run_all(src), 23);
 }
 
 #[test]

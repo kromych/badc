@@ -1,7 +1,8 @@
 // Module worker hosting badc compiled to wasm32-unknown-unknown.
-// All compilation, SSA interpretation, -S assembly listing, and native binary
-// emission happen inside this worker so long-running programs never freeze the UI
-// and can be aborted cleanly via worker.terminate().
+// All compilation, the program a run executes (interpreted, or as a Wasm module
+// through program.js), -S assembly listing, and native binary emission happen
+// inside this worker so long-running programs never freeze the UI and can be
+// aborted cleanly via worker.terminate().
 import {
   callExport,
   decodeJson,
@@ -13,7 +14,7 @@ import {
   encodeRunRequest,
   unpackPtrLen,
 } from "./protocol.js";
-import { ProgramHost } from "./program.js";
+import { ProgramHost, canRunWasm } from "./program.js";
 
 let wasm = null;
 let currentRequestId = 0;
@@ -28,7 +29,10 @@ let wasmTrapped = false;
 // The project caps a host other than the page sets at init (`limits`), kept
 // so an instance that replaces a trapped one has them too.
 let wasmLimits = null;
+// The program a run executes as a Wasm module, and what continues it while
+// it waits for the page's next frame.
 const program = new ProgramHost();
+let resumeProgram = null;
 
 // Throttle streamed stdout/stderr postMessage calls so tight `while (1) printf(...)`
 // loops cannot flood the main thread's event queue and prevent clicking Stop.
@@ -79,6 +83,13 @@ function flushStream(force = false, debug = streamIsDebug) {
   }
 }
 
+function writeStream(fd, bytes, debug) {
+  const key = fd === 2 ? 2 : 1;
+  const streams = debug ? debugStreams : runStreams;
+  streams.pending[key] += streams.decoders[key].decode(bytes, { stream: true });
+  flushStream(false, debug);
+}
+
 function readString(ptr, len) {
   // Copy out of the module's memory before decoding: a later call may grow it.
   return decodeText(new Uint8Array(wasm.memory.buffer, ptr, len).slice());
@@ -116,11 +127,7 @@ async function initWasm(wasmUrl, precompiledModule, limits) {
       host_epoch_secs: () => BigInt(Math.floor(Date.now() / 1000)),
       host_write: (fd, ptr, len) => {
         if (!wasm || len === 0) return;
-        const key = fd === 2 ? 2 : 1;
-        const bytes = new Uint8Array(wasm.memory.buffer, ptr, len).slice();
-        const streams = streamIsDebug ? debugStreams : runStreams;
-        streams.pending[key] += streams.decoders[key].decode(bytes, { stream: true });
-        flushStream(false);
+        writeStream(fd, new Uint8Array(wasm.memory.buffer, ptr, len).slice(), streamIsDebug);
       },
       host_gfx_submit: (ptr, len) => {
         if (!wasm || len === 0) return;
@@ -186,7 +193,39 @@ async function initWasm(wasmUrl, precompiledModule, limits) {
   }
 }
 
-function runRequest(msg) {
+const NO_SUSPENSION = "this browser has no WebAssembly.Suspending, which a program that waits needs";
+
+// The mode a run is requested in: the module decides between the engines when
+// the message leaves it the choice (`auto`), and a host that names none gets
+// the interpreter.
+function runMode(msg) {
+  if (msg.mode !== "run" || !msg.engine || msg.engine === "interp") return msg.mode;
+  if (msg.engine === "auto") return canRunWasm ? "run-auto" : "run";
+  if (!canRunWasm) throw new Error(`badc: error: the Wasm engine cannot run this: ${NO_SUSPENSION}`);
+  return "run-wasm";
+}
+
+// Runs a compiled program to its end, and answers the page as the
+// interpreter's runs do: each wait with `run_suspended`, the end with `result`.
+async function runProgram(id, meta, binary) {
+  activeRunId = id;
+  const waitFrame = (tag, runMs) =>
+    new Promise((resolve) => {
+      resumeProgram = resolve;
+      flushStream(true, false);
+      const state = { suspended: true, suspend_tag: tag, run_ms: runMs, gfx_used: true };
+      self.postMessage({ type: "run_suspended", id, meta: { ...meta, ...state } });
+    });
+  const write = (fd, bytes) => writeStream(fd, bytes, false);
+  const outcome = await program.run(binary, { argv: meta.argv, write, waitFrame });
+  activeRunId = 0;
+  endStreams(runStreams);
+  flushStream(true, false);
+  self.postMessage({ type: "result", id, meta: { ...meta, ...outcome }, binary: null });
+  if (program.moduleTrap) noteTrap(program.moduleTrap);
+}
+
+async function runRequest(msg) {
   if (!wasm) {
     self.postMessage({
       type: "result",
@@ -217,9 +256,13 @@ function runRequest(msg) {
   let reply;
   let suspended = false;
   try {
-    reply = callExport(wasm, useResumable ? wasm.wasm_run_start : wasm.wasm_run, encodeRunRequest(msg));
+    const request = encodeRunRequest({ ...msg, mode: runMode(msg) });
+    reply = callExport(wasm, useResumable ? wasm.wasm_run_start : wasm.wasm_run, request);
     const { meta, binary } = decodeRunReply(reply);
-    if (meta.suspended) {
+    if (msg.mode === "run" && msg.engine === "auto" && !canRunWasm) meta.engine_note ||= NO_SUSPENSION;
+    if (meta.engine === "wasm") {
+      await runProgram(msg.id, meta, binary);
+    } else if (meta.suspended) {
       suspended = true;
       activeRunId = msg.id;
       flushStream(true, false);
@@ -244,6 +287,12 @@ function runRequest(msg) {
 function handleGfxTick(msg) {
   if (!wasm || wasmTrapped || activeRunId === 0 || msg.id !== activeRunId) return;
   currentRequestId = msg.id;
+  if (resumeProgram) {
+    const resume = resumeProgram;
+    resumeProgram = null;
+    resume(encodeInputSnapshot(msg.input || {}));
+    return;
+  }
   streamIsDebug = false;
   let reply;
   try {
@@ -268,6 +317,8 @@ function handleGfxTick(msg) {
 
 function handleRunStop() {
   activeRunId = 0;
+  resumeProgram = null;
+  if (wasm && !wasmTrapped) program.drop();
   if (wasm && !wasmTrapped && typeof wasm.wasm_run_stop === "function") {
     const [p, l] = unpackPtrLen(wasm.wasm_run_stop());
     if (p && l) wasm.wasm_dealloc(p, l);
@@ -415,7 +466,7 @@ self.onmessage = async (event) => {
       await initWasm(msg.wasmUrl || defaultWasm, msg.module || null, msg.limits || null);
     } else if (msg.type === "run") {
       await replaceTrappedInstance();
-      runRequest(msg);
+      await runRequest(msg);
     } else if (msg.type === "gfx_tick") {
       handleGfxTick(msg);
     } else if (msg.type === "run_stop") {

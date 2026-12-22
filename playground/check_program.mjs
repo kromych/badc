@@ -1,12 +1,13 @@
 // The Wasm engine: programs compiled for wasm32-wasi by the module and run
 // through site/program.js -- the calls of <playground.h> by their operands,
-// WASI's streams, files, clocks and waits, how a fault is reported, and when
-// the interpreter runs a program instead.
+// WASI's streams, files, clocks and waits, how a fault is reported, when the
+// interpreter runs a program instead, and both engines in site/worker.js.
 //   node playground/check_program.mjs
 // Needs site/badc_playground.wasm (build.py) and WebAssembly.Suspending
 // (node 26).
 import assert from "node:assert/strict";
 import { Playground, assertSameRun } from "./engines.mjs";
+import { startSiteWorker } from "./worker_thread.mjs";
 
 const pg = await Playground.load();
 const HEADERS = ["playground", "stdio", "stdlib", "string", "time", "unistd"].map((h) => `#include <${h}.h>\n`).join("");
@@ -137,6 +138,60 @@ const c = (body, flags = "-O") => ({ flags, files: [{ name: "main.c", content: H
   assert.equal(broken.engine_note, "");
   assert.equal(broken.diagnostics.length, 1);
   console.log("5. the choice of the engine: ok");
+}
+
+// 6. site/worker.js: a run by each engine answers with the same messages, a
+//    stop drops a waiting program, and a fault leaves the worker as it was.
+{
+  const worker = startSiteWorker();
+  const inbox = [];
+  let wake = null;
+  worker.on("message", (m) => (inbox.push(m), wake?.()));
+  const next = async (type) => {
+    for (;;) {
+      const at = inbox.findIndex((m) => m.type === type || m.type === "error");
+      if (at >= 0) return inbox.splice(at, 1)[0];
+      await new Promise((resolve) => (wake = resolve));
+    }
+  };
+  await next("loaded");
+  worker.postMessage({ type: "init", module: pg.module });
+  await next("ready");
+  const run = (id, engine, body) =>
+    worker.postMessage({ type: "run", id, mode: "run", engine, target: "linux-x64", binaryKind: "exe", activeFile: "main.c", ...c(body) });
+  const loop = 'int main(void) { int f = 0; pg_init(8, 8, "loop"); while (pg_frame()) { pg_clear(f); printf("%d\\n", f++); } return f; }';
+  const seen = {};
+  for (const [id, engine] of [[1, "interp"], [2, "auto"], [3, "wasm"]]) {
+    run(id, engine, loop);
+    for (let f = 0; f < 3; f++) {
+      const { meta } = await next("run_suspended");
+      assert.equal(meta.suspend_tag, 1);
+      worker.postMessage({ type: "gfx_tick", id, input: { dt: 0.016, stop: f === 2 } });
+    }
+    const { meta } = await next("result");
+    const text = inbox.filter((m) => m.type === "stream").map((m) => m.text).join("");
+    const frames = inbox.filter((m) => m.type === "gfx_frame").map((m) => Buffer.from(m.cmdBuf).toString("hex"));
+    inbox.length = 0;
+    seen[engine] = JSON.stringify([meta.exit_code, meta.gfx_used, text, frames]);
+    assert.equal(meta.engine, engine === "interp" ? "interp" : "wasm");
+    assert.equal(meta.exit_code, 2);
+  }
+  assert.equal(seen.auto, seen.interp);
+  assert.equal(seen.wasm, seen.interp);
+
+  run(4, "wasm", loop);
+  await next("run_suspended");
+  worker.postMessage({ type: "run_stop" });
+  worker.postMessage({ type: "gfx_tick", id: 4, input: {} });
+  run(5, "wasm", "int main(void) { return *(volatile int *)0x70000000; }");
+  const fault = await next("result");
+  assert.equal(fault.id, 5);
+  assert.match(fault.meta.error, /out-of-bounds/);
+  run(6, "auto", "int main(void) { return 9; }");
+  assert.equal((await next("result")).meta.exit_code, 9);
+  assert.ok(!inbox.some((m) => m.id === 4 && m.type === "result"), "a stopped run has no result");
+  await worker.terminate();
+  console.log("6. site/worker.js under each engine: ok");
 }
 
 console.log("all Wasm engine checks passed");

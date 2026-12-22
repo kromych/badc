@@ -7002,6 +7002,87 @@ pub fn main() u8 {
     );
 }
 
+/// A loop whose one merge is its `else` value, when nothing breaks out of
+/// it, or its one `break` operand, when it does not complete, has that
+/// value, comptime-known, as Zig's block with one merge.
+#[test]
+fn a_loop_with_one_merge_yields_its_comptime_value() {
+    run_zig_both(
+        r#"
+var rt: u32 = 0;
+var n: usize = 3;
+fn w() u32 {
+    rt = 0;
+    const x = while (rt < 9) : (rt += 1) {} else 4;
+    if (@TypeOf(x) != comptime_int) return 100;
+    const arr: [x]u8 = @splat(1);
+    return @as(u32, arr.len) + rt;
+}
+fn f() u32 {
+    const x = for (0..n) |_| {} else 4;
+    if (@TypeOf(x) != comptime_int) return 100;
+    return x;
+}
+fn wb() u32 {
+    rt = 0;
+    const x = while (rt < 9) : (rt += 1) {
+        if (rt == 5) break 7;
+    } else unreachable;
+    if (@TypeOf(x) != comptime_int) return 100;
+    return x + rt;
+}
+fn fb() u32 {
+    const x = for (0..n) |i| {
+        if (i == 1) break 7;
+    } else unreachable;
+    if (@TypeOf(x) != comptime_int) return 100;
+    return x;
+}
+fn iw() u32 {
+    comptime var i = 0;
+    const x = inline while (i < 2) : (i += 1) {} else 4;
+    if (@TypeOf(x) != comptime_int) return 100;
+    return x;
+}
+fn ifr() u32 {
+    const x = inline for (.{ 1, 2 }) |v| {
+        if (v == 9) break 7;
+    } else 4;
+    if (@TypeOf(x) != comptime_int) return 100;
+    return x;
+}
+fn fl() u32 {
+    rt = 0;
+    const x = while (rt < 9) : (rt += 1) {} else 1.5;
+    if (@TypeOf(x) != comptime_float) return 100;
+    return @intFromFloat(x * 2.0);
+}
+fn side() u32 {
+    rt = 0;
+    const x = while (rt < 9) : (rt += 1) {} else blk: {
+        rt += 100;
+        break :blk 4;
+    };
+    if (@TypeOf(x) != comptime_int) return 100;
+    return x + rt;
+}
+fn ret() u32 {
+    rt = 0;
+    const x = while (rt < 9) : (rt += 1) {
+        if (rt == 5) break 7;
+    } else return 50;
+    if (@TypeOf(x) != comptime_int) return 100;
+    return x;
+}
+pub fn main() u8 {
+    const s = w() + f() + wb() + fb() + iw() + ifr() + fl() + side() + ret();
+    return @intCast(s);
+}
+"#,
+        167,
+    );
+}
+
 /// An inline loop that a `break` with a comptime number operand ends, its
 /// one merge, has that operand as its comptime-known value.
 #[test]

@@ -7472,7 +7472,7 @@ impl<'a> FnAnalyzer<'a> {
         if sc.breaks + u32::from(value.is_some()) > 1 && self.sema.comptime_only(ty) {
             self.err_runtime_merge(ty, span, None);
         }
-        self.sema.default_runtime_type(ty)
+        ty
     }
 
     /// Whether the unrolled iteration `body` leaves the loop of scope `sidx`
@@ -7520,17 +7520,26 @@ impl<'a> FnAnalyzer<'a> {
         taken
     }
 
-    /// The known operand of the one `break` of an inline loop, which ended
-    /// the unrolling: the loop's value.
-    fn inline_loop_value(
+    /// The comptime number or known value of the one merge of the loop
+    /// `lid`, taken out: the `else` value when nothing breaks out of the
+    /// loop, or the one `break` operand when the loop does not complete.
+    /// As Zig's block with one merge, the loop yields `{}` and the value
+    /// follows it. The `break`s in an `else` are merges too.
+    fn take_loop_merge(
         &mut self,
-        exited: bool,
         sc: &Scope,
-        stmts: &mut [HirStmt],
         lid: u32,
+        stmts: &mut [HirStmt],
+        else_hir: Option<&mut HirExpr>,
+        else_breaks: bool,
     ) -> Option<HirExpr> {
-        let sole = exited && sc.breaks == 1;
-        sole.then(|| self.take_sole_break(stmts, lid)).flatten()
+        let completes = else_hir.as_ref().is_some_and(|e| e.ty != TypeId::NORETURN);
+        match (sc.breaks, else_hir) {
+            _ if else_breaks => None,
+            (0, Some(e)) if completes => take_constant(e),
+            (1, _) if !completes => self.take_sole_break(stmts, lid),
+            _ => None,
+        }
     }
 
     /// The literal of a number or `bool` type `e` yields after its control
@@ -8369,19 +8378,21 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             let popped = self.scopes.pop().unwrap();
-            if let Some(v) = self.inline_loop_value(exited, &popped, &mut stmts, lid) {
-                return followed_by(labeled_void(stmts, lid, span), v, span);
-            }
             let mut else_brk = None;
             let else_hir = else_expr.filter(|_| !exited).map(|ee| {
                 let (h, brk) = self.check_loop_else(label, ee, rl, is_statement, popped.break_ty);
                 else_brk = brk;
                 h
             });
-            let else_hir = match exited {
+            let mut else_hir = match exited {
                 true => else_hir,
                 false => else_hir.or_else(|| self.loop_completion(&popped, span)),
             };
+            let (eh, eb) = (else_hir.as_mut(), else_brk.is_some());
+            if let Some(v) = self.take_loop_merge(&popped, lid, &mut stmts, eh, eb) {
+                stmts.extend(else_hir.map(HirStmt::Expr));
+                return followed_by(labeled_void(stmts, lid, span), v, span);
+            }
             let bty = self.loop_result_type(&popped, exited, else_hir.as_ref(), span);
             if popped.break_ty.is_some() && bty != TypeId::NORETURN {
                 self.coerce_breaks_in_stmts(&mut stmts, lid, bty);
@@ -8706,19 +8717,18 @@ impl<'a> FnAnalyzer<'a> {
             Box::new(eb)
         });
         // A loop whose condition is `true` and that nothing breaks out of never
-        // completes; one `break` is its one merge.
+        // completes.
         let always = matches!(cond_bool.kind, HirExprKind::Bool(true)) && else_hir.is_none();
         let endless = always && popped.breaks == 0;
-        let mut body_wrapped = [HirStmt::Expr(body_wrapped)];
-        let value = (always && popped.breaks == 1)
-            .then(|| self.take_sole_break(&mut body_wrapped, lid))
-            .flatten();
-        let [HirStmt::Expr(mut body_wrapped)] = body_wrapped else {
-            unreachable!("the loop body is one expression")
-        };
         let mut else_hir = match always {
             true => else_hir,
             false => else_hir.or_else(|| self.loop_completion(&popped, span).map(Box::new)),
+        };
+        let mut body_wrapped = [HirStmt::Expr(body_wrapped)];
+        let (eh, eb) = (else_hir.as_deref_mut(), else_brk.is_some());
+        let value = self.take_loop_merge(&popped, lid, &mut body_wrapped, eh, eb);
+        let [HirStmt::Expr(mut body_wrapped)] = body_wrapped else {
+            unreachable!("the loop body is one expression")
         };
         let res_ty = if endless {
             TypeId::NORETURN
@@ -9198,6 +9208,8 @@ impl<'a> FnAnalyzer<'a> {
             Box::new(h)
         });
         let mut else_hir = else_hir.or_else(|| self.loop_completion(&popped, span).map(Box::new));
+        let (eh, eb) = (else_hir.as_deref_mut(), else_brk.is_some());
+        let value = self.take_loop_merge(&popped, lid, &mut body_stmts, eh, eb);
         let mut body = HirExpr {
             kind: HirExprKind::Block(HirBlock {
                 label: None,
@@ -9209,7 +9221,10 @@ impl<'a> FnAnalyzer<'a> {
             ty: TypeId::VOID,
             span,
         };
-        let res_ty = self.loop_peer_type(lid, &popped, &mut body, &mut else_hir, span);
+        let res_ty = match value {
+            Some(_) => TypeId::VOID,
+            None => self.loop_peer_type(lid, &popped, &mut body, &mut else_hir, span),
+        };
 
         let res = HirExpr {
             kind: HirExprKind::Block(HirBlock {
@@ -9232,6 +9247,9 @@ impl<'a> FnAnalyzer<'a> {
             ty: res_ty,
             span,
         };
+        if let Some(v) = value {
+            return followed_by(res, v, span);
+        }
         self.loop_with_else_breaks(res, else_brk, rl.elems(), span)
     }
 
@@ -9724,19 +9742,21 @@ impl<'a> FnAnalyzer<'a> {
             }));
         }
         let popped = self.scopes.pop().unwrap();
-        if let Some(v) = self.inline_loop_value(exited, &popped, &mut stmts, lid) {
-            return followed_by(labeled_void(stmts, lid, span), v, span);
-        }
         let mut else_brk = None;
         let else_hir = else_expr.filter(|_| !exited).map(|ee| {
             let (h, brk) = self.check_loop_else(label, ee, rl, is_statement, popped.break_ty);
             else_brk = brk;
             Box::new(h)
         });
-        let else_hir = match exited {
+        let mut else_hir = match exited {
             true => else_hir,
             false => else_hir.or_else(|| self.loop_completion(&popped, span).map(Box::new)),
         };
+        let (eh, eb) = (else_hir.as_deref_mut(), else_brk.is_some());
+        if let Some(v) = self.take_loop_merge(&popped, lid, &mut stmts, eh, eb) {
+            stmts.extend(else_hir.map(|e| HirStmt::Expr(*e)));
+            return followed_by(labeled_void(stmts, lid, span), v, span);
+        }
         let res_ty = self.loop_result_type(&popped, exited, else_hir.as_deref(), span);
         let else_hir = else_hir.map(|eh| match eh.ty == res_ty || eh.ty == TypeId::NORETURN {
             true => eh,

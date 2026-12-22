@@ -1,10 +1,12 @@
-// The Wasm engine: programs compiled for wasm32-wasi by the module -- the calls
-// of <playground.h> by their operands, what the link imports, and when the
-// interpreter runs a program instead.
+// The Wasm engine: programs compiled for wasm32-wasi by the module and run
+// through site/program.js -- the calls of <playground.h> by their operands,
+// WASI's streams, files, clocks and waits, and when the interpreter
+// runs a program instead.
 //   node playground/check_program.mjs
-// Needs site/badc_playground.wasm (build.py).
+// Needs site/badc_playground.wasm (build.py) and WebAssembly.Suspending
+// (node 26).
 import assert from "node:assert/strict";
-import { Playground } from "./engines.mjs";
+import { Playground, assertSameRun } from "./engines.mjs";
 
 const pg = await Playground.load();
 const HEADERS = ["playground", "stdio", "stdlib", "string", "time", "unistd"].map((h) => `#include <${h}.h>\n`).join("");
@@ -52,7 +54,37 @@ const c = (body, flags = "-O") => ({ flags, files: [{ name: "main.c", content: H
   console.log("2. a project linked for wasm32-wasi: ok");
 }
 
-// 3. The interpreter runs what asks for it or does not build for
+// 3. The C library over the page's imports does what the interpreter does.
+{
+  const cases = {
+    "arguments, environment and end of input":
+      'int main(int n, char **v) { printf("%d %s %s %d %d\\n", n, v[0], v[1], getenv("HOME") == 0, getchar()); return 3; }',
+    "output past its limit": 'int main(void) { for (int i = 0; i < 40000; i++) printf("line %d\\n", i); fputs("e\\n", stderr); return 0; }',
+    "a temporary file, and no other": `int main(void) {
+      FILE *f = tmpfile(); char b[20] = {0};
+      fprintf(f, "abc %d", 5); fseek(f, 2, SEEK_SET); fgets(b, 20, f); fclose(f);
+      printf("%s %d %d\\n", b, fopen("/tmp/x", "w") == 0, fopen("a.txt", "r") == 0);
+      return 0; }`,
+    "exit and abort": 'static void bye(void) { puts("bye"); }\nint main(void) { atexit(bye); if (getenv("X")) abort(); exit(42); }',
+    abort: 'int main(void) { fputs("stop\\n", stderr); abort(); }',
+  };
+  for (const [name, body] of Object.entries(cases)) {
+    const request = c(body, "-O -- one");
+    assertSameRun(name, pg.runInterp(request), await pg.runWasm(request));
+  }
+  const slept = await pg.runWasm(c("int main(void) { struct timespec t = {0, 30000000}; return nanosleep(&t, 0); }"));
+  assert.equal(slept.meta.exit_code, 0, slept.meta.error);
+  assert.ok(slept.meta.run_ms < 25, `a sleep is not time the program ran: ${slept.meta.run_ms} ms`);
+  const clocks = await pg.runWasm(c(`int main(void) { struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a); struct timespec t = {0, 20000000}; nanosleep(&t, 0); clock_gettime(CLOCK_MONOTONIC, &b);
+    return (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 >= 19 && time(0) > 1700000000 ? 0 : 1; }`));
+  assert.equal(clocks.meta.exit_code, 0);
+  const dir = await pg.runWasm({ files: [{ name: "main.c", content: "#include <sys/stat.h>\nint main(void) { return mkdir(\"/tmp/d\", 0700); }\n" }] });
+  assert.equal(dir.meta.error, "error: runtime: the playground does not supply `path_create_directory` of `wasi_snapshot_preview1`");
+  console.log("3. WASI streams, files, clocks and exits: ok");
+}
+
+// 4. The interpreter runs what asks for it or does not build for
 //    wasm32-wasi, and says why; an error of the program is reported once.
 {
   const engineOf = (request, mode = "run-auto") => pg.request(mode, request).meta;
@@ -78,7 +110,7 @@ const c = (body, flags = "-O") => ({ flags, files: [{ name: "main.c", content: H
   assert.equal(broken.ok, false);
   assert.equal(broken.engine_note, "");
   assert.equal(broken.diagnostics.length, 1);
-  console.log("3. the choice of the engine: ok");
+  console.log("4. the choice of the engine: ok");
 }
 
 console.log("all Wasm engine checks passed");

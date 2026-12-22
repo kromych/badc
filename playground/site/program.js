@@ -1,11 +1,382 @@
-// The module's side of a program that runs as its own Wasm module: the
-// program's calls of <playground.h>, which the module encodes into frames
-// (wasm/src/program.rs), and the program's memory their operands lie in.
+// Runs a program the module compiled for wasm32-wasi: its WASI Preview 1
+// imports over in-memory streams and files, its <playground.h> imports over
+// the module's frame encoder (wasm/src/program.rs), and the waits of both
+// through JavaScript Promise Integration.
 import { decodeJson, unpackPtrLen } from "./protocol.js";
+
+export const canRunWasm =
+  typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
+
+// The interpreter's limits (wasm/src/lib.rs).
+const MAX_OUTPUT_BYTES = 256 * 1024;
+const MAX_TMPFILES = 64;
+const MAX_TMPFILE_BYTES = 16 * 1024 * 1024;
+
+// WASI's errno values.
+const OK = 0;
+const EBADF = 8;
+const EEXIST = 20;
+const EINVAL = 28;
+const ENFILE = 41;
+const ENOENT = 44;
+const ENOSPC = 51;
+const ENOTSUP = 58;
+const ESPIPE = 70;
+const CHARACTER_DEVICE = 2;
+const DIRECTORY = 3;
+const REGULAR_FILE = 4;
+const CREATE_NEW = 1 | 4; // O_CREAT and O_EXCL
+const ALL_RIGHTS = 0x1fffffffn;
+// The one directory a program sees, where tmpfile() creates its files.
+const TMP_FD = 3;
+const TMP_NAME = "/tmp";
+
+const encoder = new TextEncoder();
+
+class ProgramExit extends Error {
+  constructor(code) {
+    super(`exit ${code}`);
+    this.code = code;
+  }
+}
 
 // An import stopped the program; the message is what the page shows.
 class ProgramError extends Error {}
 
+// The files a program creates under /tmp, kept in memory and gone with the
+// run. Opening one that exists fails, as every open does in the interpreter.
+class TmpFiles {
+  constructor() {
+    this.open = new Map();
+    this.names = new Map();
+    this.nextFd = TMP_FD + 1;
+  }
+
+  // The new file's descriptor, or an errno negated.
+  create(name, oflags) {
+    if ((oflags & CREATE_NEW) !== CREATE_NEW) return -ENOENT;
+    if (this.names.has(name)) return -EEXIST;
+    if (this.open.size >= MAX_TMPFILES) return -ENFILE;
+    const file = { data: new Uint8Array(0), size: 0, pos: 0 };
+    const fd = this.nextFd++;
+    this.open.set(fd, file);
+    this.names.set(name, file);
+    return fd;
+  }
+
+  resize(file, size) {
+    let total = size - file.size;
+    for (const f of this.open.values()) total += f.size;
+    if (total > MAX_TMPFILE_BYTES) return ENOSPC;
+    if (size > file.data.length) {
+      const grown = new Uint8Array(Math.max(size, file.data.length * 2));
+      grown.set(file.data.subarray(0, file.size));
+      file.data = grown;
+    } else if (size < file.size) {
+      file.data.fill(0, size, file.size);
+    }
+    file.size = size;
+    return OK;
+  }
+
+  write(file, at, bytes) {
+    const end = at + bytes.length;
+    const failed = end > file.size ? this.resize(file, end) : OK;
+    if (!failed) file.data.set(bytes, at);
+    return failed;
+  }
+}
+
+// One run of a program. `write(fd, bytes)` takes its output, and
+// `waitFrame(tag, runMs)`, given the time the program has run, resolves to the
+// encoded input of the page's next frame.
+class ProgramRun {
+  constructor(host, { argv, write, waitFrame }) {
+    this.host = host;
+    this.argv = argv.map((a) => encoder.encode(`${a}\0`));
+    this.write = write;
+    this.waitFrame = waitFrame;
+    this.written = { 1: 0, 2: 0 };
+    this.files = new TmpFiles();
+    this.memory = null;
+    this.startMs = performance.now();
+    this.sliceMs = this.startMs;
+    this.runMs = 0;
+  }
+
+  view() {
+    return new DataView(this.memory.buffer);
+  }
+
+  bytes(ptr, len) {
+    return new Uint8Array(this.memory.buffer, ptr >>> 0, len >>> 0);
+  }
+
+  u32(ptr, value) {
+    this.view().setUint32(ptr >>> 0, value, true);
+  }
+
+  u64(ptr, value) {
+    this.view().setBigUint64(ptr >>> 0, BigInt(value), true);
+  }
+
+  // Waits with the program suspended; the time it takes is not the program's.
+  // A program dropped meanwhile never continues.
+  async suspended(wait) {
+    this.runMs += performance.now() - this.sliceMs;
+    const value = await wait();
+    if (this.host.current !== this) await new Promise(() => {});
+    this.sliceMs = performance.now();
+    return value;
+  }
+
+  buffers(iovs, count) {
+    const view = this.view();
+    return Array.from({ length: count }, (_, i) => {
+      const at = (iovs >>> 0) + i * 8;
+      return this.bytes(view.getUint32(at, true), view.getUint32(at + 4, true));
+    });
+  }
+
+  output(fd, bytes) {
+    const room = MAX_OUTPUT_BYTES - this.written[fd];
+    if (room < 0) return;
+    this.written[fd] += bytes.length;
+    if (room > 0) this.write(fd, bytes.subarray(0, room));
+    if (bytes.length > room) this.write(fd, encoder.encode("\n[output truncated at 256 KiB]\n"));
+  }
+
+  // fd_write, and fd_pwrite at `offset`.
+  writeAll(fd, iovs, count, done, offset = null) {
+    const file = this.files.open.get(fd);
+    if (!file && fd !== 1 && fd !== 2) return EBADF;
+    if (!file && offset !== null) return ESPIPE;
+    let total = 0;
+    for (const bytes of this.buffers(iovs, count)) {
+      if (file) {
+        const failed = this.files.write(file, (offset ?? file.pos) + total, bytes);
+        if (failed) return failed;
+      } else {
+        this.output(fd, bytes);
+      }
+      total += bytes.length;
+    }
+    if (file && offset === null) file.pos += total;
+    this.u32(done, total);
+    return OK;
+  }
+
+  // fd_read, and fd_pread at `offset`. Standard input is at its end.
+  readAll(fd, iovs, count, done, offset = null) {
+    const file = this.files.open.get(fd);
+    if (!file && fd !== 0) return EBADF;
+    let total = 0;
+    for (const bytes of file ? this.buffers(iovs, count) : []) {
+      const from = (offset ?? file.pos) + total;
+      const part = file.data.subarray(from, Math.max(from, Math.min(file.size, from + bytes.length)));
+      bytes.set(part);
+      total += part.length;
+    }
+    if (file && offset === null) file.pos += total;
+    this.u32(done, total);
+    return OK;
+  }
+
+  seek(fd, offset, whence, result) {
+    const file = this.files.open.get(fd);
+    if (!file) return fd <= 2 ? ESPIPE : EBADF;
+    const next = Number(offset) + [0, file.pos, file.size][whence];
+    if (!(next >= 0)) return EINVAL;
+    file.pos = next;
+    this.u64(result, next);
+    return OK;
+  }
+
+  // The type of the file `fd` names, 0 when it is not open.
+  filetype(fd) {
+    if (fd >= 0 && fd <= 2) return CHARACTER_DEVICE;
+    if (fd === TMP_FD) return DIRECTORY;
+    return this.files.open.has(fd) ? REGULAR_FILE : 0;
+  }
+
+  fdstat(fd, ptr) {
+    const type = this.filetype(fd);
+    if (!type) return EBADF;
+    this.bytes(ptr, 24).fill(0);
+    this.view().setUint8(ptr, type);
+    this.u64(ptr + 8, ALL_RIGHTS);
+    this.u64(ptr + 16, ALL_RIGHTS);
+    return OK;
+  }
+
+  filestat(type, size, ptr) {
+    this.bytes(ptr, 64).fill(0);
+    this.view().setUint8(ptr + 16, type);
+    this.u64(ptr + 24, 1);
+    this.u64(ptr + 32, size);
+    return OK;
+  }
+
+  // The clock `id` in milliseconds: the time of day, a monotonic clock, or
+  // the processor time, which counts from the program's start.
+  clock(id) {
+    if (id === 0) return Date.now();
+    return id === 1 ? performance.now() : performance.now() - this.startMs;
+  }
+
+  // Clock subscriptions alone, which the C library's sleeps make.
+  poll(subs, events, count, done) {
+    const view = this.view();
+    let wait = Infinity;
+    for (let at = subs; at < subs + count * 48; at += 48) {
+      if (view.getUint8(at + 8) !== 0) return ENOTSUP;
+      const timeout = Number(view.getBigUint64(at + 24, true)) / 1e6;
+      const absolute = view.getUint16(at + 40, true) & 1;
+      wait = Math.min(wait, absolute ? timeout - this.clock(view.getUint32(at + 16, true)) : timeout);
+    }
+    if (count === 0) return EINVAL;
+    const slept = () => new Promise((resolve) => setTimeout(resolve, Math.max(0, wait)));
+    return this.suspended(slept).then(() => {
+      this.bytes(events, 32).fill(0);
+      this.u64(events, this.view().getBigUint64(subs, true));
+      this.u32(done, 1);
+      return OK;
+    });
+  }
+
+  args(pointers, buffer) {
+    for (const [i, arg] of this.argv.entries()) {
+      this.u32(pointers + i * 4, buffer);
+      this.bytes(buffer, arg.length).set(arg);
+      buffer += arg.length;
+    }
+    return OK;
+  }
+
+  counts(list, count, size) {
+    this.u32(count, list.length);
+    this.u32(size, list.reduce((n, s) => n + s.length, 0));
+    return OK;
+  }
+
+  // The name of a file under the directory `dir`.
+  pathName(dir, ptr, len) {
+    return dir === TMP_FD ? new TextDecoder().decode(this.bytes(ptr, len).slice()) : null;
+  }
+
+  openPath(dir, path, len, oflags, ptr) {
+    const name = this.pathName(dir, path, len);
+    const fd = name === null ? -EBADF : this.files.create(name, oflags);
+    if (fd < 0) return -fd;
+    this.u32(ptr, fd);
+    return OK;
+  }
+
+  wasi() {
+    const isOpen = (fd) => (this.filetype(fd) ? OK : EBADF);
+    const files = this.files;
+    return {
+      args_sizes_get: (count, size) => this.counts(this.argv, count, size),
+      args_get: (argv, buffer) => this.args(argv, buffer),
+      environ_sizes_get: (count, size) => this.counts([], count, size),
+      environ_get: () => OK,
+      clock_res_get: (id, ptr) => {
+        this.u64(ptr, 1000);
+        return id <= 3 ? OK : EINVAL;
+      },
+      clock_time_get: (id, _precision, ptr) => {
+        this.u64(ptr, Math.round(this.clock(id) * 1e6));
+        return id <= 3 ? OK : EINVAL;
+      },
+      poll_oneoff: new WebAssembly.Suspending((...args) => this.poll(...args)),
+      sched_yield: () => OK,
+      random_get: (ptr, len) => {
+        const out = this.bytes(ptr, len);
+        for (let i = 0; i < out.length; i += 65536) crypto.getRandomValues(out.subarray(i, i + 65536));
+        return OK;
+      },
+      proc_exit: (code) => {
+        throw new ProgramExit(code);
+      },
+      fd_write: (fd, iovs, count, done) => this.writeAll(fd, iovs, count, done),
+      fd_pwrite: (fd, iovs, count, offset, done) => this.writeAll(fd, iovs, count, done, Number(offset)),
+      fd_read: (fd, iovs, count, done) => this.readAll(fd, iovs, count, done),
+      fd_pread: (fd, iovs, count, offset, done) => this.readAll(fd, iovs, count, done, Number(offset)),
+      fd_seek: (fd, offset, whence, ptr) => this.seek(fd, offset, whence, ptr),
+      fd_close: (fd) => (files.open.delete(fd) || (fd >= 0 && fd <= 2) ? OK : EBADF),
+      fd_sync: isOpen,
+      fd_datasync: isOpen,
+      fd_fdstat_get: (fd, ptr) => this.fdstat(fd, ptr),
+      fd_filestat_get: (fd, ptr) => {
+        const type = this.filetype(fd);
+        return type ? this.filestat(type, files.open.get(fd)?.size ?? 0, ptr) : EBADF;
+      },
+      fd_filestat_set_size: (fd, size) =>
+        files.open.has(fd) ? files.resize(files.open.get(fd), Number(size)) : EBADF,
+      fd_prestat_get: (fd, ptr) => {
+        if (fd !== TMP_FD) return EBADF;
+        this.u32(ptr, 0);
+        this.u32(ptr + 4, TMP_NAME.length);
+        return OK;
+      },
+      fd_prestat_dir_name: (fd, ptr, len) => {
+        if (fd !== TMP_FD) return EBADF;
+        this.bytes(ptr, len).set(encoder.encode(TMP_NAME).subarray(0, len));
+        return OK;
+      },
+      path_open: (dir, _lookup, path, len, oflags, _rights, _inheriting, _flags, ptr) =>
+        this.openPath(dir, path, len, oflags, ptr),
+      path_unlink_file: (dir, path, len) => (files.names.delete(this.pathName(dir, path, len)) ? OK : ENOENT),
+      path_filestat_get: (dir, _flags, path, len, ptr) => {
+        const file = files.names.get(this.pathName(dir, path, len));
+        return file ? this.filestat(REGULAR_FILE, file.size, ptr) : ENOENT;
+      },
+    };
+  }
+
+  async nextFrame(tag) {
+    return this.host.applyInput(await this.suspended(() => this.waitFrame(tag, this.runMs)));
+  }
+
+  importObject(module) {
+    const wasi = this.wasi();
+    const imports = {};
+    for (const { module: from, name } of WebAssembly.Module.imports(module)) {
+      let supplied = null;
+      if (from === "wasi_snapshot_preview1") supplied = wasi[name];
+      else if (from === "playground") supplied = this.host.graphicsImport(name, (tag) => this.nextFrame(tag));
+      (imports[from] ??= {})[name] =
+        supplied ||
+        (() => {
+          throw new ProgramError(`error: runtime: the playground does not supply \`${name}\` of \`${from}\``);
+        });
+    }
+    return imports;
+  }
+
+  async execute(binary) {
+    const module = await WebAssembly.compile(binary);
+    const instance = await WebAssembly.instantiate(module, this.importObject(module));
+    this.memory = instance.exports.memory;
+    this.startMs = this.sliceMs = performance.now();
+    const outcome = { ok: true, exit_code: 0, error: "" };
+    try {
+      await WebAssembly.promising(instance.exports._start)();
+    } catch (err) {
+      if (err instanceof ProgramExit) {
+        outcome.exit_code = err.code;
+      } else {
+        Object.assign(outcome, { ok: false, exit_code: null });
+        outcome.error = err instanceof ProgramError ? err.message : `error: runtime: ${err.message}`;
+      }
+    }
+    outcome.run_ms = this.runMs + performance.now() - this.sliceMs;
+    return outcome;
+  }
+}
+
+// The module's side of a running program: the program's calls of
+// <playground.h>, and the memory the module reads their operands from.
 export class ProgramHost {
   constructor() {
     this.wasm = null;
@@ -83,5 +454,26 @@ export class ProgramHost {
     const go = this.wasm.wasm_program_input(ptr, input.length);
     this.wasm.wasm_dealloc(ptr, input.length);
     return go;
+  }
+
+  // Runs `binary` to its end: `{ ok, exit_code, error, run_ms, gfx_used }`.
+  // The promise of a program dropped while it waits never settles.
+  async run(binary, options) {
+    this.drop();
+    const run = new ProgramRun(this, options);
+    this.current = run;
+    const outcome = await run.execute(binary);
+    this.calling = true;
+    outcome.gfx_used = this.moduleTrap !== null || this.wasm.wasm_program_finish() !== 0;
+    this.calling = false;
+    this.current = null;
+    return outcome;
+  }
+
+  // Forgets the program that waits: its frame never arrives, and its instance
+  // goes with the promise.
+  drop() {
+    this.current = null;
+    this.wasm.wasm_program_start();
   }
 }

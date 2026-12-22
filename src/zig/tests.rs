@@ -2401,6 +2401,68 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime number has no run-time type of its own. A shift needs a
+/// fixed-size left operand unless its amount is comptime-known, a
+/// saturating shift takes a comptime amount clamped to the bit count and
+/// rejects a signed run-time one, as Zig's `zirShl`, and `@min` and `@max`
+/// of comptime-known operands fold.
+#[test]
+fn a_comptime_number_takes_no_run_time_default_type() {
+    let lhs = "LHS of shift must be a fixed-width integer type, or RHS must be comptime-known";
+    // `at` is the source text the error is located at.
+    for (body, at, want) in [
+        (
+            "const y = @shlExact(1, x);\n    return y;",
+            "@shlExact",
+            lhs.into(),
+        ),
+        (
+            "const y = @shrExact(1, x);\n    return y;",
+            "@shrExact",
+            lhs.into(),
+        ),
+        (
+            "x = x <<| i;\n    return x;",
+            "i;",
+            "shift by signed type `i8`".into(),
+        ),
+        (
+            "x = x <<| -1;\n    return x;",
+            "-1",
+            "shift by negative amount `-1`".to_string(),
+        ),
+    ] {
+        let src = format!(
+            "pub fn main() u8 {{\n    var x: u8 = 3;\n    var i: i8 = -1;\n    _ = .{{ &x, &i }};\n    {body}\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        let found = |e: &ZigError| src[e.span.start as usize..].starts_with(at);
+        assert!(
+            errs.iter().any(|e| e.message.contains(&want) && found(e)),
+            "{body}: {errs:?}"
+        );
+    }
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var x: u8 = 3;
+    _ = &x;
+    const a = x <<| 200;
+    const b = x <<| 2;
+    const c = x <<| 0;
+    const d = x <<| 1000000000000000000000000000000000000000000;
+    const e = @divExact(x, 3) + @min(x, 300) + @max(5, 6);
+    const f: u8 = @intFromFloat(@max(5.5, 6.0));
+    const g = @min(x, 5) + @max(@as(u8, 4), 9) + @min(300, x);
+    const v: @Vector(2, u8) = .{ x, 1 };
+    const r = v <<| @as(@Vector(2, u8), .{ 1, 200 });
+    return a +% b +% c +% d +% e +% f +% g +% r[0] +% r[1];
+}
+"#,
+        49,
+    );
+}
+
 /// The bit-count, byte-order, overflow, and float math builtins take an
 /// operand of a fixed-size integer or float type, or a vector of one, as
 /// Zig's `checkIntOrVector`, `zirOverflowArithmetic`, `unaryMath`, and

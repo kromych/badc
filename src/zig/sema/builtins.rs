@@ -995,25 +995,10 @@ impl Sema {
                 let is_max = name == "max";
                 let mut vals = Vec::with_capacity(args.len());
                 for &a in args {
-                    vals.push(self.arg_val(file, cid, frame, a, None)?);
+                    let at = self.files[file.0 as usize].ast.expr(a).span;
+                    vals.push((self.arg_val(file, cid, frame, a, None)?, at));
                 }
-                let want = if is_max {
-                    core::cmp::Ordering::Greater
-                } else {
-                    core::cmp::Ordering::Less
-                };
-                let mut best = vals.first()?.clone();
-                let at = |s: &Self, a: ExprId| Some(s.files[file.0 as usize].ast.expr(a).span);
-                let first_at = at(self, args[0]);
-                for (cur, &a) in vals[1..].iter().zip(&args[1..]) {
-                    let val = self.pick_min_max(&best, cur, want);
-                    let cur_at = at(self, a);
-                    let ty = self.peer_type_at(file, span, (best.ty, first_at), (cur.ty, cur_at));
-                    best = TypedComptime::new(ty, val);
-                }
-                let ops: Vec<_> = vals.iter().map(|v| (v.ty, Some(&v.val))).collect();
-                let ty = self.min_max_types(&ops, is_max).map_or(best.ty, |(r, _)| r);
-                Some(TypedComptime::new(ty, best.val))
+                self.comptime_min_max(file, span, &vals, is_max)
             }
             "abs" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
@@ -2055,6 +2040,36 @@ impl Sema {
         };
         let val = ComptimeVal::Struct(vec![pack(vals)?, pack(ovs)?]);
         Some(TypedComptime::new(res_ty, val))
+    }
+
+    /// `@min` (`@max` when `is_max`) of the comptime-known operands `vals`,
+    /// each with its location.
+    pub(crate) fn comptime_min_max(
+        &mut self,
+        file: FileId,
+        span: Span,
+        vals: &[(TypedComptime, Span)],
+        is_max: bool,
+    ) -> Option<TypedComptime> {
+        let want = match is_max {
+            true => core::cmp::Ordering::Greater,
+            false => core::cmp::Ordering::Less,
+        };
+        let ((first, first_at), rest) = vals.split_first()?;
+        let mut best = first.clone();
+        for (cur, cur_at) in rest {
+            let val = self.pick_min_max(&best, cur, want);
+            let ty = self.peer_type_at(
+                file,
+                span,
+                (best.ty, Some(*first_at)),
+                (cur.ty, Some(*cur_at)),
+            );
+            best = TypedComptime::new(ty, val);
+        }
+        let ops: Vec<_> = vals.iter().map(|(v, _)| (v.ty, Some(&v.val))).collect();
+        let ty = self.min_max_types(&ops, is_max).map_or(best.ty, |(r, _)| r);
+        Some(TypedComptime::new(ty, best.val))
     }
 
     fn pick_min_max(

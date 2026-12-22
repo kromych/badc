@@ -644,8 +644,7 @@ impl<'a> FnAnalyzer<'a> {
                 Some(cv) => (cv.ty, Err(cv)),
                 None => {
                     let h = self.check_expr(e, None);
-                    let ty = self.runtime_type_of(&h);
-                    let h = self.coerce_hir(h, ty);
+                    let ty = h.ty;
                     let tmp = self.alloc_local(String::from("cat"), ty, false, None, span);
                     stmts.push(HirStmt::InitLocal {
                         local: tmp,
@@ -783,9 +782,7 @@ impl<'a> FnAnalyzer<'a> {
                 HirExprKind::StructInit(inits),
             )
         } else {
-            let ety = self
-                .sema
-                .default_runtime_type(elem_ty.map_or(TypeId::U8, |t| t.0));
+            let ety = elem_ty.map_or(TypeId::U8, |t| t.0);
             let sentinel = match sentinels[..] {
                 [a, b] => super::eval::cat_sentinel(a, b),
                 [a] => a,
@@ -1875,7 +1872,7 @@ impl<'a> FnAnalyzer<'a> {
                         self.bind_local(name.clone(), LocalEntry::Comptime(cv.clone()));
                         continue;
                     }
-                    let dst_ty = explicit_ty.unwrap_or_else(|| self.runtime_type_of(&elem_expr));
+                    let dst_ty = explicit_ty.unwrap_or(elem_expr.ty);
                     let val = self.coerce_hir(elem_expr, dst_ty);
                     if name == "_" {
                         out.push(HirStmt::Expr(val));
@@ -2048,10 +2045,7 @@ impl<'a> FnAnalyzer<'a> {
                 let raw_ty = explicit_ty
                     .or_else(|| init_hir.as_ref().map(|h| h.ty))
                     .unwrap_or(TypeId::VOID);
-                let ty = match &init_hir {
-                    Some(h) if explicit_ty.is_none() => self.runtime_type_of(h),
-                    _ => self.sema.default_runtime_type(raw_ty),
-                };
+                let ty = raw_ty;
 
                 let init_coerced = init_hir.map(|h| match (explicit_ty, vd.init) {
                     (Some(_), Some(ie)) => self.coerce_value(ie, h, ty),
@@ -3175,8 +3169,7 @@ impl<'a> FnAnalyzer<'a> {
             if inner.ty == TypeId::NORETURN {
                 return inner;
             }
-            let child_ty = self.runtime_type_of(&inner);
-            let inner = self.coerce_hir(inner, child_ty);
+            let child_ty = inner.ty;
             self.check_vector_lane_place(&inner);
             let ptr_ty = self.place_ptr_ty(&inner, child_ty, false);
             return HirExpr {
@@ -3318,15 +3311,49 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The run-time type of `h`: `i64` for a `comptime_int`, `i128` when
-    /// its value needs one, `f64` for a `comptime_float`.
-    fn runtime_type_of(&self, h: &HirExpr) -> TypeId {
-        match h.kind {
-            HirExprKind::Int(v) if h.ty == TypeId::COMPTIME_INT && i64::try_from(v).is_err() => {
-                TypeId::I128
+    /// The amount `r` of a saturating shift of `lty`, as Zig's `zirShl`: a
+    /// comptime-known amount takes the smallest unsigned type that holds the
+    /// bit count, clamped to it, and a run-time amount must be unsigned.
+    fn saturating_shift_amount(&mut self, lty: TypeId, r: HirExpr) -> Option<HirExpr> {
+        let types = &self.sema.types;
+        let Some((_, bits)) = types.int_info(types.scalar_type(lty)) else {
+            return Some(r);
+        };
+        let span = r.span;
+        if r.ty == TypeId::COMPTIME_INT {
+            let negative = match &r.kind {
+                HirExprKind::Int(v) => (*v < 0).then(|| format!("{v}")),
+                HirExprKind::WideInt(v) => v.is_neg().then(|| format!("{v}")),
+                _ => None,
+            };
+            if let Some(v) = negative {
+                let msg = format!("shift by negative amount `{v}`");
+                self.sema.err(self.file, span, msg);
+                return None;
             }
-            _ => self.sema.default_runtime_type(h.ty),
+            let n = match r.kind {
+                HirExprKind::Int(v) => v.min(i128::from(bits)),
+                HirExprKind::WideInt(_) => i128::from(bits),
+                _ => return Some(r),
+            };
+            let width = (u16::BITS - bits.leading_zeros()) as u16;
+            let ty = self.sema.types.intern_int(false, width);
+            let kind = HirExprKind::Int(n);
+            return Some(HirExpr { kind, ty, span });
         }
+        let scalar = self.sema.types.scalar_type(r.ty);
+        if self
+            .sema
+            .types
+            .int_info(scalar)
+            .is_some_and(|(signed, _)| signed)
+        {
+            let name = self.sema.types.type_name(r.ty);
+            self.sema
+                .err(self.file, span, format!("shift by signed type `{name}`"));
+            return None;
+        }
+        Some(r)
     }
 
     /// The constant global that holds the aggregate constant `cv` at run
@@ -3825,7 +3852,7 @@ impl<'a> FnAnalyzer<'a> {
                         span,
                     };
                 }
-                let rty = self.sema.default_runtime_type(ty);
+                let rty = ty;
                 let (bytes, relocs) = self.sema.serialize_value(
                     rty,
                     &ComptimeVal::Slice {
@@ -3847,7 +3874,7 @@ impl<'a> FnAnalyzer<'a> {
             }
             other => {
                 // Serialize any aggregate / slice / optional / error union / array / vector / struct constant into static data
-                let rty = self.sema.default_runtime_type(ty);
+                let rty = ty;
                 if self.sema.size_of(rty) == 0 {
                     return HirExpr {
                         kind: HirExprKind::Void,
@@ -4419,11 +4446,16 @@ impl<'a> FnAnalyzer<'a> {
             if l.ty == TypeId::COMPTIME_INT {
                 let msg = "LHS of shift must be a fixed-width integer type, or RHS must be comptime-known";
                 self.sema.err(self.file, span, msg);
+                return self.void_expr(span);
             }
-            let lty = self.sema.default_runtime_type(l.ty);
-            let l = self.coerce_hir(l, lty);
-            let rty = self.sema.default_runtime_type(r.ty);
-            let r = self.coerce_hir(r, rty);
+            let lty = l.ty;
+            let r = match hop {
+                HirBinOp::ShlSat => match self.saturating_shift_amount(lty, r) {
+                    Some(r) => r,
+                    None => return self.void_expr(span),
+                },
+                _ => r,
+            };
             return HirExpr {
                 kind: HirExprKind::Binary {
                     op: hop,
@@ -4466,10 +4498,7 @@ impl<'a> FnAnalyzer<'a> {
         );
         let pty = match cmp.then(|| self.sema.int_cmp_type(l.ty, r.ty)).flatten() {
             Some(t) => t,
-            None => {
-                let pty = self.peer(span, (l.ty, Some(l.span)), (r.ty, Some(r.span)));
-                self.sema.default_runtime_type(pty)
-            }
+            None => self.peer(span, (l.ty, Some(l.span)), (r.ty, Some(r.span))),
         };
         let l = self.coerce_hir(l, pty);
         let r = self.coerce_hir(r, pty);
@@ -4984,7 +5013,7 @@ impl<'a> FnAnalyzer<'a> {
         } else {
             let hty = match self.sema.comptime_only(handler.ty) {
                 true => payload_ty,
-                false => self.runtime_type_of(&handler),
+                false => handler.ty,
             };
             let handler = self.coerce_hir(handler, hty);
             let else_ty = self.place_ptr_ty(&handler, hty, true);
@@ -6428,7 +6457,7 @@ impl<'a> FnAnalyzer<'a> {
                     continue;
                 }
                 let mut h = self.check_expr(ae, p_expected);
-                let final_ty = p_expected.unwrap_or_else(|| self.runtime_type_of(&h));
+                let final_ty = p_expected.unwrap_or(h.ty);
                 h = self.coerce_value(ae, h, final_ty);
                 ct_env.insert(
                     pname,
@@ -6655,7 +6684,7 @@ impl<'a> FnAnalyzer<'a> {
             let dst = match expected {
                 Some(t) => t,
                 None if is_varargs => self.vararg_type(&h),
-                None => self.runtime_type_of(&h),
+                None => h.ty,
             };
             args.push(self.coerce_value(ae, h, dst));
         }
@@ -6676,7 +6705,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         if let Some(msg) = msg {
             self.sema.err(self.file, h.span, msg);
-            return self.runtime_type_of(h);
+            return h.ty;
         }
         let types = &self.sema.types;
         if types.float_bits(h.ty).is_some_and(|b| b < 64) {
@@ -6782,8 +6811,7 @@ impl<'a> FnAnalyzer<'a> {
         if single_ptr || self.sema.comptime_only(recv.ty) {
             return recv;
         }
-        let child = self.runtime_type_of(&recv);
-        let recv = self.coerce_hir(recv, child);
+        let child = recv.ty;
         let ty = self.place_ptr_ty(&recv, child, false);
         HirExpr {
             kind: HirExprKind::AddrOf(Box::new(recv)),
@@ -7097,7 +7125,7 @@ impl<'a> FnAnalyzer<'a> {
                 continue;
             }
             let h = self.check_expr(ve, et);
-            let fty = et.unwrap_or_else(|| self.runtime_type_of(&h));
+            let fty = et.unwrap_or(h.ty);
             let h = self.coerce_hir(h, fty);
             sfields.push(StructFieldInfo {
                 name: fname,
@@ -10046,9 +10074,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let final_ty = match sole {
             Some(_) => TypeId::VOID,
-            None => self
-                .sema
-                .default_runtime_type(res_ty.unwrap_or(TypeId::VOID)),
+            None => res_ty.unwrap_or(TypeId::VOID),
         };
         for c in &mut cases {
             if c.body.ty != TypeId::NORETURN {
@@ -11662,8 +11688,7 @@ impl<'a> FnAnalyzer<'a> {
                 None => {}
             }
         }
-        let rty = self.sema.default_runtime_type(a.ty);
-        let a = self.coerce_hir(a, rty);
+        let rty = a.ty;
         let out_ty = if name == "abs" {
             self.sema.abs_type(rty)
         } else {
@@ -12025,6 +12050,22 @@ impl<'a> FnAnalyzer<'a> {
                     };
                     ops.push((h.ty, known));
                 }
+                let known: Option<Vec<_>> = (ops.iter().zip(args))
+                    .map(|((t, v), &a)| {
+                        Some((TypedComptime::new(*t, v.clone()?), self.expr_span(a)))
+                    })
+                    .collect();
+                if let Some(vals) = known {
+                    let reports = self.sema.reports;
+                    match self
+                        .sema
+                        .comptime_min_max(self.file, span, &vals, name == "max")
+                    {
+                        Some(cv) => return self.comptime_to_hir(cv, None, span),
+                        None if self.sema.reports != reports => return self.void_expr(span),
+                        None => {}
+                    }
+                }
                 let refs: Vec<_> = ops.iter().map(|(t, v)| (*t, v.as_ref())).collect();
                 let op = if name == "min" {
                     HirBuiltinOp::Min
@@ -12056,7 +12097,6 @@ impl<'a> FnAnalyzer<'a> {
                     .map(|(h, &a)| (h.ty, Some(self.expr_span(a))))
                     .collect();
                 let pty = self.sema.peer_types_at(self.file, span, &peers);
-                let pty = self.sema.default_runtime_type(pty);
                 let hargs: Vec<HirExpr> =
                     hargs.into_iter().map(|h| self.coerce_hir(h, pty)).collect();
                 (op, pty, hargs)
@@ -12118,8 +12158,7 @@ impl<'a> FnAnalyzer<'a> {
                 let a = self.known_int_operand(a, args[0], b.ty);
                 let b = self.known_int_operand(b, args[1], a.ty);
                 let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
-                let peer = self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
-                let pty = self.sema.default_runtime_type(peer);
+                let pty = self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
                 let a = self.coerce_hir(a, pty);
                 let b = self.coerce_hir(b, pty);
                 let op = match name {
@@ -12140,13 +12179,16 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(h) = self.fold_binary_builtin(name, &a, &b, span) {
                     return h;
                 }
-                let aty = self.sema.default_runtime_type(a.ty);
-                let a = self.coerce_hir(a, aty);
-                let bty = match self.sema.types.log2_int_type(aty) {
-                    Some(t) => t,
-                    None => self.sema.default_runtime_type(b.ty),
+                if a.ty == TypeId::COMPTIME_INT {
+                    let msg = "LHS of shift must be a fixed-width integer type, or RHS must be comptime-known";
+                    self.sema.err(self.file, span, msg);
+                    return self.void_expr(span);
+                }
+                let aty = a.ty;
+                let b = match amount_ty {
+                    Some(t) => self.coerce_value(args[1], b, t),
+                    None => b,
                 };
-                let b = self.coerce_value(args[1], b, bty);
                 let op = if name == "shlExact" {
                     HirBuiltinOp::ShlExact
                 } else {

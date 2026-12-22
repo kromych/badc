@@ -3134,7 +3134,7 @@ impl Sema {
                             env.insert(pname, cv);
                             continue;
                         }
-                        self.default_runtime_type(raw)
+                        raw
                     }
                     Some(t) => t,
                 };
@@ -3365,15 +3365,6 @@ impl Sema {
             fdecl.span,
         );
         self.hir_fns[pending.fn_id.0 as usize] = hir_fn;
-    }
-
-    /// Default concrete runtime type for an unconstrained comptime type (`comptime_int` -> `i64`, etc.).
-    pub fn default_runtime_type(&self, ty: TypeId) -> TypeId {
-        match ty {
-            TypeId::COMPTIME_INT => TypeId::I64,
-            TypeId::COMPTIME_FLOAT => TypeId::F64,
-            _ => ty,
-        }
     }
 
     /// Reports `ty` unless it is an integer or a vector of integers, the

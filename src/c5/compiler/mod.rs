@@ -376,6 +376,8 @@ pub struct AnonBitfield {
     pub explicit_align: u32,
     pub type_align: u32,
     pub bit_start: u32,
+    /// `packed` on the aggregate or the member, as for [`StructField::packed`].
+    pub packed: bool,
 }
 
 impl AnonBitfield {
@@ -637,6 +639,10 @@ pub struct StructField {
     pub align: u32,
     /// How the member declaration spelled the type; see
     /// [`crate::c5::symbol::DeclSpelling`]. Debug info only.
+    /// `packed` on the aggregate, the member's declaration or the member
+    /// (gcc's `DECL_PACKED`): a packed bit-field wider than a byte is laid
+    /// out as a bit-field wherever it starts.
+    pub packed: bool,
     pub decl_spelling: crate::c5::symbol::DeclSpelling,
 }
 
@@ -671,6 +677,7 @@ impl StructField {
             explicit_align: 0,
             type_align: 0,
             align: 8,
+            packed: false,
             decl_spelling: crate::c5::symbol::DeclSpelling::default(),
         }
     }

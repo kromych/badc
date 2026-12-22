@@ -9148,11 +9148,13 @@ fn sysv_eightbyte_classes_place_the_following_argument() {
 
 /// System V AMD64 3.2.3: a packed aggregate with a member off its natural
 /// alignment is MEMORY class, on the stack ahead of the argument after it,
-/// which takes the first integer register; a bit-field is exempt, and so is
-/// a packed aggregate whose members all lie aligned. In the classification
-/// gcc-compiled code uses, a union's bit-field binds the union's offset to
-/// its integer mode, a zero width to one byte, and past an array's first
-/// element nothing is bound.
+/// which takes the first integer register; a packed aggregate whose members
+/// all lie aligned is not. In the classification gcc-compiled code uses, a
+/// structure's bit-field binds its width when that is an integer mode's, it
+/// starts on a multiple of it, and past a byte it is not packed, else
+/// nothing; a union's bit-field binds the union's offset to its integer
+/// mode, a zero width to one byte; and past an array's first element
+/// nothing is bound.
 #[test]
 fn sysv_misaligned_members_send_the_aggregate_to_memory() {
     use crate::Target;
@@ -9198,9 +9200,63 @@ fn sysv_misaligned_members_send_the_aggregate_to_memory() {
             "struct { union { int :24; char x; } u[2]; char c[2]; float f[2]; }",
             false,
         ),
+        (
+            "struct __attribute__((packed)) { char c; struct { int m : 16; } a; }",
+            true,
+        ),
+        (
+            "struct __attribute__((packed)) { short c; struct { int m : 16; } a; }",
+            false,
+        ),
+        (
+            "struct __attribute__((packed)) { char c; struct { int m : 8; } a; }",
+            false,
+        ),
+        (
+            "struct __attribute__((packed)) { char c; struct { int m : 15; } a; }",
+            false,
+        ),
+        (
+            "struct __attribute__((packed)) { char c[2]; struct { int m : 32; } a; }",
+            true,
+        ),
+        (
+            "struct __attribute__((packed)) { char c; struct { char d; int m : 16; } a; }",
+            false,
+        ),
+        (
+            "struct __attribute__((packed)) { char c; struct { char e, d; int m : 16; } a; }",
+            true,
+        ),
+        (
+            "struct __attribute__((packed)) { char c; struct { char d[3]; int m : 16; } a; }",
+            true,
+        ),
+        (
+            "struct __attribute__((packed)) { char c; struct { int : 16; char d; } a; }",
+            true,
+        ),
+        (
+            "struct __attribute__((packed)) { char c; struct { char e, d; int m : 16 __attribute__((packed)); } a; }",
+            false,
+        ),
+        (
+            "struct __attribute__((packed)) { char c; struct { char e, d; int m : 16; } __attribute__((packed)) a; }",
+            false,
+        ),
+        (
+            "struct __attribute__((packed)) { char c; struct q2 a; }",
+            false,
+        ),
+        (
+            "struct __attribute__((packed)) { char c; struct q2b a; }",
+            true,
+        ),
     ];
     let mut src = alloc::string::String::from(
-        "#pragma pack(push, 1)\nstruct p { short a; int b; };\n#pragma pack(pop)\n",
+        "#pragma pack(push, 1)\nstruct p { short a; int b; };\n#pragma pack(pop)\n\
+         #pragma pack(push, 2)\nstruct q2 { char c; int m : 16; };\n\
+         struct q2b { char c, d; int m : 16; };\n#pragma pack(pop)\n",
     );
     for (i, (ty, _)) in SHAPES.iter().enumerate() {
         src += &alloc::format!(

@@ -337,6 +337,7 @@ impl Compiler {
             explicit_align: 0,
             type_align: 0,
             align: 0,
+            packed: false,
             decl_spelling: Default::default(),
         };
         self.structs.push(StructDef {
@@ -449,6 +450,7 @@ impl Compiler {
             explicit_align: 0,
             type_align: 0,
             align: 0,
+            packed: false,
             decl_spelling: Default::default(),
         };
         self.va_list_record = Some(self.structs.len());
@@ -645,6 +647,7 @@ impl Compiler {
             explicit_align: 0,
             type_align: 0,
             align: 0,
+            packed: false,
             decl_spelling: Default::default(),
         };
         self.structs.push(StructDef {
@@ -734,6 +737,7 @@ impl Compiler {
             explicit_align: 0,
             type_align: 0,
             align: 0,
+            packed: false,
             decl_spelling: Default::default(),
         };
         self.structs.push(StructDef {
@@ -1280,7 +1284,7 @@ fn flatten_leaves(
         let align = match (f.bit_width, sd.is_union) {
             (0, _) => elem_size.clamp(1, 16),
             (w, true) => int_mode_bytes(w),
-            _ => 1,
+            (w, false) => bit_field_mode_bytes(w, 8 * f.offset as u32 + f.bit_offset, f.packed),
         };
         let count = if f.array_size > 0 {
             f.array_size as u32
@@ -1308,9 +1312,9 @@ fn flatten_leaves(
 
 /// The unnamed bit-fields of `sd` at `base`, INTEGER leaves as gcc's System
 /// V classification counts them: in a structure the bytes a non-zero width
-/// spans, in a union its leading bytes, where a zero width still covers
-/// the first and the narrowest integer mode holding the width binds the
-/// union's offset.
+/// spans, bound as [`bit_field_mode_bytes`] says, in a union its leading
+/// bytes, where a zero width still covers the first and the narrowest
+/// integer mode holding the width binds the union's offset.
 fn push_unnamed_bit_fields(
     sd: &StructDef,
     base: u32,
@@ -1322,7 +1326,8 @@ fn push_unnamed_bit_fields(
             let end = b.width.div_ceil(8).max(1).min(sd.size as u32);
             (0, end, int_mode_bytes(b.width))
         } else if b.width > 0 {
-            (b.bit_start / 8, (b.bit_start + b.width).div_ceil(8), 1)
+            let align = bit_field_mode_bytes(b.width, b.bit_start, b.packed);
+            (b.bit_start / 8, (b.bit_start + b.width).div_ceil(8), align)
         } else {
             continue;
         };
@@ -1335,6 +1340,21 @@ fn push_unnamed_bit_fields(
                 single_fp_vector: false,
             });
         }
+    }
+}
+
+/// The boundary a structure's bit-field of `width` bits at bit `pos` of its
+/// structure binds: gcc lays it out as an integer of its width, which the
+/// System V misalignment rule then holds to that width wherever the
+/// structure is placed, when the width is an integer mode's, the field
+/// starts on a multiple of it and, past one byte, is not packed. Any other
+/// bit-field binds nothing.
+fn bit_field_mode_bytes(width: u32, pos: u32, packed: bool) -> u32 {
+    let mode = matches!(width, 8 | 16 | 32 | 64 | 128) && pos.is_multiple_of(width);
+    if mode && (width == 8 || !packed) {
+        width / 8
+    } else {
+        1
     }
 }
 

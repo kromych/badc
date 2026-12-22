@@ -16901,6 +16901,104 @@ fn drive_across_the_system_compiler(cc: &std::ffi::OsStr, test: &str, common: &s
     }
 }
 
+// A packed structure whose member holds bit-fields crosses the compiler
+// boundary both ways, as an argument, a result and a variadic argument. gcc
+// lays a bit-field whose width is an integer mode's, starting on a multiple
+// of it, out as an integer of that width, so System V AMD64 3.2.3 sends the
+// structure to memory when the member is off that width (`char; struct A`)
+// and leaves it in registers when it is on it (`short; struct A`), where
+// clang sends it to memory too and badc follows gcc.
+fn packed_bit_field_members(gcc_rows: bool) -> String {
+    let mut rows = alloc_rows();
+    if gcc_rows {
+        rows.push(("s8", "short a; struct A c;", "c.m"));
+        rows.push(("s9", "short b : 15; struct A c;", "c.m"));
+    }
+    let mut src = String::from(
+        "#include <stdarg.h>\n#include <string.h>\ntypedef long long ll;\n\
+         struct A { int m : 16; };\n",
+    );
+    let (mut fns, mut checks) = (String::new(), String::new());
+    for (n, (s, members, m)) in rows.iter().enumerate() {
+        src += &format!(
+            "struct {s} {{ {members} }} __attribute__((packed));\n\
+             static ll arg_{s}(ll k, struct {s} v, ll j) {{ return k + v.{m} * 10LL + j * 100000; }}\n\
+             static struct {s} ret_{s}(int x)\n\
+             {{ struct {s} v; memset(&v, 0x5a, sizeof v); v.{m} = x; return v; }}\n\
+             static ll va_{s}(int n, ...)\n\
+             {{ va_list ap; va_start(ap, n); struct {s} v = va_arg(ap, struct {s});\n\
+               ll t = va_arg(ap, ll); va_end(ap); return v.{m} * 10LL + t + n; }}\n"
+        );
+        fns += &format!(
+            "ll (*arg_{s})(ll, struct {s}, ll); struct {s} (*ret_{s})(int); ll (*va_{s})(int, ...);\n"
+        );
+        let e = 10 * n;
+        checks += &format!(
+            "{{ struct {s} v = ret_{s}(-1234 - {n}), r = f->ret_{s}(-1234 - {n});\n\
+               if (v.{m} != -1234 - {n} || r.{m} != v.{m}) return base + {e} + 1;\n\
+               if (f->arg_{s}(7, v, 3) != 7 + v.{m} * 10LL + 300000) return base + {e} + 2;\n\
+               if (f->va_{s}(5, v, 9LL) != v.{m} * 10LL + 14) return base + {e} + 3; }}\n"
+        );
+    }
+    src + &format!(
+        "struct fns {{\n{fns}}};\nstatic int drive(const struct fns *f, int base)\n{{\n{checks}return 0; }}\n"
+    )
+}
+
+/// The structures gcc and clang classify alike: the member off its width,
+/// in a union, an array's second element and a nested structure.
+fn alloc_rows() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        ("s1", "char a; struct A c;", "c.m"),
+        ("s2", "char a[3]; struct A c;", "c.m"),
+        ("s3", "short b : 15; _Bool d; struct A c;", "c.m"),
+        ("s4", "char a[3]; short b : 15; struct A c;", "c.m"),
+        ("s5", "char a; union { int m : 16; } c;", "c.m"),
+        ("s6", "char a; struct A c[2];", "c[1].m"),
+        ("s7", "char a; struct { char q; struct A c; } n;", "n.c.m"),
+    ]
+}
+
+fn packed_bit_field_fns(gcc_rows: bool) -> String {
+    let n = if gcc_rows { 9 } else { 7 };
+    (1..=n)
+        .map(|i| format!("arg_s{i}, ret_s{i}, va_s{i}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn packed_bit_field_members_cross_the_system_compiler_boundary() {
+    let Some(cc) = host_cc() else {
+        common::skip("no system C compiler");
+        return;
+    };
+    let gcc_rows = !(cfg!(target_arch = "x86_64") && cc_is_clang(&cc));
+    drive_across_the_system_compiler(
+        &cc,
+        "packed-bit-field-member-interop",
+        &packed_bit_field_members(gcc_rows),
+        &packed_bit_field_fns(gcc_rows),
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn packed_bit_field_members_cross_the_windows_compiler_boundary() {
+    // MSVC has no GNU attributes, so only a clang build is a peer here.
+    let Some(cc @ WindowsCc::Clang(_)) = windows_cc() else {
+        common::skip("no clang");
+        return;
+    };
+    drive_across_the_windows_compiler(
+        &cc,
+        "win-packed-bit-field-member-interop",
+        &packed_bit_field_members(true),
+        &packed_bit_field_fns(true),
+    );
+}
+
 // A variadic aggregate over 16 bytes crosses the system compiler boundary both
 // ways: AAPCS64 passes the address of a copy, System V AMD64 its bytes on the stack.
 // Named by-value aggregates of variadic functions cross it in registers and on the stack.

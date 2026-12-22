@@ -559,6 +559,7 @@ impl Compiler {
                     0
                 },
                 align: placed_align as u32,
+                packed: shape.attr_packed,
                 decl_spelling: field_spelling,
             });
 
@@ -607,6 +608,7 @@ impl Compiler {
             explicit_align: explicit as u32,
             type_align: type_align_override as u32,
             bit_start: 0,
+            packed,
         };
         let type_align = record.declared_align();
         if width == 0 {
@@ -1283,6 +1285,7 @@ impl Compiler {
                 explicit_align: inner_field.explicit_align,
                 type_align: inner_field.type_align,
                 align: inner_field.align,
+                packed: inner_field.packed,
                 decl_spelling: inner_field.decl_spelling,
             });
         }
@@ -1449,6 +1452,11 @@ impl Compiler {
     /// A member carrying an explicit `aligned(N)` keeps that boundary:
     /// `packed` removes natural padding, not a requested alignment.
     pub(super) fn repack_struct(&mut self, struct_id: usize, packing: Packing) {
+        if packing == Packing::Attribute {
+            let s = &mut self.structs[struct_id];
+            s.fields.iter_mut().for_each(|f| f.packed = true);
+            s.anon_bitfields.iter_mut().for_each(|b| b.packed = true);
+        }
         if self.target.ms_layout() {
             self.ms_relayout(struct_id, Some(packing));
             return;

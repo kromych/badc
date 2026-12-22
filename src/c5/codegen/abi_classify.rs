@@ -53,9 +53,9 @@ pub(crate) struct FlatField {
     pub kind: ScalarKind,
     /// The boundary the System V classification requires of `offset`:
     /// the scalar's size, or for a union's bit-field the narrowest integer
-    /// mode holding its width. 1 for a structure's bit-field, whose bytes
-    /// no alignment binds, and past an array's first element, which the
-    /// classification does not examine.
+    /// mode holding its width. A structure's bit-field binds its width when
+    /// gcc lays it out as an integer of that width, else 1, as past an
+    /// array's first element, which the classification does not examine.
     pub align: u32,
     /// A floating-point vector of one element: `float` or `double` with a
     /// `vector_size` of its own width.

@@ -20,7 +20,7 @@ use super::hir::{
 };
 use super::span::{LineMap, Span};
 use super::stdlib::STDLIB_UNIT;
-use super::token::Dialect;
+use super::token::{Dialect, Pragma};
 use crate::c5::Target;
 
 mod asm;
@@ -266,6 +266,11 @@ pub fn analyze_modules_with_external(
     sema.types.gm2_references = sema.dialect.gm2();
     sema.register_system_module();
     sema.register_runtime_module();
+    for u in (main.into_iter().chain(impls.iter().copied())).chain(defs.iter().copied()) {
+        for p in u.pragmas.iter().filter(|p| !p.evaluated) {
+            sema.unknown_pragma(u.dialect, p);
+        }
+    }
 
     let mut def_mods: Vec<(usize, &CompilationUnit, &DefinitionModule)> = Vec::new();
     for &u in defs {
@@ -772,6 +777,36 @@ impl Sema {
             self.diagnostics.push(ParseError::new(kind, span, msg));
         }
         self.error_count += 1;
+    }
+
+    /// A pragma neither evaluated nor read, `LINK` and gm2's `noreturn` and
+    /// `unused` aside: an error in the gm2 dialects, as in gm2, else a warning.
+    fn unknown_pragma(&mut self, dialect: Dialect, p: &Pragma) {
+        fn word(s: &str) -> &str {
+            let s = s.trim_start();
+            &s[..s
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(s.len())]
+        }
+        let text = p.text.trim();
+        if text.is_empty() || word(text) == "LINK" {
+            return;
+        }
+        let mut items = text.split(',').map(str::trim);
+        let Some(item) = items.find(|i| !matches!(word(i), "noreturn" | "unused")) else {
+            return;
+        };
+        let name = [word(item), item, text]
+            .into_iter()
+            .find(|n| !n.is_empty())
+            .unwrap_or(text);
+        if dialect.gm2() {
+            let msg = format!("unknown pragma '{name}'");
+            self.error(ErrorKind::Syntax, p.span, msg);
+        } else {
+            let msg = format!("unknown pragma '{name}' ignored");
+            self.warn(ErrorKind::UnknownPragma, p.span, msg);
+        }
     }
 
     fn warn(&mut self, kind: ErrorKind, span: Span, msg: impl Into<String>) {

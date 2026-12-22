@@ -63,7 +63,7 @@ catalog! {
         "a macro-expanded `#line` operand that does not reparse";
     1004, "unknown-pragmas", ["C4068"], Warning, Controllable,
         [DEFAULT, ALL], Live,
-        "a `#pragma` badc does not implement; the directive is ignored";
+        "a `#pragma`, or a Modula-2 `<* *>` pragma, badc does not implement; it is ignored";
     1005, "pragma-syntax", [], Warning, Controllable,
         [DEFAULT], Live,
         "a diagnostic pragma badc implements whose operand is malformed";

@@ -111,7 +111,7 @@ output of `badc --list-diagnostics`.
 | B1001 | `unknown-directive (retired)` | warning | controllable | default | a `#` line naming no directive badc implements; the line is dropped |
 | B1002 | `#warnings` | warning | controllable | default | a `#warning` directive reached in an active conditional block |
 | B1003 | `malformed-directive` | warning | controllable | default | a macro-expanded `#line` operand that does not reparse |
-| B1004 | `unknown-pragmas` | warning | controllable | default,all | a `#pragma` badc does not implement; the directive is ignored |
+| B1004 | `unknown-pragmas` | warning | controllable | default,all | a `#pragma`, or a Modula-2 `<* *>` pragma, badc does not implement; it is ignored |
 | B1005 | `pragma-syntax` | warning | controllable | default | a diagnostic pragma badc implements whose operand is malformed |
 | B1006 | `pragma-pop-without-push` | warning | controllable | default | a diagnostic-pragma pop or a `pop_macro` with no matching push |
 | B1007 | `ignored-pragma-intrinsic` | warning | controllable | default | a `#pragma intrinsic` naming a function badc has no intrinsic for; the name stays an ordinary call |

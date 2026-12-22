@@ -18,6 +18,8 @@ pub enum ErrorKind {
     Semantic,
     /// A warning: a statement that raises a range exception when it runs.
     RangeException,
+    /// A warning: a pragma badc does not implement, which it ignores.
+    UnknownPragma,
 }
 
 impl ErrorKind {
@@ -30,11 +32,12 @@ impl ErrorKind {
             ErrorKind::Type => Code::INCOMPATIBLE_TYPES,
             ErrorKind::Semantic => Code::INVALID_DECLARATION,
             ErrorKind::RangeException => Code::RANGE_EXCEPTION,
+            ErrorKind::UnknownPragma => crate::c5::preprocessor::UNKNOWN_PRAGMA,
         }
     }
 
     pub const fn is_warning(self) -> bool {
-        matches!(self, ErrorKind::RangeException)
+        matches!(self, ErrorKind::RangeException | ErrorKind::UnknownPragma)
     }
 }
 

@@ -779,11 +779,12 @@ impl<'a> Lexer<'a> {
                 let span = Span::new(start as u32, self.pos as u32);
                 let body = String::from_utf8_lossy(&self.bytes[body_start..body_end]);
                 let was_active = self.is_active();
-                let is_cond = self.handle_pragma_directive(&body, span);
-                if was_active || is_cond {
+                let directive = self.handle_pragma_directive(&body, span);
+                if was_active || directive == Directive::Conditional {
                     self.pragmas.push(Pragma {
                         text: body.into_owned(),
                         span,
+                        evaluated: directive != Directive::Other,
                     });
                 }
                 return;
@@ -797,30 +798,25 @@ impl<'a> Lexer<'a> {
         );
     }
 
-    fn handle_pragma_directive(&mut self, body: &str, span: Span) -> bool {
+    fn handle_pragma_directive(&mut self, body: &str, span: Span) -> Directive {
         let trimmed = body.trim();
         if trimmed.is_empty() {
-            return false;
+            return Directive::Other;
         }
         let mut p = PragmaParser::new(trimmed, &self.pragma_env);
         let Some(first) = p.peek_word() else {
-            // Handle `<* +FLAG *>` / `<* -FLAG *>` when active.
+            // `<* +FLAG *>` / `<* -FLAG *>`.
+            let flag = (trimmed.strip_prefix('+').map(|r| (r.trim(), true)))
+                .or_else(|| trimmed.strip_prefix('-').map(|r| (r.trim(), false)))
+                .filter(|&(name, _)| is_pragma_ident(name));
+            let Some((name, on)) = flag else {
+                return Directive::Other;
+            };
             if self.is_active() {
-                if let Some(rest) = trimmed.strip_prefix('+') {
-                    let name = rest.trim();
-                    if is_pragma_ident(name) {
-                        self.pragma_env
-                            .insert(String::from(name), PragmaVal::Bool(true));
-                    }
-                } else if let Some(rest) = trimmed.strip_prefix('-') {
-                    let name = rest.trim();
-                    if is_pragma_ident(name) {
-                        self.pragma_env
-                            .insert(String::from(name), PragmaVal::Bool(false));
-                    }
-                }
+                self.pragma_env
+                    .insert(String::from(name), PragmaVal::Bool(on));
             }
-            return false;
+            return Directive::Evaluated;
         };
 
         if first.eq_ignore_ascii_case("IF") {
@@ -846,7 +842,7 @@ impl<'a> Lexer<'a> {
                 seen_else: false,
                 open_span: span,
             });
-            return true;
+            return Directive::Conditional;
         }
         if first.eq_ignore_ascii_case("ELSIF") {
             p.consume_word();
@@ -856,7 +852,7 @@ impl<'a> Lexer<'a> {
                     span,
                     "unexpected '<* ELSIF ... *>' without matching '<* IF *>'",
                 );
-                return true;
+                return Directive::Conditional;
             };
             if top.seen_else {
                 top.active = false;
@@ -865,7 +861,7 @@ impl<'a> Lexer<'a> {
                     span,
                     "unexpected '<* ELSIF ... *>' after '<* ELSE *>'",
                 );
-                return true;
+                return Directive::Conditional;
             }
             let cond = if top.parent_active && !top.branch_taken {
                 p.parse_expr().as_bool()
@@ -884,7 +880,7 @@ impl<'a> Lexer<'a> {
                     "pragma expression nesting limit exceeded",
                 );
             }
-            return true;
+            return Directive::Conditional;
         }
         if first.eq_ignore_ascii_case("ELSE") {
             let Some(top) = self.cond_stack.last_mut() else {
@@ -893,19 +889,19 @@ impl<'a> Lexer<'a> {
                     span,
                     "unexpected '<* ELSE *>' without matching '<* IF *>'",
                 );
-                return true;
+                return Directive::Conditional;
             };
             if top.seen_else {
                 top.active = false;
                 self.push_error(ErrorKind::Lex, span, "duplicate '<* ELSE *>' pragma");
-                return true;
+                return Directive::Conditional;
             }
             top.seen_else = true;
             top.active = top.parent_active && !top.branch_taken;
             if top.active {
                 top.branch_taken = true;
             }
-            return true;
+            return Directive::Conditional;
         }
         if first.eq_ignore_ascii_case("END") {
             if self.cond_stack.pop().is_none() {
@@ -915,7 +911,7 @@ impl<'a> Lexer<'a> {
                     "unexpected '<* END *>' without matching '<* IF *>'",
                 );
             }
-            return true;
+            return Directive::Conditional;
         }
 
         if self.is_active() {
@@ -940,6 +936,7 @@ impl<'a> Lexer<'a> {
                         self.pragma_env.insert(name, PragmaVal::Bool(true));
                     }
                 }
+                return Directive::Evaluated;
             } else {
                 let name = String::from(p.consume_word().unwrap_or(""));
                 if !name.is_empty() && (p.eat_str(":=") || p.eat_str("=")) {
@@ -955,11 +952,21 @@ impl<'a> Lexer<'a> {
                             "pragma expression nesting limit exceeded",
                         );
                     }
+                    return Directive::Evaluated;
                 }
             }
         }
-        false
+        Directive::Other
     }
+}
+
+/// What the lexer did with a pragma: `IF` to `END`, a definition, option or
+/// equation it evaluated, or neither.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Directive {
+    Conditional,
+    Evaluated,
+    Other,
 }
 
 /// Whether the pragma body that `rest` starts lists gm2's `bytealignment`

@@ -47,6 +47,8 @@ pub enum QuoteKind {
 pub struct Pragma {
     pub text: String,
     pub span: Span,
+    /// Whether the lexer evaluated it.
+    pub evaluated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

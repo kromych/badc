@@ -13,6 +13,8 @@ mod const_sweep;
 mod opaque;
 #[path = "cli_modula2/ordinal_operands.rs"]
 mod ordinal_operands;
+#[path = "cli_modula2/pragmas.rs"]
+mod pragmas;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 

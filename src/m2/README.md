@@ -359,6 +359,13 @@ a field's type gm2 takes a comma list, `<* unused, bytealignment (8) *>`:
 the first `bytealignment (n)` applies and `unused` is not acted on. The
 pragma's name is case-sensitive, as in gm2.
 
+gm2's `<* noreturn *>` and `<* unused *>` are accepted and not acted on:
+they change no program's meaning. `<* LINK *>` is badc's own, and the gm2
+dialects accept it as an extension, where gm2 refuses it. In the gm2
+dialects any other pragma badc does not implement is an error, as gm2
+16.2.1 refuses one wherever it stands. In the ISO and PIM dialects badc
+ignores it with a warning naming it (`-Wunknown-pragmas`, on by default).
+
 ### Calling Modula-2 from C (C-Owned `main`)
 
 Exported procedures in a Modula-2 `IMPLEMENTATION MODULE M` are emitted with C
@@ -415,7 +422,7 @@ badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 |---|---|---|
 | Extra keywords (`EXCEPT`, `FINALLY`, `FORWARD`, `PACKEDSET`, `REM`, `RETRY`) | Reserved keywords | Ordinary identifiers |
 | Underscores in identifiers | Allowed | Allowed, as GNU Modula-2 reads them |
-| Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas`; evaluates conditional `<* IF / ELSIF / ELSE / END *>`, `<* +FLAG / -FLAG *>`, and `<* DEFINE / SET *>`; reads a pragma listing gm2's `bytealignment` as tokens of the declaration it follows | Evaluated as in ISO, as GNU Modula-2 evaluates them |
+| Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas`; evaluates conditional `<* IF / ELSIF / ELSE / END *>`, `<* +FLAG / -FLAG *>`, and `<* DEFINE / SET *>`; reads a pragma listing gm2's `bytealignment` as tokens of the declaration it follows; marks the rest for sema, which reports an unknown one | Evaluated as in ISO, as GNU Modula-2 evaluates them |
 | Alternative tokens `(: :)`, `(! !)`, `!`, `@` | Accepted (`[ ]`, `{ }`, `\|`, `^`) | Rejected (`&`, `~`, `<>` accepted in both) |
 | Multi-dimensional open arrays (`ARRAY OF ARRAY OF T`) | Accepted | Rejected |
 | Constructor repetition (`v BY n`) | Accepted | Rejected |

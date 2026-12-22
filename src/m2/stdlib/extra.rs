@@ -306,7 +306,7 @@ PROCEDURE StrToReal(str: ARRAY OF CHAR; VAR real: REAL; VAR res: ConvResults);
 BEGIN
   LongStr.StrToReal(str, v, res);
   IF res = ConvTypes.strAllRight THEN
-    IF (v > 3.4028234663852886E38) OR (v < -3.4028234663852886E38) THEN
+    IF (v > VAL(LONGREAL, MAX(REAL))) OR (v < -VAL(LONGREAL, MAX(REAL))) THEN
       res := ConvTypes.strOutOfRange
     ELSE
       real := VAL(REAL, v)

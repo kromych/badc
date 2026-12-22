@@ -1926,7 +1926,7 @@ fn a_constant_is_checked_and_folded_as_at_run_time() {
             "real overflow in constant expression",
         ),
         (
-            "k = VAL(REAL, MAX(LONGREAL))",
+            "k = VAL(SHORTREAL, MAX(LONGREAL))",
             "real overflow in constant expression",
         ),
         (

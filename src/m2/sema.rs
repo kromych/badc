@@ -415,10 +415,13 @@ impl Sema {
         universe.insert(String::from("CARDINAL16"), Sym::Type(types.ty_card16));
         universe.insert(String::from("CARDINAL32"), Sym::Type(types.ty_cardinal));
         universe.insert(String::from("CARDINAL64"), Sym::Type(types.ty_longcard));
-        universe.insert(String::from("SHORTREAL"), Sym::Type(types.ty_real));
+        universe.insert(String::from("SHORTREAL"), Sym::Type(types.ty_shortreal));
         universe.insert(String::from("REAL"), Sym::Type(types.ty_real));
         universe.insert(String::from("LONGREAL"), Sym::Type(types.ty_longreal));
-        universe.insert(String::from("SHORTCOMPLEX"), Sym::Type(types.ty_complex));
+        universe.insert(
+            String::from("SHORTCOMPLEX"),
+            Sym::Type(types.ty_shortcomplex),
+        );
         universe.insert(String::from("COMPLEX"), Sym::Type(types.ty_complex));
         universe.insert(String::from("LONGCOMPLEX"), Sym::Type(types.ty_longcomplex));
         universe.insert(String::from("BITSET"), Sym::Type(types.ty_bitset));
@@ -531,9 +534,12 @@ impl Sema {
         items.insert(String::from("INTEGER16"), Sym::Type(self.types.ty_int16));
         items.insert(String::from("INTEGER32"), Sym::Type(self.types.ty_integer));
         items.insert(String::from("INTEGER64"), Sym::Type(self.types.ty_longint));
-        items.insert(String::from("REAL32"), Sym::Type(self.types.ty_real));
+        items.insert(String::from("REAL32"), Sym::Type(self.types.ty_shortreal));
         items.insert(String::from("REAL64"), Sym::Type(self.types.ty_longreal));
-        items.insert(String::from("COMPLEX32"), Sym::Type(self.types.ty_complex));
+        items.insert(
+            String::from("COMPLEX32"),
+            Sym::Type(self.types.ty_shortcomplex),
+        );
         items.insert(
             String::from("COMPLEX64"),
             Sym::Type(self.types.ty_longcomplex),
@@ -663,7 +669,6 @@ impl Sema {
             ("FTell", ExternPrim::FTell),
             ("FlushStream", ExternPrim::FflushStream),
             ("Sqrt", ExternPrim::Sqrt),
-            ("SqrtF32", ExternPrim::SqrtF32),
             ("ExcAllocSource", ExternPrim::ExcAllocSource),
             ("ExcRaise", ExternPrim::ExcRaise),
             ("ExcCurrentNumber", ExternPrim::ExcCurrentNumber),
@@ -4278,11 +4283,6 @@ impl Sema {
             ExternPrim::Sqrt => ProcSig {
                 params: alloc::vec![vp(self.types.ty_longreal)],
                 return_type: Some(self.types.ty_longreal),
-                optional_result: false,
-            },
-            ExternPrim::SqrtF32 => ProcSig {
-                params: alloc::vec![vp(self.types.ty_real)],
-                return_type: Some(self.types.ty_real),
                 optional_result: false,
             },
             ExternPrim::ExcAllocSource

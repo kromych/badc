@@ -257,7 +257,6 @@ pub enum ExternPrim {
     FTell,
     FflushStream,
     Sqrt,
-    SqrtF32,
     ExcAllocSource,
     ExcRaise,
     /// SYSTEM.THROW: raises an exception of the reserved throw source.

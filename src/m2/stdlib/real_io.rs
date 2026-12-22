@@ -706,7 +706,7 @@ BEGIN
   END;
   buf[n] := 0C;
   __M2RealConv.ParseReal(buf, v, st);
-  IF (st = 0) & (v <= 3.4028234663852886E38) & (v >= -3.4028234663852886E38) THEN
+  IF (st = 0) & (v <= VAL(LONGREAL, MAX(REAL))) & (v >= -VAL(LONGREAL, MAX(REAL))) THEN
     x := VAL(REAL, v);
     Done := TRUE
   ELSE
@@ -901,7 +901,7 @@ PROCEDURE ReadReal(cid: IOChan.ChanId; VAR real: REAL);
 BEGIN
   LongIO.ReadReal(cid, v);
   IF IOChan.ReadResult(cid) = allRight THEN
-    IF (v > 3.4028234663852886E38) OR (v < -3.4028234663852886E38) THEN
+    IF (v > VAL(LONGREAL, MAX(REAL))) OR (v < -VAL(LONGREAL, MAX(REAL))) THEN
       IOChan.SetReadResult(cid, outOfRange)
     ELSE
       real := VAL(REAL, v)
@@ -1113,8 +1113,8 @@ BEGIN
   IF IOChan.ReadResult(cid) = allRight THEN
     re := RE(lz);
     im := IM(lz);
-    IF (re > 3.4028234663852886E38) OR (re < -3.4028234663852886E38)
-       OR (im > 3.4028234663852886E38) OR (im < -3.4028234663852886E38) THEN
+    IF (re > VAL(LONGREAL, MAX(REAL))) OR (re < -VAL(LONGREAL, MAX(REAL)))
+       OR (im > VAL(LONGREAL, MAX(REAL))) OR (im < -VAL(LONGREAL, MAX(REAL))) THEN
       IOChan.SetReadResult(cid, outOfRange)
     ELSE
       z := CMPLX(COMPLEX, VAL(REAL, re), VAL(REAL, im))

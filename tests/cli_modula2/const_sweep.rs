@@ -18,8 +18,8 @@ enum Kind {
     Bool,
     Enum,
     Subrange,
-    Real,
-    LongReal,
+    Real32,
+    Real64,
     Set,
 }
 
@@ -120,20 +120,32 @@ const TYPES: &[Ty] = &[
         edges: &[("VAL(S, 1)", 0.0), ("VAL(S, 10)", 0.0)],
     },
     Ty {
+        name: "SHORTREAL",
+        kind: Kind::Real32,
+        edges: &[
+            ("VAL(SHORTREAL, 0.0)", 0.0),
+            ("VAL(SHORTREAL, 1.0)", 1.0),
+            ("VAL(SHORTREAL, -1.0)", -1.0),
+            ("VAL(SHORTREAL, 0.1)", 0.1),
+            ("VAL(SHORTREAL, 16777217.0)", 16777217.0),
+            ("MAX(SHORTREAL)", f32::MAX as f64),
+        ],
+    },
+    Ty {
         name: "REAL",
-        kind: Kind::Real,
+        kind: Kind::Real64,
         edges: &[
             ("VAL(REAL, 0.0)", 0.0),
             ("VAL(REAL, 1.0)", 1.0),
             ("VAL(REAL, -1.0)", -1.0),
             ("VAL(REAL, 0.1)", 0.1),
-            ("VAL(REAL, 16777217.0)", 16777217.0),
-            ("MAX(REAL)", f32::MAX as f64),
+            ("VAL(REAL, 1.0E308)", 1.0e308),
+            ("MAX(REAL)", f64::MAX),
         ],
     },
     Ty {
         name: "LONGREAL",
-        kind: Kind::LongReal,
+        kind: Kind::Real64,
         edges: &[
             ("VAL(LONGREAL, 0.0)", 0.0),
             ("VAL(LONGREAL, 1.0)", 1.0),
@@ -204,7 +216,7 @@ impl Case {
 
 fn real_value(t: usize, e: usize) -> f64 {
     let v = TYPES[t].edges[e].1;
-    if TYPES[t].kind == Kind::Real {
+    if TYPES[t].kind == Kind::Real32 {
         v as f32 as f64
     } else {
         v
@@ -214,7 +226,7 @@ fn real_value(t: usize, e: usize) -> f64 {
 /// Whether a real operation's exact result lies outside the type `res`.
 fn real_out_of_range(v: f64, res: usize) -> bool {
     match TYPES[res].kind {
-        Kind::Real => !v.is_finite() || v.abs() > f32::MAX as f64,
+        Kind::Real32 => !v.is_finite() || v.abs() > f32::MAX as f64,
         _ => !v.is_finite(),
     }
 }
@@ -238,7 +250,7 @@ fn host(t: usize) -> usize {
 /// `x op y`, typed BOOLEAN for a relation and as `x`'s host type otherwise.
 fn binary(x: (usize, usize), y: (usize, usize), op: &str) -> Case {
     let relation = matches!(op, "=" | "#" | "<" | "<=" | ">" | ">=" | "IN");
-    let real = matches!(TYPES[x.0].kind, Kind::Real | Kind::LongReal);
+    let real = matches!(TYPES[x.0].kind, Kind::Real32 | Kind::Real64);
     let lang_error = real && x.0 == y.0 && matches!(op, "+" | "-" | "*" | "/") && {
         let (a, b) = (real_value(x.0, x.1), real_value(y.0, y.1));
         let v = match op {
@@ -298,8 +310,8 @@ fn conversions(out: &mut Vec<Case>) {
         .flat_map(|t| (0..TYPES[t].edges.len()).map(move |e| (t, e)))
         .collect();
     let push = |out: &mut Vec<Case>, expr: String, x: (usize, usize), res: usize| {
-        let lang_error = matches!(TYPES[x.0].kind, Real | LongReal)
-            && matches!(TYPES[res].kind, Real | LongReal)
+        let lang_error = matches!(TYPES[x.0].kind, Real32 | Real64)
+            && matches!(TYPES[res].kind, Real32 | Real64)
             && real_out_of_range(real_value(x.0, x.1), res);
         out.push(Case {
             expr,
@@ -319,22 +331,22 @@ fn conversions(out: &mut Vec<Case>) {
         if matches!(k, Signed | Unsigned) {
             push(out, "CHR({a})".to_string(), x, ty("CHAR"));
         }
-        if !matches!(k, Real | LongReal) {
+        if !matches!(k, Real32 | Real64) {
             push(out, "ORD({a})".to_string(), x, ty("CARDINAL"));
         }
         push(out, "INT({a})".to_string(), x, ty("INTEGER"));
-        if matches!(k, Signed | Unsigned | Real | LongReal) {
+        if matches!(k, Signed | Unsigned | Real32 | Real64) {
             push(out, "FLOAT({a})".to_string(), x, ty("REAL"));
             push(out, "LFLOAT({a})".to_string(), x, ty("LONGREAL"));
         }
-        if matches!(k, Real | LongReal) {
+        if matches!(k, Real32 | Real64) {
             push(out, "TRUNC({a})".to_string(), x, ty("LONGINT"));
         }
     }
     let groups: [&[&str]; 3] = [
         &["SHORTINT", "SHORTCARD", "CHAR"],
-        &["INTEGER", "CARDINAL", "REAL", "BITSET"],
-        &["LONGINT", "LONGCARD", "LONGREAL"],
+        &["INTEGER", "CARDINAL", "SHORTREAL", "BITSET"],
+        &["LONGINT", "LONGCARD", "REAL", "LONGREAL"],
     ];
     for group in groups {
         for from in group {
@@ -367,8 +379,8 @@ fn bits(v: &str, t: usize) -> String {
     match TYPES[t].kind {
         Kind::Signed => format!("CAST(LONGCARD, VAL(LONGINT, {v}))"),
         Kind::Unsigned => format!("VAL(LONGCARD, {v})"),
-        Kind::Real | Kind::Set => format!("VAL(LONGCARD, CAST(CARDINAL, {v}))"),
-        Kind::LongReal => format!("CAST(LONGCARD, {v})"),
+        Kind::Real32 | Kind::Set => format!("VAL(LONGCARD, CAST(CARDINAL, {v}))"),
+        Kind::Real64 => format!("CAST(LONGCARD, {v})"),
         _ => format!("VAL(LONGCARD, ORD({v}))"),
     }
 }

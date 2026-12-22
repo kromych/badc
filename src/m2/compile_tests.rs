@@ -505,7 +505,7 @@ BEGIN
   RETURN x * x + y * y
 END DistSq;
 
-PROCEDURE ScaleF32(x, factor: REAL): REAL;
+PROCEDURE ScaleF32(x, factor: SHORTREAL): SHORTREAL;
 BEGIN
   RETURN (-x) * factor
 END ScaleF32;
@@ -515,7 +515,7 @@ VAR
   n1, n2: Node;
   cur: NodePtr;
   d: LONGREAL;
-  f: REAL;
+  f: SHORTREAL;
   bits: CARDINAL;
   score: INTEGER;
 BEGIN
@@ -533,11 +533,14 @@ BEGIN
   IF cur^.val + cur^.next^.val = 33 THEN INC(score, 10) END;
 
   d := DistSq(LFLOAT(3), LFLOAT(4)); (* 25.0 *)
-  f := ABS(ScaleF32(FLOAT(3), 2.5)); (* 7.5 *)
+  f := ABS(ScaleF32(VAL(SHORTREAL, 3), 2.5)); (* 7.5 *)
   IF (TRUNC(d) = 25) & (TRUNC(f * 2.0) = 15) THEN INC(score, 10) END;
 
-  bits := SYSTEM.CAST(CARDINAL, FLOAT(1));
-  IF bits = 3F800000H THEN INC(score, 10) END;
+  bits := SYSTEM.CAST(CARDINAL, VAL(SHORTREAL, 1.0));
+  IF (bits = 3F800000H) & (SYSTEM.CAST(LONGCARD, FLOAT(1)) = 3FF0000000000000H)
+     & (SYSTEM.TSIZE(REAL) = 8) THEN
+    INC(score, 10)
+  END;
 
   HALT(score)
 END LowLevelAndFp.
@@ -2578,7 +2581,7 @@ EXCEPT
 END TrapLongRealDivZero;
 
 PROCEDURE TrapRealOverflow(): BOOLEAN;
-  VAR a, b, c: REAL;
+  VAR a, b, c: SHORTREAL;
 BEGIN
   a := 1.0E30;
   b := 1.0E30;
@@ -2591,7 +2594,7 @@ END TrapRealOverflow;
 
 PROCEDURE TrapRealNarrowOverflow(): BOOLEAN;
   VAR big: LONGREAL;
-      small: REAL;
+      small: SHORTREAL;
 BEGIN
   big := 1.0E100;
   small := big;
@@ -2626,10 +2629,10 @@ EXCEPT
 END TrapComplexDivZero;
 
 PROCEDURE TrapComplexOverflow(): BOOLEAN;
-  VAR z1, z2, z3: COMPLEX;
+  VAR z1, z2, z3: SHORTCOMPLEX;
 BEGIN
-  z1 := CMPLX(COMPLEX, 1.0E30, 0.0);
-  z2 := CMPLX(COMPLEX, 1.0E30, 0.0);
+  z1 := CMPLX(SHORTCOMPLEX, 1.0E30, 0.0);
+  z2 := CMPLX(SHORTCOMPLEX, 1.0E30, 0.0);
   z3 := z1 * z2;
   RETURN FALSE
 EXCEPT
@@ -3410,7 +3413,7 @@ BEGIN
   IF (cres = strAllRight) & (lr > 1.79E308) THEN INC(score, 10) END;
   LongStr.StrToReal('2.0E308', lr, cres);
   IF cres = strOutOfRange THEN INC(score, 10) END;
-  RealStr.StrToReal('1.0E50', r32, cres);
+  RealStr.StrToReal('2.0E308', r32, cres);
   IF cres = strOutOfRange THEN INC(score, 10) END;
 
   FOR i := 0 TO 135 DO longBad[i] := '0' END;
@@ -3584,7 +3587,7 @@ BEGIN
 
   r32 := RealConv.ValueReal(' 3.25');
   lr := LongConv.ValueReal('1.7976931348623157E308');
-  IF (RealConv.FormatReal('1.0E50') = ConvTypes.strOutOfRange)
+  IF (RealConv.FormatReal('2.0E308') = ConvTypes.strOutOfRange)
      & (LongConv.FormatReal('2.0E308') = ConvTypes.strOutOfRange)
      & (r32 > 3.2) & (r32 < 3.3) & (lr > 1.79E308)
      & (RealConv.LengthFixedReal(12.5, 2) = 5)
@@ -3593,7 +3596,7 @@ BEGIN
     INC(score, 10)
   END;
 
-  IF CatchRealConv('1.0E50') & CatchRealConv('nope')
+  IF CatchRealConv('2.0E308') & CatchRealConv('nope')
      & CatchLongConv('2.0E308') & CatchLongConv('') THEN
     INC(score, 10)
   END;
@@ -3607,7 +3610,7 @@ BEGIN
     TextIO.WriteLn(cid);
     TextIO.WriteString(cid, '7.5');
     TextIO.WriteLn(cid);
-    TextIO.WriteString(cid, '(1.0E50, 0.0)');
+    TextIO.WriteString(cid, '(2.0E308, 0.0)');
     TextIO.WriteLn(cid);
     SeqFile.Reread(cid);
 

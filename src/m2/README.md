@@ -309,7 +309,7 @@ unmangled name. Leading XDS language tags (`PROCEDURE ["C"]`,
 `VAR` parameters, XDS read-only export/parameter markers (`VAR x-: T;`, `x-: T`),
 and variadic `SEQ x: BYTE` parameters are also accepted. Foreign C procedures
 support trailing `...` (or `SEQ x: BYTE`) variadic parameters (applying C
-default argument promotion of `REAL` to `LONGREAL`), discarding return values in
+default argument promotion of `SHORTREAL` to `LONGREAL`), discarding return values in
 statement position, passing string literals or `ARRAY OF CHAR` to `POINTER TO
 CHAR` (`PCSTR`), and passing `ARRAY OF CHAR` as a raw C pointer without a hidden
 `HIGH` parameter:
@@ -512,9 +512,11 @@ END Add;
 | `CARDINAL16`, `SYSTEM.CARDINAL16` | 2 | 2 | Unsigned 16-bit (`u16`) |
 | `CARDINAL`, `CARDINAL32`, `SYSTEM.CARDINAL32` | 4 | 4 | Unsigned 32-bit (`u32`) |
 | `LONGCARD`, `CARDINAL64`, `SYSTEM.CARDINAL64` | 8 | 8 | Unsigned 64-bit (`u64`) |
-| `REAL`, `SHORTREAL`, `SYSTEM.REAL32` | 4 | 4 | IEEE-754 binary32 (`f32`) |
+| `SHORTREAL`, `SYSTEM.REAL32` | 4 | 4 | IEEE-754 binary32 (`f32`, C `float`) |
+| `REAL` | 8 | 8 | IEEE-754 binary64 (`f64`, C `double`); see below |
 | `LONGREAL`, `SYSTEM.REAL64` | 8 | 8 | IEEE-754 binary64 (`f64`) |
-| `COMPLEX`, `SHORTCOMPLEX`, `SYSTEM.COMPLEX32` | 8 | 4 | ISO pair of `REAL` (`re`, `im`); gm2's `SHORTCOMPLEX` is the pair of `SHORTREAL` |
+| `SHORTCOMPLEX`, `SYSTEM.COMPLEX32` | 8 | 4 | gm2's pair of `SHORTREAL` (`re`, `im`) |
+| `COMPLEX` | 16 | 8 | ISO pair of `REAL` (`re`, `im`) |
 | `LONGCOMPLEX`, `SYSTEM.COMPLEX64` | 16 | 8 | ISO pair of `LONGREAL` (`re`, `im`) |
 | `BITSET`, `SYSTEM.BITSET64` | 8 | 8 | 64-bit bitmask (`SET OF [0..63]`) |
 | `SYSTEM.BITSET8` / `16` / `32` | 1 / 2 / 4 | 1 / 2 / 4 | Fixed-width packed bitsets (`[0..7]`..`[0..31]`) |
@@ -525,6 +527,11 @@ END Add;
 | `SYSTEM.WORD16` | 2 | 2 | 16-bit raw word |
 | `SYSTEM.CSIZE_T`, `SYSTEM.CSSIZE_T` | 8 | 8 | C `size_t` and `ssize_t`; see below |
 | `SYSTEM.BYTE`, `SYSTEM.LOC` | 1 | 1 | 8-bit raw storage unit |
+
+`REAL` is C's `double` in every dialect, as in GNU Modula-2, so a `FOR "C"`
+module declares a C `double` with `REAL`; PIM and ISO leave its size to the
+implementation, and ISO lets `LONGREAL` have `REAL`'s precision. `REAL` and
+`LONGREAL` stay distinct types.
 
 Composite and user-defined types:
 
@@ -554,8 +561,8 @@ Composite and user-defined types:
   aggregate array of 64-bit words. `MIN`/`MAX` on set types return the base
   type's bounds, and `SYSTEM.ROTATE`/`SYSTEM.SHIFT` support both scalar and
   wide multi-word sets (at runtime and in `CONST` expressions).
-- **Complex types**: ISO `COMPLEX` (`f32` pair) and `LONGCOMPLEX` (`f64` pair)
-  support polymorphic 2-argument `CMPLX(re, im)` (coercing literal pairs
+- **Complex types**: ISO `COMPLEX` and `LONGCOMPLEX` (`f64` pairs) and gm2's
+  `SHORTCOMPLEX` (`f32` pair) support polymorphic 2-argument `CMPLX(re, im)` (coercing literal pairs
   to either `COMPLEX` or `LONGCOMPLEX`), 3-argument `CMPLX(T, re, im)`, `RE`,
   `IM`, `ABS`, unary `+`/`-`, binary `+`/`-`/`*`/`/`, equality `=`/`#`, and
   `CONST` evaluation.
@@ -633,7 +640,7 @@ Composite and user-defined types:
   sign-changing integer conversions), and floating-point/complex checks
   (`realDivException` and `complexDivException` on division by zero;
   `realValueException` and `complexValueException` on non-finite overflow,
-  `LONGREAL -> REAL` narrowing overflow, and out-of-range real-to-integer
+  narrowing overflow to `SHORTREAL`, and out-of-range real-to-integer
   conversions) raise the corresponding `M2EXCEPTION` (or run `FINALLY` blocks
   and exit with status `1` when uncaught).
 

@@ -4715,12 +4715,6 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     .b
                     .intrinsic(Intrinsic::Sqrt as i64, alloc::vec![arg_vals[0]]);
             }
-            ExternPrim::SqrtF32 => {
-                let r = self
-                    .b
-                    .intrinsic(Intrinsic::Sqrtf as i64, alloc::vec![arg_vals[0]]);
-                return self.b.mark_f32(r);
-            }
             ExternPrim::ExcAllocSource => {
                 let es = self.module.exc_state.expect("exc state");
                 let addr = self.b.imm_data(es.next_src);

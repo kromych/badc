@@ -1103,6 +1103,74 @@ END UseForeign.
     assert_eq!(stdout_text(&run), "r=42 x=2.5\n");
 }
 
+/// REAL is C's double and SHORTREAL C's float: a FOR "C" module declares
+/// the C library's sqrt with REAL and sqrtf with SHORTREAL, and a REAL
+/// passes to a variadic C function as a double.
+#[test]
+fn cli_modula2_real_is_c_double_in_foreign_calls() {
+    let dir = TempDir::new("real_double");
+    let def = dir.write(
+        "CMath.def",
+        "
+DEFINITION MODULE FOR \"C\" CMath;
+PROCEDURE sqrt(x: REAL): REAL;
+PROCEDURE sqrtf(x: SHORTREAL): SHORTREAL;
+PROCEDURE printf(fmt: ARRAY OF CHAR; ...): INTEGER;
+END CMath.
+",
+    );
+    let main_mod = dir.write(
+        "Roots.mod",
+        "
+MODULE Roots;
+IMPORT CMath;
+VAR r, x: REAL; s: SHORTREAL;
+BEGIN
+  r := CMath.sqrt(2.0);
+  s := CMath.sqrtf(2.0);
+  x := 0.1;
+  CMath.printf('%.9f %.5f %.17g%c', r, s, x, 10);
+  IF (r > 1.414213562) AND (r < 1.414213563) AND (s > 1.41421) AND (s < 1.41422) THEN
+    HALT(0)
+  ELSE
+    HALT(3)
+  END
+END Roots.
+",
+    );
+    let libm: &[&str] = if cfg!(windows) { &[] } else { &["-lm"] };
+    let sources = [def.to_str().unwrap(), main_mod.to_str().unwrap()];
+    let expected = "1.414213562 1.41421 0.10000000000000001\n";
+    let jit = Command::new(badc_bin())
+        .arg("--jit")
+        .args(sources)
+        .args(libm)
+        .output()
+        .expect("jit real double");
+    assert_eq!(
+        jit.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&jit.stderr)
+    );
+    assert_eq!(stdout_text(&jit), expected);
+    let exe = dir.path.join("real_double_bin");
+    let build = Command::new(badc_bin())
+        .args(sources)
+        .args(libm)
+        .args(["-o", exe.to_str().unwrap()])
+        .output()
+        .expect("build real double");
+    assert!(
+        build.status.success(),
+        "build stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run real double");
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(stdout_text(&run), expected);
+}
+
 #[test]
 fn cli_modula2_extension_based_frontend_selection() {
     let dir = TempDir::new("ext_dispatch");

@@ -641,6 +641,7 @@ iso/run/pass except4.mod
 iso/run/pass except5.mod
 iso/run/pass except7.mod
 iso/run/pass except8.mod
+iso/run/pass fileio.mod
 iso/run/pass hello.mod
 iso/run/pass int8field.mod
 iso/run/pass minmax.mod
@@ -1719,6 +1720,7 @@ pim/run/pass arraychar.mod
 pim/run/pass arraychar2.mod
 pim/run/pass arrayrecord.mod
 pim/run/pass bytearray.mod
+pim/run/pass constdef.mod
 pim/run/pass conststr.mod
 pim/run/pass conststr2.mod
 pim/run/pass cycles.mod
@@ -1761,6 +1763,7 @@ pim/run/pass singlechar.mod
 pim/run/pass str6.mod
 pim/run/pass stringaddr.mod
 pim/run/pass stripped.mod
+pim/run/pass sys.mod
 pim/run/pass testaddr.mod
 pim/run/pass testaddr2.mod
 pim/run/pass testaddr3.mod
@@ -1823,6 +1826,7 @@ pim/run/pass@gm2-libs arraychar.mod
 pim/run/pass@gm2-libs arraychar2.mod
 pim/run/pass@gm2-libs arrayrecord.mod
 pim/run/pass@gm2-libs bytearray.mod
+pim/run/pass@gm2-libs constdef.mod
 pim/run/pass@gm2-libs constdynstr.mod
 pim/run/pass@gm2-libs conststr.mod
 pim/run/pass@gm2-libs conststr2.mod
@@ -1873,6 +1877,7 @@ pim/run/pass@gm2-libs singlechar.mod
 pim/run/pass@gm2-libs str6.mod
 pim/run/pass@gm2-libs stringaddr.mod
 pim/run/pass@gm2-libs stripped.mod
+pim/run/pass@gm2-libs sys.mod
 pim/run/pass@gm2-libs testaddr.mod
 pim/run/pass@gm2-libs testaddr2.mod
 pim/run/pass@gm2-libs testaddr3.mod

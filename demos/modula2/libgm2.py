@@ -48,6 +48,7 @@ FORWARDED = (
     ("wrapc", "isfinite"),
     ("wrapc", "isfinitef"),
     ("wrapc", "isfinitel"),
+    ("wrapc", "isnan"),
     ("wrapc", "isnanf"),
     ("wrapc", "isnanl"),
     ("wrapc", "signbit"),

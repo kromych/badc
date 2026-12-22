@@ -18,7 +18,8 @@ Each check counts the files that do what the suite expects of them:
   run     a program the suite expects to run exits 0 under `--jit` within
           `TIMEOUT` seconds, stdin closed, in a directory holding the data
           files its directory's `.exp` copies, and linked with the C files
-          the `.exp` compiles.
+          the `.exp` compiles; a module the `.exp` only compiles to an
+          object compiles with `-c`.
 
 The gm2-pim testsuite checks run once more as `<check>@gm2-libs`, gm2's PIM
 library ahead of the bundled modules, their programs linked with the libgm2
@@ -121,16 +122,20 @@ def has_modula2(badc: Path, tmp: Path) -> bool:
     return r.returncode == 0
 
 
-def exp_inputs(root: Path) -> tuple[list[Path], list[Path]]:
+def exp_inputs(root: Path) -> tuple[list[Path], list[Path], set[Path]]:
     """The data files the `.exp` scripts in `root` copy to the working
-    directory and the C files they compile to link with each program."""
+    directory, the C files they compile to link with each program, and the
+    modules they compile to an object and do not run."""
     data: list[Path] = []
     c_files: list[Path] = []
+    compiled: set[Path] = set()
     for exp in sorted(root.glob("*.exp")):
         text = exp.read_text(errors="replace")
         data += [root / n for n in re.findall(r"exec cp \$srcdir/\$subdir/(\S+) \.", text)]
         c_files += [root / n for n in re.findall(r"target_compile \$srcdir/\$subdir/(\S+\.c)\s", text)]
-    return data, c_files
+        compiled |= {root / n for n in
+                     re.findall(r"target_compile \$srcdir/\$subdir/(\S+\.mod) \S+ object", text)}
+    return data, c_files, compiled
 
 
 def c_objects(badc: Path, c_files: list[Path], tmp: Path) -> list[Path]:
@@ -248,10 +253,11 @@ def main() -> int:
                         unjudged.setdefault(held[f], []).append(
                             f"{name} {f.relative_to(root).as_posix()}")
                 files = [f for f in files if not held[f]]
-                data, c_files = exp_inputs(root) if kind == "run" else ([], [])
+                data, c_files, compiled = exp_inputs(root) if kind == "run" else ([], [], set())
                 objects = c_objects(badc, c_files, tmp) + (helpers if forwards else [])
                 results = list(pool.map(lambda f: one(
-                    badc, kind, dialect, f, includes, tmp, data, objects, forwards), files))
+                    badc, "lib" if f in compiled else kind, dialect, f, includes, tmp, data,
+                    objects, forwards), files))
                 for f, (ok, took, why) in zip(files, results):
                     key = f"{name} {f.relative_to(root).as_posix()}"
                     verdicts.add(key, ok, took, TIMEOUT, why)

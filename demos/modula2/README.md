@@ -28,7 +28,13 @@ expects:
 | `lib` | an implementation module compiles with `badc -c`, its definition modules found through `-I` |
 | `syntax` | a program the suite expects to compile passes `-fsyntax-only` |
 | `refuse` | a program the suite expects to be rejected is refused under `-Werror` |
-| `run` | a program the suite expects to run exits 0 under `--jit` within 30 s |
+| `run` | a program the suite expects to run exits 0 under `--jit` within 30 s; a module its directory's `.exp` only compiles to an object, as `pim/run/pass` `sys.mod` and `constdef.mod`, compiles with `-c` |
+
+gm2's testsuite has no `.exp` for `run/pass`, so gm2 runs none of its
+programs, and two of them expect what their sources contradict:
+`line.mod` checks `__LINE__` for 11 on its line 27, and `testparam.mod`
+checks `HIGH` of a 20-element array for 20, where its `pim/run/pass` copy
+checks for 19. badc gives 27 and 19, and both miss.
 
 The gm2 libraries are compiled in the plain dialects and in the gm2
 dialects (`--m2-dialect=gm2-iso`, `gm2-pim`); the testsuite runs in the

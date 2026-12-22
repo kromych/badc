@@ -5062,6 +5062,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 sig,
                 is_variadic,
                 c_abi,
+                ..
             } => {
                 let mut abi = build_sig_abi_ex(&self.module.typed.types, sig, false, *c_abi);
                 let fixed_len = abi.params.len();

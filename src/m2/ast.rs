@@ -132,6 +132,8 @@ pub enum UnitKind {
 #[derive(Debug, Clone)]
 pub struct DefinitionModule {
     pub name: Ident,
+    /// Declared `DEFINITION MODULE FOR "C"`.
+    pub for_c: bool,
     pub imports: Vec<Import>,
     pub export: Option<Export>,
     pub decls: Vec<DeclId>,

@@ -421,6 +421,7 @@ impl<'a> Parser<'a> {
         if self.expect(TokenKind::Module).is_err() {
             return None;
         }
+        let mut for_c = false;
         if self.at(TokenKind::For)
             && self
                 .tokens
@@ -428,7 +429,7 @@ impl<'a> Parser<'a> {
                 .is_some_and(|t| matches!(t.kind, TokenKind::StringLit(_)))
         {
             self.advance();
-            self.advance();
+            for_c = matches!(self.advance().span.text(self.source), "\"C\"" | "'C'");
         } else {
             self.eat_lang_tag();
         }
@@ -506,6 +507,7 @@ impl<'a> Parser<'a> {
 
         Some(DefinitionModule {
             name,
+            for_c,
             imports,
             export,
             decls,

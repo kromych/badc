@@ -179,6 +179,7 @@ enum Sym {
         sig: ProcSig,
         is_variadic: bool,
         c_abi: bool,
+        c_escapes: bool,
         default_arg: Option<ConstVal>,
     },
     Module(usize),
@@ -230,7 +231,11 @@ pub fn analyze_modules(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DefBindingMode {
     Local,
-    ForeignC,
+    /// `c_escapes`: GNU Modula-2 reads the constant strings a `FOR "C"`
+    /// module's procedures take with C's escape sequences.
+    ForeignC {
+        c_escapes: bool,
+    },
     ExternM2,
 }
 
@@ -302,7 +307,9 @@ pub fn analyze_modules_with_external(
         } else if external_m2_mods.contains(dm.name.name.as_str()) {
             DefBindingMode::ExternM2
         } else {
-            DefBindingMode::ForeignC
+            DefBindingMode::ForeignC {
+                c_escapes: dm.for_c && sema.dialect.gm2(),
+            }
         };
         sema.check_definition_module(mid, u, dm);
         sema.def_binding_mode = DefBindingMode::Local;
@@ -2078,7 +2085,7 @@ impl Sema {
             );
         }
         if is_def && self.def_binding_mode != DefBindingMode::Local {
-            let c_abi = self.def_binding_mode == DefBindingMode::ForeignC;
+            let c_abi = matches!(self.def_binding_mode, DefBindingMode::ForeignC { .. });
             let symbol = if c_abi {
                 pd.heading.name.name.clone()
             } else {
@@ -2091,6 +2098,8 @@ impl Sema {
                     sig,
                     is_variadic: c_abi && pd.heading.is_variadic,
                     c_abi,
+                    c_escapes: self.def_binding_mode
+                        == DefBindingMode::ForeignC { c_escapes: true },
                     default_arg,
                 },
                 pd.heading.name.span,
@@ -3419,22 +3428,7 @@ impl Sema {
                 "function procedure result cannot be discarded in a statement",
             );
         }
-        let is_variadic = matches!(
-            call_target,
-            Callee::Foreign {
-                is_variadic: true,
-                ..
-            }
-        );
-        let targs = self.check_call_args(
-            unit,
-            &sig.params,
-            default_arg,
-            is_variadic,
-            is_c_foreign,
-            args,
-            span,
-        );
+        let targs = self.check_call_args(unit, &sig.params, default_arg, &call_target, args, span);
         Some(TypedStmt {
             kind: TypedStmtKind::Call {
                 callee: call_target,
@@ -4429,6 +4423,7 @@ impl Sema {
                 sig,
                 is_variadic,
                 c_abi,
+                c_escapes,
                 default_arg,
             } => Some((
                 Callee::Foreign {
@@ -4436,6 +4431,7 @@ impl Sema {
                     sig: sig.clone(),
                     is_variadic,
                     c_abi,
+                    c_escapes,
                 },
                 sig,
                 default_arg,
@@ -4548,17 +4544,24 @@ impl Sema {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn check_call_args(
         &mut self,
         unit: &CompilationUnit,
         params: &[ParamSig],
         default_arg: Option<ConstVal>,
-        is_variadic: bool,
-        is_c_foreign: bool,
+        callee: &Callee,
         args: &[ExprId],
         span: Span,
     ) -> Vec<TypedArg> {
+        let (is_variadic, is_c_foreign, c_escapes) = match *callee {
+            Callee::Foreign {
+                is_variadic,
+                c_abi,
+                c_escapes,
+                ..
+            } => (is_variadic, c_abi, c_escapes),
+            _ => (false, false, false),
+        };
         let has_default = default_arg.is_some();
         let omitted = default_arg.filter(|_| args.len() + 1 == params.len());
         let count_ok = if is_variadic {
@@ -4658,13 +4661,7 @@ impl Sema {
         if is_variadic && args.len() > params.len() {
             for &arg_id in &args[params.len()..] {
                 let expr = self.check_expr(unit, arg_id, None);
-                // A string passes to a C variadic parameter as the address of its data.
-                let expr = if let TypedExprKind::String(_) = expr.kind {
-                    TypedExpr {
-                        ty: self.types.ty_address,
-                        ..expr
-                    }
-                } else if self.types.real_width(expr.ty) == Some(RealWidth::F32) {
+                let expr = if self.types.real_width(expr.ty) == Some(RealWidth::F32) {
                     // C's default argument promotion is by size: a float passes as a double.
                     let from = expr.ty;
                     TypedExpr {
@@ -4687,7 +4684,43 @@ impl Sema {
             let line = Self::line_of(&unit.line_map, span);
             out.push(TypedArg::Value(self.const_to_expr(v, ps.ty, span, line)));
         }
+        if is_c_foreign {
+            let fixed = params.len();
+            out = (out.into_iter().enumerate())
+                .map(|(i, a)| self.c_string_arg(a, is_variadic && i >= fixed, c_escapes))
+                .collect();
+        }
         out
+    }
+
+    /// A string constant bound to a C procedure's open-array parameter or
+    /// variadic slot: read with C's escape sequences for a GNU Modula-2
+    /// `FOR "C"` procedure, and passed to a variadic slot as the address of
+    /// its data. `ADR` of a string is already an address and stays as it is.
+    fn c_string_arg(&self, arg: TypedArg, variadic: bool, escapes: bool) -> TypedArg {
+        let read = |v: Vec<u8>| if escapes { c_escaped(&v) } else { v };
+        match arg {
+            TypedArg::OpenArray {
+                source: OpenArraySource::StringLit(value),
+                elem_ty,
+                is_var,
+                ..
+            } if escapes && self.types.base_type(elem_ty) == self.types.ty_char => {
+                self.string_open_arg(read(value), elem_ty, is_var)
+            }
+            TypedArg::Value(TypedExpr {
+                kind: TypedExprKind::String(value),
+                ty,
+                line,
+                span,
+            }) if variadic && ty != self.types.ty_address => TypedArg::Value(TypedExpr {
+                kind: TypedExprKind::String(read(value)),
+                ty: self.types.ty_address,
+                line,
+                span,
+            }),
+            other => other,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6059,23 +6092,7 @@ impl Sema {
                 self.types.ty_error
             }
         };
-        let is_c_foreign = matches!(call_target, Callee::Foreign { c_abi: true, .. });
-        let is_variadic = matches!(
-            call_target,
-            Callee::Foreign {
-                is_variadic: true,
-                ..
-            }
-        );
-        let targs = self.check_call_args(
-            unit,
-            &sig.params,
-            default_arg,
-            is_variadic,
-            is_c_foreign,
-            args,
-            span,
-        );
+        let targs = self.check_call_args(unit, &sig.params, default_arg, &call_target, args, span);
         TypedExpr {
             kind: TypedExprKind::Call {
                 callee: call_target,
@@ -8418,4 +8435,51 @@ fn is_relation(op: BinaryOp) -> bool {
         op,
         BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
     )
+}
+
+/// The bytes of a string constant read with C's escape sequences, as GNU
+/// Modula-2 reads them: `\a \b \e \f \n \r \t`, up to three octal or two
+/// hex digits, and any other character for itself. An escape of value 0 and
+/// a trailing backslash give no byte.
+fn c_escaped(s: &[u8]) -> Vec<u8> {
+    let digits = |i: &mut usize, radix: u32, max: usize| {
+        let (mut v, start) = (0u32, *i);
+        while *i - start < max
+            && let Some(d) = s.get(*i).and_then(|&b| char::from(b).to_digit(radix))
+        {
+            v = v * radix + d;
+            *i += 1;
+        }
+        (*i > start).then_some(v as u8)
+    };
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while let Some(&c) = s.get(i) {
+        i += 1;
+        if c != b'\\' {
+            out.push(c);
+            continue;
+        }
+        let Some(&e) = s.get(i) else { break };
+        i += 1;
+        let v = match e {
+            b'a' => 7,
+            b'b' => 8,
+            b'e' => 27,
+            b'f' => 12,
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'0'..=b'7' => {
+                i -= 1;
+                digits(&mut i, 8, 3).unwrap_or(0)
+            }
+            b'x' => digits(&mut i, 16, 2).unwrap_or(b'x'),
+            other => other,
+        };
+        if v != 0 {
+            out.push(v);
+        }
+    }
+    out
 }

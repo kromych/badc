@@ -469,7 +469,16 @@ END Add;
   suffix, including lowercase hex digits as an XDS/Stony Brook extension),
   character literals (`C` suffix), and real literals (disambiguated from `..`
   subrange tokens).
-- Escape-free `'...'` and `"..."` string literals.
+- Escape-free `'...'` and `"..."` string literals. In the gm2 dialects a
+  string constant passed to an open-array parameter or variadic slot of a
+  `DEFINITION MODULE FOR "C"` procedure is read with C's escape sequences, as
+  GNU Modula-2 passes it: `\a \b \e \f \n \r \t`, up to three octal or two
+  hex digits, and any other character for itself (`\v` is `v`); an escape of
+  value 0 and a trailing backslash give no byte. The constant keeps its
+  characters elsewhere, under `ADR`, and in `HIGH`. A malformed digit
+  sequence reads as in C, where gm2 16 differs: `\1b` is `01 62` (gm2: `01`),
+  `\0b` is `62` (gm2: nothing), `\8b` is `8b` (gm2: `08`), `\xgb` is `xgb`
+  (gm2: `b`), and `\x4g` is `04 67` (gm2 ends the string).
 - Arbitrarily nested `(* ... *)` comments and clean EOF handling at CP/M/DOS
   `0x1A` (`Ctrl-Z`).
 - Latin-1 fallback when reading legacy non-UTF-8 source files from the CLI.

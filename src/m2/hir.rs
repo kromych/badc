@@ -293,6 +293,8 @@ pub enum Callee {
         sig: super::types::ProcSig,
         is_variadic: bool,
         c_abi: bool,
+        /// Its constant string arguments were read with C's escape sequences.
+        c_escapes: bool,
     },
 }
 

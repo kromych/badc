@@ -1171,6 +1171,156 @@ END Roots.
     assert_eq!(stdout_text(&run), expected);
 }
 
+/// GNU Modula-2 reads a string constant bound to an open-array parameter or
+/// variadic slot of a `FOR "C"` procedure with C's escape sequences; the same
+/// string passed to a Modula-2 procedure or under ADR, and every string in the
+/// PIM and ISO dialects, keeps its backslashes. The expected bytes are gm2
+/// 16.2.1's, under -fpim and -fiso.
+#[test]
+fn cli_modula2_gm2_for_c_string_arguments_read_c_escapes() {
+    let dir = TempDir::new("c_escapes");
+    let c = dir.write(
+        "cdump.c",
+        "#include <stdarg.h>
+#include <stdio.h>
+static void show(const unsigned char *s, int n) {
+    for (int i = 0; i < n; i++) printf(\" %02x\", s[i]);
+    printf(\"\\n\");
+}
+void esc_dump(const unsigned char *s, int n) { show(s, n); }
+void esc_adump(const unsigned char *s, int n) { show(s, n); }
+void esc_vdump(int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    const unsigned char *s = va_arg(ap, const unsigned char *);
+    va_end(ap);
+    show(s, n);
+}
+",
+    );
+    let def = dir.write(
+        "CDump.def",
+        "DEFINITION MODULE FOR \"C\" CDump;
+FROM SYSTEM IMPORT ADDRESS;
+PROCEDURE esc_dump(s: ARRAY OF CHAR; n: INTEGER);
+PROCEDURE esc_adump(s: ADDRESS; n: INTEGER);
+PROCEDURE esc_vdump(n: INTEGER; ...);
+END CDump.
+",
+    );
+    let main_mod = dir.write(
+        "Esc.mod",
+        "MODULE Esc;
+IMPORT CDump;
+FROM SYSTEM IMPORT ADR;
+CONST K = \"x\\ny\" + \"\\000z\";
+PROCEDURE M(s: ARRAY OF CHAR);
+BEGIN
+  CDump.esc_dump(s, HIGH(s) + 1)
+END M;
+BEGIN
+  CDump.esc_dump(\"a\\nb\\tc\", 6);
+  CDump.esc_dump('a\\\"b\\\\c\\q\\v', 8);
+  CDump.esc_dump(\"\\101\\x41\\777\\e\\a\\b\\f\\r\", 9);
+  CDump.esc_dump(\"a\\000b\", 3);
+  CDump.esc_dump(K, 5);
+  CDump.esc_dump(\"ab\\\", 3);
+  CDump.esc_dump(\"\\\", 1);
+  CDump.esc_vdump(4, \"a\\nb\");
+  M(\"x\\ny\");
+  CDump.esc_adump(ADR(\"a\\nb\"), 5)
+END Esc.
+",
+    );
+    let gm2 = " 61 0a 62 09 63 00
+ 61 22 62 5c 63 71 76 00
+ 41 41 ff 1b 07 08 0c 0d 00
+ 61 62 00
+ 78 0a 79 7a 00
+ 61 62 00
+ 00
+ 61 0a 62 00
+ 78 5c 6e 79 00
+ 61 5c 6e 62 00
+";
+    let raw = " 61 5c 6e 62 5c 74
+ 61 5c 22 62 5c 5c 63 5c
+ 5c 31 30 31 5c 78 34 31 5c
+ 61 5c 30
+ 78 5c 6e 79 5c
+ 61 62 5c
+ 5c
+ 61 5c 6e 62
+ 78 5c 6e 79 00
+ 61 5c 6e 62 00
+";
+    let sources = [
+        def.to_str().unwrap(),
+        main_mod.to_str().unwrap(),
+        c.to_str().unwrap(),
+    ];
+    for (dialect, expected) in [
+        ("gm2-pim", gm2),
+        ("gm2-iso", gm2),
+        ("pim", raw),
+        ("iso", raw),
+    ] {
+        for mode in ["--interp", "--jit"] {
+            let out = Command::new(badc_bin())
+                .arg(format!("--m2-dialect={dialect}"))
+                .arg(mode)
+                .args(sources)
+                .output()
+                .expect("run c escapes");
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{dialect} {mode} stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(stdout_text(&out), expected, "{dialect} {mode}");
+        }
+    }
+    let exe = dir.path.join("c_escapes_bin");
+    let build = Command::new(badc_bin())
+        .arg("--m2-dialect=gm2-iso")
+        .args(sources)
+        .args(["-o", exe.to_str().unwrap()])
+        .output()
+        .expect("build c escapes");
+    assert!(
+        build.status.success(),
+        "build stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run c escapes binary");
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(stdout_text(&run), gm2);
+    // Malformed digit sequences read as in C; gm2 16 gives 01, nothing, 08, b,
+    // and an empty string.
+    let malformed = dir.write(
+        "Mal.mod",
+        "MODULE Mal;\nIMPORT CDump;\nBEGIN\n  CDump.esc_dump(\"a\\1b\", 4);\n  \
+         CDump.esc_dump(\"a\\0b\", 3);\n  CDump.esc_dump(\"a\\8b\", 4);\n  \
+         CDump.esc_dump(\"a\\xgb\", 5);\n  CDump.esc_dump(\"a\\x4g\", 4)\nEND Mal.\n",
+    );
+    let out = Command::new(badc_bin())
+        .args(["--m2-dialect=gm2-iso", "--jit"])
+        .args([sources[0], malformed.to_str().unwrap(), sources[2]])
+        .output()
+        .expect("run malformed escapes");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        stdout_text(&out),
+        " 61 01 62 00\n 61 62 00\n 61 38 62 00\n 61 78 67 62 00\n 61 04 67 00\n"
+    );
+}
+
 #[test]
 fn cli_modula2_extension_based_frontend_selection() {
     let dir = TempDir::new("ext_dispatch");

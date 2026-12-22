@@ -752,6 +752,82 @@ END Cross.
     }
 }
 
+/// A variable gm2's `<* bytealignment (n) *>` aligns, by its type, its own
+/// pragma, or a field's, sits at a multiple of n in a section of at least
+/// that alignment in each target's object.
+#[cfg(all(
+    feature = "linker",
+    feature = "std",
+    feature = "target-x86_64",
+    feature = "target-aarch64",
+    feature = "target-wasm"
+))]
+#[test]
+fn byte_aligned_variables_keep_their_alignment_in_the_object() {
+    use crate::c5::{
+        NativeMachine, OutputKind, Target, parse_native_object_for, parse_wasm_object,
+    };
+
+    let src = "
+MODULE G;
+TYPE T = INTEGER <* bytealignment (1024) *>;
+VAR
+  c: CHAR;
+  g: CHAR <* bytealignment (4096) *>;
+  t: T;
+  r: RECORD a: CHAR; b: CHAR <* bytealignment (512) *> END;
+BEGIN
+  c := g; t := 1; r.b := c
+END G.
+";
+    let want = [("G__g", 4096), ("G__t", 1024), ("G__r", 512)];
+    let (x64, a64) = (NativeMachine::X86_64, NativeMachine::Aarch64);
+    let targets = [
+        (Target::LinuxX64, Some(x64)),
+        (Target::LinuxAarch64, Some(a64)),
+        (Target::MacOSAarch64, Some(a64)),
+        (Target::WindowsX64, Some(x64)),
+        (Target::WindowsAarch64, Some(a64)),
+        (Target::Wasm32Wasi, None),
+        (Target::Wasm64Wasi, None),
+    ];
+    for (target, machine) in targets {
+        let prog = compile_with_options(src, CompileOptions::for_target(target))
+            .unwrap_or_else(|e| panic!("compile for {target:?} failed: {e:?}"));
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..NativeOptions::new()
+        };
+        let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+            .unwrap_or_else(|e| panic!("emit object for {target:?} failed: {e}"));
+        for (name, align) in want {
+            let (section_align, offset) = match machine {
+                Some(m) => {
+                    let obj = parse_native_object_for(&bytes, m).expect("parse object");
+                    let sym = (obj.symbols.iter())
+                        .find(|s| s.name.trim_start_matches('_') == name.trim_start_matches('_'))
+                        .unwrap_or_else(|| panic!("{target:?}: no {name}"));
+                    let sec = sym.input_section.expect("defined in a section") as usize;
+                    (obj.sections[sec].align, sym.value)
+                }
+                None => {
+                    let obj = parse_wasm_object(&bytes, "g.o").expect("parse object");
+                    let sym = (obj.symbols.iter())
+                        .find(|s| s.name == name)
+                        .unwrap_or_else(|| panic!("{target:?}: no {name}"));
+                    let seg = &obj.data_segments[sym.data_seg as usize];
+                    (1 << seg.align_log2, u64::from(sym.data_off))
+                }
+            };
+            assert!(
+                section_align >= align,
+                "{target:?} {name}: section {section_align}"
+            );
+            assert_eq!(offset % align, 0, "{target:?} {name}: offset {offset}");
+        }
+    }
+}
+
 #[cfg(all(
     feature = "std",
     feature = "native-emit",

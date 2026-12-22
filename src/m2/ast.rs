@@ -303,6 +303,8 @@ pub enum TypeKind {
     },
     Record {
         fields: Vec<FieldList>,
+        /// gm2's `<* bytealignment (n) *>` before the first field.
+        default_align: Option<ExprId>,
     },
     Set {
         packed: bool,
@@ -315,6 +317,11 @@ pub enum TypeKind {
         params: Vec<ProcTypeParam>,
         return_type: Option<QualIdent>,
         optional_return: bool,
+    },
+    /// A declared type followed by gm2's `<* bytealignment (n) *>`.
+    Aligned {
+        inner: TypeId,
+        align: ExprId,
     },
 }
 

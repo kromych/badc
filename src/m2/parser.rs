@@ -809,7 +809,7 @@ impl<'a> Parser<'a> {
             None
         } else {
             self.expect(TokenKind::Eq)?;
-            Some(self.parse_type()?)
+            Some(self.parse_declared_type()?)
         };
         let end = self.expect(TokenKind::Semicolon)?.span;
         Ok(self.arena.alloc_decl(Decl {
@@ -842,7 +842,7 @@ impl<'a> Parser<'a> {
             vars.push(self.parse_var_spec()?);
         }
         self.expect(TokenKind::Colon)?;
-        let ty = self.parse_type()?;
+        let ty = self.parse_declared_type()?;
         let end = self.expect(TokenKind::Semicolon)?.span;
         Ok(self.arena.alloc_decl(Decl {
             kind: DeclKind::Var(VarDecl { vars, ty }),
@@ -1203,6 +1203,90 @@ impl<'a> Parser<'a> {
         }))
     }
 
+    /// The type of a TYPE, variable or field declaration, with gm2's
+    /// `<* bytealignment (n) *>` after it.
+    fn parse_declared_type(&mut self) -> Result<TypeId, ()> {
+        let inner = self.parse_type()?;
+        let align = self.parse_byte_alignment()?;
+        Ok(self.aligned(inner, align))
+    }
+
+    /// A field's type, with gm2's `<* name [ ( n ) ] {, ...} *>` after it:
+    /// the first `bytealignment (n)` applies, as in gm2, and `unused` is read
+    /// and not acted on.
+    fn parse_field_type(&mut self) -> Result<TypeId, ()> {
+        let inner = self.parse_type()?;
+        if self.eat(TokenKind::PragmaOpen).is_none() {
+            return Ok(inner);
+        }
+        let mut align = None;
+        loop {
+            let name = self.expect_ident()?;
+            let arg = if self.eat(TokenKind::LParen).is_some() {
+                let e = self.parse_expr()?;
+                self.expect(TokenKind::RParen)?;
+                Some(e)
+            } else {
+                None
+            };
+            let refused = match (name.name.as_str(), arg) {
+                ("bytealignment", Some(e)) => {
+                    align.get_or_insert(e);
+                    None
+                }
+                ("bytealignment", None) => Some(String::from(
+                    "expecting an expression with the pragma 'bytealignment'",
+                )),
+                ("unused", None) => None,
+                ("unused", Some(_)) => Some(String::from(
+                    "not expecting pragma 'unused' to contain an expression",
+                )),
+                (other, _) => Some(format!("cannot use pragma '{other}' on a record field")),
+            };
+            if let Some(msg) = refused {
+                self.error(ErrorKind::Syntax, name.span, msg);
+                return Err(());
+            }
+            if self.eat(TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        self.expect(TokenKind::PragmaEnd)?;
+        Ok(self.aligned(inner, align))
+    }
+
+    fn aligned(&mut self, inner: TypeId, align: Option<ExprId>) -> TypeId {
+        let Some(align) = align else {
+            return inner;
+        };
+        let span = self.arena.types[inner.index()].span.merge(self.prev_span());
+        self.arena.alloc_type(Type {
+            kind: TypeKind::Aligned { inner, align },
+            span,
+        })
+    }
+
+    /// `<* bytealignment ( ConstExpression ) *>`, when one is next.
+    fn parse_byte_alignment(&mut self) -> Result<Option<ExprId>, ()> {
+        if self.eat(TokenKind::PragmaOpen).is_none() {
+            return Ok(None);
+        }
+        let name = self.expect_ident()?;
+        if name.name != "bytealignment" {
+            let msg = format!(
+                "expecting bytealignment identifier, rather than {}",
+                name.name
+            );
+            self.error(ErrorKind::Syntax, name.span, msg);
+            return Err(());
+        }
+        self.expect(TokenKind::LParen)?;
+        let align = self.parse_expr()?;
+        self.expect(TokenKind::RParen)?;
+        self.expect(TokenKind::PragmaEnd)?;
+        Ok(Some(align))
+    }
+
     fn parse_type(&mut self) -> Result<TypeId, ()> {
         let start = self.current().span;
         self.enter_nested(start)?;
@@ -1232,10 +1316,14 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Record => {
                 let start = self.advance().span;
+                let default_align = self.parse_byte_alignment()?;
                 let fields = self.parse_field_list_seq();
                 let end = self.expect(TokenKind::End)?.span;
                 Ok(self.arena.alloc_type(Type {
-                    kind: TypeKind::Record { fields },
+                    kind: TypeKind::Record {
+                        fields,
+                        default_align,
+                    },
                     span: start.merge(end),
                 }))
             }
@@ -1469,7 +1557,7 @@ impl<'a> Parser<'a> {
         let names = self.parse_ident_list()?;
         let start = names[0].span;
         self.expect(TokenKind::Colon)?;
-        let ty = self.parse_type()?;
+        let ty = self.parse_field_type()?;
         let end = self.arena.types[ty.index()].span;
         Ok(FieldList::Fixed {
             names,

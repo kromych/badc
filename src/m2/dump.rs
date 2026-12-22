@@ -336,9 +336,24 @@ impl<'a> Dumper<'a> {
                 self.dump_type(*elem);
                 self.out.push(')');
             }
-            TypeKind::Record { fields } => {
+            TypeKind::Record {
+                fields,
+                default_align,
+            } => {
                 self.out.push_str("(record");
+                if let Some(a) = default_align {
+                    self.out.push_str(" (bytealignment ");
+                    self.dump_expr(*a);
+                    self.out.push(')');
+                }
                 self.dump_field_lists(fields);
+                self.out.push(')');
+            }
+            TypeKind::Aligned { inner, align } => {
+                self.out.push_str("(aligned ");
+                self.dump_type(*inner);
+                self.out.push(' ');
+                self.dump_expr(*align);
                 self.out.push(')');
             }
             TypeKind::Set { packed, base } => {

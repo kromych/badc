@@ -332,6 +332,11 @@ extensions/pass@gm2-libs set8.mod
 extensions/pass@gm2-libs set8a.mod
 extensions/pass@gm2-libs set8b.mod
 extensions/pass@gm2-libs testco.mod
+extensions/run/pass align3.mod
+extensions/run/pass align4.mod
+extensions/run/pass align5.mod
+extensions/run/pass align6.mod
+extensions/run/pass align7.mod
 extensions/run/pass callingc.mod
 extensions/run/pass callingc10.mod
 extensions/run/pass callingc11.mod
@@ -353,6 +358,11 @@ extensions/run/pass testopen.mod
 extensions/run/pass vararg.mod
 extensions/run/pass vararg2.mod
 extensions/run/pass vararg3.mod
+extensions/run/pass@gm2-libs align3.mod
+extensions/run/pass@gm2-libs align4.mod
+extensions/run/pass@gm2-libs align5.mod
+extensions/run/pass@gm2-libs align6.mod
+extensions/run/pass@gm2-libs align7.mod
 extensions/run/pass@gm2-libs callingc.mod
 extensions/run/pass@gm2-libs callingc10.mod
 extensions/run/pass@gm2-libs callingc11.mod

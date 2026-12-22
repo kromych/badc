@@ -29,6 +29,7 @@ use super::types::{IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth,
 #[derive(Debug, Clone)]
 struct CaptureLayout {
     size: u64,
+    align: u64,
     param_offsets: Vec<Option<u64>>,
     local_offsets: Vec<Option<u64>>,
 }
@@ -523,7 +524,7 @@ impl<'a> ModuleIrGen<'a> {
             }
             let ty = self.typed.types.get(self.typed.types.resolve_opaque(g.ty));
             let size = (ty.size as usize).max(1);
-            let align = (ty.align as usize).max(8);
+            let align = (self.typed.types.align_of(g.ty) as usize).max(8);
             let off = self.zero.reserve(align, size);
             self.global_offsets[i] = Some(off);
             let mut sym = Symbol {
@@ -553,6 +554,7 @@ impl<'a> ModuleIrGen<'a> {
             if !p.has_capture_frame {
                 self.capture_layouts.push(CaptureLayout {
                     size: 0,
+                    align: 8,
                     param_offsets: alloc::vec![None; p.params.len()],
                     local_offsets: alloc::vec![None; p.locals.len()],
                 });
@@ -560,6 +562,7 @@ impl<'a> ModuleIrGen<'a> {
             }
             // Offset 0 always holds the parent's static link (8 bytes).
             let mut cur = 8u64;
+            let mut frame_align = 8u64;
             let mut param_offsets = alloc::vec![None; p.params.len()];
             for (i, pv) in p.params.iter().enumerate() {
                 if !pv.captured {
@@ -571,9 +574,10 @@ impl<'a> ModuleIrGen<'a> {
                     _ if pv.is_var => (8, 8),
                     _ => {
                         let t = self.typed.types.get(resolved);
-                        (t.size.max(1), t.align.max(1))
+                        (t.size.max(1), self.typed.types.align_of(pv.ty))
                     }
                 };
+                frame_align = frame_align.max(al);
                 cur = cur.next_multiple_of(al);
                 param_offsets[i] = Some(cur);
                 cur += sz;
@@ -584,9 +588,9 @@ impl<'a> ModuleIrGen<'a> {
                     continue;
                 }
                 let resolved = self.typed.types.resolve_opaque(lv.ty);
-                let t = self.typed.types.get(resolved);
-                let sz = t.size.max(1);
-                let al = t.align.max(1);
+                let sz = self.typed.types.get(resolved).size.max(1);
+                let al = self.typed.types.align_of(lv.ty);
+                frame_align = frame_align.max(al);
                 cur = cur.next_multiple_of(al);
                 local_offsets[i] = Some(cur);
                 cur += sz;
@@ -594,6 +598,7 @@ impl<'a> ModuleIrGen<'a> {
             cur = cur.next_multiple_of(8);
             self.capture_layouts.push(CaptureLayout {
                 size: cur,
+                align: frame_align,
                 param_offsets,
                 local_offsets,
             });
@@ -679,10 +684,13 @@ impl<'a> ModuleIrGen<'a> {
                 continue;
             }
             let resolved = self.typed.types.resolve_opaque(lv.ty);
+            let align = self.typed.types.align_of(lv.ty) as i64;
             if self.typed.types.is_aggregate(resolved) {
                 let t = self.typed.types.get(resolved);
-                let slot = b.alloc_synthetic_struct(t.size as i64, t.align as i64);
+                let slot = b.alloc_synthetic_struct(t.size as i64, align);
                 local_slots.push(LocalStorage::Aggregate(slot));
+            } else if align > 8 {
+                local_slots.push(LocalStorage::Scalar(b.alloc_synthetic_struct(8, align)));
             } else {
                 local_slots.push(LocalStorage::Scalar(b.alloc_synthetic_local()));
             }
@@ -810,8 +818,8 @@ impl<'a> ModuleIrGen<'a> {
         });
 
         let capture_frame_slot = if proc.has_capture_frame {
-            let sz = self.capture_layouts[proc.id.index()].size as i64;
-            Some(b.alloc_synthetic_struct(sz, 8))
+            let layout = &self.capture_layouts[proc.id.index()];
+            Some(b.alloc_synthetic_struct(layout.size as i64, layout.align as i64))
         } else {
             None
         };

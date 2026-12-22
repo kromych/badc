@@ -420,6 +420,44 @@ fn modula2_wasm_arrays_in_a_c_variadic_part_pass_their_address() {
     }
 }
 
+/// gm2's `<* bytealignment (n) *>` lays out and aligns in linear memory as
+/// on x86-64 Linux, for both address sizes.
+#[test]
+fn modula2_wasm_byte_alignment_lays_out_as_gm2_does() {
+    let dir = tempdir("m2-byte-alignment");
+    let src = |name: &str, body: &str| write_src(&dir, name, body);
+    src(
+        "lay.def",
+        include_str!("cli_modula2/byte_alignment/lay.def"),
+    );
+    src(
+        "Align.mod",
+        include_str!("cli_modula2/byte_alignment/Align.mod"),
+    );
+    src("lay.c", include_str!("cli_modula2/byte_alignment/lay.c"));
+    let want = include_str!("cli_modula2/byte_alignment/Align.out").replace("\r\n", "\n");
+    for tgt in ["wasm32-wasi", "wasm64-wasi"] {
+        for opt in ["-O0", "-O"] {
+            let out = format!("align-{tgt}{opt}.wasm");
+            let args = [
+                "--target",
+                tgt,
+                opt,
+                "lay.def",
+                "Align.mod",
+                "lay.c",
+                "-o",
+                &out,
+            ];
+            must_badc(&dir, &args);
+            if common::engine_runs(&dir.join(&out)) {
+                let run = run_wasi(&dir.join(&out), &["align"], &[], &[]);
+                assert_eq!((run.exit, run.stdout), (0, want.clone()), "{tgt} {opt}");
+            }
+        }
+    }
+}
+
 #[test]
 fn modula2_wasm_freestanding_wasi_and_c_interop() {
     let dir = tempdir("m2");

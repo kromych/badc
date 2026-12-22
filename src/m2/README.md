@@ -345,6 +345,20 @@ PROCEDURE MessageBoxA(hwnd, text, caption: ADDRESS; type: CARDINAL): INTEGER;
 END User32.
 ```
 
+gm2's `<* bytealignment (n) *>`, n a power of two up to 8192, raises an
+alignment to n where gm2 admits it, as GCC's `aligned` attribute does: after
+the type of a `TYPE` declaration, an alias identical to the type with that
+alignment and its size; after a variable's type, the variable; after a
+field's type, the field, the record's alignment and its size rounded up to
+it; and before a record's first field, every field. After `POINTER TO T` or
+`ARRAY ... OF T` it aligns the pointer or the array, not `T`. An array of
+elements whose alignment exceeds their size is refused, as gm2 refuses it,
+and a value parameter keeps its type's natural alignment, as in gm2.
+`<* bytealignment (0) *>`, which packs fields bit by bit, is refused. After
+a field's type gm2 takes a comma list, `<* unused, bytealignment (8) *>`:
+the first `bytealignment (n)` applies and `unused` is not acted on. The
+pragma's name is case-sensitive, as in gm2.
+
 ### Calling Modula-2 from C (C-Owned `main`)
 
 Exported procedures in a Modula-2 `IMPLEMENTATION MODULE M` are emitted with C
@@ -401,7 +415,7 @@ badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 |---|---|---|
 | Extra keywords (`EXCEPT`, `FINALLY`, `FORWARD`, `PACKEDSET`, `REM`, `RETRY`) | Reserved keywords | Ordinary identifiers |
 | Underscores in identifiers | Allowed | Allowed, as GNU Modula-2 reads them |
-| Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas`; evaluates conditional `<* IF / ELSIF / ELSE / END *>`, `<* +FLAG / -FLAG *>`, and `<* DEFINE / SET *>` | Evaluated as in ISO, as GNU Modula-2 evaluates them |
+| Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas`; evaluates conditional `<* IF / ELSIF / ELSE / END *>`, `<* +FLAG / -FLAG *>`, and `<* DEFINE / SET *>`; reads a pragma listing gm2's `bytealignment` as tokens of the declaration it follows | Evaluated as in ISO, as GNU Modula-2 evaluates them |
 | Alternative tokens `(: :)`, `(! !)`, `!`, `@` | Accepted (`[ ]`, `{ }`, `\|`, `^`) | Rejected (`&`, `~`, `<>` accepted in both) |
 | Multi-dimensional open arrays (`ARRAY OF ARRAY OF T`) | Accepted | Rejected |
 | Constructor repetition (`v BY n`) | Accepted | Rejected |
@@ -854,7 +868,7 @@ the smoke's files whose first diagnostic is the construct:
 - gm2's additions to bundled modules: `InOut.OpenInput`, `MathLib0.pi`,
   `RndFile.IOChan`, `Processes.SIGNAL`, and `ASCII.eof`: 8.
 - An implementation module run as the program: 8.
-- The `<* bytealignment(n) *>` pragma: 8.
+- Fields packed bit by bit by `<* bytealignment (0) *>`: 3.
 - An opaque type passed where another opaque type is expected, which gm2
   accepts only under `-fextended-opaque`: 7.
 - ACK's `D` suffix on whole-number and real literals: 6.

@@ -259,6 +259,8 @@ pub struct TypeTable {
     pub gm2_references: bool,
     /// The module whose opaque types resolve to their implementation; all do when `None`.
     pub opaque_view: Option<String>,
+    /// The alignment gm2's `<* bytealignment (n) *>` asks of each alias it made.
+    align_requests: BTreeMap<M2TypeId, u64>,
 }
 
 impl Default for TypeTable {
@@ -472,6 +474,7 @@ impl TypeTable {
             ty_byte,
             gm2_references: false,
             opaque_view: None,
+            align_requests: BTreeMap::new(),
         }
     }
 
@@ -508,20 +511,65 @@ impl TypeTable {
         self.add(M2TypeKind::StringLit { len }, len, 1)
     }
 
+    /// An alias of `base`, identical to it, whose alignment is at least `align`.
+    pub fn add_aligned(&mut self, base: M2TypeId, align: u64) -> M2TypeId {
+        let t = self.get(base);
+        let (size, natural) = (t.size, t.align);
+        let id = self.add(M2TypeKind::Alias(base), size, natural.max(align));
+        self.align_requests.insert(id, align);
+        id
+    }
+
+    /// Give `to`, a copy of `from`, the alignment request `from` carries.
+    pub fn copy_align_request(&mut self, from: M2TypeId, to: M2TypeId) {
+        if let Some(&a) = self.align_requests.get(&from) {
+            self.align_requests.insert(to, a);
+        }
+    }
+
+    /// The largest alignment requested on the way from `id` to the type it
+    /// resolves to; 1 when none is.
+    pub fn requested_align(&self, id: M2TypeId) -> u64 {
+        let mut cur = id;
+        let mut req = 1;
+        for _ in 0..self.types.len() {
+            req = req.max(self.align_requests.get(&cur).copied().unwrap_or(1));
+            let next = self.resolve_opaque_step(cur);
+            if next == cur {
+                break;
+            }
+            cur = next;
+        }
+        req
+    }
+
+    /// The alignment of an object of type `id`: its type's, raised by the
+    /// alignment requested on the way to it.
+    pub fn align_of(&self, id: M2TypeId) -> u64 {
+        let natural = self.get(self.resolve_opaque(id)).align.max(1);
+        natural.max(self.requested_align(id))
+    }
+
+    fn resolve_opaque_step(&self, id: M2TypeId) -> M2TypeId {
+        match &self.get(id).kind {
+            M2TypeKind::Opaque {
+                concrete: Some(inner),
+                module,
+                ..
+            } if self.opaque_view.as_ref().is_none_or(|m| m == module) => *inner,
+            M2TypeKind::Alias(inner) => *inner,
+            _ => id,
+        }
+    }
+
     pub fn resolve_opaque(&self, id: M2TypeId) -> M2TypeId {
         let mut cur = id;
         for _ in 0..self.types.len() {
-            match &self.get(cur).kind {
-                M2TypeKind::Opaque {
-                    concrete: Some(inner),
-                    module,
-                    ..
-                } if self.opaque_view.as_ref().is_none_or(|m| m == module) => {
-                    cur = *inner;
-                }
-                M2TypeKind::Alias(inner) => cur = *inner,
-                _ => break,
+            let next = self.resolve_opaque_step(cur);
+            if next == cur {
+                break;
             }
+            cur = next;
         }
         cur
     }

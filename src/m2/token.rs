@@ -146,6 +146,11 @@ pub enum TokenKind {
     Bar,
     Caret,
 
+    // The `<*` and `*>` of a pragma listing gm2's `bytealignment`, whose
+    // body is read as tokens.
+    PragmaOpen,
+    PragmaEnd,
+
     Eof,
 }
 
@@ -285,6 +290,8 @@ impl TokenKind {
             TokenKind::Colon => "':'",
             TokenKind::Bar => "'|'",
             TokenKind::Caret => "'^'",
+            TokenKind::PragmaOpen => "'<*'",
+            TokenKind::PragmaEnd => "'*>'",
             TokenKind::Eof => "end of file",
         }
     }

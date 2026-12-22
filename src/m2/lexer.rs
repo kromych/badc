@@ -127,6 +127,7 @@ pub fn lex_for_target(
         errors: Vec::new(),
         cond_stack: Vec::new(),
         pragma_env,
+        layout_pragma: None,
     };
     lexer.run();
     LexOutput {
@@ -173,6 +174,8 @@ struct Lexer<'a> {
     errors: Vec<ParseError>,
     cond_stack: Vec<CondFrame>,
     pragma_env: BTreeMap<String, PragmaVal>,
+    /// Where the open layout pragma, read as tokens, starts.
+    layout_pragma: Option<usize>,
 }
 
 impl<'a> Lexer<'a> {
@@ -249,6 +252,11 @@ impl<'a> Lexer<'a> {
                 b'-' => {
                     self.pos += 1;
                     self.push(TokenKind::Minus, start);
+                }
+                b'*' if self.layout_pragma.is_some() && self.peek(1) == Some(b'>') => {
+                    self.pos += 2;
+                    self.layout_pragma = None;
+                    self.push(TokenKind::PragmaEnd, start);
                 }
                 b'*' => {
                     self.pos += 1;
@@ -396,6 +404,10 @@ impl<'a> Lexer<'a> {
                 frame.open_span,
                 "unterminated conditional pragma '<* IF ... *>'",
             );
+        }
+        if let Some(start) = self.layout_pragma {
+            let span = Span::new(start as u32, self.bytes.len() as u32);
+            self.push_error(ErrorKind::Lex, span, "unterminated pragma");
         }
         let eof = self.bytes.len() as u32;
         self.tokens
@@ -736,6 +748,14 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         self.pos += 2;
         let body_start = self.pos;
+        if self.is_active()
+            && self.layout_pragma.is_none()
+            && lists_byte_alignment(&self.bytes[body_start..])
+        {
+            self.layout_pragma = Some(start);
+            self.push(TokenKind::PragmaOpen, start);
+            return;
+        }
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
             if b == b'"' || b == b'\'' {
@@ -940,6 +960,35 @@ impl<'a> Lexer<'a> {
         }
         false
     }
+}
+
+/// Whether the pragma body that `rest` starts lists gm2's `bytealignment`
+/// as an item of its comma list.
+fn lists_byte_alignment(rest: &[u8]) -> bool {
+    let Some(end) = rest.windows(2).position(|w| w == b"*>") else {
+        return false;
+    };
+    let body = &rest[..end];
+    let mut depth = 0usize;
+    let mut item = true;
+    for (i, &b) in body.iter().enumerate() {
+        if item && !b.is_ascii_whitespace() {
+            item = false;
+            let word = body[i..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_');
+            if body[i..i + word.count()] == *b"bytealignment" {
+                return true;
+            }
+        }
+        match b {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => item = true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn is_pragma_ident(s: &str) -> bool {

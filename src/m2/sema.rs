@@ -1502,7 +1502,16 @@ impl Sema {
                     || Self::visit_type_names(unit, *elem, f)
             }
             TypeKind::Set { base, .. } => Self::visit_type_names(unit, *base, f),
-            TypeKind::Record { fields } => Self::visit_fields_names(unit, fields, f),
+            TypeKind::Record {
+                fields,
+                default_align,
+            } => {
+                Self::visit_fields_names(unit, fields, f)
+                    || default_align.is_some_and(|a| Self::visit_expr_names(unit, a, f))
+            }
+            TypeKind::Aligned { inner, align } => {
+                Self::visit_type_names(unit, *inner, f) || Self::visit_expr_names(unit, *align, f)
+            }
             TypeKind::Procedure {
                 params,
                 return_type,
@@ -1589,6 +1598,7 @@ impl Sema {
         } else {
             let target = self.types.get(resolved).clone();
             *self.types.get_mut(tid) = target;
+            self.types.copy_align_request(resolved, tid);
             if self.unhosted.contains(&resolved) {
                 self.unhosted.insert(tid);
             }
@@ -2480,7 +2490,14 @@ impl Sema {
                         }
                     };
                     let esz = self.types.get(cur_elem).size;
-                    let eal = self.types.get(cur_elem).align.max(1);
+                    let eal = self.types.align_of(cur_elem);
+                    if self.types.requested_align(cur_elem) > 1 && !esz.is_multiple_of(eal) {
+                        self.error(
+                            ErrorKind::Semantic,
+                            ty.span,
+                            "alignment of array elements is greater than element size",
+                        );
+                    }
                     let most = crate::c5::types::MAX_OBJECT_BYTES as u64;
                     let stride = esz.checked_next_multiple_of(eal).unwrap_or(u64::MAX);
                     let total = match stride.checked_mul(len) {
@@ -2508,10 +2525,14 @@ impl Sema {
                 }
                 cur_elem
             }
-            TypeKind::Record { fields } => {
+            TypeKind::Record {
+                fields,
+                default_align,
+            } => {
                 let mut seen = BTreeSet::new();
+                let default = default_align.map_or(1, |a| self.byte_alignment(unit, a));
                 let (flat_fields, size, align, variants) =
-                    self.layout_field_lists(unit, fields, 0, &mut seen);
+                    self.layout_field_lists(unit, fields, 0, default, &mut seen);
                 let align = align.max(1);
                 let aligned_size = size.checked_next_multiple_of(align).unwrap_or_else(|| {
                     self.error(
@@ -2584,6 +2605,14 @@ impl Sema {
                     align,
                 )
             }
+            TypeKind::Aligned { inner, align } => {
+                let base = self.resolve_type(unit, *inner);
+                let n = self.byte_alignment(unit, *align);
+                if base == self.types.ty_error || n <= 1 {
+                    return base;
+                }
+                self.types.add_aligned(base, n)
+            }
             TypeKind::Pointer { target } => {
                 let pw = self.types.ptr_width;
                 if self.defer_inline_pointers
@@ -2633,11 +2662,13 @@ impl Sema {
         }
     }
 
+    /// Lay out `fields` from `start_offset`, each aligned to at least `default`.
     fn layout_field_lists(
         &mut self,
         unit: &CompilationUnit,
         fields: &[FieldList],
         start_offset: u64,
+        default: u64,
         seen: &mut BTreeSet<String>,
     ) -> (Vec<RecordField>, u64, u64, Vec<VariantPart>) {
         let mut out = Vec::new();
@@ -2651,7 +2682,7 @@ impl Sema {
                     let mut visiting = BTreeSet::new();
                     self.compute_layout(fty, &mut visiting, unit.ty(*ty).span);
                     let fsz = self.types.get(fty).size;
-                    let fal = self.types.get(fty).align.max(1);
+                    let fal = self.types.align_of(fty).max(default);
                     max_align = max_align.max(fal);
                     for n in names {
                         if !seen.insert(n.name.clone()) {
@@ -2681,7 +2712,7 @@ impl Sema {
                     let tag_ty = self.resolve_named_type(tag_type);
                     if let Some(tag_id) = tag {
                         let tsz = self.types.get(tag_ty).size;
-                        let tal = self.types.get(tag_ty).align.max(1);
+                        let tal = self.types.align_of(tag_ty).max(default);
                         max_align = max_align.max(tal);
                         if !seen.insert(tag_id.name.clone()) {
                             self.error(
@@ -2713,13 +2744,13 @@ impl Sema {
                     let mut seen_labels = BTreeMap::new();
                     for v in variants {
                         self.check_case_labels(unit, &v.labels, tag_ty, false, &mut seen_labels);
-                        let arm = self.layout_field_lists(unit, &v.fields, 0, seen);
+                        let arm = self.layout_field_lists(unit, &v.fields, 0, default, seen);
                         union_align = union_align.max(arm.2);
                         union_size = union_size.max(arm.1);
                         arm_layouts.push(arm);
                     }
                     if let Some(ef) = else_fields {
-                        let arm = self.layout_field_lists(unit, ef, 0, seen);
+                        let arm = self.layout_field_lists(unit, ef, 0, default, seen);
                         union_align = union_align.max(arm.2);
                         union_size = union_size.max(arm.1);
                         arm_layouts.push(arm);
@@ -2791,7 +2822,7 @@ impl Sema {
                 ..
             } => {
                 let (es, ea) = self.compute_layout(elem, visiting, span);
-                let ea = ea.max(1);
+                let ea = ea.max(self.types.requested_align(elem));
                 let stride = es.checked_next_multiple_of(ea).unwrap_or(u64::MAX / 2);
                 let total = stride.saturating_mul(len).min(u64::MAX / 2);
                 self.types.get_mut(resolved).kind = M2TypeKind::Array {
@@ -3011,6 +3042,35 @@ impl Sema {
         }
         let n = self.ordinal_of(&v, ty, unit.expr(id).span)?;
         Some((n, ty))
+    }
+
+    /// The alignment gm2's `<* bytealignment (n) *>` requests: a power of two
+    /// no larger than 8192, the largest badc gives an object; 1 after an error.
+    fn byte_alignment(&mut self, unit: &CompilationUnit, id: ExprId) -> u64 {
+        let span = unit.expr(id).span;
+        let (v, ty) = self.const_value(unit, id);
+        if ty != self.types.ty_error && !self.types.is_integer(ty) {
+            self.error(
+                ErrorKind::Type,
+                span,
+                "a byte alignment is not a whole-number constant",
+            );
+            return 1;
+        }
+        let Some(n) = self.ordinal_of(&v, ty, span) else {
+            return 1;
+        };
+        let msg = match n {
+            // TODO(#3310): pack the fields of `<* bytealignment (0) *>` bit by bit.
+            0 => "`<* bytealignment (0) *>` packs fields bit by bit, which badc does not implement",
+            _ if n < 0 || !(n as u128).is_power_of_two() => {
+                "requested alignment is not a power of 2"
+            }
+            _ if n > 8192 => "requested alignment exceeds 8192, the largest badc gives an object",
+            _ => return n as u64,
+        };
+        self.error(ErrorKind::Semantic, span, msg);
+        1
     }
 
     /// A FOR statement's step, a whole-number constant (PIM4 9.8).

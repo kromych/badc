@@ -766,7 +766,7 @@ pub fn compile_unit(
     }
 }
 
-fn compile_embedded_reloc(
+pub fn compile_embedded_reloc(
     label: &str,
     src: String,
     target: Target,
@@ -832,6 +832,66 @@ fn collect_defs_and_undefs(objs: &[NativeObject]) -> (BTreeSet<String>, BTreeSet
     (defined, undef)
 }
 
+/// The relocatable objects of a project's units, in order, with what the link
+/// takes from the units.
+pub struct UnitObjects {
+    /// Each object's bytes, after its unit's name.
+    pub objects: Vec<(String, Vec<u8>)>,
+    pub ssa_parts: Vec<String>,
+    pub diagnostics: Vec<Diagnostic>,
+    /// The entry a unit names by `#pragma entrypoint`; the binary kind picks
+    /// the default, so a defined `main` does not outrank it.
+    pub entry: Option<String>,
+    pub subsystem: Option<Subsystem>,
+}
+
+/// Compile each unit to a relocatable object of `target`.
+pub fn compile_unit_objects(
+    units: &[&ProjectFile],
+    target: Target,
+    base_copts: &CompileOptions,
+    reloc_opts: &NativeOptions,
+    hosted: bool,
+) -> Result<UnitObjects, (String, Vec<Diagnostic>)> {
+    let copts = base_copts.clone().with_no_entry_point(true);
+    let mut out = UnitObjects {
+        objects: Vec::with_capacity(units.len()),
+        ssa_parts: Vec::new(),
+        diagnostics: Vec::new(),
+        entry: None,
+        subsystem: None,
+    };
+    let fail = |e: C5Error, diags: &[Diagnostic]| {
+        let msg = e.to_string();
+        (msg, [diags, e.diagnostics()].concat())
+    };
+    let warnings_as_errors = |diags: &[Diagnostic]| {
+        if diags.iter().any(|d| d.level == Level::Error) {
+            let msg = "badc: error: warnings treated as errors";
+            return Err((msg.to_string(), diags.to_vec()));
+        }
+        Ok(())
+    };
+    for unit in units {
+        let program =
+            compile_unit(unit, target, &copts, hosted).map_err(|e| fail(e, &out.diagnostics))?;
+        out.diagnostics.extend(program.warnings.iter().cloned());
+        out.entry = out.entry.or_else(|| program.entry_pragma.clone());
+        out.subsystem = out.subsystem.or(program.subsystem);
+        warnings_as_errors(&out.diagnostics)?;
+        let emitted = emit_native_reporting(program, target, reloc_opts.clone(), None)
+            .map_err(|e| fail(e, &out.diagnostics))?;
+        out.diagnostics.extend(emitted.diagnostics);
+        warnings_as_errors(&out.diagnostics)?;
+        if !emitted.ssa_dump.is_empty() {
+            out.ssa_parts
+                .push(format!("; ===== {} =====\n{}", unit.name, emitted.ssa_dump));
+        }
+        out.objects.push((unit.name.clone(), emitted.image));
+    }
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_multi_unit(
     units: &[&ProjectFile],
@@ -862,56 +922,17 @@ pub fn build_multi_unit(
         reloc_opts = reloc_opts.with_dump_ssa();
     }
 
-    let mut all_diags: Vec<Diagnostic> = Vec::new();
-    let mut ssa_parts: Vec<String> = Vec::new();
-    let mut raw_et_rels: Vec<(String, Vec<u8>)> = Vec::with_capacity(units.len());
-    let mut unit_entry: Option<String> = None;
-    let mut unit_subsystem: Option<Subsystem> = None;
-
-    for unit in units {
-        let mut copts = base_copts.clone().with_no_entry_point(true);
-        if binary_kind.is_shared() || export_all {
-            copts = copts.with_export_all_functions(true);
-        }
-        let program = compile_unit(unit, target, &copts, binary_kind.hosted()).map_err(|e| {
-            let msg = e.to_string();
-            all_diags.extend(e.diagnostics().iter().cloned());
-            (msg, all_diags.clone())
-        })?;
-        all_diags.extend(program.warnings.iter().cloned());
-        // A unit names the entry by `#pragma entrypoint` alone; the binary
-        // kind picks the default, so a defined `main` does not outrank it.
-        if unit_entry.is_none() {
-            unit_entry = program.entry_pragma.clone();
-        }
-        if unit_subsystem.is_none() {
-            unit_subsystem = program.subsystem;
-        }
-        if all_diags.iter().any(|d| d.level == Level::Error) {
-            return Err((
-                "badc: error: warnings treated as errors".to_string(),
-                all_diags,
-            ));
-        }
-
-        let emitted =
-            emit_native_reporting(program, target, reloc_opts.clone(), None).map_err(|e| {
-                let msg = e.to_string();
-                all_diags.extend(e.diagnostics().iter().cloned());
-                (msg, all_diags.clone())
-            })?;
-        all_diags.extend(emitted.diagnostics);
-        if all_diags.iter().any(|d| d.level == Level::Error) {
-            return Err((
-                "badc: error: warnings treated as errors".to_string(),
-                all_diags,
-            ));
-        }
-        if !emitted.ssa_dump.is_empty() {
-            ssa_parts.push(format!("; ===== {} =====\n{}", unit.name, emitted.ssa_dump));
-        }
-        raw_et_rels.push((unit.name.clone(), emitted.image));
+    let mut copts = base_copts.clone();
+    if binary_kind.is_shared() || export_all {
+        copts = copts.with_export_all_functions(true);
     }
+    let UnitObjects {
+        objects: mut raw_et_rels,
+        ssa_parts,
+        diagnostics: all_diags,
+        entry: unit_entry,
+        subsystem: unit_subsystem,
+    } = compile_unit_objects(units, target, &copts, &reloc_opts, binary_kind.hosted())?;
 
     // Relocatable object output (`-c` / `.o`): merge multiple ET_REL inputs via `ld -r`.
     if binary_kind == BinaryKind::Obj {

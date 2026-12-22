@@ -41,6 +41,37 @@ impl RequestMode {
     }
 }
 
+/// What executes a run's program.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Engine {
+    /// badc's SSA interpreter.
+    Interp,
+    /// A Wasm module the host runs, or the interpreter where the flags need
+    /// it or the program does not build for `wasm32-wasi`.
+    Auto,
+    /// A Wasm module; a program that does not build is an error.
+    Wasm,
+}
+
+impl Engine {
+    /// The engine a request's mode names: `run`, `run-auto` or `run-wasm`.
+    pub fn of_mode(mode: &str) -> Self {
+        match mode {
+            "run-auto" => Self::Auto,
+            "run-wasm" => Self::Wasm,
+            _ => Self::Interp,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Interp => "interp",
+            Self::Auto => "auto",
+            Self::Wasm => "wasm",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BinaryKind {
     Exe,
@@ -232,6 +263,8 @@ impl Default for FrontendOptions {
 
 pub struct ParsedFlags {
     pub target: Target,
+    /// A `--target` flag names it.
+    pub names_target: bool,
     pub frontend: FrontendOptions,
     pub mode_override: Option<RequestMode>,
     pub binary_kind_override: Option<BinaryKind>,
@@ -392,6 +425,7 @@ pub fn parse_cli_flags(
     let tokens = split_shell_words(flags_str)?;
 
     let mut target = default_target;
+    let mut names_target = false;
     let mut mode_override = None;
     let mut binary_kind_override: Option<BinaryKind> = None;
     let mut export_all = false;
@@ -646,6 +680,7 @@ pub fn parse_cli_flags(
                     .get(i)
                     .ok_or_else(|| "`--target` requires a target name".to_string())?;
                 i += 1;
+                names_target = true;
                 target = Target::parse(Some(spec.as_str()))
                     .ok_or_else(|| format!("unknown target `{spec}`"))?;
             }
@@ -701,6 +736,7 @@ pub fn parse_cli_flags(
             "-w" | "-pedantic" | "-pedantic-errors" => apply_warning_flag(&mut diag, arg)?,
             _ if arg.starts_with("--target=") => {
                 let spec = &arg["--target=".len()..];
+                names_target = true;
                 target =
                     Target::parse(Some(spec)).ok_or_else(|| format!("unknown target `{spec}`"))?;
             }
@@ -969,6 +1005,7 @@ pub fn parse_cli_flags(
     Ok(ParsedFlags {
         libs,
         target,
+        names_target,
         frontend,
         mode_override,
         binary_kind_override,

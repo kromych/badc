@@ -5,6 +5,7 @@ mod gfx;
 mod json;
 mod link;
 mod program;
+mod wasm_build;
 
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::{Cell, RefCell};
@@ -12,11 +13,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use badc::diag::{Diagnostic, Level, Selector, Severity};
 use badc::{
-    BinaryFormat, C5Error, Compiler, Host, HostCall, OutputKind, Overwrite, Program, Target, Vm,
-    VmMemory, VmSession, VmStep, emit_native_reporting, fit_expr_depth_to_stack,
+    BinaryFormat, C5Error, CompileOptions, Compiler, Host, HostCall, OutputKind, Overwrite,
+    Program, Target, Vm, VmMemory, VmSession, VmStep, emit_native_reporting,
+    fit_expr_depth_to_stack,
 };
 
-use flags::{BinaryKind, RequestMode, parse_cli_flags};
+use flags::{BinaryKind, Engine, ParsedFlags, RequestMode, parse_cli_flags};
 use json::{JsonObj, push_json_str};
 use link::{ProjectFile, UnitKind, build_multi_unit, compile_unit};
 
@@ -644,6 +646,11 @@ struct ResponseMeta<'a> {
     suspended: bool,
     suspend_tag: u64,
     gfx_used: bool,
+    engine: Engine,
+    /// The target a Wasm run was compiled for.
+    engine_target: &'a str,
+    engine_note: &'a str,
+    argv_json: String,
 }
 
 impl<'a> ResponseMeta<'a> {
@@ -671,6 +678,10 @@ impl<'a> ResponseMeta<'a> {
             suspended: false,
             suspend_tag: 0,
             gfx_used: false,
+            engine: Engine::Interp,
+            engine_target: "",
+            engine_note: "",
+            argv_json: "[]".into(),
         }
     }
 
@@ -700,6 +711,10 @@ impl<'a> ResponseMeta<'a> {
         obj.bool("suspended", self.suspended);
         obj.u64("suspend_tag", self.suspend_tag);
         obj.bool("gfx_used", self.gfx_used);
+        obj.str("engine", self.engine.as_str());
+        obj.str("engine_target", self.engine_target);
+        obj.str("engine_note", self.engine_note);
+        obj.raw("argv", &self.argv_json);
         pack_response(&obj.finish(), binary)
     }
 }
@@ -712,6 +727,7 @@ struct ActiveRun {
     total_run_ms: f64,
     linked_units_json: String,
     diagnostics_json: String,
+    engine_note: String,
 }
 
 thread_local! {
@@ -721,6 +737,8 @@ thread_local! {
 fn finish_run_step(mut active: ActiveRun, step: Result<VmStep, C5Error>, slice_ms: f64) -> u64 {
     active.total_run_ms += slice_ms;
     let mut res = ResponseMeta::ok("run", active.target);
+    let engine_note = core::mem::take(&mut active.engine_note);
+    res.engine_note = &engine_note;
     res.compile_ms = active.compile_ms;
     res.run_ms = active.total_run_ms;
     res.binary_kind = active.binary_kind;
@@ -731,6 +749,7 @@ fn finish_run_step(mut active: ActiveRun, step: Result<VmStep, C5Error>, slice_m
         Ok(VmStep::Suspended(tag)) => {
             res.suspended = true;
             res.suspend_tag = tag;
+            active.engine_note = engine_note.clone();
             ACTIVE_RUN.with(|slot| *slot.borrow_mut() = Some(active));
             res.finish(&[])
         }
@@ -925,6 +944,163 @@ pub(crate) fn compile_interp_project(
     })
 }
 
+/// The engine of a run whose request asks for `asked`: the interpreter with
+/// the reason, or `Engine::Wasm`. A flag only the interpreter implements needs
+/// it, and a `--target` flag asks for that target's data model, which the
+/// interpreter follows; the page's own platform selection does not.
+fn choose_engine(asked: Engine, parsed: &ParsedFlags) -> (Engine, String) {
+    let interpreter = |why: &str| (Engine::Interp, why.to_string());
+    if asked == Engine::Interp {
+        interpreter("")
+    } else if parsed.track_pointers {
+        interpreter("--track-pointers checks accesses in the interpreter")
+    } else if parsed.trace {
+        interpreter("--trace prints what the interpreter executes")
+    } else if parsed.mode_override == Some(RequestMode::Run) {
+        interpreter("--interp names the interpreter")
+    } else if parsed.names_target && parsed.target != wasm_build::TARGET {
+        let why = format!("the flags name the target {}", parsed.target.id_str());
+        (Engine::Interp, why)
+    } else {
+        (Engine::Wasm, String::new())
+    }
+}
+
+/// What a run executes, as the request states it.
+struct RunRequest<'a> {
+    flags: &'a str,
+    units: &'a [&'a ProjectFile],
+    target: Target,
+    binary_kind: BinaryKind,
+    linked_units_json: String,
+    resumable: bool,
+}
+
+/// The program of a run by the Wasm engine, compiled with the request's flags
+/// for `wasm32-wasi`. The reply carries the module, which the host runs with
+/// the exports of `program.rs`.
+fn wasm_run_reply(
+    run: &RunRequest<'_>,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<u64, (String, Vec<Diagnostic>)> {
+    let t0 = now_ms();
+    let epoch = epoch_secs();
+    let parsed = parse_cli_flags(run.flags, wasm_build::TARGET, epoch)
+        .map_err(|msg| (format!("badc: error: {msg}"), Vec::new()))?;
+    let copts = (parsed.copts)
+        .with_static_storage_limit(STATIC_STORAGE_LIMIT)
+        .with_macro_expansion_limit(MACRO_EXPANSION_LIMIT);
+    let copts = attach_playground_headers(copts, files.clone());
+    let entry = parsed.entry_symbol.as_deref();
+    let built = wasm_build::build_wasm_program(run.units, &copts, &parsed.nopts, entry, epoch)?;
+    let argv: Vec<&str> = std::iter::once("playground")
+        .chain(parsed.prog_args.iter().map(String::as_str))
+        .collect();
+    let mut res = ResponseMeta::ok("run", run.target.id_str());
+    res.engine = Engine::Wasm;
+    res.engine_target = wasm_build::TARGET.id_str();
+    res.compile_ms = (now_ms() - t0).max(0.0);
+    res.binary_kind = BinaryKind::Exe.as_str();
+    res.binary_size = built.image.len();
+    res.linked_units_json = run.linked_units_json.clone();
+    res.diagnostics_json = render_diagnostics_json(&built.diagnostics);
+    res.argv_json = render_string_array_json(&argv);
+    Ok(res.finish(&built.image))
+}
+
+/// The reply of a run by the interpreter, up to its first suspension.
+fn interp_run_reply(
+    run: RunRequest<'_>,
+    copts: CompileOptions,
+    prog_args: Vec<String>,
+    (track_pointers, trace): (bool, bool),
+    engine_note: String,
+) -> u64 {
+    let RunRequest {
+        units,
+        target,
+        binary_kind,
+        linked_units_json,
+        resumable,
+        ..
+    } = run;
+    let compiled = match compile_interp_project(
+        units,
+        target,
+        copts,
+        prog_args,
+        "badc: error: assembly source (.s/.S) cannot run in the C SSA interpreter; switch Output to Download Binary to assemble and link a native binary",
+    ) {
+        Ok(c) => c,
+        Err((msg, diags)) => {
+            return error_response("run", target.id_str(), &msg, Some(&diags));
+        }
+    };
+    let host = BrowserHost::new(resumable);
+    let sources =
+        badc::OnDemandSources::new(target, compiled.run_copts).with_programs(compiled.extra);
+    let mut vm = Vm::with_sources(compiled.primary, host, &sources)
+        .with_args(compiled.argv)
+        .with_memory_limit(VM_MEMORY_LIMIT);
+    if track_pointers {
+        vm = vm.with_pointer_tracking();
+    }
+    if trace {
+        vm = vm.with_trace();
+    }
+    let t_run_start = now_ms();
+    let mut session = vm.into_session();
+    let step = session.start();
+    let slice_ms = (now_ms() - t_run_start).max(0.0);
+
+    if resumable {
+        let active = ActiveRun {
+            session,
+            target: target.id_str(),
+            binary_kind: binary_kind.as_str(),
+            compile_ms: compiled.compile_ms,
+            total_run_ms: 0.0,
+            linked_units_json,
+            diagnostics_json: render_diagnostics_json(&compiled.diagnostics),
+            engine_note,
+        };
+        return finish_run_step(active, step, slice_ms);
+    }
+
+    let mut res = ResponseMeta::ok("run", target.id_str());
+    res.compile_ms = compiled.compile_ms;
+    res.run_ms = slice_ms;
+    res.engine_note = &engine_note;
+    res.binary_kind = binary_kind.as_str();
+    res.linked_units_json = linked_units_json;
+    res.diagnostics_json = render_diagnostics_json(&compiled.diagnostics);
+    match step {
+        Ok(VmStep::Exited(code)) => {
+            session.host_mut().gfx.flush_on_exit();
+            res.gfx_used = session.host().gfx.was_used();
+            res.exit_code = Some(code);
+            res.finish(&[])
+        }
+        Ok(VmStep::Suspended(tag)) => {
+            res.gfx_used = session.host().gfx.was_used();
+            let msg = format!(
+                "badc: error: pg_frame() suspended (tag {tag}) in non-resumable wasm_run; use wasm_run_start / wasm_run_resume"
+            );
+            res.ok = false;
+            res.error = &msg;
+            res.finish(&[])
+        }
+        Err(e) => {
+            session.host_mut().gfx.flush_on_exit();
+            res.gfx_used = session.host().gfx.was_used();
+            let msg = e.to_string();
+            res.ok = false;
+            res.error = &msg;
+            res.finish(&[])
+        }
+    }
+}
+
 fn handle_request(req: &[u8], resumable: bool) -> u64 {
     fit_expr_depth_to_stack(WASM_STACK_BYTES);
     if resumable {
@@ -943,6 +1119,7 @@ fn handle_request(req: &[u8], resumable: bool) -> u64 {
     let binary_kind_s = read_lp_str(req, &mut pos).unwrap_or("exe");
 
     let req_mode = RequestMode::parse(mode_s);
+    let asked_engine = Engine::of_mode(mode_s);
     let default_target = Target::parse(Some(target_s)).unwrap_or(Target::LinuxX64);
     let req_binary_kind = BinaryKind::parse(binary_kind_s);
 
@@ -1000,6 +1177,7 @@ fn handle_request(req: &[u8], resumable: bool) -> u64 {
         },
     };
     let target = parsed.target;
+    let (engine, mut engine_note) = choose_engine(asked_engine, &parsed);
     let binary_kind = parsed.binary_kind_override.unwrap_or(req_binary_kind);
     let mut copts = (parsed.copts)
         .with_static_storage_limit(STATIC_STORAGE_LIMIT)
@@ -1135,79 +1313,28 @@ fn handle_request(req: &[u8], resumable: bool) -> u64 {
 
     match mode {
         RequestMode::Run => {
-            let compiled = match compile_interp_project(
-                &units,
+            let run = RunRequest {
+                flags: flags_s,
+                units: &units,
                 target,
-                copts,
-                parsed.prog_args,
-                "badc: error: assembly source (.s/.S) cannot run in the C SSA interpreter; switch Output to Download Binary to assemble and link a native binary",
-            ) {
-                Ok(c) => c,
-                Err((msg, diags)) => {
-                    return error_response("run", target.id_str(), &msg, Some(&diags));
-                }
+                binary_kind,
+                linked_units_json,
+                resumable,
             };
-            let host = BrowserHost::new(resumable);
-            let sources = badc::OnDemandSources::new(target, compiled.run_copts)
-                .with_programs(compiled.extra);
-            let mut vm = Vm::with_sources(compiled.primary, host, &sources)
-                .with_args(compiled.argv)
-                .with_memory_limit(VM_MEMORY_LIMIT);
-            if parsed.track_pointers {
-                vm = vm.with_pointer_tracking();
-            }
-            if parsed.trace {
-                vm = vm.with_trace();
-            }
-            let t_run_start = now_ms();
-            let mut session = vm.into_session();
-            let step = session.start();
-            let slice_ms = (now_ms() - t_run_start).max(0.0);
-
-            if resumable {
-                let active = ActiveRun {
-                    session,
-                    target: target.id_str(),
-                    binary_kind: binary_kind.as_str(),
-                    compile_ms: compiled.compile_ms,
-                    total_run_ms: 0.0,
-                    linked_units_json,
-                    diagnostics_json: render_diagnostics_json(&compiled.diagnostics),
-                };
-                return finish_run_step(active, step, slice_ms);
-            }
-
-            let mut res = ResponseMeta::ok("run", target.id_str());
-            res.compile_ms = compiled.compile_ms;
-            res.run_ms = slice_ms;
-            res.binary_kind = binary_kind.as_str();
-            res.linked_units_json = linked_units_json;
-            res.diagnostics_json = render_diagnostics_json(&compiled.diagnostics);
-            match step {
-                Ok(VmStep::Exited(code)) => {
-                    session.host_mut().gfx.flush_on_exit();
-                    res.gfx_used = session.host().gfx.was_used();
-                    res.exit_code = Some(code);
-                    res.finish(&[])
+            if engine == Engine::Wasm {
+                match wasm_run_reply(&run, &copts.files) {
+                    Ok(reply) => return reply,
+                    Err((msg, diags)) if asked_engine == Engine::Wasm => {
+                        return error_response("run", target.id_str(), &msg, Some(&diags));
+                    }
+                    Err((msg, _)) => engine_note = msg,
                 }
-                Ok(VmStep::Suspended(tag)) => {
-                    res.gfx_used = session.host().gfx.was_used();
-                    let msg = format!(
-                        "badc: error: pg_frame() suspended (tag {tag}) in non-resumable wasm_run; use wasm_run_start / wasm_run_resume"
-                    );
-                    res.ok = false;
-                    res.error = &msg;
-                    res.finish(&[])
-                }
-                Err(e) => {
-                    session.host_mut().gfx.flush_on_exit();
-                    res.gfx_used = session.host().gfx.was_used();
-                    let msg = e.to_string();
-                    res.ok = false;
-                    res.error = &msg;
-                    res.finish(&[])
-                }
+            } else if asked_engine == Engine::Wasm {
+                let msg = format!("badc: error: the Wasm engine cannot run this: {engine_note}");
+                return error_response("run", target.id_str(), &msg, None);
             }
+            let watch = (parsed.track_pointers, parsed.trace);
+            interp_run_reply(run, copts, parsed.prog_args, watch, engine_note)
         }
 
         RequestMode::Asm | RequestMode::Ssa => {

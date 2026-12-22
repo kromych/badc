@@ -20,6 +20,7 @@ badc = { path = "../..", default-features = false, features = [
     "listing",
     "target-x86_64",
     "target-aarch64",
+    "target-wasm",
     "inline-asm",
     "assembler",
     "modula2",

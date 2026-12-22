@@ -3,11 +3,10 @@
 //! hosted C fixture corpus parity sweep at `-O0` and `-O`.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::OnceLock;
 
+use super::node::{NodeWorker, WasiRunResult};
 use super::{Compiler, fixture_tables, load_fixture, unique_temp_path};
 use crate::c5::codegen::{NativeOptions, OutputKind, Target};
 use crate::c5::compiler::{AutoVarInit, CompileOptions};
@@ -17,292 +16,6 @@ use crate::c5::linker::{
 };
 use crate::c5::object::{Machine, dwarf_read, emit_native_reporting};
 use crate::c5::runtime::embedded_runtime;
-
-const NODE_WASI_HARNESS_JS: &str = r#"
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const readline = require('node:readline');
-const { WASI } = require('node:wasi');
-
-const nullInFd = fs.openSync('/dev/null', 'r');
-const nullFd = fs.openSync('/dev/null', 'w');
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-
-rl.on('line', (line) => {
-  if (!line) return;
-  let req;
-  try {
-    req = JSON.parse(line);
-  } catch (e) {
-    process.stdout.write(JSON.stringify({ ok: false, kind: 'parse', msg: String(e) }) + '\n');
-    return;
-  }
-  let outFd = nullFd;
-  let errFd = nullFd;
-  let outPath = null;
-  let errPath = null;
-  try {
-    const bytes = Buffer.from(req.wasm, 'base64');
-    if (!WebAssembly.validate(bytes)) {
-      let detail = 'WebAssembly.validate returned false';
-      try { new WebAssembly.Module(bytes); } catch (ce) { detail = ce.message || String(ce); }
-      process.stdout.write(JSON.stringify({ ok: false, kind: 'CompileError', msg: detail }) + '\n');
-      return;
-    }
-    if (req.capture) {
-      const prefix = path.join(os.tmpdir(), 'badc-wasi-' + process.pid + '-' + Math.random().toString(36).slice(2));
-      outPath = prefix + '.out';
-      errPath = prefix + '.err';
-      outFd = fs.openSync(outPath, 'w+');
-      errFd = fs.openSync(errPath, 'w+');
-    }
-    const mod = new WebAssembly.Module(bytes);
-    const wasi = new WASI({
-      version: 'preview1',
-      returnOnExit: true,
-      args: Array.isArray(req.args) && req.args.length > 0 ? req.args : ['prog'],
-      env: req.env && typeof req.env === 'object' ? req.env : {},
-      preopens: req.preopens && typeof req.preopens === 'object' ? req.preopens : {},
-      stdin: nullInFd,
-      stdout: outFd,
-      stderr: errFd,
-    });
-    const inst = new WebAssembly.Instance(mod, wasi.getImportObject());
-    const exit = wasi.start(inst);
-    let stdout = '';
-    let stderr = '';
-    if (req.capture) {
-      fs.closeSync(outFd); outFd = nullFd;
-      fs.closeSync(errFd); errFd = nullFd;
-      stdout = fs.readFileSync(outPath, 'utf8');
-      stderr = fs.readFileSync(errPath, 'utf8');
-      try { fs.unlinkSync(outPath); } catch (_) {}
-      try { fs.unlinkSync(errPath); } catch (_) {}
-    }
-    process.stdout.write(JSON.stringify({ ok: true, exit: exit | 0, stdout, stderr }) + '\n');
-  } catch (e) {
-    if (outFd !== nullFd) { try { fs.closeSync(outFd); } catch (_) {} }
-    if (errFd !== nullFd) { try { fs.closeSync(errFd); } catch (_) {} }
-    if (outPath) { try { fs.unlinkSync(outPath); } catch (_) {} }
-    if (errPath) { try { fs.unlinkSync(errPath); } catch (_) {} }
-    const kind = e && e.name ? String(e.name) : 'Error';
-    const msg = e && e.message ? String(e.message) : String(e);
-    const stack = e && e.stack ? String(e.stack) : '';
-    process.stdout.write(JSON.stringify({ ok: false, kind, msg, stack }) + '\n');
-  }
-});
-"#;
-
-#[derive(Debug)]
-enum WasiRunResult {
-    Ok {
-        exit: i32,
-        stdout: String,
-    },
-    Err {
-        kind: String,
-        msg: String,
-        stack: String,
-    },
-}
-
-struct NodeWasiRunner {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-}
-
-impl NodeWasiRunner {
-    fn spawn() -> Option<Self> {
-        if !super::requires("node", super::node_runs()) {
-            return None;
-        }
-        let mut child = Command::new("node")
-            .arg("--no-warnings")
-            .arg("-e")
-            .arg(NODE_WASI_HARNESS_JS)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn `node` for WASI validation & execution");
-        let stdin = child.stdin.take().expect("node stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("node stdout"));
-        Some(Self {
-            child,
-            stdin,
-            stdout,
-        })
-    }
-
-    fn run(
-        &mut self,
-        wasm: &[u8],
-        args: &[&str],
-        env: &[(&str, &str)],
-        preopens: &[(&str, &str)],
-        capture: bool,
-    ) -> WasiRunResult {
-        let mut line = String::with_capacity(wasm.len() * 4 / 3 + 128);
-        line.push_str("{\"wasm\":\"");
-        encode_base64(wasm, &mut line);
-        line.push_str("\",\"args\":[");
-        for (i, a) in args.iter().enumerate() {
-            if i > 0 {
-                line.push(',');
-            }
-            push_json_str(&mut line, a);
-        }
-        line.push_str("],\"env\":{");
-        for (i, (k, v)) in env.iter().enumerate() {
-            if i > 0 {
-                line.push(',');
-            }
-            push_json_str(&mut line, k);
-            line.push(':');
-            push_json_str(&mut line, v);
-        }
-        line.push_str("},\"preopens\":{");
-        for (i, (k, v)) in preopens.iter().enumerate() {
-            if i > 0 {
-                line.push(',');
-            }
-            push_json_str(&mut line, k);
-            line.push(':');
-            push_json_str(&mut line, v);
-        }
-        line.push_str("},\"capture\":");
-        line.push_str(if capture { "true" } else { "false" });
-        line.push_str("}\n");
-
-        self.stdin
-            .write_all(line.as_bytes())
-            .expect("write to node WASI worker");
-        self.stdin.flush().expect("flush node WASI worker");
-
-        let mut resp = String::new();
-        let n = self
-            .stdout
-            .read_line(&mut resp)
-            .expect("read from node WASI worker");
-        assert!(n > 0, "node WASI worker closed unexpectedly");
-        parse_wasi_response(resp.trim())
-    }
-}
-
-impl Drop for NodeWasiRunner {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn encode_base64(input: &[u8], out: &mut String) {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut i = 0;
-    while i + 3 <= input.len() {
-        let n =
-            (u32::from(input[i]) << 16) | (u32::from(input[i + 1]) << 8) | u32::from(input[i + 2]);
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(TABLE[((n >> 6) & 63) as usize] as char);
-        out.push(TABLE[(n & 63) as usize] as char);
-        i += 3;
-    }
-    match input.len() - i {
-        1 => {
-            let n = u32::from(input[i]) << 16;
-            out.push(TABLE[((n >> 18) & 63) as usize] as char);
-            out.push(TABLE[((n >> 12) & 63) as usize] as char);
-            out.push('=');
-            out.push('=');
-        }
-        2 => {
-            let n = (u32::from(input[i]) << 16) | (u32::from(input[i + 1]) << 8);
-            out.push(TABLE[((n >> 18) & 63) as usize] as char);
-            out.push(TABLE[((n >> 12) & 63) as usize] as char);
-            out.push(TABLE[((n >> 6) & 63) as usize] as char);
-            out.push('=');
-        }
-        _ => {}
-    }
-}
-
-fn push_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-fn json_string_field(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\":\"");
-    let start = json.find(&needle)? + needle.len();
-    let bytes = json.as_bytes();
-    let mut out = String::new();
-    let mut i = start;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' {
-            return Some(out);
-        }
-        if b == b'\\' && i + 1 < bytes.len() {
-            i += 1;
-            match bytes[i] {
-                b'"' => out.push('"'),
-                b'\\' => out.push('\\'),
-                b'n' => out.push('\n'),
-                b'r' => out.push('\r'),
-                b't' => out.push('\t'),
-                b'u' if i + 4 < bytes.len() => {
-                    if let Ok(code) = u32::from_str_radix(&json[i + 1..i + 5], 16)
-                        && let Some(c) = char::from_u32(code)
-                    {
-                        out.push(c);
-                    }
-                    i += 4;
-                }
-                other => out.push(other as char),
-            }
-        } else {
-            out.push(b as char);
-        }
-        i += 1;
-    }
-    Some(out)
-}
-
-fn parse_wasi_response(json: &str) -> WasiRunResult {
-    if json.contains("\"ok\":true") {
-        let marker = "\"exit\":";
-        let start = json.find(marker).expect("exit field") + marker.len();
-        let rest = &json[start..];
-        let end = rest
-            .find(|c: char| !c.is_ascii_digit() && c != '-')
-            .unwrap_or(rest.len());
-        let exit = rest[..end].parse::<i32>().expect("parse exit code");
-        let stdout = json_string_field(json, "stdout").unwrap_or_default();
-        WasiRunResult::Ok { exit, stdout }
-    } else {
-        let kind = json_string_field(json, "kind").unwrap_or_else(|| "Unknown".to_string());
-        let msg = json_string_field(json, "msg").unwrap_or_else(|| json.to_string());
-        let stack = json_string_field(json, "stack").unwrap_or_default();
-        WasiRunResult::Err { kind, msg, stack }
-    }
-}
 
 fn cached_wasi_runtime_obj() -> &'static WasmObject {
     static RT: OnceLock<WasmObject> = OnceLock::new();
@@ -553,10 +266,10 @@ int main(int argc, char **argv) {
     );
 
     // Run linked_dbg under node:wasi with argc=1 so boom(41) traps on line 4 (`__builtin_trap()`).
-    let Some(mut runner) = NodeWasiRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
-    let res = runner.run(&linked_dbg, &["trap_prog"], &[], &[], false);
+    let res = runner.wasi(&linked_dbg, &["trap_prog"], &[], &[], false);
     let stack = match res {
         WasiRunResult::Err { kind, stack, msg } => {
             assert_eq!(
@@ -662,7 +375,7 @@ int main(int argc, char **argv) {
 
 #[test]
 fn wasi_file_io_getenv_and_c4_selfhost() {
-    let Some(mut runner) = NodeWasiRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
 
@@ -681,7 +394,7 @@ fn wasi_file_io_getenv_and_c4_selfhost() {
         )
         .expect("compile file_io.c");
         let wasm = link_wasi_objs(vec![obj], false).expect("link file_io.c");
-        match runner.run(&wasm, &["file_io"], &[], &[(".", &cwd_str)], false) {
+        match runner.wasi(&wasm, &["file_io"], &[], &[(".", &cwd_str)], false) {
             WasiRunResult::Ok { exit, .. } => assert_eq!(exit, 0, "file_io.c opt={opt}"),
             WasiRunResult::Err { kind, msg, .. } => panic!("file_io.c opt={opt}: {kind}: {msg}"),
         }
@@ -699,7 +412,7 @@ fn wasi_file_io_getenv_and_c4_selfhost() {
         )
         .expect("compile getenv_value.c");
         let wasm = link_wasi_objs(vec![obj], false).expect("link getenv_value.c");
-        match runner.run(
+        match runner.wasi(
             &wasm,
             &["getenv_value"],
             &[("C4RS_TEST_GETENV", "Vox")],
@@ -731,7 +444,7 @@ fn wasi_file_io_getenv_and_c4_selfhost() {
         )
         .expect("compile c4.c");
         let wasm = link_wasi_objs(vec![obj], false).expect("link c4.c");
-        match runner.run(
+        match runner.wasi(
             &wasm,
             &["c4", "/fx/c4_selfhost_hello.c"],
             &[],
@@ -817,7 +530,7 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
     std::fs::write(tmp_dir.join("sentinel"), b"").expect("create sentinel file");
     let tmp_str = tmp_dir.to_string_lossy().into_owned();
 
-    let Some(mut runner) = NodeWasiRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     for (optimize, simd128) in [(false, false), (true, false), (true, true)] {
@@ -900,7 +613,7 @@ fn wasi_hosted_fixture_corpus_o0_and_o() {
             if std::env::var_os("WASI_TRACE").is_some() {
                 eprintln!("[{ran}] opt={optimize} simd={simd128} {}", fx.name);
             }
-            match runner.run(
+            match runner.wasi(
                 &wasm,
                 &[fx.name],
                 &[("PATH", "/usr/bin")],
@@ -1120,10 +833,10 @@ int main(void) {
     )
     .expect("compile ldbl_edge.c");
     let wasm = link_wasi_objs(vec![obj], false).expect("link ldbl_edge.c");
-    let Some(mut runner) = NodeWasiRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
-    match runner.run(&wasm, &["ldbl_edge"], &[], &[], false) {
+    match runner.wasi(&wasm, &["ldbl_edge"], &[], &[], false) {
         WasiRunResult::Ok { exit, .. } => assert_eq!(exit, 0, "ldbl_edge failed with exit {exit}"),
         WasiRunResult::Err { kind, msg, .. } => panic!("ldbl_edge V8 {kind}: {msg}"),
     }
@@ -1616,10 +1329,10 @@ fn wasi_libm_matches_the_interpreters_bits() {
     )
     .expect("compile libm_bits.c");
     let wasm = link_wasi_objs(vec![obj], false).expect("link libm_bits.c");
-    let Some(mut runner) = NodeWasiRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
-    let stdout = match runner.run(&wasm, &["libm_bits"], &[], &[], true) {
+    let stdout = match runner.wasi(&wasm, &["libm_bits"], &[], &[], true) {
         WasiRunResult::Ok { exit: 0, stdout } => stdout,
         WasiRunResult::Ok { exit, .. } => panic!("libm_bits exited with {exit}"),
         WasiRunResult::Err { kind, msg, .. } => panic!("libm_bits V8 {kind}: {msg}"),

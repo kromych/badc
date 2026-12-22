@@ -69,6 +69,8 @@ mod native_elf_x64;
 mod native_pe_arm64;
 #[cfg(feature = "linker")]
 mod native_pe_x64;
+#[cfg(all(feature = "native-emit", feature = "target-wasm"))]
+mod node;
 #[cfg(feature = "linker")]
 mod on_demand;
 #[cfg(feature = "linker")]

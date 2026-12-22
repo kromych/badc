@@ -3,262 +3,12 @@
 //! execution under Node.js, edge cases, and freestanding fixture corpus parity
 //! at `-O0` and `-O`.
 
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-
+use super::node::{CallResult, NodeWorker};
 use super::{Compiler, fixture_tables, load_fixture};
 use crate::c5::codegen::{NativeOptions, OutputKind, Target};
 use crate::c5::compiler::{AutoVarInit, CompileOptions};
 use crate::c5::diag::Code;
 use crate::c5::object::{NativeEmit, emit_native_reporting};
-
-const NODE_HARNESS_JS: &str = r#"
-const readline = require('readline');
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-
-function buildImports(preset) {
-  if (preset === 'host_add') {
-    return {
-      host: {
-        add_pair: (a, b) => (a | 0) + (b | 0),
-        mul_d: (a, b) => a * b,
-      },
-    };
-  }
-  return {};
-}
-
-function stageArgv(inst, argv) {
-  const mem = inst.exports.memory;
-  let base = inst.exports.__heap_base ? (inst.exports.__heap_base.value >>> 0) : 65536;
-  base = (base + 15) & ~15;
-  const need = base + 4096;
-  if (mem.buffer.byteLength < need) {
-    const pages = Math.ceil((need - mem.buffer.byteLength) / 65536);
-    mem.grow(pages);
-  }
-  const u8 = new Uint8Array(mem.buffer);
-  const dv = new DataView(mem.buffer);
-  const ptrs = [];
-  let cur = base + (argv.length + 1) * 4;
-  for (const s of argv) {
-    const enc = Buffer.from(s, 'utf8');
-    ptrs.push(cur);
-    u8.set(enc, cur);
-    u8[cur + enc.length] = 0;
-    cur += enc.length + 1;
-  }
-  for (let i = 0; i < ptrs.length; i++) {
-    dv.setUint32(base + i * 4, ptrs[i], true);
-  }
-  dv.setUint32(base + ptrs.length * 4, 0, true);
-  return base;
-}
-
-rl.on('line', (line) => {
-  if (!line) return;
-  let req;
-  try {
-    req = JSON.parse(line);
-  } catch (e) {
-    process.stdout.write(JSON.stringify({ ok: false, kind: 'parse', msg: String(e) }) + '\n');
-    return;
-  }
-  try {
-    const bytes = Buffer.from(req.wasm, 'base64');
-    if (!WebAssembly.validate(bytes)) {
-      let detail = 'WebAssembly.validate returned false';
-      try { new WebAssembly.Module(bytes); } catch (ce) { detail = ce.message || String(ce); }
-      process.stdout.write(JSON.stringify({ ok: false, kind: 'CompileError', msg: detail }) + '\n');
-      return;
-    }
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod, buildImports(req.imports || ''));
-    if (typeof inst.exports.__wasm_call_ctors === 'function') {
-      inst.exports.__wasm_call_ctors();
-    }
-    const entryName = req.entry || 'main';
-    const fn = inst.exports[entryName];
-    if (typeof fn !== 'function') {
-      process.stdout.write(JSON.stringify({ ok: false, kind: 'MissingExport', msg: 'no export ' + entryName }) + '\n');
-      return;
-    }
-    let res;
-    if (Array.isArray(req.args)) {
-      res = fn(...req.args);
-    } else if (fn.length >= 2) {
-      const argv = Array.isArray(req.argv) && req.argv.length > 0 ? req.argv : ['prog'];
-      const argvPtr = stageArgv(inst, argv);
-      res = fn(argv.length, argvPtr);
-    } else if (fn.length === 1) {
-      const argv = Array.isArray(req.argv) && req.argv.length > 0 ? req.argv : ['prog'];
-      res = fn(argv.length);
-    } else {
-      res = fn();
-    }
-    process.stdout.write(JSON.stringify({ ok: true, ret: res === undefined ? 0 : (Number(res) | 0) }) + '\n');
-  } catch (e) {
-    const kind = e && e.name ? String(e.name) : 'Error';
-    const msg = e && e.message ? String(e.message) : String(e);
-    process.stdout.write(JSON.stringify({ ok: false, kind, msg }) + '\n');
-  }
-});
-"#;
-
-#[derive(Debug, PartialEq, Eq)]
-enum NodeRunResult {
-    Ok(i32),
-    Err { kind: String, msg: String },
-}
-
-struct NodeRunner {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-}
-
-impl NodeRunner {
-    fn spawn() -> Option<Self> {
-        if !super::requires("node", super::node_runs()) {
-            return None;
-        }
-        let mut child = Command::new("node")
-            .arg("-e")
-            .arg(NODE_HARNESS_JS)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("failed to spawn `node` (Node.js is required for wasm32 tests)");
-        let stdin = child.stdin.take().expect("node stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("node stdout"));
-        Some(Self {
-            child,
-            stdin,
-            stdout,
-        })
-    }
-
-    fn run(
-        &mut self,
-        wasm: &[u8],
-        entry: &str,
-        argv: &[&str],
-        args: Option<&[i64]>,
-        imports: &str,
-    ) -> NodeRunResult {
-        let b64 = encode_base64(wasm);
-        let argv_json: Vec<String> = argv
-            .iter()
-            .map(|s| format!("\"{}\"", escape_json(s)))
-            .collect();
-        let args_field = match args {
-            Some(vs) => {
-                let list: Vec<String> = vs.iter().map(|v| v.to_string()).collect();
-                format!(",\"args\":[{}]", list.join(","))
-            }
-            None => String::new(),
-        };
-        let req = format!(
-            "{{\"wasm\":\"{b64}\",\"entry\":\"{}\",\"argv\":[{}],\"imports\":\"{}\"{args_field}}}\n",
-            escape_json(entry),
-            argv_json.join(","),
-            escape_json(imports),
-        );
-        self.stdin
-            .write_all(req.as_bytes())
-            .expect("write to node stdin");
-        self.stdin.flush().expect("flush node stdin");
-
-        let mut line = String::new();
-        self.stdout
-            .read_line(&mut line)
-            .expect("read from node stdout");
-        parse_node_reply(line.trim())
-    }
-}
-
-impl Drop for NodeRunner {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn escape_json(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-fn parse_node_reply(line: &str) -> NodeRunResult {
-    if line.contains("\"ok\":true") {
-        let idx = line.find("\"ret\":").expect("missing ret field") + 6;
-        let rest = &line[idx..];
-        let end = rest
-            .find(|c: char| !c.is_ascii_digit() && c != '-')
-            .unwrap_or(rest.len());
-        let ret: i32 = rest[..end].parse().expect("parse ret i32");
-        return NodeRunResult::Ok(ret);
-    }
-    let extract_str = |key: &str| -> String {
-        let pat = format!("\"{key}\":\"");
-        let Some(start) = line.find(&pat).map(|i| i + pat.len()) else {
-            return String::new();
-        };
-        let mut out = String::new();
-        let mut chars = line[start..].chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                if let Some(n) = chars.next() {
-                    out.push(n);
-                }
-            } else if c == '"' {
-                break;
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    };
-    NodeRunResult::Err {
-        kind: extract_str("kind"),
-        msg: extract_str("msg"),
-    }
-}
-
-fn encode_base64(bytes: &[u8]) -> String {
-    const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(LUT[((n >> 18) & 63) as usize] as char);
-        out.push(LUT[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            LUT[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            LUT[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
 
 fn emit_wasm(src: &str, optimize: bool, listing: bool) -> NativeEmit {
     emit_wasm_opts(src, optimize, false, listing)
@@ -284,11 +34,11 @@ fn emit_wasm_opts(src: &str, optimize: bool, simd128: bool, listing: bool) -> Na
         .unwrap_or_else(|e| panic!("failed to emit wasm32 (opt={optimize}, simd={simd128}): {e}"))
 }
 
-fn run_wasm_src(runner: &mut NodeRunner, src: &str, optimize: bool) -> i32 {
+fn run_wasm_src(runner: &mut NodeWorker, src: &str, optimize: bool) -> i32 {
     let emitted = emit_wasm(src, optimize, false);
-    match runner.run(&emitted.image, "main", &["test"], None, "") {
-        NodeRunResult::Ok(v) => v,
-        NodeRunResult::Err { kind, msg } => {
+    match runner.call(&emitted.image, "main", &["test"], None, "") {
+        CallResult::Ok(v) => v,
+        CallResult::Err { kind, msg } => {
             let wat = emit_wasm(src, optimize, true).listing;
             panic!("wasm32 execution failed (opt={optimize}): {kind}: {msg}\nWAT:\n{wat}");
         }
@@ -325,7 +75,7 @@ fn nested_calls_share_the_outgoing_varargs_area() {
             return 0;
         }
     "#;
-    let Some(mut runner) = NodeRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     for optimize in [false, true] {
@@ -348,7 +98,7 @@ fn wasm32_smoke_leaf_zero_stack_pointer_and_determinism() {
             return add(19, 23);
         }
     "#;
-    let Some(mut runner) = NodeRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     for opt in [false, true] {
@@ -380,16 +130,16 @@ fn wasm32_smoke_leaf_zero_stack_pointer_and_determinism() {
             "leaf function $add must not touch $__stack_pointer (opt={opt}):\n{add_body}"
         );
         assert_eq!(
-            match runner.run(&e1.image, "main", &["test"], None, "") {
-                NodeRunResult::Ok(v) => v,
-                NodeRunResult::Err { kind, msg } => panic!("{kind}: {msg}\n{}", e1.listing),
+            match runner.call(&e1.image, "main", &["test"], None, "") {
+                CallResult::Ok(v) => v,
+                CallResult::Err { kind, msg } => panic!("{kind}: {msg}\n{}", e1.listing),
             },
             42
         );
         assert_eq!(
-            match runner.run(&e1.image, "add", &[], Some(&[100, -58]), "") {
-                NodeRunResult::Ok(v) => v,
-                NodeRunResult::Err { kind, msg } => panic!("{kind}: {msg}"),
+            match runner.call(&e1.image, "add", &[], Some(&[100, -58]), "") {
+                CallResult::Ok(v) => v,
+                CallResult::Err { kind, msg } => panic!("{kind}: {msg}"),
             },
             42
         );
@@ -474,7 +224,7 @@ fn wasm32_control_flow_irreducible_and_computed_goto() {
             return 0;
         }
     "#;
-    let Some(mut runner) = NodeRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     assert_eq!(run_wasm_src(&mut runner, src, false), 0);
@@ -483,7 +233,7 @@ fn wasm32_control_flow_irreducible_and_computed_goto() {
 
 #[test]
 fn wasm32_function_pointers_null_trap_and_stack_overflow_trap() {
-    let Some(mut runner) = NodeRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
 
@@ -512,11 +262,11 @@ fn wasm32_function_pointers_null_trap_and_stack_overflow_trap() {
         int main(void) { return g_null(5); }
     "#;
     let null_wasm = emit_wasm(null_src, false, false).image;
-    match runner.run(&null_wasm, "main", &["null"], None, "") {
-        NodeRunResult::Err { kind, .. } => {
+    match runner.call(&null_wasm, "main", &["null"], None, "") {
+        CallResult::Err { kind, .. } => {
             assert_eq!(kind, "RuntimeError", "NULL call must raise RuntimeError");
         }
-        NodeRunResult::Ok(v) => panic!("NULL indirect call must trap, got {v}"),
+        CallResult::Ok(v) => panic!("NULL indirect call must trap, got {v}"),
     }
 
     // Stack overflow must trap at address 0 instead of corrupting static data.
@@ -530,14 +280,14 @@ fn wasm32_function_pointers_null_trap_and_stack_overflow_trap() {
         int main(void) { return blow(1); }
     "#;
     let stack_wasm = emit_wasm(stack_src, false, false).image;
-    match runner.run(&stack_wasm, "main", &["stack"], None, "") {
-        NodeRunResult::Err { kind, .. } => {
+    match runner.call(&stack_wasm, "main", &["stack"], None, "") {
+        CallResult::Err { kind, .. } => {
             assert_eq!(
                 kind, "RuntimeError",
                 "stack overflow must raise RuntimeError"
             );
         }
-        NodeRunResult::Ok(v) => panic!("stack overflow must trap, got {v}"),
+        CallResult::Ok(v) => panic!("stack overflow must trap, got {v}"),
     }
 }
 
@@ -622,7 +372,7 @@ fn wasm32_variadic_structs_and_wide_arity_calls() {
             return 0;
         }
     "#;
-    let Some(mut runner) = NodeRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     assert_eq!(run_wasm_src(&mut runner, src, false), 0);
@@ -666,7 +416,7 @@ fn wasm32_dump_ssa_prints_each_function() {
 /// before a grow.
 #[test]
 fn wasm32_memory_size_and_grow_builtins() {
-    let Some(mut runner) = NodeRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     let src = r#"
@@ -713,7 +463,7 @@ fn wasm32_int128_and_long_double_runtime() {
             return 0;
         }
     "#;
-    let Some(mut runner) = NodeRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     assert_eq!(run_wasm_src(&mut runner, src, false), 0);
@@ -750,14 +500,14 @@ fn wasm32_imports_exports_and_constructors() {
 
         int main(void) { return run(10); }
     "#;
-    let Some(mut runner) = NodeRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     for opt in [false, true] {
         let emitted = emit_wasm(src, opt, false);
-        match runner.run(&emitted.image, "entry_run", &[], Some(&[10]), "host_add") {
-            NodeRunResult::Ok(v) => assert_eq!(v, 10 + 12 + 12, "opt={opt}"),
-            NodeRunResult::Err { kind, msg } => panic!("opt={opt}: {kind}: {msg}"),
+        match runner.call(&emitted.image, "entry_run", &[], Some(&[10]), "host_add") {
+            CallResult::Ok(v) => assert_eq!(v, 10 + 12 + 12, "opt={opt}"),
+            CallResult::Err { kind, msg } => panic!("opt={opt}: {kind}: {msg}"),
         }
     }
 }
@@ -906,7 +656,7 @@ fn wasm32_function_address_plus_offset_survives_an_object_and_a_link() {
             return 0;
         }
     "#;
-    let mut runner = NodeRunner::spawn();
+    let mut runner = NodeWorker::spawn();
     for optimize in [false, true] {
         let copts = CompileOptions {
             freestanding: true,
@@ -948,9 +698,9 @@ fn wasm32_function_address_plus_offset_survives_an_object_and_a_link() {
         let Some(runner) = runner.as_mut() else {
             continue;
         };
-        match runner.run(&module, "entry_run", &[], Some(&[]), "") {
-            NodeRunResult::Ok(v) => assert_eq!(v, 0, "optimize={optimize}"),
-            NodeRunResult::Err { kind, msg } => panic!("optimize={optimize}: {kind}: {msg}"),
+        match runner.call(&module, "entry_run", &[], Some(&[]), "") {
+            CallResult::Ok(v) => assert_eq!(v, 0, "optimize={optimize}"),
+            CallResult::Err { kind, msg } => panic!("optimize={optimize}: {kind}: {msg}"),
         }
     }
 }
@@ -1078,7 +828,7 @@ fn wasm32_adversarial_edge_cases() {
             return 100 + (int)(r & 0x7FFFU);
         }
     "#;
-    let Some(mut runner) = NodeRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     let r_o0 = run_wasm_src(&mut runner, src, false);
@@ -1351,7 +1101,7 @@ fn wasm32_simd128_autovec_slp_gnu_vectors_and_gating() {
         }
     "#;
 
-    let Some(mut runner) = NodeRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     let no_simd_o0 = emit_wasm_opts(src, false, false, true);
@@ -1388,23 +1138,23 @@ fn wasm32_simd128_autovec_slp_gnu_vectors_and_gating() {
         );
     }
 
-    let r_no_o0 = match runner.run(&no_simd_o0.image, "main", &["test"], None, "") {
-        NodeRunResult::Ok(v) => v,
-        NodeRunResult::Err { kind, msg } => panic!("no-simd -O0 failed: {kind}: {msg}"),
+    let r_no_o0 = match runner.call(&no_simd_o0.image, "main", &["test"], None, "") {
+        CallResult::Ok(v) => v,
+        CallResult::Err { kind, msg } => panic!("no-simd -O0 failed: {kind}: {msg}"),
     };
-    let r_no_o1 = match runner.run(&no_simd_o1.image, "main", &["test"], None, "") {
-        NodeRunResult::Ok(v) => v,
-        NodeRunResult::Err { kind, msg } => panic!("no-simd -O failed: {kind}: {msg}"),
+    let r_no_o1 = match runner.call(&no_simd_o1.image, "main", &["test"], None, "") {
+        CallResult::Ok(v) => v,
+        CallResult::Err { kind, msg } => panic!("no-simd -O failed: {kind}: {msg}"),
     };
-    let r_simd_o0 = match runner.run(&simd_o0.image, "main", &["test"], None, "") {
-        NodeRunResult::Ok(v) => v,
-        NodeRunResult::Err { kind, msg } => {
+    let r_simd_o0 = match runner.call(&simd_o0.image, "main", &["test"], None, "") {
+        CallResult::Ok(v) => v,
+        CallResult::Err { kind, msg } => {
             panic!("simd -O0 failed: {kind}: {msg}\nWAT:\n{}", simd_o0.listing)
         }
     };
-    let r_simd_o1 = match runner.run(&simd_o1.image, "main", &["test"], None, "") {
-        NodeRunResult::Ok(v) => v,
-        NodeRunResult::Err { kind, msg } => {
+    let r_simd_o1 = match runner.call(&simd_o1.image, "main", &["test"], None, "") {
+        CallResult::Ok(v) => v,
+        CallResult::Err { kind, msg } => {
             panic!("simd -O failed: {kind}: {msg}\nWAT:\n{}", simd_o1.listing)
         }
     };
@@ -1441,7 +1191,7 @@ fn wasm32_wat_golden_snapshots() {
     if update {
         std::fs::create_dir_all(&snap_dir).expect("create tests/snapshots/wat");
     }
-    let mut runner = NodeRunner::spawn();
+    let mut runner = NodeWorker::spawn();
     for &name in CURATED {
         let src = load_fixture(name);
         let emitted = emit_wasm(&src, true, true);
@@ -1468,9 +1218,9 @@ fn wasm32_wat_golden_snapshots() {
             .iter()
             .find(|f| f.name == name)
             .expect("curated fixture in manifest");
-        match runner.run(&emitted.image, "main", &[name], None, "") {
-            NodeRunResult::Ok(got) => assert_eq!(got, fx.exit, "snapshot fixture {name} exit code"),
-            NodeRunResult::Err { kind, msg } => panic!("snapshot fixture {name}: {kind}: {msg}"),
+        match runner.call(&emitted.image, "main", &[name], None, "") {
+            CallResult::Ok(got) => assert_eq!(got, fx.exit, "snapshot fixture {name} exit code"),
+            CallResult::Err { kind, msg } => panic!("snapshot fixture {name}: {kind}: {msg}"),
         }
     }
 }
@@ -1511,7 +1261,7 @@ fn wasm32_freestanding_fixture_corpus_o0_and_o() {
         "vla_loop_stack_restore.c",
     ];
 
-    let Some(mut runner) = NodeRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     for (optimize, simd128) in [(false, false), (true, false), (true, true)] {
@@ -1580,8 +1330,8 @@ fn wasm32_freestanding_fixture_corpus_o0_and_o() {
                 }
             };
             ran += 1;
-            match runner.run(&emitted.image, "main", &[fx.name], None, "") {
-                NodeRunResult::Ok(got) => {
+            match runner.call(&emitted.image, "main", &[fx.name], None, "") {
+                CallResult::Ok(got) => {
                     if got != fx.exit {
                         mismatches.push(format!(
                             "{} (opt={optimize}, simd={simd128}): expected {}, got {got}",
@@ -1589,7 +1339,7 @@ fn wasm32_freestanding_fixture_corpus_o0_and_o() {
                         ));
                     }
                 }
-                NodeRunResult::Err { kind, msg } => {
+                CallResult::Err { kind, msg } => {
                     mismatches.push(format!(
                         "{} (opt={optimize}, simd={simd128}): V8 {kind}: {msg}",
                         fx.name
@@ -1745,7 +1495,7 @@ int main(void) {
     return 0;
 }
 "#;
-    let Some(mut runner) = NodeRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     for optimize in [false, true] {
@@ -1772,8 +1522,8 @@ int main(void) {
             );
         }
         assert_eq!(
-            runner.run(&emitted.image, "main", &["ext32_adv"], None, ""),
-            NodeRunResult::Ok(0),
+            runner.call(&emitted.image, "main", &["ext32_adv"], None, ""),
+            CallResult::Ok(0),
             "wasm32 ext32 narrowing test failed (opt={optimize})"
         );
     }

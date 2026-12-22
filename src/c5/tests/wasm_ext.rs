@@ -2,10 +2,10 @@
 //! `-matomics`) and 64-bit WebAssembly (`wasm64`, `wasm64-wasi`) tests.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::Command;
 use std::sync::OnceLock;
 
+use super::node::{CallResult, NodeWorker, WasiRunResult};
 use super::wasm32::{object_reloc_types, read_u32_leb};
 use super::{Compiler, fixture_tables, load_fixture, unique_temp_path};
 use crate::c5::codegen::{NativeOptions, OutputKind, Target};
@@ -17,456 +17,6 @@ use crate::c5::linker::{
 };
 use crate::c5::object::{NativeEmit, emit_native_reporting};
 use crate::c5::runtime::embedded_runtime;
-
-const NODE_EXT_HARNESS_JS: &str = r#"
-const readline = require('node:readline');
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-
-function stageArgv(inst, argv, is64) {
-  const mem = inst.exports.memory;
-  const rawBase = inst.exports.__heap_base ? inst.exports.__heap_base.value : 65536;
-  let base = Number(rawBase);
-  base = (base + 15) & ~15;
-  const need = base + 4096;
-  if (mem.buffer.byteLength < need) {
-    const pages = Math.ceil((need - mem.buffer.byteLength) / 65536);
-    mem.grow(is64 ? BigInt(pages) : pages);
-  }
-  const u8 = new Uint8Array(mem.buffer);
-  const dv = new DataView(mem.buffer);
-  const ptrSize = is64 ? 8 : 4;
-  const ptrs = [];
-  let cur = base + (argv.length + 1) * ptrSize;
-  for (const s of argv) {
-    const enc = Buffer.from(s, 'utf8');
-    ptrs.push(cur);
-    u8.set(enc, cur);
-    u8[cur + enc.length] = 0;
-    cur += enc.length + 1;
-  }
-  for (let i = 0; i < ptrs.length; i++) {
-    if (is64) dv.setBigUint64(base + i * 8, BigInt(ptrs[i]), true);
-    else dv.setUint32(base + i * 4, ptrs[i], true);
-  }
-  if (is64) dv.setBigUint64(base + ptrs.length * 8, 0n, true);
-  else dv.setUint32(base + ptrs.length * 4, 0, true);
-  return is64 ? BigInt(base) : base;
-}
-
-rl.on('line', (line) => {
-  if (!line) return;
-  let req;
-  try {
-    req = JSON.parse(line);
-  } catch (e) {
-    process.stdout.write(JSON.stringify({ ok: false, kind: 'parse', msg: String(e) }) + '\n');
-    return;
-  }
-  try {
-    const bytes = Buffer.from(req.wasm, 'base64');
-    if (!WebAssembly.validate(bytes)) {
-      let detail = 'WebAssembly.validate returned false';
-      try { new WebAssembly.Module(bytes); } catch (ce) { detail = ce.message || String(ce); }
-      process.stdout.write(JSON.stringify({ ok: false, kind: 'CompileError', msg: detail }) + '\n');
-      return;
-    }
-    const mod = new WebAssembly.Module(bytes);
-    const inst = new WebAssembly.Instance(mod, {});
-    if (typeof inst.exports.__wasm_call_ctors === 'function') {
-      inst.exports.__wasm_call_ctors();
-    }
-    const is64 = Boolean(req.is64);
-    if (req.mode === 'tls_switch') {
-      const mem = inst.exports.memory;
-      const mainBase = inst.exports.__tls_base.value;
-      const tlsSize = Number(inst.exports.__tls_size.value);
-      const tlsAlign = Number(inst.exports.__tls_align.value);
-      const heapBase = Number(inst.exports.__heap_base.value);
-      const t2Num = Math.ceil((heapBase + 4096) / Math.max(tlsAlign, 16)) * Math.max(tlsAlign, 16);
-      const need = t2Num + tlsSize + 4096;
-      if (mem.buffer.byteLength < need) {
-        const pages = Math.ceil((need - mem.buffer.byteLength) / 65536);
-        mem.grow(is64 ? BigInt(pages) : pages);
-      }
-      const r0 = Number(inst.exports.check_and_bump(10));
-      const t2Ptr = is64 ? BigInt(t2Num) : t2Num;
-      inst.exports.__wasm_init_tls(t2Ptr);
-      const r1 = Number(inst.exports.check_and_bump(20));
-      const r2 = Number(inst.exports.check_and_bump(30));
-      inst.exports.__tls_base.value = mainBase;
-      const r3 = Number(inst.exports.read_sum());
-      inst.exports.__tls_base.value = t2Ptr;
-      const r4 = Number(inst.exports.read_sum());
-      process.stdout.write(JSON.stringify({ ok: true, ret: 0, vals: [r0, r1, r2, r3, r4, tlsSize, tlsAlign] }) + '\n');
-      return;
-    }
-    const entryName = req.entry || 'main';
-    const fn = inst.exports[entryName];
-    if (typeof fn !== 'function') {
-      process.stdout.write(JSON.stringify({ ok: false, kind: 'MissingExport', msg: 'no export ' + entryName }) + '\n');
-      return;
-    }
-    let res;
-    if (fn.length >= 2) {
-      const argv = Array.isArray(req.argv) && req.argv.length > 0 ? req.argv : ['prog'];
-      const argvPtr = stageArgv(inst, argv, is64);
-      res = fn(argv.length, argvPtr);
-    } else if (fn.length === 1) {
-      const argv = Array.isArray(req.argv) && req.argv.length > 0 ? req.argv : ['prog'];
-      res = fn(argv.length);
-    } else {
-      res = fn();
-    }
-    process.stdout.write(JSON.stringify({ ok: true, ret: res === undefined ? 0 : (Number(res) | 0) }) + '\n');
-  } catch (e) {
-    const kind = e && e.name ? String(e.name) : 'Error';
-    const msg = e && e.message ? String(e.message) : String(e);
-    process.stdout.write(JSON.stringify({ ok: false, kind, msg }) + '\n');
-  }
-});
-"#;
-
-const NODE_WASI64_HARNESS_JS: &str = r#"
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const readline = require('node:readline');
-const { WASI } = require('node:wasi');
-
-const nullInFd = fs.openSync('/dev/null', 'r');
-const nullFd = fs.openSync('/dev/null', 'w');
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-
-rl.on('line', (line) => {
-  if (!line) return;
-  let req;
-  try {
-    req = JSON.parse(line);
-  } catch (e) {
-    process.stdout.write(JSON.stringify({ ok: false, kind: 'parse', msg: String(e) }) + '\n');
-    return;
-  }
-  let outFd = nullFd;
-  let errFd = nullFd;
-  let outPath = null;
-  let errPath = null;
-  try {
-    const bytes = Buffer.from(req.wasm, 'base64');
-    if (!WebAssembly.validate(bytes)) {
-      let detail = 'WebAssembly.validate returned false';
-      try { new WebAssembly.Module(bytes); } catch (ce) { detail = ce.message || String(ce); }
-      process.stdout.write(JSON.stringify({ ok: false, kind: 'CompileError', msg: detail }) + '\n');
-      return;
-    }
-    if (req.capture) {
-      const prefix = path.join(os.tmpdir(), 'badc-wasi64-' + process.pid + '-' + Math.random().toString(36).slice(2));
-      outPath = prefix + '.out';
-      errPath = prefix + '.err';
-      outFd = fs.openSync(outPath, 'w+');
-      errFd = fs.openSync(errPath, 'w+');
-    }
-    const mod = new WebAssembly.Module(bytes);
-    const wasi = new WASI({
-      version: 'preview1',
-      returnOnExit: true,
-      args: Array.isArray(req.args) && req.args.length > 0 ? req.args : ['prog'],
-      env: req.env && typeof req.env === 'object' ? req.env : {},
-      preopens: req.preopens && typeof req.preopens === 'object' ? req.preopens : {},
-      stdin: nullInFd,
-      stdout: outFd,
-      stderr: errFd,
-    });
-    const inst = new WebAssembly.Instance(mod, wasi.getImportObject());
-    const exit = wasi.start(inst);
-    let stdout = '';
-    let stderr = '';
-    if (req.capture) {
-      fs.closeSync(outFd); outFd = nullFd;
-      fs.closeSync(errFd); errFd = nullFd;
-      stdout = fs.readFileSync(outPath, 'utf8');
-      stderr = fs.readFileSync(errPath, 'utf8');
-      try { fs.unlinkSync(outPath); } catch (_) {}
-      try { fs.unlinkSync(errPath); } catch (_) {}
-    }
-    process.stdout.write(JSON.stringify({ ok: true, exit: exit | 0, stdout, stderr }) + '\n');
-  } catch (e) {
-    if (outFd !== nullFd) { try { fs.closeSync(outFd); } catch (_) {} }
-    if (errFd !== nullFd) { try { fs.closeSync(errFd); } catch (_) {} }
-    if (outPath) { try { fs.unlinkSync(outPath); } catch (_) {} }
-    if (errPath) { try { fs.unlinkSync(errPath); } catch (_) {} }
-    const kind = e && e.name ? String(e.name) : 'Error';
-    const msg = e && e.message ? String(e.message) : String(e);
-    process.stdout.write(JSON.stringify({ ok: false, kind, msg }) + '\n');
-  }
-});
-"#;
-
-#[derive(Debug)]
-enum ExtRunResult {
-    Ok(i32),
-    Err { kind: String, msg: String },
-}
-
-struct NodeExtRunner {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-}
-
-impl NodeExtRunner {
-    fn spawn() -> Option<Self> {
-        if !super::requires("node", super::node_runs()) {
-            return None;
-        }
-        let mut child = Command::new("node")
-            .arg("--no-warnings")
-            .arg("-e")
-            .arg(NODE_EXT_HARNESS_JS)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn `node` for WebAssembly tests");
-        let stdin = child.stdin.take().expect("node stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("node stdout"));
-        Some(Self {
-            child,
-            stdin,
-            stdout,
-        })
-    }
-
-    fn run_raw(&mut self, req_json: &str) -> String {
-        self.stdin
-            .write_all(req_json.as_bytes())
-            .expect("write to node stdin");
-        self.stdin.write_all(b"\n").expect("write newline");
-        self.stdin.flush().expect("flush node stdin");
-        let mut line = String::new();
-        self.stdout
-            .read_line(&mut line)
-            .expect("read from node stdout");
-        line
-    }
-
-    fn run(&mut self, wasm: &[u8], is64: bool, argv: &[&str]) -> ExtRunResult {
-        let mut req = String::with_capacity(wasm.len() * 4 / 3 + 96);
-        req.push_str("{\"wasm\":\"");
-        encode_base64(wasm, &mut req);
-        req.push_str("\",\"is64\":");
-        req.push_str(if is64 { "true" } else { "false" });
-        req.push_str(",\"argv\":[");
-        for (i, a) in argv.iter().enumerate() {
-            if i > 0 {
-                req.push(',');
-            }
-            push_json_str(&mut req, a);
-        }
-        req.push_str("]}");
-        let line = self.run_raw(&req);
-        if line.contains("\"ok\":true") {
-            let ret = extract_json_i32(&line, "\"ret\":")
-                .unwrap_or_else(|| panic!("malformed node response: {line}"));
-            ExtRunResult::Ok(ret)
-        } else {
-            let kind = extract_json_str(&line, "\"kind\":\"").unwrap_or_else(|| "Unknown".into());
-            let msg = extract_json_str(&line, "\"msg\":\"").unwrap_or(line);
-            ExtRunResult::Err { kind, msg }
-        }
-    }
-
-    fn run_tls_switch(&mut self, wasm: &[u8], is64: bool) -> Result<Vec<i32>, String> {
-        let mut req = String::with_capacity(wasm.len() * 4 / 3 + 64);
-        req.push_str("{\"wasm\":\"");
-        encode_base64(wasm, &mut req);
-        req.push_str("\",\"is64\":");
-        req.push_str(if is64 { "true" } else { "false" });
-        req.push_str(",\"mode\":\"tls_switch\"}");
-        let line = self.run_raw(&req);
-        if !line.contains("\"ok\":true") {
-            return Err(line);
-        }
-        let start = line.find("\"vals\":[").ok_or_else(|| line.clone())? + 8;
-        let end = line[start..].find(']').ok_or_else(|| line.clone())? + start;
-        let vals = line[start..end]
-            .split(',')
-            .map(|s| s.trim().parse::<i32>().unwrap())
-            .collect();
-        Ok(vals)
-    }
-}
-
-impl Drop for NodeExtRunner {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-struct NodeWasi64Runner {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-}
-
-impl NodeWasi64Runner {
-    fn spawn() -> Option<Self> {
-        if !super::requires("node", super::node_runs()) {
-            return None;
-        }
-        let mut child = Command::new("node")
-            .arg("--no-warnings")
-            .arg("-e")
-            .arg(NODE_WASI64_HARNESS_JS)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn `node` for WASI tests");
-        let stdin = child.stdin.take().expect("node stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("node stdout"));
-        Some(Self {
-            child,
-            stdin,
-            stdout,
-        })
-    }
-
-    fn run(
-        &mut self,
-        wasm: &[u8],
-        args: &[&str],
-        env: &[(&str, &str)],
-        preopens: &[(&str, &str)],
-        capture: bool,
-    ) -> Result<(i32, String), String> {
-        let mut req = String::with_capacity(wasm.len() * 4 / 3 + 128);
-        req.push_str("{\"wasm\":\"");
-        encode_base64(wasm, &mut req);
-        req.push_str("\",\"args\":[");
-        for (i, a) in args.iter().enumerate() {
-            if i > 0 {
-                req.push(',');
-            }
-            push_json_str(&mut req, a);
-        }
-        req.push_str("],\"env\":{");
-        for (i, (k, v)) in env.iter().enumerate() {
-            if i > 0 {
-                req.push(',');
-            }
-            push_json_str(&mut req, k);
-            req.push(':');
-            push_json_str(&mut req, v);
-        }
-        req.push_str("},\"preopens\":{");
-        for (i, (k, v)) in preopens.iter().enumerate() {
-            if i > 0 {
-                req.push(',');
-            }
-            push_json_str(&mut req, k);
-            req.push(':');
-            push_json_str(&mut req, v);
-        }
-        req.push_str("},\"capture\":");
-        req.push_str(if capture { "true" } else { "false" });
-        req.push_str("}\n");
-        self.stdin
-            .write_all(req.as_bytes())
-            .expect("write to node wasi64 stdin");
-        self.stdin.flush().expect("flush node wasi64 stdin");
-        let mut line = String::new();
-        self.stdout
-            .read_line(&mut line)
-            .expect("read from node wasi64 stdout");
-        if line.contains("\"ok\":true") {
-            let exit = extract_json_i32(&line, "\"exit\":")
-                .unwrap_or_else(|| panic!("malformed node wasi response: {line}"));
-            let stdout = extract_json_str(&line, "\"stdout\":\"").unwrap_or_default();
-            Ok((exit, stdout))
-        } else {
-            Err(line)
-        }
-    }
-}
-
-impl Drop for NodeWasi64Runner {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn encode_base64(bytes: &[u8], out: &mut String) {
-    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
-        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TBL[((n >> 18) & 0x3F) as usize] as char);
-        out.push(TBL[((n >> 12) & 0x3F) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TBL[((n >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TBL[(n & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-}
-
-fn push_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-fn extract_json_i32(line: &str, key: &str) -> Option<i32> {
-    let start = line.find(key)? + key.len();
-    let rest = line[start..].trim_start();
-    let end = rest
-        .find(|c: char| !c.is_ascii_digit() && c != '-')
-        .unwrap_or(rest.len());
-    rest[..end].parse::<i32>().ok()
-}
-
-fn extract_json_str(line: &str, key: &str) -> Option<String> {
-    let start = line.find(key)? + key.len();
-    let mut out = String::new();
-    let mut chars = line[start..].chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                other => out.push(other),
-            },
-            other => out.push(other),
-        }
-    }
-    None
-}
 
 #[derive(Clone, Copy, Default)]
 struct WasmExtFlags {
@@ -668,11 +218,11 @@ int main(void) {
             "default wasm32 WAT unexpectedly emitted `{forbidden}`:\n{wat}"
         );
     }
-    let Some(mut runner) = NodeExtRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
-    match runner.run(&emitted.image, false, &["gate"]) {
-        ExtRunResult::Ok(0) => {}
+    match runner.call_main(&emitted.image, false, &["gate"]) {
+        CallResult::Ok(0) => {}
         other => panic!("default wasm32 failed: {other:?}"),
     }
 
@@ -793,7 +343,7 @@ int main(void) {
     return 0;
 }
 "#;
-    let Some(mut runner) = NodeExtRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     for target in [Target::Wasm32, Target::Wasm64] {
@@ -822,8 +372,8 @@ int main(void) {
                 "expected return_call_indirect in WAT ({target:?} opt={optimize}):\n{wat}"
             );
             if engine_runs(&emitted.image) {
-                match runner.run(&emitted.image, target.is_wasm64(), &["tc"]) {
-                    ExtRunResult::Ok(0) => {}
+                match runner.call_main(&emitted.image, target.is_wasm64(), &["tc"]) {
+                    CallResult::Ok(0) => {}
                     other => panic!("tail-call failed ({target:?} opt={optimize}): {other:?}"),
                 }
             }
@@ -875,8 +425,8 @@ int tu2_odd(int n, int acc) {
         )
         .unwrap();
         if engine_runs(&wasm) {
-            match runner.run(&wasm, target.is_wasm64(), &["tc_link"]) {
-                ExtRunResult::Ok(0) => {}
+            match runner.call_main(&wasm, target.is_wasm64(), &["tc_link"]) {
+                CallResult::Ok(0) => {}
                 other => panic!("multi-TU tail-call failed ({target:?}): {other:?}"),
             }
         }
@@ -885,7 +435,7 @@ int tu2_odd(int n, int acc) {
 
 #[test]
 fn wasm_exceptions_setjmp_longjmp_suite() {
-    let Some(mut runner) = NodeExtRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
 
@@ -1004,8 +554,8 @@ int main(void) {
             assert!(wat.contains("try_table"), "missing try_table in WAT");
             assert!(wat.contains("throw 0"), "missing throw in WAT");
             if engine_runs(&emitted.image) {
-                match runner.run(&emitted.image, target.is_wasm64(), &["eh"]) {
-                    ExtRunResult::Ok(0) => {}
+                match runner.call_main(&emitted.image, target.is_wasm64(), &["eh"]) {
+                    CallResult::Ok(0) => {}
                     other => {
                         panic!("EH test failed ({target:?} opt={optimize}): {other:?}")
                     }
@@ -1041,8 +591,8 @@ int main(void) {
                 )
                 .unwrap_or_else(|e| panic!("{name} ({target:?} opt={optimize}) failed: {e}"));
                 if engine_runs(&emitted.image) {
-                    match runner.run(&emitted.image, target.is_wasm64(), &[name]) {
-                        ExtRunResult::Ok(0) => {}
+                    match runner.call_main(&emitted.image, target.is_wasm64(), &[name]) {
+                        CallResult::Ok(0) => {}
                         other => panic!("{name} ({target:?} opt={optimize}) failed: {other:?}"),
                     }
                 }
@@ -1051,7 +601,7 @@ int main(void) {
     }
 
     // 3. Hosted fixtures using `<stdlib.h>`/`<stdio.h>` + `setjmp` under WASI64.
-    let Some(mut wasi) = NodeWasi64Runner::spawn() else {
+    let Some(mut wasi) = NodeWorker::spawn() else {
         return;
     };
     for (name, expect_stdout) in [
@@ -1075,9 +625,10 @@ int main(void) {
         if !engine_runs(&wasm) {
             continue;
         }
-        let (exit, stdout) = wasi
-            .run(&wasm, &[name], &[], &[], expect_stdout.is_some())
-            .unwrap_or_else(|e| panic!("run {name} failed: {e}"));
+        let (exit, stdout) = match wasi.wasi(&wasm, &[name], &[], &[], expect_stdout.is_some()) {
+            WasiRunResult::Ok { exit, stdout } => (exit, stdout),
+            WasiRunResult::Err { kind, msg, .. } => panic!("run {name} failed: {kind}: {msg}"),
+        };
         assert_eq!(exit, 0, "{name} returned non-zero exit {exit}");
         if let Some(exp) = expect_stdout {
             assert_eq!(stdout.trim(), exp, "{name} stdout mismatch");
@@ -1134,8 +685,8 @@ void remote_jump(int code) {
         )
         .unwrap();
         if engine_runs(&wasm) {
-            match runner.run(&wasm, target.is_wasm64(), &["sj_link"]) {
-                ExtRunResult::Ok(0) => {}
+            match runner.call_main(&wasm, target.is_wasm64(), &["sj_link"]) {
+                CallResult::Ok(0) => {}
                 other => panic!("multi-TU setjmp/longjmp failed ({target:?}): {other:?}"),
             }
         }
@@ -1231,7 +782,7 @@ fn a_thread_local_function_offset_is_refused_in_an_atomics_object() {
 
 #[test]
 fn wasm_atomics_and_tls_isolation() {
-    let Some(mut runner) = NodeExtRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
 
@@ -1302,8 +853,8 @@ int main(void) {
             assert!(wat.contains("atomic.rmw"), "missing atomic.rmw in WAT");
             assert!(wat.contains("cmpxchg"), "missing atomic cmpxchg in WAT");
             if engine_runs(&emitted.image) {
-                match runner.run(&emitted.image, target.is_wasm64(), &["atomics"]) {
-                    ExtRunResult::Ok(0) => {}
+                match runner.call_main(&emitted.image, target.is_wasm64(), &["atomics"]) {
+                    CallResult::Ok(0) => {}
                     other => panic!("atomics failed ({target:?} opt={optimize}): {other:?}"),
                 }
             }
@@ -1355,7 +906,7 @@ int read_sum(void) {
         assert!(wat.contains("\"__tls_base\""), "missing __tls_base export");
         if engine_runs(&emitted.image) {
             let vals = runner
-                .run_tls_switch(&emitted.image, target.is_wasm64())
+                .tls_switch(&emitted.image, target.is_wasm64())
                 .unwrap_or_else(|e| panic!("standalone TLS switch failed ({target:?}): {e}"));
             // Main thread: 100+0+1000=1100, bump(+10) -> 1100+60=1160.
             // Thread 2 after __wasm_init_tls: 1100, bump(+20) -> 1220, bump(+30) -> 1400.
@@ -1428,7 +979,7 @@ int bump_b(int d) {
         .unwrap();
         if engine_runs(&wasm) {
             let vals = runner
-                .run_tls_switch(&wasm, target.is_wasm64())
+                .tls_switch(&wasm, target.is_wasm64())
                 .unwrap_or_else(|e| panic!("multi-TU TLS switch failed ({target:?}): {e}"));
             assert_eq!(&vals[..5], &[1100, 1100, 1220, 1160, 1400]);
         }
@@ -1478,7 +1029,7 @@ fn index_types_name_the_64_bit_memories_and_tables_defined_or_imported() {
 
 #[test]
 fn wasm64_lp64_abi_linking_and_clang_interop() {
-    let Some(mut runner) = NodeExtRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
 
@@ -1567,8 +1118,8 @@ int main(void) {
         );
         assert!(wat.contains("(table (;0;) i64 "), "expected table64 in WAT");
         if engine_runs(&emitted.image) {
-            match runner.run(&emitted.image, true, &["lp64"]) {
-                ExtRunResult::Ok(0) => {}
+            match runner.call_main(&emitted.image, true, &["lp64"]) {
+                CallResult::Ok(0) => {}
                 other => panic!("wasm64 LP64 failed (opt={optimize}, simd={simd128}): {other:?}"),
             }
         }
@@ -1636,8 +1187,8 @@ long (*remote_fn)(long) = add15;
     )
     .expect("link wasm64 multi-TU");
     if engine_runs(&wasm) {
-        match runner.run(&wasm, true, &["w64_link"]) {
-            ExtRunResult::Ok(0) => {}
+        match runner.call_main(&wasm, true, &["w64_link"]) {
+            CallResult::Ok(0) => {}
             other => panic!("wasm64 multi-TU failed: {other:?}"),
         }
     }
@@ -1694,8 +1245,8 @@ int main(void) {
         )
         .expect("link badc + clang wasm64 objects");
         if engine_runs(&linked) {
-            match runner.run(&linked, true, &["clang64"]) {
-                ExtRunResult::Ok(0) => {}
+            match runner.call_main(&linked, true, &["clang64"]) {
+                CallResult::Ok(0) => {}
                 other => panic!("badc + clang wasm64 interop failed: {other:?}"),
             }
         }
@@ -1725,7 +1276,7 @@ fn wasm64_freestanding_corpus_parity() {
         "bitfield_typedef_alignment.c",
     ];
 
-    let Some(mut runner) = NodeExtRunner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     for (optimize, simd128) in [(false, false), (true, false), (true, true)] {
@@ -1799,8 +1350,8 @@ fn wasm64_freestanding_corpus_parity() {
                 continue;
             }
             ran += 1;
-            match runner.run(&emitted.image, true, &[fx.name]) {
-                ExtRunResult::Ok(got) => {
+            match runner.call_main(&emitted.image, true, &[fx.name]) {
+                CallResult::Ok(got) => {
                     if got != fx.exit {
                         mismatches.push(format!(
                             "{} (opt={optimize}, simd={simd128}): expected {}, got {got}",
@@ -1808,7 +1359,7 @@ fn wasm64_freestanding_corpus_parity() {
                         ));
                     }
                 }
-                ExtRunResult::Err { kind, msg } => {
+                CallResult::Err { kind, msg } => {
                     mismatches.push(format!(
                         "{} (opt={optimize}, simd={simd128}): V8 {kind}: {msg}",
                         fx.name
@@ -1873,7 +1424,7 @@ fn wasm64_wasi_corpus_parity() {
     std::fs::write(tmp_dir.join("sentinel"), b"").expect("create sentinel file");
     let tmp_str = tmp_dir.to_string_lossy().into_owned();
 
-    let Some(mut runner) = NodeWasi64Runner::spawn() else {
+    let Some(mut runner) = NodeWorker::spawn() else {
         return;
     };
     for optimize in [false, true] {
@@ -1949,14 +1500,14 @@ fn wasm64_wasi_corpus_parity() {
                 continue;
             }
             ran += 1;
-            match runner.run(
+            match runner.wasi(
                 &wasm,
                 &[fx.name],
                 &[("PATH", "/usr/bin")],
                 &[("/", &tmp_str), ("/tmp", &tmp_str), (".", &tmp_str)],
                 false,
             ) {
-                Ok((exit, _)) => {
+                WasiRunResult::Ok { exit, .. } => {
                     let expected = fx.exit & 0xff;
                     if (exit & 0xff) != expected {
                         mismatches.push(format!(
@@ -1965,8 +1516,8 @@ fn wasm64_wasi_corpus_parity() {
                         ));
                     }
                 }
-                Err(msg) => {
-                    mismatches.push(format!("{} (opt={optimize}): {msg}", fx.name));
+                WasiRunResult::Err { kind, msg, .. } => {
+                    mismatches.push(format!("{} (opt={optimize}): {kind}: {msg}", fx.name));
                 }
             }
         }

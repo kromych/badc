@@ -369,7 +369,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 Some(LocalStorage::Scalar { slot, .. } | LocalStorage::Aggregate { slot, .. }) => {
                     self.b.local_addr(slot)
                 }
-                _ => self.b.imm(0),
+                Some(LocalStorage::ZeroSized) => self.b.imm(0),
+                None => {
+                    self.internal_error(format!("local {} has no storage", lid.0));
+                    self.b.imm(0)
+                }
             },
             HirExprKind::GlobalRef(sym) => self.global_addr(*sym),
             HirExprKind::FuncRef(sym) => {
@@ -1761,19 +1765,19 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         let is_c_var = sig.variadism == Variadism::C;
         let ret_abi = abi::classify_return_abi(self.ts(), self.target, ret_ty);
 
-        // Evaluate callee target if indirect.
-        let direct_pc = match callee.kind {
-            HirExprKind::FuncRef(sym) => Some(self.db.funcs[&sym].ent_pc),
-            _ => None,
-        };
-        let indirect_target = if direct_pc.is_none() {
-            let cv = self.lower_expr(callee);
-            if !self.b.is_block_open() {
-                return EvalVal::Void;
+        enum Callee {
+            Direct(usize),
+            Indirect(ValueId),
+        }
+        let target = match callee.kind {
+            HirExprKind::FuncRef(sym) => Callee::Direct(self.db.funcs[&sym].ent_pc),
+            _ => {
+                let cv = self.lower_expr(callee);
+                if !self.b.is_block_open() {
+                    return EvalVal::Void;
+                }
+                Callee::Indirect(self.as_scalar(cv))
             }
-            Some(self.as_scalar(cv))
-        } else {
-            None
         };
 
         // Evaluate all arguments left-to-right (even zero-sized ones for side effects).
@@ -1905,21 +1909,22 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             _ => None,
         };
 
-        let call = if let Some(pc) = direct_pc {
-            let c = self.b.call(
-                pc,
-                call_vals,
-                fixed_args,
-                fp_return,
-                fp_mask,
-                CallConv::Target,
-            );
-            if is_c_var {
-                self.b.set_call_variadic(c, fixed_args);
+        let call = match target {
+            Callee::Direct(pc) => {
+                let c = self.b.call(
+                    pc,
+                    call_vals,
+                    fixed_args,
+                    fp_return,
+                    fp_mask,
+                    CallConv::Target,
+                );
+                if is_c_var {
+                    self.b.set_call_variadic(c, fixed_args);
+                }
+                c
             }
-            c
-        } else if let Some(target) = indirect_target {
-            self.b.call_indirect(
+            Callee::Indirect(target) => self.b.call_indirect(
                 target,
                 call_vals,
                 is_c_var,
@@ -1927,9 +1932,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 fp_return,
                 fp_mask,
                 CallConv::Target,
-            )
-        } else {
-            return EvalVal::Void;
+            ),
         };
 
         self.b.set_call_arg_widths(call, widths);
@@ -1965,7 +1968,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             ReturnAbi::Void => EvalVal::Void,
             ReturnAbi::Scalar { is_f32: true, .. } => EvalVal::Scalar(self.b.mark_f32(call)),
             ReturnAbi::Scalar { .. } => EvalVal::Scalar(self.normalize_scalar(call, ret_ty)),
-            _ => EvalVal::Void,
+            _ => {
+                let t = self.ts().format_type(ret_ty);
+                self.internal_error(format!("call result of '{t}' without its slot"));
+                EvalVal::Void
+            }
         }
     }
 
@@ -2062,6 +2069,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     return EvalVal::Void;
                 }
                 let Some(cap_expr) = cap else {
+                    self.internal_error("alloc with a capacity has none");
                     return EvalVal::Void;
                 };
                 let cap_v = self.lower_expr(cap_expr);
@@ -2081,7 +2089,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                         let a = self.materialize_addr(iv, init.ty);
                         self.load_slice_ptr_len(a, 0)
                     }
-                    _ => (self.b.imm(0), self.b.imm(0)),
+                    _ => {
+                        let t = self.ts().format_type(init.ty);
+                        self.internal_error(format!("alloc with a capacity from '{t}'"));
+                        (self.b.imm(0), self.b.imm(0))
+                    }
                 };
                 let ok_cap = self.b.binop(SsaBinOp::Uge, cap_s, init_len);
                 self.emit_assert_cond_fixed(loc, ok_cap, FixedAbort::CapTooSmall);

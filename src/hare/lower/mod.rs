@@ -696,7 +696,10 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                             loaded
                         }
                     }
-                    _ => self.b.imm(0),
+                    _ => {
+                        self.internal_error("scalar return without its value");
+                        self.b.imm(0)
+                    }
                 };
                 self.b.return_(v);
             }

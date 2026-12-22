@@ -2358,13 +2358,14 @@ impl Checker {
         // retypes them in one walk, not one walk per operator of a chain.
         let iconst = |ty| matches!(self.types.get(ty).kind, TyKind::IconConst { .. });
         let only_widens = iconst(expr.ty) && iconst(target);
+        let from = expr.ty;
         expr.ty = target;
         if only_widens {
             return Ok(());
         }
         match &mut expr.kind {
             HirExprKind::Const(cv) => {
-                *cv = self.cast_const_val(cv.clone(), expr.ty, target, expr.loc)?;
+                *cv = self.cast_const_val(cv.clone(), from, target, expr.loc)?;
             }
             HirExprKind::Unary { operand, .. } => {
                 self.retype_flexible(operand, target)?;

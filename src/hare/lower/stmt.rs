@@ -336,7 +336,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 let ok = self.emit_recorded_test(addr, tag);
                 (ok, IfLetExtract::Tagged(addr))
             }
-            _ => (self.b.imm(1), IfLetExtract::Val(init_v)),
+            _ => {
+                let t = self.ts().format_type(init.ty);
+                self.internal_error(format!("if-let on '{t}'"));
+                (self.b.imm(1), IfLetExtract::Val(init_v))
+            }
         };
 
         self.b.branch_zero(matched, else_bb, then_bb);

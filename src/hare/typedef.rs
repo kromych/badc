@@ -343,7 +343,7 @@ fn emit_const(cx: &Cx<'_>, val: &ConstVal, ty: TypeId) -> String {
         ConstVal::Array(arr) => {
             let ety = match ts.get(ts.dealias(ty)).kind {
                 TyKind::Array { elem, .. } => elem,
-                _ => TypeId::INT,
+                _ => return cx.fail(format!("array constant of '{}'", ts.format_type(ty))),
             };
             let parts: Vec<String> = arr.elems.iter().map(|e| emit_const(cx, e, ety)).collect();
             // The repeated elements are written as the expansion of the last.
@@ -362,7 +362,7 @@ fn emit_const(cx: &Cx<'_>, val: &ConstVal, ty: TypeId) -> String {
         } => {
             let ety = match ts.get(ts.dealias(ty)).kind {
                 TyKind::Slice(e) => e,
-                _ => TypeId::INT,
+                _ => return cx.fail(format!("slice constant of '{}'", ts.format_type(ty))),
             };
             let s = (*start as usize).min(elems.len());
             let e = s.saturating_add(*len as usize).min(elems.len());

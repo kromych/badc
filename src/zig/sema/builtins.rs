@@ -1198,6 +1198,14 @@ impl Sema {
                     ComptimeVal::EnumLiteral(s) => s.as_str(),
                     _ => "Add",
                 };
+                if self.types.int_info(elem_ty).is_some() {
+                    let mut acc = TypedComptime::new(elem_ty, elems.first()?.clone());
+                    for e in &elems[1..] {
+                        let cur = TypedComptime::new(elem_ty, e.clone());
+                        acc = self.reduce_int(file, span, op, acc, cur)?;
+                    }
+                    return Some(acc);
+                }
                 let mut acc = elems.first()?.clone();
                 for e in &elems[1..] {
                     acc = match (op, &acc, e) {
@@ -1213,18 +1221,6 @@ impl Sema {
                         ("Max", ComptimeVal::Float(x), ComptimeVal::Float(y)) => {
                             ComptimeVal::Float(x.max(*y))
                         }
-                        ("Add", ComptimeVal::Int(x), ComptimeVal::Int(y)) => {
-                            ComptimeVal::Int(x.wrapping_add(*y))
-                        }
-                        ("Mul", ComptimeVal::Int(x), ComptimeVal::Int(y)) => {
-                            ComptimeVal::Int(x.wrapping_mul(*y))
-                        }
-                        ("Min", ComptimeVal::Int(x), ComptimeVal::Int(y)) => {
-                            ComptimeVal::Int((*x).min(*y))
-                        }
-                        ("Max", ComptimeVal::Int(x), ComptimeVal::Int(y)) => {
-                            ComptimeVal::Int((*x).max(*y))
-                        }
                         ("And", ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => {
                             ComptimeVal::Bool(*x && *y)
                         }
@@ -1233,13 +1229,6 @@ impl Sema {
                         }
                         ("Xor", ComptimeVal::Bool(x), ComptimeVal::Bool(y)) => {
                             ComptimeVal::Bool(*x ^ *y)
-                        }
-                        ("And", ComptimeVal::Int(x), ComptimeVal::Int(y)) => {
-                            ComptimeVal::Int(x & y)
-                        }
-                        ("Or", ComptimeVal::Int(x), ComptimeVal::Int(y)) => ComptimeVal::Int(x | y),
-                        ("Xor", ComptimeVal::Int(x), ComptimeVal::Int(y)) => {
-                            ComptimeVal::Int(x ^ y)
                         }
                         _ => acc,
                     };
@@ -1254,6 +1243,41 @@ impl Sema {
                 );
                 None
             }
+        }
+    }
+
+    /// One step of an integer `@reduce` at the lane type of `a`. `.Add` and
+    /// `.Mul` wrap.
+    fn reduce_int(
+        &mut self,
+        file: FileId,
+        span: Span,
+        op: &str,
+        a: TypedComptime,
+        b: TypedComptime,
+    ) -> Option<TypedComptime> {
+        let bop = match op {
+            "Add" => BinaryOp::AddWrap,
+            "Mul" => BinaryOp::MulWrap,
+            "And" => BinaryOp::BitAnd,
+            "Or" => BinaryOp::BitOr,
+            "Xor" => BinaryOp::BitXor,
+            "Min" | "Max" => {
+                let lt = self.eval_binary_values(file, span, BinaryOp::Lt, a.clone(), b.clone());
+                let super::eval::EvalFlow::Value(TypedComptime {
+                    val: ComptimeVal::Bool(lt),
+                    ..
+                }) = lt
+                else {
+                    return None;
+                };
+                return Some(if lt == (op == "Min") { a } else { b });
+            }
+            _ => return None,
+        };
+        match self.eval_binary_values(file, span, bop, a, b) {
+            super::eval::EvalFlow::Value(v) => Some(v),
+            _ => None,
         }
     }
 

@@ -1992,7 +1992,22 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             };
             acc = self.emit_scalar_reduce(op, elem_ty, acc, cur);
         }
-        IrVal::Scalar(acc)
+        IrVal::Scalar(if vlen > 1 {
+            self.wrap_reduced(op, elem_ty, acc)
+        } else {
+            acc
+        })
+    }
+
+    /// A sum or product of integer lanes wraps at the lane width. The low bits
+    /// of the fold do not depend on the bits above the lane, so it wraps once.
+    fn wrap_reduced(&mut self, op: HirReduceOp, elem: TypeId, acc: ValueId) -> ValueId {
+        match self.types().int_info(elem) {
+            Some((signed, bits)) if matches!(op, HirReduceOp::Add | HirReduceOp::Mul) => {
+                normalize_int(&mut self.b, acc, signed, bits)
+            }
+            _ => acc,
+        }
     }
 
     fn emit_scalar_reduce(

@@ -203,6 +203,82 @@ pub fn main() u8 {
     );
 }
 
+/// A comptime `@reduce` gives the run-time one's value and the scalar fold of
+/// its lanes. Integer `.Add` and `.Mul` wrap at the lane width, lanes of any
+/// width fold, and float `.Min` and `.Max` skip NaN.
+#[test]
+fn a_comptime_reduce_gives_the_run_time_value() {
+    run_zig_both(
+        r#"
+const ReduceOp = enum { Add, Mul, And, Or, Xor, Min, Max };
+fn same(a: anytype, b: @TypeOf(a)) bool {
+    return a == b or (@typeInfo(@TypeOf(a)) == .float and a != a and b != b);
+}
+fn fold(comptime op: ReduceOp, comptime T: type, comptime x: [3]T) T {
+    var acc = x[0];
+    for (x[1..]) |e| acc = switch (op) {
+        .Add => acc +% e,
+        .Mul => acc *% e,
+        .And => acc & e,
+        .Or => acc | e,
+        .Xor => acc ^ e,
+        .Min => @min(acc, e),
+        .Max => @max(acc, e),
+    };
+    return acc;
+}
+fn folds(comptime T: type, comptime x: [3]T) u8 {
+    var bad: u8 = 0;
+    inline for (.{ .Add, .Mul, .And, .Or, .Xor, .Min, .Max }, 0..) |op, k| {
+        const c = comptime @reduce(op, @as(@Vector(3, T), x));
+        if (c != comptime fold(op, T, x)) bad |= 1 << k;
+    }
+    return bad;
+}
+fn check(comptime T: type, comptime x: [3]T) u8 {
+    var v: @Vector(3, T) = x;
+    _ = &v;
+    var bad: u8 = 0;
+    const ops = switch (@typeInfo(T)) {
+        .int => .{ .Add, .Mul, .And, .Or, .Xor, .Min, .Max },
+        .float => .{ .Add, .Mul, .Min, .Max },
+        else => .{ .And, .Or, .Xor },
+    };
+    inline for (ops, 0..) |op, k| {
+        const c = comptime @reduce(op, @as(@Vector(3, T), x));
+        var m = @reduce(op, v);
+        _ = &m;
+        if (!same(@reduce(op, v), c) or !same(m, c)) bad |= 1 << k;
+    }
+    return bad;
+}
+pub fn main() u8 {
+    const nan = @as(f64, 0) / 0;
+    var bad: u8 = 0;
+    bad |= check(u8, .{ 200, 100, 7 }) | folds(u8, .{ 200, 100, 7 });
+    bad |= check(i8, .{ -128, 3, -1 });
+    bad |= folds(u65, .{ (1 << 60) | 5, 12345, 3 });
+    bad |= folds(i100, .{ -(1 << 98), 3, -7 });
+    bad |= folds(u256, .{ 5, 6, 7 });
+    bad |= folds(i256, .{ -5, 6, 7 });
+    bad |= folds(u256, .{ (1 << 250) | 9, 12345, 1 << 200 });
+    bad |= folds(i256, .{ -(1 << 254), 77, -3 });
+    bad |= check(bool, .{ true, false, true });
+    bad |= check(bool, .{ true, true, true });
+    bad |= check(f64, .{ 1.5, -2.0, 4.0 });
+    bad |= check(f64, .{ nan, 1.0, -2.0 });
+    bad |= check(f64, .{ 1.0, 2.0, nan });
+    bad |= check(f32, .{ 3.0, @floatCast(nan), -1.0 });
+    bad |= check(f16, .{ -0.0, 0.5, @floatCast(nan) });
+    const w = comptime @reduce(.Add, @Vector(2, u8){ 200, 100 });
+    if (w != 44) bad |= 128;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 #[test]
 fn defer_and_errdefer() {
     run_zig_both(

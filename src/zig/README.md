@@ -118,6 +118,9 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
   `@sin`, `@cos`, `@tan`, `@exp`, `@exp2`, `@log`, `@log2` and `@log10`
   run Zig 0.17.1 compiler-rt's routines of the operand's format, bundled
   as `compiler_rt.zig`, at run time and at comptime.
+- Of two equal floats, `@min`, `@max`, and `@reduce(.Min)` and `.Max`
+  return the first, so of -0.0 and +0.0 the first one, at comptime and at
+  run time. Zig leaves the choice unspecified.
 - Comptime calls nest as deep as the compile thread's stack holds: 12483
   levels in a release build of the driver, which reserves 1 GiB, and
   1000 where a library caller's stack is not known.

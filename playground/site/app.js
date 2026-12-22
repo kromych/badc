@@ -83,6 +83,7 @@ import {
   buildProjectZip,
   importProjectFile,
   serializeBackupJson,
+  serializeUnopenedJson,
   serializeProjectJson,
   slugifyFilename,
 } from "./transfer.js";
@@ -225,6 +226,11 @@ const els = {
   shareSaveProjectBtn: document.getElementById("share-save-project-btn"),
   shareCopyBtn: document.getElementById("share-copy-btn"),
   shareCloseBtn: document.getElementById("share-close-btn"),
+  unopenedBar: document.getElementById("unopened-bar"),
+  unopenedStatus: document.getElementById("unopened-status"),
+  unopenedDownloadBtn: document.getElementById("unopened-download-btn"),
+  unopenedDeleteBtn: document.getElementById("unopened-delete-btn"),
+  unopenedCloseBtn: document.getElementById("unopened-close-btn"),
   flagsbar: document.getElementById("flagsbar"),
   flagsInput: document.getElementById("flags-input"),
   chips: Array.from(document.querySelectorAll(".chip")),
@@ -346,7 +352,7 @@ const els = {
   diagList: document.getElementById("diag-list"),
 };
 
-let projectStore = { cliOpen: false, activeProjectId: "p_default", projects: [makeDefaultProject({ id: "p_default", name: "Default" })] };
+let projectStore = { cliOpen: false, activeProjectId: "p_default", projects: [makeDefaultProject({ id: "p_default", name: "Default" })], unopened: [] };
 let sharedPreviewProject = null;
 let projectFormMode = null; // "new" | "rename" | null
 let worker = null;
@@ -4918,6 +4924,32 @@ els.shareCopyBtn.addEventListener("click", () => {
   });
 });
 
+// Names the saved projects the page could not open. They stay in the store
+// until Delete, which a download makes available.
+function showUnopenedProjects() {
+  const { unopened } = projectStore;
+  els.unopenedBar.classList.toggle("hidden", unopened.length === 0);
+  if (unopened.length === 0) return;
+  const listed = unopened.slice(0, 3).map((u) => `"${u.name}" ${u.problem}`);
+  if (unopened.length > 3) listed.push(`and ${unopened.length - 3} more`);
+  const [what, stay] = unopened.length === 1 ? ["A saved project", "It stays"] : [`${unopened.length} saved projects`, "They stay"];
+  els.unopenedStatus.textContent = `${what} did not open: ${listed.join("; ")}. ${stay} in this browser's storage.`;
+}
+
+els.unopenedDownloadBtn.addEventListener("click", () => {
+  downloadBlob("badc-playground-unopened.json", serializeUnopenedJson(projectStore.unopened), "application/json");
+  els.unopenedDeleteBtn.classList.remove("hidden");
+});
+els.unopenedDeleteBtn.addEventListener("click", () => {
+  projectStore.unopened = [];
+  const res = saveProjectStore(projectStore);
+  showUnopenedProjects();
+  flashNotice(res.ok ? "Deleted the projects that did not open" : `Could not save (${res.error})`, !res.ok);
+});
+els.unopenedCloseBtn.addEventListener("click", () => {
+  els.unopenedBar.classList.add("hidden");
+});
+
 els.shareCloseBtn.addEventListener("click", () => {
   els.shareBar.classList.add("hidden");
 });
@@ -6403,7 +6435,9 @@ async function boot() {
     cliOpen: loaded.cliOpen,
     activeProjectId: loaded.activeProjectId,
     projects: loaded.projects,
+    unopened: loaded.unopened,
   };
+  showUnopenedProjects();
   // The saved settings apply before a shared link is opened, too.
   applySettings(loadSettings(loaded.legacyTheme));
   setCliOpen(projectStore.cliOpen);

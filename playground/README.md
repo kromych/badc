@@ -10,6 +10,7 @@ server beyond the one that serves the files. The site is published at
 
 * **Editor:** a project of several files (`#include "local.h"` and `#embed`
   resolve among them), up to 256 KiB of source across all tabs, kept in `localStorage`;
+  a saved project the page cannot open is named, stays stored, and can be downloaded;
   projects export and import as `.badc.json` or `.zip`, and a link carries a
   project or names a bundled example (below).
 * **Links:** *Share* copies a link to the project. While the project holds

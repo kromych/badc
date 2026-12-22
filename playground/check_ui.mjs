@@ -5,7 +5,8 @@
 // example menu, a project saved in debug mode, the assistant's panel, the
 // page's installability, the WebGL2 renderer's glyph atlas, the graphics
 // frame clock and waits under both engines, the color-scheme menu, clearing
-// the saved data, and the links that name a bundled example.
+// the saved data, the links that name a bundled example, and saved projects
+// the page cannot open.
 //   node playground/check_ui.mjs [--shots DIR]
 // Needs Node 22 or later (WebSocket), site/badc_playground.wasm (build.py),
 // and a browser: $CHROME, or one found in the usual places.
@@ -1696,6 +1697,57 @@ async function run(cdp, origin) {
   cdp.ok(`20. clear saved data: listed; Cancel and Escape keep; ${prefixed.length} keys deleted, 2 others kept; defaults: ok`);
 
   await exampleLinks(cdp, origin);
+  await unopenedProjects(cdp, origin);
+}
+
+// 22. A saved project the page cannot open is named, stays stored as it was
+// when the page saves, downloads unchanged, and is deleted only on request;
+// text that is no project store is kept the same way.
+async function unopenedProjects(cdp, origin) {
+  const KEY = "badc_playground_projects_v4";
+  const stored = () => cdp.eval(`localStorage.getItem("${KEY}")`);
+  const bar = () => cdp.eval(`(() => {
+    const el = document.getElementById("unopened-bar");
+    return el.classList.contains("hidden") ? null : document.getElementById("unopened-status").textContent;
+  })()`);
+  const saveAnEdit = (source) => loadProgram(cdp, source).then(() =>
+    cdp.waitFor(`localStorage.getItem("${KEY}").includes(${q(JSON.stringify(source).slice(1, -1))})`, "the edit saved"));
+  // The page saves when it is left: the store is replaced from a page
+  // without scripts of the same origin.
+  const openWith = async (text) => {
+    await cdp.send("Page.navigate", { url: `${origin}/icon.svg` });
+    await cdp.waitFor(`location.pathname === "/icon.svg" && document.readyState === "complete"`, "the page left");
+    await cdp.eval(`localStorage.setItem("${KEY}", ${q(text)})`);
+    await cdp.send("Page.navigate", { url: `${origin}/` });
+    await cdp.waitFor(`location.pathname === "/" && document.getElementById("run-btn")?.disabled === false`, "the page ready", 60000);
+  };
+  const project = (id, name, content) => ({
+    id, name, files: [{ name: "main.c", content }], activeFile: "main.c",
+    target: "linux-x64", binaryKind: "exe", mode: "run", flags: "-O", lang: "c", updatedAt: 1,
+  });
+  const large = project("p_large", "Large", `int main(void) { return 0; }\n${"/* filler */\n".repeat(24000)}`);
+  const small = project("p_small", "Small", "int main(void) { return 3; }\n");
+  await openWith(JSON.stringify({ version: 4, activeProjectId: "p_large", projects: [large, small] }));
+  assert.equal(await bar(), `A saved project did not open: "Large" is larger than 256 KiB. It stays in this browser's storage.`);
+  assert.deepEqual(await cdp.eval(`[...document.getElementById("project-select").options].map((o) => o.textContent.includes("Small"))`), [true]);
+  await saveAnEdit("int main(void) { return 4; }\n");
+  assert.deepEqual(JSON.parse(await stored()).unopened, [large], "a save keeps the record");
+  await cdp.eval(`(() => {
+    const create = URL.createObjectURL;
+    URL.createObjectURL = (blob) => { window.__download = blob; return create.call(URL, blob); };
+    document.getElementById("unopened-download-btn").click();
+  })()`);
+  assert.deepEqual(JSON.parse(await cdp.eval("window.__download.text()")).projects, [large]);
+  await cdp.shot("unopened-bar");
+  await cdp.eval(`document.getElementById("unopened-delete-btn").click()`);
+  assert.equal(await bar(), null);
+  assert.equal(JSON.parse(await stored()).unopened, undefined);
+
+  await openWith('{"version":4,"projects":[');
+  assert.equal(await bar(), `A saved project did not open: "Untitled" cannot be read. It stays in this browser's storage.`);
+  await saveAnEdit("int main(void) { return 5; }\n");
+  assert.deepEqual(JSON.parse(await stored()).unopened, ['{"version":4,"projects":[']);
+  cdp.ok("22. saved projects that cannot open: named, kept by a save, downloaded, deleted on request: ok");
 }
 
 // 21. A link to a bundled example: every example opens by link in every

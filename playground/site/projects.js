@@ -278,39 +278,84 @@ function loadLegacySingleFile(maxTotalBytes) {
   return null;
 }
 
-export function loadProjectStore(maxTotalBytes = 256 * 1024) {
+// Why the page cannot open the stored project `raw`, or null when it can.
+function projectProblem(raw, maxTotalBytes) {
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.files) || raw.files.length === 0) {
+    return "cannot be read";
+  }
+  if (raw.files.length > MAX_PROJECT_FILES) return `has more than ${MAX_PROJECT_FILES} files`;
+  const names = new Set();
+  let bytes = 0;
+  for (const f of raw.files) {
+    const name = sanitizeFilename(f?.name);
+    if (!name || typeof f.content !== "string") return "has a file that cannot be read";
+    if (names.has(name.toLowerCase())) return `has two files named ${name}`;
+    names.add(name.toLowerCase());
+    bytes += utf8ByteLength(f.content);
+  }
+  return bytes > maxTotalBytes ? `is larger than ${maxTotalBytes / 1024} KiB` : null;
+}
+
+// The stored `records` as `projects`, and in `unopened` those the page cannot
+// open: `{ record, name, problem }`, the record as it was stored.
+function openRecords(records, maxTotalBytes) {
+  const projects = [];
+  const unopened = [];
+  const ids = new Set();
+  for (const record of records) {
+    const problem = projectProblem(record, maxTotalBytes) ??
+      (projects.length >= MAX_PROJECTS ? `is past the limit of ${MAX_PROJECTS} projects` : null);
+    if (problem) {
+      unopened.push({ record, name: sanitizeProjectName(record?.name, "Untitled"), problem });
+      continue;
+    }
+    const proj = validateProjectRecord(record, maxTotalBytes);
+    if (ids.has(proj.id)) proj.id = makeProjectId();
+    ids.add(proj.id);
+    projects.push(proj);
+  }
+  return { projects, unopened };
+}
+
+// What is stored: the parsed store, or its text as a record that cannot be
+// read.
+function readStoredRecords() {
+  const text = localStorage.getItem(PROJECTS_STORAGE_KEY);
+  if (!text) return { records: [] };
   try {
-    const raw = localStorage.getItem(PROJECTS_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object" && Array.isArray(parsed.projects)) {
-        const projects = [];
-        const seenIds = new Set();
-        for (const item of parsed.projects) {
-          if (projects.length >= MAX_PROJECTS) break;
-          const proj = validateProjectRecord(item, maxTotalBytes);
-          if (!proj || seenIds.has(proj.id)) continue;
-          seenIds.add(proj.id);
-          projects.push(proj);
-        }
-        if (projects.length > 0) {
-          const activeProjectId =
-            typeof parsed.activeProjectId === "string" &&
-            projects.some((p) => p.id === parsed.activeProjectId)
-              ? parsed.activeProjectId
-              : projects[0].id;
-          return {
-            hasSavedData: true,
-            cliOpen: parsed.cliOpen === true,
-            legacyTheme: null,
-            activeProjectId,
-            projects,
-          };
-        }
-      }
+    const store = JSON.parse(text);
+    if (Array.isArray(store?.projects)) {
+      const kept = Array.isArray(store.unopened) ? store.unopened : [];
+      return { store, records: [...store.projects, ...kept] };
     }
   } catch {
-    // Corrupted store -- try legacy migration or clean first visit.
+    // Kept as text.
+  }
+  return { records: [text] };
+}
+
+// The saved projects. Those in `unopened` stay stored, and a later load
+// tries them again.
+export function loadProjectStore(maxTotalBytes = 256 * 1024) {
+  let unopened = [];
+  try {
+    const { store, records } = readStoredRecords();
+    const opened = openRecords(records, maxTotalBytes);
+    unopened = opened.unopened;
+    const { projects } = opened;
+    if (projects.length > 0) {
+      const active = projects.find((p) => p.id === store.activeProjectId) ?? projects[0];
+      return {
+        hasSavedData: true,
+        cliOpen: store.cliOpen === true,
+        legacyTheme: null,
+        activeProjectId: active.id,
+        projects,
+        unopened,
+      };
+    }
+  } catch {
+    // No storage -- a first visit.
   }
 
   const legacy = loadLegacySingleFile(maxTotalBytes);
@@ -321,6 +366,7 @@ export function loadProjectStore(maxTotalBytes = 256 * 1024) {
       legacyTheme: legacy.themePref,
       activeProjectId: legacy.project.id,
       projects: [legacy.project],
+      unopened,
     };
   }
 
@@ -331,14 +377,14 @@ export function loadProjectStore(maxTotalBytes = 256 * 1024) {
     legacyTheme: null,
     activeProjectId: fresh.id,
     projects: [fresh],
+    unopened,
   };
 }
 
 // The number of projects saved in this browser.
 export function savedProjectCount() {
   try {
-    const list = JSON.parse(localStorage.getItem(PROJECTS_STORAGE_KEY) ?? "null")?.projects;
-    return Array.isArray(list) ? list.length : 0;
+    return readStoredRecords().records.length;
   } catch {
     return 0;
   }
@@ -353,6 +399,7 @@ export function saveProjectStore(store) {
       projects: store.projects.slice(0, MAX_PROJECTS).map((p) =>
         p.mode === normalizeProjectMode(p.mode) ? p : { ...p, mode: normalizeProjectMode(p.mode) }
       ),
+      ...(store.unopened?.length ? { unopened: store.unopened.map((u) => u.record) } : {}),
     });
     localStorage.setItem(PROJECTS_STORAGE_KEY, payload);
     return { ok: true, bytes: payload.length };

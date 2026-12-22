@@ -93,6 +93,15 @@ export function serializeBackupJson(projects) {
   ) + "\n";
 }
 
+// The stored records the page could not open, unchanged, in the backup format.
+export function serializeUnopenedJson(unopened) {
+  return JSON.stringify(
+    { format: BACKUP_JSON_FORMAT, version: 1, exportedAt: new Date().toISOString(), projects: unopened.map((u) => u.record) },
+    null,
+    2
+  ) + "\n";
+}
+
 function dosDateTime(date = new Date()) {
   const year = Math.max(1980, Math.min(2107, date.getFullYear()));
   const dosDate = ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();

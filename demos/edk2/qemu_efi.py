@@ -62,6 +62,7 @@ FIRMWARE = {
         ],
         "vars": [
             os.environ.get("AAVMF_VARS", ""),
+            "/opt/homebrew/share/qemu/edk2-aarch64-vars.fd",
             "/opt/homebrew/share/qemu/edk2-arm-vars.fd",
             "/usr/share/AAVMF/AAVMF_VARS.fd",
         ],
@@ -77,6 +78,14 @@ def first_existing(paths):
         if os.path.exists(p):
             return p
     return None
+
+
+def blank_vars_size(code_size):
+    """The size of the variable store beside a code image of `code_size`:
+    the rest of the power-of-two flash the two share, as OVMF is split, or a
+    flash of the same size where the code image fills its own."""
+    flash = 1 << (code_size - 1).bit_length()
+    return flash - code_size or code_size
 
 
 def serial_until(cmd, wants, timeout):
@@ -163,8 +172,9 @@ def run(efi, expect, arch="x64", timeout=30, extra_files=None, startup=None):
     if vars_tmpl:
         shutil.copy(vars_tmpl, vars_rw)
     else:
+        # OVMF formats a zeroed store and does not boot from an erased one.
         with open(vars_rw, "wb") as f:
-            f.write(b"\xff" * os.path.getsize(code))
+            f.write(bytes(blank_vars_size(os.path.getsize(code))))
 
     cmd = [
         qemu, "-machine", fw["machine"], "-m", "256", "-display", "none",
@@ -189,6 +199,11 @@ def self_test():
     the timeout, and never waits out the budget on a guest that printed."""
     def guest(script):
         return [sys.executable, "-c", script]
+
+    # OVMF's 4 MiB and 2 MiB images, and ArmVirtQemu's 64 MiB one.
+    assert blank_vars_size(3653632) == 540672
+    assert blank_vars_size(1966080) == 131072
+    assert blank_vars_size(64 << 20) == 64 << 20
 
     printed = ("import sys, time\n"
                "sys.stdout.write('boot\\r\\nMARK-A\\r\\nMARK-B\\r\\n')\n"

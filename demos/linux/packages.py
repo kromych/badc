@@ -298,6 +298,8 @@ EFI_FIRMWARE = {
         ("/usr/share/AAVMF/AAVMF_CODE.fd", "/usr/share/AAVMF/AAVMF_VARS.fd"),
         ("/usr/share/edk2/aarch64/QEMU_EFI.fd", None),
         ("/opt/homebrew/share/qemu/edk2-aarch64-code.fd",
+         "/opt/homebrew/share/qemu/edk2-aarch64-vars.fd"),
+        ("/opt/homebrew/share/qemu/edk2-aarch64-code.fd",
          "/opt/homebrew/share/qemu/edk2-arm-vars.fd"),
     ],
     "x86_64": [

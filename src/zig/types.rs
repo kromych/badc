@@ -1297,6 +1297,17 @@ impl TypeTable {
         }
     }
 
+    /// `id` under its optionals and error unions, as Zig's `optEuBaseType`.
+    pub fn opt_eu_base(&self, mut id: TypeId) -> TypeId {
+        loop {
+            match self.get(id) {
+                TypeKind::Optional(c) => id = *c,
+                TypeKind::ErrorUnion { payload, .. } => id = *payload,
+                _ => return id,
+            }
+        }
+    }
+
     pub fn is_float(&self, id: TypeId) -> bool {
         matches!(
             self.get(id),

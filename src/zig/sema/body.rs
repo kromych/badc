@@ -11628,8 +11628,25 @@ impl<'a> FnAnalyzer<'a> {
             .filter(|&t| self.sema.types.is_int(self.sema.types.scalar_type(t)))
             .filter(|_| matches!(name, "floor" | "ceil" | "trunc" | "round"));
         // Zig gives the operand of `@abs` no result type.
-        let operand_ty = target_ty.filter(|_| int_dst.is_none() && name != "abs");
+        let at = self.expr_span(arg);
+        let operand_ty = match name {
+            "abs" => None,
+            _ => match (self.sema).float_operand_type(self.file, at, name, target_ty) {
+                Ok(t) => t,
+                Err(()) => return self.void_expr(span),
+            },
+        };
+        // The operand of a rounding builtin takes the type as a hint only.
+        let rounds = matches!(name, "floor" | "ceil" | "trunc" | "round");
         let a = self.check_expr(arg, operand_ty);
+        let a = match operand_ty {
+            Some(t) if !rounds => self.coerce_value(arg, a, t),
+            _ => a,
+        };
+        let to_result = rounds && target_ty.is_some();
+        if name != "abs" && !(self.sema).check_float_math_operand(self.file, at, a.ty, to_result) {
+            return self.void_expr(span);
+        }
         // A comptime-known operand gives a comptime-known result.
         if let Some(val) = literal_val(&a.kind) {
             let (v, reports) = (TypedComptime::new(a.ty, val), self.sema.reports);
@@ -11878,13 +11895,15 @@ impl<'a> FnAnalyzer<'a> {
                 let amount_ty = shl.then(|| self.sema.types.log2_int_type(a.ty)).flatten();
                 let b = self.check_expr(args[1], amount_ty);
                 let lty = match shl {
-                    true => self.sema.default_runtime_type(a.ty),
+                    true => a.ty,
                     false => {
                         let (a_at, b_at) = (self.expr_span(args[0]), self.expr_span(args[1]));
-                        let peer = self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)));
-                        self.sema.default_runtime_type(peer)
+                        self.peer(span, (a.ty, Some(a_at)), (b.ty, Some(b_at)))
                     }
                 };
+                if !self.sema.check_overflow_type(self.file, span, lty) {
+                    return self.void_expr(span);
+                }
                 let b_ty = match shl {
                     true => self.sema.types.log2_int_type(lty).unwrap_or(lty),
                     false => lty,
@@ -12057,8 +12076,10 @@ impl<'a> FnAnalyzer<'a> {
             }
             "clz" | "ctz" | "popCount" => {
                 let a = self.check_expr(args[0], None);
-                let aty = self.sema.default_runtime_type(a.ty);
-                let a = self.coerce_hir(a, aty);
+                let aty = a.ty;
+                if !(self.sema).check_int_or_vector(self.file, self.expr_span(args[0]), aty) {
+                    return self.void_expr(span);
+                }
                 let (elem, len) = match self.sema.types.get(aty) {
                     TypeKind::Vector(v) => (v.child, Some(v.len)),
                     _ => (aty, None),
@@ -12076,8 +12097,10 @@ impl<'a> FnAnalyzer<'a> {
             }
             "bitReverse" | "byteSwap" => {
                 let a = self.check_expr(args[0], None);
-                let aty = self.sema.default_runtime_type(a.ty);
-                let a = self.coerce_hir(a, aty);
+                let aty = a.ty;
+                if !(self.sema).check_int_or_vector(self.file, self.expr_span(args[0]), aty) {
+                    return self.void_expr(span);
+                }
                 let op = if name == "bitReverse" {
                     HirBuiltinOp::BitReverse
                 } else {

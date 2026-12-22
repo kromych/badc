@@ -3376,6 +3376,86 @@ impl Sema {
         }
     }
 
+    /// Reports `ty` unless it is an integer or a vector of integers, the
+    /// operand of Zig's `checkIntOrVector`.
+    pub(crate) fn check_int_or_vector(&mut self, file: FileId, span: Span, ty: TypeId) -> bool {
+        let msg = match self.types.get(ty) {
+            TypeKind::Int { .. } => return true,
+            TypeKind::Vector(v) if self.types.int_info(v.child).is_some() => return true,
+            TypeKind::Vector(v) => format!(
+                "expected vector of integers; found vector of `{}`",
+                self.types.type_name(v.child)
+            ),
+            _ => format!(
+                "expected integer or vector, found `{}`",
+                self.types.type_name(ty)
+            ),
+        };
+        self.err(file, span, msg);
+        false
+    }
+
+    /// Reports `ty`, the type of an overflow builtin's operands, unless it
+    /// is an integer or a vector of integers, as Zig's `zirOverflowArithmetic`.
+    pub(crate) fn check_overflow_type(&mut self, file: FileId, span: Span, ty: TypeId) -> bool {
+        let ok = self.types.int_info(self.types.scalar_type(ty)).is_some();
+        if !ok {
+            let name = self.types.type_name(ty);
+            let msg = format!("expected vector of integers or integer tag type, found `{name}`");
+            self.err(file, span, msg);
+        }
+        ok
+    }
+
+    /// The result type AstGen's `floatUnOp` and `floatRoundOp` give the
+    /// operand of the float builtin `name` from its result type `ty`: the
+    /// float or vector of floats under its optionals and error unions. A
+    /// rounding builtin's other result types give none, and a float
+    /// operation reports them, as Zig's `float_op_result_ty`.
+    pub(crate) fn float_operand_type(
+        &mut self,
+        file: FileId,
+        span: Span,
+        name: &str,
+        ty: Option<TypeId>,
+    ) -> Result<Option<TypeId>, ()> {
+        let Some(base) = ty.map(|t| self.types.opt_eu_base(t)) else {
+            return Ok(None);
+        };
+        if self.types.is_float(self.types.scalar_type(base)) {
+            return Ok(Some(base));
+        }
+        if matches!(name, "floor" | "ceil" | "trunc" | "round") {
+            return Ok(None);
+        }
+        let name = self.types.type_name(base);
+        let msg = format!("expected vector of floats or float type, found `{name}`");
+        self.err(file, span, msg);
+        Err(())
+    }
+
+    /// Reports `ty`, the operand of a float builtin, unless it is a float or
+    /// a vector of floats: with Zig's `zirRoundCast` message when it rounds
+    /// to a result type, and its `unaryMath` message otherwise.
+    pub(crate) fn check_float_math_operand(
+        &mut self,
+        file: FileId,
+        span: Span,
+        ty: TypeId,
+        to_result: bool,
+    ) -> bool {
+        let ok = self.types.is_float(self.types.scalar_type(ty));
+        if !ok {
+            let name = self.types.type_name(ty);
+            let msg = match to_result {
+                true => format!("expected float or vector type, found `{name}`"),
+                false => format!("expected vector of floats or float type, found `{name}`"),
+            };
+            self.err(file, span, msg);
+        }
+        ok
+    }
+
     /// A `var` of the comptime-only type `ty`, which Zig's `validateVarType`
     /// rejects.
     pub(crate) fn report_comptime_only_var(&mut self, file: FileId, ty: TypeId, at: Span) {

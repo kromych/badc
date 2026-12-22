@@ -979,6 +979,9 @@ impl Sema {
                 } else {
                     self.coerce_comptime(file, span, b, ty)
                 };
+                if !self.check_overflow_type(file, span, ty) {
+                    return None;
+                }
                 self.comptime_overflow_op(name, ty, &a.val, &b)
             }
             "bitCast" => {
@@ -1018,11 +1021,24 @@ impl Sema {
             }
             "sqrt" | "sin" | "cos" | "tan" | "exp" | "exp2" | "log" | "log2" | "log10"
             | "floor" | "ceil" | "trunc" | "round" => {
+                let rounds = matches!(name, "floor" | "ceil" | "trunc" | "round");
                 let int_dst = target_ty
                     .filter(|&t| self.types.is_int(t))
-                    .filter(|_| matches!(name, "floor" | "ceil" | "trunc" | "round"));
-                let operand_ty = target_ty.filter(|_| int_dst.is_none());
-                let v = self.arg_val(file, cid, frame, *args.first()?, operand_ty)?;
+                    .filter(|_| rounds);
+                let arg = *args.first()?;
+                let at = self.files[file.0 as usize].ast.expr(arg).span;
+                let operand_ty = self.float_operand_type(file, at, name, target_ty).ok()?;
+                let v = self.arg_val(file, cid, frame, arg, operand_ty)?;
+                let v = match operand_ty {
+                    Some(t) if !rounds && !v.val.holds_runtime() => {
+                        self.coerce_comptime(file, span, v, t)
+                    }
+                    _ => v,
+                };
+                let to_result = rounds && target_ty.is_some();
+                if !self.check_float_math_operand(file, at, v.ty, to_result) {
+                    return None;
+                }
                 self.unary_math_value(file, span, name, v, int_dst)
             }
             "mulAdd" => {
@@ -1046,19 +1062,15 @@ impl Sema {
             }
             "popCount" | "clz" | "ctz" | "bitReverse" | "byteSwap" => {
                 let v = self.arg_val(file, cid, frame, *args.first()?, None)?;
+                let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                if !self.check_int_or_vector(file, at, v.ty) {
+                    return None;
+                }
                 let (elem_ty, len) = match self.types.get(v.ty) {
                     TypeKind::Vector(vt) => (vt.child, Some(vt.len)),
                     _ => (v.ty, None),
                 };
-                let Some((_, bits)) = self.types.int_info(elem_ty) else {
-                    let tn = self.types.type_name(v.ty);
-                    self.err(
-                        file,
-                        span,
-                        format!("`@{name}` expects an integer, found `{tn}`"),
-                    );
-                    return None;
-                };
+                let (_, bits) = self.types.int_info(elem_ty)?;
                 if name == "byteSwap" && bits % 8 != 0 {
                     let tn = self.types.type_name(elem_ty);
                     let msg =

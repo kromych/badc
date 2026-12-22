@@ -2401,6 +2401,129 @@ pub fn main() u8 {
     );
 }
 
+/// The bit-count, byte-order, overflow, and float math builtins take an
+/// operand of a fixed-size integer or float type, or a vector of one, as
+/// Zig's `checkIntOrVector`, `zirOverflowArithmetic`, `unaryMath`, and
+/// `zirRoundCast` have it; a comptime number has no such type.
+#[test]
+fn operation_builtins_take_operands_of_fixed_size_types() {
+    let int_or_vector = |t: &str| format!("expected integer or vector, found `{t}`");
+    let overflow =
+        |t: &str| format!("expected vector of integers or integer tag type, found `{t}`");
+    let float = |t: &str| format!("expected vector of floats or float type, found `{t}`");
+    // `at` is the source text the error is located at.
+    for (body, at, want) in [
+        ("_ = @clz(5);", "5", int_or_vector("comptime_int")),
+        ("_ = @ctz(5);", "5", int_or_vector("comptime_int")),
+        ("_ = @popCount(5);", "5", int_or_vector("comptime_int")),
+        ("_ = @byteSwap(5);", "5", int_or_vector("comptime_int")),
+        ("_ = @bitReverse(5);", "5", int_or_vector("comptime_int")),
+        ("_ = @clz(f);", "f", int_or_vector("f32")),
+        (
+            "_ = @popCount(@as(@Vector(2, f32), @splat(1.0)));",
+            "@as",
+            "expected vector of integers; found vector of `f32`".into(),
+        ),
+        (
+            "_ = @addWithOverflow(5, 6);",
+            "@add",
+            overflow("comptime_int"),
+        ),
+        (
+            "_ = @subWithOverflow(5, 6);",
+            "@sub",
+            overflow("comptime_int"),
+        ),
+        (
+            "_ = @mulWithOverflow(5, 6);",
+            "@mul",
+            overflow("comptime_int"),
+        ),
+        (
+            "_ = @shlWithOverflow(5, 1);",
+            "@shl",
+            overflow("comptime_int"),
+        ),
+        ("_ = @addWithOverflow(f, f);", "@add", overflow("f32")),
+        ("_ = @sqrt(2);", "2", float("comptime_int")),
+        ("_ = @floor(2);", "2", float("comptime_int")),
+        ("_ = @sin(2);", "2", float("comptime_int")),
+        ("_ = @sqrt(u);", "u", float("u8")),
+        ("const x: u8 = @sqrt(f);\n    _ = x;", "f", float("u8")),
+        (
+            "const x: u8 = @floor(2);\n    _ = x;",
+            "2",
+            "expected float or vector type, found `comptime_int`".into(),
+        ),
+        (
+            "const x: f32 = @floor(u);\n    _ = x;",
+            "u",
+            "expected float or vector type, found `u8`".into(),
+        ),
+        (
+            "comptime {\n        _ = @clz(5);\n    }",
+            "5",
+            int_or_vector("comptime_int"),
+        ),
+        (
+            "comptime {\n        _ = @byteSwap(5);\n    }",
+            "5",
+            int_or_vector("comptime_int"),
+        ),
+        (
+            "comptime {\n        _ = @addWithOverflow(5, 6);\n    }",
+            "@add",
+            overflow("comptime_int"),
+        ),
+        (
+            "comptime {\n        _ = @sqrt(2);\n    }",
+            "2",
+            float("comptime_int"),
+        ),
+    ] {
+        let src = format!(
+            "pub fn main() u8 {{\n    var f: f32 = 2.0;\n    var u: u8 = 3;\n    _ = .{{ &f, &u }};\n    {body}\n    return 0;\n}}\n"
+        );
+        let errs = compile_errors(&src);
+        let found = |e: &ZigError| src[e.span.start as usize..].starts_with(at);
+        assert!(
+            errs.iter().any(|e| e.message.contains(&want) && found(e)),
+            "{body}: {errs:?}"
+        );
+    }
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var u: u8 = 1;
+    _ = &u;
+    const y: f32 = @sqrt(16);
+    const z: f64 = @floor(2.5);
+    const c = @clz(u) + @popCount(@as(u8, 7)) + @ctz(@as(u16, 8));
+    const o = @addWithOverflow(u, 255);
+    const s = @shlWithOverflow(u, 7);
+    const r: u8 = @floor(2.5);
+    const t = comptime @sqrt(9.0) + @floor(@as(f32, 1.5));
+    return @as(u8, @intFromFloat(y)) + @as(u8, @intFromFloat(z)) + c + o[0] + o[1] + s[0] + r + @as(u8, @intFromFloat(t));
+}
+"#,
+        154,
+    );
+    // A rounding builtin gives its operand the float result type.
+    run_zig_both(
+        r#"
+pub fn main() u8 {
+    var i: u8 = 3;
+    _ = &i;
+    const w: f32 = @floor(@floatFromInt(i));
+    const v: @Vector(2, f32) = @floor(.{ 1.5, 2.5 });
+    const c: f32 = @floor(if (i > 2) 1.5 else 2.5);
+    return @as(u8, @intFromFloat(w + v[0] + v[1] + c));
+}
+"#,
+        7,
+    );
+}
+
 /// A container-level variable needs an initializer, which gives a `var`
 /// its type unless one is stated, and the type must not be comptime-only,
 /// as Zig's `validateVarType` has it. An `extern` variable states its type

@@ -1,5 +1,7 @@
 //! Expression lowering (scalars, aggregates, 128-bit ints, optionals, calls) for C3 SSA IRgen.
 
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::Target;
@@ -36,7 +38,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
         let ty = expr.ty;
         match &expr.kind {
-            TypedExprKind::Const(cv) => self.emit_const(cv, ty),
+            TypedExprKind::Const(cv) => self.emit_const(cv, ty, expr.span),
             TypedExprKind::CStringLit(bytes) => {
                 let off = self.m.intern_bytes(bytes, true);
                 self.b.imm_data(off)
@@ -432,13 +434,15 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
     }
 
+    /// Stores the constant `cv` of the aggregate type `ty` at `dst`; `span`
+    /// names the expression in an internal error.
     fn emit_store_const_to_addr(
         &mut self,
         cv: &ConstVal,
         dst: ValueId,
         ty: TypeId,
-        sz: i64,
-        al: u32,
+        (sz, al): (i64, u32),
+        span: crate::c3::span::Span,
     ) {
         match cv {
             ConstVal::Int(n) if self.m.typed.types.is_int128(ty) => {
@@ -481,12 +485,46 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.mcpy(dst, src, sz, al);
                 }
             }
-            _ => {
+            ConstVal::Null => {
                 if sz > 0 {
                     self.b.mzero(dst, sz, al);
                 }
             }
+            ConstVal::Int(_)
+            | ConstVal::Uint(_)
+            | ConstVal::Float(_)
+            | ConstVal::Bool(_)
+            | ConstVal::Fault(_)
+            | ConstVal::Typeid(_)
+            | ConstVal::List(_)
+            | ConstVal::GlobalAddr { .. }
+            | ConstVal::Fn(_)
+            | ConstVal::Member { .. } => panic!(
+                "internal compiler error: a constant {} does not store as `{}` at {}",
+                cv.form_name(),
+                self.m.typed.types.type_name(ty),
+                self.source_position(span)
+            ),
         }
+    }
+
+    /// Where `span` is: `file:line:col` and the function when it lies in
+    /// the function's body; spans carry no file, so one from a declaration
+    /// elsewhere is named by its offset.
+    fn source_position(&self, span: crate::c3::span::Span) -> String {
+        let f = self.f;
+        let Some((name, map)) = self.m.debug_sources.get(f.source_file as usize) else {
+            return format!("offset {} in `{}`", span.start, f.name);
+        };
+        let at = map.line_col(f.span.start);
+        if span.start < f.span.start || span.end > f.span.end {
+            return format!(
+                "offset {} of another declaration, used in `{}` at {name}:{}",
+                span.start, f.name, at.line
+            );
+        }
+        let lc = map.line_col(span.start);
+        format!("{name}:{}:{} in `{}`", lc.line, lc.col, f.name)
     }
 
     pub(crate) fn emit_store_expr_to_addr(&mut self, expr: &TypedExpr, dst: ValueId, ty: TypeId) {
@@ -518,7 +556,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.emit_store_bytes_to_addr(bytes, dst, ty, sz, al);
             }
             TypedExprKind::Const(cv) => {
-                self.emit_store_const_to_addr(cv, dst, ty, sz, al);
+                self.emit_store_const_to_addr(cv, dst, ty, (sz, al), expr.span);
             }
             TypedExprKind::SliceMake { ptr, len } => {
                 let pv = self.emit_scalar_expr(ptr);
@@ -1153,14 +1191,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
     }
 
-    fn emit_const(&mut self, cv: &ConstVal, ty: TypeId) -> ValueId {
+    fn emit_const(&mut self, cv: &ConstVal, ty: TypeId, span: crate::c3::span::Span) -> ValueId {
         match cv {
             ConstVal::Int(n) => self.b.imm(*n as i64),
             ConstVal::Uint(n) => self.b.imm(*n as u64 as i64),
             ConstVal::Bool(b) => self.b.imm(i64::from(*b)),
             ConstVal::Null => self.b.imm(0),
             ConstVal::Typeid(id) => self.b.imm(*id as i64),
-            ConstVal::List(_) | ConstVal::GlobalSlice { .. } => self.b.imm(0),
             ConstVal::GlobalAddr { gid, offset } => {
                 let base = self.emit_global_addr(crate::c3::hir::GlobalId(*gid));
                 if *offset == 0 {
@@ -1210,7 +1247,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 }
             }
             ConstVal::Fn(fid) => self.emit_any_fn_ref(FnId(*fid)),
-            ConstVal::Member { .. } => self.b.imm(0),
+            ConstVal::List(_) | ConstVal::GlobalSlice { .. } | ConstVal::Member { .. } => panic!(
+                "internal compiler error: a constant {} does not lower as `{}` at {}",
+                cv.form_name(),
+                self.m.typed.types.type_name(ty),
+                self.source_position(span)
+            ),
         }
     }
 
@@ -3560,7 +3602,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let next = self.b.new_block();
                 self.b.branch_nonzero(cmp, hit, next);
                 self.b.switch_to(hit);
-                let c = self.emit_const(av, res_ty);
+                let c = self.emit_const(av, res_ty, ev.span);
                 self.b.store_local(slot, c, sk);
                 self.b.jmp(done_bb);
                 self.b.switch_to(next);
@@ -3607,7 +3649,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             let next = self.b.new_block();
             self.b.branch_nonzero(cmp, hit, next);
             self.b.switch_to(hit);
-            self.emit_store_const_to_addr(cv, dst, res_ty, sz, al);
+            self.emit_store_const_to_addr(cv, dst, res_ty, (sz, al), ev.span);
             self.b.jmp(done_bb);
             self.b.switch_to(next);
         }

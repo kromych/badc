@@ -28,6 +28,7 @@ SITE_FILES = (
     "worker.js",
     "protocol.js",
     "program.js",
+    "traps.js",
     "highlight.js",
     "starters.js",
     "examples.js",

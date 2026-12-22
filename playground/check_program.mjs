@@ -1,7 +1,7 @@
 // The Wasm engine: programs compiled for wasm32-wasi by the module and run
 // through site/program.js -- the calls of <playground.h> by their operands,
-// WASI's streams, files, clocks and waits, and when the interpreter
-// runs a program instead.
+// WASI's streams, files, clocks and waits, how a fault is reported, and when
+// the interpreter runs a program instead.
 //   node playground/check_program.mjs
 // Needs site/badc_playground.wasm (build.py) and WebAssembly.Suspending
 // (node 26).
@@ -84,7 +84,33 @@ const c = (body, flags = "-O") => ({ flags, files: [{ name: "main.c", content: H
   console.log("3. WASI streams, files, clocks and exits: ok");
 }
 
-// 4. The interpreter runs what asks for it or does not build for
+// 4. A fault names what happened and the function it happened in.
+{
+  const faults = {
+    "integer division by zero in `quotient`": "__attribute__((noinline)) int quotient(int a) { return 10 / a; }\nint main(int n, char **v) { return quotient(n - 1); }",
+    "out-of-bounds: memory access outside the program's memory in `peek`":
+      "__attribute__((noinline)) int peek(int *p) { return *p; }\nint main(void) { return peek((int *)0x70000000); }",
+    "unreachable point reached) in `stop`": "__attribute__((noinline)) int stop(int a) { if (a) __builtin_trap(); return 1; }\nint main(int n, char **v) { return stop(n); }",
+    "call through an invalid function pointer in `main`": "int main(int n, char **v) { int (*f)(void) = (int (*)(void))(long)(12345 * n); return f(); }",
+    // The stack is below the program's data, and a frame past it is outside
+    // memory.
+    "out-of-bounds: memory access outside the program's memory in `deeper`":
+      "int deeper(int n) { volatile char b[1000]; b[0] = n; return deeper(n + 1) + b[0]; }\nint main(void) { return deeper(1); }",
+    "null pointer dereference: load of 64 bytes at 0x0": "int main(void) { pg_init(8, 8, \"n\"); pg_blit(0, 4, 4); return 0; }",
+  };
+  for (const [want, body] of Object.entries(faults)) {
+    const { meta } = await pg.runWasm(c(`${body}\n`));
+    assert.equal(meta.ok, false);
+    assert.ok(meta.error.startsWith("error: runtime: ") && meta.error.endsWith(want), `${meta.error} for ${want}`);
+  }
+  // What the engine does not detect, and the interpreter does.
+  const nullRead = c("__attribute__((noinline)) int peek(int *p) { return *p; }\nint main(int n, char **v) { return peek((int *)(long)(n - 1)) & 0; }");
+  assert.match(pg.runInterp(nullRead).meta.error, /null pointer dereference/);
+  assert.equal((await pg.runWasm(nullRead)).meta.exit_code, 0);
+  console.log("4. faults: ok");
+}
+
+// 5. The interpreter runs what asks for it or does not build for
 //    wasm32-wasi, and says why; an error of the program is reported once.
 {
   const engineOf = (request, mode = "run-auto") => pg.request(mode, request).meta;
@@ -110,7 +136,7 @@ const c = (body, flags = "-O") => ({ flags, files: [{ name: "main.c", content: H
   assert.equal(broken.ok, false);
   assert.equal(broken.engine_note, "");
   assert.equal(broken.diagnostics.length, 1);
-  console.log("4. the choice of the engine: ok");
+  console.log("5. the choice of the engine: ok");
 }
 
 console.log("all Wasm engine checks passed");

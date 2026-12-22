@@ -3,6 +3,7 @@
 // the module's frame encoder (wasm/src/program.rs), and the waits of both
 // through JavaScript Promise Integration.
 import { decodeJson, unpackPtrLen } from "./protocol.js";
+import { describeTrap } from "./traps.js";
 
 export const canRunWasm =
   typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
@@ -367,7 +368,7 @@ class ProgramRun {
         outcome.exit_code = err.code;
       } else {
         Object.assign(outcome, { ok: false, exit_code: null });
-        outcome.error = err instanceof ProgramError ? err.message : `error: runtime: ${err.message}`;
+        outcome.error = err instanceof ProgramError ? err.message : describeTrap(err, module);
       }
     }
     outcome.run_ms = this.runMs + performance.now() - this.sliceMs;

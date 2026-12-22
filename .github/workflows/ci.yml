@@ -1098,7 +1098,9 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
+          - ubuntu-24.04-arm
           - windows-latest
+          - windows-11-arm
           - macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 80
@@ -1116,10 +1118,10 @@ jobs:
         with:
           key: frontends-${{ matrix.os }}
       - name: cargo clippy (frontends)
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-latest'
         run: cargo clippy --all-targets --features "${{ env.FRONTENDS }}" -- -D warnings
       - name: cargo doc (frontends' links)
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-latest'
         run: cargo doc --no-deps --features "${{ env.FRONTENDS }}" --document-private-items
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links

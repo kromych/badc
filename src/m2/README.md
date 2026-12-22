@@ -322,6 +322,15 @@ PROCEDURE snprintf(VAR buf: ARRAY OF CHAR; n: size_t; fmt-: ARRAY OF CHAR; SEQ x
 END CBridge.
 ```
 
+Every procedure, a Modula-2 one included, passes a record, array, complex
+number, or set of more than 64 elements by value, and returns one, by the
+target's C calling convention, as gm2 does: as the C structure of its fields,
+with a variant part a union of one structure per arm, or as a structure
+holding the array, the two components, or the set's 64-bit words. In the
+variadic part of a call an array goes as its address, as a C array does. C
+calls a Modula-2 procedure, by name or through a pointer, as it calls a C
+function of that signature.
+
 In either dialect, `<* LINK "name" {, "name"} *>` in any compiled module
 requests the libraries its procedures come from, as `-l<name>` does (a default
 library, `doc/native-compilation.md`); ISO 10514-1 leaves a pragma's meaning to
@@ -808,6 +817,11 @@ which gm2 holds, is refused as a constant and overflows at run time here;
 A `DEFINITION MODULE FOR "C"` procedure names the C function of its own
 name. Without `EXPORT UNQUALIFIED`, gm2 16 refers to `module_name` and badc
 to `name`; with it, both use `name`.
+
+gm2 16 stores a tag for a variant part without a tag field when the part is
+nested in a variant arm, as if the field were declared; badc stores none, as
+at a record's top level in both, so such a record is smaller than gm2's and
+lays out as the C structure of unions does.
 
 These GNU Modula-2 and ACK extensions are not implemented; each line counts
 the smoke's files whose first diagnostic is the construct:

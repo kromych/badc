@@ -6529,3 +6529,59 @@ fn cmplx_operands_share_one_real_type() {
         assert_eq!(messages, expected, "{dialect:?}: {errs:?}");
     }
 }
+
+#[test]
+fn exec_nested_procedure_returns_records_and_reads_its_parent() {
+    // A record result returned through the result pointer, the indirect-result
+    // register, or registers, with the static link passed after the pointer.
+    let src = "
+MODULE NestedRecords;
+TYPE
+  Big = RECORD a: ARRAY [0..9] OF LONGINT END;
+  Pair = RECORD x, y: REAL END;
+VAR
+  status: INTEGER;
+
+PROCEDURE Outer(k: LONGINT): INTEGER;
+VAR
+  base: LONGINT;
+  b: Big;
+  p: Pair;
+  i: INTEGER;
+  bad: INTEGER;
+
+  PROCEDURE Fill(m: LONGINT): Big;
+  VAR r: Big; j: INTEGER;
+  BEGIN
+    FOR j := 0 TO 9 DO r.a[j] := base + k * VAL(LONGINT, j) + m END;
+    RETURN r
+  END Fill;
+
+  PROCEDURE Scale(q: Pair; f: REAL): Pair;
+  VAR r: Pair;
+  BEGIN
+    r.x := q.x * f + FLOAT(base);
+    r.y := q.y * f;
+    RETURN r
+  END Scale;
+
+BEGIN
+  base := 100;
+  bad := 0;
+  b := Fill(5);
+  FOR i := 0 TO 9 DO
+    IF b.a[i] # 105 + k * VAL(LONGINT, i) THEN INC(bad) END
+  END;
+  p.x := 1.5; p.y := 2.5;
+  p := Scale(p, 2.0);
+  IF (p.x # 103.0) OR (p.y # 5.0) THEN INC(bad, 100) END;
+  RETURN bad
+END Outer;
+
+BEGIN
+  status := Outer(3);
+  HALT(status)
+END NestedRecords.
+";
+    run_all_backends(src, 0);
+}

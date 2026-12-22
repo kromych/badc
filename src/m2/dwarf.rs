@@ -14,7 +14,7 @@ use crate::c5::token::Ty;
 
 use super::hir::TypedProc;
 use super::irgen::{LocalStorage, ParamStorage};
-use super::types::{IntWidth, M2TypeId, M2TypeKind, RealWidth, TypeTable};
+use super::types::{IntWidth, M2TypeId, M2TypeKind, RealWidth, RecordField, TypeTable};
 
 /// Nesting depth past which a structural type spelling is cut short.
 const MAX_SPELLING_DEPTH: u32 = 4;
@@ -92,17 +92,24 @@ impl M2DwarfBuilder {
         me
     }
 
+    /// The record and complex types with their structures' indices.
+    pub(crate) fn struct_ids(&self) -> impl Iterator<Item = (M2TypeId, usize)> + '_ {
+        self.type_to_struct_id.iter().map(|(&t, &s)| (t, s))
+    }
+
+    /// Record field `f` as a member of a structure starting at byte `base`.
+    pub(crate) fn field(&self, types: &TypeTable, f: &RecordField, base: u64) -> StructField {
+        let mut sf = StructField::plain(f.name.clone(), (f.offset - base) as usize, 0);
+        self.object_type(types, f.ty).apply_to_field(&mut sf);
+        sf.align = (types.get(types.resolve_opaque(f.ty)).align as u32).clamp(1, 8);
+        sf
+    }
+
     fn build_struct_fields(&self, types: &TypeTable, tid: M2TypeId) -> Vec<StructField> {
         match &types.get(tid).kind {
-            M2TypeKind::Record { fields } => fields
-                .iter()
-                .map(|f| {
-                    let mut sf = StructField::plain(f.name.clone(), f.offset as usize, 0);
-                    self.object_type(types, f.ty).apply_to_field(&mut sf);
-                    sf.align = (types.get(types.resolve_opaque(f.ty)).align as u32).clamp(1, 8);
-                    sf
-                })
-                .collect(),
+            M2TypeKind::Record { fields, .. } => {
+                fields.iter().map(|f| self.field(types, f, 0)).collect()
+            }
             M2TypeKind::Complex(w) => {
                 let (fty, half) = match w {
                     RealWidth::F32 => (Ty::Float as i64, 4usize),
@@ -263,7 +270,7 @@ impl TypeShapes for Shapes<'_> {
             M2TypeKind::Real(RealWidth::F32) => Ty::Float as i64,
             M2TypeKind::Real(RealWidth::F64) => Ty::Double as i64,
             M2TypeKind::Word => int_tag(t.size, false),
-            M2TypeKind::Address | M2TypeKind::Nil => VOID_PTR,
+            M2TypeKind::Address | M2TypeKind::Nil | M2TypeKind::Opaque { .. } => VOID_PTR,
             M2TypeKind::Void => VOID_TAG,
             _ => Ty::LongLong as i64,
         })
@@ -310,7 +317,7 @@ fn spell(types: &TypeTable, tid: M2TypeId, depth: u32) -> String {
             format!("ARRAY [{low}..{high}] OF {}", inner(*elem))
         }
         M2TypeKind::OpenArray { elem, .. } => format!("ARRAY OF {}", inner(*elem)),
-        M2TypeKind::Record { fields } => {
+        M2TypeKind::Record { fields, .. } => {
             let fields: Vec<String> = (fields.iter())
                 .map(|f| format!("{}: {}", f.name, inner(f.ty)))
                 .collect();

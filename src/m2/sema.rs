@@ -27,6 +27,7 @@ mod asm;
 mod fold;
 use super::types::{
     IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, RecordField, Taken, TypeTable,
+    VariantArm, VariantPart,
 };
 
 const MAX_SEMA_ERRORS: usize = 64;
@@ -2482,7 +2483,7 @@ impl Sema {
             }
             TypeKind::Record { fields } => {
                 let mut seen = BTreeSet::new();
-                let (flat_fields, size, align) =
+                let (flat_fields, size, align, variants) =
                     self.layout_field_lists(unit, fields, 0, &mut seen);
                 let align = align.max(1);
                 let aligned_size = size.checked_next_multiple_of(align).unwrap_or_else(|| {
@@ -2496,6 +2497,7 @@ impl Sema {
                 self.types.add(
                     M2TypeKind::Record {
                         fields: flat_fields,
+                        variants,
                     },
                     aligned_size,
                     align,
@@ -2610,8 +2612,9 @@ impl Sema {
         fields: &[FieldList],
         start_offset: u64,
         seen: &mut BTreeSet<String>,
-    ) -> (Vec<RecordField>, u64, u64) {
+    ) -> (Vec<RecordField>, u64, u64, Vec<VariantPart>) {
         let mut out = Vec::new();
+        let mut parts = Vec::new();
         let mut cur = start_offset;
         let mut max_align = 1u64;
         for fl in fields {
@@ -2677,38 +2680,53 @@ impl Sema {
                             "a variant tag must have ordinal type",
                         );
                     }
-                    let mut arm_layouts: Vec<(Vec<RecordField>, u64, u64)> = Vec::new();
+                    let mut arm_layouts = Vec::new();
                     let mut union_align = 1u64;
                     let mut union_size = 0u64;
                     let mut seen_labels = BTreeMap::new();
                     for v in variants {
                         self.check_case_labels(unit, &v.labels, tag_ty, false, &mut seen_labels);
-                        let (af, asz, aal) = self.layout_field_lists(unit, &v.fields, 0, seen);
-                        union_align = union_align.max(aal);
-                        union_size = union_size.max(asz);
-                        arm_layouts.push((af, asz, aal));
+                        let arm = self.layout_field_lists(unit, &v.fields, 0, seen);
+                        union_align = union_align.max(arm.2);
+                        union_size = union_size.max(arm.1);
+                        arm_layouts.push(arm);
                     }
                     if let Some(ef) = else_fields {
-                        let (af, asz, aal) = self.layout_field_lists(unit, ef, 0, seen);
-                        union_align = union_align.max(aal);
-                        union_size = union_size.max(asz);
-                        arm_layouts.push((af, asz, aal));
+                        let arm = self.layout_field_lists(unit, ef, 0, seen);
+                        union_align = union_align.max(arm.2);
+                        union_size = union_size.max(arm.1);
+                        arm_layouts.push(arm);
                     }
                     max_align = max_align.max(union_align);
                     let union_start = cur
                         .checked_next_multiple_of(union_align)
                         .unwrap_or(u64::MAX / 2);
-                    for (af, _, _) in arm_layouts {
+                    let mut arms = Vec::with_capacity(arm_layouts.len());
+                    for (af, size, align, mut nested) in arm_layouts {
+                        let base = out.len();
+                        nested.iter_mut().for_each(|p| p.shift(base, union_start));
                         for mut f in af {
                             f.offset = f.offset.saturating_add(union_start);
                             out.push(f);
                         }
+                        arms.push(VariantArm {
+                            fields: (base..out.len()).collect(),
+                            parts: nested,
+                            size: size.next_multiple_of(align.max(1)),
+                            align,
+                        });
                     }
+                    parts.push(VariantPart {
+                        offset: union_start,
+                        size: union_size.next_multiple_of(union_align),
+                        align: union_align,
+                        arms,
+                    });
                     cur = union_start.saturating_add(union_size);
                 }
             }
         }
-        (out, cur, max_align)
+        (out, cur, max_align, parts)
     }
 
     fn compute_layout(
@@ -2758,7 +2776,7 @@ impl Sema {
                 };
                 (total, ea)
             }
-            M2TypeKind::Record { fields } => {
+            M2TypeKind::Record { fields, .. } => {
                 let mut cur = 0u64;
                 let mut max_al = 1u64;
                 for f in &fields {
@@ -3444,7 +3462,7 @@ impl Sema {
                     span: target.span,
                 });
                 self.push_scope();
-                if let M2TypeKind::Record { fields } = &self.types.get(rec_ty).kind {
+                if let M2TypeKind::Record { fields, .. } = &self.types.get(rec_ty).kind {
                     let scope = self.scopes.last_mut().expect("WITH scope");
                     for f in fields {
                         let sym = Sym::WithField {
@@ -5458,7 +5476,7 @@ impl Sema {
         match sel {
             Selector::Field(f) => {
                 let rec_ty = self.types.resolve_opaque(lv.ty);
-                if let M2TypeKind::Record { fields } = &self.types.get(rec_ty).kind
+                if let M2TypeKind::Record { fields, .. } = &self.types.get(rec_ty).kind
                     && let Some(rf) = fields.iter().find(|rf| rf.name == f.name)
                 {
                     let span = lv.span.merge(f.span);
@@ -7379,7 +7397,7 @@ impl Sema {
                     span,
                 }
             }
-            M2TypeKind::Record { fields } => {
+            M2TypeKind::Record { fields, .. } => {
                 if elements.len() != fields.len() {
                     self.error(
                         ErrorKind::Semantic,

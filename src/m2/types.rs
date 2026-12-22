@@ -74,6 +74,42 @@ impl RealWidth {
     }
 }
 
+/// A record's variant part: its arms overlap from `offset`, in `size`
+/// bytes aligned to `align`.
+#[derive(Debug, Clone)]
+pub struct VariantPart {
+    pub offset: u64,
+    pub size: u64,
+    pub align: u64,
+    pub arms: Vec<VariantArm>,
+}
+
+/// An arm of a variant part: its fields, as indices into the record's,
+/// with those of its own variant parts.
+#[derive(Debug, Clone)]
+pub struct VariantArm {
+    pub fields: Vec<usize>,
+    pub parts: Vec<VariantPart>,
+    pub size: u64,
+    pub align: u64,
+}
+
+impl VariantPart {
+    /// The fields of every arm.
+    pub fn fields(&self) -> impl Iterator<Item = usize> + '_ {
+        self.arms.iter().flat_map(|a| a.fields.iter().copied())
+    }
+
+    /// Move the part `offset` bytes on, its fields `index` places on.
+    pub fn shift(&mut self, index: usize, offset: u64) {
+        self.offset = self.offset.saturating_add(offset);
+        for arm in &mut self.arms {
+            arm.fields.iter_mut().for_each(|i| *i += index);
+            arm.parts.iter_mut().for_each(|p| p.shift(index, offset));
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RecordField {
     pub name: String,
@@ -142,6 +178,7 @@ pub enum M2TypeKind {
     },
     Record {
         fields: Vec<RecordField>,
+        variants: Vec<VariantPart>,
     },
     Set {
         base: M2TypeId,

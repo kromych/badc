@@ -224,7 +224,14 @@ export fn hare_agg() int = {
 
 const M2_DEF: &str = r#"
 DEFINITION MODULE FOR "C" Probes;
+TYPE
+  P2 = RECORD x, y: REAL END;
+  F3 = RECORD a, b, c: SHORTREAL END;
+  D4 = RECORD a, b, c, d: REAL END;
+  MX = RECORD i: INTEGER; d: REAL END;
+  I24 = RECORD a, b, c: LONGINT END;
 PROCEDURE vcheck(n: INTEGER; dmask: CARDINAL; ...): INTEGER;
+PROCEDURE vagg(kind: INTEGER; ...): INTEGER;
 PROCEDURE other_probes(): INTEGER;
 END Probes.
 "#;
@@ -234,11 +241,26 @@ END Probes.
 const M2_MAIN: &str = r#"
 MODULE VarCalls;
 IMPORT Probes;
-VAR bad: INTEGER;
+VAR
+  bad, n: INTEGER;
+  s: REAL;
+  p: Probes.P2;
+  f: Probes.F3;
+  d: Probes.D4;
+  m: Probes.MX;
+  i: Probes.I24;
 BEGIN
   bad := Probes.vcheck(4, 0AH, 1, 2.5, 3, 4.5) + Probes.vcheck(3, 3, 1.5, 2.5, 3)
     + Probes.vcheck(20, 0AAAAAH, 1, 2.5, 3, 4.5, 5, 6.5, 7, 8.5, 9, 10.5, 11,
                     12.5, 13, 14.5, 15, 16.5, 17, 18.5, 19, 20.5);
+  s := 3.5; n := 7;
+  p.x := 1.5; p.y := 2.5;
+  f.a := 1.5; f.b := 2.5; f.c := 3.5;
+  d.a := 1.5; d.b := 2.5; d.c := 3.5; d.d := 4.5;
+  m.i := 7; m.d := 2.5;
+  i.a := 1; i.b := 2; i.c := 3;
+  bad := bad + Probes.vagg(1, p, s, n) + Probes.vagg(2, f, s, n) + Probes.vagg(3, d, s, n)
+    + Probes.vagg(4, m, s, n) + Probes.vagg(5, i, s, n);
   IF bad # 0 THEN bad := 1 END;
   HALT(Probes.other_probes() * 2 + bad)
 END VarCalls.

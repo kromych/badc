@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "cli_modula2/c_abi.rs"]
+mod c_abi;
 #[path = "cli_modula2/const_sweep.rs"]
 mod const_sweep;
 

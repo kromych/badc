@@ -1,6 +1,7 @@
 //! Modula-2 frontend: lexer, arena-backed AST, recursive-descent parser,
 //! semantic analyzer, and SSA IR lowering onto `badc::Program`.
 
+mod abi;
 pub mod ast;
 pub mod diag;
 pub mod dump;

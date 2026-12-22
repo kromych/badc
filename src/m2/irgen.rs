@@ -4,8 +4,9 @@ use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::{CCallee, SsaBuilder};
 use crate::c5::codegen::{
-    ArgPlacement, CExport, CallConv, StdStream, Target, plan_param_regs_aggs,
+    ArgAgg, ArgPlacement, CExport, CallConv, StdStream, Target, plan_param_regs_aggs,
 };
+use crate::c5::compiler::StructReturnAbi;
 use crate::c5::compiler::types::UNSIGNED_BIT;
 use crate::c5::ir::{
     ArgWidths, BinOp, BlockId, FpCastKind, FpMask, FunctionSsa, InstSrc, LoadKind, StoreKind,
@@ -17,6 +18,7 @@ use crate::c5::program::{Program, VariableInfo};
 use crate::c5::symbol::{Linkage, Symbol};
 use crate::c5::token::{Token, Ty};
 
+use super::abi::{AbiTypes, AggArg};
 use super::dwarf::M2DwarfBuilder;
 use super::hir::{
     Callee, ExternPrim, OpenArraySource, OpenDimLen, ProcId, StaticLinkSource, TypedArg,
@@ -32,25 +34,56 @@ struct CaptureLayout {
     local_offsets: Vec<Option<u64>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct AbiParam {
     is_fp: bool,
     is_f32: bool,
     load: LoadKind,
     store: StoreKind,
+    /// How an aggregate value argument is passed; `None` for any other.
+    agg: Option<AggArg>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct AbiSig {
     params: Vec<AbiParam>,
     fp_mask: FpMask,
     widths: ArgWidths,
     extra_widths: Vec<u8>,
     low_word_mask: u64,
-    ret_out_ptr: bool,
+    ret: StructReturnAbi,
     ret_is_fp: bool,
     ret_is_f32: bool,
     ret_c5_tag: Option<i64>,
+}
+
+impl AbiSig {
+    /// The result is written through a pointer the caller passes first.
+    fn ret_out_ptr(&self) -> bool {
+        matches!(self.ret, StructReturnAbi::OutPtr)
+    }
+
+    /// Record on `b` a result returned in registers or through the
+    /// indirect-result register.
+    fn mark_result(&self, b: &mut SsaBuilder) {
+        if let Some(desc) = self.ret_agg() {
+            let idx = b.intern_agg_desc(desc.clone());
+            b.set_ret_agg(idx);
+        }
+        if matches!(self.ret, StructReturnAbi::Indirect(_)) {
+            let slot = b.alloc_synthetic_local();
+            b.set_indirect_result_slot(slot);
+        }
+    }
+
+    /// The layout of a result returned in registers or through the
+    /// indirect-result register.
+    fn ret_agg(&self) -> Option<&crate::c5::ir::AggDesc> {
+        match &self.ret {
+            StructReturnAbi::Regs(d) | StructReturnAbi::Indirect(d) => Some(d),
+            _ => None,
+        }
+    }
 }
 
 /// The exception sources: M2EXCEPTION's, SYSTEM.THROW's, and the first that
@@ -166,6 +199,7 @@ struct ModuleIrGen<'a> {
     string_cache: BTreeMap<Vec<u8>, i64>,
     symbols: Vec<Symbol>,
     dwarf: M2DwarfBuilder,
+    abi: AbiTypes,
     variables: Vec<VariableInfo>,
     capture_layouts: Vec<CaptureLayout>,
     ssa_funcs: Vec<FunctionSsa>,
@@ -182,6 +216,8 @@ struct ModuleIrGen<'a> {
 
 impl<'a> ModuleIrGen<'a> {
     fn new(typed: &'a TypedProgram, target: Target, runtime_checks: bool) -> Self {
+        let dwarf = M2DwarfBuilder::from_types(&typed.types);
+        let abi = AbiTypes::new(&typed.types, &dwarf, target);
         Self {
             typed,
             files: SourceFiles::new(&[]),
@@ -197,7 +233,8 @@ impl<'a> ModuleIrGen<'a> {
             global_offsets: alloc::vec![None; typed.globals.len()],
             string_cache: BTreeMap::new(),
             symbols: Vec::new(),
-            dwarf: M2DwarfBuilder::from_types(&typed.types),
+            dwarf,
+            abi,
             variables: Vec::new(),
             capture_layouts: Vec::new(),
             ssa_funcs: Vec::new(),
@@ -655,6 +692,50 @@ impl<'a> ModuleIrGen<'a> {
         (param_slots, local_slots)
     }
 
+    /// Record where each aggregate parameter passed as its bytes lands: its
+    /// own slot, or for a captured one a slot copied to the capture frame.
+    fn param_landing(
+        &self,
+        b: &mut SsaBuilder,
+        proc: &TypedProc,
+        abi: &AbiSig,
+        param_slots: &[ParamStorage],
+    ) -> Landing {
+        let types = &self.typed.types;
+        let n = abi.params.len();
+        let mut idx = usize::from(abi.ret_out_ptr()) + usize::from(proc.needs_static_link);
+        let (mut aggs, mut locals) = (alloc::vec![None; n], alloc::vec![0i64; n]);
+        let mut landing = Landing {
+            plan: alloc::vec![None; n],
+            slots: Vec::new(),
+        };
+        for (pv, storage) in proc.params.iter().zip(param_slots) {
+            let (i, t) = (idx, types.get(types.resolve_opaque(pv.ty)));
+            idx += match t.kind {
+                M2TypeKind::OpenArray { dims, .. } => 1 + dims as usize,
+                _ => 1,
+            };
+            let Some(AggArg::Bytes(desc)) = &abi.params[i].agg else {
+                continue;
+            };
+            let slot = match *storage {
+                ParamStorage::Aggregate(slot) => slot,
+                _ => {
+                    let slot = b.alloc_synthetic_struct(t.size as i64, t.align as i64);
+                    landing.slots.push((i, slot));
+                    slot
+                }
+            };
+            landing.plan[i] = Some(ArgAgg::new(desc, self.target.abi()));
+            aggs[i] = Some(b.intern_agg_desc(desc.clone()));
+            locals[i] = slot;
+        }
+        if aggs.iter().any(Option::is_some) {
+            b.set_param_aggs(aggs, locals);
+        }
+        landing
+    }
+
     fn lower_proc(&mut self, proc: &'a TypedProc) -> FunctionSsa {
         let ent_pc = Self::ent_pc_of(proc.id);
         let main_takes_args = proc.is_main && self.args_state.is_some();
@@ -675,9 +756,9 @@ impl<'a> ModuleIrGen<'a> {
                 return_type: Some(self.typed.types.ty_integer),
                 optional_result: false,
             };
-            build_sig_abi(&self.typed.types, &sig, false)
+            build_sig_abi(&self.typed.types, &self.abi, &sig, false)
         } else {
-            build_proc_abi(&self.typed.types, proc)
+            build_proc_abi(&self.typed.types, &self.abi, proc)
         };
         let mut b = SsaBuilder::new(ent_pc, abi.params.len(), false);
         b.set_name(proc.name.clone());
@@ -687,6 +768,7 @@ impl<'a> ModuleIrGen<'a> {
         if let Some(tag) = abi.ret_c5_tag {
             b.set_ret_type_tag(tag, self.target);
         }
+        abi.mark_result(&mut b);
         for (i, ap) in abi.params.iter().enumerate() {
             if ap.is_fp {
                 b.mark_param_fp(i);
@@ -719,11 +801,14 @@ impl<'a> ModuleIrGen<'a> {
         } else {
             None
         };
-        let ret_out_slot = if abi.ret_out_ptr {
-            Some(b.alloc_synthetic_local())
-        } else {
-            None
-        };
+        let ret_out_slot = abi.ret_out_ptr().then(|| b.alloc_synthetic_local());
+        let ret_slot = abi.ret_agg().map(|d| {
+            let t = self
+                .typed
+                .types
+                .get(self.typed.types.resolve_opaque(proc.return_type.unwrap()));
+            b.alloc_synthetic_struct(t.size.max(u64::from(d.size)) as i64, t.align as i64)
+        });
 
         let capture_frame_slot = if proc.has_capture_frame {
             let sz = self.capture_layouts[proc.id.index()].size as i64;
@@ -753,11 +838,12 @@ impl<'a> ModuleIrGen<'a> {
 
         // Read all incoming ABI parameters into SSA values before any entry copies.
         b.set_split_modulo(true);
+        let landing = self.param_landing(&mut b, proc, &abi, &param_slots);
         let plan = plan_param_regs_aggs(
             abi.params.len(),
             &abi.fp_mask,
             self.target.abi(),
-            &[],
+            &landing.plan,
             abi.widths,
         );
         // Emit all register-passed ParamRefs before any stack LoadLocals so
@@ -765,6 +851,9 @@ impl<'a> ModuleIrGen<'a> {
         let is_wasm = self.target.is_wasm();
         let mut incoming: Vec<Option<ValueId>> = alloc::vec![None; abi.params.len()];
         for (i, ap) in abi.params.iter().enumerate() {
+            if ap.agg.is_some() {
+                continue;
+            }
             if is_wasm {
                 let v = b.param_ref(i as u32, ap.load);
                 incoming[i] = Some(if ap.is_f32 { b.mark_f32(v) } else { v });
@@ -786,17 +875,26 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
         for (i, ap) in abi.params.iter().enumerate() {
-            if incoming[i].is_none() {
+            if incoming[i].is_none() && !matches!(ap.agg, Some(AggArg::Bytes(_))) {
                 let v = b.load_local(2 + i as i64, ap.load);
                 incoming[i] = Some(if ap.is_f32 { b.mark_f32(v) } else { v });
             }
         }
-        let incoming: Vec<ValueId> = incoming.into_iter().map(Option::unwrap).collect();
+        for &(i, slot) in &landing.slots {
+            incoming[i] = Some(b.local_addr(slot));
+        }
+        // An aggregate passed as its bytes has no incoming value unless captured.
+        let arg = |i: usize| incoming[i].expect("incoming parameter");
 
         // Home incoming parameters into their stack / capture-frame slots.
         let mut arg_idx = 0usize;
+        if let Some(ro_slot) = ret_out_slot {
+            let ro = arg(arg_idx);
+            arg_idx += 1;
+            b.store_local(ro_slot, ro, StoreKind::I64);
+        }
         if let Some(sl_slot) = static_link_slot {
-            let sl = incoming[arg_idx];
+            let sl = arg(arg_idx);
             arg_idx += 1;
             b.store_local(sl_slot, sl, StoreKind::I64);
             if let Some(cf_slot) = capture_frame_slot {
@@ -809,21 +907,15 @@ impl<'a> ModuleIrGen<'a> {
             b.store(cf_addr, zero, StoreKind::I64);
         }
 
-        if let Some(ro_slot) = ret_out_slot {
-            let ro = incoming[arg_idx];
-            arg_idx += 1;
-            b.store_local(ro_slot, ro, StoreKind::I64);
-        }
-
         for (i, pv) in proc.params.iter().enumerate() {
             let resolved = self.typed.types.resolve_opaque(pv.ty);
             match self.typed.types.get(resolved).kind {
                 M2TypeKind::OpenArray { dims, elem } => {
-                    let mut ptr_val = incoming[arg_idx];
+                    let mut ptr_val = arg(arg_idx);
                     arg_idx += 1;
                     let mut highs = Vec::with_capacity(dims as usize);
                     for _ in 0..dims {
-                        highs.push(incoming[arg_idx]);
+                        highs.push(arg(arg_idx));
                         arg_idx += 1;
                     }
                     // Copy value open array onto dynamic stack storage.
@@ -863,7 +955,7 @@ impl<'a> ModuleIrGen<'a> {
                     }
                 }
                 _ if pv.is_var => {
-                    let ptr_val = incoming[arg_idx];
+                    let ptr_val = arg(arg_idx);
                     arg_idx += 1;
                     match param_slots[i] {
                         ParamStorage::Scalar(slot) => {
@@ -878,21 +970,35 @@ impl<'a> ModuleIrGen<'a> {
                     }
                 }
                 _ if self.typed.types.is_aggregate(resolved) => {
-                    let src_ptr = incoming[arg_idx];
+                    let ai = arg_idx;
+                    let form = &abi.params[ai].agg;
                     arg_idx += 1;
                     let t = self.typed.types.get(resolved);
                     let dst_addr = match param_slots[i] {
-                        ParamStorage::Aggregate(slot) => b.local_addr(slot),
+                        ParamStorage::Aggregate(_) if matches!(form, Some(AggArg::Bytes(_))) => {
+                            continue;
+                        }
+                        ParamStorage::Aggregate(slot) => {
+                            if matches!(form, Some(AggArg::Copy)) {
+                                b.add_owned_param(crate::c5::ir::OwnedParam {
+                                    base: slot,
+                                    cells: (t.size as i64 + 7) / 8,
+                                    cell: 2 + ai as i64,
+                                    align: if t.align < 8 { t.align as u8 } else { 0 },
+                                });
+                            }
+                            b.local_addr(slot)
+                        }
                         ParamStorage::Captured(off) => {
                             let cf = b.local_addr(capture_frame_slot.unwrap());
                             b.binop_imm(BinOp::Add, cf, off as i64)
                         }
                         _ => unreachable!(),
                     };
-                    b.mcpy(dst_addr, src_ptr, t.size as i64, t.align.max(1) as u32);
+                    b.mcpy(dst_addr, arg(ai), t.size as i64, t.align.max(1) as u32);
                 }
                 _ => {
-                    let val = incoming[arg_idx];
+                    let val = arg(arg_idx);
                     let sk = abi.params[arg_idx].store;
                     arg_idx += 1;
                     match param_slots[i] {
@@ -912,14 +1018,14 @@ impl<'a> ModuleIrGen<'a> {
 
         if main_takes_args && let Some(args_off) = self.args_state {
             let argc_addr = b.imm_data(args_off.argc);
-            b.store(argc_addr, incoming[0], StoreKind::I32);
+            b.store(argc_addr, arg(0), StoreKind::I32);
             let argv_addr = b.imm_data(args_off.argv);
             let ptr_sk = if self.target.ptr_width_bytes() == 4 {
                 StoreKind::I32
             } else {
                 StoreKind::I64
             };
-            b.store(argv_addr, incoming[1], ptr_sk);
+            b.store(argv_addr, arg(1), ptr_sk);
         }
 
         let exc_state = self.exc_state;
@@ -983,6 +1089,7 @@ impl<'a> ModuleIrGen<'a> {
             b: &mut b,
             static_link_slot,
             ret_out_slot,
+            ret_slot,
             capture_frame_slot,
             param_slots,
             local_slots,
@@ -1098,16 +1205,7 @@ impl<'a> ModuleIrGen<'a> {
         } else {
             if fgen.b.is_block_open() {
                 fgen.emit_restore_prot();
-                if proc.return_type.is_some() && !abi.ret_out_ptr {
-                    let zero = if abi.ret_is_f32 {
-                        fgen.b.imm_f32(0)
-                    } else {
-                        fgen.b.imm(0)
-                    };
-                    fgen.b.return_(zero);
-                } else {
-                    fgen.b.return_none();
-                }
+                fgen.return_default(abi.ret_is_f32);
             }
             if let (Some(ex_stmts), Some(ex_blk), Some(uw)) =
                 (&proc.except_body, except_block, raw_unwind)
@@ -1117,16 +1215,7 @@ impl<'a> ModuleIrGen<'a> {
             if let Some(uw) = raw_unwind {
                 fgen.b.switch_to(uw);
                 fgen.emit_restore_prot();
-                if proc.return_type.is_some() && !abi.ret_out_ptr {
-                    let zero = if abi.ret_is_f32 {
-                        fgen.b.imm_f32(0)
-                    } else {
-                        fgen.b.imm(0)
-                    };
-                    fgen.b.return_(zero);
-                } else {
-                    fgen.b.return_none();
-                }
+                fgen.return_default(abi.ret_is_f32);
             }
         }
 
@@ -1271,12 +1360,22 @@ pub(super) enum LocalStorage {
     Captured(u64),
 }
 
+/// The aggregate parameters passed as their bytes: their placement for the
+/// argument planner, and the landing slots of the captured ones.
+struct Landing {
+    plan: Vec<Option<ArgAgg>>,
+    slots: Vec<(usize, i64)>,
+}
+
 struct FuncIrGen<'m, 'a, 'b> {
     module: &'m mut ModuleIrGen<'a>,
     proc: &'a TypedProc,
     b: &'b mut SsaBuilder,
     static_link_slot: Option<i64>,
     ret_out_slot: Option<i64>,
+    /// The result's storage when it returns in registers or through the
+    /// indirect-result register.
+    ret_slot: Option<i64>,
     capture_frame_slot: Option<i64>,
     param_slots: Vec<ParamStorage>,
     local_slots: Vec<LocalStorage>,
@@ -1293,6 +1392,33 @@ struct FuncIrGen<'m, 'a, 'b> {
 impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
     fn types(&self) -> &'a TypeTable {
         &self.module.typed.types
+    }
+
+    /// Leave without a computed value: an aggregate result returns its
+    /// address, a scalar one zero.
+    fn return_default(&mut self, ret_is_f32: bool) {
+        if let Some(addr) = self.aggregate_result() {
+            self.b.return_(addr);
+        } else if self.proc.return_type.is_some() {
+            let zero = if ret_is_f32 {
+                self.b.imm_f32(0)
+            } else {
+                self.b.imm(0)
+            };
+            self.b.return_(zero);
+        } else {
+            self.b.return_none();
+        }
+    }
+
+    /// The address an aggregate result is built at, which the procedure
+    /// returns: the caller's result pointer or the result's own storage.
+    fn aggregate_result(&mut self) -> Option<ValueId> {
+        if let Some(slot) = self.ret_slot {
+            return Some(self.b.local_addr(slot));
+        }
+        let ro_slot = self.ret_out_slot?;
+        Some(self.b.load_local(ro_slot, LoadKind::I64))
     }
 
     fn emit_restore_prot(&mut self) {
@@ -1839,14 +1965,13 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     }
                     self.b.jmp(fini_block);
                 } else if let Some(expr) = opt {
-                    if let Some(ro_slot) = self.ret_out_slot {
-                        let dst = self.b.load_local(ro_slot, LoadKind::I64);
+                    if let Some(dst) = self.aggregate_result() {
                         self.emit_assign_aggregate(dst, expr);
                         if self.in_except {
                             self.emit_restore_outer_exc();
                         }
                         self.emit_restore_prot();
-                        self.b.return_none();
+                        self.b.return_(dst);
                     } else {
                         let val = self.emit_expr(expr);
                         if let Some(rty) = self.proc.return_type {
@@ -5026,7 +5151,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             Callee::Extern(_) => unreachable!(),
             Callee::Direct { proc, static_link } => {
                 let p = &self.module.typed.procs[proc.index()];
-                let abi = build_proc_abi(&self.module.typed.types, p);
+                let abi = build_proc_abi(&self.module.typed.types, &self.module.abi, p);
                 let sl_val = if p.needs_static_link {
                     Some(match static_link {
                         StaticLinkSource::CurrentFrame => self
@@ -5054,7 +5179,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                         optional_result: false,
                     },
                 };
-                let abi = build_sig_abi(&self.module.typed.types, &sig, false);
+                let abi = build_sig_abi(&self.module.typed.types, &self.module.abi, &sig, false);
                 (abi, CallKind::Indirect(fn_val))
             }
             Callee::Foreign {
@@ -5064,12 +5189,19 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 c_abi,
                 ..
             } => {
-                let mut abi = build_sig_abi_ex(&self.module.typed.types, sig, false, *c_abi);
+                let mut abi = build_sig_abi_ex(
+                    &self.module.typed.types,
+                    &self.module.abi,
+                    sig,
+                    false,
+                    *c_abi,
+                );
                 let fixed_len = abi.params.len();
                 if *is_variadic && args.len() > sig.params.len() {
                     let ptr_w = self.module.target.ptr_width_bytes() as u32;
                     for arg in &args[sig.params.len()..] {
                         let idx = abi.params.len();
+                        let mut agg = None;
                         let (is_fp, width) = match arg {
                             TypedArg::Value(e)
                                 if self.module.typed.types.real_width(e.ty).is_some() =>
@@ -5079,7 +5211,15 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                             TypedArg::Value(e) => {
                                 let resolved = self.module.typed.types.resolve_opaque(e.ty);
                                 if self.module.typed.types.is_aggregate(resolved) {
-                                    (false, ptr_w)
+                                    let types = &self.module.typed.types;
+                                    let form = self.module.abi.arg(types, resolved, true);
+                                    let w = if matches!(form, AggArg::Bits) {
+                                        8
+                                    } else {
+                                        ptr_w
+                                    };
+                                    agg = Some(form);
+                                    (false, w)
                                 } else if let Some((iw, _)) =
                                     self.module.typed.types.load_width(resolved)
                                 {
@@ -5125,6 +5265,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                             } else {
                                 StoreKind::I64
                             },
+                            agg,
                         });
                     }
                 }
@@ -5140,24 +5281,57 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         };
 
         let is_c_foreign = matches!(kind, CallKind::Foreign(_, _, _, true));
+        let ret_t = self.types().get(self.types().resolve_opaque(ret_ty));
+        let ret_temp = abi.ret_agg().map(|d| {
+            let ridx = self.b.intern_agg_desc(d.clone());
+            let size = ret_t.size.max(u64::from(d.size));
+            (
+                ridx,
+                self.b
+                    .alloc_synthetic_struct(size as i64, ret_t.align as i64),
+            )
+        });
         let mut arg_vals = Vec::with_capacity(abi.params.len());
+        if abi.ret_out_ptr() {
+            let out = out_addr.unwrap_or_else(|| {
+                let slot = self
+                    .b
+                    .alloc_synthetic_struct(ret_t.size as i64, ret_t.align as i64);
+                self.b.local_addr(slot)
+            });
+            arg_vals.push(out);
+        }
         if let CallKind::Direct(_, Some(sl)) = kind {
             arg_vals.push(sl);
         }
-        if let Some(out) = out_addr {
-            arg_vals.push(out);
-        }
 
+        let mut arg_aggs: Vec<Option<u32>> = Vec::new();
         for arg in args {
             match arg {
                 TypedArg::Value(expr) => {
                     let resolved = self.types().resolve_opaque(expr.ty);
                     if self.types().is_aggregate(resolved) {
+                        let form = abi.params.get(arg_vals.len()).and_then(|p| p.agg.clone());
                         let t = self.types().get(resolved);
-                        let slot = self.b.alloc_synthetic_struct(t.size as i64, t.align as i64);
+                        // Microsoft x64 aligns the copy passed by reference to 16.
+                        let win64_copy = matches!(form, Some(AggArg::Copy))
+                            && self.module.target == Target::WindowsX64;
+                        let align = if win64_copy { t.align.max(16) } else { t.align };
+                        let slot = self.b.alloc_synthetic_struct(t.size as i64, align as i64);
                         let addr = self.b.local_addr(slot);
                         self.emit_store_aggregate(addr, expr);
-                        arg_vals.push(addr);
+                        match form {
+                            Some(AggArg::Bytes(desc)) => {
+                                arg_aggs.resize(abi.params.len(), None);
+                                arg_aggs[arg_vals.len()] = Some(self.b.intern_agg_desc(desc));
+                                arg_vals.push(addr);
+                            }
+                            Some(AggArg::Bits) => {
+                                let (size, align) = (t.size as u32, t.align as u32);
+                                arg_vals.push(self.b.aggregate_bits(addr, size, align, false));
+                            }
+                            _ => arg_vals.push(addr),
+                        }
                     } else {
                         let v = self.emit_expr(expr);
                         if self.module.runtime_checks
@@ -5224,6 +5398,12 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         if !abi.extra_widths.is_empty() {
             self.b.set_call_extra_arg_widths(call, abi.extra_widths);
         }
+        if !arg_aggs.is_empty() {
+            self.b.set_call_arg_aggs(call, arg_aggs);
+        }
+        if let Some((ridx, slot)) = ret_temp {
+            self.b.set_call_ret_agg(call, ridx, slot);
+        }
         self.b.set_call_low_word_args(call, abi.low_word_mask);
         if let Some(tag) = abi.ret_c5_tag {
             self.b.set_call_ret_type_tag(call, Some(tag));
@@ -5237,6 +5417,11 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         };
         if is_user_call {
             self.emit_exc_check();
+        }
+        if let (Some((_, slot)), Some(out)) = (ret_temp, out_addr) {
+            let src = self.b.local_addr(slot);
+            let t = self.types().get(self.types().resolve_opaque(ret_ty));
+            self.b.mcpy(out, src, t.size as i64, t.align.max(1) as u32);
         }
         res
     }
@@ -5265,7 +5450,7 @@ fn emit_runtime_copy(b: &mut SsaBuilder, dst: ValueId, src: ValueId, bytes: Valu
     b.switch_to(exit);
 }
 
-fn build_proc_abi(types: &TypeTable, proc: &TypedProc) -> AbiSig {
+fn build_proc_abi(types: &TypeTable, agg_abi: &AbiTypes, proc: &TypedProc) -> AbiSig {
     let sig = ProcSig {
         params: proc
             .params
@@ -5279,15 +5464,21 @@ fn build_proc_abi(types: &TypeTable, proc: &TypedProc) -> AbiSig {
         return_type: proc.return_type,
         optional_result: false,
     };
-    build_sig_abi(types, &sig, proc.needs_static_link)
+    build_sig_abi(types, agg_abi, &sig, proc.needs_static_link)
 }
 
-fn build_sig_abi(types: &TypeTable, sig: &ProcSig, needs_static_link: bool) -> AbiSig {
-    build_sig_abi_ex(types, sig, needs_static_link, false)
+fn build_sig_abi(
+    types: &TypeTable,
+    agg_abi: &AbiTypes,
+    sig: &ProcSig,
+    needs_static_link: bool,
+) -> AbiSig {
+    build_sig_abi_ex(types, agg_abi, sig, needs_static_link, false)
 }
 
 fn build_sig_abi_ex(
     types: &TypeTable,
+    agg_abi: &AbiTypes,
     sig: &ProcSig,
     needs_static_link: bool,
     is_foreign: bool,
@@ -5311,7 +5502,7 @@ fn build_sig_abi_ex(
     };
 
     let mut push_param =
-        |is_fp: bool, is_f32: bool, load: LoadKind, store: StoreKind, width: u32| {
+        |is_fp: bool, is_f32: bool, load: LoadKind, store: StoreKind, width: u32, agg| {
             let idx = params.len();
             if idx < 64 {
                 widths.set(idx, width);
@@ -5332,31 +5523,40 @@ fn build_sig_abi_ex(
                 is_f32,
                 load,
                 store,
+                agg,
             });
         };
 
-    if needs_static_link {
-        push_param(false, false, ptr_load, ptr_store, ptr_w);
+    let ret = match sig.return_type {
+        Some(rt) if types.is_aggregate(rt) => agg_abi.ret(types, rt),
+        _ => StructReturnAbi::NotStruct,
+    };
+    // The result pointer is argument 0, as C passes it (System V AMD64
+    // 3.2.3, Win64, Wasm); a static link follows.
+    if matches!(ret, StructReturnAbi::OutPtr) {
+        push_param(false, false, ptr_load, ptr_store, ptr_w, None);
     }
-
-    let ret_out_ptr = sig.return_type.is_some_and(|rt| types.is_aggregate(rt));
-    if ret_out_ptr {
-        push_param(false, false, ptr_load, ptr_store, ptr_w);
+    if needs_static_link {
+        push_param(false, false, ptr_load, ptr_store, ptr_w, None);
     }
 
     for ps in &sig.params {
         let resolved = types.resolve_opaque(ps.ty);
         match types.get(resolved).kind {
             M2TypeKind::OpenArray { dims, .. } => {
-                push_param(false, false, ptr_load, ptr_store, ptr_w);
+                push_param(false, false, ptr_load, ptr_store, ptr_w, None);
                 if !is_foreign {
                     for _ in 0..dims {
-                        push_param(false, false, LoadKind::I64, StoreKind::I64, 8);
+                        push_param(false, false, LoadKind::I64, StoreKind::I64, 8, None);
                     }
                 }
             }
-            _ if ps.is_var || types.is_aggregate(resolved) => {
-                push_param(false, false, ptr_load, ptr_store, ptr_w);
+            _ if ps.is_var => {
+                push_param(false, false, ptr_load, ptr_store, ptr_w, None);
+            }
+            _ if types.is_aggregate(resolved) => {
+                let agg = Some(agg_abi.arg(types, resolved, false));
+                push_param(false, false, ptr_load, ptr_store, ptr_w, agg);
             }
             _ => {
                 if let Some(rw) = types.real_width(resolved) {
@@ -5367,23 +5567,25 @@ fn build_sig_abi_ex(
                     } else {
                         StoreKind::F64
                     };
-                    push_param(true, is_f32, load, store, rw.bytes() as u32);
+                    push_param(true, is_f32, load, store, rw.bytes() as u32, None);
                 } else {
                     let lk = load_kind_for(types, resolved);
                     let sk = store_kind_for(types, resolved);
-                    push_param(false, false, lk, sk, lk.bytes() as u32);
+                    push_param(false, false, lk, sk, lk.bytes() as u32, None);
                 }
             }
         }
     }
 
+    let void = Some(crate::c5::compiler::types::void_ty());
     let (ret_is_fp, ret_is_f32, ret_c5_tag) = match sig.return_type {
-        Some(rt) if !ret_out_ptr => match types.real_width(rt) {
+        Some(rt) if types.is_aggregate(rt) => (false, false, agg_abi.c_type(types, rt).or(void)),
+        Some(rt) => match types.real_width(rt) {
             Some(RealWidth::F32) => (true, true, Some(Ty::Float as i64)),
             Some(RealWidth::F64) => (true, false, Some(Ty::Double as i64)),
             None => (false, false, c5_type_tag(types, rt)),
         },
-        _ => (false, false, Some(crate::c5::compiler::types::void_ty())),
+        None => (false, false, void),
     };
 
     AbiSig {
@@ -5392,7 +5594,7 @@ fn build_sig_abi_ex(
         widths,
         extra_widths,
         low_word_mask,
-        ret_out_ptr,
+        ret,
         ret_is_fp,
         ret_is_f32,
         ret_c5_tag,

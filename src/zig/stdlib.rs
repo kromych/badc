@@ -419,6 +419,15 @@ pub const builtin = struct {
     pub const AtomicOrder = enum { unordered, monotonic, acquire, release, acq_rel, seq_cst };
     pub const AtomicRmwOp = enum { Xchg, Add, Sub, And, Nand, Or, Xor, Max, Min };
     pub const ReduceOp = enum { And, Or, Xor, Min, Max, Add, Mul };
+    pub const CallModifier = enum {
+        auto,
+        never_tail,
+        never_inline,
+        no_suspend,
+        always_tail,
+        always_inline,
+        compile_time,
+    };
     pub const CallingConvention = union(enum(u8)) {
         auto,
         @"async",

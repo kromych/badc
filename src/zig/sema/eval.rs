@@ -15,7 +15,9 @@ use crate::zig::types::*;
 
 use super::comptime_val::*;
 use super::layout::LayoutReason;
-use super::{CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Peer, Sema};
+use super::{
+    CallModifier, CallSite, ComptimePlace, ComptimeSwitch, DeclBinding, EvalSite, Peer, Sema,
+};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::{F128, Format};
 
@@ -561,8 +563,8 @@ impl Sema {
         }
         // In a run-time context a call to a function that is not `inline` is a
         // run-time call unless its result type is comptime-only.
-        if self.folding_runtime && ret_ty.is_some() && !ret_comptime_only && !self.is_inline_fn(key)
-        {
+        let inline = site.inline || self.is_inline_fn(key);
+        if self.folding_runtime && ret_ty.is_some() && !ret_comptime_only && !inline {
             return None;
         }
         let mut frame = EvalFrame::new(&env);
@@ -1066,13 +1068,14 @@ impl Sema {
             ExprKind::BuiltinCall { name, args } => {
                 self.eval_builtin_call(EvalSite { file, cid, span }, frame, &name, &args, target_ty)
             }
-            ExprKind::Call { callee, args, .. } => self.eval_comptime_call(
-                EvalSite { file, cid, span },
-                frame,
-                callee,
-                &args,
-                target_ty,
-            ),
+            ExprKind::Call { callee, args, .. } => {
+                let inline = self.call_inline.get(&(file, expr_id)) == Some(&true);
+                let site = CallSite {
+                    inline,
+                    ..CallSite::at(file, span)
+                };
+                self.eval_comptime_call((site, cid), frame, callee, &args, target_ty)
+            }
             ExprKind::Init { ty, fields } => {
                 // A ZON list with a slice result type is a slice of an array
                 // of its elements, as Zig's `LowerZon` lowers it.
@@ -1404,7 +1407,9 @@ impl Sema {
         }
     }
 
-    /// `@call` at comptime: the call it stands for, over the argument tuple's value.
+    /// `@call` at comptime: the call it stands for, over the argument tuple's
+    /// value. At comptime `.always_tail` and `.never_inline` make a plain
+    /// call; a modifier not yet known evaluates it as one.
     fn eval_call_builtin(
         &mut self,
         site: EvalSite,
@@ -1413,8 +1418,23 @@ impl Sema {
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
         let EvalSite { file, cid, span } = site;
+        let m = match self.std_builtin_type("CallModifier") {
+            Some(ty) => match self.eval_expr_flow(file, cid, frame, args[0], Some(ty)) {
+                EvalFlow::Value(cv) if cv.val.holds_runtime() => CallModifier::Auto,
+                EvalFlow::Value(cv) => {
+                    let at = self.files[file.0 as usize].ast.expr(args[0]).span;
+                    match self.call_modifier(file, at, cv, ty) {
+                        Some(m @ (CallModifier::CompileTime | CallModifier::AlwaysInline)) => m,
+                        Some(_) => CallModifier::Auto,
+                        None => return EvalFlow::Err,
+                    }
+                }
+                other => return other,
+            },
+            None => CallModifier::Auto,
+        };
         if self.tuple_literal_elems(file, args[2]).is_some() {
-            let node = self.call_builtin_node(file, (args, span.start), 0, false);
+            let node = self.call_builtin_node(file, (args, span.start), 0, false, m);
             return self.eval_expr_flow(file, cid, frame, node, target_ty);
         }
         let tv = match self.eval_expr_flow(file, cid, frame, args[2], None) {
@@ -1435,7 +1455,7 @@ impl Sema {
         };
         frame.push_scope();
         frame.insert(String::from(super::CALL_ARGS), LocalSlot::Const(tv));
-        let node = self.call_builtin_node(file, (args, span.start), len, true);
+        let node = self.call_builtin_node(file, (args, span.start), len, true, m);
         let flow = self.eval_expr_flow(file, cid, frame, node, target_ty);
         frame.pop_scope();
         flow
@@ -3811,15 +3831,17 @@ impl Sema {
         EvalFlow::Err
     }
 
+    /// The call `callee_expr(arg_exprs)` at `call`, an inline call when an
+    /// `.always_inline` modifier makes it one.
     fn eval_comptime_call(
         &mut self,
-        site: EvalSite,
+        (call, cid): (CallSite, ContainerId),
         frame: &mut EvalFrame,
         callee_expr: ExprId,
         arg_exprs: &[ExprId],
         target_ty: Option<TypeId>,
     ) -> EvalFlow {
-        let EvalSite { file, cid, span } = site;
+        let (file, span) = (call.file, call.span);
         // Check for method call `obj.method(args...)` or decl-literal call `.method(args...)`.
         let ce = self.files[file.0 as usize].ast.expr(callee_expr).clone();
         if let ExprKind::EnumLiteral(ref mname) = ce.kind
@@ -3835,7 +3857,7 @@ impl Sema {
                 Ok(vals) => vals,
                 Err(flow) => return flow,
             };
-            return match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
+            return match self.call_comptime_fn(&key, &vals, call) {
                 Some(v) => EvalFlow::Value(v),
                 None => EvalFlow::Err,
             };
@@ -3867,7 +3889,7 @@ impl Sema {
                         Ok(vals) => vals,
                         Err(flow) => return flow,
                     };
-                    return match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
+                    return match self.call_comptime_fn(&key, &vals, call) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
                     };
@@ -3937,7 +3959,7 @@ impl Sema {
                         Ok(vals) => vals,
                         Err(flow) => return flow,
                     };
-                    return match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
+                    return match self.call_comptime_fn(&key, &vals, call) {
                         Some(v) => EvalFlow::Value(v),
                         None => EvalFlow::Err,
                     };
@@ -3958,12 +3980,10 @@ impl Sema {
             Err(flow) => return flow,
         };
         match callee_val.val {
-            ComptimeVal::FnTemplate(key) => {
-                match self.call_comptime_fn(&key, &vals, CallSite::at(file, span)) {
-                    Some(v) => EvalFlow::Value(v),
-                    None => EvalFlow::Err,
-                }
-            }
+            ComptimeVal::FnTemplate(key) => match self.call_comptime_fn(&key, &vals, call) {
+                Some(v) => EvalFlow::Value(v),
+                None => EvalFlow::Err,
+            },
             ComptimeVal::FnConcrete(fid) | ComptimeVal::Ptr(ComptimePtr::Fn(fid))
                 if let Some((key, bound)) = self.fn_origins.get(&fid).cloned() =>
             {
@@ -3971,7 +3991,7 @@ impl Sema {
                 let args: Vec<_> = (bound.into_iter())
                     .map_while(|b| b.or_else(|| runtime.next()))
                     .collect();
-                match self.call_comptime_fn(&key, &args, CallSite::at(file, span)) {
+                match self.call_comptime_fn(&key, &args, call) {
                     Some(v) => EvalFlow::Value(v),
                     None => EvalFlow::Err,
                 }

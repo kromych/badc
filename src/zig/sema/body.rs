@@ -17,7 +17,7 @@ use super::comptime_val::*;
 use super::enum_union::EnumToUnion;
 use super::eval::{DeferItem, EvalEnv, LocalSlot, const_env};
 use super::layout::LayoutReason;
-use super::{CALL_ARGS, CallPos, DeclBinding, EvalSite, Peer, Sema};
+use super::{CALL_ARGS, CallModifier, CallPos, DeclBinding, EvalSite, Peer, Sema};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::F128;
 use core::cmp::Ordering;
@@ -2946,7 +2946,15 @@ impl<'a> FnAnalyzer<'a> {
                 callee,
                 args,
                 lparen,
-            } => self.check_call(callee, &args, target_ty, CallPos { span, lparen }),
+            } => {
+                let inline = self.sema.call_inline.get(&(self.file, expr_id)).copied();
+                let pos = CallPos {
+                    span,
+                    lparen,
+                    inline,
+                };
+                self.check_call(callee, &args, target_ty, pos)
+            }
             ExprKind::BuiltinCall { name, args } => {
                 self.check_builtin(&name, &args, target_ty, span)
             }
@@ -4780,7 +4788,12 @@ impl<'a> FnAnalyzer<'a> {
         };
         let inner = match decl_call {
             Some((key, args, lparen)) => {
-                self.call_fn_template(&key, None, &args, None, CallPos { span, lparen })
+                let pos = CallPos {
+                    span,
+                    lparen,
+                    inline: None,
+                };
+                self.call_fn_template(&key, None, &args, None, pos)
             }
             None => self.check_expr(inner_expr, None),
         };
@@ -6356,6 +6369,13 @@ impl<'a> FnAnalyzer<'a> {
         if self.sema.fn_failed(key) {
             return self.void_expr(span);
         }
+        let inline = self.sema.is_inline_fn(key);
+        if inline && pos.inline == Some(false) {
+            let msg = "cannot perform inline call with 'never_inline' modifier";
+            self.sema.err(self.file, span, msg);
+            return self.void_expr(span);
+        }
+        let inline = inline || pos.inline == Some(true);
         // Evaluate parameter specs & runtime argument HIR expressions.
         let mut arg_specs: Vec<(TypeId, Option<TypedComptime>)> = Vec::new();
         let mut runtime_args: Vec<HirExpr> = Vec::new();
@@ -6424,9 +6444,7 @@ impl<'a> FnAnalyzer<'a> {
                 ct_env.insert(pname, coerced.clone());
                 arg_specs.push((coerced.ty, Some(coerced)));
             } else {
-                if self.sema.is_inline_fn(key)
-                    && let Some(cv) = self.try_eval_comptime(ae, p_expected)
-                {
+                if inline && let Some(cv) = self.try_eval_comptime(ae, p_expected) {
                     let coerced = match p_expected {
                         Some(et) => self.sema.coerce_comptime(self.file, span, cv, et),
                         None => cv,
@@ -6468,9 +6486,7 @@ impl<'a> FnAnalyzer<'a> {
             return self.comptime_to_hir(res, target_ty, span);
         }
 
-        if self.sema.is_inline_fn(key)
-            && let Some(body) = fdecl.body
-        {
+        if inline && let Some(body) = fdecl.body {
             return self.inline_call(key, proto, body, &arg_specs, runtime_args, span);
         }
         let Some(fid) = self.sema.instantiate_fn(key, &arg_specs, self.site(span)) else {
@@ -7254,6 +7270,28 @@ impl<'a> FnAnalyzer<'a> {
 
     /// `@call(modifier, f, args)`: the call it stands for. An argument tuple
     /// that contains a call is evaluated once, into a local.
+    /// The `@call` modifier `e`, a comptime `std.builtin.CallModifier`;
+    /// `None` after an error.
+    fn call_modifier(&mut self, e: ExprId) -> Option<CallModifier> {
+        let span = self.sema.files[self.file.0 as usize].ast.expr(e).span;
+        let Some(ty) = self.sema.std_builtin_type("CallModifier") else {
+            self.sema
+                .err(self.file, span, "`std.builtin` declares no `CallModifier`");
+            return None;
+        };
+        let (env, diags) = (self.current_comptime_env(), self.sema.reports);
+        let cv = (self.sema).eval_comptime_expr(self.file, self.cid, &env, e, Some(ty));
+        let Some(cv) = cv.filter(|cv| !cv.val.holds_runtime()) else {
+            if self.sema.reports == diags {
+                let note = vec![(span, String::from("call modifier must be comptime-known"))];
+                let msg = "unable to resolve comptime value";
+                self.sema.err_with_notes(self.file, span, msg, note);
+            }
+            return None;
+        };
+        self.sema.call_modifier(self.file, span, cv, ty)
+    }
+
     fn check_call_builtin(
         &mut self,
         args: &[ExprId],
@@ -7266,10 +7304,11 @@ impl<'a> FnAnalyzer<'a> {
             return self.void_expr(span);
         };
         let args = [modifier, callee, tuple];
+        let Some(m) = self.call_modifier(modifier) else {
+            return self.void_expr(span);
+        };
         if self.sema.tuple_literal_elems(self.file, tuple).is_some() {
-            let node = self
-                .sema
-                .call_builtin_node(self.file, (args, span.start), 0, false);
+            let node = (self.sema).call_builtin_node(self.file, (args, span.start), 0, false, m);
             return self.check_expr(node, target_ty);
         }
         let bound = self.sema.files[self.file.0 as usize]
@@ -7288,9 +7327,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         };
         if !bound {
-            let node = self
-                .sema
-                .call_builtin_node(self.file, (args, span.start), len, false);
+            let node = (self.sema).call_builtin_node(self.file, (args, span.start), len, false, m);
             return self.check_expr(node, target_ty);
         }
         self.scopes.push(Scope::new());
@@ -7301,9 +7338,7 @@ impl<'a> FnAnalyzer<'a> {
             comptime_val: None,
         };
         self.bind_local(String::from(CALL_ARGS), entry);
-        let node = self
-            .sema
-            .call_builtin_node(self.file, (args, span.start), len, true);
+        let node = (self.sema).call_builtin_node(self.file, (args, span.start), len, true, m);
         let call = self.check_expr(node, target_ty);
         self.scopes.pop();
         let ty = call.ty;

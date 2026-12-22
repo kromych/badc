@@ -130,11 +130,25 @@ impl CallSite {
     }
 }
 
-/// A call expression's span and the source offset of its `(`.
+/// A call expression's span, the source offset of its `(`, and whether a
+/// `@call` modifier requires (true) or forbids (false) inlining it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallPos {
     pub span: Span,
     pub lparen: u32,
+    pub inline: Option<bool>,
+}
+
+/// The value of a `std.builtin.CallModifier`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CallModifier {
+    Auto,
+    NeverTail,
+    NeverInline,
+    NoSuspend,
+    AlwaysTail,
+    AlwaysInline,
+    CompileTime,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -251,8 +265,12 @@ pub struct Sema {
     /// evaluates the template.
     pub fn_origins: BTreeMap<FnId, (FnTemplateKey, Vec<Option<TypedComptime>>)>,
     /// The call each `@call` site stands for: by file, modifier expression,
-    /// argument count, and whether the tuple is read through `CALL_ARGS`.
-    call_nodes: BTreeMap<(FileId, ExprId, usize, bool), ExprId>,
+    /// argument count, whether the tuple is read through `CALL_ARGS`, and
+    /// the modifier's value.
+    call_nodes: BTreeMap<(FileId, ExprId, usize, bool, CallModifier), ExprId>,
+    /// The calls `@call` makes with `.always_inline` (true) and
+    /// `.never_inline` (false).
+    pub(crate) call_inline: BTreeMap<(FileId, ExprId), bool>,
     pub comptime_fn_memo: BTreeMap<(FnTemplateKey, Vec<(TypeId, ComptimeKey)>), TypedComptime>,
     pub fn_pending_bodies: Vec<PendingFnBody>,
     /// Each instance's place in `fn_pending_bodies`, and the instances whose
@@ -416,6 +434,7 @@ pub fn analyze(files: Vec<SourceFile>, config: SemaConfig) -> Result<HirProgram,
         fn_memo: BTreeMap::new(),
         fn_origins: BTreeMap::new(),
         call_nodes: BTreeMap::new(),
+        call_inline: BTreeMap::new(),
         comptime_fn_memo: BTreeMap::new(),
         fn_pending_bodies: Vec::new(),
         body_queue_index: BTreeMap::new(),
@@ -2530,28 +2549,57 @@ impl Sema {
             .collect()
     }
 
+    /// The modifier `cv` of a `@call`, coerced to `std.builtin.CallModifier`,
+    /// whose type is `ty`; `None` after an error.
+    pub(crate) fn call_modifier(
+        &mut self,
+        file: FileId,
+        span: Span,
+        cv: TypedComptime,
+        ty: TypeId,
+    ) -> Option<CallModifier> {
+        let cv = self.coerce_comptime(file, span, cv, ty);
+        Some(match self.enum_tag_name(&cv)?.as_str() {
+            "auto" => CallModifier::Auto,
+            "never_tail" => CallModifier::NeverTail,
+            "never_inline" => CallModifier::NeverInline,
+            "no_suspend" => CallModifier::NoSuspend,
+            "always_tail" => CallModifier::AlwaysTail,
+            "always_inline" => CallModifier::AlwaysInline,
+            "compile_time" => CallModifier::CompileTime,
+            n => {
+                let name = self.types.type_name(ty);
+                self.err(
+                    file,
+                    span,
+                    format!("enum `{name}` has no member named `{n}`"),
+                );
+                return None;
+            }
+        })
+    }
+
     /// The call `@call(modifier, callee, tuple)` stands for: `callee` applied
     /// to a tuple literal's fields, or to the `len` fields of `tuple` or, with
-    /// `bound`, of the tuple named `CALL_ARGS`; a `comptime` call under
-    /// `.compile_time`. The other modifiers do not change what a call means.
+    /// `bound`, of the tuple named `CALL_ARGS`. Under `.compile_time` the call
+    /// is `comptime`, and under `.always_tail` it returns from the caller.
     /// `at` is the offset of the `@call` token, the call's debug position.
-    pub fn call_builtin_node(
+    pub(crate) fn call_builtin_node(
         &mut self,
         file: FileId,
         (args, at): ([ExprId; 3], u32),
         len: usize,
         bound: bool,
+        modifier: CallModifier,
     ) -> ExprId {
-        let [modifier, callee, tuple] = args;
-        let key = (file, modifier, len, bound);
+        let [modifier_expr, callee, tuple] = args;
+        let key = (file, modifier_expr, len, bound, modifier);
         if let Some(&node) = self.call_nodes.get(&key) {
             return node;
         }
         let literal = self.tuple_literal_elems(file, tuple);
         let ast = &mut self.files[file.0 as usize].ast;
-        let span = ast.expr(modifier).span;
-        let compile_time = matches!(&ast.expr(modifier).kind,
-            ExprKind::EnumLiteral(n) | ExprKind::Field { name: n, .. } if n == "compile_time");
+        let span = ast.expr(modifier_expr).span;
         let mut alloc = |kind| ast.alloc_expr(Expr { kind, span });
         let elems = literal.unwrap_or_else(|| {
             let base = if bound {
@@ -2566,14 +2614,21 @@ impl Sema {
                 })
                 .collect()
         });
-        let mut node = alloc(ExprKind::Call {
+        let call = alloc(ExprKind::Call {
             callee,
             args: elems,
             lparen: at,
         });
-        if compile_time {
-            node = alloc(ExprKind::Comptime(node));
-        }
+        let node = match modifier {
+            CallModifier::CompileTime => alloc(ExprKind::Comptime(call)),
+            CallModifier::AlwaysTail => alloc(ExprKind::Return(Some(call))),
+            _ => call,
+        };
+        match modifier {
+            CallModifier::AlwaysInline => self.call_inline.insert((file, call), true),
+            CallModifier::NeverInline => self.call_inline.insert((file, call), false),
+            _ => None,
+        };
         self.call_nodes.insert(key, node);
         node
     }
@@ -3117,7 +3172,7 @@ impl Sema {
                 env.insert(pname, cv);
             } else {
                 // An inline call keeps its comptime-known arguments comptime-known.
-                if self.is_inline_fn(key)
+                if (site.inline || self.is_inline_fn(key))
                     && let Some(cv) = spec.and_then(|(_, c)| c.clone())
                 {
                     memo_key_args.push((cv.ty, Some(cv.val.to_key())));

@@ -10081,6 +10081,128 @@ pub fn main() u8 {
     );
 }
 
+/// The modifier of `@call` is a comptime `std.builtin.CallModifier`, read by
+/// value: a literal, a constant, a container member, or a comptime parameter.
+/// `.compile_time` calls at comptime, `.always_inline` inlines the call, so
+/// a result of comptime-known arguments is comptime-known, and `.always_tail`
+/// returns the call's result from the caller, a million levels deep in
+/// constant stack.
+#[test]
+fn call_modifiers_act_by_their_value() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const Mod = std.builtin.CallModifier;
+const T = struct {
+    const ct: Mod = .compile_time;
+    const ai: Mod = .always_inline;
+};
+fn f(n: u32) u32 {
+    return n * 3;
+}
+fn h() u8 {
+    return if (@inComptime()) 1 else 2;
+}
+fn w(p: *u32) void {
+    p.* = 1;
+}
+fn v(p: *u32) void {
+    _ = @call(.always_tail, w, .{p});
+    p.* += 100;
+}
+fn tail(comptime m: Mod, n: u32) u32 {
+    return @call(m, f, .{n});
+}
+fn run(comptime m: Mod, k: u32) u32 {
+    return @call(m, f, .{k});
+}
+fn ict(comptime m: Mod) u8 {
+    return @call(m, h, .{});
+}
+fn len(comptime m: Mod) usize {
+    const a: [@call(m, f, .{4})]u8 = undefined;
+    return a.len;
+}
+pub fn main() u8 {
+    var k: u32 = 4;
+    _ = &k;
+    var bad: u8 = 0;
+    const named: Mod = .compile_time;
+    const a: [@call(named, f, .{4})]u8 = undefined;
+    const b: [@call(T.ai, f, .{4})]u8 = undefined;
+    const c: [@call(.always_inline, f, .{4})]u8 = undefined;
+    if (a.len + b.len + c.len + len(.compile_time) + len(.always_inline) != 60) bad |= 1;
+    inline for (.{ .auto, .never_tail, .never_inline, .no_suspend, .always_inline }) |m| {
+        if (run(m, k) != 12) bad |= 2;
+    }
+    inline for (.{ .auto, .never_tail, .never_inline, .no_suspend, .always_tail, .always_inline }) |m| {
+        if (tail(m, k) != 12) bad |= 4;
+        if (ict(m) != 2) bad |= 8;
+    }
+    if (ict(.compile_time) != 1 or @call(T.ct, h, .{}) != 1 or @call(named, h, .{}) != 1) bad |= 16;
+    var x: u32 = 0;
+    v(&x);
+    if (x != 1) bad |= 32;
+    if (comptime @call(.always_tail, f, .{4}) + @call(.always_inline, f, .{4}) != 24) bad |= 64;
+    return bad;
+}
+"#,
+        0,
+    );
+    // TODO(#3300): the VM gives each `.always_tail` call a frame.
+    let deep = r#"
+fn deep(n: u64, a: u64, b: u64, c: u64) u64 {
+    if (n == 0) return a +% b *% 3 +% c *% 5;
+    return @call(.always_tail, deep, .{ n - 1, b, c, a +% n });
+}
+pub fn main() u8 {
+    var n: u64 = 1_000_000;
+    _ = &n;
+    return @intFromBool(deep(n, 1, 2, 3) != 1500002166684);
+}
+"#;
+    assert_eq!(run_zig_jit(deep), 0, "JIT mismatch");
+    assert_eq!(run_zig_opt(deep), 0, "JIT -O mismatch");
+    let pre = "const std = @import(\"std\");\nfn f(n: u32) u32 { return n * 3; }\ninline fn g(n: u32) u32 { return n; }\n";
+    for (body, want) in [
+        (
+            "const m: std.builtin.CallModifier = .compile_time; var k: u32 = 4; _ = &k; return @intCast(@call(m, f, .{k}));",
+            "unable to resolve comptime value",
+        ),
+        (
+            "const r = @call(.never_inline, f, .{4}); const a: [r]u8 = undefined; return @intCast(a.len);",
+            "unable to resolve comptime value",
+        ),
+        (
+            "var k: u32 = 4; _ = &k; return @intCast(@call(.always_tail, f, .{k}));",
+            "expected type `u8`, found `u32`",
+        ),
+        (
+            "var k: u32 = 4; _ = &k; return @intCast(@call(.never_inline, g, .{k}));",
+            "cannot perform inline call with 'never_inline' modifier",
+        ),
+        (
+            "return @intCast(@call(.sometimes, f, .{4}));",
+            "has no member named `sometimes`",
+        ),
+        (
+            "const M = enum { auto }; return @intCast(@call(M.auto, f, .{4}));",
+            "expected type `std.builtin.CallModifier`",
+        ),
+        (
+            "var m: std.builtin.CallModifier = .auto; _ = &m; return @intCast(@call(m, f, .{4}));",
+            "unable to resolve comptime value",
+        ),
+    ] {
+        let errs = compile_errors(&format!("{pre}pub fn main() u8 {{ {body} }}"));
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{body}: {errs:?}"
+        );
+        assert_eq!(errs.len(), 1, "{body}: {errs:?}");
+    }
+}
+
 #[test]
 fn comptime_bitcast_reinterprets_the_bytes_of_the_source() {
     run_zig_both(

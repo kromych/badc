@@ -286,15 +286,20 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         self.finish_scope_result(merge_bb, res_slot, res_ty)
     }
 
-    pub(crate) fn lower_if_let(
-        &mut self,
-        local: Option<LocalId>,
-        expected_ty: TypeId,
-        init: &HirExpr,
-        then_br: &HirExpr,
-        else_br: Option<&HirExpr>,
-        res_ty: TypeId,
-    ) -> EvalVal {
+    pub(crate) fn lower_if_let(&mut self, expr: &HirExpr) -> EvalVal {
+        let HirExprKind::IfLet {
+            local,
+            expected_ty,
+            tag,
+            init,
+            then_br,
+            else_br,
+        } = &expr.kind
+        else {
+            self.internal_error("if-let lowering of another expression");
+            return EvalVal::Void;
+        };
+        let (local, expected_ty, tag, res_ty) = (*local, *expected_ty, tag.as_ref(), expr.ty);
         let init_v = self.lower_expr(init);
         if !self.b.is_block_open() {
             return EvalVal::Void;
@@ -313,7 +318,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 ) =>
             {
                 let p = self.as_scalar(init_v);
-                let ok = self.emit_ptr_tagged_test(p, nullable, referent, expected_ty);
+                let ok = self.emit_ptr_tagged_test(p, nullable, referent, expected_ty, tag);
                 (ok, IfLetExtract::PtrTagged { ptr: p, referent })
             }
             TyKind::Pointer { nullable: true, .. } => {
@@ -328,7 +333,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             }
             TyKind::Tagged(_) => {
                 let addr = self.materialize_addr(init_v, init.ty);
-                let ok = self.emit_tag_matches(addr, init.ty, expected_ty);
+                let ok = self.emit_recorded_test(addr, tag);
                 (ok, IfLetExtract::Tagged(addr))
             }
             _ => (self.b.imm(1), IfLetExtract::Val(init_v)),
@@ -347,9 +352,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     }
                 }
                 IfLetExtract::PtrTagged { ptr, referent } => {
-                    self.emit_ptr_tagged_extract(ptr, referent, expected_ty)
+                    self.emit_ptr_tagged_extract(ptr, referent, expected_ty, tag)
                 }
-                IfLetExtract::Tagged(addr) => self.extract_tagged_value(addr, init.ty, expected_ty),
+                IfLetExtract::Tagged(addr) => self.extract_recorded(addr, expected_ty, tag),
                 IfLetExtract::Val(v) => v,
             };
             self.store_local_var(lid, val, expected_ty);
@@ -503,21 +508,12 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     let iv = self.lower_expr(&it.source);
                     if self.b.is_block_open() {
                         let addr = self.materialize_addr(iv, it.source.ty);
-                        let done_member = match &self.ts().get(self.ts().dealias(it.source.ty)).kind
-                        {
-                            TyKind::Tagged(ms) => ms
-                                .iter()
-                                .copied()
-                                .find(|&m| self.ts().dealias(m) == TypeId::DONE)
-                                .unwrap_or(TypeId::DONE),
-                            _ => TypeId::DONE,
-                        };
-                        let is_done = self.emit_tag_matches(addr, it.source.ty, done_member);
+                        let is_done = self.emit_recorded_test(addr, it.done_tag.as_ref());
                         let bind_bb = self.b.new_block();
                         self.b.branch_nonzero(is_done, else_bb, bind_bb);
                         self.b.switch_to(bind_bb);
                         let rem_ty = it.elem_ty;
-                        let ev = self.extract_tagged_value(addr, it.source.ty, rem_ty);
+                        let ev = self.extract_recorded(addr, rem_ty, it.elem_tag.as_ref());
                         self.bind_iter_elem(it, ev, rem_ty);
                         self.b.jmp(body_bb);
                     }
@@ -733,7 +729,6 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         enum MatchScrut {
             Tagged {
                 addr: ValueId,
-                ty: TypeId,
             },
             PtrTagged {
                 ptr: ValueId,
@@ -770,7 +765,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             },
             _ => {
                 let addr = self.materialize_addr(mv, value.ty);
-                MatchScrut::Tagged { addr, ty: value.ty }
+                MatchScrut::Tagged { addr }
             }
         };
 
@@ -820,8 +815,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     ptr,
                     nullable,
                     referent,
-                } => self.emit_ptr_tagged_test(ptr, nullable, referent, cty),
-                MatchScrut::Tagged { addr, ty } => self.emit_tag_matches(addr, ty, cty),
+                } => self.emit_ptr_tagged_test(ptr, nullable, referent, cty, c.tag.as_ref()),
+                MatchScrut::Tagged { addr } => self.emit_recorded_test(addr, c.tag.as_ref()),
             };
             let next_check = self.b.new_block();
             self.b.branch_nonzero(matched, case_bbs[i], next_check);
@@ -844,9 +839,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                             EvalVal::Scalar(ptr)
                         }
                     }
-                    MatchScrut::Tagged { addr, ty } => self.extract_tagged_value(addr, ty, cty),
+                    MatchScrut::Tagged { addr } => self.extract_recorded(addr, cty, c.tag.as_ref()),
                     MatchScrut::PtrTagged { ptr, referent, .. } => {
-                        self.emit_ptr_tagged_extract(ptr, referent, cty)
+                        self.emit_ptr_tagged_extract(ptr, referent, cty, c.tag.as_ref())
                     }
                 };
                 self.store_local_var(lid, bound, cty);

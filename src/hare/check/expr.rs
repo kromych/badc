@@ -1457,6 +1457,7 @@ impl Checker {
                         kind: CastKind::Cast,
                         value: Box::new(hval),
                         target,
+                        tag: None,
                     },
                 })
             }
@@ -1481,6 +1482,7 @@ impl Checker {
                 } else {
                     target
                 };
+                let tag = self.types.test_path(hval.ty, target);
                 Ok(HirExpr {
                     loc,
                     ty: res_ty,
@@ -1488,6 +1490,7 @@ impl Checker {
                         kind,
                         value: Box::new(hval),
                         target,
+                        tag,
                     },
                 })
             }
@@ -1588,6 +1591,7 @@ impl Checker {
                 cases.push(HirMatchCase {
                     local: Some(lid),
                     ty: Some(e),
+                    tag: self.types.tag_path(hval.ty, e),
                     body: HirExpr {
                         loc,
                         ty: TypeId::NEVER,
@@ -1601,6 +1605,7 @@ impl Checker {
             cases.push(HirMatchCase {
                 local: None,
                 ty: Some(e),
+                tag: self.types.tag_path(hval.ty, e),
                 body,
             });
         }
@@ -1615,6 +1620,7 @@ impl Checker {
             cases.push(HirMatchCase {
                 local: Some(lid),
                 ty: Some(ok),
+                tag: self.types.tag_path(hval.ty, ok),
                 body: val,
             });
         }
@@ -2402,6 +2408,7 @@ impl Checker {
                 kind: CastKind::Cast,
                 value: Box::new(inner),
                 target,
+                tag: None,
             },
         };
     }

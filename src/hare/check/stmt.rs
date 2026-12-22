@@ -12,7 +12,7 @@ use super::super::hir::{
     ConstVal, FixedAbort, HirBindDest, HirBinding, HirExpr, HirExprKind, HirFunc, HirIterTarget,
     HirMatchCase, HirSwitchCase, LocalScope, SymId, SymKind, Symbol,
 };
-use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId};
+use super::super::types::{ArrayKind, SIZE_UNDEFINED, TagPath, TyKind, TypeId};
 use super::{Checker, ControlScopeKind, ScopeItem};
 
 impl Checker {
@@ -524,11 +524,25 @@ impl Checker {
             kind: HirExprKind::IfLet {
                 local: lid,
                 expected_ty: target_ty,
+                tag: self.types.test_path(hinit.ty, target_ty),
                 init: Box::new(hinit),
                 then_br: Box::new(hthen),
                 else_br: helse,
             },
         })
+    }
+
+    /// The paths in an iterator's `source` value to its `done` member and to `elem`.
+    fn iterator_paths(&self, source: TypeId, elem: TypeId) -> (Option<TagPath>, Option<TagPath>) {
+        let TyKind::Tagged(ms) = &self.types.get(self.types.dealias(source)).kind else {
+            return (None, None);
+        };
+        let done = ms
+            .iter()
+            .copied()
+            .find(|&m| self.types.dealias(m) == TypeId::DONE);
+        let done = done.and_then(|d| self.types.tag_path(source, d));
+        (done, self.types.tag_path(source, elem))
     }
 
     fn deref_collection_ty(
@@ -744,11 +758,17 @@ impl Checker {
                         kind: HirExprKind::Binding(alloc::vec![HirBinding { dest, init }]),
                     }));
                 }
+                let (done_tag, elem_tag) = match kind {
+                    ForKind::EachIterator => self.iterator_paths(hsrc.ty, elem_ty),
+                    _ => (None, None),
+                };
                 iter_target = Some(HirIterTarget {
                     dest,
                     elem_ty,
                     source: Box::new(hsrc),
                     bind,
+                    done_tag,
+                    elem_tag,
                 });
             }
         }
@@ -1002,6 +1022,7 @@ impl Checker {
             hcases.push(HirMatchCase {
                 local,
                 ty: cty,
+                tag: cty.and_then(|t| self.types.test_path(hval.ty, t)),
                 body,
             });
         }

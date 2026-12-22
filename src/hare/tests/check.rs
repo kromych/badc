@@ -1330,6 +1330,7 @@ fn the_hir_walker_visits_every_child_of_every_variant() {
             kind: CastKind::Cast,
             value: b(),
             target: TypeId::INT,
+            tag: None,
         },
         K::Assign {
             op: None,
@@ -1371,6 +1372,7 @@ fn the_hir_walker_visits_every_child_of_every_variant() {
         K::IfLet {
             local: None,
             expected_ty: TypeId::INT,
+            tag: None,
             init: b(),
             then_br: b(),
             else_br: Some(b()),
@@ -1384,6 +1386,8 @@ fn the_hir_walker_visits_every_child_of_every_variant() {
                 elem_ty: TypeId::INT,
                 source: b(),
                 bind: Some(b()),
+                done_tag: None,
+                elem_tag: None,
             }),
             cond: Some(b()),
             afterthought: Some(b()),
@@ -1411,11 +1415,13 @@ fn the_hir_walker_visits_every_child_of_every_variant() {
                 HirMatchCase {
                     local: None,
                     ty: None,
+                    tag: None,
                     body: e(),
                 },
                 HirMatchCase {
                     local: None,
                     ty: None,
+                    tag: None,
                     body: e(),
                 },
             ],
@@ -1533,6 +1539,84 @@ fn f8(a: [2]pl) u32 = a[1].x;
         vec![true, false],
         vec![false],
         vec![false, false],
+    ];
+    assert_eq!(got, want);
+}
+
+/// A type test or match case records the members it reaches in a tagged union:
+/// one, one within another, or those a case that is a tagged union holds.
+#[test]
+fn a_type_test_records_the_members_it_reaches() {
+    use crate::hare::ast::CastKind;
+    use crate::hare::hir::{HirExpr, HirExprKind as K};
+    use crate::hare::types::{CaseMember, TagPath, TypeStore};
+    use alloc::vec::Vec;
+    let src = "\
+type ab = (int | str);
+type nest = (ab | void | f64);
+type deep = (nest | u8);
+type pv = (int | f64 | void);
+fn t1(x: nest) bool = x is int;
+fn t2(x: nest) bool = x is (void | f64);
+fn t3(x: deep) bool = x is str;
+fn t4(x: deep) bool = x is (void | f64);
+fn t5(x: *pv) bool = x is *int;
+fn t6(x: *pv) bool = x is *pv;
+fn t7(x: nest) int = match (x) { case ab => yield 1; case => yield 0; };
+";
+    fn members(ts: &TypeStore, ms: &[CaseMember]) -> String {
+        let mut v: Vec<String> = (ms.iter())
+            .map(|c| match c {
+                CaseMember::Is(m) => ts.format_type(*m),
+                CaseMember::Holds(m, inner) => {
+                    format!("{} {{{}}}", ts.format_type(*m), members(ts, inner))
+                }
+            })
+            .collect();
+        v.sort();
+        v.join(", ")
+    }
+    fn show(ts: &TypeStore, p: Option<&TagPath>) -> String {
+        match p {
+            None => "-".into(),
+            Some(TagPath::Member(m)) => ts.format_type(*m),
+            Some(TagPath::Within(m, inner)) => {
+                format!("{} > {}", ts.format_type(*m), show(ts, Some(inner)))
+            }
+            Some(TagPath::Any(ms)) => format!("{{{}}}", members(ts, ms)),
+        }
+    }
+    fn visit(e: &mut HirExpr, out: &mut Vec<Option<TagPath>>) {
+        match &e.kind {
+            K::Cast {
+                kind: CastKind::Test,
+                tag,
+                ..
+            } => out.push(tag.clone()),
+            K::Match { cases, .. } => out.extend(cases.iter().map(|c| c.tag.clone())),
+            _ => {}
+        }
+        e.for_each_child_mut(&mut |c| visit(c, out));
+    }
+    let (mut unit, _) = parse_and_check(&[("t.ha", src)], CheckOptions::new(Target::LinuxX64))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut paths = Vec::new();
+    for f in &mut unit.funcs {
+        visit(&mut f.body, &mut paths);
+    }
+    let got: Vec<String> = paths
+        .iter()
+        .map(|p| show(&unit.types, p.as_ref()))
+        .collect();
+    let want = [
+        "ab > int",
+        "{f64, void}",
+        "nest > ab > str",
+        "{nest {f64, void}}",
+        "int",
+        "-",
+        "ab",
+        "-",
     ];
     assert_eq!(got, want);
 }

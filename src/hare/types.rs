@@ -1,3 +1,4 @@
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -147,6 +148,23 @@ pub enum TagSelect {
     Subset(Vec<TypeId>),
     /// Part of a member that is itself a tagged union, selected again within it.
     Within(TypeId),
+}
+
+/// The members a type test, assertion, or match case reaches, from the outer union in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagPath {
+    Member(TypeId),
+    /// Within the member, itself a tagged union, what the inner path reaches.
+    Within(TypeId, Box<TagPath>),
+    /// A case that is a tagged union: the members holding its members, in order.
+    Any(Vec<CaseMember>),
+}
+
+/// A member that is, or holds, a member of a case that is a tagged union.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaseMember {
+    Is(TypeId),
+    Holds(TypeId, Vec<CaseMember>),
 }
 
 #[derive(Debug, Clone)]
@@ -1162,6 +1180,55 @@ impl TypeStore {
             }
         }
         None
+    }
+
+    /// What a type test, assertion, or match case of `target` reaches in a tagged
+    /// union `from` or in the tagged union a pointer `from` refers to.
+    pub fn test_path(&self, from: TypeId, target: TypeId) -> Option<TagPath> {
+        match self.get(self.dealias(from)).kind {
+            TyKind::Tagged(_) => self.tag_path(from, target),
+            TyKind::Pointer { referent, .. }
+                if self.is_tagged(referent) && self.dealias(target) != TypeId::NULL =>
+            {
+                let want = self.pointer_case_referent(target);
+                let same = self.dealias(want) == self.dealias(referent);
+                if same {
+                    None
+                } else {
+                    self.tag_path(referent, want)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// What `target` reaches in `tagged` (`tagged_case_select`).
+    pub fn tag_path(&self, tagged: TypeId, target: TypeId) -> Option<TagPath> {
+        if let Some(wanted) = self.union_case_members(tagged, target) {
+            return Some(TagPath::Any(self.case_paths(tagged, &wanted)));
+        }
+        match self.tagged_case_select(tagged, target)? {
+            TagSelect::Member(m) => Some(TagPath::Member(m)),
+            TagSelect::Within(m) => Some(TagPath::Within(m, Box::new(self.tag_path(m, target)?))),
+            TagSelect::Subset(ms) => Some(TagPath::Any(self.case_paths(tagged, &ms))),
+        }
+    }
+
+    /// The members of `tagged` that are or hold one of `wanted`, in its order.
+    fn case_paths(&self, tagged: TypeId, wanted: &[TypeId]) -> Vec<CaseMember> {
+        let TyKind::Tagged(level) = &self.get(self.dealias(tagged)).kind else {
+            return Vec::new();
+        };
+        let path = |m| {
+            if wanted.contains(&m) {
+                Some(CaseMember::Is(m))
+            } else if self.tagged_holds_any(m, wanted) {
+                Some(CaseMember::Holds(m, self.case_paths(m, wanted)))
+            } else {
+                None
+            }
+        };
+        level.iter().filter_map(|&m| path(m)).collect()
     }
 
     /// The type a match case on a pointer to a tagged union selects in the

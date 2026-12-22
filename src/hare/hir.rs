@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use super::ast::{AllocKind, BinOp, CastKind, ForKind, FuncFlags, Ident, PrimType, UnOp};
 use super::error::Loc;
-use super::types::{TyKind, TypeId, TypeStore};
+use super::types::{TagPath, TyKind, TypeId, TypeStore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SymId(pub u32);
@@ -503,6 +503,8 @@ pub enum HirExprKind {
         kind: CastKind,
         value: Box<HirExpr>,
         target: TypeId,
+        /// What a type test or assertion reaches in a tagged union (`TypeStore::test_path`).
+        tag: Option<TagPath>,
     },
     Assign {
         op: Option<BinOp>,
@@ -537,6 +539,7 @@ pub enum HirExprKind {
     IfLet {
         local: Option<LocalId>,
         expected_ty: TypeId,
+        tag: Option<TagPath>,
         init: Box<HirExpr>,
         then_br: Box<HirExpr>,
         else_br: Option<Box<HirExpr>>,
@@ -638,6 +641,9 @@ pub struct HirIterTarget {
     pub source: Box<HirExpr>,
     /// The pattern's binding from `dest`, converted to a declared type not the element's.
     pub bind: Option<Box<HirExpr>>,
+    /// For an iterator, the paths to its `done` member and to its element.
+    pub done_tag: Option<TagPath>,
+    pub elem_tag: Option<TagPath>,
 }
 
 #[derive(Debug, Clone)]
@@ -651,6 +657,7 @@ pub struct HirMatchCase {
     pub local: Option<LocalId>,
     /// `None` for default case.
     pub ty: Option<TypeId>,
+    pub tag: Option<TagPath>,
     pub body: HirExpr,
 }
 

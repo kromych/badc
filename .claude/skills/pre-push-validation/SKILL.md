@@ -64,7 +64,9 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     CLI tests (`cli_modula2`, `cli_hare_smoke`, `cli_c3`, `cli_zig`,
     `cli_fortran`, `cli_wasm_frontends`, `cli_variadic_calls`) against it,
     on every lane; the Wasm runs in `cli_wasm_frontends` need node and
-    report a skip on a lane without it. The frontend demos below run that
+    report a skip on a lane without it. A lane that starts without node
+    says so in the closing summary (`note: no node`): every test that runs a
+    WebAssembly module skipped there. The frontend demos below run that
     binary through `run_demos.FRONTENDS`. On the macOS lane, as in CI's
     macOS `frontends` runner, `cli_modula2`, `cli_hare_smoke`, `cli_c3`,
     `cli_zig` and `cli_variadic_calls` run once more in a debug build in the

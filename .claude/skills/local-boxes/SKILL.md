@@ -69,6 +69,9 @@ refs that are not checked out needs no `receive.denyCurrentBranch` change.
 - rustup with the MSVC host toolchain. An interrupted `rustup self update` has left
   a 0-byte `rustup.exe`; copying `rustup-init.exe` over it restores it.
 - msys2 for debugging (`msys64\usr\bin\gdb.exe`, `objdump.exe`).
+- node for the WebAssembly tests, the version CI's runner of that architecture
+  uses, unpacked in `R:\tools\node-v<version>-win-<arch>` and not on PATH: the
+  gate's Windows lanes put the folder first on theirs. Keep one such folder.
 - A box whose cmd output is localized: no lane step may parse English messages.
 - A box that is a VM on the Mac carries `git config remote.<lane>.badcHostVm true`
   on its remote, so its lane holds the Mac's load lock (pre-push-validation skill).

@@ -383,6 +383,10 @@ STEP_MARK = "--- lane step"
 LANE_NOTES: dict[str, list[str]] = {}
 NOTE_MARK = "--- lane note"
 
+NODE_NOTE = f"{NOTE_MARK} no node: the tests that run WebAssembly modules skip"
+# Where a Windows box keeps node, off the account's PATH.
+WINDOWS_NODE = r"R:\tools\node-v*-win-*"
+
 # What a lane built that a green line does not otherwise state -- the kernel
 # release, which used to be whichever tree the cache happened to hold first.
 LANE_CORPUS: dict[str, list[str]] = {}
@@ -793,6 +797,7 @@ def posix_script(
     return (
         f"cd {path} && python3 scripts/lane_guard.py hold && {relay_export(relay)}"
         f"export GITHUB_TOKEN={shlex.quote(github_token)} && "
+        f'{{ command -v node >/dev/null || echo "{NODE_NOTE}"; }} && '
         f"{STEP_FN}; "
         + " && ".join(posix_steps(box, kernel, demos, snapshots, jobs, nested, openssl))
         + " && python3 scripts/lane_guard.py release"
@@ -829,7 +834,13 @@ def windows_inner(box: Box, demos: bool, jobs: int, relay: HostLoad | None = Non
                       r"python demos\quickjs\setup.py && python scripts\thread_parity.py"))
     # cmd has no `step()` equivalent, so each step announces itself as the
     # chain reaches it, and the last announcement names the step that failed.
-    parts = [f"cd /d {remote_path}", r"python scripts\lane_guard.py hold"]
+    parts = [
+        f"cd /d {remote_path}",
+        r"python scripts\lane_guard.py hold",
+        # Parenthesized: a `for` takes the rest of the line as its body.
+        f'(for /d %d in ({WINDOWS_NODE}) do @set "PATH=%d;%PATH%")',
+        f"(node --version >NUL 2>NUL || echo {NODE_NOTE})",
+    ]
     if relay:
         parts.append(f"set {host_load.RELAY}={relay.remote}")
     for label, cmd in named:
@@ -1264,6 +1275,9 @@ def self_test() -> int:
         assert f" && echo {STEP_MARK} {label} && " in f" && {inner} && ", label
     assert "run_demos.py" in inner
     assert "run_demos.py" not in windows_inner(win, False, DEMO_JOBS)
+    node = inner.index(WINDOWS_NODE)
+    assert node < inner.index(STEP_MARK) and f"|| echo {NODE_NOTE})" in inner
+    assert NODE_NOTE in posix_script(boxes[0], token, True, True, True, DEMO_JOBS)
 
     # A failing step has to leave the lane red with the failing step's own
     # status, and to leave its announcement in LANE_STEP for the summary. A

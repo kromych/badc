@@ -8,7 +8,6 @@ use super::super::types::{
     low_word_param,
 };
 use super::super::*;
-use crate::c5::codegen::abi_classify::RegClass;
 /// A struct or union member access (C99 6.5.2.3), shared by the read and
 /// the bitfield write.
 pub(super) struct MemberRef {
@@ -414,55 +413,22 @@ impl<'a> Walker<'a> {
                 continue;
             }
             if variadic
-                && is_struct_value_ty(ty_tag)
-                && self.struct_size(ty_tag) <= 8
-                && self.agg_arg_rides_as_integer(args.conv, ty_tag)
+                && crate::c5::compiler::variadic_aggregate_as_integer(
+                    self.structs,
+                    self.target,
+                    args.conv,
+                    ty_tag,
+                )
             {
                 let vol = is_volatile_ty(ty_tag) || self.expr_is_volatile(args.exprs[i]);
-                args.vals[i] = self.small_aggregate_bits(b, args.vals[i], ty_tag, vol);
+                let size = self.struct_size(ty_tag) as u32;
+                let align = self.struct_align(ty_tag);
+                args.vals[i] = b.aggregate_bits(args.vals[i], size, align, vol);
                 continue;
             }
             self.record_arg_agg(b, &mut arg_aggs, args, i, ty_tag);
         }
         arg_aggs
-    }
-
-    /// The bytes of the aggregate of `ty`, at most eight, at `addr` as an
-    /// integer, the first byte least significant: accesses that stay inside
-    /// the object, each carrying the alignment its offset has.
-    fn small_aggregate_bits(
-        &self,
-        b: &mut SsaBuilder,
-        addr: ValueId,
-        ty: i64,
-        volatile: bool,
-    ) -> ValueId {
-        let size = self.struct_size(ty) as u32;
-        let align = self.struct_align(ty);
-        let mut bits: Option<ValueId> = None;
-        for (off, width) in crate::c5::codegen::access_pieces(0, size, align, false) {
-            let kind = match width {
-                8 => LoadKind::I64,
-                4 => LoadKind::U32,
-                2 => LoadKind::U16,
-                _ => LoadKind::U8,
-            };
-            let at = if off == 0 {
-                addr
-            } else {
-                b.binop_imm(BinOp::Add, addr, i64::from(off))
-            };
-            let bound = offset_align(align, i64::from(off));
-            let proven = if bound < width { bound as u8 } else { 0 };
-            let piece = b.load_at(at, kind, volatile, proven);
-            let piece = if off == 0 {
-                piece
-            } else {
-                b.binop_imm(BinOp::Shl, piece, i64::from(off * 8))
-            };
-            bits = Some(bits.map_or(piece, |acc| b.binop(BinOp::Or, acc, piece)));
-        }
-        bits.unwrap_or_else(|| b.imm(0))
     }
 
     /// Pass argument `i`, an aggregate of `ty` the call's convention passes
@@ -500,26 +466,6 @@ impl<'a> Walker<'a> {
         }
         args.vals[i] = dst;
         true
-    }
-
-    /// Whether a by-value aggregate argument of `ty`, at most an eightbyte,
-    /// is passed on `conv`'s ABI as its bytes in one general-purpose
-    /// register. Not one the ABI gives no register (an empty aggregate), the
-    /// SIMD bank, or memory: System V 3.2.3 sends an aggregate with an
-    /// unaligned field there whatever its size.
-    fn agg_arg_rides_as_integer(&self, conv: crate::c5::codegen::CallConv, ty: i64) -> bool {
-        use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate};
-        let Some(desc) =
-            crate::c5::compiler::host_abi_agg_desc_conv(self.structs, self.target, conv, ty)
-        else {
-            return true;
-        };
-        match classify_aggregate(&desc, self.target.abi_for(conv), false) {
-            AggClass::Regs(c) => {
-                !c.is_empty() && !(c.iter()).any(|r| matches!(r, RegClass::Sse | RegClass::Vector))
-            }
-            _ => false,
-        }
     }
 
     /// Record argument `i`'s host-ABI aggregate layout in `aggs`, which

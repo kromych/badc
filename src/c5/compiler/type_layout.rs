@@ -1738,6 +1738,33 @@ pub(crate) fn va_arg_align(structs: &[StructDef], target: Target, ty: i64) -> u3
     })
 }
 
+/// Whether a by-value aggregate of `ty` in the variadic part of a call on
+/// `conv` is passed as its bytes in one general-purpose register: at most
+/// eight bytes, and an ABI class that is neither no register (an empty
+/// aggregate), the SIMD bank, nor memory -- System V 3.2.3 sends an
+/// aggregate with an unaligned field there whatever its size.
+pub(crate) fn variadic_aggregate_as_integer(
+    structs: &[StructDef],
+    target: Target,
+    conv: crate::c5::codegen::CallConv,
+    ty: i64,
+) -> bool {
+    use crate::c5::codegen::abi_classify::{AggClass, RegClass, classify_aggregate};
+    let size = structs.get(struct_id_of(ty)).map_or(0, |s| s.size);
+    if !is_struct_value_ty(ty) || size > 8 {
+        return false;
+    }
+    let Some(desc) = host_abi_agg_desc_conv(structs, target, conv, ty) else {
+        return true;
+    };
+    match classify_aggregate(&desc, target.abi_for(conv), false) {
+        AggClass::Regs(c) => {
+            !c.is_empty() && !(c.iter()).any(|r| matches!(r, RegClass::Sse | RegClass::Vector))
+        }
+        _ => false,
+    }
+}
+
 /// Whether an argument of `ty` on `conv` is passed as the address of a copy
 /// the caller makes and the callee owns: under AAPCS64 a composite over 16
 /// bytes other than a homogeneous aggregate (B.4), and on Windows AArch64 any

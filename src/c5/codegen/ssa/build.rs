@@ -1257,6 +1257,42 @@ impl SsaBuilder {
         v
     }
 
+    /// The `size` bytes, at most eight, of the aggregate at `addr` as an
+    /// integer, the first byte least significant: accesses that stay inside
+    /// the object, each carrying the alignment its offset has from `align`.
+    pub(crate) fn aggregate_bits(
+        &mut self,
+        addr: ValueId,
+        size: u32,
+        align: u32,
+        volatile: bool,
+    ) -> ValueId {
+        let mut bits: Option<ValueId> = None;
+        for (off, width) in crate::c5::codegen::access_pieces(0, size, align, false) {
+            let kind = match width {
+                8 => LoadKind::I64,
+                4 => LoadKind::U32,
+                2 => LoadKind::U16,
+                _ => LoadKind::U8,
+            };
+            let at = if off == 0 {
+                addr
+            } else {
+                self.binop_imm(BinOp::Add, addr, i64::from(off))
+            };
+            let bound = crate::c5::codegen::offset_align(align, i64::from(off));
+            let proven = if bound < width { bound as u8 } else { 0 };
+            let piece = self.load_at(at, kind, volatile, proven);
+            let piece = if off == 0 {
+                piece
+            } else {
+                self.binop_imm(BinOp::Shl, piece, i64::from(off * 8))
+            };
+            bits = Some(bits.map_or(piece, |acc| self.binop(BinOp::Or, acc, piece)));
+        }
+        bits.unwrap_or_else(|| self.imm(0))
+    }
+
     /// `Inst::Store` through a precomputed address. Returns the
     /// stored value's id (matches c5 semantics: a scalar store
     /// leaves the stored value in the accumulator). The address

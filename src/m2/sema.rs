@@ -353,6 +353,7 @@ pub fn analyze_modules_with_external(
     };
 
     sema.propagate_static_links();
+    sema.types.opaque_view = None;
 
     if sema.error_count == 0 {
         Ok(TypedProgram {
@@ -966,6 +967,7 @@ impl Sema {
         dm: &DefinitionModule,
     ) {
         self.prefix_stack.push(dm.name.name.clone());
+        self.types.opaque_view = Some(dm.name.name.clone());
         self.push_scope();
         self.process_imports(&dm.imports, None);
 
@@ -1058,6 +1060,7 @@ impl Sema {
         .clone();
         let def_imports = self.modules[def_mid].def_imports.clone();
         self.prefix_stack.push(im.name.name.clone());
+        self.types.opaque_view = Some(im.name.name.clone());
         self.push_scope();
         for (k, v) in &def_items {
             if let Some(top) = self.scopes.last_mut() {
@@ -1086,6 +1089,7 @@ impl Sema {
 
     fn check_program_module(&mut self, unit: &CompilationUnit, pm: &ModuleUnit) -> ProcId {
         self.prefix_stack.push(pm.name.name.clone());
+        self.types.opaque_view = Some(pm.name.name.clone());
         self.push_scope();
         self.process_imports(&pm.imports, None);
         let saved_prio = self.current_module_priority;
@@ -1527,6 +1531,27 @@ impl Sema {
         let resolved = self.resolve_type(unit, ast_ty);
         let is_opaque = matches!(self.types.get(tid).kind, M2TypeKind::Opaque { .. });
         if is_opaque {
+            let implemented = self
+                .types
+                .get(self.types.resolve_opaque(resolved))
+                .kind
+                .clone();
+            if !matches!(
+                implemented,
+                M2TypeKind::Pointer { .. }
+                    | M2TypeKind::Address
+                    | M2TypeKind::Opaque { .. }
+                    | M2TypeKind::Error
+            ) {
+                self.error(
+                    ErrorKind::Type,
+                    td.name.span,
+                    format!(
+                        "opaque type '{}' must be implemented by a pointer type or ADDRESS",
+                        td.name.name
+                    ),
+                );
+            }
             if let M2TypeKind::Opaque { concrete, .. } = &mut self.types.get_mut(tid).kind {
                 *concrete = Some(resolved);
             }

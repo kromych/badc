@@ -525,10 +525,12 @@ END Add;
   enclosing declarations), and out-of-order `TYPE`, `CONST`, and `VAR`
   declarations (including deferred inline `POINTER TO RECORD ... END` targets).
 - Opaque types declared in a `DEFINITION MODULE` and completed in the matching
-  `IMPLEMENTATION MODULE` (pointer completions allow dereferencing inside the
-  implementing module and remain opaque outside; scalar completions such as
-  `IOChan.ChanId = LONGCARD` are also supported; `NIL` assignment and equality
-  comparisons are permitted on opaque types).
+  `IMPLEMENTATION MODULE` by a pointer type, `ADDRESS`, or another module's
+  opaque type, as gm2 requires. The completion is
+  visible in that implementation module only; every other module sees the
+  opaque type, whether it is compiled alone or in one run with the
+  implementation. `NIL` assignment and equality comparisons are permitted on
+  opaque types.
 - Definition and implementation modules are ordered topologically by imports;
   `BEGIN` initializers run in dependency order before the program body (or via
   init constructors when linked under C `main`), and `FINALLY` finalizers run
@@ -881,5 +883,8 @@ procedure marks (14), and a PIM module body's `FINALLY` (2).
   sources works in `--interp`, `--jit`, and native linking, and precompiled
   `.o`, `.a`, `.dylib`/`.so`/`.dll`, `.s`/`.S`, and `-l`/`-L` inputs work in
   both `--jit` and native linking; `--interp` executes pure SSA sources only.
+- **gm2's `-fextended-opaque`**: an opaque type is completed only by a pointer
+  type, `ADDRESS`, or another opaque type, so gm2's `switches/extended-opaque`
+  tests, which complete one by a record under that option, are refused.
 - **ISO Parts 2 and 3**: generic modules (ISO/IEC 10514-2) and object-oriented
   extensions (ISO/IEC 10514-3) are not implemented.

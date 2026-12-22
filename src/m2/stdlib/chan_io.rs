@@ -859,49 +859,54 @@ FROM ChanConsts IMPORT FlagSet;
 IMPORT IOLink, __M2Chan;
 
 TYPE
-  ChanId = LONGCARD;
+  ChanId = ADDRESS;
   BytePtr = POINTER TO CHAR;
+
+PROCEDURE Slot(cid: ChanId): LONGCARD;
+BEGIN
+  RETURN CAST(LONGCARD, cid)
+END Slot;
 
 PROCEDURE InvalidChan(): ChanId;
 BEGIN
-  RETURN 0
+  RETURN NIL
 END InvalidChan;
 
 PROCEDURE ReadResult(cid: ChanId): ReadResults;
   VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     RETURN p^.result
   END;
-  RETURN __M2Chan.GetResult(cid)
+  RETURN __M2Chan.GetResult(Slot(cid))
 END ReadResult;
 
 PROCEDURE SetReadResult(cid: ChanId; res: ReadResults);
   VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     p^.result := res
   ELSE
-    __M2Chan.SetResult(cid, res)
+    __M2Chan.SetResult(Slot(cid), res)
   END
 END SetReadResult;
 
 PROCEDURE CurrentFlags(cid: ChanId): FlagSet;
   VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     RETURN p^.flags
   END;
-  RETURN __M2Chan.GetFlags(cid)
+  RETURN __M2Chan.GetFlags(Slot(cid))
 END CurrentFlags;
 
 PROCEDURE DeviceError(cid: ChanId): DeviceErrNum;
   VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     RETURN p^.errNum
   END;
@@ -911,56 +916,56 @@ END DeviceError;
 PROCEDURE GetName(cid: ChanId; VAR s: ARRAY OF CHAR);
   VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     p^.doGetName(p, s)
   ELSE
-    __M2Chan.GetSlotName(cid, s)
+    __M2Chan.GetSlotName(Slot(cid), s)
   END
 END GetName;
 
 PROCEDURE Reset(cid: ChanId);
   VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     p^.doReset(p)
   ELSE
-    __M2Chan.ResetSlotState(cid)
+    __M2Chan.ResetSlotState(Slot(cid))
   END
 END Reset;
 
 PROCEDURE Flush(cid: ChanId);
   VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     p^.doFlush(p)
   ELSE
-    __M2Chan.FlushSlot(cid)
+    __M2Chan.FlushSlot(Slot(cid))
   END
 END Flush;
 
 PROCEDURE WriteLn(cid: ChanId);
   VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     p^.doLnWrite(p)
   ELSE
-    __M2Chan.PutByte(cid, 10)
+    __M2Chan.PutByte(Slot(cid), 10)
   END
 END WriteLn;
 
 PROCEDURE Look(cid: ChanId; VAR ch: CHAR; VAR res: ReadResults);
   VAR p: IOLink.DeviceTablePtr; c: INTEGER;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     p^.doLook(p, ch, res);
     RETURN
   END;
-  c := __M2Chan.Peek(cid);
+  c := __M2Chan.Peek(Slot(cid));
   IF c < 0 THEN
     res := endOfInput
   ELSIF (c = 10) OR (c = 13) THEN
@@ -969,32 +974,32 @@ BEGIN
     ch := CHR(c);
     res := allRight
   END;
-  __M2Chan.SetResult(cid, res)
+  __M2Chan.SetResult(Slot(cid), res)
 END Look;
 
 PROCEDURE Skip(cid: ChanId);
   VAR p: IOLink.DeviceTablePtr; c: INTEGER;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     p^.doSkip(p);
     RETURN
   END;
-  c := __M2Chan.Get(cid);
+  c := __M2Chan.Get(Slot(cid));
   IF c < 0 THEN
-    __M2Chan.SetResult(cid, endOfInput)
+    __M2Chan.SetResult(Slot(cid), endOfInput)
   ELSE
-    IF (c = 13) & (__M2Chan.Peek(cid) = 10) THEN
-      __M2Chan.Drop(cid)
+    IF (c = 13) & (__M2Chan.Peek(Slot(cid)) = 10) THEN
+      __M2Chan.Drop(Slot(cid))
     END;
-    __M2Chan.SetResult(cid, allRight)
+    __M2Chan.SetResult(Slot(cid), allRight)
   END
 END Skip;
 
 PROCEDURE SkipLook(cid: ChanId; VAR ch: CHAR; VAR res: ReadResults);
   VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     p^.doSkipLook(p, ch, res);
     RETURN
@@ -1010,65 +1015,65 @@ PROCEDURE TextRead(cid: ChanId; to: ADDRESS; maxChars: CARDINAL; VAR charsRead: 
     addr: LONGCARD;
     bp: BytePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     p^.doTextRead(p, to, maxChars, charsRead);
     RETURN
   END;
   charsRead := 0;
   IF maxChars = 0 THEN
-    __M2Chan.SetResult(cid, allRight);
+    __M2Chan.SetResult(Slot(cid), allRight);
     RETURN
   END;
   addr := CAST(LONGCARD, to);
   LOOP
     IF charsRead >= maxChars THEN EXIT END;
-    c := __M2Chan.Peek(cid);
+    c := __M2Chan.Peek(Slot(cid));
     IF (c < 0) OR (c = 10) OR (c = 13) THEN EXIT END;
-    __M2Chan.Drop(cid);
+    __M2Chan.Drop(Slot(cid));
     bp := CAST(BytePtr, addr + VAL(LONGCARD, charsRead));
     bp^ := CHR(c);
     INC(charsRead)
   END;
   IF charsRead > 0 THEN
-    __M2Chan.SetResult(cid, allRight)
-  ELSIF __M2Chan.Peek(cid) < 0 THEN
-    __M2Chan.SetResult(cid, endOfInput)
+    __M2Chan.SetResult(Slot(cid), allRight)
+  ELSIF __M2Chan.Peek(Slot(cid)) < 0 THEN
+    __M2Chan.SetResult(Slot(cid), endOfInput)
   ELSE
-    __M2Chan.SetResult(cid, endOfLine)
+    __M2Chan.SetResult(Slot(cid), endOfLine)
   END
 END TextRead;
 
 PROCEDURE TextWrite(cid: ChanId; from: ADDRESS; charsToWrite: CARDINAL);
   VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     p^.doTextWrite(p, from, charsToWrite)
   ELSE
-    __M2Chan.RawWriteBytes(cid, from, charsToWrite)
+    __M2Chan.RawWriteBytes(Slot(cid), from, charsToWrite)
   END
 END TextWrite;
 
 PROCEDURE RawRead(cid: ChanId; to: ADDRESS; maxLocs: CARDINAL; VAR locsRead: CARDINAL);
   VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     p^.doRawRead(p, to, maxLocs, locsRead)
   ELSE
-    __M2Chan.RawReadBytes(cid, to, maxLocs, locsRead)
+    __M2Chan.RawReadBytes(Slot(cid), to, maxLocs, locsRead)
   END
 END RawRead;
 
 PROCEDURE RawWrite(cid: ChanId; from: ADDRESS; locsToWrite: CARDINAL);
   VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  IF __M2Chan.IsLink(cid) THEN
+  IF __M2Chan.IsLink(Slot(cid)) THEN
     p := CAST(IOLink.DeviceTablePtr, cid);
     p^.doRawWrite(p, from, locsToWrite)
   ELSE
-    __M2Chan.RawWriteBytes(cid, from, locsToWrite)
+    __M2Chan.RawWriteBytes(Slot(cid), from, locsToWrite)
   END
 END RawWrite;
 
@@ -1150,7 +1155,7 @@ FROM SYSTEM IMPORT ADDRESS, CAST;
 IMPORT IOChan, IOConsts, ChanConsts, __M2Chan, __M2RT;
 
 TYPE
-  DeviceId = CARDINAL;
+  DeviceId = ADDRESS;
 
 VAR
   nextDid: CARDINAL;
@@ -1209,7 +1214,7 @@ END DefaultNoOp;
 PROCEDURE AllocateDeviceId(VAR did: DeviceId);
 BEGIN
   INC(nextDid);
-  did := nextDid
+  did := CAST(ADDRESS, VAL(LONGCARD, nextDid))
 END AllocateDeviceId;
 
 PROCEDURE MakeChan(did: DeviceId; VAR cid: IOChan.ChanId);

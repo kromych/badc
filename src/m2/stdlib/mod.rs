@@ -1176,25 +1176,30 @@ END EXCEPTIONS.
 
 const EXCEPTIONS_IMP: &str = "
 IMPLEMENTATION MODULE EXCEPTIONS;
-FROM SYSTEM IMPORT ADR;
+FROM SYSTEM IMPORT ADDRESS, ADR, CAST;
 IMPORT __M2RT;
 
 TYPE
-  ExceptionSource = LONGCARD;
+  ExceptionSource = ADDRESS;
+
+PROCEDURE Number(source: ExceptionSource): CARDINAL;
+BEGIN
+  RETURN VAL(CARDINAL, CAST(LONGCARD, source))
+END Number;
 
 PROCEDURE AllocateSource(VAR newSource: ExceptionSource);
 BEGIN
-  newSource := VAL(LONGCARD, __M2RT.ExcAllocSource())
+  newSource := CAST(ADDRESS, VAL(LONGCARD, __M2RT.ExcAllocSource()))
 END AllocateSource;
 
 PROCEDURE RAISE(source: ExceptionSource; number: ExceptionNumber; message: ARRAY OF CHAR);
 BEGIN
-  __M2RT.ExcRaise(VAL(CARDINAL, source), number, ADR(message[0]), HIGH(message) + 1)
+  __M2RT.ExcRaise(Number(source), number, ADR(message[0]), HIGH(message) + 1)
 END RAISE;
 
 PROCEDURE IsCurrentSource(source: ExceptionSource): BOOLEAN;
 BEGIN
-  RETURN __M2RT.ExcIsHandling() AND (__M2RT.ExcCurrentSource() = VAL(CARDINAL, source))
+  RETURN __M2RT.ExcIsHandling() AND (__M2RT.ExcCurrentSource() = Number(source))
 END IsCurrentSource;
 
 PROCEDURE CurrentNumber(source: ExceptionSource): ExceptionNumber;

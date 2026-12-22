@@ -257,6 +257,8 @@ pub struct TypeTable {
     pub ty_byte: M2TypeId,
     /// Whether [`TypeTable::gm2_reference`] applies.
     pub gm2_references: bool,
+    /// The module whose opaque types resolve to their implementation; all do when `None`.
+    pub opaque_view: Option<String>,
 }
 
 impl Default for TypeTable {
@@ -469,6 +471,7 @@ impl TypeTable {
             ty_word64,
             ty_byte,
             gm2_references: false,
+            opaque_view: None,
         }
     }
 
@@ -508,14 +511,15 @@ impl TypeTable {
     pub fn resolve_opaque(&self, id: M2TypeId) -> M2TypeId {
         let mut cur = id;
         for _ in 0..self.types.len() {
-            match self.get(cur).kind {
+            match &self.get(cur).kind {
                 M2TypeKind::Opaque {
                     concrete: Some(inner),
+                    module,
                     ..
+                } if self.opaque_view.as_ref().is_none_or(|m| m == module) => {
+                    cur = *inner;
                 }
-                | M2TypeKind::Alias(inner) => {
-                    cur = inner;
-                }
+                M2TypeKind::Alias(inner) => cur = *inner,
                 _ => break,
             }
         }
@@ -981,7 +985,7 @@ impl TypeTable {
             | M2TypeKind::Procedure(_)
             | M2TypeKind::Address
             | M2TypeKind::Nil
-            | M2TypeKind::Opaque { concrete: None, .. } => Some((self.ptr_int_width(), false)),
+            | M2TypeKind::Opaque { .. } => Some((self.ptr_int_width(), false)),
             M2TypeKind::IntLit => Some((IntWidth::I64, true)),
             _ => None,
         }

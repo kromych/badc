@@ -6,7 +6,7 @@
 // differ from the example's own.
 
 import { LANGUAGES } from "./highlight.js";
-import { MAX_PROJECT_FILES, MAX_SAVED_BYTES } from "./limits.js";
+import { MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
 import { sanitizeFilename, sanitizeProjectName } from "./projects.js";
 import { BINARY_KINDS, EXAMPLES, TARGET_META, exampleLanguages, exampleVariant, isKindCompatible, loadExampleVariant } from "./starters.js";
 
@@ -101,8 +101,8 @@ export async function encodeShareHash(state) {
   const payload = {};
   const hasMultiFiles = Array.isArray(state.files) && state.files.length > 1;
   if (hasMultiFiles) {
-    if (state.files.length > MAX_PROJECT_FILES) {
-      throw new Error(`project exceeds maximum of ${MAX_PROJECT_FILES} files`);
+    if (state.files.length > MAX_SAVED_FILES) {
+      throw new Error(`project exceeds maximum of ${MAX_SAVED_FILES} files`);
     }
     const cleanFiles = [];
     const seen = new Set();
@@ -205,8 +205,8 @@ export async function decodeShareHash(hash) {
       typeof obj.l === "string" && Object.hasOwn(LANGUAGES, obj.l) ? obj.l : "c";
 
     if (Array.isArray(obj.fs)) {
-      if (obj.fs.length === 0 || obj.fs.length > MAX_PROJECT_FILES) {
-        return { ok: false, reason: `shared project must have 1..${MAX_PROJECT_FILES} files` };
+      if (obj.fs.length === 0 || obj.fs.length > MAX_SAVED_FILES) {
+        return { ok: false, reason: `shared project must have 1..${MAX_SAVED_FILES} files` };
       }
       const files = [];
       const seen = new Set();

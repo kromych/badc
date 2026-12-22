@@ -55,6 +55,21 @@ const RETURN_7 = "int main(void) { return 7; }\n";
   assert.equal(request({ files: big }).meta.exit_code, 7);
   assert.equal(request({ files: many }).meta.exit_code, 7);
 
+  // One module per file: 200 modules of two files, each importing the next.
+  const modules = Array.from({ length: 200 }, (_, i) => {
+    const [name, next] = [`Unit${i}`, `Unit${i + 1}`];
+    const more = i < 199;
+    return [
+      { name: `${name}.def`, content: `DEFINITION MODULE ${name};\nPROCEDURE Sum(): INTEGER;\nEND ${name}.\n` },
+      { name: `${name}.mod`, content: `IMPLEMENTATION MODULE ${name};\n${more ? `IMPORT ${next};\n` : ""}` +
+        `PROCEDURE Sum(): INTEGER;\nBEGIN\n  RETURN ${i}${more ? ` + ${next}.Sum()` : ""}\nEND Sum;\nEND ${name}.\n` },
+    ];
+  }).flat();
+  modules.unshift({ name: "Main.mod", content: "MODULE Main;\nFROM Unit0 IMPORT Sum;\nFROM SWholeIO IMPORT WriteInt;\nBEGIN\n  WriteInt(Sum(), 0)\nEND Main.\n" });
+  wasm.wasm_set_limits(0, 0);
+  const many200 = request({ files: modules });
+  assert.equal(many200.meta.exit_code, 0, many200.meta.error);
+
   wasm.wasm_set_limits(0xffffffff, 0xffffffff);
   const past = [{ name: "main.c", content: `/* ${"x".repeat(16 << 20)} */\n${RETURN_7}` }];
   assert.match(request({ files: past }).meta.error, /exceeds the 16777216-byte/);

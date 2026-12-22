@@ -3,7 +3,7 @@
 // cap, IEEE CRC-32 verification, UTF-8 fatal decoding, prototype-pollution-safe
 // parsing, and strict filename/project sanitization via projects.js.
 
-import { MAX_PROJECT_FILES, MAX_SAVED_BYTES } from "./limits.js";
+import { MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
 import {
   MAX_PROJECTS,
   normalizeProjectMode,
@@ -265,7 +265,7 @@ export function parseProjectJson(text, maxSourceBytes = MAX_SAVED_BYTES) {
       else skipped++;
     }
     if (projects.length === 0) {
-      return { ok: false, error: `Backup JSON contained no valid projects (max ${Math.round(maxSourceBytes / 1024)} KiB / ${MAX_PROJECT_FILES} files each)` };
+      return { ok: false, error: `Backup JSON contained no valid projects (max ${Math.round(maxSourceBytes / 1024)} KiB / ${MAX_SAVED_FILES} files each)` };
     }
     return { ok: true, kind: "backup", projects, skipped };
   }
@@ -277,7 +277,7 @@ export function parseProjectJson(text, maxSourceBytes = MAX_SAVED_BYTES) {
     if (!proj) {
       return {
         ok: false,
-        error: `Invalid project JSON (requires 1..${MAX_PROJECT_FILES} valid files totaling <= ${maxSourceBytes} B)`,
+        error: `Invalid project JSON (requires 1..${MAX_SAVED_FILES} valid files totaling <= ${maxSourceBytes} B)`,
       };
     }
     return { ok: true, kind: "project", projects: [proj], skipped: 0 };
@@ -494,8 +494,8 @@ export async function parseProjectZip(
       }
       continue;
     }
-    if (files.length >= MAX_PROJECT_FILES) {
-      return { ok: false, error: `ZIP contains more than ${MAX_PROJECT_FILES} source files` };
+    if (files.length >= MAX_SAVED_FILES) {
+      return { ok: false, error: `ZIP contains more than ${MAX_SAVED_FILES} source files` };
     }
     if (seen.has(clean.toLowerCase())) continue;
     seen.add(clean.toLowerCase());

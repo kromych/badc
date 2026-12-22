@@ -19,7 +19,7 @@ import {
 import { DataFiles, clearDataFiles, savedDataFiles } from "./data.js";
 import { LANGUAGES, highlightCode } from "./highlight.js";
 import { canRunWasm } from "./program.js";
-import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES, MAX_SAVED_BYTES } from "./limits.js";
+import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES, MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
 import {
   MAX_FILENAME_LEN,
   MAX_PROJECTS,
@@ -31,6 +31,8 @@ import {
   makeDefaultProject,
   nextAvailableFilename,
   normalizeProjectMode,
+  fileBytes,
+  fitsSavedProject,
   projectTotalBytes,
   sanitizeFilename,
   sanitizeProjectName,
@@ -900,7 +902,13 @@ function currentFile() {
 // that carries its source, or a program of downloaded data (`data`), which
 // neither would name.
 function isPreviewOnly(proj) {
-  return Boolean(proj.data) || projectTotalBytes(proj.files) > MAX_SAVED_BYTES;
+  return Boolean(proj.data) || !fitsSavedProject(proj.files);
+}
+
+const SAVED_LIMITS = `${MAX_SAVED_BYTES / 1024} KiB in ${MAX_SAVED_FILES} files`;
+
+function maxProjectFiles(proj) {
+  return isPreviewOnly(proj) ? MAX_PROJECT_FILES : MAX_SAVED_FILES;
 }
 
 function maxProjectBytes(proj) {
@@ -917,7 +925,7 @@ function maxFileBytes(proj, name) {
 function otherFilesBytes(proj, excludeName) {
   let total = 0;
   for (const f of proj.files) {
-    if (f.name !== excludeName) total += utf8ByteLength(f.content);
+    if (f.name !== excludeName) total += fileBytes(f);
   }
   return total;
 }
@@ -956,7 +964,7 @@ function effectiveFlags() {
 function defaultEditorNotice() {
   const proj = currentProject();
   if (isPreviewOnly(proj)) {
-    const why = proj.data ? "runs with downloaded data" : `past the ${MAX_SAVED_BYTES / 1024} KiB of a saved project`;
+    const why = proj.data ? "runs with downloaded data" : `past the ${SAVED_LIMITS} of a saved project`;
     return `${proj.files.length} file${proj.files.length === 1 ? "" : "s"} \u00b7 ${why}: edits are not saved`;
   }
   if (proj.files.length > 1) {
@@ -3243,8 +3251,10 @@ function updateSizeMeter() {
   els.sizeMeter.textContent = `${bytes} / ${most} B`;
   els.sizeMeter.classList.toggle("warn", bytes >= most * 0.875 && bytes < most);
   els.sizeMeter.classList.toggle("full", bytes >= most);
-  if (proj.files.length > 1) {
-    const breakdown = proj.files.map((f) => `${f.name}: ${utf8ByteLength(f.content)} B`).join(" \u00b7 ");
+  if (proj.files.length > MAX_SAVED_FILES) {
+    els.sizeMeter.title = `Total size of ${proj.files.length} files (max ${most} B)`;
+  } else if (proj.files.length > 1) {
+    const breakdown = proj.files.map((f) => `${f.name}: ${fileBytes(f)} B`).join(" \u00b7 ");
     els.sizeMeter.title = `Total project size (max ${most} B): ${breakdown}`;
   } else {
     els.sizeMeter.title = `Maximum source size is ${most} UTF-8 bytes (${most / 1024} KiB)`;
@@ -3552,19 +3562,72 @@ function renderProjectSelect() {
   els.projectRenameBtn.disabled = loadedFromShare;
 }
 
+// What the file tabs were built for: they are built anew when the files or the
+// lock change, and only marked when another file is opened.
+let fileTabsKey = "";
+
+// Marks the open file's tab, the one Tab reaches (the arrow keys move along
+// the others), and brings it into view.
+function markActiveFileTab() {
+  const { activeFile } = currentProject();
+  for (const tab of els.fileTabs.children) {
+    const isActive = tab.dataset.file === activeFile;
+    tab.classList.toggle("active", isActive);
+    tab.setAttribute("aria-selected", String(isActive));
+    tab.tabIndex = isActive ? 0 : -1;
+    const close = tab.querySelector(".file-tab-close");
+    if (close) close.tabIndex = tab.tabIndex;
+    if (isActive) revealFileTab(tab);
+  }
+}
+
+// Scrolls the strip, and not the page, until `tab` shows beside the first
+// tab, which stays at the left.
+function revealFileTab(tab) {
+  const strip = els.fileTabs;
+  const first = strip.firstElementChild;
+  if (tab === first) return;
+  const left = tab.offsetLeft - first.offsetWidth;
+  const right = tab.offsetLeft + tab.offsetWidth - strip.clientWidth;
+  if (strip.scrollLeft > left) strip.scrollLeft = left;
+  else if (strip.scrollLeft < right) strip.scrollLeft = right;
+}
+
+function moveAlongFileTabs(tab, key) {
+  const tabs = els.fileTabs.children;
+  const at = Array.prototype.indexOf.call(tabs, tab);
+  const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: tabs.length - 1 }[key];
+  if (to === undefined) return false;
+  const next = tabs[to];
+  if (next) {
+    next.focus({ preventScroll: true });
+    revealFileTab(next);
+  }
+  return true;
+}
+
 function renderFileTabs() {
   const proj = currentProject();
-  els.fileTabs.innerHTML = "";
   const dbgActive = isDebugActive();
   const canClose = proj.files.length > 1 && !dbgActive;
+  const key = [dbgActive, ...proj.files.map((f) => f.name)].join("\n");
+  const most = maxProjectFiles(proj);
+  els.addFileBtn.disabled = dbgActive || proj.files.length >= most;
+  els.addFileBtn.title = dbgActive
+    ? "Stop debugging to add files"
+    : "Add a file (.c, .h, .s, .S) to compile or #include";
+  if (key === fileTabsKey) {
+    markActiveFileTab();
+    return;
+  }
+  fileTabsKey = key;
+  const tabs = document.createDocumentFragment();
 
   for (const file of proj.files) {
-    const isActive = file.name === proj.activeFile;
     const tab = document.createElement("div");
-    tab.className = `file-tab${isActive ? " active" : ""}`;
+    tab.className = "file-tab";
+    tab.dataset.file = file.name;
     tab.setAttribute("role", "tab");
-    tab.setAttribute("aria-selected", String(isActive));
-    tab.tabIndex = 0;
     tab.title = dbgActive
       ? `${file.name} -- stop debugging to rename`
       : `${file.name} \u2014 double-click to rename`;
@@ -3584,6 +3647,8 @@ function renderFileTabs() {
       if ((e.key === "Enter" || e.key === " ") && !e.target.closest("input")) {
         e.preventDefault();
         if (file.name !== currentProject().activeFile) switchToFile(file.name, true);
+      } else if (e.target === tab && moveAlongFileTabs(tab, e.key)) {
+        e.preventDefault();
       }
     });
     tab.addEventListener("dblclick", (e) => {
@@ -3610,15 +3675,15 @@ function renderFileTabs() {
       tab.appendChild(closeBtn);
     }
 
-    els.fileTabs.appendChild(tab);
+    tabs.appendChild(tab);
   }
-  els.addFileBtn.disabled = dbgActive || proj.files.length >= MAX_PROJECT_FILES;
-  els.addFileBtn.title = dbgActive
-    ? "Stop debugging to add files"
-    : "Add a file (.c, .h, .s, .S) to compile or #include";
+  els.fileTabs.replaceChildren(tabs);
+  els.fileTabs.scrollLeft = 0;
+  markActiveFileTab();
 }
 
 function startInlineFileRename(tabEl, oldName) {
+  fileTabsKey = ""; // the tab holds an input until the tabs are built anew
   if (isDebugActive()) {
     notifyReadonlyEditor();
     return;
@@ -3764,8 +3829,8 @@ function addFileToProject(rawName) {
     return false;
   }
   const checkProj = currentProject();
-  if (checkProj.files.length >= MAX_PROJECT_FILES) {
-    flashNotice(`Maximum of ${MAX_PROJECT_FILES} files per project reached`, true);
+  if (checkProj.files.length >= maxProjectFiles(checkProj)) {
+    flashNotice(`Maximum of ${maxProjectFiles(checkProj)} files per project reached`, true);
     return false;
   }
   if (checkProj.files.some((f) => f.name.toLowerCase() === clean.toLowerCase())) {
@@ -4072,7 +4137,7 @@ async function createAndCopyShareLink() {
     if (!match && isPreviewOnly(proj)) {
       const why = proj.data
         ? "a link to changed source does not name the data the program reads"
-        : `a link carries at most ${MAX_SAVED_BYTES / 1024} KiB of source`;
+        : `a link carries at most ${SAVED_LIMITS}`;
       flashNotice(`Cannot share: ${why}`, true);
       return;
     }
@@ -5917,8 +5982,8 @@ function initAiAssistant() {
         }
         const content = typeof args.content === "string" ? args.content : "";
         const existing = proj.files.find((f) => f.name.toLowerCase() === clean.toLowerCase());
-        if (!existing && proj.files.length >= MAX_PROJECT_FILES) {
-          return { ok: false, error: `Project already has the maximum ${MAX_PROJECT_FILES} files.` };
+        if (!existing && proj.files.length >= maxProjectFiles(proj)) {
+          return { ok: false, error: `Project already has the maximum ${maxProjectFiles(proj)} files.` };
         }
         const newBytes = utf8ByteLength(content);
         const most = maxFileBytes(proj, existing?.name ?? clean);
@@ -6579,8 +6644,8 @@ function initMcpBridge() {
 // Boot
 async function boot() {
   initExamples();
-  document.getElementById("help-saved-limit").textContent = `${MAX_SAVED_BYTES / 1024} KiB`;
-  document.getElementById("help-project-limit").textContent = `${MAX_PROJECT_BYTES / 1024} KiB`;
+  document.getElementById("help-saved-limit").textContent = SAVED_LIMITS;
+  document.getElementById("help-project-limit").textContent = `${MAX_PROJECT_BYTES / 1024} KiB in ${MAX_PROJECT_FILES} files`;
   setupSplitter();
   initAiAssistant();
 

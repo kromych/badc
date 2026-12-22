@@ -683,7 +683,7 @@ try {
     (await httpRpc("tools/call", { name, arguments: args })).body.result;
   const was = (await call("playground_get_state")).structuredContent.files;
   for (const [tool, args, reason] of [
-    ["playground_load_example", { id: "t-large" }, "is larger than the 256 KiB a project holds"],
+    ["playground_load_example", { id: "t-large" }, "is larger than the 256 KiB in 32 files a project holds"],
     ["playground_load_example", { id: "t-data" }, "reads data that only the page downloads"],
     ["playground_load_share_url", { url_or_hash: "#ex=t-data" }, "reads data that only the page downloads"],
   ]) {

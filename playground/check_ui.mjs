@@ -1744,6 +1744,7 @@ async function run(cdp, origin) {
   await unopenedProjects(cdp, origin);
   await largeExample(cdp, origin);
   await exampleData(cdp, origin);
+  await manyFiles(cdp, origin);
 }
 
 // The page with these examples beside the bundled ones, opened at `hash`.
@@ -1804,7 +1805,7 @@ async function largeExample(cdp, origin) {
   await cdp.eval(`document.getElementById("run-btn").click()`);
   await ran("edited 42");
   assert.equal(await cdp.eval("location.hash"), "");
-  assert.equal(await share(), "Cannot share: a link carries at most 256 KiB of source");
+  assert.equal(await share(), "Cannot share: a link carries at most 256 KiB in 32 files");
   await loadProgram(cdp, files[0].content);
   assert.equal(await share(), "#ex=large");
   await cdp.eval("window.dispatchEvent(new Event('pagehide'))");
@@ -1948,6 +1949,69 @@ int main(void) {
   await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   overlay.clear();
   cdp.ok("24. an example's data: missing, wrong, stopped, kept for later runs and visits, cleared; the debugger and a browser without suspension say why they cannot run it: ok");
+}
+
+// 25. An example of one module per file, 401 of them: it runs, the main file's
+// tab and the buttons after the tabs stay in view, the open file's tab is
+// scrolled to, the arrow keys move along the tabs, and a key typed or a file
+// opened does not build them anew.
+async function manyFiles(cdp, origin) {
+  const files = [];
+  for (let i = 0; i < 200; i++) {
+    const [name, next] = [`Unit${i}`, `Unit${i + 1}`];
+    const [use, sum] = i < 199 ? [`IMPORT ${next};\n`, ` + ${next}.Sum()`] : ["", ""];
+    files.push({ name: `${name}.def`, content: `DEFINITION MODULE ${name};\nPROCEDURE Sum(): INTEGER;\nEND ${name}.\n` });
+    files.push({ name: `${name}.mod`, content: `IMPLEMENTATION MODULE ${name};\n${use}PROCEDURE Sum(): INTEGER;\nBEGIN\n  RETURN ${i}${sum}\nEND Sum;\nEND ${name}.\n` });
+  }
+  files.unshift({ name: "Main.mod", content: "MODULE Main;\nFROM Unit0 IMPORT Sum;\nFROM SWholeIO IMPORT WriteInt;\nBEGIN\n  WriteInt(Sum(), 0)\nEND Main.\n" });
+  const example = { id: "many", name: "Many", group: ["Cross-platform"], mode: "run", flags: "-O", variants: { modula2: { files } } };
+  const inStrip = (name) => cdp.eval(`(() => {
+    const strip = document.getElementById("file-tabs").getBoundingClientRect();
+    const tab = document.querySelector('.file-tab[data-file="${name}"]').getBoundingClientRect();
+    return tab.left >= strip.left - 1 && tab.right <= strip.right + 1;
+  })()`);
+  const inPane = (id) => cdp.eval(`document.getElementById("${id}").getBoundingClientRect().right <= document.getElementById("pane-left").getBoundingClientRect().right`);
+  const open = () => cdp.eval(`document.getElementById("editor-filename").textContent`);
+
+  await openWithExamples(cdp, origin, [example], "#ex=many");
+  await cdp.waitFor(`document.getElementById("stdout-pre").textContent.trim() === "19900"`, "the run of 401 files", 60000);
+  assert.equal(await cdp.eval(`document.querySelectorAll(".file-tab").length`), 401);
+  assert.ok(await inPane("add-file-btn") && await inPane("bp-toggle-btn"));
+  assert.match(await cdp.eval(`document.getElementById("size-meter").title`), /^Total size of 401 files/);
+  await cdp.eval(`(() => {
+    window.__built = 0;
+    new MutationObserver((l) => { window.__built += l.length; }).observe(document.getElementById("file-tabs"), { childList: true });
+    document.querySelector('.file-tab[data-file="Unit150.mod"]').click();
+  })()`);
+  assert.equal(await open(), "Unit150.mod");
+  assert.ok(await inStrip("Unit150.mod") && await inStrip("Main.mod"), "the open and the main file's tabs in view");
+  await cdp.shot("many-files");
+  await cdp.eval(`document.querySelector('.file-tab[data-file="Unit150.mod"]').focus()`);
+  await cdp.key("ArrowRight", "ArrowRight", 39);
+  await cdp.enter();
+  assert.equal(await open(), "Unit151.def");
+  await cdp.key("Home", "Home", 36);
+  await cdp.enter();
+  assert.equal(await open(), "Main.mod");
+  assert.equal(await cdp.eval(`document.querySelectorAll('.file-tab[tabindex="0"]').length`), 1);
+  // The median time the page's own handlers take for a key.
+  const ms = await cdp.eval(`(() => {
+    const ed = document.getElementById("code-editor");
+    const took = [];
+    for (let i = 0; i < 30; i++) {
+      ed.value += " ";
+      const t = performance.now();
+      ed.dispatchEvent(new Event("input"));
+      took.push(performance.now() - t);
+    }
+    return took.sort((a, b) => a - b)[15];
+  })()`);
+  assert.equal(await cdp.eval("window.__built"), 0, "the tabs are not built anew");
+  assert.ok(ms < 16, `a key takes ${ms} ms`);
+  await cdp.eval(`document.getElementById("run-btn").click()`);
+  await cdp.waitFor(`document.getElementById("status-pill").textContent === "exit 0"`, "the edited program's run", 60000);
+  overlay.clear();
+  cdp.ok(`25. an example of 401 files: runs, tabs and buttons in view, arrow keys, ${ms.toFixed(1)} ms for a key without new tabs: ok`);
 }
 
 // 22. A saved project the page cannot open is named, stays stored as it was

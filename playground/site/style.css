@@ -1844,10 +1844,22 @@ select.ai-control:disabled {
 }
 
 .file-tabs {
+  position: relative;
   display: flex;
   align-items: stretch;
   gap: 0.125rem;
+  min-width: 3.75rem;
   min-height: 1.875rem;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+/* The main file's tab stays in view while the others scroll. */
+.file-tab:first-child:not(:only-child) {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg-panel);
 }
 
 .file-tab {
@@ -1859,6 +1871,7 @@ select.ai-control:disabled {
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--text-muted);
+  flex-shrink: 0;
   font-family: var(--font-mono);
   font-size: 0.71875rem;
   cursor: pointer;

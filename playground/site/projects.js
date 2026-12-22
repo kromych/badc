@@ -3,7 +3,7 @@
 // Automatically migrates legacy single-file storage entries (v1..v3).
 
 import { LANGUAGES, langForFilename } from "./highlight.js";
-import { MAX_PROJECT_FILES, MAX_SAVED_BYTES } from "./limits.js";
+import { MAX_PROJECT_FILES, MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./limits.js";
 import {
   BINARY_KINDS,
   LANGUAGE_STARTERS,
@@ -32,10 +32,28 @@ export function utf8ByteLength(str) {
   return encoder.encode(str).length;
 }
 
+// Each file's size is kept until its text changes: the page sums them at
+// every key, and one key changes one file of hundreds.
+const fileSizes = new WeakMap();
+
+export function fileBytes(file) {
+  const content = file.content || "";
+  const known = fileSizes.get(file);
+  if (known?.content === content) return known.bytes;
+  const bytes = utf8ByteLength(content);
+  fileSizes.set(file, { content, bytes });
+  return bytes;
+}
+
 export function projectTotalBytes(files) {
   let total = 0;
-  for (const f of files) total += utf8ByteLength(f.content || "");
+  for (const f of files) total += fileBytes(f);
   return total;
+}
+
+// Whether a project of these files can be saved, or carried by a link.
+export function fitsSavedProject(files) {
+  return files.length <= MAX_SAVED_FILES && projectTotalBytes(files) <= MAX_SAVED_BYTES;
 }
 
 const VALID_PROJECT_MODES = new Set(["run", "asm", "ssa", "pp", "build"]);
@@ -209,7 +227,7 @@ export function makeDefaultProject(overrides = {}) {
 
 export function validateProjectRecord(raw, maxTotalBytes = MAX_SAVED_BYTES) {
   if (!raw || typeof raw !== "object") return null;
-  if (!Array.isArray(raw.files) || raw.files.length === 0 || raw.files.length > MAX_PROJECT_FILES) {
+  if (!Array.isArray(raw.files) || raw.files.length === 0 || raw.files.length > MAX_SAVED_FILES) {
     return null;
   }
   const files = [];
@@ -283,7 +301,7 @@ function projectProblem(raw, maxTotalBytes) {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.files) || raw.files.length === 0) {
     return "cannot be read";
   }
-  if (raw.files.length > MAX_PROJECT_FILES) return `has more than ${MAX_PROJECT_FILES} files`;
+  if (raw.files.length > MAX_SAVED_FILES) return `has more than ${MAX_SAVED_FILES} files`;
   const names = new Set();
   let bytes = 0;
   for (const f of raw.files) {

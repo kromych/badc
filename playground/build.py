@@ -86,8 +86,8 @@ def check_data(name: str, meta: dict) -> None:
                 sys.exit(f"{name}: data: {key} is {entry.get(key)!r}")
 
 
-def saved_limit() -> int:
-    return int(re.search(r"MAX_SAVED_BYTES = (\d+);", LIMITS_JS.read_text())[1])
+def limit(name: str) -> int:
+    return int(re.search(rf"{name} = (\d+);", LIMITS_JS.read_text())[1])
 
 
 def bundle_examples(extra: list[Path]) -> None:
@@ -98,7 +98,7 @@ def bundle_examples(extra: list[Path]) -> None:
     `extra` names directories of more examples in the same layout. A version
     past the size of a saved project goes to a file of its own under
     `site/examples/`, which the page reads when the example is opened."""
-    limit = saved_limit()
+    saved_bytes, saved_files = limit("MAX_SAVED_BYTES"), limit("MAX_SAVED_FILES")
     shutil.rmtree(EXAMPLE_FILES, ignore_errors=True)
     out = []
     dirs = [p for root in (EXAMPLES, *extra) for p in root.iterdir() if p.is_dir()]
@@ -127,7 +127,7 @@ def bundle_examples(extra: list[Path]) -> None:
             files = lead_first(lang, files)
             variant = {"files": files}
             size = sum(len(f["content"].encode()) for f in files)
-            if size > limit:
+            if size > saved_bytes or len(files) > saved_files:
                 text = json.dumps(files)
                 digest = hashlib.sha256(text.encode()).hexdigest()[:8]
                 path = EXAMPLE_FILES / f"{d.name}-{lang}-{digest}.json"

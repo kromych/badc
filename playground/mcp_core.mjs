@@ -24,13 +24,14 @@ import {
   langForFilename,
   makeDefaultProject,
   normalizeProjectMode,
+  fitsSavedProject,
   projectTotalBytes,
   sanitizeFilename,
   uniqueProjectName as uniqueProjectNameInList,
   utf8ByteLength,
   validateProjectRecord,
 } from "./site/projects.js";
-import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES, MAX_SAVED_BYTES } from "./site/limits.js";
+import { MAX_PROJECT_BYTES, MAX_PROJECT_FILES, MAX_SAVED_BYTES, MAX_SAVED_FILES } from "./site/limits.js";
 import { decodeExampleHash, decodeShareHash, encodeShareHash, hasExampleHash } from "./site/share.js";
 import {
   SIGNABLE_BINARY_KINDS,
@@ -1344,10 +1345,10 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
   }
 
   // Why the server's projects cannot hold an example, or null.
-  function pageOnly(data, bytes) {
+  function pageOnly(data, files) {
     if (data) return "reads data that only the page downloads; open it in the page.";
-    if (bytes <= MAX_SAVED_BYTES) return null;
-    return `is larger than the ${MAX_SAVED_BYTES / 1024} KiB a project holds; open it in the page.`;
+    if (files && fitsSavedProject(files)) return null;
+    return `is larger than the ${MAX_SAVED_BYTES / 1024} KiB in ${MAX_SAVED_FILES} files a project holds; open it in the page.`;
   }
 
   function listExamplesCatalog({ query, group, language } = {}) {
@@ -1449,8 +1450,8 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
         }
         let files;
         if (Array.isArray(args.files) && args.files.length > 0) {
-          if (args.files.length > MAX_PROJECT_FILES) {
-            return errResult(`Too many files (max ${MAX_PROJECT_FILES}).`);
+          if (args.files.length > MAX_SAVED_FILES) {
+            return errResult(`Too many files (max ${MAX_SAVED_FILES}).`);
           }
           files = [];
           const seen = new Set();
@@ -1661,7 +1662,7 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
         if (!isKindCompatible(variant.binaryKind, target)) {
           return errResult(`Binary kind "${variant.binaryKind}" for "${ex.id}" is incompatible with target "${target}".`);
         }
-        const refused = pageOnly(ex.data, variant.files ? projectTotalBytes(variant.files) : variant.bytes);
+        const refused = pageOnly(ex.data, variant.files);
         if (refused) return errResult(`Example "${ex.id}" ${refused}`);
         proj.files = variant.files.map((f) => ({ name: f.name, content: f.content }));
         proj.activeFile = proj.files[0].name;
@@ -1720,8 +1721,8 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
         const clean = sanitizeFilename(args.name);
         if (!clean) return errResult("Invalid filename (use letters, digits, ., _, +, -, /).");
         const existing = findFile(proj, clean);
-        if (!existing && proj.files.length >= MAX_PROJECT_FILES) {
-          return errResult(`Project already has the maximum ${MAX_PROJECT_FILES} file tabs.`);
+        if (!existing && proj.files.length >= MAX_SAVED_FILES) {
+          return errResult(`Project already has the maximum ${MAX_SAVED_FILES} file tabs.`);
         }
         const content =
           typeof args.content === "string"
@@ -2562,7 +2563,7 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
         if (!decoded) return errResult("Input does not contain a #v1z=..., #v1u=... or #ex=... link.");
         if (!decoded.ok) return errResult(decoded.reason || "Failed to decode share link.");
         const st = decoded.state;
-        const refused = pageOnly(st.data, projectTotalBytes(st.files));
+        const refused = pageOnly(st.data, st.files);
         if (refused) return errResult(`Example "${st.exampleId}" ${refused}`);
         let dest = proj;
         if (args.create_project) {
@@ -2652,6 +2653,7 @@ export function createPlaygroundMcp({ wasmPath = DEFAULT_WASM_URL, baseUrl = nul
         max_source_bytes: MAX_PROJECT_BYTES,
         max_source_kib: MAX_PROJECT_BYTES / 1024,
         max_saved_bytes: MAX_SAVED_BYTES,
+        max_saved_files: MAX_SAVED_FILES,
         default_timeout_ms: DEFAULT_TIMEOUT_MS,
         default_timeout_sec: DEFAULT_TIMEOUT_SEC,
         max_timeout_ms: MAX_TIMEOUT_MS,

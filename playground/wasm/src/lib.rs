@@ -53,7 +53,7 @@ const fn shared_limit(name: &str) -> usize {
 /// the hard cap up to which a host other than the page raises it with
 /// `wasm_set_limits`.
 const SOURCE_BYTES_CAPS: (usize, usize) = (shared_limit("MAX_PROJECT_BYTES"), 16 << 20);
-const PROJECT_FILES_CAPS: (usize, usize) = (shared_limit("MAX_PROJECT_FILES"), 512);
+const PROJECT_FILES_CAPS: (usize, usize) = (shared_limit("MAX_PROJECT_FILES"), 2048);
 /// The module's memory is the tab's: a program's static storage, a line's
 /// macro expansion and the interpreter's memory are bounded, so a program
 /// past them is refused, or its allocation fails, rather than exhausting it.

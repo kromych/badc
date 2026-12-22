@@ -9,7 +9,7 @@ server beyond the one that serves the files. The site is published at
 ## What it does
 
 * **Editor:** a project of several files (`#include "local.h"` and `#embed`
-  resolve among them), up to 256 KiB of source across all tabs, kept in `localStorage`;
+  resolve among them), up to 256 KiB of source in 32 files, kept in `localStorage`;
   a larger example, or one whose program reads downloaded data, opens as a
   preview, whose edits are not saved or shared;
   a saved project the page cannot open is named, stays stored, and can be downloaded;
@@ -232,7 +232,7 @@ clipboard need.
   `flags`, and `group`, the path of groups the example menu lists it under,
   such as `["Windows", "Drivers"]`) and a directory per language it comes in
   (`c`, `modula2`, `hare`, `c3`, `zig`, `fortran`, `asm`). `build.py` bundles
-  them into `site/examples.js`, and a version past 256 KiB into a file of its
+  them into `site/examples.js`, and a version past 256 KiB or 32 files into a file of its
   own under `site/examples/`, which the page reads when the example is opened.
 * `data` in an `example.json` lists the files its program reads, each with its
   `path` (`/data/<name>`), its `url` beside the page, its `size` and `sha256`,
@@ -294,7 +294,7 @@ A program other than the page -- an editor extension, for one -- loads
 itself, and uses what the page does and also:
 
 * `wasm_set_limits(max_source_bytes, max_project_files)`: the project caps
-  of the instance, up to 16 MiB and 512 files; `0` restores the page's.
+  of the instance, up to 16 MiB and 2048 files; `0` restores the page's.
   `worker.js` calls it with the `limits` (`{ maxSourceBytes,
   maxProjectFiles }`) of its `init` message, and again for an instance that
   replaces a trapped one.
@@ -335,8 +335,8 @@ itself, and uses what the page does and also:
 ## Limits
 
 * `site/limits.js` has the limits the page, the module and the MCP server
-  share: a compile takes at most 4 MiB of source in 32 files, and a saved
-  project or a link that carries its source holds at most 256 KiB. A run is
+  share: a compile takes at most 4 MiB of source in 512 files, and a saved
+  project or a link that carries its source holds at most 256 KiB in 32. A run is
   stopped after 20 s unless Settings or the MCP server set another limit,
   from 1 to 120 s. In the page the limit starts anew at each frame, so it
   bounds the time a graphics program takes for one frame and not its run. A program's static storage is bounded at 64 MiB and a

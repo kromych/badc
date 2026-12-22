@@ -18,9 +18,9 @@ const kib = (n) => `${Math.ceil(n / 1024)} KiB`;
  */
 export function pageProblems(site, project) {
   const { sanitizeFilename, utf8ByteLength } = site.projects;
-  const { MAX_PROJECT_FILES, MAX_SAVED_BYTES } = site.limits;
+  const { MAX_SAVED_FILES, MAX_SAVED_BYTES } = site.limits;
   const problems = [];
-  if (project.files.length > MAX_PROJECT_FILES) problems.push(`${project.files.length} files, past the page's ${MAX_PROJECT_FILES}`);
+  if (project.files.length > MAX_SAVED_FILES) problems.push(`${project.files.length} files, past the page's ${MAX_SAVED_FILES}`);
   const bytes = project.files.reduce((n, f) => n + utf8ByteLength(f.content), 0);
   if (bytes > MAX_SAVED_BYTES) problems.push(`${kib(bytes)}, past the page's ${kib(MAX_SAVED_BYTES)}`);
   const refused = project.files.filter((f) => sanitizeFilename(f.name) !== f.name).map((f) => f.name);

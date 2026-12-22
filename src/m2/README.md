@@ -438,6 +438,13 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
   whole-number constant. An unhosted value meeting another whole-number type
   is converted to that type and raises `wholeValueException` when it does not
   fit.
+- `ADDRESS`, pointer, and opaque types relate as in GNU Modula-2: an opaque
+  type and `ADDRESS` are assignment compatible, comparable, and passed for
+  each other as value and `VAR` parameters; an opaque type and a pointer
+  type are assignment compatible and comparable but not passed for each
+  other; a procedure is taken for a procedure type whose formals and result
+  differ from its own only by `ADDRESS` against a pointer or opaque type.
+  Two distinct opaque types stay incompatible.
 - Under `gm2-pim`, a module body's `FINALLY` section. `FINALLY` is read as
   the keyword only where that section can start and stays an identifier
   elsewhere.
@@ -837,9 +844,8 @@ the smoke's files whose first diagnostic is the construct:
   `RndFile.IOChan`, `Processes.SIGNAL`, and `ASCII.eof`: 8.
 - An implementation module run as the program: 8.
 - The `<* bytealignment(n) *>` pragma: 8.
-- An opaque type passed where another opaque type or `ADDRESS` is expected,
-  and a procedure whose parameter is a pointer passed for a procedure type
-  whose parameter is `ADDRESS`: 8.
+- An opaque type passed where another opaque type is expected, which gm2
+  accepts only under `-fextended-opaque`: 7.
 - ACK's `D` suffix on whole-number and real literals: 6.
 - `__ATTRIBUTE__ __BUILTIN__ ((<T, name>))` as a constant's value: 3.
 - `DISPOSE` of a variable of an imported opaque type: 2.
@@ -860,8 +866,8 @@ procedure marks (14), and a PIM module body's `FINALLY` (2).
 
 ## Limitations and Unimplemented Features
 
-- **GNU Modula-2 extensions**: of gm2's own implementation modules, 55 of
-  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 42 of the 44 in
+- **GNU Modula-2 extensions**: of gm2's own implementation modules, 60 of
+  the 75 in `gm2-libs-iso` compile under `gm2-iso`, and 43 of the 44 in
   `gm2-libs` under `gm2-pim`; the extensions listed under
   [Other Modula-2 Sources](#other-modula-2-sources) stop the others.
 

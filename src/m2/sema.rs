@@ -26,8 +26,8 @@ use crate::c5::Target;
 mod asm;
 mod fold;
 use super::types::{
-    IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, RecordField, Taken, TypeTable,
-    VariantArm, VariantPart,
+    IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, RecordField, Relating, Taken,
+    TypeTable, VariantArm, VariantPart,
 };
 
 const MAX_SEMA_ERRORS: usize = 64;
@@ -262,6 +262,7 @@ pub fn analyze_modules_with_external(
         .chain(defs.iter().copied())
         .find(|u| u.span.unit != STDLIB_UNIT)
         .map_or(Dialect::default(), |u| u.dialect);
+    sema.types.gm2_references = sema.dialect.gm2();
     sema.register_system_module();
     sema.register_runtime_module();
 
@@ -4803,7 +4804,7 @@ impl Sema {
                         span: expr.span,
                     };
                 }
-                let expr = self.coerce(expr, ps.ty);
+                let expr = self.coerce_as(expr, ps.ty, Relating::Parameter);
                 out.push(TypedArg::Value(expr));
             }
         }
@@ -8171,6 +8172,10 @@ impl Sema {
     }
 
     fn coerce(&mut self, expr: TypedExpr, dst: M2TypeId) -> TypedExpr {
+        self.coerce_as(expr, dst, Relating::Assignment)
+    }
+
+    fn coerce_as(&mut self, expr: TypedExpr, dst: M2TypeId, at: Relating) -> TypedExpr {
         let expr = match self.types.get(self.types.base_type(dst)).kind {
             M2TypeKind::Array { .. }
             | M2TypeKind::OpenArray { .. }
@@ -8181,7 +8186,7 @@ impl Sema {
         if expr.ty == dst || dst == self.types.ty_error || expr.ty == self.types.ty_error {
             return expr;
         }
-        let Some(taken) = self.types.assignment(dst, expr.ty) else {
+        let Some(taken) = self.types.compatibility(dst, expr.ty, at) else {
             self.error(
                 ErrorKind::Type,
                 expr.span,

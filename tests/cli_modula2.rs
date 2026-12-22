@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod c_abi;
 #[path = "cli_modula2/const_sweep.rs"]
 mod const_sweep;
+#[path = "cli_modula2/opaque.rs"]
+mod opaque;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 

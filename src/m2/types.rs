@@ -59,6 +59,13 @@ pub enum Taken {
     Transferred,
 }
 
+/// Where a value is taken for another type: an assignment or comparison, or a parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relating {
+    Assignment,
+    Parameter,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RealWidth {
     F32,
@@ -248,6 +255,8 @@ pub struct TypeTable {
     pub ty_word32: M2TypeId,
     pub ty_word64: M2TypeId,
     pub ty_byte: M2TypeId,
+    /// Whether [`TypeTable::gm2_reference`] applies.
+    pub gm2_references: bool,
 }
 
 impl Default for TypeTable {
@@ -459,6 +468,7 @@ impl TypeTable {
             ty_word32,
             ty_word64,
             ty_byte,
+            gm2_references: false,
         }
     }
 
@@ -784,6 +794,11 @@ impl TypeTable {
     /// 12; ISO 10514-1, assignment compatibility). Types are equal by name
     /// except procedure types, which are equal by their parameter lists.
     pub fn assignment(&self, dst: M2TypeId, src: M2TypeId) -> Option<Taken> {
+        self.compatibility(dst, src, Relating::Assignment)
+    }
+
+    /// [`Self::assignment`], or for a value parameter `dst` at `Relating::Parameter`.
+    pub fn compatibility(&self, dst: M2TypeId, src: M2TypeId, at: Relating) -> Option<Taken> {
         use M2TypeKind as K;
         let dst = self.resolve_opaque(dst);
         let src = self.resolve_opaque(src);
@@ -817,8 +832,44 @@ impl TypeTable {
             (K::Word | K::Byte, _) | (_, K::Word | K::Byte) if dsz == ssz && dsz > 0 => {
                 Taken::Transferred
             }
+            (K::Procedure(pd), K::Procedure(ps)) if self.gm2_procedures(pd, ps) => Taken::AsIs,
+            _ if self.gm2_reference(db, sb, at) => Taken::AsIs,
             _ => return None,
         })
+    }
+
+    /// gm2: ADDRESS with a pointer or opaque type, a pointer with an opaque type by assignment.
+    fn gm2_reference(&self, a: M2TypeId, b: M2TypeId, at: Relating) -> bool {
+        use M2TypeKind as K;
+        let (a, b) = (self.resolve_opaque(a), self.resolve_opaque(b));
+        self.gm2_references
+            && match (&self.get(a).kind, &self.get(b).kind) {
+                (K::Address, K::Pointer { .. } | K::Opaque { .. })
+                | (K::Pointer { .. } | K::Opaque { .. }, K::Address) => true,
+                (K::Pointer { .. }, K::Opaque { .. }) | (K::Opaque { .. }, K::Pointer { .. }) => {
+                    at == Relating::Assignment
+                }
+                _ => false,
+            }
+    }
+
+    /// gm2: procedure types whose formals and results differ only by [`Self::gm2_reference`].
+    fn gm2_procedures(&self, dst: &ProcSig, src: &ProcSig) -> bool {
+        let formal = |a: M2TypeId, b: M2TypeId| {
+            self.same_formal_type(a, b) || self.gm2_reference(a, b, Relating::Parameter)
+        };
+        self.gm2_references
+            && dst.params.len() == src.params.len()
+            && dst
+                .params
+                .iter()
+                .zip(&src.params)
+                .all(|(x, y)| x.is_var == y.is_var && formal(x.ty, y.ty))
+            && match (dst.return_type, src.return_type) {
+                (Some(a), Some(b)) => formal(a, b),
+                (None, None) => true,
+                _ => false,
+            }
     }
 
     /// Whether a variable of type `actual` is passed for a VAR formal of
@@ -842,6 +893,7 @@ impl TypeTable {
                 && self.get(formal).size == self.get(actual).size
             || formal == self.ty_address && pointer(actual)
             || actual == self.ty_address && pointer(formal)
+            || self.gm2_reference(formal, actual, Relating::Parameter)
     }
 
     /// Whether `=` and `#` compare values of types `a` and `b` that are
@@ -859,6 +911,7 @@ impl TypeTable {
             || reference(b) && a == self.ty_nil
             || a == self.ty_address && self.is_pointer(b)
             || b == self.ty_address && self.is_pointer(a)
+            || self.gm2_reference(a, b, Relating::Assignment)
     }
 
     pub fn common_numeric(&self, a: M2TypeId, b: M2TypeId) -> Option<M2TypeId> {

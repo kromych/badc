@@ -445,6 +445,14 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
   other; a procedure is taken for a procedure type whose formals and result
   differ from its own only by `ADDRESS` against a pointer or opaque type.
   Two distinct opaque types stay incompatible.
+- An enumeration, CHAR, or BOOLEAN increment of `INC` and `DEC`, which adds
+  its ordinal number, and an enumeration operand of an arithmetic operator or
+  relation whose other operand is an `INTEGER` or a whole-number literal,
+  which reads as its ordinal number, an `INTEGER`. badc refuses what gm2 16
+  takes beyond these: two enumeration operands, `-z`, an enumeration value
+  as an `INTEGER` `CASE` label or `BITSET` element, and a sum assigned back to
+  the enumeration without a range check (`z := z + 1` stores 3 in a variable
+  of a three-value type).
 - Under `gm2-pim`, a module body's `FINALLY` section. `FINALLY` is read as
   the keyword only where that section can start and stays an identifier
   elsewhere.

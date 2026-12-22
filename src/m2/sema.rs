@@ -114,8 +114,9 @@ impl Operand {
 impl Builtin {
     /// The class of the value operand at `idx`; `None` for a type operand,
     /// a designator, or an operand the procedure checks itself.
-    fn operand(self, idx: usize) -> Option<Operand> {
+    fn operand(self, idx: usize, gm2: bool) -> Option<Operand> {
         Some(match (self, idx) {
+            (Builtin::Inc | Builtin::Dec, 1) if gm2 => Operand::Ordinal,
             (Builtin::Abs, 0) => Operand::Numeric,
             (Builtin::Cap, 0) => Operand::Char,
             (Builtin::Chr | Builtin::Odd, 0) => Operand::Whole,
@@ -3646,7 +3647,7 @@ impl Sema {
     ) -> TypedExpr {
         let e = self.check_expr(unit, arg, expected);
         let e = self.scalar_operand(e);
-        match b.operand(idx) {
+        match b.operand(idx, self.dialect.gm2()) {
             Some(class) if e.ty != self.types.ty_error && !self.operand_fits(class, e.ty) => {
                 self.error(
                     ErrorKind::Type,
@@ -3857,7 +3858,10 @@ impl Sema {
             let amount = args.get(1).map(|&a| {
                 let e = match pointer_target {
                     true => self.check_expr(unit, a, Some(self.types.ty_longint)),
-                    false => self.check_operand(unit, b, 1, a, Some(self.types.ty_longint)),
+                    false => {
+                        let e = self.check_operand(unit, b, 1, a, Some(self.types.ty_longint));
+                        self.ordinal_number(e, self.types.ty_longint)
+                    }
                 };
                 if self.types.is_pointer(target.ty) && self.types.is_pointer(e.ty) {
                     let from = e.ty;
@@ -7633,6 +7637,9 @@ impl Sema {
         }
         lhs = self.scalar_operand(lhs);
         rhs = self.scalar_operand(rhs);
+        if self.dialect.gm2() {
+            (lhs, rhs) = self.gm2_enumeration_operands(lhs, rhs);
+        }
         if self.types.is_set(lhs.ty) && self.types.is_set(rhs.ty) {
             return self.check_set_binary(op, lhs, rhs, span, line);
         }
@@ -7664,6 +7671,43 @@ impl Sema {
             return self.check_ordinal_relation(op, lhs, rhs, span, line);
         }
         self.check_whole_binary(op, lhs, rhs, expected, span, line)
+    }
+
+    /// The whole number `to` holding the ordinal number of `e`, an
+    /// enumeration, CHAR, or BOOLEAN value; any other `e` as it is.
+    fn ordinal_number(&self, e: TypedExpr, to: M2TypeId) -> TypedExpr {
+        if self.types.is_integer(e.ty) || !self.types.is_ordinal(e.ty) {
+            return e;
+        }
+        let (from, line, span) = (e.ty, e.line, e.span);
+        let expr = Box::new(e);
+        TypedExpr {
+            kind: TypedExprKind::Convert { expr, from, to },
+            ty: to,
+            line,
+            span,
+        }
+    }
+
+    /// gm2 reads an enumeration operand beside an INTEGER or a whole-number
+    /// literal as its ordinal number, an INTEGER.
+    fn gm2_enumeration_operands(&self, lhs: TypedExpr, rhs: TypedExpr) -> (TypedExpr, TypedExpr) {
+        let enumeration = |t: M2TypeId| {
+            matches!(
+                self.types.get(self.types.base_type(t)).kind,
+                M2TypeKind::Enum { .. }
+            )
+        };
+        let integer = |t: M2TypeId| {
+            let b = self.types.base_type(t);
+            b == self.types.ty_integer || b == self.types.ty_int_lit
+        };
+        let int = self.types.ty_integer;
+        match (enumeration(lhs.ty), enumeration(rhs.ty)) {
+            (true, false) if integer(rhs.ty) => (self.ordinal_number(lhs, int), rhs),
+            (false, true) if integer(lhs.ty) => (lhs, self.ordinal_number(rhs, int)),
+            _ => (lhs, rhs),
+        }
     }
 
     /// `x IN s`: `s` a set, `x` compatible with its base type.

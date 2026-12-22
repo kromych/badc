@@ -9,6 +9,8 @@ mod c_abi;
 mod const_sweep;
 #[path = "cli_modula2/opaque.rs"]
 mod opaque;
+#[path = "cli_modula2/ordinal_operands.rs"]
+mod ordinal_operands;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 

@@ -55,9 +55,8 @@ refs that are not checked out needs no `receive.denyCurrentBranch` change.
   a time, and `scripts/cargo_test.py` builds with one job there. Queue agents and the
   gate serialize through `flock ~/.badc-heavy.lock` (any heavy job) and `flock
   ~/.badc-kernel.lock` (kernel builds); the gate holds both for each Linux lane.
-- A Linux aarch64 VM made from Ubuntu 24.04's cloud image (hvf, 8 vCPUs, 16 GB) is
-  in `target/ext/armvm/` with its start and stop scripts. It is off: beside the
-  Windows VM and the agents' Mac jobs it ran the Mac out of memory.
+- When the aarch64 box is missing or busy, a VM on the Mac can stand in for it: the
+  linux-vm skill.
 
 ## A Windows box
 

@@ -3013,7 +3013,7 @@ impl<'a> FnAnalyzer<'a> {
                 label,
                 cond,
                 prongs,
-            } => self.check_switch(Label::name_of(&label), cond, &prongs, rl, span),
+            } => self.check_switch(Label::name_of(&label), cond, &prongs, rl, span, None),
             ExprKind::Return(val_expr) => self.check_return(val_expr, span),
             ExprKind::Break { label, value } => {
                 self.check_break(label.as_deref(), value, false, span)
@@ -5422,7 +5422,8 @@ impl<'a> FnAnalyzer<'a> {
                 span,
             },
             _ => {
-                let r = self.check_expr_rl(rhs_expr, rl);
+                let at = Some(self.expr_span(lhs_expr));
+                let r = self.check_err_handler(rhs_expr, capture, (payload_ty, at), rl);
                 self.check_branch(rhs_expr, r, rl.ty())
             }
         };
@@ -8125,7 +8126,9 @@ impl<'a> FnAnalyzer<'a> {
                             span: ec.span,
                         });
                     }
-                    let eb = self.check_expr_rl(ee, rl);
+                    let then_at = Some(self.expr_span(then_expr));
+                    let name = else_capture.map(|c| c.name.as_str());
+                    let eb = self.check_err_handler(ee, name, (then_body.ty, then_at), rl);
                     let eb = self.check_branch(ee, eb, target_ty);
                     self.scopes.pop();
                     (estmts, eb)
@@ -9768,6 +9771,34 @@ impl<'a> FnAnalyzer<'a> {
         self.loop_with_else_breaks(res, else_brk, rl.elems(), span)
     }
 
+    /// The handler `e` of an error captured as `capture`. As Zig's
+    /// `catch |err| switch (err)` and `else |err| switch (err)`, a `switch`
+    /// on the capture merges its prongs with `peer`, the other branch's value.
+    fn check_err_handler(
+        &mut self,
+        e: ExprId,
+        capture: Option<&str>,
+        peer: Peer,
+        rl: &ResultLoc,
+    ) -> HirExpr {
+        let ast = &self.sema.files[self.file.0 as usize].ast;
+        if let ExprKind::Switch {
+            label,
+            cond,
+            prongs,
+        } = ast.expr(e).kind.clone()
+            && let ExprKind::Ident(name) = &ast.expr(cond).kind
+            && capture == Some(name.as_str())
+        {
+            let span = ast.expr(e).span;
+            let discard = *rl == ResultLoc::Discard;
+            let peer = Some(peer).filter(|p| p.0 != TypeId::NORETURN && !discard);
+            return self.check_switch(Label::name_of(&label), cond, &prongs, rl, span, peer);
+        }
+        self.check_expr_rl(e, rl)
+    }
+
+    /// `switch`; its prongs' values merge with `other` too when it is given.
     fn check_switch(
         &mut self,
         label: Option<&str>,
@@ -9775,6 +9806,7 @@ impl<'a> FnAnalyzer<'a> {
         prongs: &[SwitchProng],
         rl: &ResultLoc,
         span: Span,
+        other: Option<Peer>,
     ) -> HirExpr {
         let target_ty = rl.ty();
         // A comptime-known operand selects one prong, unless a `continue`
@@ -10032,10 +10064,17 @@ impl<'a> FnAnalyzer<'a> {
             });
         }
 
+        // The other branch's value merges with the prongs' when one completes.
+        let completes = res_ty.is_some_and(|t| t != TypeId::NORETURN);
+        let merged = other.is_some() && target_ty.is_none() && completes;
+        if let (Some(o), Some(rt), true) = (other, res_ty, merged) {
+            res_ty = Some((self.sema).peer_type_in(file, span, o, (rt, res_at), elems));
+        }
         let results = (cases.iter().map(|c| c.body.ty))
             .chain(else_hir.iter().map(|e| e.ty))
             .map(|t| t != TypeId::NORETURN)
-            .chain(core::iter::repeat_n(true, breaks as usize));
+            .chain(core::iter::repeat_n(true, breaks as usize))
+            .chain(merged.then_some(true));
         if let Some(ty) = res_ty {
             self.check_runtime_merge(ty, results, cond_expr, span);
         }

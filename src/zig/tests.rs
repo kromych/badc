@@ -16461,6 +16461,95 @@ pub fn main() u8 {
     );
 }
 
+/// As Zig's `catch |err| switch (err)` and `else |err| switch (err)`, the
+/// prongs of a switch on the error capture merge with the payload; a switch
+/// on another operand, `orelse`, and a loop's `else` merge on their own.
+#[test]
+fn a_switch_on_an_error_capture_merges_with_the_payload() {
+    run_zig_both(
+        r#"
+const E = error{ NotFound, OutOfMemory, PathTooLong };
+var n: u8 = 0;
+fn find() E!u32 {
+    return switch (n) {
+        0 => error.NotFound,
+        1 => error.OutOfMemory,
+        2 => error.PathTooLong,
+        else => 7,
+    };
+}
+fn viaCatch() error{OutOfMemory}!?u32 {
+    return find() catch |err| switch (err) {
+        error.NotFound, error.PathTooLong => null,
+        error.OutOfMemory => |e| return e,
+    };
+}
+fn viaLabeledCatch() ?u32 {
+    const r = find() catch |err| sw: switch (err) {
+        error.NotFound => break :sw null,
+        else => null,
+    };
+    return r;
+}
+fn viaIf() error{OutOfMemory}!?u32 {
+    const r = if (find()) |v| v else |err| switch (err) {
+        error.NotFound => null,
+        error.PathTooLong => null,
+        error.OutOfMemory => |e| return e,
+    };
+    return r;
+}
+fn viaLabeledIf() ?u32 {
+    const r = if (find()) |v| v else |err| sw: switch (err) {
+        error.OutOfMemory => break :sw null,
+        else => break :sw null,
+    };
+    return r;
+}
+var hits: u8 = 0;
+fn bumpOnNotFound() void {
+    _ = find() catch |err| switch (err) {
+        error.NotFound => hits += 1,
+        else => {},
+    };
+}
+pub fn main() u8 {
+    var bad: u8 = 0;
+    n = 0;
+    if ((viaCatch() catch return 9) != null or (viaIf() catch return 9) != null) bad += 1;
+    if (viaLabeledCatch() != null or viaLabeledIf() != null) bad += 1;
+    n = 1;
+    if (viaCatch() != error.OutOfMemory or viaIf() != error.OutOfMemory) bad += 1;
+    if (viaLabeledCatch() != null or viaLabeledIf() != null) bad += 1;
+    n = 3;
+    if ((viaCatch() catch return 9).? != 7 or (viaIf() catch return 9).? != 7) bad += 1;
+    if (viaLabeledCatch().? != 7 or viaLabeledIf().? != 7) bad += 1;
+    bumpOnNotFound();
+    n = 0;
+    bumpOnNotFound();
+    if (hits != 1) bad += 1;
+    return bad;
+}
+"#,
+        0,
+    );
+    let pre = "const E = error{ A, B };\n\
+               var n: u8 = 0;\n\
+               fn find() E!u32 { return if (n == 0) error.A else if (n == 1) error.B else 7; }\n\
+               fn opt() ?u32 { return if (n == 3) 7 else null; }\n";
+    for body in [
+        "find() catch |err| switch (n) { 0 => if (err == error.A) null else null, else => null }",
+        "opt() orelse switch (n) { 0 => null, else => null }",
+        "while (n < 9) : (n += 1) { if (n == 5) break n; } else switch (n) { 0 => null, else => null }",
+    ] {
+        let src = format!("{pre}pub fn main() u8 {{ const r = {body}; _ = r; return 0; }}");
+        assert_rejects(
+            &src,
+            "value with comptime-only type `@TypeOf(null)` depends on runtime control flow",
+        );
+    }
+}
+
 /// As Zig's `resolveAnalyzedBlock`, values of a comptime-only type merged
 /// by run-time control flow -- the `break`s of a block, loop, or labeled
 /// switch, or the `return`s of an inline call -- are rejected.

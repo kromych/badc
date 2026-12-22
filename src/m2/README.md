@@ -418,6 +418,9 @@ the ISO and PIM dialects with these GNU Modula-2 extensions:
   `PROCEDURE __ATTRIBUTE__ __BUILTIN__ ((name)) name` in an implementation
   module. The mark is skipped: the procedure is declared and called as
   written.
+- Under `gm2-iso`, the relations `<`, `<=`, `>`, `>=` of two `ADDRESS`
+  values, unsigned, and their difference `a - b`, an `ADDRESS`; the other
+  `ADDRESS` arithmetic stays rejected, as in GNU Modula-2's ISO mode.
 - Under `gm2-pim`, a module body's `FINALLY` section. `FINALLY` is read as
   the keyword only where that section can start and stays an identifier
   elsewhere.
@@ -772,6 +775,10 @@ Each type constructor introduces a distinct type (PIM4 9.1, ISO 10514-1
 type identity), so two anonymous arrays of the same shape are not
 assignment compatible: `x := y` in `pim/pass/another.mod`, which gm2
 accepts, is refused.
+
+A `DEFINITION MODULE FOR "C"` procedure names the C function of its own
+name. Without `EXPORT UNQUALIFIED`, gm2 16 refers to `module_name` and badc
+to `name`; with it, both use `name`.
 
 These GNU Modula-2 and ACK extensions are not implemented; each line counts
 the smoke's files whose first diagnostic is the construct:

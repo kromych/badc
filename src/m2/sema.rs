@@ -7719,7 +7719,8 @@ impl Sema {
     /// compatible with CARDINAL; under PIM GNU Modula-2 mixes an ADDRESS
     /// with an ADDRESS, an INTEGER, a CARDINAL or a whole-number constant
     /// in every whole-number operator, the result an ADDRESS, and orders
-    /// two addresses by their values.
+    /// two addresses by their values; under ISO it orders and subtracts
+    /// two addresses.
     fn check_address_binary(
         &mut self,
         op: BinaryOp,
@@ -7728,7 +7729,14 @@ impl Sema {
         span: Span,
         line: u32,
     ) -> TypedExpr {
-        if self.dialect.iso() {
+        let gm2_iso_pair = self.dialect.gm2()
+            && self.is_address(lhs.ty)
+            && self.is_address(rhs.ty)
+            && matches!(
+                op,
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::Sub
+            );
+        if self.dialect.iso() && !gm2_iso_pair {
             self.error(
                 ErrorKind::Type,
                 span,

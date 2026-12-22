@@ -4772,6 +4772,57 @@ END AddrPim.
     assert!(errs[0].message.contains("ADDADR"), "{errs:?}");
 }
 
+/// Under ISO GNU Modula-2 orders two addresses as unsigned values and
+/// subtracts them to an ADDRESS; its other ADDRESS arithmetic and strict
+/// ISO/IEC 10514-1 stay rejected.
+#[test]
+fn exec_gm2_iso_orders_and_subtracts_addresses() {
+    let src = r#"
+MODULE AddrIso;
+FROM SYSTEM IMPORT ADDRESS, CAST;
+CONST
+  Folded = CAST(ADDRESS, 0FFFFFFFFFFFFFFF0H) > CAST(ADDRESS, 16);
+VAR
+  hi, lo, d: ADDRESS;
+  score: INTEGER;
+BEGIN
+  hi := CAST(ADDRESS, 0FFFFFFFFFFFFFFF0H);
+  lo := CAST(ADDRESS, 16);
+  score := 0;
+  IF (hi > lo) & (lo < hi) THEN INC(score) END;
+  IF (hi >= lo) & (lo <= hi) & (hi <= hi) & (lo >= lo) THEN INC(score, 2) END;
+  IF NOT (hi < lo) & NOT (lo > hi) THEN INC(score, 4) END;
+  d := hi - lo;
+  IF d = CAST(ADDRESS, 0FFFFFFFFFFFFFFE0H) THEN INC(score, 8) END;
+  IF Folded THEN INC(score, 16) END;
+  HALT(score)
+END AddrIso.
+"#;
+    run_all_backends_in(Dialect::Gm2Iso, src, 31);
+    let opts = CompileOptions::default().with_dialect(Dialect::Iso);
+    let errs = compile_with_options(src, opts).expect_err("ISO refuses ADDRESS ordering");
+    assert!(
+        errs.iter().all(|e| e.message.contains("ADDADR")),
+        "{errs:?}"
+    );
+    let refused = "MODULE R;\nFROM SYSTEM IMPORT ADDRESS;\nVAR a, p: ADDRESS; c: CARDINAL;\nBEGIN\n\
+                   a := a + 1; a := a + c; a := a - 1; c := a - p; c := a; a := c\nEND R.\n";
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Iso);
+    let errs = compile_with_options(refused, opts).expect_err("gm2-iso ADDRESS arithmetic");
+    let messages: Vec<&str> = errs.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(messages.len(), 6, "{errs:?}");
+    assert!(
+        messages[..3].iter().all(|m| m.contains("ADDADR")),
+        "{errs:?}"
+    );
+    assert!(
+        messages[3..]
+            .iter()
+            .all(|m| m.contains("assignment-compatible")),
+        "{errs:?}"
+    );
+}
+
 /// GNU Modula-2 appends a nul to a string constant passed for an ARRAY OF
 /// CHAR parameter: HIGH of an n-character string is n and element n is 0C
 /// ("Behavior of the high procedure function"; PIM and ISO leave it open).

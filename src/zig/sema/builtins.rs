@@ -25,19 +25,28 @@ use super::{ContainerData, DeclBinding, EvalSite, Sema, collect_decl_map};
 use crate::c5::bigint::BigInt;
 use crate::c5::softfloat::{F128, Format};
 
+/// Whether the cast builtin `name` takes its destination from an error
+/// union's payload and from an optional's child; `None` for other builtins.
+pub(crate) fn cast_unwraps(name: &str) -> Option<(bool, bool)> {
+    Some(match name {
+        "bitCast" | "intCast" | "truncate" | "floatCast" | "intFromFloat" | "floatFromInt"
+        | "intToFloat" | "enumFromInt" | "fromBackingInt" | "splat" | "floor" | "ceil"
+        | "trunc" | "round" | "fieldParentPtr" => (true, true),
+        "ptrFromInt" | "ptrCast" | "alignCast" | "addrSpaceCast" | "constCast" | "volatileCast" => {
+            (true, false)
+        }
+        "errorCast" => (false, true),
+        _ => return None,
+    })
+}
+
 impl Sema {
     /// The destination the cast builtin `name` takes from its result type
     /// `ty`, as Zig's `resolveDestType`: an error union gives its payload
     /// and an optional its child, as far as the builtin's rule removes them.
     pub(crate) fn cast_dest(&self, name: &str, ty: Option<TypeId>) -> Option<TypeId> {
-        let (eu, opt) = match name {
-            "bitCast" | "intCast" | "truncate" | "floatCast" | "intFromFloat" | "floatFromInt"
-            | "intToFloat" | "enumFromInt" | "fromBackingInt" | "splat" | "floor" | "ceil"
-            | "trunc" | "round" | "fieldParentPtr" => (true, true),
-            "ptrFromInt" | "ptrCast" | "alignCast" | "addrSpaceCast" | "constCast"
-            | "volatileCast" => (true, false),
-            "errorCast" => (false, true),
-            _ => return ty,
+        let Some((eu, opt)) = cast_unwraps(name) else {
+            return ty;
         };
         let mut ty = ty?;
         if let TypeKind::ErrorUnion { payload, .. } = self.types.get(ty)

@@ -1658,6 +1658,70 @@ impl Sema {
         })
     }
 
+    /// The result type of the operand of `&` whose pointer has the result
+    /// type `ptr_ty`, as Zig's `ref_coerced_ty`: the pointer's child, as an
+    /// array for an anonymous list under a slice or many-item pointer. Under
+    /// `*anyopaque` and `*[1]T` only an operand with no type of its own takes
+    /// it; `ref_value_ty` decides for the others by their type.
+    pub(super) fn ref_operand_ty(
+        &mut self,
+        file: FileId,
+        operand: ExprId,
+        ptr_ty: Option<TypeId>,
+    ) -> Option<TypeId> {
+        let mut t = ptr_ty?;
+        while let TypeKind::Optional(c) | TypeKind::ErrorUnion { payload: c, .. } =
+            self.types.get(t)
+        {
+            t = *c;
+        }
+        let TypeKind::Pointer(p) = self.types.get(t).clone() else {
+            return None;
+        };
+        let kind = &self.files[file.0 as usize].ast.expr(operand).kind;
+        let untyped = match kind {
+            ExprKind::Init { ty: None, .. } | ExprKind::EnumLiteral(_) => true,
+            ExprKind::BuiltinCall { name, .. } => super::builtins::cast_unwraps(name).is_some(),
+            _ => false,
+        };
+        match kind {
+            _ if p.size == PtrSize::One => match self.types.get(p.child) {
+                TypeKind::AnyOpaque if !untyped => None,
+                TypeKind::Array(a) if a.len == 1 && !untyped => None,
+                _ => Some(p.child),
+            },
+            ExprKind::Init { ty: None, fields }
+                if fields.iter().all(|f| matches!(f, InitField::Positional(_))) =>
+            {
+                let n = fields.len() as u64;
+                Some(self.types.intern_array(n, p.child, p.sentinel))
+            }
+            _ => None,
+        }
+    }
+
+    /// The type a value of type `val_ty` under `&` coerces to, as Zig's
+    /// `coerce_ptr_elem_ty`: the child of the single-item pointer
+    /// `ptr_ty`, unless it is `anyopaque`, or `[1]T` and `val_ty` is `T`,
+    /// where the pointer coerces instead.
+    pub(super) fn ref_value_ty(&self, ptr_ty: Option<TypeId>, val_ty: TypeId) -> Option<TypeId> {
+        let mut t = ptr_ty?;
+        while let TypeKind::Optional(c) | TypeKind::ErrorUnion { payload: c, .. } =
+            self.types.get(t)
+        {
+            t = *c;
+        }
+        let child = match self.types.get(t) {
+            TypeKind::Pointer(p) if p.size == PtrSize::One && p.child != val_ty => p.child,
+            _ => return None,
+        };
+        match self.types.get(child) {
+            TypeKind::AnyOpaque => None,
+            TypeKind::Array(a) if a.len == 1 && a.child == val_ty => None,
+            _ => Some(child),
+        }
+    }
+
     fn eval_addr_of(
         &mut self,
         file: FileId,
@@ -1691,34 +1755,7 @@ impl Sema {
             let gptr_ty = self.types.place_ptr(ty, attrs);
             return EvalFlow::Value(TypedComptime::new(gptr_ty, self.global_addr(id, offset)));
         }
-        // Unwrap Optional / ErrorUnion on target_ty to find pointee target type for `&.{ ... }`.
-        let ptr_target = target_ty.map(|mut t| {
-            loop {
-                match self.types.get(t) {
-                    TypeKind::Optional(c) => t = *c,
-                    TypeKind::ErrorUnion { payload, .. } => t = *payload,
-                    _ => break t,
-                }
-            }
-        });
-        let inner_target = ptr_target.and_then(|t| match self.types.get(t).clone() {
-            TypeKind::Pointer(p) if p.size == PtrSize::One => Some(p.child),
-            TypeKind::Pointer(p) if p.size != PtrSize::One => {
-                if let ExprKind::Init {
-                    ty: None,
-                    ref fields,
-                } = self.files[file.0 as usize].ast.expr(operand).kind
-                    && fields.iter().all(|f| matches!(f, InitField::Positional(_)))
-                {
-                    return Some(
-                        self.types
-                            .intern_array(fields.len() as u64, p.child, p.sentinel),
-                    );
-                }
-                None
-            }
-            _ => None,
-        });
+        let inner_target = self.ref_operand_ty(file, operand, target_ty);
         // Immutable value address: `&const_expr`.
         let val = match self.eval_expr_flow(file, cid, frame, operand, inner_target) {
             EvalFlow::Value(v) => v,
@@ -1742,16 +1779,11 @@ impl Sema {
             }
         }
         let span = self.files[file.0 as usize].ast.expr(operand).span;
-        let val = if let Some(it) = inner_target {
-            if !matches!(val.val, ComptimeVal::RuntimeValue)
-                && !matches!(self.types.get(it), TypeKind::AnyOpaque)
-            {
+        let val = match self.ref_value_ty(target_ty, val.ty).or(inner_target) {
+            Some(it) if !matches!(val.val, ComptimeVal::RuntimeValue) => {
                 self.coerce_comptime(file, span, val, it)
-            } else {
-                val
             }
-        } else {
-            val
+            _ => val,
         };
         if matches!(val.val, ComptimeVal::RuntimeValue) {
             let attrs = self.runtime_place_attrs(file, cid, frame, operand);

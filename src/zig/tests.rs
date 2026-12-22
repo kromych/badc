@@ -16330,6 +16330,137 @@ fn an_error_literal_coerces_to_its_result_type_checked() {
     }
 }
 
+/// As Zig's `coerce_ptr_elem_ty`, a value under `&` coerces to the child of
+/// the pointer it gives, except to `anyopaque` and from `T` to `[1]T`: there
+/// it keeps its type and the pointer coerces. A place keeps its type.
+#[test]
+fn the_operand_of_an_address_takes_the_pointer_child_type() {
+    run_zig_both(
+        r#"
+const F = packed struct(u32) { inherit: bool = false, protect: bool = false, _: u30 = 0 };
+const G = struct { a: u32, b: u32 };
+fn get(p: *const anyopaque) u32 {
+    return @as(*const u32, @ptrCast(@alignCast(p))).*;
+}
+fn geto(p: ?*const anyopaque) u32 {
+    return get(p.?);
+}
+fn getg(p: *const anyopaque) u32 {
+    const g: *const G = @ptrCast(@alignCast(p));
+    return g.a + g.b;
+}
+fn ret() *const anyopaque {
+    return &F{ .protect = true };
+}
+const S = struct { p: *const anyopaque };
+pub fn main() u8 {
+    var bad: u8 = 0;
+    var t = true;
+    _ = &t;
+    if (get(&F{ .protect = true }) != 2) bad += 1;
+    if (get(&F{ .protect = t }) != 2) bad += 1;
+    if (get(&G{ .a = 3, .b = 4 }) != 3) bad += 1;
+    if (getg(&G{ .a = 3, .b = @intFromBool(t) }) != 4) bad += 1;
+    if (geto(&F{ .protect = true }) != 2) bad += 1;
+    if (geto(&F{ .protect = t }) != 2) bad += 1;
+    if (get(ret()) != 2) bad += 1;
+    const s = S{ .p = &F{ .protect = true } };
+    if (get(s.p) != 2) bad += 1;
+    const s2 = S{ .p = &F{ .inherit = t } };
+    if (get(s2.p) != 1) bad += 1;
+    const arr = [_]*const anyopaque{ &F{ .protect = true }, &F{ .inherit = t } };
+    if (get(arr[0]) != 2 or get(arr[1]) != 1) bad += 1;
+    const p16: *const u16 = &@as(u8, 5);
+    if (p16.* != 5) bad += 1;
+    var b8: u8 = 6;
+    _ = &b8;
+    const q16: *const u16 = &@as(u8, b8);
+    if (q16.* != 6) bad += 1;
+    const one: *const [1]u32 = &@as(u32, 7);
+    if (one[0] != 7) bad += 1;
+    const pa: *const [2]u32 = &.{ 1, 2 };
+    if (pa[1] != 2) bad += 1;
+    const sl: []const u32 = &[_]u32{ 1, 2, 3 };
+    if (sl.len != 3 or sl[2] != 3) bad += 1;
+    const sl2: []const u32 = &.{ 4, 5 };
+    if (sl2.len != 2 or sl2[1] != 5) bad += 1;
+    const mp: [*]const u32 = &[2]u32{ 8, 9 };
+    if (mp[1] != 9) bad += 1;
+    const op: ?*const G = &G{ .a = 1, .b = 2 };
+    if (op.?.b != 2) bad += 1;
+    const cp: [*c]const u32 = &@as(u32, 11);
+    if (cp[0] != 11) bad += 1;
+    return bad;
+}
+"#,
+        0,
+    );
+    run_zig_both(
+        r#"
+const F = packed struct(u32) { inherit: bool = false, protect: bool = false, _: u30 = 0 };
+const G = struct { a: u32, b: u32 };
+fn get(p: *const anyopaque) u32 {
+    return @as(*const u32, @ptrCast(@alignCast(p))).*;
+}
+fn take16(p: *const u16) u16 {
+    return p.*;
+}
+fn takeOpt(p: *const ?u32) u32 {
+    return p.*.? + 1;
+}
+fn mk(x: u8) u8 {
+    return x + 1;
+}
+const H = struct { p: *const u16 };
+const A = struct { x: u8 = 3 };
+fn firstA(p: *const [1]A) u8 {
+    return p[0].x;
+}
+fn iota1() @Vector(1, u8) {
+    return .{0};
+}
+pub fn main() u8 {
+    var bad: u8 = 0;
+    var b8: u8 = 6;
+    _ = &b8;
+    if (take16(&@as(u8, b8)) != 6) bad += 1;
+    if (take16(&mk(b8)) != 7) bad += 1;
+    if (takeOpt(&@as(u32, b8)) != 7) bad += 1;
+    const h = H{ .p = &mk(b8) };
+    if (h.p.* != 7) bad += 1;
+    const arr = [_]*const u16{ &@as(u8, 3), &mk(b8) };
+    if (arr[0].* != 3 or arr[1].* != 7) bad += 1;
+    const op: ?*const u16 = &mk(b8);
+    if (op.?.* != 7) bad += 1;
+    var f = F{ .protect = true };
+    _ = &f;
+    if (get(&f) != 2) bad += 1;
+    const g = G{ .a = 5, .b = 6 };
+    if (get(&g) != 5) bad += 1;
+    if (get(&@as(u32, b8)) != 6) bad += 1;
+    const iv: *const [1]u8 = &iota1();
+    if (iv[0] != 0) bad += 1;
+    const rv: *const [1]u8 = &@as(@Vector(1, u8), @splat(b8));
+    if (rv[0] != 6) bad += 1;
+    const r2: *const [2]u8 = &@as(@Vector(2, u8), .{ b8, 1 });
+    if (r2[0] != 6 or r2[1] != 1) bad += 1;
+    const one: *const [1]u32 = &@as(u32, b8);
+    if (one[0] != 6) bad += 1;
+    if (firstA(&@splat(.{})) != 3) bad += 1;
+    const s3: *const [3]u8 = &@splat(b8);
+    if (s3[2] != 6) bad += 1;
+    var a1 = A{ .x = 4 };
+    const pa: *const [1]A = &a1;
+    if (pa[0].x != 4) bad += 1;
+    a1.x = 9;
+    if (pa[0].x != 9) bad += 1;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 /// As Zig's `resolveAnalyzedBlock`, values of a comptime-only type merged
 /// by run-time control flow -- the `break`s of a block, loop, or labeled
 /// switch, or the `return`s of an inline call -- are rejected.

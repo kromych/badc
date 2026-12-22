@@ -3083,33 +3083,15 @@ impl<'a> FnAnalyzer<'a> {
             if self.passes_result(operand, &ResultLoc::Ref(None)) {
                 return self.check_expr_rl(operand, &ResultLoc::Ref(target_ty));
             }
-            let ptr_target = self.unwrap_rls_target(target_ty);
-            let inner_target = ptr_target.and_then(|t| match self.sema.types.get(t).clone() {
-                TypeKind::Pointer(p) if p.size == PtrSize::One => Some(p.child),
-                TypeKind::Pointer(p) if p.size != PtrSize::One => {
-                    if let ExprKind::Init {
-                        ty: None,
-                        ref fields,
-                    } = self.sema.files[self.file.0 as usize].ast.expr(operand).kind
-                        && fields.iter().all(|f| matches!(f, InitField::Positional(_)))
-                    {
-                        return Some(self.sema.types.intern_array(
-                            fields.len() as u64,
-                            p.child,
-                            p.sentinel,
-                        ));
-                    }
-                    None
-                }
-                _ => None,
-            });
+            let inner_target = self.sema.ref_operand_ty(self.file, operand, target_ty);
             // In Zig, `&rvalue` of a comptime-known non-lvalue (e.g. `&.{ .drain = ... }`,
             // `&[_]u8{1, 2}`) has static lifetime and lives in static constant data.
             if !self.is_place_syntax(operand)
                 && let Some(cv) = self.try_eval_comptime(operand, inner_target)
                 && !matches!(cv.val, ComptimeVal::RuntimeValue)
             {
-                return self.const_data_addr(cv, inner_target, span);
+                let to = self.sema.ref_value_ty(target_ty, cv.ty).or(inner_target);
+                return self.const_data_addr(cv, to, span);
             }
             if let Some(h) = self.check_addr_of_unwrap(operand, span) {
                 return h;
@@ -3169,6 +3151,11 @@ impl<'a> FnAnalyzer<'a> {
             if inner.ty == TypeId::NORETURN {
                 return inner;
             }
+            // A value that is not a place takes the pointer's child type.
+            let inner = match self.sema.ref_value_ty(target_ty, inner.ty) {
+                Some(t) if !self.is_place_syntax(operand) => self.coerce_hir(inner, t),
+                _ => inner,
+            };
             let child_ty = inner.ty;
             self.check_vector_lane_place(&inner);
             let ptr_ty = self.place_ptr_ty(&inner, child_ty, false);

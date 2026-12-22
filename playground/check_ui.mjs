@@ -1898,6 +1898,7 @@ async function exampleData(cdp, origin) {
   const entry = {
     path: "/data/blob.bin", url: "data/blob.bin.gz", label: "Blob", size: raw.length, downloadSize: packed.length,
     sha256: createHash("sha256").update(raw).digest("hex"),
+    license: "data/blob-license.txt",
   };
   // Byte 7 of the data, read back from a file the program saves.
   const source = `#include <stdio.h>
@@ -1916,6 +1917,7 @@ int main(void) {
 `;
   const example = {
     id: "data", name: "Data", group: ["Cross-platform"], mode: "run", flags: "-O", data: [entry],
+    links: [{ label: "Source", url: "https://example.org/source" }, { label: "COPYING", url: "https://example.org/copying" }],
     variants: { c: { files: [{ name: "main.c", content: source }] } },
   };
   let fetched = 0;
@@ -1930,8 +1932,20 @@ int main(void) {
   const click = (id) => cdp.eval(`document.getElementById("${id}").click()`);
   const ends = (text, what) => cdp.waitFor(`${pill} === ${q(text)} && !document.getElementById("run-btn").disabled`, what);
 
+  // The example's links and its data's license, while its project is open.
+  const bar = () => cdp.eval(`(() => {
+    const el = document.getElementById("example-bar");
+    const seen = el.checkVisibility() && el.getBoundingClientRect().bottom <= innerHeight;
+    return seen ? { text: el.textContent, urls: [...el.querySelectorAll("a")].map((a) => a.href) } : null;
+  })()`);
+  const links = {
+    text: "Data: Source, COPYINGBlob: license",
+    urls: ["https://example.org/source", "https://example.org/copying", `${origin}/data/blob-license.txt`],
+  };
+
   await openWithExamples(cdp, origin, [example], "#ex=data");
   await ends("no data", "the missing data named");
+  assert.deepEqual(await bar(), links);
   assert.equal(await error(), "The program did not start: Blob is not available here (HTTP 404).");
   serve(gzipSync(raw.subarray(1)));
   await click("run-btn");
@@ -1987,12 +2001,17 @@ int main(void) {
 
   await click("debug-btn");
   await cdp.waitFor(`document.getElementById("debug-view").textContent.includes("only a WebAssembly run has")`, "the debugger's refusal");
+  assert.deepEqual(await bar(), links, "in the debugger's view");
   await cdp.shot("data-debugger");
   await cdp.eval(`document.querySelector('.tab[data-mode="run"]').click()`);
   await ends("exit 0", "the run after the debugger");
   await loadProgram(cdp, source.replace("data run", "edited"));
   await click("share-btn");
   await cdp.waitFor(`document.getElementById("editor-notice").textContent.startsWith("Cannot share: a link to changed source")`, "the share refused");
+  assert.deepEqual(await bar(), links, "beside changed source");
+  await pickExample(cdp, "hello-fib");
+  await cdp.waitFor(`document.getElementById("stdout-pre").textContent.includes("fib(10) = 55")`, "another example");
+  assert.equal(await bar(), null);
 
   const lists = (id) => cdp.eval(`document.getElementById("${id}").textContent.includes("1 downloaded data file")`);
   await click("settings-btn");
@@ -2011,7 +2030,7 @@ int main(void) {
   assert.equal(fetched, 1, "nothing is fetched for a run that cannot start");
   await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   overlay.clear();
-  cdp.ok("24. an example's data: missing, wrong, stopped, kept for later runs and visits, cleared; the debugger and a browser without suspension say why they cannot run it: ok");
+  cdp.ok("24. an example's links and data: missing, wrong, stopped, kept for later runs and visits, cleared; the debugger and a browser without suspension say why they cannot run it: ok");
 }
 
 // 25. An example of one module per file, 401 of them: it runs, the main file's
@@ -2254,6 +2273,17 @@ async function exampleLinks(cdp, origin) {
   assert.deepEqual(copied.slice(-2), [`${origin}/#ex=nqueens&l=zig`, `${origin}/#ex=modula2-modules`]);
   assert.equal(await cdp.eval(`document.getElementById("example-menu").classList.contains("hidden")`), false, "copying keeps the menu open");
   await cdp.key("Escape", "Escape", 27);
+
+  // One language's own flags come with its link and with the switch to it,
+  // and the example's with the switch back; neither is written in the link.
+  const flags = () => cdp.eval(`document.getElementById("flags-input").value`);
+  await open("#ex=inline-asm&l=modula2");
+  assert.equal(await flags(), "-O -Wall --m2-dialect=gm2-iso");
+  for (const [lang, own] of [["c", "-O -Wall"], ["modula2", "-O -Wall --m2-dialect=gm2-iso"]]) {
+    await cdp.eval(`document.querySelector('input[name="lang"][value="${lang}"]').click()`);
+    await cdp.waitFor(`document.getElementById("flags-input").value === ${q(own)}`, `the flags of ${lang}`);
+    assert.equal(await share(), `${origin}/#ex=inline-asm${lang === "c" ? "" : `&l=${lang}`}`);
+  }
   cdp.ok(`21. example links: ${opened} example versions open by link and compile; invalid links change nothing; Share and Copy link: ok`);
 }
 

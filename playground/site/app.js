@@ -277,6 +277,7 @@ const els = {
   sharedRunGate: document.getElementById("shared-run-gate"),
   sharedRunBtn: document.getElementById("shared-run-btn"),
   sharedInspectAsmBtn: document.getElementById("shared-inspect-asm-btn"),
+  exampleBar: document.getElementById("example-bar"),
   runDownload: document.getElementById("run-download"),
   runDownloadText: document.getElementById("run-download-text"),
   runDownloadBar: document.getElementById("run-download-bar"),
@@ -3926,6 +3927,7 @@ function loadProjectIntoUI(proj, { triggerRun = false, persist = false } = {}) {
   syncControlsFromFlags();
   renderProjectSelect();
   renderFileTabs();
+  renderExampleBar();
   const rawMode = !loadedFromShare && proj.mode === "debug" ? "run" : proj.mode || "run";
   const bootMode =
     projectHasAsmUnits() && (rawMode === "run" || rawMode === "debug")
@@ -4026,11 +4028,7 @@ function openExample(ex, variant, target, autoRun) {
   const proj = currentProject();
   proj.files = nextFiles;
   proj.activeFile = nextFiles[0].name;
-  loadedExample = {
-    id: ex.id,
-    project: proj,
-    files: nextFiles.map((f) => ({ name: f.name, content: f.content })),
-  };
+  setLoadedExample(ex.id, proj, nextFiles);
   els.flagsInput.value = variant.flags;
   examplePicker?.setValue(ex.id);
   els.targetSelect.value = target;
@@ -4056,8 +4054,32 @@ function openExamplePreview(ex, variant, target, autoRun) {
   sharedPreviewProject.data = ex.data;
   history.replaceState(null, "", encodeExampleHash({ exampleId: ex.id, lang }));
   loadProjectIntoUI(sharedPreviewProject, { triggerRun: autoRun, persist: false });
-  loadedExample = { id: ex.id, project: sharedPreviewProject, files: files.map((f) => ({ ...f })) };
+  setLoadedExample(ex.id, sharedPreviewProject, files);
   examplePicker?.setValue(ex.id);
+}
+
+function setLoadedExample(id, project, files) {
+  loadedExample = { id, project, files: files.map((f) => ({ name: f.name, content: f.content })) };
+  renderExampleBar();
+}
+
+// The example's own pages, such as its source and licenses, and the data it
+// downloads with their license: shown in every view while its project, edited
+// or not, is open.
+function renderExampleBar() {
+  const id = loadedExample?.project === currentProject() ? loadedExample.id : null;
+  const { name, links = [], data = [] } = EXAMPLES.find((e) => e.id === id) || {};
+  const link = (label, url) =>
+    Object.assign(document.createElement("a"), { textContent: label, href: url, target: "_blank", rel: "noopener noreferrer" });
+  const group = (label, ...anchors) => {
+    const span = document.createElement("span");
+    span.append(`${label}: `, ...anchors.flatMap((a, i) => (i ? [", ", a] : [a])));
+    return span;
+  };
+  const parts = links.length ? [group(name, ...links.map((l) => link(l.label, l.url)))] : [];
+  for (const d of data) parts.push(d.license ? group(d.label, link("license", d.license)) : d.label);
+  els.exampleBar.replaceChildren(...parts);
+  els.exampleBar.classList.toggle("hidden", parts.length === 0);
 }
 
 // The example the current project still holds unchanged, or null.
@@ -4208,7 +4230,7 @@ async function applyShareFromHash(triggerRun) {
   const waits = (mode) => mode === "debug" || (mode === "run" && !previewExampleId);
   loadProjectIntoUI(sharedPreviewProject, { triggerRun: triggerRun && !waits(s.mode), persist: false });
   if (previewExampleId) {
-    loadedExample = { id: previewExampleId, project: sharedPreviewProject, files: s.files.map((f) => ({ ...f })) };
+    setLoadedExample(previewExampleId, sharedPreviewProject, s.files);
     examplePicker?.setValue(previewExampleId);
   }
   const pausedRun = waits(activeMode) && isCompilableLang();

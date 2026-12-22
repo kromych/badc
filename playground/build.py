@@ -73,8 +73,13 @@ def lead_first(lang: str, files: list[dict]) -> list[dict]:
     return sorted(files, key=lambda f: (rank(f), f["name"]))
 
 
+# A path beside the page, or a page of another site.
+LINK = r"(https://)?[A-Za-z0-9._][A-Za-z0-9._/%#?=&-]*"
+
+
 def check_data(name: str, meta: dict) -> None:
-    """`data` lists the files the page downloads before the example runs."""
+    """`data` lists the files the page downloads before the example runs, and
+    `links` the pages it names beside the example."""
     kinds = {"path": r"/data/[A-Za-z0-9._-]+", "url": r"[A-Za-z0-9._/-]+",
              "label": r".*\S.*", "sha256": r"[0-9a-f]{64}"}
     for entry in meta.get("data", []):
@@ -84,6 +89,11 @@ def check_data(name: str, meta: dict) -> None:
         for key in ("size", "downloadSize"):
             if type(entry.get(key)) is not int or entry[key] <= 0:
                 sys.exit(f"{name}: data: {key} is {entry.get(key)!r}")
+        if "license" in entry and not re.fullmatch(LINK, str(entry["license"])):
+            sys.exit(f"{name}: data: license is {entry['license']!r}")
+    for link in meta.get("links", []):
+        if not link.get("label") or not re.fullmatch(LINK, str(link.get("url"))):
+            sys.exit(f"{name}: links: {link!r}")
 
 
 def limit(name: str) -> int:

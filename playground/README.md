@@ -236,7 +236,8 @@ clipboard need.
   own under `site/examples/`, which the page reads when the example is opened.
 * `data` in an `example.json` lists the files its program reads, each with its
   `path` (`/data/<name>`), its `url` beside the page, its `size` and `sha256`,
-  the `downloadSize` the progress bar counts to, and a `label`. The file may be
+  the `downloadSize` the progress bar counts to, a `label`, and the `license`
+  the page links to beside it. The file may be
   compressed with gzip; `size` and `sha256` are those of the unpacked one. The
   page (`site/data.js`) downloads them at the first run, before the time limit
   starts, and keeps them in the browser's cache. The program can only read
@@ -246,6 +247,9 @@ clipboard need.
   `tmpfile()`, and a program behaves the same under each. One with `data` runs
   as WebAssembly only: the debugger, and a browser without
   `WebAssembly.Suspending`, refuse it with the reason.
+* `links` in an `example.json` lists pages of the example, such as its source
+  and its licenses, each with a `label` and a `url`. The page shows them above
+  the editor while the example is open.
 
 The pages workflow builds the module, runs the checks, and publishes `site/`
 at `/playground/`.

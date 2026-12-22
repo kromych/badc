@@ -1299,6 +1299,16 @@ select.ai-control:disabled {
   border-bottom: 1px solid var(--border);
 }
 
+.example-bar {
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  font-size: 0.75rem;
+}
+
+.example-bar a {
+  color: var(--accent);
+}
+
 .share-status {
   font-size: 0.71875rem;
   font-weight: 600;

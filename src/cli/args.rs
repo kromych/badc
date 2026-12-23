@@ -1453,7 +1453,9 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         #[cfg(feature = "hare")]
         "hare" => SourceKind::Hare,
         #[cfg(feature = "c3")]
-        "c3" | "c3i" => SourceKind::C3,
+        "c3" => SourceKind::C3 { interface: false },
+        #[cfg(feature = "c3")]
+        "c3i" => SourceKind::C3 { interface: true },
         #[cfg(feature = "zig")]
         "zig" => SourceKind::Zig,
         #[cfg(feature = "fortran")]

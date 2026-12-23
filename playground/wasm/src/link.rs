@@ -284,6 +284,7 @@ fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
                 file_name: name.clone(),
                 external_only: false,
                 is_stdlib: false,
+                is_interface: false,
                 file,
             }),
             Err(errs) => errors.extend(errs.iter().map(|e| diag(e, k))),
@@ -324,6 +325,7 @@ fn compile_c3(unit: &ProjectFile, target: Target) -> Result<Program, C5Error> {
             file_name: String::from("<playground.c3>"),
             external_only: false,
             is_stdlib: false,
+            is_interface: false,
             file: pg_file,
         });
         debug_sources.push((
@@ -450,6 +452,7 @@ fn compile_fortran(
                     file_name: name.clone(),
                     external_only: false,
                     is_stdlib: false,
+                    is_interface: false,
                     file,
                 });
                 debug_sources.push((name.clone(), exp_map));
@@ -488,6 +491,7 @@ fn compile_fortran(
                 file_name: String::from("<playground.f90>"),
                 external_only: false,
                 is_stdlib: false,
+                is_interface: false,
                 file: pg_file,
             },
         );

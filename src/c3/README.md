@@ -83,6 +83,9 @@ badc --shared lib.c3 -o lib.so
 badc -fsyntax-only module.c3
 ```
 
+A `.c3i` file declares what another object defines: its variables and its
+functions without a body take the symbols of those definitions.
+
 Additional flags:
 - `--c3-no-stdlib`: disable bundled on-demand `std::*` modules.
 - `--c3-stdlib=<dir>`: load the standard library from `<dir>` (for example the

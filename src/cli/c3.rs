@@ -19,7 +19,7 @@ use super::diag::{eprint_diagnostic, eprint_diagnostics, rendered};
 use super::inputs::{
     Inputs, LinkInput, StdinSource, native_defined_globals, unreadable_object_reason,
 };
-use super::options::Mode;
+use super::options::{Mode, SourceKind};
 use super::output::write_output;
 
 struct LoadedUnit {
@@ -247,6 +247,7 @@ fn load_unit(path: &str, stdin: &StdinSource) -> LoadedUnit {
         file_name: path.to_string(),
         external_only: false,
         is_stdlib: false,
+        is_interface: false,
         file,
     };
     LoadedUnit {
@@ -725,6 +726,12 @@ fn compile_c3_sources_with_siblings(
         for l in &mut loaded {
             l.unit.is_stdlib = std::fs::canonicalize(&l.path).is_ok_and(|p| p.starts_with(&sd));
         }
+    }
+    for l in &mut loaded {
+        l.unit.is_interface = matches!(
+            cli.front.source_kind(&l.path),
+            SourceKind::C3 { interface: true }
+        );
     }
     let units: Vec<SourceUnit> = loaded.iter().map(|l| l.unit.clone()).collect();
     let debug_sources: Vec<(String, LineMap)> = loaded

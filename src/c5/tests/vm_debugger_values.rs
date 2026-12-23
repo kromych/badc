@@ -716,6 +716,7 @@ fn c3_program(sources: &[(&str, &str)]) -> crate::Program {
             file_name: name.to_string(),
             external_only: false,
             is_stdlib: false,
+            is_interface: false,
             file: c3::parse(src).expect("parse c3"),
         })
         .collect();

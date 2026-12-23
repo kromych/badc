@@ -193,6 +193,7 @@ fn c_char_signedness_follows_the_target_c_abi() {
             file_name: String::from("main.c3"),
             external_only: false,
             is_stdlib: false,
+            is_interface: false,
             file: parse(&src).expect("parses"),
         };
         assert!(analyze_units(&[unit], target).is_ok(), "{target:?}");
@@ -237,6 +238,7 @@ fn analyze(src: &str) -> Result<hir::TypedProgram, Vec<C3Error>> {
         file_name: String::from("main.c3"),
         external_only: false,
         is_stdlib: false,
+        is_interface: false,
         file: parse(src)?,
     };
     analyze_units(&[unit], crate::c5::target::Target::LinuxX64)
@@ -1698,6 +1700,7 @@ fn imports_pull_the_bundled_standard_library_modules() {
         file_name: String::from("main.c3"),
         external_only: false,
         is_stdlib: false,
+        is_interface: false,
         file,
     };
     let std_units = resolve_stdlib_units(core::slice::from_ref(&unit));
@@ -2130,6 +2133,7 @@ fn init_and_multi_unit_compilation() {
         file_name: String::from("mathutil.c3"),
         external_only: false,
         is_stdlib: false,
+        is_interface: false,
         file: parse(lib_src).expect("parse lib"),
     };
     let u2 = SourceUnit {
@@ -2137,6 +2141,7 @@ fn init_and_multi_unit_compilation() {
         file_name: String::from("app.c3"),
         external_only: false,
         is_stdlib: false,
+        is_interface: false,
         file: parse(main_src).expect("parse main"),
     };
     let prog = compile_units(&[u1, u2], &CompileOptions::default()).expect("compile multi-unit");
@@ -2333,6 +2338,7 @@ fn visibility_private_and_local() {
         file_name: alloc::format!("{name}.c3"),
         external_only: false,
         is_stdlib: false,
+        is_interface: false,
         file: parse(src).expect("parse"),
     };
 
@@ -3034,6 +3040,7 @@ fn types_optionals_operators_inline_methods_and_errors() {
         file_name: String::from("mylib.c3"),
         external_only: false,
         is_stdlib: false,
+        is_interface: false,
         file: parse(
             "module mylib; struct Boxed { int v; } fn int Boxed.secret(&self) @private => self.v;",
         )
@@ -3044,6 +3051,7 @@ fn types_optionals_operators_inline_methods_and_errors() {
         file_name: String::from("app.c3"),
         external_only: false,
         is_stdlib: false,
+        is_interface: false,
         file: parse(
             "module app; import mylib; fn int main() { Boxed s = { 1 }; return s.secret(); }",
         )
@@ -6096,6 +6104,7 @@ fn analyze_with(
         file_name: String::from("main.c3"),
         external_only: false,
         is_stdlib: false,
+        is_interface: false,
         file: parse(src).expect("parses"),
     };
     analyze_units_with_warnings(&[unit], crate::c5::target::Target::LinuxX64, cfg)

@@ -52,6 +52,9 @@ pub struct SourceUnit {
     /// A file of the standard library, bundled or under `--c3-stdlib`: its
     /// definitions are local to each unit and kept only when used.
     pub is_stdlib: bool,
+    /// A `.c3i` interface file: its variables and bodiless functions declare
+    /// definitions made elsewhere, under the names those definitions have.
+    pub is_interface: bool,
     pub file: ModuleFile,
 }
 
@@ -477,6 +480,7 @@ pub(crate) struct Analyzer {
     pub(crate) diag: crate::diag::Sink,
     pub(crate) unit_external_only: Vec<bool>,
     pub(crate) stdlib_units: Vec<bool>,
+    pub(crate) interface_units: Vec<bool>,
     pub(crate) runtime_checks: bool,
     pub(crate) in_addr_of_deref: bool,
     pub(crate) cur_mod: String,
@@ -785,6 +789,7 @@ impl Analyzer {
             diag: crate::diag::Sink::new(cfg.diag.clone(), Default::default()),
             unit_external_only: Vec::new(),
             stdlib_units: Vec::new(),
+            interface_units: Vec::new(),
             runtime_checks: cfg.runtime_checks,
             in_addr_of_deref: false,
             cur_mod: String::new(),
@@ -1242,6 +1247,14 @@ impl Analyzer {
         self.stdlib_units.get(idx).copied().unwrap_or(false)
     }
 
+    /// Whether the current unit is a `.c3i` interface file.
+    fn in_interface(&self) -> bool {
+        self.interface_units
+            .get(self.cur_unit_idx)
+            .copied()
+            .unwrap_or(false)
+    }
+
     pub(crate) fn err(&mut self, span: Span, msg: impl Into<String>) {
         let mut e = C3Error::new(Phase::Sema, span, msg);
         if let Some(fname) = self.unit_files.get(self.cur_unit_idx)
@@ -1661,6 +1674,7 @@ impl Analyzer {
         self.unit_files = units.iter().map(|u| u.file_name.clone()).collect();
         self.unit_external_only = units.iter().map(|u| u.external_only).collect();
         self.stdlib_units = units.iter().map(|u| u.is_stdlib).collect();
+        self.interface_units = units.iter().map(|u| u.is_interface).collect();
         self.resolve_feature_defs(units);
         // Pass 1: collect generic templates & partition concrete sections into unconditional vs @if-gated.
         let mut concrete_sections: Vec<(usize, String, ModuleSection)> = Vec::new();
@@ -3440,7 +3454,9 @@ impl Analyzer {
                         .get(self.cur_unit_idx)
                         .copied()
                         .unwrap_or(false);
-                    let is_extern = gv.is_extern || (ext_only && (is_exported || is_tu_public));
+                    let is_extern = gv.is_extern
+                        || self.in_interface()
+                        || (ext_only && (is_exported || is_tu_public));
                     let link_name = self
                         .eval_attr_string(&gv_attrs, "cname")
                         .or_else(|| self.eval_attr_string(&gv_attrs, "extern"))
@@ -3691,7 +3707,7 @@ impl Analyzer {
             .or_else(|| self.eval_attr_string(&f_attrs, "extern"))
             .or_else(|| self.eval_attr_string(&f_attrs, "export"))
             .unwrap_or_else(|| {
-                if f.is_extern || f.body.is_none() {
+                if f.is_extern || (f.body.is_none() && !self.in_interface()) {
                     f.name.clone()
                 } else if is_exported {
                     self.export_extern_name(mname, &f.name, receiver)

@@ -107,7 +107,11 @@ pub(crate) enum SourceKind {
     #[cfg(feature = "hare")]
     Hare,
     #[cfg(feature = "c3")]
-    C3,
+    C3 {
+        /// A `.c3i` interface file: its declarations name another object's
+        /// definitions.
+        interface: bool,
+    },
     #[cfg(feature = "zig")]
     Zig,
     #[cfg(feature = "fortran")]
@@ -134,7 +138,9 @@ impl SourceKind {
             #[cfg(feature = "hare")]
             "ha" => SourceKind::Hare,
             #[cfg(feature = "c3")]
-            "c3" | "c3i" => SourceKind::C3,
+            "c3" => SourceKind::C3 { interface: false },
+            #[cfg(feature = "c3")]
+            "c3i" => SourceKind::C3 { interface: true },
             #[cfg(feature = "zig")]
             "zig" => SourceKind::Zig,
             #[cfg(feature = "fortran")]
@@ -187,7 +193,7 @@ impl SourceKind {
 
     #[cfg(feature = "c3")]
     pub(crate) fn is_c3(self) -> bool {
-        matches!(self, SourceKind::C3)
+        matches!(self, SourceKind::C3 { .. })
     }
 
     #[cfg(feature = "zig")]

@@ -1767,6 +1767,40 @@ fn c3_user_modules_with_standard_names_are_defined_in_their_own_object() {
     }
 }
 
+/// A `.c3i` interface file declares definitions another object holds:
+/// its variables and bodiless functions, methods and generic functions
+/// included, take the names their definitions have, an `@export` its
+/// external name, and an `extern fn` its C name.
+#[test]
+fn c3_interface_declarations_link_to_their_definitions() {
+    let dir = TempDir::new("badc-cli-c3-interface");
+    let lib = "module mylib::extra;\nimport g;\nint counter = 5;\nstruct Foo { int v; }\n\
+               fn int Foo.get(&self) => self.v;\nfn int twice(int x) => 2 * x;\n\
+               fn int ex1() @export => 11;\nfn int ex2() @export(\"ex_two\") => 12;\n\
+               fn int use_id() @export => g::id{int}(1);\n\
+               module g <Type> @export;\nfn Type id(Type x) => x;\n";
+    let iface = "module mylib::extra;\nint counter;\nstruct Foo { int v; }\n\
+                 fn int Foo.get(&self);\nfn int twice(int x);\nfn int ex1() @export;\n\
+                 fn int ex2() @export(\"ex_two\");\nextern fn int abs(int x);\n\
+                 module g <Type> @export;\nfn Type id(Type x);\n";
+    let app = "module app;\nimport mylib::extra, g;\nfn int main() {\n\
+               Foo f = { 3 };\n\
+               return extra::twice(4) + extra::counter + f.get() + extra::ex1() + extra::ex2()\n\
+               + extra::abs(-2) + g::id{int}(5) - 46;\n}\n";
+    std::fs::write(dir.join("lib.c3"), lib).unwrap();
+    std::fs::write(dir.join("lib.c3i"), iface).unwrap();
+    std::fs::write(dir.join("app.c3"), app).unwrap();
+    let build = |args: &[&str]| {
+        let out = badc().args(args).current_dir(&*dir).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "badc {args:?}:\n{err}");
+    };
+    build(&["-c", "lib.c3", "-o", "lib.o"]);
+    let exe = exe_path(&dir, "app");
+    build(&["app.c3", "lib.c3i", "lib.o", "-o", &exe.to_string_lossy()]);
+    assert_eq!(Command::new(&exe).status().unwrap().code(), Some(0));
+}
+
 #[test]
 fn c3_custom_stdlib_dir() {
     let dir = TempDir::new("badc-cli-c3-stdlib");

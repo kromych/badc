@@ -118,28 +118,15 @@ pub enum WasmLinkItem {
     Group(bool),
 }
 
-/// Link a slice of already-parsed [`WasmObject`]s into a standalone `.wasm` binary.
-pub fn link_wasm_objects(
-    objects: Vec<WasmObject>,
-    options: &WasmLinkOptions,
-) -> Result<Vec<u8>, C5Error> {
-    let items = objects
-        .into_iter()
-        .map(|obj| WasmLinkItem::Object(Box::new(obj)))
-        .collect();
-    link_wasm_items(items, options)
-}
-
-/// Link ordered objects, archives, and `--start-group`/`--end-group` groups
-/// into a standalone `.wasm` binary.
-pub fn link_wasm_items(
+pub(crate) fn link_wasm_items(
     items: Vec<WasmLinkItem>,
     options: &WasmLinkOptions,
+    runtime: &dyn LinkRuntime,
 ) -> Result<Vec<u8>, C5Error> {
     validate_options(options)?;
 
     // 1. Ingest objects, pull needed archive members, and pull on-demand compiler-rt.
-    let (objs, on_demand_start) = collect_objects(items, options)?;
+    let (objs, on_demand_start) = collect_objects(runtime, items, options)?;
     let is_wasm64 = options.target.is_wasm64();
     for obj in &objs[..on_demand_start] {
         if obj.is_wasm64 != is_wasm64 {
@@ -322,6 +309,7 @@ fn record_object_syms(
 }
 
 fn collect_objects(
+    runtime: &dyn LinkRuntime,
     items: Vec<WasmLinkItem>,
     options: &WasmLinkOptions,
 ) -> Result<(Vec<WasmObject>, usize), C5Error> {
@@ -448,6 +436,7 @@ fn collect_objects(
     let on_demand_start = objs.len();
     if options.pull_wasi_libc || options.pull_compiler_rt {
         pull_on_demand_objects(
+            runtime,
             options.target,
             options.pull_wasi_libc,
             &mut objs,
@@ -459,35 +448,32 @@ fn collect_objects(
     Ok((objs, on_demand_start))
 }
 
-/// The bundled runtime a Wasm link pulls from, kept per thread for its
-/// later links: the pool compiles a source once a name it defines is
-/// wanted, and each pulled member is lowered to an object once.
-struct RuntimePool {
-    sources: super::on_demand::OnDemandSources,
-    objects: core::cell::RefCell<BTreeMap<String, WasmObject>>,
+pub(crate) trait LinkRuntime: crate::c5::codegen::wasm::Runtime {
+    fn object(
+        &self,
+        target: Target,
+        member: &super::on_demand::Member,
+    ) -> Result<WasmObject, C5Error>;
 }
 
-impl RuntimePool {
-    /// The pool for `target`, a WASI target when the WASI C library joins.
-    fn new(target: Target) -> Self {
-        let copts = crate::c5::compiler::CompileOptions {
-            freestanding: !target.is_wasi(),
-            ..Default::default()
-        };
-        Self {
-            sources: super::on_demand::OnDemandSources::new(target, copts),
-            objects: core::cell::RefCell::new(BTreeMap::new()),
-        }
-    }
+/// Object cache for the members of one runtime on one target.
+#[derive(Default)]
+pub(crate) struct RuntimeObjects(core::cell::RefCell<BTreeMap<String, WasmObject>>);
 
+impl RuntimeObjects {
     /// The object of member `m`, lowered on first use.
-    fn object(&self, m: &super::on_demand::Member, target: Target) -> Result<WasmObject, C5Error> {
+    pub(crate) fn object(
+        &self,
+        runtime: &dyn crate::c5::codegen::wasm::Runtime,
+        m: &super::on_demand::Member,
+        target: Target,
+    ) -> Result<WasmObject, C5Error> {
         let label = if m.program.source_path.is_empty() {
             "compiler-rt"
         } else {
             m.program.source_path.as_str()
         };
-        if let Some(obj) = self.objects.borrow().get(label) {
+        if let Some(obj) = self.0.borrow().get(label) {
             return Ok(obj.clone());
         }
         let reloc_opts = NativeOptions {
@@ -498,6 +484,7 @@ impl RuntimePool {
         let mut prog = m.program.clone();
         prog.weak_refs_by_name = true;
         let build = crate::c5::codegen::wasm::lower_unit(
+            runtime,
             crate::c5::vm::run_ctfe_call,
             &prog,
             target,
@@ -505,9 +492,7 @@ impl RuntimePool {
         )?;
         let bytes = crate::c5::object::wasm::write_wasm_relocatable(&build);
         let obj = parse_wasm_object(&bytes, label)?;
-        self.objects
-            .borrow_mut()
-            .insert(label.to_string(), obj.clone());
+        self.0.borrow_mut().insert(label.to_string(), obj.clone());
         Ok(obj)
     }
 }
@@ -516,6 +501,7 @@ impl RuntimePool {
 /// members, that define a name `needed` holds, as a link pulls archive
 /// members.
 fn pull_on_demand_objects(
+    runtime: &dyn LinkRuntime,
     target: Target,
     wasi_libc: bool,
     objs: &mut Vec<WasmObject>,
@@ -533,33 +519,19 @@ fn pull_on_demand_objects(
     {
         return Ok(());
     }
-    std::thread_local! {
-        static RT: RuntimePool = RuntimePool::new(Target::Wasm32);
-        static WASI: RuntimePool = RuntimePool::new(Target::Wasm32Wasi);
-        static RT64: RuntimePool = RuntimePool::new(Target::Wasm64);
-        static WASI64: RuntimePool = RuntimePool::new(Target::Wasm64Wasi);
-    }
     let unit_target = match (target.is_wasm64(), wasi_libc) {
         (false, false) => Target::Wasm32,
         (false, true) => Target::Wasm32Wasi,
         (true, false) => Target::Wasm64,
         (true, true) => Target::Wasm64Wasi,
     };
-    let pull = |pool: &RuntimePool| {
-        super::on_demand::select(pool.sources.members()?, defined, needed, |m| {
-            let obj = pool.object(m, unit_target)?;
-            let (mut own, mut left) = (BTreeSet::new(), BTreeSet::new());
-            record_object_syms(&obj, &mut own, &mut left);
-            objs.push(obj);
-            Ok(left.into_iter().collect())
-        })
-    };
-    match unit_target {
-        Target::Wasm32Wasi => WASI.with(pull),
-        Target::Wasm64 => RT64.with(pull),
-        Target::Wasm64Wasi => WASI64.with(pull),
-        _ => RT.with(pull),
-    }
+    runtime.select(unit_target, defined, needed, &mut |m| {
+        let obj = runtime.object(unit_target, m)?;
+        let (mut own, mut left) = (BTreeSet::new(), BTreeSet::new());
+        record_object_syms(&obj, &mut own, &mut left);
+        objs.push(obj);
+        Ok(left.into_iter().collect())
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

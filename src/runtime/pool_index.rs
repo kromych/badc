@@ -8,9 +8,9 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::C5Error;
 use crate::c5::asm::asm_symbol_name;
 use crate::c5::compiler::{CompileOptions, Compiler};
-use crate::c5::error::C5Error;
 use crate::c5::target::{BinaryFormat, Target};
 
 /// The external names `body` defines when compiled for `target` under `options`.

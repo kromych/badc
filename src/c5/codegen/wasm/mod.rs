@@ -407,6 +407,7 @@ fn emit_unit_data_segments<'a>(
 /// unresolved freestanding compiler-rt helpers (`__divti3`, `__addtf3`,
 /// `__extendhfsf2`, etc.) are pulled on demand from the bundled runtime sources.
 pub(crate) fn lower_unit(
+    #[cfg(feature = "linker")] runtime: &dyn Runtime,
     evaluate: crate::c5::codegen::passes::ipsccp::CtfeEvaluator,
     program: &Program,
     target: Target,
@@ -432,7 +433,7 @@ pub(crate) fn lower_unit(
     #[cfg(feature = "linker")]
     let rt_units: Vec<(Program, Vec<FunctionSsa>)> =
         if options.output_kind != OutputKind::Relocatable {
-            pull_compiler_rt(evaluate, program, &opt.funcs, target, options)?
+            pull_compiler_rt(runtime, evaluate, program, &opt.funcs, target, options)?
         } else {
             Vec::new()
         };
@@ -843,33 +844,17 @@ pub(crate) fn lower_unit(
     })
 }
 
-/// The bundled runtime sources a Wasm link pulls on demand; the thread keeps
-/// the pool, and the members it compiled, for its later units.
+/// The runtime selects members in link order. The lowering reports
+/// the references that each selected member leaves unresolved.
 #[cfg(feature = "linker")]
-fn with_wasm_rt_pool<R>(
-    target: Target,
-    f: impl FnOnce(&crate::c5::linker::on_demand::Pool) -> Result<R, C5Error>,
-) -> Result<R, C5Error> {
-    use crate::c5::linker::OnDemandSources;
-    use core::cell::OnceCell;
-    std::thread_local! {
-        static WASM32_RT: OnceCell<OnDemandSources> = const { OnceCell::new() };
-        static WASI_RT: OnceCell<OnDemandSources> = const { OnceCell::new() };
-        static WASM64_RT: OnceCell<OnDemandSources> = const { OnceCell::new() };
-        static WASM64_WASI_RT: OnceCell<OnDemandSources> = const { OnceCell::new() };
-    }
-    let key = match target {
-        Target::Wasm32Wasi => &WASI_RT,
-        Target::Wasm64 => &WASM64_RT,
-        Target::Wasm64Wasi => &WASM64_WASI_RT,
-        _ => &WASM32_RT,
-    };
-    key.with(|cell| {
-        let sources = cell.get_or_init(|| {
-            OnDemandSources::new(target, crate::c5::compiler::CompileOptions::default())
-        });
-        f(sources.members()?)
-    })
+pub(crate) trait Runtime {
+    fn select(
+        &self,
+        target: Target,
+        defined: &mut BTreeSet<String>,
+        undefined: &mut BTreeSet<String>,
+        pull: &mut dyn FnMut(&crate::c5::program::Member) -> Result<Vec<String>, C5Error>,
+    ) -> Result<(), C5Error>;
 }
 
 #[cfg(feature = "linker")]
@@ -962,6 +947,7 @@ fn collect_unit_undefined(
 
 #[cfg(feature = "linker")]
 fn pull_compiler_rt(
+    runtime: &dyn Runtime,
     evaluate: crate::c5::codegen::passes::ipsccp::CtfeEvaluator,
     user: &Program,
     user_funcs: &[FunctionSsa],
@@ -985,33 +971,31 @@ fn pull_compiler_rt(
         return Ok(Vec::new());
     }
 
-    with_wasm_rt_pool(target, |pool| {
-        let mut result: Vec<(Program, Vec<FunctionSsa>)> = Vec::new();
-        let mut rt_opts = options.clone();
-        rt_opts.listing = false;
-        rt_opts.dump_ssa = false;
-        let resolved_imports = ResolvedImports::default();
-        crate::c5::linker::on_demand::select(pool, &mut defined, &mut undefined, |m| {
-            let mut rt_sink = Sink::new(Default::default(), m.program.diag_control.clone());
-            let opt = crate::c5::codegen::ssa::pipeline::optimize_unit(
-                evaluate,
-                &m.program,
-                target,
-                &rt_opts,
-                &resolved_imports,
-                None,
-                LowerMode::Full,
-                "wasm32",
-                &[],
-                &mut rt_sink,
-            )?;
-            let own: BTreeSet<String> = m.strong.iter().chain(&m.weak).cloned().collect();
-            let left = collect_unit_undefined(&m.program, &opt.funcs, &own);
-            result.push((m.program.clone(), opt.funcs));
-            Ok(left.into_iter().collect())
-        })?;
-        Ok(result)
-    })
+    let mut result: Vec<(Program, Vec<FunctionSsa>)> = Vec::new();
+    let mut rt_opts = options.clone();
+    rt_opts.listing = false;
+    rt_opts.dump_ssa = false;
+    let resolved_imports = ResolvedImports::default();
+    runtime.select(target, &mut defined, &mut undefined, &mut |m| {
+        let mut rt_sink = Sink::new(Default::default(), m.program.diag_control.clone());
+        let opt = crate::c5::codegen::ssa::pipeline::optimize_unit(
+            evaluate,
+            &m.program,
+            target,
+            &rt_opts,
+            &resolved_imports,
+            None,
+            LowerMode::Full,
+            "wasm32",
+            &[],
+            &mut rt_sink,
+        )?;
+        let own: BTreeSet<String> = m.strong.iter().chain(&m.weak).cloned().collect();
+        let left = collect_unit_undefined(&m.program, &opt.funcs, &own);
+        result.push((m.program.clone(), opt.funcs));
+        Ok(left.into_iter().collect())
+    })?;
+    Ok(result)
 }
 
 fn is_call_variadic(inst: &Inst, unit_idx: usize, ctx: &ModuleCtx<'_>) -> bool {

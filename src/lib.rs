@@ -140,6 +140,9 @@ pub const OUTPUT_MARKER: &str = version_line!();
 #[cfg(feature = "c3")]
 pub mod c3;
 pub mod c5;
+#[cfg(feature = "native-emit")]
+mod emit;
+mod execute;
 #[cfg(feature = "fortran")]
 pub mod fortran;
 #[cfg(feature = "hare")]
@@ -148,6 +151,8 @@ pub mod hash;
 #[cfg(feature = "modula2")]
 pub mod m2;
 pub mod math;
+#[cfg(feature = "linker")]
+mod runtime;
 #[cfg(feature = "zig")]
 pub mod zig;
 

@@ -254,25 +254,6 @@ impl Linked {
             target,
         }
     }
-
-    /// [`Linked::new`] joining the target's on-demand sources as a native
-    /// link joins them.
-    fn with_default_sources(
-        program: Program,
-        debug: bool,
-        host_supplies: &dyn Fn(&str) -> bool,
-    ) -> Self {
-        #[cfg(feature = "linker")]
-        {
-            let sources = crate::c5::linker::OnDemandSources::new(
-                program.target,
-                crate::c5::compiler::CompileOptions::default(),
-            );
-            Self::new(program, Some(&sources), debug, host_supplies)
-        }
-        #[cfg(not(feature = "linker"))]
-        Self::new(program, None, debug, host_supplies)
-    }
 }
 
 /// The name the interpreter runs a call through the binding `b` by: the export it binds, in
@@ -385,37 +366,17 @@ fn bind_interpreter_library(
     supplied_bindings
 }
 
-/// `Vm::new` is only available with the `std` feature; it picks the
-/// `StdHost` adapter as the default. In `no_std`, callers must use
-/// [`Vm::with_host`] and supply their own host.
-#[cfg(feature = "std")]
-impl Vm<super::host::StdHost> {
-    /// Construct a `Vm` with the default (std-backed) host. Trace is
-    /// off by default -- chain [`Vm::with_trace`] to opt in.
-    pub fn new(program: Program) -> Self {
-        Self::with_host(program, super::host::StdHost::default())
-    }
-}
-
 impl<H: Host> Vm<H> {
-    /// Construct a `Vm` with an explicit `Host`. Required in `no_std`
-    /// where there's no default; convenient in `std` for tests that
-    /// want to stub IO. Trace defaults to off.
-    /// The target's on-demand sources join as [`Vm::with_sources`] joins them.
-    pub fn with_host(program: Program, host: H) -> Self {
-        let linked = Linked::with_default_sources(program, false, &|n| host.supplies_ext(n));
-        Self::from_linked(linked, host)
-    }
-
-    /// [`Vm::with_host`] joining `sources` as a native link joins them, for
-    /// the names the interpreter's own library does not supply.
-    #[cfg(feature = "linker")]
-    pub fn with_sources(
+    pub(crate) fn with_runtime(
         program: Program,
         host: H,
-        sources: &crate::c5::linker::OnDemandSources,
+        #[cfg(feature = "linker")] sources: &dyn crate::c5::linker::on_demand::RuntimeSources,
     ) -> Self {
-        let linked = Linked::new(program, Some(sources), false, &|n| host.supplies_ext(n));
+        #[cfg(feature = "linker")]
+        let sources = Some(sources);
+        #[cfg(not(feature = "linker"))]
+        let sources = None;
+        let linked = Linked::new(program, sources, false, &|n| host.supplies_ext(n));
         Self::from_linked(linked, host)
     }
 

@@ -11,12 +11,11 @@ use super::{Compiler, fixture_tables, load_fixture, unique_temp_path};
 use crate::c5::codegen::{NativeOptions, OutputKind};
 use crate::c5::compiler::{AutoVarInit, CompileOptions};
 use crate::c5::diag::Code;
-use crate::c5::linker::{
-    WasmLinkItem, WasmLinkOptions, WasmObject, link_wasm_items, parse_wasm_object,
-};
-use crate::c5::object::{Machine, dwarf_read, emit_native_reporting};
-use crate::c5::runtime::embedded_runtime;
+use crate::c5::object::{Machine, dwarf_read};
 use crate::c5::target::Target;
+use crate::emit_native_reporting;
+use crate::runtime::embedded_runtime;
+use crate::{WasmLinkItem, WasmLinkOptions, WasmObject, link_wasm_items, parse_wasm_object};
 
 fn cached_wasi_runtime_obj() -> &'static WasmObject {
     static RT: OnceLock<WasmObject> = OnceLock::new();
@@ -1371,8 +1370,8 @@ fn wasi_libm_matches_the_interpreters_bits() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release builds run it")]
 fn each_wasm_on_demand_sources_index_lists_the_names_it_defines() {
+    use crate::OnDemandSources;
     use crate::c5::codegen::wasm::reloc::sym_flag;
-    use crate::c5::linker::on_demand::OnDemandSources;
     use alloc::collections::BTreeSet;
     let mut wrong = Vec::new();
     for target in Target::ALL.into_iter().filter(|t| t.is_wasm()) {
@@ -1401,6 +1400,7 @@ fn each_wasm_on_demand_sources_index_lists_the_names_it_defines() {
                 ..Default::default()
             };
             let build = crate::c5::codegen::wasm::lower_unit(
+                &crate::runtime::BundledRuntime,
                 crate::c5::vm::run_ctfe_call,
                 &program,
                 target,

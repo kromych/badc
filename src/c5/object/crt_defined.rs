@@ -97,13 +97,13 @@ mod tests {
 
     const WINDOWS: [Target; 2] = [Target::WindowsX64, Target::WindowsAarch64];
 
-    /// Each list, then [`crate::c5::runtime::CRT_INTERPOSERS`].
+    /// Each list, then [`crate::runtime::CRT_INTERPOSERS`].
     fn lists() -> [(&'static str, &'static [&'static str]); 4] {
         [
             ("CRT_DEFINED", CRT_DEFINED),
             ("STREAM_INTERFACE", STREAM_INTERFACE),
             ("HEADER_INLINE", HEADER_INLINE),
-            ("CRT_INTERPOSERS", &crate::c5::runtime::CRT_INTERPOSERS),
+            ("CRT_INTERPOSERS", &crate::runtime::CRT_INTERPOSERS),
         ]
     }
 
@@ -168,7 +168,7 @@ mod tests {
         let (mut wrong, mut found) = (Vec::new(), BTreeSet::<&str>::new());
         for target in WINDOWS {
             let (mut strong, mut weak) = (BTreeSet::new(), BTreeSet::new());
-            for (member, body) in crate::c5::runtime::embedded_libc() {
+            for (member, body) in crate::runtime::embedded_libc() {
                 let program = Compiler::with_options(body.to_string(), target, options.clone());
                 let (s, w) = program.compile().expect(member).external_definitions();
                 strong.extend(s);

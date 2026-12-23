@@ -1,6 +1,6 @@
 //! In-process runs join the on-demand sources as a native link joins them.
 
-use crate::c5::linker::OnDemandSources;
+use crate::OnDemandSources;
 use crate::{CompileOptions, Compiler, StdHost, Target, Vm};
 
 /// `<d.c>`, which nothing asks for, would end the run with 99.
@@ -522,8 +522,8 @@ fn each_on_demand_sources_index_lists_the_names_it_defines() {
         base().with_optimize(true),
         base().with_no_fp_regs(true),
     ];
-    let sources = crate::c5::runtime::embedded_compiler_rt().iter();
-    let sources: alloc::vec::Vec<_> = sources.chain(crate::c5::runtime::embedded_libc()).collect();
+    let sources = crate::runtime::embedded_compiler_rt().iter();
+    let sources: alloc::vec::Vec<_> = sources.chain(crate::runtime::embedded_libc()).collect();
     let mut wrong = alloc::vec::Vec::new();
     for target in Target::NATIVE {
         for (i, options) in settings.iter().enumerate() {
@@ -608,8 +608,8 @@ fn no_c_library_binding_names_what_a_libc_member_defines() {
     let options = (CompileOptions::default())
         .with_no_entry_point(true)
         .with_own_source(true);
-    let sources = crate::c5::runtime::embedded_compiler_rt().iter();
-    let sources: alloc::vec::Vec<_> = sources.chain(crate::c5::runtime::embedded_libc()).collect();
+    let sources = crate::runtime::embedded_compiler_rt().iter();
+    let sources: alloc::vec::Vec<_> = sources.chain(crate::runtime::embedded_libc()).collect();
     let mut wrong = alloc::vec::Vec::new();
     for target in Target::NATIVE {
         let mut defined = alloc::collections::BTreeMap::new();
@@ -637,7 +637,7 @@ fn no_c_library_binding_names_what_a_libc_member_defines() {
             bound.push((refers.to_string(), "the C library table"));
         }
         let pe = target.binary_format() == crate::c5::target::BinaryFormat::Pe;
-        for name in crate::c5::runtime::CRT_INTERPOSERS.iter().filter(|_| pe) {
+        for name in crate::runtime::CRT_INTERPOSERS.iter().filter(|_| pe) {
             if !defined.contains_key(*name) {
                 wrong.push(alloc::format!(
                     "{target:?}: no libc member defines `{name}`"
@@ -645,7 +645,7 @@ fn no_c_library_binding_names_what_a_libc_member_defines() {
             }
         }
         for (name, by) in bound {
-            let interposed = crate::c5::runtime::CRT_INTERPOSERS.contains(&name.as_str());
+            let interposed = crate::runtime::CRT_INTERPOSERS.contains(&name.as_str());
             if let Some(member) = defined.get(&name).filter(|_| !interposed) {
                 wrong.push(alloc::format!(
                     "{target:?}: `{name}` bound by {by}, defined by {member}"

@@ -125,29 +125,11 @@ pub fn host_environment() -> *const *const core::ffi::c_char {
     }
 }
 
-/// Compile, lower, and run `program` in-process. Returns the exit
-/// code as it would appear from a child process. `args` becomes the
-/// hosted program's argv. Discards what the lowering reports; a
-/// caller with a diagnostic configuration passes a reporter to
-/// [`jit_run_with_options`].
-pub fn jit_run(program: &Program, args: &[String]) -> Result<i32, C5Error> {
-    jit_run_with_options(program, args, NativeOptions::default(), &mut |_| {})
-}
-
-/// Variant of [`jit_run`] that accepts user-controllable
-/// [`NativeOptions`]. `optimize` runs the SSA optimization passes
-/// before lowering (the same passes the native `-O` path uses, since
-/// both share `x86_64::lower` / `aarch64::lower`); the other knobs
-/// control `OutputKind`, DWARF emission, and so on.
-///
-/// `report` takes each diagnostic the lowering produced, before the
-/// image runs: the image may call `exit`, which ends the process, so
-/// a report cannot ride the return value. A row the command line
-/// raised to an error fails the lowering instead.
-pub fn jit_run_with_options(
+pub(crate) fn run(
     program: &Program,
     args: &[String],
     options: NativeOptions,
+    #[cfg(feature = "linker")] sources: &dyn crate::c5::linker::on_demand::RuntimeSources,
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<i32, C5Error> {
     if program.target.is_wasm() {
@@ -165,15 +147,9 @@ pub fn jit_run_with_options(
         ),
     ))]
     {
-        #[cfg(feature = "linker")]
-        {
-            let front =
-                crate::c5::compiler::CompileOptions::default().with_optimize(options.optimize);
-            let sources = crate::c5::linker::OnDemandSources::new(Target::host(), front);
-            jit_impl::jit_run(program, args, options, Some(&sources), report)
-        }
         #[cfg(not(feature = "linker"))]
-        jit_impl::jit_run(program, args, options, None, report)
+        let sources = None;
+        jit_impl::jit_run(program, args, options, sources, report)
     }
     #[cfg(not(all(
         feature = "std",
@@ -184,51 +160,13 @@ pub fn jit_run_with_options(
         ),
     )))]
     {
+        #[cfg(feature = "linker")]
+        let _ = sources;
         let _ = (program, args, options, report);
         Err(C5Error::internal(
             "JIT: requires the `std` feature on Linux (any arch), \
              macOS/aarch64, or Windows (x86_64 / aarch64)",
         ))
-    }
-}
-
-/// [`jit_run_with_options`] joining `sources` as a native link joins them.
-#[cfg(feature = "linker")]
-pub fn jit_run_with_sources(
-    program: &Program,
-    args: &[String],
-    options: NativeOptions,
-    sources: &crate::c5::linker::OnDemandSources,
-    report: &mut dyn FnMut(&Diagnostic),
-) -> Result<i32, C5Error> {
-    if program.target.is_wasm() {
-        return Err(C5Error::hard(
-            crate::c5::diag::Code::UNSUPPORTED,
-            "JIT is not supported for WebAssembly",
-        ));
-    }
-    #[cfg(all(
-        feature = "std",
-        any(
-            target_os = "linux",
-            all(target_os = "macos", target_arch = "aarch64"),
-            target_os = "windows",
-        ),
-    ))]
-    {
-        jit_impl::jit_run(program, args, options, Some(sources), report)
-    }
-    #[cfg(not(all(
-        feature = "std",
-        any(
-            target_os = "linux",
-            all(target_os = "macos", target_arch = "aarch64"),
-            target_os = "windows",
-        ),
-    )))]
-    {
-        let _ = sources;
-        jit_run_with_options(program, args, options, report)
     }
 }
 
@@ -328,13 +266,10 @@ impl Drop for JitModule {
     }
 }
 
-/// Map `program` into this process for the host and run its constructors,
-/// without running `main`; `report` takes each diagnostic the lowering
-/// produced. A program without `main` is compiled with
-/// `CompileOptions::with_no_entry_point`.
-pub fn jit_load(
+pub(crate) fn jit_load(
     program: &Program,
     options: NativeOptions,
+    #[cfg(feature = "linker")] sources: &dyn crate::c5::linker::on_demand::RuntimeSources,
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<JitModule, C5Error> {
     #[cfg(all(
@@ -346,13 +281,6 @@ pub fn jit_load(
         ),
     ))]
     {
-        #[cfg(feature = "linker")]
-        let sources = crate::c5::linker::OnDemandSources::new(
-            Target::host(),
-            crate::c5::compiler::CompileOptions::default().with_optimize(options.optimize),
-        );
-        #[cfg(feature = "linker")]
-        let sources = Some(&sources);
         #[cfg(not(feature = "linker"))]
         let sources = None;
         let loaded = jit_impl::load(program, options, sources, report, false)?;
@@ -368,6 +296,8 @@ pub fn jit_load(
         ),
     )))]
     {
+        #[cfg(feature = "linker")]
+        let _ = sources;
         let _ = (program, options, report);
         Err(C5Error::internal(
             "JIT: requires the `std` feature on Linux (any arch), \
@@ -437,14 +367,11 @@ impl JitProcess {
     }
 }
 
-/// Map `program` into this process for the host to own it, joining
-/// `sources` as a native link joins them; `report` takes each diagnostic
-/// the lowering produced.
 #[cfg(feature = "linker")]
-pub fn jit_load_process(
+pub(crate) fn jit_load_process(
     program: &Program,
     options: NativeOptions,
-    sources: &crate::c5::linker::OnDemandSources,
+    sources: &dyn crate::c5::linker::on_demand::RuntimeSources,
     report: &mut dyn FnMut(&Diagnostic),
 ) -> Result<JitProcess, C5Error> {
     #[cfg(all(
@@ -456,7 +383,7 @@ pub fn jit_load_process(
         ),
     ))]
     {
-        let process = jit_impl::load_process(program, options, Some(sources), report)?;
+        let process = jit_impl::load_process(program, options, sources, report)?;
         Ok(JitProcess { process })
     }
     #[cfg(not(all(
@@ -1005,7 +932,7 @@ mod jit_impl {
 
     /// The on-demand sources a run may join; none without the linker.
     #[cfg(feature = "linker")]
-    pub(super) type Sources<'a> = Option<&'a crate::c5::linker::OnDemandSources>;
+    pub(super) type Sources<'a> = &'a dyn crate::c5::linker::on_demand::RuntimeSources;
     #[cfg(not(feature = "linker"))]
     pub(super) type Sources<'a> = Option<&'a core::convert::Infallible>;
 
@@ -1372,12 +1299,12 @@ mod jit_impl {
         // A name `-u` lists is one the run references; only a member can
         // define it.
         let mut stalled = false;
-        for n in sources.map_or(&[][..], |s| s.required()) {
+        for n in sources.required() {
             if !defined.contains(n) {
                 stalled |= undefined.insert(n.clone());
             }
         }
-        let mut libc = crate::c5::linker::TargetCLibrary::new(target);
+        let mut libc = sources.library(target);
         for n in &undefined {
             stalled |= !(n.starts_with("__imp_")
                 || crate::c5::linker::link_resolves_symbol(n)
@@ -1386,7 +1313,7 @@ mod jit_impl {
         let mut spellings: Spellings = (undefined.iter())
             .filter_map(|n| Some((n.clone(), String::from(libc.export_symbol(n)?))))
             .collect();
-        if let Some(sources) = sources.filter(|_| stalled) {
+        if stalled {
             let members = sources.members()?;
             let mut embedded_opts = options.clone().for_embedded_sources();
             embedded_opts.dump_ssa = false;
@@ -1822,10 +1749,7 @@ mod jit_impl {
         };
         #[cfg(feature = "linker")]
         let (units, spellings, supplied) = {
-            let joined = match sources {
-                Some(sources) => sources.joined_units(program)?,
-                None => None,
-            };
+            let joined = sources.joined_units(program)?;
             let units = (joined
                 .as_deref()
                 .unwrap_or(core::slice::from_ref(program))
@@ -1889,7 +1813,7 @@ mod jit_impl {
         }
 
         #[cfg(feature = "linker")]
-        let ahead = sources.map_or(0, |s| s.ahead());
+        let ahead = sources.ahead();
         #[cfg(not(feature = "linker"))]
         let ahead = 0;
         let place = |i: usize| crate::c5::joined::link_position(i, ahead);
@@ -4162,7 +4086,11 @@ mod jit_impl {
             let far: u64 = 0x3000_0000_0000;
             crate::c5::codegen::DATA_AT.with(|a| a.set(far));
             let options = crate::NativeOptions::default();
-            let loaded = load(&program, options, None, &mut |_| {}, false);
+            #[cfg(feature = "linker")]
+            let sources = &crate::OnDemandSources::of(crate::Target::host(), &[]);
+            #[cfg(not(feature = "linker"))]
+            let sources = None;
+            let loaded = load(&program, options, sources, &mut |_| {}, false);
             crate::c5::codegen::DATA_AT.with(|a| a.set(0));
             let loaded = loaded.expect("loads");
             let (unit, at) = (&loaded.bound[0], &loaded.placed[0]);

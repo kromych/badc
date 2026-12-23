@@ -52,7 +52,7 @@ mod c_library;
 #[cfg(feature = "c3")]
 pub(crate) use asm_writes::asm_template_writes;
 pub use c_library::CExport;
-mod jit;
+pub(crate) mod jit;
 pub(crate) mod listing;
 pub(crate) mod magic;
 pub(crate) mod map_syms;
@@ -104,9 +104,7 @@ pub(crate) fn require_whole_addr(part: AddrPart, label: &str) -> Result<(), erro
 pub(crate) use jit::RELEASE_WAITS;
 #[cfg(test)]
 pub(crate) use jit::{DATA_AT, FAIL_ONCE_PLACED};
-pub use jit::{JitModule, JitProcess, host_environment, jit_load, jit_run, jit_run_with_options};
-#[cfg(feature = "linker")]
-pub use jit::{jit_load_process, jit_run_with_sources};
+pub use jit::{JitModule, JitProcess, host_environment};
 
 pub use crate::c5::object::elf_class::ElfClass;
 

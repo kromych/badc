@@ -3162,7 +3162,7 @@ fn windows_bindings_name_exports_of_their_dlls() {
     };
     let mut host = crate::StdHost::default();
     let mut missing = alloc::vec::Vec::new();
-    for (dll, symbol) in crate::c5::linker::library_bindings(target) {
+    for (dll, symbol) in crate::library_bindings(target) {
         let handle = host.dlopen(Some(&dll), 0);
         if handle == 0 || host.dlsym(handle, &symbol) == 0 {
             missing.push(alloc::format!("{dll} {symbol}"));
@@ -3205,7 +3205,7 @@ fn posix_bindings_name_exports_of_their_libraries() {
         crate::c5::target::Machine::X86_64
     };
     let mut missing = alloc::vec::Vec::new();
-    for (library, symbol) in crate::c5::linker::library_bindings(target) {
+    for (library, symbol) in crate::library_bindings(target) {
         let node = crate::c5::object::so_versions::manifest_version(machine, &library, &symbol);
         if let (Some(host), Some(need)) = (glibc, node.and_then(|v| v.strip_prefix("GLIBC_")))
             && release(need).is_some_and(|need| need > host)

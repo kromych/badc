@@ -73,8 +73,7 @@ pub(crate) mod map;
 pub(crate) mod object;
 #[cfg(feature = "std")]
 pub(crate) mod on_demand;
-#[cfg(feature = "std")]
-mod pool_index;
+
 #[cfg(feature = "std")]
 pub(crate) mod relocatable;
 #[cfg(feature = "std")]
@@ -181,9 +180,7 @@ pub use object::{
     parse_native_object, parse_native_object_for, parse_shared_library,
 };
 #[cfg(feature = "std")]
-pub use on_demand::{OnDemandSources, map_concurrently};
-#[cfg(feature = "std")]
-pub use pool_index::source_definitions;
+pub use on_demand::map_concurrently;
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
 pub use relocatable::{
@@ -199,12 +196,10 @@ pub use synth_build::{
 pub use system_dlls::system_dll;
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
-pub use target_libc::{TargetCLibrary, c_library_part, c_library_table, library_bindings};
+pub use target_libc::{TargetCLibrary, c_library_part};
 #[cfg(all(feature = "std", feature = "target-wasm"))]
 #[allow(unused_imports)]
-pub use wasm_link::{
-    WasmArchiveMember, WasmLinkItem, WasmLinkOptions, link_wasm_items, link_wasm_objects,
-};
+pub use wasm_link::{WasmArchiveMember, WasmLinkItem, WasmLinkOptions};
 #[cfg(all(feature = "std", feature = "target-wasm"))]
 #[allow(unused_imports)]
 pub use wasm_object::{

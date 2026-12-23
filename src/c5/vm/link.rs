@@ -238,7 +238,7 @@ impl VmUnit {
 
 /// The on-demand sources a run may join; there are none without the linker.
 #[cfg(feature = "linker")]
-pub(super) type Sources<'a> = Option<&'a crate::c5::linker::OnDemandSources>;
+pub(super) type Sources<'a> = Option<&'a dyn crate::c5::linker::on_demand::RuntimeSources>;
 #[cfg(not(feature = "linker"))]
 pub(super) type Sources<'a> = Option<&'a core::convert::Infallible>;
 
@@ -269,7 +269,7 @@ pub(super) fn units(
 #[cfg(feature = "linker")]
 fn pull_members(
     mut units: Vec<VmUnit>,
-    sources: &crate::c5::linker::OnDemandSources,
+    sources: &dyn crate::c5::linker::on_demand::RuntimeSources,
     host_supplies: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<VmUnit>, C5Error> {
     let mut defined: BTreeSet<String> = BTreeSet::new();

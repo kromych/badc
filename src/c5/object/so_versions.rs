@@ -267,11 +267,11 @@ fn parse_versioned_exports(bytes: &[u8]) -> Option<BTreeMap<String, String>> {
 mod tests {
     use super::*;
     #[cfg(feature = "linker")]
-    use crate::c5::linker::target_libc::library_bindings;
-    #[cfg(feature = "linker")]
     use crate::c5::preprocessor::Preprocessor;
     #[cfg(feature = "linker")]
     use crate::c5::target::Target;
+    #[cfg(feature = "linker")]
+    use crate::library_bindings;
     #[cfg(feature = "linker")]
     use alloc::vec::Vec;
 

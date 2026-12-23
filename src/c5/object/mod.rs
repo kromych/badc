@@ -234,32 +234,6 @@ pub(crate) struct StreamPlacement {
     pub(crate) tls: Option<u64>,
 }
 
-#[cfg(feature = "native-emit")]
-pub fn emit_native(program: &Program, target: Target) -> Result<Vec<u8>, C5Error> {
-    emit_native_with_options(program, target, NativeOptions::default())
-}
-
-/// Variant of [`emit_native`] that accepts user-controllable
-/// [`NativeOptions`].
-#[cfg(feature = "native-emit")]
-pub fn emit_native_with_options(
-    program: &Program,
-    target: Target,
-    options: NativeOptions,
-) -> Result<Vec<u8>, C5Error> {
-    emit_native_with_options_owned(program.clone(), target, options)
-}
-
-/// [`emit_native_with_options`] taking the program by value.
-#[cfg(feature = "native-emit")]
-pub fn emit_native_with_options_owned(
-    program: Program,
-    target: Target,
-    options: NativeOptions,
-) -> Result<Vec<u8>, C5Error> {
-    emit_native_with_options_named(program, target, options, None)
-}
-
 /// Resolve function-body inline-asm symbol-operand sites (aarch64) on a
 /// single-TU final image; a name in `weak_names` no input defines is 0.
 #[cfg(feature = "native-emit")]
@@ -520,38 +494,23 @@ fn bss_segregation_disabled() -> bool {
     }
 }
 
-/// Variant of [`emit_native_with_options`] that records the shared
-/// library's own name in the image (PE export-directory Name, Mach-O
-/// `LC_ID_DYLIB` install name) so a consumer linking against it by name
-/// references the file it loads at runtime. Discards the lowering's
-/// diagnostics; see [`emit_native_reporting`].
 #[cfg(feature = "native-emit")]
-pub fn emit_native_with_options_named(
+pub(crate) fn emit_native_reporting(
     program: Program,
     target: Target,
     options: NativeOptions,
     shared_lib_name: Option<&str>,
-) -> Result<Vec<u8>, C5Error> {
-    emit_native_reporting(program, target, options, shared_lib_name).map(|e| {
-        crate::c5::codegen::print_ssa_dump(&e.ssa_dump);
-        e.image
-    })
-}
-
-/// [`emit_native_with_options_named`] handing the lowering's
-/// diagnostics to the caller, which prints them at the level each
-/// resolved to. The entries returning the bytes alone drop them: a
-/// caller that supplied no `NativeOptions::diag` has nothing to say
-/// about them.
-#[cfg(feature = "native-emit")]
-pub fn emit_native_reporting(
-    program: Program,
-    target: Target,
-    options: NativeOptions,
-    shared_lib_name: Option<&str>,
+    #[cfg(all(feature = "linker", feature = "target-wasm"))]
+    runtime: &dyn crate::c5::codegen::wasm::Runtime,
 ) -> Result<NativeEmit, C5Error> {
     if target.is_wasm() {
-        return emit_wasm_reporting(program, target, options);
+        return emit_wasm_reporting(
+            program,
+            target,
+            options,
+            #[cfg(all(feature = "linker", feature = "target-wasm"))]
+            runtime,
+        );
     }
     let output_kind = options.output_kind;
     let freed_by_exit = options.freed_by_exit;
@@ -665,6 +624,8 @@ fn emit_wasm_reporting(
     mut program: Program,
     target: Target,
     options: NativeOptions,
+    #[cfg(all(feature = "linker", feature = "target-wasm"))]
+    runtime: &dyn crate::c5::codegen::wasm::Runtime,
 ) -> Result<NativeEmit, C5Error> {
     if options.listing && !cfg!(feature = "listing") {
         return Err(C5Error::hard(
@@ -693,6 +654,8 @@ fn emit_wasm_reporting(
         }
         program.weak_refs_by_name = options.output_kind == OutputKind::Relocatable;
         let build = crate::c5::codegen::wasm::lower_unit(
+            #[cfg(feature = "linker")]
+            runtime,
             crate::c5::vm::run_ctfe_call,
             &program,
             target,
@@ -898,7 +861,13 @@ pub(crate) fn single_tu_image_for_test(
     options: NativeOptions,
 ) -> Result<(NativeImage, SingleTuRegions), C5Error> {
     if target.is_wasm() {
-        let emitted = emit_wasm_reporting(program.clone(), target, options)?;
+        let emitted = emit_wasm_reporting(
+            program.clone(),
+            target,
+            options,
+            #[cfg(all(feature = "linker", feature = "target-wasm"))]
+            &crate::runtime::BundledRuntime,
+        )?;
         let regions = SingleTuRegions {
             ro_len: program.data_ro_len,
             relro_len: program.data_relro_len,

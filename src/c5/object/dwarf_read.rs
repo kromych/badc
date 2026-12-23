@@ -30,7 +30,7 @@ pub(crate) fn elf_debug_info(
     target: crate::c5::target::Target,
 ) -> DebugInfo {
     let options = crate::NativeOptions::new().with_debug_info(true);
-    let image = super::emit_native_with_options(program, target, options).expect("emits");
+    let image = crate::emit_native_with_options(program, target, options).expect("emits");
     let u16_at = |o: usize| usize::from(u16::from_le_bytes([image[o], image[o + 1]]));
     let u64_at = |o: usize| u64::from_le_bytes(image[o..o + 8].try_into().unwrap()) as usize;
     let (shoff, shentsize, shnum) = (u64_at(0x28), u16_at(0x3A), u16_at(0x3C));

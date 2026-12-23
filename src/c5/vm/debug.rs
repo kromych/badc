@@ -541,28 +541,17 @@ pub struct VmDebugger<H: Host> {
     host_suspended: Option<u64>,
 }
 
-#[cfg(feature = "std")]
-impl VmDebugger<crate::c5::host::StdHost> {
-    pub fn new(program: Program) -> Self {
-        Self::with_host(program, crate::c5::host::StdHost::default())
-    }
-}
-
 impl<H: Host> VmDebugger<H> {
-    /// As [`super::Vm::with_host`].
-    pub fn with_host(program: Program, host: H) -> Self {
-        let linked = Linked::with_default_sources(program, true, &|n| host.supplies_ext(n));
-        Self::from_linked(linked, host)
-    }
-
-    /// As [`super::Vm::with_sources`].
-    #[cfg(feature = "linker")]
-    pub fn with_sources(
+    pub(crate) fn with_runtime(
         program: Program,
         host: H,
-        sources: &crate::c5::linker::OnDemandSources,
+        #[cfg(feature = "linker")] sources: &dyn crate::c5::linker::on_demand::RuntimeSources,
     ) -> Self {
-        let linked = Linked::new(program, Some(sources), true, &|n| host.supplies_ext(n));
+        #[cfg(feature = "linker")]
+        let sources = Some(sources);
+        #[cfg(not(feature = "linker"))]
+        let sources = None;
+        let linked = Linked::new(program, sources, true, &|n| host.supplies_ext(n));
         Self::from_linked(linked, host)
     }
 

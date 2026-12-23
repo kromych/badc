@@ -799,7 +799,7 @@ fn word_end(bytes: &[u8], mut i: usize) -> usize {
 /// different headers (`_exit` to msvcrt in `<stdlib.h>`, to the C
 /// library in `<unistd.h>`), so a caller resolving a binding for one
 /// target has to see them all.
-pub(super) fn headers_declaring(name: &str) -> &'static [&'static str] {
+pub(crate) fn headers_declaring(name: &str) -> &'static [&'static str] {
     BINDING_TO_HEADER
         .binary_search_by_key(&name, |&(n, _)| n)
         .ok()
@@ -808,7 +808,7 @@ pub(super) fn headers_declaring(name: &str) -> &'static [&'static str] {
 
 /// Every header with a `#pragma binding` whose library symbol is `name`, or
 /// whose Mach-O symbol `name` names, where that is not the local name.
-pub(super) fn headers_binding_symbol(name: &str) -> &'static [&'static str] {
+pub(crate) fn headers_binding_symbol(name: &str) -> &'static [&'static str] {
     SYMBOL_TO_HEADER
         .binary_search_by_key(&name, |&(n, _)| n)
         .ok()

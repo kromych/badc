@@ -8,8 +8,8 @@ use super::{Compiler, fixture_tables, load_fixture};
 use crate::c5::codegen::{NativeOptions, OutputKind};
 use crate::c5::compiler::{AutoVarInit, CompileOptions};
 use crate::c5::diag::Code;
-use crate::c5::object::{NativeEmit, emit_native_reporting};
 use crate::c5::target::Target;
+use crate::{NativeEmit, emit_native_reporting};
 
 fn emit_wasm(src: &str, optimize: bool, listing: bool) -> NativeEmit {
     emit_wasm_opts(src, optimize, false, listing)
@@ -694,7 +694,7 @@ fn wasm32_function_address_plus_offset_survives_an_object_and_a_link() {
             exports: vec!["entry_run".to_string(), "__wasm_call_ctors".to_string()],
             ..Default::default()
         };
-        let module = crate::c5::linker::link_wasm_objects(vec![parsed], &options)
+        let module = crate::link_wasm_objects(vec![parsed], &options)
             .unwrap_or_else(|e| panic!("optimize={optimize}: link: {e}"));
         let Some(runner) = runner.as_mut() else {
             continue;

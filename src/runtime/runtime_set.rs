@@ -4,7 +4,7 @@
 //! member, the stamp, names the sources of the compiler that built it, the
 //! target, the level and the units it holds.
 
-use super::runtime::{
+use super::{
     EntryShape, RuntimeVariant, embedded_compiler_rt, embedded_libc, embedded_runtime,
     embedded_source_label, embedded_unit_options, runtime_emit_options,
 };

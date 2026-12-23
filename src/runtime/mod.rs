@@ -18,6 +18,26 @@
 //! a shared library that loads the user-mode CRT, whose unload runs its
 //! exit handlers on Linux.
 
+mod headers;
+mod on_demand;
+mod pool_index;
+mod runtime_set;
+#[cfg(feature = "target-wasm")]
+mod wasm;
+
+#[cfg(test)]
+pub(crate) use headers::full_set;
+pub use headers::{c_library_table, library_bindings};
+pub use on_demand::OnDemandSources;
+pub use pool_index::source_definitions;
+pub use runtime_set::{
+    RuntimeSet, SOURCE_FINGERPRINT, embedded_runtime_set, generate_runtime_set, runtime_variants,
+};
+#[cfg(feature = "target-wasm")]
+pub(crate) use wasm::BundledRuntime;
+#[cfg(feature = "target-wasm")]
+pub use wasm::{link_wasm_items, link_wasm_objects};
+
 use alloc::vec::Vec;
 
 /// Runtime sources compiled + linked alongside the user's

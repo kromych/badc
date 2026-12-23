@@ -1500,3 +1500,11 @@ mod data_offset_tests {
         assert_eq!(p.symbols[1].val, 90, "ent_pc must not move");
     }
 }
+
+#[cfg(feature = "linker")]
+/// One source, compiled, with the external names it defines.
+pub(crate) struct Member {
+    pub(crate) program: Program,
+    pub(crate) strong: BTreeSet<String>,
+    pub(crate) weak: BTreeSet<String>,
+}

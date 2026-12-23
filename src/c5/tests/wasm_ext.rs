@@ -11,13 +11,13 @@ use super::{Compiler, fixture_tables, load_fixture, unique_temp_path};
 use crate::c5::codegen::{NativeOptions, OutputKind};
 use crate::c5::compiler::{AutoVarInit, CompileOptions};
 use crate::c5::diag::Code;
-use crate::c5::linker::{
+use crate::c5::target::Target;
+use crate::runtime::embedded_runtime;
+use crate::{NativeEmit, emit_native_reporting};
+use crate::{
     WasmIndexTypes, WasmLinkItem, WasmLinkOptions, WasmObject, link_wasm_items, link_wasm_objects,
     parse_wasm_object, wasm_index_types,
 };
-use crate::c5::object::{NativeEmit, emit_native_reporting};
-use crate::c5::runtime::embedded_runtime;
-use crate::c5::target::Target;
 
 #[derive(Clone, Copy, Default)]
 struct WasmExtFlags {

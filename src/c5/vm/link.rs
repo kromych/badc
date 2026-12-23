@@ -255,7 +255,7 @@ pub(super) fn units(
 ) -> Result<Vec<VmUnit>, C5Error> {
     #[cfg(feature = "linker")]
     if let Some(sources) = sources {
-        let joined = sources.joined_units(&program);
+        let joined = sources.joined_units(&program)?;
         let units = (joined.unwrap_or_else(|| alloc::vec![program]).into_iter())
             .map(|p| VmUnit::lift(p, true, host_supplies))
             .collect::<Result<_, _>>()?;

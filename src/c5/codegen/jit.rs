@@ -1813,7 +1813,10 @@ mod jit_impl {
         };
         #[cfg(feature = "linker")]
         let (units, spellings, supplied) = {
-            let joined = sources.and_then(|s| s.joined_units(program));
+            let joined = match sources {
+                Some(sources) => sources.joined_units(program)?,
+                None => None,
+            };
             let units = (joined
                 .as_deref()
                 .unwrap_or(core::slice::from_ref(program))

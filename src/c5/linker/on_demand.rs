@@ -144,15 +144,15 @@ impl OnDemandSources {
 
     /// `program`, then those joined to it, each name with one definition;
     /// `None` when none is.
-    pub(crate) fn joined_units(&self, program: &Program) -> Option<Vec<Program>> {
+    pub(crate) fn joined_units(&self, program: &Program) -> Result<Option<Vec<Program>>, C5Error> {
         if self.extra_programs.is_empty() {
-            return None;
+            return Ok(None);
         }
         let mut units = self.extra_programs.clone();
         units.insert(self.programs_ahead, program.clone());
-        crate::c5::joined::settle(&mut units);
+        crate::c5::joined::settle(&mut units)?;
         units[..=self.programs_ahead].rotate_right(1);
-        Some(units)
+        Ok(Some(units))
     }
 
     /// Treat `names` as referenced (`-u`).

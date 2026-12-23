@@ -283,3 +283,87 @@ fn thread_locals_and_constructors_follow_the_strong_definition() {
         }
     });
 }
+
+/// C17 6.9p5: an identifier with external linkage has at most one external
+/// definition in the program.
+#[test]
+fn two_strong_definitions_are_refused_as_by_a_link() {
+    for (what, units) in [
+        (
+            "functions",
+            &[
+                "int f(void); int main(void) { return f(); }",
+                "int f(void) { return 1; }",
+                "int f(void) { return 2; }",
+            ][..],
+        ),
+        (
+            "a function beside main",
+            &[
+                "int f(void) { return 1; } int main(void) { return f(); }",
+                "int f(void) { return 2; }",
+            ],
+        ),
+        (
+            "variables",
+            &[
+                "extern int f; int main(void) { return f; }",
+                "int f = 1;",
+                "int f = 2;",
+            ],
+        ),
+        (
+            "a variable beside main",
+            &["int f = 1; int main(void) { return f; }", "int f = 2;"],
+        ),
+        (
+            "tentative definitions",
+            &["int f; int main(void) { return f; }", "int f;"],
+        ),
+        (
+            "a function and a variable",
+            &[
+                "int f(void); int main(void) { return f(); }",
+                "int f(void) { return 1; }",
+                "int f = 2;",
+            ],
+        ),
+        (
+            "names nothing refers to",
+            &["int main(void) { return 0; }", "int f;", "int f;"],
+        ),
+    ] {
+        with_units(units, |dir, files| {
+            for (mode, opt) in [(None, "")]
+                .into_iter()
+                .chain(JOINED.map(|(m, o)| (Some(m), o)))
+            {
+                let (code, text) = status(dir, mode, opt, files);
+                assert_ne!(code, Some(0), "{mode:?} {opt}: {what}");
+                assert!(
+                    text.contains("multiple definition of `f`") && text.contains("[B6011]"),
+                    "{mode:?} {opt}: {what}: {text}"
+                );
+            }
+        });
+    }
+}
+
+/// The program's definition of a library function replaces the library's,
+/// for the program and for the library itself.
+#[test]
+fn a_definition_of_a_library_function_is_no_duplicate() {
+    let units = [
+        "#include <stdlib.h>\nint main(void) { return atoi(\"7\"); }",
+        "int atoi(const char *s) { return 42; }",
+    ];
+    with_units(&units, |dir, files| {
+        for (mode, opt) in [(None, "")]
+            .into_iter()
+            .chain(JOINED.map(|(m, o)| (Some(m), o)))
+        {
+            let got = status(dir, mode, opt, files);
+            assert_eq!(got.0, Some(42), "{mode:?} {opt}: {}", got.1);
+        }
+    });
+}

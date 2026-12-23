@@ -5,6 +5,8 @@
 
 #[cfg(feature = "linker")]
 use {
+    super::diag::Code,
+    super::error::C5Error,
     super::program::{ExternDataReloc, InitFunc, Program},
     super::symbol::{Linkage, Symbol},
     super::token::Token,
@@ -23,9 +25,10 @@ pub(crate) fn replaces(held_is_program: bool, held_is_weak: bool, is_weak: bool)
 
 /// Leave each external name of the program's units one definition, as a link
 /// of their objects does (System V gABI, Symbol Table): the strong one, else
-/// the first weak one. Every other unit refers to it by name.
+/// the first weak one. Every other unit refers to it by name. Two strong
+/// ones are an error (C17 6.9p5).
 #[cfg(feature = "linker")]
-pub(crate) fn settle(units: &mut [Program]) {
+pub(crate) fn settle(units: &mut [Program]) -> Result<(), C5Error> {
     let mut kept: BTreeMap<String, (usize, bool)> = BTreeMap::new();
     let mut ceded: Vec<(usize, String)> = Vec::new();
     for (i, unit) in units.iter().enumerate() {
@@ -42,7 +45,14 @@ pub(crate) fn settle(units: &mut [Program]) {
                     *held = (i, false);
                 }
                 Some(_) if is_weak => ceded.push((i, name)),
-                Some(_) => {}
+                Some(held) => {
+                    let shown = super::mach_o_name::shown(&name);
+                    let (first, also) = (&units[held.0].source_path, &unit.source_path);
+                    return Err(C5Error::hard(
+                        Code::DUPLICATE_SYMBOL,
+                        format!("multiple definition of `{shown}` (in `{first}` and `{also}`)"),
+                    ));
+                }
             }
         }
     }
@@ -56,6 +66,7 @@ pub(crate) fn settle(units: &mut [Program]) {
             units[taker].init_funcs.extend(entries);
         }
     }
+    Ok(())
 }
 
 #[cfg(feature = "linker")]

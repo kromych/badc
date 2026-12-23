@@ -2094,7 +2094,7 @@ impl Compiler {
                 continue;
             }
             at_block_start = false;
-            self.parse_block_item_attributes()?;
+            let attrs = self.parse_block_item_attributes()?;
             if self.lex.tk == '}' {
                 break;
             }
@@ -2130,7 +2130,7 @@ impl Compiler {
                     .retain(|&(s, _)| s < item_before);
             } else {
                 let item_before = self.ast_stmts_snapshot();
-                self.stmt()?;
+                self.stmt_with_attrs(attrs)?;
                 let item_after = self.ast.stmts.len();
                 let item_id = if item_after > item_before + 1 {
                     self.ast_wrap_stmts_since(item_before)

@@ -25,7 +25,8 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use super::super::asm;
-use super::super::diag::Code;
+use super::super::attr::Attr;
+use super::super::diag::{Code, Site};
 use super::super::error::C5Error;
 use super::super::token::{Tok, Token, Ty};
 use super::Compiler;
@@ -51,6 +52,10 @@ pub(super) struct CleanupVar {
     fn_ty: i64,
     fn_binding: super::emit::CalleeBinding,
 }
+
+/// At a block item the attributes precede the token that distinguishes a
+/// declaration from a statement (C23 6.8).
+pub(super) type StmtAttrs = Vec<(&'static str, Attr, Site)>;
 
 /// What a jump out of a scope runs: a cleanup variable's function, or the
 /// `__finally` block, if any, of the `__try` statement whose body the scope
@@ -742,17 +747,11 @@ impl Compiler {
     /// The attribute-specifier-sequence a block item may lead with, before a
     /// declaration or a statement (C23 6.7.13, 6.8). The item starts from
     /// these alone: none an earlier item or the enclosing definition named.
-    pub(super) fn parse_block_item_attributes(&mut self) -> Result<(), C5Error> {
+    pub(super) fn parse_block_item_attributes(&mut self) -> Result<StmtAttrs, C5Error> {
         self.pending.attrs = super::DeclAttrs::default();
-        if !self.at_fallthrough_statement() {
-            self.skip_attribute_specifiers()?;
-        }
-        Ok(())
-    }
-
-    /// `__attribute__((fallthrough));`, which is a null statement.
-    fn at_fallthrough_statement(&self) -> bool {
-        self.lex.tk == Token::Attribute && self.lex.peek_fallthrough_statement()
+        let mut attrs = Vec::new();
+        self.parse_attribute_specifiers(Some(&mut attrs))?;
+        Ok(attrs)
     }
 
     /// Parse a `typedef` declaration at function/block scope (C99
@@ -1310,7 +1309,7 @@ impl Compiler {
                 continue;
             }
             at_block_start = false;
-            self.parse_block_item_attributes()?;
+            let attrs = self.parse_block_item_attributes()?;
             if self.lex.tk == '}' {
                 break;
             }
@@ -1318,9 +1317,7 @@ impl Compiler {
                 // C11 6.7.10 allows `static_assert` anywhere a
                 // declaration may appear -- including block scope.
                 self.parse_static_assert()?;
-            } else if self.lex.tk == Token::Typedef
-                || (self.lex_is_block_decl_start() && !self.at_fallthrough_statement())
-            {
+            } else if self.lex.tk == Token::Typedef || self.lex_is_block_decl_start() {
                 let item_before = self.ast_stmts_snapshot();
                 let vla_before = self.func_vla_decls;
                 // A variably modified typedef stores its array's size.
@@ -1349,7 +1346,7 @@ impl Compiler {
                     .retain(|&(s, _)| s < item_before);
             } else {
                 let item_before = self.ast_stmts_snapshot();
-                self.stmt()?;
+                self.stmt_with_attrs(attrs)?;
                 let item_after = self.ast.stmts.len();
                 let item_id = if item_after > item_before + 1 {
                     self.ast_wrap_stmts_since(item_before)
@@ -2341,9 +2338,29 @@ impl Compiler {
     }
 
     pub(super) fn stmt(&mut self) -> Result<(), C5Error> {
+        let mut attrs = Vec::new();
+        if self.at_attribute_specifier() {
+            let saved = core::mem::take(&mut self.pending.attrs);
+            let parsed = self.parse_attribute_specifiers(Some(&mut attrs));
+            self.pending.attrs = saved;
+            parsed?;
+        }
+        self.stmt_with_attrs(attrs)
+    }
+
+    pub(super) fn stmt_with_attrs(&mut self, attrs: StmtAttrs) -> Result<(), C5Error> {
+        let mut fallthrough = false;
+        for (name, attr, site) in attrs {
+            if attr == Attr::Fallthrough && self.lex.tk == ';' {
+                fallthrough = true;
+            } else {
+                let text = format!("`{name}` attribute ignored on a statement");
+                self.warn_at(Code::ATTRIBUTES, site, text);
+            }
+        }
         let decays = self.register_decays.len();
         let outer = self.stmt_start.replace(self.lex.tok_start() as u32);
-        let r = self.with_nesting("statement", |c| c.stmt_inner());
+        let r = self.with_nesting("statement", |c| c.stmt_inner(fallthrough));
         self.stmt_start = outer;
         r?;
         self.check_register_decays(decays)
@@ -2542,7 +2559,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn stmt_inner(&mut self) -> Result<(), C5Error> {
+    fn stmt_inner(&mut self, fallthrough: bool) -> Result<(), C5Error> {
         // The return lineage captured for a postfix indirect call never
         // spans a statement, so it cannot reach an unrelated call.
         self.pending.indirect_callee_ret_fn_ptr = 0;
@@ -2553,14 +2570,9 @@ impl Compiler {
         // load an assignment lvalue needs.
         self.pending.fn_ptr_chain_depth = -1;
         self.pending.fn_ptr_depth_is_array_elem = false;
-        // GNU statement attributes: an attribute specifier at statement
-        // position appertains to the statement that follows, and
-        // `__attribute__((fallthrough));` is a null statement, which
-        // -Wimplicit-fallthrough takes as the annotation. The others are
-        // discarded by paren balance (`skip_attribute_specifiers` writes
-        // `pending` state that belongs to a declaration).
-        if self.at_fallthrough_statement() {
-            self.skip_to("attribute", |tk| tk == ';')?;
+        // A `fallthrough` null statement is the annotation
+        // -Wimplicit-fallthrough takes.
+        if fallthrough {
             self.next()?;
             let pos = self.ast_src_pos();
             let mark = self
@@ -2568,16 +2580,6 @@ impl Compiler {
                 .push_stmt(super::super::ast::Stmt::Compound(Vec::new()), pos);
             self.fallthrough_marks.insert(mark);
             return Ok(());
-        }
-        while self.lex.tk == Token::Attribute {
-            self.next()?; // the attribute keyword
-            if self.lex.tk != '(' {
-                return Err(
-                    self.compile_err(Code::SYNTAX, "`(` expected after attribute specifier")
-                );
-            }
-            self.next()?; // the opening `(`
-            self.skip_balanced_parens_after_open()?;
         }
         if self.lex.tk == Token::Id && self.lex.peek_after_whitespace(b':') {
             let name = self.resolve_label_name(self.lex.curr_id_idx);

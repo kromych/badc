@@ -132,7 +132,7 @@ output of `badc --list-diagnostics`.
 | B2005 | `implicit-function-declaration` | ignore | controllable | all | a call to an undeclared function, which an edition before C99 declares as `extern int f();` (C90 6.3.2.2) |
 | B2006 | `undefined-function` | warning | controllable | default | an initializer names a `static` function this unit declares and never defines |
 | B2007 | `redeclaration-mismatch` | warning | controllable | default | a function redeclaration incompatible under C99 that GNU C accepts: an implicit `int` body for a `void` declaration, an old-style definition matching its prototype only before promotion |
-| B2008 | `attributes` | warning | controllable | default | an attribute the declaration cannot carry, so it is ignored |
+| B2008 | `attributes` | warning | controllable | default | an attribute the declaration or statement cannot carry, so it is ignored |
 | B2009 | `ignored-asm-label` | warning | controllable | default | an assembler name on a declaration that has no symbol to rename |
 | B2010 | `shadowed-binding` | warning | controllable | default | a `#pragma binding` for a name an earlier binding already claimed |
 | B2011 | `implicit-int` | error | controllable | default | a declaration or type name with no type specifier, whose type defaults to `int` |

@@ -773,8 +773,14 @@ These take effect:
 | `unavailable`, `unavailable("msg")` | A use of the function, object, enumerator, typedef, or tag is an error (B3039), quoting the message, as in clang. |
 | `dllexport`, `dllimport` | PE targets: exports the definition; a dllimport reference reads the import-address slot `__imp_<name>`, as MSVC, mingw-w64 gcc and clang emit it. Elsewhere `dllimport` is ignored with a warning and `dllexport` without one. |
 
-Other attributes, such as `format`, `pure`, `const`, and `fallthrough`,
+An attribute specifier sequence may precede any statement (C23 6.8),
+including the body of an `if`, `else`, loop, or `switch`. The parser takes
+both `[[...]]` and `__attribute__((...))` there. On a null statement,
+`fallthrough` in either spelling suppresses `-Wimplicit-fallthrough`.
+Other recognized attributes on a statement are ignored with a
+`-Wattributes` warning. On a declaration, `format`, `pure`, and `const`
 are parsed and discarded without a diagnostic.
+
 `__has_attribute` answers 1 for each GNU attribute badc applies or accepts,
 `dllexport` and `dllimport` on the PE targets only, `availability` on the
 Darwin targets only, and 0 otherwise. `__has_c_attribute` answers

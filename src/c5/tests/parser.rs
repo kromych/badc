@@ -1446,6 +1446,56 @@ fn struct_to_struct_assignment_type_mismatch_rejected() {
     );
 }
 
+/// C23 6.8 permits an attribute specifier sequence before any statement.
+#[test]
+fn an_attribute_may_precede_every_statement() {
+    use super::run_str;
+    const SRC: &str = "int f(int x) {\n\
+            if (x) [[]] return 1;\n\
+            else __attribute__(()) return 2;\n\
+        }\n\
+        int g(int n) {\n\
+            int s = 0;\n\
+            while (n > 0) [[]] s += n--;\n\
+            for (int i = 0; i < 3; i++) __attribute__(()) { s += i; }\n\
+            do [[]] s++; while (0);\n\
+            switch (n) [[]] { case 0: [[]] s += 100; }\n\
+            lab: [[]] s += 1000;\n\
+            return s;\n\
+        }\n\
+        int main(void) { return f(0) - 2 + (g(3) != 1110); }\n";
+    assert_eq!(run_str(SRC), 0);
+}
+
+#[test]
+fn a_statement_attribute_is_diagnosed_as_on_a_block_item() {
+    use crate::c5::diag::Code;
+    for (spec, names) in [
+        ("[[gnu::hot, gnu::unused]]", &["hot", "unused"][..]),
+        ("__attribute__((__hot__, unused))", &["hot", "unused"]),
+        (
+            "[[gnu::aligned(8)]] [[deprecated]]",
+            &["aligned", "deprecated"],
+        ),
+        ("[[gnu::packed]]", &["packed"]),
+        ("[[fallthrough]]", &["fallthrough"]),
+        ("[[unknown(hot, unused)]]", &[]),
+    ] {
+        for prefix in ["", "if (x)", "while (x)", "for (;;)"] {
+            let src = format!(
+                "int main(void) {{ int x = 0; [[maybe_unused]] int a; {prefix}\n{spec}\nx++; return 0; }}\n"
+            );
+            let warnings = Compiler::new(src).compile().expect("compile").warnings;
+            assert_eq!(warnings.len(), names.len(), "{prefix} {spec}: {warnings:?}");
+            for (w, name) in warnings.iter().zip(names) {
+                assert_eq!(w.code, Code::ATTRIBUTES);
+                assert_eq!(w.loc.as_ref().unwrap().line, 2);
+                assert_eq!(w.text, format!("`{name}` attribute ignored on a statement"));
+            }
+        }
+    }
+}
+
 #[test]
 fn forward_declared_struct_pointer_compiles() {
     // A `struct Foo *p` mention before any body is a forward
@@ -8039,6 +8089,33 @@ fn implicit_fallthrough_reports_where_gcc_does() {
                return 0;\n\
                }\n",
             &[6, 8, 14, 18, 20, 26, 34, 36, 38, 40],
+        ),
+        // The C23 spellings annotate as the GNU one does, and an attribute
+        // before an `if` or loop body leaves the statement it precedes.
+        (
+            "void g(void);\n\
+               int f(int x, int y) {\n\
+               switch (x) {\n\
+               case 0:\n\
+               g();\n\
+               [[fallthrough]];\n\
+               case 1:\n\
+               g();\n\
+               [[gnu::fallthrough]];\n\
+               case 2:\n\
+               g();\n\
+               __attribute__((fallthrough));\n\
+               case 3:\n\
+               if (y) [[]] g();\n\
+               case 4:\n\
+               g();\n\
+               while (y) [[]] y--;\n\
+               case 5:\n\
+               return 1;\n\
+               }\n\
+               return 0;\n\
+               }\n",
+            &[14, 17],
         ),
         // A nested switch completes only through a `break` control reaches
         // or a value no label matches: the unreachable `break` after an

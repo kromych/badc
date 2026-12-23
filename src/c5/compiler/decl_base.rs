@@ -23,6 +23,7 @@ use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::Compiler;
+use super::stmt::StmtAttrs;
 use crate::c5::symbol::Disuse;
 use crate::c5::target::CallConv;
 use crate::c5::types;
@@ -1121,23 +1122,9 @@ impl Compiler {
         Ok(ty)
     }
 
-    /// Set the flag naming the attribute at the cursor. Other names are
-    /// ignored. The caller passes a fresh set per attribute: the three
-    /// flags that take an operand must be read back before the next name.
-    fn note_attribute_name(&self, f: &mut AttrFlags) {
-        use crate::c5::attr::{Attr, attribute};
-        // Under <stdnoreturn.h> the `noreturn` attribute name expands to
-        // the `_Noreturn` keyword; otherwise it is an identifier.
-        if self.lex.tk == Token::Noreturn {
-            f.noreturn = true;
-            return;
-        }
-        if self.lex.tk != Token::Id {
-            return;
-        }
-        let Some(a) = attribute(&self.symbols[self.lex.curr_id_idx].name) else {
-            return;
-        };
+    /// Record a recognized attribute before parsing its operands.
+    fn note_attribute_name(&self, f: &mut AttrFlags, a: crate::c5::attr::Attr) {
+        use crate::c5::attr::Attr;
         match a {
             Attr::Packed => f.packed = true,
             Attr::Unused => f.maybe_unused = true,
@@ -1194,19 +1181,11 @@ impl Compiler {
             | Attr::ImportModule
             | Attr::ImportName
             | Attr::ExportName
+            | Attr::Fallthrough
             | Attr::Accepted => {}
         }
     }
 
-    /// Consume a run of declaration decorators -- GNU C
-    /// `__attribute__ (( ... ))` / `__declspec ( ... )` / `_Alignas
-    /// ( ... )` and C23 `[[ ... ]]` -- if any. Returns true when one
-    /// names the `packed` attribute, which sets an aggregate's layout;
-    /// `maybe_unused` / `unused` is recorded on `pending.attrs.maybe_unused`.
-    /// Every other decorator is an advisory hint the dialect does not act
-    /// on and is discarded. The payload is matched by balance, so any
-    /// parenthesis depth and content -- nested calls, string literals,
-    /// comma lists -- is consumed.
     /// True when the cursor is at an attribute-specifier: a GNU/MSVC
     /// keyword (`__attribute__`, `__declspec`, `_Alignas`) or a C23
     /// `[[` sequence (6.7.13). `[[` is unambiguous -- no C99 declarator
@@ -1217,7 +1196,16 @@ impl Compiler {
             || (self.lex.tk == Token::Brak && self.lex.peek_after_whitespace(b'['))
     }
 
+    /// Consume the declaration's attribute specifiers and report `packed`.
     pub(super) fn skip_attribute_specifiers(&mut self) -> Result<bool, C5Error> {
+        self.parse_attribute_specifiers(None)
+    }
+
+    /// At a block item or statement, record the statement attributes too.
+    pub(super) fn parse_attribute_specifiers(
+        &mut self,
+        stmt: Option<&mut StmtAttrs>,
+    ) -> Result<bool, C5Error> {
         if !self.at_attribute_specifier() {
             return Ok(false);
         }
@@ -1227,7 +1215,7 @@ impl Compiler {
         // untouched (`typeof("") d __attribute__((aligned(sizeof(T))))`
         // keeps its array type).
         let carriers = self.pending.take_decl_type_carriers();
-        let r = self.skip_attribute_specifiers_inner();
+        let r = self.skip_attribute_specifiers_inner(stmt);
         self.pending.restore_decl_type_carriers(carriers);
         r
     }
@@ -1239,16 +1227,29 @@ impl Compiler {
     fn parse_attribute_item(
         &mut self,
         attrs: &mut AttrFlags,
+        stmt: Option<&mut StmtAttrs>,
         align: &mut i64,
         vector_size: &mut i64,
         init_priority: &mut Option<u32>,
     ) -> Result<(), C5Error> {
-        // Read the name before the `&mut self` calls below
-        // release the symbol borrow.
-        let named = (self.lex.tk == Token::Id)
-            .then(|| crate::c5::attr::attribute(&self.symbols[self.lex.curr_id_idx].name))
-            .flatten();
-        use crate::c5::attr::Attr;
+        use crate::c5::attr::{Attr, attribute};
+        let item = if self.lex.tk == Token::Id {
+            attribute(&self.symbols[self.lex.curr_id_idx].name)
+        } else if self.lex.tk == Token::Noreturn {
+            // <stdnoreturn.h> expands `noreturn` to the keyword.
+            Some(("noreturn", Attr::Noreturn))
+        } else {
+            None
+        };
+        let mut seen = AttrFlags::default();
+        if let Some((name, attr)) = item {
+            self.note_attribute_name(&mut seen, attr);
+            attrs.merge_names(&seen);
+            if let Some(stmt) = stmt {
+                stmt.push((name, attr, self.site()));
+            }
+        }
+        let named = item.map(|(_, attr)| attr);
         let is_vector_size = named == Some(Attr::VectorSize);
         let is_mode = named == Some(Attr::Mode);
         let is_cleanup = named == Some(Attr::Cleanup);
@@ -1274,9 +1275,6 @@ impl Compiler {
         });
         let call_diagnostic = (named == Some(Attr::CallDiagnostic))
             .then(|| self.symbols[self.lex.curr_id_idx].name.trim_matches('_') == "error");
-        let mut seen = AttrFlags::default();
-        self.note_attribute_name(&mut seen);
-        attrs.merge_names(&seen);
         self.next()?;
         if seen.aligned {
             if self.lex.tk == '(' {
@@ -1523,7 +1521,10 @@ impl Compiler {
         Ok(())
     }
 
-    fn skip_attribute_specifiers_inner(&mut self) -> Result<bool, C5Error> {
+    fn skip_attribute_specifiers_inner(
+        &mut self,
+        mut stmt: Option<&mut StmtAttrs>,
+    ) -> Result<bool, C5Error> {
         let mut attrs = AttrFlags::default();
         let mut align: i64 = 0;
         let mut alignas_align: i64 = 0;
@@ -1612,6 +1613,7 @@ impl Compiler {
                         }
                         self.parse_attribute_item(
                             &mut attrs,
+                            stmt.as_deref_mut(),
                             &mut align,
                             &mut vector_size,
                             &mut init_priority,
@@ -1651,15 +1653,17 @@ impl Compiler {
                         break;
                     } else if self.lex.tk == 0 {
                         return Err(self.compile_err(Code::SYNTAX, "unterminated `[[` attribute"));
+                    } else if depth > 0 {
+                        // An operand of an attribute the item did not read.
+                        self.next()?;
                     } else {
-                        if depth == 0 {
-                            if listed {
-                                return Err(self.attribute_separator_error("]]"));
-                            }
-                            listed = true;
+                        if listed {
+                            return Err(self.attribute_separator_error("]]"));
                         }
+                        listed = true;
                         self.parse_attribute_item(
                             &mut attrs,
+                            stmt.as_deref_mut(),
                             &mut align,
                             &mut vector_size,
                             &mut init_priority,

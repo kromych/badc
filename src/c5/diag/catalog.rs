@@ -126,7 +126,7 @@ catalog! {
         "a function redeclaration incompatible under C99 that GNU C accepts: an implicit `int` body for a `void` declaration, an old-style definition matching its prototype only before promotion";
     2008, "attributes", ["ignored-attributes"], Warning, Controllable,
         [DEFAULT], Live,
-        "an attribute the declaration cannot carry, so it is ignored";
+        "an attribute the declaration or statement cannot carry, so it is ignored";
     2009, "ignored-asm-label", [], Warning, Controllable,
         [DEFAULT], Live,
         "an assembler name on a declaration that has no symbol to rename";

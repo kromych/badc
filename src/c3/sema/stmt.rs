@@ -1951,7 +1951,7 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_nostrip: false,
-            is_stdlib: super::is_stdlib_module_name(&self.cur_mod),
+            is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             qualified_name: vd.name.clone(),
             source_file: self.cur_unit_idx as u32,
             local: self.cur_fn_id.map(|owner| crate::c3::hir::StaticLocal {
@@ -1982,7 +1982,7 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_nostrip: false,
-                is_stdlib: super::is_stdlib_module_name(&self.cur_mod),
+                is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
                 qualified_name: String::new(),
                 source_file: self.cur_unit_idx as u32,
                 local: None,

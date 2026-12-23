@@ -307,6 +307,7 @@ fn int main() {\n\
         default_module: "main".to_string(),
         file_name: "main.c3".to_string(),
         external_only: false,
+        is_stdlib: false,
         file,
     };
     let map = LineMap::new(src);

@@ -246,6 +246,7 @@ fn load_unit(path: &str, stdin: &StdinSource) -> LoadedUnit {
         default_module: default_module_name(path),
         file_name: path.to_string(),
         external_only: false,
+        is_stdlib: false,
         file,
     };
     LoadedUnit {
@@ -717,6 +718,14 @@ fn compile_c3_sources_with_siblings(
         }
     }
 
+    if let Some(sd) = stdlib_dir
+        .as_deref()
+        .and_then(|d| std::fs::canonicalize(d).ok())
+    {
+        for l in &mut loaded {
+            l.unit.is_stdlib = std::fs::canonicalize(&l.path).is_ok_and(|p| p.starts_with(&sd));
+        }
+    }
     let units: Vec<SourceUnit> = loaded.iter().map(|l| l.unit.clone()).collect();
     let debug_sources: Vec<(String, LineMap)> = loaded
         .iter()

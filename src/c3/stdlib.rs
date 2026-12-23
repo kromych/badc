@@ -2338,6 +2338,7 @@ pub fn resolve_stdlib_units(user_units: &[SourceUnit]) -> Vec<SourceUnit> {
                     default_module: String::from(mname),
                     file_name: alloc::format!("<stdlib:{mname}>"),
                     external_only: false,
+                    is_stdlib: true,
                     file,
                 });
             }

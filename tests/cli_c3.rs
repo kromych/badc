@@ -1704,6 +1704,69 @@ fn c3_sha512_reads_its_initial_state_from_an_associated_value() {
     assert_eq!(run.status.code(), Some(100));
 }
 
+/// What makes a definition the standard library's is its file, bundled or
+/// under `--c3-stdlib`, not its module's name: a user's `libc::` or `std::`
+/// module, and a method a user adds to `String`, are defined in their own
+/// object, compiled with the program or apart from it.
+#[test]
+fn c3_user_modules_with_standard_names_are_defined_in_their_own_object() {
+    let dir = TempDir::new("badc-cli-c3-user-std-names");
+    let std_dir = dir.join("custom").join("std");
+    std::fs::create_dir_all(std_dir.join("core")).unwrap();
+    std::fs::write(
+        std_dir.join("core").join("builtin.c3"),
+        "module std::core::builtin;\nconst int UNUSED @builtin = 1;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lib.c3"),
+        "module libc::extra;\nfn int twice(int x) => 2 * x;\n\
+         module std::mine;\nfn int thrice(int x) => 3 * x;\n\
+         module ext;\nfn int String.dlen(self) => (int)self.len * 2;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("app.c3"),
+        "module app;\nimport libc::extra, std::mine, ext;\n\
+         fn int main() => extra::twice(4) + mine::thrice(1) + \"abc\".dlen() - 17;\n",
+    )
+    .unwrap();
+    let mut libs = vec![None, Some(std_dir.clone())];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("custom"), dir.join("linked")).unwrap();
+        libs.push(Some(dir.join("linked").join("std")));
+    }
+    let exe = |name: String| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    for (i, lib) in libs.iter().enumerate() {
+        let run = |args: &[&str]| {
+            let mut cmd = badc();
+            cmd.current_dir(&dir);
+            if let Some(l) = lib {
+                cmd.arg("--c3-stdlib").arg(l);
+            }
+            cmd.args(args).output().unwrap()
+        };
+        let ok = |out: std::process::Output, what: &str| {
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{what} with {lib:?}:\n{err}");
+        };
+        let runs = |name: &str| Command::new(dir.join(name)).status().unwrap().code();
+        let (together, apart) = (exe(format!("together{i}")), exe(format!("apart{i}")));
+        ok(run(&["lib.c3", "app.c3", "-o", &together]), "together");
+        assert_eq!(runs(&together), Some(0), "together with {lib:?}");
+        ok(run(&["-c", "lib.c3", "app.c3"]), "-c both");
+        ok(run(&["-c", "lib.c3", "-o", "alone.o"]), "-c lib");
+        ok(run(&["app.o", "alone.o", "-o", &apart]), "link");
+        assert_eq!(runs(&apart), Some(0), "apart with {lib:?}");
+        let only = run(&["app.o", "-o", &exe(String::from("only"))]);
+        assert!(
+            !only.status.success(),
+            "app.o carries the library's definitions"
+        );
+    }
+}
+
 #[test]
 fn c3_custom_stdlib_dir() {
     let dir = TempDir::new("badc-cli-c3-stdlib");

@@ -170,6 +170,7 @@ pub fn compile_source_with_options(
         default_module: opts.default_module.clone(),
         file_name: String::from("<c3>"),
         external_only: false,
+        is_stdlib: false,
         file,
     };
     let mut effective = opts.clone();

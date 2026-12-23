@@ -49,6 +49,9 @@ pub struct SourceUnit {
     /// When true (auto-discovered imports during per-file `-c` emission), `@export`
     /// items are imported as external declarations instead of re-emitted.
     pub external_only: bool,
+    /// A file of the standard library, bundled or under `--c3-stdlib`: its
+    /// definitions are local to each unit and kept only when used.
+    pub is_stdlib: bool,
     pub file: ModuleFile,
 }
 
@@ -105,10 +108,6 @@ pub(crate) struct GlobalInfo {
     /// The checked initializer of a constant, which constant expressions
     /// read its members from.
     pub const_init: Option<TypedExpr>,
-}
-
-pub(crate) fn is_stdlib_module_name(m: &str) -> bool {
-    m == "std" || m.starts_with("std::") || m == "libc" || m.starts_with("libc::")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -477,6 +476,7 @@ pub(crate) struct Analyzer {
     pub(crate) unit_sources: Vec<String>,
     pub(crate) diag: crate::diag::Sink,
     pub(crate) unit_external_only: Vec<bool>,
+    pub(crate) stdlib_units: Vec<bool>,
     pub(crate) runtime_checks: bool,
     pub(crate) in_addr_of_deref: bool,
     pub(crate) cur_mod: String,
@@ -784,6 +784,7 @@ impl Analyzer {
             unit_sources: cfg.unit_sources.clone(),
             diag: crate::diag::Sink::new(cfg.diag.clone(), Default::default()),
             unit_external_only: Vec::new(),
+            stdlib_units: Vec::new(),
             runtime_checks: cfg.runtime_checks,
             in_addr_of_deref: false,
             cur_mod: String::new(),
@@ -1236,6 +1237,11 @@ impl Analyzer {
         }
     }
 
+    /// Whether unit `idx` is a file of the standard library.
+    pub(crate) fn unit_is_stdlib(&self, idx: usize) -> bool {
+        self.stdlib_units.get(idx).copied().unwrap_or(false)
+    }
+
     pub(crate) fn err(&mut self, span: Span, msg: impl Into<String>) {
         let mut e = C3Error::new(Phase::Sema, span, msg);
         if let Some(fname) = self.unit_files.get(self.cur_unit_idx)
@@ -1274,7 +1280,7 @@ impl Analyzer {
             is_exported: false,
             is_external_linkage: false,
             is_nostrip: false,
-            is_stdlib: is_stdlib_module_name(&self.cur_mod),
+            is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             qualified_name: String::new(),
             source_file: self.cur_unit_idx as u32,
             local: None,
@@ -1654,6 +1660,7 @@ impl Analyzer {
     fn run(&mut self, units: &[SourceUnit]) {
         self.unit_files = units.iter().map(|u| u.file_name.clone()).collect();
         self.unit_external_only = units.iter().map(|u| u.external_only).collect();
+        self.stdlib_units = units.iter().map(|u| u.is_stdlib).collect();
         self.resolve_feature_defs(units);
         // Pass 1: collect generic templates & partition concrete sections into unconditional vs @if-gated.
         let mut concrete_sections: Vec<(usize, String, ModuleSection)> = Vec::new();
@@ -3426,7 +3433,7 @@ impl Analyzer {
                     let is_exported = self.is_export(&gv_attrs, &sec.attrs);
                     let vis = visibility_of(&gv_attrs, &sec.attrs);
                     let is_tu_public = vis == Visibility::Public
-                        && !is_stdlib_module_name(mname)
+                        && !self.unit_is_stdlib(self.cur_unit_idx)
                         && !self.generic_inst_mods.contains(mname);
                     let ext_only = self
                         .unit_external_only
@@ -3458,7 +3465,7 @@ impl Analyzer {
                         is_exported: is_exported && !ext_only,
                         is_external_linkage: !ext_only && is_tu_public && !is_extern,
                         is_nostrip: has_attr(&gv_attrs, "nostrip"),
-                        is_stdlib: is_stdlib_module_name(mname),
+                        is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
                         qualified_name: format!("{mname}::{}", gv.name),
                         source_file: self.cur_unit_idx as u32,
                         local: None,
@@ -3657,7 +3664,7 @@ impl Analyzer {
         let is_exported = self.is_export(&f_attrs, sec_attrs);
         let vis = visibility_of(&f_attrs, sec_attrs);
         let is_tu_public = vis == Visibility::Public
-            && !is_stdlib_module_name(mname)
+            && !self.unit_is_stdlib(self.cur_unit_idx)
             && !self.generic_inst_mods.contains(mname);
         let is_extern_effective =
             f.is_extern || f.body.is_none() || (ext_only && (is_exported || is_tu_public));
@@ -3743,7 +3750,7 @@ impl Analyzer {
                 && !is_main
                 && !skip_benchtest_body,
             is_nostrip: has_attr(&f_attrs, "nostrip"),
-            is_stdlib: is_stdlib_module_name(mname),
+            is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
             is_noreturn,
             is_nodiscard,
             is_maydiscard,
@@ -4827,7 +4834,7 @@ impl Analyzer {
                 is_exported: false,
                 is_external_linkage: false,
                 is_nostrip: false,
-                is_stdlib: is_stdlib_module_name(&self.cur_mod),
+                is_stdlib: self.unit_is_stdlib(self.cur_unit_idx),
                 qualified_name: String::new(),
                 source_file: self.cur_unit_idx as u32,
                 local: None,

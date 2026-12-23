@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use super::stmt::{InitRule, StaticInit};
 use super::{
     Analyzer, GlobalInfo, LoopTarget, MacroBodyFrame, MacroExprBinding, MacroReturnTarget,
-    MacroVaFrame, ModuleScope, ScopeBinding, has_attr, is_stdlib_module_name, mangle_sym,
+    MacroVaFrame, ModuleScope, ScopeBinding, has_attr, mangle_sym,
 };
 use crate::c3::ast::{
     Attribute, ConstDecl, ContractClause, EnumDecl, Expr, ExprKind, ParamInOutMode, TypeExprKind,
@@ -868,7 +868,7 @@ impl Analyzer {
             is_extern: false,
             is_exported: false,
             is_external_linkage: false,
-            is_stdlib: is_stdlib_module_name(&module),
+            is_stdlib: self.unit_is_stdlib(unit),
             qualified_name: format!("{module}::{name}"),
             source_file: unit as u32,
             local: None,

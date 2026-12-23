@@ -99,7 +99,8 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
 - `--zig-translate-c`: print each C input's declarations and macros as the
   Zig module `zig translate-c` writes.
 - `--zig-std=<dir>`: `@import("std")` is `<dir>/std.zig`, or `<dir>` when it
-  is a file, instead of the bundled `std`.
+  is a file, instead of the bundled `std`. It expects Zig 0.17.1's `std`,
+  whose declarations the generated `builtin` module names.
 - `--zig-no-stdlib`: leave the bundled `std` out.
 - `--zig-mode=debug|release-safe|release-fast|release-small`: the mode
   `@import("builtin").mode` reports; Debug by default, ReleaseFast with `-O`.

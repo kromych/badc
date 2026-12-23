@@ -48,12 +48,13 @@ pub enum BuildMode {
 }
 
 impl BuildMode {
-    pub fn as_enum_name(self) -> &'static str {
+    /// The tag of `std.builtin.Optimize` that names the mode.
+    pub fn tag_name(self) -> &'static str {
         match self {
-            BuildMode::Debug => "Debug",
-            BuildMode::ReleaseSafe => "ReleaseSafe",
-            BuildMode::ReleaseFast => "ReleaseFast",
-            BuildMode::ReleaseSmall => "ReleaseSmall",
+            BuildMode::Debug => "debug",
+            BuildMode::ReleaseSafe => "safe",
+            BuildMode::ReleaseFast => "fast",
+            BuildMode::ReleaseSmall => "small",
         }
     }
 }

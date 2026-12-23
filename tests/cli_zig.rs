@@ -438,7 +438,7 @@ const helper = @import("helper.zig");
 const ext = @import("ext");
 
 pub fn main() u8 {
-    const bonus: u32 = if (builtin.mode == .ReleaseFast) 1 else 0;
+    const bonus: u32 = if (builtin.mode == .fast) 1 else 0;
     return @intCast(helper.scale(10) + ext.OFFSET + bonus);
 }
 "#,

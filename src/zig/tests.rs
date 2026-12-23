@@ -10275,6 +10275,56 @@ fn an_enum_literal_coerces_only_to_a_tag_it_names() {
     }
 }
 
+/// The bundled `std.builtin` declares what Zig 0.17.1's `std.lang` does,
+/// and the types of the builtins' options are usable by name.
+#[test]
+fn std_builtin_declares_the_lang_declarations() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const builtin = @import("builtin");
+const B = std.builtin;
+const names = [_][]const u8{
+    "assembly", "StackTrace", "GlobalLinkage", "SymbolVisibility", "AtomicOrder", "ReduceOp",
+    "AtomicRmwOp", "CodeModel", "OptimizeMode", "Optimize", "CallingConvention", "AddressSpace",
+    "SourceLocation", "TypeId", "Type", "FloatMode", "Endian", "Signedness", "OutputMode",
+    "LinkMode", "UnwindTables", "WasiExecModel", "CallModifier", "VaListAarch64", "VaListAlpha",
+    "VaListArm", "VaListHexagon", "VaListPowerPc", "VaListS390x", "VaListSh", "VaListX86_64",
+    "VaListXtensa", "VaList", "PrefetchOptions", "ExportOptions", "ExternOptions", "BranchHint",
+    "CompilerBackend", "TestFn", "panic",
+};
+pub fn main() u8 {
+    var bad: u8 = 0;
+    const decls = @typeInfo(B).@"struct".decl_names;
+    if (decls.len != names.len) bad |= 1;
+    inline for (names) |n| {
+        if (!@hasDecl(B, n)) bad |= 2;
+    }
+    const m: B.Optimize = .ReleaseFast;
+    if (m != .fast or B.OptimizeMode != B.Optimize or !std.mem.eql(u8, @tagName(builtin.mode), "debug")) bad |= 4;
+    switch (builtin.mode) {
+        .debug => {},
+        .safe, .fast, .small => bad |= 4,
+    }
+    const e: B.ExternOptions = .{ .name = "x", .decoration = .{ .descriptor = .{ .set = 1, .binding = 2 } } };
+    if (e.decoration.?.descriptor.binding != 2 or e.linkage != .strong) bad |= 8;
+    const c: B.assembly.Clobbers = .{ .memory = true };
+    const bits = switch (builtin.cpu.arch) {
+        .x86_64 => 195,
+        .aarch64 => 310,
+        else => 1,
+    };
+    if (@bitSizeOf(@TypeOf(c)) != bits or !c.memory) bad |= 16;
+    const p: B.PrefetchOptions = .{};
+    if (p.locality != 3 or p.rw != .read or p.cache != .data) bad |= 32;
+    if (@intFromEnum(B.CodeModel.kernel) + @intFromEnum(B.BranchHint.cold) != 5) bad |= 64;
+    return bad;
+}
+"#,
+        0,
+    );
+}
+
 #[test]
 fn comptime_bitcast_reinterprets_the_bytes_of_the_source() {
     run_zig_both(

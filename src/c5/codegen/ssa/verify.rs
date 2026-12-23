@@ -14,7 +14,8 @@
 //! is read only by a reader of its register file, and the 32-bit marks stand
 //! only on the forms that read them (`narrow::check_marks`). A call's
 //! `parts` are the operands of its `AggParts` arguments. An operand reads
-//! a value of the register file its position takes.
+//! a value of the register file its position takes. A required tail call
+//! is what its block returns.
 
 use crate::c5::ir::CallOperands;
 use alloc::format;
@@ -187,6 +188,7 @@ pub(crate) fn check(f: &FunctionSsa) -> Result<(), String> {
         ));
     }
     call_parts(f)?;
+    must_tail_calls(f)?;
     sve_files(f)?;
     scalar_files(f)?;
     crate::c5::codegen::passes::narrow::check_marks(f)
@@ -357,6 +359,38 @@ fn scalar_files(f: &FunctionSsa) -> Result<(), String> {
             return Err(format!(
                 "v{pc} {reader} reads v{v} {def} where it takes {file} value"
             ));
+        }
+    }
+    Ok(())
+}
+
+/// A call the language requires as a tail call is followed by lifetime
+/// markers alone and the `Return` of its value, or of nothing in a function
+/// returning nothing; one returning an aggregate delivers it as this
+/// function's result. Neither function is variadic.
+fn must_tail_calls(f: &FunctionSsa) -> Result<(), String> {
+    for blk in f.blocks.iter() {
+        for v in blk.inst_range.clone() {
+            let Some(call) = f.insts[v as usize].call_operands().filter(|c| c.must_tail) else {
+                continue;
+            };
+            let aggregate = call.ret_agg.is_some() || call.ret_slot_local != 0;
+            let returned = match blk.terminator {
+                Terminator::Return(r) => r == Some(v) || (r.is_none() && !aggregate),
+                _ => false,
+            };
+            let last =
+                (v + 1..blk.inst_range.end).all(|p| f.insts[p as usize].is_lifetime_marker());
+            if !returned || !last {
+                return Err(format!(
+                    "required tail call v{v} is not what its block returns"
+                ));
+            }
+            if call.callee_variadic || f.is_variadic {
+                return Err(format!(
+                    "required tail call v{v} is in or to a variadic function"
+                ));
+            }
         }
     }
     Ok(())
@@ -693,6 +727,61 @@ mod tests {
             alloc::vec![block(0..2, Terminator::Return(Some(0)))],
         );
         after_pass(&[f], "some::pass");
+    }
+
+    fn tail_call(void: bool) -> Inst {
+        Inst::CallIndirect {
+            target: 0,
+            call: alloc::boxed::Box::new(CallOperands {
+                must_tail: true,
+                ret_slot_local: if void { 0 } else { -2 },
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// A required tail call is the value its block returns, with only
+    /// lifetime markers after it, or ends a block returning nothing; an
+    /// aggregate one is returned.
+    #[test]
+    fn a_required_tail_call_is_what_its_block_returns() {
+        let one = |insts, ret| func(insts, alloc::vec![block(0..3, Terminator::Return(ret))]);
+        let lifetime = Inst::LifetimeEnd(-1);
+        let ok = one(
+            alloc::vec![Inst::Imm(1), tail_call(false), lifetime.clone()],
+            Some(1),
+        );
+        assert_eq!(check(&ok), Ok(()));
+        let void = one(alloc::vec![Inst::Imm(1), tail_call(true), lifetime], None);
+        assert_eq!(check(&void), Ok(()));
+        let what = "is not what its block returns";
+        fails(
+            &one(
+                alloc::vec![Inst::Imm(1), tail_call(false), Inst::Imm(2)],
+                Some(1),
+            ),
+            what,
+        );
+        fails(
+            &one(
+                alloc::vec![Inst::Imm(1), tail_call(false), add(1, 0)],
+                Some(2),
+            ),
+            what,
+        );
+        fails(
+            &one(
+                alloc::vec![Inst::Imm(1), tail_call(false), Inst::Imm(2)],
+                None,
+            ),
+            what,
+        );
+        let mut variadic = ok.clone();
+        variadic.is_variadic = true;
+        fails(&variadic, "variadic");
+        let mut twice = ok;
+        twice.has_returns_twice_call = true;
+        assert_eq!(check(&twice), Ok(()));
     }
 
     fn load(kind: LoadKind) -> Inst {

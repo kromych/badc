@@ -6945,6 +6945,15 @@ fn compute_call_target_forbid(func: &FunctionSsa, target: Target) -> Vec<u64> {
         for r in plan.int_regs_besides(args, *t) {
             mask |= 1u64 << r;
         }
+        // A required tail jump must survive the entire argument marshal,
+        // including both scratches used for a by-stack struct. Keep its
+        // target out of the argument bank so the jump register can be
+        // loaded after all moves, even if every argument register is live.
+        if call.must_tail {
+            for &r in abi.int_arg_regs {
+                mask |= 1u64 << r;
+            }
+        }
         if target.is_aarch64() {
             // The indirect-result slot: the emit never calls through it.
             mask |= 1u64 << 8;
@@ -10188,6 +10197,7 @@ long f(long a, long b, long c, long d, int n) {
                 pack: false,
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
+                must_tail: false,
             }
             .into(),
         };
@@ -10730,6 +10740,7 @@ long f(long a, long b, long c, long d, int n) {
                         pack: false,
                         extra_arg_widths: alloc::vec::Vec::new(),
                         ret_type_tag: None,
+                        must_tail: false,
                     }
                     .into(),
                 },
@@ -10947,6 +10958,7 @@ long f(long a, long b, long c, long d, int n) {
                     pack: false,
                     extra_arg_widths: alloc::vec::Vec::new(),
                     ret_type_tag: None,
+                    must_tail: false,
                 }
                 .into(),
             };
@@ -11026,6 +11038,7 @@ long f(long a, long b, long c, long d, int n) {
                 pack: false,
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
+                must_tail: false,
             }
             .into(),
         };

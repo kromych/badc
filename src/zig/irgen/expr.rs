@@ -54,6 +54,7 @@ struct FnIrGen<'a, 'b> {
     b: SsaBuilder,
     local_slots: Vec<i64>,
     ret_out_slot: Option<i64>,
+    incoming: Vec<Option<ValueId>>,
     ret_abi: ZigReturnAbi,
     ret_ty: TypeId,
     targets: BTreeMap<u32, ControlTarget>,
@@ -236,6 +237,7 @@ pub(crate) fn lower_fn(m: &mut ModuleIrGen<'_>, f: &HirFn) -> FunctionSsa {
 
     let safety = m.hir.runtime_safety;
     let mut ir = FnIrGen {
+        incoming,
         m,
         f,
         b,
@@ -1586,28 +1588,31 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
                 desired,
             } => self.lower_cmpxchg(ptr, expected, desired, ty),
             &HirExprKind::Call {
+                must_tail,
                 callee,
                 ref args,
                 at,
             } => {
-                let v = self.lower_direct_call(callee, args, ty, at);
+                let v = self.lower_direct_call(callee, args, ty, at, must_tail);
                 self.end_noreturn_call(v, ty, false)
             }
             &HirExprKind::CallExtern {
+                must_tail,
                 callee,
                 ref args,
                 at,
             } => {
-                let v = self.lower_extern_call(callee, args, ty, at);
+                let v = self.lower_extern_call(callee, args, ty, at, must_tail);
                 self.end_noreturn_call(v, ty, false)
             }
             HirExprKind::CallIndirect {
+                must_tail,
                 callee,
                 args,
                 fn_ty,
                 at,
             } => {
-                let v = self.lower_indirect_call(callee, args, (*fn_ty, ty), *at);
+                let v = self.lower_indirect_call(callee, args, (*fn_ty, ty), *at, *must_tail);
                 self.end_noreturn_call(v, ty, true)
             }
             HirExprKind::Block(blk) => self.lower_block(blk),
@@ -3212,7 +3217,13 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         let ty = operands[0].ty;
         let handlers = &self.m.hir.panic_handlers.generic;
         if let Some(&fid) = handlers.get(&(PanicFn::SentinelMismatch, ty)) {
-            self.lower_direct_call(fid, operands, TypeId::NORETURN, operands[1].span.start);
+            self.lower_direct_call(
+                fid,
+                operands,
+                TypeId::NORETURN,
+                operands[1].span.start,
+                false,
+            );
             self.b.unreachable();
             return;
         }
@@ -4784,16 +4795,21 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         abi: &AbiSig,
         args: &[HirExpr],
         ret_ty: TypeId,
+        must_tail: bool,
     ) -> (Vec<ValueId>, Vec<Option<u32>>, Option<i64>) {
         let mut call_args = Vec::new();
         let mut arg_agg_indices = Vec::new();
         let mut out_slot = None;
 
         if abi.ret_abi.is_out_ptr() {
-            let slot = self.alloc_temp_slot(ret_ty);
-            call_args.push(self.b.local_addr(slot));
+            if must_tail {
+                call_args.push(self.incoming[0].expect("indirect result pointer"));
+            } else {
+                let slot = self.alloc_temp_slot(ret_ty);
+                call_args.push(self.b.local_addr(slot));
+                out_slot = Some(slot);
+            }
             arg_agg_indices.push(None);
-            out_slot = Some(slot);
         }
 
         let shift = usize::from(abi.ret_abi.is_out_ptr());
@@ -4806,6 +4822,25 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             let v = self.lower_expr(arg);
             self.push_call_arg(abi, aidx, v, arg.ty, &mut call_args, &mut arg_agg_indices);
             aidx += 1;
+        }
+        if must_tail {
+            // A by-reference aggregate must survive the epilogue. Reuse the
+            // private copy supplied by our caller, after every argument has
+            // been evaluated and copied so even swaps read the old values.
+            let mut i = shift;
+            for arg in args {
+                if self.types().is_zero_sized(arg.ty) {
+                    continue;
+                }
+                if self.types().is_aggregate(arg.ty) && arg_agg_indices[i].is_none() {
+                    let dst = self.incoming[i].expect("by-reference parameter");
+                    let size = self.types().size_of(arg.ty) as i64;
+                    let align = self.types().align_of(arg.ty).max(1) as u32;
+                    self.b.mcpy(dst, call_args[i], size, align);
+                    call_args[i] = dst;
+                }
+                i += 1;
+            }
         }
         (call_args, arg_agg_indices, out_slot)
     }
@@ -4854,6 +4889,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         arg_agg_indices: Vec<Option<u32>>,
         out_slot: Option<i64>,
         ret_ty: TypeId,
+        must_tail: bool,
     ) -> IrVal {
         self.b.set_call_arg_widths(call_v, abi.widths);
         if !abi.extra_widths.is_empty() {
@@ -4865,6 +4901,18 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         }
         if arg_agg_indices.iter().any(Option::is_some) {
             self.b.set_call_arg_aggs(call_v, arg_agg_indices);
+        }
+        // A required tail call returns the ABI value directly, before
+        // conversions from the carrier register into Zig's value representation.
+        if must_tail {
+            self.b.set_must_tail(call_v);
+            if self.types().is_zero_sized(ret_ty) {
+                self.b.return_none();
+            } else {
+                self.b.return_(call_v);
+            }
+            self.terminated = true;
+            return IrVal::Void;
         }
         if let Some(os) = out_slot {
             self.b.set_call_out_slot(call_v, os);
@@ -4992,10 +5040,12 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         args: &[HirExpr],
         ret_ty: TypeId,
         at: u32,
+        must_tail: bool,
     ) -> IrVal {
         let target_pc = self.m.fn_ent_pcs[&callee];
         let abi = self.m.fn_abis[&callee].clone();
-        let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
+        let (call_args, agg_indices, out_slot) =
+            self.prepare_call_args(&abi, args, ret_ty, must_tail);
         self.set_src_at(at);
         let n = call_args.len();
         let call_v = self.b.call(
@@ -5006,7 +5056,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             abi.fp_mask.clone(),
             abi.conv,
         );
-        self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
+        self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty, must_tail)
     }
 
     fn lower_extern_call(
@@ -5015,6 +5065,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         args: &[HirExpr],
         ret_ty: TypeId,
         at: u32,
+        must_tail: bool,
     ) -> IrVal {
         let ef = &self.m.hir.extern_fns[callee.0 as usize];
         let conv = super::codegen_conv(ef.callconv);
@@ -5022,7 +5073,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             true => self.variadic_call_abi(&ef.params.clone(), args, ret_ty, conv),
             false => self.m.extern_fn_abis[&callee].clone(),
         };
-        let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
+        let (call_args, agg_indices, out_slot) =
+            self.prepare_call_args(&abi, args, ret_ty, must_tail);
         self.set_src_at(at);
         let ef = &self.m.hir.extern_fns[callee.0 as usize];
         let variadic = ef.is_varargs;
@@ -5038,7 +5090,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if variadic {
             self.b.set_call_variadic(call_v, fixed);
         }
-        self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
+        self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty, must_tail)
     }
 
     /// The count of a call's arguments that its parameters `params` name:
@@ -5096,6 +5148,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         args: &[HirExpr],
         (fn_ty, ret_ty): (TypeId, TypeId),
         at: u32,
+        must_tail: bool,
     ) -> IrVal {
         let cv = self.lower_expr(callee);
         let target = self.as_scalar(cv, callee.ty);
@@ -5108,7 +5161,8 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
             true => self.variadic_call_abi(&param_tys, args, ret_ty, conv),
             false => compute_abi_sig(self.types(), self.m.target, conv, &param_tys, ret_ty),
         };
-        let (call_args, agg_indices, out_slot) = self.prepare_call_args(&abi, args, ret_ty);
+        let (call_args, agg_indices, out_slot) =
+            self.prepare_call_args(&abi, args, ret_ty, must_tail);
         self.set_src_at(at);
         let fixed = self.fixed_call_args(&param_tys, &abi);
         let call_v = self.b.call_indirect(
@@ -5123,7 +5177,7 @@ impl<'a, 'b> FnIrGen<'a, 'b> {
         if is_varargs {
             self.b.set_call_variadic(call_v, fixed);
         }
-        self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty)
+        self.finish_call_result(call_v, &abi, agg_indices, out_slot, ret_ty, must_tail)
     }
 
     fn lower_if(

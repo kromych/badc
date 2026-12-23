@@ -2585,7 +2585,8 @@ impl Sema {
     /// The call `@call(modifier, callee, tuple)` stands for: `callee` applied
     /// to a tuple literal's fields, or to the `len` fields of `tuple` or, with
     /// `bound`, of the tuple named `CALL_ARGS`. Under `.compile_time` the call
-    /// is `comptime`, and under `.always_tail` it returns from the caller.
+    /// is `comptime`. The runtime checker applies `.always_tail` to the
+    /// resolved call, when the function's signature is known.
     /// `at` is the offset of the `@call` token, the call's debug position.
     pub(crate) fn call_builtin_node(
         &mut self,
@@ -2622,10 +2623,10 @@ impl Sema {
             args: elems,
             lparen: at,
         });
-        let node = match modifier {
-            CallModifier::CompileTime => alloc(ExprKind::Comptime(call)),
-            CallModifier::AlwaysTail => alloc(ExprKind::Return(Some(call))),
-            _ => call,
+        let node = if modifier == CallModifier::CompileTime {
+            alloc(ExprKind::Comptime(call))
+        } else {
+            call
         };
         match modifier {
             CallModifier::AlwaysInline => self.call_inline.insert((file, call), true),

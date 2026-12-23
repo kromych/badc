@@ -102,10 +102,12 @@ fn returns(func: &FunctionSsa) -> bool {
 }
 
 /// End each block of `func` after its first call to a function that does
-/// not return. Returns whether a block was split.
+/// not return, but for a required tail call, which keeps its return.
+/// Returns whether a block was split.
 fn seal(func: &mut FunctionSsa, ends: &Known) -> bool {
     let externs: BTreeMap<u32, u32> = func.extern_call_refs.iter().copied().collect();
     let ends_path = |id: u32, inst: &Inst| match inst {
+        _ if inst.call_operands().is_some_and(|c| c.must_tail) => false,
         Inst::Call { target_pc, .. } => match externs.get(&id) {
             Some(sym) => ends.declared.contains(sym),
             None => ends.entries.contains(target_pc),

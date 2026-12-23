@@ -731,6 +731,8 @@ pub enum HirExprKind {
     },
 
     Call {
+        /// Return the call in the caller's frame, or reject it.
+        must_tail: bool,
         callee: FnId,
         args: Vec<HirExpr>,
         /// The source offset of the call's debug position: its `(`, as
@@ -738,6 +740,8 @@ pub enum HirExprKind {
         at: u32,
     },
     CallExtern {
+        /// As for `Call`.
+        must_tail: bool,
         callee: ExternFnId,
         args: Vec<HirExpr>,
         /// The source offset of the call's debug position: its `(`, as
@@ -745,6 +749,8 @@ pub enum HirExprKind {
         at: u32,
     },
     CallIndirect {
+        /// As for `Call`.
+        must_tail: bool,
         callee: Box<HirExpr>,
         args: Vec<HirExpr>,
         fn_ty: TypeId,

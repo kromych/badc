@@ -17,6 +17,8 @@
 //!   only its named parameters;
 //! * callee returns: one declared `_Noreturn`, or whose body no path
 //!   returns from, stays out of line unless the request is mandatory;
+//! * neither the site nor a call in the callee's body is a required tail
+//!   call;
 //! * callee's body contains no `TailExt` and no aggregate-returning
 //!   nested call. A `LocalAddr` naming a frame slot is admitted only where the splice
 //!   has somewhere to send it: a register-passed struct parameter's slot
@@ -885,6 +887,15 @@ fn shape_admits(
     // frame. A naked function is never an inline candidate.
     if func.is_naked {
         say(format_args!("naked function"));
+        return None;
+    }
+    // A required tail call would no longer end the function it moves into.
+    if func
+        .insts
+        .iter()
+        .any(|i| i.call_operands().is_some_and(|c| c.must_tail))
+    {
+        say(format_args!("required tail call"));
         return None;
     }
     // TODO: SVE values across the splice: the call's result is a `RetPart`
@@ -4101,6 +4112,8 @@ fn inline_caller(
             // NO_VALUE. Leave such a call un-inlined so the IR
             // stays well-formed.
             .filter(|c| args.len() >= c.n_params)
+            // A required tail call stays a call.
+            .filter(|_| !call.must_tail)
             // A read of the call's result needs a value to map to.
             .filter(|c| !result_read_without_value(&reads, pc, c))
             // An aggregate-returning callee's result slot
@@ -4471,6 +4484,7 @@ fn splice_multi_block(
                     // aggregate-returning callee also needs the site's
                     // return slot for the postfix copy.
                     && call.args.len() >= c.n_params
+                    && !call.must_tail
                     && !result_read_without_value(&reads, pc, c)
                     && (c.ret_agg.is_none() || call.ret_slot_local != 0)
                     && ArgPack::admits(facts[target_pc].pack, call)
@@ -5301,6 +5315,7 @@ mod tests {
                 pack: false,
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
+                must_tail: false,
             }
             .into(),
         }
@@ -5633,6 +5648,7 @@ mod tests {
                     pack: false,
                     extra_arg_widths: alloc::vec::Vec::new(),
                     ret_type_tag: None,
+                    must_tail: false,
                 }
                 .into()
             },
@@ -5732,6 +5748,51 @@ mod tests {
             }]
             .into(),
             ..Default::default()
+        }
+    }
+
+    /// A required tail call stays a call: the site keeps its callee, and a
+    /// callee making one keeps its body, where the call ends the function.
+    #[test]
+    fn a_required_tail_call_is_neither_spliced_nor_spliced_into() {
+        let abi = Target::LinuxX64.abi();
+        let calls = |f: &FunctionSsa, pc: usize| {
+            f.insts
+                .iter()
+                .any(|i| matches!(i, Inst::Call { target_pc, .. } if *target_pc == pc))
+        };
+        let mark = |f: &mut FunctionSsa| {
+            for i in f.insts.iter_mut() {
+                if let Inst::Call { call, .. } = i {
+                    call.must_tail = true;
+                }
+            }
+        };
+        for required in [false, true] {
+            let mut site = multi_call_caller(1, 0, 600, 1);
+            site.insts[1] = Inst::LifetimeEnd(-1);
+            site.blocks[0].terminator = Terminator::Return(Some(0));
+            if required {
+                mark(&mut site);
+            }
+            let mut funcs = alloc::vec![site, flat_leaf(600, 0)];
+            run(&mut funcs, 32, abi, &BTreeMap::new());
+            assert_eq!(calls(&funcs[0], 600), required, "site, required={required}");
+            let mut tailing = multi_call_caller(500, 0, 600, 1);
+            tailing.insts[1] = Inst::LifetimeEnd(-1);
+            tailing.blocks[0].terminator = Terminator::Return(Some(0));
+            if required {
+                mark(&mut tailing);
+            }
+            let mut leaf = flat_leaf(600, 0);
+            leaf.is_noinline = true;
+            let mut funcs = alloc::vec![multi_call_caller(1, 0, 500, 1), tailing, leaf];
+            run(&mut funcs, 32, abi, &BTreeMap::new());
+            assert_eq!(
+                calls(&funcs[0], 500),
+                required,
+                "callee, required={required}"
+            );
         }
     }
 
@@ -6208,6 +6269,7 @@ mod tests {
                 pack: false,
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
+                must_tail: false,
             }
             .into(),
         };
@@ -7267,6 +7329,7 @@ mod tests {
                     pack: false,
                     extra_arg_widths: alloc::vec::Vec::new(),
                     ret_type_tag: None,
+                    must_tail: false,
                 }
                 .into(),
             }]
@@ -7366,6 +7429,7 @@ mod tests {
                 pack: false,
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
+                must_tail: false,
             }
             .into(),
         };
@@ -7667,6 +7731,7 @@ mod tests {
                 pack: false,
                 extra_arg_widths: alloc::vec::Vec::new(),
                 ret_type_tag: None,
+                must_tail: false,
             }
             .into(),
         };
@@ -7909,6 +7974,7 @@ mod tests {
                     pack: false,
                     extra_arg_widths: alloc::vec::Vec::new(),
                     ret_type_tag: None,
+                    must_tail: false,
                 }
                 .into()
             },

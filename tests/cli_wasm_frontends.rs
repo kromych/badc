@@ -834,6 +834,57 @@ fn int main(String[] args) {
     }
 }
 
+/// A required indirect tail call uses the proposal even at -O0. Without
+/// the proposal an ordinary call would grow the WebAssembly call stack.
+#[test]
+fn zig_wasm_required_tail_calls() {
+    let dir = tempdir("zig-tail");
+    write_src(
+        &dir,
+        "tail.zig",
+        r#"
+const Pair = struct { x: u32, y: u32 };
+var next: *const fn (u32, Pair) u32 = down;
+fn step(n: u32, p: Pair) u32 {
+    return @call(.always_tail, next, .{ n, p });
+}
+fn down(n: u32, p: Pair) u32 {
+    if (n == 0) return p.x + 2 * p.y;
+    return @call(.always_tail, step, .{ n - 1, Pair{ .x = p.y, .y = p.x } });
+}
+export fn check(n: u32) u32 { return down(n, .{ .x = 12, .y = 15 }); }
+"#,
+    );
+    for target in ["wasm32", "wasm64"] {
+        let mut args = vec!["--target", target, "--no-entry", "--verify-ssa", "tail.zig"];
+        let fail = run_badc(&dir, &args);
+        let stderr = String::from_utf8_lossy(&fail.stderr);
+        assert!(
+            !fail.status.success() && stderr.contains("-mtail-call"),
+            "{target}: {stderr}"
+        );
+        args.push("-mtail-call");
+        let mut wat = args.clone();
+        wat.extend(["-S", "-o", "tail.wat"]);
+        must_badc(&dir, &wat);
+        let listing = std::fs::read_to_string(dir.join("tail.wat")).unwrap();
+        assert!(
+            listing.contains("return_call_indirect") && listing.contains("return_call "),
+            "{target}: {listing}"
+        );
+        args.extend(["-O", "-o", "tail.wasm"]);
+        must_badc(&dir, &args);
+        if common::engine_runs(&dir.join("tail.wasm")) {
+            let run = run_node_js(
+                &dir.join("tail.wasm"),
+                "console.log(inst.exports.check(1000000));",
+            );
+            assert_eq!(run.exit, 0, "{target}: {}", run.stderr);
+            assert_eq!(run.stdout.trim(), "42");
+        }
+    }
+}
+
 /// `@wasmMemorySize` gives the memory's size in 64 KiB pages, and
 /// `@wasmMemoryGrow` the size before it grows, or -1 when it cannot.
 #[test]

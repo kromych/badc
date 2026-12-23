@@ -10133,6 +10133,94 @@ pub fn main() u8 {
     );
 }
 
+/// A required call cannot depend on the optimizer recognizing a sibling call.
+/// Large and aliased arguments must be read before the parameter slots change.
+#[test]
+fn required_tail_calls_reuse_the_frame_with_stack_and_struct_arguments() {
+    let src = r#"
+const P = struct { x: u64, y: u64 };
+const T = struct { x: u64, y: u64, z: u64 };
+fn deep(n: u64, a: u64, p: P) u64 {
+    if (n == 0) return a +% p.x +% 3 *% p.y;
+    const q: P = .{ .x = p.y, .y = p.x +% 1 };
+    return @call(.always_tail, deep, .{ n - 1, a +% n, q });
+}
+fn cycle(n: u64, a: T, b: T) u64 {
+    if (n == 0) return a.x +% a.y *% 2 +% a.z *% 3 +% b.x *% 4;
+    return @call(.always_tail, back, .{ n - 1, b, a });
+}
+fn back(n: u64, a: T, b: T) u64 {
+    return bridge(n, a, b);
+}
+inline fn bridge(n: u64, a: T, b: T) u64 {
+    return @call(.always_tail, cycle, .{ n, a, b });
+}
+fn reorder(a: T) T {
+    return @call(.always_tail, finish, .{ T{ .x = a.z, .y = a.y, .z = a.x } });
+}
+fn finish(a: T) T {
+    return a;
+}
+fn swap(a: P) P {
+    return @call(.always_tail, pair, .{ P{ .x = a.y, .y = a.x } });
+}
+fn pair(a: P) P {
+    return a;
+}
+fn rot(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, i: u64) u64 {
+    if (n == 0) return a +% b *% 2 +% c *% 3 +% d *% 4 +% e *% 5 +% f *% 6 +% g *% 7 +% h *% 8 +% i *% 9;
+    return @call(.always_tail, rev, .{ n - 1, b, c, d, e, f, g, h, i, a +% n });
+}
+fn rev(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, i: u64) u64 {
+    return @call(.always_tail, rot, .{ n, a, b, c, d, e, f, g, h, i });
+}
+var count: u64 = 1_000_000;
+pub fn main() u8 {
+    const n = count;
+    if (@as(u8, @truncate(deep(n, 1, .{ .x = 2, .y = 5 }))) != 178) return 1;
+    const a: T = .{ .x = 1, .y = 2, .z = 3 };
+    const b: T = .{ .x = 4, .y = 5, .z = 6 };
+    if (cycle(n + 1, a, b) != 36) return 2;
+    if (reorder(b).x != 6) return 4;
+    if (swap(.{ .x = n, .y = 11 }).y != n) return 5;
+    if (@as(u8, @truncate(rot(n, 1, 2, 3, 4, 5, 6, 7, 8, 9))) != 245) return 3;
+    return 0;
+}
+"#;
+    let target = Target::LinuxX64;
+    let opts = CompileOptions::default().with_target(target);
+    let prog = compile_source_with_options(src, &opts).expect("compile tail calls");
+    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&prog, target, false, true)
+        .expect("verify tail calls");
+    let calls = || {
+        funcs
+            .iter()
+            .flat_map(|f| &f.insts)
+            .filter_map(|i| i.call_operands())
+            .filter(|c| c.must_tail)
+    };
+    assert!(calls().any(|c| c.args.len() == 10));
+    assert!(calls().any(|c| c.arg_aggs.iter().any(Option::is_some)));
+    assert_eq!(run_zig_jit(src), 0);
+    assert_eq!(run_zig_opt(src), 0);
+    let shorter = src
+        .replace("1_000_000", "16_384")
+        .replace("!= 178", "!= 18")
+        .replace("!= 245", "!= 31");
+    assert_eq!(run_zig_vm(&shorter), 0);
+    let bad = r#"
+fn first(n: u64) u64 { return n; }
+fn second(n: u64, a: u64) u64 { return @call(.always_tail, first, .{ n +% a }); }
+pub fn main() u8 { return @truncate(second(30, 2)); }
+"#;
+    let errs = compile_errors(bad);
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("unable to perform tail call")),
+        "{errs:?}"
+    );
+}
+
 /// The modifier of `@call` is a comptime `std.builtin.CallModifier`, read by
 /// value: a literal, a constant, a container member, or a comptime parameter.
 /// `.compile_time` calls at comptime, `.always_inline` inlines the call, so
@@ -10159,6 +10247,7 @@ fn w(p: *u32) void {
     p.* = 1;
 }
 fn v(p: *u32) void {
+    defer p.* += 10;
     _ = @call(.always_tail, w, .{p});
     p.* += 100;
 }
@@ -10201,7 +10290,6 @@ pub fn main() u8 {
 "#,
         0,
     );
-    // TODO(#3300): the VM gives each `.always_tail` call a frame.
     let deep = r#"
 fn deep(n: u64, a: u64, b: u64, c: u64) u64 {
     if (n == 0) return a +% b *% 3 +% c *% 5;

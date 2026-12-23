@@ -309,9 +309,9 @@ pub(crate) fn emit_function(
         return fail(super::ssa::emit_common::frame_too_large_msg(bytes));
     }
     // The frame and the emission read one decision on each block's tail call.
-    let tail_calls: Vec<Option<TailCall<'_>>> = (func.blocks.iter())
-        .map(|b| detect_tail_call(func, alloc, b, abi, ret_tags, imports, target))
-        .collect();
+    let tail_calls: Vec<Option<TailCall<'_>>> = super::ssa::tail_call::plan_blocks(func, |b| {
+        detect_tail_call(func, alloc, b, abi, ret_tags, imports, target)
+    })?;
     let tail_pcs: Vec<usize> = tail_calls.iter().flatten().map(|t| t.pc).collect();
     // The keep slots the frame reserves: none, then the ones its lowerings
     // took where the emission found them missing ([`super::keep`]).

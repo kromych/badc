@@ -1021,9 +1021,7 @@ pub(super) fn param_home_off(i: usize, func: &FunctionSsa, frame: Frame) -> i64 
         unreachable!("ICE: parameter {i} has no placement");
     };
     match p {
-        P::Stack(off) | P::StructStack { off, .. } => {
-            (if frame.omit_fp { 0 } else { 16 }) + off as i64
-        }
+        P::Stack(off) | P::StructStack { off, .. } => incoming_arg_disp(frame, off),
         _ => {
             let cell = placements[..i]
                 .iter()
@@ -1032,6 +1030,13 @@ pub(super) fn param_home_off(i: usize, func: &FunctionSsa, frame: Frame) -> i64 
             frame.param_cells_off + 16 * cell
         }
     }
+}
+
+/// fp-relative displacement of the incoming argument the caller placed at
+/// `[sp + off]` (AAPCS64 6.4.2): above the frame record, or at the entry sp
+/// in a frame without one.
+pub(super) fn incoming_arg_disp(frame: Frame, off: u32) -> i64 {
+    (if frame.omit_fp { 0 } else { 16 }) + i64::from(off)
 }
 
 /// A placement that arrives in a register rather than on the incoming

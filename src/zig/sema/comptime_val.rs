@@ -748,7 +748,7 @@ impl ComptimeHeap {
         vty: TypeId,
     ) -> Option<ComptimeVal> {
         let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
-        serialize_comptime(types, self, ty, val, &mut bytes, &mut relocs);
+        serialize_comptime(types, self, ty, val, &mut bytes, &mut relocs)?;
         let end = byte_offset + types.size_of(vty) as usize;
         if !relocs.is_empty() || end > bytes.len() {
             return None;
@@ -789,9 +789,13 @@ impl ComptimeHeap {
             return false;
         }
         let (mut bytes, mut relocs) = (Vec::new(), Vec::new());
-        serialize_comptime(types, self, region_ty, &region, &mut bytes, &mut relocs);
         let mut patch = Vec::new();
-        serialize_comptime(types, self, vty, &view, &mut patch, &mut relocs);
+        if serialize_comptime(types, self, region_ty, &region, &mut bytes, &mut relocs).is_none()
+            || serialize_comptime(types, self, vty, &view, &mut patch, &mut relocs).is_none()
+            || !relocs.is_empty()
+        {
+            return false;
+        }
         let Some(dst) = bytes.get_mut(byte_offset..byte_offset + patch.len()) else {
             return false;
         };
@@ -1280,6 +1284,7 @@ pub fn int_of_type(types: &TypeTable, v: &BigInt, ty: TypeId, wrap: bool) -> Opt
 }
 
 /// Serialize a concrete `ComptimeVal` of runtime type `ty` into little-endian bytes and relocations.
+/// Returns `None` if a symbolic address would need a relocation between bytes.
 pub fn serialize_comptime(
     types: &TypeTable,
     heap: &ComptimeHeap,
@@ -1287,6 +1292,69 @@ pub fn serialize_comptime(
     val: &ComptimeVal,
     out: &mut Vec<u8>,
     relocs: &mut Vec<HirReloc>,
+) -> Option<()> {
+    let mut unaligned = false;
+    let (start, count) = (out.len(), relocs.len());
+    let mut dst = Relocations {
+        entries: relocs,
+        base_bits: 0,
+        unaligned: &mut unaligned,
+    };
+    serialize_image(types, heap, ty, val, out, &mut dst);
+    if unaligned {
+        out.truncate(start);
+        relocs.truncate(count);
+        return None;
+    }
+    Some(())
+}
+
+/// A packed field may start within a byte. Only the final address of a
+/// pointer in the enclosing object needs to be byte-aligned.
+struct Relocations<'a> {
+    entries: &'a mut Vec<HirReloc>,
+    base_bits: usize,
+    unaligned: &'a mut bool,
+}
+
+impl Relocations<'_> {
+    fn at_bit(&mut self, offset: usize) -> Relocations<'_> {
+        Relocations {
+            entries: self.entries,
+            base_bits: self.base_bits + offset,
+            unaligned: self.unaligned,
+        }
+    }
+
+    fn nested<'a>(&'a mut self, entries: &'a mut Vec<HirReloc>) -> Relocations<'a> {
+        Relocations {
+            entries,
+            base_bits: 0,
+            unaligned: self.unaligned,
+        }
+    }
+
+    fn push(&mut self, mut r: HirReloc) {
+        if !self.base_bits.is_multiple_of(8) {
+            *self.unaligned = true;
+            return;
+        }
+        let (HirReloc::Bytes { offset, .. }
+        | HirReloc::Global { offset, .. }
+        | HirReloc::Fn { offset, .. }
+        | HirReloc::ExternFn { offset, .. }) = &mut r;
+        *offset += self.base_bits / 8;
+        self.entries.push(r);
+    }
+}
+
+fn serialize_image(
+    types: &TypeTable,
+    heap: &ComptimeHeap,
+    ty: TypeId,
+    val: &ComptimeVal,
+    out: &mut Vec<u8>,
+    relocs: &mut Relocations<'_>,
 ) {
     let base = out.len();
     let sz = types.size_of(ty) as usize;
@@ -1304,7 +1372,7 @@ fn write_comptime_at(
     val: &ComptimeVal,
     off: usize,
     out: &mut [u8],
-    relocs: &mut Vec<HirReloc>,
+    relocs: &mut Relocations<'_>,
 ) {
     let sz = types.size_of(ty) as usize;
     if sz == 0 || matches!(val, ComptimeVal::Undef | ComptimeVal::Void) {
@@ -1479,7 +1547,8 @@ fn write_comptime_at(
                         continue;
                     };
                     let mut lane = alloc::vec![0u8; elem_sz];
-                    write_comptime_at(types, heap, v.child, e, 0, &mut lane, relocs);
+                    let mut field = relocs.at_bit(off * 8 + i * w as usize);
+                    write_comptime_at(types, heap, v.child, e, 0, &mut lane, &mut field);
                     for b in 0..w as usize {
                         let bit = (lane[b / 8] >> (b % 8)) & 1;
                         let at = off * 8 + i * w as usize + b;
@@ -1552,7 +1621,8 @@ fn write_comptime_at(
                             write_comptime_at(types, heap, f.ty, v, off + start / 8, out, relocs);
                         } else {
                             buf.clear();
-                            serialize_comptime(types, heap, f.ty, v, &mut buf, &mut Vec::new());
+                            let mut field = relocs.at_bit(off * 8 + start);
+                            serialize_image(types, heap, f.ty, v, &mut buf, &mut field);
                             copy_field_bits(&buf, 0, &mut out[off..off + sz], start, width);
                         }
                     }
@@ -1629,7 +1699,7 @@ fn write_slot_slice_at(
     len: usize,
     off: usize,
     out: &mut [u8],
-    relocs: &mut Vec<HirReloc>,
+    relocs: &mut Relocations<'_>,
 ) {
     if let Some((target, addend)) = const_place_global(types, heap, slot, path, elem_offset) {
         relocs.push(HirReloc::Global {
@@ -1646,6 +1716,7 @@ fn write_slot_slice_at(
     let total_elems = len + usize::from(sentinel.is_some());
     let mut sub_bytes = vec![0u8; total_elems * elem_sz];
     let mut sub_relocs = Vec::new();
+    let mut nested = relocs.nested(&mut sub_relocs);
     if let Some(base) = heap.read_path(types, slot, path) {
         match base {
             ComptimeVal::Bytes(b) => {
@@ -1661,7 +1732,7 @@ fn write_slot_slice_at(
                             &ComptimeVal::Int(i128::from(byte)),
                             i * elem_sz,
                             &mut sub_bytes,
-                            &mut sub_relocs,
+                            &mut nested,
                         );
                     }
                 }
@@ -1681,7 +1752,7 @@ fn write_slot_slice_at(
                         e,
                         i * elem_sz,
                         &mut sub_bytes,
-                        &mut sub_relocs,
+                        &mut nested,
                     );
                 }
             }
@@ -1696,7 +1767,7 @@ fn write_slot_slice_at(
             types.sentinel_val(sent),
             len * elem_sz,
             &mut sub_bytes,
-            &mut sub_relocs,
+            &mut nested,
         );
     }
     relocs.push(HirReloc::Bytes {
@@ -1718,7 +1789,7 @@ fn write_ptr_at(
     val: &ComptimeVal,
     off: usize,
     out: &mut [u8],
-    relocs: &mut Vec<HirReloc>,
+    relocs: &mut Relocations<'_>,
 ) {
     match val {
         ComptimeVal::Ptr(ComptimePtr::Global { id, offset }) => {
@@ -1764,7 +1835,14 @@ fn write_ptr_at(
         ComptimeVal::Ptr(ComptimePtr::Const { val: inner, ty }) => {
             let mut sub_bytes = Vec::new();
             let mut sub_relocs = Vec::new();
-            serialize_comptime(types, heap, *ty, inner, &mut sub_bytes, &mut sub_relocs);
+            serialize_image(
+                types,
+                heap,
+                *ty,
+                inner,
+                &mut sub_bytes,
+                &mut relocs.nested(&mut sub_relocs),
+            );
             relocs.push(HirReloc::Bytes {
                 offset: off,
                 bytes: sub_bytes,
@@ -1794,7 +1872,14 @@ fn write_ptr_at(
                 };
                 let mut sub_bytes = Vec::new();
                 let mut sub_relocs = Vec::new();
-                serialize_comptime(types, heap, ser_ty, &inner, &mut sub_bytes, &mut sub_relocs);
+                serialize_image(
+                    types,
+                    heap,
+                    ser_ty,
+                    &inner,
+                    &mut sub_bytes,
+                    &mut relocs.nested(&mut sub_relocs),
+                );
                 relocs.push(HirReloc::Bytes {
                     offset: off,
                     bytes: sub_bytes,

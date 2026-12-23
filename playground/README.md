@@ -1,10 +1,13 @@
 # badc playground
 
-badc compiled to WebAssembly (`wasm32-unknown-unknown`) and a static page that
-drives it: C, Modula-2, Hare, C3, Zig and Fortran sources are compiled, run
-and linked, and assembly sources assembled and linked, in the browser, with no
-server beyond the one that serves the files. The site is published at
-<https://badc.dev/playground/>.
+The [playground](https://badc.dev/playground/) runs a WebAssembly build of
+badc (`wasm32-unknown-unknown`) in the browser. It compiles C, Modula-2,
+Hare, C3, Zig, and Fortran and assembles and links assembly files locally.
+
+Try [N-Queens in Zig](https://badc.dev/playground/?engine=wasm#ex=nqueens&l=zig)
+to compile a program for `wasm32-wasi` and run it in the browser.
+The [command-line example](../demos/zig/README.md#compiling-zig-to-webassembly)
+shows how to save the same program as a `.wasm` file.
 
 ## What it does
 
@@ -70,7 +73,7 @@ server beyond the one that serves the files. The site is published at
   each instruction tied to its source line; the SSA after register
   allocation; the preprocessed text.
 * **Binary:** an executable, shared library or object for any of the five
-  targets -- including a freestanding ELF executable, a Mach-O bundle, and
+  native targets -- including a freestanding ELF executable, a Mach-O bundle, and
   the PE subsystems (GUI, driver, native, UEFI) -- signed in the browser
   where the format takes a signature (ad hoc or CMS for Mach-O, Authenticode
   for PE), and downloaded.

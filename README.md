@@ -5,7 +5,7 @@
 [![crates.io](https://img.shields.io/crates/v/badc.svg)](https://crates.io/crates/badc)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![OS](https://img.shields.io/badge/OS-Linux%20%7C%20macOS%20%7C%20Windows-informational)](./doc/native-compilation.md)
-[![Arch](https://img.shields.io/badge/arch-x86__64%20%7C%20ARM64-informational)](./doc/native-compilation.md)
+[![Arch](https://img.shields.io/badge/arch-x86__64%20%7C%20ARM64%20%7C%20wasm32%20%7C%20wasm64-informational)](./doc/native-compilation.md)
 
 > *If you wish to make an apple pie from scratch, you must first invent the
 > universe.*
@@ -13,12 +13,12 @@
 > -- Carl Sagan, [*Cosmos*](https://en.wikiquote.org/wiki/Carl_Sagan#Cosmos_(1980)) (1980), p. 218
 
 `badc` is a set of compilers for C, C3, Fortran, Hare, Modula-2, and Zig. They
-share one backend, which holds an SSA optimizer, x86-64 and ARM64 code
-generators, an assembler, a linker, an archiver, DWARF and PDB writers, an
-in-process JIT, and an SSA interpreter. Each frontend lowers its language
-straight to the SSA IR, with no C in between. An optimization, a target, or a
-fix in the backend therefore reaches every language, and objects from any of
-them link together.
+share one backend, which holds an SSA optimizer, code generators for x86-64,
+ARM64, and WebAssembly, an assembler, a linker, an archiver, DWARF and PDB
+writers, an in-process JIT, and an SSA interpreter. Each frontend lowers its
+language straight to the SSA IR, with no C in between. An optimization, a
+target, or a fix in the backend therefore reaches every language, and objects
+from any of them link together.
 
 C was the first frontend and is the most complete. It implements C17, supports
 the older standards extensively and the newer ones well, has its own
@@ -47,9 +47,10 @@ Rust library.
 > * `--dump-records` prints the size, alignment and member offsets of each
 >   tagged structure and union, and of each typedef naming one, as laid out
 >   for `--target`.
-> * `-S` writes a listing of the object `-c` would write. It shows each
->   function's instructions with their offsets, bytes, and text, the block
->   labels, and the symbols the operands name.
+> * On native targets, `-S` lists the instructions of the object `-c` would
+>   write, with their offsets, bytes, and text, the block labels, and the
+>   symbols the operands name. On WebAssembly targets it writes the module
+>   in WebAssembly text format (WAT).
 
 ## Contents
 
@@ -70,13 +71,28 @@ Rust library.
 | [Zig](./src/zig/README.md) | `zig` | the Zig 0.17.1 compiler and the test suites of eight Zig libraries. badc builds the compiler from its Zig sources, and that compiler emits the official `zig2.c` byte for byte and passes Zig's behavior tests. Built from that `zig2.c`, the compiler compiles itself to a byte-identical fixed point. |
 | [Fortran](./src/fortran/README.md) 90, FORTRAN 77 fixed form | `fortran` | Reference BLAS, a part of Reference LAPACK, MINPACK, FFTPACK, and QUADPACK, with their tests |
 
-A program in any of them takes the path a C program takes: the optimizer
-(`-O`), the interpreter (`--interp`), the JIT (`--jit`), `-g` debug
-information, the five native targets, and WebAssembly. Modula-2, C3, Zig, and
-Fortran sources share a command line with C and call it, and are called from
-it, under the C ABI; Hare modules compile to objects that badc's linker links.
+All six languages share the optimizer (`-O`), the interpreter (`--interp`),
+the JIT (`--jit`), and `-g` debug information. Each frontend compiles for
+the five native targets and the four
+[WebAssembly targets](./doc/native-compilation.md#webassembly-and-wasi).
+Modula-2, C3, Zig, and Fortran sources share a command line with C and can
+call C functions or be called from C under the C ABI. Hare modules compile
+to objects that badc's linker links.
 [Languages](./doc/languages.md) says how to enable and run each one, how they
 mix with C, what is checked, and the limits.
+
+From the repository root, use the Zig frontend in `badc-x` to compile
+[N-queens](https://badc.dev/playground/?engine=wasm#ex=nqueens&l=zig)
+for the host or for WebAssembly with WASI Preview 1.
+
+```sh
+badc-x -O playground/examples/nqueens/zig/main.zig -o queens
+badc-x -O --target=wasm32-wasi playground/examples/nqueens/zig/main.zig -o queens.wasm
+```
+
+Both programs print `total: 1225` on the last line. Use `wasm32` or `wasm64`
+for a [freestanding module](./doc/getting-started.md#compile-for-webassembly)
+and `wasm32-wasi` or `wasm64-wasi` to link the bundled startup code and C library.
 
 ## Demos
 
@@ -170,8 +186,9 @@ exit(0) cycle = 11152710
 
 * [What `badc` can do](./doc/what-badc-can-do.md): a short survey of the
   features.
-* [Getting started](./doc/getting-started.md): install, first run, flags,
-  debugging, C as a script.
+* [Getting started](./doc/getting-started.md) covers installation, a first
+  C program, calling a Zig function from JavaScript through WebAssembly,
+  flags, debugging, and C as a script.
 * [Native compilation](./doc/native-compilation.md): targets, the
   instruction-set baseline (x86-64-v3, the Apple M1's ARMv8.4-A), multiple
   translation units, the linker, headers and bindings, `#pragma` build flags,
@@ -196,9 +213,8 @@ exit(0) cycle = 11152710
     programs of many modules, and the Hare toolchain it builds.
   * [C3 frontend](./src/c3/README.md): the opt-in C3 frontend
     (`--features c3`), which compiles `.c3` and `.c3i` sources beside C.
-  * [Zig frontend](./src/zig/README.md): the opt-in Zig frontend
-    (`--features zig`), which compiles `.zig` sources and `--zig-test` suites
-    beside C.
+  * [Zig frontend](./src/zig/README.md) covers compiling `.zig` sources
+    with C, building `--zig-test` runners, and targeting WebAssembly.
   * [Fortran frontend](./src/fortran/README.md): the opt-in Fortran 90
     frontend (`--features fortran`), which compiles free- and fixed-form
     Fortran sources beside C with no Fortran runtime library.

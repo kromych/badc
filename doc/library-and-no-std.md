@@ -59,16 +59,28 @@ features; `examples/emit_image.rs` writes an executable for any target.
 | `headers` | the bundled C library and compiler headers; without it an `#include` searches the include path alone |
 | `optimizer` | the SSA optimization passes `NativeOptions::optimize` runs; without it a lowering that asks for them fails |
 | `target-aarch64`, `target-x86_64` | the backend of an architecture other than the host's, which is always built; without it a lowering for that architecture fails |
+| `target-wasm` | the [WebAssembly backend](native-compilation.md#webassembly-and-wasi) for `Target::Wasm32`, `Target::Wasm64`, `Target::Wasm32Wasi`, and `Target::Wasm64Wasi` |
 | `inline-asm` | `asm` statements; without it the compiler refuses one |
 | `assembler` | file-scope `asm`, with the GNU as directives, sections and macros; requires `inline-asm`; without it the compiler refuses file-scope `asm` |
-| `native-emit` | `emit_native` and the Mach-O, ELF and PE writers; requires `std`. A call to a C library function binds through the bundled header that declares it (`headers`), or, with `linker`, by its name |
+| `native-emit` | `emit_native` and the Mach-O, ELF, PE, and (with `target-wasm`) WebAssembly writers. Requires `std`. A call to a C library function binds through the bundled header that declares it (`headers`), or, with `linker`, by its name |
+| `listing` | assembly listings and, with `target-wasm`, WebAssembly text (WAT). Requires `native-emit` |
 | `debuginfo` | the DWARF and PDB writers `NativeOptions::debug_info` runs; requires `native-emit`; without it a lowering that asks for them fails |
 | `linker` | objects, archives, the native object readers and the linker, and the runtime they compile on demand; requires `native-emit` and `headers` |
 | `full` | every feature above; the `badc` binary requires it |
 | `codegen_test` | register-allocator limits for tests (`BADC_MAX_GPR`, `BADC_MAX_FPR`), and the SSA after the passes `BADC_DUMP_AFTER` names, for the functions `BADC_DUMP_FN` names |
-| `modula2` | opt-in Modula-2 frontend (`badc::m2`: lexer, parser, semantic analyzer, SSA lowering onto `Program`); excluded from `default` and `full`; see [Modula-2](../src/m2/README.md) |
-| `hare` | opt-in Hare frontend (`badc::hare`: lexer, parser, type checker, SSA lowering onto `Program`) and the `badc --hare` driver; excluded from `default` and `full`; see [Hare](../src/hare/README.md) |
-| `c3` | the C3 frontend (`badc::c3`), which lowers `.c3` / `.c3i` sources onto `badc::Program`, and the driver's C3 inputs; excluded from `default` and `full`; builds under `no_std + alloc`; see [C3](../src/c3/README.md) |
+
+The five [language frontends](languages.md) below are opt-in features outside
+`default` and `full`. Each lowers sources to `badc::Program` and builds under
+`no_std + alloc`. For example, `full` includes the WebAssembly backend and
+linker, and `full zig` also accepts Zig sources.
+
+| feature | adds |
+|---|---|
+| `modula2` | the [Modula-2 frontend](../src/m2/README.md) (`badc::m2`) for ISO and PIM sources |
+| `hare` | the [Hare frontend](../src/hare/README.md) (`badc::hare`) and the `badc --hare` driver |
+| `c3` | the [C3 frontend](../src/c3/README.md) (`badc::c3`) and the driver's `.c3` and `.c3i` inputs |
+| `zig` | the [Zig frontend](../src/zig/README.md) (`badc::zig`), including comptime evaluation, the bundled `std` subset, and the driver's `.zig` inputs and `--zig-test` runner |
+| `fortran` | the [Fortran frontend](../src/fortran/README.md) (`badc::fortran`) for free- and fixed-form sources and `.mod` module interfaces |
 
 ## `no_std`
 

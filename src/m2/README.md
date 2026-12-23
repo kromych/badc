@@ -1,8 +1,9 @@
 # Modula-2 Frontend (`badc::m2`)
 
 `badc::m2` is an opt-in Modula-2 frontend that reuses `badc`'s SSA middle-end,
-optimizer, interpreter (`Vm`), host JIT, and native backends (ELF, Mach-O, and
-PE/COFF). It lowers Modula-2 compilation units through `SsaBuilder` directly
+optimizer, interpreter (`Vm`), host JIT, and backends for native code (ELF,
+Mach-O, and PE/COFF) and [WebAssembly](../../doc/native-compilation.md#webassembly-and-wasi).
+It lowers Modula-2 compilation units through `SsaBuilder` directly
 into `badc::Program`.
 
 ## Enabling the Feature
@@ -77,9 +78,10 @@ badc --jit -O helper.o -L ./lib -lextra CBridge.def Main.mod
 badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 badc -O c_main.c M2Lib.o -o c_app && ./c_app
 
-# Cross-compile executables for all five targets
+# Cross-compile a native executable or a WASI Preview 1 command
 badc -O --target=linux-x64 hello.mod -o hello_linux
 badc -O --target=windows-x64 hello.mod -o hello.exe
+badc -O --target=wasm32-wasi hello.mod -o hello.wasm
 
 # Dialect, runtime checks, or stdin
 badc --m2-dialect=pim --jit legacy.mod
@@ -115,9 +117,10 @@ Modula-2 CLI options:
 - `-D <NAME>[=<VAL>]` / `-U <NAME>`: define or undefine conditional pragma
   symbols evaluated by `<* IF ... THEN *>` directives in either dialect.
   Besides `BADC`, `ISO`, `M2ISO` and `PIM`, the pragmas see the equations XDS
-  sets for the target platform: `TARGET_CPU` (`"X86_64"`, `"AARCH64"`),
-  `TARGET_OS` (`"LINUX"`, `"MACOS"`, `"WINNT"`), `TARGET_FAMILY` (`"UNIX"`,
-  `"WIN32"`), `TARGET_BIGENDIAN` and `ENV_TARGET` (the `--target` name), as
+  sets for the target platform: `TARGET_CPU` (`"X86_64"`, `"AARCH64"`, `"WASM32"`,
+  `"WASM64"`), `TARGET_OS` (`"LINUX"`, `"MACOS"`, `"WINNT"`, `"FREESTANDING"`,
+  `"WASI"`), `TARGET_FAMILY` (`"UNIX"`, `"WIN32"`, `"WASM"`),
+  `TARGET_BIGENDIAN` and `ENV_TARGET` (the `--target` name), as
   in `<* IF TARGET_CPU = "AARCH64" THEN *>`.
 
 ## Rust Library Usage

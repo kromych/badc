@@ -1,16 +1,15 @@
 # badc demos
 
-End-to-end programs that exercise badc on something more substantial
-than a fixture. Build with the c5 dialect badc supports today
-(structs / unions / bitfields / enums, arrays of structs, function
-pointers, varargs, `_Thread_local`); see [`../doc/std-conformance.md`](../doc/std-conformance.md)
-for the divergences from C17.
+These programs exercise badc's [C compiler](../doc/std-conformance.md) and
+its opt-in frontends for [Modula-2](modula2/), [Hare](hare/), [C3](c3/),
+[Zig](zig/), and [Fortran](fortran/). The demos cover five native targets
+across macOS (aarch64), Linux (x86_64 and aarch64), and Windows (x86_64
+and aarch64). The C demos use the bundled `<sys/socket.h>`, `<sys/select.h>`,
+`<pthread.h>`, and `<windows.h>` headers for platform bindings.
 
-Each demo runs on **macOS** (aarch64), **Linux** (x86_64 and aarch64),
-and **Windows** (x86_64 and aarch64). The platform-specific bits
-sit behind a handful of `#ifdef`s; the libc / Winsock / pthread /
-Win32 thread bindings come from the shipped `<sys/socket.h>`,
-`<sys/select.h>`, `<pthread.h>`, and `<windows.h>` headers.
+All six languages also compile to [WebAssembly](../doc/native-compilation.md#webassembly-and-wasi).
+The [Zig example](zig/README.md#compiling-zig-to-webassembly) builds a
+WASI command from a single source file in the repository.
 
 ## Build flavors
 
@@ -208,7 +207,7 @@ regenerated from `src/`, each `src/*.c` compiled on its own, the X11 demo
 built), then drives the upstream demo windows for 90 frames of scripted
 input through the rawfb software renderer and `nk_convert`, and requires
 every frame's digests to agree between badc -O0, badc -O and the host
-compiler. All five targets. See [`nuklear/README.md`](./nuklear/README.md).
+compiler on each native target. See [`nuklear/README.md`](./nuklear/README.md).
 
 ## openssl/
 
@@ -228,9 +227,9 @@ test against the badc-built library, with SymCrypt's own assembly
 
 Three "show a window with a label" demos -- Win32 (using the
 new `#pragma subsystem(windows)` + `#pragma entrypoint(WinMain)`),
-Linux X11, macOS Cocoa via raw `objc_msgSend`. Cross-builds
-to all five supported targets; CI runs the smoke build-only
-since runners have no display server. See
+Linux X11, macOS Cocoa via raw `objc_msgSend`. The demos cross-compile
+for all five native targets. CI only builds the demos because its runners
+have no display server. See
 [`gui_hello/README.md`](./gui_hello/README.md).
 
 ## raylib/
@@ -271,7 +270,7 @@ runs NASM's own `travis/nasm-t.py` golden suite against it: each fixture
 is assembled with the produced `nasm` and its object bytes, listings, and
 diagnostics are compared to committed goldens, so a codegen defect surfaces
 as a byte mismatch and no reference build is needed.
-Runs on all five targets, native Windows included, with no `make` or
+Runs on all five native targets, Windows included, with no `make` or
 `./configure`. See [`nasm/README.md`](./nasm/README.md).
 
 ## doom/
@@ -419,7 +418,7 @@ programs refused, and its run programs run under `--jit`. A file listed in
 
 The [C3](https://c3-lang.org/) compiler `c3c`, its no-LLVM C-backend build
 of 107 C translation units including `miniz` and `xz-embedded`, compiled and
-linked by badc at `-O0` and `-O --verify-ssa` on all five targets.
+linked by badc at `-O0` and `-O --verify-ssa` on all five native targets.
 `smoke.py` runs `c3c utest`, compares the C both builds emit for the
 upstream `test/unit` corpus, and compiles, links and runs the emitted C3
 unit suite with badc. `frontend_smoke.py` runs badc's C3 frontend
@@ -427,3 +426,11 @@ unit suite with badc. `frontend_smoke.py` runs badc's C3 frontend
 with `-fsyntax-only`, the `test/unit` directories built and run, and the
 hosted `lib/std` modules built and linked, each file, test and module against
 the list of those expected to pass on the host. See [`c3/README.md`](./c3/README.md).
+
+## zig/
+
+The Zig frontend (`--features "full zig"`) compiles the tests of eight
+pure-Zig libraries with `--zig-test`. The smoke runs the test binaries and
+checks their results against `zig/expected/<host>.txt`. See
+[`zig/README.md`](./zig/README.md) for the library suites and the builds
+of the Zig compiler itself.

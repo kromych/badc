@@ -78,8 +78,12 @@ which CI's `frontends` job builds and tests on Linux, macOS and Windows:
 ```sh
 cargo clippy --all-targets --features "full modula2 hare c3 zig fortran" -- -D warnings
 python3 scripts/cargo_test.py --release --features "full modula2 hare c3 zig fortran" --lib -- m2:: hare:: c3:: zig:: fortran::
-python3 scripts/cargo_test.py --release --features "full modula2 hare c3 zig fortran" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran
+python3 scripts/cargo_test.py --release --features "full modula2 hare c3 zig fortran" --test cli_modula2 --test cli_hare_smoke --test cli_c3 --test cli_zig --test cli_fortran --test cli_wasm_frontends --test cli_variadic_calls
 ```
+
+`cli_wasm_frontends` compiles and links [WebAssembly](doc/native-compilation.md#webassembly-and-wasi)
+from all five opt-in frontends. Install Node.js to run the resulting modules
+too. The suite reports which runs the local engine cannot perform.
 
 A change to one platform's code (the Windows C library, a backend, an object
 format) is run natively on that platform: Windows changes on x64 and, if you

@@ -4,10 +4,12 @@ The Fortran frontend compiles ISO Fortran 90 and 95, Fortran 77 fixed form,
 and the Fortran 2003, 2008, and 2018 features under
 [Compatibility](#compatibility) directly onto `badc`'s SSA IR (`Program` and
 `FunctionSsa`) with no C intermediate. Compiled programs run under the
-interpreter (`--interp`), the host JIT (`--jit`), the SSA optimizer
-(`-O --verify-ssa`), and all five native targets (`macos-aarch64`, `linux-x64`,
-`linux-aarch64`, `windows-x64`, `windows-arm64`), with no external Fortran
-runtime library (`libgfortran` is not required).
+interpreter (`--interp`) or host JIT (`--jit`). The SSA optimizer
+(`-O --verify-ssa`) works for the five native targets (`macos-aarch64`,
+`linux-x64`, `linux-aarch64`, `windows-x64`, `windows-arm64`) and for
+[WebAssembly](../../doc/native-compilation.md#webassembly-and-wasi).
+For programs that use Fortran I/O, choose `wasm32-wasi` or `wasm64-wasi`
+to link the bundled C library. No target requires `libgfortran`.
 
 It is the opt-in `fortran` Cargo feature, part of neither `default` nor `full`
 (`cargo build --release --features "full fortran"`). The library builds under
@@ -101,6 +103,7 @@ It is the opt-in `fortran` Cargo feature, part of neither `default` nor `full`
 
 ```sh
 badc hello.f90 -o hello && ./hello
+badc -O --target=wasm32-wasi hello.f90 -o hello.wasm
 badc -O --verify-ssa -J build -c mod.f90 -o build/mod.o
 badc --ar rcs build/libmod.a build/mod.o
 badc -O -I build main.f90 build/libmod.a -o app

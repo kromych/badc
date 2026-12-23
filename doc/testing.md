@@ -27,12 +27,22 @@ fuzzing, the benchmarks, CI, and the checks to run before a push.
 cargo test --features full
 ```
 
-`--features full` builds every suite. Without it, `cargo test` builds the
-default feature set and leaves out the suites that write native images: the
-backends, the linker, DWARF, and the `tests/cli_*.rs` suites that run the
-`badc` binary.
+`--features full` builds the driver and includes the native and WebAssembly
+backend tests. With the default features, `cargo test` skips the suites that
+need the driver, linker, or image writers.
 
-`python3 scripts/cargo_test.py --features full` runs the same tests and also
+The [other languages](languages.md) have their own features. These commands
+test the Zig driver and WebAssembly output from all five opt-in frontends.
+
+```sh
+cargo test --features "full zig" --test cli_zig
+cargo test --features "full modula2 hare c3 zig fortran" --test cli_wasm_frontends
+```
+
+The WebAssembly tests compile and link even without Node.js. They use Node.js
+to run freestanding modules and WASI commands when the engine supports them.
+
+`python3 scripts/cargo_test.py --features full` runs the `full` suites and also
 fails a test binary that exits 0 before reporting every test it announced,
 which `cargo test` lets pass. A test still running 30 minutes after libtest
 names it as slow stops the run's process group and fails it, naming the test.
@@ -398,8 +408,8 @@ the committed `HEAD` and refuses a tree with uncommitted changes;
 The gating demos are `GATING_DEMOS` in the script, with the reason for each.
 At this commit they are OpenSSL on Linux, one configuration per
 architecture alternating between runs (`OPENSSL_ASSIGNMENTS`), the
-Modula-2, Hare, and C3 frontends' suites, Tcl, edk2, SymCrypt, QEMU at `-O0`
-and at `-O`, BearSSL, SQLite, Lua, miniz, Monocypher, stb, TweetNaCl,
+Modula-2, Hare, C3, Zig, and Fortran frontends' suites, Tcl, edk2, SymCrypt,
+QEMU at `-O0` and at `-O`, BearSSL, SQLite, Lua, miniz, Monocypher, stb, TweetNaCl,
 QuickJS, raylib, curl, libmill, libdill, coroutines, nasm, bzip2, kissfft,
 gui_hello, nt_loader, System Informer, the demo kernel, TinyCC, chibicc,
 uemacs, and picocom; each runs on the

@@ -103,6 +103,11 @@ on stdin and stdout.
 
 ## Binaries
 
+The `wasm` build backend runs the compiler in WebAssembly. **Build Binary**
+targets Linux, macOS, or Windows. To compile a Zig program to WebAssembly,
+run the release CLI in a terminal with
+`badc-x --target=wasm32-wasi main.zig -o main.wasm`.
+
 **badc: Build Binary** (the editor's context menu, the Command Palette)
 builds the active file's project for the status bar's target. It asks for
 a binary kind the target has -- an executable, a shared library, a

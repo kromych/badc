@@ -1,10 +1,12 @@
 # C3 frontend (`badc::c3`)
 
 The C3 frontend lowers C3 sources onto `badc`'s SSA IR (`Program` and
-`FunctionSsa`), so a C3 program runs under the interpreter (`--interp`), the
-JIT (`--jit`), the SSA optimizer (`-O --verify-ssa`), and the five native
-targets (`macos-aarch64`, `linux-x64`, `linux-aarch64`, `windows-x64`,
-`windows-arm64`) without a C intermediate.
+`FunctionSsa`) with no C intermediate. A C3 program can run under the
+interpreter (`--interp`) or host JIT (`--jit`). The SSA optimizer
+(`-O --verify-ssa`) works for the five native targets (`macos-aarch64`,
+`linux-x64`, `linux-aarch64`, `windows-x64`, `windows-arm64`) and for
+[WebAssembly](../../doc/native-compilation.md#webassembly-and-wasi),
+freestanding or with WASI Preview 1.
 
 It is the opt-in `c3` Cargo feature, part of neither `default` nor `full`
 (`cargo build --release --features "full c3"`). The library builds under
@@ -73,6 +75,7 @@ the C3 frontend automatically:
 
 ```sh
 badc hello.c3 -o hello && ./hello
+badc -O --target=wasm32-wasi hello.c3 -o hello.wasm
 badc -O --verify-ssa app.c3 helper.c -o app
 badc --c3-test tests.c3 -o runner && ./runner
 badc --jit hello.c3

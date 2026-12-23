@@ -3,9 +3,10 @@
 The Zig frontend lowers Zig sources onto `badc`'s SSA IR (`Program` and
 `FunctionSsa`), so a Zig program takes the path a C program takes: the SSA
 optimizer (`-O --verify-ssa`), the interpreter (`--interp`), the JIT (`--jit`),
-DWARF (`-g`), archives (`--ar`), shared libraries (`--shared`), and the five
-native targets (`macos-aarch64`, `linux-x64`, `linux-aarch64`, `windows-x64`,
-`windows-arm64`), with no C intermediate.
+DWARF (`-g`), archives (`--ar`), and shared libraries (`--shared`). It emits
+native code for `macos-aarch64`, `linux-x64`, `linux-aarch64`, `windows-x64`,
+and `windows-arm64`, and [WebAssembly](#webassembly) for 32- and 64-bit
+targets, with no C intermediate.
 
 It is the opt-in `zig` Cargo feature, part of neither `default` nor `full`
 (`cargo build --release --features "full zig"`). The library builds under
@@ -107,6 +108,27 @@ builds each one on its own. `-c -o` does not take C inputs beside Zig ones.
   A release mode implies `-O` unless an `-O` option names the level.
 
 `@embedFile` reads a file relative to the source that embeds it.
+
+## WebAssembly
+
+Use `badc-x` from a release or `target/release/badc` from the build above.
+For a command with a `pub fn main`, or a runner for Zig tests, choose
+`wasm32-wasi` or `wasm64-wasi`. Run the resulting module in a WASI Preview 1
+runtime.
+
+```sh
+badc-x -O --target=wasm32-wasi hello.zig -o hello.wasm
+badc-x --zig-test --target=wasm32-wasi lib.zig -o tests.wasm
+```
+
+For a [freestanding module](../../doc/getting-started.md#compile-for-webassembly),
+use `wasm32` or `wasm64` with `--no-entry`. The host calls functions declared
+with `export fn`. A declaration such as `extern "env" fn log(n: i32) void;`
+imports `log` from the host's `env` module when called.
+
+In `@import("builtin")`, `cpu.arch` is `.wasm32` or `.wasm64`, and `os.tag`
+is `.freestanding` or `.wasi`. See [WebAssembly and WASI](../../doc/native-compilation.md#webassembly-and-wasi)
+for the linker options and runtime requirements.
 
 ## Limitations
 

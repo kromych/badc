@@ -1,9 +1,10 @@
 //! badc -- compilers for C, C3, Fortran, Hare, Modula-2, and Zig that
-//! share one backend: an SSA optimizer, x86-64 and ARM64 code generators,
-//! an assembler, a linker, an in-process JIT, and an SSA interpreter. The
-//! native path writes an ELF, PE32+, or Mach-O image for any supported
-//! target from any host. C is always built; the other front ends are the
-//! `c3`, `fortran`, `hare`, `modula2`, and `zig` features.
+//! share an SSA optimizer, an assembler, a linker, an in-process JIT, and
+//! an SSA interpreter. The code generators write ELF, PE32+, and Mach-O
+//! images for x86-64 and ARM64 and WebAssembly modules for 32- and 64-bit
+//! targets, freestanding or with WASI Preview 1. The `full` feature includes
+//! the C frontend and all targets. Enable `c3`, `fortran`, `hare`, `modula2`,
+//! or `zig` for the other frontends.
 //!
 //! For C, `Compiler::new(source).compile()` returns a [`Program`].
 //! [`emit_native`] / [`emit_native_with_options`] lower it to bytes

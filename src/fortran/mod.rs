@@ -1,5 +1,5 @@
-//! Fortran 90 (and Fortran 77) language frontend lowering directly onto `badc`'s
-//! SSA middle-end and native backends.
+//! Fortran 90 and Fortran 77 frontend lowering directly to `badc`'s SSA
+//! for native code and WebAssembly.
 //!
 //! Pipeline:
 //! `source -> preprocess -> lexer::lex -> parser::parse -> sema::analyze_units -> irgen::lower_to_program -> badc::Program`

@@ -2,7 +2,9 @@
 
 `badc::hare` is a Hare 0.26.3 frontend that compiles Hare modules directly
 through `badc`'s SSA middle end, optimizer, interpreter (`Vm`), host JIT, and
-native backends (ELF64, Mach-O, and PE/COFF), without invoking `harec` or QBE.
+backends for native code (ELF64, Mach-O, and PE/COFF) and
+[WebAssembly](../../doc/native-compilation.md#webassembly-and-wasi),
+without invoking `harec` or QBE.
 Together with `badc`'s built-in assembler and linker (`badc --ld`), it forms a
 single-binary Hare toolchain capable of compiling, assembling, and linking
 multi-module Hare programs and cross-compiling from any host.
@@ -70,8 +72,9 @@ expr` defines a constant, and `libs` gives `-l` and `-L` flags, which link
 the libraries as `-l` does.
 - `-N <ns>`: namespace of the root module (default: none).
 - `-t`, `--target=<t>`: select target (`linux-x64`, `linux-aarch64`,
-  `macos-aarch64`, `windows-x64`, `windows-aarch64`).
-- `-a <arch>`: select target architecture (`x86_64`, `aarch64`).
+  `macos-aarch64`, `windows-x64`, `windows-aarch64`, `wasm32`, `wasm32-wasi`,
+  `wasm64`, `wasm64-wasi`).
+- `-a <arch>`: select target architecture (`x86_64`, `aarch64`, `wasm32`, `wasm64`).
 - `-O` / `-O0`: enable or disable SSA optimization.
 - `-g` / `-g0`: emit or disable DWARF debug info.
 - `--verify-ssa`: verify SSA invariants before and after optimization.
@@ -93,6 +96,10 @@ badc --hare -N foo::bar -a x86_64 -O -c -t bar.td -o bar.o bar/*.ha
 # Run a standalone Hare file in the host JIT or SSA interpreter
 badc --hare --jit -O hello.ha
 badc --hare --interp hello.ha
+
+# Compile a standalone module for WASI Preview 1 or a freestanding Wasm object
+badc --hare -O --target=wasm32-wasi hello.ha -o hello.wasm
+badc --hare -c --target=wasm32 mod.ha -o mod.o
 
 # Check syntax and types only (also accepts '-' for stdin)
 badc --hare -fsyntax-only mod.ha
@@ -313,8 +320,7 @@ macOS arm64, and Windows x64 and arm64, as the gate runs it on each lane.
   `let @symbol(...)`) or omit `nomem` error handling require upstream updates to
   compile with Hare 0.26.
 - **Host/target runtime**: `badc --hare` emits objects, listings, and binaries
-  for all five `badc` targets (`linux-x64`, `linux-aarch64`, `macos-aarch64`,
-  `windows-x64`, `windows-aarch64`) and executes standalone Hare via `--jit` /
+  for the five native targets and WebAssembly and executes standalone Hare via `--jit` /
   `--interp`. Upstream Hare's standard library targets Linux and the BSDs;
   with `demos/hare/patches` applied it targets macOS and Windows as well, on
   the C library there (`demos/hare/README.md`).

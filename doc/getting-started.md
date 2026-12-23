@@ -7,6 +7,7 @@ builds need. `badc --help` describes the rest.
 
 * [Install](#install)
 * [First run](#first-run)
+* [Compile for WebAssembly](#compile-for-webassembly)
 * [Output modes](#output-modes)
 * [Options](#options)
 * [Diagnostics](#diagnostics)
@@ -101,12 +102,50 @@ info: wrote file hello for target macos-aarch64
 
 `-fno-builtin` turns this off.
 
+## Compile for WebAssembly
+
+To run the same `hello.c` in a WASI Preview 1 runtime, compile it with the
+bundled startup code and C library.
+
+```sh
+badc --target=wasm32-wasi hello.c -o hello.wasm
+```
+
+For a module whose functions a host calls directly, use a freestanding
+target and `--no-entry`. For example, save this as `add.zig`.
+
+```zig
+export fn add(a: i32, b: i32) i32 {
+    return a +% b;
+}
+```
+
+Use the release's `badc-x` for [Zig](../src/zig/README.md), or use
+`target/release/badc` after `cargo build --release --features "full zig"`.
+
+```sh
+badc-x --target=wasm32 --no-entry add.zig -o add.wasm
+```
+
+To call the exported function from Node.js, save this as `run.mjs` beside
+`add.wasm` and run `node run.mjs`. It prints `42`.
+
+```js
+import { readFile } from "node:fs/promises";
+const { instance } = await WebAssembly.instantiate(await readFile("add.wasm"));
+console.log(instance.exports.add(20, 22));
+```
+
+For 64-bit pointers, use `wasm64-wasi` or `wasm64` with an engine that
+supports 64-bit memories and tables. See [WebAssembly and WASI](native-compilation.md#webassembly-and-wasi).
+
 ## Output modes
 
 | option | result |
 |---|---|
 | (none) | an executable: Mach-O, ELF, PE32+, or WebAssembly (`.wasm`) |
 | `-c` | an object file per source: an ELF64 relocatable object for a native target, a relocatable WebAssembly module for a WebAssembly target |
+| `-S` | an assembly listing for a native target or WebAssembly text (WAT) for a WebAssembly target |
 | `--shared` | a shared library: `.dylib`, `.so` or `.dll` |
 | `--ar -o <lib>.a <inputs>` | an archive of the compiled sources and the objects |
 | `-E` | the preprocessed source, on stdout or to `-o` |

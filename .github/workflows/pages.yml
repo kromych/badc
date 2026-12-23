@@ -8,7 +8,7 @@ name: pages
 # source.
 #
 # The artifact is the documentation and nothing else: README.md as the landing
-# page, LICENSE, `doc/` under its own name, every markdown file under `demos/`
+# page, LICENSE, `doc/`, the frontend READMEs, every markdown file under `demos/`
 # at its own path, which is what the landing page and `doc/` link to, and the
 # performance page from `.github/pages/` at `/performance/`, and the
 # playground -- `playground/site/` with the module `playground/build.py`
@@ -143,7 +143,7 @@ jobs:
           # named here.
           printf '%s\n' 'theme: jekyll-theme-primer' 'title: badc' \
               'tagline: Compiler for C, C3, Hare, Modula-2, Fortran, and Zig' \
-              'description: Compilers for C, C3, Fortran, Hare, Modula-2, and Zig over one optimizing backend, with their own assembler and linker, for Linux, macOS, and Windows on x86-64 and ARM64.' \
+              'description: Compilers for C, C3, Fortran, Hare, Modula-2, and Zig with a shared optimizer, assembler, and linker. Build native programs for Linux, macOS, and Windows or WebAssembly modules with or without WASI.' \
               'url: https://badc.dev' > _src/_config.yml
           # The theme's own layout ends every page with an edit link built
           # from the staged path, which exists in no branch of this
@@ -164,7 +164,7 @@ jobs:
           # The page that charts the CI benchmark runs, served at /performance/.
           mkdir -p _src/performance
           cp .github/pages/performance.md _src/performance/index.md
-          find demos -name '*.md' -not -path '*/.cache/*' | while read -r f
+          find demos src -name '*.md' -not -path '*/.cache/*' | while read -r f
           do
             mkdir -p "_src/$(dirname "$f")"
             cp "$f" "_src/$f"

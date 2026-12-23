@@ -24,7 +24,7 @@ i386 ones (boot setup, the real-mode blob, the 32-bit vDSO), and writes the
 dynamic metadata and symbol versions of all three vDSOs.
 [The kernel page](./linux-kernel.md) has the details.
 
-## Target five platforms from any host
+## Compile for five native targets and WebAssembly
 
 badc writes Mach-O, ELF, and PE32+ directly:
 
@@ -92,14 +92,13 @@ interpreter that keeps code apart from data and can check every heap access
 ([`--interp` and `--jit`](./interpreter.md)). A `.c` file that starts with a
 `#!` line can be run directly.
 
-## Compile Modula-2, Hare and C3
+## Compile Modula-2, Hare, C3, Zig, and Fortran
 
-Opt-in frontends lower Modula-2 (ISO, PIM and gm2's dialects), Hare 0.26.3,
-C3, Zig and Fortran onto the same SSA IR as C, so programs in them run under
-`--interp` and `--jit`, are optimized, and are emitted for the five targets
-and WebAssembly. Modula-2, C3, Zig and Fortran sources share a command line
-with C and call it, and are called from it, under the C ABI
-([languages](./languages.md)).
+The [opt-in frontends](./languages.md) in `badc-x` lower their sources to the
+same SSA IR as C. They share the optimizer, interpreter, host JIT, and code
+generators for the five native targets and the four WebAssembly targets.
+Modula-2, C3, Zig, and Fortran sources can share a command line with C
+sources. Calls in either direction use the target's C ABI.
 
 ## Be a library
 

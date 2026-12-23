@@ -22,6 +22,21 @@ does not exit 0, or when the host has no list; a test that passes and is
 not listed is printed as newly passing. `smoke.py --record` writes the host's
 list.
 
+## Compiling Zig to WebAssembly
+
+The build above includes both the Zig frontend and the WebAssembly backend.
+From the repository root, compile the playground's [N-queens example](https://badc.dev/playground/?engine=wasm#ex=nqueens&l=zig)
+without fetching any of the libraries below.
+
+```sh
+target/release/badc -O --target=wasm32-wasi playground/examples/nqueens/zig/main.zig -o queens.wasm
+```
+
+The resulting WASI Preview 1 command uses the bundled C library to print
+the number of solutions for each board size from 1 to 10. The release
+binary with the Zig frontend is `badc-x`. See [WebAssembly and WASI](../../doc/native-compilation.md#webassembly-and-wasi)
+for the 64-bit and freestanding targets.
+
 ## Libraries tested
 
 | Library | Scope | Native `-O --verify-ssa` | Notes |
@@ -50,10 +65,10 @@ that now agrees with Zig; `--update` rewrites the list.
 python3 demos/zig/result_location.py --badc target/release/badc
 ```
 
-## Self-hosting Zig 0.15.2 across all five targets (fixed-point validation)
+## Self-hosting Zig 0.15.2 across five native targets (fixed-point validation)
 
 `bootstrap_zig.py` builds the upstream Zig 0.15.2 compiler (zero LLVM, full
-`dev = .full` feature set) with `badc -O` across all five `badc` targets
+`dev = .full` feature set) with `badc -O` across all five native targets
 (`macos-aarch64`, `linux-aarch64`, `linux-x64`, `windows-x64`, `windows-arm64`)
 using no external C or Zig compiler, then runs Stage 2 -> Stage 3 -> Stage 4 to
 verify a bit-for-bit fixed point:

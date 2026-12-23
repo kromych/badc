@@ -1,4 +1,4 @@
-//! Hare language frontend targeting badc's SSA middle end and native backends.
+//! Hare frontend lowering directly to `badc`'s SSA for native code and WebAssembly.
 
 pub mod ast;
 pub mod check;

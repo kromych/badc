@@ -2366,6 +2366,7 @@ function confirmEndDebugSession(message, okLabel = "End Session") {
       if (settled) return;
       settled = true;
       els.dbgConfirmOk.removeEventListener("click", onOk);
+      els.dbgConfirmCancel.removeEventListener("click", onCancel);
       els.dbgConfirmDialog.removeEventListener("close", onClose);
       resolve(confirmed);
     };
@@ -2373,10 +2374,15 @@ function confirmEndDebugSession(message, okLabel = "End Session") {
       finish(true);
       if (els.dbgConfirmDialog.open) els.dbgConfirmDialog.close();
     };
-    const onClose = () => finish(false);
+    // A hidden tab can defer the close event until after the dialog reopens.
+    const onCancel = () => finish(false);
+    const onClose = () => {
+      if (!els.dbgConfirmDialog.open) finish(false);
+    };
     els.dbgConfirmMsg.textContent = message;
     els.dbgConfirmOk.textContent = okLabel;
     els.dbgConfirmOk.addEventListener("click", onOk);
+    els.dbgConfirmCancel.addEventListener("click", onCancel);
     els.dbgConfirmDialog.addEventListener("close", onClose);
     els.dbgConfirmDialog.showModal();
     els.dbgConfirmCancel.focus();
@@ -5578,14 +5584,19 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-window.addEventListener("hashchange", async () => {
+window.addEventListener("hashchange", async (e) => {
   if (hasLinkHash(window.location.hash)) {
     if (isDebugActive()) {
       const ok = await confirmEndDebugSession(
         "Opening this shared link will end your active debug session and replace the current project.",
         "End & Open"
       );
-      if (!ok) return;
+      if (!ok) {
+        // The address stays the open program's: the link followed again is
+        // then a change of the hash, which asks again.
+        history.replaceState(null, "", e.oldURL);
+        return;
+      }
     }
     applyShareFromHash(wasmReady);
   }

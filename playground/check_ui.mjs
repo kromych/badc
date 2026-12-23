@@ -2115,13 +2115,13 @@ int main(void) { /* reads data */
   };
   // `open` asks during a session: Cancel keeps it, the other button opens.
   const asks = async (how, open) => {
-    const [before, at] = [await editor(), await cdp.eval(pill)];
+    const state = async () => [await editor(), await cdp.eval(pill), await cdp.eval("location.href")];
+    const before = await state();
     await open();
     await cdp.waitFor(question, `${how}: the question`);
     await click("dbg-confirm-cancel");
-    await cdp.waitFor(`!${question}`, `${how}: the question closed`);
-    assert.deepEqual([await editor(), await cdp.eval(pill)], [before, at], `${how}: Cancel keeps the session`);
-    if (how === "a link") await cdp.eval(`history.replaceState(null, "", location.pathname + location.search)`);
+    await cdp.waitFor(`!${question} && location.href === ${q(before[2])}`, `${how}: Cancel restores the address`);
+    assert.deepEqual(await state(), before, `${how}: Cancel keeps the session and the address`);
     await open();
     await cdp.waitFor(question, `${how}: the question again`);
     await click("dbg-confirm-ok");

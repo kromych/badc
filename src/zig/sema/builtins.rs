@@ -153,6 +153,9 @@ impl Sema {
         let target_ty = self.cast_dest(name, target_ty);
         let EvalSite { file, cid, span } = site;
         match name {
+            "atomicLoad" | "atomicStore" | "atomicRmw" | "cmpxchgStrong" | "cmpxchgWeak" => {
+                self.eval_atomic(site, frame, name, args)
+            }
             "import" => {
                 let path_cv = self.arg_val(file, cid, frame, *args.first()?, None)?;
                 let bytes = path_cv.val.as_bytes(&self.heap, &self.types)?;

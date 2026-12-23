@@ -1,6 +1,7 @@
 //! Semantic analyzer, lazy declaration resolver, comptime evaluator, and
 //! monomorphizing HIR builder for Zig.
 
+mod atomic;
 pub mod body;
 pub mod builtins;
 pub mod comptime_val;

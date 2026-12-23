@@ -1560,7 +1560,7 @@ fn a_failed_comptime_declaration_is_reported_once() {
         r#"
 fn inner() u32 {
     var x: u32 = 0;
-    _ = @atomicRmw(u32, &x, .Add, 1, .seq_cst);
+    _ = @atomicRmw(u32, &x, .Add, 1, .unordered);
     return x;
 }
 fn a() u32 {
@@ -1579,7 +1579,10 @@ pub fn main() u8 {
     );
     let n = errs
         .iter()
-        .filter(|e| e.message.contains("@atomicRmw"))
+        .filter(|e| {
+            e.message
+                .contains("@atomicRmw atomic ordering must not be unordered")
+        })
         .count();
     assert_eq!(n, 2, "{errs:?}");
 }
@@ -18464,6 +18467,80 @@ pub fn main() u8 {
 "#,
         50,
     );
+}
+
+/// A comptime atomic operation accesses the pointer's place. A failed
+/// compare-exchange returns the stored value without changing it.
+#[test]
+fn atomic_operations_at_comptime() {
+    run_zig_both(
+        r#"
+const std = @import("std");
+const order: std.builtin.AtomicOrder = .seq_cst;
+fn check() u8 {
+    var x: u32 = 5;
+    if (@atomicRmw(u32, &x, .Add, 3, order) != 5) return 1;
+    if (@atomicLoad(u32, &x, .acquire) != 8) return 2;
+    if (@cmpxchgWeak(u32, &x, 0, 9, order, .monotonic).? != 8) return 3;
+    if (@cmpxchgStrong(u32, &x, 8, 12, order, .monotonic) != null) return 4;
+    if (x != 12) return 5;
+    var a = [_]u8{ 0, 0 };
+    @atomicStore(u8, &a[1], 255, .release);
+    if (@atomicRmw(u8, &a[1], .Add, 2, order) != 255 or a[1] != 1) return 6;
+    if (@atomicRmw(u8, &a[1], .Nand, 1, order) != 1 or a[1] != 254) return 7;
+    var f: f32 = 0.5;
+    if (@atomicRmw(f32, &f, .Add, 2.0, order) != 0.5 or f != 2.5) return 8;
+    var p: *u8 = &a[0];
+    if (@cmpxchgStrong(*u8, &p, &a[0], &a[1], order, order) != null or p != &a[1]) return 9;
+    const y: u32 = 42;
+    return @intCast(@atomicLoad(u32, &y, .monotonic));
+}
+pub fn main() u8 {
+    comptime var x: u32 = 5;
+    _ = @atomicRmw(u32, &x, .Add, 3, .seq_cst);
+    if (@atomicLoad(u32, &x, .seq_cst) != 8) return 10;
+    return comptime check();
+}
+"#,
+        42,
+    );
+    let errs = compile_errors(
+        "var g: u8 = 3; comptime { _ = @atomicLoad(u8, &g, .acquire); } pub fn main() void {}",
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("unable to evaluate comptime")),
+        "{errs:?}"
+    );
+    for (stmt, want) in [
+        (
+            "_ = @atomicLoad(u8, &x, .release);",
+            "must not be release or acq_rel",
+        ),
+        (
+            "@atomicStore(u8, &x, 3, .acquire);",
+            "must not be acquire or acq_rel",
+        ),
+        (
+            "_ = @atomicRmw(u8, &x, .Add, 3, .unordered);",
+            "must not be unordered",
+        ),
+        (
+            "_ = @cmpxchgStrong(u8, &x, 3, 4, .monotonic, .seq_cst);",
+            "must be no stricter than success",
+        ),
+        (
+            "_ = @cmpxchgWeak(u8, &x, 3, 4, .seq_cst, .release);",
+            "must not be release or acq_rel",
+        ),
+    ] {
+        let src = format!("pub fn main() void {{ comptime {{ var x: u8 = 1; {stmt} }} }}");
+        let errs = compile_errors(&src);
+        assert!(
+            errs.iter().any(|e| e.message.contains(want)),
+            "{src}: {errs:?}"
+        );
+    }
 }
 
 #[test]

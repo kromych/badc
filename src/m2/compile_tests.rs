@@ -35,6 +35,30 @@ fn run_program(prog: Program, expected: i32) {
     }
 }
 
+/// An operation on two complex literals is a complex literal, which each
+/// complex type stores, as a real literal's sum is a real literal.
+#[test]
+fn complex_literal_operations_keep_the_literal_type() {
+    let src = r#"
+MODULE C;
+CONST
+  a = CMPLX(1.5, -2.0);
+  s = a + a; d = a - a; m = a * a; q = a / a;
+VAR sc: SHORTCOMPLEX; c: COMPLEX; lc: LONGCOMPLEX; r: REAL; ok: INTEGER;
+BEGIN
+  ok := 0;
+  sc := s; IF (RE(sc) = 3.0) AND (IM(sc) = -4.0) THEN INC(ok) END;
+  c := m; IF (RE(c) = -1.75) AND (IM(c) = -6.0) THEN INC(ok) END;
+  lc := q; IF (RE(lc) = 1.0) AND (IM(lc) = 0.0) THEN INC(ok) END;
+  c := d; IF (RE(c) = 0.0) AND (IM(c) = 0.0) THEN INC(ok) END;
+  sc := a * a; IF RE(sc) = -1.75 THEN INC(ok) END;
+  r := RE(a * a) + IM(a + a); IF r = -5.75 THEN INC(ok) END;
+  HALT(ok)
+END C.
+"#;
+    run_all_backends_in(Dialect::Iso, src, 6);
+}
+
 #[test]
 fn exec_arithmetic_floor_div_mod_and_rem() {
     let src = "

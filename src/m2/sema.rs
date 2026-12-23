@@ -8026,16 +8026,16 @@ impl Sema {
         } else if rhs.ty == lit && lhs.ty != lit {
             rhs = self.coerce(rhs, lhs.ty);
         } else if lhs.ty == lit && rhs.ty == lit {
-            let target = expected
-                .filter(|&t| {
-                    matches!(
-                        self.types.get(self.types.resolve_opaque(t)).kind,
-                        M2TypeKind::Complex(_)
-                    )
-                })
-                .unwrap_or(self.types.ty_longcomplex);
-            lhs = self.coerce(lhs, target);
-            rhs = self.coerce(rhs, target);
+            let expected = expected.filter(|&t| {
+                matches!(
+                    self.types.get(self.types.resolve_opaque(t)).kind,
+                    M2TypeKind::Complex(_)
+                )
+            });
+            if let Some(target) = expected {
+                lhs = self.coerce(lhs, target);
+                rhs = self.coerce(rhs, target);
+            }
         }
         if !self.types.same_type(lhs.ty, rhs.ty) {
             self.error(

@@ -25,6 +25,16 @@ runs:
       run: |
         python3 _aynid/tools/playground.py --out _aynid_examples
         python3 playground/build.py --examples-only --extra-examples _aynid_examples
+    - name: check that each version is there
+      shell: bash
+      run: |
+        cat > _aynid_check.mjs <<'EOF'
+        import { EXAMPLE_SOURCES } from "./playground/site/examples.js";
+        const doom = EXAMPLE_SOURCES.find((example) => example.id === "doom");
+        const missing = ["zig", "c3", "modula2", "hare"].filter((lang) => !doom?.variants[lang]);
+        if (missing.length) throw new Error(`DOOM has no version in ${missing.join(", ")}`);
+        EOF
+        node _aynid_check.mjs
     - name: fetch Freedoom
       shell: bash
       env:

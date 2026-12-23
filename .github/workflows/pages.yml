@@ -62,7 +62,7 @@ concurrency:
 env:
   # The commit of kromych/AllYouNeedIsDoom the live playground bundles, in
   # full; empty leaves DOOM out.
-  AYNID_COMMIT: ''
+  AYNID_COMMIT: 1ee56dca295f3c81472d792bc42ab321f7c1977d
 
 jobs:
   build:

@@ -455,8 +455,6 @@ fn compile_fortran(
                 parsed_units.push(SourceUnit {
                     file_name: name.clone(),
                     external_only: false,
-                    is_stdlib: false,
-                    is_interface: false,
                     file,
                 });
                 debug_sources.push((name.clone(), exp_map));
@@ -494,8 +492,6 @@ fn compile_fortran(
             SourceUnit {
                 file_name: String::from("<playground.f90>"),
                 external_only: false,
-                is_stdlib: false,
-                is_interface: false,
                 file: pg_file,
             },
         );

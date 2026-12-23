@@ -119,6 +119,7 @@ impl FnAnalyzer<'_> {
     /// The type a `switch` dispatches on: a tagged union's tag type.
     fn switch_tag_type(&mut self, cond_ty: TypeId, span: Span) -> Option<TypeId> {
         match self.sema.types.get(cond_ty) {
+            TypeKind::Union(_) if self.sema.types.is_packed(cond_ty) => Some(cond_ty),
             TypeKind::Union(u) if u.tag_ty.is_none() => {
                 (self.sema).err(self.file, span, "switch on union with no attached enum");
                 None
@@ -129,7 +130,13 @@ impl FnAnalyzer<'_> {
     }
 
     fn switch_domain(&mut self, ty: TypeId) -> Domain {
-        match self.sema.types.get(ty).clone() {
+        let scalar = if self.sema.types.is_packed(ty) {
+            self.sema.ensure_type_laid_out(ty);
+            self.sema.types.backing_int_of(ty).unwrap_or(ty)
+        } else {
+            ty
+        };
+        match self.sema.types.get(scalar).clone() {
             TypeKind::Enum(e) => {
                 let names = (e.fields.iter())
                     .map(|f| (tag_value(&self.sema.types, ty, f.value()), f.name.clone()))

@@ -962,6 +962,142 @@ pub fn main() u8 {
 }
 
 #[test]
+fn switch_captures_narrow_the_error_set_and_keep_the_address_of_an_if_branch() {
+    run_zig_both(
+        r#"
+fn value(e: error{A, B, C}) u8 {
+    var x: error{A}!u8 = 8;
+    const ptr = &(if (x) |*v| v.* else |err| switch (err) {
+        error.A => return 0,
+        error.B => comptime unreachable,
+    });
+    comptime if (@TypeOf(ptr) != *u8) unreachable;
+    ptr.* += 1;
+    switch (e) {
+        error.A, error.B => |s| {
+            comptime if (@TypeOf(s) != error{A,B}) unreachable;
+            return x catch unreachable;
+        },
+        else => |s| {
+            comptime if (@TypeOf(s) != error{C}) unreachable;
+            return 3;
+        },
+    }
+}
+pub fn main() u8 {
+    return value(error.B) + value(error.C) + comptime (value(error.A) + value(error.C));
+}
+"#,
+        24,
+    );
+}
+
+#[test]
+fn switch_captures_preserve_union_field_alignment_and_else_holds_the_union() {
+    run_zig_both(
+        r#"
+const U = union(enum) { a: u8 align(8), b: u8 align(4), c: u8, empty: enum {}, impossible: noreturn };
+fn value(u: U) u8 {
+    if (u == .impossible) @compileError("impossible");
+    switch (u) {
+        .a, .b => |*v| {
+            comptime if (@TypeOf(v) != *align(4) const u8) unreachable;
+            return v.*;
+        },
+        .empty, .impossible => comptime unreachable,
+        else => |whole| return whole.c,
+    }
+}
+pub fn main() u8 {
+    return value(.{.a=2}) + value(.{.c=4}) + comptime (value(.{.b=3}) + value(.{.c=4}));
+}
+"#,
+        13,
+    );
+}
+
+#[test]
+fn packed_union_switch_uses_backing_bits_and_extern_union_preserves_bytes() {
+    run_zig_both(
+        r#"
+const P = packed union(u2) { x: u2, y: i2 };
+fn choose(p: P) u8 {
+    return switch (p) {
+        .{ .x = 0 }, .{ .x = 1 } => 4,
+        .{ .y = -2 } => 7,
+        .{ .y = -1 } => 9,
+    };
+}
+const E = extern union { word: u32, byte: u8 };
+const bytes = [_]u8{1, 2, 3, 4};
+const e = @as(*align(1) const E, @ptrCast(&bytes)).*;
+pub fn main() u8 {
+    return choose(.{ .x = 2 }) + comptime choose(.{ .x = 3 }) + e.byte;
+}
+"#,
+        17,
+    );
+}
+
+#[test]
+fn known_result_keeps_exits_before_and_after_the_single_break() {
+    run_zig_both(
+        r#"
+fn f(t: bool) u8 {
+    const x: comptime_int = a: { if (!t) return 4; break :a 2; };
+    const y: comptime_int = b: { if (t) break :b 3; return 7; };
+    comptime if (x + y != 5) unreachable;
+    return x + y;
+}
+pub fn main() u8 { return f(true) + f(false); }
+"#,
+        9,
+    );
+}
+
+#[test]
+fn splat_appends_the_sentinel_and_vector_conversion_uses_only_the_elements() {
+    run_zig_both(
+        r#"
+fn value(n: u24) u8 {
+    const a: [4:42]u24 = @splat(n);
+    const v: @Vector(4, u24) = a;
+    const p: [*]const u24 = &a;
+    const b: [0:9]u24 = @splat(n);
+    const q: [*]const u24 = &b;
+    comptime if (q[0] != 9) unreachable;
+    return @intCast(v[3] + p[4] + q[0]);
+}
+pub fn main() u8 { return value(3) + comptime value(4); }
+"#,
+        109,
+    );
+}
+
+#[test]
+fn select_accepts_array_masks_and_exact_shifts_apply_to_each_lane() {
+    run_zig_both(
+        r#"
+fn value(m: [3]bool, x: @Vector(3,u8)) u8 {
+    const counts = @Vector(3, u3){1, 0, 2};
+    const mask = @as(@Vector(3,bool), m);
+    const flags = ~mask ^ @Vector(3,bool){true,false,true};
+    const v = @select(u8, m, @shlExact(x, counts), x);
+    const z = @select(u8, @Vector(0, bool){}, undefined, undefined);
+    comptime if (@as(u0, @bitCast(z)) != 0) unreachable;
+    if (!flags[0] or !flags[1] or !flags[2]) return 0;
+    return v[0] + v[1] + v[2];
+}
+pub fn main() u8 {
+    const m = [3]bool{ true, false, true };
+    return value(m, .{1,2,3}) + comptime value(m, .{2,3,4});
+}
+"#,
+        39,
+    );
+}
+
+#[test]
 fn defer_errdefer_lifo_and_while_err_union_opt_ptr() {
     run_zig_opt_verified(
         r#"

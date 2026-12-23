@@ -59,6 +59,7 @@ impl OnDemandSources {
                 "wasi_math_trig.c",
                 "wasi_math_trigl.c",
                 "wasi_math_invtrigl.c",
+                "wasi_math_exp2l.c",
                 "wasi_math_special.c",
                 "wasi_time.c",
                 "ctype_ext.c",

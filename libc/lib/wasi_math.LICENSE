@@ -1,6 +1,6 @@
-The files libc/lib/wasi_math.c, wasi_math_exp.c, wasi_math_log.c,
-wasi_math_trig.c, wasi_math_trigl.c, wasi_math_invtrigl.c and
-wasi_math_special.c are derived from musl libc's src/math and
+The files libc/lib/wasi_math.c, wasi_math_exp.c, wasi_math_exp2l.c,
+wasi_math_log.c, wasi_math_trig.c, wasi_math_trigl.c, wasi_math_invtrigl.c
+and wasi_math_special.c are derived from musl libc's src/math and
 src/internal/libm.h, as distributed in Zig 0.15.2's lib/libc/musl. Each
 holds the functions of the musl files listed beside it:
 
@@ -24,6 +24,7 @@ holds the functions of the musl files listed beside it:
                        fdiml.c, remquol.c, remainderl.c
   wasi_math_exp.c      expm1.c, __expo2.c, sinh.c, cosh.c, tanh.c, expm1f.c,
                        __expo2f.c, sinhf.c, coshf.c, tanhf.c
+  wasi_math_exp2l.c    exp2l.c, as far as it holds binary128
   wasi_math_log.c      log10.c, log1p.c, asinh.c, acosh.c, atanh.c,
                        log10f.c, log1pf.c, asinhf.c, acoshf.c, atanhf.c
   wasi_math_trig.c     __rem_pio2_large.c, __rem_pio2.c, __sin.c, __cos.c,
